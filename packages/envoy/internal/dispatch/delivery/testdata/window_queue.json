@@ -1,12 +1,6 @@
 {
   "about": "GitHub's answer to the merge window reconcile's queue read, captured on 2026-12-05 through gh's token, not Dispatch's App installation token: `gh api graphql --input -`, with request on its standard input. Each entry carries its position and its state: GitHub builds a merge group, and answers a head commit, only for the entries it does not hold QUEUED.",
-  "command": [
-    "gh",
-    "api",
-    "graphql",
-    "--input",
-    "-"
-  ],
+  "command": ["gh", "api", "graphql", "--input", "-"],
   "request": {
     "query": "query($owner:String!,$name:String!,$cursor:String){repository(owner:$owner,name:$name){nameWithOwner defaultBranchRef{name target{oid}} mergeQueue{entries(first:100,after:$cursor){pageInfo{hasNextPage endCursor} nodes{headCommit{oid} position state pullRequest{number headRefOid}}}}}rateLimit{cost remaining}}",
     "variables": {

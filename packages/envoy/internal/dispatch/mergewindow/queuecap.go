@@ -51,19 +51,23 @@ func (caps QueueCaps) Apply(s Snapshot) Snapshot {
 	return s
 }
 
-// capCandidate is a head the queue cap ranks: no subject at it is queued, every other rule passes
-// each one, and members lists the places in its members of those every other rule frees (Free).
-// Each of them takes a place in the queue, since the head's one check frees them all. ready is
-// whether one of them is ready; sources is the effective ranks of the ready ones, or of every one
-// where none is ready, each place once; since is the earliest time a ready one became ready (zero
-// where none, or no time recorded); number is the lowest number among members.
+// capCandidate is a head the queue cap ranks: no subject at it is queued or may be (mayBeQueued),
+// every other rule passes each one, and subjects lists the places in the window of those every
+// other rule frees (Free). Each of them takes a place in the queue, since the head's one check
+// frees them all. ready is whether one of them is ready; sources is the effective ranks of the
+// ready ones, or of every one where none is ready, each place once; since is the earliest time a
+// ready one became ready (zero where none, or no time recorded); number is the lowest number
+// among them. below is the layers under them in their landing runs (chain), bottom first, at
+// another head and not queued: GitHub queues a layer of a stack with every layer below it, and a
+// layer enters only after those below it.
 type capCandidate struct {
-	head    int
-	members []int
-	ready   bool
-	sources []int
-	since   time.Time
-	number  int
+	head     int
+	subjects []int
+	ready    bool
+	sources  []int
+	since    time.Time
+	number   int
+	below    []int
 }
 
 // candidate is head h, at place k of the heads, as the cap ranks it, or false where the cap does
@@ -75,12 +79,16 @@ func (w *window) candidate(k int, h headJudgement) (capCandidate, bool) {
 		case Held, NotJudged:
 			return capCandidate{}, false
 		case Free:
-			c.members = append(c.members, m)
+			c.subjects = append(c.subjects, h.members[m])
 			c.ready = c.ready || w.readiness[h.members[m]].Ready
 		}
 	}
-	for _, m := range c.members {
-		i := h.members[m]
+	for _, i := range c.subjects {
+		for _, x := range w.chain[i] {
+			if x != i && w.prs[x].Head != h.head && !w.queued(x) && !slices.Contains(c.below, x) {
+				c.below = append(c.below, x)
+			}
+		}
 		if c.ready && !w.readiness[i].Ready {
 			continue
 		}
@@ -93,83 +101,143 @@ func (w *window) candidate(k int, h headJudgement) (capCandidate, bool) {
 			c.since = since
 		}
 	}
-	if len(c.members) > 0 {
-		c.number = w.prs[h.members[c.members[0]]].Number
+	if len(c.subjects) > 0 {
+		c.number = w.prs[c.subjects[0]].Number
 	}
-	return c, len(c.members) > 0
+	return c, len(c.subjects) > 0
+}
+
+// mayBeQueued is whether subject i may be in the merge queue though no read says so: a move of it
+// waits for a read of its queue place (UnreadQueue). The cap keeps its verdict, since a failure
+// would stand on a pull request GitHub may already hold in its queue.
+func (w *window) mayBeQueued(i int) bool {
+	return !w.queued(i) && slices.Contains(w.prs[i].Unread, UnreadQueue)
+}
+
+// recorded is whether the recorded queue names pull request n.
+func (w *window) recorded(n int) bool {
+	return slices.ContainsFunc(w.s.Queue, func(e QueueEntry) bool { return e.Number == n })
 }
 
 // admit is the queue cap, the window's last rule, applied to heads as every other rule judged
 // them, and the admission list it answers. A pull request every other rule frees takes a place in
 // the queue, and the queue has as many places as its cap leaves beside its entries, every entry
 // counted: one a client put in against a held verdict, and one GitHub names no pull request for,
-// too. A pull request that shares its head with a queued one takes a place first: that head's
-// check stays successful while the queued one stays, so the cap cannot hold it. With a place for
-// each, every one is freed and no rank is compared. With fewer, a head whose effective rank holds
-// a rank not read is Not judged, naming it, and takes no place, since a rank not read is above
-// none and below none; the other heads take places in the order capOrder gives them, the heads
-// with a ready pull request first and then the others, each a place for each pull request it
-// frees, until one finds too few: it and every head after it wait for the cap. A pull request that
-// is not ready so takes no place a ready one needs, and holds no success that would let it in the
-// moment it turns ready while a ready one waits. With a cap and the queue not read, the queue's
-// length is not known, and every head is Not judged, naming the queue.
+// too. Some places are taken first, since the cap cannot hold their checks: a pull request that may
+// already be in the queue (mayBeQueued) and that the recorded queue does not name takes one and
+// keeps its verdict, and a pull request at the head of a queued one, or of one that may be queued
+// and is freed, takes one. With a place for each other pull request, every one is freed and no
+// rank is compared. With fewer, a head whose effective rank holds a rank not read is Not judged,
+// naming it, and takes no place, since a rank not read is above none and below none; the other
+// heads take places in the order capOrder gives them, ready ones first, each a place for each pull
+// request it frees, until one finds too few: it and every head after it wait for the cap. A head
+// that takes more places than the cap takes them when it is first and the queue is empty, as a
+// smaller head would find room there. A pull request that is not ready so takes no place a ready
+// one needs, and holds no success that would let it in the moment it turns ready while a ready one
+// waits. Under a cap, a layer of a stack is never freed while a layer below it (capCandidate.below)
+// is neither queued nor freed in the same pass: where that layer is freed, it was freed earlier in
+// the pass and took its own place; where it cannot be, the layer above waits for it, holds no
+// place and stops no one. With a cap and the queue not read, the queue's length is not known, and
+// every head is Not judged, naming the queue.
 func (w *window) admit(heads []headJudgement) []Admission {
 	var admissions []Admission
 	var candidates []capCandidate
+	freed := map[int]bool{}
+	taken := 0
 	for k, h := range heads {
-		if h.queued < 0 {
+		moving := -1
+		for m, i := range h.members {
+			if h.judged[m].kind == Queued || !w.mayBeQueued(i) {
+				continue
+			}
+			if !w.recorded(w.prs[i].Number) {
+				taken++
+			}
+			if h.judged[m].kind == Free {
+				freed[i] = true
+				moving = i
+				admissions = append(admissions, w.admission(i, h.head, Free, "it may already be in the merge queue: a move of it waits for a read of the queue, so it keeps its verdict"))
+			}
+		}
+		keeper, reason := -1, ""
+		switch {
+		case h.queued >= 0:
+			keeper, reason = h.members[h.queued], "in the merge queue"
+		case moving >= 0:
+			keeper, reason = moving, "which may already be in the merge queue"
+		default:
 			if c, ok := w.candidate(k, h); ok {
 				candidates = append(candidates, c)
 			}
 			continue
 		}
 		for m, i := range h.members {
-			if h.judged[m].kind != Queued {
-				admissions = append(admissions, Admission{Number: w.prs[i].Number, Head: h.head, Kind: Free,
-					Reason: fmt.Sprintf("it shares its head with #%d, in the merge queue, whose check the queue cap cannot hold", w.prs[h.members[h.queued]].Number)})
+			if h.judged[m].kind == Queued || w.mayBeQueued(i) {
+				continue
 			}
+			taken++
+			freed[i] = true
+			admissions = append(admissions, w.admission(i, h.head, Free,
+				fmt.Sprintf("it shares its head with #%d, %s, whose check the queue cap cannot hold", w.prs[keeper].Number, reason)))
 		}
 	}
-	// Here admissions holds only the pull requests a queued one's shared check frees.
-	length, limit, shared := len(w.s.Queue), w.s.QueueCap, len(admissions)
-	free := limit - length - shared
-	needed := 0
-	for _, c := range candidates {
-		needed += len(c.members)
-	}
+	length, limit := len(w.s.Queue), w.s.QueueCap
+	free := limit - length - taken
 	switch {
 	case limit == 0:
 		return w.admitAll(admissions, heads, candidates, judgement{kind: Free}, w.s.Repo+" has no queue cap")
 	case w.s.QueueUnread != "":
 		return w.admitAll(admissions, heads, candidates, judgement{kind: NotJudged, unread: []string{w.s.QueueUnread}}, "not judged: "+w.s.QueueUnread+" not read")
-	case needed <= free:
-		return w.admitAll(admissions, heads, candidates, judgement{kind: Free},
-			fmt.Sprintf("the queue holds %s and its cap is %d: a place is free for each pull request every other rule frees", entriesText(length), limit))
 	}
-	var ready, notReady, unread []capCandidate
+	blocked := w.blocked(candidates, freed)
+	needed := 0
+	for k, c := range candidates {
+		if blocked[k] < 0 {
+			needed += len(c.subjects)
+		}
+	}
+	if needed <= free {
+		reason := fmt.Sprintf("the queue holds %s and its cap is %d: a place is free for each pull request every other rule frees", entriesText(length), limit)
+		var waiting []Admission
+		for k, c := range candidates {
+			if blocked[k] < 0 {
+				admissions = w.admitted(admissions, heads[c.head], c, Free, reason)
+			} else {
+				waiting = w.wait(waiting, heads[c.head], c, CapWait{Length: length, Cap: limit, Below: w.prs[blocked[k]].Number})
+			}
+		}
+		return append(admissions, waiting...)
+	}
+	var known, unread []capCandidate
 	for _, c := range candidates {
-		switch {
-		case slices.ContainsFunc(c.sources, func(s int) bool { return !w.prs[s].Rank.Known }):
+		if slices.ContainsFunc(c.sources, func(s int) bool { return !w.prs[s].Rank.Known }) {
 			unread = append(unread, c)
-		case c.ready:
-			ready = append(ready, c)
-		default:
-			notReady = append(notReady, c)
+		} else {
+			known = append(known, c)
 		}
 	}
 	var waiting []Admission
+	stopped, first := false, true
 	above := 0
-	for _, c := range append(w.capOrder(ready), w.capOrder(notReady)...) {
-		if len(waiting) == 0 && len(c.members) <= free {
-			free -= len(c.members)
+	for _, c := range w.capOrder(known) {
+		lower := slices.IndexFunc(c.below, func(x int) bool { return !freed[x] })
+		switch {
+		case lower >= 0 && !stopped:
+			waiting = w.wait(waiting, heads[c.head], c, CapWait{Length: length, Cap: limit, Above: above, Below: w.prs[c.below[lower]].Number})
+		case !stopped && (len(c.subjects) <= free || first && free == limit):
+			free -= len(c.subjects)
+			first = false
+			for _, i := range c.subjects {
+				freed[i] = true
+			}
 			admissions = w.admitted(admissions, heads[c.head], c, Free,
 				fmt.Sprintf("the queue holds %s and its cap is %d, and a free place goes to it at its rank", entriesText(length), limit))
 			continue
+		default:
+			stopped = true
+			waiting = w.wait(waiting, heads[c.head], c, CapWait{Length: length, Cap: limit, Above: above})
 		}
-		wait := CapWait{Length: length, Cap: limit, Above: above}
-		w.judgeFree(heads[c.head], judgement{kind: WaitsForCap, wait: wait})
-		waiting = w.admitted(waiting, heads[c.head], c, WaitsForCap, "waits for the queue cap: "+capWaitText(wait))
-		above += len(c.members)
+		above += len(c.subjects)
 	}
 	admissions = append(admissions, waiting...)
 	for _, c := range unread {
@@ -179,6 +247,42 @@ func (w *window) admit(heads []headJudgement) []Admission {
 		admissions = w.admitted(admissions, heads[c.head], c, NotJudged, "not ranked: "+strings.Join(f, "; ")+" not read")
 	}
 	return admissions
+}
+
+// blocked is, for each candidate, the place of a layer below it that can be neither queued nor
+// freed in this pass, or -1: a layer freed already (freed), or one of a candidate not itself
+// blocked, is no block. A block passes up a stack, so the answer is a fixed point.
+func (w *window) blocked(candidates []capCandidate, freed map[int]bool) []int {
+	blocked := make([]int, len(candidates))
+	for k := range blocked {
+		blocked[k] = -1
+	}
+	settled := func(x int) bool {
+		for j, o := range candidates {
+			if blocked[j] < 0 && slices.Contains(o.subjects, x) {
+				return true
+			}
+		}
+		return freed[x]
+	}
+	for changed := true; changed; {
+		changed = false
+		for k, c := range candidates {
+			if blocked[k] < 0 {
+				if x := slices.IndexFunc(c.below, func(x int) bool { return !settled(x) }); x >= 0 {
+					blocked[k], changed = c.below[x], true
+				}
+			}
+		}
+	}
+	return blocked
+}
+
+// wait judges candidate c's head as waiting for the cap on wait, and adds its pull requests to
+// admissions with the reason their line gives.
+func (w *window) wait(admissions []Admission, h headJudgement, c capCandidate, wait CapWait) []Admission {
+	w.judgeFree(h, judgement{kind: WaitsForCap, wait: wait})
+	return w.admitted(admissions, h, c, WaitsForCap, "waits for the queue cap: "+capWaitText(wait))
 }
 
 // admitAll judges every candidate's head as j, where j is not Free, and adds each candidate's
@@ -195,10 +299,16 @@ func (w *window) admitAll(admissions []Admission, heads []headJudgement, candida
 
 // admitted is admissions with candidate c's pull requests, at head h, added as kind, for reason.
 func (w *window) admitted(admissions []Admission, h headJudgement, c capCandidate, kind VerdictKind, reason string) []Admission {
-	for _, m := range c.members {
-		admissions = append(admissions, Admission{Number: w.prs[h.members[m]].Number, Head: h.head, Kind: kind, Reason: reason})
+	for _, i := range c.subjects {
+		admissions = append(admissions, w.admission(i, h.head, kind, reason))
 	}
 	return admissions
+}
+
+// admission is pull request i's entry of the admission list, at head, as kind, for reason.
+func (w *window) admission(i int, head string, kind VerdictKind, reason string) Admission {
+	r := w.readiness[i]
+	return Admission{Number: w.prs[i].Number, Head: head, Kind: kind, Reason: reason, Rank: w.admissionRank(i), Readiness: basisText(r), Since: r.Since}
 }
 
 // judgeFree gives every subject at head h that every other rule frees the judgement j: the head's
@@ -211,25 +321,40 @@ func (w *window) judgeFree(h headJudgement, j judgement) {
 	}
 }
 
-// capOrder is candidates in the order the cap gives them places: a candidate comes before every
-// candidate whose effective rank its own is above (ranksAbove); among those no candidate left is
-// above, the one that became ready first comes first (readyBefore). Two projects' issues at one
+// capOrder is candidates in the order the cap gives them places. A candidate comes after every
+// candidate that holds a layer below it (capCandidate.below), since a layer enters only after the
+// layers below it; among the others, ready ones come first; among those, a candidate comes before
+// every candidate whose effective rank its own is above (ranksAbove), and among those no candidate
+// is above, the one that became ready first comes first (readyBefore). Two projects' issues at one
 // priority have no order of rank, so readiness orders them.
 func (w *window) capOrder(candidates []capCandidate) []capCandidate {
 	left := slices.Clone(candidates)
 	order := make([]capCandidate, 0, len(left))
 	for len(left) > 0 {
+		var eligible []capCandidate
+		for _, c := range left {
+			if !slices.ContainsFunc(left, func(o capCandidate) bool {
+				return slices.ContainsFunc(o.subjects, func(i int) bool { return slices.Contains(c.below, i) })
+			}) {
+				eligible = append(eligible, c)
+			}
+		}
+		if len(eligible) == 0 {
+			// Base branches cannot run in a circle, so this is never reached; never stall on it.
+			eligible = left
+		}
+		ready := slices.ContainsFunc(eligible, func(c capCandidate) bool { return c.ready })
 		next := -1
-		for k, c := range left {
-			if slices.ContainsFunc(left, func(o capCandidate) bool { return w.ranksAbove(o.sources, c.sources) }) {
+		for k, c := range eligible {
+			if c.ready != ready || slices.ContainsFunc(eligible, func(o capCandidate) bool { return o.ready == ready && w.ranksAbove(o.sources, c.sources) }) {
 				continue
 			}
-			if next < 0 || readyBefore(c, left[next]) {
+			if next < 0 || readyBefore(c, eligible[next]) {
 				next = k
 			}
 		}
-		order = append(order, left[next])
-		left = slices.Delete(left, next, next+1)
+		order = append(order, eligible[next])
+		left = slices.DeleteFunc(left, func(c capCandidate) bool { return c.head == eligible[next].head })
 	}
 	return order
 }

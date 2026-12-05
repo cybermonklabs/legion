@@ -58,9 +58,11 @@ func TestMergeWindowTailRefusesBadArguments(t *testing.T) {
 
 // `envoy-dispatch merge-window-tail` prints the one tail removal of a repository's queue from the
 // database: when the queue and GitHub were read and when it read them, the queue's length and its
-// cap, the entries GitHub builds a merge group for, front first, and each entry to take out, tail
-// first, by its place, its pull request and its state. It writes nothing. A repository with no cap
-// lists nothing, and exits 1 saying why, as does a queue whose entries' states were not recorded.
+// cap, the entries GitHub builds a merge group for, front first, each entry to take out, tail
+// first, by its place, its pull request and its state, and how to dequeue them: each read again
+// first, and the removal stopped at the first that is no longer QUEUED behind every entry being
+// built. It writes nothing. A repository with no cap lists nothing, and exits 1 saying why, as do a
+// queue whose entries' states were not recorded and a queue not read.
 func TestMergeWindowTailPrintsThePlanFromTheDatabase(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -86,6 +88,7 @@ func TestMergeWindowTailPrintsThePlanFromTheDatabase(t *testing.T) {
 		"the queue holds 4 entries and its cap is 3",
 		"merge groups being built, front first:\n  place 1: #7 at head-7 (AWAITING_CHECKS), merge group group-7\n",
 		"remove, tail first:\n  place 4: #9 at head-9 (QUEUED), put in against a held verdict\n  place 3: an entry GitHub names no pull request for (QUEUED)\n  place 2: #8 at head-8 (QUEUED)\n",
+		"before each dequeue, read that entry again: dequeue it only while it is still QUEUED and behind every entry being built; else stop, and run merge-window-tail again",
 	} {
 		if !strings.Contains(stdout, want) {
 			t.Errorf("merge-window-tail acme/widgets printed\n%s\nwhich lacks %q", stdout, want)
@@ -108,5 +111,18 @@ func TestMergeWindowTailPrintsThePlanFromTheDatabase(t *testing.T) {
 	code, stdout, stderr = runTail(env, "acme/widgets")
 	if code != 1 || !strings.Contains(stdout, "lists nothing: the state of the merge queue entry at place 1 was not recorded") {
 		t.Fatalf("merge-window-tail with no state recorded: exit %d, stdout %q, stderr %q; want exit 1 listing nothing, saying why", code, stdout, stderr)
+	}
+
+	if _, err := database.Pool.Exec(t.Context(), `update merge_window_queues set entries = '[{"number": 7, "head": "head-7", "position": 1, "state": "QUEUED"}]' where repo = 'acme/widgets'`); err != nil {
+		t.Fatal(err)
+	}
+	if code, stdout, stderr = runTail(env, "acme/widgets"); code != 0 || !strings.Contains(stdout, "the queue holds 1 entry and its cap is 3\n") {
+		t.Fatalf("merge-window-tail with one entry: exit %d, stdout %q, stderr %q; want it to say 1 entry", code, stdout, stderr)
+	}
+	if _, err := database.Pool.Exec(t.Context(), `delete from merge_window_queues where repo = 'acme/widgets'`); err != nil {
+		t.Fatal(err)
+	}
+	if code, stdout, stderr = runTail(env, "acme/widgets"); code != 1 || !strings.Contains(stdout, "lists nothing: the merge queue of acme/widgets not read") {
+		t.Fatalf("merge-window-tail with the queue not read: exit %d, stdout %q, stderr %q; want exit 1 saying the queue was not read", code, stdout, stderr)
 	}
 }

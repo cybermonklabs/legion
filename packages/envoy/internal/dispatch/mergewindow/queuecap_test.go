@@ -1,6 +1,7 @@
 package mergewindow_test
 
 import (
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -61,6 +62,37 @@ func requireLine(t *testing.T, verdicts []mergewindow.HeadVerdict, n int, says .
 	}
 }
 
+// capTitle is the title of a head whose first waiting pull request is #n under a cap of limit: it
+// names nothing that moves as the queue does.
+func capTitle(n, limit int) string {
+	return fmt.Sprintf("Waiting for the queue cap: #%d waits for a place in a queue capped at %d", n, limit)
+}
+
+// capWaitWords is what a line of a pull request that waits for the queue cap says it waits on.
+func capWaitWords(length, limit, above int) string {
+	entries := fmt.Sprintf("%d entries", length)
+	if length == 1 {
+		entries = "1 entry"
+	}
+	waiting := fmt.Sprintf("%d pull requests wait", above)
+	switch above {
+	case 0:
+		waiting = "no pull request waits"
+	case 1:
+		waiting = "1 pull request waits"
+	}
+	return fmt.Sprintf("the queue holds %s and its cap is %d, and %s above it", entries, limit, waiting)
+}
+
+// requireWait fails the test unless #n waits for the queue cap at a head it is the first of:
+// its title names the wait, #n and the cap, and its line the queue's length, the cap and how many
+// pull requests wait above it.
+func requireWait(t *testing.T, verdicts []mergewindow.HeadVerdict, n, length, limit, above int) {
+	t.Helper()
+	requireKind(t, verdicts, n, mergewindow.WaitsForCap, capTitle(n, limit))
+	requireLine(t, verdicts, n, "waits for the queue cap: "+capWaitWords(length, limit, above))
+}
+
 // With a cap of 3 and two entries in the queue, one place is free: of three ready pull requests
 // every other rule frees, the highest-ranked gets a success, and the other two wait, each naming
 // the wait, the queue's length, the cap and how many pull requests wait above it. The two in the
@@ -70,10 +102,8 @@ func TestQueueCapFreesTheHighestRankedReadyPullRequestForEachFreePlace(t *testin
 	prs := append(queuedPulls(1, 2), pull(10, issueRank(2, "ACME", "M")), pull(11, issueRank(1, "ACME", "M")), pull(12, issueRank(3, "ACME", "M")))
 	v := evaluate(capped(3, inQueue(1, 2), prs...)).Heads
 	requireKind(t, v, 11, mergewindow.Free, freeTitle(11))
-	requireKind(t, v, 10, mergewindow.WaitsForCap, "Waiting for the queue cap: the queue holds 2 entries, its cap is 3, and no pull request waits above #10")
-	requireKind(t, v, 12, mergewindow.WaitsForCap, "Waiting for the queue cap: the queue holds 2 entries, its cap is 3, and 1 pull request waits above #12")
-	requireLine(t, v, 10, "waits for the queue cap", "the queue holds 2 entries", "its cap is 3", "no pull request waits above it")
-	requireLine(t, v, 12, "waits for the queue cap", "the queue holds 2 entries", "its cap is 3", "1 pull request waits above it")
+	requireWait(t, v, 10, 2, 3, 0)
+	requireWait(t, v, 12, 2, 3, 1)
 	requireKind(t, v, 1, mergewindow.Queued, queuedTitle(1))
 	requireKind(t, v, 2, mergewindow.Queued, queuedTitle(2))
 }
@@ -83,7 +113,7 @@ func TestQueueCapFreesNoReadyPullRequestWhileTheQueueIsAtItsCap(t *testing.T) {
 	t.Parallel()
 	prs := append(queuedPulls(1, 2, 3), pull(10, issueRank(0, "ACME", "A")))
 	v := evaluate(capped(3, inQueue(1, 2, 3), prs...)).Heads
-	requireKind(t, v, 10, mergewindow.WaitsForCap, "Waiting for the queue cap: the queue holds 3 entries, its cap is 3, and no pull request waits above #10")
+	requireWait(t, v, 10, 3, 3, 0)
 	_, wait := verdictOf(t, v, 10)
 	if wait.Wait != (mergewindow.CapWait{Length: 3, Cap: 3}) {
 		t.Fatalf("#10 waits on %+v, want the queue's 3 entries at a cap of 3 with none above it", wait.Wait)
@@ -96,19 +126,19 @@ func TestQueueCapFreesTheNextByRankWhenAnEntryLeaves(t *testing.T) {
 	t.Parallel()
 	waiting := []mergewindow.PullRequest{pull(10, issueRank(2, "ACME", "M")), pull(11, issueRank(1, "ACME", "M")), pull(12, issueRank(3, "ACME", "M"))}
 	full := evaluate(capped(3, inQueue(1, 2, 3), append(queuedPulls(1, 2, 3), waiting...)...)).Heads
-	requireKind(t, full, 11, mergewindow.WaitsForCap, "Waiting for the queue cap: the queue holds 3 entries, its cap is 3, and no pull request waits above #11")
-	requireKind(t, full, 10, mergewindow.WaitsForCap, "Waiting for the queue cap: the queue holds 3 entries, its cap is 3, and 1 pull request waits above #10")
-	requireKind(t, full, 12, mergewindow.WaitsForCap, "Waiting for the queue cap: the queue holds 3 entries, its cap is 3, and 2 pull requests wait above #12")
+	requireWait(t, full, 11, 3, 3, 0)
+	requireWait(t, full, 10, 3, 3, 1)
+	requireWait(t, full, 12, 3, 3, 2)
 
 	oneLeft := evaluate(capped(3, inQueue(1, 2), append(queuedPulls(1, 2), waiting...)...)).Heads
 	requireKind(t, oneLeft, 11, mergewindow.Free, freeTitle(11))
-	requireKind(t, oneLeft, 10, mergewindow.WaitsForCap, "Waiting for the queue cap: the queue holds 2 entries, its cap is 3, and no pull request waits above #10")
-	requireKind(t, oneLeft, 12, mergewindow.WaitsForCap, "Waiting for the queue cap: the queue holds 2 entries, its cap is 3, and 1 pull request waits above #12")
+	requireWait(t, oneLeft, 10, 2, 3, 0)
+	requireWait(t, oneLeft, 12, 2, 3, 1)
 
 	twoLeft := evaluate(capped(3, inQueue(1), append(queuedPulls(1), waiting...)...)).Heads
 	requireKind(t, twoLeft, 11, mergewindow.Free, freeTitle(11))
 	requireKind(t, twoLeft, 10, mergewindow.Free, freeTitle(10))
-	requireKind(t, twoLeft, 12, mergewindow.WaitsForCap, "Waiting for the queue cap: the queue holds 1 entry, its cap is 3, and no pull request waits above #12")
+	requireWait(t, twoLeft, 12, 1, 3, 0)
 }
 
 // A pull request already in the queue keeps its success, even when the queue holds more than its
@@ -120,7 +150,7 @@ func TestQueueCapKeepsTheSuccessOfAPullRequestInTheQueue(t *testing.T) {
 	for n := 1; n <= 5; n++ {
 		requireKind(t, v, n, mergewindow.Queued, queuedTitle(n))
 	}
-	requireKind(t, v, 10, mergewindow.WaitsForCap, "Waiting for the queue cap: the queue holds 5 entries, its cap is 3, and no pull request waits above #10")
+	requireWait(t, v, 10, 5, 3, 0)
 }
 
 // The cap frees by delivery rank, never by arrival: a lower-ranked pull request that became
@@ -131,7 +161,7 @@ func TestQueueCapRanksByDeliveryRankNotByArrival(t *testing.T) {
 	prs := append(queuedPulls(1, 2), pull(20, issueRank(3, "ACME", "M"), approvedAt(early)), pull(21, issueRank(1, "ACME", "M"), approvedAt(late)))
 	v := evaluate(capped(3, inQueue(1, 2), prs...)).Heads
 	requireKind(t, v, 21, mergewindow.Free, freeTitle(21))
-	requireKind(t, v, 20, mergewindow.WaitsForCap, "Waiting for the queue cap: the queue holds 2 entries, its cap is 3, and no pull request waits above #20")
+	requireWait(t, v, 20, 2, 3, 0)
 }
 
 // At equal rank, the pull request that became ready first, by the time of the approval that
@@ -167,11 +197,11 @@ func TestQueueCapCountsAnEntryPutInAgainstAHeldVerdict(t *testing.T) {
 	entries[2].AgainstHeld = true
 	prs := append(queuedPulls(1, 2, 3), pull(10, issueRank(0, "ACME", "A")))
 	v := evaluate(capped(3, entries, prs...)).Heads
-	requireKind(t, v, 10, mergewindow.WaitsForCap, "Waiting for the queue cap: the queue holds 3 entries, its cap is 3, and no pull request waits above #10")
+	requireWait(t, v, 10, 3, 3, 0)
 
 	unnamed := append(inQueue(1, 2), mergewindow.QueueEntry{Head: "h99"})
 	v = evaluate(capped(3, unnamed, append(queuedPulls(1, 2), pull(10, issueRank(0, "ACME", "A")))...)).Heads
-	requireKind(t, v, 10, mergewindow.WaitsForCap, "Waiting for the queue cap: the queue holds 3 entries, its cap is 3, and no pull request waits above #10")
+	requireWait(t, v, 10, 3, 3, 0)
 }
 
 // With a cap and no read of the queue recorded, the queue's length is not known, so no ready pull
@@ -187,7 +217,9 @@ func TestQueueCapNotJudgesWhileTheQueueWasNeverRead(t *testing.T) {
 // no read of it is recorded, as before the first one: an empty queue read and a queue never read
 // are not one fact. A recorded read older than the repository's last complete read, which a
 // replica of an older release can make without recording the queue, or older than
-// GitHubReadBound, is not read either.
+// GitHubReadBound, is not read either; nor is one older than a queue fact written after it, as a
+// replica of an older release writes in a refresh of the queue alone: a pull request queued by a
+// read of its queue place that the recorded queue does not hold.
 func TestQueueCapReadsTheQueueTheSnapshotRecords(t *testing.T) {
 	t.Parallel()
 	now := time.Date(2026, 12, 5, 12, 0, 0, 0, time.UTC)
@@ -215,6 +247,21 @@ func TestQueueCapReadsTheQueueTheSnapshotRecords(t *testing.T) {
 	in.ReadAt, in.QueueReadAt, in.Queue = &now, &now, nil
 	if s := mergewindow.BuildSnapshot(in, now); s.QueueUnread != "" || len(s.Queue) != 0 {
 		t.Fatalf("with an empty queue read, the snapshot's queue is %+v, unread %q; want none, read", s.Queue, s.QueueUnread)
+	}
+	queuedAt := func(numbers ...int) []mergewindow.SnapshotPullRequest {
+		var prs []mergewindow.SnapshotPullRequest
+		for _, p := range queuedPulls(numbers...) {
+			prs = append(prs, mergewindow.SnapshotPullRequest{PullRequest: p, CheckedAt: &now})
+		}
+		return prs
+	}
+	in.Queue, in.PullRequests = inQueue(1, 2), queuedAt(1, 2)
+	if s := mergewindow.BuildSnapshot(in, now); s.QueueUnread != "" {
+		t.Fatalf("with every queued pull request in the recorded queue, QueueUnread = %q", s.QueueUnread)
+	}
+	in.Queue = inQueue(1)
+	if s := mergewindow.BuildSnapshot(in, now); s.QueueUnread != "the merge queue of acme/widgets" {
+		t.Fatalf("with #2 queued by its facts and missing from the recorded queue, QueueUnread = %q", s.QueueUnread)
 	}
 }
 
@@ -254,7 +301,7 @@ func TestQueueCapAppliesAfterEveryOtherRule(t *testing.T) {
 	v := evaluate(capped(3, inQueue(1, 2), prs...), edge{headOf(50), headOf(51)}).Heads
 	requireKind(t, v, 50, mergewindow.Held, "Held by #51", 51)
 	requireKind(t, v, 51, mergewindow.Free, freeTitle(51))
-	requireKind(t, v, 52, mergewindow.WaitsForCap, "Waiting for the queue cap: the queue holds 2 entries, its cap is 3, and no pull request waits above #52")
+	requireWait(t, v, 52, 2, 3, 0)
 }
 
 // Under a cap, a pull request that is not ready but that every other rule frees takes a place
@@ -267,17 +314,17 @@ func TestQueueCapGivesAPullRequestThatIsNotReadyOnlyAPlaceNoReadyOneTakes(t *tes
 		return pull(n, issueRank(priority, "ACME", "M"), approvedEarlier)
 	}
 	full := evaluate(capped(3, inQueue(1, 2, 3), append(queuedPulls(1, 2, 3), notReady(60, 0), pull(61, issueRank(2, "ACME", "M")))...)).Heads
-	requireKind(t, full, 61, mergewindow.WaitsForCap, "Waiting for the queue cap: the queue holds 3 entries, its cap is 3, and no pull request waits above #61")
-	requireKind(t, full, 60, mergewindow.WaitsForCap, "Waiting for the queue cap: the queue holds 3 entries, its cap is 3, and 1 pull request waits above #60")
+	requireWait(t, full, 61, 3, 3, 0)
+	requireWait(t, full, 60, 3, 3, 1)
 
 	one := evaluate(capped(3, inQueue(1, 2), append(queuedPulls(1, 2), notReady(60, 0), pull(61, issueRank(2, "ACME", "M")))...)).Heads
 	requireKind(t, one, 61, mergewindow.Free, freeTitle(61))
-	requireKind(t, one, 60, mergewindow.WaitsForCap, "Waiting for the queue cap: the queue holds 2 entries, its cap is 3, and no pull request waits above #60")
+	requireWait(t, one, 60, 2, 3, 0)
 
 	two := evaluate(capped(4, inQueue(1, 2), append(queuedPulls(1, 2), notReady(60, 2), notReady(62, 1), pull(61, issueRank(3, "ACME", "M")))...)).Heads
 	requireKind(t, two, 61, mergewindow.Free, freeTitle(61))
 	requireKind(t, two, 62, mergewindow.Free, freeTitle(62))
-	requireKind(t, two, 60, mergewindow.WaitsForCap, "Waiting for the queue cap: the queue holds 2 entries, its cap is 4, and no pull request waits above #60")
+	requireWait(t, two, 60, 2, 4, 0)
 
 	room := evaluate(capped(5, inQueue(1, 2), append(queuedPulls(1, 2), notReady(60, 0), pull(61, issueRank(2, "ACME", "M")))...)).Heads
 	requireKind(t, room, 60, mergewindow.Free, freeTitle(60))
@@ -291,14 +338,14 @@ func TestQueueCapGivesASharedHeadAPlaceForEachReadyPullRequestAtIt(t *testing.T)
 	t.Parallel()
 	shared := []mergewindow.PullRequest{pull(40, issueRank(1, "ACME", "M")), pull(41, issueRank(1, "ACME", "M"), atHead(headOf(40))), pull(42, issueRank(2, "ACME", "M"))}
 	short := evaluate(capped(3, inQueue(1, 2), append(queuedPulls(1, 2), shared...)...)).Heads
-	requireKind(t, short, 40, mergewindow.WaitsForCap, "Waiting for the queue cap: the queue holds 2 entries, its cap is 3, and no pull request waits above #40")
+	requireWait(t, short, 40, 2, 3, 0)
 	requireKind(t, short, 41, mergewindow.WaitsForCap, "")
-	requireKind(t, short, 42, mergewindow.WaitsForCap, "Waiting for the queue cap: the queue holds 2 entries, its cap is 3, and 2 pull requests wait above #42")
+	requireWait(t, short, 42, 2, 3, 2)
 
 	room := evaluate(capped(4, inQueue(1, 2), append(queuedPulls(1, 2), shared...)...)).Heads
 	requireKind(t, room, 40, mergewindow.Free, freeTitle(40))
 	requireKind(t, room, 41, mergewindow.Free, "")
-	requireKind(t, room, 42, mergewindow.WaitsForCap, "Waiting for the queue cap: the queue holds 2 entries, its cap is 4, and no pull request waits above #42")
+	requireWait(t, room, 42, 2, 4, 0)
 }
 
 // A rank not read is above none and below none. While the places are fewer than the ready pull
@@ -320,8 +367,9 @@ func TestQueueCapNotJudgesARankNotReadOnlyWhilePlacesAreShort(t *testing.T) {
 }
 
 // Evaluate answers the admission list beside the verdicts: every pull request the other rules
-// free, freed ones first, in the order the cap gives places, each with its reason, and none
-// already in the queue.
+// free, freed ones first, in the order the cap gives places while places are short, each with its
+// effective rank, board rank included, its readiness, when it became ready and its reason, and
+// none already in the queue.
 func TestQueueCapAnswersTheRankedAdmissionList(t *testing.T) {
 	t.Parallel()
 	prs := append(queuedPulls(1, 2), pull(10, issueRank(2, "ACME", "M")), pull(11, issueRank(1, "ACME", "M")), pull(12, issueRank(3, "ACME", "M")))
@@ -343,7 +391,159 @@ func TestQueueCapAnswersTheRankedAdmissionList(t *testing.T) {
 			t.Fatalf("admission %d = %+v, want #%d kind %d at %s, its reason saying %q", k, got[k], w.number, w.kind, headOf(w.number), w.reason)
 		}
 	}
+	if a := got[0]; !strings.Contains(a.Rank, "P1, ACME-1, board rank M") || a.Readiness != "approved at h11" || !a.Since.IsZero() {
+		t.Fatalf("admission %+v, want its rank with its board rank, approved at h11, with no time recorded", a)
+	}
 	if slices.ContainsFunc(got, func(a mergewindow.Admission) bool { return a.Number == 1 || a.Number == 2 }) {
 		t.Fatalf("admissions %+v name a pull request already in the queue", got)
+	}
+}
+
+// A wait's title names nothing that moves as the queue does: as the queue grows and more pull
+// requests wait above it, a waiting head keeps its title, so the evaluator patches its summary
+// rather than creating a new run, which would wake its merger; the summary names the new numbers.
+func TestQueueCapKeepsAWaitsTitleAsTheQueueMoves(t *testing.T) {
+	t.Parallel()
+	waiting := []mergewindow.PullRequest{pull(10, issueRank(1, "ACME", "M")), pull(12, issueRank(3, "ACME", "M"))}
+	before := evaluate(capped(3, inQueue(1, 2, 3), append(queuedPulls(1, 2, 3), waiting...)...)).Heads
+	after := evaluate(capped(3, inQueue(1, 2, 3, 4), append(queuedPulls(1, 2, 3, 4), append(waiting, pull(11, issueRank(2, "ACME", "M")))...)...)).Heads
+	requireWait(t, before, 12, 3, 3, 1)
+	requireWait(t, after, 12, 4, 3, 2)
+	b, _ := verdictOf(t, before, 12)
+	a, _ := verdictOf(t, after, 12)
+	if b.Title != a.Title || b.Summary == a.Summary {
+		t.Fatalf("#12's head went from %q / %q to %q / %q; want one title and a new summary", b.Title, b.Summary, a.Title, a.Summary)
+	}
+}
+
+// A pull request whose queue place waits for a read, after a move of it, may already be in the
+// queue: where the recorded queue does not hold it, it takes a place first and keeps its verdict,
+// as a pull request at a queued one's head does, so a pull request ranked above it cannot take a
+// place it may hold. One the recorded queue holds is counted once.
+func TestQueueCapKeepsThePlaceOfAPullRequestOnItsWayIntoTheQueue(t *testing.T) {
+	t.Parallel()
+	moving := pull(50, issueRank(2, "ACME", "M"), func(p *mergewindow.PullRequest) { p.Unread = []string{mergewindow.UnreadQueue} })
+	e := evaluate(capped(3, inQueue(1, 2), append(queuedPulls(1, 2), moving, pull(51, issueRank(1, "ACME", "M")))...))
+	requireKind(t, e.Heads, 50, mergewindow.Free, freeTitle(50))
+	requireWait(t, e.Heads, 51, 2, 3, 0)
+	if k := slices.IndexFunc(e.Admissions, func(a mergewindow.Admission) bool { return a.Number == 50 }); k < 0 || e.Admissions[k].Kind != mergewindow.Free || !strings.Contains(e.Admissions[k].Reason, "may already be in the merge queue") {
+		t.Fatalf("admissions %+v, want #50 freed as one that may already be in the queue", e.Admissions)
+	}
+
+	recorded := evaluate(capped(3, inQueue(1, 50), append(queuedPulls(1), moving, pull(51, issueRank(1, "ACME", "M")))...)).Heads
+	requireKind(t, recorded, 50, mergewindow.Free, freeTitle(50))
+	requireKind(t, recorded, 51, mergewindow.Free, freeTitle(51))
+}
+
+// A layer of a stack enters the queue only after every layer below it, so the cap never frees an
+// upper layer while a lower layer of its landing run is neither queued nor freed in the same pass.
+// Where the lower layer cannot be freed at all, here one with no approval, the upper layer waits,
+// holds no place and stops no one: the place goes to the next pull request. A repository with no
+// cap judges the upper layer as before.
+func TestQueueCapNeverFreesAnUpperLayerWhoseLowerLayerCannotEnter(t *testing.T) {
+	t.Parallel()
+	lower := pull(30, issueRank(2, "ACME", "M"), layerOf(7, "main"), func(p *mergewindow.PullRequest) { p.Approvals = nil })
+	upper := pull(31, issueRank(1, "ACME", "M"), layerOf(7, "b30"))
+	other := pull(40, issueRank(3, "ACME", "M"))
+	for _, limit := range []int{3, 5} {
+		e := evaluate(capped(limit, inQueue(1, 2), append(queuedPulls(1, 2), lower, upper, other)...))
+		requireKind(t, e.Heads, 31, mergewindow.WaitsForCap, capTitle(31, limit))
+		requireLine(t, e.Heads, 31, "#30, a layer below it in its stack, is neither in the merge queue nor freed")
+		requireKind(t, e.Heads, 40, mergewindow.Free, freeTitle(40))
+	}
+	requireKind(t, evaluate(capped(0, inQueue(1, 2), append(queuedPulls(1, 2), lower, upper, other)...)).Heads, 31, mergewindow.Free, freeTitle(31))
+}
+
+// A stack whose bottom layer is not ready while its top is ready takes places only after every
+// ready pull request has one: the bottom cannot enter before it is ready, and the top cannot
+// enter before the bottom. The bottom then takes a place left over, and the top one more.
+func TestQueueCapPlacesAStackWhoseBottomIsNotReadyAfterEveryReadyPullRequest(t *testing.T) {
+	t.Parallel()
+	bottom := pull(30, issueRank(2, "ACME", "M"), layerOf(7, "main"), approvedEarlier)
+	top := pull(31, issueRank(2, "ACME", "M"), layerOf(7, "b30"))
+	other := pull(40, issueRank(3, "ACME", "M"))
+	prs := append(queuedPulls(1, 2), bottom, top, other)
+	one := evaluate(capped(3, inQueue(1, 2), prs...)).Heads
+	requireKind(t, one, 40, mergewindow.Free, freeTitle(40))
+	requireWait(t, one, 30, 2, 3, 0)
+	requireWait(t, one, 31, 2, 3, 1)
+	two := evaluate(capped(4, inQueue(1, 2), prs...)).Heads
+	requireKind(t, two, 40, mergewindow.Free, freeTitle(40))
+	requireKind(t, two, 30, mergewindow.Free, freeTitle(30))
+	requireWait(t, two, 31, 2, 4, 0)
+	three := evaluate(capped(5, inQueue(1, 2), prs...)).Heads
+	for _, n := range []int{30, 31, 40} {
+		requireKind(t, three, n, mergewindow.Free, freeTitle(n))
+	}
+}
+
+// A head that takes more places than the cap, here two pull requests at one head under a cap of
+// 1, is freed when it is first in the cap's order and the queue is empty, so it stops the line no
+// longer than any head that does not fit; behind a pull request that takes the one place, it
+// waits.
+func TestQueueCapFreesAHeadLargerThanTheCapFirstIntoAnEmptyQueue(t *testing.T) {
+	t.Parallel()
+	shared := []mergewindow.PullRequest{pull(40, issueRank(1, "ACME", "M")), pull(41, issueRank(1, "ACME", "M"), atHead(headOf(40))), pull(42, issueRank(2, "ACME", "M"))}
+	empty := evaluate(capped(1, nil, shared...)).Heads
+	requireKind(t, empty, 40, mergewindow.Free, freeTitle(40))
+	requireKind(t, empty, 41, mergewindow.Free, "")
+	requireWait(t, empty, 42, 0, 1, 0)
+
+	full := evaluate(capped(1, inQueue(1), append(queuedPulls(1), shared...)...)).Heads
+	requireWait(t, full, 40, 1, 1, 0)
+	requireWait(t, full, 42, 1, 1, 2)
+
+	behind := evaluate(capped(1, nil, append(shared, pull(39, issueRank(0, "ACME", "M")))...)).Heads
+	requireKind(t, behind, 39, mergewindow.Free, freeTitle(39))
+	requireWait(t, behind, 40, 0, 1, 0)
+}
+
+// A pass judges a snapshot again only when what its verdicts read changed: under a cap, the
+// queue's length and the numbers its entries name; with no cap, nothing of the queue. A change of
+// an entry's state, position, merge group or held mark alone, or of the queue of a repository with
+// no cap, leaves the fingerprint as it was.
+func TestQueueCapFingerprintHashesOnlyTheQueueFactsAVerdictReads(t *testing.T) {
+	t.Parallel()
+	for _, limit := range []int{0, 3} {
+		s := capped(limit, inQueue(1, 2), queuedPulls(1, 2)...)
+		moved := capped(limit, inQueue(1, 2), queuedPulls(1, 2)...)
+		moved.Queue[0].State, moved.Queue[0].Position, moved.Queue[0].Group, moved.Queue[1].AgainstHeld = "AWAITING_CHECKS", 1, "g1", true
+		if mergewindow.FingerprintOf("build", s) != mergewindow.FingerprintOf("build", moved) {
+			t.Fatalf("at a cap of %d, a change of an entry's state, position, group and held mark moved the fingerprint", limit)
+		}
+	}
+	longer, other := capped(3, inQueue(1, 2, 99), queuedPulls(1, 2)...), capped(3, inQueue(1, 3), queuedPulls(1, 2)...)
+	for _, changed := range []mergewindow.Snapshot{longer, other} {
+		if mergewindow.FingerprintOf("build", capped(3, inQueue(1, 2), queuedPulls(1, 2)...)) == mergewindow.FingerprintOf("build", changed) {
+			t.Fatalf("under a cap, the queue %+v kept the fingerprint of the queue of #1 and #2", changed.Queue)
+		}
+	}
+	uncapped := capped(0, inQueue(1, 2, 99), queuedPulls(1, 2)...)
+	uncapped.QueueUnread = "the merge queue of acme/widgets"
+	if mergewindow.FingerprintOf("build", capped(0, inQueue(1, 2), queuedPulls(1, 2)...)) != mergewindow.FingerprintOf("build", uncapped) {
+		t.Fatal("with no cap, a change of the queue moved the fingerprint")
+	}
+}
+
+// Each admission's line in the pass's log carries its verdict, its effective rank with its board
+// rank, its readiness, when it became ready and its reason, so the log alone shows whether a
+// higher-ranked ready pull request waited for the cap while another was freed.
+func TestQueueCapLogsEachAdmissionWithItsRankReadinessAndReason(t *testing.T) {
+	t.Parallel()
+	nine := time.Date(2026, 12, 5, 9, 0, 0, 0, time.UTC)
+	e := evaluate(capped(3, inQueue(1, 2), append(queuedPulls(1, 2), pull(10, issueRank(2, "ACME", "N")), pull(11, issueRank(1, "ACME", "M"), approvedAt(nine)))...))
+	lines := mergewindow.AdmissionLog(e.Admissions)
+	if len(lines) != 2 {
+		t.Fatalf("logged %q, want two admissions", lines)
+	}
+	for k, want := range [][]string{
+		{"#11 free", "rank P1, ACME-1, board rank M", "approved at h11", "ready since 2026-12-05T09:00:00Z", "a free place goes to it at its rank"},
+		{"#10 waits", "rank P2, ACME-1, board rank N", "approved at h10", "ready since unknown", "no pull request waits above it"},
+	} {
+		for _, said := range want {
+			if !strings.Contains(lines[k], said) {
+				t.Fatalf("logged admission %q does not say %q", lines[k], said)
+			}
+		}
 	}
 }

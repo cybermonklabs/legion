@@ -6,15 +6,20 @@ body: |-
   a pull request for the queue only while the queue holds fewer entries than the cap: the ready
   ones first, by delivery rank, then by the earliest approval, and a pull request that is not ready
   only with a place no ready one takes. Every entry counts, one put in against a held verdict
-  included. A pull request that waits gets the failure `Waiting for the queue cap:`, which names the
-  queue's length, the cap and how many pull requests wait above it. A repository with no entry is
-  judged as before. The reconcile now records each queue read whole, each entry with its place and
-  its state (migration `20261205141619_merge_window_queues`), and a record older than the last
-  complete read or than 15 minutes is not read. Each evaluator pass logs the queue's length, its
-  cap, the entries put in against a held verdict and the admission list. The read-only
-  `envoy-dispatch merge-window-tail <owner/name>` prints the one removal of a queue's tail when a
-  cap first applies: every entry behind the hindmost one GitHub builds a merge group for (any state
-  but `QUEUED`), tail first, with its place and its state.
+  included, and so does a pull request whose queue place waits for a read after a move. A layer of
+  a stack is freed only with every layer below it queued or freed, the lower layer first. A
+  pull request that waits gets the failure `Waiting for the queue cap: #<n> waits for a place in a
+  queue capped at <cap>`; its summary names the queue's length, the cap and how many pull requests
+  wait above it, and the window patches those numbers in place, so a queue movement wakes no
+  merger. A repository with no entry is judged as before. The reconcile now records each queue
+  read whole, each entry with its place and its state (migration
+  `20261205141619_merge_window_queues`), and a record older than the last complete read, than 15
+  minutes, or than a queue fact read after it is not read. Each evaluator pass logs the queue's
+  length, its cap, the entries put in against a held verdict and the admission list, each entry
+  with its rank, readiness and reason. The read-only `envoy-dispatch merge-window-tail
+  <owner/name>` prints the one removal of a queue's tail when a cap first applies: every entry
+  behind the hindmost one GitHub builds a merge group for (any state but `QUEUED`), tail first,
+  with its place and its state, and how to dequeue them.
 time: 2026-12-05T14:29:31Z
 custom:
     Issue: merge-window-queue-cap

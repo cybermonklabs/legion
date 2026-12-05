@@ -20,29 +20,19 @@ var windowIssuesQuery = `
 	` + refs.IssuePriorityJoin + `
 	where i.key = any($1)`
 
-// LoadWindowSnapshot maps the facts read by ReadWindow into the verdict engine's types. The
-// issue key, its checked time, whether a link's read of it is owed and the selected in-repository
-// stack layer come from that read; this adapter neither rereads a head's issue link nor chooses a
-// different stack branch. A queue stay comes from the same row as the pull request's queue facts,
-// and the merge queue from the last read of it recorded.
+// LoadWindowSnapshot maps the facts read by ReadWindow into the verdict engine's types
+// (WindowSnapshotInput), with the rank of each issue the pull requests name.
 func LoadWindowSnapshot(ctx context.Context, q refs.Queryer, repo string, now time.Time) (mergewindow.Snapshot, error) {
 	read, err := ReadWindow(ctx, q, repo)
 	if err != nil {
 		return mergewindow.Snapshot{}, err
 	}
-	in := mergewindow.SnapshotInput{Repo: repo, MergeGroups: read.MergeGroups, Queue: read.Queue, QueueReadAt: read.QueueReadAt, Issues: map[string]mergewindow.IssueFacts{}}
-	if r := read.Repository; r != nil {
-		in.ReadAt, in.DefaultBranch, in.BaseSHA, in.RequiredChecks = &r.ReadAt, r.DefaultBranch, r.BaseSHA, r.RequiredChecks
-	}
+	in := WindowSnapshotInput(read, repo)
 	var keys []string
-	for _, p := range read.PullRequests {
-		pr := mergewindow.SnapshotPullRequest{PullRequest: windowPullRequest(p), CheckedAt: p.Head.CheckedAt, LinkReadOwed: p.LinkReadOwed}
-		pr.QueueStay = read.Repository != nil && p.Facts != nil && p.Facts.queueStay
-		if p.Head.IssueKey != nil {
-			pr.IssueKey = *p.Head.IssueKey
-			keys = append(keys, pr.IssueKey)
+	for _, p := range in.PullRequests {
+		if p.IssueKey != "" {
+			keys = append(keys, p.IssueKey)
 		}
-		in.PullRequests = append(in.PullRequests, pr)
 	}
 	if len(keys) == 0 {
 		return mergewindow.BuildSnapshot(in, now), nil
@@ -62,6 +52,28 @@ func LoadWindowSnapshot(ctx context.Context, q refs.Queryer, repo string, now ti
 		return mergewindow.Snapshot{}, err
 	}
 	return mergewindow.BuildSnapshot(in, now), nil
+}
+
+// WindowSnapshotInput is read, ReadWindow's answer for repo, as the snapshot's rules take it,
+// with no issue ranked yet (SnapshotInput.Issues empty). The issue key, its checked time, whether a
+// link's read of it is owed and the selected in-repository stack layer come from that read; this
+// adapter neither rereads a head's issue link nor chooses a different stack branch. A queue stay
+// comes from the same row as the pull request's queue facts, and the merge queue from the last
+// read of it recorded.
+func WindowSnapshotInput(read WindowRead, repo string) mergewindow.SnapshotInput {
+	in := mergewindow.SnapshotInput{Repo: repo, MergeGroups: read.MergeGroups, Queue: read.Queue, QueueReadAt: read.QueueReadAt, Issues: map[string]mergewindow.IssueFacts{}}
+	if r := read.Repository; r != nil {
+		in.ReadAt, in.DefaultBranch, in.BaseSHA, in.RequiredChecks = &r.ReadAt, r.DefaultBranch, r.BaseSHA, r.RequiredChecks
+	}
+	for _, p := range read.PullRequests {
+		pr := mergewindow.SnapshotPullRequest{PullRequest: windowPullRequest(p), CheckedAt: p.Head.CheckedAt, LinkReadOwed: p.LinkReadOwed}
+		pr.QueueStay = read.Repository != nil && p.Facts != nil && p.Facts.queueStay
+		if p.Head.IssueKey != nil {
+			pr.IssueKey = *p.Head.IssueKey
+		}
+		in.PullRequests = append(in.PullRequests, pr)
+	}
+	return in
 }
 
 // windowPullRequest is one pull request ReadWindow read, as the window judges it: its standing

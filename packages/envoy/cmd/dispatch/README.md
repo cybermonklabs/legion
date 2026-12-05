@@ -850,7 +850,8 @@ Six tables hold the facts, beside `pull_request_heads`, which stays the record o
 `merge_window_repositories` holds the default branch, its head, its required check names, and the time of the last complete read.
 `merge_window_merge_groups` holds each merge group until it is destroyed and the webhook replay period has passed.
 `merge_window_queues` holds each repository's merge queue as the last read of it found it, front first: each entry's pull request and head, its place and its state as GitHub numbers and names them, its head commit where GitHub builds it a merge group, and whether a client put it in against a held verdict, the check the window posted at that head a failure when a read first found the entry there.
-Statements that change rows of the first five notify the evaluator on `dispatch_merge_window`; `merge_window_queues`, which each queue read writes whole, notifies nobody, and a change of the queue the verdicts read notifies through the rows the same read writes in the others.
+Statements that change rows of the first five notify the evaluator on `dispatch_merge_window`; `merge_window_queues`, which each queue read writes whole, notifies nobody.
+A queue read that changes which pull requests are queued notifies through the rows it writes in the others, but a write of the queue record alone, such as the first record after a deploy, or one that makes a stale record fresh again, wakes no evaluator: its effect waits for the next timed pass, at most `PassInterval` later.
 An older pull request event does not replace head, draft, fork or stack observations.
 A queue move, and a push to a pull request queued or waiting for a queue read, requests a new queue read without asserting membership; a queue read writes only the rows whose queue place it changes.
 An approval counts only once a writers-only read of GitHub returns it (`latestOpinionatedReviews(writersOnly: true)`), since GitHub counts no approval from an account that cannot write to the repository, and a public repository takes an approving review from any account.
@@ -975,13 +976,17 @@ Members of a valid stack do not hold one another.
 
 A repository with a queue cap gets one more rule, after every other one.
 A pull request that every other rule frees takes a place in the merge queue, and the queue has as many places as its cap leaves beside the entries its last read found: every entry counts, one a client put in against a held verdict and one GitHub names no pull request for included.
-With a place for each such pull request, each is freed and no rank is compared.
+Some places are taken first, since the cap cannot hold their checks: a pull request whose queue place waits for a read after a move of it may already be in the queue, so it keeps its verdict and, where the recorded queue does not name it, takes a place; and a pull request at the head of a queued one, or of a freed one that may already be queued, takes a place.
+With a place for each other pull request, each is freed and no rank is compared.
 With fewer, the ready pull requests take places first, the highest effective delivery rank first; at equal rank, the one whose standing approval that makes it ready was given first, then the lower number, and a pull request whose approval time no record holds after one whose time is held.
 A pull request that is not ready takes a place only after every ready one has one, by rank, then number, so it holds no success that would let it in the moment it turns ready while a ready one waits.
 Places go in that order until one does not fit: it waits, and so does every pull request after it.
-A head the window judges for several pull requests takes a place for each, since its one check frees them all, and a pull request at the head of a queued one takes a place first, since the cap cannot hold that check.
+A head that needs more places than the cap takes them when it is first in that order and the queue is empty.
+A head the window judges for several pull requests takes a place for each, since its one check frees them all.
+A layer of a stack enters the queue only after every layer below it, and GitHub queues a layer with the layers below it, so under a cap a layer is freed only where each layer below it in its landing run is queued or freed in the same pass: a lower layer takes its place before any layer above it, and a stack whose bottom is not ready while its top is takes places only after every ready pull request.
+Where a lower layer cannot be freed at all, one with no approval for instance, the layer above waits for it, holds no place and stops no one, and its summary names that layer.
 While places are short, a pull request whose effective rank holds a rank not read is Not judged, naming it, and takes no place.
-The recorded queue is not read (`the merge queue of <repo>`) where no read of it is recorded, where its read is older than the repository's last complete read (a replica of an older release completes reads that record no queue), or where it is older than 15 minutes: with a cap, every pull request the cap would judge is then Not judged.
+The recorded queue is not read (`the merge queue of <repo>`) where no read of it is recorded, where its read is older than the repository's last complete read (a replica of an older release completes reads that record no queue), where it is older than 15 minutes, or where a pull request read as queued is missing from it (a replica of an older release refreshes the queue alone without recording it): with a cap, every pull request the cap would judge is then Not judged.
 A pull request already in the queue keeps its success.
 Every verdict is `completed`:
 
@@ -993,13 +998,15 @@ Every verdict is `completed`:
 | Merge group | success | `Merge group: the queued pull requests land` |
 | Held | failure | `Held by #<q>[, #<q2>...]` |
 | Not judged | failure | `Not judged: <the first fact not read>` |
-| Waiting for the queue cap | failure | `Waiting for the queue cap: the queue holds <length> entries, its cap is <cap>, and <m> pull requests wait above #<n>` |
+| Waiting for the queue cap | failure | `Waiting for the queue cap: #<n> waits for a place in a queue capped at <cap>` |
 
 A fact not read is an issue link no read decided (`the Dispatch issue of #<n>`, never treated as no issue), a holder's readiness (`the state of #<q>`), a stack (`the stack of #<n>`), an approval carry (`the approval carry of #<n>`), a conflict the worker did not answer (`the conflict of #<x> with #<q>`), a merge queue not read (`the merge queue of <repo>`), or GitHub itself, and none of them justifies a new success.
 A stale stack says `the stack of #<n>, not up to date`.
 The summary has a line per pull request at the head, with its rank and its readiness (`approved at <sha7>` or `queued`), and a held line names each holder, its rank, its readiness and the files git names; it holds 60,000 bytes at most.
+A line of a pull request that waits for the queue cap names the queue's length, the cap, how many pull requests, ready or not, wait above it, and a layer below it that is neither queued nor freed, where one is.
 
 A head whose conclusion or title changes gets a new run, and one whose summary alone changes has its run patched, so the CI settlement that wakes a Legion merger comes only when the verdict does.
+The title of a wait for the queue cap names no number that moves as the queue does, so a new queue length or count above is a patch of the summary; those patches post after every create of the pass, successes included, on the budget the creates leave.
 A temporary patch failure retains the run; only an answer that the run is gone permits its replacement.
 `merge_window_verdicts` keeps the run each head was last given, written only once GitHub has answered; a row of a head the window no longer judges goes after seven days.
 Create and patch attempts share limits of 60 per rolling minute and 400 per rolling hour across every repository and replica on one App installation.
@@ -1007,7 +1014,7 @@ Reservations are atomic in Postgres; refused requests count, but requests held l
 Failures post first, and deferred writes wait until both limits allow them.
 Each pass of the evaluator logs one line for each repository it may call GitHub for (`dispatch: merge window pass`), and its `requests` field counts that repository's GitHub requests as the reconcile pass counts its own (above): by method and endpoint template, configured repository, App installation ID, and HTTP status.
 It counts the token mints, the App identity read, the check-run reads and the check-run writes, including a write GitHub refused.
-It also carries the queue's length (`queue_entries`), its cap (`queue_cap`, 0 for none), how many of its entries clients put in against a held verdict (`queue_entries_against_held`), and the admission list the pass judged (`admissions`): each pull request every other rule frees, in the order the cap gives places, freed first, as `#<n> free`, `#<n> waits` or `#<n> not judged`.
+It also carries the queue's length (`queue_entries`), its cap (`queue_cap`, 0 for none), how many of its entries clients put in against a held verdict (`queue_entries_against_held`), and the admission list the pass judged (`admissions`): each pull request every other rule frees, freed first, in the order the cap gives places while places are short and in the order of the heads otherwise, as `#<n> free`, `#<n> waits` or `#<n> not judged`, then its effective rank with each board rank, its readiness, when it became ready (`ready since <time>` or `unknown`) and why.
 A pass whose check-token mint fails logs the line too, with every other count zero and the requests the mint made.
 An App without Checks write is tried again every minute, so these lines show what those tries cost.
 The evaluator asks for a token restricted to the configured repository and Checks write.
@@ -1023,12 +1030,14 @@ In this shadow mode, a Legion merger still waits before adding a pull request to
 
 ### The one removal of a queue's tail
 
-When a cap first applies to a repository whose queue holds more than the cap, the entries behind every merge group GitHub is building leave the queue once, from the tail, and wait outside it by rank; after that removal, a queued entry lands.
-`envoy-dispatch merge-window-tail <owner/name>` prints that removal for one repository of `DISPATCH_MERGE_WINDOW_REPOS`, at its cap in `DISPATCH_MERGE_WINDOW_QUEUE_CAPS`, from the window's facts in the database `DATABASE_URL` names, read in one read-only transaction: when the queue and GitHub were last read and when the plan was made, the queue's length and its cap, the entries GitHub builds a merge group for, front first, and each entry to take out, tail first, each by its place, its pull request, its state and its head commit (`mergewindow.TailRemovals`).
+When a cap first applies to a repository, the entries behind every merge group GitHub is building leave the queue once, from the tail, and wait outside it by rank; after that removal, a queued entry lands.
+`envoy-dispatch merge-window-tail <owner/name>` prints that removal for one repository of `DISPATCH_MERGE_WINDOW_REPOS`, at its cap in `DISPATCH_MERGE_WINDOW_QUEUE_CAPS`, from one read of the window's facts in the database `DATABASE_URL` names, in one read-only transaction: when the queue and GitHub were last read and when the plan was made, the queue's length and its cap, the entries GitHub builds a merge group for, front first, and each entry to take out, tail first, each by its place, its pull request, its state and its head commit (`mergewindow.TailRemovals`).
 An entry is being built in each of GitHub's states but `QUEUED`: `AWAITING_CHECKS`, `MERGEABLE`, `LOCKED`, `UNMERGEABLE` (taken as built, the safe side) and a state the window does not know; the queue read records each entry's state and place (`MergeQueueEntry.state` and `position`).
 It lists every entry behind the hindmost one being built, and every entry where none is; none at or ahead of a building one.
-It writes nothing and dequeues nothing: a role runs it once per repository after the deploy that brings the cap, and dequeues exactly the entries it lists, tail first, with a Legion App that may dequeue, reading the queue again before each dequeue.
-It exits 0 when it lists, an empty list included; 1, printing why, when it lists nothing (a repository with no cap, GitHub not read within 15 minutes, the queue not read, or an entry whose state was not recorded), when a setting it reads is refused, or when the database cannot be read; and 2 on a usage error: no repository, more than one, or one the window does not serve.
+It writes nothing and dequeues nothing: a role runs it once per repository after the deploy that brings the cap, and dequeues the entries it lists, tail first, with a Legion App that may dequeue.
+GitHub starts building entries while the removal runs, so before each dequeue the role reads that entry again, and dequeues it only while it is still `QUEUED` and behind every entry that is not; otherwise it stops and runs `merge-window-tail` again for a new plan.
+The command prints that line under its list.
+It exits 0 when it lists, an empty list included; 1, printing why, when it lists nothing (a repository with no cap, GitHub not read within 15 minutes, the queue not read, an entry whose state was not recorded, or a recorded order that is not GitHub's positions), when a setting it reads is refused, or when the database cannot be read; and 2 on a usage error: no repository, more than one, or one the window does not serve.
 
 ## CI reconcile
 

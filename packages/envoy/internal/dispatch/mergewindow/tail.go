@@ -28,9 +28,10 @@ const queuedState = "QUEUED"
 // since the queue read records every entry's as an open merge group. The plan lists none at or
 // ahead of an entry being built, and every entry where none is. The entries that leave then wait
 // outside the queue by rank, as the cap judges every pull request. It lists nothing for a
-// repository with no cap, nothing while the snapshot's GitHub facts or its queue are not read, and
-// nothing while an entry's state is not recorded, and says why. It reads only s, and removes
-// nothing: a role dequeues the entries it lists.
+// repository with no cap, nothing while the snapshot's GitHub facts or its queue are not read,
+// nothing while an entry's state is not recorded, and nothing where an entry's place in the
+// recorded order is not the position GitHub gave it, as a read torn across pages would leave it,
+// and says why. It reads only s, and removes nothing: a role dequeues the entries it lists.
 func TailRemovals(s Snapshot) TailPlan {
 	switch {
 	case s.QueueCap == 0:
@@ -38,16 +39,17 @@ func TailRemovals(s Snapshot) TailPlan {
 	case s.Unread != "":
 		return TailPlan{Refused: s.Unread}
 	case s.QueueUnread != "":
-		return TailPlan{Refused: s.QueueUnread}
+		return TailPlan{Refused: s.QueueUnread + " not read"}
 	}
 	var plan TailPlan
 	hindmost := -1
 	for k, entry := range s.Queue {
-		switch entry.State {
-		case "":
+		switch {
+		case entry.State == "":
 			return TailPlan{Refused: fmt.Sprintf("the state of the merge queue entry at place %d was not recorded", k+1)}
-		case queuedState:
-		default:
+		case entry.Position != k+1:
+			return TailPlan{Refused: fmt.Sprintf("the recorded order and GitHub's positions disagree: the entry at place %d is at position %d", k+1, entry.Position)}
+		case entry.State != queuedState:
 			plan.Building = append(plan.Building, QueuePlace{Place: k + 1, QueueEntry: entry})
 			hindmost = k
 		}

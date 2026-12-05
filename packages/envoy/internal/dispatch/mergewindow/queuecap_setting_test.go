@@ -1,18 +1,21 @@
 package mergewindow_test
 
 import (
+	"context"
 	"maps"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 )
 
 // The cap is a setting: a change of DISPATCH_MERGE_WINDOW_QUEUE_CAPS's value changes the verdicts
 // at the next evaluation, with no change of code, and each repository keeps its own cap. Each
-// evaluation takes its cap from the setting's own parsed value (ParseQueueCaps, then
-// QueueCaps.Apply, as the evaluator's pass does), never from a value handed to the snapshot.
+// evaluation takes its cap from the setting's own parsed value (ParseQueueCaps), through the
+// evaluator's own step that loads a repository's snapshot and gives it its cap (PassSnapshot), never
+// from a value handed to the snapshot.
 func TestQueueCapSetting(t *testing.T) {
 	t.Parallel()
 	repos := []string{"acme/widgets", "acme/gadgets"}
@@ -24,10 +27,17 @@ func TestQueueCapSetting(t *testing.T) {
 		if err != nil {
 			t.Fatalf("ParseQueueCaps(%q): %v", value, err)
 		}
-		s := window(append(queuedPulls(1), pull(10, issueRank(1, "ACME", "M")), pull(11, issueRank(2, "ACME", "M")), pull(12, issueRank(3, "ACME", "M")))...)
-		s.Repo, s.Queue = repo, inQueue(1)
+		e := &mergewindow.Evaluator{QueueCaps: caps, Load: func(_ context.Context, repo string, _ time.Time) (mergewindow.Snapshot, error) {
+			s := window(append(queuedPulls(1), pull(10, issueRank(1, "ACME", "M")), pull(11, issueRank(2, "ACME", "M")), pull(12, issueRank(3, "ACME", "M")))...)
+			s.Repo, s.Queue = repo, inQueue(1)
+			return s, nil
+		}}
+		s, err := e.PassSnapshot(t.Context(), repo, time.Now())
+		if err != nil {
+			t.Fatal(err)
+		}
 		var numbers []int
-		for _, a := range evaluate(caps.Apply(s)).Admissions {
+		for _, a := range evaluate(s).Admissions {
 			if a.Kind == mergewindow.Free {
 				numbers = append(numbers, a.Number)
 			}

@@ -8,15 +8,15 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 )
 
-// building is a merge queue that holds pull requests numbers, front first, each with a head commit
-// g<n> that the snapshot holds as an open merge group, as the queue read records every entry's;
-// GitHub builds a merge group for each entry whose number is in built (AWAITING_CHECKS), and the
-// others wait to be built (QUEUED).
+// building is a merge queue that holds pull requests numbers, front first, each at the position
+// GitHub gives its place and with a head commit g<n> that the snapshot holds as an open merge
+// group, as the queue read records every entry's; GitHub builds a merge group for each entry whose
+// number is in built (AWAITING_CHECKS), and the others wait to be built (QUEUED).
 func building(numbers []int, built ...int) mergewindow.Snapshot {
 	entries := inQueue(numbers...)
 	var groups []string
 	for k, n := range numbers {
-		entries[k].Group, entries[k].State = fmt.Sprintf("g%d", n), "QUEUED"
+		entries[k].Group, entries[k].State, entries[k].Position = fmt.Sprintf("g%d", n), "QUEUED", k+1
 		if slices.Contains(built, n) {
 			entries[k].State = "AWAITING_CHECKS"
 		}
@@ -91,13 +91,14 @@ func TestTailRemovalsProtectsEveryStateButQueued(t *testing.T) {
 func TestTailRemovalsListsAnEntryWithNoPullRequestByItsPlace(t *testing.T) {
 	t.Parallel()
 	s := building([]int{1, 2}, 1)
-	s.Queue = append(s.Queue, mergewindow.QueueEntry{Head: "h99", State: "QUEUED"})
+	s.Queue = append(s.Queue, mergewindow.QueueEntry{Head: "h99", State: "QUEUED", Position: 3})
 	requirePlan(t, mergewindow.TailRemovals(s), []string{"3:#0", "2:#2"}, []string{"1:#1"}, "")
 }
 
 // The plan lists nothing for a repository with no cap, nothing while the snapshot's GitHub facts
-// are unread as a whole, nothing before a read of the queue is recorded, and nothing while an
-// entry's state is not recorded, saying why.
+// are unread as a whole, nothing before a read of the queue is recorded, nothing while an
+// entry's state is not recorded, and nothing where the recorded order and GitHub's positions
+// disagree, as a read torn across pages would leave them, saying why.
 func TestTailRemovalsRefusesWithNoCapOrWithGitHubUnread(t *testing.T) {
 	t.Parallel()
 	noCap := building([]int{1, 2, 3}, 1)
@@ -110,9 +111,15 @@ func TestTailRemovalsRefusesWithNoCapOrWithGitHubUnread(t *testing.T) {
 
 	never := capped(3, nil)
 	never.QueueUnread = "the merge queue of acme/widgets"
-	requirePlan(t, mergewindow.TailRemovals(never), nil, nil, "the merge queue of acme/widgets")
+	requirePlan(t, mergewindow.TailRemovals(never), nil, nil, "the merge queue of acme/widgets not read")
 
 	stateless := building([]int{1, 2, 3}, 1)
 	stateless.Queue[2].State = ""
 	requirePlan(t, mergewindow.TailRemovals(stateless), nil, nil, "the state of the merge queue entry at place 3 was not recorded")
+
+	for _, position := range []int{0, 4} {
+		torn := building([]int{1, 2, 3}, 1)
+		torn.Queue[2].Position = position
+		requirePlan(t, mergewindow.TailRemovals(torn), nil, nil, fmt.Sprintf("the recorded order and GitHub's positions disagree: the entry at place 3 is at position %d", position))
+	}
 }

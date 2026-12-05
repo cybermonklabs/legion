@@ -162,26 +162,41 @@ type passCost struct {
 }
 
 // admissionLog is the admission list as a pass's log line carries it, in its order: each pull
-// request's number and whether its head is freed, waits for the queue cap or is not judged.
+// request's number, whether its head is freed, waits for the queue cap or is not judged, its
+// effective rank with its board ranks, its readiness, when it became ready, and why, so the log
+// alone shows whether a higher-ranked ready pull request waited while another was freed.
 func admissionLog(admissions []Admission) []string {
 	words := map[VerdictKind]string{Free: "free", WaitsForCap: "waits", NotJudged: "not judged"}
 	logged := make([]string, len(admissions))
 	for k, a := range admissions {
-		logged[k] = fmt.Sprintf("#%d %s", a.Number, words[a.Kind])
+		since := "unknown"
+		if !a.Since.IsZero() {
+			since = a.Since.UTC().Format(time.RFC3339)
+		}
+		logged[k] = fmt.Sprintf("#%d %s; rank %s; %s; ready since %s; %s", a.Number, words[a.Kind], a.Rank, a.Readiness, since, a.Reason)
 	}
 	return logged
+}
+
+// snapshot is the snapshot one repository's pass judges at now: Load's answer with the cap
+// QueueCaps gives the repository, the one place the setting's value reaches a pass.
+func (e *Evaluator) snapshot(ctx context.Context, repo string, now time.Time) (Snapshot, error) {
+	s, err := e.Load(ctx, repo, now)
+	if err != nil {
+		return Snapshot{}, err
+	}
+	return e.QueueCaps.Apply(s), nil
 }
 
 // repository is one repository's pass at now. It answers when a verdict the post bound left
 // waits for room, or the zero time.
 func (e *Evaluator) repository(ctx context.Context, lease *pgxpool.Conn, repo string, now time.Time, reads *publicationReadBudget) (due time.Time) {
 	log := e.log().With("repository", repo)
-	s, err := e.Load(ctx, repo, now)
+	s, err := e.snapshot(ctx, repo, now)
 	if err != nil {
 		log.Error("dispatch: merge window: read the window", "error", err)
 		return time.Time{}
 	}
-	s = e.QueueCaps.Apply(s)
 	build := e.Build
 	if build == "" {
 		build = connectionBuild()
@@ -287,8 +302,19 @@ func (e *Evaluator) repository(ctx context.Context, lease *pgxpool.Conn, repo st
 
 // fingerprintOf is the hex SHA-256 of s and of what judges it: build, the rules it judges by
 // (verdictRules) and the conflict method it asks for (conflicts.MethodVersion). Two passes of one
-// snapshot judge alike only at one build, so another release judges a completed input again.
+// snapshot judge alike only at one build, so another release judges a completed input again. Of
+// the queue it hashes only what a verdict reads: under a cap, the numbers its entries name, so
+// their count, and whether it was read; with no cap, nothing. An entry's state, position, merge
+// group and held mark move no verdict, so a change of them alone runs no pass.
 func fingerprintOf(build string, s Snapshot) string {
+	queue := make([]QueueEntry, len(s.Queue))
+	for k, entry := range s.Queue {
+		queue[k] = QueueEntry{Number: entry.Number}
+	}
+	s.Queue = queue
+	if s.QueueCap == 0 {
+		s.Queue, s.QueueUnread = nil, ""
+	}
 	encoded, err := json.Marshal(struct {
 		Build         string
 		Rules, Method int
@@ -479,7 +505,10 @@ type verdictRow struct {
 // post creates a check run for each head whose conclusion or title differs from its posted
 // verdict, and patches the summary of each whose summary alone differs, failures first, within
 // PostsPerMinute. A replacement is unconfirmed durably before HTTP, without losing the old
-// run's identity; only a successful response and journal commit confirm its replacement.
+// run's identity; only a successful response and journal commit confirm its replacement. A
+// wait for the queue cap keeps its title as the queue moves (headTitle), so its new numbers are a
+// patch of its summary, which settles no check and wakes no merger; those patches go after every
+// create of the pass, successes included, on the budget the creates leave.
 //
 // A head with a queue stay (stays) gets no new run of either conclusion: GitHub may still hold the
 // pull request in its queue, which its check admitted, and its queue place is unread, so no new
@@ -533,7 +562,8 @@ func (e *Evaluator) post(ctx context.Context, lease *pgxpool.Conn, log *slog.Log
 			changes = append(changes, change{verdict: v, summary: sum, row: row})
 		}
 	}
-	// A failure holds a merge, so a hold is posted before a pass, and a new run before a patch.
+	// A failure holds a merge, so a hold is posted before a pass, and a new run before a patch; the
+	// numbers of a wait for the queue cap are posted last.
 	order := func(c change) int {
 		weight := 0
 		if c.verdict.Conclusion != "failure" {
@@ -541,6 +571,9 @@ func (e *Evaluator) post(ctx context.Context, lease *pgxpool.Conn, log *slog.Log
 		}
 		if !c.create {
 			weight++
+			if strings.HasPrefix(c.verdict.Title, queueCapPrefix) {
+				weight = 4
+			}
 		}
 		return weight
 	}

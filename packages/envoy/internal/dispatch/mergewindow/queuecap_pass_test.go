@@ -1,6 +1,8 @@
 package mergewindow_test
 
 import (
+	"net/http"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
@@ -10,9 +12,11 @@ import (
 
 // The evaluator's pass posts what the cap its setting names decides, from the queue the
 // reconcile's read recorded: before a read of the queue, the queue is not read and no ready pull
-// request is freed; at a cap of 1, the highest-ranked takes the place and the others wait, naming
-// the queue's length, the cap and how many wait above them; once it is in the queue, the others
-// wait on a full queue; and a new value of the setting changes the next pass's verdicts.
+// request is freed; at a cap of 1, the highest-ranked takes the place and the others wait; once it
+// is in the queue, the others wait on a full queue, and since a wait's title names nothing that
+// moves, the new numbers are a patch of each waiting head's summary, posted after every create of
+// the pass, never a new run that would wake its merger; and a new value of the setting changes the
+// next pass's verdicts.
 func TestTheEvaluatorPostsWhatTheQueueCapSettingDecides(t *testing.T) {
 	t.Parallel()
 	requireDatabaseInCI(t)
@@ -47,14 +51,20 @@ func TestTheEvaluatorPostsWhatTheQueueCapSettingDecides(t *testing.T) {
 	h.Reconcile()
 	h.Pass()
 	w.require(t, "an empty queue at a cap of 1", create(heads[2], "success", freeTitle(2)),
-		create(heads[1], "failure", "Waiting for the queue cap: the queue holds 0 entries, its cap is 1, and no pull request waits above #1"),
-		create(heads[3], "failure", "Waiting for the queue cap: the queue holds 0 entries, its cap is 1, and 1 pull request waits above #3"))
+		create(heads[1], "failure", capTitle(1, 1)), create(heads[3], "failure", capTitle(3, 1)))
 
 	group := h.Enqueue(2)
 	h.Pass()
-	w.require(t, "#2 in the queue", create(heads[2], "success", queuedTitle(2)), create(group, "success", mergeGroupTitle),
-		create(heads[1], "failure", "Waiting for the queue cap: the queue holds 1 entry, its cap is 1, and no pull request waits above #1"),
-		create(heads[3], "failure", "Waiting for the queue cap: the queue holds 1 entry, its cap is 1, and 1 pull request waits above #3"))
+	posted := w.require(t, "#2 in the queue", create(heads[2], "success", queuedTitle(2)), create(group, "success", mergeGroupTitle),
+		patch(heads[1]), patch(heads[3]))
+	for k, p := range posted {
+		if p.Method == http.MethodPatch && k < 2 {
+			t.Fatalf("#2 in the queue: the pass patched %s before a create; posted %+v", p.Head, posted)
+		}
+		if p.Method == http.MethodPatch && !strings.Contains(p.Summary, "the queue holds 1 entry and its cap is 1") {
+			t.Fatalf("#2 in the queue: the patch of %s says %q, want the queue's new length", p.Head, p.Summary)
+		}
+	}
 
 	setting("o/r=3")
 	h.Pass()

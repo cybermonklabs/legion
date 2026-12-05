@@ -25,9 +25,10 @@ const MaxSummaryBytes = 60_000
 const maxTitleBytes = 255
 
 // headTitle is the title for a head with no queued pull request: a hold names every holder;
-// else an unread fact names the first; else a wait for the queue cap names the queue's length,
-// its cap and how many ready pull requests wait above the first that waits; else a pass names a
-// pull request, preferring a top one.
+// else an unread fact names the first; else a wait for the queue cap names the first that waits
+// and the cap, and nothing that moves as the queue does, so a new queue length or count above is
+// a patch of the summary, never a new run that wakes a merger; else a pass names a pull request,
+// preferring a top one.
 func headTitle(verdicts []PullRequestVerdict, defaultBranch string, tops []int) string {
 	var holders []int
 	for _, v := range verdicts {
@@ -52,7 +53,7 @@ func headTitle(verdicts []PullRequestVerdict, defaultBranch string, tops []int) 
 	}
 	for _, v := range verdicts {
 		if v.Kind == WaitsForCap {
-			return fmt.Sprintf("%sthe queue holds %s, its cap is %d, and %s above #%d", queueCapPrefix, entriesText(v.Wait.Length), v.Wait.Cap, aboveText(v.Wait.Above), v.Number)
+			return fmt.Sprintf("%s#%d waits for a place in a queue capped at %d", queueCapPrefix, v.Number, v.Wait.Cap)
 		}
 	}
 	for _, kind := range []VerdictKind{ConflictsWithBase, Free} {
@@ -124,9 +125,15 @@ func aboveText(n int) string {
 	return fmt.Sprintf("%d pull requests wait", n)
 }
 
-// capWaitText is what a pull request that waits for the queue cap waits on, as its line says it.
+// capWaitText is what a pull request that waits for the queue cap waits on, as its line says it:
+// a layer below it that is neither queued nor freed, where one is, then the queue's length, its
+// cap and how many pull requests wait above it.
 func capWaitText(w CapWait) string {
-	return fmt.Sprintf("the queue holds %s and its cap is %d, and %s above it", entriesText(w.Length), w.Cap, aboveText(w.Above))
+	numbers := fmt.Sprintf("the queue holds %s and its cap is %d, and %s above it", entriesText(w.Length), w.Cap, aboveText(w.Above))
+	if w.Below == 0 {
+		return numbers
+	}
+	return fmt.Sprintf("#%d, a layer below it in its stack, is neither in the merge queue nor freed, and it cannot enter before that layer; %s", w.Below, numbers)
 }
 
 // summary is the lines of a head's pull requests, one each, within MaxSummaryBytes: the lines
@@ -191,6 +198,23 @@ func (w *window) effectiveRankText(i int) string {
 	}
 	names := pullNames(lenders, w.prs)
 	return text + ", at the rank of " + strings.Join(names, " and ") + " above it"
+}
+
+// admissionRank is pull request i's effective rank as the pass's log carries it: each rank it
+// counts at (sources), its own first, with its board rank, so the log alone orders two of them.
+func (w *window) admissionRank(i int) string {
+	ranks := make([]string, len(w.sources[i]))
+	for k, s := range w.sources[i] {
+		r := w.prs[s].Rank
+		ranks[k] = rankText(r)
+		if r.Known && r.HasIssue && r.BoardRank != "" {
+			ranks[k] += ", board rank " + r.BoardRank
+		}
+		if k > 0 {
+			ranks[k] = fmt.Sprintf("at the rank of #%d above it, %s", w.prs[s].Number, ranks[k])
+		}
+	}
+	return strings.Join(ranks, "; ")
 }
 
 // basisText is a pull request's readiness as a line prints it: the basis it holds others on

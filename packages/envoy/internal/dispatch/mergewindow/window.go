@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"fmt"
 	"slices"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 )
@@ -78,8 +79,10 @@ type PullRequestVerdict struct {
 }
 
 // CapWait is what a pull request that waits for the queue cap waits on: the queue's length and
-// its cap when it was judged, and how many ready pull requests wait above it.
-type CapWait struct{ Length, Cap, Above int }
+// its cap when it was judged, how many pull requests, ready or not, wait above it, and Below, the
+// number of a layer below it in its stack that is neither in the queue nor freed, which it cannot
+// enter before (0 where it waits for a place alone).
+type CapWait struct{ Length, Cap, Above, Below int }
 
 // HeadVerdict is the check run one head gets: GitHub keeps one verdict for a commit, so the pull
 // requests that share a head share it.
@@ -89,9 +92,9 @@ type HeadVerdict struct {
 }
 
 // Evaluation is Evaluate's answer: the verdict of each head, and the admission list, the pull
-// requests every rule of the window but the queue cap frees, in the order the cap gives them
-// places (admit), the ready ones first, which an enqueuer or a page of the repository's queue
-// reads.
+// requests every rule of the window but the queue cap frees, which an enqueuer or a page of the
+// repository's queue reads. While places are short, the list is in the order the cap gives them
+// places (admit); else it is in the order of the heads.
 type Evaluation struct {
 	Heads      []HeadVerdict
 	Admissions []Admission
@@ -99,12 +102,16 @@ type Evaluation struct {
 
 // Admission is one pull request of the admission list, at its head: Free where its head gets a
 // success, WaitsForCap where it waits for a place, and NotJudged where the cap could not judge it;
-// Reason says why, in the words of its line.
+// Reason says why, in the words of its line. Rank is its effective rank, each rank it counts at
+// with its board rank; Readiness is its readiness as its line says it; Since is when it became
+// ready (zero where no time is recorded). The pass's log carries all of it (admissionLog).
 type Admission struct {
-	Number int
-	Head   string
-	Kind   VerdictKind
-	Reason string
+	Number          int
+	Head            string
+	Kind            VerdictKind
+	Reason          string
+	Rank, Readiness string
+	Since           time.Time
 }
 
 // maxChain is the most layers a landing run may have: a longer chain is broken.
