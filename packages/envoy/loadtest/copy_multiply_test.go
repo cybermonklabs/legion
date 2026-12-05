@@ -110,6 +110,61 @@ func TestCopyShiftsTimesSoAgesAreKept(t *testing.T) {
 	}
 }
 
+// TestCopyShiftsAnIssueSessionPairOnce copies a clone whose issue holds two events of one session,
+// with the issue_sessions pair 20261204124951's insert trigger keeps for them, from a recovery
+// point three days old, and finds the pair's first_at equal to the earliest created_at of its
+// session's events on the issue after the shift, for the clone's issue and for its replica: the
+// shift moves first_at once, by issue_sessions' own update, and no trigger of events moves it again
+// from the shifted events.
+func TestCopyShiftsAnIssueSessionPairOnce(t *testing.T) {
+	database := storetest.Open(t)
+	ctx := context.Background()
+	writeSmallCopySource(t, database, "SES", 1)
+	const session = "ses-shift"
+	earliest := time.Now().Add(-5 * 24 * time.Hour).UTC().Truncate(time.Microsecond)
+	for i, at := range []time.Time{earliest.Add(24 * time.Hour), earliest} {
+		if _, err := database.Pool.Exec(ctx, `
+			insert into events (issue_key, seq, type, actor, payload, notify, created_at)
+			values ('SES-1', $1, 'issue.updated', jsonb_build_object('kind', 'session', 'id', $2::text), '{}'::jsonb, false, $3)
+		`, 1000+i, session, at); err != nil {
+			t.Fatalf("insert a session event: %v", err)
+		}
+	}
+	pair := func(key string) (firstAt, eventsMin time.Time) {
+		t.Helper()
+		if err := database.Pool.QueryRow(ctx, `
+			select s.first_at,
+			       (select min(e.created_at) from events e
+			         where e.issue_key = s.issue_key and e.actor->>'kind' = 'session' and e.actor->>'id' = s.session_id)
+			from issue_sessions s
+			where s.issue_key = $1 and s.session_id = $2
+		`, key, session).Scan(&firstAt, &eventsMin); err != nil {
+			t.Fatalf("read the issue_sessions pair of %s and %s: %v", key, session, err)
+		}
+		return firstAt, eventsMin
+	}
+	if firstAt, _ := pair("SES-1"); !firstAt.Equal(earliest) {
+		t.Fatalf("the clone's pair holds first_at %s before the copy, want its earliest event's %s", firstAt, earliest)
+	}
+	recovery := time.Now().Add(-72 * time.Hour).UTC()
+	rec, err := copyDatabase(ctx, newStoreTestCopyTarget(t, database), copyOptions{
+		Multiple: 2, PrivateProjects: []string{}, SkipMigrate: true, RecoveryPoint: recovery,
+	})
+	if err != nil {
+		t.Fatalf("copyDatabase: %v", err)
+	}
+	shift := time.Duration(rec.TimeShiftSeconds * float64(time.Second))
+	for _, key := range []string{"SES-1", "SES-2"} {
+		firstAt, eventsMin := pair(key)
+		if moved := eventsMin.Sub(earliest); (moved - shift).Abs() > time.Millisecond {
+			t.Errorf("%s: the earliest session event moved by %s, want the shift %s", key, moved, shift)
+		}
+		if !firstAt.Equal(eventsMin) {
+			t.Errorf("%s: the pair's first_at is %s, its session's earliest event %s (%s apart; the shift is %s)", key, firstAt, eventsMin, firstAt.Sub(eventsMin), shift)
+		}
+	}
+}
+
 // TestCopyKeepsNextNumberPastEveryIssue copies a project of three issues at m = 3 and finds its
 // next_number past the nine issues, and a new issue in it numbered 10.
 func TestCopyKeepsNextNumberPastEveryIssue(t *testing.T) {

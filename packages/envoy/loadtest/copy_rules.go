@@ -216,6 +216,20 @@ var copyRules = map[string]copyTableRule{
 			"stays false and the server's boot fill (store.FillPriorityMembers) walks every issue, " +
 			"replicas included, until done is true",
 	},
+	"issue_sessions_fill": {
+		Table: copyRuleGlobal,
+		Why: "the issue-sessions fill's single progress row (migration 20261204124952), there while the " +
+			"fill is owed and deleted by its last batch; kept as the clone holds it, because an emptied " +
+			"row tells the server's fill (store.FillIssueSessions) at its first read that nothing is owed, " +
+			"so the fill would never run over the clone's events stored before the triggers. On a clone " +
+			"whose production already ran the fill, the row is gone, the server's fill returns at its " +
+			"first read, and every replica's pairs came from events_issue_sessions_inserted as the copy " +
+			"wrote each replica's events. On a clone that the copy's own migrations brought to this " +
+			"release, the migration seeded the row with a null cursor because the clone's events held " +
+			"rows, so the server's boot fill walks every event in (issue_key, seq) order from the first, " +
+			"replicas included, upserting each pair's earliest created_at under the insert trigger's " +
+			"guard, and deletes the row once done",
+	},
 
 	// -------------------------------------------------------------------------
 	// Omit tables (emptied by the copy): credentials, request keys, leases and
@@ -686,6 +700,27 @@ var copyRules = map[string]copyTableRule{
 		PKCols:      []string{"priority_id", "issue_key"},
 		KeptBy:      "issues_priority_members_insert, issues_priority_members_parent, priority_tuples_priority_members",
 	},
+	// issue_sessions holds each (issue, session) pair a session event names, with the pair's
+	// earliest created_at, kept by the deferred constraint triggers on events (migration
+	// 20261204124951). The copy writes each replica's events with triggers on, one transaction per
+	// table and replica, so events_issue_sessions_inserted writes each replica's pairs at the commit
+	// of the replica's events, from the replica's own rows: issue_key is the replica's key (the
+	// events rule maps issue_key by loadtest_copy.key), session_id the actor's id, which the events
+	// rule keeps as the clone holds it (actor is one of its MetaTextCols), and first_at the replica
+	// event's created_at, its source's after the shift. A replica's keys are its own, so the
+	// trigger's upsert leaves the clone's own rows intact, whose first_at the shift moves once, by
+	// issue_sessions' own update, with the triggers on events off (shiftTimes). session_id is a
+	// MetaTextCols column rather than an IDCols one because a replica's pairs name the clone's
+	// sessions: written by the copy as an IDCols column, a pair would name its session <id>-r<r>
+	// (loadtest_copy.ses), which no replica event names.
+	"issue_sessions": {
+		Table:        copyRuleReplicate,
+		IssueKeyCol:  "issue_key",
+		KeyCols:      []string{"issue_key"},
+		MetaTextCols: []string{"session_id"},
+		PKCols:       []string{"issue_key", "session_id"},
+		KeptBy:       "events_issue_sessions_inserted",
+	},
 	"user_threads": {
 		Table:         copyRuleReplicate,
 		ProjectKeyCol: "project_key",
@@ -729,6 +764,11 @@ var copyRules = map[string]copyTableRule{
 		Table:    copyRuleReplicate,
 		UUIDCols: []string{"artifact_id"},
 		Why:      "the copy writes each replica's row over the owed row the document_block_versions_owe trigger writes, so a replica owes no block index",
+	},
+	"reference_excerpt_freshness": {
+		Table:    copyRuleReplicate,
+		UUIDCols: []string{"artifact_id"},
+		Why:      "each document's excerpt freshness (migration 20261204150510), written with the replica's document id beside the replica's versions and refs rows, whose version numbers and excerpt_version stamps the copy keeps; a replica document with no row would have every mention stamped below its latest version owed again by the reconciliation's first refs.MarkStaleExcerpts",
 	},
 	"comment_block_state": {
 		Table:        copyRuleReplicate,

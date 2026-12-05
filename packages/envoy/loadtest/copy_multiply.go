@@ -704,6 +704,13 @@ func populateIssueRankMap(ctx context.Context, tx pgx.Tx, multiple int) error {
 // shiftTimes moves every time column of every row the copy keeps forward by the time from the
 // clone's recovery point to the copy's start, before any replica is written, so each replica
 // copies its source's shifted times and a row a trigger writes for a replica takes them too.
+// The shift relabels times and states no new fact, so each kept table moves its own time columns
+// exactly once, by its own update, and no trigger fires during it: each table's update runs with
+// that table's enabled triggers disabled, and enabled again, in the update's own transaction
+// (shiftTableTimes). A trigger that derives a time of another table from this one's would add the
+// shift to that table a second time: events_issue_sessions_updated recomputes issue_sessions'
+// first_at from the shifted events.created_at, and the update of issue_sessions then moves it too.
+// The replicas are written after the shift, with every trigger on.
 func (mp *copyMultiplier) shiftTimes(ctx context.Context) error {
 	shift := mp.rec.TimeShiftSeconds
 	names := make([]string, 0, len(mp.meta))
@@ -727,13 +734,41 @@ func (mp *copyMultiplier) shiftTimes(ctx context.Context) error {
 		}
 		if _, err := mp.runStep(ctx, copyStepShift, table, 0, func(tx pgx.Tx) error {
 			if shift >= 1 || shift <= -1 {
-				if _, err := tx.Exec(ctx, fmt.Sprintf("update %s set %s", quoteIdent(table), strings.Join(sets, ", ")), shift); err != nil {
-					return fmt.Errorf("shift times of %s: %w", table, err)
-				}
+				return shiftTableTimes(ctx, tx, table, sets, shift)
 			}
 			return nil
 		}); err != nil {
 			return err
+		}
+	}
+	return nil
+}
+
+// shiftTableTimes runs the shift's update of table, sets, inside tx with each of table's triggers
+// that fires in an ordinary session disabled, and enables them again before tx commits, so that a
+// failure rolls the triggers' state back with the update. It takes only the user triggers that are
+// enabled as ordinary triggers (pg_trigger.tgenabled 'O'): one already disabled, or set to fire on
+// a replica or always, stays as it is, and so does every constraint's internal trigger.
+func shiftTableTimes(ctx context.Context, tx pgx.Tx, table string, sets []string, shift float64) error {
+	rows, err := tx.Query(ctx, `select tgname from pg_trigger where tgrelid = $1::regclass and not tgisinternal and tgenabled = 'O' order by tgname`, quoteIdent(table))
+	if err != nil {
+		return fmt.Errorf("read the triggers of %s: %w", table, err)
+	}
+	triggers, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return fmt.Errorf("read the triggers of %s: %w", table, err)
+	}
+	for _, trigger := range triggers {
+		if _, err := tx.Exec(ctx, fmt.Sprintf("alter table %s disable trigger %s", quoteIdent(table), quoteIdent(trigger))); err != nil {
+			return fmt.Errorf("disable trigger %s of %s for the shift: %w", trigger, table, err)
+		}
+	}
+	if _, err := tx.Exec(ctx, fmt.Sprintf("update %s set %s", quoteIdent(table), strings.Join(sets, ", ")), shift); err != nil {
+		return fmt.Errorf("shift times of %s: %w", table, err)
+	}
+	for _, trigger := range triggers {
+		if _, err := tx.Exec(ctx, fmt.Sprintf("alter table %s enable trigger %s", quoteIdent(table), quoteIdent(trigger))); err != nil {
+			return fmt.Errorf("enable trigger %s of %s after the shift: %w", trigger, table, err)
 		}
 	}
 	return nil
