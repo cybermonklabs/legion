@@ -1,4 +1,5 @@
-/** Its one row times a signed-in deployed Dispatch: the time from a keystroke to a selectable
+/** @stack real
+ *  Its one row times a signed-in deployed Dispatch: the time from a keystroke to a selectable
  *  picker row, which the server's keyword search answers from that deployment's own data. The
  *  row depends on what the server decides and on a clock, and a recording cannot answer either. */
 // legion: tool - times the reference picker of a deployed Dispatch, from a keystroke to a selectable keyword result, for a person who changes keyword search or the picker and hands it a deployment, a sign-in and an issue

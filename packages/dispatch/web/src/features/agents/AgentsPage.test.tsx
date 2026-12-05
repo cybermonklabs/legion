@@ -3988,8 +3988,8 @@ test("the broadcast composer shows a selected agent missing from a refilling lis
     const notice = within(composer()).getByText(/^Not confirmed:/);
     expect(notice.textContent).toContain("Sending as Aside: Reviewer");
     // Nobody is refused or left out, so the line is context, in the muted tone, not a warning.
-    expect(notice.className).toContain("text-slate-500");
-    expect(notice.className).not.toContain("text-rose-700");
+    expect(notice.className.split(/\s+/)).toContain("text-ink-muted");
+    expect(notice.className.split(/\s+/)).not.toContain("text-danger");
 
     const field = within(composer()).getByRole("textbox", { name: "Broadcast message" });
     await type(user, field, "Status?");

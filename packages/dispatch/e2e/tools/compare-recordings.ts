@@ -2,9 +2,10 @@
  *  row still says what the committed one says.
  *
  *  The `recordings` job of `.github/workflows/dispatch-browser.yaml` runs it on the full lane,
- *  and a person re-recording the set runs it too (`packages/dispatch/README.md`). Both point the
- *  record mode at an empty directory of their own (`DISPATCH_E2E_STUB_RECORDINGS`,
- *  `e2e/stub/recordings.ts`) rather than letting it write over the committed set, so this can
+ *  and a person re-recording the set runs it too (`packages/dispatch/e2e/stub/README.md`, "The
+ *  stubbed layer"). Both point the record mode at an empty directory of their own
+ *  (`DISPATCH_E2E_STUB_RECORDINGS`, `e2e/stub/recordings.ts`) rather than letting it write over
+ *  the committed set, so this can
  *  see a recording the tree holds that no row writes any more - which it could not when the
  *  fresh set was the committed set.
  *

@@ -216,10 +216,28 @@ export function duplicateRows<Row extends ListedRow>(
  *  would leave that test measuring a lane the shard job does not run. */
 export const stubProjectNames: readonly string[] = ["stub", "stub-phone"];
 
+// Specs of the stubbed layer, each named `*.stub.e2e.ts`: a real browser against a recording of
+// the API, with no Go server, no Postgres, no fakes, no sign-in and no reset (e2e/stub/). Only
+// the stub projects in e2e/playwright.config.ts run them: the config's top-level `testIgnore`
+// holds the pattern, and so does every other project that sets its own `testIgnore` and no
+// `testMatch` of its own, since that overrides the top-level setting. A moved row lives in such
+// a file rather than carrying an annotation, because a real-stack spec takes its `test` from
+// e2e/test.ts, which resets the database before every row and signs the default context in: a
+// stubbed row left among them would pay that fixture for nothing
+// (packages/dispatch/e2e/stub/README.md, "The stubbed layer").
+export const stubSpecs = /\.stub\.e2e\.ts$/;
+
+// Specs of two Dispatch processes behind the round-robin proxy (e2e/round-robin-proxy.ts), each
+// named `*.multiprocess.e2e.ts`. The default run ignores them, since they need both processes and
+// the proxy's own routes; two-process mode (DISPATCH_E2E_PROCESSES=2, `bun run e2e:multiprocess`)
+// runs them alone, in Chromium, since every other spec runs against one server already.
+export const multiprocessSpecs = /\.multiprocess\.e2e\.ts$/;
+
 /** The projects the pull-request lane runs, which is what
  *  `.github/workflows/dispatch-browser.yaml`'s shard job names for `lane: pull-request`. The
- *  lane is these four and the `@pr` tag; every other project, and every row without the tag,
- *  runs on the full lane at the merge queue. */
+ *  lane is these four and the `@pr` tag; every other project but the tool projects
+ *  (`toolProjectNames` below), which no CI job runs, and every row without the tag, runs on the
+ *  full lane at the merge queue. */
 export const pullRequestLaneProjects: readonly string[] = [
   "chromium",
   "iphone",
@@ -249,8 +267,8 @@ export function tagged(tag: string): RegExp {
  *  project, so it is given the server and its stacks alike.
  *
  *  An empty list is a run that names no project, which is every DEFAULT project of its mode:
- *  the three wall-clock projects below carry `default: false` and are outside it, measured at
- *  this head as 1,373 rows in 191 files against the whole suite's 1,427 in 194. Every
+ *  the wall-clock, bus and tool projects below carry `default: false` and are outside it,
+ *  measured at this head as 3,043 rows in 286 files against the whole suite's 3,100 in 293. Every
  *  `--project` of the whole line is read, and the values of every OTHER option are skipped over
  *  (`e2e/playwright-argv.ts`), because a token that reads like a flag of this run may be some
  *  option's value: `--output --project=stub` hands Playwright `--project=stub` as the output
@@ -479,7 +497,7 @@ export function busRunOf(projects: readonly string[]): boolean {
  *  took that `--` as its value (`const dashDashIndex = process.argv.indexOf("--")`,
  *  `playwright/lib/program.js:51-53`). With one token after the `--` and one filter, as here,
  *  that keeps no filter. So `--list --output -- e2e/claim.e2e.ts` lists the whole default
- *  selection, 1,373 rows in 191 files, where `--list --output /tmp/o e2e/claim.e2e.ts` lists 1 -
+ *  selection, 3,043 rows in 286 files, where `--list --output /tmp/o e2e/claim.e2e.ts` lists 2 -
  *  the filter is dropped although `--output` swallowed the `--`, which `--list --output --
  *  --not-a-flag` shows it did, that line exiting 1 with `error: unknown option '--not-a-flag'`
  *  rather than the `error: option '--output <dir>' argument missing` of `--list --output`. What
@@ -487,7 +505,7 @@ export function busRunOf(projects: readonly string[]): boolean {
  *  'e2e/heavy.bodies.e2e.ts'`, written as a regex this reader does not answer for, reached the
  *  runner with no filter and a grep of `--` and exited 1 with `Error: No tests found` above
  *  `Total: 0 tests in 0 files`, and `--list --output -- 'e2e/heavy.bodies.e2e.ts'` lists the
- *  1,373 rows of the default selection. Neither run reaches the wall-clock file the person
+ *  3,043 rows of the default selection. Neither run reaches the wall-clock file the person
  *  named, so the refusal, and the command it prints, is the useful answer to both.
  *
  *  A reader that took any `--ui` of the whole argv for the mode would answer `undefined` for

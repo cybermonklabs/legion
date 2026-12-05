@@ -12,8 +12,9 @@ import type { TestInfo } from "@playwright/test";
 
 /** Moves the recordings a run reads or writes off the committed set. The `recordings` job of
  *  .github/workflows/dispatch-browser.yaml sets it, and so does a person re-recording by hand
- *  (packages/dispatch/README.md), so the fresh recordings land in an empty directory of their own
- *  and the comparison can see a recording the committed set holds and no row writes any more;
+ *  (packages/dispatch/e2e/stub/README.md, "The stubbed layer"), so the fresh recordings land in
+ *  an empty directory of their own and the comparison can see a recording the committed set
+ *  holds and no row writes any more;
  *  left unset, which is every other run, the directory is the committed one. */
 export const recordingsDirectoryVariable = "DISPATCH_E2E_STUB_RECORDINGS";
 
