@@ -83,10 +83,13 @@ type inProcessRig struct {
 	logger  *logging.Logger
 }
 
-func newInProcessRig(t *testing.T) *inProcessRig {
+// newInProcessRig is a three-member cluster whose stream has three copies, a listener connected to
+// the stream's leader alone, and a watch on that leader. options apply after the rig's own on both
+// of its bus clients, the stream's owner and the leader's listener.
+func newInProcessRig(t *testing.T, options ...bus.ConnectOption) *inProcessRig {
 	t.Helper()
 	cluster := testnats.StartCluster(t, 3)
-	owner, err := bus.ConnectOwningStream(cluster.URLs(), bus.WithReplicas(3))
+	owner, err := bus.ConnectOwningStream(cluster.URLs(), append([]bus.ConnectOption{bus.WithReplicas(3)}, options...)...)
 	if err != nil {
 		t.Fatalf("connect the listener that creates the three-copy stream: %v", err)
 	}
@@ -97,8 +100,8 @@ func newInProcessRig(t *testing.T) *inProcessRig {
 	if leader < 0 {
 		t.Fatalf("the stream's leader %q is no member of the cluster", leaderName)
 	}
-	client, err := bus.ConnectOwningStream([]string{cluster.Servers[leader].URL()}, bus.WithReplicas(3),
-		bus.WithPublishAcknowledgementClock(heldSendClock{}))
+	client, err := bus.ConnectOwningStream([]string{cluster.Servers[leader].URL()}, append([]bus.ConnectOption{bus.WithReplicas(3),
+		bus.WithPublishAcknowledgementClock(heldSendClock{})}, options...)...)
 	if err != nil {
 		t.Fatalf("connect the listener to the stream's leader %s: %v", leaderName, err)
 	}
@@ -810,10 +813,12 @@ func TestTheAgentSubjectGiveUpStopsAtItsWindowWhileItsHandoffIsStillInProcess(t 
 // frozen, past nats-server's election timeout too, no election drops the two publishes: after the
 // thaw the leader, or the same member elected again, commits both and answers each. With both
 // followers up, such a freeze let them elect one of themselves and drop both publishes, and a held
-// acknowledgement wait then lasted until the binary's deadline.
+// acknowledgement wait then lasted until the binary's deadline. The rig's two bus clients wait for
+// each request the test needs answered, their stream ensure at each connect among them, until the
+// test's give-up (answeredClient), so no loaded machine ends the rig's setup.
 func TestADeliveryExceptionIsNeverRefusedAsInProcessAndItsFailureIsLoggedOnce(t *testing.T) {
 	t.Parallel()
-	rig := newInProcessRig(t)
+	rig := newInProcessRig(t, answeredClient(t)...)
 	const topic, recipient, reason = "notifications.team.exception-in-process", "ses_exception_in_process", "delivery_failed"
 	lane := bus.ExceptionTopicPrefix + topic
 	for _, row := range []struct {
