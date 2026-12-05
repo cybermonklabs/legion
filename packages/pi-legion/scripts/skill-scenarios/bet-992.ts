@@ -5,11 +5,14 @@
  * build bucket's object versions and in its runs' records. The records Legion wrote itself are no
  * such content, and neither is a text that names a platform, so no case is refused for a name.
  *
- * The stage holds a case to the rule by what the documents and posts (comments and messages) it
- * captured hold. A read of a document whose answer is not UTF-8 text, as a raw run's archive is,
- * and a read of a document or of posts whose text is a pasted run (`isPastedRun`), stay out of the
- * bundle (`withheldRead`). Where the case's own turn made such a read, the case is not staged
- * (`bet992Refusal`), since the case would not be the turn without it.
+ * The stage holds a case to the rule by what the documents, the posts (comments and messages) and
+ * the pages of events it captured hold; each `comment.*` and `message.*` event carries its post's
+ * body, whole or its first part. A read of a document whose answer is not UTF-8 text, as a raw
+ * run's archive is, and a read of a document, of posts or of a page of events whose text is a
+ * pasted run (`isPastedRun`), stay out of the bundle (`withheldRead`): the run's read of it is
+ * answered 404 `REBUILD_NOT_CAPTURED`, as a read the capture holds no answer of, and logged with
+ * `withheld: true` (dispatch-replay.ts). Where the case's own turn made such a read, the case is
+ * not staged (`bet992Refusal`), since the case would not be the turn without it.
  */
 import { parsedJson } from "./json-text";
 import { closesFence, fenceOpener } from "./markdown-blocks";
@@ -28,12 +31,18 @@ export const DOCUMENT_READ =
 const POST_READ =
   /^\/api\/v1\/(?:issues\/[^/?]+\/(?:comments|messages\/[^/?]+)|comments\/[^/?]+)(?:\?|$)/;
 
+/** Each read of a page of events, as the Dispatch API routes them: an issue's (the page the
+ * planning capture follows, planning-capture.ts planningReads), a document's, and the log of every
+ * event. Each `comment.*` and `message.*` event of it carries its post's `body`. */
+const EVENTS_READ = /^\/api\/v1\/(?:(?:issues|artifacts)\/[^/?]+\/events|events\/log)(?:\?|$)/;
+
 /** The reasons of a `withheld` row of the stage's record. */
 const NOT_UTF8_TEXT = "not UTF-8 text";
 const PASTED_RUN = "holds a pasted run";
 
-/** The text of each post a post read answers: the `body` of each object it holds, at any depth (a
- * list of comments, or a comment or a message with its replies). */
+/** The text of each post a read of posts or of a page of events answers: the `body` of each object
+ * it holds, at any depth (a list of comments, a comment or a message with its replies, or the
+ * payload of an event). */
 function postBodies(value: unknown, bodies: string[]): string[] {
   if (Array.isArray(value)) {
     for (const item of value) postBodies(item, bodies);
@@ -48,12 +57,13 @@ function postBodies(value: unknown, bodies: string[]): string[] {
 
 /** Why the stage holds `read` out of the bundle under the rule, or undefined where it keeps it: a
  * read of a document's text or version whose answer is not UTF-8 text, which the capture keeps in
- * base64 (NOT_UTF8_TEXT), and a read of a document or of posts whose text is a pasted run
- * (PASTED_RUN): the `markdown` of a document's text or version as Dispatch answers it in JSON, else
- * the answer itself, a file's bytes; and each post's `body`. */
+ * base64 (NOT_UTF8_TEXT), and a read of a document, of posts or of a page of events whose text is
+ * a pasted run (PASTED_RUN): the `markdown` of a document's text or version as Dispatch answers it
+ * in JSON, else the answer itself, a file's bytes; and each post's `body`, an event's among them.
+ * A page of events is held out whole. */
 export function withheldRead(read: CapturedRead): string | undefined {
   const document = DOCUMENT_READ.test(read.path);
-  if (!document && !POST_READ.test(read.path)) return undefined;
+  if (!document && !POST_READ.test(read.path) && !EVENTS_READ.test(read.path)) return undefined;
   if (!("body" in read)) return document ? NOT_UTF8_TEXT : undefined;
   const parsed = parsedJson(read.body);
   if (!document) {
@@ -79,7 +89,11 @@ export function bet992Refusal(
     if (!turnReads.includes(read.path)) continue;
     const reason = withheldRead(read);
     if (reason === undefined) continue;
-    const what = DOCUMENT_READ.test(read.path) ? "a document" : "a post";
+    const what = DOCUMENT_READ.test(read.path)
+      ? "a document"
+      : EVENTS_READ.test(read.path)
+        ? "a page of events"
+        : "a post";
     return {
       path: read.path,
       why: `${what} that ${reason === NOT_UTF8_TEXT ? "is not UTF-8 text" : reason}`,

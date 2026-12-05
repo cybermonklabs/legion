@@ -178,8 +178,14 @@ type textFragment struct {
 // for one line longer than that, which is one fragment alone. Each fragment after the first starts
 // at the latest line whose start leaves at least overlap bytes of the fragment before it in both,
 // or at the second line of the fragment before it where that one holds fewer; so a match of at
-// most overlap bytes that starts in one fragment and ends past it is whole in the next. A text of
-// at most bound bytes is one fragment, the whole text.
+// most overlap bytes that starts in one fragment and ends past it is whole in the next. Where the
+// line after a fragment does not fit in a fragment from there, the next fragment starts at the
+// first line from which that line fits, or at that line itself where none does, and so holds less
+// of the fragment before it: a fragment from there would end where the one before ends, and hold
+// only lines that one holds, so it would find nothing that one does not, and the fragments after
+// it would scan the lines before the long line again from each line of the overlap in turn. So
+// each fragment ends past the one before it. A text of at most bound bytes is one fragment, the
+// whole text.
 func credentialFragments(whole *recordText, bound, overlap int) []textFragment {
 	lines := len(whole.newlines) + 1
 	// past is the offset past line k, its newline included.
@@ -202,6 +208,9 @@ func credentialFragments(whole *recordText, bound, overlap int) []textFragment {
 		next := last + 1
 		for next > first+1 && past(last)-whole.start(next) < overlap {
 			next--
+		}
+		for next <= last && past(last+1)-whole.start(next) > bound {
+			next++
 		}
 		first = next
 	}

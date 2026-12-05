@@ -2,11 +2,13 @@
  * A markdown text as Dispatch reads it in top-level blocks, and the doc-edit ops applied to those
  * blocks (docs/edits.go applyOperation): what the replay stand-in's answered writes hold of a
  * document (replay-writes.ts), the one fence rule every reader of this directory uses
- * (`fenceOpener`, `closesFence`), and the typed blocks a text holds at any depth (`typedBlocks`),
- * each opening line read by @legion/envoy-client's typedOpenerAt, that package's one copy of
- * Dispatch's reader of the line.
+ * (`fenceOpener`, `closesFence`), and the typed blocks a text holds at any depth (`typedBlocks`).
+ * Each reader here reads a typed block's opening line with @legion/envoy-client's typedOpenerAt,
+ * that package's one copy of Dispatch's reader of the line (`typedOpenerOn`), and ends a typed
+ * block where Dispatch ends it (`closesContainer`).
  */
 import { randomUUID } from "node:crypto";
+import { typedBlockIdAttribute } from "@legion/contracts";
 import { type TypedOpener, typedOpenerAt } from "@legion/envoy-client/typed-block-opener";
 
 type Json = Record<string, unknown>;
@@ -41,44 +43,143 @@ export function closesFence(line: string, opener: string): boolean {
  *  spaces of indentation, 3 colons or more, and a letter. */
 const CONTAINER = /^ {0,3}(:{3,})[A-Za-z]/;
 
-/** The line that closes a `:::` container whose opener has `colons` colons: at most 3 spaces of
- *  indentation, that many colons, and nothing after them but white space. */
-function containerCloser(colons: number): RegExp {
-  return new RegExp(`^ {0,3}:{${colons}}\\s*$`);
+/** Whether `line` closes a typed block whose opening line has `colons` colons, as Dispatch reads
+ *  it (pmdoc/directive.go typedDirectiveParser.Continue, fenceColons): at most 3 spaces of
+ *  indentation, then colons alone, at least as many, and spaces or tabs. Such a line closes the
+ *  block whatever block inside it would otherwise take the line, a fenced code block or a typed
+ *  block nested inside, so the first such line closes it. */
+function closesContainer(line: string, colons: number): boolean {
+  const run = /^ {0,3}(:{3,})[ \t]*$/.exec(line)?.[1];
+  return run !== undefined && run.length >= colons;
+}
+
+/** The typed block `line` opens, as Dispatch reads the line (pmdoc/directive.go
+ *  typedDirectiveParser.Open, ParseTypedDirectiveOpen): at most 3 spaces of indentation, then a
+ *  line typedOpenerAt reads; undefined for every other line. */
+function typedOpenerOn(line: string): TypedOpener | undefined {
+  return typedOpenerAt(line.replace(/^ {0,3}/, ""), 0);
+}
+
+/** The columns the spaces and tabs at index `from` of `line` span, a tab running to the next
+ *  multiple of 4 columns (goldmark's util.IndentWidth). Each character before `from` takes one
+ *  column. */
+function indentWidth(line: string, from = 0): number {
+  let column = from;
+  for (let at = from; at < line.length; at++) {
+    if (line[at] === " ") column++;
+    else if (line[at] === "\t") column += 4 - (column % 4);
+    else break;
+  }
+  return column - from;
+}
+
+/** A list item's marker as goldmark reads it (parser/list.go parseListItem): at most 3 spaces, a
+ *  bullet, or 1 to 9 digits and `.` or `)`, then a space, a tab or the line's end. */
+const LIST_MARKER = /^ {0,3}(?:[-*+]|(\d{1,9})[.)])(?=[ \t]|$)/;
+/** A thematic break, which goldmark reads before a list item. */
+const THEMATIC_BREAK = /^ {0,3}([-*_])(?:[ \t]*\1){2,}[ \t]*$/;
+/** An ATX heading, which is one line. */
+const ATX_HEADING = /^ {0,3}#{1,6}(?:[ \t]|$)/;
+/** A line of a block quote. */
+const QUOTE = /^ {0,3}>/;
+
+/** The list item `line` opens, as goldmark reads it: the column its text starts at (parser/list.go
+ *  calcListOffset: past the marker and 1 to 4 columns of white space, or 1 column past the marker
+ *  where more stand there or no text follows), whether no text follows the marker, and the number
+ *  an ordered item starts at. */
+function listItem(
+  line: string
+): { readonly text: number; readonly empty: boolean; readonly start?: number } | undefined {
+  if (THEMATIC_BREAK.test(line)) return undefined;
+  const marker = LIST_MARKER.exec(line);
+  if (marker === null) return undefined;
+  const end = marker[0].length;
+  const empty = line.slice(end).trim() === "";
+  const gap = indentWidth(line, end);
+  const text = end + (empty || gap > 4 ? 1 : gap);
+  return marker[1] === undefined ? { text, empty } : { text, empty, start: Number(marker[1]) };
+}
+
+/**
+ * The index past the last line of a block of text that starts at line `start` (a paragraph, a
+ * heading, a list, a block quote, a table): the next blank line, or the line before it on which
+ * Dispatch opens a typed block or a fenced code block at the top level. Either can interrupt a
+ * paragraph (pmdoc/directive.go typedDirectiveParser.CanInterruptParagraph, and goldmark's fenced
+ * code parser, which pmdoc/parse.go blockParsers reads with), and a heading is one line, so a line
+ * that opens one (typedOpenerOn, fenceOpener) opens it at the top level wherever no open block
+ * takes the line. A list takes each line indented as far as its last item's text (goldmark's
+ * listItemParser.Continue), and a fenced code block that opens there takes its lines to its
+ * closing fence; a line of text below that column continues the paragraph open in the item, and
+ * any other line ends the list. A list item interrupts a paragraph only where it holds text and,
+ * ordered, starts at 1 (goldmark's listParser.Open, pmdoc's emptyItemGuard).
+ */
+function textEnd(lines: readonly string[], start: number): number {
+  const first = lines[start] ?? "";
+  let item = listItem(first);
+  // A fenced code block open in the list's last item; and whether a paragraph is open, in that
+  // item or at the top level, which a line of text continues.
+  let fence: string | undefined;
+  let paragraph =
+    item === undefined
+      ? !ATX_HEADING.test(first) && !THEMATIC_BREAK.test(first) && indentWidth(first) < 4
+      : !item.empty;
+  for (let at = start + 1; at < lines.length; at++) {
+    const line = lines[at] ?? "";
+    if (line.trim() === "") return at;
+    const indent = indentWidth(line);
+    if (item !== undefined && indent >= item.text) {
+      const inner = indent - item.text < 4 ? line.replace(/^[ \t]+/, "") : undefined;
+      if (fence !== undefined) {
+        if (inner !== undefined && closesFence(inner, fence)) fence = undefined;
+        paragraph = false;
+      } else {
+        fence = inner === undefined ? undefined : fenceOpener(inner);
+        paragraph = fence === undefined;
+      }
+      continue;
+    }
+    fence = undefined;
+    const marker = listItem(line);
+    if (
+      marker !== undefined &&
+      (item !== undefined || !paragraph || (!marker.empty && (marker.start ?? 1) === 1))
+    ) {
+      item = marker;
+      paragraph = !marker.empty;
+      continue;
+    }
+    if (typedOpenerOn(line) !== undefined || fenceOpener(line) !== undefined) return at;
+    if (ATX_HEADING.test(line) || THEMATIC_BREAK.test(line) || QUOTE.test(line)) {
+      item = undefined;
+      paragraph = QUOTE.test(line);
+    } else if (!paragraph) {
+      item = undefined;
+      paragraph = indent < 4;
+    }
+  }
+  return lines.length;
 }
 
 /** The index past the last line of the top-level block that starts at line `start`: a fenced code
- *  block through its closing fence, a `:::` container through the closer of its own colon count, a
- *  front matter through its closing `---`, any other block to the next blank line. */
+ *  block through its closing fence, a `:::` container through the first line that closes it
+ *  (closesContainer), any other block through its text (textEnd). */
 function blockEnd(lines: readonly string[], start: number): number {
-  const opener = fenceOpener(lines[start] ?? "");
+  const line = lines[start] ?? "";
+  const opener = fenceOpener(line);
   if (opener !== undefined) {
     for (let at = start + 1; at < lines.length; at++) {
       if (closesFence(lines[at] ?? "", opener)) return at + 1;
     }
     return lines.length;
   }
-  const container = CONTAINER.exec(lines[start] ?? "");
-  if (container?.[1] !== undefined) {
-    const colons = container[1].length;
-    const closer = containerCloser(colons);
-    let depth = 1;
-    let at = start + 1;
-    while (at < lines.length) {
-      const inner = lines[at] ?? "";
-      if (fenceOpener(inner) !== undefined) {
-        at = blockEnd(lines, at);
-        continue;
-      }
-      if (CONTAINER.exec(inner)?.[1]?.length === colons) depth++;
-      else if (closer.test(inner) && --depth === 0) return at + 1;
-      at++;
+  const colons = CONTAINER.exec(line)?.[1]?.length;
+  if (colons !== undefined) {
+    for (let at = start + 1; at < lines.length; at++) {
+      if (closesContainer(lines[at] ?? "", colons)) return at + 1;
     }
     return lines.length;
   }
-  let at = start + 1;
-  while (at < lines.length && (lines[at] ?? "").trim() !== "") at++;
-  return at;
+  return textEnd(lines, start);
 }
 
 /** The index past the front matter `lines` open with, a `---` line through the next one, or 0 for
@@ -107,14 +208,14 @@ export function splitBlocks(markdown: string): string[] {
 
 /**
  * The opener of each typed block in `markdown`, in document order and at any depth, its line read
- * by typedOpenerAt as Dispatch reads it. The text is read line by line, since a typed block opens
+ * as Dispatch reads it (typedOpenerOn). The text is read line by line, since a typed block opens
  * on any line of its own, a paragraph's next line too (pmdoc/directive.go, typedDirectiveParser's
  * CanInterruptParagraph), as a fenced code block does, and a heading is one line: a line that opens
  * neither a `:::` container (CONTAINER) nor a fence is passed alone; a fenced code block is passed
- * whole (blockEnd), and holds none; a container runs through the closer of its own colon count
- * (blockEnd), and the lines between its opening line and that closer are read by the same rule. A
- * container line typedOpenerAt refuses holds no typed block, and still frames the lines inside it.
- * The front matter holds none.
+ * whole (blockEnd), and holds none; a container runs through the first line that closes it
+ * (closesContainer), and the lines between its opening line and that line are read by the same
+ * rule. A container line Dispatch reads no typed block on holds none, and still frames the lines
+ * inside it. The front matter holds none.
  */
 export function typedBlocks(markdown: string): TypedOpener[] {
   const lines = markdown.replaceAll("\r\n", "\n").split("\n");
@@ -130,9 +231,9 @@ export function typedBlocks(markdown: string): TypedOpener[] {
       }
       const next = Math.min(blockEnd(lines, at), end);
       if (colons !== undefined) {
-        const opener = typedOpenerAt(line.trimStart(), 0);
+        const opener = typedOpenerOn(line);
         if (opener !== undefined) found.push(opener);
-        const closed = next - 1 > at && containerCloser(colons).test(lines[next - 1] ?? "");
+        const closed = next - 1 > at && closesContainer(lines[next - 1] ?? "", colons);
         read(at + 1, closed ? next - 1 : next);
       }
       at = next;
@@ -145,16 +246,16 @@ export function typedBlocks(markdown: string): TypedOpener[] {
 /** One top-level block of a document: its id and its markdown. */
 export type HeldBlock = { readonly id: string; readonly markdown: string };
 
-/** The id a typed block's opener names (`:::check{#c-id …}` or `id="…"`), if any. */
+/** The id a typed block's opening line names (`#id`, or `id="…"` decoded), read as Dispatch reads
+ *  the line (typedOpenerOn), if any. */
 export function openerId(markdown: string): string | undefined {
-  const opener = /^ {0,3}:{3,}[A-Za-z][\w-]*\{([^}\n]*)\}/.exec(markdown)?.[1];
-  if (opener === undefined) return undefined;
-  return /(?:^|\s)#([^\s}]+)/.exec(opener)?.[1] ?? /(?:^|\s)id="([^"]+)"/.exec(opener)?.[1];
+  return typedOpenerOn(markdown.split("\n", 1)[0] ?? "")?.id;
 }
 
-/** A block's type as Dispatch's block read names it. */
+/** A block's type as Dispatch's block read names it: a typed block's name, its opening line read
+ *  as Dispatch reads it (typedOpenerOn), else the kind of block its first line opens. */
 export function blockType(markdown: string): string {
-  const typed = /^ {0,3}:{3,}([A-Za-z][\w-]*)/.exec(markdown)?.[1];
+  const typed = typedOpenerOn(markdown.split("\n", 1)[0] ?? "")?.name;
   if (typed !== undefined) return typed;
   if (fenceOpener(markdown) !== undefined) return "code_block";
   if (/^ {0,3}#{1,6}(\s|$)/.test(markdown)) return "heading";
@@ -271,7 +372,8 @@ function anchorAt(blocks: readonly HeldBlock[], op: EditOp, index: number): numb
   return after === undefined ? target : target + 1;
 }
 
-/** The opener of a typed block of `type` with `attributes`, `#id` first. */
+/** The opener of a typed block of `type` with `attributes`, its id first, written as Dispatch's
+ *  render writes it (pmdoc/schema.go renderTypedAttributes, TypedBlockIDAttribute). */
 function typedOpener(type: string, id: string, attributes: Json): string {
   const written = Object.entries(attributes)
     .filter(([name]) => name !== "id")
@@ -279,7 +381,7 @@ function typedOpener(type: string, id: string, attributes: Json): string {
       ([name, value]) =>
         `${name}=${JSON.stringify(typeof value === "string" ? value : JSON.stringify(value))}`
     );
-  return `:::${type}{${[`#${id}`, ...written].join(" ")}}`;
+  return `:::${type}{${[typedBlockIdAttribute(id), ...written].join(" ")}}`;
 }
 
 /**

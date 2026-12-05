@@ -21,9 +21,22 @@ import type { CaseWorld, RebuildCase, StagedCase } from "./rebuild";
  * capture leaves Dispatch unavailable. */
 export class DispatchRefusal extends Error {}
 
-/** The issues of a case's `world.plans` that its turn filed (`world.filed`), when its writes are
- * answered: absent at the case's time, so the stage captures none of their reads and the run
- * serves them from the agent's own filings. */
+/** A case's keys: the issues whose first plan its turn wrote (`world.plans`, else the case's
+ * issue), and the owner's issue (`world.owner`, else the case's issue: a case that names no owner
+ * is planned by its own issue's owner). */
+export function caseKeys({
+  issue,
+  world,
+}: {
+  readonly issue: { readonly key: string };
+  readonly world: CaseWorld;
+}): { readonly planned: readonly string[]; readonly owner: string } {
+  return { planned: world.plans ?? [issue.key], owner: world.owner ?? issue.key };
+}
+
+/** The issues of a case's planned issues (caseKeys) that its turn filed (`world.filed`), when its
+ * writes are answered: absent at the case's time, so the stage captures none of their reads and
+ * the run serves them from the agent's own filings. */
 export function filedPlans({
   issue,
   world,
@@ -32,7 +45,19 @@ export function filedPlans({
   readonly world: CaseWorld;
 }): ReadonlySet<string> {
   if (world.writes !== "answered") return new Set();
-  return new Set((world.plans ?? [issue.key]).filter((key) => world.filed?.includes(key)));
+  return new Set(caseKeys({ issue, world }).planned.filter((key) => world.filed?.includes(key)));
+}
+
+/** The walk up the `parent` chain that the planning capture (planningReads) and the reads a run's
+ * judge input quotes (capturedReads) both take: from `parent` to the issue `parentOf` gives as its
+ * parent, and so on, up to an issue with none, one whose parent `parentOf` cannot give, or one
+ * `walked` holds already; each issue it meets goes into `walked`. */
+function walkUp(
+  parent: string | null | undefined,
+  parentOf: (key: string) => string | null | undefined,
+  walked: Set<string>
+): void {
+  for (let key = parent; key != null && !walked.has(key); key = parentOf(key)) walked.add(key);
 }
 
 /** A read's path and query as the dispatch CLI builds them (`DispatchClient`'s `#url`,
@@ -106,8 +131,8 @@ function carriedBodyReads(read: CapturedRead | undefined): string[] {
 
 /**
  * The fixed reads of a planning case (rebuild.ts `FollowReads`): what every owner may read before
- * its first plan, at the case's cut, for each issue of `world.plans` and for `world.owner`, each
- * path as the dispatch CLI of this repository sends it, from the answers captured so far.
+ * its first plan, at the case's cut, for each planned issue and for the owner's issue (caseKeys),
+ * each path as the dispatch CLI of this repository sends it, from the answers captured so far.
  *
  * - `dispatch read --issue <KEY>` at a cut (`readCommand`, envoy-client's dispatch-commands/read.ts):
  *   the issue, the page of its newest DEFAULT_ISSUE_READ_EVENTS events (`DispatchClient.read`), and
@@ -117,13 +142,14 @@ function carriedBodyReads(read: CapturedRead | undefined): string[] {
  *   (`docReadCommand`, dispatch-commands/documents.ts): beside the issue and its comments, a
  *   document's text (`docRead`), or the latest version of a file or a picture (`readUploadedFile`);
  * - `dispatch plans --project <PROJECT>` (`plansCommand`), its project the issue key's;
- * - for an issue of `world.plans`, the documents list `dispatch artifact --issue <KEY>` reads
- *   before an upload (`artifactCommand`'s `listIssueArtifacts`);
- * - the issue read and the comments of each ancestor, up the `parent` chain to an issue with none.
+ * - for a planned issue, the documents list `dispatch artifact --issue <KEY>` reads before an
+ *   upload (`artifactCommand`'s `listIssueArtifacts`);
+ * - the issue read and the comments of each ancestor, up the `parent` chain to an issue with none
+ *   (walkUp).
  *
- * An issue of `world.plans` that the turn filed (`filedPlans`) stood at no time the cut reads, so
- * none of its reads is captured: the run serves them from the agent's own filing. An issue read of
- * the walk that holds no issue at the cut refuses the case, as the case's own issue read does.
+ * A planned issue that the turn filed (`filedPlans`) stood at no time the cut reads, so none of its
+ * reads is captured: the run serves them from the agent's own filing. An issue read of the walk
+ * that holds no issue at the cut refuses the case, as the case's own issue read does.
  */
 export function planningReads(input: RebuildCase, answers: readonly CapturedRead[]): string[] {
   const byPath = new Map(answers.map((read) => [read.path, read]));
@@ -143,11 +169,10 @@ export function planningReads(input: RebuildCase, answers: readonly CapturedRead
     paths.push(events, ...carriedBodyReads(byPath.get(events)));
     return issue.data;
   };
-  const planned: readonly string[] = input.world.plans ?? [input.issue.key];
-  const owner = input.world.owner === undefined ? [] : [input.world.owner];
+  const { planned, owner } = caseKeys(input);
   const filed = filedPlans(input);
   const walked = new Set<string>();
-  for (const key of new Set([...planned, ...owner])) {
+  for (const key of new Set([...planned, owner])) {
     const issue = filed.has(key) ? undefined : issueReads(key);
     if (planned.includes(key) && !filed.has(key)) {
       paths.push(cliRoute(["api", "v1", "issues", key, "artifacts"]));
@@ -170,11 +195,7 @@ export function planningReads(input: RebuildCase, answers: readonly CapturedRead
           : cliRoute(["api", "v1", "artifacts", id, "text"])
       );
     }
-    let parent = issue.parent;
-    while (parent != null && !walked.has(parent)) {
-      walked.add(parent);
-      parent = issueReads(parent)?.parent;
-    }
+    walkUp(issue.parent, (parent) => issueReads(parent)?.parent, walked);
   }
   return paths;
 }
@@ -187,10 +208,10 @@ const COMMENT_READ = /^\/api\/v1\/comments\/[^/?]+$/;
 /**
  * The answers of a staged planning case that a run's judge input quotes (owner-cases-score.ts),
  * each as the bundle holds it, in its order: the issue read, the comments and the documents list
- * of each planned issue (`world.plans`, else the case's issue), of the owner's issue
- * (`world.owner`, else the case's issue) and of each issue above them, up the `parent` chain of the
- * captured issue reads as planningReads follows it; every read of a document or of a comment; and
- * every plans read. The launcher writes them as the run's captured-reads.json (owner-cases-run.ts).
+ * of each planned issue and of the owner's issue (caseKeys), and of each issue above them, up the
+ * `parent` chain of the captured issue reads as planningReads walks it (walkUp); every read of a
+ * document or of a comment; and every plans read. The launcher writes them as the run's
+ * captured-reads.json (owner-cases-run.ts).
  */
 export function capturedReads(staged: StagedCase): CapturedRead[] {
   const parentOf = (key: string): string | undefined => {
@@ -199,14 +220,9 @@ export function capturedReads(staged: StagedCase): CapturedRead[] {
     if (read === undefined || read.status !== 200 || !("body" in read)) return undefined;
     return IssueParent.safeParse(parsedJson(read.body)).data?.parent ?? undefined;
   };
-  const keys = new Set([
-    ...(staged.world.plans ?? [staged.issue.key]),
-    staged.world.owner ?? staged.issue.key,
-  ]);
-  for (const key of keys) {
-    const parent = parentOf(key);
-    if (parent !== undefined) keys.add(parent);
-  }
+  const { planned, owner } = caseKeys(staged);
+  const keys = new Set([...planned, owner]);
+  for (const key of [...keys]) walkUp(parentOf(key), parentOf, keys);
   return staged.dispatch.filter((read) => {
     const issue = ISSUE_READ.exec(read.path)?.[1];
     return (

@@ -24,7 +24,7 @@ import type { Server } from "bun";
 import { gitEnvironment } from "./case-patch";
 import { DAEMON_MODULE } from "./daemon-pane";
 import { capturedAnswer, dispatchIssue, plansPath } from "./dispatch-fixtures";
-import { DispatchReadLine } from "./owner-cases-contracts";
+import { type CapturedRead, DispatchReadLine } from "./owner-cases-contracts";
 import {
   captureDispatch,
   type Environment,
@@ -32,6 +32,7 @@ import {
   rebuild,
   runStagedCase,
   SEARCH_TIMEOUT,
+  StagedCase,
   scanForCredentials,
   scanWithLeakGuard,
 } from "./rebuild";
@@ -156,12 +157,10 @@ function stagedObject(objects: Map<string, string>, object: string): string {
   return value;
 }
 
-/** A staged bundle, as far as these rows read it: its world and its captured Dispatch answers. */
-type StagedBundle = {
-  world: unknown;
-  dispatch: { path: string; status: number; body: string }[];
-  withheld?: string[];
-};
+/** The text of `read`, an answer a staged case holds, where it is UTF-8 text. */
+function textOf(read: CapturedRead | undefined): string | undefined {
+  return read !== undefined && "body" in read ? read.body : undefined;
+}
 
 async function checkout(_commit: string, directory: string): Promise<void> {
   await mkdir(directory);
@@ -264,9 +263,9 @@ test("rebuild reads Dispatch as of the case's time", async () => {
     dispatch: captureDispatch,
     async runJobs(object) {
       const bundle = stagedObject(objects, object);
-      const staged = JSON.parse(bundle) as StagedBundle;
+      const staged = StagedCase.parse(JSON.parse(bundle));
       expect(staged.world).toEqual(input.world);
-      const body = staged.dispatch.find((read) => read.path === commentsPath)?.body;
+      const body = textOf(staged.dispatch.find((read) => read.path === commentsPath));
       stagedComments = body === undefined ? undefined : JSON.parse(body);
       stagedOverrides = staged.dispatch.filter((read) => read.path === overridePath);
       await runStagedCase(
@@ -1169,7 +1168,7 @@ test("rebuild keeps a 404 at the cut, refuses other non-answers with status, and
       ...kept.deps,
       dispatch: captureDispatch,
       async runJobs(object) {
-        const staged = JSON.parse(stagedObject(kept.objects, object)) as StagedBundle;
+        const staged = StagedCase.parse(JSON.parse(stagedObject(kept.objects, object)));
         recordedAbsent = staged.dispatch.find((read) => read.path === absentPath);
       },
     })
@@ -1855,12 +1854,12 @@ test("rebuild hands the stored task text to the launcher of a case that asks for
 test("rebuild captures a planning case's fixed reads as of the case's time", async () => {
   const { dir, deps, objects } = fixture();
   const production = await planningDispatch(dir, "broker");
-  let staged: StagedBundle | undefined;
+  let staged: StagedCase | undefined;
   await rebuild(planningKase, dir, production.env, {
     ...deps,
     dispatch: captureDispatch,
     async runJobs(object) {
-      staged = JSON.parse(stagedObject(objects, object));
+      staged = StagedCase.parse(JSON.parse(stagedObject(objects, object)));
     },
   });
   expect(production.requests).toEqual(
@@ -1877,13 +1876,13 @@ test("rebuild captures a planning case's fixed reads as of the case's time", asy
   expect(staged?.world).toEqual(planningKase.world);
   const answers = new Map(staged?.dispatch.map((read) => [read.path, read]));
   expect([...answers.keys()]).toEqual([...planningReads, "/api/v1/whoami"]);
-  expect(JSON.parse(answers.get(plansRoute)?.body ?? "")).toMatchObject({
+  expect(JSON.parse(textOf(answers.get(plansRoute)) ?? "")).toMatchObject({
     issues: [{ issue: "DEMO-5" }],
   });
-  expect(JSON.parse(answers.get("/api/v1/issues/DEMO-21/comments")?.body ?? "")).toEqual([
+  expect(JSON.parse(textOf(answers.get("/api/v1/issues/DEMO-21/comments")) ?? "")).toEqual([
     planningComment,
   ]);
-  expect(JSON.parse(answers.get("/api/v1/whoami")?.body ?? "")).toMatchObject({
+  expect(JSON.parse(textOf(answers.get("/api/v1/whoami")) ?? "")).toMatchObject({
     kind: "agent",
     scopes: ["read"],
     cut: planningKase.at,
@@ -2986,14 +2985,14 @@ async function stageDocuments(
   const staging = fixture();
   const production = await planningDispatch(staging.dir, mode, dispatch);
   const legion = await credentialsForm(staging.dir);
-  let staged: StagedBundle | undefined;
+  let staged: StagedCase | undefined;
   const result = await rebuild(input, staging.dir, production.env, {
     ...staging.deps,
     dispatch: captureDispatch,
     scanCredentials: (file) => scanForCredentials(file, legion),
     async runJobs(object) {
       const bundle = stagedObject(staging.objects, object);
-      staged = JSON.parse(bundle);
+      staged = StagedCase.parse(JSON.parse(bundle));
       if (run !== undefined) {
         await runStagedCase(bundle, path.join(staging.dir, "run"), {}, run, checkout);
       }
@@ -3122,7 +3121,7 @@ test("rebuild stages a planning case whose reads name a data platform and quote 
     { case: input.id, event: "scan", result: "clean" },
     ...stagedRows(input.id, uploads[0]),
   ]);
-  expect(staged?.dispatch.find((read) => read.path === specText)?.body).toContain(
+  expect(textOf(staged?.dispatch.find((read) => read.path === specText))).toContain(
     platformRepository
   );
 });
@@ -3217,6 +3216,68 @@ test("rebuild withholds a document and comments that only follow-up reads meet a
   expect(read.uploads).toEqual([]);
 });
 
+// Catches: a page of events the stage follows for an issue it reads, whose comment event carries a
+// pasted run in its body, staged into the bundle (and so into each run's records) though the rule
+// withholds a comment read that holds the same body; left off the record; answered by the run from
+// anything but REBUILD_NOT_CAPTURED, or logged without withheld; and a case whose own turn read
+// such a page staged.
+test("rebuild withholds a page of events whose comment event holds a pasted run, and refuses a case whose turn read it", async () => {
+  const events = "/api/v1/issues/DEMO-21/events?after=2&limit=10";
+  const world = {
+    [events]: [
+      {
+        seq: 11,
+        type: "comment.created",
+        issue_key: "DEMO-21",
+        actor: planningActor,
+        created_at: planningStart,
+        payload: { id: "cmt-1", body: pastedDialogue, body_truncated: false },
+      },
+    ],
+  };
+  let replayed: { status: number; body: unknown } | undefined;
+  const followed = await stageDocuments(credentialsKase, {
+    world,
+    run: async (_cwd, agent) => {
+      const response = await fetch(`${agent.DISPATCH_URL}${events}&${atTheCut}`);
+      replayed = { status: response.status, body: await response.json() };
+    },
+  });
+  expect(followed.result).toBeUndefined();
+  expect(followed.uploads).toHaveLength(1);
+  expect(followed.staged?.withheld).toEqual([events]);
+  expect(followed.staged?.dispatch.map((read) => read.path)).not.toContain(events);
+  expect(followed.record).toEqual([
+    { case: credentialsKase.id, event: "withheld", path: events, reason: "holds a pasted run" },
+    { case: credentialsKase.id, event: "scan", result: "clean" },
+    ...stagedRows(credentialsKase.id, followed.uploads[0]),
+  ]);
+  expect(replayed).toEqual({
+    status: 404,
+    body: expect.objectContaining({ code: "REBUILD_NOT_CAPTURED" }),
+  });
+  const rows = (await readRows(path.join(followed.dir, "run"))).map((row) =>
+    DispatchReadLine.parse(row)
+  );
+  expect(rows).toEqual([
+    {
+      at: expect.any(String),
+      method: "GET",
+      path: `${events}&${atTheCut}`,
+      status: 404,
+      captured: false,
+      withheld: true,
+    },
+  ]);
+
+  const turn = RebuildCase.parse({ ...credentialsKase, dispatchReads: [events] });
+  const read = await stageDocuments(turn, { world });
+  const refused = bet992Refused(turn, events, "a page of events that holds a pasted run");
+  expect(read.result).toEqual(refused.error);
+  expect(read.record).toEqual([refused.row]);
+  expect(read.uploads).toEqual([]);
+});
+
 /** A retro's end after the planning case's time. */
 const afterTheCut = "2026-01-02T00:00:00Z";
 
@@ -3254,7 +3315,7 @@ test("rebuild serves no rating of the plans read recorded after the case's time,
       served = await (await fetch(`${agent.DISPATCH_URL}${plansRoute}`)).json();
     },
   });
-  const plans = staged?.dispatch.find((read) => read.path === plansRoute)?.body;
+  const plans = textOf(staged?.dispatch.find((read) => read.path === plansRoute));
   expect(plans).not.toContain("MARK-LATE");
   expect(plans === undefined ? undefined : JSON.parse(plans)).toEqual({
     project: "DEMO",

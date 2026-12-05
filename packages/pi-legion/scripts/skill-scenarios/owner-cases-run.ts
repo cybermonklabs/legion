@@ -91,18 +91,16 @@ function optInsLacked(bundle: StagedCase): string[] {
 }
 
 /** Each fact `bundle` gives otherwise than its entry of cases.json, `kase`: the case's issue, the
- * owner's issue (`world.owner`, else the case's issue) and the planned issues in order
- * (`world.plans`, else the case's issue), which the capture follows while the claim and the scorer
- * take the entry's; and each planned issue the bundle can neither serve nor file: one it holds no
- * issue read of and that its turn did not file (`world.filed`, `filed`), whose plan the run could
- * not write. */
+ * owner's issue and the planned issues in order (the bundle's keys, planning-capture.ts caseKeys),
+ * which the capture follows while the claim and the scorer take the entry's; and each planned issue
+ * the bundle can neither serve nor file: one it holds no issue read of and that its turn did not
+ * file (`world.filed`, `filed`), whose plan the run could not write. */
 function entryDifferences(
   kase: OwnerCase,
   bundle: StagedCase,
+  { owner, planned: plans }: { readonly owner: string; readonly planned: readonly string[] },
   filed: ReadonlySet<string>
 ): string[] {
-  const owner = bundle.world.owner ?? bundle.issue.key;
-  const plans = bundle.world.plans ?? [bundle.issue.key];
   const unserved = kase.plans.filter(
     (key) =>
       !filed.has(key) &&
@@ -161,7 +159,7 @@ async function runCase(
   const kase = OwnerCase.parse(JSON.parse(caseText));
   const [
     { checkoutFrom, runStagedCase, StagedCase },
-    { capturedReads, filedPlans },
+    { capturedReads, caseKeys, filedPlans },
     { gitEnvironment },
   ] = await Promise.all([
     import("./rebuild"),
@@ -172,7 +170,7 @@ async function runCase(
   const lacked = optInsLacked(bundle);
   if (lacked.length > 0)
     throw new Refusal(`the staged case of ${kase.case} lacks ${lacked.join(", and ")}`);
-  const differ = entryDifferences(kase, bundle, filedPlans(bundle));
+  const differ = entryDifferences(kase, bundle, caseKeys(bundle), filedPlans(bundle));
   if (differ.length > 0)
     throw new Refusal(
       `the staged case of ${kase.case} differs from its entry of the case list: ${differ.join("; ")}`

@@ -166,6 +166,27 @@ function served(writes: ReplayWrites, path: string) {
   };
 }
 
+/** The blocks the run's writes list of document `id` (its text with `?blocks=true`): each one's
+ *  type and id, in order. */
+function listedBlocks(writes: ReplayWrites, id: string): [string, string][] {
+  return z
+    .object({ blocks: z.array(z.object({ id: z.string(), type: z.string() })) })
+    .parse(served(writes, `/api/v1/artifacts/${id}/text?blocks=true`).body)
+    .blocks.map((block) => [block.type, block.id]);
+}
+
+/** `content` uploaded through `writes` as DEMO-21's `name`, which the stand-in answers 201, and
+ *  the answer. */
+async function uploaded(writes: ReplayWrites, content: string, name = "plan.md") {
+  const sent = await send(writes, "POST", "/api/v1/issues/DEMO-21/artifacts", {
+    name,
+    content,
+    actor,
+  });
+  expect(sent.status).toBe(201);
+  return { ...sent, id: Uploaded.parse(sent.body).artifact.id };
+}
+
 // Catches: an answer of a route of the set whose status or JSON shape is not one Dispatch's
 // OpenAPI document declares for that route (which the CLI's client reads as an answer it lost),
 // an answer that names no Idempotency-Key back, a write the stand-in leaves unanswered, or a read
@@ -529,10 +550,7 @@ test("replay writes name each pointer a write introduced that Dispatch would ref
   expect(plan.brokenPointers).toEqual([missing, outside]);
 
   const planId = Uploaded.parse(plan.body).artifact.id;
-  const listed = z
-    .object({ blocks: z.array(z.object({ id: z.string(), type: z.string() })) })
-    .parse(served(writes, `/api/v1/artifacts/${planId}/text?blocks=true`).body);
-  const minted = listed.blocks.find((block) => block.type === "paragraph")?.id;
+  const minted = listedBlocks(writes, planId).find(([type]) => type === "paragraph")?.[1];
   if (minted === undefined) throw new Error("the plan's text lists no paragraph");
   const alsoGone = "dispatch://DEMO-21/spec#b-r-also-gone";
   const retyped = await send(writes, "POST", `/api/v1/artifacts/${planId}/edits`, {
@@ -576,25 +594,203 @@ test("the pointer check reads a typed block that follows a text line with no bla
   expect([sent.status, sent.brokenPointers]).toEqual([201, [missing]]);
 });
 
-// Catches: a block whose opener writes its id `id="t1"`, a spelling Dispatch reads though its own
-// render writes `#t1`, given a made-up id, so that an edit naming the block by that id is refused
-// where Dispatch applies it.
+// Catches: a block whose opening line writes its id `id="t1"`, a spelling Dispatch reads though
+// its own render writes `#t1`, given another id than t1, so that the blocks read lists no t1 and
+// an edit anchored on t1 or naming it is refused where Dispatch applies it. Dispatch's answer:
+// pmdoc/directive.go parseDirectiveAttributes and quotedTypedBlockID read `id="t1"` as the
+// block's id, and pmdoc/block_ids.go ensureBlockIDs keeps that id (storedBlockID).
 test('an edit names a block by the id its opener writes as id="…"', async () => {
   const writes = new ReplayWrites(capture, { at });
-  const plan = await send(writes, "POST", "/api/v1/issues/DEMO-21/artifacts", {
-    name: "plan.md",
-    content: '# Plan\n\n:::plan_task{id="t1" steps="implementer reviewer"}\nOn Claude.\n:::\n',
+  const plan = await uploaded(
+    writes,
+    '# Plan\n\n:::plan_task{id="t1" steps="implementer reviewer"}\nOn Claude.\n:::\n'
+  );
+  expect(listedBlocks(writes, plan.id)[1]).toEqual(["plan_task", "t1"]);
+  const inserted = await send(writes, "POST", `/api/v1/artifacts/${plan.id}/edits`, {
+    ops: [{ op: "insert", after: "block:t1", markdown: "After the task." }],
     actor,
   });
-  const planId = Uploaded.parse(plan.body).artifact.id;
-  const deleted = await send(writes, "POST", `/api/v1/artifacts/${planId}/edits`, {
+  expect(inserted).toMatchObject({ status: 200, body: { applied: 1, changed: true } });
+  const deleted = await send(writes, "POST", `/api/v1/artifacts/${plan.id}/edits`, {
     ops: [{ op: "delete", block: "t1" }],
     actor,
   });
   expect(deleted).toMatchObject({ status: 200, body: { applied: 1, changed: true } });
-  expect(served(writes, `/api/v1/artifacts/${planId}/text`).body).toMatchObject({
-    markdown: "# Plan\n",
+  expect(served(writes, `/api/v1/artifacts/${plan.id}/text`).body).toMatchObject({
+    markdown: "# Plan\n\nAfter the task.\n",
   });
+});
+
+// Catches: an `id="…"` value read as written rather than decoded as Dispatch decodes it, so that
+// the block `id="a&amp;b"` names is listed as `a&amp;b` and an edit of block `a&b` is refused.
+// Dispatch's answer: pmdoc/directive.go quotedTypedBlockID decodes the value (html.UnescapeString),
+// so the block's id is `a&b`.
+test('a block whose opener writes id="a&amp;b" is the block a&b', async () => {
+  const writes = new ReplayWrites(capture, { at });
+  const plan = await uploaded(
+    writes,
+    '# Plan\n\n:::plan_task{id="a&amp;b" steps="implementer reviewer"}\nOn Claude.\n:::\n'
+  );
+  expect(listedBlocks(writes, plan.id)[1]).toEqual(["plan_task", "a&b"]);
+  const deleted = await send(writes, "POST", `/api/v1/artifacts/${plan.id}/edits`, {
+    ops: [{ op: "delete", block: "a&b" }],
+    actor,
+  });
+  expect(deleted).toMatchObject({ status: 200, body: { applied: 1, changed: true } });
+});
+
+// Catches: a retype that writes the block's id `#<id>` whatever the id holds, so that the text it
+// serves opens the block with a line that names another id or none: `#a&b` is no opening line
+// Dispatch reads. Dispatch's answer: pmdoc/schema.go renderTypedAttributes writes the id as
+// pmdoc/directive.go TypedBlockIDAttribute spells it, `id="a&amp;b"` for an id that holds `&`.
+test("a retype writes the block's id as Dispatch's render writes it", async () => {
+  const writes = new ReplayWrites(capture, { at });
+  const plan = await uploaded(
+    writes,
+    '# Plan\n\n:::plan_task{id="a&amp;b" steps="implementer reviewer"}\nOn Claude.\n:::\n'
+  );
+  const retyped = await send(writes, "POST", `/api/v1/artifacts/${plan.id}/edits`, {
+    ops: [{ op: "retype", block: "a&b", type: "check", attributes: {} }],
+    actor,
+  });
+  expect(retyped).toMatchObject({ status: 200, body: { changed: true } });
+  const text = z
+    .object({ markdown: z.string() })
+    .parse(served(writes, `/api/v1/artifacts/${plan.id}/text`).body);
+  expect(text.markdown.split("\n")[2]).toBe(':::check{id="a&amp;b"}');
+  expect(listedBlocks(writes, plan.id)[1]).toEqual(["check", "a&b"]);
+});
+
+// Catches: an `:::ask{` line inside a fenced code block counted among a write's ask blocks
+// (advice.decision_blocks), where Dispatch opens no block. Dispatch's answer: pmdoc/parse.go
+// blockParsers reads a fenced code block with goldmark's fenced code parser, which holds each of
+// its lines as code, so pmdoc/directive.go typedDirectiveParser reads none of them, and the
+// advice counts the tree's ask blocks alone (api/write_advice.go documentBlocksOf).
+test("a write's advice counts no ask block quoted in a fenced code block", async () => {
+  const notes = [
+    "# Notes",
+    "",
+    ':::ask{#q1 urgency="med"}',
+    "Which one?",
+    ":::",
+    "",
+    "```md",
+    ':::ask{#q2 urgency="low"}',
+    "A quote of the form.",
+    ":::",
+    "```",
+    "",
+  ].join("\n");
+  const sent = await uploaded(new ReplayWrites(capture, { at }), notes, "notes.md");
+  expect(sent.body).toMatchObject({ advice: { decision_blocks: 1 } });
+});
+
+// Catches: a typed block on the line right after a heading or a paragraph line read as that
+// line's block, so that the blocks read lists no such block and an edit anchored on it is refused;
+// and a typed block in a list item, indented to the item's text, read as a block of its own. Dispatch's
+// answer: pmdoc/directive.go typedDirectiveParser.CanInterruptParagraph opens the typed block on
+// that line, and a list item takes each line indented to its text (goldmark's
+// listItemParser.Continue, which pmdoc/parse.go blockParsers reads with), so the check stays in
+// the list.
+test("a typed block right after a text line is a block of its own, and one in a list item is the list's", async () => {
+  const plan = [
+    "# Plan",
+    ':::plan_task{#t1 steps="implementer reviewer"}',
+    "On Claude.",
+    ":::",
+    "The tasks run in order:",
+    ':::plan_task{#t2 steps="implementer reviewer"}',
+    "On GPT.",
+    ":::",
+    "",
+    "- The checks:",
+    "  :::check{#c1}",
+    "  The check.",
+    "  :::",
+    "",
+  ].join("\n");
+  const writes = new ReplayWrites(capture, { at });
+  const sent = await uploaded(writes, plan);
+  expect(listedBlocks(writes, sent.id)).toEqual([
+    ["heading", expect.any(String)],
+    ["plan_task", "t1"],
+    ["paragraph", expect.any(String)],
+    ["plan_task", "t2"],
+    ["bullet_list", expect.any(String)],
+  ]);
+  const inserted = await send(writes, "POST", `/api/v1/artifacts/${sent.id}/edits`, {
+    ops: [{ op: "insert", after: "block:t2", markdown: "After the tasks." }],
+    actor,
+  });
+  expect(inserted).toMatchObject({ status: 200, body: { applied: 1, changed: true } });
+});
+
+// Catches: a fenced code block on the line right after a paragraph line read as that paragraph's
+// text, cut at a blank line inside it, and a typed block quoted after that blank line read as a
+// block of the document, so that an edit naming it is applied where Dispatch refuses it.
+// Dispatch's answer: goldmark's fenced code parser opens the code block on that line, as it
+// interrupts a paragraph (pmdoc/parse.go blockParsers, which reads with it through pmdoc/lines.go
+// fenceClosure), and the block runs to its closing fence, blank lines included; no typed block
+// opens inside it.
+test("a fence right after a text line is a block of its own, and a typed block quoted in it is none", async () => {
+  const notes = [
+    "The form:",
+    "```md",
+    "# Plan",
+    "",
+    ':::plan_task{#t1 steps="implementer reviewer"}',
+    "The task.",
+    ":::",
+    "```",
+    "",
+  ].join("\n");
+  const writes = new ReplayWrites(capture, { at });
+  const sent = await uploaded(writes, notes, "notes.md");
+  expect(listedBlocks(writes, sent.id)).toEqual([
+    ["paragraph", expect.any(String)],
+    ["code_block", expect.any(String)],
+  ]);
+  const deleted = await send(writes, "POST", `/api/v1/artifacts/${sent.id}/edits`, {
+    ops: [{ op: "delete", block: "t1" }],
+    actor,
+  });
+  expect(deleted).toMatchObject({ status: 404, body: { code: "TARGET_NOT_FOUND" } });
+});
+
+// Catches: a typed block read to a closing line of its own count of colons alone, so that one
+// holding a typed block of as many colons, or closed by a longer line of colons, runs on past
+// where Dispatch closes it and takes the blocks after it. Dispatch's answer: pmdoc/directive.go
+// typedDirectiveParser.Continue closes a typed block at the first line of at least its fence's
+// colons, whatever block inside it the line would continue, so a closing line closes the
+// outermost block it can (pmdoc/typed_nesting_test.go TestParseForWriteReads32NestedTypedBlocks),
+// and a line of colons left after it is a paragraph.
+test("a typed block ends at the first line of at least its own colons", async () => {
+  const plan = [
+    "# Plan",
+    "",
+    ':::plan_task{#t1 steps="implementer reviewer"}',
+    "On Claude.",
+    ":::check{#c1}",
+    "The check.",
+    ":::",
+    ":::",
+    "",
+    ":::check{#c2}",
+    "Another check.",
+    "::::",
+    "",
+    "After the checks.",
+    "",
+  ].join("\n");
+  const writes = new ReplayWrites(capture, { at });
+  const sent = await uploaded(writes, plan);
+  expect(listedBlocks(writes, sent.id)).toEqual([
+    ["heading", expect.any(String)],
+    ["plan_task", "t1"],
+    ["paragraph", expect.any(String)],
+    ["check", "c2"],
+    ["paragraph", expect.any(String)],
+  ]);
 });
 
 // Catches: a pointer attribute's value read as written rather than as Dispatch decodes it

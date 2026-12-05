@@ -278,6 +278,62 @@ func TestCredentialsInFragmentsFindWhatTheWholeTextHolds(t *testing.T) {
 	}
 }
 
+// A line too long to fit in a fragment that starts in the overlap of the fragment before it starts
+// no run of fragments that each hold one line less of that fragment and end where it ends: each
+// fragment ends past the one before it, and each line before the long one is in at most two
+// fragments. A private key whose first line ends the first fragment and whose body and last
+// armour line are that long line is still found once, at its first line, as the text scanned
+// whole finds it. The bounds are a few kilobytes, so the text is too.
+func TestCredentialFragmentsScanTheLinesBeforeALongLineTwiceAtMost(t *testing.T) {
+	const fragmentBytes, overlapBytes = 4 << 10, 1 << 10
+	head := prose(3000)
+	var body strings.Builder
+	for line := 0; body.Len() < 3400; line++ {
+		sum := sha256.Sum256(fmt.Appendf(nil, "a key line %d", line))
+		body.WriteString(base64.StdEncoding.EncodeToString(append(sum[:], sum[:16]...))[:64])
+	}
+	begin := "-----BEGIN " + "PRIVATE KEY-----\n"
+	text := head + begin + body.String() + "-----END " + "PRIVATE KEY-----\n" + prose(2000)
+	fragments := credentialFragments(newRecordText(text), fragmentBytes, overlapBytes)
+	if !strings.HasSuffix(fragments[0].text, begin) {
+		t.Fatalf("the first fragment does not end at the key's first line: %d fragments", len(fragments))
+	}
+	long := strings.Count(head, "\n") + 1
+	in := make([]int, long)
+	ended := -1
+	for i, fragment := range fragments {
+		last := fragment.firstLine + strings.Count(fragment.text, "\n") - 1
+		if !strings.HasSuffix(fragment.text, "\n") {
+			last++
+		}
+		if last <= ended {
+			t.Errorf("fragment %d ends at line %d, and the one before it at line %d", i, last, ended)
+		}
+		ended = last
+		for line := fragment.firstLine; line <= last && line < long; line++ {
+			in[line]++
+		}
+	}
+	for line, count := range in {
+		if count > 2 {
+			t.Errorf("line %d, before the long line %d, is in %d fragments, want 2 at most", line, long, count)
+		}
+	}
+	rules := credentialRules(t)
+	whole, err := rules.credentials(bound(t), text, len(text), 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	found, err := rules.credentials(bound(t), text, fragmentBytes, overlapBytes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := CredentialFinding{Rule: "private-key", Line: long}
+	if !slices.Contains(found, key) || !slices.Equal(found, whole) {
+		t.Errorf("in fragments the scan found %v, want %v as the text scanned whole finds it, %v among them", found, whole, key)
+	}
+}
+
 // firstDifference is the first place two lists of findings differ, and what each holds there.
 func firstDifference(a, b []CredentialFinding) string {
 	at := func(list []CredentialFinding, i int) string {

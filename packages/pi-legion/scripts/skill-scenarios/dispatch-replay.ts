@@ -73,7 +73,9 @@ export async function keptWrite(
  * `world.writes` is `answered`, the run's answered writes (replay-writes.ts). */
 export type DispatchReplay = {
   reads: readonly CapturedRead[];
-  /** The reads the stage held out of `reads` (StagedCase's `withheld`, bet-992.ts withheldRead). */
+  /** The reads the stage held out of `reads` (StagedCase's `withheld`, bet-992.ts withheldRead): a
+   *  document's, a read of posts, or a page of events (an issue's events after a sequence number,
+   *  as the planning capture follows them), each by its path and query. */
   withheld: readonly string[];
   at: string;
   session: string;
@@ -194,15 +196,15 @@ function servedByTheRun(
  * The Dispatch replay stand-in of `replay` on loopback, its records in `directory`. It keeps each
  * read in `dispatch-reads.jsonl`: a read the run's writes answer with `from: "writes"`, a read of
  * the run's own session it answers (`ownSessionRead`) with `from: "session"`, and a read the stage
- * withheld, which it answers 404 REBUILD_NOT_CAPTURED as any read the capture holds no answer of,
- * with `withheld: true`. A read at no cut is answered at the case's cut run on by the time the run
- * has taken, as the answered writes' made-up times are. It keeps each write in
- * `dispatch-writes.jsonl`: for a case whose writes are answered, each is answered as Dispatch
- * answers it (replay-writes.ts) and its row carries `answered` (false, with its `reason`, for
- * every write still answered 403) and `status`, the HTTP status the stand-in answered it with, a
- * refusal Dispatch makes (409 PRECONDITION_FAILED, 400) among them, which stores nothing, and, for
- * an answered write that introduced any, `brokenPointers`: each block pointer it introduced that
- * Dispatch's `pmdoc.CheckBlockPointers` would refuse, which the stand-in did not refuse
+ * withheld, a page of events among them, which it answers 404 REBUILD_NOT_CAPTURED as any read the
+ * capture holds no answer of, with `withheld: true`. A read at no cut is answered at the case's cut
+ * run on by the time the run has taken, as the answered writes' made-up times are. It keeps each
+ * write in `dispatch-writes.jsonl`: for a case whose writes are answered, each is answered as
+ * Dispatch answers it (replay-writes.ts) and its row carries `answered` (false, with its `reason`,
+ * for every write still answered 403) and `status`, the HTTP status the stand-in answered it with,
+ * a refusal Dispatch makes (409 PRECONDITION_FAILED, 400) among them, which stores nothing, and,
+ * for an answered write that introduced any, `brokenPointers`: each block pointer it introduced
+ * that Dispatch's `pmdoc.CheckBlockPointers` would refuse, which the stand-in did not refuse
  * (replay-writes.ts `#brokenPointers`); for any other case each write is answered 403
  * REBUILD_WRITE_RECORDED (`keptWrite`).
  */

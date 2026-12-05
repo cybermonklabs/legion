@@ -65,6 +65,7 @@ import {
   newBlocks,
   openerId,
   splitBlocks,
+  typedBlocks,
 } from "./markdown-blocks";
 import type { CapturedRead } from "./owner-cases-contracts";
 
@@ -1497,9 +1498,12 @@ export class ReplayWrites {
   }
 }
 
-/** The ask blocks a text opens (`:::ask{` openers), which a document write's advice counts. */
+/** The ask blocks a text holds, at any depth, as Dispatch counts them in a document write's advice
+ *  (`decision_blocks`, packages/envoy/internal/dispatch/api/write_advice.go documentBlocksOf): each
+ *  typed block named `ask`, its opening line read as Dispatch reads it (markdown-blocks.ts
+ *  typedBlocks), and none in a fenced code block. */
 function askBlocks(markdown: string): number {
-  return markdown.split("\n").filter((line) => /^ {0,3}:{3,}ask\{/.test(line)).length;
+  return typedBlocks(markdown).filter((opener) => opener.name === "ask").length;
 }
 
 /** The components an issue's own write chose (IssueComponentsInput), as an issue read gives them. */

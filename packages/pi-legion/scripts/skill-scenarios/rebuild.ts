@@ -26,6 +26,7 @@ import {
 import { parsedJson } from "./json-text";
 import { CapturedRead, ReadPath } from "./owner-cases-contracts";
 import {
+  caseKeys,
   DispatchRefusal,
   filedPlans,
   issueBodyOf,
@@ -435,8 +436,10 @@ export async function rebuild(
     await deps.fetchCommits(commits, repository);
     // An issue the turn filed stood at no time the cut reads: the owner's issue names the
     // repository then (RebuildCase requires one).
-    const checked = filedPlans(input).has(input.issue.key) ? input.world.owner : input.issue.key;
-    const issue = `/api/v1/issues/${checked ?? input.issue.key}`;
+    const checked = filedPlans(input).has(input.issue.key)
+      ? caseKeys(input).owner
+      : input.issue.key;
+    const issue = `/api/v1/issues/${checked}`;
     let capture: DispatchCapture;
     let issueBody: string;
     let dispatch: CapturedRead[];
