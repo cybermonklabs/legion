@@ -17,6 +17,7 @@ import { answerAgentStates } from "./send-answers";
 import "../features/agent-view/AgentConversationPage";
 import "../features/issue-page/IssuePage";
 import "../features/margin/Margin";
+import { setPlace } from "../features/going/going-store";
 import { warmMarkdownRenderer } from "../features/refs/markdown-engine";
 import { COMPACT_VIEWPORT_QUERY } from "../features/shell/useDialog";
 
@@ -531,4 +532,32 @@ test("the desktop collapse control paints a rail and reserves its own gutter", a
   expect(screen.getByTestId("main-content")).toHaveClass("xl:pr-20");
   await user.click(within(rail).getByRole("button", { name: "Expand open agents" }));
   expect(screen.getByTestId("main-content")).not.toHaveClass("xl:pr-20");
+});
+
+// The command bar's panel docked at the side covers the window's right edge, where the collapsed
+// open-agents rail sits, so while it is docked the shell keeps the panel's width free and no gutter
+// for the rail it covers, as it keeps none for the margin's rail (app.test.tsx). The gutter is read
+// before the panel docks and after it closes, so its going is the panel's doing.
+test("the side panel covers the collapsed agents rail, so the shell keeps no gutter for it until the panel closes", async () => {
+  const user = userEvent.setup();
+  api.getMyAgentState = async () => ({});
+  api.listAgentMessages = async () => [];
+  renderShellAt(1440, [], 0, [agent("planner-session", "Planner")], "/agents/planner-session/live");
+  await screen.findByTestId("agent-conversation");
+  await user.click(
+    within(screen.getByTestId("open-agents-column")).getByRole("button", {
+      name: "Collapse open agents",
+    })
+  );
+  expect(screen.getByTestId("open-agents-rail")).toBeInTheDocument();
+  expect(screen.getByTestId("main-content")).toHaveClass("xl:pr-20");
+
+  act(() => setPlace("side"));
+  expect(screen.getByTestId("app-shell")).toHaveClass("sm:pr-[420px]");
+  expect(screen.getByTestId("open-agents-rail")).toBeInTheDocument();
+  expect(screen.getByTestId("main-content")).not.toHaveClass("xl:pr-20");
+
+  act(() => setPlace("closed"));
+  expect(screen.getByTestId("app-shell")).not.toHaveClass("sm:pr-[420px]");
+  expect(screen.getByTestId("main-content")).toHaveClass("xl:pr-20");
 });
