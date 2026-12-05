@@ -34,7 +34,9 @@ body: |-
     already have the message.` Before this,
     such a delivery failed at the role lookup with no holder, a kept attempt that asked for no
     reply stayed queued after the session had it, and every kept attempt that ended failed with
-    one text whatever the reason.
+    one text whatever the reason. A stop now also marks withdrawn the newest attempt of a message
+    queued for a role the stopping session holds, an attempt that names no session, as it marks an
+    attempt that names the session.
 time: 2026-12-02T07:50:03Z
 custom:
     Issue: INFRA-6630
