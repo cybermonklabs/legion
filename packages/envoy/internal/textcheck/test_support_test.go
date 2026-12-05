@@ -91,6 +91,11 @@ var envoySupportList = []supportListEntry{
 	},
 	{
 		kind:   entryTestSupport,
+		entry:  "internal/dispatch/mergewindow/replay",
+		reason: "The replay of recorded GitHub history that runs the merge window's evaluator against a fake clock, a fake GitHub and a fake conflict worker.",
+	},
+	{
+		kind:   entryTestSupport,
 		entry:  "internal/tests3",
 		reason: "The S3 container rig for tests.",
 	},
@@ -133,6 +138,11 @@ var envoySupportList = []supportListEntry{
 		kind:   entryNamedMain,
 		entry:  "internal/dispatch/legionfacts/independent/cmd",
 		reason: "Runs the independent check of stored Legion facts against production's database after a deploy.",
+	},
+	{
+		kind:   entryNamedMain,
+		entry:  "cmd/merge-window-replay",
+		reason: "Records, answers and replays a past window of GitHub's history through the merge window's evaluator, and measures the conflict worker's method.",
 	},
 	{
 		kind:   entryKeptImport,
