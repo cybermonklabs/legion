@@ -206,8 +206,8 @@ const itemBlockCurrent = `b.position is not null`
 // answer it, through the one index of targets block_refs has.
 //
 // A block the acting person, whose credential the read binds at seen, may not see holds no edge
-// of the read: its id is tested once against the block kind's predicate (VisibleKind), before
-// any link table is read for it.
+// of the read: its id is tested once against the block kind's predicate, in the rendering
+// readEdgeRows binds throughout (VisibleKindReserved), before any link table is read for it.
 func keyedBlockArm(blockKind, ids, source, seen string) string {
 	arms := []string{
 		`select r.from_kind, r.from_id, r.kind, r.to_kind, r.to_id, r.created_at, r.source_seq
@@ -234,7 +234,7 @@ func keyedBlockArm(blockKind, ids, source, seen string) string {
 				union all
 				`) + `
 			) g (from_kind, from_id, kind, to_kind, to_id, created_at, source_seq)
-			where ` + VisibleKind(blockKind, "k.node_id", seen) + ` and ` + source
+			where ` + VisibleKindReserved(blockKind, "k.node_id", seen) + ` and ` + source
 }
 
 // blockRepliesArm is graph_edges' arm of the replies to a block of an item of kind owner, keyed
@@ -375,17 +375,25 @@ func resolveEdges(ctx context.Context, q Queryer, who model.Actor, query Query) 
 	return edges, nil
 }
 
+// EdgesTag starts the statement readEdgeRows sends, so that the query text pg_stat_statements
+// and pg_stat_activity show for the graph's edge read names it apart from the node loads that
+// follow it: resolveNodes' loaders send their statements with no such tag.
+const EdgesTag = "/* refs.Edges */\n"
+
 // readEdgeRows reads the rows a query lists, as arms over graph_edges that its filters then
 // narrow. A document's, comment's, message's or ask's read adds the edges at its blocks — an
 // ask's parts among them (see Query) — and every inbound read lists an item's mention from the
 // block holding it (heldByABlock). A whole-document read lists each citer by its item instead,
-// an ask citing the document from a part included (asksCitingTheDocument).
+// an ask citing the document from a part included (asksCitingTheDocument). The statement it
+// sends starts with EdgesTag.
 //
 // Every arm carries the visibility predicate of the end it answers, bound from the registry
 // (visibility.go) and never applied to the rows in Go: an edge whose far end who may not see is
 // no row of this read, and neither is one at a block who may not see. That is what keeps a
-// count and the list behind it saying the same thing, since the count binds the same predicate
-// over the same ends (BacklinkCounts).
+// count and the list behind it saying the same thing, since the count binds the same rule over
+// the same ends (BacklinkCounts). This read binds it as the probe of the reserved nodes alone
+// (VisibleKindReserved, VisibleEndReserved), and the count as visibleWhere renders it, which
+// answers the same in every case (visibleReservedWhere).
 //
 // The node's own kind is written into the statement as a literal and only its id is bound, as
 // the count writes the kind it counts for (backlinkCountSQL). graph_edges is a union of
@@ -438,7 +446,7 @@ func readEdgeRows(ctx context.Context, q Queryer, who model.Actor, query Query) 
 		}
 		// The citer is the far end of an inbound edge, and the from side of an edge names an
 		// artifact by its uuid.
-		source += ` and ` + VisibleEnd("g.from_kind", "g.from_id", false, seen)
+		source += ` and ` + VisibleEndReserved("g.from_kind", "g.from_id", false, seen)
 		own := source
 		if itemBlocks {
 			own += ` and not ` + repliesToABlockOf(repliesFrom(item), item, "g", blocks)
@@ -465,30 +473,30 @@ func readEdgeRows(ctx context.Context, q Queryer, who model.Actor, query Query) 
 	case query.Direction == "out" && document:
 		arms = `select g.kind, g.to_kind, g.to_id, g.created_at, g.source_seq, null::text
 			from graph_edges g where g.from_kind = ` + kind + ` and g.from_id = ` + id + ` and not ` + heldByABlock("g") + `
-			and ` + VisibleEnd("g.to_kind", "g.to_id", true, seen) + `
+			and ` + VisibleEndReserved("g.to_kind", "g.to_id", true, seen) + `
 			union all
 			select b.kind, b.to_kind, b.to_id, b.created_at, b.source_seq, b.from_node
 			from block_refs b where b.artifact_id = ` + blocks + `::uuid and ` + blockRefListed("b") + `
-			and ` + VisibleKind("block", "b.from_node", seen) + ` and ` + VisibleEnd("b.to_kind", "b.to_id", true, seen)
+			and ` + VisibleKindReserved("block", "b.from_node", seen) + ` and ` + VisibleEndReserved("b.to_kind", "b.to_id", true, seen)
 	case query.Direction == "out" && itemBlocks:
 		tables, _ := item.tables()
 		arms = `select g.kind, g.to_kind, g.to_id, g.created_at, g.source_seq, null::text
 			from graph_edges g where g.from_kind = ` + kind + ` and g.from_id = ` + id + ` and not ` + heldByABlock("g") + `
-			and ` + VisibleEnd("g.to_kind", "g.to_id", true, seen) + `
+			and ` + VisibleEndReserved("g.to_kind", "g.to_id", true, seen) + `
 			union all
 			select r.kind, r.to_kind, r.to_id, r.created_at, r.source_seq, r.from_node
 			from ` + itemBlockLinks(item) + `
 			where r.` + tables.item + ` = ` + blocks + `::uuid and ` + itemBlockCurrent + `
-			and ` + VisibleKind(item.BlockKind(), "r.from_node", seen) + ` and ` + VisibleEnd("r.to_kind", "r.to_id", true, seen)
+			and ` + VisibleKindReserved(item.BlockKind(), "r.from_node", seen) + ` and ` + VisibleEndReserved("r.to_kind", "r.to_id", true, seen)
 	case query.Direction == "out":
 		arms = `select g.kind, g.to_kind, g.to_id, g.created_at, g.source_seq, null::text
 			from graph_edges g where g.from_kind = ` + kind + ` and g.from_id = ` + id + `
-			and ` + VisibleEnd("g.to_kind", "g.to_id", true, seen)
+			and ` + VisibleEndReserved("g.to_kind", "g.to_id", true, seen)
 	default:
 		return nil, fmt.Errorf("reference direction %q must be in or out", query.Direction)
 	}
 	var sql strings.Builder
-	sql.WriteString(`select kind, other_kind, other_id, created_at, source_seq, at_block from (` + arms + `)
+	sql.WriteString(EdgesTag + `select kind, other_kind, other_id, created_at, source_seq, at_block from (` + arms + `)
 		as e (kind, other_kind, other_id, created_at, source_seq, at_block) where true`)
 	if len(query.Kinds) > 0 {
 		args = append(args, query.Kinds)

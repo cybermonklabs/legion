@@ -41,6 +41,10 @@ import (
 // the graph for a viewer, and the test reads that list out of the package's own source, so a
 // read added later and left out of the census fails here, named. Each read is judged as a
 // whole: it fails, named, when no statement it issues binds a predicate of the registry's.
+// Each statement is held to one of the registry's two renderings of the rule: the closure's out
+// and in statements and readEdgeRows' statement to the probe of the reserved nodes alone
+// (VisibleKindReserved, VisibleEndReserved), each of which the census must record, and every
+// other statement to the rendering every other read binds (visibleWhere, and the held-row form).
 //
 // A read that takes no acting person is out of that reach by construction, since the predicate
 // binds the acting credential and such a read has none to bind. So the test also lists every
@@ -88,6 +92,7 @@ func TestEveryNodeKindAnswersAVisibilityPredicate(t *testing.T) {
 	var (
 		mu               sync.Mutex
 		recorded         = map[string]bool{}
+		reservedSeen     = map[string]bool{}
 		finished         int
 		viewing, without []string
 	)
@@ -111,6 +116,11 @@ func TestEveryNodeKindAnswersAVisibilityPredicate(t *testing.T) {
 				defer mu.Unlock()
 				for _, read := range reads {
 					recorded[read.function] = true
+					for _, statement := range read.statements {
+						if name := reservedStatement(statement); name != "" {
+							reservedSeen[name] = true
+						}
+					}
 				}
 				finished++
 			})
@@ -128,6 +138,11 @@ func TestEveryNodeKindAnswersAVisibilityPredicate(t *testing.T) {
 	for _, function := range viewing {
 		if !recorded[function] {
 			t.Errorf("%s reads the graph for a viewer and the census records no call of it, so no statement it issues was checked", function)
+		}
+	}
+	for _, name := range reservedStatements {
+		if !reservedSeen[name] {
+			t.Errorf("the census records no call that sends %s, so nothing holds it to the probe of the reserved nodes alone", name)
 		}
 	}
 	t.Logf("the package's reads of the store that take no acting person are %v", without)
@@ -296,7 +311,8 @@ func storeNodeKinds(t *testing.T, ctx context.Context, database *store.Store) []
 
 // checkGraphRead holds one recorded read to the registry: no statement of it tests
 // `visibility` but through a predicate the registry rendered, every predicate it binds is of a
-// kind the registry declares, and the read as a whole binds at least one.
+// kind the registry declares and of the rendering its statement binds (reservedStatement), and
+// the read as a whole binds at least one.
 func checkGraphRead(t *testing.T, read graphRead, declared []string) {
 	t.Helper()
 	var marks, tests int
@@ -311,7 +327,21 @@ func checkGraphRead(t *testing.T, read graphRead, declared []string) {
 			t.Errorf("statement %d of the %s read makes %d test of `visibility` and binds %d predicate of the registry's: a read states no visibility rule of its own\n%s",
 				index+1, read.call, statementTests, statementMarks, statement)
 		}
-		for _, kind := range markedKinds(statement) {
+		reserved := reservedStatement(statement)
+		if reserved != "" && statementMarks == 0 {
+			t.Errorf("statement %d of the %s read is %s, which binds no predicate of the registry's: it answers only the ends the acting person may see, through the probe of the reserved nodes alone\n%s",
+				index+1, read.call, reserved, statement)
+		}
+		for _, name := range markedKinds(statement) {
+			kind, probe := strings.CutSuffix(name, reservedProbe)
+			switch {
+			case reserved != "" && !probe:
+				t.Errorf("statement %d of the %s read is %s, which binds the probe of the reserved nodes alone (VisibleKindReserved, VisibleEndReserved), and it binds the %q predicate in the other rendering (visibleWhere)",
+					index+1, read.call, reserved, name)
+			case reserved == "" && probe:
+				t.Errorf("statement %d of the %s read binds the %q predicate as the probe of the reserved nodes alone, which only %s bind: every other statement binds the rendering of VisibleKind, VisibleEnd, VisibleKindRow and VisibleRow",
+					index+1, read.call, kind, strings.Join(reservedStatements, ", "))
+			}
 			if kind == "every kind" || kind == "the row's own kind" {
 				continue
 			}
@@ -344,6 +374,25 @@ func markedKinds(statement string) []string {
 		kinds = append(kinds, name)
 	}
 	return kinds
+}
+
+// reservedStatements is every statement that binds the probe of the reserved nodes alone
+// (visibleReservedWhere), as reservedStatement names it.
+var reservedStatements = []string{"the closure's out statement", "the closure's in statement", "readEdgeRows' statement"}
+
+// reservedStatement names the statement if it is one of reservedStatements, and is "" for every
+// other: the closure's two statements are told by their text, and readEdgeRows' statement by the
+// tag it starts with (EdgesTag, which TestEveryEdgeReadStatementStartsWithItsTag holds it to).
+func reservedStatement(statement string) string {
+	switch {
+	case statement == ClosureTag+linksOutQuery():
+		return reservedStatements[0]
+	case statement == ClosureTag+linksInQuery():
+		return reservedStatements[1]
+	case strings.HasPrefix(statement, EdgesTag):
+		return reservedStatements[2]
+	}
+	return ""
 }
 
 // graphRead is one call of a read of the graph: the exported function that made it, the call

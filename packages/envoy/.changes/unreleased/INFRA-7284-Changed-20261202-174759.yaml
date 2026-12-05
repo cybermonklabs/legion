@@ -1,0 +1,39 @@
+kind: Changed
+body: |-
+  An issue's backlinks read (`GET /api/v1/issues/{key}/references` and its `/api/v2` form) and
+  the graph edge read (`GET /api/v1/references`, `GET /api/v1/artifacts/{id}/references` and
+  their `/api/v2` forms) test each end of each link against the nodes reserved for their author
+  alone, through a new partial index of those nodes, in place of a read of each node's own row.
+  On a copy at production's size, the closure's two statements and the edge read of a document
+  read about 35% to 50% faster at p95 with their caches warm, and each answer is what it was for
+  every reader. Every other read keeps the rule as it was. Migration
+  `20261202103750_graph_nodes_reserved` builds the index `concurrently`, so it holds off no
+  write of `graph_nodes`. The edge read's statement now starts with `/* refs.Edges */`, so the
+  database's statement reports give it apart from the node loads after it.
+
+  The edge read of the edges into a node reads the tuple log through a new index keyed on the
+  far end and then the near end, `graph_tuples_current_in`, in place of a read of each of the
+  node's inbound tuples and a sort: on the same copy, its cold p95 into a document went from
+  242-320 ms to 85.5 ms. Migration `20261202194346_graph_tuples_current_in` builds it
+  `concurrently`, so it holds off no write of `graph_tuples`. It holds only the tuples the edge
+  read reads: about 675 MB on that copy, and each such tuple writes one more index entry.
+
+  The backlinks read's in statement reads the links into the blocks of each of the issue's own
+  documents and items by one range of their node ids, in place of one probe for each block, and
+  groups the links by their source before it names and tests each source: on that copy, for 20
+  issues of 200 own documents each with 10,000 mentions, its route went from about 215 ms to
+  86 ms at p95 with its caches warm, and for 220 sampled issues from 521 ms to 383 ms.
+  Migrations `20261203003800` to `20261203003804` build, `concurrently`, one partial index on
+  each link table (`refs`, `block_refs`, `ask_block_refs`, `comment_block_refs`,
+  `message_block_refs`) of the links into blocks, keyed on `to_id` in byte order (`collate "C"`),
+  which the range needs because the database's collation orders text ignoring punctuation.
+
+  The backlinks read's in statement leaves the issue's own nodes out of its answer against only
+  the targets that are no block, and its out statement leaves out the mentions a block of the same
+  document or ask holds by an anti-join against the block links it already reads, in place of one
+  probe of the block links tables for each mention: on that copy, for issues of 1,800 own
+  documents, the route went from 414-458 ms to 172 ms at p95 with its caches warm, and for the
+  most linked issue the out statement's cold time went from about 3.8-4.1 s to 1.2 s.
+time: 2026-12-02T17:47:59Z
+custom:
+    Issue: INFRA-7284

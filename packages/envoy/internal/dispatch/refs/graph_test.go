@@ -721,6 +721,40 @@ func edgesStatement(t *testing.T, q Queryer, query Query) recordedStatement {
 	return recorder.statements[0]
 }
 
+// TestEveryEdgeReadStatementStartsWithItsTag holds readEdgeRows to EdgesTag: the statement it
+// sends for the in and the out read of a node of every kind nodeRegistry resolves (nodeKinds),
+// and for a document's in read with WholeDocuments true, starts with the tag, so the query text
+// pg_stat_statements and pg_stat_activity show for the graph's edge read names it apart from the
+// node loads that follow it. The node read is addressed by a uuid, as an ask, a comment and a
+// message are, so that the arms over an item's blocks are in the statements too. The database is
+// empty: only the text the read sends is judged, and Postgres still runs every statement.
+func TestEveryEdgeReadStatementStartsWithItsTag(t *testing.T) {
+	t.Parallel()
+	pool := storetest.Open(t).Pool
+	const id = "00000000-0000-4000-8000-000000000001"
+	var queries []Query
+	for _, kind := range nodeKinds {
+		for _, direction := range []string{"in", "out"} {
+			queries = append(queries, Query{Direction: direction, Kind: kind, ID: id})
+		}
+	}
+	queries = append(queries, Query{Direction: "in", Kind: "artifact", ID: id, WholeDocuments: true})
+	for _, query := range queries {
+		recorder := &statementRecorder{Queryer: pool}
+		if _, err := readEdgeRows(context.Background(), recorder, model.Actor{}, query); err != nil {
+			t.Fatalf("read the edge rows of %+v: %v", query, err)
+		}
+		if len(recorder.statements) == 0 {
+			t.Errorf("readEdgeRows sent no statement for %+v; want its one", query)
+		}
+		for _, statement := range recorder.statements {
+			if !strings.HasPrefix(statement.sql, EdgesTag) {
+				t.Errorf("readEdgeRows' statement for %+v does not start with EdgesTag %q:\n%s", query, EdgesTag, statement.sql)
+			}
+		}
+	}
+}
+
 // edgeStatementRows runs an in statement and answers its rows, in the order it gave them.
 func edgeStatementRows(t *testing.T, q Queryer, statement recordedStatement) []edgeKey {
 	t.Helper()
@@ -1221,8 +1255,15 @@ func planScans(t *testing.T, plan json.RawMessage) string {
 }
 
 // requireBlockRefsTargetIndex holds block_refs' indexes to the index case: block_refs_to_source is
-// the B-tree on (to_kind, to_id, ((artifact_id)::text)), and no other index of block_refs starts
-// with to_kind, so block_refs keeps one index of targets.
+// the B-tree on (to_kind, to_id, ((artifact_id)::text)), block_refs' one index of targets, which the
+// edge read and every equality read of block_refs by its target read. The one other index of
+// block_refs that starts with to_kind it admits is block_refs_to_block_range, by its name and its
+// exact definition, the B-tree on (to_kind, to_id COLLATE "C") partial on the block kinds of
+// to_kind: the range index of the closure's in statement (linksInQuery, migration 20261203003801,
+// dispatch://INFRA-7284's decision D22), which reads the links into the blocks of each of the
+// issue's own documents and items by a range of their node ids in "C", and which an equality in
+// the database's collation cannot read. Any other index of block_refs that starts with to_kind is
+// refused.
 func requireBlockRefsTargetIndex(t *testing.T, q Queryer) {
 	t.Helper()
 	rows, err := q.Query(context.Background(), `
@@ -1241,10 +1282,17 @@ func requireBlockRefsTargetIndex(t *testing.T, q Queryer) {
 	found := false
 	for _, index := range definitions {
 		name, definition := index[0], index[1]
-		if name == "block_refs_to_source" {
+		switch name {
+		case "block_refs_to_source":
 			found = true
 			if !strings.HasSuffix(definition, ".block_refs USING btree (to_kind, to_id, ((artifact_id)::text))") {
 				t.Errorf("block_refs_to_source is %q; want the B-tree on (to_kind, to_id, ((artifact_id)::text))", definition)
+			}
+			continue
+		case "block_refs_to_block_range":
+			if !strings.HasSuffix(definition, `.block_refs USING btree (to_kind, to_id COLLATE "C") WHERE `+
+				`(to_kind = ANY (ARRAY['block'::text, 'comment_block'::text, 'message_block'::text, 'ask_block'::text]))`) {
+				t.Errorf("block_refs_to_block_range is %q; want the B-tree on (to_kind, to_id COLLATE \"C\") where to_kind is a block kind", definition)
 			}
 			continue
 		}
