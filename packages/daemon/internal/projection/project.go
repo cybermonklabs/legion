@@ -376,7 +376,9 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 		// is sent nothing.
 		// The entry is 0 where the rows hold none of that role (record.PhaseRowOf), a role no
 		// transition has ever handed work on, which is the number admit's owedEntryRoles weighs
-		// the same role's claim against, so the state shows what the admission pass weighs.
+		// the same role's claim against, so the state shows what the admission pass weighs. Where
+		// claims go by task the entry is the running step's own row's (record.StepRowOf), as admit's
+		// owedOf weighs that step's worker, since the role's row now can be another task's step's.
 		stepsAt := issue.RunningAt(issue.Phase)
 		role := phase.RoleFor(issue.Phase)
 		if len(stepsAt) > 0 {
@@ -397,7 +399,11 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 			return entries[token]
 		}
 		if role != "" {
-			view.PhaseEntry, view.GivenEntry = record.PhaseRowOf(rows, role).Entry, workerEntry(role).given
+			row := record.PhaseRowOf(rows, role)
+			if len(stepsAt) > 0 && stepsAt[0].ClaimsByTask {
+				row, _ = record.StepRowOf(rows, role, stepsAt[0].Task, stepsAt[0].Place.Position)
+			}
+			view.PhaseEntry, view.GivenEntry = row.Entry, workerEntry(role).given
 		}
 		// Beside them the two times of a handshake: when a task of an entry was first queued to a
 		// claim and when a turn of its worker first confirmed one (api.Issue.EntryQueuedAt and

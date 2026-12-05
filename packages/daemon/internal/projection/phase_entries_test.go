@@ -410,3 +410,51 @@ func TestProjectReadsEachTasksStepsAgent(t *testing.T) {
 			view.EntryQueuedAt, view.EntryConfirmedAt, queued, confirmed)
 	}
 }
+
+// On a plan of two tasks whose implementer steps both run, a's under the implementer's own claim
+// and b's under implementer-2, the second agent of the role, b's entry came last, so the
+// implementer's row now is b's (entry 2). The issue's view carries the entry and the given entry of
+// its first running step, a's: the entry of a's own step row (record.StepRowOf), 1, which is what
+// admission weighs a's claim against (admit's owedOf), beside a's claim's given 1, level.
+//
+// The fault it catches is the entry read off the role's row now beside the given entry of the
+// step's agent (its control: Project's `row, _ = record.StepRowOf(rows, role, stepsAt[0].Task,
+// stepsAt[0].Place.Position)` deleted, so the entry is record.PhaseRowOf(rows, role)'s, under which
+// LEGION-20 shows entry 2 given 1, a's claim one entry behind on b's entry).
+func TestProjectReadsTheEntryOfTheStepsOwnRowWhereClaimsGoByTask(t *testing.T) {
+	const project = "LEGION"
+	second, err := claim.AgentToken("legion", "LEGION-20", "implementer-2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	own := realToken("LEGION-20", claim.RoleImplementer)
+	store := projectionStore{
+		issues: []record.Issue{
+			{Key: "LEGION-10", Project: project, Tree: "LEGION-10", Phase: phase.Implementing, Generation: 1,
+				Status: "in_progress", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Rank: "a"},
+			{Key: "LEGION-20", Project: project, Tree: "LEGION-10", Phase: phase.Implementing, Generation: 1,
+				Status: "in_progress", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Rank: "b",
+				Running: []record.RunningStep{
+					{Task: "a", Place: record.TaskPlace{Kind: record.PlaceStep, Position: 1}, Role: claim.RoleImplementer, Phase: phase.Implementing, Agent: "implementer", ClaimsByTask: true},
+					{Task: "b", Place: record.TaskPlace{Kind: record.PlaceStep, Position: 1}, Role: claim.RoleImplementer, Phase: phase.Implementing, Agent: "implementer-2", ClaimsByTask: true},
+				}},
+		},
+		phases: map[string][]record.PhaseRow{
+			"LEGION-20": {
+				{Issue: "LEGION-20", Role: claim.RoleImplementer, Claim: own, StepTask: "a", StepPlace: 1, Entry: 1},
+				{Issue: "LEGION-20", Role: claim.RoleImplementer, Claim: second, StepTask: "b", StepPlace: 1, Entry: 2},
+			},
+		},
+	}
+	claims := []supervise.Claim{
+		{Token: own, Issue: "LEGION-20", Role: claim.RoleImplementer, State: supervise.StateWorking, Session: "ses_a", GivenEntry: 1},
+		{Token: second, Issue: "LEGION-20", Role: claim.RoleImplementer, State: supervise.StateWorking, Session: "ses_b", GivenEntry: 2},
+	}
+	got, err := Project(context.Background(), Inputs{Store: store, Project: project, Claims: claims, Now: projectedAt})
+	if err != nil {
+		t.Fatalf("Project: %v", err)
+	}
+	if view := got.Issues["LEGION-20"]; view.PhaseEntry != 1 || view.GivenEntry != 1 {
+		t.Fatalf("LEGION-20 is projected with entry %d given %d, want entry 1 given 1: task a's step row and a's claim", view.PhaseEntry, view.GivenEntry)
+	}
+}
