@@ -490,8 +490,8 @@ func TestUnapprovedChecksNamesEachRemovedOrRewordedCheck(t *testing.T) {
 }
 
 // cwFixtures is the directory of Dispatch's answers of the results read, each captured from a real
-// Dispatch of the branch by TestTheResultsReadOfEachCodeState or TestTheResultsReadOfEachLiveState
-// (packages/envoy/internal/dispatch/api).
+// Dispatch of the branch by TestTheResultsReadOfEachCodeState, TestTheResultsReadOfEachLiveState or
+// TestTheResultsReadOfAPartMergedFirst (packages/envoy/internal/dispatch/api).
 var cwFixtures = filepath.Join("..", "..", "..", "contracts", "fixtures", "dispatch-results")
 
 // TestCloseCheckOfReadsOnlyDispatchsState holds the one mapping of a check's state to each answer

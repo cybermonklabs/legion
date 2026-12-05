@@ -24,7 +24,8 @@ var resultsFixtureDir = filepath.Join("..", "..", "..", "contracts", "fixtures",
 
 // resultsFixture is one of Dispatch's captured answers in packages/contracts/fixtures/dispatch-results
 // (its results read, or the issue read of issue-with-a-backlog-child), as Dispatch's own
-// TestTheResultsReadOfEachCodeState and TestTheResultsReadOfEachLiveState wrote it.
+// TestTheResultsReadOfEachCodeState, TestTheResultsReadOfEachLiveState and
+// TestTheResultsReadOfAPartMergedFirst wrote it.
 func resultsFixture(t *testing.T, name string) []byte {
 	t.Helper()
 	body, err := os.ReadFile(filepath.Join(resultsFixtureDir, name+".json"))
