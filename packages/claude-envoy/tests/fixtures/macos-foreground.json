@@ -7,13 +7,7 @@
       "inspectedPid": 1403,
       "foreground": true,
       "identity": {
-        "argv": [
-          "ps",
-          "-p",
-          "1403",
-          "-o",
-          "pgid=,tpgid="
-        ],
+        "argv": ["ps", "-p", "1403", "-o", "pgid=,tpgid="],
         "stdout": " 1402 1402\n",
         "stderr": "",
         "exitCode": 0
@@ -25,13 +19,7 @@
         "leaderPid": 1402
       },
       "leader": {
-        "argv": [
-          "ps",
-          "-p",
-          "1402",
-          "-o",
-          "comm="
-        ],
+        "argv": ["ps", "-p", "1402", "-o", "comm="],
         "stdout": "/opt/homebrew/Cellar/python@3.15/3.15.2/Frameworks/Python.framework/Versions/3.15/Resources/Python.app/Contents/MacOS/Python\n",
         "stderr": "",
         "exitCode": 0
@@ -42,13 +30,7 @@
       "inspectedPid": 1403,
       "foreground": false,
       "identity": {
-        "argv": [
-          "ps",
-          "-p",
-          "1403",
-          "-o",
-          "pgid=,tpgid="
-        ],
+        "argv": ["ps", "-p", "1403", "-o", "pgid=,tpgid="],
         "stdout": " 1402 1404\n",
         "stderr": "",
         "exitCode": 0
@@ -60,13 +42,7 @@
         "leaderPid": 1402
       },
       "leader": {
-        "argv": [
-          "ps",
-          "-p",
-          "1402",
-          "-o",
-          "comm="
-        ],
+        "argv": ["ps", "-p", "1402", "-o", "comm="],
         "stdout": "/opt/homebrew/Cellar/python@3.15/3.15.2/Frameworks/Python.framework/Versions/3.15/Resources/Python.app/Contents/MacOS/Python\n",
         "stderr": "",
         "exitCode": 0
@@ -77,58 +53,35 @@
       "inspectedPid": 1409,
       "foreground": false,
       "identity": {
-        "argv": [
-          "ps",
-          "-p",
-          "1409",
-          "-o",
-          "pgid=,tpgid="
-        ],
+        "argv": ["ps", "-p", "1409", "-o", "pgid=,tpgid="],
         "stdout": " 1409    0\n",
         "stderr": "",
         "exitCode": 0
       },
       "leader": {
-        "argv": [
-          "ps",
-          "-p",
-          "1409",
-          "-o",
-          "comm="
-        ],
+        "argv": ["ps", "-p", "1409", "-o", "comm="],
         "stdout": "/bin/sleep\n",
         "stderr": "",
         "exitCode": 0
       }
     }
   ],
-  "limitations": [
-    "Claude exited before a startup ps row was captured"
-  ],
+  "limitations": ["Claude exited before a startup ps row was captured"],
   "versions": [
     {
-      "argv": [
-        "uname",
-        "-sr"
-      ],
+      "argv": ["uname", "-sr"],
       "stdout": "Darwin 24.6.0\n",
       "stderr": "",
       "exitCode": 0
     },
     {
-      "argv": [
-        "sw_vers",
-        "-productVersion"
-      ],
+      "argv": ["sw_vers", "-productVersion"],
       "stdout": "15.8.2\n",
       "stderr": "",
       "exitCode": 0
     },
     {
-      "argv": [
-        "sw_vers",
-        "-buildVersion"
-      ],
+      "argv": ["sw_vers", "-buildVersion"],
       "stdout": "24H232\n",
       "stderr": "",
       "exitCode": 0

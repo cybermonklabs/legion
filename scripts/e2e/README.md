@@ -1203,14 +1203,23 @@ After Stop, the product must recover from the next Dispatch Send without test in
 
 Set these inputs beside the existing database, production-dashboard and Oh My Pi inputs:
 
-| Input | Meaning |
-| --- | --- |
-| `LIVE_STOP_ONLY` | Comma-separated check names from the table below. Run one session kind at a time. |
-| `LIVE_STOP_CLAUDE_GATEWAY` | The real Anthropic-compatible gateway URL. Defaults to the caller's `ANTHROPIC_BASE_URL`. |
-| `LIVE_STOP_CLAUDE_KEY_FILE` | Mounted model key file. Defaults to `/var/run/model-gateway-key/key`. Never put key bytes in an argument. |
-| `LIVE_STOP_CLAUDE_MODEL` | Defaults to `claude-haiku-4-5`. |
-| `LIVE_STOP_CLAUDE_TMUX` | Absolute path to tmux 3.5a built with `lib/build-tmux.sh`. If omitted for a tmux check, the launcher builds it under the run directory. |
-| `LIVE_STOP_CLAUDE_KIND` | `bridge` or `tmux` for `claude-delayed-browser-stop`. Defaults to `bridge`. |
+- `LIVE_STOP_ONLY`: Comma-separated check names from the list below.
+  Run one session kind at a time.
+
+- `LIVE_STOP_CLAUDE_GATEWAY`: The real Anthropic-compatible gateway URL.
+  Defaults to the caller's `ANTHROPIC_BASE_URL`.
+
+- `LIVE_STOP_CLAUDE_KEY_FILE`: Mounted model key file.
+  Defaults to `/var/run/model-gateway-key/key`.
+  Never put key bytes in an argument.
+
+- `LIVE_STOP_CLAUDE_MODEL`: Defaults to `claude-haiku-4-5`.
+
+- `LIVE_STOP_CLAUDE_TMUX`: Absolute path to tmux 3.5a built with `lib/build-tmux.sh`.
+  If omitted for a tmux check, the launcher builds it under the run directory.
+
+- `LIVE_STOP_CLAUDE_KIND`: `bridge` or `tmux` for `claude-delayed-browser-stop`.
+  Defaults to `bridge`.
 
 The launcher selects the newest stable remote `claude-envoy-vX.Y.Z` tag during setup.
 It downloads that release's published `sjawhar-claude-envoy-X.Y.Z.tgz` asset, not a source archive.
@@ -1248,18 +1257,49 @@ LIVE_STOP_OLD_WEB_COMMIT="$production_commit" \
 Keep the gateway input available for every invocation.
 Use each other check name in the same `LIVE_STOP_ONLY` form.
 
-| Check | Real-process requirement |
-| --- | --- |
-| `claude-bridge-live` | Head bridge and head plugin. Browser Send starts an intended 35-second foreground tool. Stop withdraws the next Send, ends aborted within two seconds, marks it Not run and permits a reply from the same native process/session. Also checks early Stop, a stale turn ID, and two queued messages behind a running first message. |
-| `claude-tmux-live` | The same lifecycle in interactive tmux, three fresh positive runs. The next literal multiline Dispatch Send has a native UUID, mod-stamped Dispatch ID and matching delivery acknowledgement. Its first conversation model request after Stop must contain the withdrawal note. |
-| `claude-tmux-command-after-stop` | A separate interactive tmux session. Chromium stops a real foreground turn, then sends `/cost`. The reply must contain the native command's cost or usage output, not the printed-nothing fallback. The same native process/session must remain, and both the live page and its reloaded replay must show the command once without its echo. |
-| `claude-tmux-note-control` | Three fresh runs with only the note append removed from an archived scratch copy. Saves the exact mutation diff and each marker/token outcome. It requires the first conversation request after Stop to lack the note. It records, rather than hides or presupposes, whether the model acted on the withdrawn request. |
-| `claude-no-bridge-cannot-stop` | Real noninteractive Claude with no bridge or tmux. The page shows its reason without Stop. The route answers `cannot_stop` with that same reason. |
-| `claude-base-bridge-cannot-stop` | Head plugin behind the actual pre-change bridge, with matching page and route refusal. Delivery and the tool still complete. |
-| `claude-base-plugin-bridge` | Actual pre-change plugin behind the head bridge delivers and finishes without Stop. This is the bridge negative control for `c-claude-live`. |
-| `claude-base-plugin-tmux` | Actual pre-change plugin in interactive tmux delivers and finishes without Stop. This is the tmux negative control for `c-claude-live`. |
-| `claude-released-plugin` | The published package for the newest stable remote release, selected during setup, behind the head bridge. Delivery and the tool complete without Stop. The released handler's interrupt-ignored test remains a separate `c-bridge-sign` prerequisite. |
-| `claude-delayed-browser-stop` | A one-shot barrier holds a genuine completed gateway answer containing this Send's unique token. Chromium presses Stop while its native turn still runs. A persistent `page.route` interceptor holds that original request, then releases the unchanged answer bytes. After the native answer and normal turn end, the interceptor continues that same request. It must finish with `nothing_to_stop`, and the page must agree. The proof rejects retries and checks request-object identity, unchanged native transcript/mod conversation and unchanged process/session identity. Run once per kind. |
+- `claude-bridge-live`: Head bridge and head plugin.
+  Browser Send starts an intended 35-second foreground tool.
+  Stop withdraws the next Send, ends aborted within two seconds, marks it Not run and permits a reply from the same native process/session.
+  Also checks early Stop, a stale turn ID, and two queued messages behind a running first message.
+
+- `claude-tmux-live`: The same lifecycle in interactive tmux, three fresh positive runs.
+  The next literal multiline Dispatch Send has a native UUID, mod-stamped Dispatch ID and matching delivery acknowledgement.
+  Its first conversation model request after Stop must contain the withdrawal note.
+
+- `claude-tmux-command-after-stop`: A separate interactive tmux session.
+  Chromium stops a real foreground turn, then sends `/cost`.
+  The reply must contain the native command's cost or usage output, not the printed-nothing fallback.
+  The same native process/session must remain, and both the live page and its reloaded replay must show the command once without its echo.
+
+- `claude-tmux-note-control`: Three fresh runs with only the note append removed from an archived scratch copy.
+  Saves the exact mutation diff, withdrawn token, marker-file outcome and native tool-call outcome.
+  It requires the first conversation request after Stop to lack the note.
+  It records, rather than hides or presupposes, whether the model acted on the withdrawn request.
+
+- `claude-no-bridge-cannot-stop`: Real noninteractive Claude with no bridge or tmux.
+  The page shows its reason without Stop.
+  The route answers `cannot_stop` with that same reason.
+
+- `claude-base-bridge-cannot-stop`: Head plugin behind the actual pre-change bridge, with matching page and route refusal.
+  Delivery and the tool still complete.
+
+- `claude-base-plugin-bridge`: Actual pre-change plugin behind the head bridge delivers and finishes without Stop.
+  This is the bridge negative control for `c-claude-live`.
+
+- `claude-base-plugin-tmux`: Actual pre-change plugin in interactive tmux delivers and finishes without Stop.
+  This is the tmux negative control for `c-claude-live`.
+
+- `claude-released-plugin`: The published package for the newest stable remote release, selected during setup, behind the head bridge.
+  Delivery and the tool complete without Stop.
+  The released handler's interrupt-ignored test remains a separate `c-bridge-sign` prerequisite.
+
+- `claude-delayed-browser-stop`: A one-shot barrier holds a genuine completed gateway answer containing this Send's unique token.
+  Chromium presses Stop while its native turn still runs.
+  A persistent `page.route` interceptor holds that original request, then releases the unchanged answer bytes.
+  After the native answer and normal turn end, the interceptor continues that same request.
+  It must finish with `nothing_to_stop`, and the page must agree.
+  The proof rejects retries and checks request-object identity, unchanged native transcript/mod conversation and unchanged process/session identity.
+  Run once per kind.
 
 The command-after-stop check does not run inside `claude-tmux-live`.
 It leaves that check's first literal Send and withdrawal-note experiment unchanged.
@@ -1298,9 +1338,10 @@ The Send check still requires `done` on its delivery's exact reply subject and a
 
 Each queued Stop keeps the real delivery, mod, model and session-frame taps active for five minutes after the click.
 The next prompt does not independently prohibit the withdrawn marker, tool or unique reply token.
-Positive runs refuse any created marker or later assistant text containing that token.
-The three-message cases also refuse either queued marker or token.
-Mutation runs report both observed outcomes even when the model does not act on the withdrawn request.
+Positive runs refuse any created marker or later native tool call naming that marker path.
+A reply that quotes the withdrawn token, including a refusal, is not an action.
+The three-message cases also refuse either queued marker or a later native tool call naming its path.
+Mutation runs report marker-file and native tool-call outcomes even when the model does not act on the withdrawn request.
 A control with no observed violation is not evidence that the note made the difference.
 
 Evidence includes the real Playwright trace and screenshots, native transcript, PID/executable/start time and session ID.

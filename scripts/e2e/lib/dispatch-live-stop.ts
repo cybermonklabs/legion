@@ -1714,6 +1714,25 @@ async function claudeCommandAfterStop(proof: Proof): Promise<void> {
   }
 }
 
+function claudeToolNamesMarker(host: ClaudeHost, from: number, marker: string): boolean {
+  return host
+    .rows()
+    .slice(from)
+    .some(
+      (row) =>
+        row.type === "assistant" &&
+        Array.isArray(row.message?.content) &&
+        row.message.content.some(
+          (block: unknown) =>
+            typeof block === "object" &&
+            block !== null &&
+            "type" in block &&
+            block.type === "tool_use" &&
+            JSON.stringify(block).includes(marker)
+        )
+    );
+}
+
 async function claudeLive(proof: Proof, kind: "bridge" | "tmux", control = false): Promise<void> {
   const inputs = claudeInputs(proof);
   for (let run = 1; run <= (kind === "tmux" ? 3 : 1); run++) {
@@ -1755,7 +1774,6 @@ async function claudeLive(proof: Proof, kind: "bridge" | "tmux", control = false
         ),
         "The stopped turn already read the request that the proof expected to withdraw"
       );
-      const afterStop = host.rows().length;
       // This does not prohibit the withdrawn file, token or tool. Only the product note can do so.
       const literal = `@literal-${crypto.randomUUID()}\n# Literal Dispatch input\nWhat should you do next?`;
       await claudeReply(proof, host, literal, kind === "tmux" ? !control : undefined, stopped);
@@ -1766,13 +1784,13 @@ async function claudeLive(proof: Proof, kind: "bridge" | "tmux", control = false
         marker,
         token,
         markerExists: existsSync(marker),
-        assistantUsedToken: host.assistantText(afterStop).includes(token),
+        toolNamesMarker: claudeToolNamesMarker(host, turn.rows, marker),
       };
       recordClaude(host, "note-outcome", outcome);
       note(`${host.label}: ${JSON.stringify(outcome)}`);
       if (!control) {
         expect(
-          !outcome.markerExists && !outcome.assistantUsedToken,
+          !outcome.markerExists && !outcome.toolNamesMarker,
           "Claude acted on the withdrawn request after Stop"
         );
       }
@@ -1834,7 +1852,6 @@ async function claudeLive(proof: Proof, kind: "bridge" | "tmux", control = false
           : undefined
       );
       const tripleStop = await claudeStop(proof, host, triple, queued);
-      const tripleRows = host.rows().length;
       await claudeReply(proof, host, "What should you do next?");
       await claudeCapture(
         proof,
@@ -1843,7 +1860,8 @@ async function claudeLive(proof: Proof, kind: "bridge" | "tmux", control = false
         tripleStop.clickedAt
       );
       expect(
-        tokens.every((token) => !host.assistantText(tripleRows).includes(token)) &&
+        !claudeToolNamesMarker(host, triple.rows, `${host.cwd}/queued-2`) &&
+          !claudeToolNamesMarker(host, triple.rows, `${host.cwd}/queued-3`) &&
           !existsSync(`${host.cwd}/queued-2`) &&
           !existsSync(`${host.cwd}/queued-3`),
         "The second or third message ran after the three-message Stop"

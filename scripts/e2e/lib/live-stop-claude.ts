@@ -240,14 +240,6 @@ export class ClaudeHost {
     );
   }
 
-  assistantText(from: number): string {
-    return this.rows()
-      .slice(from)
-      .filter((row) => row.type === "assistant")
-      .map((row) => contentText(row.message?.content))
-      .join("\n");
-  }
-
   identity(): object {
     const exe = claudeExecutable(this.pid);
     expect(

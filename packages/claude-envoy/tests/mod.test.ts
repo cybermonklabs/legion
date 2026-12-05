@@ -11,6 +11,7 @@ import { afterAll, beforeAll, expect, test } from "bun:test"
 import { mkdtemp, rm } from "node:fs/promises"
 import { request as httpRequest } from "node:http"
 import { join } from "node:path"
+import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
 import type {
   CommandRunInput,
   CommandRunResult,
@@ -1023,7 +1024,7 @@ test.each(literalBodies)(
   "guarded composer preserves the same literal text as asUser: %j",
   async (text) => {
     const { engine, promptSubmit, server, appended } = started()
-    const token = `literal-${literalBodies.indexOf(text)}`
+    const token = fixtureSecret("literal")
     const marker = `${RECOVERY_MARKER_PREFIX}${token}`
     const saved = { text: "Unsent draft", cursor: 5 }
     draft = saved
