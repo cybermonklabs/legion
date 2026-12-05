@@ -10879,6 +10879,8 @@ test("row 65: today's issue tab bar holds every tab inside itself and the window
     await page.waitForLoadState("networkidle");
     await nextFrames(page);
     const rail = page.getByTestId("margin-rail");
+    // The margin opens as the reader left it, a stored choice the page reads before its first
+    // drawing, and the network and two frames have settled above, so one read names it.
     const railed = (await rail.count()) > 0;
     await expectTabsInside(
       page,
@@ -11805,6 +11807,7 @@ test("row 78: an approval of two documents links both, on its open card and on i
   expect(documents.length, "the request covers two documents").toBe(2);
   /** Reads the card on the question's own Threads record at each width of this run. */
   const linksBoth = async (state: string) => {
+    // The widths of this run: the project's own name decides them, never the page.
     for (const width of widths().filter((read) => read !== 1024)) {
       const named = `the ${state} approval at ${width} px`;
       await at(page, width);
