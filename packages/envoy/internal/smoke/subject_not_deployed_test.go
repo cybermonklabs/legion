@@ -64,6 +64,7 @@ func TestSmokeASendWhileTheStreamLacksTheAgentSubjectAnswers503(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create the stream as its owner: %v", err)
 	}
+	t.Cleanup(func() { bustest.Close(t, owner) })
 	bustest.NarrowStream(t, owner.JS(), nil)
 	bustest.Close(t, owner)
 

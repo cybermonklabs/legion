@@ -105,8 +105,8 @@ func readHealthz(t *testing.T, name string) string {
 // TestRefusalVerdict holds refusalVerdict to one row per answer the negative control of
 // TestLiveSeedReachesNATS can read. Each row serves its answer from a server of its own, or names
 // an address that refuses every dial, and reads it through healthAnswer, so each body passes the
-// decoder before its verdict. The bodies under testdata/healthz are the listener's own, captured
-// on 2026-12-04: starting, refused and healthy from a built envoy-listener over the network, and
+// decoder before its verdict. The bodies under testdata/healthz are the listener's own, captured:
+// starting, refused and healthy from a built envoy-listener over the network, and
 // degraded and other-unhealthy from its /healthz handler (healthzHandler in cmd/listener), which no
 // start of the process reaches.
 func TestRefusalVerdict(t *testing.T) {

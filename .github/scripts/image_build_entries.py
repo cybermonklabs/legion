@@ -72,8 +72,6 @@ STAGES = [
     ("packages/daemon/docker/worker.Dockerfile", "plugin", "/repo", "dist/envoy.js", PI_ENVOY_BUILDS),
     ("packages/daemon/docker/worker.Dockerfile", "plugin", "/repo", "dist/legion.js", PI_LEGION_BUILDS),
     ("packages/daemon/docker/worker.Dockerfile", "plugin", "/repo", "scripts/build.ts --out", CLAUDE_ENVOY_BUILDS),
-    # The listener image's gen stage runs the contracts' Go code generator, and its web stage the
-    # dashboard's build, each a stage of its own on the one install.
     ("packages/envoy/docker/Dockerfile", "gen", "/repo", "bun run gen:go",
      [("bundle", "packages/contracts", "scripts/gen-go.ts", ["--target", "bun"])]),
     ("packages/envoy/docker/Dockerfile", "web", "/repo", "bun run build:web", WEB_BUILDS),

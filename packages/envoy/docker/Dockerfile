@@ -1,20 +1,7 @@
 # Build context is the repo root (bun workspace + Go module in packages/envoy).
 #
-# The stages, in the order this file writes them. BuildKit starts a stage when every stage it is
-# built on or copies from has ended, and runs stages that do not wait for each other at the same
-# time:
-#   bun-deps  the Bun the repository pins, every workspace manifest and the frozen install
-#   gen       on bun-deps: the contracts' code generator (`bun run gen:go`)
-#   web       on bun-deps: the Dispatch SPA (`bun run build:web`), with gen's TypeScript output
-#   go-base   the Go image, its GOPROXY and the git that GOPROXY's fallback needs
-#   licenses  on go-base: go-licenses, for the notices stage
-#   gomod     on go-base: the module files and their download
-#   src       on gomod: the whole module, with gen's two Go files in place of the tree's copies
-#   build     on src: the four binaries, in one `go build`
-#   notices   on src: the image's THIRD_PARTY_NOTICES, with go-licenses from licenses and the
-#             SPA's notices from web
-#   the last  the runtime image: the binaries from build, the notices from notices and the SPA
-#             from web
+# BuildKit starts a stage when every stage it is built on or copies from has ended, and runs
+# stages that do not wait for each other at the same time.
 # So the compile waits only for the module download and gen: the SPA build and the go-licenses
 # install are not on its path, and the notices are assembled at the same time as the compile.
 
@@ -114,7 +101,6 @@ COPY --from=gen /repo/packages/contracts/src/block-schema.generated.ts /repo/pac
 WORKDIR /repo/packages/dispatch
 RUN bun run build:web
 
-# go-base: what the Go stages below share, the Go image, its GOPROXY and git.
 # Go version must match go.mod.
 # ghcr.io/cybermonklabs/legion/ci, the copy of golang:1.27.3-alpine (.github/ci-images.yaml)
 FROM ghcr.io/cybermonklabs/legion/ci@sha256:d200d2dd76b03a99b52651fd1325aff7dcd35422c35c01bac56571b0507f3deb AS go-base
@@ -155,7 +141,6 @@ COPY packages/envoy ./
 COPY --from=gen /repo/packages/envoy/internal/contracts/generated.go ./internal/contracts/generated.go
 COPY --from=gen /repo/packages/envoy/listenerwire/envelope_generated.go ./listenerwire/envelope_generated.go
 
-# build: envoy-listener, envoy-dispatch, envoy-broker and agent-secrets.
 FROM src AS build
 
 # The legion commit this image is built from, which envoy-dispatch's /healthz reports as
@@ -212,7 +197,6 @@ RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates
     && mkdir -p /home/envoy/.local/share/dispatch \
     && chown -R envoy:envoy /home/envoy
 
-# The build stage names each binary after its package; each one's name in the image is here.
 COPY --from=build /out/listener /usr/local/bin/envoy-listener
 COPY --from=build /out/dispatch /usr/local/bin/envoy-dispatch
 COPY --from=build /out/cipherd /usr/local/bin/envoy-broker
