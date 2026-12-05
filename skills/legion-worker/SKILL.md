@@ -52,7 +52,7 @@ Your role prompt gives the workspace, the push, the handoff, `handoff_complete`,
 - No surface reaches the changed path: report it to the architect, never complete (`skill://legion-worker/references/results.md`).
 
 - A released pod is not a stop.
-  Your session, phase and task are kept, and the next pod restores your unpushed tracked work; nothing else of the disk survives but a volume the deployment keeps.
+  Your session, phase and task are kept, but only what you pushed, or a volume the deployment keeps, is sure to reach the next pod.
 
 - When another role's topic answers 404, read its handoff with `dispatch handoff-read`.
 
@@ -98,6 +98,8 @@ the implementer's own result for every `before_merge` check with no `ci_check` (
 and the production check after the close.
 
 ## References
+
+- A repository's guides for each kind of change, its agent files and its review checks, at the first step of every phase: `skill://legion-worker/references/repository-guides.md`.
 
 - The PR body, its `Thermo` line, the simplify pass: `skill://legion-worker/references/pr-body.md`.
 

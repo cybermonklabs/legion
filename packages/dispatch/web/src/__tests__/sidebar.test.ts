@@ -2,7 +2,7 @@ import { afterEach, expect, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { createElement } from "react";
+import { type ComponentProps, createElement } from "react";
 import { MemoryRouter } from "react-router-dom";
 
 import { api } from "../api/client";
@@ -15,9 +15,20 @@ import type {
   Priorities,
   Project,
 } from "../api/types";
-import { answerOneRead } from "../features/inbox/inbox-fixture";
+import { useAgentWorkspace } from "../features/agent-view/agent-workspace";
+import { oneReadReply } from "../features/inbox/inbox-fixture";
+import { AgentWorkspaceNavigation } from "../features/refs/WorkspaceLink";
 import { Sidebar } from "../features/sidebar/Sidebar";
 import { replyRow } from "../features/threads/replies-fixture";
+
+function WorkspaceSidebar(props: ComponentProps<typeof Sidebar>) {
+  const workspace = useAgentWorkspace(props.user.login, false);
+  return createElement(
+    AgentWorkspaceNavigation.Provider,
+    { value: workspace.navigation },
+    createElement(Sidebar, props)
+  );
+}
 
 /** The summary call the rail reads (`?summary=true`): the two fault counts, and `empty` where
  *  the deployment has written no priority at all. Neither answer carries a priority row. */
@@ -92,19 +103,23 @@ function project(overrides: Partial<Project> = {}): Project {
 }
 
 /** `pending` is the broker's list of credential requests waiting on the viewer; without it this
- *  Dispatch has no broker (the list answers `null`). `priorities` is what the rail's summary
- *  call answers; by default this deployment has written none. `threads` are the reader's Reply
- *  rows. The reader's asks and threads reach the Inbox count through the one read, which answers
- *  every ask below - one of them waiting on an agent - so the count is the rail's own narrowing
- *  to the asks that wait on the reader. */
+ *  Dispatch has no broker (the list answers `null`), and `"unreadable"` is a list whose first
+ *  read failed. `priorities` is what the rail's summary call answers; by default this
+ *  deployment has written none. `threads` are the reader's Reply rows. The reader's asks and
+ *  threads reach the Inbox count through the one read, which answers every ask below - one of
+ *  them waiting on an agent - so the count is the rail's own narrowing to the asks that wait on
+ *  the reader. `countHeld`, where a test gives it, holds the count's own read of the unread
+ *  threads (`state=unread`) until it settles. */
 function renderSidebar(
   pathname = "/",
   {
+    countHeld,
     pending,
     priorities = summary(0, 0, false),
     threads = [],
   }: {
-    pending?: CredentialPendingRow[];
+    countHeld?: Promise<void>;
+    pending?: CredentialPendingRow[] | "unreadable";
     priorities?: Priorities;
     threads?: readonly MyReplyRow[];
   } = {}
@@ -236,10 +251,22 @@ function renderSidebar(
       urgency: "med",
     },
   ];
-  railSpies.push(answerOneRead({ asks, threads }));
-  const getCredentialPending = spyOn(api, "getCredentialPending").mockResolvedValue(
-    pending === undefined ? null : { pending }
+  // The rail's one Inbox number adds the threads the reader has not read to the work waiting on
+  // them, and draws no number at all until every read it adds up has answered, so the one read
+  // answers each of its reads here for every test; a test about the count's read holds it
+  // (`countHeld`).
+  railSpies.push(
+    spyOn(api, "getMeInboxPage").mockImplementation(async (read) => {
+      if (read.state === "unread" && countHeld !== undefined) await countHeld;
+      return oneReadReply(read, { asks, threads });
+    })
   );
+  const getCredentialPending = spyOn(api, "getCredentialPending");
+  if (pending === "unreadable") {
+    getCredentialPending.mockRejectedValue(new Error("the broker is unreachable"));
+  } else {
+    getCredentialPending.mockResolvedValue(pending === undefined ? null : { pending });
+  }
   const getIssue = spyOn(api, "getIssue").mockResolvedValue(undefined as never);
   const listIssues = spyOn(api, "listIssues").mockResolvedValue([issue()]);
   const listProjects = spyOn(api, "listProjects").mockResolvedValue([
@@ -263,7 +290,7 @@ function renderSidebar(
       createElement(
         QueryClientProvider,
         { client: queryClient },
-        createElement(Sidebar, { user: { event_head: "0", kind: "user", login: "alice" } })
+        createElement(WorkspaceSidebar, { user: { event_head: "0", kind: "user", login: "alice" } })
       )
     )
   );
@@ -433,6 +460,60 @@ for (const [unread, name] of [
   });
 }
 
+// F2 item 3: the rail's number summed three reads and counted each as empty while it was out or
+// after it failed, so it showed a partial sum as the reader's. It is drawn only once every read
+// it adds up has answered.
+test("the rail draws no Inbox number while a read it adds up is out, and the sum once it lands", async () => {
+  const whoAmI = spyOn(api, "whoAmI").mockResolvedValue({
+    event_head: "0",
+    kind: "user",
+    login: "alice",
+  });
+  const counted = Promise.withResolvers<void>();
+  const sidebar = renderSidebar("/", {
+    countHeld: counted.promise,
+    threads: Array.from({ length: 3 }, (_, index) => replyRow(`c${index}`)),
+  });
+
+  try {
+    // Two asks wait on alice, so the old sum would have read `Inbox 2` here.
+    const inbox = await screen.findByRole("link", { name: "Inbox" });
+    expect(inbox.textContent).toBe("Inbox");
+    counted.resolve();
+    await waitFor(() =>
+      expect(screen.getByRole("link", { name: /^Inbox/ }).textContent).toBe("Inbox5")
+    );
+  } finally {
+    sidebar.view.unmount();
+    sidebar.getCredentialPending.mockRestore();
+    sidebar.getIssue.mockRestore();
+    sidebar.listIssues.mockRestore();
+    sidebar.listProjects.mockRestore();
+    whoAmI.mockRestore();
+  }
+});
+
+test("the rail draws no Inbox number after the credential list's first read failed", async () => {
+  const whoAmI = spyOn(api, "whoAmI").mockResolvedValue({
+    event_head: "0",
+    kind: "user",
+    login: "alice",
+  });
+  const sidebar = renderSidebar("/", { pending: "unreadable" });
+
+  try {
+    const inbox = await screen.findByRole("link", { name: "Inbox" });
+    expect(inbox.textContent).toBe("Inbox");
+  } finally {
+    sidebar.view.unmount();
+    sidebar.getCredentialPending.mockRestore();
+    sidebar.getIssue.mockRestore();
+    sidebar.listIssues.mockRestore();
+    sidebar.listProjects.mockRestore();
+    whoAmI.mockRestore();
+  }
+});
+
 test("sidebar keeps its hide control available while navigation loads", async () => {
   const user = userEvent.setup();
   const getMeInbox = spyOn(api, "getMeInboxPage").mockImplementation(
@@ -451,7 +532,7 @@ test("sidebar keeps its hide control available while navigation loads", async ()
       createElement(
         QueryClientProvider,
         { client: new QueryClient({ defaultOptions: { queries: { retry: false } } }) },
-        createElement(Sidebar, {
+        createElement(WorkspaceSidebar, {
           onHide: () => {
             hideCount += 1;
           },

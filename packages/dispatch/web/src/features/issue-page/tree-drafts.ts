@@ -213,8 +213,8 @@ function orderConversation(drafts: Map<string, Draft>): void {
 /**
  * A chip that opens each document of the issue a node's own words cite (R3): a document is no
  * node of the outline, so a block that names one carries a chip of its own for it, which opens
- * the document at its own address in place of the outline (`NodeRow.tsx`'s `Chip`). The chip
- * draws the page's word for the document, as every chip naming a whole document does
+ * the document at its own address in place of the outline (`NodeRow.tsx`'s `NodeReference`). The
+ * chip draws the page's word for the document, as every chip naming a whole document does
  * (`documentReading`): the filter's name for the spec and for the plan and Verification
  * documents, and "document" for any other, never its file name (decision 39). It
  * addresses the document as `artifact/<slug>` - the spec too, whose `spec` reference is the Spec
@@ -1014,8 +1014,8 @@ function addChecks(drafts: Map<string, Draft>, reads: IssueTreeReads, context: T
  *   a node of another kind, which the drafts hold the type of, and a `requirement` block of a
  *   document other than the spec is a requirement and no statement. A target deleted after it,
  *   such as a requirement taken out of the spec, leaves the citation naming nothing, which the
- *   page can tell only of a document whose blocks it holds: the spec and the plan,
- *   Verification and decisions documents (`useIssueTree.ts`'s `treeDocumentIds`), whose blocks
+ *   page can tell only of a document whose blocks it holds: the spec, the plan and the
+ *   Verification document (`useIssueTree.ts`'s `treeDocumentIds`), whose blocks
  *   arrive in `IssueTreeReads.documents`. A target of this issue that no draft answers to is
  *   therefore no statement once the blocks of the document it names are held, and no such
  *   citation while they are out: `useIssueTree` hands each document in with no blocks until

@@ -110,7 +110,8 @@ export function caretOutOfBlock(host: HTMLElement, blockId: string | undefined):
 
 /** The keys `confineKey` leaves to a row's editor wherever its selection stands, and has it read
  *  no caret for: Escape, which ends the editing (`useNodeEditing.ts`), and the modifiers, held for
- *  the next key. None of them edits. Tab is no such key: Milkdown answers it in a list item. */
+ *  the next key. None of them edits. `listTabPlugin` (`@legion/proof-editor`'s `list-tab.ts`)
+ *  can move a list item on Tab or Shift+Tab. */
 const PASSING_KEYS: Readonly<Record<string, true>> = {
   Alt: true,
   AltGraph: true,
@@ -194,17 +195,13 @@ export function confineKey(
   const selected = block === null ? null : selectionIn(block);
   if (block === null || selected === null) {
     if (event.key === "Tab") {
-      // Tab is how the reader leaves an editor with no caret in the block, so its default - the
-      // focus moving on - stays. But Milkdown answers Tab and Shift+Tab in a list item, on its own
-      // selection wherever that stands (SinkListItem, LiftListItem): an edit no hold may be on to
-      // refuse yet (`useNodeEditing.ts`), and where one is, the hold refuses the edit but the
-      // keymap still prevents the key's default, which holds the focus in the editor. So the key
-      // goes no further than the element this is called at in the capture phase, the row's box
-      // (`useNodeEditing.ts`): ProseMirror's listener on the editable never hears it. The
-      // listeners that hear a key before the box - the window's and the document's in the
-      // capture phase, and the box's own for Escape - hear it as before. The page's keymap
-      // listens on the window in the bubble phase, so it no longer hears this Tab, and it binds
-      // no Tab in an editable anyway (`shell/keymap.ts`'s `isEditableTarget`).
+      // `listTabPlugin` (`@legion/proof-editor`'s `list-tab.ts`) could edit another block
+      // before the hold is on or consume the key after the hold refuses the edit.
+      // Stop both keys in the box's capture phase (`useNodeEditing.ts`) without cancelling
+      // the browser's focus move. ProseMirror's listener on the editable, including the table
+      // keymap, and the box's bubble-phase Tab listener do not get the key. Window and document
+      // capture listeners run before the box. The page keymap's window listener runs in the
+      // bubble phase and binds neither key in an editable (`shell/keymap.ts`'s `isEditableTarget`).
       event.stopPropagation();
     } else if (couldEdit(event)) {
       event.preventDefault();
@@ -216,14 +213,10 @@ export function confineKey(
     // The editor answers a key on its own selection, which it reads from the page only once the
     // browser reports a move of the caret, a task later: in a Job like CI's, Backspace right after
     // ArrowRight at a heading's start acted at the start, and the letter before the caret stayed
-    // (2 runs of 10). Tab and Shift+Tab are such keys: Milkdown sinks and lifts the list item its
-    // own selection is in (SinkListItem, LiftListItem), so a Tab right after ArrowDown to the next
-    // item, before the browser reported the move, would sink the item the caret had left. So
-    // before each key that goes on to the editor with the selection in the block, Escape and the
-    // modifiers aside (`PASSING_KEYS`), the editor reads the caret now where the page's selection
-    // is not the editor's own (`holdsSelection`). Only there: the read is the document's
-    // `selectionchange`, which every listener on the page hears, and the editor's action bar reads
-    // each one on a touch selection as the reader's new selection, which it hides and shows again
+    // (2 runs of 10). If the page's selection differs from the editor's (`holdsSelection`),
+    // the condition below sends the document's `selectionchange` event before the key reaches
+    // the editor. Every listener on the page hears it. The editor's action bar reads
+    // each event on a touch selection as the reader's new selection, which it hides and shows again
     // 400 ms later (`@legion/proof-editor`'s `dispatch-action-bar.ts`): read before every key, the
     // bar blinked at each Ctrl+C on a touch device with a keyboard. Not for an input method's key
     // (`inputMethodKey`): the input method holds the caret then, and ProseMirror reads the page

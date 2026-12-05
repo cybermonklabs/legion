@@ -19,7 +19,6 @@ const require = createRequire(import.meta.url)
 const NATS_PROTOCOL = require.resolve("nats/lib/nats-base-client/protocol.js")
 /** The plugins' NATS dial (`connectNats`), by the path a stack frame names it with. */
 const NATS_CONNECTION = realpathSync(require.resolve("@legion/envoy-client/nats-connection"))
-/** The dial timeout of the server's NATS dial (`natsDialTimeoutMs`). */
 const DIAL_TIMEOUT_MS = await natsDialTimeoutMs()
 
 // Each row waits on what the server does, with no deadline of its own, so its only bound is a hang
@@ -30,7 +29,6 @@ setDefaultTimeout(ROW_GUARD_MS)
 /** Each session's home, which is also its `XDG_RUNTIME_DIR`; `mkdtemp` adds six characters. */
 const HOME_PREFIX = "claude-envoy-fatal-"
 
-/** The root the session homes go in, once it is chosen (`homeRoot`). */
 let chosenRoot: string | undefined
 
 /**
@@ -160,9 +158,6 @@ function muteHub(): { url: string; connections(): number } {
   return { url: `nats://${host}:${server.port}`, connections: () => connections }
 }
 
-/** The timeout of a dial this test's server starts: the `timeout` its own connection options set,
- * or, where they set none, the installed nats protocol's `this.options.timeout || <number>`, read
- * from that very source. It is the delay of the timers `dialHoldPreload` holds. */
 async function natsDialTimeoutMs(): Promise<number> {
   const options = natsConnectionOptions({
     servers: [],
@@ -326,8 +321,6 @@ async function exitWithin(server: Subprocess, ms: number): Promise<number | unde
   return Promise.race([server.exited, late])
 }
 
-/** How an ended server left: its own exit, possibly after the entry's start-failure line, or a
- * signal death. */
 function exitEvent(started: Started): string {
   const { exitCode, signalCode } = started.server
   if (signalCode !== null) return `killed by ${signalCode}`
