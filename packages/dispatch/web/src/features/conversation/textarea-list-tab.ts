@@ -66,22 +66,27 @@ export function listTabEdit(text: string, caret: number, outdent: boolean) {
   if (end === undefined) return undefined;
   const source = text.slice(start, end);
   const lines = source.split("\n");
-  const replacement = lines
-    .map((line) => {
-      if (line.trim() === "") return line;
-      return by > 0 ? " ".repeat(by) + line : line.slice(-by);
-    })
-    .join("\n");
+  const replacementLines = lines.map((line) => {
+    if (line.trim() === "") return line;
+    if (by > 0) return " ".repeat(by) + line;
+    // Continuation lines need not have all the list item's indentation.
+    let removed = 0;
+    while (removed < -by && (line[removed] === " " || line[removed] === "\t")) {
+      removed++;
+    }
+    return line.slice(removed);
+  });
+  const replacement = replacementLines.join("\n");
   const map = (position: number) => {
     if (position < start) return position;
     if (position >= end) return position + replacement.length - source.length;
     let lineStart = start;
     let delta = 0;
-    for (const line of lines) {
+    for (let index = 0; index < lines.length; index++) {
+      const line = lines[index];
       if (lineStart > position) break;
-      if (line.trim() !== "") {
-        delta += by > 0 ? by : -Math.min(-by, line.length, position - lineStart);
-      }
+      const shift = replacementLines[index].length - line.length;
+      delta += shift > 0 ? shift : -Math.min(-shift, position - lineStart);
       lineStart += line.length + 1;
     }
     return position + delta;

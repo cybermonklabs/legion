@@ -52,6 +52,27 @@ test("indent preserves the selected text through a following sibling", () => {
   expect(after.slice(...selection)).toBe("get\n- Ta");
 });
 
+for (const continuation of ["continuation", " continuation"]) {
+  test(`outdent keeps continuation text: ${JSON.stringify(continuation)}`, () => {
+    const before = `- Parent\n  - Target\n${continuation}\n- Tail`;
+    const caret = before.indexOf("Target") + 3;
+    const edit = listTabEdit(before, caret, true);
+    expect(edit).toBeDefined();
+    if (edit === undefined) throw new Error("No list edit");
+    const after = before.slice(0, edit.start) + edit.replacement + before.slice(edit.end);
+    const continuationStart = before.indexOf("continuation");
+    const selection = [
+      edit.map(continuationStart + 3),
+      edit.map(before.indexOf("Tail") + 2),
+    ] as const;
+    expect(after).toBe("- Parent\n- Target\ncontinuation\n- Tail");
+    expect(edit.map(caret)).toBe(14);
+    expect(edit.map(continuationStart)).toBe(18);
+    expect(selection).toEqual([21, 35]);
+    expect(after.slice(...selection)).toBe("tinuation\n- Ta");
+  });
+}
+
 for (const text of [
   "```md\n- Before\n- Target\n```",
   "    - Before\n    - Target",
