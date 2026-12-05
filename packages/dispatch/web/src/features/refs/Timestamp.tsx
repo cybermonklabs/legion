@@ -140,25 +140,14 @@ export function Timestamp({
       title={tooltips ? date.toLocaleString() : undefined}
       {...page?.authorText}
     >
-      {/* An age reads as one thing, so it never breaks inside itself: "2 hours" over "ago" is
-          two lines of one value, and a byline that wraps wraps before it (the design's Part 5,
-          21.2 rules 4 and 5; the triage's item 52). The instant in words after it, which the
-          new page draws with `exact`, keeps its own wrapping, so a long one still fits its
-          column. */}
       {shortUnder === undefined || short === long ? (
-        <span className="whitespace-nowrap">{long}</span>
+        long
       ) : (
         <>
-          <span
-            className={`whitespace-nowrap ${SHORT_FORM_UNDER[shortUnder].long}`}
-            data-time-form="long"
-          >
+          <span className={SHORT_FORM_UNDER[shortUnder].long} data-time-form="long">
             {long}
           </span>
-          <span
-            className={`whitespace-nowrap ${SHORT_FORM_UNDER[shortUnder].short}`}
-            data-time-form="short"
-          >
+          <span className={SHORT_FORM_UNDER[shortUnder].short} data-time-form="short">
             {short}
           </span>
         </>

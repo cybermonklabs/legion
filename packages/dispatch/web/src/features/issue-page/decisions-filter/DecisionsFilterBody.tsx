@@ -843,7 +843,9 @@ export function DecisionsFilterBody({
                   it holds. Its name is the group's; a tree holds rows and groups alone, so it
                   is no element with a role of its own. */}
               <div
-                className="mt-[22px] mb-1 flex min-w-0 items-baseline gap-2.5 max-[761px]:mt-[18px]"
+                // 24 px above a part's heading, 16 px on a phone: steps of the spacing scale,
+                // where 22 and 18 px were off it (the design's Part 5, 21.2 rule 2).
+                className="mt-6 mb-1 flex min-w-0 items-baseline gap-2 max-[761px]:mt-4"
                 data-decisions-heading=""
               >
                 <span
@@ -876,7 +878,7 @@ export function DecisionsFilterBody({
               focus until the press is over (`press`), and the focus coming here closes the
               open body of the row that held it, so the control would move up from under the
               pointer before the release, and the click would be lost. */}
-          <div className="mt-[22px] mb-1 flex min-w-0 max-[761px]:mt-[18px]" data-decisions-foot="">
+          <div className="mt-6 mb-1 flex min-w-0 max-[761px]:mt-4" data-decisions-foot="">
             <button
               aria-controls={footShown ? footRows : undefined}
               aria-expanded={footShown}

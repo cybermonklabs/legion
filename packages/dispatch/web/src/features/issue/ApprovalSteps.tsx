@@ -378,13 +378,15 @@ export function ApprovalSteps({
                 versions={versions}
               />
             ) : (
-              // The chip, the version it speaks for and the two actions, kept together as one
-              // item that wraps under the chip where the column is too narrow for both.
+              // The chip, the version it speaks for and the two actions stand in the value's
+              // own box, which begins on the one column the label column sets and wraps within
+              // itself, so the actions fall under the chip where the column is too narrow for
+              // both. Each action is its own item there, as on `main`.
               <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
                 <StepState
                   actions={actions}
                   actionsOn={actionsOn}
-                  actionsTogether
+                  actionsTogether={contents}
                   entry={entry}
                   primaryArtifactId={primaryArtifactId}
                   size={size}

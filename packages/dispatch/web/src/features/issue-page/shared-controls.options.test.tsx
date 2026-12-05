@@ -820,21 +820,25 @@ test("ApprovalSteps at its default layout draws main's list", async () => {
   try {
     const list = within(view.container).getByRole("list", { name: "Approvals" });
     expect(list.dataset.testid).toBe("issue-approval-steps");
-    expect(list.getAttribute("class")).toBe(
-      "flex w-full min-w-0 flex-wrap items-center gap-x-4 gap-y-2"
-    );
+    // One step to a line, each a grid of the label's column and the value's, so every chip
+    // begins on one column where a wrapping row stair-stepped them (the design's 21.2 rule 6
+    // and 22.6 fault 7; the triage's item 40). The value's box holds the chip, the version and
+    // the two actions, each its own item there as on `main`.
+    expect(list.getAttribute("class")).toBe("flex w-full min-w-0 flex-col gap-y-2");
     expect(parentOf(list).getAttribute("class")).toBe("flex w-full min-w-0 flex-col gap-2");
     const entries = within(list).getAllByRole("listitem");
     expect(entries.map((entry) => entry.getAttribute("class"))).toEqual([
-      "flex min-w-0 flex-wrap items-center gap-2",
-      "flex min-w-0 flex-wrap items-center gap-2",
-      "flex min-w-0 flex-wrap items-center gap-2",
+      "grid min-w-0 grid-cols-[5.5rem_minmax(0,1fr)] items-start gap-x-2 gap-y-1",
+      "grid min-w-0 grid-cols-[5.5rem_minmax(0,1fr)] items-start gap-x-2 gap-y-1",
+      "grid min-w-0 grid-cols-[5.5rem_minmax(0,1fr)] items-start gap-x-2 gap-y-1",
     ]);
     const [spec] = entries;
     if (spec === undefined) throw new Error("no entry for the spec");
     const chipBox = parentOf(within(spec).getByRole("button", { name: "Awaiting approval" }));
     expect(chipBox.getAttribute("class")).toBe("contents");
-    expect(parentOf(chipBox)).toBe(spec);
+    const value = parentOf(chipBox);
+    expect(value.getAttribute("class")).toBe("flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1");
+    expect(parentOf(value)).toBe(spec);
     expect(parentOf(within(spec).getByRole("button", { name: "Approve" }))).toBe(chipBox);
     expect(parentOf(within(spec).getByRole("button", { name: "Request changes" }))).toBe(chipBox);
     expect(view.container.querySelector("[class~='flex-nowrap']")).toBeNull();
@@ -2086,10 +2090,16 @@ test("the default shapes keep their recorded class strings", async () => {
       "relative inline-flex min-h-11 shrink-0 items-center rounded-sm md:min-h-8 has-focus-visible:ring-2 has-focus-visible:ring-sky-600 dark:has-focus-visible:ring-sky-400",
 
     "ApprovalSteps list's host": "flex w-full min-w-0 flex-col gap-2",
-    "ApprovalSteps list": "flex w-full min-w-0 flex-wrap items-center gap-x-4 gap-y-2",
-    // `main`'s features/issue/ApprovalSteps.tsx: a step's `<li>`.
-    "ApprovalSteps entry": "flex min-w-0 flex-wrap items-center gap-2",
-    "ApprovalSteps step name": "text-xs font-medium text-slate-500 dark:text-slate-400",
+    // One step to a line, each a grid of the label's column and the value's, so every chip of
+    // the group begins on one column (the design's 21.2 rule 6 and 22.6 fault 7; the triage's
+    // item 40), where `main` wrapped the entries as one row.
+    "ApprovalSteps list": "flex w-full min-w-0 flex-col gap-y-2",
+    "ApprovalSteps entry":
+      "grid min-w-0 grid-cols-[5.5rem_minmax(0,1fr)] items-start gap-x-2 gap-y-1",
+    // The label's line box is the chip's own height, so the two read as one line and the
+    // label's room is no padding off the spacing scale.
+    "ApprovalSteps step name":
+      "text-xs font-medium leading-7 max-md:leading-9 text-slate-500 dark:text-slate-400",
     "ApprovalSteps chip":
       "inline-flex min-w-0 items-center rounded-full border px-2 ds-control min-h-7 py-0.5 max-md:min-h-9 text-center text-xs font-medium [overflow-wrap:anywhere] border-amber-700 dark:border-amber-400 text-amber-800 dark:text-amber-300",
     "ApprovalSteps Not requested":
@@ -3334,12 +3344,15 @@ test("the default shapes keep their recorded class strings", async () => {
       expect.arrayContaining(["text-sm", "leading-5", "text-slate-900", "dark:text-slate-100"])
     );
     classAt("AskCard bullet", article.querySelector("[data-ask-bullet] > i"));
-    // The kind stands in the head, and the head above the question's words.
+    // The kind stands in the head, and the head above the question's words. It stands in the
+    // head's own first box, with the urgency and the priority beside it, so the controls at the
+    // head's right end keep its line in a card as narrow as a document's margin (the triage's
+    // item 50).
     const kind = head.querySelector("[data-ask-kind]");
     if (kind === null) throw new Error("the head drew no kind");
     expect(kind.textContent).toContain("Question");
     classAt("AskCard kind", kind);
-    expect(parentOf(kind)).toBe(head);
+    expect(parentOf(parentOf(kind))).toBe(head);
     expect(head.compareDocumentPosition(words) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0);
     const turn = card.getByTestId("turn-ask-1");
     classAt("AskCard turn", turn);

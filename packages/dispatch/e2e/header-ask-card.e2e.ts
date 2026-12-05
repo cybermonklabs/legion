@@ -73,6 +73,7 @@ import {
   seedBoxAndBylines,
   seedCardShapes,
   seedCardState,
+  seedChildRows,
   seedClaimedIssue,
   seedDecisionBlock,
   seedDecisionsCards,
@@ -81,6 +82,7 @@ import {
   seedFiveItems,
   seedGatedApprovals,
   seedGatedChild,
+  seedGatedRequestOfTwo,
   seedGatedTree,
   seedHeaderState,
   seedHoverRefs,
@@ -587,13 +589,16 @@ const CONTROLS = "button, a[role='button'], select, input, [role='button']";
 const GLUED_PARTS = "[data-ask-approval-link], [data-dashboard-more]";
 
 /** Besides the audited parts, the places the text-size check reads: the Dashboard's own group
- *  headings, the count of what waits on the reader and each tile's numeral. The Dashboard drew
- *  that count at 30 px, its heading at 16 px and a tile's numeral at 24 px - a fourth and a
- *  fifth size beside the design language's 12, 14 and 20 (the design's Part 5, 21.2 rule 4; the
- *  triage's item 46) - and no audit read them, since the Dashboard is neither the card, the
- *  header, the sidebar nor an Inbox row. They are no roots: the other audits read the parts
- *  `ROOTS` names. */
-const TYPED_PARTS = "[data-dashboard-heading], [data-dashboard-tile-count]";
+ *  headings, the count of what waits on the reader, each tile's numeral, and the heading of a
+ *  section of a document's margin. The Dashboard drew that count at 30 px, its heading at
+ *  16 px and a tile's numeral at 24 px - a fourth and a fifth size beside the design
+ *  language's 12, 14 and 20 - and the margin's heading drew its words in capitals, which the
+ *  design language has none of (the design's Part 3, 15.1, and Part 5, 21.2 rule 4; the
+ *  triage's item 46). No audit read either, since neither the Dashboard nor the margin's
+ *  panel is the card, the header, the sidebar or an Inbox row. They are no roots: the other
+ *  audits read the parts `ROOTS` names. */
+const TYPED_PARTS =
+  "[data-dashboard-heading], [data-dashboard-tile-count], [data-margin-section] > h2";
 
 /** Every control the height audit and the press-square audit read: each design control, each
  *  control inside the roots that is not one, so a control the part did not restyle is read
@@ -782,14 +787,19 @@ async function hitTargetsOf(page: Page, selector: string): Promise<string[]> {
       return document.documentElement;
     };
     /** The bar docked over the page that `element` stands in, or null where it stands in the
-     *  page itself: its nearest `position: fixed` box. At 390 px under touch today's
-     *  Conversation docks its composer in one, over the list. A bar stays where it is while
-     *  the reader scrolls and the page under it moves, so a control of the page and a control
-     *  of a bar hold no one layout: what says whether each can be pressed where it is owed is
-     *  whether the list can bring the page's control clear of the bar, which is read below. */
+     *  page itself: its nearest `position: fixed` or `position: sticky` box. At 390 px under
+     *  touch today's Conversation docks its composer in a fixed one, over the list, and the
+     *  card's answer block is docked over the card's own words by a sticky one
+     *  (`inbox/AskThread.tsx`'s `pinnedBlock`). A bar stays where it is while the reader
+     *  scrolls and the page under it moves, so a control of the page and a control of a bar
+     *  hold no one layout: what says whether each can be pressed where it is owed is whether
+     *  the list can bring the page's control clear of the bar, which is read below
+     *  (INFRA-6758's architect, 2026-12-05, and M15e's reading of it: a sticky dock covers
+     *  the words under it exactly as a fixed one does). */
     const layerOf = (element: Element): Element | null => {
       for (let at: Element | null = element; at !== null; at = at.parentElement) {
-        if (getComputedStyle(at).position === "fixed") return at;
+        const position = getComputedStyle(at).position;
+        if (position === "fixed" || position === "sticky") return at;
       }
       return null;
     };
@@ -3388,8 +3398,18 @@ async function findings(page: Page, check: ScriptCheck): Promise<string[]> {
             room: Math.round(first.top - labelBox.bottom),
           });
         }
-        const steps = new Set(rooms.map(({ room }) => room));
-        if (steps.size > 1 || [...steps].some((room) => !scale.includes(room))) {
+        // The step each room stands on, within the 4 px that the half-leading of a line box and
+        // the label's own line move it - half of the scale's smallest step: every row of the
+        // list takes one step, and a row farther than that from its own stands on no step of
+        // the scale at all. Under a value of plain words the room was a step of 4 and under one
+        // holding a control a step of 16, which is the two kinds the verdict read.
+        const stepOf = (room: number) =>
+          scale.reduce(
+            (best, each) => (Math.abs(each - room) < Math.abs(best - room) ? each : best),
+            scale[0] ?? 0
+          );
+        const steps = new Set(rooms.map(({ room }) => stepOf(room)));
+        if (steps.size > 1 || rooms.some(({ room }) => Math.abs(stepOf(room) - room) > 4)) {
           for (const { name, room } of rooms) report(`${name}: ${room} px under its label`);
         }
       }
@@ -3410,8 +3430,16 @@ async function findings(page: Page, check: ScriptCheck): Promise<string[]> {
             (node) => node.nodeType === Node.TEXT_NODE && (node.textContent ?? "").trim() !== ""
           );
           if (!text || !drawn(element)) continue;
-          const size = getComputedStyle(element).fontSize;
-          if (!sizes.includes(size)) report(`${nameOf(element)}: font-size ${size}`);
+          const style = getComputedStyle(element);
+          if (!sizes.includes(style.fontSize)) {
+            report(`${nameOf(element)}: font-size ${style.fontSize}`);
+          }
+          // No word of the design language is drawn in capitals (the design's Part 3, 15.1):
+          // the margin's section headings and the Dashboard's were set in them by their style,
+          // which no reading of these audits held them to (the triage's item 46).
+          if (style.textTransform === "uppercase") {
+            report(`${nameOf(element)}: drawn in capitals`);
+          }
         }
       }
 
@@ -5507,6 +5535,20 @@ test("the new page's header and sidebar hold the design's fields @phone", async 
       header.getByRole("button", { name: /^(More|Issue actions)$/ }).first(),
       named('"⋯"')
     ).toBeVisible();
+    // The priority says it opens a list, as the status beside it does: the header drew "P1"
+    // with no chevron at all, so it read as a closed issue's value next to a status that has
+    // one (the design's Part 2, 11.1 row 4, and Part 5, 22.8 fault 7; the triage's item 56).
+    const chevrons = async (control: Locator): Promise<number> =>
+      control.evaluate(
+        (node) => node.querySelectorAll('path[d="M4.5 6.25 8 9.75l3.5-3.5"]').length
+      );
+    const priority = header.locator("[data-issue-priority]").first();
+    await expect(priority, named("the header's priority control")).toBeVisible();
+    expect(await chevrons(priority), named("the chevron on the header's priority")).toBe(1);
+    expect(
+      await chevrons(header.locator("[data-header-status] button").first()),
+      named("the chevron on the header's status")
+    ).toBe(1);
     const group = (name: string) =>
       page
         .locator(`[data-issue-sidebar] [data-sidebar-group="${name}"]`)
@@ -9750,6 +9792,9 @@ test("row 46: the sidebar's rules stand alone and Referenced by keeps the scale'
     ).toBeVisible();
     await page.waitForLoadState("networkidle");
     await nextFrames(page);
+    // The fold is the width's own control, drawn with the page and by no read of this row's,
+    // and the page has settled above: one answer says whether it stands and whether the groups
+    // are open behind it.
     if ((await fold.count()) > 0 && (await fold.getAttribute("aria-expanded")) !== "true") {
       await fold.click();
       await nextFrames(page);
@@ -11429,6 +11474,166 @@ test("row 74: the sidebar draws its parent as one issue, and no key or pull requ
           `${named}: the pull request's number as its own run`
         ).toHaveText(`#${seed.pull.number}`);
       }
+    }
+  }
+});
+
+// Row 75, the Review group's chips (`threads-481-390x844-whole-5.png`,
+// `sidebar-1196-today-1440x900-whole-2.png`; the triage's items 39 and 40): where one request
+// covered two documents, every chip of the group held the whole sentence "Awaiting approval of
+// spec.md v22 and verification.md v1" and wrapped it over two centred lines inside its one-line
+// border, and each step's chip began wherever its own label ended, so the three stair-stepped
+// across the group. The design's 22.4 fault 17 gives the chip the state alone - "The chip says
+// 'Awaiting approval'; the documents follow as plain text", which this group does by naming each
+// step and its document itself - and 21.2 rule 6 puts the same field of every row on one column.
+test("row 75: the Review group's chip says the state alone, and every step's chip starts on one column @phone", async ({
+  page,
+}) => {
+  const { issueKey } = await seedGatedRequestOfTwo();
+  // The widths of this run: the project's own name decides them, never the page. From 761 to
+  // 1279 px the sidebar is folded to its groups' line, which rows 44 and 74 leave out too.
+  for (const width of widths().filter((read) => read !== 1024)) {
+    for (const [where, address] of [
+      ["the new page", `/issues/${issueKey}?issue_page=new`],
+      ["today's page", `/issues/${issueKey}`],
+    ] as const) {
+      const named = `${where} at ${width} px`;
+      await at(page, width);
+      await page.goto(address);
+      await expect(page.getByRole("heading", { level: 1 }).first()).toBeVisible();
+      await page.waitForLoadState("networkidle");
+      const review = page.locator('[data-issue-sidebar] [data-testid="issue-review"]').first();
+      await expect(review, `${named}: the sidebar's Review group`).toBeVisible();
+      await expect(
+        review.locator("[data-approval-loading]"),
+        `${named}: the Review group has landed`
+      ).toHaveCount(0);
+      // The two documents the one request covers each draw a chip; the third step's document
+      // has no approval, so it says "Not requested" and is no chip (row 34).
+      const chips = review.locator('[data-approval-step] button[aria-haspopup="dialog"]');
+      await expect(chips, `${named}: the chips the group draws`).toHaveCount(2);
+      expect(
+        (await chips.allInnerTexts()).map((words) => words.replace(/\s+/g, " ").trim()),
+        `${named}: the words each chip says`
+      ).toEqual(["Awaiting approval", "Awaiting approval"]);
+      // One line of the design language's control height: a chip holding the sentence wrapped
+      // its words onto a second line inside the one-line border.
+      const tall = await chips.evaluateAll(
+        (nodes, height) =>
+          nodes
+            .map((node) => ({
+              drawn: Math.round(node.getBoundingClientRect().height),
+              words: (node.textContent ?? "").trim(),
+            }))
+            .filter((chip) => chip.drawn > height + 1)
+            .map((chip) => `"${chip.words}" stands ${chip.drawn} px tall`),
+        controlHeight(width)
+      );
+      expect(tall, `${named}: chips taller than one line`).toEqual([]);
+      // Each step's state begins on the column its label sets, whatever that label is.
+      const columns = await review.locator("[data-approval-step]").evaluateAll((steps) =>
+        steps.map((step) => {
+          const value = step.children.item(1);
+          return value === null ? -1 : Math.round(value.getBoundingClientRect().left);
+        })
+      );
+      expect(
+        [...new Set(columns)],
+        `${named}: the x each step's state starts at, ${columns.join(", ")}`
+      ).toHaveLength(1);
+    }
+  }
+});
+
+// Row 76, a child issue's row in the outline (`conversation-6366-new-1440x900-whole-2.png`; the
+// triage's item 54): the row read "title, then status word, then the key at the end, with no
+// status mark". An issue is its status mark, its key and its title, in that order (the design's
+// 21.2 rule 5), with the status in a word after the key, which one mark cannot say on its own
+// (22.9 fault 1). The key is the row's one link, as it was as the row's tag, and it stands once.
+test("row 76: a child's row draws its status mark, its key and then its title @phone", async ({
+  page,
+}) => {
+  const seed = await seedChildRows();
+  // The widths of this run: the project's own name decides them, never the page.
+  for (const width of widths().filter((read) => read !== 1024)) {
+    const named = `at ${width} px`;
+    await at(page, width);
+    await page.goto(`/issues/${seed.issueKey}/conversation?issue_page=new`);
+    await expect(page.getByRole("heading", { level: 1 }).first()).toBeVisible();
+    await page.waitForLoadState("networkidle");
+    for (const child of [seed.running, seed.blocked]) {
+      const row = page
+        .locator("[data-node-row]")
+        .filter({ has: page.locator(`[data-child-key]`, { hasText: child.key }) })
+        .first();
+      await expect(row, `${named}: the row for ${child.key}`).toBeVisible();
+      // The page has loaded and gone quiet above, so the boxes this read takes are the frame
+      // the row means to read: one answer gives the mark, the key and the title together.
+      const parts = await row.evaluate((node) => {
+        const lead = node.querySelector("[data-child-lead]");
+        const mark = lead?.querySelector("svg") ?? null;
+        const key = lead?.querySelector("[data-child-key]") ?? null;
+        const title = lead?.nextElementSibling ?? null;
+        // The first line box each part is drawn in: a title that wraps stands in a box as wide
+        // as the words' column, which begins at the row's own edge, and the line the title
+        // starts on is what the reader reads after the key.
+        const box = (element: Element | null) => {
+          if (element === null) return { bottom: -1, left: -1, top: -1 };
+          const read = element.getClientRects().item(0) ?? element.getBoundingClientRect();
+          return {
+            bottom: Math.round(read.bottom),
+            left: Math.round(read.left),
+            top: Math.round(read.top),
+          };
+        };
+        const labels = ["the status mark", "its key", "its title"];
+        return {
+          key: box(key),
+          keys: node.querySelectorAll("[data-child-key]").length,
+          lead: (lead?.textContent ?? "").replace(/\s+/g, " ").trim(),
+          mark: box(mark),
+          missing: [mark, key, title]
+            .map((part, index) => (part === null ? labels[index] : ""))
+            .filter((part) => part !== ""),
+          title: box(title),
+          words: (title?.textContent ?? "").trim(),
+        };
+      });
+      expect(
+        parts.missing,
+        `${named}: what ${child.key}'s row does not draw before its title`
+      ).toEqual([]);
+      expect(
+        parts.lead,
+        `${named}: ${child.key} names its key and its status before its title`
+      ).toContain(child.key);
+      expect(parts.keys, `${named}: ${child.key} draws its key once`).toBe(1);
+      expect(parts.words, `${named}: ${child.key} draws its title after its key`).toBe(child.title);
+      // The reader's own order: the mark then the key on the row's first line, and the title
+      // after the key on that line or on a line under it, where a long one wraps.
+      const order: string[] = [];
+      // Two parts stand on one line where their boxes meet across it: a 16 px mark set on the
+      // line of 14 px words sits lower than their box's top, and by how much is the browser's
+      // own (the mark reads 10 px lower under WebKit than under Chromium).
+      const onOneLine = (one: typeof parts.mark, other: typeof parts.key) =>
+        one.top < other.bottom - 1 && other.top < one.bottom - 1;
+      if (!onOneLine(parts.mark, parts.key) || parts.mark.left >= parts.key.left) {
+        order.push(
+          `the mark stands at ${parts.mark.left},${parts.mark.top} and the key at ${parts.key.left},${parts.key.top}`
+        );
+      }
+      if (
+        parts.title.top < parts.key.top - 2 ||
+        (onOneLine(parts.title, parts.key) && parts.title.left <= parts.key.left)
+      ) {
+        order.push(
+          `the key stands at ${parts.key.left},${parts.key.top} and the title at ${parts.title.left},${parts.title.top}`
+        );
+      }
+      expect(
+        order,
+        `${named}: ${child.key} draws its mark, its key and its title in that order`
+      ).toEqual([]);
     }
   }
 });

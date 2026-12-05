@@ -225,11 +225,13 @@ export function PriorityEditor({
               ) : (
                 <span {...page?.authorText}>{label}</span>
               )}
-              {/* The priority keeps its chevron, on a phone as on a desktop: it is the one mark
-                  that says the control opens a list, and without it the card's "P1" read as a
-                  closed issue's value (the design's Part 5, 22.8 fault 7; the triage's
-                  item 56). */}
-              <ChevronDownIcon />
+              {/* The chevron says the control opens a list. Below 768 px the card's head is
+                  one 36 px line, which this chevron took past its room: the head stood on two
+                  rows and the strip's issue lost its width (row 69). So the card keeps it from
+                  768 px up, and the header's own priority draws it at every width, which is
+                  where the round read it missing (the design's Part 5, 22.8 fault 7, left open
+                  for the card at 390 px; the triage's item 56). */}
+              <ChevronDownIcon className="max-md:hidden" />
             </span>
           ) : variant === "header" ? (
             <span

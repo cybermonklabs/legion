@@ -3052,9 +3052,13 @@ test("a press on an option of a closed row picks it and opens the row in one", a
   }
 });
 
-// Ruling 5: a child issue's row is one line - its title, then how it stands and what blocks it -
-// and its key is the row's tag, a link to the child's own page; it names no author and no time.
-test("a child issue's row draws its title, its facts and its key as the tag", () => {
+// Ruling 5: a child issue's row is one line - the child as one unit, its status mark, its key
+// and the status in a word, then its title, then what blocks it - and it names no author and no
+// time. The key stood at the row's end as its tag until the second picture round read the row
+// as "title, then status word, then the key at the end, with no status mark" (the design's
+// 21.2 rule 5 and 22.9 fault 1; the triage's item 54), so the unit stands before the title and
+// the rail holds nothing.
+test("a child issue's row draws its mark, its key, its title and its facts", () => {
   const child: IssueChild = {
     active_at: "2026-11-05T12:00:00Z",
     external_links: null,
@@ -3069,13 +3073,15 @@ test("a child issue's row draws its title, its facts and its key as the tag", ()
     body: false,
   });
   try {
-    expect(view.container.querySelector("[data-node-words] [data-author-text]")?.textContent).toBe(
-      child.title
-    );
-    expect(view.container.querySelector("[data-child-facts]")?.textContent).toContain("CORE-3");
-    const tag = view.container.querySelector("[data-node-margin] [data-node-tag]");
+    const lead = view.container.querySelector("[data-child-lead]");
+    expect(lead?.querySelector("svg")).not.toBeNull();
+    const tag = lead?.querySelector("[data-child-key]");
     expect(tag?.textContent).toBe("CORE-2");
-    expect(tag?.querySelector("a")?.getAttribute("href")).toBe("/issues/CORE-2");
+    expect(tag?.getAttribute("href")).toBe("/issues/CORE-2");
+    expect(lead?.textContent).toContain("Backlog");
+    expect(lead?.nextElementSibling?.textContent).toBe(child.title);
+    expect(view.container.querySelector("[data-child-facts]")?.textContent).toContain("CORE-3");
+    expect(view.container.querySelector("[data-node-margin] [data-node-tag]")).toBeNull();
     expect(view.container.querySelector("[data-node-author]")).toBeNull();
     expect(view.container.querySelector("[data-node-time]")).toBeNull();
   } finally {
