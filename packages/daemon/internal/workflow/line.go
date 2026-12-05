@@ -191,11 +191,12 @@ func (w Walk) PlaceOf(p phase.Phase) (record.TaskPlace, bool) {
 }
 
 // keyedAgent reports whether a keyed step of the stored plan runs in the named agent's claim:
-// a step whose agent is named for its role (record.PlanStep.RunsInAgentClaim), so its claim is
-// that role's own token.
+// where claims go by task (Walk.ClaimsByTask), every keyed step, which runs on the claim of the
+// agent the plan names for it (taskWorker, record.PlanAgentClaim); otherwise a step whose agent is
+// named for its role (record.PlanStep.RunsInAgentClaim), so its claim is that role's own token.
 func (w Walk) keyedAgent(agent claim.Agent) bool {
 	return w.Stored && slices.ContainsFunc(w.Steps, func(step record.PlanStep) bool {
-		return step.AgentKey != "" && step.RunsInAgentClaim() && step.AgentName() == agent
+		return step.AgentKey != "" && (w.ClaimsByTask || step.RunsInAgentClaim()) && step.AgentName() == agent
 	})
 }
 

@@ -4,6 +4,7 @@ package workflow
 // cannot be asked, are both reported to the people who can act on them: dispatch://INFRA-714 R8.
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
@@ -164,6 +165,33 @@ func TestALostSessionIsToldOnTheIssueAndToItsArchitectAlone(t *testing.T) {
 				t.Errorf("the controller was told %v, want nothing: a %s notice is its architect's", got, row.kind)
 			}
 		})
+	}
+}
+
+// A keyed agent of a plan of several tasks runs on its own claim, since claims go by task, and the
+// notice of that claim's lost session names the agent and its step, as the notice of a keyed agent
+// named for its role does on a plan of one task (TestALostSessionIsToldOnTheIssueAndToItsArchitectAlone):
+// of aWaitsWhileMWorks, task m runs its implementer step of key k on k's claim, which loses its
+// session, and the issue is told that the agent k, on its implementer step, lost it.
+//
+// The fault it catches is a lost session read as a keyed agent's only where the agent is named for
+// its role (its control: Walk.keyedAgent's `(w.ClaimsByTask || step.RunsInAgentClaim())` written
+// `step.RunsInAgentClaim()`, under which the issue is told that the implementer lost it).
+func TestALostSessionOfAKeyedAgentOfSeveralTasksNamesThatAgent(t *testing.T) {
+	t.Parallel()
+	pool, engine, root := aWaitsWhileMWorks(t)
+	named, err := record.SuperviseClaimNamed("legion", root.Key, claim.RoleImplementer, agentClaim(t, root.Key, "k"))
+	if err != nil {
+		t.Fatalf("the claim of k on %s as the daemon names it: %v", root.Key, err)
+	}
+	lost := intake.SessionLost{Issue: root.Key, Role: claim.RoleImplementer, Claim: named, Cause: "gone", Session: "ses-k",
+		Detail: "the session ses-k this claim recorded is in no session store the runtime could resume it from"}
+
+	mustTake(t, "the loss of k's session", applyFacts(t, pool, engine)("k-session-lost", lost))
+
+	want := "The agent k of " + root.Key + ", on its implementer step, lost the session it recorded"
+	if posted := messageBodies(t, pool); !slices.ContainsFunc(posted, func(body string) bool { return strings.Contains(body, want) }) {
+		t.Fatalf("the issue was told %q, want a message saying %q", posted, want)
 	}
 }
 
