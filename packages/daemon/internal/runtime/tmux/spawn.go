@@ -1,6 +1,7 @@
 package tmux
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -70,7 +71,8 @@ var runtimeOwned = map[string]bool{
 	"XDG_STATE_HOME": true, "LEGION_BOOT_TOKEN_FILE": true, "DISPATCH_URL": true, "DISPATCH_TOKEN_FILE": true,
 	"GH_CONFIG_DIR": true, "GH_TOKEN": true, "GITHUB_TOKEN": true, "GH_HOST": true,
 	"LEGION_GH_OWNERS_DIR": true, "LEGION_GH_PATH": true,
-	"PI_SHELL_PREFIX": true, "PI_CONFIG_FILES": true,
+	ghconfig.SessionRESTBudgetVariable: true,
+	"PI_SHELL_PREFIX":                  true, "PI_CONFIG_FILES": true,
 	// The deployment's manifest digest (Options.LeakCheckManifestSHA256), told where the deployment names a shared
 	// leak check: the daemon's setting alone, so no operator's pane variable and no spec moves it.
 	leakguard.CheckerVar: true,
@@ -252,9 +254,11 @@ type PaneInputs struct {
 	// GH_CONFIG_DIR, and GH the real gh the pane's `legion gh` runs, its LEGION_GH_PATH; an empty
 	// GHDefault is the controller of a project with no GitHub owner, whose GH_CONFIG_DIR is the
 	// empty root itself, so its gh acts as nobody; an empty GHOwnersDir is none, and the pane is
-	// then told no gh variable at all: every pane of a runtime whose GitHubBundles source is
-	// nil.
+	// then told no gh credential variable at all. Every pane still receives the session REST
+	// budget, even when the runtime's GitHubBundles source is nil.
 	GHOwnersDir, GHDefault, GH string
+	// GitHubSessionRESTBudget is Options.GitHubSessionRESTBudget; zero uses the built-in default.
+	GitHubSessionRESTBudget int
 	// OperatorEnv is the operator's pane variables (runtime.tmux.pane_env), PiConfigFiles the
 	// operator's Oh My Pi overlays every pane names (runtime.tmux.pi_config_files),
 	// RoleConfigFiles the ones this pane's role alone names (role_config_files), and Variants the
@@ -351,6 +355,7 @@ func panePairs(spec runtime.SpawnSpec, in PaneInputs, files []runtime.SecretFile
 		add("LEGION_GH_OWNERS_DIR", in.GHOwnersDir)
 		add("LEGION_GH_PATH", in.GH)
 	}
+	add(ghconfig.SessionRESTBudgetVariable, strconv.Itoa(cmp.Or(in.GitHubSessionRESTBudget, ghconfig.DefaultSessionRESTBudget)))
 	add("PI_SHELL_PREFIX", shellprefix.For(workerbin.LauncherDir(in.StateDir)))
 	add("PI_CONFIG_FILES", strings.Join(slices.Concat(in.PiConfigFiles, in.RoleConfigFiles, runtime.VariantOverlays(in.Variants)), ":"))
 	add("GIT_TERMINAL_PROMPT", "0")
@@ -701,6 +706,7 @@ func (r *Runtime) launch(ctx context.Context, spec runtime.SpawnSpec) (runtime.L
 		DispatchURL: r.dispatchURL, DispatchTokenFile: r.dispatchToken, GHOwnersDir: credential.root, GHDefault: ghDefault, GH: r.gh,
 		OperatorEnv: r.operatorEnv, PiConfigFiles: r.piConfigFiles, RoleConfigFiles: r.roleConfigFiles[spec.Role],
 		Variants: spec.Variants, LeakCheck: leakCheck, LeakCheckManifestSHA256: r.leakCheckManifestSHA256,
+		GitHubSessionRESTBudget: r.gitHubSessionRESTBudget,
 	}, files)
 	return r.openPane(ctx, spec, ghDefault, paneCommand(append(pairs, backendPairs...), command))
 }
