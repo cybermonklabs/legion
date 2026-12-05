@@ -199,14 +199,16 @@ func TestTheMeasuredPairsCoverTheProblemAndEveryChangedStatement(t *testing.T) {
 
 // measuredSeed writes ten times production's claims of project infra (spec R3 of
 // dispatch://INFRA-7786): 141,000 claims, 25,200 of them live (5,040 issues of five roles each,
-// INFRA-1 to INFRA-5040, under trees of four) and 115,800 retired (23,160 issues, INFRA-10001 to
-// INFRA-33160), a pending delivery for every fifth live claim, the issues rows of the live issues,
-// 50 slots, and each claim's failure padded with 256 characters of digests, so the rows take about
-// the room the Problem's read of 14,052 rows in 6,399 shared blocks took (a reference for the
-// workload, not a measure of a row's width).
+// INFRA-1 to INFRA-5040) and 115,800 retired (23,160 closed issues, INFRA-10001 to INFRA-33160),
+// under 26 trees (roots INFRA-1, INFRA-201, …, INFRA-5001), each holding about 200 live issues and
+// 890 closed ones, as a production tree holds the retired claims of its closed children; a pending
+// delivery for about every fifth live claim, the issues rows of the live issues, 50 slots, and each
+// claim's failure padded with 256 characters of digests, so the rows take about the room the
+// Problem's read of 14,052 rows in 6,399 shared blocks took (a reference for the workload, not a
+// measure of a row's width).
 const measuredSeed = `insert into claims (token, project, tree, issue, role, generation, session, session_file, state,
 	failure, launch_failures, prompt_failures, prompt_retires, uncertain_streak, serving_generation)
-select format('legion-infra-infra-%s-%s', i, r.role), 'infra', 'INFRA-' || ((i - 1) / 4 * 4 + 1), 'INFRA-' || i, r.role, 1,
+select format('legion-infra-infra-%s-%s', i, r.role), 'infra', 'INFRA-' || ((i - 1) / 200 * 200 + 1), 'INFRA-' || i, r.role, 1,
 	'ses-l' || n, '', (array['working', 'idle', 'suspended', 'launching', 'ready'])[n % 5 + 1],
 	md5(n::text) || md5(n::text || 'a') || md5(n::text || 'b') || md5(n::text || 'c') || md5(n::text || 'd') ||
 	md5(n::text || 'e') || md5(n::text || 'f') || md5(n::text || 'g'), 0, 0, 0, 0, 1
@@ -214,7 +216,7 @@ from generate_series(0, 25199) as n,
 	lateral (select n / 5 + 1 as i, (array['architect', 'planner', 'implementer', 'tester', 'reviewer'])[n % 5 + 1] as role) as r;
 insert into claims (token, project, tree, issue, role, generation, session, session_file, state,
 	failure, launch_failures, prompt_failures, prompt_retires, uncertain_streak, serving_generation)
-select format('legion-infra-infra-%s-%s', i, r.role), 'infra', 'INFRA-' || ((i - 10001) / 4 * 4 + 10001), 'INFRA-' || i, r.role, 1,
+select format('legion-infra-infra-%s-%s', i, r.role), 'infra', 'INFRA-' || ((i - 10001) % 26 * 200 + 1), 'INFRA-' || i, r.role, 1,
 	'ses-r' || n, '', 'retired',
 	md5(n::text) || md5(n::text || 'a') || md5(n::text || 'b') || md5(n::text || 'c') || md5(n::text || 'd') ||
 	md5(n::text || 'e') || md5(n::text || 'f') || md5(n::text || 'g'), 0, 0, 0, 0, 1
@@ -223,7 +225,7 @@ from generate_series(0, 115799) as n,
 insert into pending_task_deliveries (claim_token, delivery_id, task, queued_at)
 select token, 'delivery-' || token, 'a task', now() from claims where state <> 'retired' and right(md5(token), 1) in ('0', '1', '2');
 insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq)
-select 'INFRA-' || i, 'INFRA-' || ((i - 1) / 4 * 4 + 1), 'INFRA', 'issue ' || i, 'implementing', 1, 'in_progress', lpad(i::text, 8, '0'), 0
+select 'INFRA-' || i, 'INFRA-' || ((i - 1) / 200 * 200 + 1), 'INFRA', 'issue ' || i, 'implementing', 1, 'in_progress', lpad(i::text, 8, '0'), 0
 from generate_series(1, 5040) as i;
 insert into slots (issue, index, admitted_at) select 'INFRA-' || i, i, now() from generate_series(1, 50) as i;
 analyze`
@@ -321,7 +323,7 @@ func TestClaimsStatementsAtTenTimesProduction(t *testing.T) {
 	for i := 1; i <= 5040; i++ {
 		members = append(members, "INFRA-"+strconv.Itoa(i))
 	}
-	roots := []string{"INFRA-1", "INFRA-5", "INFRA-9", "INFRA-13", "INFRA-17"}
+	roots := []string{"INFRA-1", "INFRA-201", "INFRA-401", "INFRA-601", "INFRA-801"}
 	token := claim.Token("legion-infra-infra-7-implementer")
 	calls := map[string]func() error{
 		"internal/record Postgres.SessionClaimsTree 1": tx(func(ctx context.Context, tx pgx.Tx) error {
@@ -358,7 +360,7 @@ func TestClaimsStatementsAtTenTimesProduction(t *testing.T) {
 			return err
 		}),
 		"internal/record Postgres.ArchitectServed 1": tx(func(ctx context.Context, tx pgx.Tx) error {
-			_, _, err := records.ArchitectServed(ctx, tx, "infra", "INFRA-5")
+			_, _, err := records.ArchitectServed(ctx, tx, "infra", "INFRA-1")
 			return err
 		}),
 		"internal/record Postgres.HolderClaimsOfIssue 1": tx(func(ctx context.Context, tx pgx.Tx) error {
@@ -388,7 +390,7 @@ func TestClaimsStatementsAtTenTimesProduction(t *testing.T) {
 			return err
 		}),
 		"internal/store Store.GrantClaim 1": func() error {
-			_, _, err := nowStore.GrantClaim(ctx, "infra", "INFRA-7", "INFRA-5", "ses-l32")
+			_, _, err := nowStore.GrantClaim(ctx, "infra", "INFRA-7", "INFRA-1", "ses-l32")
 			return err
 		},
 		"internal/store Store.IdlePods 1":    func() error { _, err := nowStore.IdlePods(ctx, "infra"); return err },
@@ -411,17 +413,17 @@ func TestClaimsStatementsAtTenTimesProduction(t *testing.T) {
 			return err
 		}),
 		"internal/store Store.RecordClaimsTx 1": tx(func(ctx context.Context, tx pgx.Tx) error {
-			_, err := nowStore.RecordClaimsTx(ctx, tx, "infra", []string{"INFRA-7", "INFRA-5"})
+			_, err := nowStore.RecordClaimsTx(ctx, tx, "infra", []string{"INFRA-7", "INFRA-1"})
 			return err
 		}),
 		"internal/store Store.ReleasedOwnersWithNoBackstop 1": func() error { _, err := nowStore.ReleasedOwnersWithNoBackstop(ctx, "infra"); return err },
-		"internal/store Store.TreeLiveClaims 1":               func() error { _, err := nowStore.TreeLiveClaims(ctx, "infra", "INFRA-5"); return err },
+		"internal/store Store.TreeLiveClaims 1":               func() error { _, err := nowStore.TreeLiveClaims(ctx, "infra", "INFRA-1"); return err },
 		"internal/store liveClaimsOf 1": tx(func(ctx context.Context, tx pgx.Tx) error {
 			_, err := liveClaimsOf(ctx, tx, "infra")
 			return err
 		}),
 		"internal/store pendingTreeClaims 1": tx(func(ctx context.Context, tx pgx.Tx) error {
-			_, err := pendingTreeClaims(ctx, tx, "infra", "INFRA-5")
+			_, err := pendingTreeClaims(ctx, tx, "infra", "INFRA-1")
 			return err
 		}),
 		"internal/store upsertClaim 1": tx(func(ctx context.Context, tx pgx.Tx) error {

@@ -574,7 +574,7 @@ func (w *walker) result() Result {
 				position := w.files.Position(call.Pos())
 				out.Statements = append(out.Statements, Statement{
 					Package: f.pkg, Function: f.name, Order: order,
-					Text: strings.Join(strings.Fields(w.text(s, arg.expr, 0, arg.through)), " "),
+					Text: flatten(w.text(s, arg.expr, 0, arg.through)),
 					File: position.Filename, Line: position.Line,
 				})
 				break
@@ -597,4 +597,31 @@ func (w *walker) result() Result {
 // fragmentfulTemplate reports whether helper f sends table text of its own, whatever it is handed.
 func (w *walker) fragmentfulTemplate(f *function) bool {
 	return w.relation.MatchString(f.template)
+}
+
+// flatten is a statement's text on one line: each `--` comment dropped to its line's end, so the
+// line still runs as the statement it was, and every run of white space one space.
+func flatten(text string) string {
+	var kept []string
+	for line := range strings.SplitSeq(text, "\n") {
+		if comment := commentStart(line); comment >= 0 {
+			line = line[:comment]
+		}
+		kept = append(kept, line)
+	}
+	return strings.Join(strings.Fields(strings.Join(kept, "\n")), " ")
+}
+
+// commentStart is where line's `--` comment begins outside a quoted literal, -1 where none does.
+func commentStart(line string) int {
+	quoted := false
+	for i := range len(line) {
+		switch {
+		case line[i] == '\'':
+			quoted = !quoted
+		case !quoted && strings.HasPrefix(line[i:], "--"):
+			return i
+		}
+	}
+	return -1
 }
