@@ -159,7 +159,8 @@ for (const box of boxes) {
       await expect(field).toHaveValue(`${list.parent}Parent\n${list.target}`);
       await expect(field).toBeFocused();
       await field.press("Tab");
-      await expect(field).toHaveValue(`${list.parent}Parent\n${indent}${list.target}`);
+      const nestedEmptyMarker = list.target.replace(/^\d+/, "1");
+      await expect(field).toHaveValue(`${list.parent}Parent\n${indent}${nestedEmptyMarker}`);
       await expect(field).toBeFocused();
 
       for (const key of ["Tab", "Shift+Tab"]) {
