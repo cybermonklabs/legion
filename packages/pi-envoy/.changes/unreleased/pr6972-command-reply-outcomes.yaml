@@ -6,8 +6,9 @@ body: |-
   A queued command that cannot run after its relay closes or its return window expires reports that it was not sent.
   Restored pending slash commands report that they were not sent. Older marked receipts without an outcome settle without inventing one.
   A nameless `/` line remains the session's own user turn and records no command outcome.
-  Model and thinking commands recognize aliases and colon arguments, and report only recognized success or refusal output.
-  Querying a model without adjustable thinking reports success. Supplying a level reports refusal.
+  Model and thinking commands recognize aliases and colon arguments, and report only known success or refusal output.
+  Argumentless model queries report success for the captured Current model reply, including aliases and colon forms.
+  Unrecognized host replies carry no outcome.
   A command that previously had no reply still has none.
 time: 2026-12-03T22:43:56Z
 custom:

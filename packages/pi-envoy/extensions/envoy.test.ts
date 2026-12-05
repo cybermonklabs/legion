@@ -17050,42 +17050,82 @@ console.log(JSON.stringify(args));
         )
       ) as readonly {
         name: string;
+        source: "pi" | "claude" | "plugin";
         line: string;
         reply: string;
         outcome: "ran" | "refused" | "not_sent" | "not_known";
-        pi?: "command" | "terminal-only";
+        pi?: "command" | "terminal-only" | "prompt" | "shell" | "output-rejection";
+        piOutcome?: "ran" | "refused" | "not_sent" | "not_known";
       }[];
 
+      // Host rows use the bytes captured on Pi 18.18.6 and Claude Code 2.1.310.
+      // Claude's replies also pass through Pi's matcher, with Pi's own expected outcome.
       for (const row of commandReplies) {
-        if (row.pi === undefined) continue;
+        if (row.pi === undefined && !(row.source === "claude" && row.reply !== "")) continue;
         test(`answers shared command reply fixture: ${row.name}`, async () => {
-          const handled = row.pi;
-          const { agent, replied, replies } = await bootDirectSession(`contract-${row.name}`, {
-            accept: () => ({ accepted: true, body: row.line }),
-            sendUserInput: async () =>
-              handled === "command" ? { handled, output: row.reply } : { handled },
-          });
-          agent.push(directDispatchEnvelope("steer", `contract-${row.name}`));
-          await replied(1);
-          expect(replies.map(({ body }) => body)).toEqual([
+          const handled = row.pi ?? "command";
+          const rejecting = handled === "output-rejection";
+          const outcome = row.piOutcome ?? row.outcome;
+          let inputs = 0;
+          const { agent, delivered, replied, replies } = await bootDirectSession(
+            `contract-${row.name}`,
             {
+              accept: (count) => ({ accepted: true, body: count === 1 ? row.line : "/new" }),
+              ...(handled === "shell" && { cwd: makeCommandDirectory() }),
+              sendUserInput: async () => {
+                if (++inputs > 1) return { handled: "terminal-only" };
+                return handled === "terminal-only" || handled === "prompt"
+                  ? { handled }
+                  : { handled: "command", output: rejecting ? "part one\0part two" : row.reply };
+              },
+              ...(rejecting && {
+                replyRefusal: (count: number) =>
+                  count === 1
+                    ? Response.json(
+                        { code: "NUL_CHARACTER", error: "the reply contains a NUL character" },
+                        { status: 400 }
+                      )
+                    : undefined,
+              }),
+            }
+          );
+          agent.push(directDispatchEnvelope("steer", `contract-${row.name}`));
+          if (row.reply === "") {
+            await delivered(1);
+            agent.push(
+              directDispatchEnvelope("steer", `contract-${row.name}-next`, { attempt: 2 })
+            );
+            await replied(1);
+            expect(replies.map(({ body }) => body)).toEqual([
+              {
+                actor: { id: "ses_delivery", kind: "session" },
+                attempt: 2,
+                body: "/new runs only in the session's own terminal; nothing was sent.",
+                command_outcome: "refused",
+              },
+            ]);
+            return;
+          }
+          await replied(rejecting ? 2 : 1);
+          if (rejecting) {
+            expect(replies[0]?.body).toEqual({
               actor: { id: "ses_delivery", kind: "session" },
               attempt: 1,
-              body: row.reply,
-              ...(row.outcome === "not_known" ? {} : { command_outcome: row.outcome }),
-            },
-          ]);
+              body: "part one\0part two",
+              command_outcome: "ran",
+            });
+          }
+          expect(replies.at(-1)?.body).toEqual({
+            actor: { id: "ses_delivery", kind: "session" },
+            attempt: 1,
+            body: row.reply,
+            ...(outcome === "not_known" ? {} : { command_outcome: outcome }),
+          });
+          expect(replies).toHaveLength(rejecting ? 2 : 1);
         });
       }
 
-      for (const [name, line, result, reply, outcome, mode = "steer"] of [
-        [
-          "a built-in only the terminal runs",
-          "/new",
-          { handled: "terminal-only" },
-          "/new runs only in the session's own terminal; nothing was sent.",
-          "refused",
-        ],
+      for (const [name, line, result, reply, outcome] of [
         [
           "a host mode that cannot run it",
           "/new",
@@ -17129,22 +17169,6 @@ console.log(JSON.stringify(args));
           "ran",
         ],
         [
-          "a command that was accepted as an Aside",
-          "/jobs",
-          { handled: "command", output: "3 jobs running" },
-          "3 jobs running",
-          "ran",
-          "aside",
-        ],
-        [
-          "a terminal-only command accepted as an Aside",
-          "/new",
-          { handled: "terminal-only" },
-          "/new runs only in the session's own terminal; nothing was sent.",
-          "refused",
-          "aside",
-        ],
-        [
           "a bare slash",
           "/",
           { handled: "unavailable" },
@@ -17164,13 +17188,12 @@ console.log(JSON.stringify(args));
         UserInputResult,
         string,
         DeliveryReplyArgs["command_outcome"],
-        ("steer" | "aside")?,
       ])[]) {
         test(`answers ${name} with the session's reply`, async () => {
           const { agent, delivered, replied, replies } = await bootDirectSession(
             `typed-input-reply-${name}`,
             {
-              accept: () => ({ accepted: true, body: line, delivery: mode }),
+              accept: () => ({ accepted: true, body: line }),
               sendUserInput: async () => result,
             }
           );
@@ -17193,38 +17216,55 @@ console.log(JSON.stringify(args));
         });
       }
 
-      test("keeps the command outcome and fallback words when Dispatch refuses the output", async () => {
-        const output = "part one\0part two";
-        const { agent, replied, replies } = await bootDirectSession("typed-input-reply-fallback", {
-          accept: () => ({ accepted: true, body: "/diagnostics" }),
-          sendUserInput: async () => ({ handled: "command", output }),
-          replyRefusal: (count) =>
-            count === 1
-              ? Response.json(
-                  { code: "NUL_CHARACTER", error: "the reply contains a NUL character" },
-                  { status: 400 }
-                )
-              : undefined,
-        });
-
-        agent.push(directDispatchEnvelope("steer", "typed-input-reply-fallback"));
-        await replied(2);
-
-        expect(replies.map((reply) => reply.body)).toEqual([
-          {
+      for (const [name, line, output, outcome] of [
+        [
+          "model query words with an argument",
+          "/model bogus",
+          "Current model: anthropic/claude-haiku-4-5",
+          undefined,
+        ],
+        [
+          "colon model query words with an argument",
+          "/models:bogus",
+          "Current model: anthropic/claude-haiku-4-5",
+          undefined,
+        ],
+        [
+          "thinking query words with an argument",
+          "/effort low",
+          "Thinking: off\nAvailable: off, auto, minimal, low, medium, high, xhigh",
+          undefined,
+        ],
+        ["unknown model output", "/model bogus", "Model selection is pending.", undefined],
+        ["unknown thinking output", "/effort low", "Thinking selection is pending.", undefined],
+        [
+          "model query with JavaScript whitespace",
+          "/models:\t\n\v\f\r \u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeff",
+          "Current model: anthropic/claude-haiku-4-5",
+          "ran",
+        ],
+        [
+          "thinking query with JavaScript whitespace",
+          "/effort:\t\n\v\f\r \u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeff",
+          "Thinking: off\nAvailable: off, auto, minimal, low, medium, high, xhigh",
+          "ran",
+        ],
+      ] as const) {
+        test(`bounds known command replies: ${name}`, async () => {
+          const { agent, replied, replies } = await bootDirectSession(`reply-boundary-${name}`, {
+            accept: () => ({ accepted: true, body: line }),
+            sendUserInput: async () => ({ handled: "command", output }),
+          });
+          agent.push(directDispatchEnvelope("steer", `reply-boundary-${name}`));
+          await replied(1);
+          expect(replies.at(-1)?.body).toEqual({
             actor: { id: "ses_delivery", kind: "session" },
             attempt: 1,
             body: output,
-            command_outcome: "ran",
-          },
-          {
-            actor: { id: "ses_delivery", kind: "session" },
-            attempt: 1,
-            body: "Dispatch refused the command report: the reply contains a NUL character",
-            command_outcome: "ran",
-          },
-        ]);
-      });
+            ...(outcome === undefined ? {} : { command_outcome: outcome }),
+          });
+        });
+      }
 
       for (const [name, line, firstResult] of [
         ["a prompt", DIRECT_MESSAGE_BODY, { handled: "prompt" }],

@@ -514,6 +514,12 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
         // The person sees this command once, as the message Dispatch stored: the row Claude
         // Code echoes the run in is drawn nowhere (`pickModel`), so no row is expected for it.
         const output = await session.runCommand(name, value)
+        if (
+          name === "effort" &&
+          /^Invalid argument: [^\r\n]+\. Valid options are: [^\r\n]+$/.test(output)
+        ) {
+          outcome = "refused"
+        }
         // A command that printed nothing is answered all the same: `typedInputReply` has
         // nothing to say for an empty output, and silence is what the person was left with.
         const printed = typedInputReply(body, { handled: "command", output })

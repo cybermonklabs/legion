@@ -670,6 +670,7 @@ const commandReplies = JSON.parse(
     call: ModRequest["call"]
     args: unknown
     timeoutMs: number
+    error?: string
   }
 }[]
 
@@ -724,7 +725,7 @@ for (const row of commandReplies) {
           await call(link.socketPath, "POST", MOD_ROUTE_RESULTS, {
             results: [
               scenario.ending === "mod-refusal"
-                ? { id: asked.id, ok: false, error: "host refused the request" }
+                ? { id: asked.id, ok: false, error: scenario.error ?? "host refused the request" }
                 : { id: asked.id, ok: true, value: { deny: "model unavailable" } },
             ],
           })
@@ -749,15 +750,6 @@ for (const row of commandReplies) {
         })
         await turn()
         expect(routed.replies).toHaveLength(count)
-      }
-      if (scenario.ending === "queued-timeout") {
-        const probe = link.request("session.model", undefined)
-        const requests = polled(await call(link.socketPath, "POST", MOD_ROUTE_REQUESTS, {}))
-        expect(requests.map(({ call }) => call)).toEqual(["session.model"])
-        await call(link.socketPath, "POST", MOD_ROUTE_RESULTS, {
-          results: [{ id: requests[0]?.id, ok: true, value: "dummy" }],
-        })
-        await probe
       }
     } finally {
       try {

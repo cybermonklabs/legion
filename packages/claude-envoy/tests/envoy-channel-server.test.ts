@@ -328,7 +328,6 @@ async function paneSendHarness(
     readonly host?: "Claude Code" | "Codex"
     readonly acceptGate?: { readonly messageId: string; readonly waiting: Promise<void> }
     readonly acceptedBody?: string
-    readonly acceptedMode?: "aside" | "steer"
     readonly replyGate?: Promise<void>
     readonly pictureGate?: Promise<void>
     readonly stateDirectory?: string
@@ -391,7 +390,7 @@ async function paneSendHarness(
             (options.pictureGate === undefined
               ? `stored ${messageId}`
               : `stored ${messageId} ![picture](dispatch://agent/ses_claude/artifact/picture@v1)`),
-          delivery: options.acceptedMode ?? "steer",
+          delivery: "steer",
         })
       },
       { judged: (response) => response.ok },
@@ -788,7 +787,6 @@ for (const host of ["Claude Code", "Codex"] as const) {
     } = await paneSendHarness({
       host,
       acceptedBody: "/compact",
-      acceptedMode: "steer",
       replyGate: reply.promise,
     })
     const recipient = "ses_claude"
@@ -868,7 +866,6 @@ for (const host of ["Claude Code", "Codex"] as const) {
       const live = await paneSendHarness({
         host,
         acceptedBody: "/compact",
-        acceptedMode: "steer",
       })
       const stateDirectory = scratchState()
       const restoredFile = userTurnStateFile(stateDirectory, recipient)

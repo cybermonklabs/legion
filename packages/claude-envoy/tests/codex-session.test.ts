@@ -535,7 +535,6 @@ describe("the Codex router of a person's messages", () => {
       /** Every reply is one Dispatch made and gave no copy of its answer for: it is recorded,
        *  then thrown (`REPLY_LANDED`). */
       readonly repliesLand?: boolean
-      readonly acceptedMode?: "aside" | "steer"
       readonly sessionId?: () => string
       /** What the accept throws instead of answering with `body`. */
       readonly acceptThrows?: Error
@@ -562,7 +561,7 @@ describe("the Codex router of a person's messages", () => {
         ({
           acceptMessageDelivery: async (id: string) => {
             if (options.acceptThrows !== undefined) throw options.acceptThrows
-            return { body, delivery: options.acceptedMode ?? "steer", message_id: id }
+            return { body, delivery: "steer", message_id: id }
           },
         }) as unknown as DispatchClient,
       expect: (text, id) => expected.push(`${id}:${text}`),

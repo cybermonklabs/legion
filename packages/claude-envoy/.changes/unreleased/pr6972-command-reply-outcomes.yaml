@@ -2,6 +2,8 @@ kind: Fixed
 body: |-
   When the Claude Code session that accepted a slash Send or Aside replies, it tells Dispatch whether the command ran, was refused, or was not sent.
   Claude Code refuses a nameless slash line, and its existing reply reports that refusal.
+  An invalid argument reply to `/effort` reports refusal without changing the host's reply text.
+  Model picks still accept the name Claude Code stores, without additional validation.
   Queued commands report that they were not sent if their relay closes before execution.
   Restored queued receipts, including older receipts, report that the command was not sent without changing the stored command tuple format.
   Mod requests that never left the queue report that they were not sent.

@@ -148,6 +148,30 @@ func TestCommandAnswersUseRecordedAttemptOutcomes(t *testing.T) {
 		{name: "unknown old output under a waiting notice is not evidence", line: "/cost", reply: waiting,
 			followUp: "123 tokens; 0 errors.", want: "not_known"},
 		{name: "unframed reply does not prove a run", line: "/unknown", reply: "Model set to dummy.", want: "not_known"},
+		{name: "unframed model failure is not another command's outcome", line: "/cost",
+			reply: "Failed to set model: No API key for openai/gpt-5.5", want: "not_known"},
+		{name: "older output rejection reports that the command ran", line: "/cost",
+			reply: "Your command ran, and Dispatch refused its output: body too large", want: "ran"},
+		{name: "model query words with an argument are not evidence", line: "/model bogus",
+			reply: "Current model: anthropic/claude-haiku-4-5", want: "not_known"},
+		{name: "colon model query words with an argument are not evidence", line: "/models:bogus",
+			reply: "Current model: anthropic/claude-haiku-4-5", want: "not_known"},
+		{name: "thinking query words with an argument are not evidence", line: "/effort low",
+			reply: "Thinking: off\nAvailable: off, auto, minimal, low, medium, high, xhigh", want: "not_known"},
+		{name: "model query trims every JavaScript whitespace character",
+			line:  "/models:\t\n\v\f\r \u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeff",
+			reply: "Current model: anthropic/claude-haiku-4-5", want: "ran"},
+		{name: "thinking query trims every JavaScript whitespace character",
+			line:  "/effort:\t\n\v\f\r \u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeff",
+			reply: "Thinking: off\nAvailable: off, auto, minimal, low, medium, high, xhigh", want: "ran"},
+		{name: "model query does not trim non-JavaScript whitespace", line: "/model:\u0085",
+			reply: "Current model: anthropic/claude-haiku-4-5", want: "not_known"},
+		{name: "thinking query does not trim non-JavaScript whitespace", line: "/effort:\u0085",
+			reply: "Thinking: off\nAvailable: off, auto, minimal, low, medium, high, xhigh", want: "not_known"},
+		{name: "Claude effort refusal words are not another command's outcome", line: "/cost",
+			reply: "Invalid argument: bogus. Valid options are: low, medium, high, xhigh, max, auto", want: "not_known"},
+		{name: "Claude effort refusal words do not classify a colon command", line: "/effort:bogus",
+			reply: "Invalid argument: bogus. Valid options are: low, medium, high, xhigh, max, auto", want: "not_known"},
 		{name: "a refusal names a different slash command", line: "/cost", reply: "/other was not run: unknown command", want: "not_known"},
 		{name: "reply by a replacement is not this session's outcome", line: "/cost",
 			reply: "/cost ran in this session and printed nothing.", otherReplyAuthor: true, want: "not_known"},
@@ -262,7 +286,6 @@ func TestCommandReplyOutcomesMatchHostFixture(t *testing.T) {
 		Line    string                            `json:"line"`
 		Reply   string                            `json:"reply"`
 		Outcome model.SessionAnswerCommandOutcome `json:"outcome"`
-		Mod     *struct{ Ending string }          `json:"mod"`
 		id      string
 	}
 	if err := json.Unmarshal(data, &cases); err != nil {
@@ -278,19 +301,14 @@ func TestCommandReplyOutcomesMatchHostFixture(t *testing.T) {
 		tc := &cases[i]
 		m := f.message(fixtureMessage{author: alice, body: tc.Line, target: &target, at: at})
 		tc.id = m.ID
-		body := tc.Reply
-		waited := tc.Mod != nil && tc.Mod.Ending != "closed" && tc.Mod.Ending != "queued-close"
-		if waited {
-			body = strings.Fields(tc.Line)[0] + commandWaitingSuffix
+		var reply *writtenMessage
+		if tc.Reply != "" {
+			reply = f.message(fixtureMessage{author: reader, body: tc.Reply, target: &target, inReplyTo: m, at: at.Add(2 * time.Second)})
 		}
-		reply := f.message(fixtureMessage{author: reader, body: body, target: &target, inReplyTo: m, at: at.Add(2 * time.Second)})
 		f.commandDelivery(m, 1, commandAttempt{
 			mode: "steer", state: "sent", acceptedAt: new(at.Add(time.Second)),
 			reply: reply, receiptAt: at.Add(2 * time.Second),
 		})
-		if waited {
-			f.message(fixtureMessage{author: reader, body: tc.Reply, target: &target, inReplyTo: reply, at: at.Add(3 * time.Second)})
-		}
 	}
 	f.send()
 	items, err := List(t.Context(), f.database.Pool, answersReader, f.now.Add(-72*time.Hour), true)

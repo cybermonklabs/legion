@@ -39,19 +39,23 @@ const legacyReplyOutcome = `case
 	when r.body = cmd.head || ' ran in this session and printed nothing.' then ` + ran + `
 	when split_part(cmd.head, ':', 1) in ('/model', '/models') then case
 		when starts_with(r.body, 'Failed to set model: ') or starts_with(r.body, 'Unknown model: ') then ` + refused + `
-		when r.body like 'The session''s model is now _%.' or r.body like 'Model set to _%.' then ` + ran + ` end
+		when r.body like 'The session''s model is now _%.' or r.body like 'Model set to _%.'
+			or (` + modelQuery + ` and starts_with(r.body, 'Current model: ')) then ` + ran + ` end
 	when split_part(cmd.head, ':', 1) = '/effort' then case
 		when starts_with(r.body, 'Unknown thinking level: ') then ` + refused + `
-		when r.body like '_% has no adjustable thinking level.' then
-			case when ` + effortQuery + ` then ` + ran + ` else ` + refused + ` end
+		when cmd.head = '/effort' and r.body ~ E'^Invalid argument: [^\\r\\n]+\\. Valid options are: [^\\r\\n]+$' then ` + refused + `
 		when r.body like 'The session''s thinking level is now _%.' or r.body like 'Thinking set to _%.'
-			or (` + effortQuery + ` and r.body ~ E'^Thinking: [^\\r\\n]+\\nAvailable: [^\\r\\n]+$') then ` + ran + ` end
+			or (` + effortQuery + ` and (r.body ~ E'^Thinking: [^\\r\\n]+\\nAvailable: [^\\r\\n]+$'
+				or (cmd.head = '/effort' and r.body = 'Usage: /effort <low|medium|high|xhigh|max|auto>'))) then ` + ran + ` end
 	when cmd.head = '/session' and split_part(r.body, E'\n', 1) = 'Session: ' || $1 then ` + ran + `
 	when cmd.head = '/compact' and starts_with(r.body, 'Compaction complete') then ` + ran + `
 	end`
 
 // The host ends the name at a colon and trims JavaScript whitespace from the argument.
-const effortQuery = `m.body ~ U&'^/effort:?[\0009-\000D\0020\00A0\1680\2000-\200A\2028\2029\202F\205F\3000\FEFF]*$'`
+const (
+	modelQuery  = `m.body ~ U&'^/models?:?[` + model.JavaScriptWhitespaceSQL + `]*$'`
+	effortQuery = `m.body ~ U&'^/effort:?[` + model.JavaScriptWhitespaceSQL + `]*$'`
+)
 
 // A shell report echoes the exact stored Send before a blank line. Its refusal is outside a
 // fence. Use the first occurrence of the opening fence in the output as the closing candidate;

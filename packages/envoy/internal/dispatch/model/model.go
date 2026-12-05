@@ -3311,13 +3311,15 @@ func IsCommandLine(body string) bool {
 	return len(body) != 0 && (body[0] == '/' || body[0] == '!')
 }
 
+// JavaScriptWhitespaceSQL is the content of a SQL U&'...' character class matching JavaScript's \s.
+const JavaScriptWhitespaceSQL = `\0009-\000D\0020\00A0\1680\2000-\200A\2028\2029\202F\205F\3000\FEFF`
+
 // CommandHeadSQL reads a first-character / or ! line in body, a SQL expression, retaining
 // a named slash command's exact token. Whitespace follows JavaScript's \s.
 // The cheap prefix check keeps the regex off ordinary messages.
 func CommandHeadSQL(body string) string {
-	const space = `\0009-\000D\0020\00A0\1680\2000-\200A\2028\2029\202F\205F\3000\FEFF`
 	return `case when left(` + body + `, 1) in ('/', '!')
-		then substring(` + body + ` from U&'^(/[^` + space + `]*|!)') end`
+		then substring(` + body + ` from U&'^(/[^` + JavaScriptWhitespaceSQL + `]*|!)') end`
 }
 
 // SessionAnswer is one thing a person wrote to a session, delivered or stopped as a command, on

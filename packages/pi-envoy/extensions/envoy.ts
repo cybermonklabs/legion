@@ -525,11 +525,8 @@ function typedInputAnswer(
   const name = command.split(":", 1)[0];
   if (name === "/model" || name === "/models" || name === "/effort") {
     if (result.handled !== "command") return { body };
+    const querying = turn.body.slice(name.length).replace(/^:/, "").trim() === "";
     if (name === "/effort") {
-      const querying = turn.body.slice(name.length).replace(/^:/, "").trim() === "";
-      if (/^.+ has no adjustable thinking level\.$/s.test(body)) {
-        return commandReply(body, querying ? "ran" : "refused");
-      }
       if (body.startsWith("Unknown thinking level: ")) return commandReply(body, "refused");
       const ran =
         /^Thinking set to .+\.$/s.test(body) ||
@@ -539,7 +536,9 @@ function typedInputAnswer(
     if (body.startsWith("Failed to set model: ") || body.startsWith("Unknown model: ")) {
       return commandReply(body, "refused");
     }
-    return commandReply(body, /^Model set to .+\.$/s.test(body) ? "ran" : undefined);
+    const ran =
+      /^Model set to .+\.$/s.test(body) || (querying && body.startsWith("Current model: "));
+    return commandReply(body, ran ? "ran" : undefined);
   }
   return commandReply(body, "ran");
 }
@@ -2036,7 +2035,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
 
   const refuseCommand = (
     delivery: DispatchDelivery,
-    address: CommandReportAddress,
+    address: CommandAddress,
     state: "refuse" | "shell-too-late"
   ): Promise<true> => {
     const confirmed = { ...address, command_outcome: "not_sent" } as const;
@@ -2066,7 +2065,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
 
   const replyToReturnedCommand = async (
     delivery: DispatchDelivery,
-    address: CommandReportAddress,
+    address: CommandAddress,
     state: "refuse" | "shell-too-late"
   ): Promise<void> => {
     try {
@@ -2085,11 +2084,9 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     { delivery, receipt }: PendingCommandHandoff,
     state: "refuse" | "shell-too-late"
   ): void => {
-    const reply = replyToReturnedCommand(
-      delivery,
-      { ...receipt, command_outcome: "not_sent" },
-      state
-    ).finally(() => returnedCommandReplies.delete(reply));
+    const reply = replyToReturnedCommand(delivery, receipt, state).finally(() =>
+      returnedCommandReplies.delete(reply)
+    );
     returnedCommandReplies.add(reply);
   };
 
@@ -2641,7 +2638,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       rememberCommand(key, receipt);
     } else if (kind === "slash") {
       // The relay closed during the accept. Keep the reply in the promise shutdown awaits.
-      await replyToReturnedCommand(delivery, { ...address, command_outcome: "not_sent" }, "refuse");
+      await replyToReturnedCommand(delivery, address, "refuse");
     } else {
       // The accept was still out when this relay closed. That command cannot run on return.
       const confirmed = { ...address, command_outcome: "not_sent" } as const;
@@ -3042,11 +3039,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
           if (envelope !== undefined) noteInbox(envelope);
           const pending = owner.pendingCommands.get(commandKey);
           if (pending === undefined) {
-            const answer = refuseCommand(
-              direct,
-              { ...command, command_outcome: "not_sent" },
-              "shell-too-late"
-            );
+            const answer = refuseCommand(direct, command, "shell-too-late");
             cancelReturnedShell(commandAnswerKey(command));
             finishCommand(answer);
             return;

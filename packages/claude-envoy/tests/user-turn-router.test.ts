@@ -4,6 +4,7 @@
  * refusal keeps.
  */
 import { expect, setDefaultTimeout, test } from "bun:test"
+import { readFileSync } from "node:fs"
 import { mkdtemp, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -290,6 +291,112 @@ function commandOutput(text: string): ModEvent {
   return commandRow(`<local-command-stdout>${text}</local-command-stdout>`, "row-stdout")
 }
 
+// Host text is captured on Pi 18.18.6 and Claude Code 2.1.310. `outcome` is Dispatch's
+// legacy word match. Host-specific fields state where a live adapter has different evidence.
+const commandReplies = JSON.parse(
+  readFileSync(
+    new URL("../../contracts/fixtures/command-reply-outcomes.json", import.meta.url),
+    "utf8",
+  ),
+) as readonly {
+  name: string
+  source: "pi" | "claude" | "plugin"
+  line: string
+  reply: string
+  outcome: "ran" | "refused" | "not_sent" | "not_known"
+  pi?: string
+  mod?: unknown
+  claude?: "command" | "model" | "effort" | "silent" | "prompt"
+  claudeEffortOutcome?: "ran" | "refused"
+}[]
+
+for (const row of commandReplies) {
+  if ([row.pi, row.mod, row.claude].filter((producer) => producer !== undefined).length !== 1) {
+    throw new Error(`Shared command reply "${row.name}" must name exactly one producer`)
+  }
+  if (row.claude !== undefined) {
+    test(`answers shared Claude command reply fixture: ${row.name}`, async () => {
+      const mod = fakeMod({
+        "command.run": () => ({ text: row.claude === "silent" ? "" : row.reply }),
+        "config.set": (args) => ({ value: args.value }),
+        "set-effort": (args) => ({ effort: args.effort }),
+        "session.message": () => ({ as: "prompt" }),
+      })
+      const session = await harness({ link: mod.link, accept: () => accepted(row.line) })
+      try {
+        expect(await session.router.route(frame(personSends(row.line)))).toBe(true)
+        if (row.claude === "prompt") {
+          expect(mod.madeOf("session.message")).toHaveLength(1)
+          expect(mod.madeOf("command.run")).toEqual([])
+          expect(session.replies).toEqual([])
+          return
+        }
+        if (row.claude === "silent") {
+          await waitFor(async () => mod.madeOf("command.run").length === 1, "the silent command")
+          session.observe(commandEcho("new", ""))
+          session.observe(commandOutput(""))
+        }
+        await waitFor(async () => session.replies.length === 1, "the captured command's reply")
+        expect(session.replies[0]).toMatchObject({
+          body: row.reply,
+          command_outcome: row.outcome,
+          followUp: false,
+        })
+        expect(session.replySessions).toEqual([SESSION])
+        if (row.claude === "model") {
+          expect(mod.madeOf("config.set")).toEqual([
+            { key: "model", value: row.line.slice("/model ".length) },
+          ])
+          expect(mod.madeOf("command.run")).toEqual([])
+        } else if (row.claude === "effort") {
+          expect(mod.madeOf("set-effort")).toEqual([{ effort: "high" }])
+          expect(mod.madeOf("command.run")).toEqual([])
+        } else {
+          const [command = "", ...args] = row.line.slice(1).split(" ")
+          expect(mod.madeOf("command.run")).toEqual([
+            { command, ...(args.length === 0 ? {} : { args: args.join(" ") }) },
+          ])
+        }
+      } finally {
+        await rm(session.directory, { recursive: true, force: true })
+      }
+    })
+  }
+
+  // Claude's effort matcher sees every captured reply, not only Claude's own refusal.
+  // Other captured words are ordinary output on this path and still report ran.
+  if (row.source === "plugin" || row.reply === "") continue
+  test(`matches captured effort reply corpus: ${row.name}`, async () => {
+    const mod = fakeMod({ "command.run": () => ({ text: row.reply }) })
+    const session = await harness({ link: mod.link, accept: () => accepted("/effort bogus") })
+    try {
+      await session.router.route(frame(personSends("/effort bogus")))
+      await waitFor(async () => session.replies.length === 1, "the effort reply's outcome")
+      expect(session.replies[0]).toMatchObject({
+        body: row.reply,
+        command_outcome: row.claudeEffortOutcome ?? "ran",
+      })
+    } finally {
+      await rm(session.directory, { recursive: true, force: true })
+    }
+  })
+}
+
+for (const line of ["/cost", "/effort:bogus"]) {
+  test(`does not apply Claude effort refusal words to ${line}`, async () => {
+    const output = "Invalid argument: bogus. Valid options are: low, medium, high, xhigh, max, auto"
+    const mod = fakeMod({ "command.run": () => ({ text: output }) })
+    const session = await harness({ link: mod.link, accept: () => accepted(line) })
+    try {
+      await session.router.route(frame(personSends(line)))
+      await waitFor(async () => session.replies.length === 1, "the other command's reply")
+      expect(session.replies[0]).toMatchObject({ body: output, command_outcome: "ran" })
+    } finally {
+      await rm(session.directory, { recursive: true, force: true })
+    }
+  })
+}
+
 test("a Send becomes the person's own message only once Dispatch has accepted that attempt", async () => {
   const mod = fakeMod({ "session.message": () => ({ as: "prompt" }) })
   const session = await harness({ link: mod.link, accept: () => accepted("ship it") })
@@ -403,13 +510,11 @@ test("a message taken while no row could exist is never recorded as shown, so it
   }
 })
 
-for (const [name, body, mode = "steer"] of [
+for (const [name, body] of [
   ["plain text", "ship it"],
   ["a bang line", "!printf hi"],
   ["a bare bang line", "!"],
   ["a blank bang line", "! \t"],
-  ["a bang line accepted as an Aside", "!printf hi", "aside"],
-  ["a blank bang line accepted as an Aside", "! \t", "aside"],
 ] as const) {
   test(`answers a dropped prompt as an ordinary reply: ${name}`, async () => {
     // A prompt the session refused is the person's to be told about: their own words were
@@ -417,7 +522,7 @@ for (const [name, body, mode = "steer"] of [
     const mod = fakeMod({
       "session.message": () => ({ as: "prompt", deny: "a UserPromptSubmit hook blocked it" }),
     })
-    const session = await harness({ link: mod.link, accept: () => accepted(body, mode) })
+    const session = await harness({ link: mod.link, accept: () => accepted(body) })
     try {
       expect(await session.router.route(frame(personSends(body)))).toBe(true)
       await waitFor(async () => session.replies.length === 1, "the reply naming the failure")
@@ -534,27 +639,22 @@ test("a body the mod took as a prompt is recorded as no row of its own", async (
   }
 })
 
-for (const [name, body, mode] of [
-  ["as Send", "/compact keep the plan", "steer"],
-  ["as Aside", "/compact keep the plan", "aside"],
-] as const) {
-  test(`a slash message runs and posts the mod's output ${name}`, async () => {
-    const output = "Done: 42 entries."
-    const mod = fakeMod({ "command.run": () => ({ text: output }) })
-    const session = await harness({ link: mod.link, accept: () => accepted(body, mode) })
-    try {
-      // The frame says Send even when the accepted attempt is an Aside.
-      expect(await session.router.route(frame(personSends(body)))).toBe(true)
-      await waitFor(async () => session.replies.length === 1, "the command's reply")
+test("a slash message runs and posts the mod's output as Send", async () => {
+  const body = "/compact keep the plan"
+  const output = "Done: 42 entries."
+  const mod = fakeMod({ "command.run": () => ({ text: output }) })
+  const session = await harness({ link: mod.link, accept: () => accepted(body) })
+  try {
+    expect(await session.router.route(frame(personSends(body)))).toBe(true)
+    await waitFor(async () => session.replies.length === 1, "the command's reply")
 
-      expect(mod.madeOf("command.run")).toEqual([{ command: "compact", args: "keep the plan" }])
-      expect(session.replies[0]?.body).toBe(output)
-      expect(session.replies[0]?.command_outcome).toBe("ran")
-    } finally {
-      await rm(session.directory, { recursive: true, force: true })
-    }
-  })
-}
+    expect(mod.madeOf("command.run")).toEqual([{ command: "compact", args: "keep the plan" }])
+    expect(session.replies[0]?.body).toBe(output)
+    expect(session.replies[0]?.command_outcome).toBe("ran")
+  } finally {
+    await rm(session.directory, { recursive: true, force: true })
+  }
+})
 
 for (const [body, suffix] of [
   ["/", "a bare slash"],
@@ -812,44 +912,39 @@ test("a command that has not ended in time is answered that it is waiting, and i
 // a Claude Code 2.1.310 pane: `/context` inside a turn got the waiting reply, the mod's POST of
 // the table was answered 200 with nothing inserted, and the conversation holds one reply
 // (INFRA-1026).
-for (const [name, mode] of [
-  ["Send", "steer"],
-  ["Aside", "aside"],
-] as const) {
-  test(`the refusal that follows a waiting reply for a ${name} asks Dispatch to post it`, async () => {
-    const held = Promise.withResolvers<void>()
-    const mod = fakeMod({
-      "command.run": async () => {
-        await held.promise
-        throw new Error("the terminal refused the command")
-      },
-    })
-    const session = await harness({
-      link: mod.link,
-      accept: () => accepted("/clear", mode),
-      commandWaitingMs: 10,
-    })
-    try {
-      await session.router.route(frame(personSends("/clear")))
-      await waitFor(async () => session.replies.length === 1, "the waiting reply")
-      held.resolve()
-      await waitFor(async () => session.replies.length === 2, "the command's refusal")
-
-      // The first answer settles the attempt, so it asks for nothing; the second is the one
-      // Dispatch drops without the ask.
-      expect(session.replies.map((posted) => posted.followUp === true)).toEqual([false, true])
-      expect(session.replies[0]).not.toHaveProperty("command_outcome")
-      expect(session.replies[1]).toMatchObject({
-        body: "/clear was not run: the terminal refused the command",
-        command_outcome: "refused",
-      })
-      expect(session.replySessions).toEqual([undefined, SESSION])
-    } finally {
-      held.resolve()
-      await rm(session.directory, { recursive: true, force: true })
-    }
+test("the refusal that follows a waiting reply for a Send asks Dispatch to post it", async () => {
+  const held = Promise.withResolvers<void>()
+  const mod = fakeMod({
+    "command.run": async () => {
+      await held.promise
+      throw new Error("the terminal refused the command")
+    },
   })
-}
+  const session = await harness({
+    link: mod.link,
+    accept: () => accepted("/clear"),
+    commandWaitingMs: 10,
+  })
+  try {
+    await session.router.route(frame(personSends("/clear")))
+    await waitFor(async () => session.replies.length === 1, "the waiting reply")
+    held.resolve()
+    await waitFor(async () => session.replies.length === 2, "the command's refusal")
+
+    // The first answer settles the attempt, so it asks for nothing; the second is the one
+    // Dispatch drops without the ask.
+    expect(session.replies.map((posted) => posted.followUp === true)).toEqual([false, true])
+    expect(session.replies[0]).not.toHaveProperty("command_outcome")
+    expect(session.replies[1]).toMatchObject({
+      body: "/clear was not run: the terminal refused the command",
+      command_outcome: "refused",
+    })
+    expect(session.replySessions).toEqual([undefined, SESSION])
+  } finally {
+    held.resolve()
+    await rm(session.directory, { recursive: true, force: true })
+  }
+})
 
 test("a disconnected Claude Code session refuses the slash Send without running it", async () => {
   const mod = fakeMod()
