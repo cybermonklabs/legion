@@ -1266,21 +1266,33 @@ export const chartBar = {
 } as const;
 
 /** The command bar's chart block (`features/search/blocks/ChartBlock.tsx`), drawn as SVG: its one
- *  series in the accent, the delivery charts' neutral bar colour, with its bars and points filled
- *  and its line stroked; the value axis's grid lines in the default border's shades and the
- *  category axis in the strong border's; the tick labels and each point's value in muted ink; the
- *  place whose tip shows shaded in the muted surface; and a ring round the focused point in the
- *  focus colour. Each point's value is written above it and in the table under the chart, so the
- *  fills are decorative and no contrast check applies to them. */
+ *  series in the focus colour, with its bars and points filled and its line stroked; the value
+ *  axis's grid lines in the default border's shades and the category axis in the strong border's;
+ *  the tick labels and each point's value in muted ink; the place whose tip shows shaded in the
+ *  muted surface; and a ring round the focused point in the primary ink.
+ *
+ *  The series is read as shapes, so it reaches WCAG 1.4.11's 3:1 against the card the answer
+ *  stands on (`SURFACE`) in each scheme. By WCAG relative luminance from the hex values, the focus
+ *  colour's sky-600 (#0084d1) reads 4.02:1 on the light card's white (#ffffff), and its sky-400
+ *  (#00bcff) 8.18:1 on the dark card's slate-900 (#0f172b): the pair the "focus ring on surface"
+ *  check above holds at 3:1. The accent it replaces, sky-500 (#00a6f4), reads 2.71:1 on white.
+ *  Each point's value is written above it and in the table under the chart, so the fills register
+ *  no check of their own.
+ *
+ *  The ring is the primary ink rather than the focus colour the series wears, so the focused point
+ *  stands apart from its own fill as well as from the points that wear no ring: slate-900
+ *  (#0f172b) reads 17.83:1 on white and 16.28:1 on the light band behind the focused place,
+ *  slate-100 (#f1f5f9); slate-100 reads 16.28:1 on slate-900 and 13.34:1 on the dark band,
+ *  slate-800 (#1d293d). */
 export const answerChart = {
-  bar: "fill-accent",
-  point: "fill-accent",
-  line: "stroke-accent",
+  bar: "fill-focus",
+  point: "fill-focus",
+  line: "stroke-focus",
   grid: "stroke-line",
   axis: "stroke-line-strong",
   label: "fill-ink-muted",
   band: "fill-surface-muted",
-  ring: "stroke-focus",
+  ring: "stroke-ink-primary",
 } as const;
 
 // ---------------------------------------------------------------------------------------------
@@ -1297,6 +1309,14 @@ export const answerChart = {
  */
 export const scrollFadeTrailing =
   "[mask-image:linear-gradient(to_right,black_calc(100%-32px),transparent)]";
+
+/**
+ * A 24 px fade at the top edge of a scroll while something is scrolled out of view above it (the
+ * command bar's conversation, `ConversationView.tsx`): what is above fades out rather than stops
+ * at a hard line under the header. A mask, like `scrollFadeTrailing`: its colours give alpha only,
+ * so it carries no palette role and stays correct in both schemes.
+ */
+export const scrollFadeTop = "[mask-image:linear-gradient(to_bottom,transparent,black_24px)]";
 
 // ---------------------------------------------------------------------------------------------
 // Spec block marks: editor decorations (`ProofEditorHandle.setBlockMarks`), never classes written

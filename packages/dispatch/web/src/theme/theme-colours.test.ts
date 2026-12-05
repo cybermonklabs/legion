@@ -267,6 +267,7 @@ const TINT_TOKENS: readonly TokenRow[] = [
   ["details-scrim", "rgb(28 25 23 / 0.25)"],
   ["contents-shadow", "rgb(0 0 0 / 0.2)"],
   ["sheet-shadow", "rgb(15 23 42 / 0.08)"],
+  ["covering-shadow", "rgb(15 23 42 / 0.18)"],
 ];
 
 /** The prose tokens: the colours of Markdown's `prose`, in place of `dark:prose-invert`, in
@@ -466,6 +467,7 @@ const TINT_CONSUMERS: readonly (readonly [
   ["features/issue-page/IssueActionsMenu.tsx", "menu-shadow", "var(--color-menu-shadow)"],
   ["features/issue-page/contents-frame.tsx", "contents-shadow", "var(--color-contents-shadow)"],
   ["features/margin/MarginSheet.tsx", "sheet-shadow", "var(--color-sheet-shadow)"],
+  ["features/going/PlanRows.tsx", "covering-shadow", "var(--color-covering-shadow)"],
 ];
 
 // ------------------------------------------------------------------------------------------
@@ -543,7 +545,7 @@ const BASE_SHELL_CLASSES_EXPORTS: readonly string[] = [
   "canvasText",
 ];
 
-/** Every export name `classes.ts` keeps exporting: 245, its two interfaces among them. */
+/** Every export name `classes.ts` keeps exporting: 246, its two interfaces among them. */
 const BASE_CLASSES_EXPORTS: readonly string[] = [
   "ColorPair",
   "ContrastCheck",
@@ -786,6 +788,7 @@ const BASE_CLASSES_EXPORTS: readonly string[] = [
   "chartBar",
   "answerChart",
   "scrollFadeTrailing",
+  "scrollFadeTop",
   "STALE_BLOCK_BORDER",
   "staleBlockMark",
   "CHANGED_SINCE_READ_BG",
@@ -901,12 +904,12 @@ const BASE_COLOUR_ENTRIES: Readonly<Record<string, readonly string[]>> = {
   "classes.ts › activeTabIndicatorText": ["text=sky-700/sky-400"],
   "classes.ts › answerChart.axis": ["stroke=slate-300/slate-700"],
   "classes.ts › answerChart.band": ["fill=slate-100/slate-800"],
-  "classes.ts › answerChart.bar": ["fill=sky-500/sky-400"],
+  "classes.ts › answerChart.bar": ["fill=sky-600/sky-400"],
   "classes.ts › answerChart.grid": ["stroke=slate-200/slate-800"],
   "classes.ts › answerChart.label": ["fill=slate-500/slate-400"],
-  "classes.ts › answerChart.line": ["stroke=sky-500/sky-400"],
-  "classes.ts › answerChart.point": ["fill=sky-500/sky-400"],
-  "classes.ts › answerChart.ring": ["stroke=sky-600/sky-400"],
+  "classes.ts › answerChart.line": ["stroke=sky-600/sky-400"],
+  "classes.ts › answerChart.point": ["fill=sky-600/sky-400"],
+  "classes.ts › answerChart.ring": ["stroke=slate-900/slate-100"],
   "classes.ts › approvalPill.approved": [
     "border=emerald-700/emerald-400",
     "text=emerald-700/emerald-400",
@@ -1751,7 +1754,7 @@ describe("the colour tokens of the web app's classes", () => {
   test("every script-read, shadow/scrim, prose, and CSS-rule token matches styles.css light and dark declarations", () => {
     expect(
       [SCRIPT_READ_TOKENS, TINT_TOKENS, PROSE_TOKENS, RULE_TOKENS].map(({ length }) => length)
-    ).toEqual([25, 7, 12, 18]);
+    ).toEqual([25, 8, 12, 18]);
     const problems = [
       ...SCRIPT_READ_TOKENS.flatMap(([token, light, dark]) =>
         tokenProblems(token, "@theme static", light, dark)
@@ -1799,7 +1802,7 @@ describe("the colour tokens of the web app's classes", () => {
   });
 
   test("each tint consumer draws its assigned shadow or scrim token", () => {
-    expect(TINT_CONSUMERS).toHaveLength(9);
+    expect(TINT_CONSUMERS).toHaveLength(10);
     const problems: string[] = [];
     for (const [consumer, token, mark, exportClasses] of TINT_CONSUMERS) {
       const text =

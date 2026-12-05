@@ -11,7 +11,7 @@ import { createPortal } from "react-dom";
 
 import type { GoingRun } from "../../api/types";
 import { CopyButton } from "../../components/CopyButton";
-import { primaryButton, textPrimaryOnSurface } from "../../theme/classes";
+import { primaryButton, scrollFadeTop, textPrimaryOnSurface } from "../../theme/classes";
 import {
   borderDefault,
   borderStrong,
@@ -887,7 +887,7 @@ export function ConversationView({
         // it holds keeps that space instead. The browser's own scroll anchoring is off, as on the
         // app's other scrolls that keep a place of their own (`app.tsx`'s navigation,
         // `AgentThread.tsx`): the browser moves nothing there as what it holds grows (`useFollow`).
-        className={`min-h-0 flex-1 overflow-y-auto px-3 pt-3 [overflow-anchor:none] ${scroll.cut ? "[mask-image:linear-gradient(to_bottom,transparent,#000_24px)]" : ""}`}
+        className={`min-h-0 flex-1 overflow-y-auto px-3 pt-3 [overflow-anchor:none] ${scroll.cut ? scrollFadeTop : ""}`}
         data-cut={scroll.cut ? "true" : undefined}
         data-testid="going-conversation-view"
         onScroll={scroll.onScroll}

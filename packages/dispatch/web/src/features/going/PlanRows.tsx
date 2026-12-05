@@ -1464,7 +1464,7 @@ function useRanAt(plan: GoingPlanAnswer | undefined): number | undefined {
 }
 
 /** The soft shadow the pinned Approve bar casts up over the rows while some stand under it. */
-const COVERING_SHADOW = "shadow-[0_-6px_12px_-6px_rgba(15,23,42,0.18)]";
+const COVERING_SHADOW = "shadow-[0_-6px_12px_-6px_var(--color-covering-shadow)]";
 
 /** The scroll that holds `element`: its nearest ancestor whose content scrolls (`overflow-y` auto
  *  or scroll), the conversation of the bar or of the panel; undefined where none does. */

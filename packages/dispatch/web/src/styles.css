@@ -172,6 +172,7 @@
   --color-details-scrim: rgb(28 25 23 / 0.25); /* page-ink at 25% alpha */
   --color-contents-shadow: rgb(0 0 0 / 0.2); /* pure-black at 20% alpha */
   --color-sheet-shadow: rgb(15 23 42 / 0.08); /* slate-900-v3 at 8% alpha */
+  --color-covering-shadow: rgb(15 23 42 / 0.18); /* slate-900-v3 at 18% alpha */
 
   /* The colours of Markdown's `prose`, which `.dispatch-markdown` reads below: Tailwind
      Typography's slate scale with the app's link blue. The dark scheme's `:root` overrides each
