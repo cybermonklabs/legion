@@ -287,6 +287,11 @@ export const outlinerControlsPlugin = $prose(
           if (!pressing && !controlsKey.getState(view.state)?.drag) setPointed(null);
         };
         const focus = () => update();
+        const selectionChange = () => {
+          // Focused editable caret changes reach the plugin view update, including appended
+          // caret repairs. Native selections without editor focus need not dispatch state.
+          if (!view.editable || !view.hasFocus()) update();
+        };
         const blur = (event: FocusEvent) => {
           if (
             event.relatedTarget instanceof globalThis.Node &&
@@ -321,7 +326,7 @@ export const outlinerControlsPlugin = $prose(
         view.dom.addEventListener("mouseleave", leave);
         view.dom.addEventListener("focus", focus);
         view.dom.addEventListener("blur", blur);
-        view.dom.ownerDocument.addEventListener("selectionchange", focus);
+        view.dom.ownerDocument.addEventListener("selectionchange", selectionChange);
         view.dom.ownerDocument.addEventListener("pointerup", release, true);
         view.dom.ownerDocument.addEventListener("pointercancel", release, true);
         wrapper.addEventListener("mouseleave", leave);
@@ -511,7 +516,7 @@ export const outlinerControlsPlugin = $prose(
             view.dom.removeEventListener("mouseleave", leave);
             view.dom.removeEventListener("focus", focus);
             view.dom.removeEventListener("blur", blur);
-            view.dom.ownerDocument.removeEventListener("selectionchange", focus);
+            view.dom.ownerDocument.removeEventListener("selectionchange", selectionChange);
             view.dom.ownerDocument.removeEventListener("pointerup", release, true);
             view.dom.ownerDocument.removeEventListener("pointercancel", release, true);
             view.dom.removeEventListener("dragenter", over, true);
