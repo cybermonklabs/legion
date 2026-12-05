@@ -110,8 +110,9 @@ func awaitTry(t *testing.T, fake *clocktest.Fake, beside int, results <-chan reg
 // driveRegister moves fake one HeartbeatInterval at a time, each move once the Register that sends
 // on results has armed its next try there (awaitTry, whose beside this is), until that Register
 // returns, and returns what it returned. The fake moves only here, and Register's wait runs on it
-// alone, so a refusing peer that is live by the database's now() stays live through the wait
-// however far the fake moves, and the wait ends at its give-up without the test waiting for it.
+// alone, so the wait ends at its give-up without the test waiting for it, and however far the fake
+// moves it ages no row by the database's now(): a refusing peer stays live through the wait while
+// the real time since its last beat is short of LiveWindow.
 func driveRegister(t *testing.T, fake *clocktest.Fake, beside int, results <-chan registered) registered {
 	t.Helper()
 	for {
@@ -442,12 +443,18 @@ func TestPruneRemovesRowsOlderThanTenMinutesAndKeepsNewerOnes(t *testing.T) {
 // A live process refuses a newcomer whose key set does not share its own both ways, each way on
 // its own, and the refusal records nothing and says what to do. Key sets that overlap with the
 // current keys swapped, which is the middle of a rotation, are accepted, and so is a key set no
-// live process shares when the only other row is a process gone. A peer that refuses heartbeats
-// throughout, so its refusal stands through Register's wait for it to lapse. That wait runs on a
-// fake clock which each row moves one try at a time (driveRegister), so a refusal costs the row
-// Register's tries and no span of its own.
+// live process shares when the only other row is a process gone. A peer that refuses stays live
+// through Register's wait for it to lapse. That wait runs on a fake clock which each row moves one
+// try at a time (driveRegister), so a refusal costs the row Register's tries and no span of its
+// own. Each try judges the peer by the database's now(), a real clock, so the test sets LiveWindow
+// to a day and HeartbeatInterval to six hours: the stamp the peer's registration wrote keeps it
+// live through any run, where a run that took LiveWindow of real time after the peer's last beat
+// would admit the newcomer beside it.
 func TestRegisterRefusesAKeySetALivePeerDoesNotShare(t *testing.T) {
-	t.Parallel()
+	// Not parallel: it writes the package variables LiveWindow and HeartbeatInterval (setInterval),
+	// which every registration reads. Its rows run beside each other.
+	setInterval(t, &LiveWindow, 24*time.Hour)
+	setInterval(t, &HeartbeatInterval, 6*time.Hour)
 	for _, c := range []struct {
 		name, peer, mine string
 		stale            bool
@@ -468,8 +475,9 @@ func TestRegisterRefusesAKeySetALivePeerDoesNotShare(t *testing.T) {
 			t.Parallel()
 			database := storetest.Open(t)
 			// A gone process does not heartbeat back into Live: its heartbeat ticks on a clock
-			// nothing moves. A live one heartbeats on the real clock every HeartbeatInterval, so it
-			// stays live by the database's now() however long the row takes.
+			// nothing moves. A live one's ticks on the real clock every HeartbeatInterval, which no
+			// run reaches, so it beats in none: the stamp its registration wrote keeps it live by
+			// the database's now() for LiveWindow, past any run.
 			var peerClock clock.Clock
 			if c.stale {
 				peerClock = clocktest.New(time.Now())
@@ -515,10 +523,17 @@ func TestRegisterRefusesAKeySetALivePeerDoesNotShare(t *testing.T) {
 // first's row and is refused, so exactly one of them registers; the first's heartbeat keeps it
 // live through the second's wait. Both are held at their first read of the registry by a lock
 // this test takes on the table, and released together, which is the moment two reads without the
-// registry's own lock would both find the registry empty. The last read judges the registry as of
-// the admitted row's own heartbeat, so no real time the test takes after the wait moves the result.
+// registry's own lock would both find the registry empty. The second's tries run on a fake clock
+// the test moves, but each judges the admitted row by the database's now(), a real clock, so the
+// test sets LiveWindow to a day and HeartbeatInterval to six hours: no real time a run takes
+// between the admitted row's beat and a try lapses that row. The last read judges the registry as
+// of the admitted row's own heartbeat, so no real time the test takes after the wait moves the
+// result.
 func TestTwoRegistrationsAtOnceWithKeysOfTheirOwnAreSerialised(t *testing.T) {
-	t.Parallel()
+	// Not parallel: it writes the package variables LiveWindow and HeartbeatInterval (setInterval),
+	// which every registration reads.
+	setInterval(t, &LiveWindow, 24*time.Hour)
+	setInterval(t, &HeartbeatInterval, 6*time.Hour)
 	database := storetest.Open(t)
 	gate, err := database.Pool.Begin(context.Background())
 	if err != nil {
@@ -580,14 +595,20 @@ func TestTwoRegistrationsAtOnceWithKeysOfTheirOwnAreSerialised(t *testing.T) {
 // its last heartbeat, and a newcomer whose key set it does not share - a dev sign-in server
 // restarted after a kill, whose key is minted per process - is refused beside it at first.
 // Register waits for the row to lapse instead of refusing at once, and admits the newcomer then.
-// The row ages with Register's clock, a fake the test moves one try at a time, so by the
-// database's now() it lapses exactly when that clock has reached LiveWindow since the row's last
-// beat: after one HeartbeatInterval, where a wait that gave up too soon would already have
-// refused, and before Register's give-up, LiveWindow and one HeartbeatInterval after the first
-// refusal. The last read judges both rows as of the admission, so no real time the test takes
-// after it moves the result.
+// The row ages with Register's clock, a fake the test moves one try at a time: before each move
+// the test dates the row, from the database's now(), as far back as the fake will stand past the
+// row's last beat, and the try the move fires judges it at that try's own now(), so the real time
+// between the two adds to its age. The test sets LiveWindow to a day and HeartbeatInterval to six
+// hours, and no run takes a HeartbeatInterval of real time there, so the row lapses at the try at
+// which that clock has reached LiveWindow since the row's last beat: after one HeartbeatInterval,
+// where a wait that gave up too soon would already have refused, and before Register's give-up,
+// LiveWindow and one HeartbeatInterval after the first refusal. The last read judges both rows as
+// of the admission, so no real time the test takes after it moves the result.
 func TestARefusalBesideARowThatStopsHeartbeatingIsAdmittedOnceTheRowLapses(t *testing.T) {
-	t.Parallel()
+	// Not parallel: it writes the package variables LiveWindow and HeartbeatInterval (setInterval),
+	// which every registration reads.
+	setInterval(t, &LiveWindow, 24*time.Hour)
+	setInterval(t, &HeartbeatInterval, 6*time.Hour)
 	database := storetest.Open(t)
 	var dead string
 	underRegistryLock(t, database, func(tx pgx.Tx) { dead = livePeer(t, tx, "K9") })
@@ -623,8 +644,9 @@ func TestARefusalBesideARowThatStopsHeartbeatingIsAdmittedOnceTheRowLapses(t *te
 		// The row stops heartbeating, and ages as Register's clock moves: it is dated, by the
 		// database's now(), as far back as the fake will stand past the row's last beat once the
 		// move below is made. It is dated before the move, since the move fires Register's next try
-		// at once, so that try reads the row at the age it has on Register's clock: live while
-		// that clock is short of LiveWindow, and lapsed from the try at LiveWindow on.
+		// at once, so that try reads the row at the age it has on Register's clock, and the real
+		// time between the dating and the try, short of the HeartbeatInterval set above: live
+		// while that clock is short of LiveWindow, and lapsed from the try at LiveWindow on.
 		ageHeartbeat(t, database, dead, fake.Now().Add(HeartbeatInterval).Sub(lastBeat))
 		fake.Advance(HeartbeatInterval)
 		next, returned := awaitTry(t, fake, 0, results)
@@ -663,13 +685,19 @@ func TestARefusalBesideARowThatStopsHeartbeatingIsAdmittedOnceTheRowLapses(t *te
 // The peer's heartbeat and the newcomer's wait run on one fake, which the test moves one try at a
 // time (driveRegister): each move fires the peer's heartbeat beside the newcomer's next try, so the
 // peer's row is stamped by the database's now() once a try, and the wait reaches its give-up as
-// soon as the test has made its moves. The last reads judge the peer's row by its own last beat,
-// so no real time the test takes after the refusal moves their result. On the real clock, with
-// LiveWindow shortened to a second, a runner loaded beside other work stalled the peer's heartbeat
-// past that second, and the newcomer was admitted, as Register admits beside a peer that is not
-// live (INFRA-7445).
+// soon as the test has made its moves. Each try judges the peer's row by the database's now(), a
+// real clock, and between a landed beat and the next try lies a real step of the test's loop: a
+// step of LiveWindow would find the peer lapsed and admit the newcomer. So the test sets
+// LiveWindow to a day and HeartbeatInterval to six hours, which no run's step reaches. The last
+// reads judge the peer's row by its own last beat, so no real time the test takes after the
+// refusal moves their result. On the real clock, with LiveWindow shortened to a second, a runner
+// loaded beside other work stalled the peer's heartbeat past that second, and the newcomer was
+// admitted, as Register admits beside a peer that is not live (INFRA-7445).
 func TestARefusalBesideAPeerThatKeepsHeartbeatingStandsAfterTheWait(t *testing.T) {
-	t.Parallel()
+	// Not parallel: it writes the package variables LiveWindow and HeartbeatInterval (setInterval),
+	// which every registration reads.
+	setInterval(t, &LiveWindow, 24*time.Hour)
+	setInterval(t, &HeartbeatInterval, 6*time.Hour)
 	database := storetest.Open(t)
 	fake := clocktest.New(time.Now())
 	peer := mustRegisterHolding(t, database, "c1", "K9", fake)
@@ -940,22 +968,14 @@ func TestALiveRowsHeartbeatChecksNoPeer(t *testing.T) {
 	registration := mustRegister(t, database, "c1", "K1 K0")
 	underRegistryLock(t, database, func(tx pgx.Tx) { livePeer(t, tx, "K9") })
 
-	heartbeat := func() time.Time {
-		var at time.Time
-		if err := database.Pool.QueryRow(context.Background(),
-			`select heartbeat_at from server_processes where instance = $1`, registration.ID).Scan(&at); err != nil {
-			t.Fatalf("read process %s's heartbeat: %v", registration.ID, err)
-		}
-		return at
-	}
 	// Three heartbeats stamped after the peer was written.
-	last := heartbeat()
+	last := heartbeatAt(t, database, registration.ID)
 	deadline := time.Now().Add(10 * time.Second)
 	for stamped := 0; stamped < 3; {
 		if time.Now().After(deadline) {
 			t.Fatalf("the live process's heartbeat stamped its row %d times in 10 s, want 3", stamped)
 		}
-		if at := heartbeat(); at.After(last) {
+		if at := heartbeatAt(t, database, registration.ID); at.After(last) {
 			last = at
 			stamped++
 		}
