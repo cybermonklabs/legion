@@ -265,6 +265,9 @@ func TestTheDailyTurnNamesEachTermThatStands(t *testing.T) {
 	approval := &record.CheckApproval{Version: 1,
 		Approved: []dispatch.DocumentBlock{{ID: "c-after", Type: "check", Text: "the page loads"}},
 		Current:  []dispatch.DocumentBlock{{ID: "c-after", Type: "check", Text: "the page loads fast"}}}
+	// reported is when the case "a reason" reported its defect, which is the time the reason
+	// stands since.
+	var reported time.Time
 	for _, tc := range []struct {
 		name   string
 		role   claim.Role
@@ -301,14 +304,15 @@ func TestTheDailyTurnNamesEachTermThatStands(t *testing.T) {
 		}},
 		// A reason of a live tree waits only until the next change starts, which is the hour after
 		// the merge at the latest (changeDue), so the term that stands day after day is a reason in
-		// a tree that does not run: the daily notice names the reason itself here, and the sentence
-		// about the tree in the case below.
+		// a tree that does not run: the daily notice names the reason here, with the time it was
+		// reported, and that the tree lingers in the case below.
 		{"a reason", "", func(t *testing.T, rig *waitRig) {
+			reported = rig.now
 			rig.seedDefect(waitRoot, "the retro found the cache key unchecked")
 			lingerTree(t, rig)
 			rig.read(waitRoot, answerOf(waitRoot, nil, passing("c-after", waitRootMerge)))
 		}, func(n record.Notice) bool {
-			return len(n.Reasons) == 1 && n.Reasons[0].Since.Equal(waitMergedAt.Add(time.Minute))
+			return len(n.Reasons) == 1 && n.Reasons[0].Since.Equal(reported)
 		}},
 		{"a reason in a parked tree", "", func(t *testing.T, rig *waitRig) {
 			rig.seedDefect(waitRoot, "the retro found the cache key unchecked")
