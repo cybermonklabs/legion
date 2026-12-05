@@ -187,3 +187,113 @@ test("a focused row scrolled out of the window is no loss of focus", async ({ br
     await alice.close();
   }
 });
+
+/** Scrolls the list's own box, the page, or the nearest scrolling ancestor of the list. */
+async function scrollListBy(
+  page: Page,
+  box: Locator,
+  scroller: "box" | "page" | "auto",
+  dy: number
+) {
+  if (scroller === "page") {
+    await page.evaluate((by) => window.scrollBy(0, by), dy);
+    return;
+  }
+  await box.evaluate(
+    (list, [by, nearest]) => {
+      let element: Element | null = list;
+      while (nearest && element !== null) {
+        const style = getComputedStyle(element);
+        if (
+          /(auto|scroll)/.test(style.overflowY) &&
+          element.scrollHeight > element.clientHeight + 1
+        ) {
+          break;
+        }
+        element = element.parentElement;
+      }
+      const target = element ?? document.scrollingElement ?? document.documentElement;
+      target.scrollTop = Math.max(0, target.scrollTop + by);
+    },
+    [dy, scroller === "auto"] as const
+  );
+}
+
+// Select all goes once every row is marked, so the bar's hand-off lands on the row marked last.
+// The window draws that row again, and its mark must stand clear of the bar, as a drawn mark's
+// landing does: above the foot bar from `sm` up, and below the top bar under 768 px, where Select
+// all is in More selection actions. A bare scroll to the row leaves its mark behind the foot bar.
+for (const [width, scroller, phone] of [
+  [WIDE.width, "box", false],
+  [1000, "page", false],
+  [700, "auto", true],
+] as const) {
+  // SLOW(>=2s): 400 threads seeded and dismissed, and the window scrolled down and back.
+  test(`Select all lands on the row marked last, drawn again, clear of the selection bar at ${width} px`, async ({
+    browser,
+  }) => {
+    test.setTimeout(180_000);
+    await createProject({ key: "CORE", name: "Core" });
+    const pile = await createIssue({ project: "CORE", title: "Mirror retries" });
+    await seedDismissedThreads({ count: 400, issueKey: pile.key, prefix: "Mirror" });
+    const alice = await asUser(browser, "alice");
+    try {
+      const page = await alice.newPage();
+      await page.setViewportSize({ height: WIDE.height, width });
+      const opened = await openDismissed(page);
+      const box = inboxList(page);
+      const target = opened.ids[40] ?? "";
+      for (let step = 0; step < 60 && (await row(page, target).count()) === 0; step += 1) {
+        await scrollListBy(page, box, scroller, 300);
+        await frameAndTask(page);
+      }
+      await mark(page, target).scrollIntoViewIfNeeded();
+      await mark(page, target).check();
+      // The pointer leaves the list, so no reference preview opens under it as rows scroll by.
+      await page.mouse.move(0, 0);
+      for (let step = 0; step < 60 && (await row(page, target).count()) !== 0; step += 1) {
+        await scrollListBy(page, box, scroller, -300);
+        await frameAndTask(page);
+      }
+      await expect(row(page, target)).toHaveCount(0);
+
+      const bar = page.getByRole("toolbar", { name: "Selected rows" });
+      let selectAll = bar.getByRole("button", { exact: true, name: "Select all" });
+      if (phone) {
+        const more = bar.getByRole("button", { name: "More selection actions" });
+        await more.focus();
+        await page.keyboard.press("Enter");
+        selectAll = page
+          .getByRole("dialog", { name: "More selection actions" })
+          .getByRole("button", { exact: true, name: "Select all" });
+      }
+      await selectAll.focus();
+      await page.keyboard.press("Enter");
+      await expect(selectAll).toHaveCount(0);
+      await frameAndTask(page);
+      await frameAndTask(page);
+
+      expect(await focusedRow(page), `the focus is on ${await describeFocus(page)}`).toBe(target);
+      await expect(mark(page, target)).toBeFocused();
+      await expect(mark(page, target)).toBeChecked();
+      expect(await bar.getAttribute("data-bar-at-top")).toBe(phone ? "" : null);
+      const markBox = await mark(page, target).boundingBox();
+      const barBox = await bar.boundingBox();
+      if (markBox === null || barBox === null) throw new Error("the mark or the bar draws no box");
+      if (phone) {
+        expect(markBox.y, "the mark starts below the top bar").toBeGreaterThanOrEqual(
+          barBox.y + barBox.height
+        );
+        expect(markBox.y + markBox.height, "the mark is in the viewport").toBeLessThanOrEqual(
+          WIDE.height
+        );
+      } else {
+        expect(markBox.y + markBox.height, "the mark ends above the foot bar").toBeLessThanOrEqual(
+          barBox.y
+        );
+      }
+    } finally {
+      await alice.close();
+    }
+  });
+}
