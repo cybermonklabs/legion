@@ -246,9 +246,9 @@ func roleAtStep(issue Issue) claim.Role {
 // A step that waits for its agent is no running step (Issue.Running, pods.RunningColumn), so the
 // role each write of an issue records in issues.observed_step_role (pods.StepRoleSQL) is never the
 // role of a step that waits: tasks a and b of LEGION-213, at step, stand at their second steps, a
-// at its checker's, which waits for its agent, and b at its reviewer's, which runs. Written while
-// a waits, the issue records reviewer, b's role, though a comes first in task id order; written
-// again once a's wait has ended, it records checker, a's.
+// at its checker's, which waits for its agent, and b at its critic's, a role of the deployment
+// too, which runs. Written while a waits, the issue records critic, b's role, though a comes first
+// in task id order; written again once a's wait has ended, it records checker, a's.
 //
 // The fault it catches is the recorded role read from a step that waits, a role the issue's
 // running steps never hold (its control: pods.StepRoleSQL without the filter of the wait, under
@@ -263,7 +263,7 @@ func TestAStepThatWaitsForItsAgentIsNoStepRoleTheIssueRecords(t *testing.T) {
 	v := PlanVersion{Issue: issue.Key, Generation: issue.Generation, Version: 1, ArtifactID: planAuthor, Source: PlanSourceOwner, GivenBy: planOwner, GivenAt: planGivenAt}
 	var tasks []PlanTask
 	var steps []PlanStep
-	for id, second := range map[string]string{"a": "checker", "b": "reviewer"} {
+	for id, second := range map[string]string{"a": "checker", "b": "critic"} {
 		tasks = append(tasks, PlanTask{Issue: issue.Key, Generation: issue.Generation, Task: id, PlanVersion: 1, BlockText: "Check " + id + ".", State: TaskRunning, Place: at})
 		steps = append(steps,
 			PlanStep{Issue: issue.Key, Generation: issue.Generation, Task: id, Position: 1, Role: "implementer", Type: "implementation"},
@@ -284,13 +284,75 @@ func TestAStepThatWaitsForItsAgentIsNoStepRoleTheIssueRecords(t *testing.T) {
 		putPlan(t, tx, v, tasks, steps)
 		must(t, records.SetStepWait(ctx, tx, issue.Key, issue.Generation, "a", StepWaitAgent, &since))
 	})
-	if got := recorded(); got != "reviewer" {
-		t.Fatalf("%s with a's checker step waiting records the step role %q, want %q, b's running step", issue.Key, got, "reviewer")
+	if got := recorded(); got != "critic" {
+		t.Fatalf("%s with a's checker step waiting records the step role %q, want %q, b's running step", issue.Key, got, "critic")
 	}
 	inTx(t, st, func(tx pgx.Tx) {
 		must(t, records.SetStepWait(ctx, tx, issue.Key, issue.Generation, "a", StepWaitNone, nil))
 	})
 	if got := recorded(); got != "checker" {
 		t.Fatalf("%s with a's wait ended records the step role %q, want %q, a's step first in task id order", issue.Key, got, "checker")
+	}
+}
+
+// An issue at step records the role of the step of its own scope (pods.StepRoleSQL), the first
+// running step at step that its running steps name (Issue.WorkerAt), whatever the count of its
+// tasks at a step. Each issue below stands at step with its tasks a and b at their second steps,
+// and is written (PutIssue) after its plan rows and read again:
+//
+//   - LEGION-214 has two tasks at the phase step, a at its checker's step and b at its linter's,
+//     and records checker, a's, the first in task id order;
+//   - LEGION-215 has one task there while another runs another step: a at its tester's step, which
+//     runs as testing, and b at its checker's, which puts the issue at step, since the workflow
+//     ranks step before testing (its issuePhaseOfTasks). It records checker, b's, though a comes
+//     first in task id order.
+//
+// The fault it catches is a step role read from every task of the issue at a step, not from the
+// step of its own scope: the first task at any step in task id order records tester for
+// LEGION-215. Its control is observed_step_role written by one subquery over every task at a step,
+// with no order and no limit, under which the write of LEGION-214 is refused: more than one row
+// returned by a subquery used as an expression.
+func TestAnIssueAtStepRecordsTheStepRoleOfItsOwnScope(t *testing.T) {
+	st := migratedStore(t)
+	ctx := context.Background()
+	records := NewStore()
+	at := TaskPlace{Kind: PlaceStep, Position: 2}
+	for _, tc := range []struct {
+		key string
+		// a and b are the roles of the second steps of tasks a and b, each after the implementer's.
+		a, b string
+		want claim.Role
+	}{
+		{key: "LEGION-214", a: "checker", b: "linter", want: "checker"},
+		{key: "LEGION-215", a: "tester", b: "checker", want: "checker"},
+	} {
+		issue := issueFixture(tc.key)
+		issue.Phase = phase.Step
+		v := PlanVersion{Issue: issue.Key, Generation: issue.Generation, Version: 1, ArtifactID: planAuthor, Source: PlanSourceOwner, GivenBy: planOwner, GivenAt: planGivenAt}
+		var tasks []PlanTask
+		var steps []PlanStep
+		for _, task := range []struct{ id, second string }{{"a", tc.a}, {"b", tc.b}} {
+			tasks = append(tasks, PlanTask{Issue: issue.Key, Generation: issue.Generation, Task: task.id, PlanVersion: 1, BlockText: "Check " + task.id + ".",
+				State: TaskRunning, Place: at})
+			steps = append(steps,
+				PlanStep{Issue: issue.Key, Generation: issue.Generation, Task: task.id, Position: 1, Role: "implementer", Type: "implementation"},
+				PlanStep{Issue: issue.Key, Generation: issue.Generation, Task: task.id, Position: 2, Role: task.second, Type: "testing"})
+		}
+		inTx(t, st, func(tx pgx.Tx) {
+			must(t, records.PutIssue(ctx, tx, issue))
+			putPlan(t, tx, v, tasks, steps)
+			must(t, records.PutIssue(ctx, tx, issue))
+		})
+		inTx(t, st, func(tx pgx.Tx) {
+			read, err := records.Issue(ctx, tx, issue.Key)
+			must(t, err)
+			if read == nil {
+				t.Fatalf("%s is not recorded after its write", issue.Key)
+			}
+			if read.ObservedStepRole != tc.want || read.WorkerAt(phase.Step) != tc.want {
+				t.Errorf("%s at step records the step role %q with %q working its step, want %q, the step of its own scope",
+					issue.Key, read.ObservedStepRole, read.WorkerAt(phase.Step), tc.want)
+			}
+		})
 	}
 }
