@@ -20,6 +20,9 @@ const (
 	githubBodyLimit  = 2 << 20
 	githubCacheLimit = 64 << 20
 	githubCacheTTL   = time.Hour
+	// Covers the entry, list links and per-key/map bookkeeping. Variable metadata
+	// and body capacities are charged separately against the same cache limit.
+	githubEntryOverhead = 512
 )
 
 // boundResult belongs to one forwarded call. The transport records the service's status
@@ -84,6 +87,9 @@ type githubEntry struct {
 	body         []byte
 	stored       time.Time
 	uncompressed bool
+	charge       int
+	refs         int
+	buffer       *githubBodyBuffer
 }
 
 func (e *githubEntry) matches(request githubRequestHeaders) bool {
@@ -95,8 +101,26 @@ func (e *githubEntry) matches(request githubRequestHeaders) bool {
 	return true
 }
 
-// githubConditionalCache owns immutable entries. A removed entry remains valid for an
-// in-flight validator, and a late answer can remove only the entry it actually validated.
+// Revalidated entries share a body without charging it twice. All reference counts,
+// including snapshots removed from the LRU, belong to the cache mutex.
+type githubBodyBuffer struct {
+	capacity int
+	refs     int
+}
+
+func githubEntryCharge(request githubRequestHeaders, vary []githubDigest, header http.Header) int {
+	size := githubEntryOverhead + len(request)*(2*sha256.Size+32) + cap(vary)*sha256.Size
+	for name, values := range header {
+		size += len(name) + 64 + cap(values)*16
+		for _, value := range values {
+			size += len(value)
+		}
+	}
+	return size
+}
+
+// githubConditionalCache owns immutable entries and reserves candidates before allocation.
+// Removed entries stay charged while an in-flight validator or replay owns a snapshot.
 type githubConditionalCache struct {
 	mu         sync.Mutex
 	entries    map[githubDigest][]*list.Element
@@ -120,7 +144,45 @@ func (c *githubConditionalCache) remove(element *list.Element) {
 		c.entries[entry.key] = bucket
 	}
 	c.lru.Remove(element)
-	c.bytes -= cap(entry.body)
+	c.releaseLocked(entry)
+}
+
+func (c *githubConditionalCache) releaseLocked(entry *githubEntry) {
+	entry.refs--
+	if entry.refs == 0 {
+		c.bytes -= entry.charge
+		entry.buffer.refs--
+		if entry.buffer.refs == 0 {
+			c.bytes -= entry.buffer.capacity
+		}
+	}
+}
+
+func (c *githubConditionalCache) release(entry *githubEntry) {
+	if entry == nil {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.releaseLocked(entry)
+}
+
+func (c *githubConditionalCache) reserveLocked(size int) bool {
+	for size > githubCacheLimit-c.bytes {
+		oldest := c.lru.Back()
+		if oldest == nil {
+			return false
+		}
+		c.remove(oldest)
+	}
+	c.bytes += size
+	return true
+}
+
+func (c *githubConditionalCache) reserve(size int) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.reserveLocked(size)
 }
 
 func (c *githubConditionalCache) get(key githubDigest, request githubRequestHeaders, now time.Time) *githubEntry {
@@ -145,7 +207,17 @@ func (c *githubConditionalCache) get(key githubDigest, request githubRequestHead
 		entry := element.Value.(*githubEntry)
 		if entry.matches(request) {
 			c.lru.MoveToFront(element)
+			entry.refs++
 			return entry
+		}
+	}
+	return nil
+}
+
+func (c *githubConditionalCache) find(entry *githubEntry) *list.Element {
+	for _, element := range c.entries[entry.key] {
+		if element.Value.(*githubEntry) == entry {
+			return element
 		}
 	}
 	return nil
@@ -154,11 +226,8 @@ func (c *githubConditionalCache) get(key githubDigest, request githubRequestHead
 func (c *githubConditionalCache) drop(entry *githubEntry) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	for _, element := range c.entries[entry.key] {
-		if element.Value.(*githubEntry) == entry {
-			c.remove(element)
-			return
-		}
+	if element := c.find(entry); element != nil {
+		c.remove(element)
 	}
 }
 
@@ -169,18 +238,19 @@ func (c *githubConditionalCache) put(entry *githubEntry, validated *githubEntry)
 		c.entries = make(map[githubDigest][]*list.Element)
 	}
 	if validated != nil {
-		// Do not overwrite a newer answer that completed during this validation.
-		found := false
-		for _, element := range c.entries[entry.key] {
-			if element.Value.(*githubEntry) == validated {
-				c.remove(element)
-				found = true
-				break
-			}
-		}
-		if !found {
+		// Reserve only the new metadata: the immutable body remains shared. A
+		// reservation can evict the validated entry, so check its identity afterward.
+		if c.find(validated) == nil || !c.reserveLocked(entry.charge) {
 			return
 		}
+		if element := c.find(validated); element != nil {
+			c.remove(element)
+		} else {
+			c.bytes -= entry.charge
+			return
+		}
+		entry.refs = 1
+		entry.buffer.refs++
 	} else {
 		for i := 0; i < len(c.entries[entry.key]); {
 			element := c.entries[entry.key][i]
@@ -191,11 +261,7 @@ func (c *githubConditionalCache) put(entry *githubEntry, validated *githubEntry)
 			}
 		}
 	}
-	for c.bytes+cap(entry.body) > githubCacheLimit {
-		c.remove(c.lru.Back())
-	}
 	c.entries[entry.key] = append(c.entries[entry.key], c.lru.PushFront(entry))
-	c.bytes += cap(entry.body)
 	if expires := entry.stored.Add(githubCacheTTL); c.nextExpiry.IsZero() || expires.Before(c.nextExpiry) {
 		c.nextExpiry = expires
 	}
@@ -309,6 +375,7 @@ func (t *githubConditionalTransport) RoundTrip(r *http.Request) (*http.Response,
 	}
 	key := githubHash(string(authorization[:]), r.URL.EscapedPath(), r.URL.RawQuery)
 	entry := t.cache.get(key, request, t.clock.Now())
+	defer t.cache.release(entry)
 	sent := r
 	if entry != nil {
 		sent = r.Clone(r.Context())
@@ -337,12 +404,14 @@ func (t *githubConditionalTransport) RoundTrip(r *http.Request) (*http.Response,
 			for name, values := range update {
 				header[name] = append([]string(nil), values...)
 			}
-			updated := *entry
-			updated.header = header
-			updated.request = request
+			updated := &githubEntry{
+				key: key, request: request, header: header, body: entry.body,
+				buffer: entry.buffer, stored: entry.stored, uncompressed: entry.uncompressed,
+			}
 			if vary, ok := githubStorable(header, credentials); ok {
 				updated.vary = vary
-				t.cache.put(&updated, entry)
+				updated.charge = githubEntryCharge(request, vary, header)
+				t.cache.put(updated, entry)
 			} else {
 				t.cache.drop(entry)
 			}
@@ -350,7 +419,10 @@ func (t *githubConditionalTransport) RoundTrip(r *http.Request) (*http.Response,
 			answer.Header = header.Clone()
 			answer.ContentLength = int64(len(entry.body))
 			answer.Header.Set("Content-Length", strconv.Itoa(len(entry.body)))
-			answer.Body = io.NopCloser(bytes.NewReader(entry.body))
+			t.cache.mu.Lock()
+			entry.refs++
+			t.cache.mu.Unlock()
+			answer.Body = &githubReplayBody{reader: bytes.NewReader(entry.body), cache: t.cache, entry: entry}
 			answer.TransferEncoding, answer.Trailer = nil, nil
 			answer.Uncompressed = entry.uncompressed
 			return answer, nil
@@ -365,13 +437,41 @@ func (t *githubConditionalTransport) RoundTrip(r *http.Request) (*http.Response,
 	if !ok {
 		return answer, nil
 	}
-	held := &githubEntry{key: key, request: request, vary: vary, header: githubResponseHeaders(answer.Header), uncompressed: answer.Uncompressed}
 	capacity := 32 << 10
 	if answer.ContentLength >= 0 {
 		capacity = int(answer.ContentLength)
 	}
+	header := githubResponseHeaders(answer.Header)
+	charge := githubEntryCharge(request, vary, header)
+	if !t.cache.reserve(charge + capacity) {
+		return answer, nil
+	}
+	held := &githubEntry{
+		key: key, request: request, vary: vary, header: header, uncompressed: answer.Uncompressed,
+		charge: charge, refs: 1, buffer: &githubBodyBuffer{capacity: capacity, refs: 1},
+	}
 	answer.Body = &githubStoreBody{ReadCloser: answer.Body, cache: t.cache, clock: t.clock, result: t.result, entry: held, credentials: credentials, buffer: make([]byte, 0, capacity)}
 	return answer, nil
+}
+
+type githubReplayBody struct {
+	reader *bytes.Reader
+	cache  *githubConditionalCache
+	entry  *githubEntry
+}
+
+func (b *githubReplayBody) Read(p []byte) (int, error) {
+	if b.reader == nil {
+		return 0, io.EOF
+	}
+	return b.reader.Read(p)
+}
+
+func (b *githubReplayBody) Close() error {
+	b.reader = nil
+	b.cache.release(b.entry)
+	b.entry = nil
+	return nil
 }
 
 // githubStoreBody tees only bytes that the reverse proxy consumes. EOF commits the entry.
@@ -387,6 +487,7 @@ type githubStoreBody struct {
 }
 
 func (b *githubStoreBody) discard() {
+	b.cache.release(b.entry)
 	b.entry, b.buffer, b.credentials = nil, nil, nil
 }
 
@@ -401,9 +502,19 @@ func (b *githubStoreBody) Read(p []byte) (int, error) {
 	}
 	if needed := len(b.buffer) + n; needed > cap(b.buffer) {
 		capacity := max(needed, min(2*cap(b.buffer), githubBodyLimit))
+		// The old and new allocations coexist during the copy, so reserve the
+		// entire new capacity, not just its increase.
+		if !b.cache.reserve(capacity) {
+			b.discard()
+			return n, err
+		}
 		grown := make([]byte, len(b.buffer), capacity)
 		copy(grown, b.buffer)
 		b.buffer = grown
+		b.cache.mu.Lock()
+		b.cache.bytes -= b.entry.buffer.capacity
+		b.entry.buffer.capacity = capacity
+		b.cache.mu.Unlock()
 	}
 	b.buffer = append(b.buffer, p[:n]...)
 	if err == io.EOF {
@@ -418,7 +529,8 @@ func (b *githubStoreBody) Read(p []byte) (int, error) {
 		if b.result.cache == "none" {
 			b.result.cache = "stored"
 		}
-		b.discard()
+		// put transfers this candidate's existing reservation to the LRU.
+		b.entry, b.buffer, b.credentials = nil, nil, nil
 	}
 	return n, err
 }

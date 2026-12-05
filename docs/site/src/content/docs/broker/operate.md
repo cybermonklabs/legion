@@ -2713,10 +2713,12 @@ Each GET to `api.github.com` also records `cache`:
 - `none`: the request bypassed the cache, or its answer could not be stored.
 
 The proxy checks each cached answer with GitHub before it uses that answer.
-It sends `If-None-Match` with the stored `ETag`, or `If-Modified-Since` with the stored `Last-Modified` when no `ETag` exists.
+It sends `If-None-Match` with the stored `ETag`.
+When no `ETag` exists, it sends `If-Modified-Since` with the stored `Last-Modified`.
 On a `304`, the caller gets the stored `200` and body, with the headers updated from the `304`.
 Thus a revalidated call records `status=200` and `upstream_status=304`.
 A caller's own conditional headers pass through unchanged and bypass cache reads and writes.
+
 POSTs and calls to other hosts have no `cache` field.
 To count charged GitHub GETs, count calls whose `upstream_status` is not `304`, excluding `/rate_limit`.
 
@@ -2726,7 +2728,11 @@ The cache retains request data only as SHA-256 hashes, never plaintext credentia
 A newly minted token cannot match the old token's entries.
 
 Each broker process keeps its own in-memory cache, with no shared or persistent state.
-It retains at most 64 MiB of body buffers and removes the least recently used entry first.
+One 64 MiB budget covers stored entries and response buffers that the cache is still filling.
+Charges include body capacity, stored header bytes, request and `Vary` digests, and fixed entry overhead.
+The cache removes the least recently used stored entry first when it needs room.
+When in-flight buffers alone fill the budget, the response streams without being stored.
+
 An entry expires 60 minutes after storage, even if later requests revalidate it.
 Only complete `200` answers with an `ETag` or `Last-Modified` and bodies of at most 2 MiB can be stored.
 Answers with `Set-Cookie`, `Vary: *`, or a credential in their headers or body are not stored.

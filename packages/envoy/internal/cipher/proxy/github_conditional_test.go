@@ -483,29 +483,39 @@ func TestGitHubConditionalStoreBodyBoundaryAndLRU(t *testing.T) {
 			return true
 		}
 		w.Header().Set("ETag", `"large"`)
+		w.Header().Set("Content-Length", strconv.Itoa(len(body)))
 		io.WriteString(w, body)
 		return true
 	})
-	for i := range 32 {
+	// Metadata shares the 64 MiB budget, so only 31 complete 2 MiB entries fit.
+	for i := range 31 {
 		_, got := conditionalGet(t, r, client, "/lru/"+strconv.Itoa(i), nil)
 		if got != body {
 			t.Fatalf("body %d length %d", i, len(got))
 		}
 	}
-	// Touch the oldest entry, then exceed 64 MiB. Entry 1, not 0 or 31, must go.
-	conditionalGet(t, r, client, "/lru/0", nil)
-	conditionalValidator(t, r, `"large"`, "")
-	conditionalGet(t, r, client, "/lru/32", nil)
+	// Touch the oldest entry, then exceed the shared budget. Entry 1, not 0 or 30, must go.
 	conditionalGet(t, r, client, "/lru/0", nil)
 	conditionalValidator(t, r, `"large"`, "")
 	conditionalGet(t, r, client, "/lru/31", nil)
+	conditionalGet(t, r, client, "/lru/0", nil)
+	conditionalValidator(t, r, `"large"`, "")
+	conditionalGet(t, r, client, "/lru/30", nil)
 	conditionalValidator(t, r, `"large"`, "")
 	conditionalGet(t, r, client, "/lru/1", nil)
 	conditionalValidator(t, r, "", "")
 	r.proxy.githubCache.mu.Lock()
 	size, count := r.proxy.githubCache.bytes, r.proxy.githubCache.lru.Len()
+	retained := 0
+	for element := r.proxy.githubCache.lru.Front(); element != nil; element = element.Next() {
+		entry := element.Value.(*githubEntry)
+		if len(entry.body) != githubBodyLimit {
+			t.Errorf("2 MiB boundary entry has %d bytes", len(entry.body))
+		}
+		retained += cap(entry.body)
+	}
 	r.proxy.githubCache.mu.Unlock()
-	if size != 64<<20 || count != 32 {
+	if size > githubCacheLimit || size <= retained || count != 31 {
 		t.Fatalf("cache holds %d bytes and %d entries", size, count)
 	}
 }
@@ -792,5 +802,321 @@ func TestGitHubConditionalStoreRetainedCapacity(t *testing.T) {
 	}
 	if retained > 64<<20 {
 		t.Fatalf("cache retained %d bytes of body buffers, above 64 MiB", retained)
+	}
+}
+
+func TestGitHubConditionalStoreCandidateBudget(t *testing.T) {
+	for _, knownLength := range []bool{true, false} {
+		name := "growth"
+		if knownLength {
+			name = "known-length"
+		}
+		t.Run(name, func(t *testing.T) {
+			r := newGitHubConditionalRig(t, Options{})
+			client := r.client(workerPlaceholder)
+			pinnedBody := strings.Repeat("s", githubBodyLimit)
+			r.answerWith(conditionalAnswer(200, http.Header{"Etag": {`"pinned"`}, "Content-Length": {strconv.Itoa(len(pinnedBody))}}, pinnedBody))
+			conditionalGet(t, r, client, "/pinned", nil)
+			r.proxy.githubCache.mu.Lock()
+			pinnedCharge := r.proxy.githubCache.bytes
+			r.proxy.githubCache.mu.Unlock()
+			started, releasePinned := make(chan struct{}), make(chan struct{})
+			defer close(releasePinned)
+			const candidates = 33
+			finish := make([]chan struct{}, candidates)
+			for i := range finish {
+				finish[i] = make(chan struct{})
+			}
+			releaseAll := make(chan struct{})
+			defer close(releaseAll)
+			prefixSize := 1
+			if !knownLength {
+				prefixSize = (1 << 20) + 1
+			}
+			prefix := strings.Repeat("p", prefixSize)
+			tail := strings.Repeat("t", githubBodyLimit-prefixSize)
+			r.answerWith(func(w http.ResponseWriter, request *http.Request, _ proxyrulestest.Request) bool {
+				if request.URL.Path == "/pinned" {
+					if request.Header.Get("If-None-Match") != `"pinned"` {
+						t.Errorf("in-flight validation lost its validator: %v", request.Header)
+					}
+					close(started)
+					select {
+					case <-releasePinned:
+					case <-releaseAll:
+						return true
+					case <-request.Context().Done():
+						return true
+					}
+					if knownLength {
+						w.WriteHeader(304)
+					} else {
+						// This changed response cannot reserve a candidate while the old
+						// snapshot and all slow candidates still own their buffers.
+						w.Header().Set("ETag", `"changed"`)
+						w.Header().Set("Content-Length", strconv.Itoa(len(pinnedBody)))
+						io.WriteString(w, pinnedBody)
+					}
+					return true
+				}
+				index, err := strconv.Atoi(strings.TrimPrefix(request.URL.Path, "/candidate/"))
+				if err != nil || index < 0 || index >= candidates {
+					t.Errorf("unexpected candidate path %q", request.URL.Path)
+					return false
+				}
+				w.Header().Set("ETag", `"candidate"`)
+				if knownLength {
+					w.Header().Set("Content-Length", strconv.Itoa(githubBodyLimit))
+				} else {
+					// Force capacity growth rather than a Content-Length allocation.
+					http.NewResponseController(w).Flush()
+				}
+				io.WriteString(w, prefix)
+				http.NewResponseController(w).Flush()
+				select {
+				case <-finish[index]:
+				case <-releaseAll:
+					return true
+				case <-request.Context().Done():
+					return true
+				}
+				io.WriteString(w, tail)
+				return true
+			})
+			pending := r.callInBackground(client, http.MethodGet, "https://"+conditionalHost+"/pinned", "", "Authorization", "Bearer "+workerPlaceholder)
+			testwait.Receive(t, "validation holds the oldest entry before candidate pressure", started)
+			usage := func() (int, int) {
+				r.proxy.githubCache.mu.Lock()
+				defer r.proxy.githubCache.mu.Unlock()
+				return r.proxy.githubCache.bytes, r.proxy.githubCache.lru.Len()
+			}
+			answers := make([]*http.Response, candidates)
+			charge := 0
+			for i := range candidates {
+				request, err := newRequest(testwait.Context(t), http.MethodGet, "https://"+conditionalHost+"/candidate/"+strconv.Itoa(i), "", "Authorization", "Bearer "+workerPlaceholder)
+				if err != nil {
+					t.Fatal(err)
+				}
+				answer, err := client.Do(request)
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { answer.Body.Close() })
+				answers[i] = answer
+				if answer.StatusCode != 200 || answer.Header.Get(forwardedHeader) != "true" {
+					t.Fatalf("candidate %d was refused: %d %v", i, answer.StatusCode, answer.Header)
+				}
+				if n, err := io.CopyN(io.Discard, answer.Body, int64(prefixSize)); err != nil || n != int64(prefixSize) {
+					t.Fatalf("candidate %d stopped before completion: %d %v", i, n, err)
+				}
+				size, count := usage()
+				if i == 0 {
+					charge = size - pinnedCharge
+					if charge <= githubBodyLimit {
+						t.Fatalf("candidate body and metadata were not charged: %d", charge)
+					}
+				}
+				accepted := (githubCacheLimit - pinnedCharge) / charge
+				want := pinnedCharge + min(i+1, accepted)*charge
+				wantCount := 1
+				if i >= accepted {
+					// Eviction removes the LRU lookup, but not its in-flight ownership.
+					wantCount = 0
+				}
+				if size != want || size > githubCacheLimit || count != wantCount {
+					t.Fatalf("%d unfinished candidates: %d bytes, %d entries; want %d bytes and %d entries", i+1, size, count, want, wantCount)
+				}
+			}
+			accepted := (githubCacheLimit - pinnedCharge) / charge
+			if accepted >= candidates {
+				t.Fatalf("test did not exhaust the shared budget: %d candidates fit", accepted)
+			}
+			releasePinned <- struct{}{}
+			pinned := testwait.Receive(t, "evicted in-flight answer still streams its representation", pending)
+			if pinned.err != nil || pinned.answer.StatusCode != 200 || pinned.body != pinnedBody {
+				t.Fatalf("evicted snapshot: status/body/error = %#v", pinned)
+			}
+			lines := r.logs.callsAtLeast(t, 2)
+			wantPinnedCache := "changed"
+			if knownLength {
+				wantPinnedCache = "revalidated"
+			}
+			if got := lines[1].fields["cache"]; got != wantPinnedCache {
+				t.Fatalf("evicted validation cache = %v, want %s", got, wantPinnedCache)
+			}
+			if size, count := usage(); size != accepted*charge || count != 0 {
+				t.Fatalf("completed validation did not release its evicted snapshot: %d bytes, %d entries", size, count)
+			}
+			// Exhausted candidates must finish first, while every reservation is still held.
+			// Successful candidates then transfer ownership without double charging or release.
+			stored := 0
+			for offset := range candidates {
+				i := (accepted + offset) % candidates
+				close(finish[i])
+				n, err := io.Copy(io.Discard, answers[i].Body)
+				answers[i].Body.Close()
+				if err != nil || n != int64(len(tail)) {
+					t.Fatalf("candidate %d tail was not streamed: %d %v", i, n, err)
+				}
+				wantCache := "none"
+				if i < accepted {
+					wantCache = "stored"
+					stored++
+				}
+				lines := r.logs.callsAtLeast(t, offset+3)
+				if got := lines[offset+2].fields["cache"]; got != wantCache {
+					t.Errorf("candidate %d cache = %v, want %s", i, got, wantCache)
+				}
+				if size, count := usage(); size != accepted*charge || count != stored {
+					t.Fatalf("completion %d: %d bytes, %d entries; want %d bytes, %d entries", i, size, count, accepted*charge, stored)
+				}
+			}
+			// Reuse the released snapshot's capacity with another served candidate.
+			_, body := conditionalGet(t, r, client, "/candidate/"+strconv.Itoa(candidates-1), nil)
+			conditionalValidator(t, r, "", "")
+			if body != prefix+tail {
+				t.Fatal("candidate after reservation release changed its body")
+			}
+			if size, count := usage(); size != (accepted+1)*charge || count != stored+1 {
+				t.Fatalf("released capacity was not reusable: %d bytes, %d entries", size, count)
+			}
+		})
+	}
+}
+
+func TestGitHubConditionalStoreCandidateRelease(t *testing.T) {
+	for _, interrupted := range []bool{true, false} {
+		name := "closed"
+		if interrupted {
+			name = "interrupted"
+		}
+		t.Run(name, func(t *testing.T) {
+			r := newGitHubConditionalRig(t, Options{})
+			client := r.client(workerPlaceholder)
+			release, canceled := make(chan struct{}), make(chan struct{})
+			defer close(release)
+			r.answerWith(func(w http.ResponseWriter, request *http.Request, _ proxyrulestest.Request) bool {
+				w.Header().Set("ETag", `"release"`)
+				w.Header().Set("Content-Length", strconv.Itoa(githubBodyLimit))
+				io.WriteString(w, "p")
+				http.NewResponseController(w).Flush()
+				select {
+				case <-release:
+					panic(http.ErrAbortHandler)
+				case <-request.Context().Done():
+					close(canceled)
+				}
+				return true
+			})
+			request, err := newRequest(testwait.Context(t), http.MethodGet, "https://"+conditionalHost+"/release", "", "Authorization", "Bearer "+workerPlaceholder)
+			if err != nil {
+				t.Fatal(err)
+			}
+			answer, err := client.Do(request)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer answer.Body.Close()
+			if n, err := io.CopyN(io.Discard, answer.Body, 1); n != 1 || err != nil {
+				t.Fatalf("candidate prefix: %d %v", n, err)
+			}
+			r.proxy.githubCache.mu.Lock()
+			reserved := r.proxy.githubCache.bytes
+			r.proxy.githubCache.mu.Unlock()
+			if reserved <= githubBodyLimit || reserved > githubCacheLimit {
+				t.Fatalf("unfinished candidate reservation = %d", reserved)
+			}
+			if interrupted {
+				release <- struct{}{}
+				if _, err := io.Copy(io.Discard, answer.Body); err == nil {
+					t.Fatal("interrupted body completed without a read error")
+				}
+			} else {
+				answer.Body.Close()
+				testwait.Receive(t, "closing the caller cancels the unfinished upstream body", canceled)
+			}
+			testwait.Until(t, "discarded candidate releases its entire reservation", func() (int, bool) {
+				r.proxy.githubCache.mu.Lock()
+				defer r.proxy.githubCache.mu.Unlock()
+				return r.proxy.githubCache.bytes, r.proxy.githubCache.bytes == 0 && r.proxy.githubCache.lru.Len() == 0
+			})
+			body := strings.Repeat("x", githubBodyLimit)
+			r.answerWith(conditionalAnswer(200, http.Header{"Etag": {`"release"`}, "Content-Length": {strconv.Itoa(len(body))}}, body))
+			_, got := conditionalGet(t, r, client, "/release", nil)
+			conditionalValidator(t, r, "", "")
+			if got != body {
+				t.Fatalf("replacement body has %d bytes, want %d", len(got), len(body))
+			}
+			r.proxy.githubCache.mu.Lock()
+			size, count := r.proxy.githubCache.bytes, r.proxy.githubCache.lru.Len()
+			r.proxy.githubCache.mu.Unlock()
+			if size != reserved || count != 1 {
+				t.Fatalf("completed candidate ownership = %d bytes, %d entries; want %d bytes and one entry", size, count, reserved)
+			}
+			r.answerWith(conditionalAnswer(304, nil, ""))
+			_, got = conditionalGet(t, r, client, "/release", nil)
+			conditionalValidator(t, r, `"release"`, "")
+			if got != body {
+				t.Fatal("completed candidate could not be revalidated")
+			}
+			r.proxy.githubCache.mu.Lock()
+			size = r.proxy.githubCache.bytes
+			r.proxy.githubCache.mu.Unlock()
+			if size != reserved {
+				t.Fatalf("revalidation leaked or released shared body ownership: %d, want %d", size, reserved)
+			}
+		})
+	}
+}
+
+func TestGitHubConditionalStoreEmptyBodyMetadataLRU(t *testing.T) {
+	r := newGitHubConditionalRig(t, Options{})
+	client := r.client(workerPlaceholder)
+	metadata := strings.Repeat("m", 512<<10)
+	r.answerWith(func(w http.ResponseWriter, request *http.Request, _ proxyrulestest.Request) bool {
+		if request.Header.Get("If-None-Match") != "" {
+			w.WriteHeader(304)
+			return true
+		}
+		w.Header().Set("ETag", `"empty"`)
+		w.Header().Set("X-Metadata", metadata)
+		w.Header().Set("Content-Length", "0")
+		w.WriteHeader(200)
+		return true
+	})
+	conditionalGet(t, r, client, "/empty/0", nil)
+	r.proxy.githubCache.mu.Lock()
+	charge := r.proxy.githubCache.bytes
+	entry := r.proxy.githubCache.lru.Front().Value.(*githubEntry)
+	minimum := len(metadata) + len(entry.request)*2*32 + len(entry.vary)*32 + githubEntryOverhead
+	r.proxy.githubCache.mu.Unlock()
+	if charge <= minimum {
+		t.Fatalf("empty body metadata charge = %d, want more than payload and fixed overhead %d", charge, minimum)
+	}
+	capacity := githubCacheLimit / charge
+	for i := 1; i < capacity; i++ {
+		_, body := conditionalGet(t, r, client, "/empty/"+strconv.Itoa(i), nil)
+		if body != "" {
+			t.Fatalf("empty body %d changed to %q", i, body)
+		}
+	}
+	conditionalGet(t, r, client, "/empty/0", nil)
+	conditionalValidator(t, r, `"empty"`, "")
+	conditionalGet(t, r, client, "/empty/"+strconv.Itoa(capacity), nil)
+	conditionalGet(t, r, client, "/empty/0", nil)
+	conditionalValidator(t, r, `"empty"`, "")
+	conditionalGet(t, r, client, "/empty/"+strconv.Itoa(capacity-1), nil)
+	conditionalValidator(t, r, `"empty"`, "")
+	conditionalGet(t, r, client, "/empty/1", nil)
+	conditionalValidator(t, r, "", "")
+	r.proxy.githubCache.mu.Lock()
+	defer r.proxy.githubCache.mu.Unlock()
+	if r.proxy.githubCache.bytes > githubCacheLimit || r.proxy.githubCache.lru.Len() > capacity || r.proxy.githubCache.lru.Len() < capacity-2 {
+		t.Fatalf("empty-body cache retained %d bytes and %d entries; capacity %d", r.proxy.githubCache.bytes, r.proxy.githubCache.lru.Len(), capacity)
+	}
+	for element := r.proxy.githubCache.lru.Front(); element != nil; element = element.Next() {
+		if entry := element.Value.(*githubEntry); len(entry.body) != 0 || entry.header.Get("X-Metadata") != metadata {
+			t.Fatal("metadata eviction changed an empty representation")
+		}
 	}
 }
