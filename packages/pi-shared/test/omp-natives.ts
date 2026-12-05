@@ -210,7 +210,9 @@ const wrapperMarker = Buffer.from("#!/bin/sh\n# agent-session omp wrapper:");
  * Legion pod's /opt/omp/bin/omp) is read through its sibling omp.real, by the rule the launcher
  * applies, lookpath.ResolveSessionAgent (packages/daemon/internal/lookpath/lookpath.go), while the
  * harness still runs the given path, which execs omp.real when no session id is set. Any other
- * file is read where its symlinks resolve.
+ * file is read where its symlinks resolve. This is lookpath.ResolveSessionAgent's copy in
+ * TypeScript: the two decide which file names the natives cache that this file and the Go tests'
+ * testbin.OMPHome share, so a change to one is a change to both.
  */
 async function resolveBinary(binary: string): Promise<string> {
   const resolved = await realpath(binary);

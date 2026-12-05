@@ -247,10 +247,11 @@ func TestANativesFillRefusesABinaryThatListsNoEmbeddedNatives(t *testing.T) {
 	}
 }
 
-// A Legion pod's omp is the agent-session wrapper, a script marked by its second line that execs
-// omp.real beside it, so the wrapper itself lists no natives. They are read from omp.real, by the
-// launcher's rule (lookpath.ResolveSessionAgent), and the cache is named for omp.real's bytes,
-// while the fill still runs the wrapper, which runs omp.real once.
+// A Legion pod's omp is the agent-session wrapper, a script that execs omp.real beside it, so the
+// wrapper itself lists no natives. It is marked by its first bytes: the `#!/bin/sh` line and then
+// the `# agent-session omp wrapper:` line. The natives are read from omp.real, by the launcher's
+// rule (lookpath.ResolveSessionAgent), and the cache is named for omp.real's bytes, while the fill
+// still runs the wrapper, which runs omp.real once.
 func TestANativesFillReadsAMarkedOmpWrapperThroughOmpReal(t *testing.T) {
 	dir := t.TempDir()
 	runs := filepath.Join(dir, "runs")

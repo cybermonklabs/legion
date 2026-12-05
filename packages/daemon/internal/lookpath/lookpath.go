@@ -101,7 +101,10 @@ func Kind(path string) (script, compiled bool, err error) {
 // installed OMP wrapper, a regular file named omp that starts with the wrapper's marker, replaces
 // itself with the sibling omp.real, and a symlink resolution alone still names the script, which is
 // never the exec'd agent's /proc exe; so for it the answer is omp.real, which must be a regular
-// executable of the wrapper's owner, neither file group- or world-writable.
+// executable of the wrapper's owner, neither file group- or world-writable. Its copy in TypeScript
+// is resolveBinary (packages/pi-shared/test/omp-natives.ts): the two decide which file names the
+// natives cache that testbin.OMPHome and that file's linkOmpNatives share, so a change to one is a
+// change to both.
 func ResolveSessionAgent(path string) (string, error) {
 	agent, err := filepath.EvalSymlinks(path)
 	if err != nil || filepath.Base(agent) != "omp" {

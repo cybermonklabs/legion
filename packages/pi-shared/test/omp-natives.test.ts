@@ -209,10 +209,11 @@ test("a binary that lists no embedded natives is refused before it runs", async 
   expect(await missing(runs)).toBe(true);
 });
 
-// A Legion pod's omp is the agent-session wrapper, a script marked by its second line that execs
-// omp.real beside it, so the wrapper itself lists no natives. They are read from omp.real, by the
-// launcher's rule (lookpath.ResolveSessionAgent), and the cache is named for omp.real's bytes,
-// while the fill still runs the wrapper, which runs omp.real once.
+// A Legion pod's omp is the agent-session wrapper, a script that execs omp.real beside it, so the
+// wrapper itself lists no natives. It is marked by its first bytes: the `#!/bin/sh` line and then
+// the `# agent-session omp wrapper:` line. The natives are read from omp.real, by the launcher's
+// rule (lookpath.ResolveSessionAgent), and the cache is named for omp.real's bytes, while the fill
+// still runs the wrapper, which runs omp.real once.
 test("a marked omp wrapper is read through omp.real beside it and run as given", async () => {
   const dir = await scratch();
   const runs = path.join(dir, "runs");
@@ -223,6 +224,24 @@ test("a marked omp wrapper is read through omp.real beside it and run as given",
   expect(await fillNativesCache(root, omp)).toBe(cache);
   expect(await readFile(runs, "utf8")).toBe("wrapper\nrun\n");
   expect(await readFile(path.join(cache, "9.9.9", "pi_natives.test.node"), "utf8")).toBe("native");
+});
+
+// The launcher admits a marked wrapper only beside an omp.real that is a regular executable of the
+// wrapper's owner, neither file group- or world-writable, and the fill reads it by the same rule:
+// a marked wrapper beside a group-writable omp.real, or beside none, is refused before anything
+// runs.
+test("a marked omp wrapper beside a group-writable or missing omp.real is refused before it runs", async () => {
+  for (const spoil of [(real: string) => chmod(real, 0o775), (real: string) => rm(real)]) {
+    const dir = await scratch();
+    const runs = path.join(dir, "runs");
+    const { omp, real } = await wrapperBeside(dir, runs, true);
+    await spoil(real);
+
+    await expect(fillNativesCache(path.join(dir, "cache"), omp)).rejects.toThrow(
+      "installed OMP wrapper"
+    );
+    expect(await missing(runs)).toBe(true);
+  }
 });
 
 // A script named omp that execs omp.real as the wrapper does but lacks its marker is no

@@ -140,8 +140,8 @@ func TestKindReadsTheFirstBytes(t *testing.T) {
 	}
 }
 
-// ompWrapper is the installed OMP wrapper, marked by its second line, which execs omp.real beside
-// it.
+// ompWrapper is the installed OMP wrapper, which execs omp.real beside it. It is marked by its
+// first bytes: the `#!/bin/sh` line and then the `# agent-session omp wrapper:` line.
 const ompWrapper = `#!/bin/sh
 # agent-session omp wrapper: installed entry point
 real="$(dirname -- "$(readlink -f -- "$0")")/omp.real"
