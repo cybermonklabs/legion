@@ -748,6 +748,83 @@ describe("a person's turn handed to the host", () => {
   });
 });
 
+describe("a person's turn withdrawn by Stop", () => {
+  test("a withdrawn turn leaves the turns it waits on, its claim settles and is never released, and the ledger records its frame", async () => {
+    const { frames, recorded } = harness();
+    const frame = dispatchFrame(1);
+    const { claim, became } = notingClaim();
+    frames.awaitTurn("m-1", { sessionID: "s1", identity: frame, claim, via: "typed" });
+    frames.turnSubmitted("m-1");
+
+    await frames.turnWithdrawn("m-1");
+
+    expect(frames.typedTurns("s1")).toEqual([]);
+    expect(recorded).toEqual([{ session: "s1", identity: frame }]);
+    expect(became).toEqual(["settled"]);
+    frames.runAborted();
+    frames.handBackWithdrawn();
+    frames.handBackWithdrawn();
+    frames.releaseOtherSessions("s2");
+    expect(became).toEqual(["settled"]);
+  });
+
+  test("a later submit, write or handled completion of a withdrawn turn changes nothing", async () => {
+    const { frames, state, recorded, claim, claimState } = harness();
+    const frame = dispatchFrame(1);
+    frames.awaitTurn("m-1", {
+      sessionID: "s1",
+      identity: frame,
+      claim: claim(frame),
+      via: "typed",
+    });
+
+    // Stop also covers a host call that has not answered `prompt` yet.
+    await frames.turnWithdrawn("m-1");
+    frames.turnSubmitted("m-1");
+    state.matched = "m-1";
+    await frames.written({ role: "user", tag: "m-1", content: "late host completion" });
+    await frames.turnHandled("m-1");
+    await frames.turnWithdrawn("m-1");
+    await frames.turnWithdrawn("unknown");
+    frames.runAborted();
+    frames.handBackWithdrawn();
+    frames.handBackWithdrawn();
+
+    expect(frames.typedTurns("s1")).toEqual([]);
+    expect(recorded).toEqual([{ session: "s1", identity: frame }]);
+    expect(claimState(frame)).toBe("settled");
+  });
+
+  test("the typed turns still waiting for a session are listed, answered or not, and only that session's", async () => {
+    const { frames, claim } = harness();
+    for (const [n, sessionID, via] of [
+      [1, "s1", "typed"],
+      [2, "s2", "typed"],
+      [3, "s1", "text"],
+      [4, "s1", "typed"],
+      [5, "s1", "typed"],
+      [6, "s1", "typed"],
+    ] as const) {
+      const identity = dispatchFrame(n);
+      frames.awaitTurn(`m-${n}`, { sessionID, via, identity, claim: claim(identity) });
+    }
+    frames.turnSubmitted("m-1");
+    frames.turnSubmitted("m-2");
+    frames.turnSubmitted("m-5");
+    await frames.turnHandled("m-5");
+    await frames.turnWithdrawn("m-6");
+    const card = dispatchFrame(7);
+    frames.sendCard("s1", "card", "card", card, claim(card), "m-7");
+
+    expect(frames.typedTurns("s1")).toEqual(["m-1", "m-4"]);
+    expect(frames.typedTurns("s2")).toEqual(["m-2"]);
+    expect(frames.typedTurns("unknown")).toEqual([]);
+    // Reading the list neither consumes it nor includes a text fallback or a queued card.
+    expect(frames.typedTurns("s1")).toEqual(["m-1", "m-4"]);
+    expect(frames.waitsOnCard(card)).toBe(true);
+  });
+});
+
 describe("a session change", () => {
   test("releases what the session left was handed and has not written, and keeps the rest", async () => {
     const { frames, state, recorded, claim, claimState } = harness();

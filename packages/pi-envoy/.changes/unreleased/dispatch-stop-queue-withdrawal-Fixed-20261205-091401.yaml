@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+    Stop in Dispatch withdraws pending Sends and Asides before aborting an Oh My Pi turn on
+    hosts with queued-input withdrawal. Withdrawn inputs do not run later, post stale output,
+    or return as cards, including inputs waiting for pictures or host handoff. The stopped
+    answer names each withdrawn message, and a private transcript entry records the stop.
+    These hosts refuse a new model input before acceptance when 100 inputs are pending and
+    ask the person to resend later. Hosts without withdrawal keep their existing behavior.
+time: 2026-12-05T09:14:01Z
+custom:
+    Issue: dispatch-stop-queue-withdrawal

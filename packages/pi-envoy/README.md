@@ -306,9 +306,28 @@ sessions. The request names that turn, so a late request cannot stop the next on
 confirms the stop when the turn ends. A build that does not let the plugin abort a turn reports
 that Stop is unavailable.
 
-Stop does not remove queued messages. A queued Send starts a new turn when the stopped turn
-ends. A queued follow-up waits for the next turn. You can also send a new message to the same
-session after a stop.
+On a host with `ctx.withdrawQueued`, Stop first withdraws that session's pending Dispatch Sends
+and Asides, then aborts the turn without awaiting anything between those steps.
+This includes accepted inputs whose pictures are still loading or whose ordered handoff has not
+started.
+The stopped answer names each withdrawn message once, and Dispatch shows it as **Not run**.
+Cards and inputs the host already wrote or sent to the model stay untouched.
+The plugin records the withdrawn frames as finished, so they do not return as cards, and writes
+one private `envoy-stop-withdrawn` transcript entry with the turn id, message ids and time.
+That entry reaches neither the model nor a card.
+
+These hosts reserve at most 100 pending model inputs before accepting them from Dispatch.
+At the bound, a new input gets a delivery error asking the person to resend later, without being
+accepted or queued.
+Writing, withdrawing or refusing an input frees its slot.
+Shell commands and cards use no slot.
+Before exempting a shell-looking frame, the plugin reads the message from Dispatch.
+Direct-message bodies cannot be edited, so that stored classification stays valid through
+acceptance; the frame's text alone never exempts model input from the bound.
+You can send a new message immediately after Stop, even while a withdrawn picture load finishes.
+
+On a host without the withdrawal operation, Stop only aborts, as before.
+Its queued Send can start another turn, and its queued follow-up waits for the next turn.
 
 ## The live view after a restart
 

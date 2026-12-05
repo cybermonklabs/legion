@@ -171,7 +171,13 @@ import {
 } from "../test/listener-stand-in";
 import { runSessionPod } from "../test/session-pod-report";
 import { shutdownOnFakeClock } from "../test/shutdown-on-fake-clock";
-import type { BranchEntry, CommandContext, SessionContext, TestPi } from "../test/stand-in-host";
+import {
+  type BranchEntry,
+  type CommandContext,
+  createQueuedInputHost,
+  type SessionContext,
+  type TestPi,
+} from "../test/stand-in-host";
 
 // The NATS stand-in, the host mocks and the reset every row starts and ends with, which
 // `consumer-delivery.test.ts` shares.
@@ -304,6 +310,7 @@ function directDispatchEnvelope(
     readonly bodyTruncated?: boolean;
     readonly broadcastID?: string;
     readonly messageID?: string;
+    readonly sessionID?: string;
     readonly topic?: string;
   } = {}
 ): string {
@@ -327,7 +334,7 @@ function directDispatchEnvelope(
           id: frame.messageID ?? DIRECT_MESSAGE_ID,
           in_reply_to: null,
           issue_key: null,
-          target: "session:ses_delivery",
+          target: `session:${frame.sessionID ?? "ses_delivery"}`,
         },
         type: "message.created",
       },
@@ -336,7 +343,7 @@ function directDispatchEnvelope(
     payload_summary: body,
     source: "dispatch",
     source_event_id: "1",
-    topic: frame.topic ?? "notifications.agent.ses_delivery",
+    topic: frame.topic ?? `notifications.agent.${frame.sessionID ?? "ses_delivery"}`,
     trace_id: dedupeKey,
   });
 }
@@ -391,7 +398,8 @@ const acceptOnce =
 function acceptResponse(
   attempt: number,
   answer: AcceptAnswer,
-  messageID = DIRECT_MESSAGE_ID
+  messageID = DIRECT_MESSAGE_ID,
+  sessionID = "ses_delivery"
 ): Response {
   if ("reject" in answer) throw new TypeError(answer.reject);
   const headers: Record<string, string> = { "content-type": "application/json" };
@@ -404,6 +412,7 @@ function acceptResponse(
   const accepted = {
     ...storedAttempt(attempt, answer.delivery ?? "steer", messageID),
     accepted_as: "user_turn",
+    session_id: sessionID,
   };
   const body = answer.body === undefined ? DIRECT_MESSAGE_BODY : answer.body;
   return new Response(JSON.stringify(body === null ? accepted : { ...accepted, body }), {
@@ -449,6 +458,8 @@ async function bootDirectSession(
     readonly getCommands?: () => readonly HostSlashCommand[];
     readonly idle?: () => boolean;
     readonly abort?: SessionContext["abort"];
+    readonly withdrawQueued?: SessionContext["withdrawQueued"];
+    readonly sessionID?: string;
     /** The host's `ctx.getContextUsage`, which a host that predates it lacks. */
     readonly contextUsage?: () => ContextUsage | undefined;
     /** The host's own session id, read live: the fixture's fixed `ses_delivery` by default, and
@@ -502,7 +513,8 @@ async function bootDirectSession(
             acceptResponse(
               Number(url.pathname.split("/").at(-2)),
               answer,
-              url.pathname.split("/").at(-4)
+              url.pathname.split("/").at(-4),
+              options.sessionID
             ),
           { judged: () => true }
         )(input, init);
@@ -588,11 +600,12 @@ async function bootDirectSession(
     getCommands: options.getCommands ?? (() => []),
   });
   const prior = options.entries ?? [];
-  const base = sessionContext("ses_delivery");
+  const base = sessionContext(options.sessionID ?? "ses_delivery");
   const context = withSessionAbort(
     {
       ...base,
       ...(options.idle !== undefined && { isIdle: options.idle }),
+      ...(options.withdrawQueued !== undefined && { withdrawQueued: options.withdrawQueued }),
       ...(options.contextUsage !== undefined && { getContextUsage: options.contextUsage }),
       ...(options.cwd !== undefined && { cwd: options.cwd }),
       ...(options.sideTurn !== undefined && {
@@ -614,7 +627,9 @@ async function bootDirectSession(
   await rowScope.run(currentRow, async () => {
     await fixture.handlers.get("session_start")?.({}, context);
   });
-  const agent = natsState.controls.get("notifications.agent.ses_delivery");
+  const agent = natsState.controls.get(
+    `notifications.agent.${options.sessionID ?? "ses_delivery"}`
+  );
   if (agent === undefined) throw new Error("agent subject was not subscribed");
   const delivered = (count: number): Promise<void> => {
     const waiter = Promise.withResolvers<void>();
@@ -698,14 +713,804 @@ describe("the live view's stop", () => {
   }
 
   async function bootStop(name: string, options?: Parameters<typeof bootDirectSession>[1]) {
-    const { fixture, context } = await bootDirectSession(`stop-${name}`, options);
+    const fixtureResult = await bootDirectSession(`stop-${name}`, options);
+    const { fixture, context } = fixtureResult;
     const emit = (name: string, event: unknown = {}, at = context) => {
       const handler = fixture.handlers.get(name);
       if (handler === undefined) throw new Error(`No host handler for ${name}`);
       return handler(event, at);
     };
-    return { context, emit };
+    return { ...fixtureResult, emit };
   }
+
+  const stopEntries = (fixture: PiFixture) =>
+    fixture.entries.filter((entry) => entry.customType === "envoy-stop-withdrawn");
+
+  const relayAnswers = (subject: string): string[] =>
+    natsState.published
+      .filter((packet) => packet.subject === subject)
+      .map((packet) => new TextDecoder().decode(packet.data));
+
+  const queuedMessageID = (n: number) => `77777777-7777-4777-8777-${String(n).padStart(12, "0")}`;
+
+  function holdDispatchPicture(slug: string) {
+    const address = `dispatch://LEGION-1/artifact/${slug}@v1`;
+    const png = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2]);
+    const picture = Promise.withResolvers<Response>();
+    const reading = Promise.withResolvers<void>();
+    return {
+      address,
+      body: `Look:\n\n![shot.png](${address})`,
+      reading: reading.promise,
+      release: () =>
+        picture.resolve(new Response(png, { headers: { "Content-Type": "image/png" } })),
+      dispatch: (url: URL) => {
+        if (url.pathname === `/api/v1/issues/LEGION-1/artifacts/${slug}`) {
+          return Response.json({
+            id: `${slug}-id`,
+            kind: "image",
+            name: "shot.png",
+            versions: [{ mime: "image/png", number: 1, size: png.length }],
+          });
+        }
+        if (url.pathname === `/api/v1/artifacts/${slug}-id/versions/1`) {
+          reading.resolve();
+          return picture.promise;
+        }
+        return undefined;
+      },
+    };
+  }
+
+  test("a stop withdraws queued steers and asides before abort in one synchronous turn, settles their claims and records one private entry; a card stays", async () => {
+    const host = createQueuedInputHost();
+    const { agent, delivered, emit, fixture, inputs, replies } = await bootStop("withdraw", {
+      ...host,
+      accept: (count) => ({ accepted: true, delivery: count === 2 ? "aside" : "steer" }),
+      idle: () => false,
+    });
+    await watch();
+    await emit("agent_start");
+    const turnId = running();
+    const steer = directDispatchEnvelope("steer", "stop-steer", { messageID: NEXT_MESSAGE_ID });
+    const aside = directDispatchEnvelope("aside", "stop-aside", {
+      actor: { id: "bob", kind: "user" },
+    });
+    agent.push(steer, "stop-steer-claim");
+    agent.push(aside, "stop-aside-claim");
+    agent.push(targetedCommentEnvelope("aside", "stop-card"), "stop-card-claim");
+    await settled("the steer, aside and card to reach the host", delivered(3));
+    await settle();
+    expect(host.queued.map((input) => input.tag)).toEqual([NEXT_MESSAGE_ID, DIRECT_MESSAGE_ID]);
+    expect(relayAnswers("stop-steer-claim")).toEqual(["received"]);
+    expect(relayAnswers("stop-aside-claim")).toEqual(["received"]);
+    expect(fixture.deliveries).toHaveLength(1);
+
+    await interrupt(turnId, "withdraw-stop");
+    await interrupt(turnId, "joined-withdraw-stop");
+    expect(host.calls).toEqual([
+      {
+        kind: "withdraw",
+        tags: [NEXT_MESSAGE_ID, DIRECT_MESSAGE_ID],
+        options: { forInterrupt: true },
+        sessionID: session,
+      },
+      { kind: "abort" },
+      { kind: "after-withdraw" },
+    ]);
+    expect(host.queued).toEqual([]);
+    expect(answers("withdraw-stop")).toEqual([]);
+    await emit("agent_end", { messages: [{ role: "assistant", stopReason: "aborted" }] });
+    const answer = { ...stopped, withdrawn: [NEXT_MESSAGE_ID, DIRECT_MESSAGE_ID] };
+    expect(answers("withdraw-stop")).toEqual([answer]);
+    expect(answers("joined-withdraw-stop")).toEqual([answer]);
+    expect(stopEntries(fixture)).toEqual([
+      {
+        type: "custom",
+        customType: "envoy-stop-withdrawn",
+        data: { turnId, messageIds: [NEXT_MESSAGE_ID, DIRECT_MESSAGE_ID], at: expect.any(Number) },
+      },
+    ]);
+    expect(relayAnswers("stop-steer-claim")).toEqual(["received", "done"]);
+    expect(relayAnswers("stop-aside-claim")).toEqual(["received", "done"]);
+    expect(relayAnswers("stop-card-claim")).toEqual(["received"]);
+    for (const key of ["stop-steer", "stop-aside"]) {
+      expect(fixture.entries).toContainEqual({
+        type: "custom",
+        customType: REPLAY_DELIVERED_ENTRY,
+        data: expect.objectContaining({ event_id: `dispatch-${key}` }),
+      });
+    }
+    // A repeated relay frame is done, never released for redelivery as a card or run again.
+    agent.push(steer, "stop-steer-repeat");
+    agent.push(aside, "stop-aside-repeat");
+    await settle();
+    expect(inputs).toHaveLength(2);
+    expect(fixture.deliveries).toHaveLength(1);
+    expect(fixture.deliveries[0]?.customType).toBe("envoy-message");
+    expect(relayAnswers("stop-steer-repeat")).toEqual(["received", "done"]);
+    expect(relayAnswers("stop-aside-repeat")).toEqual(["received", "done"]);
+    expect(replies).toEqual([]);
+    expect(stopEntries(fixture)).toHaveLength(1);
+  });
+
+  test("a withdrawal is included when abort emits agent_end synchronously", async () => {
+    const host = createQueuedInputHost();
+    let end: (() => void) | undefined;
+    const { agent, delivered, emit, fixture } = await bootStop("withdraw-sync-end", {
+      ...host,
+      abort: () => {
+        host.abort();
+        end?.();
+      },
+      idle: () => false,
+    });
+    end = () => {
+      void emit("agent_end");
+    };
+    await watch();
+    await emit("agent_start");
+    agent.push(directDispatchEnvelope("steer", "stop-sync-queued"));
+    await delivered(1);
+    await interrupt(running(), "withdraw-sync-end");
+    expect(answers("withdraw-sync-end")).toEqual([{ ...stopped, withdrawn: [DIRECT_MESSAGE_ID] }]);
+    expect(host.calls.map((call) => call.kind)).toEqual(["withdraw", "abort", "after-withdraw"]);
+    expect(stopEntries(fixture)).toHaveLength(1);
+  });
+
+  test("on a host without withdrawQueued a stop only aborts and names no message", async () => {
+    const host = createQueuedInputHost();
+    const { agent, delivered, emit, fixture, replies } = await bootStop("old-host-queue", {
+      abort: host.abort,
+      sendUserInput: host.sendUserInput,
+      idle: () => false,
+    });
+    await watch();
+    await emit("agent_start");
+    agent.push(directDispatchEnvelope("steer", "old-host-queued"));
+    await delivered(1);
+    await interrupt(running(), "old-host-stop");
+    await emit("agent_end");
+    expect(answers("old-host-stop")).toEqual([stopped]);
+    expect(host.calls).toEqual([{ kind: "abort" }]);
+    expect(host.queued.map((input) => input.tag)).toEqual([DIRECT_MESSAGE_ID]);
+    expect(stopEntries(fixture)).toEqual([]);
+    expect(replies).toEqual([]);
+  });
+
+  test("Sends accepted while pictures load or ordered handoff waits are withdrawn before they reach the host, in acceptance order", async () => {
+    const host = createQueuedInputHost();
+    const slug = "stop-before-picture-handoff";
+    const picture = holdDispatchPicture(slug);
+    const { address, body } = picture;
+    const { accepts, agent, context, emit, fixture, inputs, replies } = await bootStop(slug, {
+      ...host,
+      accept: (count) => ({ accepted: true, body: count === 1 ? body : "Waiting behind pictures" }),
+      dispatch: picture.dispatch,
+      idle: () => false,
+    });
+    await watch();
+    await emit("agent_start");
+    const turnId = running();
+    const first = directDispatchEnvelope("steer", slug, { body });
+    const second = directDispatchEnvelope("steer", `${slug}-next`, { messageID: NEXT_MESSAGE_ID });
+    try {
+      agent.push(first, "picture-stop-claim");
+      await settled("the accepted Send's picture load", picture.reading);
+      agent.push(second, "ordered-stop-claim");
+      await until(
+        "both Sends to be accepted before ordered handoff",
+        () =>
+          fixture.entries.filter((entry) => entry.customType === HANDLED_ATTEMPT_ENTRY).length === 2
+      );
+      expect(accepts).toHaveLength(2);
+      expect(inputs).toEqual([]);
+      await interrupt(turnId, "before-handoff-stop");
+      await emit("agent_end", { messages: [{ role: "assistant", stopReason: "aborted" }] });
+      expect(answers("before-handoff-stop")).toEqual([
+        { ...stopped, withdrawn: [DIRECT_MESSAGE_ID, NEXT_MESSAGE_ID] },
+      ]);
+    } finally {
+      picture.release();
+    }
+    await until(
+      "both withdrawn pre-handoff claims to settle",
+      () =>
+        relayAnswers("picture-stop-claim").includes("done") &&
+        relayAnswers("ordered-stop-claim").includes("done")
+    );
+    agent.push(first, "picture-stop-repeat");
+    agent.push(second, "ordered-stop-repeat");
+    await settle();
+    expect(inputs).toEqual([]);
+    expect(fixture.deliveries).toEqual([]);
+    expect(replies).toEqual([]);
+    expect(stopEntries(fixture)).toHaveLength(1);
+    expect(shownPictures(session).has(address)).toBe(false);
+    expect(
+      matchInjectedUserTurn(session, {
+        role: "user",
+        tag: DIRECT_MESSAGE_ID,
+        timestamp: 10,
+      })
+    ).toBeUndefined();
+    expect(
+      await fixture.handlers.get("input")?.({ source: "extension", text: body }, context)
+    ).toBeUndefined();
+    expect(relayAnswers("picture-stop-claim")).toEqual(["received", "done"]);
+    expect(relayAnswers("ordered-stop-claim")).toEqual(["received", "done"]);
+  });
+
+  test("an old host keeps accepted Sends waiting for pictures and ordered handoff after Stop", async () => {
+    const host = createQueuedInputHost();
+    const slug = "old-host-stop-before-handoff";
+    const picture = holdDispatchPicture(slug);
+    const { agent, delivered, emit, fixture, inputs, replies } = await bootStop(slug, {
+      abort: host.abort,
+      sendUserInput: host.sendUserInput,
+      accept: (count) => ({
+        accepted: true,
+        body: count === 1 ? picture.body : "Old host ordered handoff",
+      }),
+      dispatch: picture.dispatch,
+      idle: () => false,
+    });
+    await watch();
+    await emit("agent_start");
+    try {
+      agent.push(directDispatchEnvelope("steer", slug, { body: picture.body }));
+      await settled("the old host's accepted picture Send", picture.reading);
+      agent.push(directDispatchEnvelope("steer", `${slug}-next`, { messageID: NEXT_MESSAGE_ID }));
+      await until(
+        "both old-host Sends to be accepted",
+        () =>
+          fixture.entries.filter((entry) => entry.customType === HANDLED_ATTEMPT_ENTRY).length === 2
+      );
+      await interrupt(running(), "old-host-before-handoff");
+      await emit("agent_end");
+      expect(answers("old-host-before-handoff")).toEqual([stopped]);
+      expect(stopEntries(fixture)).toEqual([]);
+      expect(inputs).toEqual([]);
+    } finally {
+      picture.release();
+    }
+    await settled("both accepted Sends to reach the old host after Stop", delivered(2));
+    expect(host.queued.map((input) => input.tag)).toEqual([DIRECT_MESSAGE_ID, NEXT_MESSAGE_ID]);
+    expect(host.calls).toEqual([{ kind: "abort" }]);
+    expect(replies).toEqual([]);
+  });
+
+  test.each(["withdrawn", "prompt"] as const)(
+    "a sendUserInput answer of %s after withdrawal posts no reply and changes no disposition",
+    async (handled) => {
+      const answer = Promise.withResolvers<UserInputResult>();
+      const host = createQueuedInputHost(() => answer.promise);
+      const picture = holdDispatchPicture(`late-answer-${handled}`);
+      picture.release();
+      const { agent, context, delivered, emit, fixture, inputs, replies } = await bootStop(
+        `late-answer-${handled}`,
+        {
+          ...host,
+          accept: () => ({ accepted: true, body: picture.body }),
+          dispatch: picture.dispatch,
+          idle: () => false,
+        }
+      );
+      await watch();
+      await emit("agent_start");
+      const envelope = directDispatchEnvelope("steer", `late-answer-${handled}`, {
+        body: picture.body,
+      });
+      try {
+        agent.push(envelope, "late-answer-claim");
+        await delivered(1);
+        await interrupt(running(), "late-answer-stop");
+        await emit("agent_end", { messages: [{ role: "assistant", stopReason: "aborted" }] });
+        expect(answers("late-answer-stop")).toEqual([
+          { ...stopped, withdrawn: [DIRECT_MESSAGE_ID] },
+        ]);
+        expect(relayAnswers("late-answer-claim")).toEqual(["received", "done"]);
+        expect(
+          await fixture.handlers.get("input")?.(
+            { source: "extension", text: picture.body },
+            context
+          )
+        ).toBeUndefined();
+        expect(shownPictures(session).has(picture.address)).toBe(false);
+      } finally {
+        answer.resolve({ handled, output: "Output prepared before Stop." });
+      }
+      const recorded = fixture.entries.filter(
+        (entry) => entry.customType === REPLAY_DELIVERED_ENTRY
+      );
+      await settle();
+      await emit("message_end", {
+        message: { role: "user", tag: DIRECT_MESSAGE_ID, content: picture.body, timestamp: 10 },
+      });
+      agent.push(envelope, "late-answer-repeat");
+      await settle();
+      expect(replies).toEqual([]);
+      expect(inputs).toHaveLength(1);
+      expect(fixture.deliveries).toEqual([]);
+      expect(host.queued).toEqual([]);
+      expect(stopEntries(fixture)).toHaveLength(1);
+      expect(
+        fixture.entries.filter((entry) => entry.customType === REPLAY_DELIVERED_ENTRY)
+      ).toEqual(recorded);
+      expect(
+        matchInjectedUserTurn(session, {
+          role: "user",
+          tag: DIRECT_MESSAGE_ID,
+          timestamp: 11,
+        })
+      ).toBeUndefined();
+      expect(relayAnswers("late-answer-repeat")).toEqual(["received", "done"]);
+      expect(
+        await fixture.handlers.get("input")?.({ source: "extension", text: picture.body }, context)
+      ).toBeUndefined();
+      expect(shownPictures(session).has(picture.address)).toBe(false);
+    }
+  );
+
+  test("a written Send is not offered for withdrawal, and taken input is not named in the answer", async () => {
+    const host = createQueuedInputHost();
+    const { agent, delivered, emit, fixture } = await bootStop("written-and-taken", {
+      ...host,
+      accept: () => ({ accepted: true }),
+      idle: () => false,
+    });
+    await watch();
+    await emit("agent_start");
+    const ids = [DIRECT_MESSAGE_ID, NEXT_MESSAGE_ID, queuedMessageID(3)];
+    for (const [index, messageID] of ids.entries()) {
+      agent.push(directDispatchEnvelope("steer", `written-and-taken-${index}`, { messageID }));
+    }
+    await delivered(3);
+    await emit("message_end", {
+      message: {
+        role: "user",
+        tag: DIRECT_MESSAGE_ID,
+        content: DIRECT_MESSAGE_BODY,
+        timestamp: 10,
+      },
+    });
+    host.write(DIRECT_MESSAGE_ID);
+    host.take(NEXT_MESSAGE_ID);
+    await interrupt(running(), "written-and-taken-stop");
+    await emit("agent_end");
+    expect(host.calls[0]).toEqual({
+      kind: "withdraw",
+      tags: [NEXT_MESSAGE_ID, ids[2]],
+      options: { forInterrupt: true },
+      sessionID: session,
+    });
+    expect(answers("written-and-taken-stop")).toEqual([{ ...stopped, withdrawn: [ids[2]] }]);
+    expect(stopEntries(fixture)).toEqual([
+      expect.objectContaining({
+        data: { turnId: expect.any(String), messageIds: [ids[2]], at: expect.any(Number) },
+      }),
+    ]);
+  });
+
+  test("a stop naming an ended turn withdraws nothing from the current turn", async () => {
+    const host = createQueuedInputHost();
+    const { agent, delivered, emit, fixture } = await bootStop("stale-with-queue", {
+      ...host,
+      idle: () => false,
+    });
+    await watch();
+    await emit("agent_start");
+    const old = running();
+    await emit("agent_end");
+    await emit("agent_start");
+    const live = running();
+    agent.push(directDispatchEnvelope("steer", "stale-stop-queued"));
+    await delivered(1);
+    await interrupt(old, "stale-with-queue");
+    expect(answers("stale-with-queue")).toEqual([nothingToStop]);
+    expect(running()).toBe(live);
+    expect(host.calls).toEqual([]);
+    expect(host.queued.map((input) => input.tag)).toEqual([DIRECT_MESSAGE_ID]);
+    expect(stopEntries(fixture)).toEqual([]);
+  });
+
+  test("a Stop withdraws no Send from another session", async () => {
+    const host = createQueuedInputHost();
+    const first = await bootStop("first-session-queue", { ...host, idle: () => false });
+    await watch();
+    await first.emit("agent_start");
+    const turnId = running();
+    first.agent.push(directDispatchEnvelope("steer", "first-session-queued"));
+    await first.delivered(1);
+
+    const otherID = "ses_other_stop_queue";
+    const otherHost = createQueuedInputHost();
+    const other = await bootStop("other-session-queue", {
+      ...otherHost,
+      sessionID: otherID,
+      idle: () => false,
+    });
+    other.agent.push(
+      directDispatchEnvelope("steer", "other-session-queued", {
+        messageID: NEXT_MESSAGE_ID,
+        sessionID: otherID,
+      })
+    );
+    await other.delivered(1);
+    await interrupt(turnId, "first-session-stop");
+    await first.emit("agent_end");
+    expect(answers("first-session-stop")).toEqual([{ ...stopped, withdrawn: [DIRECT_MESSAGE_ID] }]);
+    expect(host.queued).toEqual([]);
+    expect(otherHost.calls).toEqual([]);
+    expect(otherHost.queued.map((input) => input.tag)).toEqual([NEXT_MESSAGE_ID]);
+    expect(stopEntries(other.fixture)).toEqual([]);
+    expect(
+      matchInjectedUserTurn(otherID, {
+        role: "user",
+        tag: NEXT_MESSAGE_ID,
+        timestamp: 10,
+      })
+    ).toBe(NEXT_MESSAGE_ID);
+  });
+
+  test("the 101st eligible Send is refused before accept while 100 slots include host promises, pictures and ordered handoffs; Stop frees them all", async () => {
+    const hostAnswer = Promise.withResolvers<UserInputResult>();
+    const host = createQueuedInputHost(() => hostAnswer.promise);
+    const slug = "stop-queue-bound";
+    const picture = holdDispatchPicture(slug);
+    const ids = Array.from({ length: 100 }, (_, index) => queuedMessageID(100 - index));
+    const { accepts, agent, delivered, emit, fixture, inputs, replies } = await bootStop(slug, {
+      ...host,
+      accept: (count) => ({
+        accepted: true,
+        body: count === 51 ? picture.body : `Queued Send ${count}`,
+      }),
+      dispatch: picture.dispatch,
+      idle: () => false,
+    });
+    await watch();
+    await emit("agent_start");
+    const turnId = running();
+    try {
+      for (const [index, messageID] of ids.slice(0, 50).entries()) {
+        agent.push(directDispatchEnvelope("steer", `${slug}-${index}`, { messageID }));
+      }
+      await settled("50 host calls whose answers are still pending", delivered(50));
+      agent.push(directDispatchEnvelope("steer", `${slug}-50`, { messageID: ids[50] }));
+      await settled("the 51st accepted Send's picture load", picture.reading);
+      for (const [index, messageID] of ids.slice(51).entries()) {
+        agent.push(directDispatchEnvelope("steer", `${slug}-${index + 51}`, { messageID }));
+      }
+      await until(
+        "all 100 accepted Sends, including ordered handoffs",
+        () =>
+          fixture.entries.filter((entry) => entry.customType === HANDLED_ATTEMPT_ENTRY).length ===
+          100
+      );
+      expect(inputs).toHaveLength(50);
+      const refused = queuedMessageID(101);
+      agent.push(directDispatchEnvelope("steer", `${slug}-refused`, { messageID: refused }));
+      // An erroneous accept is a completed disposition too: fail here, not on a missing reply.
+      await until(
+        "the 101st Send to be refused or incorrectly accepted",
+        () => replies.length !== 0 || accepts.length > 100
+      );
+      expect(accepts).toHaveLength(100);
+      const { error } = z.object({ error: z.string() }).parse(replies[0]?.body);
+      expect(replies).toEqual([
+        {
+          path: `/api/v1/messages/${refused}/reply`,
+          body: {
+            actor: { id: session, kind: "session" },
+            attempt: 1,
+            error,
+          },
+        },
+      ]);
+      expect(error).toMatch(/100/);
+      expect(error).toMatch(/(?:resend|send\b.*\bagain)/i);
+      expect(error).toMatch(/later|after|once/i);
+      expect(
+        fixture.entries.filter((entry) => entry.customType === HANDLED_ATTEMPT_ENTRY)
+      ).toHaveLength(100);
+      expect(inputs).toHaveLength(50);
+
+      await interrupt(turnId, "bound-stop");
+      await emit("agent_end", { messages: [{ role: "assistant", stopReason: "aborted" }] });
+      expect(answers("bound-stop")).toEqual([{ ...stopped, withdrawn: ids }]);
+      const withdrawn = answers("bound-stop").flatMap((answer) =>
+        answer.outcome === "stopped" ? answer.withdrawn : []
+      );
+      expect(new Set(withdrawn).size).toBe(100);
+      expect(stopEntries(fixture)).toEqual([
+        {
+          type: "custom",
+          customType: "envoy-stop-withdrawn",
+          data: { turnId, messageIds: ids, at: expect.any(Number) },
+        },
+      ]);
+      expect(host.queued).toEqual([]);
+      const resend = queuedMessageID(102);
+      agent.push(directDispatchEnvelope("steer", `${slug}-resend`, { messageID: resend }));
+      await until(
+        "a new Send to be accepted after Stop frees the slots",
+        () => accepts.length === 101
+      );
+      picture.release();
+      await settled("only the new Send to pass the withdrawn ordered handoffs", delivered(51));
+      expect(inputs.map((input) => input.options)).toEqual([
+        ...ids.slice(0, 50).map((tag) => ({ tag })),
+        { tag: resend },
+      ]);
+      expect(replies).toHaveLength(1);
+      expect(shownPictures(session).has(picture.address)).toBe(false);
+    } finally {
+      picture.release();
+      hostAnswer.resolve({ handled: "withdrawn" });
+      await settle();
+    }
+  });
+
+  test("a host without withdrawQueued accepts 101 Sends with unanswered host calls and reserves no Stop slots", async () => {
+    const answer = Promise.withResolvers<UserInputResult>();
+    const host = createQueuedInputHost(() => answer.promise);
+    const { accepts, agent, delivered, emit, fixture, inputs, replies } = await bootStop(
+      "old-host-no-queue-bound",
+      {
+        abort: host.abort,
+        sendUserInput: host.sendUserInput,
+        accept: () => ({ accepted: true }),
+        idle: () => false,
+      }
+    );
+    await watch();
+    await emit("agent_start");
+    const ids = Array.from({ length: 101 }, (_, index) => queuedMessageID(index + 1));
+    try {
+      for (const [index, messageID] of ids.entries()) {
+        agent.push(directDispatchEnvelope("steer", `old-host-no-bound-${index}`, { messageID }));
+      }
+      await settled("all 101 Sends to reach the old host", delivered(101));
+      expect(accepts).toHaveLength(101);
+      expect(inputs).toHaveLength(101);
+      expect(replies).toEqual([]);
+      await interrupt(running(), "old-host-no-bound-stop");
+      await emit("agent_end");
+      expect(answers("old-host-no-bound-stop")).toEqual([stopped]);
+      expect(host.queued.map((input) => input.tag)).toEqual(ids);
+      expect(host.calls).toEqual([{ kind: "abort" }]);
+      expect(stopEntries(fixture)).toEqual([]);
+    } finally {
+      answer.resolve({ handled: "prompt" });
+      await settle();
+    }
+  });
+
+  const makeStopCommandDirectory = temporaryDirectories("envoy-stop-command-");
+
+  test("shell commands and cards use no withdrawal reservation when 100 model inputs are queued", async () => {
+    const answer = Promise.withResolvers<UserInputResult>();
+    const host = createQueuedInputHost(() => answer.promise);
+    const cwd = makeStopCommandDirectory();
+    const shell = "!printf 'The shell ran outside the model queue.'";
+    const shellID = queuedMessageID(101);
+    const { accepts, agent, delivered, emit, fixture, inputs, replied, replies } = await bootStop(
+      "non-model-input-at-bound",
+      {
+        ...host,
+        cwd,
+        accept: (count) => ({ accepted: true, ...(count === 101 && { body: shell }) }),
+        dispatch: (url) =>
+          url.pathname === `/api/v1/messages/${shellID}`
+            ? Response.json({ message: { id: shellID, body: shell }, replies: [] })
+            : undefined,
+        idle: () => false,
+      }
+    );
+    await watch();
+    await emit("agent_start");
+    const turnId = running();
+    const ids = Array.from({ length: 100 }, (_, index) => queuedMessageID(index + 1));
+    try {
+      for (const [index, messageID] of ids.entries()) {
+        agent.push(directDispatchEnvelope("steer", `non-model-bound-${index}`, { messageID }));
+      }
+      await settled("100 queued model inputs", delivered(100));
+      agent.push(targetedCommentEnvelope("aside", "card-at-withdrawal-bound"));
+      await settled("a card that uses no withdrawal slot", delivered(101));
+      expect(fixture.deliveries).toHaveLength(1);
+      const card = structuredClone(fixture.deliveries[0]);
+      agent.push(
+        directDispatchEnvelope("steer", "shell-at-withdrawal-bound", {
+          body: shell,
+          messageID: shellID,
+        })
+      );
+      await settled("the shell command's reply at the model-input bound", replied(1));
+      expect(accepts).toHaveLength(101);
+      expect(inputs).toHaveLength(100);
+      expect(replies).toEqual([
+        {
+          path: `/api/v1/messages/${shellID}/reply`,
+          body: {
+            actor: { id: session, kind: "session" },
+            attempt: 1,
+            body: expect.stringContaining("The shell ran outside the model queue."),
+          },
+        },
+      ]);
+      const beforeStop = structuredClone(fixture.deliveries);
+      expect(beforeStop).toHaveLength(2);
+      expect(beforeStop[0]).toEqual(card);
+      expect(beforeStop[1]?.content).toContain("The shell ran outside the model queue.");
+      expect(beforeStop[1]?.details).toEqual({
+        ...LOCAL_ENVOY_NOTICE,
+        dispatchMessageId: shellID,
+      });
+      expect(beforeStop[1]?.options).toEqual({ deliverAs: "nextTurn", triggerTurn: false });
+      await interrupt(turnId, "non-model-bound-stop");
+      await emit("agent_end");
+      expect(answers("non-model-bound-stop")).toEqual([{ ...stopped, withdrawn: ids }]);
+      expect(fixture.deliveries).toEqual(beforeStop);
+      expect(stopEntries(fixture)).toEqual([
+        {
+          type: "custom",
+          customType: "envoy-stop-withdrawn",
+          data: { turnId, messageIds: ids, at: expect.any(Number) },
+        },
+      ]);
+    } finally {
+      answer.resolve({ handled: "withdrawn" });
+      await settle();
+    }
+  });
+
+  test.each(["steer", "aside"] as const)(
+    "a shell-looking %s whose stored body is model input is refused before acceptance at the 100-input bound",
+    async (mode) => {
+      const host = createQueuedInputHost();
+      const refused = queuedMessageID(101);
+      const storedBody = "This stored message is model input, not a shell command.";
+      const { accepts, agent, delivered, emit, fixture, inputs, posts, replied, replies } =
+        await bootStop(`false-shell-at-bound-${mode}`, {
+          ...host,
+          accept: () => ({ accepted: true, body: storedBody }),
+          dispatch: (url) =>
+            url.pathname === `/api/v1/messages/${refused}`
+              ? Response.json({ message: { id: refused, body: storedBody }, replies: [] })
+              : undefined,
+          idle: () => false,
+        });
+      await watch();
+      await emit("agent_start");
+      const ids = Array.from({ length: 100 }, (_, index) => queuedMessageID(index + 1));
+      for (const [index, messageID] of ids.entries()) {
+        agent.push(directDispatchEnvelope("steer", `false-shell-bound-${index}`, { messageID }));
+      }
+      await settled("100 model inputs before the shell-looking frame", delivered(100));
+      agent.push(
+        directDispatchEnvelope(mode, `false-shell-at-bound-${mode}`, {
+          body: "!printf 'Only the untrusted frame looks like a shell.'",
+          messageID: refused,
+        })
+      );
+      await until(
+        "the shell-looking model input to be refused or incorrectly accepted",
+        () => replies.length !== 0 || accepts.length > 100
+      );
+      expect(accepts).toHaveLength(100);
+      expect(inputs).toHaveLength(100);
+      expect(fixture.deliveries).toEqual([]);
+      expect(
+        fixture.entries.filter((entry) => entry.customType === HANDLED_ATTEMPT_ENTRY)
+      ).toHaveLength(100);
+      await settled("the pre-accept refusal of the shell-looking model input", replied(1));
+      expect(posts).toEqual([
+        `GET /api/v1/messages/${refused}`,
+        `POST /api/v1/messages/${refused}/reply`,
+      ]);
+      expect(replies).toEqual([
+        {
+          path: `/api/v1/messages/${refused}/reply`,
+          body: {
+            actor: { id: session, kind: "session" },
+            attempt: 1,
+            error: expect.stringMatching(/100.*resend later/i),
+          },
+        },
+      ]);
+      expect(host.queued.map((input) => input.tag)).toEqual(ids);
+      await interrupt(running(), `false-shell-bound-stop-${mode}`);
+      await emit("agent_end");
+      expect(answers(`false-shell-bound-stop-${mode}`)).toEqual([{ ...stopped, withdrawn: ids }]);
+    }
+  );
+
+  test("skills and prompt-producing slash inputs consume withdrawal slots and are named by Stop", async () => {
+    const body = (index: number) =>
+      index % 2 === 0 ? "/skill:review inspect this input" : "/review-template inspect this input";
+    const host = createQueuedInputHost(async (text) => ({
+      handled: text.startsWith("/skill:") ? "skill" : "prompt",
+    }));
+    const { accepts, agent, delivered, emit, fixture, inputs, replies } = await bootStop(
+      "slash-model-input-bound",
+      {
+        ...host,
+        accept: (count) => ({ accepted: true, body: body(count - 1) }),
+        idle: () => false,
+      }
+    );
+    await watch();
+    await emit("agent_start");
+    const turnId = running();
+    const ids = Array.from({ length: 100 }, (_, index) => queuedMessageID(index + 1));
+    for (const [index, messageID] of ids.entries()) {
+      agent.push(
+        directDispatchEnvelope("steer", `slash-model-bound-${index}`, {
+          body: body(index),
+          messageID,
+        })
+      );
+    }
+    await settled("100 queued skill or prompt-producing slash inputs", delivered(100));
+    await settle();
+    expect(inputs.map((input) => input.text)).toEqual(ids.map((_, index) => body(index)));
+
+    const refused = [queuedMessageID(101), queuedMessageID(102)];
+    for (const [index, messageID] of refused.entries()) {
+      agent.push(
+        directDispatchEnvelope("steer", `slash-model-bound-refused-${index}`, {
+          body: body(index),
+          messageID,
+        })
+      );
+    }
+    await until(
+      "both slash inputs at the bound to be refused or incorrectly accepted",
+      () => replies.length === 2 || accepts.length > 100
+    );
+    expect(accepts).toHaveLength(100);
+    expect(inputs).toHaveLength(100);
+    expect(replies).toEqual(
+      refused.map((messageID) => ({
+        path: `/api/v1/messages/${messageID}/reply`,
+        body: {
+          actor: { id: session, kind: "session" },
+          attempt: 1,
+          error: expect.stringMatching(/100.*resend later/i),
+        },
+      }))
+    );
+
+    await interrupt(turnId, "slash-model-bound-stop");
+    await emit("agent_end");
+    expect(answers("slash-model-bound-stop")).toEqual([{ ...stopped, withdrawn: ids }]);
+    expect(host.queued).toEqual([]);
+    expect(stopEntries(fixture)).toEqual([
+      expect.objectContaining({
+        data: { turnId, messageIds: ids, at: expect.any(Number) },
+      }),
+    ]);
+  });
+
+  test("a supported Stop with only taken input names no withdrawal and appends no private entry", async () => {
+    const host = createQueuedInputHost();
+    const { agent, delivered, emit, fixture } = await bootStop("nothing-withdrawable", {
+      ...host,
+      idle: () => false,
+    });
+    await watch();
+    await emit("agent_start");
+    agent.push(directDispatchEnvelope("steer", "already-taken-at-stop"), "taken-stop-claim");
+    await delivered(1);
+    host.take(DIRECT_MESSAGE_ID);
+    await interrupt(running(), "taken-stop");
+    await emit("agent_end");
+    expect(answers("taken-stop")).toEqual([stopped]);
+    expect(stopEntries(fixture)).toEqual([]);
+    expect(relayAnswers("taken-stop-claim")).toEqual(["received"]);
+    expect(host.calls.map((call) => call.kind)).toEqual(["withdraw", "abort", "after-withdraw"]);
+  });
 
   test("session start reports idle, and agent_start creates one id for the run and its continuation", async () => {
     const { emit } = await bootStop("start", { abort: () => undefined });
@@ -850,15 +1655,26 @@ describe("the live view's stop", () => {
   test("a control queued for the old session cannot abort during a session switch", async () => {
     let host = session;
     const abort = mock(() => undefined);
-    const { emit } = await bootStop("stale-subject", { abort, hostSessionID: () => host });
+    const queue = createQueuedInputHost();
+    const { agent, delivered, emit, fixture } = await bootStop("stale-subject", {
+      abort,
+      sendUserInput: queue.sendUserInput,
+      withdrawQueued: queue.withdrawQueued,
+      hostSessionID: () => host,
+    });
     await watch();
     await emit("agent_start");
     const old = running();
+    agent.push(directDispatchEnvelope("steer", "old-session-stop-queued"));
+    await delivered(1);
     control().push(JSON.stringify({ type: "interrupt", turnId: old, v: protocol }), "old-subject");
     host = "ses_other";
     await settle();
     expect(answers("old-subject")).toEqual([]);
     expect(abort).not.toHaveBeenCalled();
+    expect(queue.calls).toEqual([]);
+    expect(queue.queued.map((input) => input.tag)).toEqual([DIRECT_MESSAGE_ID]);
+    expect(stopEntries(fixture)).toEqual([]);
     await emit("session_switch", { reason: "resume" });
     await watch(host);
     await emit("agent_start");

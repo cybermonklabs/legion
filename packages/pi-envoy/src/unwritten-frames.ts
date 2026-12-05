@@ -60,7 +60,7 @@ interface UnwrittenTurn extends Unwritten {
    * `pi.sendUserMessage` turn's at the send, a typed input's once `pi.sendUserInput` answers that
    * it submitted a message; undefined until then.
    */
-  readonly handedAt: number | undefined;
+  handedAt: number | undefined;
 }
 
 /** A person's turn as `UnwrittenFrames.awaitTurn` takes it. */
@@ -160,11 +160,11 @@ export function unwrittenCardKeys(identity: {
  * host and not yet written (`Unwritten`), and the inert cards held until the host is settled,
  * each under the claim of its frame. This owns each claim from the hand-off on: the claim
  * settles, and the replay ledger records the frame, once the host writes it (`written`,
- * `turnHandled`, `textTurnsEnded`), or at once for a frame nothing waits on (`sendCard`,
- * `awaitTurn`); it is released, recording nothing, when the card was for a session the host does
- * not have open, or the host refused the card, or an inert card held had nothing to wait under
- * (`sendCard`), or the host dropped the frame unwritten (a session change,
- * `releaseOtherSessions`; a person's turn an interrupt withdrew,
+ * `turnHandled`, `textTurnsEnded`) or Stop explicitly withdraws it (`turnWithdrawn`), or at once
+ * for a frame nothing waits on (`sendCard`, `awaitTurn`). It is released, recording nothing,
+ * when the card was for a session the host does not have open, or the host refused the card, or
+ * an inert card held had nothing to wait under (`sendCard`), or the host dropped the frame
+ * unwritten (a session change, `releaseOtherSessions`; a person's turn Escape withdrew,
  * `handBackWithdrawn`), so the frame is answered no `done` and the stream keeps its copy.
  *
  * It also holds the replay notices (`sendNotice`) sent while the host is not settled, in order,
@@ -332,11 +332,19 @@ export class UnwrittenFrames {
     });
   }
 
-  /** The host answered that typed input `messageID` submitted a message: it is in the host's
-   *  queue from now on, unless its message was written already. */
+  /** The typed turns still waiting for this session, in handoff order, answered or not. */
+  typedTurns(sessionID: string): string[] {
+    const turns: string[] = [];
+    for (const [messageID, turn] of this.#turns) {
+      if (turn.via === "typed" && turn.sessionID === sessionID) turns.push(messageID);
+    }
+    return turns;
+  }
+
+  /** The host answered that typed input submitted a message. */
   turnSubmitted(messageID: string): void {
-    const waiting = this.#turns.get(messageID);
-    if (waiting !== undefined) this.#turns.set(messageID, { ...waiting, handedAt: this.#moments });
+    const turn = this.#turns.get(messageID);
+    if (turn !== undefined) turn.handedAt = this.#moments;
   }
 
   /** A person's turn the host wrote, or answered that it submitted no message for: done waiting. */
@@ -344,6 +352,16 @@ export class UnwrittenFrames {
     const turn = this.#turns.get(messageID);
     if (turn === undefined) return;
     this.#turns.delete(messageID);
+    await this.#recordWritten(turn);
+  }
+
+  /** Stop withdrew this input, not Escape: record and settle it so no replay runs or shows it.
+   *  Removal and bookkeeping finish synchronously, before an abort can emit `agent_end`. */
+  async turnWithdrawn(messageID: string): Promise<void> {
+    const turn = this.#turns.get(messageID);
+    if (turn === undefined) return;
+    this.#turns.delete(messageID);
+    this.#host.turnWithdrawn(turn.sessionID, messageID);
     await this.#recordWritten(turn);
   }
 
@@ -415,6 +433,9 @@ export class UnwrittenFrames {
    * shown, since the host keeps no mark that would tell a withdrawn one from a written one: the
    * stream's copy of such a turn is never shown again, and only the person who interrupted got
    * it back.
+   *
+   * Stop in Dispatch instead withdraws named inputs explicitly with `turnWithdrawn`, before
+   * aborting. Their frames are recorded and their claims settled, never released for replay.
    */
   handBackWithdrawn(): void {
     const since = this.#moments;
@@ -456,12 +477,15 @@ export class UnwrittenFrames {
    * once the host is back on that session holds it again (`requeueNotices`).
    */
   releaseOtherSessions(sessionID: string): void {
-    for (const waiting of [this.#cards, this.#turns]) {
-      for (const [key, frame] of waiting) {
-        if (frame.sessionID === sessionID) continue;
-        waiting.delete(key);
-        frame.claim?.release();
-      }
+    for (const [key, frame] of this.#cards) {
+      if (frame.sessionID === sessionID) continue;
+      this.#cards.delete(key);
+      frame.claim?.release();
+    }
+    for (const [messageID, turn] of this.#turns) {
+      if (turn.sessionID === sessionID) continue;
+      this.#turns.delete(messageID);
+      turn.claim?.release();
     }
     this.#notices = this.#notices.filter((notice) => notice.sessionID === sessionID);
   }
