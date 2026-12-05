@@ -497,6 +497,18 @@ func TestBoundMode(t *testing.T) {
 			if c := got.WarmTarget.Git["pack-objects"]; c.Calls != 1 {
 				t.Errorf("warm_target.git[pack-objects] = %+v, want the placed pass's one roll-up", c)
 			}
+			// A phase's one batch reaches one replica, whose first request of the phase moves its
+			// base: from none to the warm base, from the warm base to the target base, and from none
+			// to the target base in the cold workers.
+			for label, s := range map[string]boundPhaseStats{
+				"warm_setup":  got.WarmSetup.boundPhaseStats,
+				"warm_target": got.WarmTarget.boundPhaseStats,
+				"cold_target": got.ColdTarget.boundPhaseStats,
+			} {
+				if len(s.BaseMoves) != 1 || s.BaseMoves[0].Failed || s.BaseMoves[0].HeldSeconds < 0 || s.BaseMoveHeldSecondsMax != s.BaseMoves[0].HeldSeconds {
+					t.Errorf("%s.base_moves = %+v (held max %v), want the one move of its first request", label, s.BaseMoves, s.BaseMoveHeldSecondsMax)
+				}
+			}
 		})
 	}
 
@@ -543,6 +555,9 @@ func TestBoundMode(t *testing.T) {
 		}
 		if n := len(got.WarmTarget.Maintenance); n != 0 {
 			t.Errorf("warm_target.maintenance holds %d passes, want 0: a single base has no warm setup to make the repository first", n)
+		}
+		if n := len(got.WarmTarget.BaseMoves); n != 1 {
+			t.Errorf("warm_target.base_moves holds %d moves, want 1: the first request moves the base from none", n)
 		}
 	})
 

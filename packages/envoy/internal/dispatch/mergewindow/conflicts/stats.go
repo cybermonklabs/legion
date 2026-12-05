@@ -9,7 +9,8 @@ import (
 	"time"
 )
 
-// maxKeptPasses is how many finished maintenance passes a repository keeps for Stats, the latest.
+// maxKeptPasses is how many finished maintenance passes, and how many base moves, a repository
+// keeps for Stats: the latest.
 const maxKeptPasses = 256
 
 // GitCommandStats is how often a repository ran one git subcommand and the wall time it took.
@@ -27,15 +28,25 @@ type MaintenancePass struct {
 	Error        string    `json:"error,omitempty"`
 }
 
+// BaseMove is one move of a repository's base (enterBase): when it started and how long it held
+// the asks while it cleared the old base's kept results and moved their loose objects aside.
+type BaseMove struct {
+	Started     time.Time `json:"started"`
+	HeldSeconds float64   `json:"held_seconds"`
+	Error       string    `json:"error,omitempty"`
+}
+
 // RepositoryStats is what one repository of a handler did since the handler made it.
 type RepositoryStats struct {
 	Git         map[string]GitCommandStats `json:"git"`
 	Maintenance []MaintenancePass          `json:"maintenance"`
+	BaseMoves   []BaseMove                 `json:"base_moves"`
 }
 
 // Stats copies repo's stats from h, a handler NewHandler or NewUnchangedHandler made; false when
-// h holds no such repository. A pass is in Maintenance once it has finished, and Maintenance holds
-// at most maxKeptPasses (256) passes, the latest, oldest first.
+// h holds no such repository. A pass is in Maintenance once it has finished, and a base move in
+// BaseMoves once it has released the store. Each holds at most maxKeptPasses (256), the latest,
+// oldest first.
 func Stats(h http.Handler, repo string) (RepositoryStats, bool) {
 	r, err := heldRepository(h, repo)
 	if err != nil {
@@ -43,7 +54,11 @@ func Stats(h http.Handler, repo string) (RepositoryStats, bool) {
 	}
 	r.statsMu.Lock()
 	defer r.statsMu.Unlock()
-	return RepositoryStats{Git: maps.Clone(r.gitStats), Maintenance: append([]MaintenancePass{}, r.passes...)}, true
+	return RepositoryStats{
+		Git:         maps.Clone(r.gitStats),
+		Maintenance: append([]MaintenancePass{}, r.passes...),
+		BaseMoves:   append([]BaseMove{}, r.baseMoves...),
+	}, true
 }
 
 // MaintainAfter makes repo's next maintenance pass start after units more units of work (the
@@ -111,12 +126,24 @@ func (r *repository) recordGit(subcommand string, took time.Duration) {
 func (r *repository) recordPass(pass MaintenancePass) {
 	r.statsMu.Lock()
 	defer r.statsMu.Unlock()
-	if len(r.passes) == maxKeptPasses {
-		copy(r.passes, r.passes[1:])
-		r.passes[len(r.passes)-1] = pass
-		return
+	r.passes = keepLatest(r.passes, pass)
+}
+
+// recordBaseMove keeps a base move, dropping the oldest beyond maxKeptPasses.
+func (r *repository) recordBaseMove(move BaseMove) {
+	r.statsMu.Lock()
+	defer r.statsMu.Unlock()
+	r.baseMoves = keepLatest(r.baseMoves, move)
+}
+
+// keepLatest appends item to kept, dropping the oldest once kept holds maxKeptPasses.
+func keepLatest[T any](kept []T, item T) []T {
+	if len(kept) == maxKeptPasses {
+		copy(kept, kept[1:])
+		kept[len(kept)-1] = item
+		return kept
 	}
-	r.passes = append(r.passes, pass)
+	return append(kept, item)
 }
 
 // gitSubcommand answers the subcommand git's args name: their first element that is no option.

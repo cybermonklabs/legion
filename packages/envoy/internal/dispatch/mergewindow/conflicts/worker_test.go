@@ -188,9 +188,12 @@ func TestWorkerCachesImmutableAnswersAndKeepsQuestionOrder(t *testing.T) {
 }
 
 // TestWorkerMaintenanceKeepsWhatItFetched runs the worker with maintenance off, then on, then with
-// the origin gone: the pass deletes every loose object the comparisons wrote and leaves only
-// promisor packs, and a worker with an empty cache still answers every question from what the
-// pass kept.
+// the origin gone, each time with a new handler, whose first request moves the base and so moves
+// aside the loose objects the comparisons before it wrote. The passes delete what that base move
+// and a stopped pass left in the trash, delete none of the loose objects the comparisons wrote
+// since, and leave only promisor packs; and a worker with an empty cache, whose first request
+// moves those loose objects aside too, still answers every question from the packs the passes
+// kept.
 //
 // Not parallel: it sets the package variable maintainEvery (conflicts.SetMaintainEvery).
 func TestWorkerMaintenanceKeepsWhatItFetched(t *testing.T) {
@@ -203,10 +206,11 @@ func TestWorkerMaintenanceKeepsWhatItFetched(t *testing.T) {
 		{Head: o.SHA("m_moved"), Protected: o.SHA("p12")},
 		{Head: o.SHA("m_samename"), Protected: o.SHA("p17")},
 	}}
-	// ask asks req of a new handler. With lastPass, it then lets every pass end and starts one
-	// more after all of req's comparisons: passes run beside the comparisons, and one that falls
-	// due while another runs starts none, so a comparison may write loose objects after the last
-	// pass req started. A forward-merge answer counts as work and writes no object.
+	// ask asks req of a new handler, whose first request moves the base. With lastPass, it then
+	// lets every pass end, notes the loose objects in kept, and starts one more pass after all of
+	// req's comparisons: passes run beside the comparisons, and one that falls due while another
+	// runs starts none. A forward-merge answer counts as work and writes no object.
+	var kept []string
 	ask := func(lastPass bool) []conflicts.Answer {
 		t.Helper()
 		h := conflicts.NewHandler(gitDir, o.URL(), 1)
@@ -223,8 +227,12 @@ func TestWorkerMaintenanceKeepsWhatItFetched(t *testing.T) {
 				t.Fatalf("a question has no answer: %+v", a)
 			}
 		}
+		if st, _ := conflicts.Stats(h, "o/r"); len(st.BaseMoves) != 1 || st.BaseMoves[0].Error != "" {
+			t.Fatalf("base moves %+v, want the first request's one with no error", st.BaseMoves)
+		}
 		if lastPass {
 			conflicts.WaitMaintenance(h)
+			kept = looseObjects(t, objects)
 			f, err := client.ForwardMerges(t.Context(), conflicts.ForwardMergeRequest{Repo: "o/r", Base: req.Base, Pairs: []conflicts.ForwardMergePair{{From: req.Base, To: req.Base}}})
 			if err != nil {
 				t.Fatal(err)
@@ -242,9 +250,9 @@ func TestWorkerMaintenanceKeepsWhatItFetched(t *testing.T) {
 	conflicts.SetMaintainEvery(t, 1<<62)
 	want := ask(false)
 	if n := count(t, objects, "[0-9a-f][0-9a-f]/*"); n == 0 {
-		t.Fatal("the comparisons wrote no loose object, so this test cannot see a pass delete them")
+		t.Fatal("the comparisons wrote no loose object, so this test cannot see a base move take them")
 	}
-	// What a pass that stopped between moving loose objects aside and deleting them leaves.
+	// What a pass that stopped before deleting its trash leaves.
 	trashes := filepath.Join(gitDir, "o", "r", "maintenance-trash")
 	leftover := filepath.Join(trashes, "loose-objects-left", "ab")
 	if err := os.MkdirAll(leftover, 0o700); err != nil {
@@ -257,8 +265,11 @@ func TestWorkerMaintenanceKeepsWhatItFetched(t *testing.T) {
 	if got := ask(true); !answersEqual(got, want) {
 		t.Fatalf("answers with maintenance on: %+v, want %+v", got, want)
 	}
-	if n := count(t, objects, "[0-9a-f][0-9a-f]/*"); n != 0 {
-		t.Fatalf("%d loose objects after a maintenance pass, want 0", n)
+	if len(kept) == 0 {
+		t.Fatal("the comparisons with maintenance on left no loose object, so this test cannot see the last pass keep them")
+	}
+	if got := looseObjects(t, objects); !slices.Equal(got, kept) {
+		t.Fatalf("%d loose objects after the last pass, want the %d before it: a pass deletes none", len(got), len(kept))
 	}
 	if packs, promisors := count(t, objects, "pack/*.pack"), count(t, objects, "pack/*.promisor"); packs == 0 || promisors != packs {
 		t.Fatalf("%d packs and %d promisor marks after a maintenance pass, want only promisor packs", packs, promisors)
@@ -267,7 +278,7 @@ func TestWorkerMaintenanceKeepsWhatItFetched(t *testing.T) {
 		t.Fatalf("the trash an earlier pass left after the next pass: %v, want it gone", err)
 	}
 	if n := count(t, trashes, "*"); n != 0 {
-		t.Fatalf("%d trash directories after the passes ended, want 0", n)
+		t.Fatalf("%d trash directories after the passes ended, want 0: they delete the base move's", n)
 	}
 	conflicts.SetMaintainEvery(t, 1<<62)
 	o.MoveAway(t)
@@ -634,7 +645,7 @@ func TestAPassInItsRepackHoldsNoQuestionOff(t *testing.T) {
 		}
 	}
 
-	// Loose objects and kept landings for the pass to drop.
+	// Loose objects and kept landings, which the pass keeps.
 	askBoth(conflicts.Question{Head: o.SHA("m_conflict"), Protected: o.SHA("p11")}, conflicts.Question{Head: o.SHA("m_moved"), Protected: o.SHA("p12")})
 	if err := conflicts.MaintainAfter(changed, "o/r", 1); err != nil {
 		t.Fatal(err)
@@ -872,8 +883,9 @@ func TestMaintenanceRepackKeepsEmptyObjectDirsWhileComparisonsRun(t *testing.T) 
 // TestMaintenanceReplacesOldPacksAndKeepsConcurrentFetchPacks checks that a maintenance pass on a
 // clone with several fetched packs writes one new promisor pack, removes every pack it rolled up
 // of those listed before its roll-up and keeps the others' files, preserves a pack added by a
-// fetch while the pass was paused before its roll-up, and still answers every question from the
-// maintained clone alone (origin moved away) identically to NewUnchangedHandler.
+// fetch while the pass was paused before its roll-up, deletes no loose object, and still answers
+// every question from the maintained clone alone (origin moved away), whose first request moves
+// the loose objects aside, identically to NewUnchangedHandler.
 //
 // Not parallel: it sets the package variables maintainEvery and repackPause.
 func TestMaintenanceReplacesOldPacksAndKeepsConcurrentFetchPacks(t *testing.T) {
@@ -947,6 +959,10 @@ func TestMaintenanceReplacesOldPacksAndKeepsConcurrentFetchPacks(t *testing.T) {
 	if len(added) == 0 {
 		t.Fatal("fetch while paused before the roll-up added no new pack")
 	}
+	loose := looseObjects(t, objectsDir)
+	if len(loose) == 0 {
+		t.Fatal("the comparisons left no loose object, so this test cannot see the pass keep them")
+	}
 
 	releaseRepack()
 	conflicts.WaitMaintenance(changed)
@@ -955,8 +971,8 @@ func TestMaintenanceReplacesOldPacksAndKeepsConcurrentFetchPacks(t *testing.T) {
 	if !ok || len(st.Maintenance) != 1 || st.Maintenance[0].Error != "" {
 		t.Fatalf("maintenance stats = %+v (ok=%v), want 1 pass with no error", st.Maintenance, ok)
 	}
-	if n := count(t, objectsDir, "[0-9a-f][0-9a-f]/*"); n != 0 {
-		t.Fatalf("%d loose objects remain after maintenance pass, want 0", n)
+	if got := looseObjects(t, objectsDir); !slices.Equal(got, loose) {
+		t.Fatalf("%d loose objects after the maintenance pass, want the %d before it: a pass deletes none", len(got), len(loose))
 	}
 
 	afterPacks := clonePacks(t, packDir)
@@ -1069,6 +1085,21 @@ func count(t *testing.T, dir, pattern string) int {
 		t.Fatal(err)
 	}
 	return len(matches)
+}
+
+// looseObjects answers the names of the loose objects in the object directory objects, sorted.
+func looseObjects(t *testing.T, objects string) []string {
+	t.Helper()
+	paths, err := filepath.Glob(filepath.Join(objects, "[0-9a-f][0-9a-f]", "*"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	names := make([]string, len(paths))
+	for i, path := range paths {
+		names[i] = filepath.Base(filepath.Dir(path)) + filepath.Base(path)
+	}
+	slices.Sort(names)
+	return names
 }
 
 func answersEqual(a, b []conflicts.Answer) bool {

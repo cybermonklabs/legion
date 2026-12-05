@@ -29,13 +29,17 @@ const (
 )
 
 // boundPhaseStats is what the workers' git did during one phase, summed over the replicas: the
-// calls and wall time of each git subcommand, and the maintenance passes that started in the
-// phase. A pass that ends after the phase is waited for and counted whole in it, its git calls
-// included; the phase's wall_seconds stays the time its questions took.
+// calls and wall time of each git subcommand, the maintenance passes and the base moves that
+// started in the phase. A pass that ends after the phase is waited for and counted whole in it,
+// its git calls included; the phase's wall_seconds stays the time its questions took. A replica's
+// first request at a newer base moves its base, so a phase at a new base shows that hold at its
+// start.
 type boundPhaseStats struct {
 	Git                       map[string]conflicts.GitCommandStats `json:"git"`
 	Maintenance               []boundMaintenancePass               `json:"maintenance"`
 	MaintenanceHeldSecondsMax float64                              `json:"maintenance_held_seconds_max"`
+	BaseMoves                 []boundBaseMove                      `json:"base_moves"`
+	BaseMoveHeldSecondsMax    float64                              `json:"base_move_held_seconds_max"`
 }
 
 // boundMaintenancePass is one maintenance pass: how long it held the questions off and how long
@@ -47,9 +51,17 @@ type boundMaintenancePass struct {
 	Failed       bool    `json:"failed,omitempty"`
 }
 
-// noPhaseStats is the stats of a phase that ran no git: an empty map and list, not null, in JSON.
+// boundBaseMove is one base move: how long it held the questions off while it cleared the old
+// base's kept results and moved their loose objects aside. Failed stands for the move's error,
+// whose text names the worker's paths, so the output never holds it.
+type boundBaseMove struct {
+	HeldSeconds float64 `json:"held_seconds"`
+	Failed      bool    `json:"failed,omitempty"`
+}
+
+// noPhaseStats is the stats of a phase that ran no git: an empty map and lists, not null, in JSON.
 func noPhaseStats() boundPhaseStats {
-	return boundPhaseStats{Git: map[string]conflicts.GitCommandStats{}, Maintenance: []boundMaintenancePass{}}
+	return boundPhaseStats{Git: map[string]conflicts.GitCommandStats{}, Maintenance: []boundMaintenancePass{}, BaseMoves: []boundBaseMove{}}
 }
 
 type boundSetupStats struct {
@@ -209,10 +221,13 @@ func placeMaintenance(pool *workerPool, repo string, n int, fraction float64, lo
 }
 
 // phaseStats answers what the replicas did between before and after, two snapshots of
-// workerPool.repoStats, with the maintenance passes that started between started and ended.
+// workerPool.repoStats, with the maintenance passes and the base moves that started between
+// started and ended.
 func phaseStats(before, after []conflicts.RepositoryStats, started, ended time.Time) boundPhaseStats {
 	stats := noPhaseStats()
+	within := func(t time.Time) bool { return !t.Before(started) && !t.After(ended) }
 	var passes []conflicts.MaintenancePass
+	var moves []conflicts.BaseMove
 	for i, a := range after {
 		for sub, c := range a.Git {
 			b := before[i].Git[sub]
@@ -225,8 +240,13 @@ func phaseStats(before, after []conflicts.RepositoryStats, started, ended time.T
 			stats.Git[sub] = sum
 		}
 		for _, pass := range a.Maintenance {
-			if !pass.Started.Before(started) && !pass.Started.After(ended) {
+			if within(pass.Started) {
 				passes = append(passes, pass)
+			}
+		}
+		for _, move := range a.BaseMoves {
+			if within(move.Started) {
+				moves = append(moves, move)
 			}
 		}
 	}
@@ -238,6 +258,11 @@ func phaseStats(before, after []conflicts.RepositoryStats, started, ended time.T
 			Failed:       pass.Error != "",
 		})
 		stats.MaintenanceHeldSecondsMax = max(stats.MaintenanceHeldSecondsMax, pass.HeldSeconds)
+	}
+	slices.SortFunc(moves, func(a, b conflicts.BaseMove) int { return a.Started.Compare(b.Started) })
+	for _, move := range moves {
+		stats.BaseMoves = append(stats.BaseMoves, boundBaseMove{HeldSeconds: move.HeldSeconds, Failed: move.Error != ""})
+		stats.BaseMoveHeldSecondsMax = max(stats.BaseMoveHeldSecondsMax, move.HeldSeconds)
 	}
 	return stats
 }
@@ -382,6 +407,7 @@ func runBound(ctx context.Context, args []string, log *slog.Logger, stdout io.Wr
 			"errors", out.WarmSetup.Errors,
 			"wall_seconds", out.WarmSetup.WallSeconds,
 			"maintenance_passes", len(out.WarmSetup.Maintenance),
+			"base_moves", len(out.WarmSetup.BaseMoves),
 		)
 	}
 
@@ -413,6 +439,8 @@ func runBound(ctx context.Context, args []string, log *slog.Logger, stdout io.Wr
 		"within_300s", out.WarmTarget.Within300s,
 		"maintenance_passes", len(out.WarmTarget.Maintenance),
 		"maintenance_held_seconds_max", out.WarmTarget.MaintenanceHeldSecondsMax,
+		"base_moves", len(out.WarmTarget.BaseMoves),
+		"base_move_held_seconds_max", out.WarmTarget.BaseMoveHeldSecondsMax,
 	)
 
 	// Shut down warm workers and delete their temp dirs before starting the cold run.
@@ -453,16 +481,20 @@ func runBound(ctx context.Context, args []string, log *slog.Logger, stdout io.Wr
 		"warm_within_300s", out.WarmTarget.Within300s,
 		"warm_target_maintenance_passes", len(out.WarmTarget.Maintenance),
 		"warm_target_maintenance_held_seconds_max", out.WarmTarget.MaintenanceHeldSecondsMax,
+		"warm_target_base_moves", len(out.WarmTarget.BaseMoves),
+		"warm_target_base_move_held_seconds_max", out.WarmTarget.BaseMoveHeldSecondsMax,
 		"cold_target_seconds", out.ColdTarget.WallSeconds,
 		"cold_within_300s", out.ColdTarget.Within300s,
 		"cold_passes_needed", out.ColdTarget.PassesNeeded,
 		"cold_target_maintenance_passes", len(out.ColdTarget.Maintenance),
 		"cold_target_maintenance_held_seconds_max", out.ColdTarget.MaintenanceHeldSecondsMax,
+		"cold_target_base_moves", len(out.ColdTarget.BaseMoves),
+		"cold_target_base_move_held_seconds_max", out.ColdTarget.BaseMoveHeldSecondsMax,
 		"output_bytes", outBytes,
 	)
 
 	fmt.Fprintf(stdout,
-		"bound: cpu=%d replicas=%d total_cpu=%d warm_setup=%.3fs (maintenance=%d) warm_target=%.3fs (within_300s=%t answered=%d/%d maintenance=%d held_max=%.3fs) cold_target=%.3fs (within_300s=%t passes_needed=%d answered=%d/%d maintenance=%d held_max=%.3fs)\n",
+		"bound: cpu=%d replicas=%d total_cpu=%d warm_setup=%.3fs (maintenance=%d) warm_target=%.3fs (within_300s=%t answered=%d/%d maintenance=%d held_max=%.3fs base_moves=%d base_move_held_max=%.3fs) cold_target=%.3fs (within_300s=%t passes_needed=%d answered=%d/%d maintenance=%d held_max=%.3fs base_moves=%d base_move_held_max=%.3fs)\n",
 		out.CPU,
 		out.Replicas,
 		out.TotalCPU,
@@ -474,6 +506,8 @@ func runBound(ctx context.Context, args []string, log *slog.Logger, stdout io.Wr
 		out.WarmTarget.Questions,
 		len(out.WarmTarget.Maintenance),
 		out.WarmTarget.MaintenanceHeldSecondsMax,
+		len(out.WarmTarget.BaseMoves),
+		out.WarmTarget.BaseMoveHeldSecondsMax,
 		out.ColdTarget.WallSeconds,
 		out.ColdTarget.Within300s,
 		out.ColdTarget.PassesNeeded,
@@ -481,6 +515,8 @@ func runBound(ctx context.Context, args []string, log *slog.Logger, stdout io.Wr
 		out.ColdTarget.Questions,
 		len(out.ColdTarget.Maintenance),
 		out.ColdTarget.MaintenanceHeldSecondsMax,
+		len(out.ColdTarget.BaseMoves),
+		out.ColdTarget.BaseMoveHeldSecondsMax,
 	)
 
 	return nil

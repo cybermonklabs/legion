@@ -92,6 +92,26 @@ func BeforeMisses(h http.Handler) int64 {
 	return sumRepos(h, func(r *repository) int64 { return r.befores.misses.Load() })
 }
 
+// KeptLandingChange answers the change commit of the landing of (base, below, head) that the
+// repository repo of h keeps, a loose object the landing wrote, and false where it keeps no such
+// landing or the landing names no commit. It counts no miss and moves no entry of the cache.
+func KeptLandingChange(t testing.TB, h http.Handler, repo, base, below, head string) (string, bool) {
+	t.Helper()
+	r, err := heldRepository(h, repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := r.landings
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	e := c.items[landingKey{base: base, below: below, head: head}]
+	if e == nil {
+		return "", false
+	}
+	l := e.Value.(memoEntry[landingKey, landing]).val
+	return l.change, l.change != ""
+}
+
 // ShortCircuitHits returns how many questions h answered via the exact disjoint-path
 // short-circuit across all repositories.
 func ShortCircuitHits(h http.Handler) int64 {

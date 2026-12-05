@@ -1,7 +1,9 @@
 package conflicts_test
 
 import (
+	"errors"
 	"fmt"
+	"io/fs"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -627,92 +629,223 @@ func TestParseMergeTreeFullStdin(t *testing.T) {
 	}
 }
 
-// TestMaintenanceClearsKeptLandings verifies that after maintenance deletes loose objects and
-// clears kept landings and kept step-2 merges, subsequent questions on a new request still
-// match NewUnchangedHandler (no dangling cached SHAs) and re-land cleanly.
+// TestAPassKeepsEachLandingOfItsBase: a maintenance pass inside a base keeps every kept result.
+// Questions at one base about several heads, two of them stacked on x_one, against stale protected
+// heads, then a pass, then questions about the same heads at the same base against the other
+// protected heads land each distinct (below, head) once, merge no step-2 (parent, protected) the
+// first questions merged again, and answer as NewUnchangedHandler does.
 //
-// Not parallel: calls conflicts.SetMaintainEvery.
-func TestMaintenanceClearsKeptLandings(t *testing.T) {
-	conflicts.SetMaintainEvery(t, 1)
+// Not parallel: it sets the package variable maintainEvery.
+func TestAPassKeepsEachLandingOfItsBase(t *testing.T) {
+	conflicts.SetMaintainEvery(t, 1<<62)
 	o := mergewindowtest.NewOrigin(t)
+	work := o.Clone(t)
 	base := o.SHA("main")
-
-	changedHandler := conflicts.NewHandler(t.TempDir(), o.URL(), 2)
-	unchangedHandler := conflicts.NewUnchangedHandler(t.TempDir(), o.URL(), 2)
-	t.Cleanup(func() {
-		conflicts.WaitMaintenance(changedHandler)
-		conflicts.WaitMaintenance(unchangedHandler)
+	xOne := o.SHA("x_one")
+	// Two layers on x_one that edit x.txt, which each stale protected head's diff from their
+	// parent, the squash of x_one on base, names too, so both reach step 2 from that parent.
+	upperA := o.Commit(t, work, xOne, "upper layer edits x5", map[string]string{
+		"x.txt": bodyLines("x", map[int]string{2: "x2 one", 5: "x5 upper"}),
 	})
-	changedServer := httptest.NewServer(changedHandler)
-	defer changedServer.Close()
-	unchangedServer := httptest.NewServer(unchangedHandler)
-	defer unchangedServer.Close()
+	upperB := o.Commit(t, work, xOne, "upper layer edits x8", map[string]string{
+		"x.txt": bodyLines("x", map[int]string{2: "x2 one", 8: "x8 upper"}),
+	})
+	p12, p17 := o.SHA("p12"), o.SHA("p17")
+	first := []conflicts.Question{
+		{Head: o.SHA("m_apart"), Protected: p12},
+		{Head: o.SHA("m_moved"), Protected: p17},
+		{Head: o.SHA("m_samename"), Protected: p12},
+		{Below: xOne, Head: upperA, Protected: p12},
+		{Below: xOne, Head: upperB, Protected: p17},
+	}
+	// Each question of again asks a head of first against the other stale protected head, which
+	// first asks of another head with the same parent, so again's step-2 merges are all first's.
+	other := map[string]string{p12: p17, p17: p12}
+	again := make([]conflicts.Question, len(first))
+	for i, q := range first {
+		q.Protected = other[q.Protected]
+		again[i] = q
+	}
+	type landingKey struct{ below, head string }
+	landings := map[landingKey]bool{{"", xOne}: true}
+	for _, q := range first {
+		landings[landingKey{q.Below, q.Head}] = true
+	}
+
+	changed := conflicts.NewHandler(t.TempDir(), o.URL(), 2)
+	t.Cleanup(func() { conflicts.WaitMaintenance(changed) })
+	changedServer := httptest.NewServer(changed)
+	t.Cleanup(changedServer.Close)
+	unchangedServer := httptest.NewServer(conflicts.NewUnchangedHandler(t.TempDir(), o.URL(), 2))
+	t.Cleanup(unchangedServer.Close)
 	changedClient := conflicts.NewClient(changedServer.URL, changedServer.Client())
 	unchangedClient := conflicts.NewClient(unchangedServer.URL, unchangedServer.Client())
-
-	// First request lands m_apart and m_moved, exercises Step 2 + Step 3 against stale
-	// protected p12 (creating and caching its squash commit), and starts maintenance passes
-	// (clearing kept landings and kept step-2 merges and deleting loose objects) beside its
-	// comparisons.
-	req1 := conflicts.Request{Repo: "o/r", Base: base, Questions: []conflicts.Question{
-		{Head: o.SHA("m_apart"), Protected: o.SHA("p12")},
-		{Head: o.SHA("m_moved"), Protected: o.SHA("p11")},
-	}}
-	// Second request asks the same heads and stale protected p12 in new pairings (missing the
-	// answer cache, so it must re-land both heads and recompute Step 2 for p12 rather than
-	// reusing deleted loose SHAs).
-	req2 := conflicts.Request{Repo: "o/r", Base: base, Questions: []conflicts.Question{
-		{Head: o.SHA("m_moved"), Protected: o.SHA("p12")},
-		{Head: o.SHA("m_apart"), Protected: o.SHA("p11")},
-	}}
-
-	runAndCompare := func(req conflicts.Request) {
+	ask := func(qs []conflicts.Question) {
 		t.Helper()
-		got, err := changedClient.Conflicts(t.Context(), req)
-		if err != nil {
-			t.Fatal(err)
-		}
-		want, err := unchangedClient.Conflicts(t.Context(), req)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if !answersEqual(got.Answers, want.Answers) {
-			t.Fatalf("after maintenance mismatch:\n  got:  %+v\n  want: %+v", got.Answers, want.Answers)
+		if got, want := askAll(t, changedClient, base, qs...), askAll(t, unchangedClient, base, qs...); !answersEqual(got, want) {
+			t.Fatalf("answers:\n  changed:   %+v\n  unchanged: %+v", got, want)
 		}
 	}
 
-	runAndCompare(req1)
-	landingAfter1 := conflicts.LandingMisses(changedHandler)
-	beforeAfter1 := conflicts.BeforeMisses(changedHandler)
-	if landingAfter1 < 2 {
-		t.Fatalf("LandingMisses after req1 = %d, want >= 2", landingAfter1)
+	ask(first)
+	landed, merged := conflicts.LandingMisses(changed), conflicts.BeforeMisses(changed)
+	if landed != int64(len(landings)) {
+		t.Fatalf("LandingMisses = %d, want %d: one per distinct landing", landed, len(landings))
 	}
-	if beforeAfter1 < 1 {
-		t.Fatalf("BeforeMisses after req1 = %d, want >= 1", beforeAfter1)
+	if merged == 0 {
+		t.Fatal("the questions merged no step-2 base merge, so this test cannot see a pass keep them")
 	}
 
-	// A pass runs beside the comparisons, and one that falls due while another runs starts none,
-	// so req1's comparisons may have kept their landings after its last pass cleared them. Let
-	// every pass end, start one after req1's comparisons with a forward-merge answer, which counts
-	// as work and keeps no landing, and let it end too.
-	conflicts.WaitMaintenance(changedHandler)
+	if err := conflicts.MaintainAfter(changed, "o/r", 1); err != nil {
+		t.Fatal(err)
+	}
+	// A forward-merge answer counts as work and lands nothing.
 	f, err := changedClient.ForwardMerges(t.Context(), conflicts.ForwardMergeRequest{Repo: "o/r", Base: base, Pairs: []conflicts.ForwardMergePair{{From: base, To: base}}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if f.Answers[0].Error != "" {
-		t.Fatalf("the forward-merge answer that starts a pass: %+v", f.Answers[0])
+		t.Fatalf("the forward-merge answer that starts the pass: %+v", f.Answers[0])
 	}
-	conflicts.WaitMaintenance(changedHandler)
+	conflicts.WaitMaintenance(changed)
+	st, ok := conflicts.Stats(changed, "o/r")
+	if !ok || len(st.Maintenance) != 1 || st.Maintenance[0].Error != "" {
+		t.Fatalf("maintenance stats = %+v (ok=%v), want 1 pass with no error", st.Maintenance, ok)
+	}
+	if len(st.BaseMoves) != 1 {
+		t.Fatalf("base moves %+v, want the first request's one", st.BaseMoves)
+	}
 
-	runAndCompare(req2)
-	landingAfter2 := conflicts.LandingMisses(changedHandler)
-	beforeAfter2 := conflicts.BeforeMisses(changedHandler)
-	if landingAfter2 < landingAfter1+2 {
-		t.Fatalf("LandingMisses = %d -> %d, want increase of at least 2 after maintenance cleared kept landings", landingAfter1, landingAfter2)
+	ask(again)
+	if got := conflicts.LandingMisses(changed); got != landed {
+		t.Fatalf("LandingMisses = %d -> %d across a pass at one base, want each head landed once", landed, got)
 	}
-	if beforeAfter2 <= beforeAfter1 {
-		t.Fatalf("BeforeMisses = %d -> %d, want increase after maintenance cleared kept step-2 merges", beforeAfter1, beforeAfter2)
+	if got := conflicts.BeforeMisses(changed); got != merged {
+		t.Fatalf("BeforeMisses = %d -> %d across a pass at one base, want each step-2 merge merged once", merged, got)
+	}
+}
+
+// TestABaseMoveDropsTheOldBasesResults: questions at base1 and then at base2, a commit on base1,
+// move the repository's base: the kept landings at base1 go, a loose object only a landing at
+// base1 wrote leaves objects/, and the next maintenance pass deletes it and leaves no base-
+// directory. Questions at base1 again, now an older base, land base1's heads again and keep
+// base2's landings, so questions at base2 again land nothing. Every answer is
+// NewUnchangedHandler's.
+//
+// Not parallel: it sets the package variable maintainEvery.
+func TestABaseMoveDropsTheOldBasesResults(t *testing.T) {
+	conflicts.SetMaintainEvery(t, 1<<62)
+	o := mergewindowtest.NewOrigin(t)
+	work := o.Clone(t)
+	base1 := o.SHA("main")
+	base2 := o.Commit(t, work, base1, "base2 adds a file", map[string]string{"base2.txt": "base2\n"})
+	apart := o.SHA("m_apart")
+	heads := []conflicts.Question{{Head: apart}, {Head: o.SHA("m_moved")}, {Below: o.SHA("x_one"), Head: o.SHA("p50")}}
+	// The distinct landings at a base: each head, and x_one below p50.
+	const perBase = 4
+	against := func(protected string) []conflicts.Question {
+		qs := slices.Clone(heads)
+		for i := range qs {
+			qs[i].Protected = protected
+		}
+		return qs
+	}
+
+	gitDir := t.TempDir()
+	clone := filepath.Join(gitDir, "o", "r")
+	trashes := filepath.Join(clone, "maintenance-trash")
+	changed := conflicts.NewHandler(gitDir, o.URL(), 2)
+	t.Cleanup(func() { conflicts.WaitMaintenance(changed) })
+	changedServer := httptest.NewServer(changed)
+	t.Cleanup(changedServer.Close)
+	unchangedServer := httptest.NewServer(conflicts.NewUnchangedHandler(t.TempDir(), o.URL(), 2))
+	t.Cleanup(unchangedServer.Close)
+	changedClient := conflicts.NewClient(changedServer.URL, changedServer.Client())
+	unchangedClient := conflicts.NewClient(unchangedServer.URL, unchangedServer.Client())
+	ask := func(base string, qs []conflicts.Question) {
+		t.Helper()
+		if got, want := askAll(t, changedClient, base, qs...), askAll(t, unchangedClient, base, qs...); !answersEqual(got, want) {
+			t.Fatalf("answers at %s:\n  changed:   %+v\n  unchanged: %+v", base, got, want)
+		}
+	}
+	moves := func() int {
+		t.Helper()
+		st, ok := conflicts.Stats(changed, "o/r")
+		if !ok {
+			t.Fatal("Stats has no o/r")
+		}
+		for _, m := range st.BaseMoves {
+			if m.Error != "" || m.HeldSeconds < 0 {
+				t.Fatalf("base move %+v, want one with no error", m)
+			}
+		}
+		return len(st.BaseMoves)
+	}
+	landed := func(want int64) {
+		t.Helper()
+		if got := conflicts.LandingMisses(changed); got != want {
+			t.Fatalf("LandingMisses = %d, want %d", got, want)
+		}
+	}
+
+	ask(base1, against(o.SHA("p12")))
+	if n := moves(); n != 1 {
+		t.Fatalf("%d base moves after the first request, want 1: from none to base1", n)
+	}
+	landed(perBase)
+	change, ok := conflicts.KeptLandingChange(t, changed, "o/r", base1, "", apart)
+	if !ok {
+		t.Fatal("no kept landing of m_apart at base1")
+	}
+	loose := filepath.Join(clone, "objects", change[:2], change[2:])
+	if _, err := os.Stat(loose); err != nil {
+		t.Fatalf("the change commit %s of m_apart's landing at base1 is no loose object: %v", change, err)
+	}
+
+	ask(base2, against(o.SHA("p12")))
+	if n := moves(); n != 2 {
+		t.Fatalf("%d base moves after a request at base2, want 2", n)
+	}
+	landed(2 * perBase)
+	if _, ok := conflicts.KeptLandingChange(t, changed, "o/r", base1, "", apart); ok {
+		t.Fatal("the landing of m_apart at base1 is still kept after the base moved to base2")
+	}
+	if _, err := os.Stat(loose); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("the loose object of m_apart's landing at base1 after the base moved: %v, want it gone", err)
+	}
+	if n := count(t, trashes, filepath.Join("base-*", change[:2], change[2:])); n != 1 {
+		t.Fatalf("the base move's trash holds %d copies of the loose object of m_apart's landing at base1, want 1", n)
+	}
+
+	if err := conflicts.MaintainAfter(changed, "o/r", 1); err != nil {
+		t.Fatal(err)
+	}
+	// A forward-merge answer counts as work and lands nothing.
+	f, err := changedClient.ForwardMerges(t.Context(), conflicts.ForwardMergeRequest{Repo: "o/r", Base: base2, Pairs: []conflicts.ForwardMergePair{{From: base2, To: base2}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if f.Answers[0].Error != "" {
+		t.Fatalf("the forward-merge answer that starts the pass: %+v", f.Answers[0])
+	}
+	conflicts.WaitMaintenance(changed)
+	if st, ok := conflicts.Stats(changed, "o/r"); !ok || len(st.Maintenance) != 1 || st.Maintenance[0].Error != "" {
+		t.Fatalf("maintenance stats = %+v (ok=%v), want 1 pass with no error", st.Maintenance, ok)
+	}
+	if n := count(t, trashes, "base-*"); n != 0 {
+		t.Fatalf("%d base- directories after the pass, want none", n)
+	}
+	if n := count(t, trashes, "*"); n != 0 {
+		t.Fatalf("%d entries in the trash after the pass, want none", n)
+	}
+
+	// base1 is older than base2: its heads land again, and base2's landings stay.
+	ask(base1, against(o.SHA("p17")))
+	landed(3 * perBase)
+	ask(base2, against(o.SHA("p17")))
+	landed(3 * perBase)
+	if n := moves(); n != 2 {
+		t.Fatalf("%d base moves after requests at base1 and base2 again, want still 2", n)
 	}
 }
 

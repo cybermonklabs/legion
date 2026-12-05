@@ -95,7 +95,7 @@ func (r *repository) listPacks() ([]listedPack, error) {
 // it moved a rolled pack aside, after the .idx, leaves such files, and a pack a fetch writes
 // carries its .keep until its .idx is there. Those are also git's temporary pack files, each
 // regular file whose name starts with tmp_pack_, tmp_idx_ or tmp_rev_ (tempPackPrefixes), which a
-// stopped pass or fetch leaves: its caller, dropLoose, holds the fetch lock and the store's write
+// stopped pass or fetch leaves: its caller, dropRolled, holds the fetch lock and the store's write
 // lock, so no git that writes them is running.
 func (r *repository) packRemnants() ([]string, error) {
 	packDir := filepath.Join(r.dir, "objects", "pack")
@@ -179,8 +179,9 @@ func rollUp(packs []listedPack) []listedPack {
 // progression; the split falls just above the first pair that does not, and then takes each next
 // pack that weighs less than twice the roll-up so far, so the new pack keeps the progression with
 // the packs above it. Rolling fewer than two packs would rewrite a pack into itself, so it answers
-// 0 then. Each object is rewritten about log2 of the clone's growth times, so a pass costs what
-// came in since the last one.
+// 0 then. A pass so rolls what came in since the last one and, where that holds more than half
+// the objects of a larger pack, that pack too, so each object is rewritten about log2 of the
+// clone's growth times.
 func rollCount(weights []int64) int {
 	n := len(weights)
 	if n == 0 {

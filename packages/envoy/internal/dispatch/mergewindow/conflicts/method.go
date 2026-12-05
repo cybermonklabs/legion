@@ -26,6 +26,11 @@ type landingKey struct {
 	base, below, head string
 }
 
+// A landing is how (base, below, head) lands, which a repository keeps until its base moves
+// (enterBase): the commit the change lands on, base or the squash of below on it, and the squash
+// of the change, the squashes being loose objects a landing writes, which a base move moves aside
+// as it drops the landing; or the files a conflicting landing names; or stale, for a stack that is
+// not up to date.
 type landing struct {
 	parent     string
 	change     string
@@ -254,8 +259,8 @@ func (g *gitRunner) land(ctx context.Context, base string, q Question) (parent, 
 	return parent, change, nil, nil
 }
 
-// land resolves and caches the landing of (base, below, head) in r's kept-landing cache.
-// Callers must hold r.objects.RLock().
+// land resolves and caches the landing of (base, below, head) in r's kept landings, which keep it
+// until r's base moves (enterBase). Callers must hold r.objects.RLock().
 func (r *repository) land(ctx context.Context, g *gitRunner, base, below, head string) (landing, error) {
 	key := landingKey{base: base, below: below, head: head}
 	return r.landings.get(ctx, key, func() (landing, error) {
