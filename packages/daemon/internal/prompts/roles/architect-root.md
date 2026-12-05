@@ -218,7 +218,8 @@ A child is never a place for a to-do, a review fix of the issue's own code, a pr
 A repeated change is one child, never one per instance.
 A child that duplicates another issue and is not yet released is never released.
 A duplicate child, recorded or not, takes your `done`, with a `--reason` that names the issue you keep, also where `skill://dispatch-first` says to comment instead.
-Write `done`, with its `--reason` (`dispatch issue-update --issue <KEY> --status done --reason '<why>'`), when the work of a child is done, folded into another issue or no longer needed.
+Write `done`, with its `--reason` (`dispatch issue-update --issue <KEY> --status done --reason '<why>'`), when the work of a child is done or no longer needed.
+End a fold with `dispatch fold` instead, by the rules for ending a child.
 For a fold, name in the reason the issue that carries the work.
 Write `backlog` or `icebox` only when a person asked for that move, or as the first step of a restart (`backlog`, then `rerun_child`).
 Say why in a `dispatch comment`.

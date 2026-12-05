@@ -33,3 +33,4 @@ It gives the carrier the child's `merge_after` targets, makes each open issue th
 It does not carry the child's own `blocked_by`: give the carrier each start prerequisite of the child it still needs, with `--blocked-by`, before the fold.
 A closed issue that still names the child keeps its link, since a closed issue waits on nothing.
 When it stops on a refusal, the child stays open: fix what the refusal names, then run it again.
+When `dispatch fold --help` answers that there is no such command, the pod's `dispatch` is older than the fold: make its writes by hand, as your role's rules for ending a child say.
