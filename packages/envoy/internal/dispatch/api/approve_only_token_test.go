@@ -179,7 +179,7 @@ func TestTheApproveListIsTheApproveRowsLessTheTokenMintsAndTheAnswer(t *testing.
 	// access to a credential restricted to the approve-only list.
 	accessManagement := []string{
 		"PUT /access-groups/{name}", "DELETE /access-groups/{name}",
-		"GET /members", "PUT /members/{email}",
+		"GET /members", "PUT /members/{email}", "DELETE /members/{email}",
 		"PATCH /projects/{key}/access", "PUT /projects/{key}/access",
 		"PUT /projects/{key}/access/groups/{name}", "DELETE /projects/{key}/access/groups/{name}",
 		"PUT /projects/{key}/access/people/{email}", "DELETE /projects/{key}/access/people/{email}",

@@ -9,16 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 )
 
-// removalKind is the member kind a removed registration leaves email with, read from rule, the
-// router's rule, as the removal reads it: the domain rule's KindWithoutRegistration, and full under
-// any other rule, by which no sign-in makes a person limited.
-func removalKind(rule identity.SignInRule, email string) model.MemberKind {
-	if domain, ok := rule.(identity.DomainRule); ok {
-		return domain.KindWithoutRegistration(email)
-	}
-	return model.MemberFull
-}
-
 // One boot fact chooses the rule, Google sign-in with a domain, and boot hands the one rule it
 // builds to the request identity and the router (appContextFor builds both as main does:
 // signInRule, requestIdentityFor, appContextOptions). Under DISPATCH_IDENTITY=iap, which sets the
@@ -28,7 +18,8 @@ func removalKind(rule identity.SignInRule, email string) model.MemberKind {
 // sign-in with a domain both are the domain rule (identity.DomainRule) over the Workspace's
 // domains, DISPATCH_SIGNIN_DOMAIN's and DISPATCH_SIGNIN_WORKSPACE_DOMAINS', and a removal leaves an
 // address outside the Workspace limited and an address of it, a subdomain of a listed domain among
-// them, full.
+// them, full. The kind a removal leaves is read where DELETE /api/v2/members/{email} reads it, the
+// API's dependency the router sets from its rule (api.Deps.RegistrationKind).
 func TestIAPBootAdmitsNoInvitationAndLeavesARemovalFull(t *testing.T) {
 	t.Parallel()
 	const outside = "pat@partner.example"
@@ -51,7 +42,7 @@ func TestIAPBootAdmitsNoInvitationAndLeavesARemovalFull(t *testing.T) {
 			t.Errorf("the router's rule is %#v, want the request identity's %#v", app.SignInRule, iap.Rule)
 		}
 		for _, email := range append([]string{outside}, workspaceAddresses...) {
-			if kind := removalKind(app.SignInRule, email); kind != model.MemberFull {
+			if kind := app.APIDeps().RegistrationKind(email); kind != model.MemberFull {
 				t.Errorf("under IAP a removal leaves %s %q, want %q", email, kind, model.MemberFull)
 			}
 		}
@@ -77,11 +68,11 @@ func TestIAPBootAdmitsNoInvitationAndLeavesARemovalFull(t *testing.T) {
 		if rule, ok := app.SignInRule.(identity.DomainRule); !ok || !reflect.DeepEqual(rule, confirming) {
 			t.Errorf("the router's rule is %#v, want the membership check's %#v", app.SignInRule, confirming)
 		}
-		if kind := removalKind(app.SignInRule, outside); kind != model.MemberRestricted {
+		if kind := app.APIDeps().RegistrationKind(outside); kind != model.MemberRestricted {
 			t.Errorf("under Google sign-in a removal leaves %s %q, want %q", outside, kind, model.MemberRestricted)
 		}
 		for _, email := range workspaceAddresses {
-			if kind := removalKind(app.SignInRule, email); kind != model.MemberFull {
+			if kind := app.APIDeps().RegistrationKind(email); kind != model.MemberFull {
 				t.Errorf("under Google sign-in a removal leaves %s %q, want %q", email, kind, model.MemberFull)
 			}
 		}

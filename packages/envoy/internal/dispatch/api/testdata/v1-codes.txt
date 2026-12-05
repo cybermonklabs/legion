@@ -324,6 +324,7 @@ LEGION_SETTING_INPUT 400 # #2731, the Legion daemon a project's state is read fr
 LEGION_STATUS_SCOPE_REQUIRED 403 # #4601, only the Legion daemon and a person write a Legion issue's status (R26)
 MACHINE_LOGIN_APPROVAL_IN_FLIGHT 409 # #6135, an access removal while the machine-login approval lock is held
 MEMBER_INPUT 400 # #6135, an invalid member email, kind, or body
+MEMBER_NOT_REGISTERED 404 # an administrator's removal of a registration where none stands (DELETE /api/v1/members/{email})
 MEMBER_OWNS 409 # #6135, making a member limited while they own projects or groups
 NEAR_COPY_CHECK_ID_INPUT 400 # #4103, record every answer of the near-copy gate
 NEAR_COPY_CHECK_NOT_FOUND 404 # #4103, record every answer of the near-copy gate

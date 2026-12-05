@@ -299,6 +299,7 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		AgentTokens:            opts.AgentTokens,
 		Admins:                 opts.Admins,
 		AccessAccounts:         opts.AccessAccounts,
+		RegistrationKind:       registrationKind(opts.SignInRule),
 		NewIssueLabel:          opts.NewIssueLabel,
 		NewIssueSession:        opts.NewIssueSession,
 		SpecForm:               opts.SpecForm,
@@ -375,6 +376,18 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 
 // errNoEventLog is what a context built with no Store answers for the event log's head.
 var errNoEventLog = errors.New("this server holds no store, so no event log to read the head of")
+
+// registrationKind is the member kind a sign-in under rule gives an address no administrator
+// registered, which an administrator's removal of a registration leaves on a signed-in person's
+// row (api.Deps.RegistrationKind): the domain rule's, limited outside the Workspace and full on
+// it (identity.DomainRule.KindWithoutRegistration), and full under every other rule or none, by
+// which no sign-in makes a person limited.
+func registrationKind(rule identity.SignInRule) func(email string) model.MemberKind {
+	if domain, ok := rule.(identity.DomainRule); ok {
+		return domain.KindWithoutRegistration
+	}
+	return func(string) model.MemberKind { return model.MemberFull }
+}
 
 // APIDeps is the API's dependencies that BuildAppContext parsed and New registers the routes
 // with. A pass that does what a route does outside a request (api.RunIssueAskRepair, which
