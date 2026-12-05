@@ -249,22 +249,21 @@ function installReportProbe({
     if (element.tagName === "CODE" && text === output) return "output";
     if (element.tagName !== "P") return undefined;
     if (text === command) return "line";
-    if (
-      text === exit &&
-      (row.getAttribute("data-message-id") === commandKey ||
-        row.getAttribute("data-message-id") === replyKey ||
-        row.textContent?.includes(output))
-    ) {
-      return "exit";
+    if (text === exit) {
+      // Polling would miss an exit paragraph that replay removes between samples.
+      const rowId = row.getAttribute("data-message-id");
+      if (rowId === commandKey || rowId === replyKey || row.textContent?.includes(output)) {
+        return "exit";
+      }
     }
     return undefined;
   }
 
   function rememberReply(row: Element | null): void {
-    if (
-      row?.matches(replySelector) &&
-      (row.getAttribute("data-message-id") === replyKey || row.textContent?.includes(output))
-    ) {
+    if (!row?.matches(replySelector)) return;
+    // Polling would miss a reply row that replay removes between samples.
+    const rowId = row.getAttribute("data-message-id");
+    if (rowId === replyKey || row.textContent?.includes(output)) {
       replyRows.add(row);
     }
   }
