@@ -472,6 +472,14 @@ var noticeClasses = map[record.NoticeKind]noticeClass{
 	// owner's acceptance tells its owner the task its plan gives it (tellOwner): none tells an
 	// approval.
 	record.PRMergedIntoBaseNotice: {}, record.BaseMergedNotice: {}, record.OwnerStepNotice: {},
+	// The wait of a merged issue for its checks and the next changes it starts (close-waits and
+	// the kinds beside it), a next change's branch or working copy left for the architect, and an
+	// issue branch row refused for good tell of the close, a check and a branch: none tells an
+	// approval. checks-unapproved names checks changed since the approved Verification document,
+	// which wait for a person's approval, and so tells none either (workflow's tellAtOnce).
+	"close-waits": {}, "check-failed": {}, "check-unknown": {}, "defect-reported": {}, "next-change": {},
+	"close-wait-no-result": {}, "close-wait-standing": {}, "checks-unapproved": {}, "next-change-count": {},
+	"next-change-workspace": {}, record.BranchRefusedNotice: {},
 }
 
 // Every notice kind the daemon tells an architect is classified as telling an approval or not, so
