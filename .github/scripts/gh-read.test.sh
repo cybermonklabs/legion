@@ -1126,13 +1126,26 @@ check "fails after one request" "$(is "$status|$(calls /repos/o/r/pulls/1)" '1|1
 check "cut at the seconds left, not held to the stand-in's 300 ($took s)" \
   "$([ "$took" -ge 3 ] && [ "$took" -lt 20 ] && echo true || echo false)"
 
-echo "case: the first read does not start after the step deadline margin is spent"
+echo "case: a read whose deadline margin is spent makes one bounded attempt and no retry"
+# A step can start past its limit's margin: a job's `if: always()` report step runs after its
+# job's timeout-minutes has cut the job, and ci-ok-report.sh must still post there. So the read is
+# made once, and the attempt has a bound: a stalled answer does not hold it until the stand-in's
+# 300 s, and no second request follows.
 github never
-freeze_clock
 echo 35 > "$work/state/clock-offset"
 drive_on_clock STEP_TIMEOUT_MINUTES=1 JOB_TIMEOUT_MINUTES=360 -- 'gh_read gh api repos/o/r/pulls/1'
-check "fails before any request, rather than starting an unbounded attempt" \
-  "$(is "$status|$(calls /repos/o/r/pulls/1)|$out" '1|0|')"
+check "an answered read past the margin succeeds with one request" \
+  "$(is "$status|$(calls /repos/o/r/pulls/1)|$out" '0|1|{"title":"t"}')"
+github never
+plan /repos/o/r/pulls/1 stall
+echo 35 > "$work/state/clock-offset"
+began=$(date +%s)
+drive_on_clock STEP_TIMEOUT_MINUTES=1 JOB_TIMEOUT_MINUTES=360 -- 'gh_read gh api repos/o/r/pulls/1'
+took=$(($(date +%s) - began))
+check "a stalled read past the margin fails after one request" \
+  "$(is "$status|$(calls /repos/o/r/pulls/1)" '1|1')"
+check "within a bound, not held to the stand-in's 300 s ($took s)" \
+  "$([ "$took" -lt 60 ] && echo true || echo false)"
 
 echo "case: a paginated read whose second page answers 404 makes no further request"
 github never
