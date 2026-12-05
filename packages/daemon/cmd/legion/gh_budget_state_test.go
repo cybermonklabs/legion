@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -324,6 +325,10 @@ func TestABudgetWithoutAStateLocationRefusesWithOneDiagnosticLine(t *testing.T) 
 	if finish != nil || !errors.Is(stateErr, errGhBudgetState) || strings.ContainsAny(stateErr.Error(), "\r\n") {
 		t.Fatalf("missing state location returned no single-line state error: completion=%v error=%v", finish != nil, stateErr)
 	}
+	if errors.Is(stateErr, os.ErrPermission) || strings.Contains(stateErr.Error(), os.ErrPermission.Error()) ||
+		!strings.Contains(stateErr.Error(), "XDG_STATE_HOME") || !strings.Contains(stateErr.Error(), "HOME") {
+		t.Errorf("missing state location did not distinguish unset environment from filesystem refusal: %v", stateErr)
+	}
 	relay := &ghRelay{owner: call.relays}
 	for range 2 {
 		response := httptest.NewRecorder()
@@ -342,6 +347,50 @@ func TestABudgetWithoutAStateLocationRefusesWithOneDiagnosticLine(t *testing.T) 
 	}
 	if want := "legion gh: " + stateErr.Error() + "\n"; stderr.String() != want {
 		t.Errorf("storage failure did not print its error exactly once: got %q, want %q", stderr.String(), want)
+	}
+	ghRelayWantTotals(t, []map[string]any{ghReportLine(t, call, true)}, 0, 0, 3)
+}
+
+func TestABudgetLockFailureRetainsItsDirectoryAndOSCause(t *testing.T) {
+	t.Parallel()
+	budget, _, stderr := ghBudgetRig(t, 1)
+	// The directory fits the OS path limit, but creating its .lock file does not.
+	for len(budget.dir) < syscall.PathMax-len("/.lock") {
+		budget.dir = filepath.Join(budget.dir, strings.Repeat("d", min(200, syscall.PathMax-len("/.lock")-len(budget.dir))))
+	}
+	if err := os.MkdirAll(budget.dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	call := ghCallForTest(t, nil)
+	call.budget = budget
+	finish, stateErr := call.curlRead(ghKindGuardRead)(testwait.Context(t), "repos/acme/widgets")
+	if finish != nil || !errors.Is(stateErr, errGhBudgetState) || !errors.Is(stateErr, syscall.ENAMETOOLONG) {
+		t.Fatalf("lock creation failure lost its classification or OS cause: completion=%v error=%v", finish != nil, stateErr)
+	}
+	var cause *os.PathError
+	if !errors.As(stateErr, &cause) || cause.Path != filepath.Join(budget.dir, ".lock") ||
+		!strings.Contains(stateErr.Error(), budget.dir) || !strings.Contains(stateErr.Error(), cause.Err.Error()) ||
+		strings.ContainsAny(stateErr.Error(), "\r\n") {
+		t.Fatalf("lock creation failure lost its directory or single-line cause: %v", stateErr)
+	}
+	relay := &ghRelay{owner: call.relays}
+	for range 2 {
+		response := httptest.NewRecorder()
+		request := httptest.NewRequest(http.MethodGet, "https://api.github.com/repos/acme/widgets", nil)
+		relay.ServeHTTP(response, request)
+		if response.Code != http.StatusServiceUnavailable || response.Header().Get("X-RateLimit-Remaining") != "" ||
+			response.Header().Get("X-RateLimit-Reset") != "" || response.Header().Get("X-RateLimit-Resource") != "" {
+			t.Fatalf("lock creation failure did not refuse as a storage failure: status=%d headers=%v", response.Code, response.Header())
+		}
+		var answer struct {
+			Message string `json:"message"`
+		}
+		if err := json.Unmarshal(response.Body.Bytes(), &answer); err != nil || answer.Message != stateErr.Error() {
+			t.Errorf("lock creation refusal changed the state error: body=%q error=%v", response.Body.String(), err)
+		}
+	}
+	if want := "legion gh: " + stateErr.Error() + "\n"; stderr.String() != want {
+		t.Errorf("lock creation failure did not print its error exactly once: got %q, want %q", stderr.String(), want)
 	}
 	ghRelayWantTotals(t, []map[string]any{ghReportLine(t, call, true)}, 0, 0, 3)
 }

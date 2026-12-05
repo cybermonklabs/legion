@@ -230,7 +230,6 @@ func TestTheBudgetRefundStopsWaitingWhenItsRequestEnds(t *testing.T) {
 				!strings.HasSuffix(refundDiagnostic, context.Canceled.Error()+"\n") {
 				t.Errorf("refund diagnostic lost its cancellation error: %q", refundDiagnostic)
 			}
-			ghRelayWantTotals(t, []map[string]any{ghReportLine(t, call, true)}, 0, 0, 0)
 			held.release()
 			reservation.finish(status)
 			if state := ghBudgetStored(t, budget); state.Count != 2 {

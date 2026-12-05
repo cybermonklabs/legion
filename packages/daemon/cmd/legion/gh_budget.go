@@ -170,7 +170,10 @@ func (b *ghBudget) withLock(ctx context.Context, work func() error) error {
 	if err == nil || ghBudgetRefused(err) || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 		return err
 	}
-	return errGhBudgetState
+	if b.dir == "" {
+		return fmt.Errorf("%w: no state directory: XDG_STATE_HOME and HOME are unset or the configured state path is not absolute", errGhBudgetState)
+	}
+	return fmt.Errorf("%w: %s: %w", errGhBudgetState, b.dir, err)
 }
 
 func (b *ghBudget) read() (ghBudgetState, bool, error) {
