@@ -76,10 +76,12 @@ func (v TextVersions) SQL() string {
 // dispatch_text_version_later_at (20261203222830), as the table's owner, keyed by the row's
 // kind, id and event_seq (plan D6, form F2): the request role, whose policy on the table reads
 // project_key, reads that probe through the primary key and each later version's row, where the
-// owner reads search_text_versions_item_start alone. Every version of an item is of one project,
-// so the later version is of the project of the row the viewer read. SQL keeps its own test for a
-// later version: a reader of the relation whole tests every version, where one probe for each
-// would read the table again for each row.
+// owner reads search_text_versions_item_start alone. The test reads one bit of the lookup, whether
+// a later version exists, and that bit may come from a version of a project the viewer does not
+// see: it only drops the older version from the search, as it does for a viewer who sees every
+// project, and reads nothing of the later version. SQL keeps its own test for a later version: a
+// reader of the relation whole tests every version, where one probe for each would read the table
+// again for each row.
 func (v TextVersions) Holds(alias string) string {
 	cut := "'" + textVersionsTime(v.Cut) + "'::timestamptz"
 	return alias + `.started_at <= ` + cut + `

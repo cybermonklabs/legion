@@ -1,9 +1,10 @@
 -- 20261203222830_owner_lookups_item_index.up.sql — the owner lookups that read one item's events
--- by its id read them through the item's own index at every cut, four lookups more for the reads
--- at a past time: an ask's events at a cut and the tests that an ask, a comment or a message did
--- not change after a cut, a lookup of a keyword version's later version at a cut, and a lookup of
--- the asks' opening events at the present. Each lookup it makes or replaces runs one generic plan
--- of its body for every call in a session.
+-- by its id read them through the item's own index at every cut, and it makes six lookups more:
+-- five for the reads at a past time, an ask's events at a cut, the tests that an ask, a comment or
+-- a message did not change after a cut, and a keyword version's later version at a cut; and one,
+-- dispatch_ask_opened_event_ids, for the read of the asks' opening events at the present (events'
+-- openedEventIDsStatement). Each lookup it makes or replaces runs one generic plan of its body for
+-- every call in a session.
 --
 -- The owner lookups of 20261129182417 read one item's events by the item's id in their payload,
 -- as their owner, since under row security the payload's ->> is not leakproof and the request role
@@ -24,7 +25,8 @@
 --     each event for the post's id and expecting the limit to stop the scan early; for a post with
 --     no edit after the cut, that read walks the whole index.
 --
--- Each read below names the item's id and its types alone in a subquery of its own, which OFFSET 0
+-- Each read below of one ask's, comment's or message's events at a cut, but the three unchanged
+-- tests (below), names the item's id and its types alone in a subquery of its own, which OFFSET 0
 -- keeps from being pulled up, and tests the cut, a type it reads of those types, the order and the
 -- limit outside it: the subquery names nothing but what the item's own index serves, keyed by the
 -- id, whose predicate the types imply (events_comment_state, events_message_state,
@@ -96,9 +98,11 @@
 -- which the request role reads under row security. The table's policy reads project_key, which
 -- search_text_versions_item_start does not hold, so the request role reads a later version's test
 -- through the primary key and each later version's row; the function reads that index alone, by
--- the item's kind, id and the cut in a subquery of its own, as the reads of events above do, and
--- tests event_seq, which the index includes, outside it. Every version of an item is of the
--- item's one project, so the version it names is of the project of the row the viewer read.
+-- the item's kind, id and the cut in a subquery of its own, and tests event_seq, which the index
+-- includes, outside it. The search reads one bit of it, whether a later version exists, and that
+-- bit may come from a version of a project the viewer does not see: it only drops the older
+-- version from the search, as it does for a viewer who sees every project, and reads nothing of
+-- the later version.
 --
 -- Each read of an ask at the present reads the asks' opening events (events' OpenedEventIDs,
 -- through api's attachOpenedEventIDs and queueAskDetails, the Inbox and the issue read among them)

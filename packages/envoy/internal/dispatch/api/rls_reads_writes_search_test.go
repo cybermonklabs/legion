@@ -130,7 +130,7 @@ func TestDispatchRLSReadsWritesAndSearch(t *testing.T) {
 			})
 	})
 	// An ask moved from a hidden project to a visible one answers the id of its first event, which
-	// the hidden project holds, as the owner's read (main's) and the read at a cut answer it: the
+	// the hidden project holds, as the owner at the present and the read at a cut answer it: the
 	// read takes the ask's row under the caller's row security, and the lowest id of the ask's own
 	// events through the lookup, whichever project each event names.
 	t.Run("an_ask_moved_from_a_hidden_project_answers_its_first_events_id", func(t *testing.T) {
@@ -169,7 +169,7 @@ func TestDispatchRLSReadsWritesAndSearch(t *testing.T) {
 					who, got, ok, first, edited)
 			}
 		}
-		read("the owner at the present, as main reads it", ctx)
+		read("the owner at the present", ctx)
 		setLocalRole(t, tx, store.RequestRole)
 		read("bob at the present", ctx)
 		read("bob at a cut after both events", asof.WithCut(ctx, asof.CutAt(now)))

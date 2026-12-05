@@ -326,10 +326,11 @@ func noHiddenTitle(t *testing.T, what, body string) {
 // role nobody holds do (M11); the frame Dispatch sends a mentioned session, or a role's holder,
 // carries another session its reader does not see as the same frame about a missing id does, and
 // truly once its reader sees it (M12). A stop of the session's turn answers as a stop of an id
-// that does not exist, and sends the session no stop request (M13); a stop's withdrawal records the
-// messages its stopper sees, of which he need not be the author, and skips one he does not see as it
-// skips an id no message holds (M14); and a withdrawal the session made reads as none, on its
-// attempt and in the events (M15).
+// that does not exist, and sends the session no stop request (M13); a stop's withdrawal is stored
+// as the session made it, of messages its stopper need not author or see, while its answer names
+// only the messages he sees and answers one he does not see as an id no message holds, he reads
+// nothing of that one's withdrawal, and its sender reads it (M14); and a withdrawal the session
+// made reads as none, on its attempt and in the events (M15).
 func TestADeliveryToAHiddenSessionReadsAsAMissingOne(t *testing.T) {
 	t.Parallel()
 	t.Run("M1_a_btw_mention_reads_as_a_missing_session", func(t *testing.T) {
@@ -875,11 +876,13 @@ func TestADeliveryToAHiddenSessionReadsAsAMissingOne(t *testing.T) {
 			t.Fatalf("rlsOwner's stop of %s answers %s and sent it %v, want 200 and one request: the row proves nothing", stopHidden, answer, stream.Interrupts(stopHidden))
 		}
 	})
-	t.Run("M14_a_withdrawal_records_what_its_stopper_sees", func(t *testing.T) {
+	t.Run("M14_the_attempt_and_the_log_hold_the_sessions_withdrawal_and_the_answer_what_its_stopper_sees", func(t *testing.T) {
 		t.Parallel()
 		// rlsMember stops stopSeen's turn, and the session withdraws messages of rlsOwner's, none of
 		// them his: one on rlsOpen's issue and one sent to the session alone, which he sees, and one on
-		// rlsHush's issue, which the session was sent while it saw rlsHush and he does not see.
+		// rlsHush's issue, which the session was sent while it saw rlsHush and he does not see. The
+		// session is the authority on its own queue, so each withdrawal is stored as it made it, and
+		// his answer names only the messages he sees.
 		stream := agentstream.NewMemory()
 		w := newStopWorld(t, stream)
 		open := w.messageTo(t, rlsOwner, rlsOpen, "session:"+stopSeen)
@@ -908,7 +911,8 @@ func TestADeliveryToAHiddenSessionReadsAsAMissingOne(t *testing.T) {
 			t.Errorf("rlsMember's stop answers\n  %s\nwant the two messages he sees withdrawn\n  %s", got, want)
 		}
 		// The rows as they are stored, read as the owner: a withdrawal on the latest attempt to the
-		// session of each message he sees, and one quiet message.withdrawn of his for each.
+		// session of each message the session withdrew, the hidden one included, and one quiet
+		// message.withdrawn of his for each, the hidden one's written by the first stop.
 		marked := map[string]bool{}
 		rows, err := w.database.Pool.Query(context.Background(), `
 			select message_id::text, withdrawn_at is not null from message_deliveries
@@ -927,7 +931,7 @@ func TestADeliveryToAHiddenSessionReadsAsAMissingOne(t *testing.T) {
 		if err := rows.Err(); err != nil {
 			t.Fatalf("read the attempts to %s: %v", stopSeen, err)
 		}
-		if want := map[string]bool{open: true, direct: true, hushed: false}; !maps.Equal(marked, want) {
+		if want := map[string]bool{open: true, direct: true, hushed: true}; !maps.Equal(marked, want) {
 			t.Errorf("the attempts to %s are stored withdrawn %v, want %v", stopSeen, marked, want)
 		}
 		var recorded []string
@@ -936,8 +940,40 @@ func TestADeliveryToAHiddenSessionReadsAsAMissingOne(t *testing.T) {
 			from events where type = 'message.withdrawn'`).Scan(&recorded); err != nil {
 			t.Fatalf("read the message.withdrawn events: %v", err)
 		}
-		if want := []string{open + " by " + rlsMember, direct + " by " + rlsMember}; !slices.Equal(recorded, want) {
+		if want := []string{hushed + " by " + rlsMember, open + " by " + rlsMember, direct + " by " + rlsMember}; !slices.Equal(recorded, want) {
 			t.Errorf("the event log holds the withdrawals %v, want %v", recorded, want)
+		}
+		// rlsMember still reads nothing of the hidden message: not the message, and no
+		// message.withdrawn of it in the event log he reads, once that log holds his two others.
+		if code := w.as(t, rlsMember, http.MethodGet, "/api/v1/messages/"+hushed, nil).Code; code == http.StatusOK {
+			t.Errorf("rlsMember reads message %s on rlsHush's issue after the stops, want it read as a missing one", hushed)
+		}
+		withdrawals := func(events []model.Event, id string) int {
+			count := 0
+			for _, event := range events {
+				if payload, _ := event.Payload.(map[string]any); event.Type == "message.withdrawn" && payload["message_id"] == id {
+					count++
+				}
+			}
+			return count
+		}
+		logged := awaitHorizonRead(t, w.database, "rlsMember's event log", func() []model.Event {
+			return decodeBody[[]model.Event](t, w.asOK(t, rlsMember, http.MethodGet, "/api/v1/events/log?after=0", nil, http.StatusOK))
+		}, func(events []model.Event) bool {
+			return withdrawals(events, open) > 0 && withdrawals(events, direct) > 0
+		}, func(events []model.Event) string {
+			return fmt.Sprintf("%d events, %d message.withdrawn of %s and %d of %s", len(events), withdrawals(events, open), open, withdrawals(events, direct), direct)
+		})
+		if count := withdrawals(logged, hushed); count != 0 {
+			t.Errorf("rlsMember's event log holds %d message.withdrawn of message %s on rlsHush's issue, want none", count, hushed)
+		}
+		// rlsOwner, who sees rlsHush and sent the hidden message, reads its attempt to stopSeen
+		// withdrawn and one message.withdrawn of it.
+		if read := w.messageDeliveriesRead(t, rlsOwner, hushed); len(read) != 1 || read[0].WithdrawnAt == nil {
+			t.Errorf("rlsOwner reads the attempts %+v of her message %s to %s on rlsHush's issue, want one withdrawn", read, hushed, stopSeen)
+		}
+		if receipts := w.receiptsRead(t, rlsOwner, rlsHush, "message.withdrawn", hushed); len(receipts) != 1 {
+			t.Errorf("rlsOwner reads %d message.withdrawn of her message %s on rlsHush's issue, want one", len(receipts), hushed)
 		}
 	})
 	t.Run("M15_a_withdrawal_by_the_session_reads_as_none", func(t *testing.T) {

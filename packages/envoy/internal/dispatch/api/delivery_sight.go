@@ -19,8 +19,11 @@ import (
 // session, and neither its message.accepted nor its message.withdrawn is read, nor the withdrawal
 // on its attempt. The mask is applied to what a reader is answered and to nothing else: the send,
 // the stored attempt and every reader of it that delivers keep the true state, and so does a
-// reader who sees the session. With no private project and no limited member a viewer sees every
-// session (model.Viewer.SeesEveryProject), and no read here costs a statement.
+// reader who sees the session. A stop's withdrawal of a message its stopper does not read is
+// stored too, on the attempt and in its message.withdrawn, while the stop's answer leaves it out
+// as it leaves out a message that does not exist (recordWithdrawals). With no private project and
+// no limited member a viewer sees every session (model.Viewer.SeesEveryProject), and no read here
+// costs a statement.
 
 // hiddenDeliverySessions is the set of sessionIDs the request's viewer does not see: those
 // sessionsSeenThrough does not answer, read through q, which sends the viewer. It is nil, and

@@ -1036,25 +1036,23 @@ var (
 	// groupASearchAtACut is search's keyword statement at groupACut as the store sends it.
 	groupASearchAtACut = boundAtCut(searchAsOfQuery(store.TextVersions{Cut: groupACut}, false, searchKinds(0)), groupACut)
 	// groupALaterVersionAtACut is groupASearchAtACut over groupALaterVersionRows, with the later
-	// version of each version its words match read through dispatch_text_version_later_at, bound
-	// to the first comment's first version at groupALaterVersionCut (store.TextVersions.Holds).
+	// version of each version its words match read through dispatch_text_version_later_at
+	// (store.TextVersions.Holds).
 	groupALaterVersionAtACut = &indexExplain{fixture: groupAFixture(groupALaterVersionRows), statement: groupASearchAtACut,
-		arguments: groupASearchArguments, viewer: groupAViewer, candidates: "dispatch_text_version_later_at",
-		candidateArguments: []any{"comment", "00000000-0000-4000-8000-000000000001", 1, groupALaterVersionCut}}
+		arguments: groupASearchArguments, viewer: groupAViewer, candidates: "dispatch_text_version_later_at"}
 	// groupALaterVersionRows writes groupARows comments of GINX-1 into the keyword table, the
 	// first holding groupAWord, each with groupALaterVersions versions a day apart, the newest a
-	// day before now, as production's table holds each edit of an item; groupALaterVersionCut is
-	// amid them. At a cut after every version of an item, the plan made for the arguments' values
-	// prices the primary key and search_text_versions_item_start alike; the lookup runs its
-	// generic plan, made for no cut, which reads the item's index.
+	// day before now, as production's table holds each edit of an item. At a cut after every
+	// version of an item, the plan made for the arguments' values prices the primary key and
+	// search_text_versions_item_start alike; the lookup runs its generic plan, made for no cut,
+	// which reads the item's index.
 	groupALaterVersionRows = fmt.Sprintf(`insert into search_text_versions (kind, id, issue_key, project_key, event_id, event_seq, started_at, body, body_from, search)
 		select 'comment', '00000000-0000-4000-8000-' || lpad(n::text, 12, '0'), '%[1]s-1', '%[1]s', n * 10 + s, s,
 		       now() - (%[4]d + 1 - s) * interval '1 day', v.body, 'event', to_tsvector('english', v.body)
 		from generate_series(1, %[3]d) n cross join generate_series(1, %[4]d) s
 		cross join lateral (select case when n = 1 then 'A %[2]s remark' else 'Routine remark ' || n end as body) v`,
 		groupAProject, groupAWord, groupARows, groupALaterVersions)
-	groupALaterVersions   = 5
-	groupALaterVersionCut = time.Now().Add(-84 * time.Hour)
+	groupALaterVersions = 5
 	// groupAProbeArguments bind relatedProbeSQL as probeRelatedCandidates binds it for GINX and
 	// groupAWord, excluding nothing.
 	groupAProbeArguments = []any{groupAProject, []string{groupAWord}, "", (*string)(nil)}
