@@ -24,6 +24,7 @@ import { useSyncExternalStore } from "react";
 
 import { applyDelta, applyRevs } from "../features/delivery/lib/applyDelta";
 import type { DeliveryFreshness } from "../features/delivery/lib/freshness";
+import type { SocketRoundTrip } from "../lib/timing-contract";
 import { runningBuild } from "./build";
 import { ApiError } from "./client";
 import { requireBuildReload } from "./event-compatibility";
@@ -146,14 +147,6 @@ export interface EventsHandlers {
    *  that the replay does not carry. */
   onStart(since: string, afterGap: boolean, replayComplete: boolean): void;
   onEvent(id: string, event: unknown): void;
-}
-
-/** Measurements belong to one connection, even after the page replaces it. */
-export interface SocketRoundTrip {
-  latest(): number | undefined;
-  /** Calls once with the first RTT, or undefined if the socket ends first. Returns the cancel.
-   *  Callers bound their pending samples and cancel this wait when a sample is released. */
-  waitForFirst(done: (roundTripMs: number | undefined) => void): () => void;
 }
 
 interface MeasuredSocketRoundTrip extends SocketRoundTrip {

@@ -1105,6 +1105,8 @@ than 20 events gives its count only.
 The four named press marks are `dispatch.inbox.open`, `dispatch.issue.answer`,
 `dispatch.issue.comment` and `dispatch.agent-live.send`.
 The other timing marks are `dispatch.send`, `dispatch.display` and `dispatch.display-missing`.
+The browser and the report share timing types in `web/src/lib/timing-contract.ts`.
+This module imports no browser or live socket implementation.
 
 The report puts frame estimates in **Draw estimate** rows, separate from native paints.
 The browser still sends `render_source: frame_bound` for an estimate.

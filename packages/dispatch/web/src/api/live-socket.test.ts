@@ -14,6 +14,7 @@ import {
   installFakeLiveSockets,
 } from "../__tests__/live-socket-harness";
 import { runningPage } from "../__tests__/running-page";
+import type { SocketRoundTrip } from "../lib/timing-contract";
 import { ApiError, isDeliveryNotConfigured } from "./client";
 import { type ReloadReason, subscribeReload } from "./event-compatibility";
 import {
@@ -28,7 +29,6 @@ import {
   onLiveFeedBack,
   RECONNECT_SPREAD_MS,
   reconnectDelayMs,
-  type SocketRoundTrip,
   useLiveSocketPill,
 } from "./live-socket";
 import { refreshQueries } from "./query-refresh";

@@ -105,6 +105,14 @@ export type RawTimingContext = Readonly<
   Partial<Record<Fields<TimingMarkContexts[TimingMarkName]> | "web_build", unknown>>
 >;
 
+/** Measurements belong to one connection, even after the page replaces it. */
+export interface SocketRoundTrip {
+  latest(): number | undefined;
+  /** Calls once with the first RTT, or undefined if the socket ends first. Returns the cancel.
+   *  Callers bound their pending samples and cancel this wait when a sample is released. */
+  waitForFirst(done: (roundTripMs: number | undefined) => void): () => void;
+}
+
 export interface LiveOutput {
   readonly receivedAt: number;
   readonly publishedAt?: number | undefined;

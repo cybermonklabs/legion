@@ -16762,7 +16762,11 @@ console.log(JSON.stringify(args));
           });
           broker.watch();
 
-          agent.push(directDispatchEnvelope("steer", slug, { body }), "", DIRECT_SEND_RELAY_HEADERS);
+          agent.push(
+            directDispatchEnvelope("steer", slug, { body }),
+            "",
+            DIRECT_SEND_RELAY_HEADERS
+          );
           await settled("the slash command's accept POST", acceptRequested.promise);
           await fixture.handlers.get("session_switch")?.(
             { reason: "new" },

@@ -1,6 +1,5 @@
 import type { AgentStreamFrame } from "@legion/contracts";
 
-import type { SocketRoundTrip } from "../api/live-socket";
 import type { BrowserDraws, Draw } from "./browser-timing-draws";
 import { streamId } from "./dispatch-turn-id";
 import { rumMark, rumTracking } from "./rum";
@@ -8,6 +7,7 @@ import {
   DISPLAY_MISSING_REASON,
   displayTiming,
   isSavedWriteId,
+  type SocketRoundTrip,
   TIMING_MARK,
 } from "./timing-contract";
 
