@@ -188,8 +188,8 @@ export const STALL_SWEEP_MIN_MS = 1_000;
  * held between `STALL_SWEEP_MIN_MS` and `STALL_SWEEP_MAX_MS`. Production's 2-minute gap gives 5 s,
  * the period the sweep has always had. A deployment or a test that shortens the gap
  * (`LEGION_STALL_STEP_MS`) has its steps land that much closer to when they are due, rather than
- * on the next 5-second tick: the live proof's 4-second gap
- * (`packages/pi-legion/test/stall-watchdog-pane.ts`) sweeps every second. No variable of its own
+ * on the next 5-second tick: the live proof's 5-second gap
+ * (`packages/pi-legion/test/stall-watchdog-pane.ts`) sweeps every 1.25 s. No variable of its own
  * moves it, so the pane's environment carries nothing new.
  */
 export function stallSweepMs(limits: Pick<StallLimits, "stepMs">): number {
