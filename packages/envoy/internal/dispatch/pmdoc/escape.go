@@ -58,6 +58,9 @@ type escapeContext struct {
 	// beforeLabel reports whether a `[` is written right after the text, a link's or a footnote
 	// reference's, which a `!` ending the text would open an image with.
 	beforeLabel bool
+	// beforeFormula reports whether a formula's `$` follows the text with no intervening syntax.
+	// A text dollar there needs a reference: even `\$` keeps the following `$` from opening math.
+	beforeFormula bool
 	// delimiters is which of the text's delimiter characters are escaped beyond the rules, because
 	// the run they are in does not read back with them as written (inlineWithEscapes).
 	delimiters delimiterEscapes
@@ -814,14 +817,21 @@ func orderedListMarkerPunctuation(value string, offset int, lineStart int) bool 
 // carriage return is held out of the fast path with the line feed: a lone one is a line ending to
 // the parser as well, and an alt holding one is left to the reads back rather than reasoned about
 // here (plainAlt).
+//
+// On a math rendering, a bare `$` in the label can pair with a later dollar, including a
+// formula's opener, consuming the image's `](` even when the label reads back alone.
+// Use the fully escaped form for labels holding dollars only when reading math; keep the base
+// spelling otherwise.
 func imageAlt(alt string, context inlineContext) string {
 	if plainAlt(alt) {
 		return alt
 	}
 	written := escapeTablePipes(strings.ReplaceAll(alt, "]", "\\]"), context.tableCell)
-	writtenDepth := altReadsBackFn(written, alt, context)
-	if writtenDepth == 2 {
-		return written
+	writtenDepth := 0
+	if !context.math || !strings.Contains(alt, "$") {
+		if writtenDepth = altReadsBackFn(written, alt, context); writtenDepth == 2 {
+			return written
+		}
 	}
 	var out strings.Builder
 	for index := 0; index < len(alt); index++ {

@@ -22,20 +22,23 @@ type inlineContext struct {
 	// heading reports whether the run is a heading's text, whose trailing run of `#` would read
 	// as the heading's closing sequence.
 	heading bool
+	// math reports whether the rendering's read-back reads math (renderer.math), so an image
+	// label's dollar cannot pair with a later formula's (imageAlt).
+	math bool
 }
 
 func (r *renderer) inline(nodes []*Node, prefix string) {
-	r.inlineWithEscapes(nodes, prefix, inlineContext{startsLine: true})
+	r.inlineWithEscapes(nodes, prefix, inlineContext{startsLine: true, math: r.math})
 }
 
 // headingInline writes a heading's children. The `## ` is already on the line, so nothing in the
 // text can open a block of its own.
 func (r *renderer) headingInline(nodes []*Node, prefix string) {
-	r.inlineWithEscapes(nodes, prefix, inlineContext{heading: true})
+	r.inlineWithEscapes(nodes, prefix, inlineContext{heading: true, math: r.math})
 }
 
 func (r *renderer) tableCellInline(nodes []*Node, prefix string) {
-	r.inlineWithEscapes(nodes, prefix, inlineContext{tableCell: true})
+	r.inlineWithEscapes(nodes, prefix, inlineContext{tableCell: true, math: r.math})
 }
 
 type inlinePosition struct {
@@ -120,6 +123,11 @@ func opensLabel(marks, following []Mark, after *Node) bool {
 	}
 	shared := sharedMarks(marks, following)
 	return shared == len(marks) && shared < len(following) && following[shared].Type == "link"
+}
+
+// opensFormula reports whether a formula's `$` follows the text with no intervening mark syntax.
+func opensFormula(marks, following []Mark, after *Node) bool {
+	return after.Type == "math_inline" && len(following) == len(marks) && sharedMarks(marks, following) == len(marks)
 }
 
 // wwwMayFollow reports whether the markdown written so far ends where the browser editor's engine,
@@ -430,6 +438,7 @@ func (r *renderer) writeInlineNodes(nodes []*Node, prefix string, context inline
 				label:          label,
 				followed:       index+1 < len(nodes) || len(next) > 0,
 				beforeLabel:    index+1 < len(nodes) && opensLabel(next, following, nodes[index+1]),
+				beforeFormula:  r.math && index+1 < len(nodes) && opensFormula(next, following, nodes[index+1]),
 				delimiters:     spelling.escapes,
 				heading:        context.heading,
 				marked:         len(next) > 0,
@@ -701,7 +710,10 @@ func (r *renderer) writeInlineText(node *Node, position *inlinePosition, prefix 
 				lineStart = -1
 			}
 		}
-		flank := byteOffset == 0 && (context.flankFirst || r.endsWith('$') && char >= '0' && char <= '9') || byteOffset+width == len(value) && context.flankLast
+		// An escaped `$` still prevents a following formula from opening. Write the text's final
+		// dollar as a reference when the formula's opener follows it directly.
+		flank := byteOffset == 0 && (context.flankFirst || r.endsWith('$') && char >= '0' && char <= '9') ||
+			byteOffset+width == len(value) && (context.flankLast || char == '$' && context.beforeFormula)
 		if flank {
 			// A character reference is punctuation to the flanking rules, where the letter or
 			// digit it stands for keeps the delimiter run beside it from opening or closing. A

@@ -1,5 +1,40 @@
 [
   {
+    "name": "math-base-text",
+    "markdown": "![````\n \\$](dispatch://CORE-1)$x$",
+    "pm_json": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000001"
+          },
+          "content": [
+            {
+              "type": "image",
+              "attrs": {
+                "src": "dispatch://CORE-1",
+                "alt": "````\n$",
+                "title": null
+              }
+            },
+            {
+              "type": "math_inline",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "x"
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "yjs_update_v1_b64": "AQgBAAcBC3Byb3NlbWlycm9yAwlwYXJhZ3JhcGgHAAEAAwVpbWFnZSgAAQEDc3JjAXcRZGlzcGF0Y2g6Ly9DT1JFLTEoAAEBA2FsdAF3BmBgYGAKJIcBAQMLbWF0aF9pbmxpbmUHAAEEBgQAAQUBeCgAAQAHYmxvY2tJZAF3CGItMDAwMDAxAA=="
+  },
+  {
     "name": "math-containers",
     "markdown": "# Heading $x_1$\n\n> Formula $a+b$.\n>\n> $$\n> x_{raw} * y\n> $$\n\n- Formula $c+d$.\n\n  ```math\n  \\frac{x}{y}\n  ```\n\n| Formula | Text |\n| --- | --- |\n| $a_b$ | kept |\n\n:::callout{kind=\"note\"}\n$$\nx^2\n$$\n:::\n",
     "pm_json": {
