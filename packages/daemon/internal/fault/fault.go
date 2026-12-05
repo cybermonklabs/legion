@@ -113,7 +113,7 @@ type Operation struct {
 }
 
 // A rule uses input as its recorded code unless code or codeFrom overrides it.
-// A nil predicate matches any input. Class zero handles a result without reporting a failure.
+// Only the last rule of a row may match every input. Class zero reports no failure.
 type rule[T any] struct {
 	input    string
 	class    Class
