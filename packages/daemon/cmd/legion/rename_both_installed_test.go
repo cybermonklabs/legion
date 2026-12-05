@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
+	"github.com/sjawhar/legion/daemon/internal/paneuser"
 )
 
 // installedOnBoth is namedTokens with the App installed on both accounts of the configured pair:
@@ -39,7 +40,7 @@ func bothInstalledBundle(t *testing.T) (root, defaultDir string) {
 		t.Fatalf("build the bundle: %v", err)
 	}
 	root = filepath.Join(t.TempDir(), "gh")
-	if _, err := ghconfig.WriteBundle(root, bundle); err != nil {
+	if _, err := ghconfig.WriteBundle(root, bundle, paneuser.Modes{}); err != nil {
 		t.Fatal(err)
 	}
 	return root, ghconfig.Dir(root, bundle.Default)

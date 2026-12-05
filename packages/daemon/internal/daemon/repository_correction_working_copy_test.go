@@ -90,9 +90,9 @@ func newWorkingCopyRig(t *testing.T, runtimeName string) *workingCopyRig {
 		token: token, runtime: runtimeName, stateDir: stateDir,
 		runner: &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup,
 			tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(),
-			provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
+			acts: outboxActs{provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
 				return workspace.Workspace{Dir: t.TempDir(), Bookmark: claim.IssueBranch(workingCopyIssue)}, nil
-			},
+			}},
 		},
 	}
 }

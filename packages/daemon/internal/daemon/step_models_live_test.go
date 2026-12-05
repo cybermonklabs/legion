@@ -1406,11 +1406,17 @@ func (r *stepModelsLive) boot() {
 // names the pinned Claude Code, the bun its MCP server runs on and the claude-envoy build. The boot
 // resolves its Claude Code launch from that environment (resolveClaude). That environment is the
 // daemon's alone, not the process's.
+//
+// The boot of a tmux deployment refuses a PATH that does not lead with its launcher directory
+// (readTmux, tmux.CheckLauncherFirst), so the environment ends with tmuxBootEnviron's PATH, which
+// outranks the process's own: a later entry of the same name is the one the daemon reads
+// (envValue).
 func (r *stepModelsLive) overrides() overrides {
 	o := r.rt.daemonOverrides(r.rt)
 	o.workflowTokens, o.githubAPI = r.tokens, r.githubAPI
 	o.environ = append(os.Environ(),
 		toolEnv("claude")+"="+r.claude, toolEnv("bun")+"="+r.bun, claudePluginDirEnv+"="+r.pluginDir)
+	o.environ = append(o.environ, tmuxBootEnviron(r.cfg.StateDir)...)
 	return o
 }
 

@@ -24,7 +24,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/ompdirs"
 	"github.com/sjawhar/legion/daemon/internal/omplaunch"
+	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
+	"github.com/sjawhar/legion/daemon/internal/programbound"
 	"github.com/sjawhar/legion/daemon/internal/promptrefs"
 	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -98,10 +100,14 @@ const (
 // probe-image` in the worker image (ProbeImage), and `legion controller start` on the operator's
 // machine (ProbeController), which runs the load probe alone, before any contract check, at the
 // operator's terminal. As the daemon's boot gate on the plugins every pane loads, it runs before
-// the daemon opens its store, so no pane launches until it passes, and it
-// runs under the environment a pane will have (tmux.PaneEnvironment: the allow-listed variables,
-// the XDG directories under `<state_dir>/home`), because the daemon's own HOME, profile, and XDG
-// directories are not what a pane's Oh My Pi reads. Two probes, in this order: the contract probe
+// the daemon opens its store, so no pane launches until it passes — under a pane user, whose Oh My
+// Pi profile a pane writes, a refusal is logged and the boot goes on, and each launch then runs
+// the gate again before its pane starts (verifyBeforeLaunch, sharedGate), so no pane launches
+// until a run that began after it asked passes — and it
+// runs under the environment a pane will have (tmux.PaneEnvironment: the daemon's own
+// environment less the names Legion owns, with the operator's `runtime.tmux` block over it),
+// because the profile and the overlays a pane's Oh My Pi reads are the operator's rather than
+// whatever this probe's own process was started with. Two probes, in this order: the contract probe
 // reads the installed pi-legion manifest and refuses a plugin that does not declare the gate's
 // contract; the load probe runs Oh My Pi the way a pane or a pod does and refuses a pi-legion it
 // did not load — installed but disabled, or not registered — or one it loaded from another root
@@ -164,8 +170,18 @@ type pluginGate struct {
 	// stdin is each probe's standard input; nil is /dev/null. When it is a terminal this process
 	// holds the foreground of, each attempt runs as the terminal's foreground job, and its stderr
 	// is also copied to echo, so a launch prefix's prompt is seen and can be answered (terminalJob).
+	// A gate that runs as the pane user (pane) has neither: nothing of the helper's is a terminal.
 	stdin io.Reader
 	echo  io.Writer
+	// pane is the Unix user a deployment's panes run as, whose switch runs the whole gate as that
+	// user where the deployment names one (verifyAsThePaneUser), and is nil for every gate that
+	// runs in this process: a daemon with no pane user, the image probe and the controller probe.
+	// The gate it is set on is never run here at all — the manifest, the links and the profile it
+	// would read are that user's — so env, workDir, invocation, prefix, timeout, contract and
+	// roleReferences travel to the helper, which builds the gate again from them
+	// (paneuser.GateRequest, VerifyBootGate). The other fields are the image probe's and the
+	// controller probe's, and neither of those runs as another user.
+	pane *paneuser.Deployment
 	// name begins the gate's own errors: "controller probe" for ProbeController; empty is the boot
 	// gate's, which the image probe also is.
 	name string
@@ -173,11 +189,21 @@ type pluginGate struct {
 }
 
 // gateEnvironment is the environment a pane's Oh My Pi runs with, which the boot gate probes under:
-// the pane environment, the operator's `runtime.tmux` block — its pane variables, and its Oh My Pi
-// overlays as PI_CONFIG_FILES, so a model its overlays route resolves as it will in a pane — and
-// each provider key the pane's shim exports from providerEnvDir as the shim exports it
-// (shim.ReadProviderEnv), so a task agent whose model's key comes only through a provider key
-// resolves as it will in a pane.
+// the pane environment of the account the panes run as, the operator's `runtime.tmux` block — its
+// pane variables, and its Oh My Pi overlays as PI_CONFIG_FILES, so a model its overlays route
+// resolves as it will in a pane — and each provider key the pane's shim exports from
+// providerEnvDir as the shim exports it (shim.ReadProviderEnv), so a task agent whose model's key
+// comes only through a provider key resolves as it will in a pane.
+//
+// account is the Unix user the panes run as, and the zero Account a deployment that names none,
+// whose panes are the daemon's own user (tmux.PaneUserEnvironment). Under a pane user the gate
+// and the capability reads run as that user, in a helper of its own, and what they resolve —
+// the Oh My Pi profile, the plugins installed in it, the sessions beside them — stands under
+// that user's home: an environment carrying the daemon's own HOME and XDG base directories
+// would send the gate looking for the plugins in a directory of the daemon's that the pane user
+// can neither read nor is meant to, which is how the first live run of a pane-user deployment
+// refused its boot. So this is exactly the environment a pane of that user gets, HOME, USER and
+// LOGNAME included, and with none of the daemon account's own names.
 //
 // The spend attributes are composed as a pane's are (runtime.SpendResourceAttributes, which
 // tmux.panePairs calls for a launch), with the zero spec: the probe serves no issue and runs in
@@ -186,8 +212,8 @@ type pluginGate struct {
 // than under some launch's issue. The call stands here, adding no attribute of its own, so that a
 // pane and the gate compose the one variable through the one function and cannot drift; an
 // operator who sets none leaves the gate told none, rather than an empty variable invented for it.
-func gateEnvironment(environ []string, stateDir, providerEnvDir string, block *config.Tmux) (map[string]string, error) {
-	env := tmux.PaneEnvironment(environ, stateDir)
+func gateEnvironment(environ []string, providerEnvDir string, block *config.Tmux, account paneuser.Account) (map[string]string, error) {
+	env := tmux.PaneUserEnvironment(environ, account)
 	if block != nil {
 		maps.Copy(env, block.PaneEnv)
 		if len(block.PiConfigFiles) > 0 {
@@ -232,8 +258,13 @@ func (g pluginGate) label() string {
 }
 
 // verify runs the two probes. A refusal names what the operator has to change; a gate the daemon's
-// stop interrupted returns an error wrapping ctx's.
+// stop interrupted returns an error wrapping ctx's. Under a pane user the whole of it — the
+// manifest, the links it resolves and the Oh My Pi it runs — belongs to that user, so it runs
+// there instead (verifyAsThePaneUser) and this process reads nothing of a pane's.
 func (g pluginGate) verify(ctx context.Context) error {
+	if g.pane != nil {
+		return g.verifyAsThePaneUser(ctx)
+	}
 	lane, err := g.lane()
 	if err != nil {
 		return err
@@ -259,6 +290,120 @@ func (g pluginGate) verify(ctx context.Context) error {
 		"lane", lane.described, "manifest", lane.manifest, "version", plugin.version, "daemonApiVersion", g.contract,
 		"envoyInterface", from.envoyInterface, "envoyFrom", from.envoy)
 	return nil
+}
+
+// verifyAsThePaneUser sends the whole gate to `legion worker-shim host gate`, which builds it
+// again from the request and runs it as the Unix user the panes run as (VerifyBootGate). The
+// gate's own log lines travel back as the act's log lines, so a boot under a pane user logs what
+// a boot without one logs, within the bound PaneAct relays every act's lines within
+// (paneuser.Relay); the act's answer is the gate's refusal, or none. The request carries the
+// attempts the load probe makes before a transient failure fails it, which every run the daemon
+// sends holds to one (verifyBeforeLaunch).
+//
+// The daemon asks that helper for nothing while it runs: it holds no lock of the daemon's, mints
+// no token and reads no file the daemon owns. The boot's budget does not bound the gate: the
+// deadline its caller sets does (verifyBeforeLaunch), and the gate op's own bound where that
+// comes first (paneuser.Bounds, PaneAct), which the switch holds the helper to, so a helper the
+// pane user stopped holds the boot or a launch to that deadline, and is then ended, rather than
+// for good.
+func (g pluginGate) verifyAsThePaneUser(ctx context.Context) error {
+	asked := paneuser.GateRequest{
+		Env: g.env, WorkDir: g.workDir, Invocation: g.invocation, Prefix: g.prefix,
+		Timeout: g.timeout, Attempts: g.retry.Attempts, Contract: g.contract,
+	}
+	if !g.roleReferences.Zero() {
+		asked.RoleReferences = g.roleReferences.Encode()
+	}
+	_, err := PaneAct(ctx, g.pane.Switch(), paneuser.OpGate, asked, PaneAnswers{Log: paneuser.Lines{Log: g.log, Level: slog.LevelInfo}})
+	return err
+}
+
+// launchProbeSpare is what a run of the gate as the pane user (verifyBeforeLaunch) is given beyond
+// the budget of the one load probe it runs, the gate's timeout (slow_command_timeout_seconds):
+// sudo's start, which a PAM module or a directory lookup can stretch to seconds; the contract
+// probe's read of the manifest and the links the profile holds it by; the write of the probe
+// extension; and, where the load probe runs to its budget, the stop of its process group
+// (procgroup's StopGrace and WaitDelay, two seconds). The round-trip's whole gate, over a
+// stand-in Oh My Pi, passed in 0.51 s (paneuser.Bounds). So a boot or a launch whose helper the
+// pane user stopped fails slow_command_timeout_seconds and a minute after its run began, six
+// minutes at the default. It is a variable registered with programbound, so a test that reads
+// the run's end sets a short one of its own.
+var launchProbeSpare = time.Minute
+
+func init() {
+	programbound.Register(&launchProbeSpare)
+}
+
+// launchProbeBound is the deadline of each run of the gate as the pane user (verifyBeforeLaunch):
+// the load probe's budget, the gate's timeout, and launchProbeSpare.
+func (g pluginGate) launchProbeBound() time.Duration {
+	return g.timeout + programbound.Of(&launchProbeSpare)
+}
+
+// verifyBeforeLaunch is the gate as a deployment with a pane user runs it, at the boot and again
+// before each launch's pane starts (prepareTmux's gate and launchGate): the boot goes on past a
+// gate that refuses there, since the profile it reads is one a pane writes, so each launch asks
+// the profile again and is refused with the gate's own reason while it does not load Legion's
+// plugins, and launches once it does, with no restart. Nothing a boot's run answered stands in
+// for a launch's.
+//
+// It makes one attempt of the load probe and waits out no transient failure: the boot logs the
+// failure and goes on, and a launch the probe's own failure refuses is a launch failure, which
+// the claim's supervision tries again on its own backoff. It runs under a deadline of its own,
+// launchProbeBound, sized from that one attempt, and a run that reaches it fails with a
+// paneuser.BoundError naming the gate op and that bound; the switch ends the helper there
+// (paneuser.Switch), the deadline coming before the gate op's own bound wherever
+// slow_command_timeout_seconds is under 59 minutes.
+func (g pluginGate) verifyBeforeLaunch(ctx context.Context) error {
+	g.retry.Attempts = 1
+	ctx, cancel := paneuser.WithBoundOf(ctx, paneuser.OpGate, g.launchProbeBound())
+	defer cancel()
+	return g.verify(ctx)
+}
+
+// VerifyBootGate runs the boot gate of the daemon that sent asked, in the process that reads that
+// request: `legion worker-shim host gate`, run as the Unix user a deployment's panes run as
+// (cmd/legion's worker_shim_host.go, the one caller). Everything the gate reads — the installed
+// pi-legion manifest, the links the profile holds it by, the Oh My Pi the probes run — is that
+// user's, which is why the daemon sends the gate rather than its answer.
+//
+// The retry is the daemon's own (bootprobe.Daemon), held to the request's attempts where it names
+// any (every run the daemon sends names one, verifyBeforeLaunch): the boot gate is the one gate
+// that runs as another user, since the image probe runs inside the worker image and the
+// controller probe at the operator's own terminal. log is where the gate's own lines go, which
+// the helper sends the daemon as the act's log lines.
+func VerifyBootGate(ctx context.Context, asked paneuser.GateRequest, log *slog.Logger) error {
+	switch {
+	case asked.Invocation == "":
+		return errors.New("the gate request names no Oh My Pi invocation, which is what every probe runs")
+	case asked.WorkDir == "":
+		return errors.New("the gate request names no working directory: the daemon names the directory this user may write, since the one a helper inherits is the daemon's own")
+	case asked.Timeout <= 0:
+		return errors.New("the gate request names no probe budget (slow_command_timeout_seconds)")
+	case asked.Contract <= 0:
+		return errors.New("the gate request names no daemon API contract for the plugin to declare")
+	}
+	var references promptrefs.Names
+	if asked.RoleReferences != "" {
+		read, err := promptrefs.Decode(asked.RoleReferences)
+		if err != nil {
+			return fmt.Errorf("the gate request's role references: %w", err)
+		}
+		references = read
+	}
+	retry := bootprobe.Daemon
+	retry.Attempts = asked.Attempts
+	return pluginGate{
+		env:            asked.Env,
+		workDir:        asked.WorkDir,
+		invocation:     asked.Invocation,
+		prefix:         asked.Prefix,
+		timeout:        asked.Timeout,
+		retry:          retry,
+		contract:       asked.Contract,
+		roleReferences: references,
+		log:            log,
+	}.verify(ctx)
 }
 
 // pluginLane is how the probed Oh My Pi loads pi-legion and pi-envoy, resolved once for the gate
@@ -507,8 +652,8 @@ type loaded struct {
 
 // loadedFrom is the load probe (verifyLegionPluginLoaded, boot-probes.ts), under the gate's
 // retry, and answers where the plugins loaded from: Oh My Pi, launched as a pane or a pod launches
-// it — through the launch prefix, under the gate's environment, with its XDG directories created
-// first as a spawn creates them — lists its models with the probe extension added in lane's way,
+// it — through the launch prefix, under the gate's environment — lists its models with the probe
+// extension added in lane's way,
 // and passes only when the probe saw pi-legion's load marker and no pre-split package's, saw
 // pi-envoy publishing the interface version pi-legion speaks from a manifest of its name (under
 // the lane's Envoy root, when it has one), found every task agent and skill check names (none for
@@ -518,13 +663,6 @@ type loaded struct {
 // the shipped one (killedOutcome, and verifyLegionPluginLoaded's own transient and definitive
 // rule).
 func (g pluginGate) loadedFrom(ctx context.Context, lane pluginLane, version string, check promptCheck) (loaded, error) {
-	for _, name := range []string{"XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME"} {
-		if dir := g.env[name]; dir != "" {
-			if err := os.MkdirAll(dir, 0o700); err != nil {
-				return loaded{}, fmt.Errorf("%s: create the %s Oh My Pi runs under: %w", g.label(), name, err)
-			}
-		}
-	}
 	dir, probe, err := g.writeProbe("legion-plugin-probe-", pluginLoadProbe)
 	if err != nil {
 		return loaded{}, err

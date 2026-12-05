@@ -94,10 +94,12 @@ func TestAnOpenIssueThatIsWorkingHasNoClaimStopped(t *testing.T) {
 		githubAPI: newBranchGitHub(t, nil, branchExists).url,
 		dispatch:  &outboxDispatch{issue: dispatch.Issue{Key: root, Status: "in_progress", Labels: []string{"legion"}}},
 		notices:   &outboxPublisher{}, handlers: []intake.Handler{engine, admission}, log: quietLogger(), now: time.Now,
-		provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
-			return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/" + root}, nil
+		acts: outboxActs{
+			provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
+				return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/" + root}, nil
+			},
+			remove: func(context.Context, workspace.Workspace, sync.Locker) error { return nil },
 		},
-		remove: func(context.Context, workspace.Workspace, sync.Locker) error { return nil },
 	}
 
 	claims := make(map[claim.Token]struct{})

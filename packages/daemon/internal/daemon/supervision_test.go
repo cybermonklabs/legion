@@ -33,6 +33,7 @@ import (
 	recordpkg "github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
+	"github.com/sjawhar/legion/daemon/internal/runtime/workerbin"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/stream"
@@ -131,13 +132,26 @@ func TestRunRefusesAConfigurationItCannotSuperviseUnder(t *testing.T) {
 		}, "omp_invocation is not set"},
 		{"a provider key that cannot be resolved", func(c *config.Config, o *overrides) {
 			c.ProviderKeys = []config.ProviderKey{{Env: "ABSENT_ENV", Secret: "ABSENT_KEY"}}
-			o.environ = []string{"PATH=" + t.TempDir()}
+			// The launcher directory first, as every daemon PATH has it, and then a directory of
+			// the row's own holding a tmux and no `secrets` command: the refusal under test is the
+			// one a PATH with no `secrets` command makes. The boot resolves tmux on this PATH
+			// before it reaches the provider keys (readTmux), and this configuration names no
+			// project, so tmux is the one tool it resolves. The tmux is a stand-in, not the
+			// machine's named by LEGION_TMUX_PATH: the boot only finds it and nothing before the
+			// refusal runs it, so the row needs no tmux of the machine's and runs wherever the
+			// other rows do.
+			bin := t.TempDir()
+			executable(t, bin, "tmux")
+			o.environ = []string{"PATH=" + workerbin.LauncherDir(c.StateDir) + string(filepath.ListSeparator) + bin}
 		}, "provider_keys.ABSENT_ENV: the secrets command is not on PATH, so the secretsd key it names cannot be read"},
 	} {
 		t.Run(testCase.name, func(t *testing.T) {
 			cfg := testConfig(t)
 			o := fakeRuntime(fake.NewRuntime(), &built{})
 			testCase.change(&cfg, &o)
+			// The boot's own PATH comes first and each row's entries after it, so a row that
+			// sets none still boots past the launcher-directory test (tmuxBootEnviron).
+			o.environ = tmuxBootEnviron(cfg.StateDir, o.environ...)
 			want := strings.NewReplacer("{state}", cfg.StateDir, "{seed}", cfg.NatsNkeySeedFile).Replace(testCase.want)
 
 			err := run(context.Background(), cfg, quietLogger(), o)
@@ -255,7 +269,7 @@ func TestEveryLaunchCarriesTheNatsSeedTheDaemonResolved(t *testing.T) {
 			cfg.NatsNkeySeedFile = tc.key
 			rt := fake.NewRuntime()
 			o := fakeRuntime(rt, &built{})
-			o.environ = tc.environ
+			o.environ = tmuxBootEnviron(cfg.StateDir, tc.environ...)
 			d := startDaemon(t, cfg, o)
 
 			root := lastLaunch(t, rt, d.spawn(architect()))
@@ -1047,7 +1061,7 @@ func TestRunResolvesProviderKeysAtBootAndKeepsThemThroughThePrune(t *testing.T) 
 		t.Fatal(err)
 	}
 	o := fakeRuntime(fake.NewRuntime(), &built{})
-	o.environ = []string{"PATH=" + bin + ":/usr/bin:/bin"}
+	o.environ = tmuxBootEnviron(cfg.StateDir, "PATH="+workerbin.LauncherDir(cfg.StateDir)+string(filepath.ListSeparator)+bin+string(filepath.ListSeparator)+os.Getenv("PATH"))
 	writeFile(t, filepath.Join(cfg.StateDir, "secrets", "left-by-a-crash"))
 
 	startDaemon(t, cfg, o)
@@ -1072,7 +1086,7 @@ func TestPrepareWritesTheDispatchTokenFileAndBootPruneKeepsIt(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if _, err := prepare(cfg, quietLogger(), fakeRuntime(fake.NewRuntime(), &built{})); err != nil {
+	if _, err := prepare(cfg, quietLogger(), bootEnviron(cfg, fakeRuntime(fake.NewRuntime(), &built{}))); err != nil {
 		t.Fatalf("prepare: %v", err)
 	}
 	want := filepath.Join(cfg.StateDir, "secrets", "dispatch-token")

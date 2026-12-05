@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/sjawhar/legion/daemon/internal/ompdirs"
+	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
@@ -21,18 +22,21 @@ type Launcher interface {
 	// the last tier of verifyPane (runsAgent).
 	Marker() string
 	// SessionsDir is the directory under which the harness, started for spec's claim in a pane
-	// whose environment is env (the pane's: the daemon's allow-listed variables, the XDG base
-	// directories under the state directory, and the operator's pane variables) in workDir, keeps
+	// whose environment is env (the pane's: the daemon's own environment less the names Legion
+	// owns, what the runtime sets, and the operator's pane variables) in workDir, keeps
 	// its sessions, one folder per working directory: where a resume looks for a recorded session
 	// that was carried onto this host from elsewhere (sessionFileOf), and for the file of a
 	// session the claim recorded by its id alone (sessionFileByID).
 	SessionsDir(spec runtime.SpawnSpec, host Host, env map[string]string, workDir string) (string, error)
 }
 
-// Host is what a launch's command names of the daemon's host: its state directory and the `legion`
-// binary every pane runs.
+// Host is what a launch's command names of the daemon's host: its state directory, the `legion`
+// binary every pane runs, and the mode and group every file and directory a pane reads is
+// written with, which is the zero Modes where the deployment names no pane user
+// (paneuser.ModesFor).
 type Host struct {
 	StateDir, Legion string
+	Modes            paneuser.Modes
 }
 
 // NewOmpLauncher is Oh My Pi's launch: the configured omp_launch_prefix and the invocation boot
@@ -64,7 +68,7 @@ func (ompLauncher) Marker() string { return "omp" }
 
 // SessionsDir is where Oh My Pi, started under env in workDir, keeps its sessions
 // (ompdirs.SessionsDir). A pane's environment never holds PI_CODING_AGENT_DIR, which would move the
-// agent directory itself: the daemon's allow-list does not carry it and
+// agent directory itself: PaneEnvironment drops it with the other names that place a session, and
 // runtime.PaneVariableRefusal refuses it as a pane variable. A launch prefix that sets a profile is
 // not read here, as ompdirs says of its own reads.
 func (ompLauncher) SessionsDir(_ runtime.SpawnSpec, _ Host, env map[string]string, workDir string) (string, error) {

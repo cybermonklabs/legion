@@ -13,6 +13,12 @@ import "strings"
 // — and have `update-environment` emptied — before any real window runs in it (tmux.ts:190).
 const bootstrapWindow = "__legion_bootstrap"
 
+// bootstrapCommand is what that window runs until the launch that made the session kills it: a
+// sleep that outlasts any launch. It reaches tmux as argv words under `/bin/sh`, as a pane's own
+// command does (paneCommand and newSessionArgv), so tmux hands it to no user shell and no
+// startup file of one runs in the daemon's own server.
+const bootstrapCommand = "sleep 3600"
+
 // ownerOption is the window option that marks a window as this daemon's, so reconciliation can
 // tell it from one a human opened on the same server (tmux.ts:192-196).
 const ownerOption = "@legion_owner"
@@ -65,10 +71,9 @@ func hasSessionArgv(socket, session string) []string {
 // separator — so no attach can copy a client's environment into the session in between
 // (tmux.ts:262-300).
 func newSessionArgv(socket, session string) []string {
-	return append([]string{"tmux", "-f", "/dev/null", "-L", socket}, append(
-		[]string{"new-session", "-d", "-s", session, "-n", bootstrapWindow, "sleep 3600", ";"},
-		disableEnvironmentUpdates(session)...,
-	)...)
+	rest := append([]string{"new-session", "-d", "-s", session, "-n", bootstrapWindow}, paneCommand(nil, bootstrapCommand)...)
+	rest = append(append(rest, ";"), disableEnvironmentUpdates(session)...)
+	return append([]string{"tmux", "-f", "/dev/null", "-L", socket}, rest...)
 }
 
 func markWindowOwnerArgv(socket, windowID, owner string) []string {
@@ -132,24 +137,36 @@ func listAllPanesArgv(socket string) []string {
 }
 
 // showEnvironmentArgv dumps one table in shell form, `NAME="value"; export NAME;` per entry
-// (tmux.ts:122-140).
+// (tmux.ts:122-140). It reads as a UTF-8 client (utf8Argv) because the dump is read for its
+// values as well as its names, and to a client whose environment names no UTF-8 locale tmux
+// renders a value's newline — every control character — as `_` (parseShellEnvironment).
 func showEnvironmentArgv(socket string, table envTable) []string {
-	return tmuxArgv(socket, append([]string{"show-environment", "-s"}, table.flags()...)...)
+	return utf8Argv(socket, append([]string{"show-environment", "-s"}, table.flags()...)...)
+}
+
+// setEnvironmentArgv gives one entry of a table the value the daemon holds, so every pane opened
+// afterwards inherits that value rather than the one the server was forked with (tmux.ts:149-163
+// sets through the same command).
+func setEnvironmentArgv(socket string, table envTable, name, value string) []string {
+	return tmuxArgv(socket, append(append([]string{"set-environment"}, table.flags()...), argvToken(name), argvToken(value))...)
 }
 
 // unsetEnvironmentArgv removes an entry from a table outright (-u), so no pane opened afterwards
 // inherits it (tmux.ts:149-163).
 func unsetEnvironmentArgv(socket string, table envTable, name string) []string {
-	return tmuxArgv(socket, append(append([]string{"set-environment"}, table.flags()...), "-u", nameToken(name))...)
+	return tmuxArgv(socket, append(append([]string{"set-environment"}, table.flags()...), "-u", argvToken(name))...)
 }
 
-// nameToken is a variable name as a tmux argv token: tmux strips a trailing `;` from a token (its
-// command separator), so `HOME;` would collapse onto `HOME`; `\;` is the literal (tmux.ts:142-147).
-func nameToken(name string) string {
-	if strings.HasSuffix(name, ";") {
-		return strings.TrimSuffix(name, ";") + `\;`
+// argvToken is a variable's name or its value as a tmux argv token: tmux strips a trailing `;`
+// from a token (its command separator), so `HOME;` would collapse onto `HOME` and the value
+// `ends;` onto `ends`; `\;` is the literal (tmux.ts:142-147, measured on tmux 3.5a for both).
+// Nothing else needs quoting: tmux reads the word after the name as the value whatever it begins
+// with, `-u` included (measured on the same tmux).
+func argvToken(word string) string {
+	if strings.HasSuffix(word, ";") {
+		return strings.TrimSuffix(word, ";") + `\;`
 	}
-	return name
+	return word
 }
 
 // disableEnvironmentUpdatesArgv empties an existing session's `update-environment`, so an
@@ -163,9 +180,10 @@ func disableEnvironmentUpdates(session string) []string {
 	return []string{"set-option", "-t", session, "update-environment", ""}
 }
 
-// paneCommand is what follows new-window's or split-window's own flags: the pane's -e pairs, then
-// its shell command under `sh -c`. Passed as separate words, tmux executes them directly rather
-// than handing one word to the default shell.
+// paneCommand is what follows new-window's or split-window's own flags, and new-session's own:
+// the pane's -e pairs, then its shell command under `sh -c`. Passed as separate words, tmux
+// executes them directly rather than handing one word to the default shell, which reads the
+// startup files of whoever's HOME the client that forked the server carried.
 func paneCommand(pairs []string, shellCommand string) []string {
 	return append(append([]string{}, pairs...), shell, "-c", shellCommand)
 }

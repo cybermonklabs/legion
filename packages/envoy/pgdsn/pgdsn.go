@@ -186,10 +186,10 @@ func refusalOf(dsn string) refusal {
 func printedRefusal(settings []keywordSetting) refusal {
 	for _, setting := range settings {
 		key, value := setting.key, setting.value
-		switch key {
-		case "password", "sslpassword":
+		switch {
+		case isPasswordKey(key):
 			continue
-		case "user", "dbname", "database", "host", "hostaddr":
+		case key == "user" || key == "dbname" || key == "database" || key == "host" || key == "hostaddr":
 		default:
 			if urlCredential.MatchString(value) {
 				return valueHoldsURLCredential
@@ -390,8 +390,8 @@ func atPastUserinfo(dsn string) bool {
 // at its first byte with a lower-case postgres:// or postgresql://; its user info, the text after
 // the scheme up to the first "@" ahead of the first "/", and whether it has one (only a "/" stops
 // that search); and the rest, after that "@", or after the scheme when it has none. It is the one
-// cut refusalOf, atPastUserinfo, urlSettings and dsnSecrets read, so they cannot disagree on where
-// the user info ends.
+// cut refusalOf, atPastUserinfo, urlSettings, URLHasPassword and dsnSecrets read, so they cannot
+// disagree on where the user info ends.
 func cutURL(dsn string) (userinfo string, hasUserinfo bool, rest string, isURL bool) {
 	rest, isURL = strings.CutPrefix(dsn, "postgresql://")
 	if !isURL {
@@ -403,6 +403,78 @@ func cutURL(dsn string) (userinfo string, hasUserinfo bool, rest string, isURL b
 		return rest[:i], true, rest[i+1:], true
 	}
 	return "", false, rest, true
+}
+
+// Setting is the value libpq and pgx read for key in dsn, and "" where the DSN names it or gives
+// it none. A URL's settings are its user info, its host list, its database and its query, each
+// read as the keyword it stands for (urlSettings), and any other value's are its key=value pairs
+// (keywordSettings), a mistyped scheme among them, since that is what pgx makes of one. It is how
+// a caller learns what file a connection by this DSN would read a key from — `passfile` and
+// `sslkey`, the two settings that name one — without connecting.
+//
+// The last entry of a repeated key wins, as it does for libpq's own parser (conninfo_parse) and
+// for pgx: `passfile=/a passfile=/b` names /b alone, and a caller told /a would ask about a file
+// no connection reads.
+func Setting(dsn, key string) string {
+	var settings []keywordSetting
+	if _, _, _, isURL := cutURL(dsn); isURL {
+		settings = urlSettings(dsn)
+	} else {
+		settings = keywordSettings(dsn)
+	}
+	value := ""
+	for _, setting := range settings {
+		if setting.key == key {
+			value = setting.value
+		}
+	}
+	return value
+}
+
+// URLHasPassword is whether dsn, a postgres:// or postgresql:// URL as pgx reads one (cutURL),
+// carries a password where a reader of the URL takes one, and false for any other value. Each of
+// three readings finds one:
+//   - pgx's and libpq's (urlSettings): a password that is not empty in the user info, cut at the
+//     first "@" ahead of the first "/" and then at its first ":", or a password or sslpassword of
+//     the query that is not empty. Every entry of a repeated key counts, so an empty
+//     `?password=`, which overrides the user info's password for pgx, hides it from no other
+//     reader;
+//   - a reader's that ends the user info at the last "@" ahead of the host, as Go's net/url and
+//     the WHATWG URL parser behind Node's pg do: any "@" after pgx's user info and ahead of the
+//     first "/". A user name holding an unencoded "@" puts one there (an Azure `user@server`
+//     login: `postgres://user@server:<pw>@h/x`, which pgx cannot parse and net/url reads the
+//     password of), and so does a password holding one, which the rule cannot tell apart;
+//   - a reader's that cuts the query at the URL's first "?", as net/url and the WHATWG parser do,
+//     where pgx reads that "?" as part of the user name (`postgres://u?password=<pw>@h/x`): a
+//     password or sslpassword of that query that is not empty.
+//
+// Each part is decoded as pgx decodes it (urlDecoded): the spaces at its ends dropped, so
+// `?password =<pw>` and `postgres://u: <pw>@h` set a password, and percent-decoded, so
+// `?%70assword=<pw>` does too. The key is compared exactly, as pgx compares it, so `?PASSWORD=`
+// is another parameter. A "#" ends nothing, as it ends nothing of pgx's reading:
+// `postgres://u:a#<pw>@h/x` has the password `a#<pw>`, and `postgres://u#x:<pw>@h/x` the user
+// `u#x` and a password.
+func URLHasPassword(dsn string) bool {
+	_, _, rest, isURL := cutURL(dsn)
+	if !isURL {
+		return false
+	}
+	if hosts, _, _ := strings.Cut(rest, "/"); strings.Contains(hosts, "@") {
+		return true
+	}
+	settings := urlSettings(dsn)
+	if _, query, asked := strings.Cut(dsn, "?"); asked {
+		for _, pair := range strings.Split(query, "&") {
+			key, value, _ := strings.Cut(pair, "=")
+			settings = append(settings, keywordSetting{urlDecoded(key), urlDecoded(value)})
+		}
+	}
+	for _, setting := range settings {
+		if isPasswordKey(setting.key) && setting.value != "" {
+			return true
+		}
+	}
+	return false
 }
 
 // ConnectError is err, a failure to parse, open or reach the Postgres dsn names, as an operator
@@ -495,13 +567,18 @@ func dsnSecrets(dsn string) []string {
 	var secrets []string
 	for _, setting := range settings {
 		switch at := embeddedPassword.FindStringIndex(setting.value); {
-		case setting.key == "password" || setting.key == "sslpassword":
+		case isPasswordKey(setting.key):
 			secrets = append(secrets, setting.value)
 		case at != nil:
 			secrets = append(secrets, setting.value[at[1]:])
 		}
 	}
 	return secrets
+}
+
+// isPasswordKey reports whether key names a Postgres DSN setting whose value holds a password.
+func isPasswordKey(key string) bool {
+	return key == "password" || key == "sslpassword"
 }
 
 // embeddedPassword is a password= inside another setting's value, as passwordSetting reads one.

@@ -373,9 +373,9 @@ func TestOnlyADeliveredStartHoldsTheDecisionsItNamed(t *testing.T) {
 	sup.deps.Store = keptClaimStore{Store: outboxTreeStore(t, pool, issue.Key)}
 	runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup,
 		tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(), now: time.Now, engine: wakeEngine(records, nil, time.Now),
-		provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
+		acts: outboxActs{provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
 			return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/LEGION-1"}, nil
-		},
+		}},
 	}
 	start := func(generation uint64, id int64) record.OutboxRow {
 		row := mustOutboxRow(t, issue.Key, record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: claim.RoleArchitect, Generation: generation,
@@ -470,9 +470,9 @@ func TestACatchUpLeavesOutWhatAQueuedStartClaims(t *testing.T) {
 	sup.deps.Store = keptClaimStore{Store: outboxTreeStore(t, pool, root.Key)}
 	runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup,
 		tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(), now: time.Now,
-		provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
+		acts: outboxActs{provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
 			return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/LEGION-1"}, nil
-		},
+		}},
 	}
 	if err := runner.execute(ctx, start); err != nil {
 		t.Fatalf("deliver the start: %v", err)
@@ -528,9 +528,9 @@ func TestADecisionAStaleStartReleasesReachesTheRunningArchitect(t *testing.T) {
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
 	runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup,
 		tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(), now: time.Now, engine: wakeEngine(records, nil, time.Now),
-		provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
+		acts: outboxActs{provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
 			return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/LEGION-1"}, nil
-		},
+		}},
 	}
 	if err := runner.execute(ctx, stale); err != nil {
 		t.Fatalf("run generation 2's start: %v", err)
@@ -583,9 +583,9 @@ func TestARetriedStartDeliversItsTaskOnce(t *testing.T) {
 	sup.deps.Conns.(*fake.Conns).Register(token, conn)
 	runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup,
 		tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(), now: time.Now,
-		provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
+		acts: outboxActs{provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
 			return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/LEGION-1"}, nil
-		},
+		}},
 	}
 	start := mustOutboxRow(t, issue.Key, record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: claim.RoleArchitect, Generation: 1,
 		Task: "a person decided on the tree: " + ref, Kept: &record.KeptDecisions{Decisions: []record.DecisionMark{{Ref: ref, At: at}}}}, time.Now())
@@ -663,9 +663,9 @@ func TestAStartWhoseForgetFailedIsNotDeliveredAgainAfterItsTurn(t *testing.T) {
 	sup.deps.Conns.(*fake.Conns).Register(token, conn)
 	runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup,
 		tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(), now: time.Now,
-		provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
+		acts: outboxActs{provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
 			return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/LEGION-1"}, nil
-		},
+		}},
 	}
 	start := mustOutboxRow(t, issue.Key, record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: claim.RoleArchitect, Generation: 1,
 		Task: "a person decided on the tree: " + ref, Kept: &record.KeptDecisions{Decisions: []record.DecisionMark{{Ref: ref, At: at}}}}, time.Now())
@@ -781,9 +781,9 @@ func TestAStartThatFindsTheRootArchitectRunningNamesEachKeptDecisionOnce(t *test
 		dispatchProject: "LEGION",
 		pool:            pool, records: records, supervisor: sup, tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(),
 		handlers: []intake.Handler{engine, admission}, engine: engine, now: time.Now, log: quietLogger(),
-		provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
+		acts: outboxActs{provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
 			return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/LEGION-208"}, nil
-		},
+		}},
 	}
 	if err := runner.execute(ctx, mustOutboxRow(t, root.Key, record.SuperviseRequest{Op: "start", Tree: root.Tree, Role: claim.RoleArchitect, Generation: 1}, time.Now())); err != nil {
 		t.Fatalf("start the architect: %v", err)

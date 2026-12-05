@@ -1,8 +1,10 @@
 # Deploying the Legion daemon on a shared box
 
-This runbook covers a shared-box deployment: the daemon, its tmux server, and every pane it
-launches run as the same Unix user on one machine.
-This provides no filesystem boundary between the daemon and its panes.
+This runbook covers a shared-box deployment: the daemon, its tmux server and every pane it
+launches run on one machine.
+Every pane runs as the daemon's own Unix user, which gives no filesystem boundary between the
+daemon and its panes, unless `runtime.tmux.pane_user` names a user of the panes' own
+([Running panes as their own user](#running-panes-as-their-own-user)).
 Kubernetes deployments (`docs/kubernetes.md`) get a pod boundary instead.
 
 The daemon gets GitHub App installation tokens from the secrets broker; the App private keys
@@ -177,18 +179,31 @@ See [Rotating broker-held App keys](#rotating-broker-held-app-keys) for the rota
 
 ## What a pane's `gh`, `git` and `jj` are
 
-A tmux pane's `PATH` is the daemon's own with the state directory's `bin/` put first: its `legion`
+A tmux pane's `PATH` is the daemon's own, which must already lead with the state directory's
+`bin/`: its `legion`
 launcher, its `gh`, a script that runs `legion gh`, its `git`, a script that runs `legion git`, and
-its `jj`, a script that runs `legion jj` (below). The daemon resolves at boot a
+its `jj`, a script that runs `legion jj` (below).
+The runtime puts that directory on no `PATH` itself.
+Boot and `legion config check` refuse a daemon whose own `PATH`, or whose
+`runtime.tmux.pane_env` `PATH`, leads with anything else, naming the entry that leads and every
+directory before `bin/` that holds a `gh`, a `git` or a `jj`; set `PATH` in the daemon's own unit
+or shell, and run the check under that same environment.
+First and not merely present: a launch prefix that runs `mise x` keeps only the first entry of a
+pane's `PATH` ahead of the directories mise prepends, and `PI_SHELL_PREFIX` covers the agent's
+bash tool alone, so a `gh`, `git` or `jj` before `bin/` answers in the wrappers' place.
+The directory itself need not exist yet: a deployment's first boot passes this check and then
+writes the wrappers.
+The daemon resolves at boot a
 jj of 0.38 or later — the jj bound it refuses to boot below (`resolveTools`, naming
 `LEGION_JJ_PATH`, its own override for the jj it runs) — and the real `gh` (`LEGION_GH_PATH`, or the
-first `gh` on its `PATH`, refused when that is a script), which every pane is told as `LEGION_GH_PATH`. A pane's GitHub identity is
+first `gh` on its `PATH` past `bin/`, refused when that is a script), which every pane is told as `LEGION_GH_PATH`. A pane's GitHub identity is
 a set of files that binary reads, one directory per GitHub owner the role's App is installed on,
 one more per owner a configured rename moved a repository away from while the project serves the
 name it moved to, and one for the issue's own recorded owner, less each, save the one the issue's
 repository routes to, whose lease GitHub definitively refuses: the
 daemon writes gh's own `hosts.yml` (an App installation token, user `x-access-token`) and
-`config.yml` under `<state_dir>/secrets/<claim>-gh/<dir>` (0700, files 0600) when it opens the
+`config.yml` under `<state_dir>/secrets/<claim>-gh/<dir>` (0700, files 0600; 02750 and 0640 under
+a pane user, so that user's group reads them) when it opens the
 pane — in every directory the role's App token on that owner's installation, asked for with the
 role's own permissions, the implement App's write set or the review App's review set, and in no
 directory a token narrowed to reading, the one directory with another owner's token being that
@@ -318,7 +333,7 @@ A caller's own `GH_DEBUG` never reaches gh, so no caller reads gh's debug output
 gh logs a request its on-disk cache answers as a request, so `cached` counts those that took under a millisecond and did not fail, which no round trip to GitHub does; `rest`, `graphql` and `other_hosts` include them.
 gh's request lines show no status, so a 304 is not counted apart.
 A call is not counted, and its line says `counted: false` and why, where the caller's standard error is a terminal, which gh reads its spinner and colour from, except `gh api --verbose`, which is counted from its standard output; where it is `gh attestation` with a terminal standard output; where it is `gh api --verbose` with a terminal standard output; and where no pipe could be made to read gh's output through.
-`guard` is how much of the leak guard ran (`none`, `whole`, `checked-only`, `no-rules` or `refused`), `guard_source` where its visibility answer came from, and `guard_rest` and `guard_graphql` the requests of its own visibility reads, which hand their counts to the call's line through a file under `$XDG_STATE_HOME/legion-gh`; a read with no such file, such as a push's pre-push hook's, writes a line of its own with `visibility_read: true`.
+`guard` is how much of the leak guard ran (`none`, `whole`, `checked-only`, `no-rules` or `refused`), `guard_source` where its visibility answer came from, and `guard_rest` and `guard_graphql` the requests of its own visibility reads, which hand their counts to the call's line through a file under the state home's `legion-gh` (`$XDG_STATE_HOME/legion-gh`, or `$HOME/.local/state/legion-gh` where that variable is unset or relative); a read with no such file, such as a push's pre-push hook's, writes a line of its own with `visibility_read: true`.
 A call that runs longer writes a line every 50 seconds while gh runs, with `final: false`; each line counts what the call made since its previous line, so a sum over any span counts each request once.
 Once gh has exited, `legion gh` passes on all it wrote, and stops reading after 2 seconds with nothing more from a process gh left holding its output, whose later writes then reach no one.
 `legion gh auth git-credential` writes a line only where it reads a fork from GitHub, for a fork whose owner the bundle holds no directory for: that one REST read, with `GH_CONFIG_DIR`'s token; its line of the call log then names that fork as its repository.
@@ -711,10 +726,13 @@ What a pane does run the guard in is `legion gh`, the same binary, which resolve
 public leak check from the pane's own `PUBLIC_LEAK_CHECK` and runs the deployment's private-name
 rule file that the pane's launch hands it, or no private-name rule where the deployment names none
 ([What a pane's Dispatch credential is](#what-a-panes-dispatch-credential-is)).
-A pane can find that check no other way: `PUBLIC_LEAK_CHECK` is not a name a pane reads from the
-daemon's environment, a pane's `XDG_CONFIG_HOME` is under the state directory rather than the
-operator's home, and the check's installer puts its files on no `PATH` a pane has.
-So the daemon resolves it instead, once per launch and in its own environment — the machine's
+The daemon resolves it rather than the pane: one resolution per launch, in the daemon's own
+environment, so every pane of this deployment runs the check the machine the daemon runs on
+holds, found where the daemon finds it.
+A pane inherits the operator's `PUBLIC_LEAK_CHECK`, `PATH` and configuration home, which name
+whatever check that shell was set up with, and the runtime writes the daemon's answer over that
+name on every pane.
+It looks in the three places the check itself names — the machine's
 own `PUBLIC_LEAK_CHECK`, a `public-leak-check.sh` on its `PATH`, or the pointer file under its
 configuration home — and tells the pane where it is
 (`resolveLeakCheck` and `panePairs`, `packages/daemon/internal/runtime/tmux`).
@@ -770,14 +788,20 @@ visibility read. Its help read of the real gh runs in a process group of its own
 its timeout stops whole, and a SIGINT, SIGTERM or SIGHUP that comes before the real gh starts stops
 that group and the leak guard's children whole.
 
-The daemon runs tmux itself: the first `tmux` on its `PATH`, with the pane environment, whose XDG
-directories are under the state directory. A mise shim, or a wrapper script that hands the call to
-one, then does not read the operator's mise config as its global config. Started from a directory
-under the operator's `HOME`, it finds that config as a parent directory's config with no trust
-record and exits 1, and boot refuses with `scrub the private tmux server's environment: … not
-trusted`. Put a real tmux binary first on the daemon's `PATH`
-(`mise which tmux` prints its install path), as the live proofs do with `real_bin_path`
-(`scripts/e2e/README.md`).
+The daemon runs tmux itself: the tmux `LEGION_TMUX_PATH` names in the daemon's own environment,
+which must be an absolute executable and is refused naming the variable when it is anything
+else, and otherwise the first `tmux` on the daemon's `PATH` past the launcher directory, which
+holds the wrappers and no tmux.
+It is resolved to one absolute path, which every command of the runtime and every pane's own
+marker command names, so a pane marks its window with the very tmux whose server the daemon
+drives whatever its own `PATH` leads with.
+The client runs under the pane environment, which is the operator's own less the names Legion
+owns, so a mise shim reads the operator's mise configuration as its global config, as it does in
+the operator's own shell.
+Where a shim's configuration home is not the operator's, a shim started from a directory under the operator's home reads that file as an untrusted configuration of a parent directory and refuses (`scrub the private tmux server's environment: … not trusted`); the runtime moves no configuration home itself.
+Point `LEGION_TMUX_PATH` at a real tmux binary (`mise which tmux` prints an install path) where
+the machine's first `tmux` is a wrapper the daemon should not run, as the live proofs do with
+`real_bin_path` (`scripts/e2e/README.md`).
 
 The private server reads no tmux configuration file: the command that starts it carries
 `-f /dev/null`, so the server's start does not run, or wait for, the operator's `~/.tmux.conf`
@@ -1004,9 +1028,12 @@ Code. A daemon with no `worker_backends` has Oh My Pi's launcher alone and check
 
 ## The `runtime.tmux` block
 
-`runtime: tmux` (or no `runtime` key) runs every pane with what the runtime tells it and the
-allow-listed part of the daemon's environment (`HOME`, `OMP_PROFILE`, `PATH`, locale, proxies). The
-mapping form adds the host's own needs:
+`runtime: tmux` (or no `runtime` key) gives every pane the daemon's own environment, less the
+names Legion owns, plus what the runtime tells it.
+So a pane reads the `ELAN_HOME`, the `XDG_CONFIG_HOME` and every other variable of the shell the
+operator started the daemon from, and a name the daemon's environment must not hand a pane is
+taken out of that environment rather than out of a pane's.
+The mapping form adds the host's own needs:
 
 ```yaml
 runtime:
@@ -1023,9 +1050,130 @@ provider_keys:
   OPENAI_API_KEY: OPENAI_API_KEY_PROD    # a secretsd key, as before
 ```
 
-- **`pane_env`** refuses `PATH` (the runtime composes it), every name the runtime sets on a pane
-  (its own `LEGION_*` names, the XDG directories, the gh variables, `PI_CONFIG_FILES`,
-  `LEGION_CONTROLLER`, `LEGION_SLACK_CHANNELS`), the variables it sets on every Claude Code pane
+Every variable the runtime sets on a pane, sets to the empty value, or keeps the daemon's own
+out of, with the reason Legion needs it.
+A name in no row of this table is the pane's as the daemon holds it.
+
+| Variable | The runtime | Why |
+| --- | --- | --- |
+| `PATH` | sets | The launcher directory first, so the pane's `gh`, `git` and `jj` are the wrappers the daemon writes there, then the directories the launch adds, then the operator's own `PATH` (`pane_env`'s, else the daemon's), exported by the pane's own command. |
+| `LEGION_TREE` | sets | The tree the pane's issue belongs to. |
+| `LEGION_ISSUE` | sets | The issue the pane serves. |
+| `LEGION_ISSUE_TRAILER` | sets | The issue key the pane's jj stamps into its commits, where `projects.<KEY>.commit_issue_trailer_repos` names the repository it works. |
+| `LEGION_ROLE` | sets | The role the pane runs. |
+| `LEGION_GENERATION` | sets | Which launch of the claim this pane is, so a process of an earlier one is told apart from this one. |
+| `LEGION_PROJECT` | sets | The project whose claim the pane holds. |
+| `LEGION_DAEMON_URL` | sets | Where the pane's plugin calls this daemon. |
+| `LEGION_STATE_DIR` | sets | The directory the pane writes its own files under: the daemon's state directory, or `<state_dir>/panes` under a pane user, which is the one of the two the pane user may write. |
+| `LEGION_WORKSPACE` | sets | The pane's own jj workspace, the directory its agent works in. |
+| `LEGION_BOOT_TOKEN_FILE` | sets | The file holding the claim's boot token, by which the pane's shim says hello on the worker stream. |
+| `LEGION_GH_OWNERS_DIR` | sets | The root of the launch's gh bundle, one directory per GitHub owner. |
+| `LEGION_GH_PATH` | sets | The real gh the pane's `legion gh` wrapper runs, resolved by the daemon so that no wrapper answers in its place. |
+| `LEGION_LEAK_CHECKER_MANIFEST_SHA256` | sets | The deployment's leak-check manifest digest, which a pane's `legion gh` holds the installed check to. |
+| `LEGION_CONTROLLER` | sets | `1` on the controller's own pane, which the plugin classifies the session by. |
+| `LEGION_SLACK_CHANNELS` | sets | The controller pane's Slack channels, always empty here: only a controller enrolled with the secrets broker may have them. |
+| `GH_CONFIG_DIR` | sets | The bundle directory of the owner the launch's repository routes to, so the pane's gh acts as the role's App. |
+| `GIT_TERMINAL_PROMPT` | sets | `0`: a git in a pane must fail rather than wait at a prompt for a credential, since nobody is there to answer it. |
+| `ENVOY_URL` | sets | The Envoy address the pane's client dials. |
+| `ENVOY_NATS_URL` | sets | The NATS address the pane's Envoy client dials. |
+| `DISPATCH_URL` | sets | The deployment's Dispatch, where the pane's own Dispatch client talks; told only where the file names `dispatch_url`. |
+| `DISPATCH_TOKEN_FILE` | sets | The file holding the pane's Dispatch bearer, written for that launch alone. |
+| `ENVOY_TOKEN_FILE` | sets | The file holding the Envoy listener's bearer, which the pane's Envoy client presents, written for that launch alone; told only where the file names `envoy_token_file`. |
+| `LEGION_PRIVATE_NAME_RULES_FILE` | sets | The file holding the deployment's private-name rules, which the pane's `legion gh` runs, written for that launch alone; told only where `private_name_rules_file`, or else the daemon's own `LEGION_PRIVATE_NAME_RULES_FILE`, names a rule file. |
+| `NATS_NKEY_SEED_FILE` | sets | The file holding the pane NATS nkey seed, the NATS user the pane's Envoy client connects as, written for that launch alone; told only where `nats_nkey_seed_file`, or else the daemon's own `NATS_NKEY_SEED_FILE` or `NATS_NKEY_SEED`, names a seed. |
+| `LEGION_ROLE_IDENTITIES` | sets | The git identity of each of the issue's roles, as one JSON object, from which the push step of `legion jj` sets the author of a commit it pushes, by the role the commit's first `Legion-Role` trailer names; the controller's pane has none. |
+| `PI_CONFIG_FILES` | sets | The Oh My Pi overlays the pane loads, in order: `pi_config_files`, the pane's own role's, then each arm its unit was drawn into. |
+| `PI_SHELL_PREFIX` | sets | What the agent's bash tool runs each command through, which the deployment's `omp_launch_prefix` sets. |
+| `PERSON_SIGNIN_TRADE` | sets | `off` on every pane: with no pane user, a pane inherits the operator's `HOME` and `XDG_STATE_HOME`, where a person's sign-in record lives, and would otherwise act in Dispatch as that person, and under a pane user, which gives a pane that user's `HOME` and none of the daemon's `XDG_*`, the runtime sets `off` all the same. |
+| `PUBLIC_LEAK_CHECK` | sets | Where the machine's shared public leak check is, resolved by the daemon once per launch in its own environment, so every pane runs the check the daemon's machine holds and not whatever the operator's shell names. |
+| `OTEL_RESOURCE_ATTRIBUTES` | sets | The operator's own attributes, which the runtime finishes with this launch's `legion.issue`, `legion.role` and `legion.arms`. |
+| `CLAUDE_CONFIG_DIR` | sets | A Claude Code pane's own configuration directory under the state directory: its transcripts, its MCP configuration and its bridge state. |
+| `CLAUDE_CODE_DISABLE_CRON` | sets | `1` on a Claude Code pane: a scheduled prompt would start a turn no task of the daemon's asked for. |
+| `OMP_SESSION_EXCLUSIVE` | sets | `1` on a pane that resumes a recorded Oh My Pi session, which holds that Oh My Pi to the session it was told to resume. |
+| `JJ_USER` | sets | The git identity the launch's role commits as, which jj reads over every configuration scope. |
+| `JJ_EMAIL` | sets | The same identity's address for jj. |
+| `GIT_AUTHOR_NAME` | sets | The same identity for a plain `git commit`'s author. |
+| `GIT_AUTHOR_EMAIL` | sets | The same identity's address for a plain `git commit`'s author. |
+| `GIT_COMMITTER_NAME` | sets | The same identity for a plain `git commit`'s committer. |
+| `GIT_COMMITTER_EMAIL` | sets | The same identity's address for a plain `git commit`'s committer. |
+| `GIT_CONFIG_GLOBAL` | sets | `/dev/null` on a reviewer's pane, so the reviewer's git reads no global configuration, which another role's run can write and which can name a program for git to run. |
+| `GIT_CONFIG_NOSYSTEM` | sets | `1` on a reviewer's pane, so the reviewer's git reads no system configuration either. |
+| `GIT_CONFIG_COUNT` | sets | On a reviewer's pane, the count of the git configuration pairs its git reads after every configuration file: the pairs every pod's role carries, then the fsmonitor off and the hooks at `/dev/null`, so the head under review runs no hook and no fsmonitor program. |
+| `GIT_CONFIG_KEY_*` | sets | On a reviewer's pane, the numbered keys of those pairs. |
+| `GIT_CONFIG_VALUE_*` | sets | On a reviewer's pane, the numbered values beside them. |
+| `LEGION_STALL_ARCHITECT_AFTER` | sets | How many delivered reminders in a row change nothing before the pane's plugin tells the architect; told only where the daemon's own environment holds it. |
+| `LEGION_STALL_CALL_BOUND_MS` | sets | The bound the pane's plugin gives a tool call that no deadline judges; told only where the daemon's own environment holds it. |
+| `LEGION_STALL_CALL_GRACE_MS` | sets | The grace the pane's plugin gives a tool call over the deadline the call declared for itself; told only where the daemon's own environment holds it. |
+| `LEGION_STALL_REMINDER_MS` | sets | How long after a settle that earned a reminder the pane's plugin delivers it; told only where the daemon's own environment holds it. |
+| `LEGION_STALL_RESUME_MS` | sets | How long after a resume the pane's plugin waits before it asks the daemon whether the claim owes work; told only where the daemon's own environment holds it. |
+| `LEGION_STALL_STEP_MS` | sets | The gap between the steps of the pane's plugin's recovery ladder for an overdue tool call; told only where the daemon's own environment holds it. |
+| `LEGION_STALL_WAITING_MS` | sets | How long a WAITING reply buys before the pane's plugin reminds the worker again; told only where the daemon's own environment holds it. |
+| `HOME` | sets | Under a pane user, that user's home, where the pane keeps its Oh My Pi profile and sessions: the daemon's own home is the daemon user's, which the pane user cannot write. |
+| `USER` | sets | Under a pane user, that user's name: the pane's processes run as that account, and the daemon's own name would tell them they run as the daemon's user. |
+| `LOGNAME` | sets | Under a pane user, the same name, for a program that reads `LOGNAME` rather than `USER`. |
+| `SUDO_*` | sets | Under a pane user, the `sudo` that the pane's own command runs to become that user sets these, not Legion: sudo 1.9.16p2, Debian 13's, sets `SUDO_COMMAND`, `SUDO_USER`, `SUDO_UID`, `SUDO_GID` and `SUDO_HOME`, and a later sudo may set more, such as `SUDO_TTY`. |
+| `GH_TOKEN` | empties | A token in the daemon's own environment would outrank the bundle's `hosts.yml`, and the pane's gh would act as whoever that token is. |
+| `GITHUB_TOKEN` | empties | The same, for gh's other token variable. |
+| `GH_HOST` | empties | A host in the daemon's own environment would send the pane's gh to another GitHub than the bundle's files name. |
+| a credential-shaped name | removes | A name ending `_TOKEN`, `_KEY`, `_SECRET`, `_SEED`, `_PASSWORD`, `_PAT`, `_GRANT` or `_CREDENTIALS`, or holding `PRIVATE_KEY`, and the `_FILE` pointer of such a name: the operator's own credentials are not the pane's, and a provider key exported in the daemon's shell must reach Oh My Pi as `provider_keys` and not by inheritance. |
+| a value holding a URL with a password | removes | A value holding a URL with a password anywhere in it, whatever its name: a password in its userinfo (`scheme://user:password@…`, wherever libpq, pgx or Go's `net/url` end the userinfo), or a `password` or `sslpassword` query parameter libpq and pgx read (`scheme://host/db?password=…`, after the `?` or an `&`); each `scheme://` in the value starts a URL that runs to the value's end, and the daemon's database URL is one either way, as is a NATS URL with credentials. |
+| `LEGION_*` | removes | Every name Legion sets itself, the daemon's own settings among them: an inherited one would tell a pane it is another claim, or point it at another deployment's state. |
+| `PGHOST` | removes | The database host the daemon's connection reads; a pane that inherited the `PG*` set would reach the deployment's database as the daemon does. |
+| `PGPORT` | removes | The database port of that connection. |
+| `PGDATABASE` | removes | The database name of that connection. |
+| `PGUSER` | removes | The login that connection authenticates as. |
+| `PGPASSWORD` | removes | That login's password. |
+| `PGPASSFILE` | removes | The file that connection reads the password from. |
+| `PGAPPNAME` | removes | The `application_name` that connection reports. |
+| `PGCONNECT_TIMEOUT` | removes | How long that connection may take to open. |
+| `PGSSLMODE` | removes | Whether that connection requires TLS. |
+| `PGSSLKEY` | removes | The client key that connection authenticates with. |
+| `PGSSLCERT` | removes | The client certificate that connection sends. |
+| `PGSSLCERTMODE` | removes | Whether that connection sends a client certificate at all. |
+| `PGSSLSNI` | removes | Whether that connection sends the host name in SNI. |
+| `PGSSLROOTCERT` | removes | The authority that connection checks the server against. |
+| `PGSSLPASSWORD` | removes | The passphrase of that connection's client key. |
+| `PGSSLNEGOTIATION` | removes | How that connection negotiates TLS. |
+| `PGTARGETSESSIONATTRS` | removes | Which server of a list that connection accepts. |
+| `PGSERVICE` | removes | The service entry that connection takes its settings from. |
+| `PGSERVICEFILE` | removes | The file holding that service entry. |
+| `PGTZ` | removes | The time zone that connection sets on its session. |
+| `PGOPTIONS` | removes | The command-line options that connection sends the server. |
+| `PGMINPROTOCOLVERSION` | removes | The lowest protocol version that connection accepts. |
+| `PGMAXPROTOCOLVERSION` | removes | The highest protocol version that connection asks for. |
+| `PGCHANNELBINDING` | removes | Whether that connection requires channel binding. |
+| `PGREQUIREAUTH` | removes | Which authentication methods that connection accepts. |
+| `OMP_CONFIG_ROOT` | removes | Where Oh My Pi keeps its configuration root, under which a file session lives: the runtime places a pane's sessions, and a resume must find the session where the agent left it. |
+| `PI_CONFIG_DIR` | removes | The same, for the agent's configuration directory. |
+| `PI_CODING_AGENT_DIR` | removes | The same, for the agent directory a file session lives under. |
+| `OMP_SESSION_STORAGE` | removes | Which store Oh My Pi keeps the session in. |
+| `OMP_SESSION_SQL_DSN` | removes | The session database's URL, which is also a credential. |
+| `OMP_SESSION_SQL_DSN_FILE` | removes | The file holding that URL. |
+| `DISPATCH_HOST` | removes | A name of the agent session the daemon was started from; a pane told it would act as that session. |
+| `DISPATCH_SESSION_ID` | removes | The same: an inherited one has already emptied a pane's own session id. |
+| `DISPATCH_SESSION_TITLE` | removes | The same, for that session's title. |
+| `ENVOY_SESSION_ID` | removes | The same: it outranks a Claude Code pane's own id. |
+| `ENVOY_SESSION_ROLE` | removes | The same, for that session's role. |
+| `ENVOY_SESSION_ROLE_SESSION` | removes | The same, for the session that role is held by. |
+| `ENVOY_ROLE_TOPICS` | removes | The same, for the topics that session is subscribed to. |
+| `OMP_SESSION_ID` | removes | The same, for Oh My Pi's own session id. |
+| `PI_SESSION_ID` | removes | The same, for the agent's session id. |
+| `PI_SESSION_FILE` | removes | The same, for the file that session is kept in. |
+| `GIT_CONFIG_COUNT` | removes | Git configuration carried in the environment outranks every file a repository holds and can name a credential helper, so provisioning strips the same names from the git commands it runs. |
+| `GIT_CONFIG_KEY_*` | removes | The numbered keys that count names. |
+| `GIT_CONFIG_VALUE_*` | removes | The numbered values beside them. |
+| `GIT_CONFIG_PARAMETERS` | removes | The other form of the same thing. |
+| `TMUX` | removes | The daemon's own client names its private server here, which no pane may drive. |
+| `TMUX_PANE` | removes | tmux tells each pane its own. |
+| `TMPDIR` | removes | Under a pane user, a `TMPDIR` the daemon was given names a directory of the daemon's user, where every `mktemp` in the pane would fail. |
+| `MAIL` | removes | Under a pane user, the daemon user's own mailbox. |
+| `DBUS_SESSION_BUS_ADDRESS` | removes | Under a pane user, the daemon user's own session bus, which the pane user cannot use. |
+| `SSH_AUTH_SOCK` | removes | Under a pane user, the key agent of whoever started the daemon, which the pane user cannot use. |
+| `XDG_*` | removes | Under a pane user, the daemon's own XDG base directories, `XDG_RUNTIME_DIR` among them, are the daemon user's, which the pane user neither reads nor writes. |
+
+- **`pane_env`** refuses every name the runtime sets on a pane itself (its own `LEGION_*` names,
+  the gh variables, `PI_CONFIG_FILES`, `LEGION_CONTROLLER`, `LEGION_SLACK_CHANNELS`), the
+  variables it sets on every Claude Code pane
   (`CLAUDE_CONFIG_DIR`, `CLAUDE_CODE_DISABLE_CRON`), the one it sets to `1` on every pane that
   resumes a recorded Oh My Pi session (`OMP_SESSION_EXCLUSIVE`, which holds that Oh My Pi to the
   session it resumes), the git
@@ -1037,10 +1185,19 @@ provider_keys:
   `OMP_SESSION_SQL_DSN_FILE`, `OMP_CONFIG_ROOT`, `PI_CODING_AGENT_DIR`, `PI_CONFIG_DIR`), a provider key or its
   `_FILE` pointer, any credential-shaped name (`…_TOKEN`, `…_KEY`, `…_SECRET`, `…_SEED`,
   `…_PASSWORD`, `…_PAT`, `…_GRANT`, `…_CREDENTIALS`, `PRIVATE_KEY`), and any value holding a URL
-  with a password in it (`scheme://user:password@…`). A value on tmux's command line is readable by
-  every process of the host, so a secret reaches a pane as a file. The loader refuses these at load
+  with a password in its userinfo (`scheme://user:password@…`, wherever libpq, pgx or Go's
+  `net/url` end it) or its query (`?password=…` or `?sslpassword=…`, which libpq and pgx read).
+  Every process of the host can read tmux's command line, so a secret reaches a pane as a file.
+  The loader refuses these at load
   and the runtime again at boot, naming the variable and never its value. A launch whose own
   variable or secret pointer collides with a `pane_env` name is refused.
+  `PATH` and the four `XDG_*` directories are the operator's to set here; a `PATH` set here
+  reaches the pane only inside the `PATH` the pane's own command exports, behind the launcher
+  directory, and boot holds it to [the daemon's own rule](#what-a-panes-gh-git-and-jj-are).
+  A deployment keeps its panes' plugins, profile, sessions and `envoy.json` in `<state_dir>/home` by
+  setting `XDG_CONFIG_HOME: <state_dir>/home/.config`, `XDG_CACHE_HOME: <state_dir>/home/.cache`,
+  `XDG_DATA_HOME: <state_dir>/home/.local/share` and
+  `XDG_STATE_HOME: <state_dir>/home/.local/state`.
   `OTEL_RESOURCE_ATTRIBUTES` is the one composed name `pane_env` accepts: the runtime composes
   `PI_CONFIG_FILES` from `pi_config_files` and so refuses that name in the list above, while the
   attributes are the operator's to begin and the runtime's to finish.
@@ -1071,14 +1228,19 @@ provider_keys:
   controller's pane under `controller: daemon` too): such a pane's `PI_CONFIG_FILES` is
   `pi_config_files`, then the role's own in order, and nothing after them. Each
   path must be absolute; boot and `legion config check` refuse one the host does not hold
-  as a file the daemon's user can read, naming the role and the path, and a pane of a role the key
-  leaves out is told what it was told without it. After the plugin gate passes, the boot gate runs
+  as a file a pane can read, naming the role and the path, and a pane of a role the key
+  leaves out is told what it was told without it.
+  Under a pane user that read is made as that
+  user, through its own helper, so an overlay the daemon reads and the pane user cannot refuses
+  the boot.
+  After the plugin gate passes, the boot gate runs
   `omp config get retry.modelFallback --json` under each named role's list and on each of its files
   alone, and refuses the boot when Oh My Pi exits non-zero (`boot gate: role_config_files.<role>:
   the <role>'s Oh My Pi would not start: Oh My Pi refuses <file>: error: …`), rather than letting
   every launch of that role fail. `docs/kubernetes.md` ("Operator configuration") has the rest of
-  the key's rules. Every pane runs as the daemon's Unix user, so each role can read every role's
-  overlay file; only loading is per role, so never put a secret in one.
+  the key's rules.
+  Every pane runs as one Unix user, the daemon's own or the pane user, so each
+  role can read every role's overlay file; only loading is per role, so never put a secret in one.
 - **A role's system prompt is a file.** Each launch's composed system prompt — the role's prompt
   files, the sentence that says which claim it is, the deployment's `instructions`, then each drawn
   arm's — is written to `<state_dir>/secrets/<claim token>-system-prompt.md`, kept beside the
@@ -1287,6 +1449,424 @@ provider_keys:
   a turn, the controller's first or a fresh one, is not replaced: the keeper retries it with its
   waits, and one Error line says so and names, as `oldSession`, the session a fresh one replaced.
 
+### What the tmux server's own environment holds
+
+The daemon keeps its private tmux server's two environment tables, the global one and the
+session's, holding exactly the pane environment.
+At boot, and at every scrub after it, the daemon removes from both tables every name that is no
+longer part of that environment, and writes into the global table, with
+`set-environment -g NAME VALUE`, each name of it that the table is missing or holds another value
+for; a name the session's table holds at another value is unset there, so that the global value
+applies.
+It then reads both tables again and refuses a name it set that is missing, holds another value,
+or was removed and stayed.
+Those values reach tmux's command line, where every process of the host can read them, so they
+pass the rule a `pane_env` value passes: no credential-shaped name and no value holding a URL
+with a password reaches a pane at all, and so none reaches the command line.
+A refusal of the scrub names names alone and never a value.
+
+### What a pane inherits, and what the operator provisions
+
+A pane reads the operator's own configuration home, so a few things a pane uses are the
+operator's to provision on the machine rather than Legion's to write.
+
+- A deployment with no `dispatch_url` tells a pane no Dispatch URL and no token, and the pane's
+  Envoy client reads the `envoy.json` of the profile and `XDG_CONFIG_HOME` it inherits, which are
+  the operator's own.
+
+- A daemon with no GitHub Apps tells a pane no gh variable, so its gh reads the operator's own
+  `hosts.yml` and acts as whoever that file names.
+
+- `GH_TOKEN`, `GITHUB_TOKEN` and `GH_HOST` are set empty on every pane that has a gh bundle, so
+  that a token in the operator's shell outranks none of the bundle's files; while either token is
+  set in a pane by anything else, `legion gh` sends that token in place of the bundle's.
+
+- `PI_SHELL_PREFIX` is the runtime's own, from `omp_launch_prefix`, and covers the agent's bash
+  tool alone: a Claude Code pane and Oh My Pi's own plugins read `PATH` itself.
+
+- `PUBLIC_LEAK_CHECK` is resolved by the daemon once per launch, in the daemon's own environment,
+  and told to the pane; a pane resolving for itself would read the operator's own `PATH` and
+  configuration home, which name the machine's check and not the deployment's.
+
+### Running panes as their own user
+
+`runtime.tmux.pane_user: legion-pane` runs every pane, and every act on a pane's own state, as
+that Unix user instead of the daemon's own.
+
+Without it, a pane runs as the daemon's Unix user and can read every key the daemon reads: the
+database URL in its `legion.yaml` or `LEGION_POSTGRES_DSN`, its database password file, its own
+NATS credential and its operator token, from the files themselves or from
+`/proc/<the daemon's pid>/environ`.
+The daemon logs one warning at every boot that says so and names this key.
+
+The switch is one sudo rule, which the operator writes and the daemon never installs:
+
+```sudoers
+legion ALL=(legion-pane) NOPASSWD:SETENV: /usr/local/bin/legion worker-shim *
+```
+
+`legion` is the daemon's own Unix user, `legion-pane` the pane user, and the path is the very
+`legion` binary the daemon runs (`readlink /proc/<the daemon's pid>/exe` prints it).
+Write it in a file of its own under `/etc/sudoers.d`, mode 0440, and check it with `visudo -c`.
+Leave I/O logging off for the rule, with no `log_input`, `log_output` or I/O plugin applying to it: the end of a helper that does not stop needs sudo to run the helper in sudo's own session, as the paragraphs on each act's bound below say.
+`NOPASSWD` is needed because nobody is at a terminal to type a password, and `SETENV` because the
+daemon runs the helper with `sudo -n -E -H -u <pane user>`: the environment it keeps is the one
+the daemon computed for that user, and a rule without `SETENV` refuses the call.
+`-E` keeps that environment only as far as sudo and the dynamic linker let it through, and the
+boot refuses, naming each name that did not arrive.
+sudo applies its `env_delete` and `env_check` lists to what `-E` keeps, its built-in lists among
+them, so it drops a name though no rule of the operator's names it: the built-in `env_delete`
+list holds `PYTHONPATH`, `TERMINFO` and others, and `sudo -V`, run as root, prints both lists.
+A `Defaults` line for the daemon's user lets such a name through:
+`Defaults:legion env_delete -= "PYTHONPATH"` for a name an `env_delete` list dropped (one name, or
+several in one quoted list), and `Defaults:legion env_check -= "<name>"` for one `env_check`
+dropped, a list whose names, such as `LANG` or `TZ`, sudo drops only for a value it deems unsafe.
+Taking the name out of the daemon's own environment works whatever dropped it.
+The dynamic linker drops `LD_LIBRARY_PATH`, `LD_PRELOAD` and a few more names from the
+environment of every set-user-ID program, sudo among them, before sudo reads it, so for those
+names that is the only remedy.
+The rule admits `worker-shim` and nothing else: every pane and every helper is that one command,
+so the daemon can act as the pane user for its panes and for nothing else on the host.
+
+The group is the other half.
+The pane user has a group of its own, and every file and directory a pane reads is given that group.
+The daemon's user is a member of it, and no other user may be: that group can read every file and directory a pane uses, the pane's boot token, launch secrets, provider keys, gh bundle and Dispatch token among them, so another member would read them too.
+`getent group legion-pane` must list the daemon's user alone (`legion-pane:x:<gid>:legion`), and `getent passwd | awk -F: '$4 == <gid> { print $1 }'` must print `legion-pane` alone, since the first does not list a user whose own group it is.
+To set it up:
+
+1. `useradd --system --user-group --home-dir /var/lib/legion-pane --create-home --shell /usr/sbin/nologin legion-pane`,
+   which makes the account and its own group.
+
+2. `usermod -aG legion-pane legion`, which puts the daemon's user in it.
+
+3. Restart the daemon.
+   A process keeps the groups it was started with, so a daemon started before the `usermod` is
+   not in the group however long it runs; boot refuses such a daemon, naming the group and this
+   step.
+
+4. `legion config check --config legion.yaml`, run as the daemon's user and under the daemon's
+   own environment, which makes every refusal below that the boot makes before it writes
+   anything, before anything is started: all but a symlink in `state_dir`'s own path, which the
+   boot meets only as it makes its directories.
+
+The process limit is the operator's too.
+Every pane is a process of the daemon's own tmux server, which the daemon starts, and a process starts in the cgroup of the process that forked it (cgroups(7)), so a pane runs in the daemon's own cgroup unless something of the host's moves it out: nothing Legion runs does.
+A pane that forks without end can then fill the process limit it shares with the daemon, that cgroup's `pids.max` where one is set or the host's `kernel.pid_max`, and from then on every fork and every new thread of the daemon's fails, the sudo of each act as the pane user and each tmux command among them.
+The daemon is a Go program, whose runtime starts threads as it starts and while it runs, and `pids.max` counts threads: under such a full limit a start can end with `runtime: failed to create new OS thread` and `fatal error: newosproc`, naming no step, and a running daemon that needs a new thread ends the same way.
+Where a start gets as far as one of its forks, the first that fails names its own step.
+`legion start` first loads the configuration, which runs a GitHub App's `private_key_command`, or `secrets get` for its `private_key_secret`, and a failed one names that setting.
+The boot then forks `mise where <tool>`, where a role runs on Oh My Pi and `omp_invocation` names a mise tool with `LEGION_OMP_PATH` unset, and `jj --version`, where `projects` holds the daemon's own `project`: a failed `mise where` names that tool, and a failed read of jj's version names `LEGION_JJ_PATH`.
+The boot probe's sudo comes next: where the daemon's own fork of sudo fails, or sudo's fork of the helper fails and sudo exits 1, the boot names the sudo rule; a helper that starts but cannot start a thread exits 2, which the boot reads as a helper a pane ended, and warns.
+None of what a start names needs a change: the fix is the limit below.
+Give the pane user a process limit of its own, below the one it shares with the daemon, so that a pane that reaches it fails its own forks and not the daemon's; the daemon sets no such limit itself.
+One is an `nproc` limit for that user in `/etc/security/limits.conf` or a file of `/etc/security/limits.d`, which `pam_limits` applies to every helper and pane sudo starts as that user.
+Set both its soft and its hard limit for the pane user by name (`legion-pane soft nproc <n>` and `legion-pane hard nproc <n>`), since another line can match that user too, such as a `* soft nproc` default a distribution ships.
+That limit applies only where sudo opens a PAM session that loads `pam_limits.so`: not under `Defaults !pam_session`, not with a sudo built without PAM, and not where the PAM stack of sudo has no `pam_limits.so` line.
+On Debian 13, whose `/etc/pam.d/sudo` holds `session required pam_limits.so`, a process started through `sudo -n -E -u legion-pane` read `Max processes 40 40` in `/proc/self/limits` with an `nproc` limit of 40 for that user in a file of `/etc/security/limits.d`.
+Without such a line, the pane user's limit is what the host's other limits files give it, and otherwise the limit the daemon's own process has, which is that host's value and no rule: on the measured host, where the daemon's user was root in a container and no other limits line matched, such a process read `Max processes` as `unlimited`.
+So after the change, read `Max processes` in `/proc/<pid>/limits` of a pane's process, one of those `ps -u legion-pane` lists.
+The limit is `RLIMIT_NPROC`, which counts every task of that user's uid on the host, threads among them (getrlimit(2)): those of its panes, and those of the helpers the daemon runs as that user, such as a provision's git and jj, the gate's Oh My Pi and a codegraph build.
+Where the daemon runs in a container with no user namespace of its own, that host is the node, so a process of another workload that runs as the same uid counts too.
+Give the pane user a uid that nothing else on the host uses.
+Where other tasks of that uid already hold more than the limit, sudo cannot start the helper and exits 1, and the boot refuses, naming the sudo rule, which needs no change.
+In builds Jobs on Debian 13, sudo exited 1 where the pane user's uid held 41 tasks under an `nproc` limit of 40, and a uid whose limit other processes on the node had filled could run nothing through sudo, which printed `sudo: unable to execute` with `Resource temporarily unavailable`.
+A pane alone cannot pass its own limit: with the pane user's tasks at 34 to 40 of 40, the helper exited 2, which the boot reads as a helper a pane ended, and warns.
+A Go build or an Oh My Pi session starts many tasks.
+Set `<n>` above what the panes and those helpers start together, and below the daemon cgroup's `pids.max` by at least what the daemon's own tasks take there: that cgroup also holds the daemon's threads, its tmux server and the sudo of each pane and helper, which runs as root, so those count toward `pids.max` and not toward the pane user's `nproc`.
+A systemd scope or a cgroup whose `pids.max` holds the pane user's processes alone does the same, where the host places the pane user's processes in it.
+Once the panes fill the pane user's own `nproc` limit, the daemon's own forks go on, and every helper it runs as that user fails as it starts: the helper is the daemon's own Go binary, whose runtime starts a thread before it does anything else, and that limit counts threads.
+On the Debian 13 host above, with the pane user's 6 processes running under an `nproc` limit of 6, a Go program started through `sudo -n -E -u legion-pane` printed `runtime: failed to create new OS thread` and `fatal error: newosproc` and exited 2, while `id`, which starts no thread, ran and exited 0.
+So the boot probe's self-test ends before it answers, which the boot reads as a helper a pane ended: it warns and goes on, and each launch and every act as the pane user fails until the panes' processes end.
+
+State the daemon made before the key was set belongs to the daemon's user, and the pane user's
+helper may not write it.
+Boot and `legion config check` refuse such a deployment: a shared clone, an issue's workspace or
+a reviewer's own clone that is, with every directory between it and `repos/github.com`,
+`workspaces` or `reviews`, a directory of the daemon's user with no setgid bit, reached through
+no symlink, and whose `.git` or `.jj` is a directory of the daemon's user.
+Under a pane user every directory the daemon makes in those three trees has the setgid bit, so no
+pane can make such a clone, move one in, or clear the bit of one.
+The refusal names the one command that puts it right, which is run as root while the daemon is
+stopped:
+`chown -R legion-pane: <state_dir>/repos/github.com/* <state_dir>/workspaces/* <state_dir>/reviews/*`.
+The command names what lies below those three directories and never one of them: each is a
+directory the daemon makes and gives its mode and its group at every boot, which it could do no
+longer were it the pane user's, and a `repos/github.com` of that user's is an entry the next boot
+renames aside, stranding every clone under it.
+The command follows no symlink, and neither do the boot and the check: where an earlier daemon
+keeps a clone behind a symlink, on another disk say, run the same `chown -R` on the directory the
+symlink names.
+The daemon re-owns nothing itself: a walk of every clone at each boot is a walk of the whole
+volume, and one stopped partway leaves a tree half of each user's.
+Nothing a pane could have left there is refused.
+A symlink, a file or a directory of another user's that the walk meets there, and a directory of
+the daemon's with no setgid bit at a clone's own name that holds no `.git` or `.jj` of its user's,
+is left where it stands: the boot logs one line naming it and reads nothing a symlink leads to,
+and the check passes it with no word.
+A directory of the pane user's is its helper's own, and one of the daemon's with the setgid bit is
+the layout the daemon makes under a pane user or one a pane moved; both are passed with no word,
+and nothing below them is read.
+
+Nothing a pane leaves in a directory the pane user writes, of the state directory or of that user's own home, stops a boot.
+These are the steps of the boot that read such a directory, and none of them stops the boot over what it finds there:
+
+- The making of the state directory's own directories (`paneuser.PrepareStateDir`) renames aside what a pane left at `panes/credentials` or `repos/github.com`, one line each, as the next paragraph says.
+  A pane that puts an entry back at the name while the boot makes its directory has that entry renamed aside in turn, with a line of its own, for up to eight attempts.
+  A directory still not made after them is one more line naming it, and the boot goes on without it, so what needs it, a provision's credential or a clone, fails when it runs, naming it.
+
+- The read for a clone an earlier daemon made, in `repos/github.com`, `workspaces` and `reviews` (`refuseWhatThePaneUserDoesNotOwn`), refuses only what no pane can make, as the paragraph above says, and passes everything else.
+
+- The boot gate runs Oh My Pi as the pane user over the Oh My Pi profile under that user's `HOME`, the profile every pane loads and can write: the check of each role's overlays, then the plugin verification.
+  The overlays' check runs Oh My Pi once for each overlay file it reads alone and once for each whole `PI_CONFIG_FILES` value of a role, each run under the bound of `run` in the list of acts below, two minutes, and a run that never answers does not stop the next.
+  The plugin verification then makes one attempt of the load probe, with no wait for a transient failure to pass, under the bound of `gate` there.
+  So the whole gate takes no longer than the sum of the `run` bounds of every overlay run and the `gate` bound, and of the end of each helper a pane stopped, even where a pane hangs the probe.
+  The end of a stopped helper is the two seconds of an orderly stop and one more second for the helper to exit, then the end op (`end`), at most its minute and, where a pane stopped the end's own helper too, six seconds more for that helper's stop and kill, then the two seconds the daemon gives its own sudo and one more second where it kills that sudo: at most 72 seconds.
+  Where it refuses or reaches one of those bounds, the boot logs one warning that gives the gate's reason, and goes on.
+  Each launch then runs the whole gate again as the pane user before its pane starts, the same way and under the same bounds.
+  Launches that ask while a run of the gate is in flight wait together for the one run that starts once it ends, so launches that ask at once, as every claim does on a boot that relaunches them all, start two runs between them at most, and each takes the answer of a run that began after it asked.
+  A launch it refuses starts nothing and fails with the gate's reason, as a launch the runtime refuses fails, so the claim keeps that reason as its last start failure.
+  Once the profile loads Legion's plugins again, the next launch passes, with no restart.
+
+- The fix-up of every shared clone's git credential helper, which runs as the pane user (`configure-credential`), follows no symlink and takes for a clone only a directory `<owner>/<repo>` below `repos/github.com` whose `.git` is a directory and whose `<owner>/<repo>` names a repository.
+  It passes over every other entry there, and every clone git cannot configure, such as an empty `.git` or a broken `.git/config`, with one line naming it and why, and configures the rest.
+  A fix-up that fails whole, its helper refused or ended at its bound, is one line with the reason, which names the clones the helper said it had not reached, and the boot goes on.
+  The fix-up runs under a deadline of its own, two minutes, which no other step of the boot shares: the boot makes the budget of the steps after it, supervision's opening first, once the fix-up has returned.
+  So a pane that stops the fix-up's helper, or holds git on a clone it owns, such as through a `.git/config` that includes a FIFO, costs each boot that deadline and the end of the helper, and no more.
+  A clone left unconfigured keeps the helper it had until its repository's next provision writes it again, and one that git still cannot configure fails that provision alone.
+
+- The backfill of a record written before records carried their repository reads the clones' names below `repos/github.com` as the fix-up does, passes over the same entries with one line each, and fills the record from the clones beside them.
+  It reads nothing inside a clone, so an empty `.git` or a broken `.git/config` is a clone to it.
+
+- The boot's read of whether the host's Oh My Pi falls back to another model (`retry.modelFallback`, run as the pane user through `run` after supervision opens) runs under a deadline of its own, one minute, apart from the boot's budget.
+  The boot makes a fresh budget for the steps after it — recording the boot and starting supervision among them — once the read returns; where the read fails or reaches its bound, the boot logs one warning, reports the `model-fallback` capability unread, and goes on, so a pane that stops the read's helper or hangs the profile stops no boot even with no `dispatch_url`.
+
+Each of these steps that passes over or renames aside entries names the first ten of them with a line each, and counts the rest in one more line, whose `unnamed_entries` says how many: a pane that fills a directory with names adds no more lines than that to a boot's log, and the step still passes over or renames aside every one of them.
+The read for an earlier daemon's clone counts each of its three directories on its own, and the fix-up counts the clones it rewrote, with or without a pane user, apart from the entries it passed over.
+A path or a reason a pane or its helper wrote is logged cut to its first 4 KiB, and the line's `cut_bytes` says how many bytes were cut.
+An error a helper answered reaches the daemon cut where the daemon reads it: an error within 4 KiB is whole, and a longer one keeps at most 4 KiB, its start and its end with ` [<n> bytes cut] ` between them, the count of the bytes left out, so the line that logs it says how many bytes were cut.
+
+`legion config check` makes the second of these reads as the boot does and writes nothing, and it makes none of the other five, the gate and the model-fallback read among them, so it passes every state directory the boot goes on over.
+A step added to the boot that reads a directory the pane user writes joins this list and stops no boot over what it finds there.
+With no pane user none of this changes: every entry there is the daemon's own, the fix-up and the backfill stop the boot over one they cannot read, and the gate's refusal stops the boot, as they always have.
+
+What each path becomes under a pane user.
+The state directory is `0710` and the group's: the pane user passes through it to the paths it is
+told and cannot list it.
+`secrets/` and `bin/` are `02750`, and the files in them `0640`, so a pane reads its boot token,
+its launch secrets, its system prompt, its provider keys, its gh bundle and the wrappers.
+`claude/`, `panes/` and the layout directories above the clones, the workspaces and the
+reviewers' own clones (`<state_dir>/reviews/<owner>/<repo>/`) are `02770`,
+which the pane user writes in; each clone, each workspace and each review clone is made by the
+pane user's own helper and belongs to it.
+The worker stream socket is `0660` and the group's.
+Every such directory is setgid, so a file the pane user makes in one keeps the group and the
+daemon reads it back.
+`<state_dir>/prompts/` stays `0700`: the daemon composes there and no pane reads it.
+The daemon changes an owner or a mode, and writes a file, only through a directory or a file it
+opened itself following no symlink at any step of the path.
+At boot, what a pane left where the daemon makes a directory of its own under a directory that
+pane writes — a symlink, a file or a directory of the pane user's at `panes/credentials` or
+`repos/github.com` — is renamed aside in that same directory as `<name>.pane-<UTC time>`, the
+daemon makes its own directory there, and one log line names both paths, so a pane cannot stop a
+boot and an operator finds what the pane left, unchanged, under the aside name.
+The boot refuses, naming the path, only where a symlink stands at an element of `state_dir`'s own
+path or at one of the directories directly in it, which the operator provisions and the pane user
+cannot write.
+A launch refuses the same way, naming the path, where a symlink stands at a name it is about to
+write — a claim's Claude Code directory, an issue's workspace — and that one launch fails.
+A file a pane reads — a pane's Claude Code MCP configuration, its gh files, its secret files and
+its provider keys — is written into a temporary file made under that open directory and renamed
+into place under the same one, so a symlink a pane leaves at the file's own name is refused and
+nothing of the daemon's is written where it leads.
+A deployment that names no pane user writes as it always did, every symlink of an operator's own
+followed.
+
+A pane's own `LEGION_STATE_DIR` is `<state_dir>/panes`, not the state directory, since that is
+the directory of the two the pane user may write; the plugin's stall-exit records and attribution
+files land there.
+A pane carries the pane user's `HOME`, `USER` and `LOGNAME`, and none of the daemon account's own
+names: `TMPDIR`, `MAIL`, `DBUS_SESSION_BUS_ADDRESS`, `SSH_AUTH_SOCK` and every `XDG_*` are
+dropped, since each names a resource of the daemon's user that the pane user cannot use.
+`pane_env` may set any of those dropped names.
+It may set none of `HOME`, `USER` and `LOGNAME` while `pane_user` is set, and the boot and
+`legion config check` refuse each as a name the runtime sets on every pane itself: the pane's
+own `sudo -H -u` gives its process the account's three whatever `pane_env` says, so a value
+written there would reach no pane and would still be what the daemon reads for the directories
+the pane keeps its own data in.
+The daemon's own tmux clients, and the private server one of them forks, run with the daemon
+account's own `HOME`, `USER` and `LOGNAME`: they are the daemon's own processes, and a shell
+startup file under the pane user's home would otherwise run as the daemon's user.
+
+A pane's Oh My Pi sessions stand under that `HOME`, so a claim whose panes ran as the daemon's
+own user before the key was set records a session file the pane user cannot read.
+Under a pane user the daemon refuses a registration that names a session file standing under
+none of the directories the pane keeps its own data in — the pane user's `HOME`, the
+`XDG_DATA_HOME` the pane is given, and, for a Claude Code claim, that claim's own
+`<state_dir>/claude/<claim>` and no other claim's — and one that names no session file at all,
+with a 400 that names the file and those directories and records nothing.
+"Under" is a prefix by path element, so a home whose name merely begins with the pane's is
+outside it.
+A pane therefore cannot register a file of the daemon's at all, and a claim that records one, or
+that records a session id and no file, recorded it before the key was set.
+The next launch of such a claim carries that file into the pane user's own sessions directory,
+resumes the copy there and logs one warning naming both paths.
+The daemon carries before the pane user looks: it reads its own directories itself, and only
+where it carried nothing does the pane user search, of its own directories alone, so no search
+reads a directory of the other user's, and neither user can fail a launch by keeping a directory
+of its own from the other.
+For a claim that records a session id and no file, the daemon looks for `<timestamp>_<id>.jsonl`
+in its own panes' sessions directories and carries what it finds there, before the same search.
+It carries one kind of file and no other: a regular file with one link, owned by the daemon's
+user and reached through no symlink at any step of its path, standing one folder below a
+sessions directory this daemon's own panes kept their sessions in — `$HOME/.omp/agent/sessions`
+of the daemon's account, or the one under `<state_dir>/home/.local/share/omp`, where they kept
+them while the runtime set `XDG_DATA_HOME` itself — and named for the session id the claim recorded
+(`<timestamp>_<session id>.jsonl`).
+Both directories are read from the daemon's own environment, never from `pane_env`, and one that
+stands under the pane user's `HOME` or under the `XDG_DATA_HOME` the pane is given is not one of
+them: the pane user writes there, and its own search reads it instead.
+A file with a second link is refused: on a host whose `fs.protected_hardlinks` is 0 a user can
+link a file it cannot read, such as the daemon's `legion.yaml`, into a directory it writes, and
+the daemon would carry that file under a session's name.
+The daemon opens nothing else a claim records, whatever the path: the recorded path is the one
+the claim's agent registered, and under a pane user that agent is the pane user, so a claim
+recorded before the key was set can name any file the daemon reads.
+A recorded path the rule turns down is resumed from nowhere and the claim starts a fresh agent,
+as a claim whose session this host no longer holds does.
+The daemon searches none of its own directories by that claim's id.
+A Claude Code claim is carried at no point: its sessions stand under the state directory, which
+moved with neither user.
+
+Boot proves the rule works before it starts anything.
+It first reads the daemon's own `/proc/self/mountinfo` and its groups, which no pane can change, and no process of the pane user's, and refuses a `/proc` mounted with a `hidepid` that hides that user's processes from the daemon (any but `0` or `off`, unless the daemon's user is in the group its `gid=` names and the value is not `ptraceable`).
+Under such a `/proc`, supervision, which reads `/proc/<pid>/stat` of every pane it watches, would read a pane whose entry the daemon cannot see as gone and relaunch its claim, and would fail every check of a pane whose read is refused.
+That refusal comes before any helper runs, so it stops the boot and fails `legion config check` whatever a pane does to the helper, one it kills before the helper answers among them.
+Next it runs `legion worker-shim host self-test` through the switch, and refuses a run that sudo refused, quoting sudo's first line of standard error, as well as a uid that is root's, the daemon's own or not the pane user's, and a name of the pane environment that did not arrive.
+The self-test's helper then waits for one reply from the daemon, and before the daemon replies it reads that helper's own `/proc/<pid>/stat`, the read supervision makes of every pane it watches.
+A read that fails stops no boot, since a pane can make it fail by ending the helper first.
+A host that hides the pane user's processes from the daemon while `/proc/self/mountinfo` shows no `hidepid` option, such as one whose Linux security module refuses the read, makes it fail too.
+Where the self-test proves the setup, it then asks that user, through `legion worker-shim host can-read`, which of the daemon's own
+keys it can read — the `legion.yaml` that holds `postgres_dsn` or an inline `private_key`, each
+NATS seed or service token file the file or the environment names, `operator_token_file`, the
+database password file (`passfile`, `PGPASSFILE`, else the daemon's `~/.pgpass`), the client key
+(`sslkey`, `PGSSLKEY`, else `~/.postgresql/postgresql.key`) and `/proc/<the daemon's pid>/environ`
+— and refuses the boot naming each one it reads, with the `chmod o-rwx,g-rwx` that puts it right.
+Only a path the daemon has already read as a regular file is asked about, so a secret pasted
+where a path goes never reaches sudo's command line.
+The same call checks that the pane user can read each `pi_config_files`, `role_config_files` and
+experiment-arm overlay, which replaces the daemon's own read of them.
+
+A pane runs as the pane user, so it can kill or stop the probe's helper before the helper answers or finishes.
+That proves no fault of the setup, and it stops no boot: the boot logs one warning that names the op that did not answer or finish and how it ended, or the read of the helper's `/proc/<pid>/stat` that failed, and goes on.
+A fault the helper already answered — another uid, a dropped variable, a key of the daemon's that user reads or an overlay it cannot — still refuses the boot, `legion config check` and any launch that ran the probe, even when a pane stops or kills the helper after it wrote its line.
+So does a `/proc` mounted with a hiding `hidepid`, which is no answer of the helper's: each run of the probe, the boot's, `legion config check`'s and each launch's alike, reads the daemon's own mount before it runs the helper, so a pane that kills the helper before it answers makes no warning of it.
+An answer with no fault whose helper a pane then stopped or killed before it finished does not prove the setup either: the boot warns and goes on, and each launch runs the probe again until every op answers whole with no fault and finishes, and the read of the self-test helper's `/proc/<pid>/stat` succeeds.
+Each launch under the pane user then runs the probe again before its pane starts, under the probe's own bound, and is refused with the probe's reason until a run answers with no fault, finishes and reads that `/proc/<pid>/stat`, so no pane starts on a setup that no probe has proven.
+A run that answers a fault refuses its launch, naming the fault, as the boot would have refused.
+Once a run has answered with no fault, finished and read that `/proc/<pid>/stat`, no later launch runs the probe again: what it proves is the sudo rule, this host's `/proc` and the modes of the daemon's own keys, none of which a pane can change.
+Launches that ask while a run is in flight wait together for the one run that starts once it ends, as they do for the boot gate.
+`legion config check` reads the probe by the same rule: it refuses where the daemon's own `/proc` hides the pane user's processes, where sudo refused the rule or where the probe answered a fault, whatever the helper did after its line, and prints the boot's warning where a helper of the probe ended, or the read of its `/proc/<pid>/stat` failed, without proving the setup.
+
+The daemon tells sudo's refusal from a pane's end of the helper by how the process it started ended.
+That process is sudo, whose real and saved uids are root's or the daemon's user's, so no process of the pane user's can signal it.
+sudo exits 1 where it refuses to run the helper, a rule without `NOPASSWD` or `SETENV` among the reasons, before any process of the pane user's runs.
+Otherwise it exits with the helper's own status, or, where a signal ended the helper, sends itself that signal (sudo(8), "EXIT VALUE").
+So a helper a pane killed is a sudo that died of a signal, and a helper a pane stopped runs to the probe's bound.
+A helper a pane sent `SIGQUIT`, `SIGABRT` or another signal on which the Go runtime prints its stack exits 2, and the helper catches `SIGINT` and `SIGTERM` and answers all the same.
+The helper exits 1 only where it refuses its own request, which the daemon writes on a pipe of its own.
+The self-test and the can-read start no process of their own, and a helper's output is a pipe the daemon's user made, which no other user can open through `/proc/<pid>/fd/1`, so no process of the pane user's but one that may trace the helper can put a line on what those two answer.
+A pane that may trace the helper's process, where `kernel.yama.ptrace_scope` lets one process trace another of its user's, can make it exit or answer as it likes, a fault among the answers, so set `kernel.yama.ptrace_scope` to 1 or more on a host that runs panes as their own user.
+
+What no key of the daemon's protects, and what this check cannot see:
+
+- A `pg_hba.conf` line that admits the daemon's role by `trust` or `peer` lets the pane user
+  connect to the deployment's database as that role with no password at all, since the two users
+  are on the same host.
+  Admit the daemon's role by `scram-sha-256` and give it a password.
+
+- The files a `private_key_command` or a `token_command` reads are the command's own, and the
+  daemon cannot name them: it runs the command and reads its output.
+  Keep each such file, and the agent-secrets session the command uses, unreadable to the pane
+  user.
+
+- A key the deployment keeps somewhere the daemon never reads as a path is not asked about.
+
+Two more things change under a pane user.
+The boot gate's whole plugin verification runs inside the helper, whose input is the daemon's
+request, so a launch prefix that asks a question at a terminal cannot be answered and the gate
+fails rather than hanging; `omp_launch_prefix` must ask nothing.
+A pane under a pane user cannot reach the daemon's private tmux server, so its session registers
+with no tmux place and, on Claude Code, no window title; nothing else of the session changes.
+
+Every act the daemon makes as the pane user waits on a helper of that user's, which a pane can stop with SIGSTOP or keep writing a line that never ends, so each act runs under a bound the daemon sets: its own, or its caller's deadline where that comes first.
+The bound rides in the helper's request, and a helper that is not stopped ends itself and every child it started when the bound passes.
+At the bound the daemon closes the helper's input, which is how a helper is told to stop, and reads what it answers in the time an orderly stop takes, two seconds.
+The daemon starts each helper's sudo in a session of its own, whose id is the pid of that sudo, so the helper and everything it starts are in that session unless they leave it, and no other process can join it.
+That holds only while sudo runs its command in that session itself: under a sudoers rule with I/O logging (`log_input`, `log_output` or an I/O plugin) sudo runs its command under a monitor in a session of its own, which the daemon cannot name, so the rule must leave I/O logging off.
+A helper still there after that stop is ended with every process of the pane user's in its session: the daemon runs `legion worker-shim host end` as the pane user, through the same sudo rule, which sends each such process SIGTERM and SIGCONT, so that a stopped helper goes on and stops in order, and kills whatever is left two seconds later.
+The end names the session by the pid of the sudo the daemon started, which the daemon has not yet reaped, and never by a pid a helper wrote, so it signals no process that was not started for that act.
+The codegraph build a provision starts leaves the session on purpose, and no end reaches it.
+The end's helper is the pane user's too, so a pane can stop it or have it fail as it can the helper it ends.
+However the end goes, the daemon sends the sudo it started SIGCONT, kills it where it has not exited two seconds later, and reaps it, so no process of the daemon's is left stopped; what of the pane user's the end did not reach can outlive the act.
+The act then fails with a reason that names the helper's op and its bound, and the store lock and the checkout place it held are let go when the act returns, whether or not its helper was ended.
+An act's wait for the store lock of its repository is spent within that act's own bound, so an act queued behind a stopped helper waits no longer than its bound either, and one that gives up takes the lock from nobody.
+A provision, a review clone and the removal of a workspace also take the lock of the repository's shared clone, an exclusive `flock` of the clone's `.git` directory, which a pane's shim holds while it adds the working copy of a task to the clone.
+With no pane user the daemon takes that lock itself, after the store lock.
+Under a pane user the clone and its `.git` directory are the pane user's, so a pane can hold that lock for as long as it likes, and the daemon takes no lock on a file of the pane user's.
+The helper takes that lock as the owner of the clone, after the store lock, and it waits for the lock only within the act's bound.
+So an act on a clone that a pane keeps locked fails at its bound with a reason that names that lock, and no thread of the daemon's stays to wait for the lock.
+The acts, the op each sends and its bound:
+
+- The outbox's provision of a workspace, its provision of the reviewer's own clone, the removal of each, and a launch's read of whether its workspace needs a provision (`workspace`): four hours, which holds the 3 h 20 min the daemon's own process lets the first provision of a repository run (22 commands under the slow-command budget of five minutes each, the clone under 30 minutes and the checkout under an hour) and the act's waits for the store lock, the lock of the shared clone and a checkout place.
+
+- The outbox's start of a provisioned workspace's codegraph build (`warm-codegraph`): one minute, since the act ends once the build has started and the build itself runs on in a session of its own.
+
+- The boot's fix-up of every shared clone's credential helper (`configure-credential`): ten minutes.
+  The fix-up's own deadline, two minutes, comes first, and no other step of the boot shares it, so a fix-up its helper holds costs the boot those two minutes and the helper's end.
+
+- Each run of the boot gate's whole plugin verification, the boot's and each launch's (`gate`): `slow_command_timeout_seconds` and one minute, six minutes at the default, a deadline the daemon sets for the one attempt of the load probe that each run makes.
+  It holds that load probe under the probe budget, sudo's start, the manifest reads and the stop of the probe's process group; the boot logs a run it ends there and goes on, and a launch it ends there fails, naming that bound.
+  The op's own bound, one hour, comes first only where `slow_command_timeout_seconds` is 59 minutes or more.
+
+- The boot's proof of the sudo rule and its question of which of the daemon's files the pane user reads (`self-test` and `can-read`), and each launch's run of both again where the boot's ended before it answered or finished or could not read its self-test helper's `/proc/<pid>/stat`: one minute each, or `slow_command_timeout_seconds` where that is less, the self-test helper's wait for the daemon's reply among it.
+  A launch whose run of the probe one of these bounds ends fails, naming the op and that bound, and the next launch runs the probe again.
+
+- Each command of the boot's model-fallback read and each role overlays' check (`run`, at the boot and at each launch): two minutes, which holds the minute each such command is given of its own.
+  The boot's model-fallback read shares no budget with the steps after it: the boot makes a fresh budget for them once the read returns; where the read fails or reaches its bound, the boot warns, reports the capability unread, and goes on.
+
+- A launch's search for the session it resumes (`find-session`): two minutes.
+
+- A launch's carry of a session into the pane user's own sessions directory (`carry-session`): ten minutes.
+
+- The end of a helper that did not stop (`end`): one minute.
+
+A new act the daemon makes as the pane user is a new op of `legion worker-shim host` with a bound of its own (`paneuser.Bounds`), and this list names it.
+
+Every request the daemon sends on the worker stream waits on a process of the pane user's too, though none is an act of a helper: under a pane user the pane's own shim, through which each request is answered, and the Oh My Pi it runs, which answers some of them, are that user's.
+Among the requests that have the shim run commands before it answers, and so wait longer than the RPC timeout (`worker_rpc_timeout_seconds`), are these two.
+The adoption of a working copy, which gives the issue's working copy, or the working copy of a task on a branch of its own, the role's identity before the daemon sends the pane that task, waits for the shim's answer for `slow_command_timeout_seconds` and `worker_rpc_timeout_seconds` more.
+The start of a pane's working copy at the issue's branch, which each runtime offers and no step of the daemon asks for yet, waits for the shim's answer for two minutes and `worker_rpc_timeout_seconds` more.
+A shim that answers neither of these two in that time fails the request as one with no answer, and the daemon keeps its connection to that shim for the next request.
+
+What a helper logs during an act reaches the daemon's log as the act's own lines: a provision's and a review clone's as warnings, and the boot gate's as the gate logs them where there is no pane user.
+No process of the pane user's can write on a helper's output through `/proc/<pid>/fd/1`: that output is a pipe the daemon's user made, which the kernel opens for no other user.
+What the helper writes there carries what a process it starts for its act prints, though, such as a git hook or a configured program of a clone a pane writes, or a plugin the gate's Oh My Pi loads, and a process that may trace the helper writes there as it likes.
+So the daemon relays the first 100 lines of one act, each cut to its first 4 KiB with the line's `cut_bytes` naming the bytes cut, and once the act is over logs one warning whose `dropped_lines` says how many more it dropped.
+A provision or a review clone the daemon makes in its own process, with no pane user, logs its lines within the same bound.
+A path a helper answers that the daemon logs, such as the copy a carry wrote or why a workspace needs a provision, is cut the same way, and a launch's warning of what its session search skipped names the first ten entries and counts the rest in `unnamed_entries`.
+The error each act of the list answers (`workspace`, `warm-codegraph`, `configure-credential`, `gate`, `self-test`, `can-read`, `run`, `find-session`, `carry-session` and `end`) reaches the daemon cut: an error within 4 KiB is whole, and a longer one keeps at most 4 KiB, its start and its end with ` [<n> bytes cut] ` between them, the count of the bytes left out, so a pane that writes a long manifest version, path or reason makes no long line.
+Either way, a URL's credentials and its query in such an error are taken out.
+An error keeps its end because a failed `jj` command ends its error with what to do about a git lock.
+What a pane's own shim sends on the worker stream is cut the same way: a refusal of a request, the reason a prompt ran no turn or failed and its error's provider, model and code, a malformed frame's error, the delivery id that a turn's start, a prompt's result or a replayed refusal names, a tool step's name and call id, the provider and model a message answered with, the command a response names, and each model a launch's totals name.
+A shim cuts the reason of its own refusal to the same 4 KiB with the same mark, so the daemon's log and the claim's record carry that reason as the shim cut it, naming the shim's count; a shim of an earlier release marks its cut on a line of its own, and the daemon then keeps the two ends of that answer in turn.
+A refusal's code and request id, and each value of an extension's failure, are logged cut to their first 4 KiB, with the line's `cut_bytes` naming the bytes cut; and totals that the daemon refuses quote at most the first 64 bytes of a model's name.
+
+`legion controller start` keeps a state directory of its own (`$XDG_STATE_HOME/legion` by
+default).
+Under a pane user it must not be the daemon's state directory: the controller writes its own
+secrets there as the operator, owner-only, and the two deployments would then fight over the
+modes of one tree.
+
 ## How workspaces are provisioned on the host
 
 Each repository has one shared jj clone at `<state_dir>/repos/github.com/<owner>/<repo>`, and each
@@ -1354,6 +1934,13 @@ show, format-patch, whatchanged, blame, annotate or `reflog show` runs with `--n
 --no-textconv`; a command that names `--ext-diff` or `--textconv`, a `range-diff` and a
 `format-patch --range-diff` are refused (`workspace/reviewgit.go`, the shim at
 `<state_dir>/review-git/bin/git`). The clone goes with the issue's workspace when that is removed.
+Under `runtime.tmux.pane_user` the whole of that provision runs in the pane user's own helper, as
+a workspace's does: the shared clone it is made from and the clone it makes are that user's, the
+daemon makes only the layout above it (`<state_dir>/reviews/<owner>/<repo>/`), and the store lock,
+the checkout place and the read token the fetch from GitHub is made with stay the daemon's, asked
+for over the helper's own pipe while the clone is made.
+Its removal with the workspace runs in that helper too, for the same reason: every file below the
+clone belongs to the pane user, and the daemon deletes none of them.
 
 A reviewer's pane outlives its round, and nothing moves its clone while the pane runs. So before
 the daemon sends a reviewer a task, or publishes it a merge forward's hold or landed message, it
@@ -1388,23 +1975,38 @@ The instance lock of `legion start` is still a file on each machine, claim recor
    second agent on the same claim and branch.
 2. Put each claim's session file where its pane's Oh My Pi keeps sessions, in a folder one level
    down, under its recorded file name (`<timestamp>_<session id>.jsonl`): either at the recorded
-   path itself, or in the pane's own sessions directory. That directory is
+   path itself, or in one of the two sessions directories a launch searches.
+   The first is the pane's own, read from the environment the pane inherits:
    `<HOME>/.omp/agent/sessions`, or `<HOME>/.omp/profiles/<profile>/agent/sessions` when the
    daemon's environment or `pane_env` sets `OMP_PROFILE` or `PI_PROFILE`, or
-   `<state_dir>/home/.local/share/omp[/profiles/<profile>]/sessions` when that directory already
-   exists; a profile named only inside `omp_launch_prefix` is not read. A session the Kubernetes
-   runtime kept in its session database (`runtime.kubernetes.session_store`) is not carried: no
-   command writes its row out as a file, so its claim starts a fresh agent from the issue's pushed
-   branch and committed handoffs.
-3. Set `runtime.tmux.take_over: kubernetes` and boot the tmux daemon with the same Postgres. Each
-   claim whose recorded process is a pod is reported gone, displaced, and relaunched in a pane,
-   charged nothing, on its session when step 2 put its file in one of those places, searched by
-   file name or session id. A session found nowhere starts a fresh agent, uncharged, which
-   registers a session of its own; the loss is posted on the issue and told to its architect, to
-   the controller and to the new agent in its own prompt. That holds whether or not `take_over` is
-   set — a session no store holds is gone whichever runtime last wrote it — so what this key buys
-   is the takeover of the other runtime's locators: a claim whose pod this daemon cannot see is
-   resumed without waiting that process out. Each workspace is provisioned before its first launch.
+   `$XDG_DATA_HOME/omp[/profiles/<profile>]/sessions` when that directory already exists.
+   The second, searched after it, is `<state_dir>/home/.local/share/omp[/profiles/<profile>]/sessions`, the sessions directory of a pane whose `XDG_DATA_HOME` is `<state_dir>/home/.local/share`, again only when it already exists; a session found there is resumed where it is, and the launch warns, naming that directory.
+   A profile named only inside `omp_launch_prefix` is not read in either.
+   Under `runtime.tmux.pane_user`, put the file in the pane user's own sessions directory alone,
+   the first of the two with `<HOME>` the pane user's home and `$XDG_DATA_HOME` only what
+   `pane_env` sets, as a file that user owns, in a folder that user can read: its agent reads the
+   file and writes on to it.
+   A pod's recorded path stands under none of the directories a pane under a pane user keeps its
+   own data in, so the launch carries the file from there only where it stands one folder below a
+   sessions directory of the daemon's own panes, and the search after that reads the pane user's
+   own directory alone
+   ([Running panes as their own user](#running-panes-as-their-own-user)): a file at the recorded
+   path, or under `<state_dir>/home/.local/share/omp[/profiles/<profile>]/sessions`, is found
+   nowhere, and its claim starts a fresh agent.
+   A session the Kubernetes runtime kept in its session database
+   (`runtime.kubernetes.session_store`) is not carried: no command writes its row out as a file,
+   so its claim starts a fresh agent from the issue's pushed branch and committed handoffs.
+3. Set `runtime.tmux.take_over: kubernetes` and boot the tmux daemon with the same Postgres.
+   Each claim whose recorded process is a pod is reported gone, displaced, and relaunched in a
+   pane, charged nothing, on its session when step 2 put its file in a place it names for this
+   deployment, searched by file name or session id.
+   A session found nowhere starts a fresh agent, uncharged, which registers a session of its own;
+   the loss is posted on the issue and told to its architect, to the controller and to the new
+   agent in its own prompt.
+   That holds whether or not `take_over` is set — a session no store holds is gone whichever
+   runtime last wrote it — so what this key buys is the takeover of the other runtime's locators:
+   a claim whose pod this daemon cannot see is resumed without waiting that process out.
+   Each workspace is provisioned before its first launch.
 4. Retry what failed to launch meanwhile, once the cause is gone: `legion claims retry --failed`
    (an architect relaunches on its session, or on a new one once supervise's `forgetSession` has
    dropped it; a phase worker whose issue is held for its own role retries that phase).

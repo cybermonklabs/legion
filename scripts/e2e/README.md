@@ -57,6 +57,33 @@ Each item below names a script, then what it proves.
   `pool-capacity` present, since tmux runs no probe pod; `repository-cache-room` present with `source` `caches`, since tmux runs no repository cache), registers itself in the Go daemon's own legions registry, survives a restart against the same store with its first boot time intact, refuses a wrong Postgres password at once by the host and never by the password, and, as a second daemon behind a proxy that resets its first two connections to that Postgres, opens its store by trying again 1 s and then 2 s later, and serves;
   a second `legion start` of the project, while its daemon serves, waits on the project's hold and does not serve, and boots once the first daemon has stopped, which frees the hold
 
+- `pane-environment-tmux.sh`
+
+  a pane of the tmux runtime inherits the operator's own environment, changed only where Legion needs it (dispatch://INFRA-3930 R1):
+  the daemon is started inside an outer tmux server of the run's own, so it holds a `TMUX` as an operator's daemon does, and its environment carries the run's database URL, its `PGPASSWORD`, an errand service's token and that service's home beside the operator's `XDG_CONFIG_HOME`;
+  the one pane it opens, and the stub Oh My Pi under it, each hold that `ERRANDS_HOME` and that `XDG_CONFIG_HOME` unchanged, the `pane_env` `PATH` and not the daemon's own, and a `TMUX` naming the daemon's private server and not the outer one, and neither holds the database URL, the password or the token;
+  each condition is printed as it was read
+
+- `pane-user-sudo.sh`
+
+  a deployment whose panes run as a Unix user of their own keeps the daemon's keys from its agents (dispatch://INFRA-3930 R4):
+  as root in a throwaway container it makes the daemon user, the pane user and its group, the sudo rule `visudo -c` accepts, a PostgreSQL cluster that asks the daemon's role for a password, and the daemon's keys as an operator writes them;
+  then, as the daemon user, a daemon under `runtime.tmux.pane_user` with a tree's root claim and two worker claims:
+  each stub runs as the pane user with that user's `HOME`, `USER` and `LOGNAME`, every read of a key of the daemon's and of `/proc/<daemon pid>/environ` is refused Permission denied, every file its own launch gave it is read, its shim's hello reached the worker stream socket, `legion claims stop` of the first ends it through the daemon's shutdown frame and of the second through `kill-pane` after the stop grace, and once the tree is closed `ps -u <pane user>` lists nothing;
+  last, the six Go rows that need a real second user and a real sudo, each of which must print `--- PASS`: `TestRealTmuxAPaneUnderThePaneUser`, `TestRealBootProbeThroughTheSudoRule`, `TestTheRealSwitchRoundTripsEachOpWithTheHost`, `TestTheRealSwitchEndsAHelperThatWillNotStop`, `TestTheRealSwitchReapsItsOwnSudoWhereTheEndFails`, where the end of a helper that stopped fails too and the daemon still continues, kills and reaps the sudo it started for that helper, and `TestTheRealSwitchEndsAWaitForAHeldClonesLockAtTheActsDeadline`, where the helper waits for the lock of a shared clone that another process holds only until the act's deadline.
+  Throwaway container only
+
+- `pane-user-hostile.sh`
+
+  a pane of a deployment whose panes run as a Unix user of their own holds no act of the daemon's past its bound, fills no line of its log and stops no boot:
+  on the box `pane-user-sudo.sh` provisions, a daemon under `runtime.tmux.pane_user` whose worker pane is hostile, its stub planting, as the pane user, a symlink, a directory of its own, an empty `.git` and a `.git` at a name no repository has below `repos/github.com`, a symlink to a directory of its own at `panes/credentials`, and thirty symlinks at 250-byte names in `workspaces`;
+  a launch whose gate helper the stub stops with SIGSTOP fails at its gate's bound, the claim's start failure and the daemon's log naming the gate op and the bound, the helper is gone afterwards, the daemon answers `/healthz` and a claims read throughout, and the retry starts its pane;
+  the stub's write of long log lines on a gate helper's output through `/proc/<pid>/fd/1` is refused `Permission denied`, since that pipe is the daemon's user's, and the claim's pane starts;
+  with the stub's loop ended, `legion config check` as the daemon user passes the state directory as the pane left it, and a restart boots over it and serves, renaming the symlink at `panes/credentials` aside, naming the symlink below the shared clones, naming at most ten of the thirty workspaces entries and counting the rest in one line, with no line of the log longer than 8 KiB;
+  with the stub's loop started again and forty clones of its own made below `repos/github.com`, a start of the daemon whose credential fix-up's helper the stub stops with SIGSTOP answers no `/healthz` while the helper stands stopped, serves no sooner than the fix-up's own deadline of two minutes and within that deadline, the end of the helper and 58 s for the rest of the boot, logs one warning naming the `configure-credential` op and that deadline, and leaves no process of the pane user's stopped;
+  and a start whose boot probe's helper the stub kills logs one warning naming the op it killed and serves, a launch while the stub still kills is refused, its start failure naming the probe's reason, and the launch's next try, the stub's kills over, runs the probe again and starts its pane, the run's `launch_failure_limit` being 10 so that the kills fail no claim.
+  Throwaway container only
+
 - `leak-guard-image-job.sh`
 
   the published worker image's own `git` and `jj` refuse a push that names something private and clear a push that can only write to a local path, driven as one Kubernetes Job on the image digest the caller names, under the rules of `docs/kubernetes.md`, "Running a workload in the cluster from a role":
@@ -837,7 +864,7 @@ Needs:
 - `tmux`
 
 It builds the binary from the checkout (`packages/daemon/cmd/legion`), so it proves the tree you are standing in.
-When the first tmux on `PATH` is a script or mise itself, as on a devbox, the run's `PATH`, and so the daemon's, starts with the real binary that `mise which tmux` names in `packages/daemon`, the daemon's working directory ([`real_bin_path`](#librigsh) says why).
+When the first tmux on `PATH` is a script or mise itself, as on a devbox, the run's `PATH`, and so the daemon's, holds the real binary that `mise which tmux` names in `packages/daemon`, the daemon's working directory ([`real_bin_path`](#librigsh) says why), behind the daemon's own launcher directory, which must lead that `PATH` ([`legion_path`](#librigsh)).
 Such a devbox needs tmux pinned in mise.
 CI's tmux is the runner's apt binary, which the run leaves alone.
 
@@ -1065,7 +1092,7 @@ Where it is not, as in a Legion issue pod, Postgres is a private cluster of the 
 and NATS is `go run github.com/nats-io/nats-server/v2@<version>`, the version `go list -m` reads from `packages/envoy/go.mod`, waited for up to 300 s, since `go run` builds it first.
 `prerequisites` refuses a host with neither `docker` nor `legion-testpg`, naming both.
 Both DSNs the run writes (`legion.yaml`'s `postgres_dsn` and Dispatch's `DATABASE_URL`) name whichever server started, and the run's notes say which it was.
-The daemon is started with the real `gh`, `jj`, `tmux` and `bun` first on its `PATH`, which every pane inherits ([`real_bin_path`](#librigsh):
+The daemon is started with its own launcher directory first on its `PATH` ([`legion_path`](#librigsh)) and, behind it, the real `gh`, `jj`, `tmux` and `bun`, the whole `PATH` every pane inherits ([`real_bin_path`](#librigsh):
 the run's own `HOME` hides mise's global config from the box's shims, where a pane's `jj` shim hands the call back to itself, exit 127): each is the one `mise which` names, and where mise pins none, as in a Legion issue pod, the first on `PATH` that is the program itself, past the pod's wrapper scripts, so each must be pinned in mise or have its real binary on `PATH`.
 Every Oh My Pi pane runs the build `.omp-pin` names (`omp_invocation: mise x <pin> -- omp`), which the run first installs with `mise install` when mise has none, unless `LEGION_OMP_PATH` is set, as a Legion issue pod sets it to its own Oh My Pi:
 that binary outranks the invocation, so the run installs nothing, both plugin installs run that binary too ([`lib/install-plugin-profile.sh`](#libinstall-plugin-profilesh) `--omp-path`), and its notes name `LEGION_OMP_PATH` and the first line of its `--version`.
@@ -5555,7 +5582,7 @@ Eight of the fifteen call sites [`lib/loopback-dsn.py`](#libloopback-dsnpy) coun
 ```
 
 The caller sets `root` (the checkout), `work` (the run's scratch directory), `evidence` (each service started by `start_process` logs to `$evidence/logs/<name>.log`) and `timeout_hook` (empty, or a function a timed-out wait runs before it fails), and defines `note` and `fail`, which exits.
-A caller that sweeps, or checks that no process of its run remains, also exports `LEGION_E2E_RUN=$work` once its transcript runs, and names it in every start that clears its environment: the processes that carry that mark, or a daemon pane's `XDG_CONFIG_HOME` under `$work`, are the run's ([`marked_processes`](#libprocess-treesh)), and no process that only works under `$work` or names it on its command line is.
+A caller that sweeps, or checks that no process of its run remains, also exports `LEGION_E2E_RUN=$work` once its transcript runs, names it in every start that clears its environment, and gives it to every pane of a tmux daemon it starts (`runtime.tmux.pane_env`, since a pane inherits no `LEGION_*` name of the daemon's): the processes that carry that mark are the run's ([`marked_processes`](#libprocess-treesh)), and no process that only works under `$work` or names it on its command line is.
 Stage 1 calls `real_bin_path`, `keep_port`, `start_kept` and `held_only_by`.
 
 Each item below names a function, then what it does.
@@ -5636,17 +5663,24 @@ Each item below names a function, then what it does.
   symlinks `DEST/NAME` to the real `NAME` binary `mise which NAME` resolves in the caller's own environment, for every `NAME`, and prints `DEST`:
   a devbox's own `jj` resolves through a shim chain that a pane's relocated `HOME` (`make_omp_home`) breaks, since mise has no pin for a directory whose global config a relocated `HOME` hides
   — `jj`'s own shim hands the call straight back to itself, exit 127.
-  tmux also breaks for the daemon itself, which runs it with the pane environment's allow-list alone:
-  under the daemon's tmux environment, which moves the XDG directories under the state directory (a relocated `HOME` has the same effect), a shimmed tmux run from a directory under the operator's real `HOME` finds that `HOME`'s mise config as a parent directory's config with no trust record, and exits 1, which the daemon's boot reads as a failed scrub of its private server's environment, not as no server, so boot refuses.
-  Where mise pins no `NAME`, as on a host whose mise pins none of these tools, such as a Legion issue pod, `DEST/NAME` links to the first `NAME` on `PATH` that is the program itself ([`first_native`](#libprocess-treesh)), past the wrapper scripts such a host puts first (a pod's `/opt/legion/bin/gh` and `jj`), since the daemon's boot refuses a first `gh` that is a script;
+  tmux also breaks for the daemon itself, which runs the first tmux on its own PATH past its launcher directory, under the pane environment:
+  under a relocated `HOME`, a shimmed tmux run from a directory under the operator's real `HOME` finds that `HOME`'s mise config as a parent directory's config with no trust record, and exits 1, which the daemon's boot reads as a failed scrub of its private server's environment, not as no server, so boot refuses.
+  Where mise pins no `NAME`, as on a host whose mise pins none of these tools, such as a Legion issue pod, `DEST/NAME` links to the first `NAME` on `PATH` that is the program itself ([`first_native`](#libprocess-treesh)), past the wrapper scripts such a host puts first (a pod's `/opt/legion/bin/gh` and `jj`), since the daemon's boot refuses a `gh` past its launcher directory that is a script;
   it refuses, naming both reasons, where no `NAME` on `PATH` is the program itself either.
   mise pins no `NAME` where `mise which NAME` fails saying `NAME is not a mise bin` and `mise ls --current --missing` names no pin mise has not installed, since mise says the same words for a pin it has not installed.
   Every other failure of `mise which NAME`, as under a config mise does not trust or cannot read, and a pin not installed each stop the run, naming `NAME` and mise's own words, with no link made, so a host whose mise pins `NAME` never takes another `NAME`; mise's stderr never reaches a link, whose target is what mise prints on stdout.
-  Stage 1 prepends `real_bin_path "$work/realbin" tmux` to its daemon's PATH when its first tmux is a script or mise itself, and keeps a real tmux binary, such as CI's apt tmux, otherwise.
-  The Claude Code backend proof prepends the directory returned by `real_bin_path "$work/realbin" gh jj tmux bun` to its daemon's PATH.
+  A tmux daemon's own PATH must lead with its launcher directory, `<state_dir>/bin` (`legion_path`, `tmux.CheckLauncherFirst`), so this directory goes behind that one and ahead of the machine's own:
+  Stage 1 adds `real_bin_path "$work/realbin" tmux` to its daemon's PATH when its first tmux is a script or mise itself, and keeps a real tmux binary, such as CI's apt tmux, otherwise;
+  the Claude Code backend proof adds `real_bin_path "$work/realbin" gh jj tmux bun` behind its launcher directory
+
+- `legion_path STATE_DIR [PATH]`
+
+  prints the PATH a daemon whose `state_dir` is STATE_DIR starts under: its launcher directory, `STATE_DIR/bin`, and then PATH, the caller's own `$PATH` where it names none.
+  A tmux daemon's boot and `legion config check` both refuse a PATH that does not lead with that directory (`tmux.CheckLauncherFirst`), since every pane's gh, git and jj are the wrappers the daemon writes there and an agent finds them on PATH, and a `runtime.tmux.pane_env` PATH is held to the same rule.
+  It makes no directory: the daemon writes its own at its first boot.
 
 `lib/run-processes.test.ts` (`bun test scripts/e2e/lib`) runs `marked_processes` over a `/proc` root of its own processes, under an `ERR` trap that prints, with a `readlink` on `PATH` that records every call and answers nothing and a `grep` that counts its calls:
-it names a process that carries the run's mark and a pane-shaped one whose `XDG_CONFIG_HOME` is under the run's state, leaves a process working in the run's directory, a `tail -f` of its transcript and an unrelated one alone, runs a handful of greps and no `readlink`, and trips no trap.
+it names a process that carries the run's mark and a pane-shaped one that carries it beside an `XDG_CONFIG_HOME` under the run's state, leaves a process working in the run's directory, a `tail -f` of its transcript, one whose `XDG_CONFIG_HOME` alone is under the run's directory and an unrelated one alone, runs a handful of greps and no `readlink`, and trips no trap.
 It names a marked process double-forked to pid 1, which no tree the run started holds, once the process's exec of `sleep` is done (`untilExecDone`): inside the exec its `/proc/<pid>/environ` reads empty while its exe link, and then its command line, already name `sleep`, so a walk then names nothing, and the sweep row waits on its escaped process the same way.
 Every row of the file has the directory's row bound (`rowWaits(libRowBoundMs)`, [`lib/row-waits.ts`](#librow-waitsts)), whatever the runner's command line, and its waits on the kernel, `untilExecDone` among them, run until 20 s before it, then fail naming what they waited for; no shorter span decides a wait, since a loaded devbox held an escaped process inside its exec for more than the 3 s a fixed wait gave it.
 `listening_holders` names only this test process, the holder of the socket on `127.0.0.1:PORT`, while another process listens on `127.0.0.2` with the same port, and while one listens on `1.0.0.127` with it, where `IP_FREEBIND` lets a socket bind there (a host that refuses it skips that row by name).
@@ -5796,7 +5830,7 @@ Each walk's substitution exits with its reader's own status by name (`|| exit "$
 
 - `marked_processes DIR`, `stop_marked_processes DIR`
 
-  are a stage proof's run's own processes and its sweep: each process that carries `LEGION_E2E_RUN=DIR`, which the run exports after its transcript starts, or the `XDG_CONFIG_HOME` under DIR that a daemon pane carries, its environment built from the daemon's allow-list (`paneEnvAllowList`, `packages/daemon/internal/runtime/tmux/environment.go`).
+  are a stage proof's run's own processes and its sweep: each process that carries `LEGION_E2E_RUN=DIR`, which the run exports after its transcript starts and which each proof that starts a tmux daemon names in its `runtime.tmux.pane_env`, since a pane inherits the daemon's environment less every `LEGION_*` name (`PaneEnvironment`, `packages/daemon/internal/runtime/tmux/environment.go`).
   `marked_processes` refuses an empty DIR and a run that has not marked itself.
   `stop_marked_processes` stops each through `freeze_if`, so a pid that passed to another process since gets no signal, and then ends it with everything under it (`kill_frozen`), so a child that cleared its environment goes with it.
   Every stage proof's sweep is this one, and a start that clears its environment (`env -i`) names `LEGION_E2E_RUN` itself.
@@ -5935,9 +5969,9 @@ omp_setup_wizard_off "$work/omp-home/.omp/profiles/$profile/agent/config.yml"
 
 Oh My Pi places a profile under its config root: `os.homedir()/.omp/profiles/<name>` (`getProfileConfigRoot`, `@oh-my-pi/pi-utils` `dirs.ts`), or `profiles/<name>` under the directory `OMP_CONFIG_ROOT` names, which the pinned build reads and which the driver's own shell is taken not to set.
 `XDG_DATA_HOME` moves only a named profile's data, and only once `$XDG_DATA_HOME/omp/profiles/<name>` exists, so the profile's `agent/models.yml` and `config.yml` would stay in the operator's home;
-`PI_CONFIG_DIR` and `OMP_CONFIG_ROOT` reach no pane, since neither daemon's pane allow-list carries them.
+`PI_CONFIG_DIR` and `OMP_CONFIG_ROOT` reach no pane: each places where Oh My Pi keeps the session a resume reads, which the runtime places itself, so a pane inherits neither and an operator may set neither (`runtime.SessionPlacingNames`).
 So the driver runs every Oh My Pi process of the run under `HOME=<dir>`:
-the daemon, and through the pane allow-list every pane, the controller, and each `omp` the libs run (`--home`).
+the daemon, and with it every pane, which inherits the daemon's own environment, the controller, and each `omp` the libs run (`--home`).
 
 `make_omp_home DIR` creates `DIR/.omp` and links `DIR/.omp/natives` to the operator's native module cache ([The natives download](#the-natives-download)), so the run downloads nothing and removing `DIR` removes the link, never the cache.
 `omp_natives_dir` prints that cache's path: `$XDG_CACHE_HOME/omp/natives` when `XDG_CACHE_HOME` is set and `$XDG_CACHE_HOME/omp` exists, else `$HOME/.omp/natives`.
@@ -5945,7 +5979,7 @@ the daemon, and through the pane allow-list every pane, the controller, and each
 A second call on the same `DIR` replaces the link rather than writing one inside the cache through it (`ln -sfT`), and a real directory at `DIR/.omp/natives` fails the call.
 It first exports `MISE_DATA_DIR` and `XDG_CONFIG_HOME` as the operator's own, the paths each already resolves to, so what the daemon itself runs under `DIR` finds what it did under the operator's `HOME`:
 `mise` the same pinned Oh My Pi, `secrets` its secretsd config (the daemon resolves `provider_keys` with it), gh and jj their config.
-Panes are unaffected, since the daemon moves their four XDG base directories under `<state_dir>/home` (LEGION-206 P1).
+A pane inherits both, with the rest of the daemon's environment: the runtime moves no XDG base directory, so a deployment that wants an agent's configuration, cache, data and state under its state directory names the four in `runtime.tmux.pane_env`, as the stage proofs do.
 
 jj reads a leading `~/` in a config value against `HOME`, which is `DIR` once the daemon runs.
 An operator's `signing.key = "~/.ssh/<key>.pub"` would then name a key inside `DIR`, where there is none.
@@ -6487,6 +6521,181 @@ the fetch's source is the checkout for a commit its git holds and the public rep
 `live_rig_leftovers` names a process started with the run's mark and none once it has ended;
 and `live_rig_cleanup`, the EXIT trap, run with [`lib/process-tree.sh`](#libprocess-treesh) and [`lib/run-verdict.sh`](#librun-verdictsh) sourced, in a shell that leads a session of its own (`setsid --wait`), as an agent's bash tool starts an entry script, ends two processes that carry the run's mark, one in the shell's own process group and one in a session of its own, and prints the run's `FAIL at proof` last line, though the row's own `kill` sends the shell's group SIGHUP and then SIGCONT after the sweep stops the first, as an issue pod's kernel does and Linux does not.
 No row reaches the network.
+
+## lib/pane-rig.sh
+
+The run every pane proof makes: a Legion daemon under `runtime: tmux`, on a database, a nats-server and a tmux server of the run's own, with a stub Oh My Pi that reports what a pane sees, and the `legion claims` calls that open and stop a pane.
+[`pane-environment-tmux.sh`](#pane-environment-tmuxsh), [`pane-user-sudo.sh`](#pane-user-sudosh) and [`pane-user-hostile.sh`](#pane-user-hostilesh) share the run around their panes here.
+
+```sh
+. "$root/scripts/e2e/lib/pane-rig.sh"     # sourced, never run
+```
+
+The caller sets `set -euo pipefail` and `root`, the checkout it sources the file from, and then calls the functions below in that order, with `run_end` as the statement after its last check ([`lib/run-verdict.sh`](#librun-verdictsh)).
+It sources [`lib/rig.sh`](#librigsh) and [`lib/transcript.sh`](#libtranscriptsh) itself, so the caller has their bounded waits, ports and process helpers too, and it defines `begin`, `note`, `observed`, `pass`, `refuse` (an input of the caller's, exit 2) and `fail` (the box, or a condition that did not hold, exit 1).
+The daemon is started inside a tmux server of the run's own, because what a pane inherits is read from the daemon's own environment and an operator's daemon is often started from a terminal that is itself a tmux pane.
+Its own PATH and its `pane_env` PATH both lead with the daemon's launcher directory ([`legion_path`](#librigsh)) and are two different strings, so a pane that inherited the daemon's own is read as the failure it is.
+
+Five inputs a caller may set before the run:
+
+- `pane_rig_legion`
+
+  a `legion` the caller built at a path it had to name before the run, which the build check takes in place of building one:
+  a deployment whose panes run as a user of their own has that path in its sudo rule, and a binary under this run's own directory could be in no rule written beforehand
+
+- `pane_rig_settings`
+
+  settings of the caller's own, one line each, written into this run's `legion.yaml` at its top level
+
+- `pane_rig_with_project`
+
+  has this run's `legion.yaml` name the run's own project under `projects`, with two Apps under `github_apps`, each a `token_command` that refuses, and no `dispatch_url`.
+  The project makes the boot resolve the host's git, jj and gh and run the credential fix-up of the shared clones; with no workflow nothing runs either App's command, writes a pane a gh file or reaches GitHub
+
+- `pane_rig_print_logs`
+
+  prints the end of each of the run's logs when the run does not pass, so the reason reaches the one log that stays on a machine the evidence directory goes with (`pane-user-sudo.sh`'s throwaway container)
+
+- `pane_rig_keep_pgpassword_out`
+
+  gives the daemon no `PGPASSWORD`, so the password of its database is the one its own `~/.pgpass` holds
+
+Each item below names a function, then what it does.
+
+- `pane_rig_setup LABEL SLUG EVIDENCE`
+
+  makes the run's work and evidence directories, lays out what the daemon and its panes read, starts the transcript and takes the `EXIT` trap.
+  LABEL begins the run's last line, SLUG names its directories, and EVIDENCE is a fresh directory under `TMPDIR` when it is empty.
+  The layout is settled here, before anything is built or started, so a caller that writes the daemon's own keys writes them where the daemon reads them
+
+- `pane_rig_prerequisites`
+
+  the tools (`go`, `python3`, `tmux`, `psql`, `curl`), `LEGION_E2E_PG_DSN`, which it holds to a loopback server ([`lib/loopback-dsn.sh`](#libloopback-dsnsh)), the tmux the daemon runs its panes under, and the nats-server.
+  Every input of the caller's that the run refuses, it refuses here
+
+- `pane_rig_build`
+
+  builds the `legion` every part of the run uses from the checkout, or takes the one `pane_rig_legion` names and builds nothing, and prints what it was built from ([`lib/built-from.sh`](#libbuilt-fromsh))
+
+- `pane_rig_services`
+
+  starts this run's nats-server on a port of its own and creates the run's own database on the server `LEGION_E2E_PG_DSN` names, so the run writes nothing of the database the caller named
+
+- `pane_rig_daemon [PANE_USER]`
+
+  writes the stub Oh My Pi ([`lib/pane-stub.py`](#libpane-stubpy) after the line that names this run's instructions), this run's `legion.yaml` and the daemon's operator bearer, starts the outer tmux server and `legion start` inside it, and waits for the daemon to answer.
+  With no PANE_USER it writes the plugin manifests the boot gate reads under the daemon's own `HOME`.
+  With PANE_USER, `runtime.tmux.pane_user` names that user, and every directory the run made above what a pane reads is opened for that user to walk down.
+  The gate runs as that user through the operator's sudo rule and reads the manifests of that user's own profile, which the caller installed as that user's own (`pane_user_box_provision`), so the run writes none and fails where it finds none.
+  `pane_rig_gate_manifest` is the pi-legion manifest the gate reads, from then on
+
+- `pane_rig_reads PATH…` and `pane_rig_ignores_sigterm ISSUE`
+
+  what every pane's stub from then on reads and reports on, and the issue whose stub from then on ignores SIGTERM and the end of its input, so that claim's stop has to fall back to killing its pane.
+  Both reach the stub through one file every user may read, because under a pane user the stub reads it as that user
+
+- `pane_rig_spawn TREE ISSUE ROLE`
+
+  opens one pane, for the claim on ROLE of ISSUE in TREE, and prints that claim's token.
+  A daemon with no workflow holds a tree's lifecycle from the moment its root claim is admitted, so a run's first spawn is the tree's own issue and its architect
+
+- `pane_rig_claim TOKEN`, `pane_rig_pane_pid TOKEN` and `pane_rig_report TOKEN`
+
+  that claim as the daemon serves it, one JSON document; the pid of the process the pane runs in, while that pid is still that process (`incarnation_pid`); and the report that pane's stub wrote, one JSON document.
+  The report is what a proof reads a pane by, because under a pane user the daemon's own user can read neither the pane's `/proc` entries nor the files it writes:
+  it names the pane's pid, uid, gid, account, `HOME`, `USER`, `LOGNAME`, working directory, argv, issue and role, the names of its environment and never a value, what it could read of the files its own launch named, and what it could read of each path `pane_rig_reads` asked for
+
+- `pane_rig_stop TOKEN` and `pane_rig_close TOKEN`
+
+  that claim's stop, for a claim that is not a tree's root, and the close of the tree whose root claim that is, which is how an operator ends a tree that no workflow issue backs and what ends the root's own pane
+
+- `pane_rig_teardown STATUS`
+
+  what the `EXIT` trap runs, which never fails, since a teardown that did would hide the condition that failed:
+  the daemon by the pid the run started it with (SIGTERM, then SIGKILL 20 s later), the daemon's private tmux server and the outer one by their sockets, the port keeper, the nats-server by its process group, and the run's own database dropped.
+  Nothing else on the box is signalled, and the work directory of a run that did not pass is kept and named
+
+- `pane_rig_hostile ISSUE`, `pane_rig_hostile_act WORD` and `pane_rig_hostile_said ISSUE NAME`
+
+  the issue whose stub plants what a hostile pane leaves and then acts on helpers of its own user, on its own pi-legion manifest and below the shared clones; the word that tells that loop what to do next (`stop`, `flood`, `stop-fixup`, `kill-probe`, `idle` or `end`, or, for the manifest, `long-version`, `right-contract` or `put-back`, or `clones`); and a record (`planted`, `stopped`, `flooded`, `fixup-stopped`, `probe-killed`, `manifest-<word>`, `clones` or `ended`) it wrote beside its report.
+  [`lib/pane-stub.py`](#libpane-stubpy) says what each word does
+
+- `pane_rig_listed`, `pane_rig_stop_daemon`, `pane_rig_start_daemon`, `pane_rig_launch_daemon` and `pane_rig_config_check`
+
+  every claim the daemon serves, bounded to a minute; the stop and start of the run's daemon over the same state directory, database and nats-server, and that start with no wait for the daemon to answer, for a caller that reads the boot while it runs; and `legion config check` as the daemon's user on the run's `legion.yaml`
+
+## lib/pane-stub.py
+
+The stub Oh My Pi of [`lib/pane-rig.sh`](#libpane-rigsh): the boot gate's probe, and a pane's agent.
+Python 3, standard library only.
+It is no program of its own: `pane_rig_write_stub` writes the stub every pane of a run launches from it, a `#!/usr/bin/env python3` line, the line `INSTRUCTIONS = '<path>'` that names the run's instructions, and this file after them.
+Under a pane user the stub runs as that user, which reads the stub the rig wrote under the run's own directory and never this file.
+
+It answers the gate's load probe as `stage1-skeleton.sh`'s stub does, and nothing else.
+Started as a pane's agent it writes a report of what it is and of what it could read, and sleeps.
+The stub of a hostile pane (`pane_rig_hostile`) plants entries of its own where the daemon makes and reads directories the pane user writes, and then runs a loop that does what the run's word says (`pane_rig_hostile_act`), with a record of each thing it did beside its report:
+
+- `stop` and `flood`
+
+  SIGSTOP to each helper of the boot gate's op (`legion worker-shim host gate`) of its own user that it finds by its `/proc/<pid>/cmdline`, or a flood of long lines on that helper's output through `/proc/<pid>/fd/1`, while the gate's load probe answers late, so the loop finds the helper alive
+
+- `stop-fixup` and `kill-probe`
+
+  SIGSTOP to each helper of the boot's credential fix-up (`configure-credential`), and SIGKILL to each helper of the boot probe of the pane user (`self-test` and `can-read`), reading `/proc` again with no pause, since such a helper answers within milliseconds of its start
+
+- `long-version`, `right-contract`, `put-back` and `clones`
+
+  each once: a version of a MiB and a contract no daemon speaks in its own pi-legion manifest, the contract put back, the manifest put back as it was, and forty clones of its own below `repos/github.com`, which git reads as repositories, so the next boot's credential fix-up has work that keeps its helper running for a second or more
+
+- `end`
+
+  ends the loop, and the first other word after it starts the loop again
+
+## lib/pane-user-box.sh
+
+The throwaway container provisioning and the start of the daemon user's run shared by [`pane-user-sudo.sh`](#pane-user-sudosh) and [`pane-user-hostile.sh`](#pane-user-hostilesh).
+
+```sh
+. "$root/scripts/e2e/lib/pane-user-box.sh"     # sourced after lib/pane-rig.sh, never run
+```
+
+- `pane_user_box_provision SLUG EVIDENCE`
+
+  installs tmux, sudo, PostgreSQL, Debian's gh and the pinned jj (`ci_tools_fetch jj`), starts a cluster whose `pg_hba` asks the daemon's role for a password, makes the daemon user, the pane user and its group, installs the two plugin manifests the boot gate reads into the pane user's own Oh My Pi profile and gives it to that user, writes the sudo rule under `/etc/sudoers.d` and checks it with `visudo -c`, and builds `legion` at the path that rule names
+
+- `pane_user_box_become_the_daemon_user SCRIPT NAME=VALUE…`
+
+  gives the evidence directory to the daemon user, ends the provisioning check, and `exec`s SCRIPT again as that user with `LEGION_E2E_PG_DSN` and the names given
+
+- `pane_user_box_daemon LABEL SLUG EVIDENCE SETTING…`
+
+  starts the daemon user's half: lays out the run, writes the daemon's own keys (`~/.pgpass`, `~/.postgresql/postgresql.key`, the daemon NATS seed) mode `0600` under the run's `HOME`, builds nothing (taking the binary the sudo rule names) and starts `pane_rig_daemon` under the pane user with each SETTING in `legion.yaml`
+
+- `pane_user_box_nothing_left`, `pane_user_box_gone PID START` and `pane_user_box_ancestors_of DIR`
+
+  whether `ps -u <pane user>` lists no process at all, whether one process identified by pid and start time is gone, and DIR's ancestors below `/`
+
+## lib/pane-user-hostile-reads.py
+
+The log, claim and filesystem readers of `pane-user-hostile.sh`.
+Python 3, standard library only.
+Each subcommand reads one condition of the proof, prints the observed lines or value, and exits 0 where the condition holds and 1 where it does not (2 on an unknown subcommand):
+
+- `claim-on`, `claims-count` and `probe-op`
+
+  the token of a claim on an issue and role from `legion claims list --json`, how many claims that list holds, and the op of a helper record the hostile stub wrote
+
+- `logged-since`, `longest`, `entries`, `fixup`, `boot-named` and `boot-named-nothing-under`
+
+  the lines logged from an offset holding every word, the longest line logged from an offset, the bounded named and counted entries of the workspaces row and of the credential fix-up, the records naming given paths, and the records naming nothing under given directories outside the fix-up's own lines
+
+- `version-held`, `launch-failure` and `gate-passed`
+
+  how many bytes of the hostile manifest's long version a text holds, the failed-launch records holding that version in full with the bytes cut named, and the relayed gate-pass line holding it to its bounds
+
+- `standing`, `standing-without` and `planted`
+
+  the owner, mode, link target and directory names read with no symlink followed, one standing document without a path, and whether the hostile stub's planted entries match the paths asked for and belong to the pane user
 
 ## lib/h2-settings.ts
 

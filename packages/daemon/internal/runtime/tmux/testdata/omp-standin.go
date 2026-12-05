@@ -140,16 +140,21 @@ func run() error {
 	return serve(os.Stdin, os.Stdout)
 }
 
-// writeWhole writes data to a 0600 temporary file in path's directory and renames it over path, so
-// a reader sees no file or the whole of it. os.WriteFile creates path before it writes a byte, and
+// writeWhole writes data to a temporary file in path's directory and renames it over path, so a
+// reader sees no file or the whole of it. os.WriteFile creates path before it writes a byte, and
 // the test reads the report as soon as it exists: a read between the two parsed an empty or
-// part-written report. The temporary file is removed when any step fails.
+// part-written report. The report is 0644, readable by every user: under a pane user the
+// stand-in is that user and the test that reads the report is the daemon's. The temporary file
+// is removed when any step fails.
 func writeWhole(path string, data []byte) error {
 	tmp, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".*")
 	if err != nil {
 		return err
 	}
 	_, err = tmp.Write(data)
+	if err == nil {
+		err = tmp.Chmod(0o644)
+	}
 	if closeErr := tmp.Close(); err == nil {
 		err = closeErr
 	}

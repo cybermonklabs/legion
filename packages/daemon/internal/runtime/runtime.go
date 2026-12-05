@@ -621,6 +621,24 @@ type LaunchSessionNamer interface {
 	LaunchSession(loc Locator) (session string, named bool)
 }
 
+// PaneDataDirsNamer names the directories under which the claim token's own agent, running on
+// backend, keeps the data of its harness, where the deployment runs its agents as a Unix user of
+// their own: that user's HOME, the XDG_DATA_HOME its processes are given, and, for a Claude Code
+// claim, that claim's own Claude Code directory and no other claim's (tmux.Runtime.PaneDataDirs).
+// Each is an absolute path.
+//
+// It is what lets the supervisor refuse a registration whose session file stands under none of
+// them, and one that names no file at all (supervise's checkSessionNames,
+// claim.SessionFileOutsideThePanesData): the file a claim records is the path its own agent
+// registered, and under such a user that agent is that user, so a file anywhere else is one the
+// agent named and did not write. It answers nothing — no directory — for a deployment whose
+// agents run as the daemon's own user, where a claim may record a file anywhere that user keeps
+// its sessions and nothing is refused; a runtime that runs its agents as no user of their own
+// (the Sandbox runtime, whose agents run in pods) implements nothing here.
+type PaneDataDirsNamer interface {
+	PaneDataDirs(token claim.Token, backend Backend) []string
+}
+
 // IssueSuspender stops an issue's pod once authorize, called under the runtime's issue launch
 // lock, says the issue's durable close and its complete stored role population allow it (false
 // finishes the close without acting). Once the pod is stopped, the issue's Sandbox is deleted
@@ -943,10 +961,12 @@ func (k Known) Validate() error {
 // names the transcript the same agent continues from. ResumeSessionID is set with it, to the
 // session id the claim recorded beside that file ("" for a claim that recorded none): the id the
 // Sandbox runtime resumes an Oh My Pi role by (`--resume <id>`) where its pod trades an exchange
-// identity (its launch's ompInputs). The tmux runtime, and a Sandbox launch whose pod trades
-// nothing, resume by the file and read no id. ResumeSession is the session id a `Resume`
-// continues when the claim records no file of it: it is set only by supervise's Machine.start, in
-// its branch that resumes a session by its id, and only when ResumeSessionFile (and so
+// identity (its launch's ompInputs). A Sandbox launch whose pod trades nothing resumes by the
+// file and reads no id; the tmux runtime resumes by the file and reads the id to hold a carry
+// under a pane user to the session the claim recorded (tmux's theDaemonsOwnPaneSession).
+// ResumeSession is the session id a `Resume` continues when the claim records no file of it: it
+// is set only by supervise's Machine.start, in its branch that resumes a session by its id, and
+// only when ResumeSessionFile (and so
 // ResumeSessionID) is empty; a Sandbox launch that trades resumes under that id too. ResumeByAgent
 // is read only with ResumeSession: the agent's own command resolves the id
 // (`--resume=<ResumeSession>`), and the runtime names no session and no file to the pod's
@@ -978,7 +998,10 @@ func (k Known) Validate() error {
 // its session, by a launch that reads the head again (supervise's ReviewHeadMoved). Model is the
 // model the harness runs, the `model` the settings give a role of the deployment
 // (`roles.<name>.model`); "" is the profile's own: Oh My Pi's `@default` role (OhMyPiModel), and
-// no model named to Claude Code.
+// no model named to Claude Code. PathDirs are directories a tmux launch prepends to the pane's
+// PATH behind the daemon's launcher directory (such as the reviewer's git shim directory from
+// workspace.InstallReviewGit); empty for every launch that adds none. The Sandbox runtime ignores
+// it: a pod's image already carries its wrappers on PATH.
 type SpawnSpec struct {
 	Claim             claim.Token
 	Project           string
@@ -988,6 +1011,7 @@ type SpawnSpec struct {
 	Generation        uint64
 	BootToken         string
 	Env               map[string]string
+	PathDirs          []string
 	Secrets           map[string]string
 	Prompt            PromptParts
 	Repository        ghrepo.Repository

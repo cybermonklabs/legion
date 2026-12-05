@@ -7,6 +7,8 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/testexec"
+
+	"github.com/sjawhar/legion/daemon/internal/paneuser"
 )
 
 // The scripts Install writes run at once while the process forks beside the install: an agent runs
@@ -30,7 +32,7 @@ func TestTheScriptsInstallWritesRunWhileTheProcessForks(t *testing.T) {
 	const installs = 150
 	testexec.RunsBeside(t, len(names)*installs, func(i int) error {
 		if i%len(names) == 0 {
-			if err := Install(root, legion, ""); err != nil {
+			if err := Install(root, legion, "", paneuser.Modes{}); err != nil {
 				return fmt.Errorf("Install: %w", err)
 			}
 		}

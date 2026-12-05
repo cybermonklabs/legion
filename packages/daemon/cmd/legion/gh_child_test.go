@@ -9,6 +9,7 @@ import (
 
 	"github.com/sjawhar/envoy/cipheraddr"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
+	"github.com/sjawhar/legion/daemon/internal/paneuser"
 )
 
 // In the environment `agent-secrets NAME -- git push` gives a command whose NAME the secrets
@@ -147,7 +148,7 @@ func TestGhKeepsTheAirlocksProxyAndBundleForAPlaceholderDirectoryToken(t *testin
 func ghDirHolding(t *testing.T, token string) string {
 	t.Helper()
 	dir := filepath.Join(t.TempDir(), "acme")
-	if _, err := ghconfig.Write(dir, ghconfig.Render(token, "implement", time.Now().Add(time.Hour))); err != nil {
+	if _, err := ghconfig.Write(dir, ghconfig.Render(token, "implement", time.Now().Add(time.Hour)), paneuser.Modes{}); err != nil {
 		t.Fatal(err)
 	}
 	return dir

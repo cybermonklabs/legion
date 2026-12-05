@@ -143,9 +143,9 @@ func newMainPathRig(t *testing.T, wired bool) *mainPathRig {
 			log: quietLogger(), pool: pool, dispatchProject: mainPathProject, records: records, supervisor: sup,
 			notices: &outboxPublisher{}, handlers: []intake.Handler{engine, admission},
 			tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(), now: time.Now,
-			provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
+			acts: outboxActs{provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
 				return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/" + mainPathRoot}, nil
-			},
+			}},
 		},
 	}
 }

@@ -163,12 +163,12 @@ func newBranchAdmission(t *testing.T, answer func() (int, string)) (*branchAdmis
 		githubAPI: github.url,
 		dispatch:  &outboxDispatch{issue: dispatch.Issue{Key: "LEGION-208", Status: "todo"}}, notices: &outboxPublisher{}, handlers: []intake.Handler{engine, admission},
 		now: func() time.Time { return clock }, log: slog.New(slog.NewJSONHandler(&logs, nil)),
-		provision: func(_ context.Context, request workspace.Request) (workspace.Workspace, error) {
+		acts: outboxActs{provision: func(_ context.Context, request workspace.Request) (workspace.Workspace, error) {
 			if request.DefaultBranch != "release/v7.1" {
 				t.Errorf("the workspace of %s was provisioned at %q, want the recorded default branch release/v7.1", request.Issue, request.DefaultBranch)
 			}
 			return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/LEGION-208"}, nil
-		},
+		}},
 	}
 	if _, err := intake.ApplyFact(context.Background(), pool, "dispatch", "todo", intake.DispatchIssue{
 		Key: "LEGION-208", ResolvedRepo: "acme/widgets", Seq: 1, Type: "issue.created", Status: "todo", Title: "Workflow", Rank: "U", HandedOver: true,

@@ -79,10 +79,10 @@ type FetchRequest struct {
 // streamed, counted from the stream's end; zero takes FetchTimeout. The attempt on the cache's
 // bucket holds BucketFetchTimeout of its own. Steps, when set, is the step clock of the provision
 // the fill is part of (remote.steps), on which StreamCache begins cache-wait, bucket-attempt,
-// cache-transfer, and each verification's pack-check and history-check; nil, as the repository
-// cache's own tests leave it, logs nothing. Start starts the curl of the record a download from
-// the bucket writes when it meets a TLS handshake timeout (bucketFillClient): workspace-init's is
-// procgroup.NoReaper (ForIssuePod), and nil runs no curl.
+// cache-transfer, and each verification's pack-check and history-check; a stream that names none,
+// as the repository cache's own tests leave it, is timed by nobody. Start starts the curl of the
+// record a download from the bucket writes when it meets a TLS handshake timeout
+// (bucketFillClient): workspace-init's is procgroup.NoReaper (ForIssuePod), and nil runs no curl.
 type CacheStream struct {
 	Repo  ghrepo.Repository
 	URL   string
@@ -90,7 +90,7 @@ type CacheStream struct {
 	Log   func(string)
 	Clock Clock
 	Bound time.Duration
-	Steps *Steps
+	Steps Steps
 	Start procgroup.Starter
 	// tlsTimeouts is a test's Stderr, StampDir, Curl and Bound of that record, zero outside one:
 	// its Client is always legion, its Start always Start, and its Stderr, where unset, the
@@ -162,6 +162,7 @@ func StreamCache(ctx context.Context, run Runner, stream CacheStream, gitDir str
 	if stream.Clock == nil {
 		return StreamReport{}, errors.New("workspace repository cache clock is required")
 	}
+	stream.Steps = StepsOf(stream.Steps)
 	stream.Steps.Begin("cache-wait")
 	if err := waitForCache(ctx, stream); err != nil {
 		return StreamReport{}, OutsideVolume(err)
@@ -804,7 +805,7 @@ func unpackCacheInto(ctx context.Context, run Runner, request CacheStream, gitDi
 // no object missing, so it is no history that is not whole: it fails naming the bound
 // (errHistoryCheckRanOut), with none of git's words. The packs' check and the history's are two
 // steps on steps, pack-check and history-check.
-func verifyCache(ctx context.Context, run Runner, clock Clock, steps *Steps, gitDir string, deadline time.Time, whose string, bound time.Duration, indexHere bool) error {
+func verifyCache(ctx context.Context, run Runner, clock Clock, steps Steps, gitDir string, deadline time.Time, whose string, bound time.Duration, indexHere bool) error {
 	steps.Begin("pack-check")
 	packs, err := filepath.Glob(filepath.Join(gitDir, "objects", "pack", "pack-*.pack"))
 	if err != nil {

@@ -90,10 +90,12 @@ func TestAHeldTaskOfAPlanOfTwoIsSentTheTextOfThePlanTaskItsStartNamed(t *testing
 
 	runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup,
 		tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(), now: func() time.Time { return clock },
-		provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
-			return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/LEGION-208"}, nil
+		acts: outboxActs{
+			provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
+				return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/LEGION-208"}, nil
+			},
+			remove: func(context.Context, workspace.Workspace, sync.Locker) error { return nil },
 		},
-		remove: func(context.Context, workspace.Workspace, sync.Locker) error { return nil },
 	}
 	if err := runner.RunOnce(ctx); err != nil {
 		t.Fatalf("run the start of b's implementer: %v", err)

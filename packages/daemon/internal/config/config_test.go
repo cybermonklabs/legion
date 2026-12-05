@@ -270,11 +270,16 @@ func defaultsFor(port int) Config {
 }
 
 func TestLoadMinimalFileAppliesDefaults(t *testing.T) {
-	cfg, err := Load(writeConfigFile(t, minimalFile), noEnv)
+	path := writeConfigFile(t, minimalFile)
+	cfg, err := Load(path, noEnv)
 	if err != nil {
 		t.Fatalf("Load: %v", err)
 	}
-	if want := defaultsFor(13370); !reflect.DeepEqual(cfg, want) {
+	want := defaultsFor(13370)
+	// The file holds postgres_dsn and both App keys, so the file itself is one of the keys the
+	// daemon reads, and the loader records where it is (DaemonKeyFiles).
+	want.ConfigFile = path
+	if !reflect.DeepEqual(cfg, want) {
 		t.Errorf("Load = %+v, want %+v", cfg, want)
 	}
 }
@@ -369,6 +374,9 @@ nats_nkey_seed_file: secrets/legion-pane.nk
 	}
 
 	want := defaultsFor(14000)
+	// The file holds postgres_dsn and both App keys, so the loader records where it is
+	// (DaemonKeyFiles).
+	want.ConfigFile = path
 	want.DaemonURL = "http://127.0.0.1:14000"
 	want.OmpInvocation = "mise x github:acme/omp@1 -- omp"
 	want.OmpLaunchPrefix = []string{"env", "OMP_PROFILE=legion", "--", "env", "OMP_PROFILE=legion", "--"}
@@ -2069,17 +2077,17 @@ func TestLoadRefuses(t *testing.T) {
 			want: "nats_nkey_seed_file must not be empty",
 		},
 		{
-			// `secrets` in a pane reads its config and sops's age identity from the pane's own XDG
-			// home, which is the daemon's isolated one: it cannot decrypt there, and handing it the
-			// age identity would hand every pane every agent-tier secret on the box.
+			// A pane runs `secrets` with no terminal and no session token, which is what secretsd
+			// scopes a request by: it decrypts nothing there. A provider key reaches OMP through
+			// provider_keys instead.
 			name: "omp_launch_prefix running secrets",
 			body: minimalFile + "omp_launch_prefix: [secrets, ANTHROPIC_API_KEY, --]\n",
-			want: `omp_launch_prefix runs "secrets", which cannot decrypt inside a Go pane (its XDG home is isolated); name the keys in provider_keys instead`,
+			want: `omp_launch_prefix runs "secrets", which cannot decrypt inside a Go pane (it runs with no terminal and no session token); name the keys in provider_keys instead`,
 		},
 		{
 			name: "omp_launch_prefix running secrets by its path",
 			body: minimalFile + "omp_launch_prefix: [/home/legion/.local/bin/secrets, ANTHROPIC_API_KEY, --]\n",
-			want: `omp_launch_prefix runs "secrets", which cannot decrypt inside a Go pane (its XDG home is isolated); name the keys in provider_keys instead`,
+			want: `omp_launch_prefix runs "secrets", which cannot decrypt inside a Go pane (it runs with no terminal and no session token); name the keys in provider_keys instead`,
 		},
 		{
 			// A deployment names each secret per environment (GEMINI_API_KEY_TESTS) while OMP reads
@@ -2263,12 +2271,6 @@ func TestLoadRefuses(t *testing.T) {
 			name: "runtime.tmux.pane_env with a credential pasted as a variable",
 			body: minimalFile + "runtime: {tmux: {pane_env: {ELAN_HOME: /opt/elan, \"madeUp-pane-credential-0123456789\": x}}}\n",
 			want: `runtime.tmux.pane_env entry 2: its key must be an environment variable name (letters, digits, and underscores, not starting with a digit)`,
-		},
-		{
-			// The runtime composes every pane's PATH: the daemon's own behind its launcher directory.
-			name: "runtime.tmux.pane_env naming PATH",
-			body: minimalFile + "runtime: {tmux: {pane_env: {PATH: /usr/bin}}}\n",
-			want: "runtime.tmux.pane_env names PATH, which the runtime composes for every pane (the daemon's own PATH behind its launcher directory)",
 		},
 		{
 			// A value on tmux's command line is visible to every process on the host; a secret

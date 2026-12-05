@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -56,10 +57,10 @@ func TestARelaunchAtTheMomentOfARefreshsWriteWaitsForItAndWritesLast(t *testing.
 	writing, held := make(chan struct{}), make(chan struct{})
 	release := sync.OnceFunc(func() { close(held) })
 	t.Cleanup(release)
-	r.writeBundle = func(root string, bundle ghconfig.Bundle) ([]string, error) {
+	r.writeBundle = func(root string, bundle ghconfig.Bundle, modes paneuser.Modes) ([]string, error) {
 		close(writing)
 		<-held
-		return ghconfig.WriteBundle(root, bundle)
+		return ghconfig.WriteBundle(root, bundle, modes)
 	}
 	refreshed := make(chan struct{})
 	go func() {
@@ -122,7 +123,7 @@ func credentialRelaunchRig(t *testing.T) (*Runtime, runtime.Locator, runtime.Loc
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := ghconfig.WriteBundle(runtime.GHConfigDir(r.stateDir, token), bundle); err != nil {
+	if _, err := ghconfig.WriteBundle(runtime.GHConfigDir(r.stateDir, token), bundle, r.pane.Modes()); err != nil {
 		t.Fatal(err)
 	}
 	r.track(old, "LEGION-48", repo, "acme", claim.RoleImplementer)
@@ -135,7 +136,7 @@ func replaceCredentialPane(ctx context.Context, r *Runtime, old, next runtime.Lo
 	if err != nil {
 		return err
 	}
-	if _, err := ghconfig.WriteBundle(runtime.GHConfigDir(r.stateDir, next.Claim), bundle); err != nil {
+	if _, err := ghconfig.WriteBundle(runtime.GHConfigDir(r.stateDir, next.Claim), bundle, r.pane.Modes()); err != nil {
 		return err
 	}
 	r.track(next, "LEGION-48", repo, "acme", claim.RoleTester)

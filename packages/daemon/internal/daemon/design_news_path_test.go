@@ -134,10 +134,12 @@ func newNewsPathRig(t *testing.T, approved int, members ...pathMember) *newsPath
 		dispatch: r.client, notices: r.notices, handlers: []intake.Handler{engine, r.admission}, tokens: outboxTokens{},
 		project: "legion", stateDir: t.TempDir(), gatedSteps: steps,
 		now: func() time.Time { return time.Now().Add(time.Duration(r.skew.Load())) },
-		provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
-			return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/" + r.root}, nil
+		acts: outboxActs{
+			provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
+				return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/" + r.root}, nil
+			},
+			remove: func(context.Context, workspace.Workspace, sync.Locker) error { return nil },
 		},
-		remove: func(context.Context, workspace.Workspace, sync.Locker) error { return nil },
 	}
 	return r
 }

@@ -418,6 +418,48 @@ func TestGhHelpKeepReadsEachHelpOnce(t *testing.T) {
 	}
 }
 
+// With no role volume, as in a tmux pane, a call whose environment names no XDG_STATE_HOME keeps
+// the helps under the home's own state directory, `$HOME/.local/state` (xdgstate.StateHome),
+// rather than keeping none: a tmux pane inherits the operator's environment, which need name no
+// state home, and a pane that kept nothing would start gh for every help of every call. A call
+// told a relative XDG_STATE_HOME keeps them there too, since a relative value is no state home,
+// and a call that is told neither variable still keeps nothing and reads each help from gh again.
+func TestTheGhHelpCacheFallsBackToHomeLocalState(t *testing.T) {
+	t.Parallel()
+	stub, log := loggingGh(t)
+	home, none := t.TempDir(), filepath.Join(t.TempDir(), "missing")
+	env := map[string]string{"HOME": home, "GH_CONFIG_DIR": t.TempDir(), "XDG_DATA_HOME": t.TempDir()}
+
+	first := readHelps(t, stub, none, env)
+	if got := processes(t, log); !slices.Equal(got, []string{"--help", "api --help"}) {
+		t.Fatalf("the first call ran gh as %q, want both helps read", got)
+	}
+	if second := readHelps(t, stub, none, env); !slices.Equal(second, first) {
+		t.Errorf("the second call read other helps than the first")
+	}
+	if got := processes(t, log); len(got) != 0 {
+		t.Errorf("the second call ran gh as %q, want no gh process: the helps are kept", got)
+	}
+	dir := filepath.Join(home, ".local", "state", "legion-gh", "help")
+	info, err := os.Lstat(dir)
+	if err != nil || !info.IsDir() || info.Mode().Perm() != 0o700 {
+		t.Fatalf("the keep's directory %s = %v, %v; want a directory of mode 0700", dir, info, err)
+	}
+	relative := maps.Clone(env)
+	relative["XDG_STATE_HOME"] = "relative/state"
+	if keep := newGhHelpKeep(context.Background(), stub, none, relative, nil); keep.dir != dir {
+		t.Errorf("a call told the relative XDG_STATE_HOME %q keeps its helps in %q, want %s", relative["XDG_STATE_HOME"], keep.dir, dir)
+	}
+
+	homeless := map[string]string{"GH_CONFIG_DIR": env["GH_CONFIG_DIR"], "XDG_DATA_HOME": env["XDG_DATA_HOME"]}
+	readHelps(t, stub, none, homeless)
+	processes(t, log)
+	readHelps(t, stub, none, homeless)
+	if got := processes(t, log); !slices.Equal(got, []string{"--help", "api --help"}) {
+		t.Errorf("a call told no state home ran gh as %q, want both helps read again, none of them kept", got)
+	}
+}
+
 // `legion gh` keeps gh's help in the role's own state volume: under ghRoleStateBase's
 // legion-gh/help, here the directory the test hook names (testRoleStateEnv), one copy of gh's own
 // help and one of gh api's, each a file of mode 0600 this user owns in a directory of mode 0700,

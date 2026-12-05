@@ -113,10 +113,12 @@ func TestAStartRowWhoseClaimTheMachineFindsLeftEndsOnceWithoutARetry(t *testing.
 			var logged testlog.Buffer
 			runner := &outbox{log: slog.New(slog.NewTextHandler(&logged, nil)), pool: pool, dispatchProject: "LEGION", records: records,
 				supervisor: sup, tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(), now: time.Now,
-				provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
-					return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/LEGION-208"}, nil
+				acts: outboxActs{
+					provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
+						return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/LEGION-208"}, nil
+					},
+					remove: func(context.Context, workspace.Workspace, sync.Locker) error { return nil },
 				},
-				remove: func(context.Context, workspace.Workspace, sync.Locker) error { return nil },
 			}
 			enqueueOutbox(t, pool, records, mustOutboxRow(t, issue.Key, record.SuperviseRequest{Op: "start", Tree: issue.Tree,
 				Role: claim.RoleImplementer, Generation: issue.Generation, Phase: issue.Phase, Task: "Implement LEGION-208."}, time.Now()))

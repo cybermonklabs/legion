@@ -74,15 +74,16 @@ const claudePluginDirEnv = "LEGION_CLAUDE_PLUGIN_DIR"
 
 // resolveClaude is how a pane runs Claude Code, for a configuration whose worker_backends puts a role
 // on claude: `claude` and the `bun` its MCP server runs on, each by its LEGION_<TOOL>_PATH override
-// or on PATH, and the claude-envoy plugin at LEGION_CLAUDE_PLUGIN_DIR, which must hold its built
+// or on PATH past the daemon's launcher directory (resolveTool), and the claude-envoy plugin at
+// LEGION_CLAUDE_PLUGIN_DIR, which must hold its built
 // channel server and the generated Legion plugin. Nothing in a checkout carries them: unpack an
 // `npm pack @sjawhar/claude-envoy` of the published release, or run `bun scripts/build.ts --out
 // <dir>` in packages/claude-envoy to build them from any tree. Every gap is named in one refusal.
-func resolveClaude(_ config.Config, lookupEnv func(string) (string, bool), _ func(string) string) (launchReads, error) {
+func resolveClaude(cfg config.Config, lookupEnv func(string) (string, bool), _ func(string) string) (launchReads, error) {
 	var launch tmux.ClaudeLaunch
 	var missing []string
 	for tool, into := range map[string]*string{"claude": &launch.Binary, "bun": &launch.Bun} {
-		found, err := resolveTool(lookupEnv, tool)
+		found, err := resolveTool(lookupEnv, cfg.StateDir, tool)
 		if err != nil {
 			return launchReads{}, err
 		}

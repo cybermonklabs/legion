@@ -1,0 +1,14 @@
+kind: Changed
+body: |-
+    The daemon API contract gains the entry `tmux-pane-environment`, with its fixture under
+    `fixtures/daemon-api/contracts/`: a tmux pane now gets the daemon's own environment less the
+    names Legion owns rather than an allow-listed part of it, the runtime sets no `XDG_*` and no
+    longer leads a pane's `PATH` with the state directory's `bin/`, every pane carries
+    `PERSON_SIGNIN_TRADE=off`, and a deployment may run its panes as a Unix user of their own
+    (`runtime.tmux.pane_user`), whose panes carry that user's `HOME`, `USER` and `LOGNAME` and a
+    `LEGION_STATE_DIR` of `<state_dir>/panes`. The entry adds no row to a table the daemon serves
+    from: the pane environment is a contract surface of its own, and the number moves so that no
+    pane runs a plugin of another number.
+time: 2026-11-30T22:45:01Z
+custom:
+    Issue: INFRA-3930

@@ -83,9 +83,9 @@ func TestAReservedTreeCloseFinishesItsCleanupAfterReadmission(t *testing.T) {
 			runner := &outbox{log: quietLogger(),
 				dispatchProject: "LEGION",
 				pool:            pool, records: records, supervisor: sup, trees: st, tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(),
-				provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
+				acts: outboxActs{provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
 					return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/LEGION-208"}, nil
-				},
+				}},
 			}
 			start := func(issue record.Issue, role claim.Role, task string) *supervise.Machine {
 				t.Helper()
@@ -226,9 +226,9 @@ func TestAnOrphansClaimsLeaveTheirOldTreeAndStartInTheirOwn(t *testing.T) {
 
 			runner := &outbox{log: quietLogger(), dispatchProject: "LEGION", pool: pool, records: records, supervisor: sup, trees: st, tokens: outboxTokens{},
 				project: "legion", stateDir: t.TempDir(), now: time.Now,
-				provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
+				acts: outboxActs{provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
 					return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/LEGION-209"}, nil
-				},
+				}},
 			}
 			start := mustOutboxRow(t, child.Key, record.SuperviseRequest{Op: "start", Tree: child.Key, Role: claim.RolePlanner, Generation: 2, Phase: phase.Planning, Task: "Plan it."}, time.Now())
 			if err := runner.execute(ctx, start); err != nil {
@@ -281,7 +281,7 @@ func TestANeverOpenedTreesLingerClosesFinishWithoutRetrying(t *testing.T) {
 		pool:            pool, records: records, supervisor: sup, trees: st, tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(),
 		dispatch: &outboxDispatch{issue: dispatch.Issue{Key: root.Key, Status: "backlog"}}, handlers: []intake.Handler{engine, admission},
 		now: func() time.Time { return time.Now().Add(time.Hour) }, log: slog.New(slog.NewJSONHandler(&logs, nil)),
-		remove: func(context.Context, workspace.Workspace, sync.Locker) error { return nil },
+		acts: outboxActs{remove: func(context.Context, workspace.Workspace, sync.Locker) error { return nil }},
 	}
 
 	// A person moves the waiting root to backlog: it leaves the line and lingers.
@@ -345,10 +345,12 @@ func newCarryFixture(t *testing.T, now time.Time, root, child record.Issue, root
 		githubAPI: newBranchGitHub(t, nil, branchExists).url, notices: &outboxPublisher{},
 		dispatch: &outboxDispatch{issue: dispatch.Issue{Key: child.Key, Status: "todo", HandedOver: true, Labels: []string{"legion"}}},
 		handlers: []intake.Handler{engine, admission}, now: func() time.Time { return fixture.clock }, log: quietLogger(),
-		provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
-			return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/" + child.Key}, nil
+		acts: outboxActs{
+			provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
+				return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/" + child.Key}, nil
+			},
+			remove: func(context.Context, workspace.Workspace, sync.Locker) error { return nil },
 		},
-		remove: func(context.Context, workspace.Workspace, sync.Locker) error { return nil },
 	}
 	return fixture
 }

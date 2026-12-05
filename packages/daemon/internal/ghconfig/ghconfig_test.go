@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -52,7 +53,7 @@ func TestWriteOpensNoFileThatIsNoRegularFile(t *testing.T) {
 			}
 			done := make(chan error, 1)
 			go func() {
-				_, err := Write(dir, rendered)
+				_, err := Write(dir, rendered, paneuser.Modes{})
 				done <- err
 			}()
 			if err := testwait.Receive(t, "Write with "+tc.name, done); err != nil {
@@ -92,7 +93,7 @@ func TestWriteStallsOnNoPipeSwappedInWhileItRuns(t *testing.T) {
 	for _, file := range []string{ConfigFile, HostsFile} {
 		t.Run(file, func(t *testing.T) {
 			dir, side := t.TempDir(), t.TempDir()
-			if _, err := Write(dir, rendered); err != nil {
+			if _, err := Write(dir, rendered, paneuser.Modes{}); err != nil {
 				t.Fatal(err)
 			}
 			target := filepath.Join(dir, file)
@@ -124,7 +125,7 @@ func TestWriteStallsOnNoPipeSwappedInWhileItRuns(t *testing.T) {
 			for round := range 2000 {
 				done := make(chan error, 1)
 				go func() {
-					_, err := Write(dir, rendered)
+					_, err := Write(dir, rendered, paneuser.Modes{})
 					done <- err
 				}()
 				if err := testwait.Receive(t, "Write "+strconv.Itoa(round)+" while a pipe was swapped onto "+file, done); err != nil {
@@ -272,7 +273,7 @@ func TestWriteBringsTheDirectoryToTheRender(t *testing.T) {
 
 	dir := t.TempDir()
 	rendered := Render("ghs_first_token", "implement", time.Time{})
-	changed, err := Write(dir, rendered)
+	changed, err := Write(dir, rendered, paneuser.Modes{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -291,7 +292,7 @@ func TestWriteBringsTheDirectoryToTheRender(t *testing.T) {
 		t.Fatalf("ReadFile(config.yml) = %q, %v; want %q, nil", config, err, rendered.Config)
 	}
 
-	changed, err = Write(dir, rendered)
+	changed, err = Write(dir, rendered, paneuser.Modes{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -304,7 +305,7 @@ func TestWriteBringsTheDirectoryToTheRender(t *testing.T) {
 	}
 
 	other := Render("ghs_second_token", "implement", time.Time{})
-	changed, err = Write(dir, other)
+	changed, err = Write(dir, other, paneuser.Modes{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -322,7 +323,7 @@ func TestWriteBringsTheDirectoryToTheRender(t *testing.T) {
 	if err := os.Mkdir(looseDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := Write(looseDir, rendered); err != nil {
+	if _, err := Write(looseDir, rendered, paneuser.Modes{}); err != nil {
 		t.Fatal(err)
 	}
 	assertMode(t, looseDir)

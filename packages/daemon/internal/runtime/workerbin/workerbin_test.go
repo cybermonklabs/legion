@@ -13,6 +13,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 )
 
@@ -87,7 +88,7 @@ func entryNames(t *testing.T, dir string) []string {
 // front, so legion and gh both resolve to its scripts, and running it again leaves PATH as it was.
 func TestShellPrefixResolvesLegionsLauncherAheadOfAnRcsDirectories(t *testing.T) {
 	root := filepath.Join(t.TempDir(), "state dir")
-	if err := Install(root, "/opt/legion", "/usr/bin:/bin"); err != nil {
+	if err := Install(root, "/opt/legion", "/usr/bin:/bin", paneuser.Modes{}); err != nil {
 		t.Fatalf("Install: %v", err)
 	}
 	rc := t.TempDir()
@@ -117,7 +118,7 @@ func TestShellPrefixResolvesLegionsLauncherAheadOfAnRcsDirectories(t *testing.T)
 // Install writes for the image's legion, so a pod's gh and a pane's are one wrapper.
 func TestTheImagesGhIsTheWrapperInstallWrites(t *testing.T) {
 	root := t.TempDir()
-	if err := Install(root, "/opt/legion/bin/legion", "/usr/bin:/bin"); err != nil {
+	if err := Install(root, "/opt/legion/bin/legion", "/usr/bin:/bin", paneuser.Modes{}); err != nil {
 		t.Fatalf("Install: %v", err)
 	}
 	want, err := os.ReadFile(filepath.Join(LauncherDir(root), "gh"))
@@ -140,7 +141,7 @@ func TestTheImagesGhIsTheWrapperInstallWrites(t *testing.T) {
 func TestInstallInstallsThePrivateLauncherAndTheGhWrapper(t *testing.T) {
 	image := standInImageGit(t)
 	root := t.TempDir()
-	if err := Install(root, "/opt/legion", image); err != nil {
+	if err := Install(root, "/opt/legion", image, paneuser.Modes{}); err != nil {
 		t.Fatalf("Install: %v", err)
 	}
 	bin := LauncherDir(root)
@@ -172,7 +173,7 @@ func TestInstallInstallsThePrivateLauncherAndTheGhWrapper(t *testing.T) {
 			t.Fatalf("%s holds %q after Install, want %q", dir, names, want)
 		}
 	}
-	if err := Install(root, "legion", image); err == nil || !strings.Contains(err.Error(), "not an absolute path") {
+	if err := Install(root, "legion", image, paneuser.Modes{}); err == nil || !strings.Contains(err.Error(), "not an absolute path") {
 		t.Fatalf("Install with a relative executable = %v, want a refusal", err)
 	}
 }
@@ -189,7 +190,7 @@ func TestInstallWritesTheGitWrapperWhereTheImagesGitDoesNotLeadPath(t *testing.T
 	} {
 		t.Run(name, func(t *testing.T) {
 			root := filepath.Join(t.TempDir(), "state dir")
-			if err := Install(root, "/opt/legion state/legion", path); err != nil {
+			if err := Install(root, "/opt/legion state/legion", path, paneuser.Modes{}); err != nil {
 				t.Fatalf("Install: %v", err)
 			}
 			bin := LauncherDir(root)
@@ -220,14 +221,14 @@ func TestInstallWritesNoGitWrapperWhereTheImagesGitLeadsPath(t *testing.T) {
 	image := standInImageGit(t)
 	root := t.TempDir()
 	stale := filepath.Join(LauncherDir(root), "git")
-	if err := Install(root, "/opt/legion", otherGitDir(t)+":"+image); err != nil {
+	if err := Install(root, "/opt/legion", otherGitDir(t)+":"+image, paneuser.Modes{}); err != nil {
 		t.Fatalf("Install: %v", err)
 	}
 	if _, err := os.Stat(stale); err != nil {
 		t.Fatalf("the first Install wrote no git: %v", err)
 	}
 	path := image + ":" + otherGitDir(t)
-	if err := Install(root, "/opt/legion", path); err != nil {
+	if err := Install(root, "/opt/legion", path, paneuser.Modes{}); err != nil {
 		t.Fatalf("Install: %v", err)
 	}
 	if _, err := os.Stat(stale); !errors.Is(err, fs.ErrNotExist) {
@@ -256,7 +257,7 @@ func TestInstallWritesAJJUnlessTheImagesWrapperIsNext(t *testing.T) {
 	image := standInImageJJ(t)
 	t.Run("another jj next on PATH", func(t *testing.T) {
 		root := filepath.Join(t.TempDir(), "state dir")
-		if err := Install(root, "/opt/legion state/legion", otherJJDir(t)+":"+image); err != nil {
+		if err := Install(root, "/opt/legion state/legion", otherJJDir(t)+":"+image, paneuser.Modes{}); err != nil {
 			t.Fatalf("Install: %v", err)
 		}
 		bin := LauncherDir(root)
@@ -277,14 +278,14 @@ func TestInstallWritesAJJUnlessTheImagesWrapperIsNext(t *testing.T) {
 	t.Run("the image's wrapper next on PATH", func(t *testing.T) {
 		root := t.TempDir()
 		stale := filepath.Join(LauncherDir(root), "jj")
-		if err := Install(root, "/opt/legion", otherJJDir(t)+":"+image); err != nil {
+		if err := Install(root, "/opt/legion", otherJJDir(t)+":"+image, paneuser.Modes{}); err != nil {
 			t.Fatalf("Install: %v", err)
 		}
 		if _, err := os.Stat(stale); err != nil {
 			t.Fatalf("the first Install wrote no jj: %v", err)
 		}
 		path := image + ":" + otherJJDir(t)
-		if err := Install(root, "/opt/legion", path); err != nil {
+		if err := Install(root, "/opt/legion", path, paneuser.Modes{}); err != nil {
 			t.Fatalf("Install: %v", err)
 		}
 		if _, err := os.Stat(stale); !errors.Is(err, fs.ErrNotExist) {
@@ -317,13 +318,13 @@ func TestInstallGitWrapperSkipsItsOwnDirectory(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, own := range []string{bin, bin + "/", link} {
-		if err := Install(root, "/opt/legion", otherGitDir(t)); err != nil {
+		if err := Install(root, "/opt/legion", otherGitDir(t), paneuser.Modes{}); err != nil {
 			t.Fatalf("Install: %v", err)
 		}
 		if _, err := os.Stat(filepath.Join(bin, "git")); err != nil {
 			t.Fatalf("the first Install wrote no git: %v", err)
 		}
-		if err := Install(root, "/opt/legion", own+":"+image); err != nil {
+		if err := Install(root, "/opt/legion", own+":"+image, paneuser.Modes{}); err != nil {
 			t.Fatalf("Install: %v", err)
 		}
 		if _, err := os.Stat(filepath.Join(bin, "git")); !errors.Is(err, fs.ErrNotExist) {
@@ -341,7 +342,7 @@ func TestInstallGitWrapperSkipsItsOwnDirectory(t *testing.T) {
 func TestInstallScriptRenamesANewFileOverTheOldOne(t *testing.T) {
 	const before, after = "#!/bin/sh\necho before\n", "#!/bin/sh\necho after\n"
 	dir := filepath.Join(t.TempDir(), "bin")
-	if err := installScript(dir, "tool", before); err != nil {
+	if err := installScript(dir, "tool", before, paneuser.Modes{}); err != nil {
 		t.Fatal(err)
 	}
 	path := filepath.Join(dir, "tool")
@@ -354,7 +355,7 @@ func TestInstallScriptRenamesANewFileOverTheOldOne(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := installScript(dir, "tool", after); err != nil {
+	if err := installScript(dir, "tool", after, paneuser.Modes{}); err != nil {
 		t.Fatal(err)
 	}
 	info, err := os.Stat(path)

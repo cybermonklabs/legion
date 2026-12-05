@@ -34,6 +34,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"gopkg.in/yaml.v3"
@@ -93,9 +94,17 @@ type Config struct {
 	// address on its own.
 	AdvertiseHost string
 	PostgresDSN   string
-	StateDir      string
-	Runtime       Runtime
-	AdmissionCap  int
+	// ConfigFile is the absolute path of the `legion.yaml` Load read, where that file itself
+	// holds a secret the daemon reads — `postgres_dsn`, or a GitHub App's `private_key` written
+	// in the file — and "" where it holds neither, and for a Config no loader made. It is
+	// recorded because the file is then one of the daemon's own keys, which no pane user may
+	// read (DaemonKeyFiles); nothing else reads it, and a deployment that keeps its database URL
+	// in LEGION_POSTGRES_DSN and its App keys behind a command or the secret store leaves it
+	// empty.
+	ConfigFile   string
+	StateDir     string
+	Runtime      Runtime
+	AdmissionCap int
 	// AdmissionP0Bound is `admission_p0_bound`: how many P0 issues may hold a slot at once outside
 	// the cap (R10 of dispatch://INFRA-3199), a whole number from 1 to 2147483647 (the most the
 	// store's integer column holds), or nil where the file gives none, which is no bound. It is the
@@ -113,8 +122,9 @@ type Config struct {
 	// be a second literal to bump.
 	OmpInvocation string
 	// OmpLaunchPrefix is argv prepended to every OMP invocation inside a pane. It may not run
-	// `secrets`: a pane's XDG home is the daemon's isolated one, where the secrets client finds
-	// neither its config nor sops's age identity (ProviderKeys is how a provider key reaches OMP).
+	// `secrets`: a pane runs it with no terminal and no session token, which is what secretsd
+	// scopes a request by, so it decrypts nothing (ProviderKeys is how a provider key reaches
+	// OMP).
 	OmpLaunchPrefix []string
 	// ProviderKeys are the provider credentials every pane's or pod's OMP receives in its
 	// environment, in file order: the variable OMP reads, and where its value is held. Under tmux the
@@ -593,8 +603,21 @@ func load(path string, env func(string) string, resolveAppKeys bool) (Config, er
 		return Config{}, err
 	}
 	cfg, err := resolve(file, env, filepath.Dir(path))
-	if err != nil || !resolveAppKeys || file.GitHubApps == nil {
-		return cfg, err
+	if err != nil {
+		return Config{}, err
+	}
+	// The file's own path, recorded only where the file holds a secret the daemon reads: the
+	// database URL it wrote here rather than in LEGION_POSTGRES_DSN, or an App key written in
+	// the file rather than behind private_key_command, private_key_secret or token_command. The
+	// inline key is read here because resolve has put it in PrivateKey and nothing has yet run
+	// the other three sources into the same field (ResolveGitHubApps, below).
+	if file.PostgresDSN != nil || cfg.GitHubApps.Implement.PrivateKey != "" || cfg.GitHubApps.Review.PrivateKey != "" {
+		if cfg.ConfigFile, err = filepath.Abs(path); err != nil {
+			return Config{}, fmt.Errorf("resolve the path of %s: %w", path, err)
+		}
+	}
+	if !resolveAppKeys || file.GitHubApps == nil {
+		return cfg, nil
 	}
 	apps, err := ResolveGitHubApps(cfg.GitHubApps)
 	if err != nil {
@@ -1122,17 +1145,18 @@ func readStrings(value *yaml.Node, key string) ([]string, error) {
 	return read, nil
 }
 
-// readLaunchPrefix is `omp_launch_prefix`, argv, refused when it runs `secrets`. A pane's XDG home
-// is the daemon's isolated one: the secrets client finds no secretsd config there, and sops no age
-// identity — and handing a pane that identity would hand every pane every agent-tier secret on the
-// box. A provider key is named in provider_keys instead, and reaches OMP as a daemon-held file.
+// readLaunchPrefix is `omp_launch_prefix`, argv, refused when it runs `secrets`. A pane runs
+// `secrets` with no terminal and no session token: secretsd scopes a tokenless caller by its
+// terminal, so a pane's request belongs to no session and the client decrypts nothing, as
+// measured on a live deployment. A provider key is named in provider_keys instead, and reaches
+// OMP as a daemon-held file.
 func readLaunchPrefix(value *yaml.Node, key string) ([]string, error) {
 	prefix, err := readStrings(value, key)
 	if err != nil || len(prefix) == 0 {
 		return prefix, err
 	}
 	if filepath.Base(prefix[0]) == "secrets" {
-		return nil, errors.New(`omp_launch_prefix runs "secrets", which cannot decrypt inside a Go pane (its XDG home is isolated); name the keys in provider_keys instead`)
+		return nil, errors.New(`omp_launch_prefix runs "secrets", which cannot decrypt inside a Go pane (it runs with no terminal and no session token); name the keys in provider_keys instead`)
 	}
 	return prefix, nil
 }
@@ -1219,17 +1243,22 @@ const providerKeyFilePrefix = "file:"
 // providerKeysShape is the refusal for anything but the mapping.
 const providerKeysShape = "provider_keys must be a mapping of the variable OMP reads to the key that holds it (a secretsd key, or file:/abs/path under runtime tmux; under runtime kubernetes, a key of the providers Secret), e.g. {GEMINI_API_KEY: GEMINI_API_KEY_TESTS}"
 
-// paneGitHubEnv are the gh variables the daemon sets on every pane and pod (tmux's panePairs, the
+// PaneGitHubNames are the gh variables the daemon sets on every pane and pod (tmux's panePairs, the
 // sandbox runtime's ghAgentEnv): LEGION_GH_OWNERS_DIR, the role's gh bundle (one directory of gh
 // files per owner of the project), GH_CONFIG_DIR, its issue's owner's directory, LEGION_GH_PATH,
 // the real gh the `legion gh` wrapper runs, and GH_TOKEN, GITHUB_TOKEN and GH_HOST set to the
 // empty string so nothing outranks the files. Each runtime's runtimeOwned holds the six and refuses
-// a provider key named for one — tmux at its construction, after boot has read every provider key
-// from secretsd, kubernetes in CheckPod — so the loader refuses it first, where `legion config
-// check` sees it: the shim refuses to start over a provider key its own environment
+// a provider key named for one — tmux in the one rule boot and `legion config check` run
+// (tmux.CheckOperatorNames), kubernetes in CheckPod — so the loader refuses it first, where
+// `legion config check` sees it: the shim refuses to start over a provider key its own environment
 // already names, an empty value included (shim.ReadProviderEnv, LEGION-186), so such a key would
 // stop every pane.
-var paneGitHubEnv = []string{"GH_CONFIG_DIR", "GH_TOKEN", "GITHUB_TOKEN", "GH_HOST", "LEGION_GH_OWNERS_DIR", "LEGION_GH_PATH"}
+//
+// The list is exported because `legion config check`'s inventory of the names the boot refuses
+// makes one row per name of each list that refuses one (cmd/legion's
+// TestConfigCheckRefusesWhatTheBootRefuses), and these six are the names the loader refuses in
+// its own words rather than the tmux runtime's.
+var PaneGitHubNames = []string{"GH_CONFIG_DIR", "GH_TOKEN", "GITHUB_TOKEN", "GH_HOST", "LEGION_GH_OWNERS_DIR", "LEGION_GH_PATH"}
 
 // readProviderKeys is `provider_keys`: a mapping of the variable OMP reads to the key that holds
 // it, both sides environment variable names, or to `file:` and the absolute path of the file that
@@ -1258,7 +1287,7 @@ func readProviderKeys(value *yaml.Node, key string) ([]ProviderKey, error) {
 		if strings.HasPrefix(env, "AGENT_SECRETS_") {
 			return nil, fmt.Errorf("%s names %s: an AGENT_SECRETS_* variable is the runtime's (AGENT_SECRETS_URL, AGENT_SECRETS_KEY_DIR) or the daemon's own agent-secrets machine login, and is never exported into an agent's environment", key, named)
 		}
-		if slices.Contains(paneGitHubEnv, env) {
+		if slices.Contains(PaneGitHubNames, env) {
 			return nil, fmt.Errorf("%s names %s, which the daemon sets on every pane and pod (the role's GitHub App tokens are the gh files under LEGION_GH_OWNERS_DIR, GH_CONFIG_DIR its issue's owner's and LEGION_GH_PATH the real gh `legion gh` runs; GH_TOKEN, GITHUB_TOKEN and GH_HOST are emptied so nothing outranks them), so a provider key may not use that name", key, env)
 		}
 		if earlier, twice := seen[env]; twice {
@@ -1762,11 +1791,11 @@ func checkProviderKeyFiles(file fileConfig) error {
 // checkTmuxProviderKeyNames refuses, under runtime tmux, a `provider_keys` entry with a name
 // runtime.PaneVariableRefusal refuses with no value, naming the variable and that function's
 // reason. The shim exports a provider key into the agent's environment, where it acts as the pane
-// variable of that name, so the tmux runtime refuses the same name at its construction, at boot
-// (tmux's readProviderKeyNames, which also refuses names only the tmux runtime knows, such as one
-// every pane carries); refusing it here lets `legion config check` see it. Under runtime
-// kubernetes it refuses nothing: there sandbox.CheckPod holds each provider key to the variables a
-// pod sets (podVariables).
+// variable of that name, so the one rule the tmux boot and `legion config check` both run refuses
+// the same name again (tmux.CheckOperatorNames, which also refuses names only the tmux runtime
+// knows, such as one every pane already carries); refusing it here names it in the loader's own
+// words, before a runtime is built. Under runtime kubernetes it refuses nothing: there
+// sandbox.CheckPod holds each provider key to the variables a pod sets (podVariables).
 func checkTmuxProviderKeyNames(file fileConfig) error {
 	if file.Kubernetes != nil {
 		return nil
@@ -1938,4 +1967,103 @@ func resolveStage2(file fileConfig, configDir string, cfg *Config) error {
 		cfg.NatsDaemonServiceTokenFile = underConfig(*file.NatsDaemonServiceTokenFile, configDir)
 	}
 	return nil
+}
+
+// KeyFile is one file the daemon reads a secret of its own from: Setting is the key or the
+// variable the operator named it with, as a refusal prints it, and Path the file. Neither is a
+// secret, and no caller prints what the file holds.
+type KeyFile struct {
+	Setting string
+	Path    string
+}
+
+// DaemonKeyFiles is every file the daemon reads a secret of its own from, which a boot under a
+// pane user asks that user whether it can read (the daemon's readTmux): the configuration file
+// where the file itself holds the database URL or an App key (ConfigFile), each of the daemon's
+// own NATS files that is set, the operator bearer's file, the database connection's password
+// file and client key, and the daemon's own environment through /proc. The pane seed, the Envoy
+// token and the Dispatch token are every pane's by design and are no keys of the daemon's.
+//
+// lookup is the daemon's own environment, the form boot reads it in: the variables that name a
+// file here, and HOME, from which the two defaults libpq falls back to are made (`~/.pgpass`
+// and `~/.postgresql/postgresql.key`).
+//
+// Only a path the daemon itself reads as a regular file is answered, and each path once, under
+// the first setting that named it. That is what keeps a secret pasted where a path goes — a
+// password written into `passfile=` — out of the argv of the sudo the probe runs: it is no file,
+// so nothing is asked about it. A path that is not there is left out for the same reason: the
+// two home defaults exist on some hosts and not others, and a file nobody has is no key.
+//
+// The settings are written out here because the packages that own those names import this one
+// (internal/natsauth's DaemonSeedFileKey and ServiceTokenFileKey), and the keys are the key
+// table's own (keytable.go).
+func DaemonKeyFiles(cfg Config, lookup func(string) (string, bool)) []KeyFile {
+	value := func(name string) string { value, _ := lookup(name); return value }
+	home := value("HOME")
+	underHome := func(rest ...string) string {
+		if home == "" {
+			return ""
+		}
+		return filepath.Join(append([]string{home}, rest...)...)
+	}
+	// The password file and the client key, each the first of three places libpq reads it from:
+	// the DSN's own setting, which pgdsn.Setting answers as libpq reads it, the variable, and the
+	// daemon user's default.
+	password := firstKeyFile(
+		KeyFile{"postgres_dsn's passfile", pgdsn.Setting(cfg.PostgresDSN, "passfile")},
+		KeyFile{"PGPASSFILE", value("PGPASSFILE")},
+		KeyFile{"the daemon user's ~/.pgpass", underHome(".pgpass")})
+	clientKey := firstKeyFile(
+		KeyFile{"postgres_dsn's sslkey", pgdsn.Setting(cfg.PostgresDSN, "sslkey")},
+		KeyFile{"PGSSLKEY", value("PGSSLKEY")},
+		KeyFile{"the daemon user's ~/.postgresql/postgresql.key", underHome(".postgresql", "postgresql.key")})
+	candidates := []KeyFile{
+		{"the configuration file", cfg.ConfigFile},
+		{"nats_daemon_nkey_seed_file", cfg.NatsDaemonNkeySeedFile},
+		{"NATS_DAEMON_NKEY_SEED_FILE", value("NATS_DAEMON_NKEY_SEED_FILE")},
+		{"nats_daemon_service_token_file", cfg.NatsDaemonServiceTokenFile},
+		{"NATS_DAEMON_SERVICE_TOKEN_FILE", value("NATS_DAEMON_SERVICE_TOKEN_FILE")},
+		{"operator_token_file", cfg.OperatorTokenFile},
+		password,
+		clientKey,
+		{"this daemon's own environment", fmt.Sprintf("/proc/%d/environ", os.Getpid())},
+	}
+	var keys []KeyFile
+	seen := map[string]bool{}
+	for _, key := range candidates {
+		if key.Path == "" || seen[key.Path] || !readAsRegularFile(key.Path) {
+			continue
+		}
+		seen[key.Path] = true
+		keys = append(keys, key)
+	}
+	return keys
+}
+
+// firstKeyFile is the first of the places a key is read from that names a path at all, and the
+// zero KeyFile where none does.
+func firstKeyFile(places ...KeyFile) KeyFile {
+	for _, place := range places {
+		if place.Path != "" {
+			return place
+		}
+	}
+	return KeyFile{}
+}
+
+// readAsRegularFile reports whether this process reads path as a regular file, which is the one
+// test a path passes before the daemon asks another user about it (DaemonKeyFiles). The file is
+// opened and closed unread: a path the daemon cannot open is one it reads no key from, whatever
+// stat says of it. It is the open descriptor that is examined, as readSecretFile examines the
+// file it read: one path resolution, so the file answered for is the file that was opened, and
+// O_NONBLOCK for the same reason it carries there, that the open of a named pipe nobody writes to
+// would otherwise wait for a writer.
+func readAsRegularFile(path string) bool {
+	file, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return false
+	}
+	defer file.Close()
+	info, err := file.Stat()
+	return err == nil && info.Mode().IsRegular()
 }

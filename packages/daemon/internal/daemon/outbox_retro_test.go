@@ -115,11 +115,13 @@ func newRetroOutboxRig(t *testing.T, issues []record.Issue, handlers ...intake.H
 		handlers: append([]intake.Handler{r.facts}, handlers...),
 		dispatch: &outboxDispatch{issue: dispatch.Issue{Key: issues[0].Key, Status: issues[0].Status}}, notices: &outboxPublisher{},
 		githubAPI: newBranchGitHub(t, nil, branchExists).url,
-		provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
-			r.provisioned.Add(1)
-			return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/" + issues[len(issues)-1].Key}, nil
+		acts: outboxActs{
+			provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
+				r.provisioned.Add(1)
+				return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/" + issues[len(issues)-1].Key}, nil
+			},
+			remove: func(context.Context, workspace.Workspace, sync.Locker) error { r.removed.Add(1); return nil },
 		},
-		remove: func(context.Context, workspace.Workspace, sync.Locker) error { r.removed.Add(1); return nil },
 	}
 	return r
 }
@@ -951,9 +953,9 @@ func TestARetroTaskFollowsTheRunningTurnOfTheSparedAgent(t *testing.T) {
 		pool:            pool, records: records, supervisor: sup, trees: outboxTreeStore(t, pool, issue.Tree), tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(),
 		dispatch: &outboxDispatch{issue: dispatch.Issue{Key: issue.Key, Status: "in_progress"}}, notices: &outboxPublisher{},
 		handlers: []intake.Handler{engine}, now: func() time.Time { return clock }, log: quietLogger(),
-		provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
+		acts: outboxActs{provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
 			return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/LEGION-208"}, nil
-		},
+		}},
 	}
 	run := func(what string) {
 		t.Helper()

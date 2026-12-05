@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
@@ -99,9 +100,9 @@ func TestTheControllerWorksInADirectoryAndAWindowOfItsOwn(t *testing.T) {
 		t.Errorf("the controller's new-window = %q, want a window named %q", opened, controllerWindow)
 	}
 	if !slices.ContainsFunc(opened, func(word string) bool {
-		return strings.Contains(word, "cd "+dir) || strings.Contains(word, "cd '"+dir+"'")
+		return strings.Contains(word, " --dir "+dir+" ") || strings.Contains(word, " --dir '"+dir+"' ")
 	}) {
-		t.Errorf("the controller's pane command = %q, want it to start in %s", opened, dir)
+		t.Errorf("the controller's pane command = %q, want it to start the shim in %s", opened, dir)
 	}
 	pairs := f.pairs(t)
 	for _, name := range []string{"LEGION_TREE=", "LEGION_ISSUE=", "LEGION_ISSUE_TRAILER=", "LEGION_WORKSPACE="} {
@@ -137,7 +138,7 @@ func TestAControllerWithNoGitHubOwnerRunsWithGhActingAsNobody(t *testing.T) {
 	spec := controllerSpec(t, "omp")
 	root := runtime.GHConfigDir(f.stateDir, spec.Claim)
 	stale, _ := staticCredential(ctx, claim.RoleController, ghrepo.MustParse("acme/widgets"))
-	if _, err := ghconfig.WriteBundle(root, stale); err != nil {
+	if _, err := ghconfig.WriteBundle(root, stale, paneuser.Modes{}); err != nil {
 		t.Fatal(err)
 	}
 

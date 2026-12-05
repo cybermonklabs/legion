@@ -16,8 +16,10 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
@@ -104,18 +106,35 @@ func newFakeServerRuntime(t *testing.T, credential appauth.RoleCredential, log *
 	return newFakeServerRuntimeWith(t, credential, log, nil)
 }
 
+// stubTmuxBin is the directory of the stub tmux every fake server runtime is told boot resolved
+// (Options.TmuxPath), made once for the whole test binary and removed with the stand-ins
+// (TestMain). It is one directory and not one per runtime because a pane's marker command names
+// that path: two runtimes whose panes a test compares must name the same tmux. Nothing here ever
+// runs it.
+var stubTmuxBin = sync.OnceValues(func() (string, error) {
+	dir, err := os.MkdirTemp("", "lgt-stub-tmux")
+	if err != nil {
+		return "", err
+	}
+	stubTmuxDir = dir
+	return dir, execfile.Write(filepath.Join(dir, "tmux"), []byte("#!/bin/sh\nexit 1\n"), 0o700)
+})
+
+// stubTmuxDir is the directory stubTmuxBin made, which TestMain removes.
+var stubTmuxDir string
+
 // newFakeServerRuntimeWith is newFakeServerRuntime over the Options change makes, when not nil.
 // A nil credential is a runtime with no bundle source, whose panes hold no gh files.
 func newFakeServerRuntimeWith(t *testing.T, credential appauth.RoleCredential, log *slog.Logger, change func(*Options)) *fakeServerRuntime {
 	t.Helper()
-	bin := t.TempDir()
-	if err := os.WriteFile(filepath.Join(bin, "tmux"), []byte("#!/bin/sh\nexit 1\n"), 0o700); err != nil {
+	bin, err := stubTmuxBin()
+	if err != nil {
 		t.Fatal(err)
 	}
 	opts := Options{
 		Project: "omp", StateDir: t.TempDir(), StreamAddress: "unix:///s", DaemonURL: "http://127.0.0.1:1",
 		EnvoyURL: "http://127.0.0.1:2", Launchers: ompOnly("omp"), StopGrace: time.Second, ProbeInterval: time.Second,
-		AdoptTimeout: time.Second, Conns: fake.NewConns(), Environ: []string{"PATH=" + bin},
+		AdoptTimeout: time.Second, Conns: fake.NewConns(), Environ: []string{"PATH=" + bin}, TmuxPath: filepath.Join(bin, "tmux"),
 		Executable: func() (string, error) { return "/opt/legion", nil }, ControllerCredential: staticControllerCredential,
 		GH: fakeGH, ClaimRepository: acmeWidgets, ClaimRole: claimNamedRole, Log: log,
 	}
@@ -210,6 +229,19 @@ func (f *fakeServerRuntime) pairs(t *testing.T) []string {
 	}
 	t.Fatal("no new-window reached the fake server")
 	return nil
+}
+
+// paneCommand is the shell command of the one new-window the fake server answered, the last word
+// of its argv (shimShellCommand).
+func (f *fakeServerRuntime) paneCommand(t *testing.T) string {
+	t.Helper()
+	for _, argv := range f.argvs {
+		if verb(argv) == "new-window" {
+			return argv[len(argv)-1]
+		}
+	}
+	t.Fatal("no new-window reached the fake server")
+	return ""
 }
 
 // readHostsToken is the github.com token the hosts.yml under dir holds.
@@ -466,11 +498,11 @@ func TestTheRefresherRewritesOnlyTheOwnersWhoseHostsAreStale(t *testing.T) {
 	root := func(token claim.Token) string { return runtime.GHConfigDir(r.stateDir, token) }
 	staleBundle, _ := staticCredential(ctx, claim.RoleTester, ghrepo.MustParse("acme/widgets"))
 	staleBundle.Dirs["sjawhar"] = ghconfig.Render("ghs_stale_lease", string(appauth.Review), staticCredentialExpiry)
-	if _, err := ghconfig.WriteBundle(root(stale), staleBundle); err != nil {
+	if _, err := ghconfig.WriteBundle(root(stale), staleBundle, paneuser.Modes{}); err != nil {
 		t.Fatal(err)
 	}
 	currentBundle, _ := staticCredential(ctx, claim.RoleImplementer, ghrepo.MustParse("sjawhar/widgets"))
-	if _, err := ghconfig.WriteBundle(root(current), currentBundle); err != nil {
+	if _, err := ghconfig.WriteBundle(root(current), currentBundle, paneuser.Modes{}); err != nil {
 		t.Fatal(err)
 	}
 	past := time.Now().Add(-time.Hour)
@@ -634,7 +666,7 @@ func TestAnAdoptedPanesRepositoryIsTheDaemonsRecordNotItsGhDirectory(t *testing.
 	// The pane's user rewrote its bundle to name sjawhar its default, with sjawhar's directory
 	// holding a write token: the bundle such a default would mint.
 	tampered, _ := staticCredential(ctx, claim.RoleTester, ghrepo.MustParse("sjawhar/widgets"))
-	if _, err := ghconfig.WriteBundle(root(tester), tampered); err != nil {
+	if _, err := ghconfig.WriteBundle(root(tester), tampered, paneuser.Modes{}); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(root(tester), ".default"), []byte("sjawhar"), 0o600); err != nil {
@@ -707,7 +739,7 @@ func TestAControllerPaneIsRefreshedForTheOwnerItsLaunchRecorded(t *testing.T) {
 	root := runtime.GHConfigDir(r.stateDir, controller)
 	if _, err := ghconfig.WriteBundle(root, ghconfig.Bundle{Default: "sjawhar", Dirs: map[string]ghconfig.Rendered{
 		"sjawhar": ghconfig.Render("read-sjawhar-first-lease", app, staticCredentialExpiry),
-	}}); err != nil {
+	}}, paneuser.Modes{}); err != nil {
 		t.Fatal(err)
 	}
 

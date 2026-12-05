@@ -10,7 +10,8 @@ import (
 // it is on purpose, and said here: the two orphan listings add `-u` (so their tab separators
 // survive a daemon whose environment carries no UTF-8 locale) and read `window_activity` for a pane
 // (tmux 3.7c has no `pane_activity`: it expands to nothing); a pane's command is `/bin/sh -c <shell
-// command>` rather than one word tmux hands to the default shell; and the session is not marked
+// command>` rather than one word tmux hands to the default shell, the bootstrap window's
+// `sleep 3600` among them, so no startup file of a user shell runs; and the session is not marked
 // with @legion_owner (tmux.ts:298) — a window's `#{@legion_owner}` falls back to its session's, so
 // that marker made a human's window in the session read as the daemon's
 // (TestRealTmuxReconcileOrphans).
@@ -30,12 +31,13 @@ func TestArgvMatchesTheShippedStrings(t *testing.T) {
 		},
 		{
 			// tmux.ts:281-294 with disableEnvironmentUpdatesArgs (:170-172): one invocation, `;` as
-			// its own element (tmux.test.ts:416-433, processes.test.ts:1048-1065).
+			// its own element (tmux.test.ts:416-433, processes.test.ts:1048-1065). The bootstrap
+			// window's command is the `/bin/sh -c` of a pane's (paneCommand).
 			name: "new-session with update-environment emptied in the same invocation",
 			got:  newSessionArgv(socket, "legion-omp"),
 			want: []string{
 				"tmux", "-f", "/dev/null", "-L", "legion-omp", "new-session", "-d", "-s", "legion-omp", "-n",
-				"__legion_bootstrap", "sleep 3600", ";", "set-option", "-t", "legion-omp",
+				"__legion_bootstrap", "/bin/sh", "-c", "sleep 3600", ";", "set-option", "-t", "legion-omp",
 				"update-environment", "",
 			},
 		},
@@ -111,16 +113,27 @@ func TestArgvMatchesTheShippedStrings(t *testing.T) {
 			},
 		},
 		{
-			// tmux.ts:131-132, tmux.test.ts:265.
+			// tmux.ts:131-132, tmux.test.ts:265, with `-u`: the dump is read for its values too.
 			name: "show-environment, the global table",
 			got:  showEnvironmentArgv(socket, globalTable),
-			want: []string{"tmux", "-L", "legion-omp", "show-environment", "-s", "-g"},
+			want: []string{"tmux", "-u", "-L", "legion-omp", "show-environment", "-s", "-g"},
 		},
 		{
 			// tmux.ts:131-132, tmux.test.ts:266.
 			name: "show-environment, the session table",
 			got:  showEnvironmentArgv(socket, sessionTable("legion-omp")),
-			want: []string{"tmux", "-L", "legion-omp", "show-environment", "-s", "-t", "legion-omp"},
+			want: []string{"tmux", "-u", "-L", "legion-omp", "show-environment", "-s", "-t", "legion-omp"},
+		},
+		{
+			name: "set-environment of the daemon's own value, the global table",
+			got:  setEnvironmentArgv(socket, globalTable, "ERRANDS_HOME", "/opt/errands"),
+			want: []string{"tmux", "-L", "legion-omp", "set-environment", "-g", "ERRANDS_HOME", "/opt/errands"},
+		},
+		{
+			// A value is a token like a name: tmux strips a trailing `;` from either (argvToken).
+			name: "set-environment of a value ending in ;",
+			got:  setEnvironmentArgv(socket, globalTable, "ERRANDS_HOME", "/opt/errands;"),
+			want: []string{"tmux", "-L", "legion-omp", "set-environment", "-g", "ERRANDS_HOME", `/opt/errands\;`},
 		},
 		{
 			// tmux.ts:156-157, tmux.test.ts:339.
@@ -135,7 +148,7 @@ func TestArgvMatchesTheShippedStrings(t *testing.T) {
 			want: []string{"tmux", "-L", "legion-omp", "set-environment", "-t", "legion-omp", "-u", "SSH_AUTH_SOCK"},
 		},
 		{
-			// tmux.ts:142-147 (nameToken), tmux.test.ts:348: tmux strips a trailing `;` from a token.
+			// tmux.ts:142-147 (argvToken), tmux.test.ts:348: tmux strips a trailing `;` from a token.
 			name: "set-environment -u of a name ending in ;",
 			got:  unsetEnvironmentArgv(socket, globalTable, "HOME;"),
 			want: []string{"tmux", "-L", "legion-omp", "set-environment", "-g", "-u", `HOME\;`},

@@ -1,10 +1,15 @@
 package tmux
 
 import (
+	"context"
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
+	"github.com/sjawhar/legion/daemon/internal/runtime/workerbin"
 )
 
 // writeLaunchPrompt writes spec's composed system prompt to the claim's prompt file under host's
@@ -17,7 +22,7 @@ func writeLaunchPrompt(t *testing.T, spec runtime.SpawnSpec, host Host) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	promptFile, err := runtime.WriteSystemPrompt(host.StateDir, string(spec.Claim), prompt)
+	promptFile, err := runtime.WriteSystemPrompt(host.StateDir, string(spec.Claim), prompt, paneuser.Modes{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -59,30 +64,95 @@ func TestALaunchNamesTheModelOfItsRole(t *testing.T) {
 	}
 }
 
-// The pane's shell command: PATH exported before anything runs (tmux replaces a pane's PATH from
-// the spawning client after copying the -e pairs — LEGION-91, runtime-tmux.ts:609-625), then the
-// workspace, then the shim around the inner command (runtime-tmux.ts:599; the shim now dials the
-// daemon's stream listener with the pane's boot token rather than serving a socket). With provider
+// The pane's shell command: the window's ownership marker run by the absolute tmux the daemon
+// resolved, PATH exported before anything runs (tmux replaces a pane's PATH from the spawning
+// client after copying the -e pairs — LEGION-91, runtime-tmux.ts:609-625), and then the shim,
+// which the shell execs, told the same PATH and the workspace it runs the agent in. With provider
 // keys, the shim is pointed at the daemon-held directory whose files it exports into OMP's
-// environment alone; without, the flag is absent.
+// environment alone; without, the flag is absent, as `--path` is for a pane with no PATH at all.
+// Where the deployment gives its panes a Unix user of their own, the shell execs the operator's
+// sudo on that user first, and the marker still runs as the daemon; the whole of that command is
+// read by TestAPaneRunsAsTheUserRuntimeTmuxNames.
+//
+// The last rows are the launch's own composition of that PATH: `runtime.tmux.pane_env`'s where
+// the operator names one there and the daemon's own otherwise, with the directories a spec
+// names in front of it (launchPath). Whichever it is, it rides no -e pair.
 func TestShimShellCommand(t *testing.T) {
-	got := shimShellCommand(
-		"legion-omp",
-		"/state dir/bin:/usr/bin",
-		"/state/workspaces/LEGION-42",
-		"/opt/legion/legion",
-		"unix:///state/worker-stream.sock",
-		"/state/secrets/legion-omp-LEGION-42-architect",
-		"/state dir/secrets/provider-env",
-		"omp --mode rpc",
-	)
-	want := "tmux set-option -w -t \"$TMUX_PANE\" @legion_owner legion-omp && export PATH='/state dir/bin:/usr/bin' && cd /state/workspaces/LEGION-42 && /opt/legion/legion worker-shim" +
+	got := shimShellCommand(shimCommand{
+		tmux:           "/usr/bin/tmux",
+		socket:         "legion-omp",
+		path:           "/state dir/bin:/usr/bin",
+		workspace:      "/state/workspaces/LEGION-42",
+		legion:         "/opt/legion/legion",
+		streamAddress:  "unix:///state/worker-stream.sock",
+		bootTokenFile:  "/state/secrets/legion-omp-LEGION-42-architect",
+		providerEnvDir: "/state dir/secrets/provider-env",
+		inner:          "omp --mode rpc",
+	})
+	want := "/usr/bin/tmux set-option -w -t \"$TMUX_PANE\" @legion_owner legion-omp && export PATH='/state dir/bin:/usr/bin' && exec /opt/legion/legion worker-shim" +
+		" --path '/state dir/bin:/usr/bin' --dir /state/workspaces/LEGION-42" +
 		" --connect unix:///state/worker-stream.sock --boot-token-file /state/secrets/legion-omp-LEGION-42-architect" +
 		" --provider-env-dir '/state dir/secrets/provider-env' -- omp --mode rpc"
 	if got != want {
 		t.Errorf("got\n%s\nwant\n%s", got, want)
 	}
-	if got := shimShellCommand("legion-omp", "", "/w", "/l", "unix:///s", "/t", "", "omp"); got != "tmux set-option -w -t \"$TMUX_PANE\" @legion_owner legion-omp && cd /w && /l worker-shim --connect unix:///s --boot-token-file /t -- omp" {
+	bare := shimCommand{tmux: "/usr/bin/tmux", socket: "legion-omp", workspace: "/w", legion: "/l", streamAddress: "unix:///s", bootTokenFile: "/t", inner: "omp"}
+	if got := shimShellCommand(bare); got != "/usr/bin/tmux set-option -w -t \"$TMUX_PANE\" @legion_owner legion-omp && exec /l worker-shim --dir /w --connect unix:///s --boot-token-file /t -- omp" {
 		t.Errorf("no PATH, no provider keys: got %q", got)
+	}
+	for _, tc := range []struct {
+		name     string
+		paneEnv  func(launcher string) map[string]string
+		specDirs []string
+		path     func(f *fakeServerRuntime, launcher string) string
+	}{
+		{
+			name: "pane_env's PATH",
+			paneEnv: func(launcher string) map[string]string {
+				return map[string]string{"PATH": launcher + ":/opt/toolchain/bin:/usr/bin"}
+			},
+			path: func(_ *fakeServerRuntime, launcher string) string { return launcher + ":/opt/toolchain/bin:/usr/bin" },
+		},
+		{
+			name: "the daemon's own",
+			path: func(f *fakeServerRuntime, launcher string) string { return launcher + ":" + f.paneEnv["PATH"] },
+		},
+		{
+			name: "the spec's own directories, behind the launcher directory and in front of pane_env's",
+			paneEnv: func(launcher string) map[string]string {
+				return map[string]string{"PATH": launcher + ":/opt/toolchain/bin:/usr/bin"}
+			},
+			specDirs: []string{"/spec/bin", "/usr/bin"},
+			path: func(_ *fakeServerRuntime, launcher string) string {
+				return launcher + ":/spec/bin:/usr/bin:/opt/toolchain/bin:/usr/bin"
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			stateDir := t.TempDir()
+			launcher := workerbin.LauncherDir(stateDir)
+			f := newFakeServerRuntimeWith(t, staticCredential, nil, func(o *Options) {
+				o.StateDir = stateDir
+				if tc.paneEnv != nil {
+					o.PaneEnv = tc.paneEnv(launcher)
+				}
+			})
+			spec := f.spec(t, claim.RoleTester)
+			spec.PathDirs = tc.specDirs
+			if _, err := f.Spawn(context.Background(), spec); err != nil {
+				t.Fatalf("Spawn: %v", err)
+			}
+			command, path := f.paneCommand(t), tc.path(f, launcher)
+			for _, want := range []string{"export PATH=" + shellprefix.Word(path) + " && ", " --path " + shellprefix.Word(path) + " "} {
+				if !strings.Contains(command, want) {
+					t.Errorf("the pane's command = %q, want %q in it", command, want)
+				}
+			}
+			for _, pair := range f.pairs(t) {
+				if strings.HasPrefix(pair, "PATH=") {
+					t.Errorf("PATH rode a -e pair: %q", pair)
+				}
+			}
+		})
 	}
 }

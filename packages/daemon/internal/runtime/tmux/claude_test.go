@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/claudelaunch"
+	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/testfifo"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -78,7 +79,7 @@ func TestNewSessionIDIsAVersion4UUID(t *testing.T) {
 // The MCP configuration names the one server, on bun, with its plugin data in the claim's directory.
 func TestWriteClaudeMCPConfig(t *testing.T) {
 	dir := t.TempDir()
-	path, err := writeClaudeMCPConfig(dir, testClaude)
+	path, err := writeClaudeMCPConfig(dir, testClaude, paneuser.Modes{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -156,7 +157,7 @@ func TestWriteClaudeMCPConfigReplacesAFifoOrALinkAtItsPath(t *testing.T) {
 			}
 			answered := make(chan answer, 1)
 			go func() {
-				path, err := writeClaudeMCPConfig(dir, testClaude)
+				path, err := writeClaudeMCPConfig(dir, testClaude, paneuser.Modes{})
 				answered <- answer{path, err}
 			}()
 			got := testwait.Receive(t, "writeClaudeMCPConfig over "+path, answered)
@@ -180,6 +181,84 @@ func TestWriteClaudeMCPConfigReplacesAFifoOrALinkAtItsPath(t *testing.T) {
 			if body, err := os.ReadFile(path); err != nil || string(body) != string(want) {
 				t.Fatalf("%s holds %q (%v) after writeClaudeMCPConfig, want %q", path, body, err, want)
 			}
+		})
+	}
+}
+
+// daemonsOwnConfig stands in for what a file of the daemon's own holds, which a write that
+// followed a pane user's symlink would overwrite: the database URL its legion.yaml carries.
+const daemonsOwnConfig = "postgres_dsn: postgres://db.internal.example/legion?sslmode=verify-full\n"
+
+// Under a pane user the MCP configuration is written through no symlink the pane could have put
+// in its path. `<state_dir>/claude` and the claim's own directory under it are 02770 of the pane
+// user's group with no sticky bit, so a pane may rename away `mcp.json`, or the claim directory
+// itself, and put a symlink of its own in its place; every launch writes that configuration
+// again, and a write that resolved the path through the link would make the daemon's own file
+// wherever the pane pointed — a file in the daemon's home, the directory its legion.yaml stands
+// in — as the daemon's user. The launch may refuse, but nothing is written where the symlink
+// leads. Without a pane user the write is what it always was, and the row above holds it to
+// that.
+func TestWriteClaudeMCPConfigUnderAPaneUserWritesNowhereASymlinkLeadsTo(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		// plant puts the pane user's symlink in the `claude` directory and answers the claim's
+		// directory as the launch names it, with the check, made once the launch answered, of
+		// what the symlink leads to in the daemon's own directory.
+		plant func(t *testing.T, claude, daemons string) (configDir string, kept func(t *testing.T))
+	}{
+		{"a symlink at the configuration's own name", func(t *testing.T, claude, daemons string) (string, func(t *testing.T)) {
+			configDir := filepath.Join(claude, "legion-acme-7-implementer")
+			if err := os.Mkdir(configDir, 0o770); err != nil {
+				t.Fatal(err)
+			}
+			led := filepath.Join(daemons, "legion.yaml")
+			if err := os.Symlink(led, filepath.Join(configDir, "mcp.json")); err != nil {
+				t.Fatal(err)
+			}
+			return configDir, func(t *testing.T) {
+				t.Helper()
+				if body, err := os.ReadFile(led); err != nil || string(body) != daemonsOwnConfig {
+					t.Errorf("%s, where the pane user's symlink leads, is %q (%v) after the launch, want it as the daemon left it", led, body, err)
+				}
+			}
+		}},
+		{"a symlink at the claim's directory", func(t *testing.T, claude, daemons string) (string, func(t *testing.T)) {
+			configDir := filepath.Join(claude, "legion-acme-7-implementer")
+			if err := os.Symlink(daemons, configDir); err != nil {
+				t.Fatal(err)
+			}
+			return configDir, func(t *testing.T) {
+				t.Helper()
+				led := filepath.Join(daemons, "mcp.json")
+				if body, err := os.ReadFile(led); err == nil {
+					t.Errorf("%s, where the pane user's symlink leads, holds %q after the launch: the daemon wrote its own file in a directory of its own", led, body)
+				}
+			}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			modes := paneuser.ModesFor(thisAccount(t))
+			root := t.TempDir()
+			claude := filepath.Join(root, "claude")
+			if err := os.Mkdir(claude, 0o770); err != nil {
+				t.Fatal(err)
+			}
+			// The directory the daemon's legion.yaml stands in: the daemon's alone.
+			daemons := filepath.Join(root, "daemons-own")
+			if err := os.Mkdir(daemons, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(daemons, "legion.yaml"), []byte(daemonsOwnConfig), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			configDir, kept := tc.plant(t, claude, daemons)
+
+			_, err := writeClaudeMCPConfig(configDir, testClaude, modes)
+
+			if err == nil || !strings.Contains(err.Error(), "is a symlink") {
+				t.Errorf("writeClaudeMCPConfig into %s, which a pane user's symlink leads out of, = %v, want it refused as a symlink", configDir, err)
+			}
+			kept(t)
 		})
 	}
 }

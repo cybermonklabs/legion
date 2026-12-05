@@ -253,14 +253,14 @@ func bootStoppedWhen(t *testing.T, cfg config.Config, tokens appauth.Source, cal
 	}
 	done := make(chan error, 1)
 	go func() {
-		done <- run(ctx, cfg, log, overrides{
+		done <- run(ctx, cfg, log, bootEnviron(cfg, overrides{
 			listen:         heldListen,
 			runtime:        fakeRuntime(fake.NewRuntime(), &built{}).runtime,
 			clock:          stillClock{},
 			workflowTokens: tokens,
 			githubAPI:      repositoriesGitHub(t),
 			appCalls:       calls,
-		})
+		}))
 	}()
 	var ended error
 	returned := false

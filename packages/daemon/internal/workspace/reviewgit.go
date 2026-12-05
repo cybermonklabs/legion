@@ -1,16 +1,13 @@
 package workspace
 
 import (
-	"crypto/rand"
 	"fmt"
-	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
 
-	"github.com/sjawhar/envoy/programfile"
-
+	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 )
 
@@ -176,6 +173,10 @@ func ReviewGitEnv(pairs [][2]string) []string {
 // state directory.
 func ReviewGitDir(stateDir string) string { return filepath.Join(stateDir, "review-git") }
 
+// ReviewGitBin is the directory under dir, a reviewer's git directory (ReviewGitDir), that the
+// shim InstallReviewGit writes stands in.
+func ReviewGitBin(dir string) string { return filepath.Join(dir, "bin") }
+
 // ReviewGit is a tmux reviewer's git: Bin, the directory whose git is the shim InstallReviewGit
 // wrote.
 type ReviewGit struct {
@@ -185,35 +186,42 @@ type ReviewGit struct {
 // InstallReviewGit writes the reviewer's git shim at dir/bin/git and answers it. Every reviewer
 // launch of the daemon runs it, so a shim a reviewer edited is gone at the next launch. The shim
 // is written to a new temporary name and renamed over the old one, so a launch beside a running
-// reviewer never leaves that reviewer half a script, and it is written under the fork lock
-// (programfile.Write), so no child the daemon starts meanwhile holds it open when a pane runs it.
-func InstallReviewGit(dir string) (ReviewGit, error) {
-	git := ReviewGit{Bin: filepath.Join(dir, "bin")}
-	if err := os.MkdirAll(git.Bin, 0o700); err != nil {
-		return ReviewGit{}, fmt.Errorf("make the reviewer's git directory: %w", err)
+// reviewer never leaves that reviewer half a script, and it is a program, written under the fork
+// lock, so no child the daemon starts meanwhile holds it open when a pane runs it
+// (paneuser.Modes.WriteFile).
+//
+// Under a pane user a reviewer pane runs as a user of its own, so modes gives dir, the directory
+// the shim stands in and the shim themselves that user's group and the modes a pane reads and
+// runs by (paneuser.Modes) — 02750 and the 0750 of a program a pane runs — and a reviewer whose
+// group could not enter the directory would find no shim on its PATH and run the real git,
+// without the rule this one holds it to. The boot makes both directories too
+// (paneuser.PrepareStateDir); they are made again here for the launch that runs before a boot
+// made them, and a directory an earlier run left is given those modes as well
+// (paneuser.Modes.MakeDirForPaneUser). For a deployment that names no pane user the shim is the
+// 0700 it has always been, and the two directories are made by os.MkdirAll alone, as they always
+// were, so one that stands keeps its mode and its owner.
+func InstallReviewGit(dir string, modes paneuser.Modes) (ReviewGit, error) {
+	git := ReviewGit{Bin: ReviewGitBin(dir)}
+	for _, made := range []string{dir, git.Bin} {
+		if err := modes.MakeDirForPaneUser(made, modes.Dir()); err != nil {
+			return ReviewGit{}, fmt.Errorf("make the reviewer's git directory: %w", err)
+		}
 	}
-	staged := filepath.Join(git.Bin, ".git-"+rand.Text())
-	defer func() { _ = os.Remove(staged) }()
-	err := programfile.Write(staged, os.O_EXCL, 0o700, strings.NewReader(reviewGitScript(git.Bin)))
-	if err == nil {
-		err = os.Rename(staged, filepath.Join(git.Bin, "git"))
-	}
-	if err != nil {
+	if err := modes.WriteFile(filepath.Join(git.Bin, "git"), modes.Program(), reviewGitScript(git.Bin)); err != nil {
 		return ReviewGit{}, fmt.Errorf("write the reviewer's git: %w", err)
 	}
 	return git, nil
 }
 
-// Env is a tmux reviewer's environment for its git: PATH, which is path with the shim's directory
-// first, exactly once, and ReviewGitEnv of base and then ReviewGitConfig.
-func (g ReviewGit) Env(path string, base [][2]string) map[string]string {
-	kept := slices.DeleteFunc(filepath.SplitList(path), func(dir string) bool { return dir == g.Bin })
-	env := map[string]string{"PATH": strings.Join(append([]string{g.Bin}, kept...), string(filepath.ListSeparator))}
+// Env is a tmux reviewer's environment for its git: the directories to prepend to PATH (the shim's
+// directory alone) and ReviewGitEnv of base and then ReviewGitConfig.
+func (g ReviewGit) Env(base [][2]string) (pathDirs []string, env map[string]string) {
+	env = map[string]string{}
 	for _, entry := range ReviewGitEnv(slices.Concat(base, ReviewGitConfig())) {
 		name, value, _ := strings.Cut(entry, "=")
 		env[name] = value
 	}
-	return env
+	return []string{g.Bin}, env
 }
 
 // reviewGitScript is the shim: it runs the first git on PATH after bin, the directory it is in,

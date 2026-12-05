@@ -95,12 +95,13 @@
 # teardown stops each of them (stop_rig_services). A host with neither docker nor legion-testpg is
 # refused. Where claude is not on PATH, the run installs the Claude Code /opt/legion/claude-code
 # pins, with `npm ci` from that directory's lockfile into its own work directory, as an issue pod's
-# own Claude launch installs it, and runs that binary (resolve_claude_code). Where mise pins no gh,
-# jj, tmux or bun, as in such a pod, the daemon's PATH starts with the first of each on PATH that
-# is the program itself, past the pod's wrapper scripts (lib/rig.sh, real_bin_path). With
-# LEGION_OMP_PATH set, as a pod sets it to its own Oh My Pi, every Oh My Pi pane and both plugin
-# installs (lib/install-plugin-profile.sh --omp-path) run that binary, and the run installs no build
-# of .omp-pin (resolve_omp).
+# own Claude launch installs it, and runs that binary (resolve_claude_code). The daemon's PATH
+# starts with its launcher directory (lib/rig.sh, legion_path), and the real gh, jj, tmux and bun
+# stand right behind it (real_bin_path): each the one mise names, or, where mise pins no version of
+# it, as in such a pod, the first on PATH that is the program itself, past the pod's wrapper
+# scripts. With LEGION_OMP_PATH set, as a pod sets it to its own Oh My Pi, every Oh My Pi pane and
+# both plugin installs (lib/install-plugin-profile.sh --omp-path) run that binary, and the run
+# installs no build of .omp-pin (resolve_omp).
 # Run inside a Legion role's process, as in an issue pod (LEGION_ROLE is set), the script first drops
 # that role's own environment, which every process the run starts would inherit: its Oh My Pi
 # session and profile, among them the deployment's live session store and the role's own agent
@@ -598,13 +599,17 @@ start_dispatch() {
 
 # The one setting under test is worker_backends; the design gate is off, so the architect's gate
 # registration starts planning with no human approval. One runtime.tmux.pane_env block holds every
-# plain variable the run adds to its panes. A named LEGION_E2E_MODEL_BASE_URL is every pane's
-# ANTHROPIC_BASE_URL, which the Claude Code pane calls; an Oh My Pi pane calls its profile's own
-# anthropic baseUrl, which outranks the variable. On the proxy route GIT_SSL_CAINFO names
-# airlock_bundle, the copy of the airlock run's certificate bundle start_daemon makes, so each
-# pane's git trusts the proxy: the daemon hands a pane no GIT_SSL_CAINFO of its own environment
-# (the tmux runtime's paneEnvAllowList), and the bundle holds CA certificates alone. jq quotes
-# each value as a JSON string, which YAML reads as a double-quoted scalar.
+# plain variable the run adds to its panes. Every pane is told the run's mark (LEGION_E2E_RUN,
+# which the sweep reads the run's processes by, run_marks, lib/process-tree.sh, and which a pane
+# inherits from no LEGION_* name of the daemon's) and the four XDG base directories under the
+# state directory, where an agent's configuration, cache, data and state belong to the run rather
+# than to the operator whose environment a pane inherits. A named LEGION_E2E_MODEL_BASE_URL is
+# every pane's ANTHROPIC_BASE_URL, which the Claude Code pane calls; an Oh My Pi pane calls its
+# profile's own anthropic baseUrl, which outranks the variable. On the proxy route GIT_SSL_CAINFO
+# names airlock_bundle, the copy of the airlock run's certificate bundle start_daemon makes, so
+# each pane's git trusts the proxy at a path that outlives the airlock run's own, and the bundle
+# holds CA certificates alone. jq quotes each value as a JSON string, which YAML reads as a
+# double-quoted scalar.
 write_legion_config() {
   cat >"$work/legion.yaml" <<EOF
 project: $project
@@ -634,13 +639,17 @@ worker_backends:
   implementer: claude
 $(<"$work/github-apps.yaml")
 EOF
-  local -a pane_env=()
+  local -a pane_env=("LEGION_E2E_RUN: $(jq -n --arg value "$work" '$value')")
+  pane_env+=("XDG_CONFIG_HOME: $(jq -n --arg value "$state/home/.config" '$value')")
+  pane_env+=("XDG_CACHE_HOME: $(jq -n --arg value "$state/home/.cache" '$value')")
+  pane_env+=("XDG_DATA_HOME: $(jq -n --arg value "$state/home/.local/share" '$value')")
+  pane_env+=("XDG_STATE_HOME: $(jq -n --arg value "$state/home/.local/state" '$value')")
   [ -z "$model_base_url" ] || pane_env+=("ANTHROPIC_BASE_URL: $(jq -n --arg value "$model_base_url" '$value')")
   [ "$github_route" != proxy ] || pane_env+=("GIT_SSL_CAINFO: $(jq -n --arg value "$airlock_bundle" '$value')")
-  if [ "${#pane_env[@]}" -gt 0 ]; then
+  {
     printf 'runtime:\n  tmux:\n    pane_env:\n'
     printf '      %s\n' "${pane_env[@]}"
-  fi >>"$work/legion.yaml"
+  } >>"$work/legion.yaml"
 }
 
 # start_daemon runs the Go daemon with the run's Claude Code launch pinned: the claude and bun it
@@ -673,12 +682,12 @@ start_daemon() {
 cp -- "$GIT_SSL_CAINFO" "$1" && shift && exec "$@"' sh "$airlock_bundle" "${daemon[@]}")
   fi
   # HOME, OMP_PROFILE, PATH and the Claude Code launch are the daemon's alone, set by its env, not
-  # the held-port helper's that runs it. PATH is rig_path behind the real binaries, so it holds no
-  # proof-human gh (route_proof_human_gh).
+  # the held-port helper's that runs it. PATH is the launcher directory, then the real binaries,
+  # then rig_path, so it holds no proof-human gh (route_proof_human_gh).
   start_kept daemon daemon_keeper LEGION_LISTEN_FD -- \
     env -u NATS_NKEY_SEED -u NATS_NKEY_SEED_FILE -u NATS_DAEMON_NKEY_SEED -u NATS_DAEMON_NKEY_SEED_FILE \
     -u GH_PUBLIC_REPO_PAT "${app_key_unsets[@]}" -u ANTHROPIC_API_KEY \
-    HOME="$omp_home" OMP_PROFILE="$profile" PATH="$realbin:$rig_path" \
+    HOME="$omp_home" OMP_PROFILE="$profile" PATH="$(legion_path "$state" "$realbin:$rig_path")" \
     LEGION_CLAUDE_PATH="$claude_bin" LEGION_BUN_PATH="$realbin/bun" LEGION_CLAUDE_PLUGIN_DIR="$work/claude-envoy" \
     "${daemon[@]}"
   await_start daemon "$daemon_pid" 180 "the Go daemon to answer /healthz" \
@@ -1193,10 +1202,12 @@ read_app_logins
 # global config from the box's own gh, jj, tmux and bun shims: a pane's jj shim hands the call back
 # to itself (exit 127), and the pane's MCP server finds no bun. So the real binaries mise resolves
 # here, or where it pins none, as in a Legion issue pod, the first of each on PATH that is the
-# program itself, past the pod's wrapper scripts, come first on the daemon's PATH, which every pane
-# inherits (lib/rig.sh, real_bin_path), and LEGION_BUN_PATH names the real bun. The real tmux is
-# among them because the tmux runtime runs tmux with the pane allow-list alone, where a shimmed
-# tmux finds the operator's mise config untrusted.
+# program itself, past the pod's wrapper scripts, come first on the daemon's PATH behind its
+# launcher directory, which must lead it (legion_path, lib/rig.sh), and which every pane inherits
+# with the rest of the daemon's own environment; LEGION_BUN_PATH names the real bun. The real tmux
+# is among them because the daemon runs the first tmux on its own PATH past the launcher
+# directory under the pane environment, where a shimmed tmux finds the operator's mise config
+# untrusted.
 realbin=$(real_bin_path "$work/realbin" gh jj tmux bun)
 route_proof_human_gh
 require_proof_human

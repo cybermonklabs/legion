@@ -83,8 +83,11 @@ func TestAHostReviewerWorksInACloneOfItsOwnWithItsOwnGit(t *testing.T) {
 		t.Errorf("the reviewer's spec names head %q after reading the heads of %q, want %s read once for S1-2", spec.ReviewHead, headsRead, head)
 	}
 	bin := filepath.Join(workspace.ReviewGitDir(state), "bin")
-	if first := strings.Split(spec.Env["PATH"], ":")[0]; first != bin {
-		t.Errorf("the reviewer's PATH starts %q, want the shim's directory %s", first, bin)
+	if !slices.Equal(spec.PathDirs, []string{bin}) {
+		t.Errorf("the reviewer's PathDirs = %q, want [%s]", spec.PathDirs, bin)
+	}
+	if _, set := spec.Env["PATH"]; set {
+		t.Errorf("the reviewer's Env sets PATH = %q, want PathDirs alone", spec.Env["PATH"])
 	}
 	if info, err := os.Stat(filepath.Join(bin, "git")); err != nil || info.Mode().Perm()&0o100 == 0 {
 		t.Errorf("the reviewer's git shim at %s is no executable file: %v", filepath.Join(bin, "git"), err)
@@ -113,6 +116,9 @@ func TestAHostReviewerWorksInACloneOfItsOwnWithItsOwnGit(t *testing.T) {
 	}
 	if spec.ReviewHead != "" || len(headsRead) != 0 {
 		t.Errorf("the implementer's spec names head %q after reading the heads of %q, want none read", spec.ReviewHead, headsRead)
+	}
+	if len(spec.PathDirs) != 0 {
+		t.Errorf("the implementer is told PathDirs %q, which is the reviewer's alone", spec.PathDirs)
 	}
 	for name := range spec.Env {
 		if name == "PATH" || strings.HasPrefix(name, "GIT_CONFIG_") {
@@ -144,6 +150,9 @@ func TestAHostReviewerWorksInACloneOfItsOwnWithItsOwnGit(t *testing.T) {
 	}
 	if spec.ReviewHead != head {
 		t.Errorf("a pod reviewer's spec names head %q, want %s, which its role-init checks its own clone out at", spec.ReviewHead, head)
+	}
+	if len(spec.PathDirs) != 0 {
+		t.Errorf("a pod reviewer's spec carries PathDirs %q, which the Sandbox runtime sets itself", spec.PathDirs)
 	}
 	for name := range spec.Env {
 		if name == "PATH" || strings.HasPrefix(name, "GIT_CONFIG_") {

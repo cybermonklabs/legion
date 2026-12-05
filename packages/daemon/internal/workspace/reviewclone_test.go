@@ -614,12 +614,12 @@ printf '%s\n' "$request" | grep -qx 'host=github.com' || exit 0
 printf '%s\n' "$request" | grep -qx 'path=acme/widgets' || exit 0
 printf 'username=x-access-token\npassword=%s\n' '`+token+`'
 `)
-	env := slices.Concat(f.setup.Env, github.env, []string{"PATH=" + bin + ":" + filepath.Dir(f.git) + ":/usr/bin:/bin"})
+	env := slices.Concat(f.setup.Env, github.Env(), []string{"PATH=" + bin + ":" + filepath.Dir(f.git) + ":/usr/bin:/bin"})
 	run := NewRunnerIn(procgroup.NoReaper, env, testTimeout, map[string]string{"git": f.git, "jj": f.jj})
 
 	// The branch moves at GitHub, and the shared clone does not fetch it.
 	second := f.commit(t, "base\nfirst\nsecond\n")
-	f.setup.Run(f.origin, f.git, "push", "--quiet", github.remote, "HEAD:refs/heads/"+Bookmark("ACME-4"))
+	f.setup.Run(f.origin, f.git, "push", "--quiet", github.Remote, "HEAD:refs/heads/"+Bookmark("ACME-4"))
 	if _, err := f.setup.Try(f.request.Clone, f.git, "cat-file", "-e", second+"^{commit}"); err == nil {
 		t.Fatalf("the shared clone holds %s, so this test would fetch nothing from GitHub", second)
 	}
@@ -631,7 +631,7 @@ printf 'username=x-access-token\npassword=%s\n' '`+token+`'
 	if at := f.setup.Run(f.request.Dir, f.git, "rev-parse", "HEAD"); at != second {
 		t.Fatalf("the review clone stands on %s, want the head given %s", at, second)
 	}
-	github.tokensPresented(t, token)
+	github.TokensPresented(t, token)
 }
 
 // The request a pod reviewer's role-init makes fetches a head the shared clone lacks from GitHub

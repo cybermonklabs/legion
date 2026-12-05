@@ -43,14 +43,14 @@ func TestAReviewCloneIsMadeUnderItsIssuesTurnWithTheStoreLockFree(t *testing.T) 
 	r = &outbox{
 		stateDir: stateDir, tokens: outboxTokens{}, log: quietLogger(),
 		supervisor: &supervisor{deps: supervise.Deps{Runtime: rt, RefreshGate: supervise.NewRefreshGate(0)}},
-		provisionReview: func(_ context.Context, request workspace.ReviewRequest) error {
+		acts: outboxActs{provisionReview: func(_ context.Context, request workspace.ReviewRequest) error {
 			made = append(made, request)
 			turn, release := r.provisions.issues.take(located.Dir)
 			turnTaken = lockBeside(turn, release)
 			if !stillHeld(turnTaken) {
 				t.Error("the review clone was made outside its issue's turn")
 			}
-			shared, releaseStore := r.provisions.stores.take(located.Clone)
+			shared, releaseStore := r.provisions.stores.take(located.Clone, r.acts.CloneLockAcross)
 			if request.StoreLock != sync.Locker(shared) {
 				releaseStore()
 				t.Errorf("the review clone was handed store lock %p, want its repository's %p", request.StoreLock, shared)
@@ -61,7 +61,7 @@ func TestAReviewCloneIsMadeUnderItsIssuesTurnWithTheStoreLockFree(t *testing.T) 
 				t.Error("the review clone was handed no checkout places")
 			}
 			return refuse
-		},
+		}},
 	}
 	const head = "0123456789abcdef0123456789abcdef01234567"
 	if err := r.ensureReviewClone(context.Background(), "S1-2", repo, "release/v7.1", head); err != nil {
@@ -113,7 +113,11 @@ func TestAWorkspaceRemovalRemovesTheReviewCloneWithIt(t *testing.T) {
 		dispatchProject: "LEGION",
 		pool:            pool, records: records, supervisor: sup, project: "legion", log: quietLogger(),
 		stateDir: t.TempDir(),
-		remove:   func(context.Context, workspace.Workspace, sync.Locker) error { removals++; return nil },
+		// The review clone is removed as a daemon with no pane user removes it, in this process.
+		acts: outboxActs{
+			remove:       func(context.Context, workspace.Workspace, sync.Locker) error { removals++; return nil },
+			removeReview: ownActs{}.RemoveReview,
+		},
 	}
 	review, err := workspace.ReviewLocation(runner.stateDir, ghrepo.MustParse(issue.Repo), issue.Key)
 	if err != nil {

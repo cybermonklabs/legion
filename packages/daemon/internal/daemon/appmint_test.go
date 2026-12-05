@@ -178,14 +178,14 @@ func bootsOrExitsOn(t *testing.T, cfg config.Config, tokens appauth.Source, gith
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() {
-		done <- run(ctx, cfg, log, overrides{
+		done <- run(ctx, cfg, log, bootEnviron(cfg, overrides{
 			listen:         heldListen,
 			runtime:        fakeRuntime(fake.NewRuntime(), &built{}).runtime,
 			clock:          stillClock{},
 			workflowTokens: tokens,
 			githubAPI:      githubAPI,
 			appCalls:       calls,
-		})
+		}))
 	}()
 	stopped := false
 	t.Cleanup(func() {

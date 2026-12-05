@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/experiment"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/notify"
+	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/prompts"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -40,7 +41,12 @@ var _ supervise.Specs = specs{}
 // from them, and under any other the daemon makes sure the workspace is on its own host first.
 type specs struct {
 	stateDir string
-	project  string
+	// paneModes is the mode and the group every file and directory a pane reads is written with
+	// (plan.paneModes), which a reviewer's launch writes its git shim at (reviewerGit). The zero
+	// Modes, which a test's specs literal leaves it, is a deployment with no pane user and the
+	// modes Legion has always written.
+	paneModes paneuser.Modes
+	project   string
 	// instructions is the path of the daemon's copy of the deployment's instructions, "" when the
 	// configuration names none, and copies every copy of an instructions file and of a role's
 	// prompt file, which SpawnSpec reads again before it builds a launch
@@ -293,13 +299,14 @@ func (s specs) workerSpawnSpec(ctx context.Context, c supervise.Claim) (runtime.
 	// linger removed it — and a pane cannot start without one. Provisioning checks out the issue's
 	// branch legion/<KEY> when GitHub has it, so whatever the claim pushed is there. A reviewer
 	// works in a clone of its own, made from that workspace's shared clone (reviewerGit).
+	var reviewerPathDirs []string
 	var reviewerEnv map[string]string
 	if s.hostWorkspaces && s.ensureWorkspace != nil && !spec.Repository.IsZero() {
 		if err := s.ensureWorkspace(ctx, c.Issue, spec.Repository, spec.DefaultBranch); err != nil {
 			return runtime.SpawnSpec{}, fmt.Errorf("the workspace of %s: %w", c.Token, err)
 		}
 		if c.Role == claim.RoleReviewer {
-			if reviewerEnv, err = s.reviewerGit(ctx, c, spec.Repository, spec.DefaultBranch, spec.ReviewHead); err != nil {
+			if reviewerPathDirs, reviewerEnv, err = s.reviewerGit(ctx, c, spec.Repository, spec.DefaultBranch, spec.ReviewHead); err != nil {
 				return runtime.SpawnSpec{}, err
 			}
 		}
@@ -362,34 +369,36 @@ func (s specs) workerSpawnSpec(ctx context.Context, c supervise.Claim) (runtime.
 	// After the git identity, which replaces spec.Env rather than merging into it: the reviewer's
 	// git is merged into whatever map the launch holds by then. The stall limits are merged after
 	// the fork, onto every launch (SpawnSpec).
+	spec.PathDirs = reviewerPathDirs
 	maps.Copy(spec.Env, reviewerEnv)
 	return spec, nil
 }
 
 // reviewerGit is a tmux reviewer's own clone and git (workspace/reviewgit.go): its clone of the
 // issue's repository, made or brought to the head the launch gives it (ensureReviewClone), at the
-// directory the tmux runtime starts its pane in (workspace.ReviewLocation), and the environment
-// its git runs under. That is the shim InstallReviewGit writes at each reviewer launch, first on a
-// PATH that is otherwise the daemon's own — the PATH every pane inherits, which the runtime then
-// puts its launcher directory in front of, so the launcher's git wrapper hands each command on to
-// the shim — no global or system configuration, and the GIT_CONFIG pairs every pod's role carries
-// (sandbox.GitConfigPairs), then the fsmonitor off and the hooks at /dev/null
-// (workspace.ReviewGitConfig), which git reads last and so takes. The pod's pairs are there for
-// `legion gh`, which hands the git gh runs only a caller's pairs that are one of those
+// directory the tmux runtime starts its pane in (workspace.ReviewLocation), and the directories and
+// environment its git runs under. The directories hold the shim InstallReviewGit writes at each
+// reviewer launch, which the tmux runtime places behind the launcher directory and in front of the
+// pane's own PATH (tmux's launchPath), so the launcher directory's git wrapper hands each command
+// on to the shim. The environment sets no global or system configuration, and the GIT_CONFIG pairs
+// every pod's role carries (sandbox.GitConfigPairs), then the fsmonitor off and the hooks at
+// /dev/null (workspace.ReviewGitConfig), which git reads last and so takes. The pod's pairs are
+// there for `legion gh`, which hands the git gh runs only a caller's pairs that are one of those
 // (cmd/legion's ghChildGitConfig): they hold that git's fsmonitor off and its hooks at /dev/null
 // too. A pod's reviewer is told its own by the Sandbox runtime (mainEnvironment), which refuses
 // these names in a spec.
-func (s specs) reviewerGit(ctx context.Context, c supervise.Claim, repo ghrepo.Repository, defaultBranch, head string) (map[string]string, error) {
+func (s specs) reviewerGit(ctx context.Context, c supervise.Claim, repo ghrepo.Repository, defaultBranch, head string) ([]string, map[string]string, error) {
 	if s.ensureReviewClone != nil {
 		if err := s.ensureReviewClone(ctx, c.Issue, repo, defaultBranch, head); err != nil {
-			return nil, fmt.Errorf("the review clone of %s: %w", c.Token, err)
+			return nil, nil, fmt.Errorf("the review clone of %s: %w", c.Token, err)
 		}
 	}
-	git, err := workspace.InstallReviewGit(workspace.ReviewGitDir(s.stateDir))
+	git, err := workspace.InstallReviewGit(workspace.ReviewGitDir(s.stateDir), s.paneModes)
 	if err != nil {
-		return nil, fmt.Errorf("the reviewer's git of %s: %w", c.Token, err)
+		return nil, nil, fmt.Errorf("the reviewer's git of %s: %w", c.Token, err)
 	}
-	return git.Env(os.Getenv("PATH"), sandbox.GitConfigPairs()), nil
+	pathDirs, env := git.Env(sandbox.GitConfigPairs())
+	return pathDirs, env, nil
 }
 
 // reviewHead is specs.reviewHead: the head of issue's pull request as the store records it now

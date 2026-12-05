@@ -41,6 +41,7 @@ import (
 
 	"gopkg.in/yaml.v3"
 
+	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/rolefile"
 	"github.com/sjawhar/legion/daemon/internal/yamlerr"
 )
@@ -158,27 +159,29 @@ func Render(token, app string, expiresAt time.Time) Rendered {
 	return Rendered{Hosts: Hosts(token), Config: Config, App: app, ExpiresAt: expiresAt}
 }
 
-// Write brings dir, one directory of a gh bundle, to rendered: the directory made 0700 if it is
-// gone, and config.yml and hosts.yml each replaced (replaceFile) only where its content differs, so
-// the gh reading them never sees a half-written file. It reports whether hosts.yml changed.
-// WriteBundle calls it for each directory of a bundle.
+// Write brings dir, one directory of a gh bundle, to rendered: the directory made and brought to
+// the mode a pane reads it by, and config.yml and hosts.yml each replaced (replaceFile) only
+// where its content differs, so the gh reading them never sees a half-written file. It reports
+// whether hosts.yml changed. WriteBundle calls it for each directory of a bundle. Under a pane
+// user modes gives the directory and each file it writes that user's group and the modes a pane
+// reads by (paneuser.Modes), 02750 and 0640, so the pane's gh reads them, and the directory holds
+// that mode through every write, so a pane's gh reading its token while the refresh runs is
+// never refused; the zero Modes makes the directory 0700 and each file 0600, as every refresh
+// has written them.
 //
 // A pane can put anything at those paths between two writes, a named pipe or a symbolic link
 // among them, and swap it in between any check and any open. replaceFile reads what is there only
 // through ReadRegular, which never waits on a pipe and never follows a link, and writes only by
 // renaming a file of its own over the path, so no such swap stalls the refresh, and with it every
 // pane's, and none redirects a write.
-func Write(dir string, rendered Rendered) (changed bool, err error) {
-	if err := os.MkdirAll(dir, 0o700); err != nil {
+func Write(dir string, rendered Rendered, modes paneuser.Modes) (changed bool, err error) {
+	if err := modes.MakeDir(dir, modes.Dir()); err != nil {
 		return false, err
 	}
-	if err := os.Chmod(dir, 0o700); err != nil {
+	if _, err := replaceFile(filepath.Join(dir, ConfigFile), rendered.Config, modes); err != nil {
 		return false, err
 	}
-	if _, err := replaceFile(filepath.Join(dir, ConfigFile), rendered.Config); err != nil {
-		return false, err
-	}
-	return replaceFile(filepath.Join(dir, HostsFile), rendered.Hosts)
+	return replaceFile(filepath.Join(dir, HostsFile), rendered.Hosts, modes)
 }
 
 // MaxFileBytes is the most ReadRegular reads of one file: far beyond any hosts.yml, config.yml or
@@ -245,7 +248,7 @@ func readRegular(path string, follow int) ([]byte, error) {
 }
 
 // replaceFile brings path to content and reports whether it changed: a temporary file beside it
-// (0600, as os.CreateTemp makes it) renamed over it, so a reader of the file — the gh of a pane
+// (0600, as the write makes it) renamed over it, so a reader of the file — the gh of a pane
 // reading a hosts.yml or a config.yml, the `legion gh` or `legion git-credential` of one reading
 // the bundle's pairs file — never sees a half-written one, and a reader that opened the old file
 // keeps reading it whole. A file whose content already is content is left alone, which is what
@@ -256,7 +259,14 @@ func readRegular(path string, follow int) ([]byte, error) {
 // removed may be a directory it filled, and it is removed as every tree a pane writes is: without
 // following a link in it (rolefile.RemoveTree), under path's directory resolved once, since that
 // directory may be reached through a link and RemoveTree refuses a parent that is one.
-func replaceFile(path, content string) (changed bool, err error) {
+//
+// Under a pane user the temporary file takes that user's group and 0640 before the rename, and
+// through the open file rather than its path, since that user can put a file of its own where a
+// path leads; and the write itself opens path's directory with no symlink followed at any step
+// (paneuser.Modes.WriteFile), so a link that user put above the file is refused rather than
+// written through. A file whose content did not change keeps the mode and group its last write
+// gave it, which is this one.
+func replaceFile(path, content string, modes paneuser.Modes) (changed bool, err error) {
 	current, err := ReadRegular(path)
 	switch {
 	case err == nil:
@@ -275,21 +285,7 @@ func replaceFile(path, content string) (changed bool, err error) {
 	default:
 		return false, err
 	}
-	dir := filepath.Dir(path)
-	temporary, err := os.CreateTemp(dir, "."+filepath.Base(path)+"-")
-	if err != nil {
-		return false, err
-	}
-	temporaryPath := temporary.Name()
-	defer func() { _ = os.Remove(temporaryPath) }()
-	if _, err := temporary.WriteString(content); err != nil {
-		_ = temporary.Close()
-		return false, err
-	}
-	if err := temporary.Close(); err != nil {
-		return false, err
-	}
-	if err := os.Rename(temporaryPath, path); err != nil {
+	if err := modes.WriteFile(path, modes.File(), content); err != nil {
 		return false, err
 	}
 	return true, nil

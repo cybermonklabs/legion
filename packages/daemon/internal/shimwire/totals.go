@@ -117,7 +117,8 @@ func (f ModelTotalsFinal) Validate() error {
 }
 
 // check refuses totals no shim counts: a read numbered 0, more than MaxTotalsModels models, a
-// model counted with no call, or a model listed twice.
+// model counted with no call, or a model listed twice. A refusal quotes a model's name cut
+// (cutForError): the shim names the models, and a pane can run its own shim.
 func (t Totals) check(frameType string) error {
 	if t.Read == 0 {
 		return fmt.Errorf("%w: %s totals are numbered read 0", ErrMalformedFrame, frameType)
@@ -128,10 +129,10 @@ func (t Totals) check(frameType string) error {
 	seen := make(map[string]struct{}, len(t.Counts))
 	for _, count := range t.Counts {
 		if count.Calls == 0 {
-			return fmt.Errorf("%w: %s totals count %q with 0 calls", ErrMalformedFrame, frameType, count.Model)
+			return fmt.Errorf("%w: %s totals count %q with 0 calls", ErrMalformedFrame, frameType, cutForError(count.Model))
 		}
 		if _, twice := seen[count.Model]; twice {
-			return fmt.Errorf("%w: %s totals name %q twice", ErrMalformedFrame, frameType, count.Model)
+			return fmt.Errorf("%w: %s totals name %q twice", ErrMalformedFrame, frameType, cutForError(count.Model))
 		}
 		seen[count.Model] = struct{}{}
 	}

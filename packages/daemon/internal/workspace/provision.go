@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"os"
 	"path/filepath"
 	"strings"
 
@@ -72,8 +73,9 @@ func Provision(ctx context.Context, run Runner, request Request) (Workspace, err
 	if err := request.Source.check(request.Repo); err != nil {
 		return Workspace{}, err
 	}
+	steps := StepsOf(request.Steps)
 
-	if err := clearStaleAside(workspace.Dir, request.Steps); err != nil {
+	if err := clearStaleAside(workspace.Dir, steps); err != nil {
 		return Workspace{}, err
 	}
 
@@ -85,7 +87,7 @@ func Provision(ctx context.Context, run Runner, request Request) (Workspace, err
 		return Workspace{}, err
 	}
 	if exists {
-		request.Steps.Begin("update-stale")
+		steps.Begin("update-stale")
 		if _, err := RunCheckedIn(ctx, run, workspace, []string{"jj", "workspace", "update-stale"}); err != nil {
 			return Workspace{}, err
 		}
@@ -94,7 +96,7 @@ func Provision(ctx context.Context, run Runner, request Request) (Workspace, err
 	if err != nil {
 		return Workspace{}, err
 	}
-	source.steps = request.Steps
+	source.stepClock = steps
 	defer func() {
 		_ = source.remove()
 	}()
@@ -108,14 +110,14 @@ func Provision(ctx context.Context, run Runner, request Request) (Workspace, err
 		return Workspace{}, err
 	}
 
-	checkout, marked, err := prepareCheckoutMarker(ctx, run, workspace, exists, request.Steps)
+	checkout, marked, err := prepareCheckoutMarker(ctx, run, workspace, exists, steps)
 	if err != nil {
 		return Workspace{}, err
 	}
 	if marked {
 		exists = false
 	}
-	request.Steps.Begin("workspace-registration")
+	steps.Begin("workspace-registration")
 	if exists {
 		if err := restoreGitWorktree(ctx, run, workspace, request.Log); err != nil {
 			return Workspace{}, err
@@ -128,7 +130,7 @@ func Provision(ctx context.Context, run Runner, request Request) (Workspace, err
 			return Workspace{}, err
 		}
 	}
-	request.Steps.Begin("configuration")
+	steps.Begin("configuration")
 	// Every workspace provisioning touches has its git worktree entry locked, one added before
 	// provisioning locked any included, so a bare `git worktree prune` that cannot see it skips it.
 	if err := lockGitWorktree(workspace.Clone, workspace.Dir); err != nil {
@@ -185,12 +187,12 @@ func Provision(ctx context.Context, run Runner, request Request) (Workspace, err
 	// and those steps keeps the runner's slow-command budget.
 	store.unlock()
 	if marked {
-		if err := deleteResetAside(workspace.Dir, request.Steps); err != nil {
+		if err := deleteResetAside(workspace.Dir, steps); err != nil {
 			return Workspace{}, err
 		}
 	}
 	if checkout {
-		request.Steps.Begin("checkout")
+		steps.Begin("checkout")
 		if err := finishCheckout(ctx, run, workspace, request.checkoutBound(), request.checkoutPlace); err != nil {
 			return Workspace{}, err
 		}
@@ -223,6 +225,41 @@ func CheckedOut(ctx context.Context, run Runner, workspace Workspace) (bool, err
 		return false, err
 	}
 	return strings.TrimSpace(listed.Stdout) != "", nil
+}
+
+// Unprovisioned is why workspace needs a provision before a role works in it, or "" when it is
+// whole and carries no checkout marker: its directory is not there ("missing"), its checkout
+// never finished ("not checked out", CheckedOut), or its checkout finished and the marker the
+// provision removes after it is still there ("checkout marker left", HasCheckoutMarker), which
+// the provision then removes before the pane starts, as an issue pod's provision at each pod
+// start removes it.
+//
+// The three reads are one answer because they are one question — whether a launch may start in
+// this workspace — and because every one of them belongs to whoever owns the workspace: under a
+// pane user the daemon may enter neither the workspace's `.jj` directory nor its jj repository,
+// so the whole read runs in that user's helper (`legion worker-shim host workspace`) and answers
+// this one word (the daemon's outbox.unprovisioned).
+func Unprovisioned(ctx context.Context, run Runner, workspace Workspace) (string, error) {
+	if _, err := os.Stat(workspace.Dir); errors.Is(err, fs.ErrNotExist) {
+		return "missing", nil
+	} else if err != nil {
+		return "", fmt.Errorf("read the workspace %s: %w", workspace.Dir, err)
+	}
+	whole, err := CheckedOut(ctx, run, workspace)
+	if err != nil {
+		return "", fmt.Errorf("read whether the workspace %s finished its checkout: %w", workspace.Dir, err)
+	}
+	if !whole {
+		return "not checked out", nil
+	}
+	marked, err := HasCheckoutMarker(workspace.Dir)
+	if err != nil {
+		return "", fmt.Errorf("read whether the workspace %s kept a checkout marker: %w", workspace.Dir, err)
+	}
+	if marked {
+		return "checkout marker left", nil
+	}
+	return "", nil
 }
 
 // whyACloneHasNoAnswer is the tail of both CheckedOut refusals.
@@ -323,6 +360,10 @@ func CloneRoot(stateDir string) string {
 	return filepath.Join(stateDir, "repos", "github.com")
 }
 
+// WorkspaceRoot is the directory under stateDir that holds every issue's workspace, each at
+// <owner>/<name>/<issue> below it (Location).
+func WorkspaceRoot(stateDir string) string { return filepath.Join(stateDir, "workspaces") }
+
 // Location is the deterministic workspace location Provision creates for one issue, and the shared
 // clone it is a jj workspace of. The repository arrives parsed (ghrepo.Parse); a `.` or `..`
 // issue is refused: joined under the repository's workspaces directory it names that directory,
@@ -341,7 +382,7 @@ func Location(stateDir string, repository ghrepo.Repository, issue string) (Work
 		return Workspace{}, fmt.Errorf("workspace issue must be a single path component")
 	}
 	return Workspace{
-		Dir:      filepath.Join(stateDir, "workspaces", repository.Owner(), repository.Name(), strings.ToLower(issue)),
+		Dir:      filepath.Join(WorkspaceRoot(stateDir), repository.Owner(), repository.Name(), strings.ToLower(issue)),
 		Bookmark: Bookmark(issue),
 		Clone:    filepath.Join(CloneRoot(stateDir), repository.Owner(), repository.Name()),
 		Repo:     repository,

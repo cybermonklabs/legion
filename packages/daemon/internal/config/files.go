@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/fileerr"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/paneuser"
 )
 
 // DeploymentInstructionsFile is the copy of the operator's instructions every pane's prompt reads,
@@ -221,7 +222,9 @@ func WriteDeploymentInstructions(contents []byte, stateDir, legionID string) err
 	}
 	target := DeploymentInstructionsCopy(stateDir)
 	body := fmt.Sprintf("# Deployment instructions (%s)\n\n%s", legionID, contents)
-	if err := writeAtomically(target, body); err != nil {
+	// The copy is the daemon's own: it composes every system prompt from it and no pane reads
+	// it, so it takes the zero Modes even under a pane user.
+	if err := writeAtomically(target, body, paneuser.Modes{}); err != nil {
 		return writeFailure("write", target, "write the deployment instructions' copy in the state directory", err)
 	}
 	return nil
@@ -231,8 +234,8 @@ func WriteDeploymentInstructions(contents []byte, stateDir, legionID string) err
 // path has a path's shape (pathShape), what being `create state directory` or `write`, and
 // otherwise unshaped, which says what failed without its path, and the cause. The cause is err's
 // alone (osCause) in both, since an os error's own text repeats a path: the path, or the
-// temporary file writeAtomically renames onto it, `.<base>.<N>`, whose N is random digits that
-// can hold a token's run. The path holds the state directory, a path the operator writes, and a
+// temporary file writeAtomically renames onto it, `.<base>.<random text>`, whose random text can
+// hold a token's run. The path holds the state directory, a path the operator writes, and a
 // variant's copy's path its experiment's and its own name.
 func writeFailure(what, path, unshaped string, err error) error {
 	if pathShape(path) {
@@ -397,7 +400,8 @@ func WriteVariantInstructions(contents []byte, stateDir, legionID, experiment st
 	if variant.MemoryBlock {
 		header = fmt.Sprintf("# Memory instructions (%s)", legionID)
 	}
-	if err := writeAtomically(target, header+"\n\n"+string(contents)); err != nil {
+	// The copy is the daemon's own, as the deployment's is (WriteDeploymentInstructions).
+	if err := writeAtomically(target, header+"\n\n"+string(contents), paneuser.Modes{}); err != nil {
 		return writeFailure("write", target, "write the instructions' copy of "+variantCopyNamed(experiment, variant), err)
 	}
 	return nil
@@ -438,13 +442,13 @@ func RolePromptCopy(stateDir string, name claim.Role) string {
 // its prompt while it is written reads the old copy or the new one, never half of one. A failure
 // names the role and the os error's cause alone (osCause), as writeFailure's does: an os
 // error repeats its path, and the temporary file writeAtomically renames onto the copy has
-// a new name at each try, whose random digits can hold a token's run (writeFailure's
-// reason).
+// a new name at each try, whose random text can hold a token's run (writeFailure's reason). No
+// pane reads the copy, so it is the 0600 file of the zero Modes under a pane user too.
 func WriteRolePrompt(words []byte, stateDir string, name claim.Role) error {
 	target := RolePromptCopy(stateDir, name)
 	err := os.MkdirAll(filepath.Dir(target), 0o700)
 	if err == nil {
-		err = writeAtomically(target, "\n"+string(words)+"\n")
+		err = writeAtomically(target, "\n"+string(words)+"\n", paneuser.Modes{})
 	}
 	if err != nil {
 		return fmt.Errorf("write the prompt's copy of role %s: %w", name, osCause(err))

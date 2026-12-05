@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/testexec"
+	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/testlog"
 )
@@ -90,7 +91,7 @@ func TestMaterializeProviderKeysWritesEachValueAsADaemonHeldFile(t *testing.T) {
 	dir, err := MaterializeProviderKeys([]ProviderKey{
 		{Env: "AGENT_ENV", Secret: "AGENT_KEY"},
 		{Env: "HUMAN_ENV", Secret: "HUMAN_KEY"},
-	}, stateDir, environ, log)
+	}, stateDir, environ, paneuser.Modes{}, log)
 	if err != nil {
 		t.Fatalf("MaterializeProviderKeys: %v", err)
 	}
@@ -153,11 +154,11 @@ func TestMaterializeProviderKeysKeepsExactlyTheConfiguredKeys(t *testing.T) {
 	log := slog.New(slog.NewTextHandler(&strings.Builder{}, nil))
 
 	agent := ProviderKey{Env: "AGENT_ENV", Secret: "AGENT_KEY"}
-	dir, err := MaterializeProviderKeys([]ProviderKey{agent, {Env: "HUMAN_ENV", Secret: "HUMAN_KEY"}}, stateDir, environ, log)
+	dir, err := MaterializeProviderKeys([]ProviderKey{agent, {Env: "HUMAN_ENV", Secret: "HUMAN_KEY"}}, stateDir, environ, paneuser.Modes{}, log)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := MaterializeProviderKeys([]ProviderKey{agent}, stateDir, environ, log); err != nil {
+	if _, err := MaterializeProviderKeys([]ProviderKey{agent}, stateDir, environ, paneuser.Modes{}, log); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(filepath.Join(dir, "HUMAN_ENV")); !os.IsNotExist(err) {
@@ -167,7 +168,7 @@ func TestMaterializeProviderKeysKeepsExactlyTheConfiguredKeys(t *testing.T) {
 		t.Errorf("a configured key is gone: %v", err)
 	}
 
-	none, err := MaterializeProviderKeys(nil, stateDir, environ, log)
+	none, err := MaterializeProviderKeys(nil, stateDir, environ, paneuser.Modes{}, log)
 	if err != nil || none != "" {
 		t.Fatalf("no provider keys = (%q, %v), want no directory", none, err)
 	}
@@ -215,7 +216,7 @@ func TestMaterializeProviderKeysRefuses(t *testing.T) {
 			_, err := MaterializeProviderKeys([]ProviderKey{
 				{Env: "AGENT_ENV", Secret: "AGENT_KEY"},
 				{Env: tc.env, Secret: tc.key},
-			}, stateDir, environ, log)
+			}, stateDir, environ, paneuser.Modes{}, log)
 			if err == nil || err.Error() != tc.want {
 				t.Fatalf("err = %v, want %q", err, tc.want)
 			}
@@ -318,7 +319,7 @@ func TestMaterializeProviderKeysReadsAFileKey(t *testing.T) {
 	}
 	stateDir := filepath.Join(t.TempDir(), "state")
 	log := slog.New(slog.NewTextHandler(&strings.Builder{}, nil))
-	dir, err := MaterializeProviderKeys([]ProviderKey{{Env: "ANTHROPIC_API_KEY", File: keyFile}, {Env: "AGENT_ENV", Secret: "AGENT_KEY"}}, stateDir, environ, log)
+	dir, err := MaterializeProviderKeys([]ProviderKey{{Env: "ANTHROPIC_API_KEY", File: keyFile}, {Env: "AGENT_ENV", Secret: "AGENT_KEY"}}, stateDir, environ, paneuser.Modes{}, log)
 	if err != nil {
 		t.Fatalf("MaterializeProviderKeys: %v", err)
 	}
@@ -369,7 +370,7 @@ func TestMaterializeProviderKeysRefusesAFileKeyItCannotUse(t *testing.T) {
 			environ, _ := secretsStub(t)
 			stateDir := filepath.Join(t.TempDir(), "state")
 			log := slog.New(slog.NewTextHandler(&strings.Builder{}, nil))
-			_, err := MaterializeProviderKeys([]ProviderKey{{Env: "AGENT_ENV", Secret: "AGENT_KEY"}, {Env: "ANTHROPIC_API_KEY", File: tc.file}}, stateDir, environ, log)
+			_, err := MaterializeProviderKeys([]ProviderKey{{Env: "AGENT_ENV", Secret: "AGENT_KEY"}, {Env: "ANTHROPIC_API_KEY", File: tc.file}}, stateDir, environ, paneuser.Modes{}, log)
 			if err == nil || err.Error() != tc.want {
 				t.Fatalf("err = %v, want %q", err, tc.want)
 			}
@@ -465,7 +466,7 @@ func TestMaterializeProviderKeysNamesATokenShapedVariableByItsEntry(t *testing.T
 				providerDir := ProviderEnvDir(stateDir)
 				second := tc.entry(t, run.env, environ, providerDir)
 				var logged testlog.Buffer
-				_, err := MaterializeProviderKeys([]ProviderKey{{Env: "FILE_ENV", File: keyFile}, second}, stateDir, environ, slog.New(slog.NewTextHandler(&logged, nil)))
+				_, err := MaterializeProviderKeys([]ProviderKey{{Env: "FILE_ENV", File: keyFile}, second}, stateDir, environ, paneuser.Modes{}, slog.New(slog.NewTextHandler(&logged, nil)))
 
 				shown := strings.NewReplacer("{entry}", run.entry, "{name}", run.name)
 				want, holds := shown.Replace(tc.want), shown.Replace(tc.holds)

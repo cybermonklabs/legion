@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/lookpath"
+	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
 )
 
@@ -470,12 +471,14 @@ func TestReviewerGitReadsNoRepositoryConfiguration(t *testing.T) {
 		env  func(t *testing.T) []string
 	}{
 		{"tmux pane: the shim first on PATH", func(t *testing.T) []string {
-			reviewGit, err := InstallReviewGit(ReviewGitDir(state))
+			reviewGit, err := InstallReviewGit(ReviewGitDir(state), paneuser.Modes{})
 			if err != nil {
 				t.Fatalf("InstallReviewGit: %v", err)
 			}
 			env := slices.Clone(exposed)
-			for name, value := range reviewGit.Env(tools, nil) {
+			pathDirs, extra := reviewGit.Env(nil)
+			env = append(env, "PATH="+strings.Join(append(pathDirs, tools), string(filepath.ListSeparator)))
+			for name, value := range extra {
 				env = append(env, name+"="+value)
 			}
 			return env
