@@ -1,0 +1,84 @@
+[
+  {
+    "block": "plan_task",
+    "attribute": "steps",
+    "since": 5,
+    "value": "implementer",
+    "markdown": ":::plan_task{#b1}\nA block parsed from markdown.\n:::\n\n:::plan_task{#b2}\nA block its schema made.\n:::\n",
+    "unset_yjs_update_v1_b64": "ARABAAcBC3Byb3NlbWlycm9yAwlwbGFuX3Rhc2sHAAEAAwlwYXJhZ3JhcGgHAAEBBgQAAQIdQSBibG9jayBwYXJzZWQgZnJvbSBtYXJrZG93bi4oAAEBB2Jsb2NrSWQBdwhiLTAwMDAwMSgAAQAGc2VydmVzAX8oAAEABW5lZWRzAX8oAAEAB2Jsb2NrSWQBdwJiMYcBAAMJcGxhbl90YXNrBwABJAMJcGFyYWdyYXBoBwABJQYEAAEmGEEgYmxvY2sgaXRzIHNjaGVtYSBtYWRlLigAASUHYmxvY2tJZAF3CGItMDAwMDAyKAABJAZzZXJ2ZXMBfygAASQFbmVlZHMBfygAASQHYmxvY2tJZAF3AmIyAA==",
+    "set_yjs_update_v1_b64": "AREBAAcBC3Byb3NlbWlycm9yAwlwbGFuX3Rhc2sHAAEAAwlwYXJhZ3JhcGgHAAEBBgQAAQIdQSBibG9jayBwYXJzZWQgZnJvbSBtYXJrZG93bi4oAAEBB2Jsb2NrSWQBdwhiLTAwMDAwMSgAAQAGc2VydmVzAX8oAAEABW5lZWRzAX8oAAEABXN0ZXBzAXcLaW1wbGVtZW50ZXIoAAEAB2Jsb2NrSWQBdwJiMYcBAAMJcGxhbl90YXNrBwABJQMJcGFyYWdyYXBoBwABJgYEAAEnGEEgYmxvY2sgaXRzIHNjaGVtYSBtYWRlLigAASYHYmxvY2tJZAF3CGItMDAwMDAyKAABJQZzZXJ2ZXMBfygAASUFbmVlZHMBfygAASUHYmxvY2tJZAF3AmIyAA=="
+  },
+  {
+    "block": "check",
+    "attribute": "ci_check",
+    "since": 4,
+    "value": "contracts",
+    "markdown": ":::check{#b1 when=\"before_merge\"}\nA block parsed from markdown.\n:::\n\n:::check{#b2 when=\"before_merge\"}\nA block its schema made.\n:::\n",
+    "unset_yjs_update_v1_b64": "ARYBAAcBC3Byb3NlbWlycm9yAwVjaGVjawcAAQADCXBhcmFncmFwaAcAAQEGBAABAh1BIGJsb2NrIHBhcnNlZCBmcm9tIG1hcmtkb3duLigAAQEHYmxvY2tJZAF3CGItMDAwMDAxKAABAAZzZXJ2ZXMBfygAAQAHc3VyZmFjZQF/KAABAANydW4BfygAAQAEd2hlbgF3DGJlZm9yZV9tZXJnZSgAAQAQbmVnYXRpdmVfY29udHJvbAF/KAABAAdibG9ja0lkAXcCYjGHAQADBWNoZWNrBwABJwMJcGFyYWdyYXBoBwABKAYEAAEpGEEgYmxvY2sgaXRzIHNjaGVtYSBtYWRlLigAASgHYmxvY2tJZAF3CGItMDAwMDAyKAABJwZzZXJ2ZXMBfygAAScHc3VyZmFjZQF/KAABJwNydW4BfygAAScEd2hlbgF3DGJlZm9yZV9tZXJnZSgAAScQbmVnYXRpdmVfY29udHJvbAF/KAABJwdibG9ja0lkAXcCYjIA",
+    "set_yjs_update_v1_b64": "ARcBAAcBC3Byb3NlbWlycm9yAwVjaGVjawcAAQADCXBhcmFncmFwaAcAAQEGBAABAh1BIGJsb2NrIHBhcnNlZCBmcm9tIG1hcmtkb3duLigAAQEHYmxvY2tJZAF3CGItMDAwMDAxKAABAAZzZXJ2ZXMBfygAAQAHc3VyZmFjZQF/KAABAANydW4BfygAAQAEd2hlbgF3DGJlZm9yZV9tZXJnZSgAAQAQbmVnYXRpdmVfY29udHJvbAF/KAABAAhjaV9jaGVjawF3CWNvbnRyYWN0cygAAQAHYmxvY2tJZAF3AmIxhwEAAwVjaGVjawcAASgDCXBhcmFncmFwaAcAASkGBAABKhhBIGJsb2NrIGl0cyBzY2hlbWEgbWFkZS4oAAEpB2Jsb2NrSWQBdwhiLTAwMDAwMigAASgGc2VydmVzAX8oAAEoB3N1cmZhY2UBfygAASgDcnVuAX8oAAEoBHdoZW4BdwxiZWZvcmVfbWVyZ2UoAAEoEG5lZ2F0aXZlX2NvbnRyb2wBfygAASgHYmxvY2tJZAF3AmIyAA=="
+  },
+  {
+    "block": "requirement",
+    "attribute": "serves",
+    "since": 15,
+    "value": [
+      "dispatch://CORE-1/artifact/plan-md#b-r1"
+    ],
+    "markdown": ":::requirement{#b1}\nA block parsed from markdown.\n:::\n\n:::requirement{#b2}\nA block its schema made.\n:::\n",
+    "unset_yjs_update_v1_b64": "AQwBAAcBC3Byb3NlbWlycm9yAwtyZXF1aXJlbWVudAcAAQADCXBhcmFncmFwaAcAAQEGBAABAh1BIGJsb2NrIHBhcnNlZCBmcm9tIG1hcmtkb3duLigAAQEHYmxvY2tJZAF3CGItMDAwMDAxKAABAAdibG9ja0lkAXcCYjGHAQADC3JlcXVpcmVtZW50BwABIgMJcGFyYWdyYXBoBwABIwYEAAEkGEEgYmxvY2sgaXRzIHNjaGVtYSBtYWRlLigAASMHYmxvY2tJZAF3CGItMDAwMDAyKAABIgdibG9ja0lkAXcCYjIA",
+    "set_yjs_update_v1_b64": "AQ0BAAcBC3Byb3NlbWlycm9yAwtyZXF1aXJlbWVudAcAAQADCXBhcmFncmFwaAcAAQEGBAABAh1BIGJsb2NrIHBhcnNlZCBmcm9tIG1hcmtkb3duLigAAQEHYmxvY2tJZAF3CGItMDAwMDAxKAABAAZzZXJ2ZXMBdQF3J2Rpc3BhdGNoOi8vQ09SRS0xL2FydGlmYWN0L3BsYW4tbWQjYi1yMSgAAQAHYmxvY2tJZAF3AmIxhwEAAwtyZXF1aXJlbWVudAcAASMDCXBhcmFncmFwaAcAASQGBAABJRhBIGJsb2NrIGl0cyBzY2hlbWEgbWFkZS4oAAEkB2Jsb2NrSWQBdwhiLTAwMDAwMigAASMHYmxvY2tJZAF3AmIyAA=="
+  },
+  {
+    "block": "requirement",
+    "attribute": "parent",
+    "since": 15,
+    "value": [
+      "dispatch://CORE-1/artifact/plan-md#b-r1"
+    ],
+    "markdown": ":::requirement{#b1}\nA block parsed from markdown.\n:::\n\n:::requirement{#b2}\nA block its schema made.\n:::\n",
+    "unset_yjs_update_v1_b64": "AQwBAAcBC3Byb3NlbWlycm9yAwtyZXF1aXJlbWVudAcAAQADCXBhcmFncmFwaAcAAQEGBAABAh1BIGJsb2NrIHBhcnNlZCBmcm9tIG1hcmtkb3duLigAAQEHYmxvY2tJZAF3CGItMDAwMDAxKAABAAdibG9ja0lkAXcCYjGHAQADC3JlcXVpcmVtZW50BwABIgMJcGFyYWdyYXBoBwABIwYEAAEkGEEgYmxvY2sgaXRzIHNjaGVtYSBtYWRlLigAASMHYmxvY2tJZAF3CGItMDAwMDAyKAABIgdibG9ja0lkAXcCYjIA",
+    "set_yjs_update_v1_b64": "AQ0BAAcBC3Byb3NlbWlycm9yAwtyZXF1aXJlbWVudAcAAQADCXBhcmFncmFwaAcAAQEGBAABAh1BIGJsb2NrIHBhcnNlZCBmcm9tIG1hcmtkb3duLigAAQEHYmxvY2tJZAF3CGItMDAwMDAxKAABAAZwYXJlbnQBdQF3J2Rpc3BhdGNoOi8vQ09SRS0xL2FydGlmYWN0L3BsYW4tbWQjYi1yMSgAAQAHYmxvY2tJZAF3AmIxhwEAAwtyZXF1aXJlbWVudAcAASMDCXBhcmFncmFwaAcAASQGBAABJRhBIGJsb2NrIGl0cyBzY2hlbWEgbWFkZS4oAAEkB2Jsb2NrSWQBdwhiLTAwMDAwMigAASMHYmxvY2tJZAF3AmIyAA=="
+  },
+  {
+    "block": "plan_task",
+    "attribute": "size",
+    "since": 15,
+    "value": "30",
+    "markdown": ":::plan_task{#b1}\nA block parsed from markdown.\n:::\n\n:::plan_task{#b2}\nA block its schema made.\n:::\n",
+    "unset_yjs_update_v1_b64": "ARABAAcBC3Byb3NlbWlycm9yAwlwbGFuX3Rhc2sHAAEAAwlwYXJhZ3JhcGgHAAEBBgQAAQIdQSBibG9jayBwYXJzZWQgZnJvbSBtYXJrZG93bi4oAAEBB2Jsb2NrSWQBdwhiLTAwMDAwMSgAAQAGc2VydmVzAX8oAAEABW5lZWRzAX8oAAEAB2Jsb2NrSWQBdwJiMYcBAAMJcGxhbl90YXNrBwABJAMJcGFyYWdyYXBoBwABJQYEAAEmGEEgYmxvY2sgaXRzIHNjaGVtYSBtYWRlLigAASUHYmxvY2tJZAF3CGItMDAwMDAyKAABJAZzZXJ2ZXMBfygAASQFbmVlZHMBfygAASQHYmxvY2tJZAF3AmIyAA==",
+    "set_yjs_update_v1_b64": "AREBAAcBC3Byb3NlbWlycm9yAwlwbGFuX3Rhc2sHAAEAAwlwYXJhZ3JhcGgHAAEBBgQAAQIdQSBibG9jayBwYXJzZWQgZnJvbSBtYXJrZG93bi4oAAEBB2Jsb2NrSWQBdwhiLTAwMDAwMSgAAQAGc2VydmVzAX8oAAEABW5lZWRzAX8oAAEABHNpemUBdwIzMCgAAQAHYmxvY2tJZAF3AmIxhwEAAwlwbGFuX3Rhc2sHAAElAwlwYXJhZ3JhcGgHAAEmBgQAAScYQSBibG9jayBpdHMgc2NoZW1hIG1hZGUuKAABJgdibG9ja0lkAXcIYi0wMDAwMDIoAAElBnNlcnZlcwF/KAABJQVuZWVkcwF/KAABJQdibG9ja0lkAXcCYjIA"
+  },
+  {
+    "block": "plan_task",
+    "attribute": "skills",
+    "since": 15,
+    "value": [
+      "go"
+    ],
+    "markdown": ":::plan_task{#b1}\nA block parsed from markdown.\n:::\n\n:::plan_task{#b2}\nA block its schema made.\n:::\n",
+    "unset_yjs_update_v1_b64": "ARABAAcBC3Byb3NlbWlycm9yAwlwbGFuX3Rhc2sHAAEAAwlwYXJhZ3JhcGgHAAEBBgQAAQIdQSBibG9jayBwYXJzZWQgZnJvbSBtYXJrZG93bi4oAAEBB2Jsb2NrSWQBdwhiLTAwMDAwMSgAAQAGc2VydmVzAX8oAAEABW5lZWRzAX8oAAEAB2Jsb2NrSWQBdwJiMYcBAAMJcGxhbl90YXNrBwABJAMJcGFyYWdyYXBoBwABJQYEAAEmGEEgYmxvY2sgaXRzIHNjaGVtYSBtYWRlLigAASUHYmxvY2tJZAF3CGItMDAwMDAyKAABJAZzZXJ2ZXMBfygAASQFbmVlZHMBfygAASQHYmxvY2tJZAF3AmIyAA==",
+    "set_yjs_update_v1_b64": "AREBAAcBC3Byb3NlbWlycm9yAwlwbGFuX3Rhc2sHAAEAAwlwYXJhZ3JhcGgHAAEBBgQAAQIdQSBibG9jayBwYXJzZWQgZnJvbSBtYXJrZG93bi4oAAEBB2Jsb2NrSWQBdwhiLTAwMDAwMSgAAQAGc2VydmVzAX8oAAEABW5lZWRzAX8oAAEABnNraWxscwF1AXcCZ28oAAEAB2Jsb2NrSWQBdwJiMYcBAAMJcGxhbl90YXNrBwABJQMJcGFyYWdyYXBoBwABJgYEAAEnGEEgYmxvY2sgaXRzIHNjaGVtYSBtYWRlLigAASYHYmxvY2tJZAF3CGItMDAwMDAyKAABJQZzZXJ2ZXMBfygAASUFbmVlZHMBfygAASUHYmxvY2tJZAF3AmIyAA=="
+  },
+  {
+    "block": "plan_task",
+    "attribute": "docs",
+    "since": 15,
+    "value": [
+      "packages/envoy/AGENTS.md"
+    ],
+    "markdown": ":::plan_task{#b1}\nA block parsed from markdown.\n:::\n\n:::plan_task{#b2}\nA block its schema made.\n:::\n",
+    "unset_yjs_update_v1_b64": "ARABAAcBC3Byb3NlbWlycm9yAwlwbGFuX3Rhc2sHAAEAAwlwYXJhZ3JhcGgHAAEBBgQAAQIdQSBibG9jayBwYXJzZWQgZnJvbSBtYXJrZG93bi4oAAEBB2Jsb2NrSWQBdwhiLTAwMDAwMSgAAQAGc2VydmVzAX8oAAEABW5lZWRzAX8oAAEAB2Jsb2NrSWQBdwJiMYcBAAMJcGxhbl90YXNrBwABJAMJcGFyYWdyYXBoBwABJQYEAAEmGEEgYmxvY2sgaXRzIHNjaGVtYSBtYWRlLigAASUHYmxvY2tJZAF3CGItMDAwMDAyKAABJAZzZXJ2ZXMBfygAASQFbmVlZHMBfygAASQHYmxvY2tJZAF3AmIyAA==",
+    "set_yjs_update_v1_b64": "AREBAAcBC3Byb3NlbWlycm9yAwlwbGFuX3Rhc2sHAAEAAwlwYXJhZ3JhcGgHAAEBBgQAAQIdQSBibG9jayBwYXJzZWQgZnJvbSBtYXJrZG93bi4oAAEBB2Jsb2NrSWQBdwhiLTAwMDAwMSgAAQAGc2VydmVzAX8oAAEABW5lZWRzAX8oAAEABGRvY3MBdQF3GHBhY2thZ2VzL2Vudm95L0FHRU5UUy5tZCgAAQAHYmxvY2tJZAF3AmIxhwEAAwlwbGFuX3Rhc2sHAAElAwlwYXJhZ3JhcGgHAAEmBgQAAScYQSBibG9jayBpdHMgc2NoZW1hIG1hZGUuKAABJgdibG9ja0lkAXcIYi0wMDAwMDIoAAElBnNlcnZlcwF/KAABJQVuZWVkcwF/KAABJQdibG9ja0lkAXcCYjIA"
+  },
+  {
+    "block": "check",
+    "attribute": "parent",
+    "since": 15,
+    "value": [
+      "dispatch://CORE-1/artifact/plan-md#b-r1"
+    ],
+    "markdown": ":::check{#b1 when=\"before_merge\"}\nA block parsed from markdown.\n:::\n\n:::check{#b2 when=\"before_merge\"}\nA block its schema made.\n:::\n",
+    "unset_yjs_update_v1_b64": "ARYBAAcBC3Byb3NlbWlycm9yAwVjaGVjawcAAQADCXBhcmFncmFwaAcAAQEGBAABAh1BIGJsb2NrIHBhcnNlZCBmcm9tIG1hcmtkb3duLigAAQEHYmxvY2tJZAF3CGItMDAwMDAxKAABAAZzZXJ2ZXMBfygAAQAHc3VyZmFjZQF/KAABAANydW4BfygAAQAEd2hlbgF3DGJlZm9yZV9tZXJnZSgAAQAQbmVnYXRpdmVfY29udHJvbAF/KAABAAdibG9ja0lkAXcCYjGHAQADBWNoZWNrBwABJwMJcGFyYWdyYXBoBwABKAYEAAEpGEEgYmxvY2sgaXRzIHNjaGVtYSBtYWRlLigAASgHYmxvY2tJZAF3CGItMDAwMDAyKAABJwZzZXJ2ZXMBfygAAScHc3VyZmFjZQF/KAABJwNydW4BfygAAScEd2hlbgF3DGJlZm9yZV9tZXJnZSgAAScQbmVnYXRpdmVfY29udHJvbAF/KAABJwdibG9ja0lkAXcCYjIA",
+    "set_yjs_update_v1_b64": "ARcBAAcBC3Byb3NlbWlycm9yAwVjaGVjawcAAQADCXBhcmFncmFwaAcAAQEGBAABAh1BIGJsb2NrIHBhcnNlZCBmcm9tIG1hcmtkb3duLigAAQEHYmxvY2tJZAF3CGItMDAwMDAxKAABAAZzZXJ2ZXMBfygAAQAHc3VyZmFjZQF/KAABAANydW4BfygAAQAEd2hlbgF3DGJlZm9yZV9tZXJnZSgAAQAQbmVnYXRpdmVfY29udHJvbAF/KAABAAZwYXJlbnQBdQF3J2Rpc3BhdGNoOi8vQ09SRS0xL2FydGlmYWN0L3BsYW4tbWQjYi1yMSgAAQAHYmxvY2tJZAF3AmIxhwEAAwVjaGVjawcAASgDCXBhcmFncmFwaAcAASkGBAABKhhBIGJsb2NrIGl0cyBzY2hlbWEgbWFkZS4oAAEpB2Jsb2NrSWQBdwhiLTAwMDAwMigAASgGc2VydmVzAX8oAAEoB3N1cmZhY2UBfygAASgDcnVuAX8oAAEoBHdoZW4BdwxiZWZvcmVfbWVyZ2UoAAEoEG5lZ2F0aXZlX2NvbnRyb2wBfygAASgHYmxvY2tJZAF3AmIyAA=="
+  }
+]

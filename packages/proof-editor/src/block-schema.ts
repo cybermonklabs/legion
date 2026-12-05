@@ -218,15 +218,15 @@ type TypedAttributeValue = string | boolean | readonly string[] | null | undefin
  * live document (y-prosemirror writes every attribute the editor's node holds into the shared one;
  * a node the editor creates, as a paste does, carries it as undefined, which y-prosemirror writes
  * as a key with no value and the server reads as null, so as absent: pmdoc's nullReadsAbsent).
- * And an attribute this editor may not create yet, and a staged one (its `creatable_since` above
- * its `since`) with no default once the editor may create it, which hold null: y-prosemirror omits
- * null attributes from new Yjs elements, but writes undefined ones, and an older reader that does
- * not know the attribute rejects even an unset key.
+ * And two that hold null: an attribute this editor may not create yet, and one that would hold
+ * undefined but that a schema version after the first added (its `since` above 1). y-prosemirror
+ * omits null attributes from new Yjs elements, but writes undefined ones, and a build before the
+ * attribute's `since`, which does not know it, rejects even an unset key.
  */
 function writtenDefault(attribute: BlockAttributeSchema, version: number): TypedAttributeValue {
   if (!creatable(version, attribute)) return null;
-  if (attribute.default === undefined && (attribute.creatable_since ?? 1) > (attribute.since ?? 1)) return null;
-  return attribute.server ? undefined : attribute.default;
+  const written = attribute.server ? undefined : attribute.default;
+  return written === undefined && (attribute.since ?? 1) > 1 ? null : written;
 }
 
 /** A block that names no value for an attribute holds its written default (`writtenDefault`). */

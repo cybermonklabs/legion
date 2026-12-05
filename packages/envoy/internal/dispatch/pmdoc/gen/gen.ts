@@ -1,10 +1,11 @@
-// Regenerate fixtures.json, splices.json, typed-fence-lines.json, testdata/engine-answers.json
-// and schema/editor-node-names.json from the browser editor's engine.
+// Regenerate fixtures.json, splices.json, typed-fence-lines.json, newer-attributes.json,
+// testdata/engine-answers.json and schema/editor-node-names.json from the browser editor's engine.
 // With --check, compare the fixtures without writing them. With --questions, take the engine
 // inputs from the given JSONL file instead of testdata/engine-answers.json.
 // Run `bash gen/engine-answers.sh` from pmdoc to record new questions and regenerate the answers.
 import { readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import type { BlockAttributeSchema, BlockSchema } from "@legion/proof-editor/headless";
 import { readDocument } from "@legion/proof-editor/reading";
 import { Window } from "happy-dom";
 import type { Node as ProseMirrorNode } from "prosemirror-model";
@@ -18,6 +19,7 @@ import {
   decodeUpdate,
   editUpdate,
   entityNames,
+  readManifest,
 } from "./engine.ts";
 
 const usage = "usage: bun gen.ts [--check | --questions <file>]";
@@ -36,6 +38,7 @@ const here = import.meta.dir;
 const corpus = join(here, "..", "testdata", "corpus");
 const out = join(here, "..", "testdata", "fixtures.json");
 const spliceOut = join(here, "..", "testdata", "splices.json");
+const newerAttributesOut = join(here, "..", "testdata", "newer-attributes.json");
 
 // One happy-dom document draws every file's reading: `readDocument` serializes into the document
 // it is given, and a window per corpus file would buy nothing. It is also the global one, because
@@ -45,6 +48,14 @@ const domWindow = new Window();
 const domDocument = domWindow.document as unknown as Document;
 Object.assign(globalThis, { document: domDocument });
 
+/** `doc` as the update y-prosemirror writes for it into a new Yjs document, as client 1. */
+function yjsUpdate(doc: ProseMirrorNode): string {
+  const ydoc = new Y.Doc();
+  ydoc.clientID = 1;
+  prosemirrorToYXmlFragment(doc, ydoc.getXmlFragment("prosemirror"));
+  return Buffer.from(Y.encodeStateAsUpdate(ydoc)).toString("base64");
+}
+
 const fixtures = [];
 for (const file of readdirSync(corpus)
   .filter((f) => f.endsWith(".md"))
@@ -53,16 +64,115 @@ for (const file of readdirSync(corpus)
   const engine = await createEngine(false, () => `b-${String(++blockNumber).padStart(6, "0")}`);
   const markdown = readFileSync(join(corpus, file), "utf8");
   const doc = engine.parseMarkdown(markdown);
-  const ydoc = new Y.Doc();
-  ydoc.clientID = 1;
-  prosemirrorToYXmlFragment(doc, ydoc.getXmlFragment("prosemirror"));
   fixtures.push({
     name: file.replace(/\.md$/, ""),
     markdown,
     pm_json: doc.toJSON(),
-    yjs_update_v1_b64: Buffer.from(Y.encodeStateAsUpdate(ydoc)).toString("base64"),
+    yjs_update_v1_b64: yjsUpdate(doc),
     rendered_by_milkdown: engine.serializeMarkdown(doc),
     reading: readDocument(doc, domDocument),
+  });
+}
+
+// The rows of newer-attributes.json, which read_test.go reads with the manifest of the build
+// before each row's attribute: what the editor writes into a typed block for an attribute that
+// build does not read. A row's attribute is the one this build's manifest declares, with its own
+// kind, options and since, or, where that manifest does not declare it yet, the one an editor a
+// schema version on declares: its manifest adds the row's `added` to the row's block, read and
+// created from that version with no default, as a release adds an attribute to a block the build
+// before it already reads. The editor writes two blocks of the row's type that do not set the
+// attribute, one parsed from markdown and one its schema makes, as an insert or a paste does, and
+// then the same document with the parsed block holding the row's value.
+type NewerAttribute = {
+  block: string;
+  attribute: string;
+  value: string | string[];
+  added?: BlockAttributeSchema;
+};
+
+const manifest = readManifest();
+const nextVersion = manifest.version + 1;
+const pointer = ["dispatch://CORE-1/artifact/plan-md#b-r1"];
+const newerAttributes: NewerAttribute[] = [
+  { block: "plan_task", attribute: "steps", value: "implementer" },
+  { block: "check", attribute: "ci_check", value: "contracts" },
+  {
+    block: "requirement",
+    attribute: "serves",
+    value: pointer,
+    added: { kind: "block[]", targets: ["requirement"] },
+  },
+  { block: "requirement", attribute: "parent", value: pointer, added: { kind: "block[]" } },
+  { block: "plan_task", attribute: "size", value: "30", added: { kind: "string" } },
+  { block: "plan_task", attribute: "skills", value: ["go"], added: { kind: "string[]" } },
+  {
+    block: "plan_task",
+    attribute: "docs",
+    value: ["packages/envoy/AGENTS.md"],
+    added: { kind: "string[]" },
+  },
+  { block: "check", attribute: "parent", value: pointer, added: { kind: "block[]" } },
+];
+
+/** Whether only the editor a version on declares `row`'s attribute: this manifest lacks it. */
+function addedNext(row: NewerAttribute): row is NewerAttribute & { added: BlockAttributeSchema } {
+  if (row.added === undefined) return false;
+  const type = manifest.types.find(({ name }) => name === row.block);
+  return type === undefined || !Object.hasOwn(type.attributes, row.attribute);
+}
+
+const nextManifest: BlockSchema = {
+  ...manifest,
+  version: nextVersion,
+  types: manifest.types.map((type) => {
+    const attributes = { ...type.attributes };
+    for (const row of newerAttributes) {
+      if (row.block === type.name && addedNext(row)) {
+        attributes[row.attribute] = {
+          ...row.added,
+          since: nextVersion,
+          creatable_since: nextVersion,
+        };
+      }
+    }
+    return { ...type, attributes };
+  }),
+};
+
+let newerBlockNumber = 0;
+const newerBlockId = () => `b-${String(++newerBlockNumber).padStart(6, "0")}`;
+const thisEditor = await createEngine(false, newerBlockId, manifest);
+const nextEditor = await createEngine(false, newerBlockId, nextManifest);
+const newerAttributeRows = [];
+for (const row of newerAttributes) {
+  const { block, attribute, value } = row;
+  newerBlockNumber = 0;
+  const synthetic = addedNext(row);
+  const editor = synthetic ? nextEditor : thisEditor;
+  const blockSchema = synthetic ? nextManifest : manifest;
+  const type = blockSchema.types.find(({ name }) => name === block);
+  const since = type?.attributes[attribute]?.since;
+  if (since === undefined || since <= 1) {
+    throw new Error(`${block} ${attribute}: no schema version after the first added it`);
+  }
+  const parsed = editor.parseMarkdown(`:::${block}{#b1}\nA block parsed from markdown.\n:::\n`);
+  const { nodes } = editor.schema;
+  const paragraph = nodes.paragraph.create(
+    { blockId: newerBlockId() },
+    editor.schema.text("A block its schema made.")
+  );
+  const made = nodes[block].create({ blockId: "b2" }, paragraph);
+  const unset = parsed.copy(parsed.content.addToEnd(made));
+  const transform = new Transform(unset);
+  transform.setNodeMarkup(0, undefined, { ...unset.child(0).attrs, [attribute]: value });
+  newerAttributeRows.push({
+    block,
+    attribute,
+    since,
+    value,
+    markdown: editor.serializeMarkdown(unset),
+    unset_yjs_update_v1_b64: yjsUpdate(unset),
+    set_yjs_update_v1_b64: yjsUpdate(transform.doc),
   });
 }
 
@@ -586,6 +696,7 @@ for (const kind of (Object.keys(answerers) as (keyof typeof answerers)[]).sort()
 const nextAnswers = `[\n  ${answers.join(",\n  ")}\n]\n`;
 
 const next = `${JSON.stringify(fixtures, null, 2)}\n`;
+const nextNewerAttributes = `${JSON.stringify(newerAttributeRows, null, 2)}\n`;
 if (check) {
   const current = readFileSync(out, "utf8");
   const currentSplices = readFileSync(spliceOut, "utf8");
@@ -593,7 +704,8 @@ if (check) {
     current !== next ||
     currentSplices !== nextSplices ||
     readFileSync(fenceOut, "utf8") !== nextFences ||
-    readFileSync(editorNamesOut, "utf8") !== nextEditorNames
+    readFileSync(editorNamesOut, "utf8") !== nextEditorNames ||
+    readFileSync(newerAttributesOut, "utf8") !== nextNewerAttributes
   ) {
     console.error("generated pmdoc fixtures are stale: run `bun run gen`");
     process.exit(1);
@@ -611,6 +723,7 @@ if (check) {
   writeFileSync(spliceOut, nextSplices);
   writeFileSync(fenceOut, nextFences);
   writeFileSync(editorNamesOut, nextEditorNames);
+  writeFileSync(newerAttributesOut, nextNewerAttributes);
   writeFileSync(answersOut, nextAnswers);
   console.log(`wrote ${fixtures.length} documents and ${replaceRangeCases.length} splice cases`);
   console.log(`wrote engine-answers.json (${answers.length} answers)`);

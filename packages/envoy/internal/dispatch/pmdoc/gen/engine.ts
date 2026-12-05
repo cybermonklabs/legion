@@ -1,16 +1,26 @@
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { join } from "node:path";
-import { type BlockIdGenerator, createHeadlessProof } from "@legion/proof-editor/headless";
+import {
+  type BlockIdGenerator,
+  type BlockSchema,
+  createHeadlessProof,
+} from "@legion/proof-editor/headless";
 import type { Schema } from "prosemirror-model";
 import { Transform } from "prosemirror-transform";
 import { initProseMirrorDoc, updateYFragment, yXmlFragmentToProsemirrorJSON } from "y-prosemirror";
 import * as Y from "yjs";
 
-export function createEngine(readOnly: boolean, blockId: BlockIdGenerator) {
-  const blockSchema = JSON.parse(
-    readFileSync(join(import.meta.dir, "..", "schema", "blocks.json"), "utf8")
-  );
+/** The block schema manifest the document service embeds (schema/blocks.json). */
+export function readManifest(): BlockSchema {
+  return JSON.parse(readFileSync(join(import.meta.dir, "..", "schema", "blocks.json"), "utf8"));
+}
+
+export function createEngine(
+  readOnly: boolean,
+  blockId: BlockIdGenerator,
+  blockSchema = readManifest()
+) {
   return createHeadlessProof({ blockSchema, readOnly, blockId });
 }
 
