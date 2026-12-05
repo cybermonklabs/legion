@@ -86,6 +86,7 @@ let bus: NatsConnection | undefined
 let client: ReturnType<typeof createEnvoyClient>
 let market = ""
 let sharedMcp = false
+let legacyCli = false
 const launchLog = join(work, "mcp.jsonl")
 const serverLog = join(work, "mcp.stderr")
 const hookLog = join(work, "hooks.jsonl")
@@ -493,13 +494,18 @@ async function listed(id: string, promptAt: number, sharedDirectory?: string) {
     promptAt + bound,
     async () => {
       const { listener, agents } = await roster()
-      const envoyRow = listener.find((row) => row.session_id === id)
-      const dispatchRow = agents.find((row) => row.session_id === id)
+      const envoyRows = listener.filter((row) => row.session_id === id)
+      const dispatchRows = agents.filter((row) => row.session_id === id)
+      expect(envoyRows.length, `${id} rows in GET /v1/sessions`).toBeLessThanOrEqual(1)
+      expect(dispatchRows.length, `${id} rows in GET /api/v1/agents`).toBeLessThanOrEqual(1)
+      const envoyRow = envoyRows[0]
+      const dispatchRow = dispatchRows[0]
       return envoyRow === undefined || dispatchRow === undefined
         ? undefined
         : { envoyRow, dispatchRow }
     },
   )
+  expect(Date.now() - promptAt, `${id} listing delay in ms`).toBeLessThanOrEqual(bound)
   const expected = {
     session_id: id,
     ...(sharedDirectory === undefined
@@ -519,10 +525,11 @@ async function absent(id: string, endedAt: number, other?: string) {
       [listener, agents].every(
         (rows) =>
           !rows.some((row) => row.session_id === id) &&
-          (other === undefined || rows.some((row) => row.session_id === other)),
+          (other === undefined || rows.filter((row) => row.session_id === other).length === 1),
       ) || undefined
     )
   })
+  expect(Date.now() - endedAt, `${id} deregistration delay in ms`).toBeLessThanOrEqual(bound)
   console.log(`${id} left both rosters after ${elapsed(endedAt)} s`)
 }
 
@@ -604,7 +611,15 @@ async function carrying(id: string, message: string, sentAt: number, timeout = b
   const row = await until(
     `${id} to read ${message} since acceptance after ${elapsed(sentAt)} s`,
     sentAt + timeout,
-    () => requests.find((request) => request.thread === id && request.whole.includes(message)),
+    () => {
+      let first: ModelRequest | undefined
+      for (const request of requests) {
+        if (!request.whole.includes(message)) continue
+        expect(request.thread, `${message} in model request ${request.number}`).toBe(id)
+        first ??= request
+      }
+      return first
+    },
   )
   expect(row.at - sentAt).toBeLessThanOrEqual(timeout)
   expect(row.turn).not.toBeNull()
@@ -672,6 +687,18 @@ async function ended(home: Home, thread: Thread) {
   )
 }
 
+async function resumeFromCli(home: Home, id: string, prompt: string) {
+  const at = Date.now()
+  if (legacyCli) {
+    const opened = await terminal(home, "resume", ["resume", id], prompt)
+    expect(opened.id).toBe(id)
+  } else {
+    await checked([home.codex, "queue", "--resume", "--thread", id, "--message", prompt], home)
+  }
+  await carrying(id, prompt, at)
+  return at
+}
+
 async function viaDaemon<T>(body: (home: Home) => Promise<T>) {
   if (codex === undefined) throw new Error("set LEGION_TEST_CODEX_SHARED_BINARY")
   const home = await makeHome("daemon", codex, true)
@@ -683,6 +710,7 @@ async function setup() {
   if (codex === undefined) throw new Error("set LEGION_TEST_CODEX_SHARED_BINARY")
   const version = (await checked([codex, "--version"])).trim()
   sharedMcp = version === "codex-cli 0.172.0" || version === "codex-cli 0.173.0"
+  legacyCli = version === "codex-cli 0.164.0"
   try {
     envoy = await startEnvoyStack({ work: envoyWork })
     dispatch = await startDispatchStack({ work: dispatchWork, env: { ENVOY_URL: envoy.envoyUrl } })
@@ -1060,9 +1088,7 @@ scenario("ended", () =>
       await Bun.sleep(Math.min(100, observationEnd - Date.now()))
     }
     const positive = marker("resume-positive-control")
-    const at = Date.now()
-    await checked([home.codex, "queue", "--resume", "--thread", a.id, "--message", positive], home)
-    await carrying(a.id, positive, at)
+    await resumeFromCli(home, a.id, positive)
   }),
 )
 
@@ -1123,10 +1149,8 @@ scenario("resumed", () =>
     await checkResume(home, resumed, turnA.at, b.id)
 
     await absent(a.id, await ended(home, resumed), b.id)
-    const positive = marker("queue-resume")
-    const at = Date.now()
-    await checked([home.codex, "queue", "--resume", "--thread", a.id, "--message", positive], home)
-    await carrying(a.id, positive, at)
+    const positive = marker("cli-resume")
+    const at = await resumeFromCli(home, a.id, positive)
     await checkResume(home, a, at, b.id)
   }),
 )
@@ -1135,7 +1159,8 @@ scenario("single-mcp", () =>
   viaDaemon(async (home) => {
     const a = await startThread(home)
     const b = await startThread(home)
-    const [firstA, firstB] = await Promise.all([idle(a), idle(b)])
+    const firstA = await idle(a)
+    const firstB = await idle(b)
     await Promise.all([listed(a.id, firstA.at), listed(b.id, firstB.at)])
     const appServer = (await a.server()).parent
     expect(launches().filter(({ parent }) => parent === appServer)).toHaveLength(1)
@@ -1156,6 +1181,42 @@ scenario("single-mcp", () =>
           }
         }) || undefined,
     )
+  }),
+)
+
+scenario("concurrent-start", () =>
+  viaDaemon(async (home) => {
+    const a = await startThread(home)
+    const b = await startThread(home)
+    expect(a.id).not.toBe(b.id)
+    const promptAt = Date.now()
+    await Promise.all([
+      idle(a),
+      idle(b),
+      listed(a.id, promptAt, home.cwd),
+      listed(b.id, promptAt, home.cwd),
+    ])
+    const [aServer, bServer] = await Promise.all([a.server(), b.server()])
+    expect(aServer.parent).toBe(bServer.parent)
+    const count = launches().filter(({ parent }) => parent === aServer.parent).length
+    console.log(`shared app server ${aServer.parent} started ${count} plugin MCP servers`)
+
+    const sent = [a, b].map(({ id }) => ({ id, message: marker("concurrent-start") }))
+    await Promise.all(
+      sent.map(async ({ id, message }) => carrying(id, message, await send(id, message))),
+    )
+
+    await absent(a.id, await ended(home, a), b.id)
+    const surviving = { id: b.id, message: marker("concurrent-start-surviving") }
+    sent.push(surviving)
+    await carrying(b.id, surviving.message, await send(b.id, surviving.message))
+    for (const { id, message } of sent) {
+      const observing = [
+        ...new Set(requests.filter((row) => row.whole.includes(message)).map((row) => row.thread)),
+      ]
+      console.log(`${message} in threads ${observing.join(", ")}`)
+      expect(observing, message).toEqual([id])
+    }
   }),
 )
 
@@ -1301,6 +1362,17 @@ scenario("terminals", async () => {
   if (codex === undefined) throw new Error("set LEGION_TEST_CODEX_SHARED_BINARY")
   const shared = await makeHome("terminal", codex, false)
   const embedded = await makeHome("embedded", codex, false)
+  const embeddedArgs = ["agents", "--no-daemon"]
+  if (legacyCli) {
+    const result = await command([embedded.codex, ...embeddedArgs], embedded)
+    console.log(
+      `agents-embedded: codex ${embeddedArgs.join(" ")} exited ${result.code}\n${result.stdout}${result.stderr}`,
+    )
+    expect(result.code).toBe(1)
+    expect(result.stderr).toContain(
+      "ERROR: --no-daemon cannot be used with codex agents. The agents overview requires a shared server. Use codex --no-daemon to work without it.",
+    )
+  }
   const rows = [
     { home: shared, label: "plain-a", args: [], agents: false, parent: "--managed-daemon" },
     { home: shared, label: "plain-b", args: [], agents: false, parent: "--managed-daemon" },
@@ -1308,7 +1380,7 @@ scenario("terminals", async () => {
     {
       home: embedded,
       label: "agents-embedded",
-      args: ["agents", "--no-daemon"],
+      args: embeddedArgs,
       agents: true,
       parent: "agents --no-daemon",
     },
@@ -1316,6 +1388,7 @@ scenario("terminals", async () => {
   const ids = new Set()
   const sharedParents = new Set()
   for (const { home, label, args, agents, parent } of rows) {
+    if (legacyCli && home === embedded) continue
     const opened = await terminal(home, label, args, marker(label), agents)
     const commandLine = processCommand(opened.launched.parent)
     expect(commandLine).toContain(parent)
@@ -1325,7 +1398,7 @@ scenario("terminals", async () => {
     if (home === shared) sharedParents.add(opened.launched.parent)
     console.log(`${label} ran under "${commandLine}" as thread ${opened.id}`)
   }
-  expect(ids.size).toBe(rows.length)
+  expect(ids.size).toBe(rows.length - (legacyCli ? 1 : 0))
   expect(sharedParents.size).toBe(1)
 })
 

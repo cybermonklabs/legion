@@ -3,7 +3,7 @@
 set -euo pipefail
 
 usage() {
-  echo 'Usage: check-codex-shared.sh {listed|terminals|delivered|isolated|ended|resumed|single-mcp|first-prompt|own-process} [--no-trust] [--plugin-ref COMMIT]'
+  echo 'Usage: check-codex-shared.sh {listed|terminals|delivered|isolated|ended|resumed|single-mcp|concurrent-start|first-prompt|own-process} [--no-trust] [--plugin-ref COMMIT]'
 }
 
 die() {
@@ -13,7 +13,7 @@ die() {
 
 case ${1:-} in
   -h|--help) usage; exit 0 ;;
-  listed|terminals|delivered|isolated|ended|resumed|single-mcp|first-prompt|own-process) case_name=$1; shift ;;
+  listed|terminals|delivered|isolated|ended|resumed|single-mcp|concurrent-start|first-prompt|own-process) case_name=$1; shift ;;
   *) usage >&2; exit 2 ;;
 esac
 
@@ -40,7 +40,7 @@ export DISPATCH_TEST_DATABASE_URL=$LEGION_TEST_PG_DSN
 for tool in bun npm go git tar; do
   command -v "$tool" >/dev/null || die "$tool is missing from PATH"
 done
-if [[ $case_name == terminals || $case_name == own-process ]]; then
+if [[ $case_name == terminals || $case_name == own-process || $case_name == ended || $case_name == resumed ]]; then
   command -v tmux >/dev/null || die 'tmux is missing from PATH'
 fi
 [[ $(uname -sm) == 'Linux x86_64' ]] || die 'only the Linux x64 npm builds are pinned'
@@ -120,7 +120,7 @@ old_binary=''
 versions=(0.164.0 0.170.0 0.171.0 0.172.0 0.173.0)
 if [[ $case_name == own-process ]]; then
   old_binary=$(install_codex 0.154.0)
-elif [[ $case_name == single-mcp ]]; then
+elif [[ $case_name == single-mcp || $case_name == concurrent-start ]]; then
   versions=(0.172.0 0.173.0)
 fi
 

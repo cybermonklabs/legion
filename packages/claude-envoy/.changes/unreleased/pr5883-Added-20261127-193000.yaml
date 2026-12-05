@@ -7,7 +7,10 @@ body: |-
   Detached standbys keep recent diagnostics in standby.log within 1 MiB throughout their lifetime.
   Transcript readiness waits remove callbacks after timeout or cancellation and skip timers once replay completes.
   Shared app-server and own-process checks cover Codex 0.164.0, 0.170.0, 0.171.0, 0.172.0 and 0.173.0.
-  Single-MCP checks cover 0.172.0 and 0.173.0. Interactive own-process checks also cover 0.154.0.
+  Single-MCP checks cover 0.172.0 and 0.173.0 with the first prompts in sequence and still require one plugin server.
+  Concurrent-start checks cover the same two versions, report the server count, and require one row per thread, isolated delivery and B's continued registration and delivery after A unloads.
+  On 0.164.0, resume checks use codex resume in tmux, and terminal checks record the agents --no-daemon refusal before judging the other three launches.
+  Interactive own-process checks also cover 0.154.0.
 time: 2026-11-27T19:30:00Z
 custom:
     Issue: pr5883

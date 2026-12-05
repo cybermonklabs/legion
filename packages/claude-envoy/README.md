@@ -378,12 +378,20 @@ Set `LEGION_TEST_PG_DSN` to a test Postgres server.
 The check creates and drops its own database through the shared Dispatch fixture.
 The cases `listed`, `terminals`, `delivered`, `isolated`, `ended`, `resumed`, `first-prompt` and `own-process`
 run on Codex 0.164.0, 0.170.0, 0.171.0, 0.172.0 and 0.173.0.
-The `single-mcp` case runs on 0.172.0 and 0.173.0, including delivery after the owner MCP process stops.
+The `single-mcp` case runs on 0.172.0 and 0.173.0, with B's first prompt after A's first turn ends.
+It requires exactly one plugin MCP server and checks delivery after that server stops.
+The `concurrent-start` case runs on the same two versions, with both first prompts at once.
+It prints the plugin MCP server count without asserting it, requires exactly one row per thread in both rosters,
+checks concurrent nonce delivery only to each target, and checks B's listing and delivery after A unloads.
+On 0.164.0, `ended` and the CLI load in `resumed` use `codex resume <thread id> <nonce>` in tmux;
+other versions use `codex queue --resume`.
+The 0.164.0 `terminals` case records the exit status and refusal of `codex agents --no-daemon`
+and checks the other three launches.
 The `own-process` case also checks interactive Codex 0.154.0.
 Use `--no-trust` as a negative control: registration-dependent cases must fail when Codex does not trust the hooks.
 Use `--plugin-ref <commit>` to build the plugin from that commit instead of the working copy.
 The check requires Linux x64, Bun, npm, Go, Git and tar.
-The `terminals` and `own-process` cases also require tmux.
+The `terminals`, `own-process`, `ended` and `resumed` cases also require tmux.
 After release, `scripts/smoke-codex-shared.sh` checks the published plugin with an operator in an interactive terminal.
 Install the requested Codex binary on `PATH`.
 The smoke accepts three environment inputs:
