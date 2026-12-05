@@ -51,9 +51,10 @@ func TestEachSecondAgentOfARoleRunsInItsNamesClaim(t *testing.T) {
 // claim, as the step's entry records it (the workflow's stepClaim) and PlaceAgent names it: a
 // fresh plan of one task, whose agents are named for their roles, and a task that keeps
 // implementer-2 from a version of several tasks among them. The owner's step runs in the issue's
-// own architect's claim either way, and a name given for another role than its step's runs in no
-// claim of its own. The fault: StepToken reads no plan's count of tasks, and runs task b's step in
-// implementer-2's claim while its entry names the implementer's.
+// own architect's claim either way. A name given for another role than its step's runs in its
+// role's own claim here, and only where claims go by task in its name's, the claim PlanAgentClaim
+// names for it (placeClaim). The fault: StepToken reads no plan's count of tasks, and runs task b's
+// step in implementer-2's claim while its entry names the implementer's.
 func TestAStepRunsInItsRolesClaimWhereClaimsDoNotGoByTask(t *testing.T) {
 	t.Parallel()
 	const project, key = "legion", "LEGION-208"
@@ -100,7 +101,15 @@ func TestAStepRunsInItsRolesClaimWhereClaimsDoNotGoByTask(t *testing.T) {
 	if other.RunsInAgentClaim() {
 		t.Errorf("RunsInAgentClaim of a tester step named implementer-2 = true, want false: the name was given for another role")
 	}
-	if got, err := StepToken(project, key, other, true); err != nil || got != token(claim.RoleTester) {
-		t.Errorf("a tester step named implementer-2: StepToken = %q, %v; want the tester's own %q", got, err, token(claim.RoleTester))
+	if got, err := StepToken(project, key, other, false); err != nil || got != token(claim.RoleTester) {
+		t.Errorf("a tester step named implementer-2 where claims do not go by task: StepToken = %q, %v; want the tester's own %q", got, err, token(claim.RoleTester))
+	}
+	byTask := &StoredPlan{Tasks: []PlanTask{{Task: "a"}, {Task: "b"}}, Steps: map[string][]PlanStep{"b": {other}}}
+	want, ok, err := PlanAgentClaim(project, key, byTask, "b", claim.RoleTester)
+	if err != nil || !ok || want != "legion-legion-legion-208-implementer-2" {
+		t.Fatalf("PlanAgentClaim of a tester step named implementer-2 where claims go by task = %q, %t, %v; want implementer-2's claim", want, ok, err)
+	}
+	if got, err := StepToken(project, key, other, true); err != nil || got != want {
+		t.Errorf("a tester step named implementer-2 where claims go by task: StepToken = %q, %v; want %q, the claim PlanAgentClaim names", got, err, want)
 	}
 }
