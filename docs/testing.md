@@ -1126,7 +1126,7 @@ fits, longest first; `.github/ci-notes/ci-job-daemon-go.md` and `.github/ci-note
 envoy's Go tests run in legs", say how the legs are balanced.
 
 `packages/daemon/internal/daemon` is the daemon's slow, Postgres-backed package. CI runs it only
-under the race detector, once per run, split by test name over the three race legs
+under the race detector, once per run, split by test name over the four race legs
 `.github/go-legs.yaml` gives it, a group of
 `.github/go-legs/packages/daemon/internal/daemon.yaml` each, whose step
 is "Test the concurrent packages under the race detector" (`.github/workflows/ci-job-daemon-go.yaml`,

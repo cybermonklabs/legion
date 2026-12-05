@@ -45,8 +45,8 @@ leg 1 was internal/store, whose 542 s set its time, beside the next three, each 
 own; leg 2 was the other 87 packages, about 880 s of package time over four cores, and ran alone
 the steps no leg splits: the race-impossible tests, the forced-order tests and Stage 1, 57 s in
 that job, and the shape gate of internal/api stamped with main's merge order, added since (4 s
-with its stamp in job 139602068850). internal/daemon takes three race legs, a group of its tests
-each ([below](#why-internaldaemons-tests-run-in-three-legs)); race leg 4 is the other four
+with its stamp in job 139602068850). internal/daemon takes four race legs, 1-3 and 5, a group of
+its tests each ([below](#why-internaldaemons-tests-run-in-four-legs)); race leg 4 is the other four
 packages, whose time is internal/launcher's (292 s in run 45601893438; internal/intake took 134 s
 there, its tests now beside each other). The longest leg was then plain leg 1, internal/store's:
 506 s of job in run 45678673783, against 463 s for the longest race leg (a group of
@@ -77,8 +77,8 @@ stamped shape gate, which reuses the test build of internal/api that leg 3's pla
 The rules the legs keep:
 
 - **Each package runs once, in one place.** A place is one leg, or, for a package split by test
-  name as internal/daemon is in three race legs, one group of its tests in each of several legs
-  of one job ([below](#why-internaldaemons-tests-run-in-three-legs)), every test in one group.
+  name as internal/daemon is in four race legs, one group of its tests in each of several legs
+  of one job ([below](#why-internaldaemons-tests-run-in-four-legs)), every test in one group.
   `.github/scripts/go_legs.py`, which each leg's go test step runs for its packages, compares the
   file with `go list ./...` first and fails the step, naming each, when a package is in two
   places, or when a place names no package. It also takes how many legs the job's matrix runs
@@ -122,7 +122,7 @@ What it costs:
 
 Standard runners on this public repository bill no money; the cost is runner concurrency.
 
-## Why internal/daemon's tests run in three legs
+## Why internal/daemon's tests run in four legs
 
 One leg of internal/daemon alone was the race job's time: 616 s with the Postgres service's crash
 safety on, where the four other race packages took 290 s together. Measured on GitHub's own
@@ -155,6 +155,13 @@ names rather than a balance. Two legs would leave internal/daemon setting the jo
 balanced, model 278 s each at the crash-safety-on times they were measured with, and took
 293.3, 259.6 and 218.3 s in run 45678673783, where the whole package had taken 641 s in one leg.
 
+Four legs, not three, because the package grew: its race build lists 2,210 top-level tests where
+it listed 1,530 above, and with three groups the leg of the slowest group took more than 13
+minutes of job at the 90th percentile, the bound each of daemon-go's legs keeps, while the leg of
+the four other race packages took 7.5. Dealt by each test's longest measured time, three groups
+model 562 s each and four 422 s each, a quarter less a leg. So internal/daemon runs in race legs
+1 to 3 and 5, a group each, and leg 4 keeps the four other packages.
+
 The groups are `.github/go-legs/packages/daemon/internal/daemon.yaml`, each group number to the
 tests its leg runs, and the rules they keep are the legs' rules above, with two more:
 
@@ -173,7 +180,7 @@ tests its leg runs, and the rules they keep are the legs' rules above, with two 
   name the listing does not print matches nothing. That is deliberate. Over the seven days to
   2026-11-25, 61 of the 115 commits to main that touched `packages/daemon/internal/daemon/`
   changed its set of top-level tests — about nine pull requests a day — and a hand-edited list
-  would have stopped each of them in three legs, after their setup, compile and listing, for
+  would have stopped each of them in every leg, after their setup, compile and listing, for
   nothing the exactly-once rule needs. `.github/scripts/go-legs.test.sh` holds each error, each
   warning and the placement, and holds the anchoring below by running the real `go test` the leg
   prints.
