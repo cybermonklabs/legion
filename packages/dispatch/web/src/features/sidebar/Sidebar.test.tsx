@@ -9,7 +9,9 @@ import { answerAgentStates } from "../../__tests__/send-answers";
 import { api } from "../../api/client";
 import { whoAmIQuery } from "../../api/queries";
 import type { Agent, UserAgentStates } from "../../api/types";
+import { useAgentWorkspace } from "../agent-view/agent-workspace";
 import { liveViewsOf } from "../agent-view/live-views";
+import { AgentWorkspaceNavigation } from "../refs/WorkspaceLink";
 import { Sidebar } from "./Sidebar";
 
 /**
@@ -39,9 +41,13 @@ function agent(sessionId: string, title: string): Agent {
 }
 
 const spies: { mockRestore: () => void }[] = [];
+const clients: QueryClient[] = [];
 
 afterEach(() => {
   cleanup();
+  for (const client of clients.splice(0)) liveViewsOf(client).signOut("alice");
+  window.sessionStorage.removeItem("dispatch.agents.open:alice");
+  window.sessionStorage.removeItem("dispatch.agents.last-live:alice");
   for (const spy of spies.splice(0)) spy.mockRestore();
 });
 
@@ -56,6 +62,16 @@ function Probe(): ReactNode {
         Back
       </button>
     </div>
+  );
+}
+
+function Rail(): ReactNode {
+  const workspace = useAgentWorkspace("alice", false);
+  return (
+    <AgentWorkspaceNavigation.Provider value={workspace.navigation}>
+      <Sidebar user={{ event_head: "0", kind: "user", login: "alice" }} />
+      <Probe />
+    </AgentWorkspaceNavigation.Provider>
   );
 }
 
@@ -95,6 +111,7 @@ function renderRail({
   });
   spies.push(putAgentState);
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  clients.push(queryClient);
   queryClient.setQueryData(whoAmIQuery().queryKey, {
     event_head: "0",
     kind: "user",
@@ -103,8 +120,7 @@ function renderRail({
   render(
     <MemoryRouter initialEntries={entries} initialIndex={entries.length - 1}>
       <QueryClientProvider client={queryClient}>
-        <Sidebar user={{ event_head: "0", kind: "user", login: "alice" }} />
-        <Probe />
+        <Rail />
       </QueryClientProvider>
     </MemoryRouter>
   );
@@ -147,7 +163,7 @@ test("the rail lists the pinned agents, oldest pin first, with their state and u
 
   await screen.findByRole("link", { name: "Planner" });
   await waitFor(() => expect(rowTexts()).toHaveLength(3));
-  expect(rowTexts()).toEqual(["Planner2asleep", "Reviewerasleep", "Testerasleep"]);
+  expect(rowTexts()).toEqual(["Planner2", "Reviewer", "Tester"]);
   expect(screen.queryByRole("link", { name: "Nobody pinned me" })).toBeNull();
   const rows = pinnedRows();
   expect(
@@ -176,9 +192,7 @@ test("a pinned session Dispatch no longer lists reads as not running", async () 
   );
 });
 
-// The word each row shows is the registry's (`live-views.ts`): the view in front is live, the
-// one left lingers, and the rail computes none of it.
-test("each row says what its live view is doing", async () => {
+test("pinned rows do not display the state of their open or sleeping views", async () => {
   const { queryClient } = renderRail({ agentState: pins });
 
   await waitFor(() => expect(rowTexts()).toHaveLength(3));
@@ -187,9 +201,7 @@ test("each row says what its live view is doing", async () => {
     views.show(PLANNER);
     views.show(REVIEWER);
   });
-  await waitFor(() => expect(rowTexts()[1]).toBe("Reviewerlive"));
-  expect(rowTexts()[0]).toBe("Planner2live 30s");
-  expect(rowTexts()[2]).toBe("Testerasleep");
+  expect(rowTexts()).toEqual(["Planner2", "Reviewer", "Tester"]);
 });
 
 // A person who has pinned nothing is told where the pin is, rather than left with a heading over
@@ -239,7 +251,7 @@ test("a rail row unpins its agent", async () => {
   // A row comes with the pins and its name with the agent list, a read that can answer later.
   await user.click(await screen.findByRole("button", { name: "Unpin Reviewer from the sidebar" }));
 
-  await waitFor(() => expect(rowTexts()).toEqual(["Planner2asleep", "Testerasleep"]));
+  await waitFor(() => expect(rowTexts()).toEqual(["Planner2", "Tester"]));
   expect(putAgentState.mock.calls.map(([session, input]) => [session, input])).toEqual([
     [REVIEWER, { pinned: false }],
   ]);

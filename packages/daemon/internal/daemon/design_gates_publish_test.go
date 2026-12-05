@@ -87,10 +87,16 @@ func (d *gatePublishDispatch) taken() []gatePublished {
 func (d *gatePublishDispatch) ListIssues(context.Context, string, []string) ([]dispatch.IssueSummary, error) {
 	return nil, nil
 }
+func (d *gatePublishDispatch) ListChildren(context.Context, string) ([]dispatch.IssueSummary, error) {
+	return nil, nil
+}
 func (d *gatePublishDispatch) IssueRow(_ context.Context, key string) (dispatch.Issue, error) {
 	return dispatch.Issue{Key: key}, nil
 }
 func (d *gatePublishDispatch) SetStatusAt(context.Context, dispatch.Issue, string) (dispatch.Issue, error) {
+	return dispatch.Issue{}, nil
+}
+func (d *gatePublishDispatch) SetAcceptanceStatus(context.Context, dispatch.AcceptanceWrite) (dispatch.Issue, error) {
 	return dispatch.Issue{}, nil
 }
 func (d *gatePublishDispatch) ReleaseClaim(context.Context, string) error { return nil }

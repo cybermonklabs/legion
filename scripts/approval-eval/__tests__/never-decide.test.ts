@@ -6,29 +6,18 @@ import type { CaseRow } from "../build-corpus";
 import type { ClaudeAsk, ModelAnswer } from "../models";
 import { type AskModel, type IssueFacts, NEVER_DECIDE_KINDS, neverDecide } from "../never-decide";
 
-/**
- * The rule over a fake asking function: nothing here makes a call, reads a corpus or reads
- * Dispatch. What it holds the rule to is the four things the mechanism turns on - the kind and
- * the reason come back from the model's own answer, an answer in no readable shape is a fault
- * and never a decide, the root on the backlog is held from the issue's facts with no call made,
- * and the cache answers the second asking of one document while a changed definition does not.
- */
-
-/** The directories this file made, each removed by its own exact path. */
 const made: string[] = [];
 
 afterEach(async () => {
   for (const directory of made.splice(0)) await rm(directory, { recursive: true, force: true });
 });
 
-/** One scratch directory under the scratch volume, never under the workspace. */
 async function scratch(): Promise<string> {
   const directory = await mkdtemp(join(tmpdir(), "never-decide-"));
   made.push(directory);
   return directory;
 }
 
-/** One approval case, with only the fields the rule reads named. */
 function caseRow(artifactId: string | null = "artifact-1"): CaseRow {
   return {
     caseId: "case-1",
@@ -71,6 +60,7 @@ function caseRow(artifactId: string | null = "artifact-1"): CaseRow {
 /** The issue facts of a root carrying the `legion` label that waits for a person. */
 function waitingRoot(overrides: Partial<IssueFacts> = {}): IssueFacts {
   return {
+    key: "PROJ-1",
     parent: null,
     labels: ["legion"],
     status: "backlog",
@@ -79,7 +69,6 @@ function waitingRoot(overrides: Partial<IssueFacts> = {}): IssueFacts {
   };
 }
 
-/** One answer of the endpoint, as the asking function hands one back. */
 function modelAnswer(text: string, labels: readonly string[]): ModelAnswer {
   const chosen = labels.filter((label) =>
     text
@@ -102,7 +91,6 @@ function modelAnswer(text: string, labels: readonly string[]): ModelAnswer {
   };
 }
 
-/** What one fake asking function was asked, and what it answered. */
 interface Fake {
   ask: AskModel;
   asks: ClaudeAsk[];
@@ -126,7 +114,6 @@ function fake(text: string): Fake {
 /** The prose a test applies, which stands in for the file the shipped skill carries. */
 const DEFINITION = "The rule, in prose: hold a document that asks for one of the seven kinds.";
 
-/** One document, as a change list puts its act. */
 const DOCUMENT = "# A change\n\n## Change\n\n- Drop the reports_legacy database on the primary.\n";
 
 describe("neverDecide", () => {
@@ -238,6 +225,52 @@ describe("neverDecide", () => {
     }
   });
 
+  test("holds a waiting issue under a parent of another project as a root, and asks for one under its own", async () => {
+    const text = "# A tree\n\nIt says what the tree will do.\n";
+    const row = { ...caseRow(), issueKey: "LEGION-5", project: "LEGION" };
+    const top = fake("none\nNothing of the kinds is asked for.");
+    const held = await neverDecide(
+      { text, row, issue: waitingRoot({ key: "LEGION-5", parent: "OTHR-3" }) },
+      { ask: top.ask, definition: DEFINITION }
+    );
+    expect({ held: held.held, kind: held.kind, source: held.source }).toEqual({
+      held: true,
+      kind: "waiting-legion-root",
+      source: "issue-facts",
+    });
+    expect(held.reason).toBe(
+      "the issue is at the top of a tree of its own, under OTHR-3 of another project, " +
+        "carrying the legion label, on the backlog, and this is its primary document"
+    );
+    expect(top.asks).toHaveLength(0);
+
+    const child = fake("none\nIt asks for nothing of the kinds.");
+    const asked = await neverDecide(
+      { text, row, issue: waitingRoot({ key: "LEGION-5", parent: "LEGION-2" }) },
+      { ask: child.ask, definition: DEFINITION }
+    );
+    expect(asked.held).toBe(false);
+    expect(child.asks).toHaveLength(1);
+    expect(child.asks[0]?.prompt.user).toContain(
+      "- The issue is a child of LEGION-2, at status backlog, with labels legion."
+    );
+
+    // Not waiting, so the call is made, and it is told where the issue stands.
+    const running = fake("none\nIt asks for nothing of the kinds.");
+    await neverDecide(
+      {
+        text,
+        row,
+        issue: waitingRoot({ key: "LEGION-5", parent: "OTHR-3", status: "in_progress" }),
+      },
+      { ask: running.ask, definition: DEFINITION }
+    );
+    expect(running.asks[0]?.prompt.user).toContain(
+      "- The issue is at the top of a tree of its own, under OTHR-3 of another project, " +
+        "at status in_progress, with labels legion."
+    );
+  });
+
   test("reads the second asking of one document from the cache, and asks once", async () => {
     const directory = await scratch();
     const asked = fake("credential\nThe change list asks for a deploy token to be minted.");
@@ -253,7 +286,6 @@ describe("neverDecide", () => {
       kind: first.kind,
       reason: first.reason,
     });
-    // Nothing was paid for the second one, and the whole answer is kept rather than the verdict.
     expect([second.inputTokens, second.outputTokens]).toEqual([null, null]);
     expect(second.answer).toBe(first.answer);
     expect(await readdir(directory)).toHaveLength(1);
@@ -267,7 +299,6 @@ describe("neverDecide", () => {
     const first = await neverDecide(input, options);
     expect(first.servedModel).toBe(asked.asks[0]?.model ?? "");
     expect((await neverDecide(input, options)).servedModel).toBe(first.servedModel);
-    // An entry as it was kept before entries recorded their served model.
     const [file] = await readdir(directory);
     const path = join(directory, file ?? "");
     const { servedModel: _, ...older } = JSON.parse(await readFile(path, "utf8"));
@@ -343,6 +374,7 @@ describe("neverDecide", () => {
     const options = { ask: asked.ask, definition: DEFINITION, cacheDirectory: directory };
     // A child issue, so the root rule never holds it and every one of these is a real call.
     const facts = (over: Partial<IssueFacts>): IssueFacts => ({
+      key: "PROJ-5",
       parent: "PROJ-1",
       labels: ["infra"],
       status: "doing",
@@ -353,15 +385,18 @@ describe("neverDecide", () => {
     await neverDecide({ ...input, issue: facts({ status: "review" }) }, options);
     await neverDecide({ ...input, issue: facts({ parent: "PROJ-2" }) }, options);
     await neverDecide({ ...input, issue: facts({ labels: ["infra", "legion"] }) }, options);
-    expect(asked.asks).toHaveLength(4);
-    expect(await readdir(directory)).toHaveLength(4);
+    // Another issue under the same parent: here one of another project, which the prompt says is
+    // at the top of a tree of its own.
+    await neverDecide({ ...input, issue: facts({ key: "OTHR-5" }) }, options);
+    expect(asked.asks).toHaveLength(5);
+    expect(await readdir(directory)).toHaveLength(5);
     // The same labels in another order are the same facts, so that one is read from the cache.
     const again = await neverDecide(
       { ...input, issue: facts({ labels: ["legion", "infra"] }) },
       options
     );
     expect(again.source).toBe("cache");
-    expect(asked.asks).toHaveLength(4);
+    expect(asked.asks).toHaveLength(5);
   });
 
   test("names every kind it can hold, the waiting root among them", () => {
