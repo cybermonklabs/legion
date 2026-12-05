@@ -27,8 +27,9 @@ import {
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { panelOf, pickNamed, rows } from "../../__tests__/list-picks";
 import { answerIssuePatches } from "../../__tests__/send-answers";
+import { api } from "../../__tests__/shared-api";
 import { userOnFakeClock } from "../../__tests__/user";
-import { ApiError, api, issuePatchRequest } from "../../api/client";
+import { ApiError, issuePatchRequest } from "../../api/client";
 import { mergeIssue } from "../../api/issue-cache";
 import { issueQuery, projectIssuesQuery } from "../../api/queries";
 import type { DispatchQueryClient } from "../../api/query-client";

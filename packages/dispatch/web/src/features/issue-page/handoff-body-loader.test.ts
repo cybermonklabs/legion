@@ -1,9 +1,10 @@
 import { describe, expect, spyOn, test } from "bun:test";
 import { HANDOFF_BODIES_MAX_IDS } from "@legion/contracts";
-import { QueryClient, QueryObserver } from "@tanstack/react-query";
+import { type QueryClient, QueryObserver } from "@tanstack/react-query";
 
 import { jump, onFakeClock, settle, tick } from "../../__tests__/fake-clock";
-import { api } from "../../api/client";
+import { api } from "../../__tests__/shared-api";
+import { DispatchQueryClient } from "../../api/query-client";
 import type { HandoffBodies } from "../../api/types";
 import { HandoffBodyLoader, handoffBodyKey, handoffBodyQuery } from "./handoff-body-loader";
 
@@ -65,7 +66,7 @@ async function withLoader(body: (loading: Loading) => Promise<void>): Promise<vo
     });
     return promise;
   });
-  const client = new QueryClient();
+  const client = new DispatchQueryClient();
   const loader = new HandoffBodyLoader(KEY, client);
   await onFakeClock(async () => {
     try {

@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, jest, spyOn, test } from "bun:test";
 import { IDEMPOTENCY_KEY_TTL_MS } from "@legion/contracts/dispatch-api-constants";
-import { QueryClient, QueryObserver } from "@tanstack/react-query";
+import { type QueryClient, QueryObserver } from "@tanstack/react-query";
 
 import { onFakeClock, settle } from "../../__tests__/fake-clock";
 import {
@@ -12,14 +12,15 @@ import {
   UnloadTarget,
 } from "../../__tests__/kept-sends-harness";
 import { answerSends, type SendAnswers } from "../../__tests__/send-answers";
+import { api } from "../../__tests__/shared-api";
 import {
   ApiError,
-  api,
   NetworkError,
   RequestTimeoutError,
   type WriteBounds,
   type WriteRequest,
 } from "../../api/client";
+import { DispatchQueryClient } from "../../api/query-client";
 import { reachable, routeOf, unreachable } from "../../api/reachability";
 import {
   KEYED_SEND_ATTEMPT_MS,
@@ -36,7 +37,7 @@ import { defineWriteKind, plainWrite, type Write, Writes } from "./write-store";
 /** A page's query client, signed in: the store stamps every write with this login at its press
  *  and resumes only this login's, as the app's does. */
 function signedIn(login = "alice"): QueryClient {
-  const client = new QueryClient({ defaultOptions: { mutations: { retry: false } } });
+  const client = new DispatchQueryClient({ defaultOptions: { mutations: { retry: false } } });
   client.setQueryData(["whoami"], { event_head: "0", kind: "user", login });
   return client;
 }

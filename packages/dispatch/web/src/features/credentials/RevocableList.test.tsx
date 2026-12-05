@@ -1,5 +1,5 @@
 import { beforeAll, expect, jest, spyOn, test } from "bun:test";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: the two presses below land in one synchronous act, which user-event's awaited interactions cannot do
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -8,10 +8,12 @@ import type { ReactNode } from "react";
 import { realClock, tick } from "../../__tests__/fake-clock";
 import { pressHeld } from "../../__tests__/held-press";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
+import { api } from "../../__tests__/shared-api";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { TABLE_SHELL } from "../../__tests__/table-shell";
 import { userOnFakeClock } from "../../__tests__/user";
-import { ApiError, api, NetworkError } from "../../api/client";
+import { ApiError, NetworkError } from "../../api/client";
+import { DispatchQueryClient } from "../../api/query-client";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { stoppedWriteNote } from "../writes/keyed-write";
 import { GrantsSection } from "./GrantsSection";
@@ -152,7 +154,7 @@ const sections: Section[] = [
 ];
 
 async function renderSection(section: Section): Promise<HTMLElement> {
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   render(<QueryClientProvider client={queryClient}>{section.section()}</QueryClientProvider>);
   const region = within(await screen.findByRole("region", { name: section.heading }));
   return region.findByRole("button", { name: "Revoke" });
@@ -170,7 +172,7 @@ test("a sign-in holding approve is marked, and one without is not", async () => 
       { ...signIn, approve: false, machine: "second.example.com", signin_id: "signin-2" },
     ],
   });
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   try {
     render(
       <QueryClientProvider client={queryClient}>
@@ -268,7 +270,7 @@ for (const section of sections) {
       throw new ApiError(403, { code: "NOT_APPROVER", error: section.refusal });
     });
     const confirm = spyOn(window, "confirm").mockReturnValue(true);
-    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
     try {
       render(<QueryClientProvider client={queryClient}>{section.section()}</QueryClientProvider>);
       const region = within(await screen.findByRole("region", { name: section.heading }));
@@ -315,7 +317,7 @@ for (const section of sections) {
       throw new NetworkError("/api/v1/revoke", new TypeError("Failed to fetch"));
     });
     const confirm = spyOn(window, "confirm").mockReturnValue(true);
-    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
     try {
       render(<QueryClientProvider client={queryClient}>{section.section()}</QueryClientProvider>);
       const region = within(await screen.findByRole("region", { name: section.heading }));
@@ -347,7 +349,9 @@ for (const section of sections) {
       expect(revoke.closest(TABLE_SHELL)?.getAttribute("tabindex")).toBe("-1");
       cleanup();
       stubs.clearList();
-      const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+      const queryClient = new DispatchQueryClient({
+        defaultOptions: { queries: { retry: false } },
+      });
       render(<QueryClientProvider client={queryClient}>{section.section()}</QueryClientProvider>);
       const empty = await screen.findByText(section.empty);
       expect(empty.closest(TABLE_SHELL)?.hasAttribute("tabindex")).toBe(false);
@@ -376,7 +380,7 @@ test("Live grants: a list of grants nobody may revoke leaves the table's box wit
       },
     ],
   });
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   try {
     render(
       <QueryClientProvider client={queryClient}>

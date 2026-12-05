@@ -1,12 +1,13 @@
 import { afterEach, describe, expect, jest, spyOn, test } from "bun:test";
-import { focusManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { focusManager, type QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, type RenderHookResult, renderHook } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
 
 import { jump, realClock, tick } from "../../../__tests__/fake-clock";
-import { ApiError, api, NetworkError } from "../../../api/client";
+import { api } from "../../../__tests__/shared-api";
+import { ApiError, NetworkError } from "../../../api/client";
 import { routeUrl } from "../../../api/paths";
-import { queryRetry, queryRetryDelay } from "../../../api/query-client";
+import { DispatchQueryClient, queryRetry, queryRetryDelay } from "../../../api/query-client";
 import type { AskRead, CommentRead, MessageRead } from "../../../api/types";
 import { askQuery, useReferenceQuery } from "../../refs/reference-target";
 import askBody from "./fixtures/ask.json";
@@ -109,7 +110,7 @@ function lookUp(
   pages: Pages = { held: false },
   beside: () => unknown = () => undefined
 ): RenderHookResult<ThreadLookup, Pages> {
-  const client = new QueryClient({
+  const client = new DispatchQueryClient({
     defaultOptions: { queries: { retry: queryRetry, retryDelay: queryRetryDelay } },
   });
   drawnClient = client;

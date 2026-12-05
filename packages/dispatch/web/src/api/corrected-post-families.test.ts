@@ -3,7 +3,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { join, relative } from "node:path";
 import { ID_AMBIGUOUS } from "@legion/contracts";
 import {
-  QueryClient,
+  type QueryClient,
   QueryClientProvider,
   type QueryKey,
   QueryObserver,
@@ -23,10 +23,11 @@ import {
 } from "../__tests__/correction-feed";
 import { graphNode } from "../__tests__/graph-fixture";
 import { messageCorrectionFields } from "../__tests__/message-fixture";
+import { api } from "../__tests__/shared-api";
 import { stripComments } from "../__tests__/strip-comments";
 import { useMarginItems } from "../features/margin/useMarginItems";
 import { replyRow } from "../features/threads/replies-fixture";
-import { ApiError, ambiguousItems, api } from "./client";
+import { ApiError, ambiguousItems } from "./client";
 import {
   CORRECTED_POST_FAMILIES,
   markCorrectedPost,
@@ -1266,7 +1267,7 @@ test("every family whose refusal a correction writes has its answers written too
 
 for (const row of ROWS) {
   test(`a delete writes its mark into ${row.family} (${JSON.stringify(row.key)}), and keeps none of the post's words in any field`, () => {
-    const client = new QueryClient();
+    const client = new DispatchQueryClient();
     client.setQueryData(row.key, row.answer);
     expect(JSON.stringify(client.getQueryData(row.key))).toContain(OLD_WORDS);
     markCorrectedPost(client, row.deleted ?? POST_DELETES[row.kind]);
@@ -1277,7 +1278,7 @@ for (const row of ROWS) {
   });
 
   test(`an edit writes its time into ${row.family} (${JSON.stringify(row.key)})`, () => {
-    const client = new QueryClient();
+    const client = new DispatchQueryClient();
     client.setQueryData(row.key, row.answer);
     markCorrectedPost(client, correction(row.kind, POST, true));
     const answer = client.getQueryData(row.key);
@@ -1307,7 +1308,7 @@ test("a delete empties the name of an issue's references row whose node is the p
     },
   ] as const;
   for (const { key, kind, list, read } of reads) {
-    const client = new QueryClient();
+    const client = new DispatchQueryClient();
     client.setQueryData(key, read());
     markCorrectedPost(client, POST_DELETES[kind]);
     const rows = client.getQueryData<IssueReferences>(key)?.[list];
@@ -1351,7 +1352,7 @@ function refusedItems(client: QueryClient): readonly IDCandidate[] | undefined {
 }
 
 test("references to: an edit writes its time, and a delete its mark, into a refusal of an id written short that lists the post, which stays a refusal and keeps none of the post's first line", async () => {
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   await client
     .fetchQuery({ queryFn: () => Promise.reject(prefixRefusal()), queryKey: PREFIX_READ })
     .catch(() => undefined);
@@ -1391,7 +1392,7 @@ test("references to: an edit writes its time, and a delete its mark, into a refu
 // delete: the refusal it lands can list the post as it stood, so the delete is kept for that read
 // and written into the refusal as it lands, as into an answer such a read lands.
 test("references to: a refusal a read out at the delete lands takes the delete's mark", async () => {
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   const held = Promise.withResolvers<never>();
   const out = client
     .fetchQuery({ queryFn: () => held.promise, queryKey: PREFIX_READ })
@@ -1411,7 +1412,7 @@ test("references to: a refusal a read out at the delete lands takes the delete's
 // beside the read asked again: the cache holds the list as the delete left it while that read is
 // out.
 test("references to: a delete that arrives while a refused prefix is read again marks the refusal, which the cache holds while the read it asks again is out", async () => {
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   // How each read of the prefix asked so far is refused, in the order they were asked.
   const refusals: ((reason: unknown) => void)[] = [];
   const observer = new QueryObserver(client, {
@@ -1454,7 +1455,7 @@ test("references to: a delete writes its mark into an answer a refused prefix re
   const answer = { edges: [], node: graphNode({ id: POST, kind: "comment", text: OLD_WORDS }) };
   const later = Promise.withResolvers<never>();
   let asked = 0;
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   client.setQueryData(PREFIX_READ, answer);
   const page = new QueryObserver(client, {
     queryFn: () => {
@@ -1520,7 +1521,7 @@ test("an answer a read out at a delete lands with the post's words keeps the del
     if (reads === 2) return held.promise;
     return Promise.reject(new Error("the read failed"));
   };
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   client.setQueryData(whoAmIQuery().queryKey, { event_head: "0", kind: "user", login: "alice" });
   const feed = correctionFeed(client);
   const hook = renderHook(
@@ -1604,7 +1605,7 @@ test("an issue's references read whose refetch fails after a linking comment's d
 test("a correction is kept only while a read out at its arrival is out", async () => {
   const list = ["issue-messages", "CORE-1"];
   const read: MessageRead = { message: messageOf(), replies: [] };
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   const held = Promise.withResolvers<MessageRead[]>();
   const out = client.fetchQuery({ queryFn: () => held.promise, queryKey: list });
   expect(client.getQueryState(list)?.fetchStatus).toBe("fetching");
@@ -1627,7 +1628,7 @@ test("a kept correction is written into the answer of a read it was kept for, an
   const list = ["issue-messages", "CORE-1"];
   const other = ["issue-messages", "CORE-2"];
   const read: MessageRead = { message: messageOf(), replies: [] };
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   const held = Promise.withResolvers<MessageRead[]>();
   const out = client.fetchQuery({ queryFn: () => held.promise, queryKey: list });
   markCorrectedPost(client, correction("message", POST, false));
@@ -1737,7 +1738,7 @@ test("a margin action refused after its comment's delete puts back no word of th
 test("an answer that lands carrying a later edit than a kept one keeps its own edit's time", async () => {
   const list = ["issue-messages", "CORE-1"];
   const later = "2026-11-20T00:45:00.5Z";
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   client.setQueryData<MessageRead[]>(list, []);
   const held = Promise.withResolvers<MessageRead[]>();
   const out = client.fetchQuery({ queryFn: () => held.promise, queryKey: list });
@@ -1764,7 +1765,7 @@ test("a delete empties a cached event's anchor quote where its own event's is em
   };
   const pinned = ["events", "CORE-1", "margin-pinned", [POST]];
   const quoteAfter = (cached: string, deleted: string) => {
-    const client = new QueryClient();
+    const client = new DispatchQueryClient();
     client.setQueryData(pinned, [
       {
         ...commentEvent,
@@ -1798,7 +1799,7 @@ test("a delete empties a cached event's anchor quote where its own event's is em
 test("a delete empties a cached Inbox thread row's anchor quote where its own event's is empty, and keeps a quote of the document's text", () => {
   const rows = ["me", "replies", "inbox"];
   const rowAfter = (cached: string, deleted: string) => {
-    const client = new QueryClient();
+    const client = new DispatchQueryClient();
     client.setQueryData(rows, {
       limit: 20,
       offset: 0,

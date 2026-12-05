@@ -1,5 +1,4 @@
 import { expect, jest, test } from "bun:test";
-import { QueryClient } from "@tanstack/react-query";
 
 import {
   AnswerNotKeptError,
@@ -21,7 +20,7 @@ import {
   UnreadableAnswerError,
   type UploadImplementation,
 } from "../api/client";
-import { QUERY_RETRY_DELAY_MS, queryRetryDelay } from "../api/query-client";
+import { DispatchQueryClient, QUERY_RETRY_DELAY_MS, queryRetryDelay } from "../api/query-client";
 import { type WebReadKind, webBrowserIdentifier, webTabIdentifier } from "../api/request-context";
 import { FIRST_BACKOFF_MS, writeUnderKey } from "../features/writes/keyed-write";
 import { onFakeClock, settle } from "./fake-clock";
@@ -1131,7 +1130,7 @@ test(
     );
     const client = createApiClient(stub.fetch);
     // Mirrors main.tsx's shared QueryClient retry options exactly.
-    const queryClient = new QueryClient({
+    const queryClient = new DispatchQueryClient({
       defaultOptions: {
         queries: {
           retry: (failureCount, error) => failureCount < 2 && isRetryableQueryError(error),

@@ -1,11 +1,13 @@
 import { afterEach, beforeAll, expect, spyOn, test } from "bun:test";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { type QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, waitFor, within } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
 import { graphNode } from "../../__tests__/graph-fixture";
-import { ApiError, api } from "../../api/client";
+import { api } from "../../__tests__/shared-api";
+import { ApiError } from "../../api/client";
+import { DispatchQueryClient } from "../../api/query-client";
 import type { AskRead, CommentRead, IssueReferenceSummary, MessageRead } from "../../api/types";
 import { MarkdownBody } from "./MarkdownBody";
 import { warmMarkdownRenderer } from "./markdown-engine";
@@ -71,7 +73,7 @@ function withQueries(queryClient: QueryClient, children: ReactNode): ReactNode {
 }
 
 function freshClient(): QueryClient {
-  return new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  return new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
 }
 
 const spies: { mockRestore(): void }[] = [];

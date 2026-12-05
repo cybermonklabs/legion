@@ -10,12 +10,12 @@
  */
 
 import { afterEach, expect, spyOn, test } from "bun:test";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { type QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, render, waitFor } from "@testing-library/react";
 import { type ReactNode, useRef } from "react";
 
 import { correction, correctionFeed, DELETION } from "../../__tests__/correction-feed";
-import { api } from "../../api/client";
+import { api } from "../../__tests__/shared-api";
 import { useEventFeed } from "../../api/event-feed";
 import {
   dismissedThreadsQuery,
@@ -23,6 +23,7 @@ import {
   inboxThreadsQuery,
   whoAmIQuery,
 } from "../../api/queries";
+import { DispatchQueryClient } from "../../api/query-client";
 import type { MyRepliesResponse, MyReplyRow } from "../../api/types";
 import type { InboxShow } from "../refs/routes";
 import { replyRow } from "../threads/replies-fixture";
@@ -48,7 +49,7 @@ function dismissedPage(rows: readonly MyReplyRow[]): MyRepliesResponse {
  *  renders over pages it never has to fetch. */
 function seeded(rows: readonly MyReplyRow[]): QueryClient {
   restores.push(spyOn(api, "listMyReplies").mockResolvedValue(dismissedPage(rows)));
-  const client = new QueryClient({
+  const client = new DispatchQueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
   client.setQueryData(whoAmIQuery().queryKey, { event_head: "0", kind: "user", login: "alice" });
@@ -154,7 +155,7 @@ test("a thread row whose refetch fails after its post's edit and delete reads as
       return dismissedPage([page.state === "dismissed" ? messageThread : commentThread]);
     })
   );
-  const client = new QueryClient({
+  const client = new DispatchQueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
   client.setQueryData(whoAmIQuery().queryKey, { event_head: "0", kind: "user", login: "alice" });

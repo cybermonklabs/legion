@@ -2,7 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useMemo, useState } from "react";
 
 import { isText } from "../../api/artifact-version";
-import { api } from "../../api/client";
+import { readerOf } from "../../api/read-purpose";
 import type { AskApproval } from "../../api/types";
 import { ChevronIcon, DisclosureToggle } from "../../components/DisclosureToggle";
 import { useTooltips } from "../../components/tooltips";
@@ -51,11 +51,11 @@ function ApprovedChangeView({
   const tones = TONES[palette];
   const before = useQuery({
     queryKey: ["artifact", artifactId, "version", approvedVersion],
-    queryFn: () => api.getArtifactVersion(artifactId, approvedVersion),
+    queryFn: (context) => readerOf(context).getArtifactVersion(artifactId, approvedVersion),
   });
   const after = useQuery({
     queryKey: ["artifact", artifactId, "version", version],
-    queryFn: () => api.getArtifactVersion(artifactId, version),
+    queryFn: (context) => readerOf(context).getArtifactVersion(artifactId, version),
   });
   // The cut runs once per fetched pair, not once per render: the card re-renders on every
   // keystroke in its reason field while the diff stays open.

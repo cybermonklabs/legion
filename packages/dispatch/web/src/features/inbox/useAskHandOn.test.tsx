@@ -10,7 +10,7 @@ import type { ReactNode } from "react";
 
 import { settle } from "../../__tests__/fake-clock";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
-import { api } from "../../api/client";
+import { api } from "../../__tests__/shared-api";
 import { inboxQuery, whoAmIQuery } from "../../api/queries";
 import { DispatchQueryClient, hearLiveEvent } from "../../api/query-client";
 import type { DispatchEvent, InboxRow } from "../../api/types";

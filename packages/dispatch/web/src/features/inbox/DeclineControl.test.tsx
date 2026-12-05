@@ -1,6 +1,6 @@
 import { afterEach, beforeAll, beforeEach, expect, jest, type Mock, spyOn, test } from "bun:test";
 import { DISPATCH_EVENT_BODY_MAX } from "@legion/contracts/dispatch-tools-constants";
-import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
+import { type QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: one row needs a write that passes maxLength.
 import { act, fireEvent, render, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -10,9 +10,10 @@ import { MemoryRouter } from "react-router-dom";
 import { realClock, settle } from "../../__tests__/fake-clock";
 import { graphNode } from "../../__tests__/graph-fixture";
 import { heldNotDisabled, pressHeld } from "../../__tests__/held-press";
+import { api } from "../../__tests__/shared-api";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
-import { ApiError, api, type DeclineAskInput, NetworkError } from "../../api/client";
+import { ApiError, type DeclineAskInput, NetworkError } from "../../api/client";
 import { inboxQuery } from "../../api/queries";
 import { DispatchQueryClient, hearLiveEvent } from "../../api/query-client";
 import type { Ask, AskRead, DispatchEvent, InboxRow } from "../../api/types";
@@ -152,7 +153,7 @@ function thread(ask: Ask): AskRead {
  *  it (`KeymapProvider`, `useDialog`) and nothing else. */
 function renderCard(
   node: ReactNode,
-  queryClient: QueryClient = new QueryClient({
+  queryClient: QueryClient = new DispatchQueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
   })
 ) {

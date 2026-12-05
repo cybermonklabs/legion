@@ -1,10 +1,11 @@
 import { afterEach, beforeAll, beforeEach, expect, spyOn, test } from "bun:test";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 
 import { snippetSource } from "../../__tests__/display-trees";
-import { api } from "../../api/client";
+import { api } from "../../__tests__/shared-api";
+import { DispatchQueryClient } from "../../api/query-client";
 import type { DisplayTree } from "../../api/types";
 import fixtures from "./__fixtures__/display-trees.json";
 import { MarkdownBody } from "./MarkdownBody";
@@ -54,7 +55,7 @@ function stored(name: string): Fixture {
 }
 
 function withQueries(children: ReactNode): ReactNode {
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   return <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>;
 }
 

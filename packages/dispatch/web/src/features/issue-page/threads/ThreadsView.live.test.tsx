@@ -7,16 +7,17 @@ import type {
   MessageThreadPage,
   MessageThreadRow,
 } from "@legion/contracts";
-import { QueryClient } from "@tanstack/react-query";
+import type { QueryClient } from "@tanstack/react-query";
 import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { http } from "msw";
 
 import { signedInAsReader } from "../../../__tests__/draft-matrix-fixture";
 import { answerRequests } from "../../../__tests__/network";
-import { api } from "../../../api/client";
+import { api } from "../../../__tests__/shared-api";
 import { prependEventToLog } from "../../../api/event-feed";
 import { eventRefreshTargets } from "../../../api/event-refresh";
+import { DispatchQueryClient } from "../../../api/query-client";
 import { refreshQueries } from "../../../api/query-refresh";
 import type { Actor, DispatchEvent, MyRepliesResponse, MyReplyRow } from "../../../api/types";
 import { compareTimestamps } from "../../../lib/timestamps";
@@ -590,7 +591,7 @@ describe("live updates (R14)", () => {
     // A failed read is asked again at once, so the message lookup stands failed past its retries
     // with no wait.
     const client = signedInAsReader(
-      new QueryClient({
+      new DispatchQueryClient({
         defaultOptions: {
           queries: { retry: false, retryDelay: 0, staleTime: Number.POSITIVE_INFINITY },
         },
@@ -786,7 +787,7 @@ describe("live updates (R14)", () => {
   test("a refresh that fails on its second page keeps every row drawn and draws the failed-read line, whose Retry reads the pages again", async () => {
     // A failed read is asked again at once, so the line is drawn with no wait.
     const client = signedInAsReader(
-      new QueryClient({
+      new DispatchQueryClient({
         defaultOptions: {
           queries: { retry: false, retryDelay: 0, staleTime: Number.POSITIVE_INFINITY },
         },

@@ -1,6 +1,8 @@
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider } from "@tanstack/react-query";
 import { render } from "@testing-library/react";
 import type { ReactNode } from "react";
+
+import { DispatchQueryClient } from "../../api/query-client";
 
 import { ArtifactDropZone, ArtifactUploadRow, useArtifactUpload } from "./ArtifactUpload";
 
@@ -19,7 +21,7 @@ function TestHarness(): ReactNode {
 /** `ui` under a query client of its own, which the cases that stop a late write reach through
  *  the returned `queryClient` as the shell's indicator does. */
 export function renderWith(ui: ReactNode) {
-  const queryClient = new QueryClient({
+  const queryClient = new DispatchQueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
   });
   queryClient.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });

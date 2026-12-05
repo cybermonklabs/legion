@@ -1,11 +1,12 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { type QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, screen, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 
 import { heldDraftWords, stopReplySend } from "../../__tests__/stop-late-write";
 import { ApiError, api } from "../../api/client";
+import { DispatchQueryClient } from "../../api/query-client";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { buildIssuePath } from "../refs/page-routes";
 import { SendStoppedError } from "../writes/keyed-write";
@@ -80,7 +81,7 @@ const threadReply = {
 for (const held of ["typed", "refused", "stopped"] as const) {
   test(`on a phone, a margin thread's reply ${heldDraftWords[held]} comes back in its thread after Back`, async () => {
     const user = userEvent.setup();
-    const queryClient = new QueryClient({
+    const queryClient = new DispatchQueryClient({
       defaultOptions: {
         mutations: { retry: false },
         queries: { retry: false, staleTime: Number.POSITIVE_INFINITY },

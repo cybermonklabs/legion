@@ -1,10 +1,11 @@
 import { expect, spyOn, test } from "bun:test";
-import { QueryClient, QueryClientProvider, QueryObserver } from "@tanstack/react-query";
+import { type QueryClient, QueryClientProvider, QueryObserver } from "@tanstack/react-query";
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { answerAgentStates } from "../../__tests__/send-answers";
-import { ApiError, api } from "../../api/client";
+import { api } from "../../__tests__/shared-api";
+import { ApiError } from "../../api/client";
 import { userAgentStateQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
 import type {
@@ -37,7 +38,7 @@ test("the unread total counts a state with no unread count as none", () => {
 // the count the mark cleared: the header's and the navigation's badge would read "New reply 1"
 // again, after the reader opened the conversation, until some later read answered.
 test("a read asked before a mark answered does not put back the unread count the mark cleared", async () => {
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   const { promise: older, resolve: answerOlder } = Promise.withResolvers<UserAgentStates>();
   const read = queryClient
     .fetchQuery({ queryFn: () => older, queryKey: userAgentStateQuery().queryKey })
@@ -196,7 +197,7 @@ async function withShownReplies(
     sent.push(body);
     return put(body);
   });
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   queryClient.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
   const hook = renderHook(
     ({ replies }: { replies: readonly Message[] }) => useMarkShownRepliesRead(SESSION, replies),

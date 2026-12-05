@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
@@ -12,6 +12,7 @@ import {
   snapshotFrame,
 } from "../../__tests__/live-socket-harness";
 import { TABLE_SHELL } from "../../__tests__/table-shell";
+import { DispatchQueryClient } from "../../api/query-client";
 import type {
   DeliveryLeadTimeTiming,
   DeliveryPipelineResponse,
@@ -237,7 +238,7 @@ function view(pipeline: DeliveryPipelineResponse = PIPELINE): HTMLElement {
   const at = Date.parse("2026-10-02T12:00:00Z");
   // The freshness row reads the live connection's state from the query client.
   render(
-    <QueryClientProvider client={new QueryClient()}>
+    <QueryClientProvider client={new DispatchQueryClient()}>
       <PipelineView nowMs={at} pipeline={pipeline} readAtMs={at} />
     </QueryClientProvider>
   );
@@ -391,7 +392,7 @@ test("names the shown days in the header", () => {
 });
 
 function renderPage(path = "/pipeline") {
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   render(
     <QueryClientProvider client={queryClient}>
       <MemoryRouter initialEntries={[path]}>

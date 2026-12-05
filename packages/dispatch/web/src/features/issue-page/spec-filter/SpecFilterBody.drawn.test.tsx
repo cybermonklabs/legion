@@ -4,7 +4,7 @@ import { EditorState } from "@milkdown/kit/prose/state";
 import { EditorView } from "@milkdown/kit/prose/view";
 import {
   onlineManager,
-  QueryClient,
+  type QueryClient,
   QueryClientProvider,
   useQueries,
   useQuery,
@@ -19,7 +19,7 @@ import { displayTree } from "../../../__tests__/display-trees";
 import { nextFrame } from "../../../__tests__/frames";
 import { installIntersectionObserver } from "../../../__tests__/intersection-observer";
 import { installResizeObserver } from "../../../__tests__/scroll-box";
-import { api } from "../../../api/client";
+import { api } from "../../../__tests__/shared-api";
 import {
   artifactBlocksQuery,
   issueAsksQuery,
@@ -27,6 +27,7 @@ import {
   issueResultsQuery,
   whoAmIQuery,
 } from "../../../api/queries";
+import { DispatchQueryClient } from "../../../api/query-client";
 import type {
   Actor,
   CheckBlock,
@@ -270,7 +271,7 @@ function drawBody(
       ...(plan === undefined ? [] : [artifact("artifact-plan", "plan-md")]),
     ],
   };
-  const client = new QueryClient({
+  const client = new DispatchQueryClient({
     defaultOptions: { queries: { retry: false, staleTime } },
   });
   const spies = {
@@ -1099,7 +1100,7 @@ function holdTreeReads(client: QueryClient): void {
 test("a failed names read says so in its own line, after the view's own, and its Retry asks the names again", async () => {
   const user = userEvent.setup();
   const issue: IssueDetails = { ...issueDetails(), artifacts: [] };
-  const client = new QueryClient({
+  const client = new DispatchQueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
   // Every read the page's tree is built from answered but the decisions read, which is refused,
@@ -1140,7 +1141,7 @@ test("a failed names read says so in its own line, after the view's own, and its
 // opened more than 30 s after whoami answered asked for it again, a request of the view's own.
 test("the Spec view opened more than 30 s after whoami answered asks for it nothing", async () => {
   const issue: IssueDetails = { ...issueDetails(), artifacts: [] };
-  const client = new QueryClient({
+  const client = new DispatchQueryClient({
     defaultOptions: { queries: { retry: false, staleTime: 30_000 } },
   });
   holdTreeReads(client);
@@ -1180,7 +1181,7 @@ test("the Spec view opened more than 30 s after whoami answered asks for it noth
 // and the stage gives the focus it finds on nothing to the tab-stop row, the first statement, and
 // not the address's, which a spec taller than the screen draws below it.
 test("a Spec address whose statements are drawn only once the reads settle keeps the stop off the address's statement where the reader acted first", async () => {
-  const client = new QueryClient({
+  const client = new DispatchQueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
   client.setQueryData(whoAmIQuery().queryKey, { event_head: "0", kind: "user", login: READER });
@@ -1246,7 +1247,7 @@ test("a Spec address whose statements are drawn only once the reads settle keeps
 // reader has not acted since they followed that address.
 test("the Spec view opened at a statement after a press on the outline gives that statement the stop and the focus", async () => {
   const issue = issueDetails();
-  const client = new QueryClient({
+  const client = new DispatchQueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
   client.setQueryData(whoAmIQuery().queryKey, { event_head: "0", kind: "user", login: READER });
@@ -1299,7 +1300,7 @@ test("the Spec view opened at a statement after a press on the outline gives tha
 // the line stands again, with no live role.
 test("a names line that stands again in the Spec view for a refusal it counted is drawn without speaking", async () => {
   const issue: IssueDetails = { ...issueDetails(), artifacts: [] };
-  const client = new QueryClient({
+  const client = new DispatchQueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
   holdTreeReads(client);

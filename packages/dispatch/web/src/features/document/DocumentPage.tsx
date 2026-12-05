@@ -3,6 +3,7 @@ import { type ReactNode, useCallback, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 
 import { api, isSubscriberNotFound, removedEvenIfGone } from "../../api/client";
+import { readerOf } from "../../api/read-purpose";
 import type { Artifact } from "../../api/types";
 import { QueryError } from "../../components/QueryError";
 import { dangerText } from "../../theme/shell-classes";
@@ -32,7 +33,7 @@ function DocumentSubscribers({ artifact }: { readonly artifact: Artifact }): Rea
   const queryClient = useQueryClient();
   const subscribers = useQuery({
     queryKey: ["subscribers", artifact.id],
-    queryFn: () => api.getArtifactSubscribers(artifact.id),
+    queryFn: (context) => readerOf(context).getArtifactSubscribers(artifact.id),
   });
   const agentText = useAgentText();
   // The press carries the document it unsubscribes from, its id and its name: the route takes the

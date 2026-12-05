@@ -133,8 +133,8 @@ import {
   threadA,
   threadB,
 } from "../../__tests__/draft-matrix-fixture";
+import { api } from "../../__tests__/shared-api";
 import { sentRequest, stopSend } from "../../__tests__/stop-late-write";
-import { api } from "../../api/client";
 import type { IssueDetails } from "../../api/types";
 import type { ComposerKind } from "../conversation/composer-model";
 import type { SentRequest } from "../conversation/send-request";

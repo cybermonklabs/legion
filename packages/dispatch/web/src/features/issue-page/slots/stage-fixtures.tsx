@@ -1,5 +1,5 @@
 import { expect, type Mock, spyOn } from "bun:test";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { type QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { type RenderResult, render, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 import {
@@ -12,7 +12,10 @@ import {
   useNavigate,
 } from "react-router-dom";
 
-import { ApiError, api } from "../../../api/client";
+import { api } from "../../../__tests__/shared-api";
+
+import { ApiError } from "../../../api/client";
+import { DispatchQueryClient } from "../../../api/query-client";
 import type { IssueDetails } from "../../../api/types";
 import { KEY } from "../../decision-card/decision-fixture";
 import { MarginProvider } from "../../margin/margin-context";
@@ -119,7 +122,7 @@ function ProvidedStage({
 export function drawStage(
   after: string,
   {
-    client = new QueryClient({ defaultOptions: { queries: { retry: false } } }),
+    client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } }),
     held = {},
     issue = issueDetails(),
     preset = "decisions",
@@ -163,7 +166,7 @@ export function drawAtBrowserEntry(
   issue: IssueDetails,
   stage: StageViews = {}
 ): RenderResult & { readonly follow: (to: string) => void } {
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   return renderAtBrowserEntry(
     address,
     <ProvidedStage {...stage} client={client} held={{}} issue={issue} />

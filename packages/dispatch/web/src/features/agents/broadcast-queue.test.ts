@@ -1,6 +1,6 @@
 import { beforeAll, expect, jest, spyOn, test } from "bun:test";
 import { IDEMPOTENCY_KEY_TTL_MS } from "@legion/contracts/dispatch-api-constants";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { type QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor } from "@testing-library/react";
 import { createElement } from "react";
 import { MemoryRouter } from "react-router-dom";
@@ -8,7 +8,9 @@ import { MemoryRouter } from "react-router-dom";
 import { countEngineParses, displayTree, type EngineParses } from "../../__tests__/display-trees";
 import { onFakeClock, settle } from "../../__tests__/fake-clock";
 import { keptTab, keyMinted, memoryFiles } from "../../__tests__/kept-sends-harness";
-import { ApiError, api } from "../../api/client";
+import { api } from "../../__tests__/shared-api";
+import { ApiError } from "../../api/client";
+import { DispatchQueryClient } from "../../api/query-client";
 import type {
   BroadcastCreated,
   CreateBroadcastInput,
@@ -89,7 +91,7 @@ function created(
 }
 
 function signedIn(login = "alice"): QueryClient {
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   client.setQueryData(["whoami"], { event_head: "0", kind: "user", login });
   return client;
 }

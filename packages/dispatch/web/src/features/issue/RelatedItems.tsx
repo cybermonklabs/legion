@@ -1,8 +1,8 @@
 import { relatedCheckFormOf, relatedCheckSearchWords } from "@legion/contracts/related-forms";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useState } from "react";
 
-import { api } from "../../api/client";
+import { openInteractiveScope, readerOf } from "../../api/read-purpose";
 import type { SearchOwner, Suggestions, WriteSuggestion } from "../../api/types";
 import { QueryError } from "../../components/QueryError";
 import { badgeLow } from "../../theme/classes";
@@ -20,14 +20,20 @@ import { RELATED_DEBOUNCE_MS, RELATED_TITLE_MIN } from "./related-timing";
  * The check's answer for the title in the box, and whether that answer is still out. The query
  * key holds the title it answers, so react-query aborts a superseded check's request (its
  * `signal`) and an answer to an older title can never be stored under the key this title makes.
+ * Typing opens no scope of a person's read (`read-purpose.ts`), so the debounce opens one as it
+ * settles the title, before the update that asks for it: the check answers the person typing.
  */
 function useRelatedItems(project: string, title: string) {
+  const queryClient = useQueryClient();
   const trimmed = title.trim();
   const [debounced, setDebounced] = useState("");
   useEffect(() => {
-    const timeout = window.setTimeout(() => setDebounced(trimmed), RELATED_DEBOUNCE_MS);
+    const timeout = window.setTimeout(() => {
+      openInteractiveScope(queryClient);
+      setDebounced(trimmed);
+    }, RELATED_DEBOUNCE_MS);
     return () => window.clearTimeout(timeout);
-  }, [trimmed]);
+  }, [queryClient, trimmed]);
   const enabled = project !== "" && debounced.length >= RELATED_TITLE_MIN;
   // What is shown follows the same floor over the title in the box rather than the debounced
   // copy, so the section empties the moment the reader clears the box and nothing restates the
@@ -41,7 +47,8 @@ function useRelatedItems(project: string, title: string) {
     // would tell the reader the opposite of the truth. Every settled title is asked fresh, and
     // the debounce bounds how often that is.
     gcTime: 0,
-    queryFn: ({ signal }) => api.relatedItems(project, debounced, { signal }),
+    queryFn: (context) =>
+      readerOf(context).relatedItems(project, debounced, { signal: context.signal }),
     queryKey: ["related", project, debounced],
     staleTime: 0,
   });

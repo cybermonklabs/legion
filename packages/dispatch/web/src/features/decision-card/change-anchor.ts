@@ -1,6 +1,6 @@
 import type { QueryClient } from "@tanstack/react-query";
 
-import { api } from "../../api/client";
+import { readerOf } from "../../api/read-purpose";
 import type {
   Artifact,
   CreateCommentInput,
@@ -112,8 +112,8 @@ const REPLACED_HEADING = "Replaced";
  * then landed outside every decision. The blocks read (`ArtifactBlock`) cannot serve either: it
  * holds each block's id, type and markdown range, and no text. So the caller passes `document`,
  * the decisions document's own reading: the `markdown_tree` of its text read
- * (`api.getArtifactText`), read once when the reader sends the Change. `decisions` are the
- * decisions read's rows, replaced ones included, in document order.
+ * (`DispatchApiClient.getArtifactText`), read once when the reader sends the Change. `decisions`
+ * are the decisions read's rows, replaced ones included, in document order.
  *
  * The document's text is every text node's text joined, with one space wherever two text runs are
  * not adjacent, as between two blocks or two list items (`buildFlattenedText`): the words of the
@@ -178,7 +178,7 @@ export function readChangeAnchor(
 ): Promise<ChangeAnchor> {
   return queryClient
     .fetchQuery({
-      queryFn: () => api.getArtifactText(documentId),
+      queryFn: (context) => readerOf(context).getArtifactText(documentId),
       queryKey: ["artifact", documentId, "text"],
       staleTime: 0,
     })

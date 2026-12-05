@@ -1,6 +1,6 @@
 import { afterEach, beforeAll, describe, expect, jest, spyOn, test } from "bun:test";
 import { SEARCH_QUERY_MAX } from "@legion/contracts/dispatch-tools";
-import { onlineManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { onlineManager, type QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, renderHook, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import type { ComponentProps, ReactNode } from "react";
@@ -14,8 +14,9 @@ import { drawOver, type FocusMove, layRowsOut, watchMoves } from "../../__tests_
 import { optionNames, pick, pickNamed } from "../../__tests__/list-picks";
 import { endWindowScroll, installResizeObserver } from "../../__tests__/scroll-box";
 import { answerIssuePatches, answerRoute } from "../../__tests__/send-answers";
+import { api } from "../../__tests__/shared-api";
 import { userOnFakeClock } from "../../__tests__/user";
-import { ApiError, api, issuePatchRequest, REQUEST_DEADLINE_MS } from "../../api/client";
+import { ApiError, issuePatchRequest, REQUEST_DEADLINE_MS } from "../../api/client";
 import { boardMoveMutationKey, projectIssuesQuery, userStateQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
 import type { Agent, CreateIssueInput, Issue, IssueDetails, IssueSummary } from "../../api/types";
@@ -134,7 +135,7 @@ function table(
   search = "",
   {
     agents,
-    client = new QueryClient({ defaultOptions: { queries: { retry: false } } }),
+    client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } }),
     full,
     open,
     inMain = false,

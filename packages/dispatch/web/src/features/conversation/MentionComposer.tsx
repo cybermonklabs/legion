@@ -28,6 +28,7 @@ import {
   isCapExceeded,
   isDecisionBlockInBody,
 } from "../../api/client";
+import { BACKGROUND_READ, INTERACTIVE_READ } from "../../api/read-purpose";
 import type { Agent, AskUrgency } from "../../api/types";
 import { Chip } from "../../components/Chip";
 import { ARM_ON_PRESS } from "../../components/focus-place";
@@ -1098,28 +1099,41 @@ export function MentionComposer({
   // The edited comment's blocks, read when the edit opens and again whenever the comment changes,
   // then followed through every edit of the field, so Save carries each block's id. A read that
   // fails (an older server has no blocks route), or that answers the comment not indexed, leaves
-  // none to follow, and the save carries no ids.
+  // none to follow, and the save carries no ids. The read as an edit opens is the person's, who
+  // pressed Edit; a read again because the comment changed under the open edit follows news the
+  // page took in on its own, a background read. An edit's effect run twice for the same body, as
+  // React runs it under StrictMode as it mounts, is the opening both times.
   const editId = edit?.id;
+  const blocksReadFor = useRef<{ readonly body: string; readonly id: string }>(undefined);
   useEffect(() => {
     followedBlocks.current = undefined;
-    if (editId === undefined || editBody === undefined) return;
+    if (editId === undefined || editBody === undefined) {
+      blocksReadFor.current = undefined;
+      return;
+    }
+    const last = blocksReadFor.current;
+    const opening = last?.id !== editId || last.body === editBody;
+    blocksReadFor.current = { body: editBody, id: editId };
     let current = true;
-    api.commentBlocks(editId).then(
-      (answer) => {
-        if (!current || !answer.indexed || answer.revision === undefined) return;
-        const opened = textareaValue(editBody);
-        const spans = spansFromBlocks(editBody, opened, answer.blocks ?? []);
-        if (spans === undefined) return;
-        // What the reader typed while the read was out, measured from the body it answered.
-        followedBlocks.current = followEdit(
-          { revision: answer.revision, spans, value: opened },
-          previousBody.current,
-          undefined,
-          undefined
-        );
-      },
-      () => {}
-    );
+    api
+      .reading(opening ? INTERACTIVE_READ : BACKGROUND_READ)
+      .commentBlocks(editId)
+      .then(
+        (answer) => {
+          if (!current || !answer.indexed || answer.revision === undefined) return;
+          const opened = textareaValue(editBody);
+          const spans = spansFromBlocks(editBody, opened, answer.blocks ?? []);
+          if (spans === undefined) return;
+          // What the reader typed while the read was out, measured from the body it answered.
+          followedBlocks.current = followEdit(
+            { revision: answer.revision, spans, value: opened },
+            previousBody.current,
+            undefined,
+            undefined
+          );
+        },
+        () => {}
+      );
     return () => {
       current = false;
     };

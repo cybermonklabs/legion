@@ -1,6 +1,11 @@
 import { decodeBlockId } from "@legion/contracts/dispatch-block-ref";
 import { isIdPrefix } from "@legion/contracts/dispatch-text-rules";
-import { queryOptions, useQuery, useQueryClient } from "@tanstack/react-query";
+import {
+  type QueryFunctionContext,
+  queryOptions,
+  useQuery,
+  useQueryClient,
+} from "@tanstack/react-query";
 import {
   type ReactNode,
   useCallback,
@@ -21,6 +26,7 @@ import {
 } from "../../api/client";
 import { artifactBlocksQuery, issueAsksQuery } from "../../api/queries";
 import { replaceQueryData } from "../../api/query-client";
+import { readerOf, readInBackground } from "../../api/read-purpose";
 import type { Artifact, AskWithTrees, AuthenticatedUser, Version } from "../../api/types";
 import { TruncatedText } from "../../components/TruncatedText";
 import { useTooltips } from "../../components/tooltips";
@@ -120,7 +126,7 @@ const CONTROL_CHARACTERS = /\p{Cc}/gu;
 export const liveTextQueryOptions = (artifactId: string) =>
   queryOptions({
     queryKey: ["artifact", artifactId, "text"],
-    queryFn: () => api.getArtifactText(artifactId),
+    queryFn: (context) => readerOf(context).getArtifactText(artifactId),
   });
 
 /** The asks of the document `artifactId`'s owner, in every state: the issue's, under the key and
@@ -134,7 +140,8 @@ export const ownerAsksQueryOptions = (artifactId: string, issueKey: string | nul
     issueKey === null
       ? {
           queryKey: ["artifact", artifactId, "asks"],
-          queryFn: () => api.listArtifactAsks(artifactId),
+          queryFn: (context: QueryFunctionContext) =>
+            readerOf(context).listArtifactAsks(artifactId),
         }
       : issueAsksQuery(issueKey);
   return queryOptions<AskWithTrees[], Error, AskWithTrees[], string[]>({ queryKey, queryFn });
@@ -383,7 +390,7 @@ export function ProofDocument({
   const controlOnPage = `${pageLineBorder} ${pagePaperBg} ${pageMutedText}`;
   const artifactQuery = useQuery({
     queryKey: ["artifact", artifact.id],
-    queryFn: () => api.getArtifact(artifact.id),
+    queryFn: (context) => readerOf(context).getArtifact(artifact.id),
   });
   const liveTextQuery = useQuery(liveTextQueryOptions(artifact.id));
   // The repair replaces this document, so it uploads under the document's own name whatever the
@@ -449,7 +456,7 @@ export function ProofDocument({
   const versionQuery = useQuery({
     enabled: version !== undefined,
     queryKey: ["artifact", artifact.id, "version", version],
-    queryFn: () => api.getArtifactVersion(artifact.id, version ?? 0),
+    queryFn: (context) => readerOf(context).getArtifactVersion(artifact.id, version ?? 0),
   });
   const asksQuery = useQuery(
     ownerAsksQueryOptions(artifact.id, owner.kind === "issue" ? owner.key : null)
@@ -930,7 +937,10 @@ export function ProofDocument({
     // artifact event's invalidation, say - leaves a connected editor and its unsent edits alone.
     // A blocked admission waits for the next successful read of the text, which a repair upload
     // or a rebuild brings about, and is admitted again (`readmitRef`). An admission that found
-    // content this build cannot read yet reads the text again on its own timer instead.
+    // content this build cannot read yet reads the text again on its own timer instead, as does
+    // one whose socket the server refused: a read no one asked for at that moment, so the timer's
+    // admission reads in the background (`readInBackground`), where the mount's and a
+    // re-admission's read are a person's, as every `fetchQuery` of the app is by default.
     const admit = () => {
       const textRead = queryClient
         .fetchQuery({ ...liveTextQueryOptions(artifact.id), staleTime: 0 })
@@ -970,7 +980,7 @@ export function ProofDocument({
             );
             const delay = SCHEMA_REFUSAL_DELAYS_MS[newerReads] ?? NEWER_CONTENT_RELOAD_MS;
             newerReads += 1;
-            refusalTimer = window.setTimeout(admit, delay);
+            refusalTimer = window.setTimeout(() => readInBackground(queryClient, admit), delay);
             return;
           }
           if (block !== undefined) {
@@ -1011,7 +1021,7 @@ export function ProofDocument({
                 return;
               }
               setConnection("connecting");
-              refusalTimer = window.setTimeout(admit, delay);
+              refusalTimer = window.setTimeout(() => readInBackground(queryClient, admit), delay);
             },
             onStatus: (status) => {
               if (!failed) {

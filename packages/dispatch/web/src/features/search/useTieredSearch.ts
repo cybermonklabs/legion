@@ -1,8 +1,8 @@
 import { SEARCH_QUERY_MAX } from "@legion/contracts/dispatch-tools-constants";
-import { type UseQueryResult, useQuery } from "@tanstack/react-query";
+import { type UseQueryResult, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 
-import { api } from "../../api/client";
+import { openInteractiveScope, readerOf } from "../../api/read-purpose";
 import type { SearchResponse } from "../../api/types";
 import type { SearchRequest } from "./search-filters";
 
@@ -45,6 +45,9 @@ export interface TieredSearch {
  * list stay painted while the meaning search is still out, and what keeps an answer the reader
  * has moved on from off the list: it lands under the key it was asked for, which the list no
  * longer reads.
+ *
+ * Typing opens no scope of a person's read (`read-purpose.ts`), so each wait opens one as it
+ * ends, before the update that asks for its tier: both searches answer the person typing.
  */
 export function useTieredSearch({
   enabled,
@@ -70,6 +73,7 @@ export function useTieredSearch({
   /** The words in the box, trimmed, as the search is asked for them. */
   readonly words: string;
 }): TieredSearch {
+  const queryClient = useQueryClient();
   // The two queries the bar searches, one per tier: `debouncedQuery` is the keystroke's and
   // `restedQuery` the pause's.
   const [debouncedQuery, setDebouncedQuery] = useState("");
@@ -86,13 +90,19 @@ export function useTieredSearch({
       setDebouncedQuery("");
       return;
     }
-    const keystroke = window.setTimeout(() => setDebouncedQuery(words), KEYSTROKE_DEBOUNCE_MS);
-    const pause = window.setTimeout(() => setRestedQuery(words), MEANING_PAUSE_MS);
+    const keystroke = window.setTimeout(() => {
+      openInteractiveScope(queryClient);
+      setDebouncedQuery(words);
+    }, KEYSTROKE_DEBOUNCE_MS);
+    const pause = window.setTimeout(() => {
+      openInteractiveScope(queryClient);
+      setRestedQuery(words);
+    }, MEANING_PAUSE_MS);
     return () => {
       window.clearTimeout(keystroke);
       window.clearTimeout(pause);
     };
-  }, [ready, words]);
+  }, [queryClient, ready, words]);
 
   const asksKeywords = ready && debouncedQuery === words;
   // The words each keyword search was asked for within `holdWithin`: an answer stands in for
@@ -129,12 +139,13 @@ export function useTieredSearch({
               (words.startsWith(from) || from.startsWith(words));
             return held ? previous : undefined;
           },
-    queryFn: ({ signal }) => api.search(words, keywordRequest, { signal }),
+    queryFn: (context) =>
+      readerOf(context).search(words, keywordRequest, { signal: context.signal }),
     queryKey: ["search", words, keywordRequest],
   });
   const meaning = useQuery({
     enabled: ready && restedQuery === words,
-    queryFn: ({ signal }) => api.search(words, request, { signal }),
+    queryFn: (context) => readerOf(context).search(words, request, { signal: context.signal }),
     queryKey: ["search", words, request],
   });
   return {

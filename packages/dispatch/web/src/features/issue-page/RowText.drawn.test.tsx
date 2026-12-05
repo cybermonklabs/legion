@@ -1,12 +1,12 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
-import { QueryClient } from "@tanstack/react-query";
 import { act, type RenderResult, render, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
 import { displayTree } from "../../__tests__/display-trees";
-import { api } from "../../api/client";
+import { api } from "../../__tests__/shared-api";
+import { DispatchQueryClient } from "../../api/query-client";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { NOTHING_PUBLISHED } from "../refs/reference-names";
 import { useKeymapScope } from "../shell/keymap";
@@ -39,7 +39,7 @@ const MARKED_REFERENCE = "[the **spec** rule](dispatch://CORE-1/spec)";
 /** The page's outline of one comment of alice's whose words are `text`, under the page's own
  *  providers and its `issue` scope. */
 function drawComment(text: string): RenderResult {
-  const client = new QueryClient({
+  const client = new DispatchQueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
   client.setQueryData(["whoami"], { kind: "user", login: "alice" });

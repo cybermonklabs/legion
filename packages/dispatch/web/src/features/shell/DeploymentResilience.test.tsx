@@ -1,5 +1,5 @@
 import { afterEach, beforeAll, expect, jest, spyOn, test } from "bun:test";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: the window focus events below have no user-event form - the deployment check runs on the tab regaining focus, not on any element.
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -8,8 +8,10 @@ import { MemoryRouter } from "react-router-dom";
 import { realClock, tick } from "../../__tests__/fake-clock";
 import { restorePageVisibility, setPageHidden } from "../../__tests__/page-visibility";
 import { runningPage } from "../../__tests__/running-page";
-import { api, REQUEST_DEADLINE_MS } from "../../api/client";
+import { api } from "../../__tests__/shared-api";
+import { REQUEST_DEADLINE_MS } from "../../api/client";
 import { requireBuildReload, requireEventReload } from "../../api/event-compatibility";
+import { DispatchQueryClient } from "../../api/query-client";
 import { webBrowserIdentifier, webTabIdentifier } from "../../api/request-context";
 import { CreateIssueDialog } from "../issue/CreateIssueDialog";
 import * as markdownEngine from "../refs/markdown-engine";
@@ -717,7 +719,7 @@ test("a retired build leaves a hidden page whose create dialog holds a typed tit
     search: "keywords_only",
   });
   const reload = spyOn(window.location, "reload").mockImplementation(() => undefined);
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   const user = userEvent.setup();
   window.sessionStorage.clear();
   const view = render(

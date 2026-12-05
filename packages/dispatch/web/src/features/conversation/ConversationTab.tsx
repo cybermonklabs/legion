@@ -6,6 +6,7 @@ import { Link } from "react-router-dom";
 import { api, issueStateRequest, type WriteBounds } from "../../api/client";
 import { whoAmIQuery } from "../../api/queries";
 import { replaceQueryData } from "../../api/query-client";
+import { readerOf } from "../../api/read-purpose";
 import type {
   Agent,
   Artifact,
@@ -453,7 +454,7 @@ const handoffPre = `mt-1 max-h-64 overflow-auto rounded-md p-2 text-xs whitespac
 function HandoffFields({ handoffId, id }: { handoffId: string; id: string }): ReactNode {
   const handoff = useQuery({
     queryKey: ["handoff", handoffId],
-    queryFn: () => api.getHandoff(handoffId),
+    queryFn: (context) => readerOf(context).getHandoff(handoffId),
     staleTime: Number.POSITIVE_INFINITY,
   });
   const fields = useMemo(
@@ -1064,20 +1065,20 @@ export function ConversationTab({
   // `invalidateQueries({ queryKey: ["asks", key] })` already written reaches this read too.
   const asks = useQuery({
     queryKey: ["asks", issueKey, "thread"],
-    queryFn: () => api.listIssueAskThreads(issueKey, "all"),
+    queryFn: (context) => readerOf(context).listIssueAskThreads(issueKey, "all"),
   });
   const comments = useQuery({
     queryKey: ["comments", issueKey],
-    queryFn: () => api.listComments(issueKey),
+    queryFn: (context) => readerOf(context).listComments(issueKey),
   });
   const messages = useQuery({
     queryKey: ["issue-messages", issueKey],
-    queryFn: () => api.listIssueMessages(issueKey),
+    queryFn: (context) => readerOf(context).listIssueMessages(issueKey),
   });
   // Each version of each phase handoff, without its body; a card reads its body when expanded.
   const handoffs = useQuery({
     queryKey: ["handoffs", issueKey],
-    queryFn: () => api.listHandoffs(issueKey),
+    queryFn: (context) => readerOf(context).listHandoffs(issueKey),
   });
   const issueState = stateForIssue(state, issueKey);
   const lastReadSeq = issueState.last_read_seq;
@@ -1085,12 +1086,13 @@ export function ConversationTab({
   // ordered by activity, not by sequence, so the log is read for this and for the head alone.
   const unreadBoundary = useQuery({
     queryKey: ["events", issueKey, "unread-boundary", lastReadSeq],
-    queryFn: () => api.getIssueEvents(issueKey, { after: lastReadSeq, limit: 1 }),
+    queryFn: (context) =>
+      readerOf(context).getIssueEvents(issueKey, { after: lastReadSeq, limit: 1 }),
   });
   // The issue's head: what a dwell on the newest conversation marks read.
   const head = useQuery({
     queryKey: ["events", issueKey, "head"],
-    queryFn: () => api.getIssueEvents(issueKey, { limit: 1, order: "desc" }),
+    queryFn: (context) => readerOf(context).getIssueEvents(issueKey, { limit: 1, order: "desc" }),
   });
   const unreadFrom = unreadBoundary.data?.[0]?.created_at;
   const headSeq = head.data?.[0]?.seq ?? 0;

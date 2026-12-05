@@ -18,8 +18,9 @@ import {
 } from "@tanstack/react-query";
 import { useEffect, useRef } from "react";
 
-import { api, isRefusal } from "../../../api/client";
+import { isRefusal } from "../../../api/client";
 import { queryRetry } from "../../../api/query-client";
+import { readerOf, readInBackground } from "../../../api/read-purpose";
 import { askQuery, commentQuery, EVENT_FRESH } from "../../refs/reference-target";
 import { quoteOf, type ThreadRecord, type ThreadSource, threadRecords } from "./thread-records";
 
@@ -87,7 +88,7 @@ function settledRead(query: LookupQuery): boolean {
  *  message key, which every message event of the issue refreshes (`api/event-refresh.ts`). */
 const messageThreadQuery = (key: string, id: string | undefined) =>
   queryOptions({
-    queryFn: () => api.getMessageThread(id ?? ""),
+    queryFn: (context) => readerOf(context).getMessageThread(id ?? ""),
     queryKey: ["issue-message", key, "thread", id],
   });
 
@@ -172,7 +173,8 @@ export function useThreadLookup(
   // (`useReferenceTarget`), so a reset sends that read at once. Were a key reset again each time
   // it stood failed, a route that fails every call would be read without end for as long as the
   // record is on a page. A failure that reference's read gives came after a page had the record,
-  // so it stands.
+  // so it stands. No press asks for the read a reset sends: the page found the record missing on
+  // its own, so it is a background read (`readInBackground`).
   const queryClient = useQueryClient();
   const forgotten =
     held === true ? answers.filter((answer) => answer.failed && answer.source === undefined) : [];
@@ -183,7 +185,7 @@ export function useThreadLookup(
       const hash = hashKey(queryKey);
       if (resetKeys.current.has(hash)) continue;
       resetKeys.current.add(hash);
-      void queryClient.resetQueries({ exact: true, queryKey });
+      void readInBackground(queryClient, () => queryClient.resetQueries({ exact: true, queryKey }));
     }
   });
   if (named === undefined) return { kind: "missing" };

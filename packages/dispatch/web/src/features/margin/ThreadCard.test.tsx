@@ -1,5 +1,5 @@
 import { afterEach, beforeAll, expect, jest, spyOn, test } from "bun:test";
-import { hashKey, QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { hashKey, QueryClientProvider } from "@tanstack/react-query";
 import { type RenderResult, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { type ComponentProps, useState } from "react";
@@ -11,8 +11,10 @@ import { dwellOn, installIntersectionObserver } from "../../__tests__/intersecti
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { expectSameElements } from "../../__tests__/same-elements";
 import { answerThreadReads } from "../../__tests__/send-answers";
+import { api } from "../../__tests__/shared-api";
 import { heldDraftWords, stopReplySend } from "../../__tests__/stop-late-write";
-import { ApiError, api } from "../../api/client";
+import { ApiError } from "../../api/client";
+import { DispatchQueryClient } from "../../api/query-client";
 import type { Comment } from "../../api/types";
 import { heldSends } from "../conversation/held-sends";
 import { unsentDraftsOf } from "../conversation/unsent-drafts";
@@ -113,7 +115,7 @@ function EditableCard(props: EditableCardProps) {
 function renderCard(
   currentThread = thread(),
   overrides: Partial<ComponentProps<typeof ThreadCard>> = {},
-  queryClient = new QueryClient({
+  queryClient = new DispatchQueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
   })
 ) {
@@ -334,7 +336,7 @@ test("the author can edit a comment and an edited comment carries its marker", a
     );
 
     view.rerender(
-      <QueryClientProvider client={new QueryClient()}>
+      <QueryClientProvider client={new DispatchQueryClient()}>
         <EditableCard
           actionFailure={undefined}
           artifactSlug="spec"
@@ -448,7 +450,7 @@ const rootReply = { actor: root.author, excerpt: "", id: root.id, parentKind: "c
 for (const kept of ["typed", "refused", "stopped"] as const) {
   test(`Cancel reply keeps a margin reply ${heldDraftWords[kept]}, the card says so, and its Reply brings it back`, async () => {
     const user = userEvent.setup();
-    const queryClient = new QueryClient({
+    const queryClient = new DispatchQueryClient({
       defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
     });
     const createComment = spyOn(api, "createComment");
@@ -796,7 +798,7 @@ async function renderUnreadCard(expanded: boolean) {
   jest.useFakeTimers();
   const screen = installIntersectionObserver();
   const mark = answerThreadReads().mockResolvedValue(undefined);
-  const queryClient = new QueryClient({
+  const queryClient = new DispatchQueryClient({
     defaultOptions: {
       mutations: { retry: false },
       queries: { retry: false, staleTime: Number.POSITIVE_INFINITY },
@@ -853,7 +855,7 @@ for (const order of ["oldest", "newest"] as const) {
       anchor: null,
       reply_to: root.id,
     });
-    const queryClient = new QueryClient({
+    const queryClient = new DispatchQueryClient({
       defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
     });
     seedUnread(queryClient, { issue: "CORE-1" }, []);
@@ -1020,7 +1022,7 @@ function statusLines(card: HTMLElement): string[] {
 for (const kept of ["typed", "refused", "stopped"] as const) {
   test(`a margin reply ${heldDraftWords[kept]} under a root deleted since is drawn itself, with no Reply to go on with it`, async () => {
     const user = userEvent.setup();
-    const queryClient = new QueryClient({
+    const queryClient = new DispatchQueryClient({
       defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
     });
     const createComment = spyOn(api, "createComment");
@@ -1130,7 +1132,7 @@ const KEPT_EDIT_LINE =
 for (const kept of ["typed", "refused"] as const) {
   test(`an edit ${heldDraftWords[kept]} over a comment deleted since closes, and waits under the deleted line until discarded`, async () => {
     const user = userEvent.setup();
-    const queryClient = new QueryClient({
+    const queryClient = new DispatchQueryClient({
       defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
     });
     // This comment is not indexed, so the save carries no block ids.
@@ -1247,7 +1249,7 @@ for (const kept of ["typed", "refused"] as const) {
  *  the root's whole body and never saved: the edit waits under the deleted line. */
 async function editKeptOverDeletedRoot(draft: string) {
   const user = userEvent.setup();
-  const queryClient = new QueryClient({
+  const queryClient = new DispatchQueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
   });
   const commentBlocks = spyOn(api, "commentBlocks").mockResolvedValue({
@@ -1471,7 +1473,7 @@ test("a margin reply's quote of a passage of an edited post marks the post as ed
 // stays its one action.
 test("an edit that added to a comment deleted since draws none of the comment's words under the deleted line", async () => {
   const user = userEvent.setup();
-  const queryClient = new QueryClient({
+  const queryClient = new DispatchQueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
   });
   const commentBlocks = spyOn(api, "commentBlocks").mockResolvedValue({

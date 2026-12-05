@@ -1,11 +1,12 @@
 import { beforeAll, expect, test } from "bun:test";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider } from "@tanstack/react-query";
 import { render, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { displayTree } from "../../__tests__/display-trees";
 import { issueAsksQuery } from "../../api/queries";
+import { DispatchQueryClient } from "../../api/query-client";
 import type { CommentWithTrees } from "../../api/types";
 import { conversationItemId, pinnedItemMarker } from "../issue/pins";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
@@ -46,7 +47,7 @@ test("a pinned comment that quotes two paragraphs is drawn by the first paragrap
   };
   // Every read the list shares with the outline holds its answer, fresh until an event says
   // otherwise, so none is asked for again.
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   client.setQueryData(issueAsksQuery(KEY).queryKey, []);
   client.setQueryData(issueCommentsQuery(KEY).queryKey, [comment]);
   client.setQueryData(issueMessagesQuery(KEY).queryKey, []);

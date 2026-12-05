@@ -4,6 +4,7 @@ import { Link, useSearchParams } from "react-router-dom";
 
 import { api } from "../../api/client";
 import { architectureSourcesQuery } from "../../api/queries";
+import { readerOf } from "../../api/read-purpose";
 import type {
   ArchitectureTree,
   ArchitectureTreeComponent,
@@ -115,7 +116,7 @@ export function ArchitecturePage({ project }: { project: string }): ReactNode {
   const queryClient = useQueryClient();
   const tree = useQuery({
     queryKey: ["architecture", project],
-    queryFn: () => api.getArchitecture(project),
+    queryFn: (context) => readerOf(context).getArchitecture(project),
     staleTime: 15_000,
   });
   // A rejected model comes back 200 with the reason in last_error; either way the tree's source

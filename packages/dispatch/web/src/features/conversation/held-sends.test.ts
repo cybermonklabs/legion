@@ -1,11 +1,6 @@
 import { beforeAll, expect, jest, spyOn, test } from "bun:test";
 import { IDEMPOTENCY_KEY_TTL_MS } from "@legion/contracts/dispatch-api-constants";
-import {
-  type MutationKey,
-  onlineManager,
-  QueryClient,
-  QueryClientProvider,
-} from "@tanstack/react-query";
+import { type MutationKey, onlineManager, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, renderHook, waitFor } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
 
@@ -14,6 +9,7 @@ import { type KeptTab, keptTab, keyMinted, UnloadTarget } from "../../__tests__/
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { ApiError, api, NetworkError } from "../../api/client";
 import { agentMessagesQuery } from "../../api/queries";
+import { DispatchQueryClient } from "../../api/query-client";
 import type { Comment, Message } from "../../api/types";
 import { useSending } from "../../hooks/useSending";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
@@ -976,7 +972,7 @@ test("a late send can be stopped, and its Retry goes under its key", async () =>
 /** A held send's turn, as the live view draws it: under a query client, since the draft is drawn
  *  through the plain-text projection, which names what the draft references. */
 function heldTurn(held: HeldSend, sends: Pick<SessionSends, "discard" | "retry" | "stop">) {
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   return render(
     createElement(QueryClientProvider, { client }, createElement(PendingSendTurn, { held, sends }))
   );

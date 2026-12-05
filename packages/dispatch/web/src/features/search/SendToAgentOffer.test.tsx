@@ -1,15 +1,17 @@
 import { beforeAll, expect, jest, type Mock, spyOn, test } from "bun:test";
 import type { IssueClaimHolderState } from "@legion/contracts";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { type QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, screen, waitFor } from "@testing-library/react";
 import type { UserEvent } from "@testing-library/user-event";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 
 import { realClock } from "../../__tests__/fake-clock";
+import { api } from "../../__tests__/shared-api";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
-import { api, NetworkError } from "../../api/client";
+import { NetworkError } from "../../api/client";
+import { DispatchQueryClient } from "../../api/query-client";
 import type { IssueClaim, IssueDetails, Message } from "../../api/types";
 import { BLOCK_ID_ATTRIBUTE } from "../doc/block-id";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
@@ -116,7 +118,7 @@ function openBar(claim: IssueClaim | null, holderState: IssueClaimHolderState | 
   const createAgentMessage = spyOn(api, "createAgentMessage").mockResolvedValue({
     deliveries: [{ delivery: "aside", state: "sent" }],
   } as Message);
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   const view = render(
     <MemoryRouter initialEntries={[`/issues/${issueKey}`]}>
       <QueryClientProvider client={queryClient}>

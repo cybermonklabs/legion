@@ -3,8 +3,8 @@ import type { ReactNode } from "react";
 
 import { Link, useNavigate } from "react-router-dom";
 
-import { api } from "../../api/client";
 import { projectArchitectureSourcesQuery, projectsQuery, whoAmIQuery } from "../../api/queries";
+import { readerOf } from "../../api/read-purpose";
 import { QueryError } from "../../components/QueryError";
 import { type TabDefinition, Tabs } from "../../components/Tabs";
 import { AddressRedirect, usePageAddress } from "../../lib/page-address";
@@ -73,7 +73,7 @@ export function ProjectPage(): ReactNode {
   const projectKey = route?.project;
   const inbox = useQuery({
     queryKey: ["inbox", projectKey],
-    queryFn: () => api.getInbox(projectKey),
+    queryFn: (context) => readerOf(context).getInbox(projectKey),
     enabled: projectKey !== undefined,
   });
   // Whose questions the pill counts, read as every other surface that counts work waiting on

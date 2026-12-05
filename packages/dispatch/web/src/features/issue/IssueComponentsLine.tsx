@@ -2,8 +2,8 @@ import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useState } from "react";
 import { Link } from "react-router-dom";
 
-import { api } from "../../api/client";
 import { projectArchitectureSourcesQuery } from "../../api/queries";
+import { readerOf } from "../../api/read-purpose";
 import type { IssueComponents, IssueDetails } from "../../api/types";
 import { CappedGroup } from "../../components/CappedGroup";
 import { QueryError } from "../../components/QueryError";
@@ -160,7 +160,7 @@ export function IssueComponentsLine({
   const namesComponents = components.mode === "explicit" && (components.ids ?? []).length > 0;
   const tree = useQuery({
     queryKey: ["architecture", issue.project],
-    queryFn: () => api.getArchitecture(issue.project),
+    queryFn: (context) => readerOf(context).getArchitecture(issue.project),
     enabled: pickerOpen || (inDetails && namesComponents),
   });
   const componentName = (id: string) =>

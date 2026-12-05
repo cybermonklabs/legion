@@ -1,6 +1,6 @@
 import { type Query, type QueryClient, queryOptions, useQuery } from "@tanstack/react-query";
 
-import { api } from "../../api/client";
+import { readerOf, readInBackground } from "../../api/read-purpose";
 import type { CredentialPendingResponse, CredentialPendingRow } from "../../api/types";
 
 /** How long a credential request may sit unseen on an open tab before the poll below notices it:
@@ -31,7 +31,7 @@ export const credentialPendingQuery = () =>
   queryOptions({
     enabled: holdsList,
     queryKey: ["credential-pending"],
-    queryFn: () => api.getCredentialPending(),
+    queryFn: (context) => readerOf(context).getCredentialPending(),
     refetchInterval: (query) => (holdsList(query) ? CREDENTIAL_POLL_INTERVAL_MS : false),
   });
 
@@ -39,11 +39,12 @@ export const credentialPendingQuery = () =>
  *  opens, which no restart causes (`api/live-socket.ts`) - is the one moment the server may have
  *  restarted, perhaps with a broker configured, so it asks a held `null` again. The fetch runs
  *  over the held answer, so the list stays listed and empty while it is out and nothing blinks; a
- *  list that comes back makes the query an ordinary one that every refresh refetches. */
+ *  list that comes back makes the query an ordinary one that every refresh refetches. The feed
+ *  asks it on its own, so it is a background read (`readInBackground`). */
 export function reaskHeldCredentialList(queryClient: QueryClient): void {
   const query = credentialPendingQuery();
   if (queryClient.getQueryData(query.queryKey) !== null) return;
-  void queryClient.prefetchQuery({ ...query, staleTime: 0 });
+  void readInBackground(queryClient, () => queryClient.prefetchQuery({ ...query, staleTime: 0 }));
 }
 
 /** What the Inbox knows about the credential requests waiting on the viewer. `listed` carries the

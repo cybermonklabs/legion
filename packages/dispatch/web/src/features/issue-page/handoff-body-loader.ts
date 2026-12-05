@@ -2,6 +2,8 @@ import { HANDOFF_BODIES_MAX_IDS } from "@legion/contracts/dispatch-api-constants
 import { type QueryClient, queryOptions, skipToken } from "@tanstack/react-query";
 
 import { api } from "../../api/client";
+import { BACKGROUND_READ, INTERACTIVE_READ } from "../../api/read-purpose";
+import type { ReadRequestContext } from "../../api/request-context";
 import type { HandoffBodies, HandoffBody } from "../../api/types";
 
 /** How long after an answer is drawn the ids it left, and the entries past one request's
@@ -39,8 +41,8 @@ type Standing = "queued" | "out" | "waiting";
  * B), with no DOM in it: the history tells it which handoff entries are within one screen of
  * Details' view (`band`), that the reader scrolled (`scrolled`), that an answer was drawn
  * (`drawn`), that the history landed (`landed`) and that a Retry was pressed (`retry`), and it
- * asks for the bodies by `api.getHandoffBodies`, one request out at a time, each for at most
- * `HANDOFF_BODIES_MAX_IDS` ids.
+ * asks for the bodies by `DispatchApiClient.getHandoffBodies`, one request out at a time, each
+ * for at most `HANDOFF_BODIES_MAX_IDS` ids.
  *
  * It sends nothing before the history's own landing, which can name the handoff an address
  * follows: that id leads the first request. An entry that comes into the band is asked for at
@@ -50,6 +52,12 @@ type Standing = "queued" | "out" | "waiting";
  * their entries are still in the band: one that goes out of it is dropped, and asked for at once
  * when it comes back. A failed request fails each id it asked for, and an answer's `null` fails
  * its id; a Retry asks again for every id of that failure still in the band, its own among them.
+ *
+ * Each request names what it is for. What the reader does - opening Details, which lands the
+ * history, scrolling it, which moves the band, a Retry - makes a person's read
+ * (`INTERACTIVE_READ`), and so does the request that follows an answer, which asks for what
+ * those queued while the one before it was out. The ids left over that `LEFT_WAIT_MS` asks for
+ * once an answer is drawn are asked for by a timer no one set going: a background read.
  *
  * A body is kept in the query cache under `handoffBodyKey` while an entry draws it and for the
  * cache's 5 minutes after (`handoffBodyQuery`), and a version never changes once written, so a
@@ -100,11 +108,11 @@ export class HandoffBodyLoader {
       changed = true;
     }
     if (changed) this.#changed();
-    this.#send();
+    this.#send(INTERACTIVE_READ);
   }
 
   scrolled(): void {
-    this.#askLeft();
+    this.#askLeft(INTERACTIVE_READ);
   }
 
   drawn(): void {
@@ -113,7 +121,7 @@ export class HandoffBodyLoader {
     if (this.#timer !== undefined || ![...this.#standing.values()].includes("waiting")) return;
     this.#timer = setTimeout(() => {
       this.#timer = undefined;
-      this.#askLeft();
+      this.#askLeft(BACKGROUND_READ);
     }, LEFT_WAIT_MS);
   }
 
@@ -127,7 +135,7 @@ export class HandoffBodyLoader {
       this.#standing.set(first, "queued");
       this.#changed();
     }
-    this.#send();
+    this.#send(INTERACTIVE_READ);
   }
 
   retry(id: string): void {
@@ -143,7 +151,7 @@ export class HandoffBodyLoader {
       this.#standing.set(each, "queued");
     }
     this.#changed();
-    this.#send();
+    this.#send(INTERACTIVE_READ);
   }
 
   close(): void {
@@ -166,7 +174,7 @@ export class HandoffBodyLoader {
     return this.#client.getQueryData(handoffBodyKey(id)) !== undefined;
   }
 
-  #askLeft(): void {
+  #askLeft(read: ReadRequestContext): void {
     let changed = false;
     for (const [id, standing] of this.#standing) {
       if (standing === "waiting") {
@@ -175,10 +183,10 @@ export class HandoffBodyLoader {
       }
     }
     if (changed) this.#changed();
-    this.#send();
+    this.#send(read);
   }
 
-  #send(): void {
+  #send(read: ReadRequestContext): void {
     if (this.#closed || this.#out || !this.#landed || !this.#bandTold) return;
     const ids: string[] = [];
     for (const id of this.#first) {
@@ -201,10 +209,13 @@ export class HandoffBodyLoader {
     }
     this.#out = true;
     this.#changed();
-    api.getHandoffBodies(this.#issueKey, ids).then(
-      (answer) => this.#answered(ids, answer),
-      () => this.#refused(ids)
-    );
+    api
+      .reading(read)
+      .getHandoffBodies(this.#issueKey, ids)
+      .then(
+        (answer) => this.#answered(ids, answer),
+        () => this.#refused(ids)
+      );
   }
 
   #answered(ids: readonly string[], answer: HandoffBodies): void {
@@ -230,7 +241,7 @@ export class HandoffBodyLoader {
     }
     this.#undrawn = true;
     this.#changed();
-    this.#send();
+    this.#send(INTERACTIVE_READ);
   }
 
   #refused(ids: readonly string[]): void {
@@ -242,7 +253,7 @@ export class HandoffBodyLoader {
     }
     this.#undrawn = true;
     this.#changed();
-    this.#send();
+    this.#send(INTERACTIVE_READ);
   }
 
   #fail(id: string, failure: number): void {

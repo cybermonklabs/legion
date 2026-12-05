@@ -1,6 +1,7 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useMemo } from "react";
 import { advancesIssuesQuery, issueQuery, projectIssuesQuery } from "../../api/queries";
+import { readContextOf, readingAs } from "../../api/read-purpose";
 import { claimIsTakeable } from "../issue/ClaimChip";
 import { useAgentText } from "../refs/AgentName";
 import type { AgentRegistry } from "../refs/agent-registry";
@@ -126,7 +127,11 @@ export function useIssueTableItems(
     queryKey: ["issue-ancestors", listingName(listing), ...missingParents],
     enabled: missingParents.length > 0,
     retry: false,
-    queryFn: async () => {
+    queryFn: async (context) => {
+      // Each parent is read by a fetch of its own issue's query, which reads for what this walk's
+      // fetch reads for (`readingAs`): a walk a refresh started stays a background read to its
+      // last parent, and one the page's load started stays its load.
+      const read = readContextOf(context);
       const known = new Map<string, EpicAncestor>(all.map((issue) => [issue.key, issue]));
       const ancestors: EpicAncestor[] = [];
       // A parent this reader cannot read — deleted, or in a project they are not in — costs
@@ -147,7 +152,11 @@ export function useIssueTableItems(
         for (let from = 0; from < missing.length; from += PARENT_READS_IN_FLIGHT) {
           const slice = missing.slice(from, from + PARENT_READS_IN_FLIGHT);
           const answers = await Promise.allSettled(
-            slice.map((key) => queryClient.fetchQuery({ ...issueQuery(key), staleTime: Infinity }))
+            slice.map((key) =>
+              readingAs(queryClient, read, () =>
+                queryClient.fetchQuery({ ...issueQuery(key), staleTime: Infinity })
+              )
+            )
           );
           answers.forEach((answer, index) => {
             const key = slice[index];

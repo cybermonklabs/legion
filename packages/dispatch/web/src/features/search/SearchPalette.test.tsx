@@ -10,7 +10,7 @@ import { SEARCH_QUERY_MAX } from "@legion/contracts/dispatch-tools-constants";
 import {
   focusManager,
   onlineManager,
-  QueryClient,
+  type QueryClient,
   QueryClientProvider,
 } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: a date an engine reports from a date box's parts, which user-event cannot type into.
@@ -30,11 +30,13 @@ import {
   pressAsInputMethod,
   pressInputMethodKey,
 } from "../../__tests__/input-method-keys";
+import { api } from "../../__tests__/shared-api";
 import { userOnFakeClock } from "../../__tests__/user";
-import { ApiError, api } from "../../api/client";
+import { ApiError } from "../../api/client";
 import { useEventFeed } from "../../api/event-feed";
 import { eventRefreshTargets } from "../../api/event-refresh";
 import { whoAmIQuery } from "../../api/queries";
+import { DispatchQueryClient } from "../../api/query-client";
 import { refreshQueries } from "../../api/query-refresh";
 import type { IssueReferenceSummary, Project, SearchResponse, SearchResult } from "../../api/types";
 import { CONTROL } from "../../components/control-names";
@@ -192,7 +194,7 @@ function renderPalette({
   entries = ["/"],
   index,
   onClose = () => {},
-  queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } }),
+  queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } }),
 }: RenderPaletteOptions = {}): { queryClient: QueryClient; unmount: () => void } {
   const view = render(
     <MemoryRouter initialEntries={entries} initialIndex={index}>
@@ -379,7 +381,7 @@ test("a post's hit whose refetch fails after its edit and delete carries the edi
     if (failing) throw new Error("503");
     return searchAnswer([hit, standing]);
   });
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   const feed = correctionFeed(queryClient, { fakeClock: true });
   const view = renderPalette({ control: <EventFeed />, queryClient });
   const option = (result: SearchResult) => document.getElementById(optionId(result));
@@ -1034,7 +1036,7 @@ function PaletteHost(): ReactNode {
 }
 
 function renderPaletteHost(): { queryClient: QueryClient; unmount: () => void } {
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   const view = render(
     <MemoryRouter>
       <QueryClientProvider client={queryClient}>
@@ -2594,7 +2596,7 @@ function storedHit(searchId: string, input: SearchOpenedHitInput): Promise<Searc
  *  her login (`Dispatch-Login`) as every write of the page does. That read is held fresh, so the
  *  palette's own read of it sends nothing. */
 function signedInClient(): QueryClient {
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   queryClient.setQueryDefaults(whoAmIQuery().queryKey, { staleTime: Number.POSITIVE_INFINITY });
   queryClient.setQueryData(whoAmIQuery().queryKey, {
     event_head: "0",

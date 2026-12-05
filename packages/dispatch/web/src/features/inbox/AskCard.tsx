@@ -1,6 +1,6 @@
 import { Fragment, type ReactNode, useContext, useId, useState } from "react";
 
-import type { DeclineAskInput, WriteBounds } from "../../api/client";
+import type { DeclineAskInput, DispatchApiClient, WriteBounds } from "../../api/client";
 import type {
   AnswerAskInput,
   Ask,
@@ -61,7 +61,7 @@ export interface AskCardProps {
   answerAsk?: (id: string, input: AnswerAskInput, bounds: WriteBounds) => Promise<Ask>;
   declineAsk?: (id: string, input: DeclineAskInput, bounds: WriteBounds) => Promise<Ask>;
   /** Reply-thread fetch/write seams for tests; default to the real API. */
-  getAskThread?: (id: string) => Promise<AskRead>;
+  getAskThread?: (id: string, reader: DispatchApiClient) => Promise<AskRead>;
   /** Data the Inbox response already hydrated for the first card render. */
   initialThread?: AskRead;
   /** Timestamp of the Inbox snapshot that supplied initialThread. */

@@ -26,6 +26,7 @@ import { ApiError } from "./client";
 import { requireBuildReload } from "./event-compatibility";
 import { askSignInAgain } from "./query-client";
 import { reachable, unreachable } from "./reachability";
+import { readInBackground } from "./read-purpose";
 import { webSocketParameters } from "./request-context";
 import type {
   DeliveryLiveBody,
@@ -383,9 +384,12 @@ export function createLiveSocket(queryClient: QueryClient): LiveSocket {
     sub.seq = frame.seq;
     sub.revs = applyRevs(sub.revs, frame.revs);
     noteChange(frame.seq, frame.changed_at);
-    // A run that changed may be one whose drill-down is open; only an open one reads again.
+    // A run that changed may be one whose drill-down is open; only an open one reads again, as a
+    // background read: the socket's delta asked for it, no one's press (`readInBackground`).
     for (const run of frame.items.runs?.upsert ?? []) {
-      void queryClient.invalidateQueries({ exact: true, queryKey: ["delivery", "run", run.id] });
+      void readInBackground(queryClient, () =>
+        queryClient.invalidateQueries({ exact: true, queryKey: ["delivery", "run", run.id] })
+      );
     }
   };
 

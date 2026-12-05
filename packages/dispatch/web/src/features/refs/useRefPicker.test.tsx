@@ -1,5 +1,5 @@
 import { afterEach, beforeAll, expect, type Mock, spyOn } from "bun:test";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { type QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { type ReactNode, useState } from "react";
@@ -8,7 +8,9 @@ import { MemoryRouter } from "react-router-dom";
 import { displayTree } from "../../__tests__/display-trees";
 import { graphNode } from "../../__tests__/graph-fixture";
 import { plannerAgent, searchResponse } from "../../__tests__/search-fixture";
-import { AGENT_LIST_REFILLING, ApiError, api } from "../../api/client";
+import { api } from "../../__tests__/shared-api";
+import { AGENT_LIST_REFILLING, ApiError } from "../../api/client";
+import { DispatchQueryClient } from "../../api/query-client";
 import type {
   Agent,
   ArchitectureTree,
@@ -256,7 +258,7 @@ function renderHost({
   const getReferences = spyOn(api, "getReferences").mockResolvedValue(blocks);
   const listAgentArtifacts = spyOn(api, "listAgentArtifacts").mockResolvedValue([shot]);
   const search = spyOn(api, "search").mockImplementation(searchAnswer);
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   const view = render(
     <MemoryRouter>
       <QueryClientProvider client={client}>

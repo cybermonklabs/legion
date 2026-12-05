@@ -1,6 +1,6 @@
 import { afterEach, beforeAll, expect, jest, mock, spyOn, test } from "bun:test";
 import { ISSUE_TITLE_MAX } from "@legion/contracts";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { type QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   act,
   createEvent,
@@ -33,9 +33,11 @@ import {
   PRIORITY_DESCRIPTION_CHANGED,
   PRIORITY_TITLE_CHANGED,
 } from "../../__tests__/send-answers";
+import { api } from "../../__tests__/shared-api";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
-import { ApiError, api, priorityPatchRequest } from "../../api/client";
+import { ApiError, priorityPatchRequest } from "../../api/client";
 import { prioritiesQuery } from "../../api/queries";
+import { DispatchQueryClient } from "../../api/query-client";
 import type { DisplayTree, IssueSummary, Priorities, Priority, PriorityRow } from "../../api/types";
 import { textMutedOnCanvas } from "../../theme/classes";
 import { DocumentRuntime } from "../doc/runtime";
@@ -235,7 +237,7 @@ function page(
             ? new DOMRect(0, 0, box, 600)
             : measured.call(this);
         });
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   client.setQueryData(["whoami"], whoami);
   // An open row's description is drawn in the documents' own editor, which a test edits through.
   const editors = recordedEditors();

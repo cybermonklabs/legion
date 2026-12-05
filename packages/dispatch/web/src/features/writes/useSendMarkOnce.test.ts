@@ -1,11 +1,12 @@
 import { expect, jest, test } from "bun:test";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider } from "@tanstack/react-query";
 import { act, renderHook } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
 
 import { onFakeClock } from "../../__tests__/fake-clock";
 import { answerSends } from "../../__tests__/send-answers";
 import { ApiError, NetworkError, type WriteRequest } from "../../api/client";
+import { DispatchQueryClient } from "../../api/query-client";
 import { useSendMarkOnce } from "./useSendMarkOnce";
 import { writesOf } from "./write-store";
 
@@ -25,7 +26,7 @@ function renderMark(send: (value: string) => Promise<void>, initial: Props) {
   const keys: string[] = [];
   let succeeded = 0;
   const sends = answerSends();
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
   const request = (value: string): WriteRequest =>
     sends.answer(

@@ -1,10 +1,11 @@
 import { expect, spyOn, test } from "bun:test";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { type QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 
-import { api } from "../../../api/client";
+import { api } from "../../../__tests__/shared-api";
 import { issueResultsQuery, referenceTargetsQuery } from "../../../api/queries";
+import { DispatchQueryClient } from "../../../api/query-client";
 import type {
   ArtifactBlock,
   MyRepliesResponse,
@@ -164,7 +165,7 @@ function drawnCounts(container: HTMLElement): Record<string, string> {
 
 /** A client as the page's tests take one: no read tried again, and none read again by its age. */
 function newClient(): QueryClient {
-  return new QueryClient({
+  return new DispatchQueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
 }

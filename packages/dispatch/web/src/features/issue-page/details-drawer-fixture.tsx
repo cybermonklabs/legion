@@ -1,5 +1,7 @@
-import { QueryClient } from "@tanstack/react-query";
+import type { QueryClient } from "@tanstack/react-query";
 import { type ReactNode, useMemo, useState } from "react";
+
+import { DispatchQueryClient } from "../../api/query-client";
 
 import { Margin } from "../margin/Margin";
 import { MarginProvider } from "../margin/margin-context";
@@ -13,7 +15,7 @@ import { type MarginDrawer, type MarginDrawerPage, MarginSlotProvider } from "./
 
 /** What the margin reads of the margin fixture's issue, answered before it asks. */
 export function detailsDrawerClient(): QueryClient {
-  const queryClient = new QueryClient({
+  const queryClient = new DispatchQueryClient({
     defaultOptions: {
       mutations: { retry: false },
       queries: { retry: false, staleTime: Number.POSITIVE_INFINITY },

@@ -3,9 +3,9 @@ import { referenceSpans, trimReference } from "@legion/contracts/reference-spans
 import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useMemo } from "react";
 
-import { api } from "../../api/client";
 import { dispatchOrigins } from "../../api/origins";
 import { GITHUB } from "../../api/queries";
+import { readerOf } from "../../api/read-purpose";
 import { cardHoverBorder } from "../../theme/classes";
 import {
   borderDefault,
@@ -149,7 +149,8 @@ function GitHubUnfurl({ href, path }: { href: string; path: string }): ReactNode
   const issue = useQuery({
     ...GITHUB,
     queryKey: ["github", path],
-    queryFn: async () => (await api.githubRest(path)).json() as Promise<GitHubIssue>,
+    queryFn: async (context) =>
+      (await readerOf(context).githubRest(path)).json() as Promise<GitHubIssue>,
   });
   return (
     <ReferenceHostIs host="control">

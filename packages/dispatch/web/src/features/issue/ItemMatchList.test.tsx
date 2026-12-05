@@ -1,9 +1,10 @@
 import { afterEach, beforeAll, expect, test } from "bun:test";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, render, screen } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { countEngineParses, displayTree } from "../../__tests__/display-trees";
 import { answerQuestionOf, NAMED_QUESTION } from "../../__tests__/question-answers";
+import { DispatchQueryClient } from "../../api/query-client";
 import type { IDCandidate } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { ItemMatchList } from "./ItemMatchList";
@@ -20,7 +21,7 @@ afterEach(cleanup);
 // so the issue is read at once. Drawn as the characters it is, the link would read
 // `**Warm** dispatch://CORE-2 first.`.
 test("a match's first line reads its plain-text projection", async () => {
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   client.setQueryData(["issue-summary", "CORE-2"], {
     documents: [],
     key: "CORE-2",
@@ -59,7 +60,7 @@ test("a match's first line reads its plain-text projection", async () => {
 // line's markdown, the link would read `now` where the tree reads `later`.
 test("a match's first line is drawn from its tree and reads a #id against its own record", async () => {
   const answers = answerQuestionOf("comment", "c0ffee00-0000-4000-8000-000000000002");
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   const candidates: IDCandidate[] = [
     {
       first_line: "Decide #q2 now.",
@@ -103,7 +104,7 @@ test("a document match's first line is its file's name, drawn as its characters"
       ref: "dispatch://CORE-1/artifact/draft-md",
     },
   ];
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   render(
     <MemoryRouter>
       <QueryClientProvider client={client}>

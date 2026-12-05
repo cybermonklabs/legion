@@ -13,6 +13,7 @@ import { mergeIssue } from "../../api/issue-cache";
 import { advancesIssuesParams, advancesIssuesQuery, projectIssuesQuery } from "../../api/queries";
 import { invalidateWaitingForPaused } from "../../api/query-client";
 import { useReadBound } from "../../api/read-bound";
+import { INTERACTIVE_READ } from "../../api/read-purpose";
 import type { IssueSummary, UpdateIssueInput } from "../../api/types";
 import {
   actionWriteBegins,
@@ -238,11 +239,14 @@ export function useIssueTableActions({
   const recovery = useTableRecovery(recoveryKey, (text) =>
     setNotice({ kind: text.startsWith("Changes not saved") ? "error" : "success", text })
   );
-  /** Every issue of this table's listing, read afresh: what an action checks itself against. */
-  const listAll = () =>
-    "project" in listing
-      ? api.listIssues({ project: listing.project })
-      : api.listIssues(advancesIssuesParams(listing));
+  /** Every issue of this table's listing, read afresh: what an action checks itself against. A
+   *  person's press of an action, or of Finish, is what reads it, so the read is theirs. */
+  const listAll = () => {
+    const reader = api.reading(INTERACTIVE_READ);
+    return "project" in listing
+      ? reader.listIssues({ project: listing.project })
+      : reader.listIssues(advancesIssuesParams(listing));
+  };
 
   const request = <T>(value: WriteRequest<T>, label: string, issue: string, key: string) => {
     actionWriteBegins(actionPress.current);
@@ -930,12 +934,13 @@ export function useIssueTableActions({
     // Whether the reason was posted is the server's answer on a resume: a recorded key says
     // only that a write was made, and a write discarded in Pending changes leaves that key
     // behind. `settle` has already waited on any write of this action still in flight, so a
-    // reason that landed is in the source's messages, compared as the whole sentence.
+    // reason that landed is in the source's messages, compared as the whole sentence. A resume
+    // goes on from a person's Finish, so the read is theirs.
     const posted = recovery.current.current?.reasonBody;
     const prefix = `Merged into ${into} (`;
     const alreadySaid =
       resumed &&
-      (await api.listIssueMessages(from)).some(({ message }) =>
+      (await api.reading(INTERACTIVE_READ).listIssueMessages(from)).some(({ message }) =>
         // The sentence the merge actually sent, kept with the record: the target may have been
         // renamed or closed since, which would make a freshly built sentence miss and post a
         // second one. A record from before this was kept falls back to the title-free opening.

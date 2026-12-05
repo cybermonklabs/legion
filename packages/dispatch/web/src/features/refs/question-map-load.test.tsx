@@ -5,7 +5,7 @@ import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
 import { realClock, tick } from "../../__tests__/fake-clock";
-import { api } from "../../api/client";
+import { api } from "../../__tests__/shared-api";
 import { eventRefreshTargets } from "../../api/event-refresh";
 import {
   MIN_REFETCH_INTERVAL_MS,

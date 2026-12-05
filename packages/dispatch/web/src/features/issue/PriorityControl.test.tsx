@@ -1,5 +1,5 @@
 import { beforeAll, expect, jest, test } from "bun:test";
-import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
+import { QueryClientProvider, useQuery } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: this file keeps fireEvent for the bare mouse, pointer and touch presses a draggable parent must not see, which user-event has no form for
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -21,6 +21,7 @@ import { answerIssuePatches } from "../../__tests__/send-answers";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
 import { NetworkError } from "../../api/client";
+import { DispatchQueryClient } from "../../api/query-client";
 import type { InboxRow, Issue, IssueDetails, IssuePriority, IssueSummary } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
@@ -211,7 +212,7 @@ function renderControl({
   seed?: IssueDetails;
   priority?: IssuePriority | null;
 } = {}) {
-  const queryClient = new QueryClient({
+  const queryClient = new DispatchQueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
   });
   queryClient.setQueryData(detailKey, { ...seed, priority });
@@ -616,7 +617,7 @@ test("a queued pick that fails rolls back to the priority the server last confir
 // but a React child of the control) reaches the card.
 test("PriorityControl keeps mouse, pointer and touch presses on its trigger and in its list out of a draggable parent, and a press opens the list", async () => {
   const patchIssue = answerIssuePatches().mockResolvedValue({ ...issue, priority: 2 });
-  const queryClient = new QueryClient({
+  const queryClient = new DispatchQueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
   });
   const user = userEvent.setup();
@@ -661,7 +662,7 @@ test("PriorityControl keeps mouse, pointer and touch presses on its trigger and 
 // that stood open as the hold began writes nothing either.
 test("the host's disabled holds the priority's trigger by aria-disabled: it keeps the focus, opens no list and writes nothing", async () => {
   const patchIssue = answerIssuePatches().mockResolvedValue({ ...issue, priority: 2 });
-  const queryClient = new QueryClient({
+  const queryClient = new DispatchQueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
   });
   const user = userEvent.setup();

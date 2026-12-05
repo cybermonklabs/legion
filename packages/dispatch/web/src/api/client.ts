@@ -1011,8 +1011,8 @@ export class MissingReadContextError extends Error {
 }
 
 /** What a client bound to no read context does with a read (`DispatchApiClient`): names it
- *  `initial`, as the page's shared client (`api`) does until every read is made through a client
- *  bound to its context, or refuses it before it is sent (`MissingReadContextError`), so a read
+ *  `initial`, as a client made for a caller's own reads may, or refuses it before it is sent
+ *  (`MissingReadContextError`), as the page's shared client (`api`) does, so a read of the page
  *  that misses its context shows rather than going out under a purpose it never had. */
 export type ContextlessReads = "initial" | "refuse";
 
@@ -1119,9 +1119,8 @@ export class DispatchApiClient {
     // and `logout` - and names `write`. A read names the purpose of this client's read context
     // (`reading`) as each attempt goes, so a background read a person's own read has met since an
     // earlier attempt names `interactive` from then on (`attemptReadKind`). A client bound to no
-    // context names `initial`, the purpose of the page-load reads every read was taken for before
-    // reads named their own, while it takes such reads at all (`ContextlessReads`): one that
-    // refuses them refused this one in `exchange`, before it got here.
+    // context that takes such reads names `initial` (`ContextlessReads`); one that refuses them -
+    // the page's shared client - refused this one in `exchange`, before it got here.
     const get = (init.method ?? "GET").toUpperCase() === "GET";
     const progress = (part?: UploadProgress) => {
       arrived?.();
@@ -2438,9 +2437,9 @@ export class DispatchApiClient {
 /** A client over `fetchImpl`. The page's own (`api`) sends its uploads through `XMLHttpRequest`
  *  (`xhrUpload`), so their progress counts against the silence deadline; one given a `fetchImpl`
  *  of its own sends them through it unless it is given an `upload` too. `contextless` is what a
- *  read through it bound to no read context does (`ContextlessReads`): named `initial`, as every
- *  client's are while the page's reads are moved onto clients bound to their contexts, or refused
- *  before it is sent. */
+ *  read through it bound to no read context does (`ContextlessReads`): named `initial`, as a
+ *  client made for a caller's own reads names it, or refused before it is sent, as the page's
+ *  shared client refuses it. */
 export function createApiClient(
   fetchImpl?: FetchImplementation,
   upload?: UploadImplementation,
@@ -2452,4 +2451,25 @@ export function createApiClient(
     : new DispatchApiClient(fetchImpl, upload, wait, contextless);
 }
 
-export const api = createApiClient();
+/** The names of the members of `DispatchApiClient` that write: `send`, the one path every write
+ *  takes, and each method that takes the write's bounds (`WriteBounds`), which every write takes
+ *  and no read does. A method added later sorts itself by that parameter. */
+type WriteMember = {
+  [K in keyof DispatchApiClient]: DispatchApiClient[K] extends (...args: infer A) => unknown
+    ? [Extract<A[number], WriteBounds>] extends [never]
+      ? never
+      : K
+    : never;
+}[keyof DispatchApiClient];
+
+/** The page's shared client as the page holds it: its writes, `logout`, and `reading`, which
+ *  answers a client over the same transports bound to a read's context. It names no read: every
+ *  read of the page goes through a client bound to what the read is for - the one its query's
+ *  fetch was handed (`readerOf` in `read-purpose.ts`), or one bound by `reading` where a read
+ *  starts outside a query - so a read that misses its purpose does not compile. */
+export type WriteOnlyApiClient = Pick<DispatchApiClient, WriteMember | "logout" | "reading">;
+
+/** The page's one client. Its type names no read (`WriteOnlyApiClient`), and a read made through
+ *  it all the same - a cast, a member looked up by name - is refused before it is sent
+ *  (`MissingReadContextError`), rather than going out under a purpose it never had. */
+export const api: WriteOnlyApiClient = createApiClient(undefined, undefined, sleep, "refuse");

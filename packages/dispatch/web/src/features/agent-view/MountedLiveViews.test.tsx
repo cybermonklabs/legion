@@ -1,6 +1,6 @@
 import { afterEach, beforeAll, beforeEach, expect, type Mock, spyOn, test } from "bun:test";
 import type { AgentStreamFrame } from "@legion/contracts";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { type QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
@@ -14,9 +14,10 @@ import {
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { installResizeObserver, type ResizeControl } from "../../__tests__/scroll-box";
 import { answerAgentStates } from "../../__tests__/send-answers";
-import { api } from "../../api/client";
+import { api } from "../../__tests__/shared-api";
 import { liveSocketFor } from "../../api/live-socket";
 import { userAgentStateQuery } from "../../api/queries";
+import { DispatchQueryClient } from "../../api/query-client";
 import type { Agent, MessageRead, UserAgentStates } from "../../api/types";
 import { AgentWorkspaceNavigation, WorkspaceLink } from "../refs/WorkspaceLink";
 import { KeymapProvider } from "../shell/KeymapProvider";
@@ -227,7 +228,7 @@ function Shell({ login }: { login: string }): ReactNode {
 }
 
 function renderShell(at: string, prepare?: (client: QueryClient) => void) {
-  const queryClient = new QueryClient({
+  const queryClient = new DispatchQueryClient({
     defaultOptions: { queries: { gcTime: 0, retry: false, staleTime: 0 } },
   });
   clients.push(queryClient);

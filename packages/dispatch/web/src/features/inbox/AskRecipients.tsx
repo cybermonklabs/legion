@@ -3,6 +3,7 @@ import { type ReactNode, useState } from "react";
 
 import {
   api,
+  type DispatchApiClient,
   isFollowerNotFound,
   isSubscriberNotFound,
   removedEvenIfGone,
@@ -10,6 +11,7 @@ import {
 } from "../../api/client";
 import { invalidateWaitingForPaused } from "../../api/query-client";
 import { useReadBound } from "../../api/read-bound";
+import { readerOf } from "../../api/read-purpose";
 import type { Ask, AskFollower, IssueDetails, Subscriber } from "../../api/types";
 import { DisclosureToggle } from "../../components/DisclosureToggle";
 import { pressOfWrite, type WritePress } from "../../components/focus-place";
@@ -38,11 +40,12 @@ const RECIPIENTS_NOT_LOADED = "Could not load the recipients.";
 type AskOwner = Pick<Ask, "artifact_id" | "issue_key">;
 
 /** The topic family an ask's owner routes through: the issue's or the document's, as a press of
- *  the card's Unsubscribe carries it. */
+ *  the card's Unsubscribe carries it. `list` reads its subscribers through `reader`, the client
+ *  the subscribers query's fetch was bound to. */
 interface OwnerSubscription {
   id: string;
   label: string;
-  list: () => Promise<Subscriber[]>;
+  list: (reader: DispatchApiClient) => Promise<Subscriber[]>;
   noun: "issue" | "document";
   remove: (sessionId: string, bounds: WriteBounds) => Promise<void>;
 }
@@ -56,7 +59,7 @@ function ownerSubscription(owner: AskOwner): OwnerSubscription | undefined {
     return {
       id: key,
       label: key,
-      list: () => api.getIssueSubscribers(key),
+      list: (reader) => reader.getIssueSubscribers(key),
       noun: "issue",
       remove: (sessionId, bounds) => api.unsubscribeIssueSession(key, sessionId, bounds),
     };
@@ -66,7 +69,7 @@ function ownerSubscription(owner: AskOwner): OwnerSubscription | undefined {
     return {
       id,
       label: "this document",
-      list: () => api.getArtifactSubscribers(id),
+      list: (reader) => reader.getArtifactSubscribers(id),
       noun: "document",
       remove: (sessionId, bounds) => api.unsubscribeArtifactSession(id, sessionId, bounds),
     };
@@ -268,11 +271,11 @@ export function AskRecipients({
   const subscribersQuery = useQuery({
     enabled: readsSubscribers,
     queryKey: ["subscribers", subscription?.id],
-    queryFn: () => {
+    queryFn: (context) => {
       if (subscription === undefined) {
         throw new Error("Ask recipients query requires an owner.");
       }
-      return subscription.list();
+      return subscription.list(readerOf(context));
     },
     staleTime: 30_000,
   });

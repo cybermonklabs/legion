@@ -1,9 +1,8 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
-import { QueryClient, QueryClientProvider, type QueryKey } from "@tanstack/react-query";
+import { type QueryClient, QueryClientProvider, type QueryKey } from "@tanstack/react-query";
 import { renderHook, waitFor } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
 
-import { api } from "../api/client";
 import {
   markAskThreadsSeededByAnInFlightInbox,
   mergeEventPages,
@@ -29,6 +28,7 @@ import {
   projectsQuery,
   userStateQuery,
 } from "../api/queries";
+import { DispatchQueryClient } from "../api/query-client";
 import { refreshQueries } from "../api/query-refresh";
 import type { Ask, AskRead, DispatchEvent, EventType, InboxRow } from "../api/types";
 import { hasPendingAskThreadInvalidation } from "../features/inbox/ask-thread-freshness";
@@ -43,6 +43,7 @@ import {
   issueSummaryQuery,
   messageQuery,
 } from "../features/refs/reference-target";
+import { api } from "./shared-api";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
 // random order, so the file loads the engine before its first row, whichever row that is.
@@ -382,7 +383,7 @@ function refreshedReads(event: DispatchEvent, page: Partial<PageOptions> = {}): 
     treeLists: "component",
     ...page,
   };
-  const queryClient = new QueryClient();
+  const queryClient = new DispatchQueryClient();
   const names = Object.keys(READS) as ReadName[];
   for (const name of names) {
     queryClient.setQueryData(READS[name].key, dataFor(name, options));
@@ -1755,7 +1756,7 @@ test.each([
 ] as const)(
   "a withdrawal of %s refreshes the stopped session and each conversation holding the message",
   (_name, issueKey, target, ownerRead, isReply) => {
-    const queryClient = new QueryClient();
+    const queryClient = new DispatchQueryClient();
     const stopped = agentMessagesQuery("planner").queryKey;
     const reviewer = agentMessagesQuery("reviewer").queryKey;
     const root = { id: "message-1", target: "session:reviewer" };
@@ -2352,7 +2353,7 @@ test.each(
 );
 
 test("a feed event prepends a newer event to the loaded log page", () => {
-  const client = new QueryClient();
+  const client = new DispatchQueryClient();
   client.setQueryData(["events", "CORE-1"], {
     pageParams: [null],
     pages: [[event("message.created", {}, { id: 7, seq: 7 })]],
@@ -2399,7 +2400,7 @@ function cacheThread(client: QueryClient, id: string, issueKey: string | null): 
 }
 
 function refreshedThreads(incoming: DispatchEvent): string[] {
-  const client = new QueryClient();
+  const client = new DispatchQueryClient();
   cacheThread(client, "ask-1", "CORE-1");
   cacheThread(client, "ask-2", "CORE-2");
   cacheThread(client, "ask-doc", null);
@@ -2450,7 +2451,7 @@ test("a write that moves neither the claimant nor the route refreshes no ask thr
 });
 
 test("a thread on its first load is judged on the response that lands: refreshed on the claimed issue, left alone elsewhere", async () => {
-  const client = new QueryClient();
+  const client = new DispatchQueryClient();
   const onIssue = Promise.withResolvers<AskRead>();
   const elsewhere = Promise.withResolvers<AskRead>();
   // Neither ask is read yet, so the cache cannot tell their issues when the claim arrives.
@@ -2481,7 +2482,7 @@ test("a claim that moves while the Inbox is in flight sends that issue's later c
   const rows = [onIssue, sibling, elsewhere];
   const inFlight = Promise.withResolvers<InboxRow[]>();
   const getInbox = spyOn(api, "getInbox").mockImplementationOnce(() => inFlight.promise);
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   client.setQueryData(["whoami"], { kind: "user", login: "alice" });
   const inboxKey = inboxQuery().queryKey;
   const reads: string[] = [];

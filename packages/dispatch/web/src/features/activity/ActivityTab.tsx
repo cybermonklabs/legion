@@ -1,8 +1,8 @@
 import { replaceEqualDeep, useInfiniteQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useMemo } from "react";
 
-import { api } from "../../api/client";
 import { type EventPages, mergeEventPages } from "../../api/event-feed";
+import { readerOf } from "../../api/read-purpose";
 import type { UserState } from "../../api/types";
 import { heldPress } from "../../components/held-press";
 import { PinButton } from "../../components/PinButton";
@@ -39,10 +39,12 @@ export function ActivityTab({ issueKey, state }: ActivityTabProps): ReactNode {
   const log = useInfiniteQuery({
     initialPageParam: null as number | null,
     queryKey: ["events", issueKey],
-    queryFn: ({ pageParam }) =>
-      api.getIssueEvents(
+    queryFn: (context) =>
+      readerOf(context).getIssueEvents(
         issueKey,
-        pageParam === null ? { limit: 200, order: "desc" } : { before: pageParam, limit: 200 }
+        context.pageParam === null
+          ? { limit: 200, order: "desc" }
+          : { before: context.pageParam, limit: 200 }
       ),
     // A page can hold more than the server's 200 once streamed events sit above a full response
     // (mergeEventPages, prependEventToLog); it is still a full page with older events beneath it.

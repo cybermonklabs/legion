@@ -1,9 +1,10 @@
 import { afterEach, beforeAll, expect, spyOn, test } from "bun:test";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider } from "@tanstack/react-query";
 import { render, screen, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 
-import { api } from "../../api/client";
+import { api } from "../../__tests__/shared-api";
+import { DispatchQueryClient } from "../../api/query-client";
 import type { IssueCoverage } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { SpecRequirements } from "./SpecRequirements";
@@ -33,7 +34,7 @@ function requirement(
 
 function renderRequirements(coverage: IssueCoverage) {
   const getIssueCoverage = spyOn(api, "getIssueCoverage").mockResolvedValue(coverage);
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   const view = render(
     <MemoryRouter>
       <QueryClientProvider client={client}>

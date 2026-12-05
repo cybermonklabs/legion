@@ -3,7 +3,8 @@ import { useQuery } from "@tanstack/react-query";
 import { memo, type ReactNode, useCallback, useId, useMemo, useRef } from "react";
 import { Link } from "react-router-dom";
 
-import { api, apiErrorMessage } from "../../api/client";
+import { apiErrorMessage } from "../../api/client";
+import { readerOf } from "../../api/read-purpose";
 import type { Artifact, IssueReferencesAnswer, ReferenceLink } from "../../api/types";
 import type { BarActionProps, BarActionRefusal } from "../../components/BarAction";
 import { textGlyph } from "../../components/bar-look";
@@ -510,21 +511,21 @@ export function ArtifactsTab({ isClosed }: { readonly isClosed: boolean }): Reac
   const artifacts = useQuery({
     enabled: issueKey !== undefined,
     queryKey: ["artifacts", issueKey],
-    queryFn: () => {
+    queryFn: (context) => {
       if (issueKey === undefined) {
         throw new Error("Artifact list requires an issue route.");
       }
-      return api.listArtifacts(issueKey);
+      return readerOf(context).listArtifacts(issueKey);
     },
   });
   const references = useQuery({
     enabled: issueKey !== undefined,
     queryKey: ["issue", issueKey, "references"],
-    queryFn: () => {
+    queryFn: (context) => {
       if (issueKey === undefined) {
         throw new Error("Issue references require an issue route.");
       }
-      return api.getIssueReferences(issueKey);
+      return readerOf(context).getIssueReferences(issueKey);
     },
   });
   const orderedArtifacts = useMemo(

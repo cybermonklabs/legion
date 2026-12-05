@@ -1,8 +1,9 @@
 import { afterEach, beforeAll, expect, spyOn, test } from "bun:test";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider } from "@tanstack/react-query";
 import { render, screen, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
-import { api } from "../../api/client";
+import { api } from "../../__tests__/shared-api";
+import { DispatchQueryClient } from "../../api/query-client";
 import type { PriorityAct } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { PriorityMargin } from "./PriorityMargin";
@@ -84,7 +85,7 @@ afterEach(() => {
 
 function margin(acts: PriorityAct[] = HISTORY) {
   const history = spyOn(api, "getPriorityHistory").mockResolvedValue(acts);
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   // A session's name links to its conversation, so the margin stands inside a router.
   const view = render(
     <MemoryRouter>
@@ -208,7 +209,7 @@ test("the day the acts fall on heads them, once each", async () => {
 
 test("a history that cannot be read says so, and lists nothing", async () => {
   const history = spyOn(api, "getPriorityHistory").mockRejectedValue(new Error("no"));
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   const view = render(
     <QueryClientProvider client={client}>
       <PriorityMargin id="rocq-lean" />

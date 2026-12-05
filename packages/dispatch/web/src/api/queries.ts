@@ -13,12 +13,12 @@ import type { AdvancesListing } from "../features/project/issues-table-data";
 import { compareTimestamps, isTimestamp } from "../lib/timestamps";
 
 import {
-  api,
   isGitHubTokenUnavailable,
   REFERENCE_TARGETS_MAX,
   REFERENCE_TARGETS_MAX_QUERY_CHARS,
 } from "./client";
 import { liveSocketFor } from "./live-socket";
+import { readerOf } from "./read-purpose";
 import type {
   DeliveryLiveView,
   DeliveryMeasuresResponse,
@@ -39,18 +39,20 @@ import type {
 export const whoAmIQuery = () =>
   queryOptions({
     queryKey: ["whoami"],
-    queryFn: () => api.whoAmI(),
+    queryFn: (context) => readerOf(context).whoAmI(),
   });
 
 /** Every ask the viewer can see, as the Inbox lists them. */
 export const inboxQuery = () =>
   queryOptions({
     queryKey: ["inbox"],
-    queryFn: async ({ client }) => {
+    queryFn: async (context) => {
+      const reader = readerOf(context);
+      const { client } = context;
       const fetch = beginInboxFetch(client);
       let asks: InboxRow[] | undefined;
       try {
-        asks = await api.getInbox();
+        asks = await reader.getInbox();
         return asks;
       } finally {
         finishInboxFetch(client, fetch, asks);
@@ -62,7 +64,7 @@ export const inboxQuery = () =>
 export const userStateQuery = () =>
   queryOptions({
     queryKey: ["user-state"],
-    queryFn: () => api.getMyState(),
+    queryFn: (context) => readerOf(context).getMyState(),
   });
 
 /** Whether `next`, an issue put in the cache, is older than `cached`, the issue there: its
@@ -94,9 +96,9 @@ function olderIssue(next: unknown, cached: unknown): boolean {
 export const issueQuery = (key: string | undefined) =>
   queryOptions({
     queryKey: ["issue", key],
-    queryFn: (): Promise<IssueDetails> => {
+    queryFn: (context): Promise<IssueDetails> => {
       if (key === undefined) throw new Error("An issue read needs the issue's key.");
-      return api.getIssue(key);
+      return readerOf(context).getIssue(key);
     },
     structuralSharing: (cached: unknown, next: unknown) =>
       olderIssue(next, cached) ? cached : replaceEqualDeep(cached, next),
@@ -110,7 +112,7 @@ export const issueQuery = (key: string | undefined) =>
 export const issueCoverageQuery = (key: string) =>
   queryOptions({
     queryKey: ["issue", key, "coverage"],
-    queryFn: () => api.getIssueCoverage(key),
+    queryFn: (context) => readerOf(context).getIssueCoverage(key),
   });
 
 /** The checks of the issue's Verification document and the results recorded against them
@@ -119,7 +121,7 @@ export const issueCoverageQuery = (key: string) =>
 export const issueResultsQuery = (key: string) =>
   queryOptions({
     queryKey: ["issue", key, "results"],
-    queryFn: () => api.getIssueResults(key),
+    queryFn: (context) => readerOf(context).getIssueResults(key),
   });
 
 /** Everyone who worked one issue, running or not (`GET /api/v1/issues/{key}/collaborators`).
@@ -133,9 +135,9 @@ export const issueResultsQuery = (key: string) =>
 export const issueCollaboratorsQuery = (key: string | undefined) =>
   queryOptions({
     queryKey: ["issue", key, "collaborators"],
-    queryFn: () => {
+    queryFn: (context) => {
       if (key === undefined) throw new Error("A collaborators read needs the issue's key.");
-      return api.getIssueCollaborators(key);
+      return readerOf(context).getIssueCollaborators(key);
     },
   });
 
@@ -148,7 +150,7 @@ export const issueCollaboratorsQuery = (key: string | undefined) =>
 export const issueStepsQuery = (key: string) =>
   queryOptions({
     queryKey: ["issue", key, "steps"],
-    queryFn: () => api.listSteps(key),
+    queryFn: (context) => readerOf(context).listSteps(key),
   });
 
 /** The issue's asks as the issue page's tree reads them (`features/issue-page/useIssueTree.ts`):
@@ -159,7 +161,7 @@ export const issueStepsQuery = (key: string) =>
 export const issueAsksQuery = (key: string) =>
   queryOptions({
     queryKey: ["asks", key],
-    queryFn: () => api.listIssueAsks(key, "all"),
+    queryFn: (context) => readerOf(context).listIssueAsks(key, "all"),
   });
 
 /** Each version of each phase handoff of one issue, without its body
@@ -169,7 +171,7 @@ export const issueAsksQuery = (key: string) =>
 export const handoffsQuery = (key: string) =>
   queryOptions({
     queryKey: ["handoffs", key],
-    queryFn: () => api.listHandoffs(key),
+    queryFn: (context) => readerOf(context).listHandoffs(key),
   });
 
 /** The live blocks of one document (`GET /api/v1/artifacts/{id}/blocks`): the document's own
@@ -178,7 +180,7 @@ export const handoffsQuery = (key: string) =>
 export const artifactBlocksQuery = (id: string) =>
   queryOptions({
     queryKey: ["artifact", id, "blocks"],
-    queryFn: () => api.getArtifactBlocks(id),
+    queryFn: (context) => readerOf(context).getArtifactBlocks(id),
   });
 
 /** The batches `referenceTargetsQuery` reads `named` in, in its order: each at most
@@ -237,9 +239,10 @@ export const referenceTargetsQuery = (refs: readonly string[]) => {
   return queryOptions({
     enabled: named.length > 0,
     queryKey: ["reference-targets", named],
-    queryFn: async (): Promise<ReferenceTargetsAnswer> => {
+    queryFn: async (context): Promise<ReferenceTargetsAnswer> => {
+      const reader = readerOf(context);
       const answers = await Promise.all(
-        referenceTargetBatches(named).map((batch) => api.getReferenceTargets(batch))
+        referenceTargetBatches(named).map((batch) => reader.getReferenceTargets(batch))
       );
       return { targets: answers.flatMap((answer) => answer.targets ?? []) };
     },
@@ -255,7 +258,7 @@ export const referenceTargetsQuery = (refs: readonly string[]) => {
 export const userAgentStateQuery = () =>
   queryOptions({
     queryKey: ["user-agent-state"],
-    queryFn: () => api.getMyAgentState(),
+    queryFn: (context) => readerOf(context).getMyAgentState(),
   });
 
 /** The prefix every thread query shares: the Inbox's own rows, the unread count, and each
@@ -268,7 +271,7 @@ export const myRepliesKey = ["me", "replies"] as const;
 export const askThreadQuery = (threadId: string) =>
   queryOptions({
     queryKey: ["ask-thread", threadId],
-    queryFn: () => api.getAsk(threadId),
+    queryFn: (context) => readerOf(context).getAsk(threadId),
     staleTime: Number.POSITIVE_INFINITY,
   });
 
@@ -278,7 +281,8 @@ export const askThreadQuery = (threadId: string) =>
 export const myRepliesCountQuery = () =>
   queryOptions({
     queryKey: [...myRepliesKey, "count"],
-    queryFn: async () => (await api.listMyReplies({ kind: INBOX_THREAD_KINDS, limit: 1 })).total,
+    queryFn: async (context) =>
+      (await readerOf(context).listMyReplies({ kind: INBOX_THREAD_KINDS, limit: 1 })).total,
   });
 
 /** The prefix both of the Inbox's thread reads share - its own list and what the reader has
@@ -294,7 +298,8 @@ export const inboxThreadsKey = [...myRepliesKey, "inbox"] as const;
 export const inboxThreadsQuery = () =>
   queryOptions({
     queryKey: [...inboxThreadsKey, "inbox"],
-    queryFn: () => api.listMyReplies({ kind: INBOX_THREAD_KINDS, state: "inbox" }),
+    queryFn: (context) =>
+      readerOf(context).listMyReplies({ kind: INBOX_THREAD_KINDS, state: "inbox" }),
   });
 
 /** What the reader has dismissed out of their Inbox, newest dismissal first, which the View
@@ -303,11 +308,11 @@ export const inboxThreadsQuery = () =>
 export const dismissedThreadsQuery = () =>
   infiniteQueryOptions({
     queryKey: [...inboxThreadsKey, "dismissed"],
-    queryFn: ({ pageParam }) =>
-      api.listMyReplies({
+    queryFn: (context) =>
+      readerOf(context).listMyReplies({
         kind: INBOX_THREAD_KINDS,
         state: "dismissed",
-        ...(pageParam === undefined ? {} : { cursor: pageParam }),
+        ...(context.pageParam === undefined ? {} : { cursor: context.pageParam }),
       }),
     initialPageParam: undefined as string | undefined,
     getNextPageParam: (last: MyRepliesResponse) => last.next_cursor,
@@ -320,7 +325,7 @@ export const myRepliesOwnerQuery = (
 ) =>
   queryOptions({
     queryKey: [...myRepliesKey, owner],
-    queryFn: () => api.listMyReplies({ ...owner, limit: 200 }),
+    queryFn: (context) => readerOf(context).listMyReplies({ ...owner, limit: 200 }),
   });
 
 /** One session's stored conversations: the direct messages and issue messages sent to it, with
@@ -328,7 +333,7 @@ export const myRepliesOwnerQuery = (
 export const agentMessagesQuery = (sessionId: string) =>
   queryOptions({
     queryKey: ["agents", sessionId, "messages"],
-    queryFn: () => api.listAgentMessages(sessionId),
+    queryFn: (context) => readerOf(context).listAgentMessages(sessionId),
   });
 
 /** A broadcast with each recipient's message, its delivery attempts and the replies, for where each
@@ -338,14 +343,14 @@ export const agentMessagesQuery = (sessionId: string) =>
 export const broadcastQuery = (id: string) =>
   queryOptions({
     queryKey: ["broadcast", id],
-    queryFn: () => api.getBroadcast(id),
+    queryFn: (context) => readerOf(context).getBroadcast(id),
   });
 
 /** Every native project, shared by the shell, project routes, and settings. */
 export const projectsQuery = () =>
   queryOptions({
     queryKey: ["projects"],
-    queryFn: () => api.listProjects(),
+    queryFn: (context) => readerOf(context).listProjects(),
   });
 
 /** The two settings the bar reads before it offers a person's typed words as a new issue: the
@@ -354,7 +359,7 @@ export const projectsQuery = () =>
 export const newIssueSettingsQuery = () =>
   queryOptions({
     queryKey: ["new-issue-settings"],
-    queryFn: () => api.getNewIssueSettings(),
+    queryFn: (context) => readerOf(context).getNewIssueSettings(),
   });
 
 /** Everyone who has signed in (`GET /api/v1/users`), sorted by email and kept for the session:
@@ -364,7 +369,7 @@ export const newIssueSettingsQuery = () =>
 export const usersQuery = () =>
   queryOptions({
     queryKey: ["users"],
-    queryFn: () => api.listUsers(),
+    queryFn: (context) => readerOf(context).listUsers(),
     staleTime: Number.POSITIVE_INFINITY,
   });
 
@@ -372,7 +377,7 @@ export const usersQuery = () =>
 export const architectureSourcesQuery = () =>
   queryOptions({
     queryKey: ["architecture-sources"],
-    queryFn: () => api.listArchitectureSources(),
+    queryFn: (context) => readerOf(context).listArchitectureSources(),
   });
 
 /** One project's architecture sources (`[]` when it has none), read by the project page's
@@ -381,7 +386,7 @@ export const architectureSourcesQuery = () =>
 export const projectArchitectureSourcesQuery = (project: string) =>
   queryOptions({
     queryKey: ["architecture-sources", project],
-    queryFn: () => api.listProjectArchitectureSources(project),
+    queryFn: (context) => readerOf(context).listProjectArchitectureSources(project),
   });
 
 /** Every project with the person it defaults to, one row per project: every project names one,
@@ -391,7 +396,7 @@ export const projectArchitectureSourcesQuery = (project: string) =>
 export const projectDefaultAssigneesQuery = () =>
   queryOptions({
     queryKey: ["project-default-assignees"],
-    queryFn: () => api.listProjectDefaultAssignees(),
+    queryFn: (context) => readerOf(context).listProjectDefaultAssignees(),
   });
 
 /** The mutation key every board move on `project` carries; `projectIssuesQuery` waits on it. */
@@ -418,14 +423,17 @@ export function projectIssuesQueryKey(
  * and the issue header's label picker. Every observer sets the query's function, so each one
  * takes it from here. A fetch that starts while a board move on the project is unanswered waits
  * for the answer: until then the server may not have applied the move, and its list would put
- * the card back where it came from.
+ * the card back where it came from. The read after the wait is the fetch's own, for what the
+ * fetch was started for (`readerOf`, taken as the function is called): the wait for a move is
+ * part of that fetch, and changes nothing of who asked for it.
  */
 export const projectIssuesQuery = (project: string, labels: readonly string[], open = false) =>
   queryOptions({
     queryKey: [...projectIssuesQueryKey(project, labels), ...(open ? ["open"] : [])],
     queryFn: async (context) => {
+      const reader = readerOf(context);
       await boardMovesSettled(context, project);
-      return api.listIssues({
+      return reader.listIssues({
         project,
         ...(labels.length ? { label: [...labels] } : {}),
         ...(open ? { open: true } : {}),
@@ -494,7 +502,7 @@ export const advancesIssuesQuery = (listing: AdvancesListing, open = false) =>
       ...(listing.moved ? ["moved"] : []),
       ...(open ? ["open"] : []),
     ] as unknown[],
-    queryFn: () => api.listIssues(advancesIssuesParams(listing, open)),
+    queryFn: (context) => readerOf(context).listIssues(advancesIssuesParams(listing, open)),
   });
 
 /** Every live priority with the work under each and the two faults beside them
@@ -504,7 +512,8 @@ export const advancesIssuesQuery = (listing: AdvancesListing, open = false) =>
 export const prioritiesQuery = (projects: readonly string[] = []) =>
   queryOptions({
     queryKey: ["priorities", "full", ...projects],
-    queryFn: () => api.listPriorities(projects.length ? { project: [...projects] } : {}),
+    queryFn: (context) =>
+      readerOf(context).listPriorities(projects.length ? { project: [...projects] } : {}),
   });
 
 /** The two fault counts alone (`GET /api/v1/priorities?summary=true`): the work under no
@@ -513,8 +522,11 @@ export const prioritiesQuery = (projects: readonly string[] = []) =>
 export const prioritySummaryQuery = (projects: readonly string[] = []) =>
   queryOptions({
     queryKey: ["priorities", "summary", ...projects],
-    queryFn: () =>
-      api.listPriorities({ summary: true, ...(projects.length ? { project: [...projects] } : {}) }),
+    queryFn: (context) =>
+      readerOf(context).listPriorities({
+        summary: true,
+        ...(projects.length ? { project: [...projects] } : {}),
+      }),
   });
 
 /** One priority's own history, newest first (`GET /api/v1/priorities/{id}/history`): each write
@@ -525,7 +537,7 @@ export const prioritySummaryQuery = (projects: readonly string[] = []) =>
 export const priorityHistoryQuery = (id: string) =>
   queryOptions({
     queryKey: ["priorities", "history", id],
-    queryFn: () => api.getPriorityHistory(id),
+    queryFn: (context) => readerOf(context).getPriorityHistory(id),
   });
 
 /** What every live-owned delivery query shares (LEGION-690): its first load subscribes its view
@@ -611,7 +623,7 @@ export const deliveryMeasuresQuery = (view: DeliveryLiveView & { kind: "measures
 export const deliveryRunQuery = (id: number) =>
   queryOptions({
     queryKey: ["delivery", "run", id],
-    queryFn: () => api.getDeliveryRun(id),
+    queryFn: (context) => readerOf(context).getDeliveryRun(id),
   });
 
 /** The Pipeline page, live, by `at` so a pinned day is its own subscription. */
@@ -628,7 +640,7 @@ export const deliveryPipelineQuery = (view: DeliveryLiveView & { kind: "pipeline
 export const deliverySettingsQuery = () =>
   queryOptions({
     queryKey: ["delivery-settings"],
-    queryFn: () => api.getDeliverySettings(),
+    queryFn: (context) => readerOf(context).getDeliverySettings(),
   });
 
 /** Where the next page of an offset-paged list starts, for an infinite query's
@@ -650,5 +662,5 @@ export const nextOffsetPage = (last: {
 export const legionDaemonQuery = (project: string) =>
   queryOptions({
     queryKey: ["legion-daemon", project],
-    queryFn: () => api.getLegionDaemon(project),
+    queryFn: (context) => readerOf(context).getLegionDaemon(project),
   });

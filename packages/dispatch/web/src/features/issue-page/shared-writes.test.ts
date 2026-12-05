@@ -1,7 +1,7 @@
 import { beforeAll, expect, jest, spyOn, test } from "bun:test";
 import {
   hashKey,
-  QueryClient,
+  type QueryClient,
   QueryClientProvider,
   type QueryKey,
   useQuery,
@@ -15,8 +15,9 @@ import { realClock, settle } from "../../__tests__/fake-clock";
 import { pickNamed } from "../../__tests__/list-picks";
 import { renderWithQueries } from "../../__tests__/query-provider";
 import { answerIssuePatches } from "../../__tests__/send-answers";
+import { api } from "../../__tests__/shared-api";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
-import { ApiError, api, NetworkError } from "../../api/client";
+import { ApiError, NetworkError } from "../../api/client";
 import { landIssueWrite } from "../../api/issue-cache";
 import { userStateQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
@@ -79,7 +80,7 @@ function useBothCallers() {
  *  write is answered at once with the status it set. `submitTitle` has the first caller save a
  *  new title and waits for its PATCH to go. */
 function renderBothCallers() {
-  const client = new QueryClient({
+  const client = new DispatchQueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
   });
   client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
@@ -200,7 +201,7 @@ test("a status pick is kept in the write store when the page that made it goes",
 // A parent save the reader stopped may have been saved: the hook's parent line says so, and that
 // saving it again is a write of its own, rather than that the save failed.
 test("a parent save the reader stopped says it may have been saved, not that it failed", async () => {
-  const client = new QueryClient({
+  const client = new DispatchQueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
   });
   client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
@@ -499,7 +500,7 @@ test("componentsControlName names the components picker as it is drawn", async (
 // The header and Details are two callers of the hook on one page, and each reads the status the
 // other is saving, from the first moment of its write to its answer.
 test("two callers of useIssueHeaderWrites read the status either one is saving", async () => {
-  const client = new QueryClient({
+  const client = new DispatchQueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
   });
   client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
@@ -576,7 +577,7 @@ function signedInWrapper(client: QueryClient) {
 // issue read as unpinned again wherever the state was next drawn. Nothing draws the state here,
 // as when the reader has left the page, so the pin's settling does not read it again over that.
 test("a read of the state asked while the pin is out does not put back the unpinned state its answer replaced", async () => {
-  const client = new QueryClient({
+  const client = new DispatchQueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
   });
   const wrapper = signedInWrapper(client);
@@ -689,7 +690,7 @@ test("a read of the state asked while the pin is out waits for its answer, and t
 // issue lists refreshed either way.
 test("landIssueWrite merges an answer and reads the issue again when none came", () => {
   const land = (next: Issue | null) => {
-    const client = new QueryClient();
+    const client = new DispatchQueryClient();
     client.setQueryData(["issue", issue.key], issue);
     client.setQueryData(["issues", "pinned"], []);
     landIssueWrite(client, issue.key, next);

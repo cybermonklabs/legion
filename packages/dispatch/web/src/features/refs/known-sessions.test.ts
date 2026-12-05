@@ -1,9 +1,9 @@
 import { expect, test } from "bun:test";
 import { MAX_REFERENCE_TARGET_BYTES } from "@legion/contracts";
-import { QueryClient } from "@tanstack/react-query";
 import { http } from "msw";
 
 import { answerRequests } from "../../__tests__/network";
+import { DispatchQueryClient } from "../../api/query-client";
 import { knownSessionQuery } from "./known-sessions";
 
 /** Answers `GET /api/v1/agents/known` as Dispatch would for a registry listing `s-listed` alone,
@@ -27,7 +27,7 @@ function answerKnownSessions(): URLSearchParams[] {
 
 test("a page's session reads are one request naming each session in an id parameter", async () => {
   const asked = answerKnownSessions();
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
 
   const [listed, never] = await Promise.all([
     client.fetchQuery(knownSessionQuery("s-listed")),
@@ -42,7 +42,7 @@ test("a page's session reads are one request naming each session in an id parame
 
 test("an id longer than a reference names is answered unknown and never sent, and its batch still reads", async () => {
   const asked = answerKnownSessions();
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   const longest = "s".repeat(MAX_REFERENCE_TARGET_BYTES);
   const past = `${longest}s`;
 

@@ -38,8 +38,9 @@ import {
   threadA,
   threadB,
 } from "../../__tests__/draft-matrix-fixture";
+import { api } from "../../__tests__/shared-api";
 import { sentRequest, stopSend } from "../../__tests__/stop-late-write";
-import { ApiError, api } from "../../api/client";
+import { ApiError } from "../../api/client";
 import type { Comment, IssueDetails } from "../../api/types";
 import { heldSends } from "../conversation/held-sends";
 import { buildIssuePath } from "../refs/page-routes";

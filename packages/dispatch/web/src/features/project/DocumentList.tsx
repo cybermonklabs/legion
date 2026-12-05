@@ -2,7 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import { Link } from "react-router-dom";
 
-import { api } from "../../api/client";
+import { readerOf } from "../../api/read-purpose";
 import type { Artifact } from "../../api/types";
 import { EmptyState } from "../../components/EmptyState";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
@@ -108,7 +108,7 @@ export function DocumentList({ project }: { project: string }): ReactNode {
   const upload = useArtifactUpload({ project }, { immediate: true });
   const documents = useQuery({
     queryKey: ["project", project, "artifacts"],
-    queryFn: () => api.listProjectArtifacts(project, true),
+    queryFn: (context) => readerOf(context).listProjectArtifacts(project, true),
   });
 
   if (documents.isPending) {

@@ -2,8 +2,8 @@ import { skipToken, useQuery } from "@tanstack/react-query";
 import { type ReactNode, useId, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 
-import { api } from "../../../api/client";
 import { referenceTargetsQuery } from "../../../api/queries";
+import { readerOf } from "../../../api/read-purpose";
 import type { GraphReferences, ReferenceTarget } from "../../../api/types";
 import { pageHeaderControl } from "../../../theme/classes";
 import { pageInkText, pageQuietText } from "../../../theme/shell-classes";
@@ -54,17 +54,24 @@ function useIssueItemWords(
 ): ReadonlyMap<string, string> {
   const asks = useQuery({
     enabled: false,
-    queryFn: issueKey === undefined ? skipToken : () => api.listIssueAsks(issueKey, "all"),
+    queryFn:
+      issueKey === undefined
+        ? skipToken
+        : (context) => readerOf(context).listIssueAsks(issueKey, "all"),
     queryKey: ["asks", issueKey],
   });
   const comments = useQuery({
     enabled: false,
-    queryFn: issueKey === undefined ? skipToken : () => api.listComments(issueKey),
+    queryFn:
+      issueKey === undefined ? skipToken : (context) => readerOf(context).listComments(issueKey),
     queryKey: ["comments", issueKey],
   });
   const messages = useQuery({
     enabled: false,
-    queryFn: issueKey === undefined ? skipToken : () => api.listIssueMessages(issueKey),
+    queryFn:
+      issueKey === undefined
+        ? skipToken
+        : (context) => readerOf(context).listIssueMessages(issueKey),
     queryKey: ["issue-messages", issueKey],
   });
   return useMemo(

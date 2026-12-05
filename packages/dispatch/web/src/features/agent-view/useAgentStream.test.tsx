@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { LIVE_SOCKET_MAX_AGE_CLOSE } from "@legion/contracts/dispatch-api-constants";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { type QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 
@@ -12,6 +12,7 @@ import {
   snapshotFrame,
 } from "../../__tests__/live-socket-harness";
 import { liveSocketFor } from "../../api/live-socket";
+import { DispatchQueryClient } from "../../api/query-client";
 import type { DeliveryLiveBody, DeliveryLiveView } from "../../api/types";
 import { useAgentStream } from "./useAgentStream";
 
@@ -23,7 +24,7 @@ let queryClient: QueryClient;
 
 beforeEach(() => {
   sockets = installFakeLiveSockets();
-  queryClient = new QueryClient();
+  queryClient = new DispatchQueryClient();
 });
 
 afterEach(() => {

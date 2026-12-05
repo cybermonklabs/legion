@@ -1,7 +1,8 @@
 import { expect, test } from "bun:test";
-import { QueryClient, type QueryKey } from "@tanstack/react-query";
+import type { QueryKey } from "@tanstack/react-query";
 
 import { eventRefreshTargets, QUESTION_MAP_RULES, questionMapTargets } from "./event-refresh";
+import { DispatchQueryClient } from "./query-client";
 import type { RefreshTarget } from "./query-refresh";
 import type { DispatchEvent, EventType, ReferenceQuestions } from "./types";
 
@@ -61,7 +62,7 @@ function acceptsMapHolding(target: RefreshTarget, asks: readonly string[]): bool
       reference: `dispatch://CORE-1/ask/${ask}`,
     })),
   };
-  const client = new QueryClient();
+  const client = new DispatchQueryClient();
   const query = client.getQueryCache().build<unknown, Error, unknown, QueryKey>(client, {
     queryKey: ["references", "questions", "artifact", "doc-e"],
   });

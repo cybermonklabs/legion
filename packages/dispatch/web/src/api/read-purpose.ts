@@ -89,7 +89,7 @@ import {
 import { useLayoutEffect, useRef } from "react";
 import { useLocation } from "react-router-dom";
 
-import { type DispatchApiClient, MissingReadContextError } from "./client";
+import { type DispatchApiClient, MissingReadContextError, type WriteOnlyApiClient } from "./client";
 import type { ReadOrigin, ReadOwner, ReadPurpose, ReadRequestContext } from "./request-context";
 
 /** How long a scope stays open with no read of its own out and none joining it before it closes:
@@ -249,7 +249,7 @@ const readPurposes = new WeakMap<QueryClient, ReadPurposes>();
  * each fetch's reader is bound from.
  */
 export class ReadPurposes {
-  readonly #api: DispatchApiClient;
+  readonly #api: WriteOnlyApiClient;
   /** Each query's last fetch's read, by the query: the one current while its fetch is out. */
   readonly #reads = new WeakMap<Query, FetchRead>();
   /** The read the synchronous call in progress declares for the fetches it starts (`declaring`),
@@ -259,7 +259,7 @@ export class ReadPurposes {
   #pageLoad: ReadScope | undefined;
   #interactive: ReadScope | undefined;
 
-  constructor(client: QueryClient, api: DispatchApiClient) {
+  constructor(client: QueryClient, api: WriteOnlyApiClient) {
     this.#api = api;
     readPurposes.set(client, this);
     // One subscription for the client: a fetch that begins inside a declaring call is noted for

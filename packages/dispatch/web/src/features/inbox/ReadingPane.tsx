@@ -10,8 +10,8 @@ import {
 } from "react";
 
 import { isText } from "../../api/artifact-version";
-import { api } from "../../api/client";
 import { whoAmIQuery } from "../../api/queries";
+import { readerOf } from "../../api/read-purpose";
 import type { AskApproval, InboxRow } from "../../api/types";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { borderDefault } from "../../theme/shell-classes";
@@ -301,11 +301,11 @@ function ApprovalBody({
   // under the document page's own version key, as today's card reads it (`EarlierApproval`).
   const baselineQuery = useQuery({
     enabled: settled && approvedVersion !== undefined,
-    queryFn: () => {
+    queryFn: (context) => {
       if (approvedVersion === undefined) {
         throw new Error("A baseline read needs the approved version.");
       }
-      return api.getArtifactVersion(artifactId, approvedVersion);
+      return readerOf(context).getArtifactVersion(artifactId, approvedVersion);
     },
     queryKey: ["artifact", artifactId, "version", approvedVersion],
   });
@@ -332,11 +332,11 @@ function ApprovalBody({
   // answer tells the column when the text it shows has landed.
   const versionQuery = useQuery({
     enabled: settled && latestVersion !== undefined,
-    queryFn: () => {
+    queryFn: (context) => {
       if (latestVersion === undefined) {
         throw new Error("A version read needs the latest version.");
       }
-      return api.getArtifactVersion(artifactId, latestVersion);
+      return readerOf(context).getArtifactVersion(artifactId, latestVersion);
     },
     queryKey: ["artifact", artifactId, "version", latestVersion],
   });

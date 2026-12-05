@@ -1,5 +1,5 @@
 import { beforeAll, expect, jest, spyOn, test } from "bun:test";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { type QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
@@ -9,10 +9,12 @@ import { graphNode } from "./__tests__/graph-fixture";
 import { keptWrites } from "./__tests__/kept-sends-harness";
 import { installFakeLiveSockets } from "./__tests__/live-socket-harness";
 import { answerIssuePatches } from "./__tests__/send-answers";
+import { api } from "./__tests__/shared-api";
 import { userOnFakeClock } from "./__tests__/user";
 import { wholeText } from "./__tests__/whole-text";
-import { ApiError, api, NetworkError } from "./api/client";
+import { ApiError, NetworkError } from "./api/client";
 import { liveSocketFor } from "./api/live-socket";
+import { DispatchQueryClient } from "./api/query-client";
 import type { AuthenticatedUser } from "./api/types";
 import { AuthGate } from "./app";
 // These route and shell modules load lazily in the app. The desktop shell row checks only the
@@ -66,7 +68,7 @@ test("signing out shows the sign-in page without a reload and ends the event fee
 
   const sockets = installFakeLiveSockets();
 
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   const view = render(
     <MemoryRouter initialEntries={["/"]}>
       <QueryClientProvider client={queryClient}>
@@ -178,7 +180,7 @@ test("a sign-in from another tab drops every write of the person before, stops i
       removeEventListener: () => {},
       removeListener: () => {},
     }) as MediaQueryList) as typeof window.matchMedia;
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   const view = render(
     <MemoryRouter initialEntries={["/"]}>
       <QueryClientProvider client={queryClient}>
@@ -256,7 +258,7 @@ test("a lapsed session keeps every write, and the same person's sign-in resumes 
       removeEventListener: () => {},
       removeListener: () => {},
     }) as MediaQueryList) as typeof window.matchMedia;
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   const view = render(
     <MemoryRouter initialEntries={["/"]}>
       <QueryClientProvider client={queryClient}>
@@ -383,7 +385,7 @@ test("signing out asks first, then drops every write here and tells every other 
   const otherTab = new BroadcastChannel("dispatch-sign-in");
   const told: unknown[] = [];
   otherTab.addEventListener("message", (event) => told.push(event.data));
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   const view = render(
     <MemoryRouter initialEntries={["/"]}>
       <QueryClientProvider client={queryClient}>
@@ -482,7 +484,7 @@ test("a sign-out in another tab drops that person's writes here", async () => {
       removeListener: () => {},
     }) as MediaQueryList) as typeof window.matchMedia;
   const otherTab = new BroadcastChannel("dispatch-sign-in");
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   const view = render(
     <MemoryRouter initialEntries={["/"]}>
       <QueryClientProvider client={queryClient}>
@@ -537,10 +539,16 @@ test("nothing is read and no socket opens until whoami answers, and the feed res
   const signedIn = Promise.withResolvers<AuthenticatedUser>();
   const whoAmI = spyOn(api, "whoAmI").mockReturnValue(signedIn.promise);
   // Every other method of the client, held unanswered: one called before whoami answers is the
-  // failure under test, and the reads after it never answer, which nothing here waits on.
+  // failure under test, and the reads after it never answer, which nothing here waits on. All but
+  // `reading`, which sends nothing: it makes the client bound to a read's purpose that every read,
+  // whoami's included, goes through, and which takes each stub here from this client.
   const client = Object.getPrototypeOf(api) as Record<string, unknown>;
   const methods = Object.getOwnPropertyNames(client).filter(
-    (name) => name !== "constructor" && name !== "whoAmI" && typeof client[name] === "function"
+    (name) =>
+      name !== "constructor" &&
+      name !== "whoAmI" &&
+      name !== "reading" &&
+      typeof client[name] === "function"
   );
   const held = methods.map((name) =>
     spyOn(api as unknown as Record<string, () => Promise<unknown>>, name).mockImplementation(
@@ -549,7 +557,7 @@ test("nothing is read and no socket opens until whoami answers, and the feed res
   );
   const called = () => methods.filter((_, index) => (held[index]?.mock.calls.length ?? 0) > 0);
   const sockets = installFakeLiveSockets();
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   const view = render(
     <MemoryRouter initialEntries={["/"]}>
       <QueryClientProvider client={queryClient}>
@@ -664,7 +672,7 @@ test("project routes render the project page and a project document route", asyn
     }),
   ];
   const renderRoute = (path: string) => {
-    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
     return render(
       <MemoryRouter initialEntries={[path]}>
         <QueryClientProvider client={queryClient}>
@@ -738,7 +746,7 @@ test("the Inbox page links to the answers page, which renders at /answers", asyn
     render(
       <MemoryRouter initialEntries={[path]}>
         <QueryClientProvider
-          client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}
+          client={new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } })}
         >
           <AuthGate />
         </QueryClientProvider>
@@ -792,7 +800,7 @@ test("a failed identity refetch keeps the cached user's sidebar preference", asy
   const getMyState = spyOn(api, "getMyState").mockResolvedValue({});
   const listIssues = spyOn(api, "listIssues").mockResolvedValue([]);
   const listProjects = spyOn(api, "listProjects").mockResolvedValue([]);
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   queryClient.setQueryData(["whoami"], { kind: "user", login: "alice" });
   const view = render(
     <MemoryRouter initialEntries={["/"]}>
@@ -847,7 +855,7 @@ test("a whoami 401 drops every other read the page holds", async () => {
   const getMyState = spyOn(api, "getMyState").mockResolvedValue({});
   const listIssues = spyOn(api, "listIssues").mockResolvedValue([]);
   const listProjects = spyOn(api, "listProjects").mockResolvedValue([]);
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   queryClient.setQueryData(["whoami"], { event_head: "41", kind: "user", login: "alice" });
   queryClient.setQueryData(["issue", "CORE-1"], { key: "CORE-1", title: "Read before the 401" });
   const view = render(
@@ -921,7 +929,7 @@ test("desktop shell persists collapsed sidebars and gives the main region the fu
     const first = render(
       <MemoryRouter initialEntries={["/issues/CORE-1"]}>
         <QueryClientProvider
-          client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}
+          client={new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } })}
         >
           <AuthGate />
         </QueryClientProvider>
@@ -955,7 +963,7 @@ test("desktop shell persists collapsed sidebars and gives the main region the fu
     const second = render(
       <MemoryRouter initialEntries={["/issues/CORE-1"]}>
         <QueryClientProvider
-          client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}
+          client={new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } })}
         >
           <AuthGate />
         </QueryClientProvider>
@@ -1023,7 +1031,7 @@ async function renderSignedIn(whoAmI: () => Promise<AuthenticatedUser>) {
     spyOn(api, "getMyState").mockResolvedValue({}),
     spyOn(api, "getInbox").mockResolvedValue([]),
   ];
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   const view = render(
     <MemoryRouter initialEntries={["/"]}>
       <QueryClientProvider client={queryClient}>

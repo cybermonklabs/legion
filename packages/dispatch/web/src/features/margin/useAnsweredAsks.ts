@@ -1,7 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { useMemo } from "react";
 
-import { api } from "../../api/client";
+import { readerOf } from "../../api/read-purpose";
 import { useNewIssuePageFreshness } from "../refs/reference-target";
 import type { MarginOwner } from "./useMarginItems";
 
@@ -13,13 +13,13 @@ export function useAnsweredAsks(owner: MarginOwner | undefined, artifactID: stri
   const freshness = useNewIssuePageFreshness();
   const query = useQuery({
     enabled: owner !== undefined,
-    queryFn: () => {
+    queryFn: (context) => {
       if (owner === undefined) {
         throw new Error("Answered asks require a margin owner.");
       }
       return owner.kind === "document"
-        ? api.listArtifactAsks(owner.artifactId, "all")
-        : api.listIssueAsks(owner.key, "all");
+        ? readerOf(context).listArtifactAsks(owner.artifactId, "all")
+        : readerOf(context).listIssueAsks(owner.key, "all");
     },
     queryKey:
       owner?.kind === "document"

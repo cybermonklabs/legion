@@ -1,8 +1,9 @@
 import { useQuery } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 
-import { ambiguousItems, api } from "../../api/client";
+import { ambiguousItems } from "../../api/client";
 import { whoAmIQuery } from "../../api/queries";
+import { readerOf } from "../../api/read-purpose";
 import type { Artifact, IDCandidate } from "../../api/types";
 import { AddressRedirect, addressWithParam, usePageAddress } from "../../lib/page-address";
 import type { Highlight } from "../doc/highlight";
@@ -112,19 +113,19 @@ export function ArtifactDocument({
       owner.kind === "issue"
         ? ["comments", owner.key, artifact.id]
         : ["artifact", owner.artifactId, "comments"],
-    queryFn: () =>
+    queryFn: (context) =>
       owner.kind === "issue"
-        ? api.listComments(owner.key, artifact.id)
-        : api.listArtifactComments(owner.artifactId),
+        ? readerOf(context).listComments(owner.key, artifact.id)
+        : readerOf(context).listArtifactComments(owner.artifactId),
   });
   const ask = useQuery({
     enabled: askRead !== undefined,
     queryKey: ["ask", askRead],
-    queryFn: () => {
+    queryFn: (context) => {
       if (askRead === undefined) {
         throw new Error("Selected ask query requires an ask id.");
       }
-      return api.getAsk(askRead);
+      return readerOf(context).getAsk(askRead);
     },
   });
   const selectedItem =

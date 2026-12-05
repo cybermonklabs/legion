@@ -2,7 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useState } from "react";
 
 import { isText } from "../../api/artifact-version";
-import { api } from "../../api/client";
+import { readerOf } from "../../api/read-purpose";
 import type { Artifact, Version } from "../../api/types";
 import { MultiSelect } from "../../components/MultiSelect";
 import {
@@ -124,12 +124,12 @@ export function ArtifactDetails({ artifact }: { artifact: Artifact }): ReactNode
   const beforeContent = useQuery({
     enabled: compareOpen && artifact.kind === "doc" && beforeVersion !== undefined,
     queryKey: ["artifact", artifact.id, "version", beforeVersion],
-    queryFn: () => api.getArtifactVersion(artifact.id, beforeVersion ?? 0),
+    queryFn: (context) => readerOf(context).getArtifactVersion(artifact.id, beforeVersion ?? 0),
   });
   const afterContent = useQuery({
     enabled: compareOpen && artifact.kind === "doc" && afterVersion !== undefined,
     queryKey: ["artifact", artifact.id, "version", afterVersion],
-    queryFn: () => api.getArtifactVersion(artifact.id, afterVersion ?? 0),
+    queryFn: (context) => readerOf(context).getArtifactVersion(artifact.id, afterVersion ?? 0),
   });
   const beforeBlob = versions.find((version) => version.number === beforeVersion);
   const afterBlob = versions.find((version) => version.number === afterVersion);

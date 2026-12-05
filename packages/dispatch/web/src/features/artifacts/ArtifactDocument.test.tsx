@@ -18,7 +18,8 @@ import {
   createQueryClient,
   decisionsAndReadMarkHandlers,
 } from "../../__tests__/proof-document";
-import { ApiError, api } from "../../api/client";
+import { api } from "../../__tests__/shared-api";
+import { ApiError } from "../../api/client";
 import type { Artifact, Ask, AskRead, Comment, InboxRow, IssueAskRow } from "../../api/types";
 import { DocumentRuntime } from "../doc/runtime";
 import { Margin } from "../margin/Margin";

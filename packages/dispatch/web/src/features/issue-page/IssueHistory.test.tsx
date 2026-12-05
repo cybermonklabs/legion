@@ -8,7 +8,7 @@ import {
   spyOn,
   test,
 } from "bun:test";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { type QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, type RenderResult, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { type ComponentProps, type ReactNode, useState } from "react";
@@ -24,8 +24,9 @@ import {
 import { installFakeLiveSockets } from "../../__tests__/live-socket-harness";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { installResizeObserver } from "../../__tests__/scroll-box";
+import { api } from "../../__tests__/shared-api";
 import { userOnFakeClock } from "../../__tests__/user";
-import { ApiError, api } from "../../api/client";
+import { ApiError } from "../../api/client";
 import type { EventPages } from "../../api/event-feed";
 import { eventRefreshTargets } from "../../api/event-refresh";
 import { liveSocketFor } from "../../api/live-socket";
@@ -244,7 +245,7 @@ test("an event arriving while the reader is in the history leaves their entry wh
     Array.from({ length: 12 }, (_, index) => claim(12 - index))
   );
   const layout = installRowLayout();
-  const queryClient = new QueryClient({
+  const queryClient = new DispatchQueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
   const issue = { artifacts: [], key: KEY } as unknown as IssueDetails;
@@ -305,7 +306,7 @@ test("an event arriving just after midnight leaves the entry the reader reads wh
     Array.from({ length: 12 }, (_, index) => claim(12 - index))
   );
   const layout = installRowLayout();
-  const queryClient = new QueryClient({
+  const queryClient = new DispatchQueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
   const issue = { artifacts: [], key: KEY } as unknown as IssueDetails;
@@ -393,7 +394,7 @@ test("a reader on one of two threads whose events are unread keeps their entry w
     { messages: [agentMessage("m-older", 200), agentMessage("m-newer", 100)] }
   );
   const layout = installRowLayout();
-  const queryClient = new QueryClient({
+  const queryClient = new DispatchQueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
   const issue = { artifacts: [], key: KEY } as unknown as IssueDetails;
@@ -449,7 +450,7 @@ test("a turn's Reply sets the writer to reply to that turn", async () => {
   const { restore: restoreReads } = stubHistoryReads([], {
     messages: [agentMessage("m-turn", 60)],
   });
-  const queryClient = new QueryClient({
+  const queryClient = new DispatchQueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
   queryClient.setQueryData(["agents"], []);
@@ -707,7 +708,7 @@ function drawHistory(
   queryClient: QueryClient;
   unmount: () => void;
 } {
-  const queryClient = new QueryClient({
+  const queryClient = new DispatchQueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
   queryClient.setQueryData(["agents"], []);
@@ -2906,7 +2907,7 @@ test("a turn past the first 20 entries is drawn by its address, also when the ad
   const scrolls = spyOn(window, "scrollBy").mockImplementation(() => {});
   const landings = () =>
     scrolls.mock.calls.filter(([x, y]) => x === 0 && y === 2050 - window.innerHeight / 2).length;
-  const queryClient = new QueryClient({
+  const queryClient = new DispatchQueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
   queryClient.setQueryData(["agents"], []);
@@ -3562,7 +3563,7 @@ test("a turn its author edited reads edited after its author, and a turn its aut
       },
     ],
   });
-  const queryClient = new QueryClient({
+  const queryClient = new DispatchQueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
   queryClient.setQueryData(["agents"], []);
@@ -4731,7 +4732,7 @@ describe("the history is the issue's one timeline", () => {
       ...handoffRecord("Pass"),
       id,
     }));
-    const queryClient = new QueryClient({
+    const queryClient = new DispatchQueryClient({
       defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
     });
     queryClient.setQueryData(["agents"], []);
@@ -4838,7 +4839,7 @@ describe("the history is the issue's one timeline", () => {
   test("T6: no Steps section is drawn", async () => {
     const { restore: restoreReads } = stubHistoryReads([claim(1)]);
     stepsRead().mockResolvedValue(stepsOf([...Object.values(defaultRuns)]));
-    const queryClient = new QueryClient({
+    const queryClient = new DispatchQueryClient({
       defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
     });
     queryClient.setQueryData(["agents"], []);
@@ -5513,7 +5514,7 @@ function drawAtAddress(path: string, events: readonly DispatchEvent[] = [claim(1
   const placed = spyOn(readersPlace, "placeInView").mockImplementation((element) => {
     landed.push(element);
   });
-  const queryClient = new QueryClient({
+  const queryClient = new DispatchQueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
   queryClient.setQueryData(["agents"], []);

@@ -2,12 +2,13 @@ import { type QueryClient, type QueryKey, useQuery, useQueryClient } from "@tans
 import { type ReactNode, type RefCallback, useEffect, useId, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 
-import { api, apiErrorMessage } from "../../api/client";
+import { apiErrorMessage } from "../../api/client";
 import {
   projectsQuery,
   type ReferenceTargetsAnswer,
   referenceTargetsQuery,
 } from "../../api/queries";
+import { readerOf } from "../../api/read-purpose";
 import type { Artifact, IssueDetails, UserState } from "../../api/types";
 import { StatusGlyph } from "../../components/StatusGlyph";
 import { statusGlyph, statusTone } from "../../components/status-glyph";
@@ -365,7 +366,7 @@ export function IssueMarginPanel({
   // one, so the title an edge carries here would stay the old one.
   const blocking = useQuery({
     enabled: readingDevelopment,
-    queryFn: () => api.getReferences(issueReference, { kind: "blocked_by" }),
+    queryFn: (context) => readerOf(context).getReferences(issueReference, { kind: "blocked_by" }),
     queryKey: ["references", "to", issueReference, "blocked_by"],
     ...EVENT_FRESH,
   });

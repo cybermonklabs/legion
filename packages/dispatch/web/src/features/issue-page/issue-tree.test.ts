@@ -1,9 +1,10 @@
 import { beforeAll, expect, test } from "bun:test";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider } from "@tanstack/react-query";
 import { render, renderHook, waitFor } from "@testing-library/react";
 import { createElement, type ReactElement, type ReactNode } from "react";
 
 import { countEngineParses } from "../../__tests__/display-trees";
+import { DispatchQueryClient } from "../../api/query-client";
 import type {
   Artifact,
   ArtifactBlock,
@@ -3889,7 +3890,7 @@ test("the lines of more stored texts than the memo holds are drawn again without
       `- the first named test of case ${at}: pass\n- the second named test of case ${at}: pass\n` +
       `${"It held at the head, read with the junit report. ".repeat(12)}`
   );
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   const page = (names: ReadonlyMap<string, string>): ReactElement =>
     createElement(
       QueryClientProvider,

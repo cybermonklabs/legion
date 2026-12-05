@@ -3,7 +3,7 @@ import { act, render, waitFor } from "@testing-library/react";
 import { type ReactNode, useEffect, useLayoutEffect, useState } from "react";
 
 import { nextFrame } from "../../../__tests__/frames";
-import { api } from "../../../api/client";
+import { api } from "../../../__tests__/shared-api";
 import { KEY } from "../../decision-card/decision-fixture";
 import { issueDetails } from "../decisions-filter/decisions-fixtures";
 import { presetPath } from "../issue-address";

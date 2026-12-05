@@ -27,10 +27,10 @@ import { SEND_DEADLINE_MS } from "../features/writes/keyed-write";
 import {
   ApiError,
   api,
-  type DispatchApiClient,
   isEventHeadUnavailable,
   isRetryableQueryError,
   isSearchTimeout,
+  type WriteOnlyApiClient,
 } from "./client";
 import { callerRead, ReadPurposes, readFetchMeta, readInBackground } from "./read-purpose";
 import type { ReadRequestContext } from "./request-context";
@@ -101,10 +101,10 @@ export const APP_QUERY_DEFAULTS = {
 } as const;
 
 /** What `DispatchQueryClient` is made with: TanStack's own, and `api`, the client each query
- *  function's reader is bound from (`readerOf`): the page's shared client unless a test gives its
- *  own. */
+ *  function's reader is bound from (`readerOf`, through its `reading`): the page's shared client
+ *  unless a test gives its own. */
 export interface DispatchQueryClientConfig extends QueryClientConfig {
-  readonly api?: DispatchApiClient;
+  readonly api?: WriteOnlyApiClient;
 }
 
 /** The refetch a query waits to start once its fetch out settles (`DispatchQueryClient`'s

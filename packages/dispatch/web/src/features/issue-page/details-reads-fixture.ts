@@ -1,6 +1,6 @@
 import { type Mock, spyOn } from "bun:test";
 
-import { api } from "../../api/client";
+import { api } from "../../__tests__/shared-api";
 
 /** Pinned's reads of the issue's questions, comments and messages (`emptyDetailsReads`), which a
  *  case asserts on or answers with the items its pins name. */

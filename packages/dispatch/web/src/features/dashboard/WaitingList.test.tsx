@@ -1,8 +1,9 @@
 import { expect, test } from "bun:test";
-import { QueryClient } from "@tanstack/react-query";
 import { act, render, screen, within } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
+
+import { DispatchQueryClient } from "../../api/query-client";
 
 import type { IssueAskRow, IssueDetails } from "../../api/types";
 import { FocusedNodeProvider, useFocusedNode } from "../issue-page/focused-node";
@@ -37,7 +38,7 @@ function FocusedProbe(): ReactNode {
 /** The list of `items` on `page`, under the page's providers and its focused node, beside a
  *  control of the page and the control that opens Details (`DETAILS_ATTRIBUTE`). */
 function drawList(items: readonly WaitingItem[], page: DashboardPage) {
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   return render(
     <MemoryRouter>
       <AppProviders client={client}>
@@ -86,7 +87,7 @@ test("a stale approval draws the chip with the version approved and the newer on
     id: document.id,
     kind: "stale",
   };
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   const view = render(
     <MemoryRouter>
       <AppProviders client={client}>

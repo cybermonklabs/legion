@@ -2,6 +2,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useRef } from "react";
 
 import { api } from "../../api/client";
+import { readerOf } from "../../api/read-purpose";
 import type { Subscriber } from "../../api/types";
 import { useAgentText } from "../refs/AgentName";
 import { standsFailed } from "../refs/reference-target";
@@ -38,7 +39,7 @@ export function useIssueSubscribers(issueKey: string): IssueSubscribers {
   const agentText = useAgentText();
   const subscribers = useQuery({
     queryKey: ["subscribers", issueKey],
-    queryFn: () => api.getIssueSubscribers(issueKey),
+    queryFn: (context) => readerOf(context).getIssueSubscribers(issueKey),
   });
   const rows = subscribers.data ?? [];
   // A fetch of a read that holds no answer clears its failure as it starts, while its line is

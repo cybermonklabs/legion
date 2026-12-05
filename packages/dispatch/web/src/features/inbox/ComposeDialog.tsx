@@ -9,8 +9,8 @@ import {
   useState,
 } from "react";
 
-import { api } from "../../api/client";
 import { agentMessagesQuery, broadcastQuery } from "../../api/queries";
+import { readerOf } from "../../api/read-purpose";
 import type {
   Agent,
   BroadcastCreated,
@@ -245,7 +245,7 @@ function SentOutcomes({
   // session refreshes, so a delivery receipt redraws the outcome with no poll.
   const message = useQuery({
     enabled: messageId !== undefined,
-    queryFn: () => api.getMessageThread(messageId ?? ""),
+    queryFn: (context) => readerOf(context).getMessageThread(messageId ?? ""),
     queryKey: [...agentMessagesQuery(one?.sessionId ?? "").queryKey, "message", messageId],
   });
   const comment = useQuery({ ...commentQuery(commentId), enabled: commentId !== undefined });

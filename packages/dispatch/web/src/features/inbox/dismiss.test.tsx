@@ -6,7 +6,7 @@
 
 import { afterEach, beforeAll, expect, jest, spyOn, test } from "bun:test";
 import {
-  QueryClient,
+  type QueryClient,
   QueryClientProvider,
   useInfiniteQuery,
   useQuery,
@@ -20,9 +20,10 @@ import { realClock, settle } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { pickIn } from "../../__tests__/issue-picks";
 import { answerAskSnoozes, answerInboxDismisses } from "../../__tests__/send-answers";
+import { api } from "../../__tests__/shared-api";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
-import { ApiError, api, NetworkError } from "../../api/client";
+import { ApiError, NetworkError } from "../../api/client";
 import {
   dismissedThreadsQuery,
   inboxQuery,
@@ -93,7 +94,7 @@ function seeded(rows: readonly MyReplyRow[], asks: readonly InboxRow[] = []): Qu
   );
   restores.push(spyOn(api, "listComments").mockResolvedValue([]));
   restores.push(spyOn(api, "getIssueSubscribers").mockResolvedValue([]));
-  const client = new QueryClient({
+  const client = new DispatchQueryClient({
     defaultOptions: {
       mutations: { retry: false },
       queries: { retry: false, staleTime: Number.POSITIVE_INFINITY },

@@ -17,7 +17,7 @@ import { useEventFeed } from "./api/event-feed";
 import { useLiveSocketPill } from "./api/live-socket";
 import { userAgentStateQuery, whoAmIQuery } from "./api/queries";
 import { askSignInAgain } from "./api/query-client";
-import { useNavigationReadScope, useReadScopeHold } from "./api/read-purpose";
+import { BACKGROUND_READ, useNavigationReadScope, useReadScopeHold } from "./api/read-purpose";
 import type { AuthenticatedUser } from "./api/types";
 import {
   type AgentWorkspace,
@@ -1402,14 +1402,18 @@ export function signOutQuestion(unsent: readonly string[], unanswered = false): 
  *  news too, so it is read again here, and the gate drops their writes as it would any other
  *  login's; one that goes out before that read lands carries their `Dispatch-Login` and is
  *  refused `409 LOGIN_CHANGED` before it runs.
+ *
+ *  No one pressed anything for this check: another tab went away holding the sign-out, and this
+ *  tab reads who is signed in on its own, so each read is a background read (`BACKGROUND_READ`).
  */
 async function heldWritesOfGoneHolder(queryClient: QueryClient, login: string): Promise<void> {
   const writes = writesOf(queryClient);
   // The hold this read decides about. A sign-out of the same person that begins while it reads
   // takes a hold of its own, which this release must not lift (`Writes.heldSignOut`).
   const held = writes.heldSignOut(login);
+  const reader = api.reading(BACKGROUND_READ);
   const signedInNow = async () =>
-    api.whoAmI().then(
+    reader.whoAmI().then(
       (user) => user.login,
       (error: unknown) => (isNoIdentity(error) ? null : login)
     );

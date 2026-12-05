@@ -1,10 +1,11 @@
 import { afterEach, beforeAll, expect, setSystemTime, spyOn, test } from "bun:test";
 import { turn } from "@legion/test-fixtures/fake-clock";
-import { focusManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { focusManager, type QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, type RenderResult, render, waitFor } from "@testing-library/react";
 
 import { nextFrame } from "../../__tests__/frames";
-import { api } from "../../api/client";
+import { api } from "../../__tests__/shared-api";
+import { DispatchQueryClient } from "../../api/query-client";
 import type { Actor, Comment, IssueAskRow, IssueDetails, MessageRead } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { FOOT_BOX_ATTRIBUTE, FOOT_BOX_TEST_ID } from "./identity-block";
@@ -40,7 +41,7 @@ test("a window focus more than 30 s after the load reads the writer's asks, comm
     spyOn(api, "listIssueMessages").mockResolvedValue([]),
   ];
   // The app's client's defaults (`main.tsx`), which a read that sets none of its own takes.
-  const client = new QueryClient({
+  const client = new DispatchQueryClient({
     defaultOptions: { queries: { refetchOnWindowFocus: true, retry: false, staleTime: 30_000 } },
   });
   try {
@@ -104,7 +105,7 @@ function drawWriter(
 } {
   const { openAsks = [] } = reads;
   const asks = "asks" in reads ? reads.asks : [];
-  const client = new QueryClient({
+  const client = new DispatchQueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
   if (asks !== undefined) client.setQueryData(["asks", "CORE-1"], [...asks]);

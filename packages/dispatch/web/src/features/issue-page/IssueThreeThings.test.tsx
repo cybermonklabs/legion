@@ -1,13 +1,14 @@
 import { afterEach, beforeAll, expect, spyOn, test } from "bun:test";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { type QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, type RenderResult, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { type ReactNode, useLayoutEffect, useMemo, useState } from "react";
 import { MemoryRouter, useLocation } from "react-router-dom";
 
 import { displayTree } from "../../__tests__/display-trees";
-import { api } from "../../api/client";
+import { api } from "../../__tests__/shared-api";
 import { artifactBlocksQuery, issueCoverageQuery, issueResultsQuery } from "../../api/queries";
+import { DispatchQueryClient } from "../../api/query-client";
 import type {
   Artifact,
   ArtifactBlock,
@@ -138,7 +139,7 @@ function Head({
   summary: TreeNode | undefined;
 }): ReactNode {
   const [client] = useState(
-    () => new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    () => new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } })
   );
   const [lineNames, setLineNames] = useState<LineNames | undefined>(undefined);
   const counts = useMemo(
@@ -968,7 +969,7 @@ function fullyReadIssue(): TreeNode {
 /** A client holding every read the Contents slot's tree is built from, answered with nothing but
  *  the spec's summary, so a case leaves out the one it holds back. */
 function seededClient(): QueryClient {
-  const client = new QueryClient({
+  const client = new DispatchQueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
   client.setQueryData(["whoami"], { kind: "user", login: "alice" });
@@ -1243,7 +1244,7 @@ function rowsFor(container: HTMLElement, nodeId: string): HTMLElement[] {
 test("a requirement, a decision and the head of a fully read issue draw no gap their whole kind shares", async () => {
   setViewport(1440);
   const root = fullyReadIssue();
-  const client = new QueryClient({
+  const client = new DispatchQueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
   const view = render(

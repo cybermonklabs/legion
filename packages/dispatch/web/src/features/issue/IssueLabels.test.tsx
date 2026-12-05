@@ -1,9 +1,10 @@
 import { expect, spyOn, test } from "bun:test";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider } from "@tanstack/react-query";
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
-import { api } from "../../api/client";
+import { api } from "../../__tests__/shared-api";
+import { DispatchQueryClient } from "../../api/query-client";
 import type { IssueSummary } from "../../api/types";
 import { IssueLabels } from "./IssueLabels";
 
@@ -45,7 +46,7 @@ function summary(key: string, labels: string[]): IssueSummary {
 test("the label cloud reads the project's loaded issue list instead of fetching its own copy", async () => {
   const user = userEvent.setup();
   const listIssues = spyOn(api, "listIssues").mockResolvedValue([]);
-  const queryClient = new QueryClient({
+  const queryClient = new DispatchQueryClient({
     defaultOptions: { queries: { retry: false, staleTime: 30_000 } },
   });
   queryClient.setQueryData(
@@ -81,7 +82,7 @@ test("the label cloud reads the project's loaded issue list instead of fetching 
 test("a rejected create shows its error until the next keystroke clears it", async () => {
   const user = userEvent.setup();
   const listIssues = spyOn(api, "listIssues").mockResolvedValue([]);
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   const view = render(
     <QueryClientProvider client={queryClient}>
       <IssueLabels
@@ -128,7 +129,7 @@ const twentyLabels = Array.from({ length: 20 }, (_, index) => `area-${index + 1}
  *  `projectIssues` as the project's loaded issue list (kept fresh, so opening the popover
  *  fetches nothing). `saves` collects what each close sends. */
 function renderImportedIssue(projectIssues: IssueSummary[]) {
-  const queryClient = new QueryClient({
+  const queryClient = new DispatchQueryClient({
     defaultOptions: { queries: { retry: false, staleTime: 30_000 } },
   });
   queryClient.setQueryData(["issues", "project", "CORE"], projectIssues);

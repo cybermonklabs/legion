@@ -4,8 +4,8 @@ import { type ReactNode, useContext, useEffect, useMemo, useRef, useState } from
 import type { Doc } from "yjs";
 
 import { isText } from "../../api/artifact-version";
-import { api } from "../../api/client";
 import { whoAmIQuery } from "../../api/queries";
+import { readerOf } from "../../api/read-purpose";
 import type { Ask } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { watchPicturePath } from "../refs/reference-target";
@@ -74,7 +74,7 @@ export function VersionView({
   const { createEditor } = useContext(DocumentRuntime);
   const versionQuery = useQuery({
     queryKey: ["artifact", artifactId, "version", version],
-    queryFn: () => api.getArtifactVersion(artifactId, version),
+    queryFn: (context) => readerOf(context).getArtifactVersion(artifactId, version),
   });
   // The signed-in person reaches the editor as their login alone, and the effect below depends
   // on that string rather than on the whoami answer: the answer carries `event_head`, so it is

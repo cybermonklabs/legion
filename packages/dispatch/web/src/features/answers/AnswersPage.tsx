@@ -2,8 +2,8 @@ import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { type ReactNode, useState } from "react";
 import { Link } from "react-router-dom";
 
-import { api } from "../../api/client";
 import { nextOffsetPage } from "../../api/queries";
+import { readerOf } from "../../api/read-purpose";
 import type { MyAnswerRow } from "../../api/types";
 import { CappedGroup } from "../../components/CappedGroup";
 import { EmptyState } from "../../components/EmptyState";
@@ -44,7 +44,7 @@ function ChangeAnswerCard({
   takeFocus: () => boolean;
 }): ReactNode {
   const thread = useQuery({
-    queryFn: () => api.getAsk(askId),
+    queryFn: (context) => readerOf(context).getAsk(askId),
     queryKey: ["ask-thread", askId],
     staleTime: Number.POSITIVE_INFINITY,
   });
@@ -214,7 +214,8 @@ export function AnswersPage(): ReactNode {
   const answers = useInfiniteQuery({
     getNextPageParam: nextOffsetPage,
     initialPageParam: 0,
-    queryFn: ({ pageParam }) => api.listMyAnswers({ limit: PAGE_SIZE, offset: pageParam }),
+    queryFn: (context) =>
+      readerOf(context).listMyAnswers({ limit: PAGE_SIZE, offset: context.pageParam }),
     queryKey: ["me", "answers"],
   });
 

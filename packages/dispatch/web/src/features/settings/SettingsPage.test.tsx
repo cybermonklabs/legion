@@ -1,10 +1,11 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
-import { api } from "../../api/client";
+import { api } from "../../__tests__/shared-api";
+import { DispatchQueryClient } from "../../api/query-client";
 import type { CredentialPendingResponse } from "../../api/types";
 import { thePageLeftItThere } from "../doc/readers-place";
 import { ADD_SOURCE_PATH } from "../issue/IssueComponentsLine";
@@ -19,7 +20,7 @@ beforeAll(async () => {
 });
 
 function renderPage() {
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   return render(
     <MemoryRouter>
       <QueryClientProvider client={queryClient}>
@@ -127,7 +128,7 @@ test("an address naming a section opens Settings at that section", async () => {
   const getCredentialPending = spyOn(api, "getCredentialPending").mockResolvedValue(null);
   const layout = installPageLayout();
   try {
-    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
     render(
       <MemoryRouter initialEntries={[ADD_SOURCE_PATH]}>
         <QueryClientProvider client={queryClient}>
@@ -163,7 +164,7 @@ test("Settings scrolls to the section again once the broker's read has drawn the
   const getCredentialGrants = spyOn(api, "getCredentialGrants").mockResolvedValue({ grants: [] });
   const layout = installPageLayout();
   try {
-    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
     render(
       <MemoryRouter initialEntries={[ADD_SOURCE_PATH]}>
         <QueryClientProvider client={queryClient}>
@@ -214,7 +215,9 @@ test.each([
     // Its restore puts back the page's own `scrollY`, which the second way overwrites.
     const layout = installPageLayout();
     try {
-      const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+      const queryClient = new DispatchQueryClient({
+        defaultOptions: { queries: { retry: false } },
+      });
       render(
         <MemoryRouter initialEntries={[ADD_SOURCE_PATH]}>
           <QueryClientProvider client={queryClient}>
@@ -249,7 +252,7 @@ test("an address whose # part cannot be decoded opens Settings at its top", asyn
   const getCredentialPending = spyOn(api, "getCredentialPending").mockResolvedValue(null);
   const layout = installPageLayout();
   try {
-    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
     render(
       <MemoryRouter initialEntries={["/settings#%E0%A4%A"]}>
         <QueryClientProvider client={queryClient}>

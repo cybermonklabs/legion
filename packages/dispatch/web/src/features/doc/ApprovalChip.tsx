@@ -8,6 +8,7 @@ import {
   isCapExceeded,
   isSpecFormRefusal,
 } from "../../api/client";
+import { readerOf } from "../../api/read-purpose";
 import type { Artifact, ArtifactApproval } from "../../api/types";
 import { heldPress } from "../../components/held-press";
 import { approvalPillClassName } from "../../components/Pill";
@@ -155,7 +156,7 @@ function ReviewsDialog({
   const dialog = useDialog<HTMLDivElement>({ onClose, open: true });
   const page = usePageWords();
   const reviews = useQuery({
-    queryFn: () => api.listArtifactReviews(artifactId),
+    queryFn: (context) => readerOf(context).listArtifactReviews(artifactId),
     queryKey: ["artifact-reviews", artifactId],
   });
 
