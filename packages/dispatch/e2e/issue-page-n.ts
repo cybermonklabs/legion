@@ -1130,28 +1130,48 @@ async function failOnOwnerSigns(
 /**
  * Draw wait for the copy of the issue with the most comments alone (`SCALE_COPIES[0]`, decision
  * 503): while `main`'s outline still renders all 9,272 rows of its comments read at once (until
- * part T's tree read lands), probe Job `e2e-rows-9pkrd` at `37d1efb9` measured
- * `[data-issue-page]` at 5.0–21.5 s and the view row at 18.7–33.0 s at 1440 px, and 17.9 s and
- * 27.7 s at 390 px (all 9,272 rows drawn). The reads of the active control
- * (`expectActiveControl`) take it too: in run `46010521078` at `d5afe3d2`, shard 1, one
+ * part T's tree read lands), probe Job `e2e-rows-9pkrd` at `37d1efb9` measured the view row at
+ * 18.7–33.0 s at 1440 px, and at 27.7 s at 390 px (all 9,272 rows drawn). The reads of the active
+ * control (`expectActiveControl`) take it too: in run `46010521078` at `d5afe3d2`, shard 1, one
  * `isVisible()` probe of the toolbar answered after 15.0 s while `main`'s outline drew all 9,272
- * rows. Every other copy (the issue with the most parts, the issue at the 99th percentile) and
- * every other wait keeps the default 15 s.
+ * rows. That copy's first load takes `gotoIssueOnItsFirstLoad`'s deadline instead. Every other
+ * copy (the issue with the most parts, the issue at the 99th percentile) and every other wait
+ * keeps the default 15 s.
  */
 const MOST_COMMENTS_DRAW_TIMEOUT_MS = 60_000;
 
-/** Opens `path` for `readScaleLoad`: on the copy of the issue with the most comments alone, waits
- *  up to `MOST_COMMENTS_DRAW_TIMEOUT_MS` for `[data-issue-page]` and `issueRead`'s
- *  column-or-heading at both widths (decision 503, probe Job `e2e-rows-9pkrd`); every other copy
- *  uses `gotoIssue`'s default 15 s. */
-async function gotoScaleIssue(page: Page, copy: ScaleCopy, path: string): Promise<void> {
-  if (copy.census !== SCALE_COPIES[0]) {
-    await gotoIssue(page, path);
-    return;
-  }
+/** The one deadline of `gotoIssueOnItsFirstLoad`, counted from just before its navigation. */
+export const FIRST_LOAD_DEADLINE_MS = 180_000;
+
+/**
+ * Opens `path` as `gotoIssue` (`e2e/issue-page.ts`) does, for the first load of a row whose page
+ * draws its root and answers its issue read later than `gotoIssue`'s 15 s waits under four
+ * workers on 4 CPUs: it waits for `[data-issue-page]` and then for `issueRead`'s column or
+ * heading, with `gotoIssue`'s and `issueRead`'s failure messages, each wait taking what is left
+ * of one deadline, `FIRST_LOAD_DEADLINE_MS` from just before the navigation, and never less than
+ * 1 ms. The navigation takes no timeout here: `playwright.config.ts` sets no `navigationTimeout`,
+ * and Playwright then gives a navigation no deadline at all, not the action timeout.
+ *
+ * The wait is for the first load alone, and every reading after it keeps its own wait. The
+ * page's time to its first screen is R43's, owed on the load-time part, and the root's
+ * `c-load-time` check reads it. The deadline is twice the slowest answered issue read measured.
+ * The loads measured, each by its three times from the navigation (root drawn, issue read sent,
+ * issue read answered), in builds Jobs:
+ * - `e2e-rows-4h5h9`: no view at 1440 px, 27.2 s, 35.1 s, 86.0 s; at 1280 px, 20.2 s, 30.0 s,
+ *   73.4 s;
+ * - `e2e-rows-rs5fc`: 1440 px, 24.2 s, 32.0 s, 78.0 s; 1280 px, 20.0 s, 29.4 s, 71.3 s;
+ * - `e2e-rows-z9bpp`: 1440 px, 24.5 s, 32.9 s, 79.6 s; 1280 px, 20.9 s, 30.8 s, 75.2 s.
+ * The rows that failed `gotoIssue`'s 15 s root wait under four workers: the no-view rows at 1440
+ * and 1280 px (builds Job `e2e-rows-tphw7`), the comments copy on chromium and iphone
+ * (`e2e-rows-zkn7c`), and "the header fits its labels within 50 ms of a load" on chromium
+ * (`e2e-rows-nvhkg`).
+ */
+export async function gotoIssueOnItsFirstLoad(page: Page, path: string): Promise<void> {
+  // Each wait takes what is left of the one deadline, never below 1 ms.
+  const deadline = Date.now() + FIRST_LOAD_DEADLINE_MS;
   await page.goto(path);
   await expect(issuePage(page), `${path} drew no [data-issue-page]`).toHaveCount(1, {
-    timeout: MOST_COMMENTS_DRAW_TIMEOUT_MS,
+    timeout: Math.max(1, deadline - Date.now()),
   });
   await expect(
     page
@@ -1159,7 +1179,19 @@ async function gotoScaleIssue(page: Page, copy: ScaleCopy, path: string): Promis
       .or(issuePage(page).getByRole("heading", { level: 1 }))
       .first(),
     `${path} is still loading its issue`
-  ).toBeVisible({ timeout: MOST_COMMENTS_DRAW_TIMEOUT_MS });
+  ).toBeVisible({ timeout: Math.max(1, deadline - Date.now()) });
+}
+
+/** Opens `path` for `readScaleLoad`: the copy of the issue with the most comments alone takes
+ *  its first load's own deadline (`gotoIssueOnItsFirstLoad`); every other copy uses
+ *  `gotoIssue`'s default 15 s. */
+async function gotoScaleIssue(page: Page, copy: ScaleCopy, path: string): Promise<void> {
+  if (copy.census !== SCALE_COPIES[0]) {
+    await gotoIssue(page, path);
+    return;
+  }
+  // The first load of this copy takes the part's own deadline (`gotoIssueOnItsFirstLoad`).
+  await gotoIssueOnItsFirstLoad(page, path);
 }
 
 /** Waits until the load of `preset` draws what the row reads: Dashboard with its list read

@@ -13,6 +13,7 @@ import { PULL_REQUEST_STATE_WORDS } from "../web/src/features/issue-page/page-wo
 import { getIssue, getMyState, patchIssue, requestApproval } from "./api";
 import { filterRow, gotoIssue, phase } from "./issue-page";
 import { DESKTOP, expectOpeningLanded, focusThePage } from "./issue-page-g";
+import { gotoIssueOnItsFirstLoad } from "./issue-page-n";
 import { withIssuePage } from "./issue-page-option";
 import {
   expectHeaderDrawn,
@@ -224,7 +225,8 @@ test("the header fits its labels within 50 ms of a load @phone", async ({ browse
     let measures: { duration: number; detail: unknown }[];
     try {
       const traffic = watchApiRequests(page);
-      await gotoIssue(page, `/issues/${copy.key}/conversation`);
+      // The first load of this copy takes the part's own deadline (`gotoIssueOnItsFirstLoad`).
+      await gotoIssueOnItsFirstLoad(page, `/issues/${copy.key}/conversation`);
       await expectHeaderDrawn(page);
       await expectLoadSettled(traffic);
       // The second past network idle that c-header-labels names: a reading the load's last answers

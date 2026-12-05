@@ -153,6 +153,7 @@ import {
   stepRun,
   whollyInHistoryView,
 } from "./issue-page-m";
+import { gotoIssueOnItsFirstLoad } from "./issue-page-n";
 import {
   type AddressContent,
   type AddressSeed,
@@ -1218,7 +1219,8 @@ test.describe("the view row draws every control whole with a view on and long co
         await fourDigitCounts(page, seeded.key);
         const { readRow } = viewRowReadings(page);
         await page.setViewportSize(viewportAt(width));
-        await gotoIssue(page, presetPath(seeded.key, "conversation"));
+        // The first load of this seed takes the part's own deadline (`gotoIssueOnItsFirstLoad`).
+        await gotoIssueOnItsFirstLoad(page, presetPath(seeded.key, "conversation"));
         for (const details of ["shut", "open"] as const) {
           const at = `at ${width} px with Details ${details}`;
           if (details === "open") await openDetails(page);
