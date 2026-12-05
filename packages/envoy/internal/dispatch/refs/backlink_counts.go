@@ -368,10 +368,13 @@ func currentRelations(toKind, toIDIs, narrow string) string {
 //
 // It is keyed as the view's join is, over the node's own primary key, so the count and the
 // view cannot read one tuple differently.
+//
+// Keep this as a scalar lookup, not EXISTS: Postgres can flatten EXISTS into a join
+// and put the live nodes outside the part lookup. The ask-list plan then scanned
+// inbound tuples for every pair of a live document block and an ask part.
 func liveVisibleNode(kind, address string) string {
-	return `exists (select 1 from graph_nodes live
-		where live.kind = '` + kind + `' and live.id = ` + address + ` and live.state <> '` + graphstore.StateGone + `'
-			and ` + VisibleKindRow(kind, "live", backlinkSeen) + `)`
+	return `coalesce((select live.state <> '` + graphstore.StateGone + `' and ` + VisibleKindRow(kind, "live", backlinkSeen) + `
+		from graph_nodes live where live.kind = '` + kind + `' and live.id = ` + address + `), false)`
 }
 
 // backlinkArm is one arm of graph_edges whose edge kind is a SQL literal rather than a column:
