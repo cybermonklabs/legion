@@ -17,13 +17,14 @@ import (
 )
 
 // The first and the last of the migrations of the fields priority_members stores: the columns
-// and the recompute that writes them, then the triggers on issues, then the fill's progress row.
-// priorityMembersLockOrderVersion is the migration that orders the lock before the session's title
-// row and twins the trigger on priority_tuples.
+// and the recompute that writes them, then the triggers on issues with the title's lock, then the
+// fill's progress row. priorityMembersTwinVersion is the migration before them that twins the
+// trigger on priority_tuples, so every twin exists by the commit that makes a trigger take the
+// lock shared.
 const (
+	priorityMembersTwinVersion       = 20261205101959
 	priorityMembersFieldsVersion     = 20261205102000
 	priorityMembersFieldsFillVersion = 20261205102002
-	priorityMembersLockOrderVersion  = 20261205204952
 )
 
 // migrationLocks is a migration file with the existing tables it locks above ACCESS SHARE and the
@@ -44,16 +45,18 @@ var priorityMembersFieldsMigrationFiles = []migrationLocks{
 	{"20261205102002_priority_members_fields_fill.up.sql", map[string][]string{}},
 }
 
-// priorityMembersLockedMigrationFiles are the three migrations of the stored fields and, after
-// them, the migration of the lock's order, which takes SHARE ROW EXCLUSIVE on priority_tuples.
-var priorityMembersLockedMigrationFiles = append(slices.Clip(priorityMembersFieldsMigrationFiles),
-	migrationLocks{"20261205204952_priority_members_lock_order.up.sql", map[string][]string{"priority_tuples": {"ShareRowExclusiveLock"}}})
+// priorityMembersLockedMigrationFiles are the migration of the twin on priority_tuples, which takes
+// SHARE ROW EXCLUSIVE on priority_tuples, and after it the three migrations of the stored fields, in
+// the order a runner applies them.
+var priorityMembersLockedMigrationFiles = append([]migrationLocks{
+	{"20261205101959_priority_tuples_priority_members_exclusive.up.sql", map[string][]string{"priority_tuples": {"ShareRowExclusiveLock"}}},
+}, priorityMembersFieldsMigrationFiles...)
 
-// TestPriorityMembersFieldsMigrationsLockOneTableEach proves that each of the three migrations of
-// the fields priority_members stores, and the migration of the lock's order, locks one existing
-// table at most above ACCESS SHARE, and waits for no reader of issues or priority_tuples, the
-// tables every writer of priority_members writes first: by reading pg_locks while a reader holds
-// both, and by pgmigrate's own census under a 1-byte table limit.
+// TestPriorityMembersFieldsMigrationsLockOneTableEach proves that the migration of the twin on
+// priority_tuples, and each of the three migrations of the fields priority_members stores after
+// it, locks one existing table at most above ACCESS SHARE, and waits for no reader of issues or
+// priority_tuples, the tables every writer of priority_members writes first: by reading pg_locks
+// while a reader holds both, and by pgmigrate's own census under a 1-byte table limit.
 //
 // For each migration in turn, a second session opens a transaction that reads issues and
 // priority_tuples, so it holds ACCESS SHARE on each, as a long read does. The migration then runs
@@ -61,10 +64,10 @@ var priorityMembersLockedMigrationFiles = append(slices.Clip(priorityMembersFiel
 // relation locks, granted or not, once the session holds a lock that is not granted or once the
 // migration's statements have returned, with its transaction still open. It fails naming each lock
 // the session was not granted, and holds the modes above ACCESS SHARE on each existing table to
-// the migration's exact set: ACCESS EXCLUSIVE on priority_members for 20261205102000, which adds
-// its columns in the catalog alone and so holds it for that write, SHARE ROW EXCLUSIVE on issues
-// for 20261205102001, none for 20261205102002, and SHARE ROW EXCLUSIVE on priority_tuples for
-// 20261205204952, whose replacement of events_session_title locks no table.
+// the migration's exact set: SHARE ROW EXCLUSIVE on priority_tuples for 20261205101959, ACCESS
+// EXCLUSIVE on priority_members for 20261205102000, which adds its columns in the catalog alone
+// and so holds it for that write, SHARE ROW EXCLUSIVE on issues for 20261205102001, whose
+// replacement of events_session_title locks no table, and none for 20261205102002.
 //
 // Negative control: an `alter table issues add column zz int;` added to 20261205102000 asks ACCESS
 // EXCLUSIVE on issues, which the reader holds, and the test fails naming issues and
@@ -76,7 +79,7 @@ var priorityMembersLockedMigrationFiles = append(slices.Clip(priorityMembersFiel
 func TestPriorityMembersFieldsMigrationsLockOneTableEach(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	beforeVersion := migrationBefore(t, priorityMembersFieldsVersion)
+	beforeVersion := migrationBefore(t, priorityMembersTwinVersion)
 
 	db := openMigratedTestStore(t, beforeVersion)
 	rows, err := db.Pool.Query(ctx, `
@@ -212,7 +215,7 @@ func TestPriorityMembersFieldsMigrationsLockOneTableEach(t *testing.T) {
 		}
 	}
 
-	// The census with a 1-byte table limit exempts the two first migrations as catalog-only and
+	// The census with a 1-byte table limit exempts the three first migrations as catalog-only and
 	// passes the fill's progress row with zero refusals.
 	censusDB := openMigratedTestStore(t, beforeVersion)
 	report, err := census(ctx, censusDB.Pool.Config().ConnString(),
@@ -221,29 +224,30 @@ func TestPriorityMembersFieldsMigrationsLockOneTableEach(t *testing.T) {
 		t.Fatalf("census: %v", err)
 	}
 	if report.Refused() {
-		t.Fatalf("the fields' migrations refused by 1-byte census: %v\n%s", refusals(report), reportText(report))
+		t.Fatalf("the twin's and the fields' migrations refused by 1-byte census: %v\n%s", refusals(report), reportText(report))
 	}
-	if len(report.Pending) != len(priorityMembersFieldsMigrationFiles) {
-		t.Fatalf("pending = %d, want %d (%v)", len(report.Pending), len(priorityMembersFieldsMigrationFiles), report.Pending)
+	if len(report.Pending) != len(priorityMembersLockedMigrationFiles) {
+		t.Fatalf("pending = %d, want %d (%v)", len(report.Pending), len(priorityMembersLockedMigrationFiles), report.Pending)
 	}
 	for at, want := range []string{
+		"set and create function and create trigger",
 		"set and alter table and create function",
-		"set and create trigger",
+		"set and create trigger and create function",
 	} {
 		if got := report.Pending[at].TableSizeExemption; got != want {
-			t.Errorf("%s TableSizeExemption = %q, want %q", priorityMembersFieldsMigrationFiles[at].file, got, want)
+			t.Errorf("%s TableSizeExemption = %q, want %q", priorityMembersLockedMigrationFiles[at].file, got, want)
 		}
 	}
-	for _, tbl := range report.Pending[2].Tables {
+	for _, tbl := range report.Pending[3].Tables {
 		if tbl.Exists {
-			t.Errorf("%s touched existing table %s, want only new table priority_members_fields_fill", priorityMembersFieldsMigrationFiles[2].file, tbl.Name)
+			t.Errorf("%s touched existing table %s, want only new table priority_members_fields_fill", priorityMembersLockedMigrationFiles[3].file, tbl.Name)
 		}
 	}
 	for at, want := range [][]string{
+		{"priority_tuples"},
 		{"priority_members"},
 		{"issues"},
 		{"priority_members_fields_fill"},
-		{"priority_tuples"},
 	} {
 		file := priorityMembersLockedMigrationFiles[at].file
 		sqlBytes, err := migrationFiles.ReadFile("migrations/" + file)
@@ -253,24 +257,6 @@ func TestPriorityMembersFieldsMigrationsLockOneTableEach(t *testing.T) {
 		if got := pgmigrate.TouchedTables(string(sqlBytes)); !slices.Equal(got, want) {
 			t.Errorf("%s TouchedTables = %v, want %v", file, got, want)
 		}
-	}
-
-	// The lock's order alone, on a database through the migration before it: the census with a
-	// 1-byte table limit exempts it as catalog-only.
-	orderDB := openMigratedTestStore(t, migrationBefore(t, priorityMembersLockOrderVersion))
-	report, err = census(ctx, orderDB.Pool.Config().ConnString(),
-		migrationsThrough(t, priorityMembersLockOrderVersion), pgmigrate.CensusOptions{TableLimit: 1})
-	if err != nil {
-		t.Fatalf("census of %d: %v", priorityMembersLockOrderVersion, err)
-	}
-	if report.Refused() {
-		t.Fatalf("%d refused by 1-byte census: %v\n%s", priorityMembersLockOrderVersion, refusals(report), reportText(report))
-	}
-	if len(report.Pending) != 1 {
-		t.Fatalf("census of %d: want it alone pending:\n%s", priorityMembersLockOrderVersion, reportText(report))
-	}
-	if got, want := report.Pending[0].TableSizeExemption, "set and create function and create trigger"; got != want {
-		t.Errorf("%s TableSizeExemption = %q, want %q", priorityMembersLockedMigrationFiles[3].file, got, want)
 	}
 }
 

@@ -27,11 +27,15 @@
 -- `issues_priority_members_delete`, which update the stored values of one issue's existing rows in
 -- place or delete a deleted issue's rows and insert none; `priority_members_trigger_lock`, which
 -- each of them and the recompute take the lock through, after a refusal of any isolation but
--- READ COMMITTED; `priority_members_lock_shared`, the lock in shared mode unless the transaction
--- set `dispatch.priority_members_exclusive`; and `priority_members_mark_exclusive`, the function
--- of the immediate triggers that set it. What each trigger writes, which mode of the lock each
--- writer takes and why no deadlock forms is written once, in cmd/dispatch/README.md, "Database
--- migrations", the paragraphs of 20261205102000 to 20261205204952.
+-- READ COMMITTED; and `priority_members_lock_shared`, the lock in shared mode unless the
+-- transaction set `dispatch.priority_members_exclusive`, which the twins of 20261205101959 and
+-- 20261205102001 set (priority_members_mark_exclusive, 20261205101959). Until 20261205102001
+-- creates the triggers and makes `events_session_title` take the lock, the one function of this
+-- migration a trigger calls is the recompute, which takes the lock exclusive as 20261203101732's
+-- did, so no writer takes it shared. What each trigger writes, which mode of the lock each writer
+-- takes and why no deadlock forms, at any stop of the deploy, is written once, in
+-- cmd/dispatch/README.md, "Database migrations", the paragraphs of 20261205102000 to
+-- 20261205102003, of 20261205101959 and of the lock of priority_members.
 --
 -- The release before names its own columns of `priority_members` in every statement it sends, and
 -- writes no row of it, so it serves beside these columns. A rollback to it leaves them, and its
@@ -56,19 +60,10 @@ alter table priority_members
   add column last_event_at timestamptz,
   add column last_event_at_seq bigint;
 
--- priority_members_mark_exclusive is the function of the immediate triggers that twin each deferred
--- trigger whose function takes priority_members_lock exclusive (20261205102001, 20261205204952): on
--- the write that queues that trigger, it records for the rest of the transaction alone
--- (set_config's is_local) that its commit takes the lock exclusive.
-create or replace function priority_members_mark_exclusive() returns trigger language plpgsql as $$
-begin
-  perform pg_catalog.set_config('dispatch.priority_members_exclusive', 'on', true);
-  return null;
-end $$;
-
 -- priority_members_lock_shared takes priority_members_lock's advisory transaction lock, on the key
 -- that function spells (20261203101732), in shared mode, or exclusive in a transaction a twin
--- trigger marked (priority_members_mark_exclusive), whose later trigger takes it exclusive.
+-- trigger marked (priority_members_mark_exclusive, 20261205101959), whose later trigger takes it
+-- exclusive.
 create or replace function priority_members_lock_shared() returns void language plpgsql as $$
 begin
   if pg_catalog.current_setting('dispatch.priority_members_exclusive', true) = 'on' then

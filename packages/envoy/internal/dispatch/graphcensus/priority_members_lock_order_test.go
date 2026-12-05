@@ -21,9 +21,10 @@ import (
 // session's row of session_titles at their commits (cmd/dispatch/README.md, "Database
 // migrations", the paragraphs of the lock of priority_members). Each test holds two transactions
 // open, fires the deferred triggers of each, one constraint at a time with `set constraints …
-// immediate`, in the order that deadlocked before 20261205204952, and then commits both at once
-// behind one barrier. Both commits must succeed, and the census of priority_members then reads no
-// difference from the walk.
+// immediate`, in an order that deadlocked before events_session_title took the lock before the
+// title row (20261205102001) and the trigger on priority_tuples had its twin (20261205101959), and
+// then commits both at once behind one barrier. Both commits must succeed, and the census of
+// priority_members then reads no difference from the walk.
 
 // lockOrderSession is the one session every event of these tests is written by. Each event stamps
 // a title, so its insert fires events_session_title, which upserts this session's row.

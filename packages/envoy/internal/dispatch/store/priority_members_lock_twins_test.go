@@ -86,7 +86,7 @@ func (c catalogTrigger) writes() string {
 // three deferred triggers of 20261203101732 and 20261203101733 exclusive, and the three of
 // 20261205102001 and events_session_title not.
 //
-// Negative control: 20261205204952 without priority_tuples_priority_members_exclusive, and the test
+// Negative control: 20261205101959 without priority_tuples_priority_members_exclusive, and the test
 // fails naming priority_tuples_priority_members as a trigger with no twin.
 func TestEveryTriggerThatTakesThePriorityMembersLockExclusiveHasAFlagTwin(t *testing.T) {
 	t.Parallel()
