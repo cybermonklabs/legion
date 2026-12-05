@@ -11748,7 +11748,7 @@ The wakes are these:
     A listener of an earlier release kept the message on the role's kept lane for the role's next holder, and the row ended there.
 
   - A hook prompt or a phase-ended message held by a project release waits unrun until the daemon's next boot and spends no attempt, and nothing ends it while the release holds it ([Releasing a project's pods](#releasing-a-projects-pods)).
-    At that boot, a row for a role the release stopped waits for the boot's start of that role until its session holds the role again; the hour cannot end it while that start is coming, and then runs from that session's ready.
+    At that boot, a row for a role the release stopped and the boot starts again waits for that start until its session holds the role again; the hour cannot end it while that start is coming, and then runs from that session's ready.
     A row for any other role is counted from the hook's firing or the phase's end, or from the role's last ready, as above, the release's time counting toward its hour, so one whose hour passed during the release ends at its first attempt after the boot.
 
 - a message sent to the agent subject of a released session: an Envoy direct message, a person's answer, comment or message that a Dispatch claim routes to that session, or a person's targeted message that Dispatch queued on that subject itself because no store of the listener's held the session.
@@ -12320,6 +12320,7 @@ Six deliveries for such a claim wait for the start, each until the start's sessi
 A role message published while nobody holds the role would end undelivered, and a phase-ended message or a hook prompt would be refused by a listener that keeps nothing for a publish naming no sender session, or kept by an earlier listener for an hour that could lapse before the session is back, so none of the three is published before then.
 The hour a phase-ended message's or a hook prompt's row waits for a session does not run while the release holds the row or while the row waits for the start, and runs from the started session's ready after it ([Idle release](#idle-release), the bullet on a message published to the role topic).
 One for a claim that failed, retired or was suspended again by an operator, the controller or the daemon is handled as any delivery for a role nobody holds, and so is one for a claim of an issue that left the workflow which the boot leaves stopped.
+So is one for a claim of a tree that lingers or waits in the line, which the boot leaves to the re-admission or the promotion that starts it, or of a tree whose root has no record.
 So is one for a claim of the role whose step a stopped task stands at while that stop holds the issue, since the boot leaves that claim to the task's restart.
 Nothing wakes a claim the release stopped before that start.
 While the wake pacing holds the start, every one of those deliveries looks again at its turn or five minutes later, whichever comes first.

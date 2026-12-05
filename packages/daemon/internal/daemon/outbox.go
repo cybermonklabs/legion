@@ -274,10 +274,9 @@ type outbox struct {
 	// would start or prompt a role waits (runRow, record.HeldByProjectRelease) until the daemon's
 	// next boot. Nil, in a test that builds the outbox by hand, holds nothing.
 	release *projectRelease
-	// releaseStopped is the claims a boot found stopped by a project release whose sessions do not
-	// hold their roles yet, set by attach: a delivery to one of them waits until its session holds
-	// its role again (bootStartComing). Nil, in a test that builds the outbox by hand, holds no
-	// claim.
+	// releaseStopped holds claims a boot found stopped by a project release, set by attach.
+	// A delivery waits where the boot starts the claim, until its session holds its role again
+	// (bootStartComing). Nil, in a test that builds the outbox by hand, holds no claim.
 	releaseStopped *releaseStoppedClaims
 	// hold answers whether a claimed row is put back unrun for now, due again outboxHoldRecheck
 	// later (runRow): a test's seam alone (overrides.holdOutbox), nil in production and in every
@@ -5961,26 +5960,20 @@ func (r *outbox) startsReleaseStopped(token claim.Token, payload record.Supervis
 // verifying raises its generation and closes its production check as not run. It hands the row on
 // only where the daemon's boot would start the claim, by the boot's own rule (workflow's
 // startReleaseStopped): the row starts work of a claim the project release stopped
-// (startsReleaseStopped), of an issue in the workflow (record.InWorkflow) whose tree runs
-// (record.TreeRunning, which reads record.TreeRuns for one root). The boot leaves a claim of a tree
-// that lingers or waits in the line to its re-admission or its promotion, and so does this. A claim
-// of an issue out of the workflow is left too: the boot gives such a claim only a start of what
-// that issue still runs (workflow.OutOfWorkflowStartOf), and a look that has ended runs nothing.
+// (startsReleaseStopped), of an issue in the workflow whose tree runs (inRunningTree, which a
+// delivery for such a claim reads too). The boot leaves a claim of a tree that lingers or waits in
+// the line to its re-admission or its promotion, and so does this. A claim of an issue out of the
+// workflow is left too: the boot gives such a claim only a start of what that issue still runs
+// (workflow.OutOfWorkflowStartOf), and a look that has ended runs nothing.
 // For every other row it logs finished at Info, with fields, and answers false, and the fence
 // finishes the row without acting.
 func (r *outbox) releaseStoppedInRun(ctx context.Context, token claim.Token, payload record.SuperviseRequest, issue record.Issue,
 	finished, serves string, fields ...any) (record.SuperviseRequest, bool, error) {
 	runs := false
-	if r.startsReleaseStopped(token, payload) && record.InWorkflow(issue) {
-		if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-			root, err := r.records.Issue(ctx, tx, issue.Tree)
-			if err != nil || root == nil {
-				return err
-			}
-			runs, err = record.TreeRunning(ctx, r.records, tx, *root, r.gatedSteps)
-			return err
-		}); err != nil {
-			return payload, false, fmt.Errorf("read whether the tree of %s runs for outbox start of its %s: %w", issue.Key, payload.Role, err)
+	if r.startsReleaseStopped(token, payload) {
+		var err error
+		if runs, err = r.inRunningTree(ctx, issue); err != nil {
+			return payload, false, fmt.Errorf("outbox start of the %s: %w", payload.Role, err)
 		}
 	}
 	if !runs {

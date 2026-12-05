@@ -265,7 +265,7 @@ func OutboxLanes() []OutboxLane {
 // A held row spends no attempt, and nothing of its executor runs, so nothing ends it while the
 // release holds it, a hook prompt's or a phase-ended message's hour (internal/daemon's
 // keptRoleMessageEnded) included. At the next boot it runs as any row of its kind. One for a role
-// the release stopped waits for the start the boot gives that role until its session holds the
+// the release stopped that the boot starts again waits for that start until its session holds the
 // role again, and the hour cannot end it while that start is coming (the daemon's wakeComing and
 // bootStartComing); its hour then runs from that session's ready. For any other role the
 // release's time counts toward the hour.
