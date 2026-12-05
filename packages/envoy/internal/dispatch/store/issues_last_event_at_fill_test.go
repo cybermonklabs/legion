@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/lockwaittest"
+	"github.com/sjawhar/envoy/testdbcost"
 )
 
 // newestEventFillMigration is the migration that fills each issue's newest-event pair
@@ -93,8 +94,10 @@ func TestTheNewestEventFillNeverWaitsOnAHeldIssueRow(t *testing.T) {
 	fillerPID := filler.PgConn().PID()
 	done := make(chan error, 1)
 	go func() {
-		_, err := filler.Exec(ctx, string(fill))
-		done <- err
+		done <- testdbcost.Migration(t, filler.Config().Database, 20261125144002, newestEventFillMigration, func() error {
+			_, err := filler.Exec(ctx, string(fill))
+			return err
+		})
 	}()
 	for deadline := time.Now().Add(newestEventFillWait); ; {
 		select {

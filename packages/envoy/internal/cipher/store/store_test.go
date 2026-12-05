@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -13,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
+	"github.com/sjawhar/envoy/testdbcost"
 )
 
 // testServerURL is the URL BROKER_TEST_DATABASE_URL names, skipping t when the variable is unset.
@@ -36,6 +38,23 @@ func testServerURL(t *testing.T) string {
 func testDatabaseURL(t *testing.T) string {
 	t.Helper()
 	return testdb.DatabaseOn(t, testServerURL(t), "", "broker_store_test")
+}
+
+// applyMigrationFile runs the embedded migration file in tx, as a test that applies part of the
+// set by hand runs it, timed as the migration it is (testdbcost.Migration): on the database tx's
+// connection names, under the version the file's name begins with.
+func applyMigrationFile(t *testing.T, tx pgx.Tx, file string) error {
+	t.Helper()
+	sql, err := migrationFiles.ReadFile("migrations/" + file)
+	if err != nil {
+		t.Fatalf("read %s: %v", file, err)
+	}
+	digits, _, _ := strings.Cut(file, "_")
+	version, _ := strconv.ParseInt(digits, 10, 64)
+	return testdbcost.Migration(t, tx.Conn().Config().Database, version, file, func() error {
+		_, err := tx.Exec(context.Background(), string(sql))
+		return err
+	})
 }
 
 func TestMigrateIsIdempotentAndCreatesTables(t *testing.T) {
@@ -199,11 +218,7 @@ func TestMigrationFiveHandlesPreexistingLauncherCredentialsRow(t *testing.T) {
 		"0003_enrollment_subject.up.sql",
 		"0004_ask_retraction.up.sql",
 	} {
-		sql, err := migrationFiles.ReadFile("migrations/" + version)
-		if err != nil {
-			t.Fatalf("read %s: %v", version, err)
-		}
-		if _, err := tx.Exec(ctx, string(sql)); err != nil {
+		if err := applyMigrationFile(t, tx, version); err != nil {
 			t.Fatalf("apply %s: %v", version, err)
 		}
 	}
@@ -212,11 +227,7 @@ func TestMigrationFiveHandlesPreexistingLauncherCredentialsRow(t *testing.T) {
 		t.Fatalf("insert v8-shaped launcher_credentials row: %v", err)
 	}
 
-	sql, err := migrationFiles.ReadFile("migrations/0005_credential_requests.up.sql")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := tx.Exec(ctx, string(sql)); err != nil {
+	if err := applyMigrationFile(t, tx, "0005_credential_requests.up.sql"); err != nil {
 		t.Fatalf("migration 0005 should succeed against a pre-existing launcher_credentials row: %v", err)
 	}
 
@@ -254,11 +265,7 @@ func TestMigrationSevenKeysLiveEnrollmentsBySlot(t *testing.T) {
 	}
 	apply := func(version string) {
 		t.Helper()
-		sql, err := migrationFiles.ReadFile("migrations/" + version)
-		if err != nil {
-			t.Fatalf("read %s: %v", version, err)
-		}
-		if _, err := tx.Exec(ctx, string(sql)); err != nil {
+		if err := applyMigrationFile(t, tx, version); err != nil {
 			t.Fatalf("apply %s: %v", version, err)
 		}
 	}
@@ -376,11 +383,7 @@ func migrationSchema(t *testing.T, schema string, below int) (tx pgx.Tx, apply f
 	}
 	apply = func(file string) {
 		t.Helper()
-		sql, err := migrationFiles.ReadFile("migrations/" + file)
-		if err != nil {
-			t.Fatalf("read %s: %v", file, err)
-		}
-		if _, err := tx.Exec(ctx, string(sql)); err != nil {
+		if err := applyMigrationFile(t, tx, file); err != nil {
 			t.Fatalf("apply %s: %v", file, err)
 		}
 	}

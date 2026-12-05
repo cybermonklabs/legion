@@ -28,6 +28,12 @@ on:
 # check.
 env:
   GOPROXY: https://proxy.golang.org|direct
+  # Every go test of this file runs each test binary through the wrapper, which records its CPU
+  # time and each Postgres server's checkpoint counters around it; go vet, list and build ignore
+  # -exec, and the ceiling check's go run runs its program through it unchanged. The memory
+  # sampler still reads the race binary, a child of the wrapper in the tree it walks.
+  # why: .github/ci-notes/ci.md#the-cpu-time-of-each-envoy-go-test-binary
+  GOFLAGS: -exec=${{ github.workspace }}/.github/scripts/go-cpu-exec.py
 
 jobs:
   # The document service's tests run in three legs, all at the same time, each over the group of
@@ -48,7 +54,8 @@ jobs:
         leg: [1, 2, 3]
     # The step's -timeout 60m must fire before the runner cancels the job, so a hung test prints
     # the dump that names it: about 1 minute of setup, up to 5 minutes to compile the race binary,
-    # then the step's own 60 minutes, which is 66 under this limit of 70.
+    # then the step's own 60 minutes and the service readings' 2, which is 68 under this limit of
+    # 70.
     timeout-minutes: 70
     services:
       postgres:
@@ -97,6 +104,10 @@ jobs:
             ~/.cache/go-build
           key: go-envoy-race-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
           restore-keys: ${{ format('go-envoy-race-{0}-{1}-', runner.os, runner.arch) }}
+      # The checkpoint counters' reader the wrapper runs (.github/scripts/go-cpu-exec.py's header).
+      - name: Build pg-counters for envoy-go-race-docs-legs
+        run: go build -o "$RUNNER_TEMP/pg-counters" ./testdbcost/pgcounters
+        working-directory: packages/envoy
       # The settings the service's command: line asks for, read back from the server; why each one
       # is .github/scripts/postgres-service-settings.sh's header.
       - name: Read the service's settings back
@@ -107,6 +118,11 @@ jobs:
         run: .github/scripts/postgres-service-settings.sh "${{ job.services.postgres.id }}" postgres
       - name: Check the service allows this lane's Dispatch processes
         run: .github/scripts/pg-connection-ceiling.sh "${{ job.services.postgres.id }}"
+      # why: .github/ci-notes/ci.md#each-jobs-own-service-over-its-tests
+      - name: Read the service's counters before the tests
+        continue-on-error: true
+        timeout-minutes: 1
+        run: .github/scripts/pg-service-readings.py before
       # Under the sampler, not bare: the race detector maps about four bytes of shadow memory per
       # byte of heap, and this package's race binary asked for more than the runner's 16 GiB,
       # which has no swap. The kernel killed this step three times with no output at all, which
@@ -145,9 +161,17 @@ jobs:
           set -o pipefail
           python3 ../../.github/scripts/go_legs.py packages/envoy envoy-go-race-docs ${{ matrix.leg }} ${{ strategy.job-total }} -race | xargs -r env GODEBUG=checkfinalizers=1 RACE_MEM_LIMIT_KB=8388608 ../../.github/scripts/race_memory.py go test -json -race -count=1 -timeout 60m
         working-directory: packages/envoy
+      - name: Read the service's counters after the tests
+        if: always()
+        continue-on-error: true
+        timeout-minutes: 1
+        run: .github/scripts/pg-service-readings.py after
 
-      # Keep each Go run's test2json events, including on failure.
+      # Keep each Go run's test2json events, including on failure, and fail a job that kept none.
       # why: docs/testing.md#which-tests-a-ci-job-ran
+      - name: Check the job kept go test events
+        if: always()
+        uses: ./.github/actions/go-test-events-check
       - name: Upload the go test events
         if: always()
         uses: ./.github/actions/go-test-events-upload

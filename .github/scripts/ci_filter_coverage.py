@@ -2104,6 +2104,10 @@ ENV_ALLOWED = frozenset({
     # it picks to the command as an argument, and go reads it nowhere.
     "MIGRATION_BASE",
     "PREVIOUS_COMMIT",
+    # The address of the Postgres that preloads pg_stat_statements, which envoy-go-race-impossible's
+    # env gives once: its step of what the race build cannot run and its two service readings each
+    # set DISPATCH_TEST_DATABASE_URL from it. go reads it nowhere.
+    "PG_STAT_STATEMENTS_URL",
     # postgres-roundtrips.sh selects measurements with these, not what go builds.
     "ROUND_TRIPS_EVERY",
     "ROUND_TRIPS_MODE",

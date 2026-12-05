@@ -489,6 +489,9 @@ packages/envoy:
       - internal/shapetest
       - testparallel
       - testpool
+      - migrationtime
+      - testdbcost
+      - testdbcost/pgcounters
       - testexec
       - programfile
       - lockwaittest

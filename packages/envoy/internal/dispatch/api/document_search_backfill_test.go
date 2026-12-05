@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -13,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testdbcost"
 )
 
 // The two migrations the fill runs behind, read from the store's own directory rather than
@@ -26,14 +28,19 @@ const (
 )
 
 // applyStoreMigration applies one migration of the store's set, as the runner applies it: the
-// whole file in one statement batch.
+// whole file in one statement batch, timed as the migration it is (testdbcost.Migration).
 func applyStoreMigration(t *testing.T, database *store.Store, name string) {
 	t.Helper()
 	sql, err := os.ReadFile("../store/migrations/" + name)
 	if err != nil {
 		t.Fatalf("read %s: %v", name, err)
 	}
-	if _, err := database.Pool.Exec(context.Background(), string(sql)); err != nil {
+	digits, _, _ := strings.Cut(name, "_")
+	version, _ := strconv.ParseInt(digits, 10, 64)
+	if err := testdbcost.Migration(t, database.Pool.Config().ConnConfig.Database, version, name, func() error {
+		_, err := database.Pool.Exec(context.Background(), string(sql))
+		return err
+	}); err != nil {
 		t.Fatalf("apply %s: %v", name, err)
 	}
 }

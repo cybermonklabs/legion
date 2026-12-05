@@ -6,6 +6,12 @@ paths: [packages/daemon/internal/store, packages/daemon/internal/registry]
 ---
 Stages 1 and 2 on `main` provide Postgres migrations and boot history (`internal/store`), the local daemon registry, durable role claims, and pending task delivery (`internal/registry`). Stage 3 (LEGION-219) plans the per-issue record, admission slots, phase and gate facts, transactional outbox, and `internal/projection`; the coordinator never mirrors Dispatch or GitHub.
 
+`internal/store`'s `apply` reports each migration it applies, past the check that finds it unrecorded, to `packages/envoy/migrationtime` once its transaction ends, with how long it took and whether it failed (`reportMigration`).
+No production process sets an observer, so there the report is one atomic load and a nil check, reads no connection configuration and allocates nothing (`TestReportingAMigrationWithNoObserverAllocatesNothing`).
+The store's own migration tests bring an empty database to migration N through `migrateThrough`, whose first call on a store that `emptyStore` made, while the database holds no relation, replaces that database with a file copy of a template migrated through N.
+A test binary builds one such template for each version its tests ask for, each from the nearest one below it (`migratedTemplate`), and its `TestMain` drops them when the run ends.
+`docs/testing.md`, "A database a Go test creates", says when `migrateThrough` applies the migrations instead.
+
 A daemon holds its project on its store while it runs, so a second live daemon of the project on the same database waits and then stops.
 `internal/store` owns the hold (`ProjectLock`, `project_lock.go`): a PostgreSQL session advisory lock on the key `hashtextextended('legion.daemon:' || <project>, 0)`, in the one-key space of the daemon's advisory locks, which every later release keeps.
 The lock lives on a connection of its own, made from the pool's parsed configuration and kept outside the pool, since a pool connection's `DISCARD ALL` would end it; the session's `application_name` names the holder, `legion <project> boot <id> pid <pid> host <host>`, and on PostgreSQL 14 and later the session carries an `idle_session_timeout` of 60 s.

@@ -39,6 +39,12 @@ on:
 # check.
 env:
   GOPROXY: https://proxy.golang.org|direct
+  # Every go test of this file, forced-order.sh's and its test's among them, runs each test binary
+  # through the wrapper, which records its CPU time and each Postgres server's checkpoint counters
+  # around it; go vet, list and build ignore -exec, and the ceiling check's go run runs its program
+  # through it unchanged.
+  # why: .github/ci-notes/ci.md#the-cpu-time-of-each-envoy-go-test-binary
+  GOFLAGS: -exec=${{ github.workspace }}/.github/scripts/go-cpu-exec.py
 
 jobs:
   # The race step's legs, each over its share of .github/go-legs.yaml's envoy-go-race packages.
@@ -61,9 +67,9 @@ jobs:
     # box: 5 minutes more each for the runner, so 91. The script's own test compiles two more
     # hooked builds, up to 5 minutes each. One fixture has one test that skips. The other has one
     # passing, one failing and one skipping test. The tests in each fixture finish at once, so 101.
-    # The connections report's own minute makes 102 in all, under 105. "Test forced-order.sh's
-    # refusals" took 6 s at head d3598391 in run 46117989670 (job 140896159680), against 3 s at
-    # main c1ab2b6f in run 46117567959.
+    # The connections report's own minute and the service readings' 2 make 104 in all, under 105.
+    # "Test forced-order.sh's refusals" took 6 s at head d3598391 in run 46117989670 (job
+    # 140896159680), against 3 s at main c1ab2b6f in run 46117567959.
     timeout-minutes: 105
     services:
       postgres:
@@ -113,6 +119,10 @@ jobs:
             ~/.cache/go-build
           key: go-envoy-race-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
           restore-keys: ${{ format('go-envoy-race-{0}-{1}-', runner.os, runner.arch) }}
+      # The checkpoint counters' reader the wrapper runs (.github/scripts/go-cpu-exec.py's header).
+      - name: Build pg-counters for envoy-go-race-legs
+        run: go build -o "$RUNNER_TEMP/pg-counters" ./testdbcost/pgcounters
+        working-directory: packages/envoy
       # The settings the service's command: line asks for, read back from the server; why each one
       # is .github/scripts/postgres-service-settings.sh's header.
       - name: Read the service's settings back
@@ -123,6 +133,11 @@ jobs:
         run: .github/scripts/postgres-service-settings.sh "${{ job.services.postgres.id }}" postgres
       - name: Check the service allows this lane's Dispatch processes
         run: .github/scripts/pg-connection-ceiling.sh "${{ job.services.postgres.id }}"
+      # why: .github/ci-notes/ci.md#each-jobs-own-service-over-its-tests
+      - name: Read the service's counters before the tests
+        continue-on-error: true
+        timeout-minutes: 1
+        run: .github/scripts/pg-service-readings.py before
       # The store package's tests run eight at once (storeTestParallelism, store_test.go), each with
       # a database and pools of its own, beside the step's other packages, so this samples the
       # service's client connections every 2 s while the next step runs and the step after it prints
@@ -201,9 +216,17 @@ jobs:
         if: matrix.leg == 6
         run: scripts/forced-order.sh -server 2.10.29 ./internal/testnats/hooktest/
         working-directory: packages/envoy
+      - name: Read the service's counters after the tests
+        if: always()
+        continue-on-error: true
+        timeout-minutes: 1
+        run: .github/scripts/pg-service-readings.py after
 
-      # Keep each Go run's test2json events, including on failure.
+      # Keep each Go run's test2json events, including on failure, and fail a job that kept none.
       # why: docs/testing.md#which-tests-a-ci-job-ran
+      - name: Check the job kept go test events
+        if: always()
+        uses: ./.github/actions/go-test-events-check
       - name: Upload the go test events
         if: always()
         uses: ./.github/actions/go-test-events-upload
