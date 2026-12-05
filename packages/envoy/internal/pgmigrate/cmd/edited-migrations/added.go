@@ -40,19 +40,33 @@ type addedMigrations struct {
 	refusals              []error
 }
 
+// pullRequest is what every added migration of a pull request is judged against alike: the base's
+// and the head's records and owner files, the tables that each owned function writes, and the public
+// function overloads that the pull request's added migrations define (addDefinedFunctions).
+type pullRequest struct {
+	base, head *tables.Set
+	functions  map[string][]string
+	defined    map[string]map[string]bool
+}
+
 func checkAddedMigrations(dir string, baseHistory, headHistory, migrations []pgmigrate.Migration, base, head *tables.Set, admitted map[string]bool) addedMigrations {
 	var result addedMigrations
-	functions := head.FunctionWrites()
 	readHistory := sync.OnceValues(func() (objectHistories, error) {
 		return readObjectHistories(baseHistory, headHistory, migrations)
 	})
-	// Routine definitions, and each drop, rename or move that takes a view's name out of the history,
-	// carry over from each accepted or admitted file to the later files, so that a later file of
-	// another owner can create a table of a view's former name. Relation creates and other relation
-	// changes do not carry. A file's changes reach the history once a later file is judged.
-	var carried []pgmigrate.Migration
-	var carryErr error
-	for _, migration := range migrations {
+	// Each added file is judged alone on a copy of the shipped migrations' histories: nothing that one
+	// added file does reaches the judgment of another. Every file reads alike one fact of the pull
+	// request: the public function overloads that its added files, admitted ones too, define.
+	pull := pullRequest{base: base, head: head, functions: head.FunctionWrites(), defined: make(map[string]map[string]bool)}
+	parsed := make([]*pg.ParseResult, len(migrations))
+	for i, migration := range migrations {
+		// A file that does not parse is refused below, or fails where it runs if it is admitted.
+		if tree, err := pgquery.Parse(migration.SQL); err == nil {
+			parsed[i] = tree
+			addDefinedFunctions(pull.defined, tree, migration.SQL)
+		}
+	}
+	for i, migration := range migrations {
 		file := path.Join(dir, migration.Name)
 		var tags []string
 		var err error
@@ -60,27 +74,14 @@ func checkAddedMigrations(dir string, baseHistory, headHistory, migrations []pgm
 			tags, err = readContracts(migration.SQL)
 		} else {
 			var objects objectHistories
-			objects, err = readHistory()
-			if err == nil && carryErr == nil {
-				for _, prior := range carried {
-					if carryErr = carryAddedFile(prior, objects); carryErr != nil {
-						break
-					}
-				}
-				carried = carried[:0]
-			}
-			if err == nil {
-				err = carryErr
-			}
-			if err == nil {
-				tags, err = checkAddedMigration(migration, base, head, functions, objects.clone())
+			if objects, err = readHistory(); err == nil {
+				tags, err = checkAddedMigration(migration, parsed[i], pull, objects.clone())
 			}
 		}
 		if err != nil {
 			result.refusals = append(result.refusals, fmt.Errorf("%s: %w", file, err))
 			continue
 		}
-		carried = append(carried, migration)
 		if admitted[file] {
 			result.admitted = append(result.admitted, file)
 		} else {
@@ -122,7 +123,9 @@ func (a addedMigrations) write(addedFile string, printTags bool, stdout io.Write
 	return nil
 }
 
-func checkAddedMigration(migration pgmigrate.Migration, base, head *tables.Set, functions map[string][]string, history objectHistories) ([]string, error) {
+// checkAddedMigration judges migration, whose parse tree is parsed, or nil for one that it parses
+// itself, against what pull holds.
+func checkAddedMigration(migration pgmigrate.Migration, parsed *pg.ParseResult, pull pullRequest, history objectHistories) ([]string, error) {
 	header, line := migration.SQL, 1
 	if migration.NonTransactional {
 		_, header, _ = strings.Cut(header, "\n")
@@ -133,19 +136,20 @@ func checkAddedMigration(migration pgmigrate.Migration, base, head *tables.Set, 
 	if !ok || owner == "" {
 		return nil, fmt.Errorf("line %d must be -- owner: <owner ID>", line)
 	}
-	if _, known := head.Owners[owner]; !known {
+	if _, known := pull.head.Owners[owner]; !known {
 		return nil, fmt.Errorf("line %d names unknown owner %q", line, owner)
 	}
 	tags, err := readContracts(migration.SQL)
 	if err != nil {
 		return nil, err
 	}
-	parsed, err := pgquery.Parse(migration.SQL)
-	if err != nil {
-		return nil, fmt.Errorf("parse SQL: %w", err)
+	if parsed == nil {
+		if parsed, err = pgquery.Parse(migration.SQL); err != nil {
+			return nil, fmt.Errorf("parse SQL: %w", err)
+		}
 	}
-	state := &ownership{owner: owner, baseSet: base, headSet: head, history: history}
-	reader := writeReader{ownership: state, ownerJudge: migrationJudge{state}, functions: functions, report: ruleError}
+	state := &ownership{owner: owner, baseSet: pull.base, headSet: pull.head, defined: pull.defined, history: history}
+	reader := writeReader{ownership: state, ownerJudge: migrationJudge{state}, functions: pull.functions, report: ruleError}
 	if err := reader.readParsedSQL(migration.SQL, parsed, migrationFile); err != nil {
 		return nil, err
 	}

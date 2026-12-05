@@ -122,13 +122,16 @@ func TestTheOwnerRulesCoverShippedSQL(t *testing.T) {
 
 type grammarJudge struct{}
 
-func (grammarJudge) check(relation, map[string]tables.Record, bool) error { return nil }
-func (grammarJudge) checkOwner(string, string, relation, string) error    { return nil }
-func (grammarJudge) objectChange(string, pg.ObjectType, relation) error   { return nil }
-func (grammarJudge) liveObject(pg.ObjectType, relation) bool              { return false }
+func (grammarJudge) check(relation) error                               { return nil }
+func (grammarJudge) checkOwner(string, string, relation, string) error  { return nil }
+func (grammarJudge) objectChange(string, pg.ObjectType, relation) error { return nil }
+func (grammarJudge) liveObject(pg.ObjectType, relation) bool            { return false }
 func (grammarJudge) checkChildren(string, string, relation, relation, bool) error {
 	return nil
 }
 
-func (grammarJudge) checkListed(string, pg.ObjectType, relation, bool) error { return nil }
-func (grammarJudge) checkRoutineSequences(sqltree.FunctionName) error        { return nil }
+func (grammarJudge) createRelation(string, pg.ObjectType, relation, bool) (bool, error) {
+	return true, nil
+}
+
+func (grammarJudge) checkRoutineSequences(sqltree.FunctionName) error { return nil }

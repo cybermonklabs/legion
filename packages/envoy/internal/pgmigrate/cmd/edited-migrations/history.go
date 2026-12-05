@@ -24,16 +24,16 @@ type tableObjectName struct {
 }
 
 type objectBinding struct {
-	table      int // Slot zero means there is no readable table binding.
+	table      int // Slot zero means there is no readable table binding, as for a free sequence.
 	live       bool
 	constraint bool
-	free       bool // A sequence with no OWNED BY column, not an ambiguous binding.
 }
 
+// historyTable is a relation that the history holds. publicName is the last name it had in public,
+// which a move out of public keeps: the owner of that name owns the relation's members there too.
 type historyTable struct {
 	name, publicName relation
 	known            bool
-	view             pg.ObjectType // OBJECT_VIEW or OBJECT_MATVIEW for a view, zero for a table.
 }
 
 type tableEdge struct {
@@ -53,7 +53,6 @@ type objectHistory struct {
 	constraints map[constraintName]bool
 	uncertain   map[relation]bool // Schemas with relation names PostgreSQL chose that we cannot read.
 	edges       []tableEdge
-	types       map[relation]bool
 	routines    map[string][]*routineDefinition
 }
 
@@ -113,8 +112,7 @@ func readObjectHistories(base, head, added []pgmigrate.Migration) (objectHistori
 			j++
 		}
 	}
-	// The head history is a copy of its own even where no version differs: the caller changes
-	// each side's routines apart.
+	// Where no version differs, the head history is a copy of the base's.
 	fork()
 	return objectHistories{base: before, head: after}, nil
 }
@@ -128,7 +126,7 @@ func newObjectHistory() *objectHistory {
 
 func (h *objectHistory) clone() *objectHistory {
 	return &objectHistory{maps.Clone(h.names), slices.Clone(h.tables), maps.Clone(h.objects),
-		maps.Clone(h.constraints), maps.Clone(h.uncertain), slices.Clone(h.edges), maps.Clone(h.types), maps.Clone(h.routines)}
+		maps.Clone(h.constraints), maps.Clone(h.uncertain), slices.Clone(h.edges), maps.Clone(h.routines)}
 }
 
 func applyMigration(m pgmigrate.Migration, histories ...*objectHistory) error {
@@ -158,25 +156,6 @@ func applyStatement(raw *pg.RawStmt, sql string, histories ...*objectHistory) {
 	}
 }
 
-// carryAddedFile records in both histories the changes of an accepted or admitted added file that a
-// later added file of the pull request sees: its routine changes, and each drop, rename or move that
-// takes a view's name out of the history, so that the later file can give the name to a relation of
-// another owner. The file's relation creates and its other relation changes stay out of the history.
-func carryAddedFile(m pgmigrate.Migration, histories objectHistories) error {
-	parsed, err := pgquery.Parse(m.SQL)
-	if err != nil {
-		return fmt.Errorf("read routine and view changes in %s: %w", m.Name, err)
-	}
-	for _, stmt := range parsed.Stmts {
-		routine, definition := newRoutine(stmt, m.SQL)
-		for _, history := range [2]*objectHistory{histories.base, histories.head} {
-			history.applyRoutine(stmt.Stmt, routine, definition)
-			history.freeViewName(stmt.Stmt)
-		}
-	}
-	return nil
-}
-
 // apply records stmt's relation changes.
 func (h *objectHistory) apply(stmt *pg.Node) {
 	switch stmt := stmt.Node.(type) {
@@ -195,15 +174,13 @@ func (h *objectHistory) apply(stmt *pg.Node) {
 		h.bind(tableObjectName{indexObject, inSchema(table, name)}, objectBinding{table: h.table(table)}, n.IfNotExists)
 	case *pg.Node_CreateSeqStmt:
 		n := stmt.CreateSeqStmt
-		table := h.table(ownedBy(n.Options))
-		h.bind(tableObjectName{sequenceObject, relationOf(n.Sequence)}, objectBinding{table: table, free: table == 0}, n.IfNotExists)
+		h.bind(tableObjectName{sequenceObject, relationOf(n.Sequence)}, objectBinding{table: h.table(ownedBy(n.Options))}, n.IfNotExists)
 	case *pg.Node_AlterSeqStmt:
 		n := stmt.AlterSeqStmt
 		key := tableObjectName{sequenceObject, relationOf(n.Sequence)}
 		if existing := h.objects[key]; existing.live {
 			if table, set := sequenceOwnership(n.Options); set {
 				existing.table = h.table(table)
-				existing.free = existing.table == 0
 				h.objects[key] = existing
 			}
 		}
@@ -212,32 +189,13 @@ func (h *objectHistory) apply(stmt *pg.Node) {
 	case *pg.Node_CreateForeignTableStmt:
 		h.createTable(stmt.CreateForeignTableStmt.BaseStmt)
 	case *pg.Node_CreateTableAsStmt:
-		n := stmt.CreateTableAsStmt
-		id := h.table(relationOf(n.Into.GetRel()))
-		view := pg.ObjectType_OBJECT_TYPE_UNDEFINED
-		if n.Objtype == pg.ObjectType_OBJECT_MATVIEW {
-			view = n.Objtype
-		}
-		h.tables[id].known, h.tables[id].view = true, view
+		h.tables[h.table(relationOf(stmt.CreateTableAsStmt.Into.GetRel()))].known = true
 	case *pg.Node_SelectStmt:
 		if into := stmt.SelectStmt.IntoClause; into != nil {
 			h.tables[h.table(relationOf(into.Rel))].known = true
 		}
 	case *pg.Node_ViewStmt:
-		id := h.table(relationOf(stmt.ViewStmt.View))
-		h.tables[id].known, h.tables[id].view = true, pg.ObjectType_OBJECT_VIEW
-	case *pg.Node_CreateEnumStmt:
-		h.addType(qualifiedName(stmt.CreateEnumStmt.TypeName))
-	case *pg.Node_CreateRangeStmt:
-		h.addType(qualifiedName(stmt.CreateRangeStmt.TypeName))
-	case *pg.Node_CompositeTypeStmt:
-		h.addType(relationOf(stmt.CompositeTypeStmt.Typevar))
-	case *pg.Node_CreateDomainStmt:
-		h.addType(qualifiedName(stmt.CreateDomainStmt.Domainname))
-	case *pg.Node_DefineStmt:
-		if n := stmt.DefineStmt; n.Kind == pg.ObjectType_OBJECT_TYPE {
-			h.addType(qualifiedName(n.Defnames))
-		}
+		h.tables[h.table(relationOf(stmt.ViewStmt.View))].known = true
 	case *pg.Node_AlterTableStmt:
 		if n := stmt.AlterTableStmt; tableObject(n.Objtype) {
 			h.alterTable(n)
@@ -250,9 +208,6 @@ func (h *objectHistory) apply(stmt *pg.Node) {
 			h.moveObject(tableObjectName{n.RenameType, from}, inSchema(from, n.Newname))
 		case tableObject(n.RenameType):
 			h.moveTable(from, inSchema(from, n.Newname))
-		case typeObject(n.RenameType):
-			name := nameTarget(n.Object)
-			h.moveType(name, inSchema(name, n.Newname))
 		case n.RenameType == pg.ObjectType_OBJECT_TABCONSTRAINT:
 			id := h.names[from]
 			if h.constraints[constraintName{id, n.Subname}] {
@@ -273,11 +228,6 @@ func (h *objectHistory) apply(stmt *pg.Node) {
 			h.moveObject(tableObjectName{n.ObjectType, from}, to)
 		} else if tableObject(n.ObjectType) {
 			h.moveTable(from, to)
-		} else if typeObject(n.ObjectType) {
-			name := nameTarget(n.Object)
-			to := name
-			to.schema = n.Newschema
-			h.moveType(name, to)
 		}
 	case *pg.Node_DropStmt:
 		n := stmt.DropStmt
@@ -287,48 +237,8 @@ func (h *objectHistory) apply(stmt *pg.Node) {
 				h.retire(tableObjectName{n.RemoveType, name})
 			} else if tableObject(n.RemoveType) {
 				h.dropTable(h.names[name])
-			} else if typeObject(n.RemoveType) {
-				delete(h.types, nameTarget(target))
 			}
 		}
-	}
-}
-
-// freeViewName records stmt in the history when it takes the name of a view or materialized view
-// that the history holds out of it: DROP VIEW or DROP MATERIALIZED VIEW, or a rename or SET SCHEMA,
-// which ALTER TABLE can also name. It records no other change.
-func (h *objectHistory) freeViewName(stmt *pg.Node) {
-	switch n := stmt.Node.(type) {
-	case *pg.Node_DropStmt:
-		if viewObject(n.DropStmt.RemoveType) {
-			for _, target := range n.DropStmt.Objects {
-				if id := h.names[objectRelation(target, false)]; h.tables[id].view != 0 {
-					h.dropTable(id)
-				}
-			}
-		}
-	case *pg.Node_RenameStmt:
-		if tableObject(n.RenameStmt.RenameType) && h.liveTable(relationOf(n.RenameStmt.Relation)).view != 0 {
-			h.apply(stmt)
-		}
-	case *pg.Node_AlterObjectSchemaStmt:
-		if tableObject(n.AlterObjectSchemaStmt.ObjectType) && h.liveTable(relationOf(n.AlterObjectSchemaStmt.Relation)).view != 0 {
-			h.apply(stmt)
-		}
-	}
-}
-
-func (h *objectHistory) addType(name relation) {
-	if h.types == nil {
-		h.types = make(map[relation]bool)
-	}
-	h.types[name] = true
-}
-
-func (h *objectHistory) moveType(from, to relation) {
-	if h.types[from] {
-		delete(h.types, from)
-		h.types[to] = true
 	}
 }
 
@@ -351,8 +261,8 @@ func (h *objectHistory) bind(key tableObjectName, binding objectBinding, ifNotEx
 		if ifNotExists {
 			return
 		}
-		if previous.table != binding.table || previous.free != binding.free {
-			binding.table, binding.free = 0, false
+		if previous.table != binding.table {
+			binding.table = 0
 		}
 	}
 	binding.live = true

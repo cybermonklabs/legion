@@ -19,7 +19,7 @@ func TestTheOwnerOfEveryShippedGraphEdgesViewChange(t *testing.T) {
 		t.Fatal(err)
 	}
 	history := newObjectHistory()
-	functions := records.FunctionWrites()
+	pull := pullRequest{base: records, head: records, functions: records.FunctionWrites()}
 	count := 0
 	for _, migration := range migrations {
 		parsed, err := pgquery.Parse(migration.SQL)
@@ -40,10 +40,10 @@ func TestTheOwnerOfEveryShippedGraphEdgesViewChange(t *testing.T) {
 				withRoutines.applyRoutine(earlier.Stmt, routine, definition)
 			}
 			before := objectHistories{withRoutines, withRoutines}
-			if _, err := checkAddedMigration(pgmigrate.Migration{SQL: "-- owner: graph\n" + sql}, records, records, functions, before.clone()); err != nil {
+			if _, err := checkAddedMigration(pgmigrate.Migration{SQL: "-- owner: graph\n" + sql}, nil, pull, before.clone()); err != nil {
 				t.Errorf("%s under graph: %v", migration.Name, err)
 			}
-			if _, err := checkAddedMigration(pgmigrate.Migration{SQL: "-- owner: issues\n" + sql}, records, records, functions, before.clone()); err == nil ||
+			if _, err := checkAddedMigration(pgmigrate.Migration{SQL: "-- owner: issues\n" + sql}, nil, pull, before.clone()); err == nil ||
 				!strings.Contains(err.Error(), `owner "issues" cannot`) || !strings.Contains(err.Error(), `view "graph_edges", owned by "graph"`) {
 				t.Errorf("%s under issues: got %v, want a refusal naming graph_edges and both owners", migration.Name, err)
 			}
