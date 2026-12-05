@@ -241,7 +241,7 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 	ciReconcilerFor := func(t *testing.T) *cireconcile.Reconciler {
 		t.Helper()
 		requests := newCIVerifyWatch()
-		t.Cleanup(func() { endCIVerifyWatch(requests) })
+		t.Cleanup(func() { endCIVerifyWatch(requests.End, time.Time{}) })
 		reconciler, err := ciReconciler(natsClient, database, app, server.URL, "", time.Minute, &registeredInstance{}, counter, requests)
 		if err != nil || reconciler == nil {
 			t.Fatalf("build the CI reconcile: %v, %v", reconciler, err)
