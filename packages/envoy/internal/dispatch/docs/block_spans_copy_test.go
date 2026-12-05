@@ -556,7 +556,14 @@ func TestATickThatRunsOutOfRowsInAPlannedBatchEndsThere(t *testing.T) {
 // A dump of the subject taken while its copy is half done restores into a new database, on which
 // C1 fails on document_block_spans_copy_done and C2 does not run. The copy then runs to its end on
 // the restore, C1 and C2 commit, and every text reads as the source's old table holds it, a block
-// whose only past text was not yet copied at the dump among them.
+// whose only past text was not yet copied at the dump among them. The copy on the source stops
+// once it deletes an owed entry and leaves nothing owed, so that C1 fails on
+// document_block_spans_copy_done and not on document_block_spans_owed_drained. The test holds the
+// sweep at its first document: its hook refuses the owed entry of every other document, so the
+// sweep ends each tick there with its cursor unmoved, and each tick copies the first document
+// again until its entry goes. A batch that misses its deadline leaves that document owed, and
+// without the hold the sweep would copy every other document before nothing was owed, so the dump
+// would hold no text the copy had not copied.
 func TestARestoreFromBeforeTheCopyEndsKeepsEveryText(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -565,6 +572,18 @@ func TestARestoreFromBeforeTheCopyEndsKeepsEveryText(t *testing.T) {
 	refstest.AsMainLeavesThem(t, source.Pool)
 	want := textsOf(t, source, oldTextsQuery)
 	service, _ := copyService(t, source)
+	// held is the document the sweep gave its owed entry first, the one document it may copy.
+	held := ""
+	service.blockTextsCopy.duringOwedEntry = func(_ context.Context, event copyEvent) error {
+		switch {
+		case event.Step != copyStepOwedEntry:
+		case held == "":
+			held = event.Artifact
+		case event.Stage == copyStageLocked && event.Artifact != held:
+			return fmt.Errorf("the test holds the sweep at its first document, %s", held)
+		}
+		return nil
+	}
 	stopped := false
 	service.blockTextsCopy.stopCopy = func(event copyEvent) bool {
 		stopped = stopped || event.Step == copyStepOwedDelete && event.Rows == 1 &&
