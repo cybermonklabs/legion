@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -298,6 +299,39 @@ func TestTheBudgetDefaultComesFromGhconfigAndInvalidValuesRefuseWithoutASession(
 		if _, err := newGhBudget(map[string]string{ghconfig.SessionRESTBudgetVariable: value}, nil); err == nil || !strings.Contains(err.Error(), ghconfig.SessionRESTBudgetVariable) {
 			t.Errorf("invalid sessionless setting %q: %v", value, err)
 		}
+	}
+}
+
+func TestABudgetWithoutAStateLocationRefusesWithOneDiagnosticLine(t *testing.T) {
+	t.Parallel()
+	var stderr bytes.Buffer
+	budget, err := newGhBudget(map[string]string{
+		"DISPATCH_HOST": "omp", "DISPATCH_SESSION_ID": "no-state-location",
+	}, &stderr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	call := ghCallForTest(t, nil)
+	call.budget = budget
+	relay := &ghRelay{owner: &ghRelays{call: call}}
+	for range 2 {
+		response := httptest.NewRecorder()
+		request := httptest.NewRequest(http.MethodGet, "https://api.github.com/repos/acme/widgets", nil)
+		relay.ServeHTTP(response, request)
+		if response.Code != http.StatusServiceUnavailable || response.Header().Get("X-RateLimit-Remaining") != "" ||
+			response.Header().Get("X-RateLimit-Reset") != "" || response.Header().Get("X-RateLimit-Resource") != "" {
+			t.Fatalf("missing state location did not refuse as a storage failure: status=%d headers=%v", response.Code, response.Header())
+		}
+		var answer struct {
+			Message string `json:"message"`
+		}
+		if err := json.Unmarshal(response.Body.Bytes(), &answer); err != nil || answer.Message == "" ||
+			strings.ContainsAny(answer.Message, "\r\n") {
+			t.Errorf("storage refusal has no single-line message: body=%q error=%v", response.Body.String(), err)
+		}
+	}
+	if stderr.Len() == 0 || strings.Count(stderr.String(), "\n") != 1 || strings.Contains(stderr.String(), "\r") {
+		t.Errorf("storage failure did not print exactly one diagnostic line: %q", stderr.String())
 	}
 }
 

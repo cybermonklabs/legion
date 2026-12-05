@@ -81,9 +81,6 @@ func ghBudgetCounts(request *http.Request) bool {
 }
 
 func ghBudgetRefused(err error) bool {
-	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-		return false
-	}
 	var spent *ghBudgetSpent
 	return errors.As(err, &spent) || errors.Is(err, errGhBudgetState)
 }
@@ -167,13 +164,13 @@ func (r *ghBudgetReservation) finish(status int) {
 	})
 }
 
-// Wrap real storage failures, not a request's cancellation or the spent allowance.
+// Classify storage failures; leave cancellations and spent allowances unchanged.
 func (b *ghBudget) withLock(ctx context.Context, work func() error) error {
 	err := ghWithDirLock(ctx, b.dir, b.uid, work)
 	if err == nil || ghBudgetRefused(err) || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 		return err
 	}
-	return errors.Join(errGhBudgetState, err)
+	return errGhBudgetState
 }
 
 func (b *ghBudget) read() (ghBudgetState, bool, error) {

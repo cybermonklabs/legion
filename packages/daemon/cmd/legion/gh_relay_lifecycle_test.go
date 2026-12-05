@@ -448,31 +448,6 @@ func TestCanceledRequestsDoNotConsumeTheBudgetRefusalDiagnostic(t *testing.T) {
 	}
 }
 
-func TestJoinedCancellationIsNotABudgetRefusal(t *testing.T) {
-	t.Parallel()
-	for _, cancellation := range []error{context.Canceled, context.DeadlineExceeded} {
-		t.Run(cancellation.Error(), func(t *testing.T) {
-			t.Parallel()
-			budget, _, stderr := ghBudgetRig(t, 1)
-			err := errors.Join(errGhBudgetState, cancellation)
-			budget.report(err)
-			if ghBudgetRefused(err) || stderr.Len() != 0 {
-				t.Fatalf("joined cancellation consumed a refusal: refused=%t stderr=%q", ghBudgetRefused(err), stderr.String())
-			}
-			request := httptest.NewRequest(http.MethodGet, "https://api.github.com/repos/acme/widgets", nil)
-			if _, err := budget.reserve(request); err != nil {
-				t.Fatal(err)
-			}
-			if _, err := budget.reserve(request); !ghBudgetRefused(err) {
-				t.Fatalf("spent budget was not refused: %v", err)
-			}
-			if strings.Count(stderr.String(), "legion gh: this session's budget") != 1 {
-				t.Errorf("joined cancellation consumed the real refusal diagnostic: %q", stderr.String())
-			}
-		})
-	}
-}
-
 func TestTheCacheLockWaitEndsWithItsRequest(t *testing.T) {
 	t.Parallel()
 	for _, operation := range []string{"touch", "invalidate", "corrupt", "expire"} {

@@ -80,6 +80,35 @@ func (c *ghRelayCache) wait(ctx context.Context, name string) bool {
 	}
 }
 
+func (c *ghRelayCache) publish(name string) *ghCachePublication {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	publication := c.pending[name]
+	if publication == nil {
+		publication = &ghCachePublication{done: make(chan struct{})}
+		c.pending[name] = publication
+	}
+	publication.publishers++
+	return publication
+}
+
+// release also runs on a handler abort. Other cold misses may still publish this key.
+func (s *ghCacheCapture) release() {
+	if s == nil || s.publication == nil {
+		return
+	}
+	c := s.read.cache
+	c.mu.Lock()
+	publication := s.publication
+	s.publication = nil
+	publication.publishers--
+	if publication.publishers == 0 {
+		delete(c.pending, s.read.name)
+		close(publication.done)
+	}
+	c.mu.Unlock()
+}
+
 func newGhRelayCache() *ghRelayCache {
 	base, err := os.UserCacheDir()
 	dir := ""
@@ -87,7 +116,8 @@ func newGhRelayCache() *ghRelayCache {
 		dir = filepath.Join(base, "legion-gh")
 	}
 	return &ghRelayCache{dir: dir, uid: os.Getuid(), now: time.Now,
-		answerBound: ghCacheAnswerBound, totalBound: ghCacheTotalBound, finalizeContext: context.WithTimeout}
+		answerBound: ghCacheAnswerBound, totalBound: ghCacheTotalBound, finalizeContext: context.WithTimeout,
+		pending: make(map[string]*ghCachePublication)}
 }
 
 type ghCacheAnswer struct {
@@ -275,6 +305,7 @@ func (r *ghCacheRead) load() *ghCacheEntry {
 		return nil
 	}
 	size := info.Size()
+	// The constant clamp lets CodeQL prove the allocation bound; settings only lower it.
 	if size < ghCacheHeaderSize+ghCacheTagSize+4 ||
 		size-ghCacheHeaderSize-ghCacheTagSize > min(c.answerBound, int64(ghCacheAnswerBound)) {
 		return bad(errGhCachePrivate)
@@ -299,7 +330,7 @@ func (r *ghCacheRead) load() *ghCacheEntry {
 		return bad(errGhCachePrivate)
 	}
 	bodySize := len(plain) - 4 - int(metadataSize)
-	if bodySize < 0 || int64(len(plain)) > c.answerBound {
+	if bodySize < 0 {
 		return bad(errGhCachePrivate)
 	}
 	var answer ghCacheAnswer
@@ -332,6 +363,7 @@ func (r *ghCacheRead) response(response *http.Response) (*http.Response, *ghCach
 		r.entry = nil
 	}
 	answer := ghCacheAnswer{Status: response.StatusCode, Header: response.Header, Trailer: response.Trailer}
+	// Keep the constant clamp so CodeQL can prove the capture's allocation bound.
 	answerBound := min(r.cache.answerBound, int64(ghCacheAnswerBound))
 	if !ghCacheStorable(answer) || answerBound < 4 || response.ContentLength > answerBound {
 		return response, nil
@@ -354,21 +386,10 @@ func (r *ghCacheRead) response(response *http.Response) (*http.Response, *ghCach
 	}
 	overhead := ghCacheHeaderSize + len(metadata) + 4 + ghCacheTagSize
 	capture := &ghCacheCapture{read: r, answer: answer, metadata: metadata,
-		bodyLimit: bodyBound, limit: int(answerBound) + ghCacheHeaderSize + ghCacheTagSize,
-		data: make([]byte, ghCacheHeaderSize, int(capacity)+overhead)}
+		limit: int(answerBound) + ghCacheHeaderSize + ghCacheTagSize,
+		data:  make([]byte, ghCacheHeaderSize, int(capacity)+overhead)}
 	// Register before the handler exposes any response bytes to the next request.
-	r.cache.mu.Lock()
-	if r.cache.pending == nil {
-		r.cache.pending = make(map[string]*ghCachePublication)
-	}
-	publication := r.cache.pending[r.name]
-	if publication == nil {
-		publication = &ghCachePublication{done: make(chan struct{})}
-		r.cache.pending[r.name] = publication
-	}
-	publication.publishers++
-	capture.publication = publication
-	r.cache.mu.Unlock()
+	capture.publication = r.cache.publish(r.name)
 	return response, capture
 }
 
@@ -380,32 +401,13 @@ type ghCacheCapture struct {
 	read           *ghCacheRead
 	answer         ghCacheAnswer
 	metadata, data []byte
-	bodyLimit      int
 	limit          int
 	publication    *ghCachePublication
 }
 
-// release also runs on a handler abort. Other cold misses may still publish this key.
-func (s *ghCacheCapture) release() {
-	if s == nil || s.publication == nil {
-		return
-	}
-	c := s.read.cache
-	c.mu.Lock()
-	publication := s.publication
-	s.publication = nil
-	publication.publishers--
-	if publication.publishers == 0 {
-		delete(c.pending, s.read.name)
-		close(publication.done)
-	}
-	c.mu.Unlock()
-}
-
 func (s *ghCacheCapture) Write(data []byte) (int, error) {
 	if s.data != nil {
-		bodySize := len(s.data) - ghCacheHeaderSize
-		if len(data) > s.bodyLimit-bodySize || !s.grow(len(data)+len(s.metadata)+4+ghCacheTagSize) {
+		if !s.grow(len(data) + len(s.metadata) + 4 + ghCacheTagSize) {
 			s.data = nil
 		} else {
 			s.data = append(s.data, data...)
@@ -459,9 +461,7 @@ func (s *ghCacheCapture) store() {
 			return
 		}
 	}
-	bodySize := len(s.data) - ghCacheHeaderSize
-	bodyBound := s.limit - ghCacheHeaderSize - ghCacheTagSize - len(s.metadata) - 4
-	if bodySize > bodyBound || !s.grow(len(s.metadata)+4+ghCacheTagSize) {
+	if !s.grow(len(s.metadata) + 4 + ghCacheTagSize) {
 		s.data = nil
 		return
 	}
@@ -478,9 +478,14 @@ func (s *ghCacheCapture) store() {
 	s.read.failed(s.read.cache.store(ctx, s.read.name, s.data))
 }
 
+func (c *ghRelayCache) remove(ctx context.Context, name string, old os.FileInfo) error {
+	// Like a trimmer's removal, this leaves .size conservatively high until a scan.
+	return c.withOwnedEntry(ctx, name, old, os.Remove)
+}
+
 // A reader must not remove or touch the new inode another writer put under the same key.
 // Missing files, including a trimmer's deletion, are ordinary misses rather than cache errors.
-func (c *ghRelayCache) remove(ctx context.Context, name string, old os.FileInfo) error {
+func (c *ghRelayCache) withOwnedEntry(ctx context.Context, name string, old os.FileInfo, work func(string) error) error {
 	return ghWithDirLock(ctx, c.dir, c.uid, func() error {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -496,37 +501,18 @@ func (c *ghRelayCache) remove(ctx context.Context, name string, old os.FileInfo)
 		if !info.Mode().IsRegular() || !ghPrivate(info, c.uid) {
 			return nil
 		}
-		err = os.Remove(path)
+		err = work(path)
 		if os.IsNotExist(err) {
 			return nil
 		}
-		// Like a trimmer's removal, this leaves .size conservatively high until a scan.
 		return err
 	})
 }
 
 func (c *ghRelayCache) touch(ctx context.Context, name string, old os.FileInfo) error {
-	return ghWithDirLock(ctx, c.dir, c.uid, func() error {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		path := filepath.Join(c.dir, name)
-		info, err := os.Lstat(path)
-		if os.IsNotExist(err) || (err == nil && !os.SameFile(old, info)) {
-			return nil
-		}
-		if err != nil {
-			return err
-		}
-		if !info.Mode().IsRegular() || !ghPrivate(info, c.uid) {
-			return nil
-		}
+	return c.withOwnedEntry(ctx, name, old, func(path string) error {
 		now := c.now()
-		err = os.Chtimes(path, now, now)
-		if os.IsNotExist(err) {
-			return nil
-		}
-		return err
+		return os.Chtimes(path, now, now)
 	})
 }
 
