@@ -76,12 +76,6 @@ func newGhBudget(env map[string]string, stderr io.Writer) (*ghBudget, error) {
 	return &ghBudget{dir: dir, session: session, uid: os.Getuid(), limit: limit, now: time.Now, stderr: stderr}, nil
 }
 
-func (c *ghCallRecord) configureBudget(stderr io.Writer) error {
-	var err error
-	c.budget, err = newGhBudget(c.env, stderr)
-	return err
-}
-
 func ghBudgetCounts(request *http.Request) bool {
 	return strings.EqualFold(request.URL.Hostname(), "api.github.com") && request.URL.Path != "/graphql" &&
 		(request.Method != http.MethodGet || request.URL.Path != "/rate_limit")

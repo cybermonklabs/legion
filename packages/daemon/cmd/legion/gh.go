@@ -151,12 +151,9 @@ const ghUsage = "usage: legion gh [gh args…]  (the gh first on a Legion pane's
 // TLS handshakes belong to the request relay (ghRelays), which records its own timeouts.
 // The guard still reports the stalls of a gh it runs without a relay (guardTLSTimeout).
 func runGh(ctx context.Context, args []string, stdout, stderr io.Writer) (status int) {
-	if err := ghRelayPlatformStart(); err != nil {
-		ghroute.PrintRefusal(stderr, err)
-		return 2
-	}
 	started := time.Now()
-	env := environmentOf(ghRoutedEnviron(os.Environ()))
+	environ := ghRoutedEnviron(os.Environ())
+	env := environmentOf(environ)
 	steps := openGhSteps(env[ghStepFileVar], started)
 	defer steps.close()
 	// The step file is this call's alone. A `legion gh` this call starts inherits this process's
@@ -167,10 +164,13 @@ func runGh(ctx context.Context, args []string, stdout, stderr io.Writer) (status
 	// real gh itself (ghGuardRead), with ghChildEnviron's environment, which drops the name. No
 	// caller of runGh reads the environment after it: runGh runs once, as this process's command.
 	_ = os.Unsetenv(ghStepFileVar)
+	environ = slices.DeleteFunc(environ, func(pair string) bool {
+		return strings.HasPrefix(pair, ghStepFileVar+"=")
+	})
 	steps.write(ghStepConfig)
-	call := newGhCallRecord(env)
+	call, err := newGhCall(ctx, env, stderr)
 	defer func() { call.end(status) }()
-	if err := call.configureBudget(stderr); err != nil {
+	if err != nil {
 		ghroute.PrintRefusal(stderr, err)
 		return 2
 	}
@@ -211,7 +211,7 @@ func runGh(ctx context.Context, args []string, stdout, stderr io.Writer) (status
 		// guard that runs its reads with the real gh (ghGuardRead of env). Like the guard's own
 		// reads, it is not logged as a wrapped call.
 		call.kind = ghKindCheckRead
-		return answerVisibilityRead(beforeGh, env, read, stdout, stderr)
+		return answerVisibilityRead(beforeGh, environ, read, stdout, stderr)
 	}
 	if real := env[leakguard.RunByRealGhVar]; real != "" {
 		ghroute.PrintRefusal(stderr, ghroute.ReentryRefusal(real))
@@ -222,7 +222,7 @@ func runGh(ctx context.Context, args []string, stdout, stderr io.Writer) (status
 		ghroute.PrintRefusal(stderr, err)
 		return 2
 	}
-	helpEnv := ghChildEnviron(os.Environ(), map[string]string{"GH_CONFIG_DIR": env["GH_CONFIG_DIR"]})
+	helpEnv := ghChildEnviron(environ, map[string]string{"GH_CONFIG_DIR": env["GH_CONFIG_DIR"]})
 	rateLimitRead := ghRateLimitRead(args)
 	visibilityRead, isVisibilityRead := ghVisibilityRead(args, env)
 	// The repository the git gh runs works in is the current directory's, whatever the call: a
@@ -265,7 +265,7 @@ func runGh(ctx context.Context, args []string, stdout, stderr io.Writer) (status
 		// it routes by the repository and the configuration gh's git reads (ghChildEnviron), and
 		// under beforeGh, so a signal stops it with its process group.
 		remotes := func() ([]ghroute.Remote, error) {
-			return ghroute.ReadGitRemotes(beforeGh, ghChildEnviron(os.Environ(), nil))
+			return ghroute.ReadGitRemotes(beforeGh, ghChildEnviron(environ, nil))
 		}
 		steps.write(ghStepHelp)
 		target, err = ghroute.TargetOf(args, env, newGhHelpKeep(beforeGh, gh, ghRoleStateBase, env, helpEnv).read, remotes,
@@ -289,8 +289,7 @@ func runGh(ctx context.Context, args []string, stdout, stderr io.Writer) (status
 		call.repository = target.Owner + "/" + target.Repo
 	}
 	call.owner = ghCallOwner(env, ghCallDir(env, target), target.Owner)
-	relays := newGhRelays(ctx, stderr)
-	relays.countWith(call)
+	relays := call.relays
 	defer relays.close()
 	// The guard, between the directory this command resolved and the gh it is about to run. The
 	// whole argv is what it reads, rather than the options a parser calls text: the shared check's
@@ -354,9 +353,9 @@ func runGh(ctx context.Context, args []string, stdout, stderr io.Writer) (status
 	case ghReadCall, ghGuardedCall:
 		// The guard tells its three steps as it starts each; a call whose caller asked for none
 		// has a nil steps, whose write writes nothing.
-		guardEnv := call.openGuardFile()
+		guardEnv := call.openGuardFile(environ)
 		if guardEnv == nil {
-			guardEnv = os.Environ()
+			guardEnv = environ
 		}
 		guard := leakguard.New(leakguard.Options{
 			OnVisibility: call.guardAnswered,
@@ -365,8 +364,8 @@ func runGh(ctx context.Context, args []string, stdout, stderr io.Writer) (status
 			OnTLSTimeout: guardTLS.told,
 			Curl:         leakguardCurl,
 			RoleState:    ghRoleStateBase,
-			GhRead:       ghGuardRead(env, relays, call),
-			Env:          ghRoutedEnviron(guardEnv),
+			GhRead:       ghGuardRead(env, relays, nil),
+			Env:          guardEnv,
 		})
 		// The guard bounds its wait for a near rate-limit reset by its context's deadline
 		// (leakguard's Guard.waitFits), and beforeGh has none: a caller's own bound ends this
@@ -408,7 +407,7 @@ func runGh(ctx context.Context, args []string, stdout, stderr io.Writer) (status
 	// repository and the owner of that directory as that guard's read names them (guardReads).
 	var childEnv []string
 	if mode == ghVisibilityCall {
-		readChild, err := ghVisibilityReadChild(os.Environ(), wrapper, visibilityRead, relays)
+		readChild, err := ghVisibilityReadChild(environ, wrapper, visibilityRead, relays)
 		if err != nil {
 			ghroute.PrintRefusal(stderr, err)
 			return 2
@@ -444,7 +443,7 @@ func runGh(ctx context.Context, args []string, stdout, stderr io.Writer) (status
 		if mode == ghRateLimitCall || read == leakguard.GhReadCheckedOnly {
 			set["GH_PAGER"] = "cat"
 		}
-		if childEnv, err = withGitHubUseHTTPPath(ghChildEnviron(os.Environ(), set)); err != nil {
+		if childEnv, err = withGitHubUseHTTPPath(ghChildEnviron(environ, set)); err != nil {
 			ghroute.PrintRefusal(stderr, err)
 			return 2
 		}
@@ -473,9 +472,6 @@ func runGh(ctx context.Context, args []string, stdout, stderr io.Writer) (status
 	relays.close()
 	if status != 0 {
 		relays.reportFailures()
-	}
-	if signal, ok := signalled(ctx); ok {
-		return signal
 	}
 	return status
 }

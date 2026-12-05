@@ -90,11 +90,6 @@ func leakCheckCommand(use string, words int, usage, short string, do func(ctx co
 // routes that read (ghGuardRead), and starts no `legion gh` for it; elsewhere it runs `gh` from
 // PATH.
 func runLeakCheckPrePush(ctx context.Context, args []string, stderr io.Writer) (status int) {
-	if err := ghRelayPlatformStart(); err != nil {
-		return leakCheckReport(ctx, stderr, "", &leakguard.SetupFailure{
-			What: "the push", Why: "the gh relay's platform trust could not be set", Err: err,
-		})
-	}
 	remote, url := args[0], args[1]
 	what := leakguard.PushName(remote)
 	updates, err := leakguard.ParseUpdates(leakCheckStdin)
@@ -108,7 +103,7 @@ func runLeakCheckPrePush(ctx context.Context, args []string, stderr io.Writer) (
 	var guardTLS guardTLSTimeout
 	environ := ghRoutedEnviron(os.Environ())
 	env := environmentOf(environ)
-	call := newGhCallRecord(env)
+	call, err := newGhCall(ctx, env, stderr)
 	call.kind, call.command = ghKindPrePush, "leak-check pre-push"
 	call.repository = leakguard.RepoFromURL(url)
 	if ghroute.CallerToken(env) == "" {
@@ -122,16 +117,13 @@ func runLeakCheckPrePush(ctx context.Context, args []string, stderr io.Writer) (
 		call.owner = ghCallOwner(env, dir, owner)
 	}
 	defer func() { call.end(status) }()
-	if err := call.configureBudget(stderr); err != nil {
+	if err != nil {
 		fmt.Fprintln(stderr, "legion leak-check: "+err.Error())
 		return 2
 	}
-	relays := newGhRelays(ctx, stderr)
-	relays.countWith(call)
-	defer relays.close()
 	guard := leakguard.New(leakguard.Options{
 		Curl: leakguardCurl, BeforeCurl: call.curlRead(ghKindPrePush),
-		RoleState: ghRoleStateBase, GhRead: ghGuardRead(env, relays, call), Env: environ,
+		RoleState: ghRoleStateBase, GhRead: ghGuardRead(env, call.relays, call.guardRepository), Env: environ,
 		OnVisibility: call.guardAnswered, OnTLSTimeout: guardTLS.told, Stderr: stderr,
 	})
 	if guard.StaysLocal(ctx, dir, url) {

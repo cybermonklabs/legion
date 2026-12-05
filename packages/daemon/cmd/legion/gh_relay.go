@@ -29,7 +29,7 @@ import (
 
 const ghRoutedDirVar = "LEGION_GH_ROUTED_DIR"
 
-var ghRelayRoots = sync.OnceValues(ghRelaySystemRoots)
+var ghRelayRoots = sync.OnceValue(ghRelaySystemRoots)
 
 // ghRoutedEnviron recovers the bundle directory for legion readers in gh's process tree.
 // Only gh reads the relay configuration; legion still validates and reads the routed files.
@@ -47,23 +47,13 @@ type ghRelays struct {
 	ctx    context.Context
 	stderr io.Writer
 	cache  *ghRelayCache
-	budget *ghBudget
+	call   *ghCallRecord
 
 	mu       sync.Mutex
 	dir      string
 	children []*ghRelay
 	closed   bool
 	failures []string
-
-	// observe runs once per upstream round trip, before its response body is streamed. The
-	// request and response belong to that round trip and must not be retained or changed.
-	// A nil response means no answer, not an HTTP failure status. Calls may be concurrent.
-	// Install it before making the first child.
-	observe func(ghCallKind, *http.Request, *http.Response, error)
-	// Local events never call observe: a refusal sent no request and a cache error is not an
-	// upstream outcome. Install these with observe before making the first child.
-	refuse     func(ghCallKind, *http.Request)
-	cacheError func()
 }
 
 type ghRelay struct {
@@ -79,8 +69,8 @@ type ghRelay struct {
 	conns     sync.WaitGroup
 }
 
-func newGhRelays(ctx context.Context, stderr io.Writer) *ghRelays {
-	return &ghRelays{ctx: ctx, stderr: stderr, cache: newGhRelayCache()}
+func newGhRelays(ctx context.Context, stderr io.Writer, call *ghCallRecord) *ghRelays {
+	return &ghRelays{ctx: ctx, stderr: stderr, call: call}
 }
 
 // child takes ghChildEnviron's result BEFORE GH_CONFIG_DIR is replaced. In particular, the
@@ -100,26 +90,25 @@ func (r *ghRelays) child(environ []string, kind ghCallKind) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
+	if r.cache == nil {
+		r.cache = newGhRelayCache()
+	}
 	if r.dir == "" {
 		if r.dir, err = ghRelayDirectory(); err != nil {
-			transport.CloseIdleConnections()
 			return nil, err
 		}
 	}
 	dir := filepath.Join(r.dir, fmt.Sprintf("c%d", len(r.children)))
 	if err := os.Mkdir(dir, 0o700); err != nil {
-		transport.CloseIdleConnections()
 		return nil, err
 	}
 	socket := filepath.Join(dir, "s")
 	if err := ghRelayConfig(dir, envValue(environ, "GH_CONFIG_DIR"), socket); err != nil {
-		transport.CloseIdleConnections()
 		_ = os.RemoveAll(dir)
 		return nil, err
 	}
 	listener, err := net.Listen("unix", socket)
 	if err != nil {
-		transport.CloseIdleConnections()
 		_ = os.RemoveAll(dir)
 		return nil, err
 	}
@@ -155,15 +144,7 @@ func (r *ghRelay) environment() []string {
 }
 
 func ghRelayDirectory() (string, error) {
-	dir, err := os.MkdirTemp("", "legion-gh-")
-	if err != nil {
-		return "", err
-	}
-	// Leave room for the child's directory and socket, on both Linux and macOS.
-	if len(filepath.Join(dir, "c9999999999", "s")) <= 100 {
-		return dir, nil
-	}
-	_ = os.RemoveAll(dir)
+	// Role-init mounts /tmp separately for each role. TMPDIR is shared by all pod roles.
 	return os.MkdirTemp("/tmp", "legion-gh-")
 }
 
@@ -211,10 +192,7 @@ func ghRelayTransport(environ []string) (*http.Transport, error) {
 		HTTPProxy: first("HTTP_PROXY", "http_proxy"), HTTPSProxy: first("HTTPS_PROXY", "https_proxy"),
 		NoProxy: first("NO_PROXY", "no_proxy"), CGI: env["REQUEST_METHOD"] != "",
 	}).ProxyFunc()
-	roots, err := ghRelayRoots()
-	if err != nil {
-		return nil, err
-	}
+	roots := ghRelayRoots()
 	if path := env["SSL_CERT_FILE"]; path != "" {
 		pem, err := os.ReadFile(path)
 		if err != nil {
@@ -245,24 +223,20 @@ func (r *ghRelay) ServeHTTP(w http.ResponseWriter, request *http.Request) {
 	upstream.URL.User, upstream.URL.Fragment, upstream.URL.RawFragment = nil, "", ""
 	upstream.Close = false
 	ghRelayStripHopHeaders(upstream.Header)
-	reservation, err := r.owner.budget.reserve(upstream)
+	reservation, err := r.owner.call.budget.reserve(upstream)
 	if err != nil {
-		if r.owner.refuse != nil {
-			r.owner.refuse(r.kind, upstream)
-		}
+		r.owner.call.refuse(upstream)
 		ghBudgetResponse(w, err)
 		return
 	}
-	cache := r.owner.cache.request(upstream, r.owner.cacheError)
+	cache := r.owner.cache.request(upstream, r.owner.call.cacheError)
 	response, err := r.transport.RoundTrip(upstream)
 	status := 0
 	if response != nil {
 		status = response.StatusCode
 	}
 	reservation.finish(status)
-	if r.owner.observe != nil {
-		r.owner.observe(r.kind, upstream, response, err)
-	}
+	r.owner.call.observe(r.kind, upstream, response, err)
 	if err != nil {
 		r.failed(upstream, err)
 		// Returning normally would make net/http send an empty 200. gh must see EOF so the

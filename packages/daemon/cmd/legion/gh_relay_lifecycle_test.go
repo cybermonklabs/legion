@@ -279,7 +279,7 @@ func TestCurlRequestHookStopsAtItsDeadlineWhileTheBudgetLockIsHeld(t *testing.T)
 		t.Run(strconv.FormatBool(expired), func(t *testing.T) {
 			t.Parallel()
 			budget, _, _ := ghBudgetRig(t, 1)
-			call := newGhCallRecord(nil)
+			call := ghCallForTest(t, nil)
 			call.budget = budget
 			bounded, stopBound := context.WithTimeout(testwait.Context(t), time.Hour)
 			defer stopBound()
@@ -415,14 +415,13 @@ func TestRelayShutdownWaitsForCompletedCacheFinalization(t *testing.T) {
 				_, _ = io.WriteString(w, body)
 			})
 			relays, config := ghRelayPeer(t, roots)
-			call := newGhCallRecord(nil)
-			relays.countWith(call)
+			call := relays.call
 			requestContext := make(chan context.Context, 1)
-			relays.observe = func(kind ghCallKind, request *http.Request, response *http.Response, err error) {
-				call.observe(kind, request, response, err)
-				requestContext <- request.Context()
-			}
 			child := relays.children[0]
+			child.server.Handler = http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
+				requestContext <- request.Context()
+				child.ServeHTTP(w, request)
+			})
 			child.transport.DialContext = func(ctx context.Context, network, _ string) (net.Conn, error) {
 				return (&net.Dialer{}).DialContext(ctx, network, upstream.Listener.Addr().String())
 			}
@@ -555,7 +554,7 @@ func TestTheBudgetAndCacheLocksPermitRelayShutdown(t *testing.T) {
 			var lockDir string
 			if kind != "cache invalidation" {
 				budget, _, _ := ghBudgetRig(t, 1)
-				relays.budget, relays.cache, lockDir = budget, nil, budget.dir
+				relays.call.budget, relays.cache, lockDir = budget, nil, budget.dir
 			} else {
 				cache := ghCacheBoundary(t)
 				path := ghCacheBoundaryStore(t, cache, "/pending", ghRelayBody)
@@ -609,7 +608,7 @@ func TestTheBudgetAndCacheLocksPermitRelayShutdown(t *testing.T) {
 			}
 			if kind == "budget refund" {
 				held.release()
-				if state := ghBudgetStored(t, relays.budget); state.Count != 1 {
+				if state := ghBudgetStored(t, relays.call.budget); state.Count != 1 {
 					t.Errorf("an interrupted refund did not retain its charge: %+v", state)
 				}
 			}

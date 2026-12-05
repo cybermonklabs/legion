@@ -49,7 +49,7 @@ func TestGhCurlCountsUseTheObservedStatusRatherThanExitOrError(t *testing.T) {
 				{name: "credential", kind: ghKindCredential, request: ghKindCredential},
 			} {
 				t.Run(owner.name, func(t *testing.T) {
-					record := newGhCallRecord(nil)
+					record := ghCallForTest(t, nil)
 					record.kind = owner.kind
 					if owner.parent {
 						record.guardAnswered(leakguard.VisibilityFromGitHub)
@@ -164,7 +164,7 @@ func TestACurlVisibilityReadHandsItsActualCountsToTheEnclosingGuard(t *testing.T
 			if lines := run.lines(t); len(lines) != 0 {
 				t.Errorf("handed-over curl counts were also logged: %v", lines)
 			}
-			var counts ghGuardCounts
+			var counts ghRequests
 			if err := json.Unmarshal([]byte(readRecord(t, path)), &counts); err != nil {
 				t.Fatal(err)
 			}

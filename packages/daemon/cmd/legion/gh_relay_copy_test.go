@@ -94,7 +94,6 @@ func TestTheRelayHandlesResponseCopyFailures(t *testing.T) {
 			}
 			cache := ghCacheBoundary(t)
 			relays.cache = cache
-			relays.cacheError = func() { t.Error("unexpected cache error") }
 			request := ghCacheBoundaryRequest(t, "/copy-body").WithContext(testwait.Context(t))
 			sink := &ghRelayCopySink{header: make(http.Header), short: row.short,
 				writeErr: row.writeErr, flushErrAt: row.flushErrAt}
@@ -124,13 +123,16 @@ func TestTheRelayHandlesResponseCopyFailures(t *testing.T) {
 			if row.flushErrAt == 1 && sink.body.Len() != 0 {
 				t.Error("initial flush failure did not stop the body copy")
 			}
-			cached := cache.request(request, relays.cacheError)
+			cached := cache.request(request, relays.call.cacheError)
 			if (cached.entry != nil) == row.abort {
 				t.Fatalf("stored answer=%t after aborted copy=%t", cached.entry != nil, row.abort)
 			}
 			if cached.entry != nil && (string(cached.entry.body) != body ||
 				(row.unknown && cached.entry.answer.Trailer.Get("X-Fixture-Trailer") != "complete")) {
 				t.Error("stored answer changed the body or EOF trailer")
+			}
+			if errors := relays.call.gh.CacheErrors; errors != 0 {
+				t.Errorf("unexpected cache errors: %d", errors)
 			}
 		})
 	}

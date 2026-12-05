@@ -8,7 +8,7 @@ import (
 )
 
 // Linux's roots are loaded from explicit system paths, so no process setting needs changing.
-func ghRelayPlatformStart() error { return nil }
+func ghRelayPlatformStart() {}
 
 // These are crypto/x509's Linux system locations, read explicitly rather than through
 // SystemCertPool, whose SSL_CERT_FILE and SSL_CERT_DIR belong to legion's caller, not gh.
@@ -21,7 +21,7 @@ var ghRelaySystemFilesLinux = []string{
 	"/etc/ssl/cert.pem",
 }
 
-func ghRelaySystemRoots() (*x509.CertPool, error) {
+func ghRelaySystemRoots() *x509.CertPool {
 	roots := x509.NewCertPool()
 	var bundle string
 	for _, path := range ghRelaySystemFilesLinux {
@@ -52,5 +52,5 @@ func ghRelaySystemRoots() (*x509.CertPool, error) {
 			}
 		}
 	}
-	return roots, nil
+	return roots
 }

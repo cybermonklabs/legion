@@ -307,7 +307,10 @@ The leak guard's own visibility reads and `gh api rate_limit` read no help at al
 In `legion gh` and `legion leak-check`, the leak guard runs those two reads with the real gh itself, with the gh directory `legion gh` routes the read's repository to and the environment `legion gh` would hand gh for it, so a guarded call starts one `legion gh`, not two, and so does the shared check's own visibility read, which `legion gh` answers with the guard's read; where the first `gh` on `PATH` is not the Legion wrapper, and outside these two commands, the guard runs `gh` from `PATH`, and `legion gh` still answers those two reads when such a guard sends them to it.
 `legion gh` adds `--interval 60` to a `gh run watch` that gives no interval or a last one under 60 seconds, so a watch polls GitHub at most once a minute; it passes every other argument as given, and prints one line on standard error saying so.
 
-For each routed child environment, `legion gh` starts an HTTP relay on a Unix socket in a private directory (mode 0700).
+For each routed child environment, `legion gh` starts an HTTP relay on a Unix socket under literal `/tmp`, never `$TMPDIR`.
+Role-init mounts a private `/tmp` for each pod role, so other roles cannot replace its socket, configuration or credential link.
+Mode 0700 alone would not isolate these files because every pod role runs as the same user.
+In a shared-box tmux deployment, `/tmp` has no per-role mount boundary.
 The child's `GH_CONFIG_DIR` names a temporary configuration with `http_unix_socket`; its `hosts.yml` links to the routed credential file, so no second file holds the token.
 `LEGION_GH_ROUTED_DIR` tells Legion's own child commands which bundle directory to read.
 The relay uses the proxy and trust store allowed in that child's environment and sends requests upstream over TLS.

@@ -17,7 +17,6 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/ghroute"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 )
@@ -86,6 +85,7 @@ type ghCallRecord struct {
 	start  time.Time
 	kind   ghCallKind
 	budget *ghBudget
+	relays *ghRelays
 
 	command, owner, repository, appSlug string
 	// guard is how much of the leak guard ran, and guardSource where its visibility answer came
@@ -150,9 +150,6 @@ type ghRequests struct {
 	RESTPaths   map[string]ghRouteCounts `json:"rest_paths,omitempty"`
 }
 
-// Older readers ignore the added fields; older writers' rest/graphql still decode here.
-type ghGuardCounts = ghRequests
-
 type ghRouteCounts struct {
 	Charged     int `json:"charged,omitempty"`
 	Revalidated int `json:"revalidated,omitempty"`
@@ -193,6 +190,21 @@ func (r *ghRequests) addRoute(key string, counts ghRouteCounts) {
 	r.RESTPaths[key] = r.RESTPaths[key].plus(counts)
 }
 
+func (r ghRequests) plus(other ghRequests) ghRequests {
+	sum := ghRequests{
+		REST: r.REST + other.REST, GraphQL: r.GraphQL + other.GraphQL, OtherHosts: r.OtherHosts + other.OtherHosts,
+		Charged: r.Charged + other.Charged, Revalidated: r.Revalidated + other.Revalidated,
+		Refused: r.Refused + other.Refused, CacheErrors: r.CacheErrors + other.CacheErrors,
+	}
+	for key, counts := range r.RESTPaths {
+		sum.addRoute(key, counts)
+	}
+	for key, counts := range other.RESTPaths {
+		sum.addRoute(key, counts)
+	}
+	return sum
+}
+
 // minus is what r counted beyond sent, which earlier successful writes carried.
 func (r ghRequests) minus(sent ghRequests) ghRequests {
 	d := ghRequests{
@@ -230,19 +242,20 @@ func ghRESTKey(path string) string {
 	return key
 }
 
-func newGhCallRecord(env map[string]string) *ghCallRecord {
-	c := &ghCallRecord{env: env, start: time.Now(), guard: ghGuardNone}
+// newGhCall sets platform trust before any child or TLS work. Relays open sockets only on demand.
+// Even on a budget error, the record is returned so the caller can keep its reporting order.
+func newGhCall(ctx context.Context, env map[string]string, stderr io.Writer) (*ghCallRecord, error) {
+	ghRelayPlatformStart()
+	call := &ghCallRecord{env: env, start: time.Now(), guard: ghGuardNone}
 	if name := env["GIT_AUTHOR_NAME"]; strings.HasSuffix(name, "[bot]") && ghroute.CallerToken(env) == "" {
-		c.appSlug = strings.TrimSuffix(name, "[bot]")
+		call.appSlug = strings.TrimSuffix(name, "[bot]")
 	}
-	return c
-}
-
-// countWith installs attribution before the first relay child. Cache and budget code call
-// cacheError/refuse only for local events; observe is only for an actual upstream round trip.
-func (r *ghRelays) countWith(c *ghCallRecord) {
-	r.observe, r.refuse, r.cacheError = c.observe, c.refuse, c.cacheError
-	r.budget = c.budget
+	var err error
+	call.budget, err = newGhBudget(env, stderr)
+	if err == nil {
+		call.relays = newGhRelays(ctx, stderr, call)
+	}
+	return call, err
 }
 
 func (c *ghCallRecord) observe(kind ghCallKind, request *http.Request, response *http.Response, err error) {
@@ -252,11 +265,7 @@ func (c *ghCallRecord) observe(kind ghCallKind, request *http.Request, response 
 	case !strings.EqualFold(request.URL.Hostname(), "api.github.com"):
 		c.gh.OtherHosts++
 	case request.URL.Path == "/graphql":
-		if kind == ghKindGuardRead && c.kind != ghKindGuardRead {
-			c.guardGraphQL++
-		} else {
-			c.gh.GraphQL++
-		}
+		c.countRequest(kind, true)
 	default:
 		status := 0
 		if err == nil && response != nil {
@@ -269,11 +278,7 @@ func (c *ghCallRecord) observe(kind ghCallKind, request *http.Request, response 
 // observeREST counts one attempted REST request and the HTTP status actually received, if any.
 // c.mu is held. A body interrupted after its headers still received that status.
 func (c *ghCallRecord) observeREST(kind ghCallKind, method, path string, status int) {
-	if kind == ghKindGuardRead && c.kind != ghKindGuardRead {
-		c.guardREST++
-	} else {
-		c.gh.REST++
-	}
+	c.countRequest(kind, false)
 	var outcome ghRouteCounts
 	if status == http.StatusNotModified {
 		c.gh.Revalidated++
@@ -285,16 +290,28 @@ func (c *ghCallRecord) observeREST(kind ghCallKind, method, path string, status 
 	c.gh.addRoute(ghRESTKey(path), outcome)
 }
 
+// countRequest assigns visibility attempts to the guard unless this record is the read itself.
+// A pre-push's later parent reads belong to its own requests, after visibility has answered.
+// c.mu is held.
+func (c *ghCallRecord) countRequest(kind ghCallKind, graphql bool) {
+	guard := c.kind != ghKindGuardRead &&
+		(kind == ghKindGuardRead || (kind == ghKindPrePush && c.guardSource == ""))
+	switch {
+	case guard && graphql:
+		c.guardGraphQL++
+	case guard:
+		c.guardREST++
+	case graphql:
+		c.gh.GraphQL++
+	default:
+		c.gh.REST++
+	}
+}
+
 // curlRead is the guard's request hook, shared by visibility, parent and credential reads.
 // The completion counts only a started child and the HTTP status its output actually contains.
 func (c *ghCallRecord) curlRead(kind ghCallKind) func(context.Context, string) (func(leakguard.CurlResponse, error), error) {
 	return func(ctx context.Context, path string) (func(leakguard.CurlResponse, error), error) {
-		requestKind := kind
-		// A pre-push reads its parent only after visibility has answered. Its earlier curl
-		// attempts are visibility fallbacks and belong in guard_rest, like its gh reads.
-		if kind == ghKindPrePush && c.guardSource == "" {
-			requestKind = ghKindGuardRead
-		}
 		var reservation *ghBudgetReservation
 		if c.budget != nil {
 			request, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://api.github.com/"+path, nil)
@@ -303,7 +320,7 @@ func (c *ghCallRecord) curlRead(kind ghCallKind) func(context.Context, string) (
 			}
 			reservation, err = c.budget.reserve(request)
 			if err != nil {
-				c.refuse(requestKind, request)
+				c.refuse(request)
 				return nil, err
 			}
 		}
@@ -318,17 +335,14 @@ func (c *ghCallRecord) curlRead(kind ghCallKind) func(context.Context, string) (
 			}
 			c.mu.Lock()
 			defer c.mu.Unlock()
-			c.observeREST(requestKind, http.MethodGet, "/"+path, status)
+			c.observeREST(kind, http.MethodGet, "/"+path, status)
 		}, nil
 	}
 }
 
 // refuse counts a REST request that the local budget did not send upstream. In particular,
 // do not also observe the synthetic 429 as a GitHub answer.
-func (c *ghCallRecord) refuse(_ ghCallKind, request *http.Request) {
-	if !ghBudgetCounts(request) {
-		return
-	}
+func (c *ghCallRecord) refuse(request *http.Request) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.gh.Refused++
@@ -378,19 +392,16 @@ func (c *ghCallRecord) forkReads(ctx context.Context) context.Context {
 // ghForkReadKey is the context key of ghCallRecord.forkReads.
 type ghForkReadKey struct{}
 
-// ghNoteForkRead identifies the fork being read by a direct or wrapped credential helper.
-// Actual attempts and answers must be observed separately; this note guesses neither.
-func ghNoteForkRead(ctx context.Context, repo ghrepo.Repository) {
-	if c, ok := ctx.Value(ghForkReadKey{}).(*ghCallRecord); ok {
-		c.repository, c.owner = repo.String(), ghCallOwner(c.env, c.env["GH_CONFIG_DIR"], "")
-	}
+func ghForkReadRecord(ctx context.Context) *ghCallRecord {
+	call, _ := ctx.Value(ghForkReadKey{}).(*ghCallRecord)
+	return call
 }
 
 // openGuardFile makes the file the guard's visibility reads hand their counts to, under the role's
 // state directory, and answers the environment the guard's children start from, which names it.
 // Where it cannot be made the reads write lines of their own, and the guard starts from this
 // process's environment (nil).
-func (c *ghCallRecord) openGuardFile() []string {
+func (c *ghCallRecord) openGuardFile(environ []string) []string {
 	state := c.env["XDG_STATE_HOME"]
 	if state == "" {
 		return nil
@@ -404,7 +415,7 @@ func (c *ghCallRecord) openGuardFile() []string {
 		return nil
 	}
 	c.guardFile = file
-	return append(os.Environ(), ghGuardCountsVar+"="+file.Name())
+	return append(environ, ghGuardCountsVar+"="+file.Name())
 }
 
 // readGuardFile adds what the guard's visibility reads handed back to the call's counts, and
@@ -424,19 +435,13 @@ func (c *ghCallRecord) readGuardFile() {
 		return
 	}
 	for _, line := range bytes.Split(data, []byte("\n")) {
-		var counts ghGuardCounts
+		var counts ghRequests
 		if len(line) > 0 && json.Unmarshal(line, &counts) == nil {
 			c.mu.Lock()
 			c.guardREST += counts.REST
 			c.guardGraphQL += counts.GraphQL
-			c.gh.OtherHosts += counts.OtherHosts
-			c.gh.Charged += counts.Charged
-			c.gh.Revalidated += counts.Revalidated
-			c.gh.Refused += counts.Refused
-			c.gh.CacheErrors += counts.CacheErrors
-			for key, route := range counts.RESTPaths {
-				c.gh.addRoute(key, route)
-			}
+			counts.REST, counts.GraphQL = 0, 0
+			c.gh = c.gh.plus(counts)
 			c.mu.Unlock()
 		}
 	}
@@ -494,6 +499,9 @@ func (c *ghCallRecord) startReporting() {
 // end writes the call's logs, by its kind, with the status it exits with, and closes the
 // container's log where a line of the call opened it (writeLine), whichever path it ends on.
 func (c *ghCallRecord) end(status int) {
+	if c.relays != nil {
+		c.relays.close()
+	}
 	defer func() {
 		if c.sink != nil {
 			_ = c.sink.Close()

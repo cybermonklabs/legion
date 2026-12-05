@@ -161,8 +161,8 @@ func TestAGuardCountsFileCarriesTheRelaysCountsAndReadsAnOlderOne(t *testing.T) 
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			record := newGhCallRecord(map[string]string{"XDG_STATE_HOME": t.TempDir()})
-			if record.openGuardFile() == nil {
+			record := ghCallForTest(t, map[string]string{"XDG_STATE_HOME": t.TempDir()})
+			if record.openGuardFile(nil) == nil {
 				t.Fatal("fixture could not create private guard file")
 			}
 			path := record.guardFile.Name()

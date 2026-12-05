@@ -26,7 +26,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghroute/ghroutetest"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
-	"github.com/sjawhar/legion/daemon/internal/testlog"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -140,8 +139,7 @@ func ghRelayUpstream(t *testing.T, handler http.HandlerFunc) (*httptest.Server, 
 func ghRelayPeer(t *testing.T, roots string) (*ghRelays, string) {
 	t.Helper()
 	_, routed := gitCredentialBundle(t)
-	relays := newGhRelays(testwait.Context(t), &testlog.Buffer{})
-	t.Cleanup(relays.close)
+	relays := ghCallForTest(t, nil).relays
 	// These are the filtered child's names; no process-environment root or proxy is read.
 	environ, err := relays.child([]string{"GH_CONFIG_DIR=" + routed, "SSL_CERT_FILE=" + roots}, ghKindRun)
 	if err != nil {
@@ -223,24 +221,61 @@ func TestTheRelayClosesActiveRequestsWhenTheCallEnds(t *testing.T) {
 	testwait.Receive(t, "the call's end to cancel the upstream", canceled)
 }
 
-func TestALongTempDirPutsTheSocketUnderTmp(t *testing.T) {
+func TestTheRelayUsesOnlyPrivateTmpWithASharedTmpdir(t *testing.T) {
 	t.Parallel()
-	env, proxy := ghRelayRig(t)
-	env["TMPDIR"] = filepath.Join(t.TempDir(), strings.Repeat("long-", 25))
-	if err := os.Mkdir(env["TMPDIR"], 0o700); err != nil {
-		t.Fatal(err)
-	}
-	proxy.relayReplies("api.github.com", "GET", "/repos/acme/widgets/commits/main", ghRelayOK())
-	run := ghRelayRun(t, env, "api", "repos/acme/widgets/commits/main")
-	if run.code != 0 {
-		t.Fatalf("long TMPDIR failed: exit %d: %s", run.code, run.stderr)
-	}
-	for _, observation := range ghRelaySeen(t, env) {
-		if !strings.HasPrefix(observation.Socket, "/tmp/") || len(observation.Socket) > 100 {
-			t.Errorf("long TMPDIR produced socket %q", observation.Socket)
+	for _, long := range []bool{false, true} {
+		name := "short"
+		if long {
+			name = "long"
 		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			shared, err := os.MkdirTemp("/tmp", "gh-shared-")
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = os.RemoveAll(shared) })
+			env, proxy := ghRelayRig(t)
+			env["TMPDIR"] = shared
+			if long {
+				env["TMPDIR"] = filepath.Join(shared, strings.Repeat("long-", 25))
+				if err := os.Mkdir(env["TMPDIR"], 0o700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			routed := env["GH_CONFIG_DIR"]
+			proxy.relayReplies("api.github.com", "GET", "/repos/acme/widgets/commits/main", ghRelayOK())
+			run := ghRelayRun(t, env, "api", "repos/acme/widgets/commits/main")
+			if run.code != 0 {
+				t.Fatalf("%s shared TMPDIR failed: exit %d: %s", name, run.code, run.stderr)
+			}
+			ghRelayRequireSocket(t, env)
+			for _, observation := range ghRelaySeen(t, env) {
+				parent := filepath.Dir(observation.ConfigDir)
+				if filepath.Dir(parent) != "/tmp" || strings.HasPrefix(parent, shared+string(filepath.Separator)) {
+					t.Errorf("relay directory %q is not directly under private /tmp", parent)
+				}
+				if observation.Socket != filepath.Join(observation.ConfigDir, "s") || len(observation.Socket) > 100 {
+					t.Errorf("shared TMPDIR produced socket %q in config directory %q", observation.Socket, observation.ConfigDir)
+				}
+				if observation.HostsLink != filepath.Join(routed, ghconfig.HostsFile) || observation.TokenInRegular {
+					t.Errorf("relay copied the token or linked the wrong hosts.yml: %+v", observation)
+				}
+				for _, path := range []string{parent, observation.Socket, filepath.Join(observation.ConfigDir, ghconfig.ConfigFile), filepath.Join(observation.ConfigDir, ghconfig.HostsFile)} {
+					if _, err := os.Lstat(path); !os.IsNotExist(err) {
+						t.Errorf("relay path %q survived cleanup: %v", path, err)
+					}
+				}
+			}
+			entries, err := os.ReadDir(env["TMPDIR"])
+			if err != nil || len(entries) != 0 {
+				t.Errorf("relay used the shared TMPDIR: %v, %v", entries, err)
+			}
+			if _, err := ghconfig.DirToken(routed); err != nil {
+				t.Errorf("cleanup changed the routed token: %v", err)
+			}
+		})
 	}
-	ghRelayRequireSocket(t, env)
 }
 
 func TestTheRelayDirectoryIsRemovedWhenTheCallEnds(t *testing.T) {
@@ -324,7 +359,7 @@ func TestTheRelayDirectoryIsRemovedWhenTheCallEnds(t *testing.T) {
 }
 
 func TestTheRelayDoesNotReadTheCallersProxyWhenTheChildHasNone(t *testing.T) {
-	// The relay builds an explicit httpproxy.Config, not the process-cached ProxyFromEnvironment.
+	// Not parallel: t.Setenv changes the process's proxy variables.
 	t.Setenv("HTTPS_PROXY", "http://caller-proxy.invalid:3128")
 	t.Setenv("https_proxy", "http://caller-proxy.invalid:3128")
 	transport, err := ghRelayTransport(nil)
@@ -380,7 +415,7 @@ func TestTheRelayPreservesPayloadsHeadersAndRedirects(t *testing.T) {
 func TestTheRelayKeepsSeparateTransportsForEachChildEnvironmentAndRoute(t *testing.T) {
 	t.Parallel()
 	_, routed := gitCredentialBundle(t)
-	relays := newGhRelays(testwait.Context(t), io.Discard)
+	relays := ghCallForTest(t, nil).relays
 	defer relays.close()
 	first := []string{"GH_CONFIG_DIR=" + routed}
 	second := []string{"GH_CONFIG_DIR=" + routed, "NO_PROXY=api.github.com"}

@@ -595,7 +595,7 @@ func TestAVisibilityReadHandsOverOnlyWhatNoLineCarried(t *testing.T) {
 	if !read.handGuardCounts() {
 		t.Fatal("the hand-over was not taken")
 	}
-	var counts ghGuardCounts
+	var counts ghRequests
 	if err := json.Unmarshal([]byte(readRecord(t, path)), &counts); err != nil {
 		t.Fatal(err)
 	}
@@ -874,6 +874,16 @@ func ghCountRequest(t *testing.T, method, host, path string) *http.Request {
 	return request
 }
 
+func ghCallForTest(t *testing.T, env map[string]string) *ghCallRecord {
+	t.Helper()
+	call, err := newGhCall(testwait.Context(t), env, &testlog.Buffer{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(call.relays.close)
+	return call
+}
+
 // ghReportLine uses a real pipe, so the production atomic-write bound applies.
 func ghReportLine(t *testing.T, record *ghCallRecord, final bool) map[string]any {
 	t.Helper()
@@ -902,7 +912,7 @@ func ghReportLine(t *testing.T, record *ghCallRecord, final bool) map[string]any
 
 func TestGhObservationsSeparateUpstreamAttemptsFromLocalOutcomes(t *testing.T) {
 	t.Parallel()
-	record := newGhCallRecord(nil)
+	record := ghCallForTest(t, nil)
 	record.guardAnswered(leakguard.VisibilityFromCurl)
 	if record.guardREST != 0 || record.gh.Charged != 0 {
 		t.Fatal("a visibility source guessed a curl request or answer")
@@ -935,15 +945,8 @@ func TestGhObservationsSeparateUpstreamAttemptsFromLocalOutcomes(t *testing.T) {
 		}
 		record.observe(row.kind, ghCountRequest(t, row.method, row.host, row.path), response, err)
 	}
-	record.refuse(ghKindRun, ghCountRequest(t, "GET", "api.github.com", "/repos/acme/widgets/issues/5"))
-	record.refuse(ghKindGuardRead, ghCountRequest(t, "GET", "api.github.com", "/repos/acme/widgets"))
-	for _, request := range []*http.Request{
-		ghCountRequest(t, "GET", "api.github.com", "/rate_limit"),
-		ghCountRequest(t, "POST", "api.github.com", "/graphql"),
-		ghCountRequest(t, "GET", "uploads.github.com", "/assets"),
-	} {
-		record.refuse(ghKindRun, request)
-	}
+	record.refuse(ghCountRequest(t, "GET", "api.github.com", "/repos/acme/widgets/issues/5"))
+	record.refuse(ghCountRequest(t, "GET", "api.github.com", "/repos/acme/widgets"))
 	record.cacheError()
 	record.cacheError()
 	line := ghReportLine(t, record, true)
@@ -974,19 +977,19 @@ func TestGhObservationsSeparateUpstreamAttemptsFromLocalOutcomes(t *testing.T) {
 
 func TestGhPeriodicLinesCountGuardAndCallerOutcomesOnce(t *testing.T) {
 	t.Parallel()
-	record := newGhCallRecord(nil)
+	record := ghCallForTest(t, nil)
 	repo := ghCountRequest(t, "GET", "api.github.com", "/repos/acme/widgets")
 	issues := ghCountRequest(t, "GET", "api.github.com", "/repos/acme/widgets/issues/1")
 	graph := ghCountRequest(t, "POST", "api.github.com", "/graphql")
 	record.observe(ghKindGuardRead, repo, &http.Response{StatusCode: 200}, nil)
 	record.observe(ghKindGuardRead, graph, &http.Response{StatusCode: 200}, nil)
 	record.observe(ghKindRun, issues, &http.Response{StatusCode: 304}, nil)
-	record.refuse(ghKindGuardRead, repo)
+	record.refuse(repo)
 	record.cacheError()
 	first := ghReportLine(t, record, false)
 	record.observe(ghKindGuardRead, repo, nil, errors.New("no answer"))
 	record.observe(ghKindRun, graph, &http.Response{StatusCode: 200}, nil)
-	record.refuse(ghKindRun, issues)
+	record.refuse(issues)
 	record.cacheError()
 	last := ghReportLine(t, record, true)
 	for key, want := range map[string]int{
@@ -1021,7 +1024,7 @@ func TestGhLinesIdentifyTheSameSessionAsCommitTrailers(t *testing.T) {
 		{"invalid", map[string]string{"DISPATCH_HOST": "omp", "DISPATCH_SESSION_ID": "not/a/session"}, ""},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			line := ghReportLine(t, newGhCallRecord(row.env), true)
+			line := ghReportLine(t, ghCallForTest(t, row.env), true)
 			id, present := line["session"].(string)
 			if id != row.want || present != (row.want != "") {
 				t.Errorf("session=%v, want %q, omitted when empty", line["session"], row.want)
@@ -1041,7 +1044,7 @@ func TestGhLinesIdentifyTheSameSessionAsCommitTrailers(t *testing.T) {
 func TestGhLinesKeepRoutesWhenEscapingWouldExceedOneWrite(t *testing.T) {
 	t.Parallel()
 	for _, text := range []string{strings.Repeat("<&\n", 256), strings.Repeat("\xff", 256)} {
-		record := newGhCallRecord(map[string]string{"LEGION_ROLE": text, "LEGION_ISSUE": text})
+		record := ghCallForTest(t, map[string]string{"LEGION_ROLE": text, "LEGION_ISSUE": text})
 		record.owner, record.repository, record.command, record.appSlug = text, text, text, text
 		for i := range 40 {
 			path := "/repos/acme/widgets/" + string(rune('a'+i/26)) + string(rune('a'+i%26)) + strings.Repeat("&", 60)
@@ -1069,7 +1072,7 @@ func TestGhLinesKeepRoutesWhenEscapingWouldExceedOneWrite(t *testing.T) {
 
 func TestGhFailedLogWriteKeepsCountsForTheNextLine(t *testing.T) {
 	t.Parallel()
-	record := newGhCallRecord(nil)
+	record := ghCallForTest(t, nil)
 	record.observe(ghKindGuardRead, ghCountRequest(t, "GET", "api.github.com", "/repos/acme/widgets"), &http.Response{StatusCode: 200}, nil)
 	read, write, err := os.Pipe()
 	if err != nil {

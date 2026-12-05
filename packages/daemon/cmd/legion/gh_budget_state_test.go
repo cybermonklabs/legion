@@ -296,7 +296,7 @@ func TestCurlBudgetRefundsOnlyActualUnchargedOutcomes(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			budget, _, _ := ghBudgetRig(t, 1)
-			call := newGhCallRecord(nil)
+			call := ghCallForTest(t, nil)
 			call.budget = budget
 			finish, err := call.curlRead(ghKindGuardRead)(context.Background(), "repos/acme/widgets")
 			if err != nil {
@@ -369,11 +369,11 @@ func TestRealGhRevalidatesWithoutChargeInTheNextBudgetHour(t *testing.T) {
 	}
 	env, proxy := ghRelayRig(t)
 	budget, now, stderr := ghBudgetRig(t, 3)
-	call := newGhCallRecord(env)
+	call := ghCallForTest(t, env)
 	call.budget = budget
-	relays := newGhRelays(testwait.Context(t), stderr)
+	relays := call.relays
+	relays.stderr, relays.cache = stderr, newGhRelayCache()
 	relays.cache.dir = env["XDG_CACHE_HOME"]
-	relays.countWith(call)
 	defer relays.close()
 	child, err := relays.child([]string{
 		"GH_CONFIG_DIR=" + env["GH_CONFIG_DIR"], "HOME=" + env["HOME"], "PATH=" + os.Getenv("PATH"),

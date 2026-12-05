@@ -5,9 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
@@ -90,7 +90,6 @@ func visibilityReadRepository(env map[string]string) (ghrepo.Repository, bool) {
 // leakguard.RunByRealGhVar the real gh, and no pager program (runGh says why), from the
 // allowlist of environ (ghChildEnviron, withGitHubUseHTTPPath).
 func ghVisibilityReadChild(environ []string, wrapper string, repo ghrepo.Repository, relays *ghRelays) (leakguard.GhReadChild, error) {
-	environ = ghRoutedEnviron(environ)
 	env := environmentOf(environ)
 	dir := env["GH_CONFIG_DIR"]
 	if ghroute.CallerToken(env) == "" {
@@ -136,7 +135,7 @@ func ghVisibilityReadChild(environ []string, wrapper string, repo ghrepo.Reposit
 // The enclosing record counts these reads directly. The shared check's read and pre-push each
 // own one record for their whole guard, so curl fallbacks and public-parent reads stay with it.
 // Guard-route upstream failures never write into the output the guard parses.
-func ghGuardRead(env map[string]string, relays *ghRelays, call *ghCallRecord) func(slug string, environ []string) (leakguard.GhReadChild, error) {
+func ghGuardRead(env map[string]string, relays *ghRelays, onRead func(ghrepo.Repository, []string)) func(slug string, environ []string) (leakguard.GhReadChild, error) {
 	if env["LEGION_GH_PATH"] == "" {
 		return nil
 	}
@@ -151,7 +150,6 @@ func ghGuardRead(env map[string]string, relays *ghRelays, call *ghCallRecord) fu
 		if err != nil {
 			return leakguard.GhReadChild{}, errors.New("the guard's visibility read names no repository GitHub could serve")
 		}
-		environ = ghRoutedEnviron(environ)
 		readEnv := environmentOf(environ)
 		if err := ghUnsetRefusal(readEnv); err != nil {
 			return leakguard.GhReadChild{}, err
@@ -164,11 +162,8 @@ func ghGuardRead(env map[string]string, relays *ghRelays, call *ghCallRecord) fu
 		if err != nil {
 			return leakguard.GhReadChild{}, err
 		}
-		if call.stop == nil && (call.kind == ghKindGuardRead || call.kind == ghKindPrePush) {
-			call.guardRepository(repo, read.Env)
-			if call.kind == ghKindGuardRead {
-				call.startReporting()
-			}
+		if onRead != nil {
+			onRead(repo, read.Env)
 		}
 		return read, nil
 	}
@@ -194,7 +189,11 @@ func (c *ghCallRecord) guardRepository(repo ghrepo.Repository, childEnv []string
 	}
 	owner := strings.ToLower(repo.Owner())
 	c.repository = owner + "/" + repo.Name()
-	c.owner = ghCallOwner(c.env, envValue(ghRoutedEnviron(childEnv), "GH_CONFIG_DIR"), owner)
+	dir := envValue(childEnv, ghRoutedDirVar)
+	if dir == "" {
+		dir = envValue(childEnv, "GH_CONFIG_DIR")
+	}
+	c.owner = ghCallOwner(c.env, dir, owner)
 }
 
 // answerVisibilityRead answers the shared public leak check's own visibility read of repo
@@ -222,30 +221,29 @@ func (c *ghCallRecord) guardRepository(repo ghrepo.Repository, childEnv []string
 // check prints its own refusal. A signal that reached this command before or during the reads
 // ends it with 128+<signal>, as it ends a call gh was never started for (runGhChild,
 // endedBySignal).
-func answerVisibilityRead(ctx context.Context, env map[string]string, repo ghrepo.Repository, stdout, stderr io.Writer) (status int) {
-	if err := ghRelayPlatformStart(); err != nil {
-		ghroute.PrintRefusal(stderr, err)
-		return 2
-	}
+func answerVisibilityRead(ctx context.Context, environ []string, repo ghrepo.Repository, stdout, stderr io.Writer) (status int) {
 	if status, ok := signalled(ctx); ok {
 		return status
 	}
 	bounded, cancel := context.WithTimeout(ctx, programbound.Of(&visibilityAnswerBound))
 	defer cancel()
-	environ := ghRoutedEnviron(os.Environ())
-	call := newGhCallRecord(env)
+	call, err := newGhCall(ctx, environmentOf(environ), stderr)
 	call.guardReads(repo, environ)
 	defer func() { call.end(status) }()
-	if err := call.configureBudget(stderr); err != nil {
+	if err != nil {
 		ghroute.PrintRefusal(stderr, err)
 		return 2
 	}
-	relays := newGhRelays(ctx, stderr)
-	relays.countWith(call)
-	defer relays.close()
+	var reading sync.Once
+	onRead := func(repo ghrepo.Repository, childEnv []string) {
+		reading.Do(func() {
+			call.guardRepository(repo, childEnv)
+			call.startReporting()
+		})
+	}
 	visibility, err := leakguard.New(leakguard.Options{
 		Curl: leakguardCurl, BeforeCurl: call.curlRead(ghKindGuardRead),
-		GhRead: ghGuardRead(env, relays, call), Env: environ,
+		GhRead: ghGuardRead(call.env, call.relays, onRead), Env: environ,
 	}).FreshVisibility(bounded, repo.String())
 	if status, ok := signalled(ctx); ok {
 		return status

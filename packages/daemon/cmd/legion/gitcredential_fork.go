@@ -70,13 +70,20 @@ func readForkUpstream(ctx context.Context, ownersDir string, repo ghrepo.Reposit
 	defer stopHangup()
 	ctx, cancel := context.WithTimeout(ctx, programbound.Of(&forkReadBound))
 	defer cancel()
-	token, err := forkReadToken(ownersDir, repo)
+	call := ghForkReadRecord(ctx)
+	var env map[string]string
+	if call != nil {
+		env = call.env
+	} else {
+		env = environmentOf(ghRoutedEnviron(os.Environ()))
+	}
+	token, err := forkReadToken(ownersDir, env["GH_CONFIG_DIR"], repo)
 	if err != nil {
 		return "", "", err
 	}
-	ghNoteForkRead(ctx, repo)
 	var beforeCurl func(context.Context, string) (func(leakguard.CurlResponse, error), error)
-	if call, ok := ctx.Value(ghForkReadKey{}).(*ghCallRecord); ok {
+	if call != nil {
+		call.repository, call.owner = repo.String(), ghCallOwner(call.env, call.env["GH_CONFIG_DIR"], "")
 		beforeCurl = call.curlRead(ghKindCredential)
 	}
 	response, err := leakguard.New(leakguard.Options{Curl: leakguardCurl, BeforeCurl: beforeCurl}).CurlGet(ctx, "repos/"+repo.String(), token, leakguard.DirectoryToken)
@@ -96,8 +103,7 @@ func readForkUpstream(ctx context.Context, ownersDir string, repo ghrepo.Reposit
 // root, so the read carries a lease of the role's own App and no other credential the environment
 // names. An unset GH_CONFIG_DIR, one outside the bundle, and a hosts.yml that cannot be read or
 // names no token are each an error naming which, and no read is made.
-func forkReadToken(ownersDir string, repo ghrepo.Repository) (string, error) {
-	configDir := envValue(ghRoutedEnviron(os.Environ()), "GH_CONFIG_DIR")
+func forkReadToken(ownersDir, configDir string, repo ghrepo.Repository) (string, error) {
 	if configDir == "" {
 		return "", fmt.Errorf("GH_CONFIG_DIR is unset, so there is no token to read %s from GitHub with", repo)
 	}
