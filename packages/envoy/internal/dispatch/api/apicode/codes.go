@@ -186,6 +186,7 @@ var (
 	CheckContended                     = both("CHECK_CONTENDED", http.StatusConflict)
 	CheckProvedByCI                    = both("CHECK_PROVED_BY_CI", http.StatusConflict)
 	ClaimContended                     = both("CLAIM_CONTENDED", http.StatusConflict)
+	CommentChanged                     = both("COMMENT_CHANGED", http.StatusConflict)
 	CommentIDInput                     = both("COMMENT_ID_INPUT", http.StatusBadRequest)
 	CommentNotFound                    = both("COMMENT_NOT_FOUND", http.StatusNotFound)
 	ComponentsInput                    = both("COMPONENTS_INPUT", http.StatusBadRequest)

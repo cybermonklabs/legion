@@ -234,9 +234,13 @@ func (s *server) reopenCommentAs(w http.ResponseWriter, r *http.Request, actor m
 // own writer from no credential names it here, exactly as the resolve below does
 // (commentAction). A person's credential names them and carries no actor at all.
 //
-// blocks and base_revision are the ids the dashboard editor carried through the edit: each
-// block's id and where its span starts in body, in UTF-16 code units, against the comment's
-// revision the editor read them at (refs.IndexItem). Without them the ids follow the text.
+// base_revision is the comment's revision the editor read (refs.IndexItem), as GET
+// /api/v2/comments/{id}?include=blocks gives it: an edit at another revision is refused 409
+// COMMENT_CHANGED (commentChangedSince), since another save changed the comment after the editor
+// read it. An edit that sends none - the dispatch command's, an older page's - is written over
+// whatever the comment holds. blocks are the ids the dashboard editor carried through the edit:
+// each block's id and where its span starts in body, in UTF-16 code units, at base_revision.
+// Without them the ids follow the text.
 type editCommentInput struct {
 	Body         string               `json:"body" required:"true"`
 	Actor        *model.Actor         `json:"actor"`
@@ -300,6 +304,12 @@ func (s *server) editCommentAs(w http.ResponseWriter, r *http.Request, actor mod
 	comment, ok := s.lockedCommentForCorrection(w, r, tx, actor, "edit")
 	if !ok {
 		return
+	}
+	if input.BaseRevision != nil {
+		if err := commentChangedSince(r.Context(), tx, comment.ID, *input.BaseRevision); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
 	}
 	// The owner lock above decided this comment is edited, a closed issue's included, so its
 	// anchor's document writes are comment marks (docs.WithCommentMarks): the margin projection
@@ -377,6 +387,31 @@ func (s *server) editCommentAs(w http.ResponseWriter, r *http.Request, actor mod
 	s.publish(r.Context(), *event)
 	s.storeBodyDisplayTrees(r.Context(), comment.ID, input.Body)
 	WriteJSON(w, http.StatusOK, newShapedComment(comment, wantsDisplayTrees(r)))
+}
+
+// commentChangedSince answers whether an edit read at revision base may be written over comment
+// id: nil where base is the comment's current revision, and where it is not, the 409
+// COMMENT_CHANGED that names the current one, since another save changed the comment after the
+// editor read it. The revision is the one GET /api/v2/comments/{id}?include=blocks gives
+// (itemBlocks): the comment's block state row's, 0 while no block-aware build indexed it.
+//
+// The caller holds the comment's owner lock (lockedCommentForCorrection), which every writer of
+// the comment and of its block index takes, and this read runs after it: of two saves read at one
+// revision, the one that takes the lock second reads the revision the first one's index wrote, and
+// is refused.
+func commentChangedSince(ctx context.Context, q queryer, id string, base int) error {
+	var revision int
+	if err := q.QueryRow(ctx, `
+		select coalesce((select revision from comment_block_state where comment_id = $1), 0)
+	`, id).Scan(&revision); err != nil {
+		return fmt.Errorf("read the revision of comment %s: %w", id, err)
+	}
+	if base != revision {
+		return errorf(apicode.CommentChanged,
+			"base_revision %d is not this comment's revision: another save changed the comment after it was read, and the comment is at revision %d now; read it again and edit what it says",
+			base, revision)
+	}
+	return nil
 }
 
 // recordOrphanedCommentAnchor records on the comment's row what a document write just found:

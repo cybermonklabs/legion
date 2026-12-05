@@ -17,6 +17,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -312,7 +313,7 @@ func TestReindexingAnEditedMessageStampsItsBlocksAtTheEdit(t *testing.T) {
 // A13 over the API: the editor carries each block's id through a move, a reword, a split, a
 // deletion and a restore, and the cited block b2 keeps its id through each, where matching by text
 // alone would lose it. A carried list made against a revision that is no longer the comment's is
-// ignored, and the ids follow the text.
+// refused 409 COMMENT_CHANGED, and the comment keeps its blocks.
 func TestTheEditorsCarriedIDsSurviveMoveRewordAndSplit(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -345,11 +346,14 @@ func TestTheEditorsCarriedIDsSurviveMoveRewordAndSplit(t *testing.T) {
 	requireCommentBlocks(t, database, comment.ID, "restore", "b1@1 b3@1 b2@6 b4@4", 6)
 	requireCommentBlockText(t, database, comment.ID, "b2", 6, new("Beta,"))
 
-	// A stale base revision (another tab saved first): the carried list, which would name the
-	// first paragraph b4 and holds an id the comment never had, is ignored, and the ids follow the
-	// text, so the reworded last paragraph keeps b4 between b2 and the end.
-	requireEdit(t, "stale", editCommentAs(t, handler, comment.ID, "Alpha.\n\nGamma.\n\nBeta,\n\nsaid otherwise, again.", new(1), carriedBlocks("b4", 0, "b9", 8)))
-	requireCommentBlocks(t, database, comment.ID, "stale", "b1@1 b3@1 b2@6 b4@7", 7)
+	// A stale base revision (another tab saved first): the edit, whose carried list would name the
+	// first paragraph b4 and holds an id the comment never had, is refused 409 COMMENT_CHANGED, and
+	// the comment keeps its blocks at revision 6.
+	stale := editCommentAs(t, handler, comment.ID, "Alpha.\n\nGamma.\n\nBeta,\n\nsaid otherwise, again.", new(1), carriedBlocks("b4", 0, "b9", 8))
+	if code, text := refusalOf(t, stale); stale.Code != http.StatusConflict || code != apicode.CommentChanged.V1Name() {
+		t.Fatalf("stale: status=%d code=%s error=%q, want 409 %s", stale.Code, code, text, apicode.CommentChanged.V1Name())
+	}
+	requireCommentBlocks(t, database, comment.ID, "stale", "b1@1 b3@1 b2@6 b4@4", 6)
 }
 
 // A body the document parser refuses, one holding block HTML, is stored as sent apart from its

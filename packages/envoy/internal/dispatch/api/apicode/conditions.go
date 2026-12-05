@@ -315,6 +315,9 @@ var (
 	SuggestionDecided = Condition{"suggestion already decided"}
 	// MarkStateMoved is a mark write under a token or version the mark no longer stands at.
 	MarkStateMoved = Condition{"mark state moved"}
+	// CommentRevisionMoved is a comment edit whose base_revision is not the comment's current
+	// revision: another save changed the comment after the editor read it.
+	CommentRevisionMoved = Condition{"comment revision moved"}
 )
 
 // The conditions of what a request names that nothing holds, or that names more than one thing.

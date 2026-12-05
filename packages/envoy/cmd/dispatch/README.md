@@ -5250,7 +5250,8 @@ a comment's or message's own read lists the links at its blocks, each naming its
 A direct message writes no mention.
 An edit of a comment keeps each block's id:
 with the ids the dashboard editor carried (`blocks` and `base_revision` on `PATCH /api/v1/comments/{id}`), a block keeps the id whose span starts in it, so a moved, reworded, split (the part holding the start), joined (the first) or restored block keeps it;
-without them, or against a revision another save replaced, ids follow the text.
+without them, ids follow the text.
+An edit whose `base_revision` is not the comment's current revision, because another save changed the comment after the editor read it, is refused `409 COMMENT_CHANGED` and writes nothing.
 Each indexed edit of a comment is a revision, and a comment block reference pinned to revision N, `#b-<id>@v<N>`, reads the block as N held it, with `pin` saying `unchanged`, `changed` or `removed` since;
 a message numbers no revisions, so nothing holds its blocks as an earlier reading left them and a message block takes no pin (`400 INVALID_REFERENCE` on a route, no reference in text).
 A reply names the block it answers with `reply_to_block` (a comment) or `in_reply_to_block` (a message), a `replies_to` edge to that block, and every comment and message a route or event returns carries `reply_block`, `null` when it names none.
@@ -7681,8 +7682,11 @@ Each item below names a path with its method and identity, then its purpose.
   Edit a comment body, its author alone (`403 NOT_AUTHOR`).
   Its rules are its description in its route file under `internal/dispatch/api` (`route_<path>+<method>.go`), which `GET /api/v1` serves and the docs site's API reference prints.
   An edit that would leave the comment's margin record or its document's margin past its bound (above) and bigger is `413 CAP_EXCEEDED`.
-  `blocks` (`[{id, from}]`, each block id the editor carried and where its span starts in `body`, in UTF-16 code units, in body order) with `base_revision` (the revision `.../blocks` answered) keeps each id on the new block its span starts in;
-  with a `base_revision` that is no longer the comment's, or without `blocks`, the new blocks take ids by their text.
+  `base_revision` is the comment's revision the editor read, the one `.../blocks` answered: an edit whose `base_revision` is not the comment's current revision is `409 COMMENT_CHANGED`, whose message names the current revision, and writes nothing.
+  The edit reads that revision under the comment's owner lock, so of two saves made at one revision only the first is written.
+  An edit with no `base_revision`, which is what the `dispatch` command sends, is taken whatever the comment's revision.
+  `blocks` (`[{id, from}]`, each block id the editor carried and where its span starts in `body`, in UTF-16 code units, in body order) with `base_revision` keeps each id on the new block its span starts in;
+  without `blocks`, the new blocks take ids by their text.
   `400 INVALID_COMMENT` naming the field for `blocks` without `base_revision`, and, at the current revision, for an id that is not a current block of the comment, an id twice, or a `from` outside `body` or before the one ahead of it.
   Its `/api/v2` successor is `PATCH /api/v2/comments/{id}`, which holds the edit to the same author rule (`403 NOT_AUTHOR`) and answers a missing comment `404 COMMENT_NOT_FOUND`.
 
@@ -9159,6 +9163,11 @@ Each item below names a status and code, then its meaning.
 - `403 NOT_AUTHOR`
 
   Only a comment's author may edit it.
+
+- `409 COMMENT_CHANGED`
+
+  An edit's `base_revision` is not the comment's current revision: another save changed the comment after the editor read it.
+  The message names the current revision, and the edit writes nothing; a read of the comment gives the body and the revision that save left.
 
 ## Tests
 
