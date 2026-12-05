@@ -361,7 +361,7 @@ test("a run stopped before appending a message posts its own outcome", async () 
 });
 
 // A job's result starts a run after the end the host published while it waited on that job, and
-// the host drops its saved end when the run starts (`agent-session.ts:6721-6724`). The cost cap can
+// the host drops its saved end when the run starts (`agent-session.ts:6808-6811`). The cost cap can
 // stop that run before its model call: its end carries the last
 // message of the end before it, and it is still the run's own end, not a republication.
 test("a run a job's result starts that appends no reply posts its own outcome", async () => {
@@ -633,7 +633,7 @@ test("input that is not the daemon's prompt leaves the run it starts unprompted"
 });
 
 // The host reports a prompt's result at the first end it does not go on from itself, whatever
-// waits to run next (`rpc-prompt-results.ts:164-169` at the pinned tag): a retry and a hook's
+// waits to run next (`rpc-prompt-results.ts:234-239` at the pinned tag): a retry and a hook's
 // continuation carry the prompt's run on, so every report up to that end is the prompt's, and the
 // run after it is not.
 test("a prompt's turn runs through the ends the host goes on from, up to the end its result reports", async () => {
