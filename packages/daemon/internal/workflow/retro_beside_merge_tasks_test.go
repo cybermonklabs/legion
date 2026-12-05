@@ -125,15 +125,19 @@ func TestTheReleaseOfAHeldParentOfTwoTasksNamesTheMergingTasksPullRequest(t *tes
 
 // The retro beside the merge of a run whose plan holds two tasks (heldParentOfTwoTasks) is the
 // retro of the task that merges: its start names b's plan task and b's own branch
-// legion/LEGION-208.b, the working copy its delivery adopts, as the merger's start beside it does.
-// A later version that gives b another text reaches the retro at its send: the send reads the plan
-// of the retro's run and rewrites the retro's owner's part with the text in force of the task its
-// start names (the daemon's taskText and withTextInForce, SentTask), and a's text stays out of it.
+// legion/LEGION-208.b, as the merger's start beside it does, and its text's working copy line
+// names b's working copy (rs.walk.Branch). The retro is a task of no phase, whose delivery adopts
+// no working copy, so the start's branch is the branch its delivery says it works on
+// (supervise.Delivery.BranchOf). A later version that gives b another text reaches the retro at
+// its send: the send reads the plan of the retro's run and rewrites the retro's owner's part with
+// the text in force of the task its start names (the daemon's taskText and withTextInForce,
+// SentTask), and a's text stays out of it.
 //
 // The fault it catches is a retro start that names no plan task and no branch, which on a plan of
-// several tasks adopts the issue's own working copy, another task's, and whose send names no task,
-// so SentTask answers it as it was composed (its control: handRetroTask queues the start with
-// neither, and the start names neither, and the send carries "Do b." still).
+// several tasks names the issue's own branch, another task's, as the branch its delivery works on,
+// and whose send names no task, so SentTask answers it as it was composed (its control:
+// handRetroTask queues the start with neither, and the start names neither, and the send carries
+// "Do b." still).
 func TestTheRetroBesideTheMergeOfTwoTasksIsTheMergingTasks(t *testing.T) {
 	t.Parallel()
 	const key = "LEGION-208"

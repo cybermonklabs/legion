@@ -14,8 +14,7 @@ import (
 )
 
 // stopTask stops s's task where it stands, in the caller's transaction, or answers why the task
-// cannot stop there (stopRefusal) and writes nothing. Every stop of a task comes here, the
-// owner's (taskStopped) and a failed step's with no step to take its work back (stopUnreturned), so
+// cannot stop there (stopRefusal) and writes nothing. Every stop of a task comes here, so
 // no stop writes a hold the record cannot hold. A run with no plan rows stands before its first step,
 // the one place taskStopped stops such a run: once the stop is judged, the plan that step would walk
 // is settled (planFirstStep), the newest plan its owner gave or the project's default steps, and the
@@ -60,11 +59,16 @@ func (e *Engine) stopTask(ctx context.Context, tx pgx.Tx, s TaskScope, why, said
 			return nil, err
 		}
 	}
-	// The task held for its children moves running to that place, since a move of a held task ends
-	// its hold (record.Store.MoveTask, which writes no hold: holdTask does), and the stop below
-	// stops it there.
+	// The task held for its children moves running to that phase's place, its retro's (Walk.PlaceOf,
+	// which reads the retro's place on the line of the retro beside the merge too), since a move of
+	// a held task ends its hold (record.Store.MoveTask, which writes no hold: holdTask does), and the
+	// stop below stops it there.
 	if record.PlacedAt(s.issue) != from {
-		if err := e.moveTask(ctx, tx, &s, from, record.TaskRunning); err != nil {
+		place, ok := s.walk.PlaceOf(from)
+		if !ok {
+			return nil, fmt.Errorf("stop task %s of %s: its line %v holds no place of %s", s.walk.Task, s.issue.Key, s.walk.Line, from)
+		}
+		if err := e.moveTask(ctx, tx, &s, from, place, record.TaskRunning); err != nil {
 			return nil, err
 		}
 	}
@@ -156,19 +160,27 @@ func heldStepRole(ctx context.Context, s record.Store, tx pgx.Tx, issue record.I
 }
 
 // stopRefusal is the refusal of a stop of task of issue where issue stands, and nil where the
-// stop's hold can stand there. A root that waits on a person before its first step stands in
-// awaiting_person, which no hold is from: the issues table refuses such a hold
-// (issues_held_from_check), and a wait's columns outside awaiting_person (issues_awaiting_shape).
-// So its task cannot stop there, and the owner changes it with a later version of its plan, or
-// stops it once the person has answered (TaskAwaitsPerson). The stop's hold is from the phase the
-// issue stands at (record.StandsAt, as stopTask writes it), and every other phase an issue of the
-// workflow stands at is one a hold can be from, a held issue's among them: the phase its hold is
-// from, or its retro for a parent held for its children. The exception is awaiting_children: no
-// hold is from it either (issues_held_from_check), and taskStopped refuses a stop there first,
-// before it calls stopTask (waitingRefusal).
+// stop's hold can stand there. No hold is from awaiting_person or awaiting_children: the issues
+// table refuses such a hold (issues_held_from_check). A root that waits on a person before its
+// first step stands in awaiting_person, and the table refuses a wait's columns outside it
+// (issues_awaiting_shape), so its task cannot stop there, and the owner changes it with a later
+// version of its plan, or stops it once the person has answered (TaskAwaitsPerson). The task of a
+// parent that waits in awaiting_children cannot stop there either (WAITING_ON_CHILDREN). The
+// owner's stop_task there is refused before it comes this far, with the open children named
+// (waitingRefusal), so this refusal, which reads no children, answers a stop the daemon makes
+// itself: at its boot, a parent may wait there with no child of it open, until the next admission
+// pass takes it back (ReturnFromChildren). The stop's hold is from the phase the issue stands at
+// (record.StandsAt, as stopTask writes it), and every other phase an issue of the workflow stands
+// at is one a hold can be from, a held issue's among them: the phase its hold is from, or its
+// retro for a parent held for its children.
 func stopRefusal(issue record.Issue, task string) *intake.Refusal {
-	if record.StandsAt(issue) == phase.AwaitingPerson {
+	at := record.StandsAt(issue)
+	if at == phase.AwaitingPerson {
 		return intake.TaskAwaitsPerson(issue.Key, task)
+	}
+	if at == phase.AwaitingChildren {
+		return refused(waitingOnChildren, fmt.Sprintf("%s waits in awaiting_children, which no hold is from, so Legion cannot stop task %s there. This stop changed nothing.",
+			issue.Key, task)).Refusal
 	}
 	return nil
 }
@@ -181,7 +193,7 @@ func stopRefusal(issue record.Issue, task string) *intake.Refusal {
 // always stands, so the stop's refusal is an error.
 func (e *Engine) stopUnreturned(ctx context.Context, tx pgx.Tx, s TaskScope, end StepEnd) error {
 	issue, w := s.issue, s.walk
-	place, _ := w.PlaceOf(issue.Phase)
+	place, _ := w.placeIn(issue.Phase)
 	why := fmt.Sprintf("step %d (%s) failed and no earlier step of the type implementation can take the work", place.Position, w.Steps[place.Position-1].Role)
 	said := fmt.Sprintf("task %s of %s was stopped: %s", w.Task, issue.Key, why)
 	refusal, err := e.stopTask(ctx, tx, s, why, said, end)
@@ -251,10 +263,7 @@ func (e *Engine) taskStopped(ctx context.Context, tx pgx.Tx, fact intake.TaskSto
 	if err != nil {
 		return intake.Result{}, err
 	}
-	target, onPlan, err := scopeOrNoPlan(*issue, stored, fact.Task)
-	if err != nil {
-		return intake.Result{}, err
-	}
+	target, onPlan := scopeOrNoPlan(*issue, stored, fact.Task)
 	if !onPlan {
 		var tasks []string
 		for _, task := range stored.Tasks {
@@ -423,7 +432,7 @@ func (e *Engine) startAtFirstStep(ctx context.Context, tx pgx.Tx, s TaskScope, r
 			return err
 		}
 	}
-	if err := e.moveTask(ctx, tx, &s, first, record.TaskRunning); err != nil {
+	if err := e.moveTask(ctx, tx, &s, first, record.TaskPlace{Kind: record.PlaceStep, Position: 1}, record.TaskRunning); err != nil {
 		return err
 	}
 	s.issue.Hold, s.issue.Status = nil, status
@@ -490,7 +499,7 @@ func (e *Engine) waitForFirstStep(ctx context.Context, tx pgx.Tx, s TaskScope, r
 // marked as a movement (the rule in dispatchIssue). Its callers each log their own act:
 // waitForFirstStep, and startAtFirstStep for a task a need of which is not done.
 func (e *Engine) waitAtNoAct(ctx context.Context, tx pgx.Tx, s *TaskScope) (record.Issue, error) {
-	if err := e.moveTask(ctx, tx, s, phase.Admitted, record.TaskWaiting); err != nil {
+	if err := e.moveTask(ctx, tx, s, phase.Admitted, record.TaskPlace{}, record.TaskWaiting); err != nil {
 		return record.Issue{}, err
 	}
 	s.issue.Hold = nil

@@ -563,12 +563,13 @@ func heldParentReaders() []heldParentReader {
 			return fmt.Sprintf("keeps %t, needs %t, slotless %t, started parents %v", record.KeepsSlot(issue), record.NeedsSlot(issue, issue, true),
 				record.InSlotlessPhase(issue), record.StartedParents([]record.Issue{issue}, nil))
 		}},
-		{"classify ConflictNeedsMerge, MergeComesNext, MergeForwardStands and ConflictDefersForRound on the issue's own line", func(t *testing.T, h heldParent) any {
+		{"classify ConflictNeedsMerge, MergeComesNext, MergeForwardStands (at the place the workflow hands it, mergeForwardPlace) and ConflictDefersForRound on the issue's own line", func(t *testing.T, h heldParent) any {
 			issue, pr := h.issue(t), h.pr(t)
 			pr.ConflictingHead = pr.HeadSHA
 			rules := &record.BaseRules{Required: []string{"ci"}, Strict: true}
+			place := readOnlyWalk(t, h.r.pool, h.r.engine, key).mergeForwardPlace(issue)
 			return fmt.Sprintf("needs %q, comes next %t, stands %t, defers %t", classify.ConflictNeedsMerge(issue, h.line, &pr, nil, rules, nil),
-				classify.MergeComesNext(issue, h.line), classify.MergeForwardStands(issue, h.line), classify.ConflictDefersForRound(issue))
+				classify.MergeComesNext(issue, h.line), classify.MergeForwardStands(h.line, place), classify.ConflictDefersForRound(issue))
 		}},
 		{"classify MergeStateReadOnce, and basePush's batch of reads of a push onto the held parent's base (Config.ReadBaseMergeStates), in a rig of its own (heldParentOn)", func(t *testing.T, h heldParent) any {
 			p := heldParentOn(t, h.onOldLine())
@@ -591,7 +592,11 @@ func heldParentReaders() []heldParentReader {
 			var answers []string
 			for _, ask := range noneAndEachAsk {
 				answers = append(answers, h.mergeForwardLeft(t, ask, func(ctx context.Context, tx pgx.Tx, issue record.Issue, pr *record.PullRequest) error {
-					return h.r.engine.mergeForward(ctx, tx, issue, h.line, pr, record.ConflictMergeNext)
+					s, err := h.r.engine.mergingScope(ctx, tx, issue)
+					if err != nil {
+						return err
+					}
+					return h.r.engine.mergeForward(ctx, tx, issue, s.walk, pr, record.ConflictMergeNext)
 				}))
 			}
 			return answers
@@ -639,7 +644,8 @@ func heldParentReaders() []heldParentReader {
 				asked := withAsk(pr, ask)
 				for _, role := range roles {
 					for _, step := range steps {
-						answers = append(answers, fmt.Sprintf("%s ask of %s, %s %s: %q", ask.Role, ask.Phase, role, step, leftMergeForwardAt(issue, false, &asked, role, step, ask.Head)))
+						answers = append(answers, fmt.Sprintf("%s ask of %s, %s %s: %q", ask.Role, ask.Phase, role, step,
+							leftMergeForwardAt(issue, false, &asked, h.r.engine.Deployment(), role, step, ask.Head)))
 					}
 				}
 			}
@@ -797,7 +803,7 @@ func heldParentReaders() []heldParentReader {
 					if err != nil {
 						return nil, err
 					}
-					_, _, fence, err := MergeForwardAt(ctx, h.r.engine.store, tx, key, h.pr(t).Number, role, record.MergeForwardAsk, ask.Head)
+					_, _, fence, err := MergeForwardAt(ctx, h.r.engine.store, tx, h.r.engine.Deployment(), key, h.pr(t).Number, role, record.MergeForwardAsk, ask.Head)
 					if err != nil {
 						return nil, err
 					}
@@ -885,7 +891,7 @@ func heldParentReaders() []heldParentReader {
 					if err != nil {
 						return intake.Result{}, err
 					}
-					return intake.Result{}, h.r.engine.transition(ctx, tx, s, trigger, "", record.PhaseRow{}, pr, "the head drops the migration")
+					return intake.Result{}, h.r.engine.transition(ctx, tx, s, trigger, record.TaskPlace{}, record.PhaseRow{}, pr, "the head drops the migration")
 				})))
 			}
 			return answers
@@ -1055,7 +1061,12 @@ func heldParentReaders() []heldParentReader {
 				if err != nil {
 					return nil, err
 				}
-				if _, _, err := p.r.engine.arrive(ctx, tx, &s, TriggerReviewApproved, w.afterSteps(),
+				into := w.afterSteps()
+				place, ok := w.PlaceOf(into)
+				if !ok {
+					return nil, fmt.Errorf("the line %v of %s holds no place of %s", w.Line, key, into)
+				}
+				if _, _, err := p.r.engine.arrive(ctx, tx, &s, TriggerReviewApproved, into, place,
 					&record.Hold{Reason: record.HoldForChildren}, handoff, pr, ""); err != nil {
 					return nil, err
 				}

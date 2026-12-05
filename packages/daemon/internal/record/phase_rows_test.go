@@ -67,7 +67,7 @@ func TestPhaseRowAtIsTheRowOfARolesStepWhereTheTaskStands(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			standsIn := PhaseAt(Line(steps, true, false), tc.at, TaskRunning)
+			standsIn := PhaseAt(Line(steps, true), tc.at, TaskRunning)
 			row, place, found := RoleRowAt(tc.rows, tc.role, "t", tc.at, steps, true, standsIn)
 			if !reflect.DeepEqual(row, tc.want) || place != tc.place || found != tc.found {
 				t.Fatalf("RoleRowAt(%s, %+v) = %+v at place %d, found %d; want %+v at place %d, found %d", tc.role, tc.at, row, place, found, tc.want, tc.place, tc.found)

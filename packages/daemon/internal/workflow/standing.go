@@ -455,7 +455,7 @@ func ownersPart(task string) (before, text, after string, ok bool) {
 func (e *Engine) standingPart(ctx context.Context, tx pgx.Tx, s TaskScope, workers *stepWorkers) (Standing, error) {
 	issue, w := s.issue, s.walk
 	var rows []record.PhaseRow
-	if place, _ := w.PlaceOf(issue.Phase); w.Stored && place.Kind == record.PlaceStep {
+	if place, _ := w.placeIn(issue.Phase); w.Stored && place.Kind == record.PlaceStep {
 		if workers != nil {
 			rows = workers.rows
 		} else {
@@ -479,7 +479,7 @@ func standingText(issue record.Issue, dir WorkspaceDir, w Walk, rows []record.Ph
 	if !w.Stored {
 		return at, nil
 	}
-	place, ok := w.PlaceOf(issue.Phase)
+	place, ok := w.placeIn(issue.Phase)
 	if !ok {
 		return Standing{}, fmt.Errorf("the task of a start of %s in %s: its task %s has no step, retro or merge in %s", issue.Key, issue.Phase, w.Task, issue.Phase)
 	}

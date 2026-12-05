@@ -203,17 +203,18 @@ func (e *Engine) defaultRows(issue record.Issue, earlier []record.PlanStep) (rec
 	version := record.PlanVersion{Issue: issue.Key, Generation: issue.Generation, Source: record.PlanSourceDefault, GivenAt: e.now()}
 	task := record.PlanTask{Issue: issue.Key, Generation: issue.Generation, Task: defaultTask, BlockText: "The project's default steps.",
 		StepsByDefault: true, State: record.TaskWaiting}
-	steps := record.NameAgents(earlier, planSteps(issue.Key, issue.Generation, defaultTask, e.cfg.DefaultSteps), nil)
+	steps := record.NameAgents(earlier, planSteps(e.cfg.Deployment, issue.Key, issue.Generation, defaultTask, e.cfg.DefaultSteps), nil)
 	return version, []record.PlanTask{task}, steps
 }
 
 // planSteps is steps as the rows of the steps of task of issue's plan at generation: each at its
-// place from 1, with its agent key and the type of its role.
-func planSteps(issue string, generation uint64, task string, steps []plan.Step) []record.PlanStep {
+// place from 1, with its agent key and the type its role has in d, the engine's deployment
+// (Config.Deployment), so a role the deployment defines is stored with its own type.
+func planSteps(d plan.Deployment, issue string, generation uint64, task string, steps []plan.Step) []record.PlanStep {
 	rows := make([]record.PlanStep, len(steps))
 	for i, step := range steps {
 		rows[i] = record.PlanStep{Issue: issue, Generation: generation, Task: task, Position: i + 1, Role: step.Role,
-			Type: record.BuiltinDeployment.Roles[step.Role].Type, AgentKey: step.Key}
+			Type: d.Roles[step.Role].Type, AgentKey: step.Key}
 	}
 	return rows
 }
@@ -376,11 +377,11 @@ func (e *Engine) writePlanOn(ctx context.Context, tx pgx.Tx, issue record.Issue,
 // carry, the agent its start named among them, so the write makes the record where neither has
 // landed yet, and the rating and its reason. It carries no moment and no result, which are the
 // end's. Dispatch sets each field once, so the end and the rating merge in either order. The
-// retro's step comes from stepAt, which every writer of a step's record takes, so a record key that
-// is no issue key writes nothing.
+// retro's step comes from retroStep, through the stepAt every writer of a step's record takes, so
+// a record key that is no issue key writes nothing.
 func (e *Engine) rateRetro(ctx context.Context, tx pgx.Tx, s TaskScope, rating record.PlanRating) error {
 	issue, w := s.issue, s.walk
-	step, recorded := stepAt(w, issue, phase.Retro)
+	step, recorded := retroStep(w, issue)
 	if !recorded {
 		return nil
 	}
@@ -494,8 +495,10 @@ func (e *Engine) lateReport(s TaskScope, row record.PhaseRow, fact intake.Handof
 	if past != stoppedStepReported || !w.Stored {
 		return nil
 	}
-	at, _ := w.PlaceOf(reported)
-	if at.Kind != record.PlaceStep || !e.ranUnreported(issue, row, fact.Claim) {
+	// The report is of the role's own step, so of two steps that run as step, only the one the stop
+	// ended (the task keeps its place at its stop) is late.
+	at, ok := w.placeOfRole(fact.Role)
+	if !ok || at != w.Place || at.Kind != record.PlaceStep || !e.ranUnreported(issue, row, fact.Claim) {
 		return nil
 	}
 	return intake.LateReportOfStoppedTask(issue.Key, w.Task, w.StoppedReason, at.Position, w.Steps[at.Position-1].Role, fact.HandoffRecord != "")

@@ -15,8 +15,7 @@ import (
 // The phases table keys a row by its issue, its role and the step it runs (StepTask, StepPlace),
 // so each step a role runs keeps a row of its own, and the implementer's retro keeps one beside
 // its step's. The task stands at at, or, for a task at no act, at the place of standsIn on the
-// task's line (PlaceOn on Line(steps, merges, false), which answers the same place on the line of
-// the retro beside the merge), the zero place where the line holds no such phase.
+// task's line (PlaceOn on Line(steps, merges)), the zero place where the line holds no such phase.
 // The row is the row of one of the role's places in the task (rolePlace): its step there where the
 // step there is the role's; else its latest place before it, with the retro (implementer) and the
 // merge (merger) standing after every step where merges is true; else its first place after it, so a read or a
@@ -35,7 +34,7 @@ func RoleRowAt(rows []PhaseRow, role claim.Role, task string, at TaskPlace, step
 		return PhaseRowOf(rows, role), 0, RowNow
 	}
 	if at.Kind == "" {
-		at, _ = PlaceOn(Line(steps, merges, false), standsIn)
+		at, _ = PlaceOn(Line(steps, merges), standsIn)
 	}
 	place, ok := rolePlace(role, at, steps, merges)
 	if !ok {

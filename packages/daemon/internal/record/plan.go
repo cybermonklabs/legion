@@ -180,7 +180,9 @@ func (p TaskPlace) Started() bool {
 }
 
 // Rank orders the places of one task's line: no act first, then each step by its place, then the
-// retro, then the merge.
+// retro, then the merge. A move back goes to a place of a lower rank, and a step that ran stands
+// at a lower rank than the place the task stands at, whatever phase each runs as: every step of a
+// role the deployment defines runs as step, so only the place tells two of them apart.
 func (p TaskPlace) Rank() int {
 	switch p.Kind {
 	case PlaceStep:
@@ -500,7 +502,7 @@ func (t PlanTask) unstarted() bool {
 }
 
 // BuiltinDeployment is the deployment of Legion's own roles of a step alone (plan.BuiltinRoles),
-// read once: the one Deployment the type of a stored step is read from (the workflow's planSteps).
+// read once, for a reader that judges or types steps with no deployment of its own to read.
 var BuiltinDeployment = plan.Deployment{Roles: plan.BuiltinRoles()}
 
 // NamedSteps is steps as a plan names them (plan.Step), each its role and the key of the agent it
@@ -528,17 +530,14 @@ func (t *PlanTask) Block() plan.Task {
 }
 
 // Line is the line of phases a task on steps walks (plan.Line): the phase each step's role runs
-// as (plan.RunsAs) in the steps' order, step for a role the deployment defines, then, where the
-// task merges (merges: it is its plan's task that merges, MergingTask), the retro and the merge in
-// a run whose row of run_retros holds retro_beside_merge false, or that has no such row, and the
-// merge alone in a run of the retro beside the merge (besideMerge, StoredPlan.RetroBesideMerge).
-// The retro is no phase of that last line: it runs beside the merge as a task of no phase, and its
-// step record still stands at the task's retro place. A task that does not merge ends at its last
-// step on every line.
-func Line(steps []PlanStep, merges, besideMerge bool) []phase.Phase {
-	if merges && besideMerge {
-		return append(plan.Line(NamedSteps(steps), false), phase.Merging)
-	}
+// as (plan.RunsAs) in the steps' order, step for a role the deployment defines, then the retro and
+// the merge where the task merges (merges: it is its plan's task that merges, MergingTask). A run
+// whose row of run_retros holds retro_beside_merge false, or that has no such row, walks it to its
+// end. The line of the retro beside the merge, the steps then the merge alone, is the workflow's
+// (Walk.walkLine), its one reader: no reader here reads it otherwise, since PlaceOn answers the
+// retro and the merge before it reads the line, and PhaseAt reads only LineSteps, which answers the
+// same steps on every line of one task's steps.
+func Line(steps []PlanStep, merges bool) []phase.Phase {
 	return plan.Line(NamedSteps(steps), merges)
 }
 
@@ -643,7 +642,7 @@ func (p *StoredPlan) Running() ([]RunningStep, error) {
 		var role claim.Role
 		if task.Place.Started() {
 			steps := p.Steps[task.Task]
-			role = roleAt(PhaseAt(Line(steps, merges && task.Task == merging, p.RetroBesideMerge), task.Place, task.State), StepRoleAt(steps, task.Place))
+			role = roleAt(PhaseAt(Line(steps, merges && task.Task == merging), task.Place, task.State), StepRoleAt(steps, task.Place))
 		}
 		if role == "" {
 			return nil, fmt.Errorf("task %s of %s runs at %q %d, which no role of this release works", task.Task, task.Issue, task.Place.Kind, task.Place.Position)

@@ -36,11 +36,16 @@
 -- stand at its retro, which fails the settle of each fact that would release the parent and each
 -- admission pass of its project. So the way back first writes each parent held from merging for
 -- its children as the release before holds it: the task of the issue's run, the one task of the
--- plan of the issue's generation, moves to its retro's place, running, as record.Postgres.MoveTask
--- writes that move, and then the issue is held from retro. A hold from merging for another reason,
--- escalated, task-stopped or a failed worker's, which names no reason, is one the release before
--- writes itself, and keeps its place. The roll-forward adds the column false on the parent's run
--- too, so the parent walks the line it is then held on.
+-- plan of the issue's generation, moves to its retro's place and keeps its state, held for its
+-- children (plan_tasks.hold_reason, 20261204000100_task_held), as this release and the release
+-- before hold a parent's task while the parent is held for its children (record.Postgres.HoldTask),
+-- and then the issue is held from retro. The move writes neither the state nor the hold's reason,
+-- so it meets plan_tasks_hold_reason_held_check, which holds a task's hold reason to the state held,
+-- as the task stood. A rollback past 20261204000100_task_held runs that migration's way back
+-- first, which writes each held task running with no hold reason, and this move then keeps that
+-- too. A hold from merging for another reason, escalated, task-stopped or a failed worker's, which
+-- names no reason, is one the release before writes itself, and keeps its place. The roll-forward
+-- adds the column false on the parent's run too, so the parent walks the line it is then held on.
 --
 -- This release opens a run's retro of no phase while its issue is still in the workflow too: the
 -- retro beside the merge (workflow's giveRetroBesideMerge), on the run's row of run_retros, with a
@@ -85,7 +90,7 @@
 -- exists and adds it again.
 --
 -- begin;
--- update plan_tasks set running_kind = 'retro', position = 0, state = 'running', stopped_reason = ''
+-- update plan_tasks set running_kind = 'retro', position = 0
 --   where exists (select 1 from issues where issues.key = plan_tasks.issue and issues.generation = plan_tasks.generation
 --     and issues.phase = 'held' and issues.held_from = 'merging' and issues.hold_reason = 'children');
 -- update issues set held_from = 'retro' where phase = 'held' and held_from = 'merging' and hold_reason = 'children';

@@ -174,7 +174,7 @@ func (e *Engine) retroAtClose(ctx context.Context, tx pgx.Tx, issue record.Issue
 		return retroClosePlan{}, err
 	}
 	w := rs.walk
-	if step, ok := stepAt(w, issue, phase.Retro); ok {
+	if step, ok := retroStep(w, issue); ok {
 		latest, err := e.store.StepStarts(ctx, tx, issue.Key, step.place)
 		if err != nil {
 			return retroClosePlan{}, err
@@ -231,7 +231,7 @@ func (e *Engine) openRetroOn(ctx context.Context, tx pgx.Tx, issue record.Issue,
 	stood, w := retroStood(issue, plan.run), rs.walk
 	retroStart := plan.retroStart
 	if plan.kind == retroCloseOwed {
-		step, ok := standingStep(w, stood)
+		step, ok := retroStep(w, stood)
 		if !ok {
 			return fmt.Errorf("open the retro of %s run %d: the walk of its run holds no retro", issue.Key, plan.run)
 		}
@@ -271,25 +271,38 @@ func (e *Engine) openRetroOn(ctx context.Context, tx pgx.Tx, issue record.Issue,
 // handRetroTask hands the agent of the retro plan names its task, on rs, the scope of the retro's
 // run (openRetroOn): the task of the retro after the close (retroAfterCloseTask), of the retro
 // beside the merge (retroBesideMergeTask), or of a pull request already merged into another
-// issue's branch (retroStackedMergeTask), each naming pr, the pull request of the issue's task
-// that merges as the caller read it, nil for none. The task says the issue is closed exactly where
-// the move into merging closes it (mergeClosesAtMove): a pull request that merged before that move,
-// into no other issue's branch, leaves no merger to start, and the move closes the issue at once
-// (closeMergedTelling), so the retro it gives is the retro after the close; one that merged into
-// another issue's branch starts no merger and closes nothing, and the issue stays in merging until
-// a person for a root, or a person or its architect for a child, writes done
-// (retroStackedMergeTask). A start of the agent names the run and no phase, at the issue's
-// generation, as a production check's look names its check: the outbox fences it on the run's open
-// retro and on where the issue stands (retroHolds, record.RetroTaskHolds), resumes a suspended
-// claim, relaunches a retired one in its kept session and creates one that never launched. The
-// start of the retro beside the merge of a run with plan rows names, as the merger's start beside
-// it does, the task that merges (record.SuperviseRequest.PlanTask), whose text the send reads by
-// it (the daemon's taskText, SentTask), and that task's branch where it is not the issue's own
-// (record.SuperviseRequest.Branch, the working copy its delivery adopts), which the task's own
-// working copy line names too (taskWorkingCopy); a start of a phase names both through
-// nameStartBranch, which reads the one rule this reads (record.PlanTask.BranchOf, Walk.Branch).
+// issue's branch (retroStackedMergeTask), each naming pr, the pull request row its caller hands
+// in, nil for none. Beside the merge it is the pull request of the task that merges, as the move
+// into merging read it (startMove; StartHeldRetro reads it on that task's scope,
+// scopePullRequestRow). After a close, a child's leave hands the row of the pull request of its
+// task that merges (record.Store.MergePullRequestRow), and a root's leave and the close of a root
+// a park lingered hand the row on the issue's own branch (taskPullRequest,
+// record.Store.PullRequestRow). The task is composed on rs's walk with its task standing at the
+// retro (retroWalk): neither the close nor the move into merging moves the task to its retro, so a
+// walk with plan rows still holds the place it stood at then, its merge's on the
+// line of the retro beside the merge, where no step runs as retro. The task says the issue is
+// closed exactly where the move into merging closes it (mergeClosesAtMove): a pull request that
+// merged before that move, into no other issue's branch, leaves no merger to start, and the move
+// closes the issue at once (closeMergedTelling), so the retro it gives is the retro after the
+// close; one that merged into another issue's branch starts no merger and closes nothing, and the
+// issue stays in merging until a person for a root, or a person or its architect for a child,
+// writes done (retroStackedMergeTask). A start of the agent names the run and no phase, at the
+// issue's generation, as a production check's look names its check: the outbox fences it on the
+// run's open retro and on where the issue stands (retroHolds, record.RetroTaskHolds), resumes a
+// suspended claim, relaunches a retired one in its kept session and creates one that never
+// launched. The start of the retro beside the merge of a run with plan rows names, as the merger's
+// start beside it does, the task that merges (record.SuperviseRequest.PlanTask), whose text the
+// send reads by it (the daemon's taskText, SentTask), and that task's branch where it is not the
+// issue's own (record.SuperviseRequest.Branch). The retro is a task of no phase, so its delivery
+// adopts no working copy (supervise's adopts reads the delivery's phase): the start names the
+// task's branch for what its delivery says of the branch it works on (supervise.Delivery.BranchOf),
+// and the working copy line of the retro's text comes from rs.walk.Branch (taskWorkingCopy, through
+// standingPart). A start of a phase names both through nameStartBranch, which reads the one rule
+// this reads (record.PlanTask.BranchOf, Walk.Branch), and its delivery adopts that branch's working
+// copy.
 func (e *Engine) handRetroTask(ctx context.Context, tx pgx.Tx, issue record.Issue, plan retroClosePlan, rs TaskScope, pr *record.PullRequest) error {
 	stood := rs.issue
+	rs.walk = retroWalk(rs.walk)
 	at, err := e.standingPart(ctx, tx, rs, nil)
 	if err != nil {
 		return err
@@ -374,6 +387,31 @@ func (e *Engine) taskPullRequest(ctx context.Context, tx pgx.Tx, issue record.Is
 func retroStood(issue record.Issue, run uint64) record.Issue {
 	issue.Generation, issue.Phase, issue.Hold, issue.Awaiting = run, phase.Retro, nil, nil
 	return issue
+}
+
+// retroStep is the retro's step on w, the walk of issue's run, and false where the walk holds no
+// retro or the run's steps are not recorded (stepAt). The retro's place is named, not read from
+// where the task stands: retroStood moves only the phase, and on a walk with plan rows the task's
+// stored place is still the step it stood at when the issue closed — the implementer's, say, for a
+// child an architect ended mid-run — where no step runs as retro. A walk with no plan rows finds
+// the retro on today's line either way. The retro's rating is written at the same place
+// (rateRetro).
+func retroStep(w Walk, issue record.Issue) (standing, bool) {
+	return stepAt(w, issue, placeNamed(record.TaskPlace{Kind: record.PlaceRetro}, phase.Retro))
+}
+
+// retroWalk is w, the walk of a run whose issue closed before its retro, or whose task stands at
+// its merge beside the retro (the retro beside the merge), with its task standing at the retro.
+// Neither the close nor the move into merging moves the task to its retro, so a walk with plan
+// rows still holds the place its task stood at then, and the retro's task, which standingPart
+// composes from where the walk's task stands in the issue's phase (Walk.placeIn), would find no
+// retro there. A walk with no plan rows finds the retro on today's line by its phase, and is left
+// as it is.
+func retroWalk(w Walk) Walk {
+	if w.Stored {
+		w.Place = record.TaskPlace{Kind: record.PlaceRetro}
+	}
+	return w
 }
 
 // retroScope is the scope of the retro of stood, the issue as it stood in the retro of its run
@@ -659,7 +697,7 @@ func (e *Engine) nameRetroEnd(ctx context.Context, tx pgx.Tx, issue record.Issue
 	if err != nil {
 		return err
 	}
-	step, ok := standingStep(w, stood)
+	step, ok := retroStep(w, stood)
 	if !ok {
 		return nil
 	}

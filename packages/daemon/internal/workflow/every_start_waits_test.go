@@ -209,14 +209,11 @@ func TestEveryStartOfAStepWaitsForABusyAgent(t *testing.T) {
 					keyedTask{id: "x", steps: []string{"implementer:k"}, state: record.TaskWaiting},
 					keyedTask{id: "y", steps: []string{"implementer:k", "reviewer"}, needs: []string{"x"}, state: record.TaskWaiting})
 				firstStep(t, pool, engine, root.Key)
+				// The held retro is a phase of the line of a run whose row of run_retros holds
+				// retro_beside_merge false, which the first step's run start writes true for a run
+				// of this release (markRunStarted): the run walks the retro before the merge.
+				walksTodaysLine(t, pool, root.Key, root.Generation)
 				seedRecord(t, pool, func(tx pgx.Tx) error {
-					// The held retro is a phase of the line of a run whose row of run_retros holds
-					// retro_beside_merge false, which the first step's run start writes true for a run
-					// of this release (markRunStarted): the run walks the retro before the merge.
-					if _, err := tx.Exec(t.Context(), `update run_retros set retro_beside_merge = false where issue = $1 and generation = $2`,
-						root.Key, int64(root.Generation)); err != nil {
-						return err
-					}
 					st := record.NewStore()
 					if err := st.MoveTask(t.Context(), tx, root.Key, root.Generation, "y", retro, record.TaskRunning); err != nil {
 						return err

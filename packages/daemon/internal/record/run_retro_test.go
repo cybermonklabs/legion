@@ -135,26 +135,30 @@ func TestARetroIsNamedByWhereItsIssueStoodAtItsRun(t *testing.T) {
 	}
 }
 
-// The two lines of one task's steps differ only after the steps: the line of a run whose row holds
-// retro_beside_merge false ends with the retro and the merge, and the line of the retro beside the
-// merge with the merge alone. LineSteps reads the same steps off both, so a place on either derives
-// the same phase.
+// The lines of one task's steps differ only after the steps: the line of a run whose row holds
+// retro_beside_merge false ends with the retro and the merge (Line), the line of the retro beside
+// the merge with the merge alone (the steps then merging, which the workflow's Walk.walkLine
+// builds), and the line of a task that does not merge at its last step (Line). LineSteps reads the
+// same steps off each, so a place on any of them derives the same phase.
 func TestBothLinesOfATaskHoldTheSameSteps(t *testing.T) {
 	steps := []PlanStep{{Position: 1, Role: "implementer"}, {Position: 2, Role: "tester"}}
-	today, beside := Line(steps, true, false), Line(steps, true, true)
+	today, alone := Line(steps, true), Line(steps, false)
+	beside := append(slices.Clone(alone), phase.Merging)
 	if want := []phase.Phase{phase.Implementing, phase.Testing, phase.Retro, phase.Merging}; !slices.Equal(today, want) {
 		t.Fatalf("Line = %v, want %v", today, want)
 	}
-	if want := []phase.Phase{phase.Implementing, phase.Testing, phase.Merging}; !slices.Equal(beside, want) {
-		t.Fatalf("Line beside the merge = %v, want %v", beside, want)
+	if want := []phase.Phase{phase.Implementing, phase.Testing}; !slices.Equal(alone, want) {
+		t.Fatalf("Line of a task that does not merge = %v, want %v", alone, want)
 	}
-	for _, line := range [][]phase.Phase{today, beside} {
+	for _, line := range [][]phase.Phase{today, beside, alone} {
 		if got, want := LineSteps(line), []phase.Phase{phase.Implementing, phase.Testing}; !slices.Equal(got, want) {
 			t.Errorf("LineSteps(%v) = %v, want %v", line, got, want)
 		}
 		if got := PhaseAt(line, TaskPlace{Kind: PlaceStep, Position: 2}, TaskRunning); got != phase.Testing {
 			t.Errorf("PhaseAt(%v) at step 2 = %s, want testing", line, got)
 		}
+	}
+	for _, line := range [][]phase.Phase{today, beside} {
 		if got := PhaseAt(line, TaskPlace{Kind: PlaceRetro}, TaskRunning); got != phase.Retro {
 			t.Errorf("PhaseAt(%v) at the retro = %s, want retro", line, got)
 		}

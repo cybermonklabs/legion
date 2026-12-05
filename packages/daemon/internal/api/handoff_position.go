@@ -118,7 +118,7 @@ func (s *server) handoffPosition(ctx context.Context, key string, completing cla
 				// before tasks, wherever its task stands.
 				if len(stored.Tasks) > 1 {
 					standing := *issue
-					standing.Phase, standing.Hold = record.StandingOfTask(*issue, stored, task, record.Line(stored.Steps[task.Task], pos.merges, stored.RetroBesideMerge))
+					standing.Phase, standing.Hold = record.StandingOfTask(*issue, stored, task, record.Line(stored.Steps[task.Task], pos.merges))
 					pos.issue = &standing
 				}
 			}

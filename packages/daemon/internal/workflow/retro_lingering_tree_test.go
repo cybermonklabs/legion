@@ -64,7 +64,7 @@ func memberHeldForChildren(t *testing.T, r *retroRig, oldLine bool) {
 	r.at(time.Hour)
 	mergerSendsBack(t, r)
 	r.member(t, "LEGION-210", returnedMember, phase.Implementing, 0)
-	move(t, r.pool, r.engine, returnedMember, TriggerImplementationReady, "", record.PhaseRow{})
+	move(t, r.pool, r.engine, returnedMember, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
 	issueStandsIn(t, r.pool, returnedMember, phase.Reviewing)
 	r.at(2 * time.Hour)
 	approvesReviewOf(t, r.pool, r.engine, returnedMember)
