@@ -238,6 +238,7 @@ func (r *calloutRig) answer(m *natsgo.Msg, report func(format string, args ...an
 		return
 	}
 	if err := m.Respond(sealed); err != nil {
+		report("answer the authorization request: %v", err)
 		return
 	}
 	r.requests.Add(1)
