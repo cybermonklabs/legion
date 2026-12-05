@@ -26,8 +26,8 @@
  * Chromium's emulation reads touch as a coarse primary pointer, and its media-feature overrides
  * do not take `any-pointer`, so no row can drive a device whose primary pointer is a mouse and
  * which also has a touch screen. The CSSOM row checks the media conditions in the built stylesheet.
- * It checks the whole selector for the view row's rule under the coarse condition, including
- * `:not([role="menu"] *):not([role="dialog"] *)`.
+ * It finds the view row's rule under the coarse condition by every part of its selector list,
+ * each whole, `:not([role="menu"] *):not([role="dialog"] *)` included (`holdsSelector`).
  */
 
 import type { Locator, Page } from "@playwright/test";
