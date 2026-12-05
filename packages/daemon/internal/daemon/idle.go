@@ -533,9 +533,7 @@ func heldSuspensions(view pods.IdleView) (byOperator, byController []string) {
 // says the issue's Sandbox holds: its slot, its role or the task branch it runs on, as the runtime
 // reads them. Where the runtime reads nothing of a start, since it cannot say which pod the Sandbox
 // holds (pod is "") or reads no lack of the start, the start's lack stays zero, and the notice
-// names no one cause of its wait (podMadeList): the start's own slot, role and branch cannot say
-// which of them the pod lacks, since the outbox fences a start on its slot and its role before its
-// task branch.
+// names no cause the runtime did not read (podMadeList).
 func unownedPodWaiters(rt any, issue, pod string, waiting []pods.PodWaitingStart) []podWaiter {
 	waiters := make([]podWaiter, 0, len(waiting))
 	for _, start := range waiting {
