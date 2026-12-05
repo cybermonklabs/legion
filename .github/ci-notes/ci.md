@@ -3670,9 +3670,7 @@ it read, and a leg whose install failed runs none of them.
   says: gotestsum and the pinned bpftrace (.github/actions/install-bpftrace).
 - tmux-scripts runs scripts/e2e/clean-session-stop-tmux.sh: a role whose agent is killed under
   its worker shim reads gone to the listener within ten seconds, in the panes of the daemon's own
-  tmux server. It needs tmux, psql, Oh My Pi and Bun. The leg installs jj too, which that daemon
-  does not resolve: its configuration names no `projects:`, and boot resolves git and jj only for
-  a configuration that names its project there (internal/daemon's readTmux).
+  tmux server. It needs tmux, psql, Oh My Pi and Bun.
 - session-scripts runs scripts/e2e/envoy-session-delivery.sh, every Envoy event reaching an Oh My
   Pi and a Claude Code session once across a fault of each part of the stack, and then its two
   forms against the base of the change, the commit .github/scripts/fetch-compared-base.sh resolves

@@ -1607,9 +1607,10 @@ def hold_live_tests(files, list_name, tests, source, job, lacks):
     `list_name`, that is no longer the truth about the package's tests: a name the list holds that
     no compiled file of the package declares, and a test the list does not hold in a file that
     declares one it holds. Held to nothing, a rename passes every other check green: the race
-    step's -skip stops naming the renamed test, so the daemon-go race step runs it, on a runner
-    that does not install what `lacks` names. Both refusals say so in `lacks`'s words, which hold
-    for any test of these files, listed or not. The second rule keeps each of these files the job's
+    step's -skip stops naming the renamed test, so the daemon-go race step runs it. `lacks` says
+    what that step's runner installs and does not install for the job's tests, and where such a
+    test then fails; both refusals give it in its own words, which hold for any test of these
+    files, listed or not. The second rule keeps each of these files the job's
     whole: a second test in one of them would run in the race step beside the rig and the reads
     its file shares with the test the list names. A test is what hold_plugin_pack_tests() reads one as
     (declared_tests), and only in a file the race step's runner (ubuntu-24.04, amd64) compiles
