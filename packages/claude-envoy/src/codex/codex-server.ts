@@ -601,25 +601,52 @@ async function runSharedCodexOwner(
       throw new Error("Envoy is not ready: the calling Codex thread has no active session")
     },
   )
-  let standby: ChildProcess | undefined
+  const standbyBackoff = new ThreadStartBackoff()
+  let standby: { child: ChildProcess; published: boolean } | undefined
   let creatingStandby: Promise<void> | undefined
   let idleExit = false
   const provisionStandby = (): Promise<void> => {
-    if ((standbyFor !== undefined && !idleExit) || standby !== undefined) return Promise.resolve()
+    if ((standbyFor !== undefined && !idleExit) || standby?.published === true)
+      return Promise.resolve()
     creatingStandby ??= (async () => {
-      if (await hasStandbyServer(serversDirectory, owner)) return
+      if (await hasStandbyServer(serversDirectory, owner)) {
+        standbyBackoff.ended(serversDirectory)
+        if (standby !== undefined) standby.published = true
+        return
+      }
+      if (standby !== undefined || !standbyBackoff.mayStart(serversDirectory)) return
       if (processStarted(codexPid) !== started) return
+      const failed = (text: string): void => {
+        // Only publication clears startup failures, not a spawn or time spent unpublished.
+        const wait = standbyBackoff.failed(serversDirectory, started, performance.now())
+        warn(`${text}; trying again in ${Math.round(wait / 1000)} s`)
+      }
       const log = codexStandbyLogFile(serversDirectory)
-      const child = spawnCodexEnvoyStandby(options.bundlePath, codexPid, started, log)
-      standby = child
+      let child: ChildProcess
+      try {
+        child = spawnCodexEnvoyStandby(options.bundlePath, codexPid, started, log)
+      } catch (error) {
+        failed(`could not start the Codex Envoy standby: ${messageFor(error)}`)
+        return
+      }
+      const attempt = { child, published: false }
+      standby = attempt
+      let finished = false
+      const finish = (text: string, abnormal: boolean): void => {
+        if (finished) return
+        finished = true
+        if (standby === attempt) standby = undefined
+        if (!attempt.published) failed(text)
+        else if (abnormal) warn(text)
+      }
       child.once("error", (error) => {
-        standby = undefined
-        warn(`could not start the Codex Envoy standby: ${messageFor(error)}`)
+        finish(`could not start the Codex Envoy standby: ${messageFor(error)}`, true)
       })
       child.once("exit", (code, signal) => {
-        if (standby === child) standby = undefined
-        if (code !== 0 && signal === null)
-          warn(`the Codex Envoy standby exited ${code}; its log is ${log}`)
+        finish(
+          `the Codex Envoy standby exited ${signal ?? code}; its log is ${log}`,
+          code !== 0 && signal === null,
+        )
       })
     })().finally(() => {
       creatingStandby = undefined
@@ -1005,8 +1032,7 @@ function startCodexThreadRuntime(
         bundlePath,
         CODEX_PACKAGE_NAME,
       )
-      // A stop asked for while the token or the dial is awaited ends the start, and is no failure:
-      // the process ends as an asked-for stop does, as the Claude Code server's does.
+      // Stopping during the token or dial wait ends this runtime's start without failure.
       const dialled = await dialChannelInbound(
         inbound,
         envoy.url,
@@ -1104,8 +1130,7 @@ function startCodexThreadRuntime(
             warn,
           }),
         reopen,
-        // Ends a start still flushing through its connection's redials (`flushThroughRedials`):
-        // the process is stopping.
+        // Cancel a start still flushing through connection redials when this runtime stops.
         startSignal: stopping.signal,
         stateDirectory,
         title,

@@ -15,6 +15,7 @@ import {
 import { createServer, type Socket } from "node:net"
 import { dirname, join, resolve } from "node:path"
 import * as sessionSettings from "@legion/envoy-client/session-settings"
+import { consumerDelivery } from "@legion/envoy-client/test/subscribe-answer"
 import * as envoyTransport from "@legion/envoy-client/transport"
 import { restoreEnvironment } from "@legion/test-fixtures/environment"
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
@@ -23,6 +24,7 @@ import { z } from "zod"
 import { cleanEndedSharedRegistrations, sharedToolCall } from "../src/codex/codex-server"
 import {
   markSharedCodexThreadEnded,
+  processStarted,
   readCodexSessionRecord,
   readSharedCodexState,
   recordSharedCodexRegistration,
@@ -32,7 +34,10 @@ import {
 import { codexStandbyLogFile, spawnCodexEnvoyStandby } from "../src/codex/codex-standby"
 import { ThreadStartBackoff } from "../src/codex/codex-start-backoff"
 import { callSharedCodexTool, serveSharedCodexTools } from "../src/codex/codex-tool-link"
+import { waitFor } from "./channel-session-harness"
+import { FakeNatsServer } from "./fake-nats-server"
 import { isolatePaneEnvironment } from "./pane-environment"
+import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
 
 const root = temporaryDirectory("codex-shared-faults")
 /** Whether this process can read a file whatever its mode (root can), so a refused read cannot be
@@ -437,6 +442,316 @@ describe("the standby a shared app server's owner or hook starts", () => {
       child.kill()
     }
   })
+})
+
+describe("a shared owner's standby startup failures", () => {
+  const stops: (() => Promise<void>)[] = []
+  afterEach(async () => {
+    for (const stop of stops.splice(0).reverse()) await stop()
+  }, 30_000)
+
+  type Mode = "throw" | "error-exit" | "exit" | "zero" | "signal" | "hold" | "recover"
+  const Snapshot = z.object({
+    attempts: z.array(z.number()),
+    published: z.boolean(),
+    warnings: z.array(z.string()),
+  })
+
+  async function ownerFixture(name: string, initialMode: Mode) {
+    const directory = join(root, name)
+    const stateDirectory = join(directory, "state")
+    const bundle = join(directory, "dist", "envoy-channel.js")
+    mkdirSync(dirname(bundle), { recursive: true })
+    const thread = "019a0f3c-5b1e-7d2a-9c4f-0b1d2e3f4a5b"
+    const threadFile = sharedCodexRecordFile(stateDirectory, process.pid, thread)
+    const generation = "standby-retry"
+    const started = processStarted(process.pid)
+    if (started === undefined) throw new Error("the test process's start cannot be read")
+    await writeSharedCodexRecord(threadFile, {
+      codex_executable: null,
+      codex_home: directory,
+      codex_started: started,
+      cwd: directory,
+      generation,
+      session_id: thread,
+      source: "startup",
+      transcript_path: null,
+    })
+    const hub = new FakeNatsServer()
+    const registrations: string[] = []
+    const listener = Bun.serve({
+      port: 0,
+      fetch: async (request) => {
+        if (request.method === "DELETE") return new Response(null, { status: 200 })
+        if (new URL(request.url).pathname !== "/v1/interests/subscribe")
+          return new Response(null, { status: 404 })
+        const body = (await request.json()) as { session_id: string; topics: string[] }
+        registrations.push(body.session_id)
+        return Response.json({
+          ...body,
+          machine_id: "test",
+          delivery: consumerDelivery(body.session_id),
+        })
+      },
+    })
+    const config = join(directory, "envoy.json")
+    writeFileSync(
+      config,
+      JSON.stringify({
+        dispatch: { enabled: false },
+        envoy: { enabled: true, token: fixtureSecret("standby"), url: listener.url.toString() },
+      }),
+    )
+    const modulePath = (name: string) =>
+      JSON.stringify(resolve(import.meta.dir, `../src/codex/${name}.ts`))
+    writeFileSync(
+      bundle,
+      `
+        import { spyOn } from "bun:test"
+        import { ChildProcess } from "node:child_process"
+        import { once } from "node:events"
+        import * as timers from "node:timers/promises"
+        import * as owners from ${modulePath("codex-owner")}
+        import * as records from ${modulePath("codex-session-record")}
+        import * as standbys from ${modulePath("codex-standby")}
+        import { runCodexEnvoyServer, runCodexEnvoyStandby } from ${modulePath("codex-server")}
+        import { exitProcess } from ${JSON.stringify(resolve(import.meta.dir, "../src/process-exit.ts"))}
+
+        // The parent is the test runner rather than the stand-in app-server shell.
+        spyOn(records, "sharedAppServer").mockReturnValue(true)
+        if (process.argv[2] === "--codex-standby") {
+          await runCodexEnvoyStandby(Number(process.argv[3]), process.argv[4], false)
+        } else {
+          let now = 0
+          let mode = ${JSON.stringify(initialMode)}
+          let resume
+          let child
+          let published = false
+          let looked = Promise.resolve()
+          const attempts = []
+          const warnings = []
+          const children = []
+          spyOn(performance, "now").mockImplementation(() => now)
+          const write = process.stderr.write.bind(process.stderr)
+          spyOn(process.stderr, "write").mockImplementation((chunk, ...args) => {
+            const text = String(chunk)
+            if (text.includes("Codex Envoy standby")) warnings.push(text.trim())
+            return write(chunk, ...args)
+          })
+          const hasStandby = owners.hasStandbyServer
+          spyOn(owners, "hasStandbyServer").mockImplementation((...args) => {
+            const result = hasStandby(...args)
+            looked = result.then((seen) => { published = seen })
+            return result
+          })
+          const spawn = standbys.spawnCodexEnvoyStandby
+          spyOn(standbys, "spawnCodexEnvoyStandby").mockImplementation((...args) => {
+            attempts.push(now)
+            if (mode === "throw") throw new Error("synchronous spawn failure")
+            if (mode === "recover") {
+              child = spawn(...args)
+              children.push(child)
+              return child
+            }
+            child = new ChildProcess()
+            const attempt = child
+            const failure = mode
+            queueMicrotask(() => {
+              if (failure === "error-exit") {
+                attempt.emit("error", new Error("asynchronous spawn failure"))
+                attempt.emit("exit", 1, null)
+              } else {
+                attempt.emit("spawn")
+                if (failure !== "hold")
+                  attempt.emit("exit", failure === "zero" ? 0 : failure === "signal" ? null : 3,
+                    failure === "signal" ? "SIGTERM" : null)
+              }
+            })
+            return child
+          })
+          const delay = timers.setTimeout
+          spyOn(timers, "setTimeout").mockImplementation(async (ms, value, options) => {
+            if (ms !== 250 || options?.signal === undefined) return delay(ms, value, options)
+            // Pause only the owner's record polls, after its asynchronous standby check.
+            // Thread registration and the shutdown handoff keep their real clocks and I/O.
+            await looked
+            await Promise.resolve()
+            const waiting = Promise.withResolvers()
+            const abort = () => waiting.reject(options.signal.reason)
+            resume = () => {
+              options.signal.removeEventListener("abort", abort)
+              waiting.resolve()
+            }
+            options.signal.addEventListener("abort", abort, { once: true })
+            if (options.signal.aborted) abort()
+            process.send({ attempts, published, warnings })
+            await waiting.promise
+            return value
+          })
+          process.on("message", async (command) => {
+            now = command.time
+            mode = command.mode ?? mode
+            if (command.exit) child.emit("exit", 0, null)
+            if (command.kill) {
+              const exited = once(child, "exit")
+              child.kill("SIGTERM")
+              await exited
+            }
+            resume()
+          })
+          try {
+            await runCodexEnvoyServer()
+          } finally {
+            await Promise.all(children.map(async (child) => {
+              if (child.exitCode !== null || child.signalCode !== null) return
+              const exited = once(child, "exit")
+              child.kill("SIGTERM")
+              await exited
+            }))
+            process.disconnect()
+          }
+        }
+        await exitProcess(0)
+      `,
+    )
+    const snapshots: z.infer<typeof Snapshot>[] = []
+    let polled = Promise.withResolvers<void>()
+    const owner = Bun.spawn([process.execPath, bundle], {
+      cwd: directory,
+      env: {
+        PATH: process.env["PATH"] ?? "",
+        HOME: directory,
+        TMPDIR: process.env["TMPDIR"] ?? directory,
+        PLUGIN_DATA: stateDirectory,
+        XDG_RUNTIME_DIR: directory,
+        ENVOY_CONFIG_FILE: config,
+        ENVOY_URL: listener.url.toString(),
+        ENVOY_NATS_URL: hub.url,
+        ...NO_TRANSPILER_CACHE,
+      },
+      stdin: "pipe",
+      stdout: "ignore",
+      stderr: "pipe",
+      ipc: (message) => {
+        snapshots.push(Snapshot.parse(message))
+        polled.resolve()
+        polled = Promise.withResolvers<void>()
+      },
+    })
+    void owner.exited.then(() => polled.resolve())
+    let stderr = ""
+    void (async () => {
+      for await (const chunk of owner.stderr.pipeThrough(new TextDecoderStream())) stderr += chunk
+    })()
+    stops.push(async () => {
+      await markSharedCodexThreadEnded(threadFile, generation)
+      owner.kill("SIGTERM")
+      await owner.exited
+      listener.stop(true)
+      await hub.stop()
+    })
+    const snapshot = async (count: number) => {
+      while (snapshots.length < count) {
+        if (owner.exitCode !== null)
+          throw new Error(`the owner exited ${owner.exitCode}; stderr: ${stderr}`)
+        await polled.promise
+      }
+      const seen = snapshots[count - 1]
+      if (seen === undefined) throw new Error("the owner's poll has no snapshot")
+      return seen
+    }
+    const first = await snapshot(1)
+    await waitFor(
+      async () => registrations.includes(thread),
+      "the live thread registered despite standby startup failure",
+      () => stderr,
+      10_000,
+    )
+    return {
+      first,
+      registrations,
+      tick: async (time: number, options: { mode?: Mode; exit?: boolean; kill?: boolean } = {}) => {
+        const count = snapshots.length + 1
+        owner.send({ time, ...options })
+        return snapshot(count)
+      },
+    }
+  }
+
+  test("backs off repeated spawn failures through owner polls, caps the delay, and recovers without duplicate standbys", async () => {
+    const run = await ownerFixture("standby-pressure", "throw")
+    expect(run.first.attempts).toEqual([0])
+    expect(run.first.warnings).toHaveLength(1)
+    let seen = run.first
+    for (let now = 250; now <= 250_000; now += 250) seen = await run.tick(now)
+    expect(seen.attempts).toEqual([
+      0, 1_000, 3_000, 7_000, 15_000, 31_000, 63_000, 123_000, 183_000, 243_000,
+    ])
+    expect(seen.warnings).toHaveLength(seen.attempts.length)
+    expect(run.registrations).toHaveLength(1)
+
+    seen = await run.tick(302_750, { mode: "recover" })
+    expect(seen.attempts).toHaveLength(10)
+    seen = await run.tick(303_000)
+    expect(seen.attempts.at(-1)).toBe(303_000)
+    await waitFor(
+      async () => {
+        seen = await run.tick(303_000)
+        return seen.published
+      },
+      "the recovered standby's real ownership entry",
+      () => JSON.stringify(seen),
+      10_000,
+    )
+    expect(seen.published).toBe(true)
+    for (let now = 303_250; now <= 305_000; now += 250) seen = await run.tick(now)
+    expect(seen.attempts).toHaveLength(11)
+    expect(seen.warnings).toHaveLength(10)
+
+    // Publication, not the successful spawn, cleared the old ten-failure history.
+    seen = await run.tick(305_250, { kill: true, mode: "throw" })
+    expect(seen.attempts.at(-1)).toBe(305_250)
+    expect(seen.warnings.at(-1)).toContain("trying again in 1 s")
+    seen = await run.tick(306_000)
+    expect(seen.attempts).toHaveLength(12)
+    seen = await run.tick(306_250)
+    expect(seen.attempts).toHaveLength(13)
+    expect(seen.warnings.at(-1)).toContain("trying again in 2 s")
+  }, 60_000)
+
+  test("counts overlapping error and exit once, and treats every unpublished exit as a failed start", async () => {
+    const run = await ownerFixture("standby-events", "error-exit")
+    expect(run.first.attempts).toEqual([0])
+    expect(run.first.warnings).toHaveLength(1)
+    let seen = await run.tick(750)
+    expect(seen.attempts).toEqual([0])
+    seen = await run.tick(1_000, { mode: "exit" })
+    expect(seen.attempts).toEqual([0, 1_000])
+    expect(seen.warnings).toHaveLength(2)
+    seen = await run.tick(2_750)
+    expect(seen.attempts).toHaveLength(2)
+    seen = await run.tick(3_000, { mode: "zero" })
+    expect(seen.warnings.at(-1)).toContain("trying again in 4 s")
+    seen = await run.tick(7_000, { mode: "signal" })
+    expect(seen.warnings.at(-1)).toContain("trying again in 8 s")
+    seen = await run.tick(15_000, { mode: "hold" })
+    expect(seen.attempts).toHaveLength(5)
+    expect(seen.warnings).toHaveLength(4)
+    // A spawn held unpublished beyond a minute is still not a successful standby.
+    seen = await run.tick(80_000)
+    expect(seen.attempts).toHaveLength(5)
+    seen = await run.tick(80_250, { exit: true, mode: "throw" })
+    expect(seen.attempts).toHaveLength(5)
+    expect(seen.warnings).toHaveLength(5)
+    expect(seen.warnings.at(-1)).toContain("trying again in 16 s")
+    seen = await run.tick(96_000)
+    expect(seen.attempts).toHaveLength(5)
+    seen = await run.tick(96_250)
+    expect(seen.attempts).toHaveLength(6)
+    expect(seen.warnings).toHaveLength(6)
+    expect(seen.warnings.at(-1)).toContain("trying again in 32 s")
+    expect(run.registrations).toHaveLength(1)
+  }, 30_000)
 })
 
 describe("a thread whose runtime ended in failure", () => {
