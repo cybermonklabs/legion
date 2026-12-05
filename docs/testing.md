@@ -775,8 +775,8 @@ says on its first line, in a `// Not parallel:` comment, why it cannot:
   Dispatch's smaller packages runs beside the others" below, with `internal/dispatch/refs`;
 - in `packages/daemon`: `internal/intake`, and `internal/daemon`, `internal/workflow`,
   `internal/store`, `internal/runtime/sandbox`, `internal/workspace`, `cmd/legion`,
-  `internal/ghroute` and `internal/api` (#5660; "A test in a daemon package that states the rule"
-  below).
+  `internal/ghroute`, `internal/api` and `internal/leakguard` (#5660; "A test in a daemon package
+  that states the rule" below).
 
 The reason names the call or the bound that makes the test serial (`logtest.SetDefault`,
 `t.Setenv`, `` `took >= time.Second` ``, `podStopBound`'s one second), never a line of a file
@@ -790,7 +790,7 @@ go test starts no parallel test until every serial one has run, so a test with n
 nor the comment runs alone for no reason, as 46 of `internal/daemon`'s did by 2026-11-25.
 
 Each package checks itself: its `TestEveryTestCallsParallelOrSaysWhyNot` (`parallel_rule_test.go`,
-or the file that declares `TestMain` in eight daemon packages: `main_test.go`, and `workspace_test.go`
+or the file that declares `TestMain` in nine daemon packages: `main_test.go`, and `workspace_test.go`
 in `internal/workspace`) calls `packages/envoy/testparallel`'s `Require`, which reads every
 `_test.go` file of the package and fails naming each test that breaks the rule, and how. The
 daemon module's packages call the same check, since that module requires this one. A package that
@@ -844,13 +844,14 @@ such a test would take the binary toward the step's limit.
 
 ## A test in a daemon package that states the rule runs beside the others
 
-Eight packages of `packages/daemon` hold to the rule above in every build, the live drivers behind
+Nine packages of `packages/daemon` hold to the rule above in every build, the live drivers behind
 `//go:build e2e` of `internal/daemon` included: `internal/daemon`, `internal/workflow`,
 `internal/store`, `internal/runtime/sandbox`, `internal/workspace`, `cmd/legion`,
-`internal/ghroute` and `internal/api`. Each `TestMain` sets how many run at once
-(`daemonTestParallelism`, `workflowTestParallelism`, `storeTestParallelism` and
-`apiTestParallelism` 4, `sandboxTestParallelism`, `workspaceTestParallelism`, `cmdTestParallelism`
-and `ghrouteTestParallelism` 8). Each test of
+`internal/ghroute`, `internal/api` and `internal/leakguard`. The `TestMain` of the first seven sets
+how many run at once (`daemonTestParallelism`, `workflowTestParallelism` and
+`storeTestParallelism` 4, `sandboxTestParallelism`, `workspaceTestParallelism`,
+`cmdTestParallelism` and `ghrouteTestParallelism` 8); `internal/api` and `internal/leakguard` run
+as many as go test's default `-parallel`, `GOMAXPROCS`: 4 on CI's runner. Each test of
 `internal/daemon` already has a database of
 its own (a clone of the package's template, `testDSN` and `isolatedOutboxPool`), its own ports and
 state directory, and a NATS server of the package's pool (`internal/testnats`); each test of
@@ -861,11 +862,20 @@ routes over a clone of its own (`testStore`, which `newHarness` takes). In `inte
 `recovery_refusals_test.go`, `claims_owed_test.go`, `look_id_hidden_test.go` and
 `freshsession_test.go`, a subtest that takes a clone of its own calls `t.Parallel()` before it takes
 it, so those cases run beside each other too; a subtest that shares its test's harness runs in its
-test's order. go test starts no parallel test
+test's order. Each test of `internal/leakguard` builds a guard of its own over stand-ins and
+directories of its own, a `RoleState` of its own wherever its guard keeps a private or internal
+answer, and sets a bound it shortens on that guard alone (the unexported `heldReadBound`,
+`ghReadBound`, `curlReserve` and `lsRemoteBound` of `Options`, and `processTempDir` in place of
+the process's `TMPDIR`), never on the package variable the tests beside it read; the cases of
+`parent_read_test.go` and `visibility_transport_test.go` that build their own probe or rig run
+beside each other too. Its `beforeTheFirstWrite` holds `syscall.ForkLock` for writing only until
+the directory its own write makes is there, so a test that calls it runs beside the others, whose
+forks wait that long. go test starts no parallel test
 until every serial one has run, so a serial test runs alone while the runner's other cores wait.
 
 A test that cannot run beside the others says why in a `// Not parallel:` comment on its first
-line: it calls `t.Setenv` or `t.Chdir`; it writes a package variable (`readinessRetry`, through
+line: it calls `t.Setenv` or `t.Chdir`; it sets the process's umask (`syscall.Umask`, in
+`internal/leakguard`); it writes a package variable (`readinessRetry`, through
 `fastReadiness`, `record.StatusRowKinds`, or `internal/api`'s contract registry through
 `installContractRegistry`) or the default logger (`slog.SetDefault`); it writes fixtures under the
 source tree (`TestEntryFixtures` under `-update`); it changes the process's signal disposition; it
@@ -876,7 +886,7 @@ one second in `TestAPodStartsItsRolesOneLoadAtATime`, the rig's two-second boot 
 `TestClaimOwedTimingOnAChainOf1024Issues`). A new test with neither the call nor
 the comment runs alone for no reason.
 
-So each of the eight packages fails such a test by name: `TestEveryTestCallsParallelOrSaysWhyNot`,
+So each of the nine packages fails such a test by name: `TestEveryTestCallsParallelOrSaysWhyNot`,
 in the file that declares `TestMain`, runs the one check of "A test in a package whose tests run
 beside each other" above. #5660 brought five of them under the rule with a check of the daemon
 module's own (`packages/daemon/internal/testparallel`), which read only the default build, and
@@ -932,10 +942,11 @@ remote is copied from a template built once per default branch; the template its
 ## A daemon test writes a file it then executes with `internal/execfile`
 
 In a package of the daemon module whose tests run beside each other (`cmd/legion`,
-`internal/daemon`, `internal/ghroute`, `internal/intake`, `internal/runtime/sandbox`,
-`internal/workspace`), a test writes a file it or its program then executes (a stand-in git, gh,
-jj or curl, a wrapper on a PATH) with `packages/daemon/internal/execfile` (`execfile.Write`,
-`execfile.Append`), never `os.WriteFile` or an `os.OpenFile` of its own. A child
+`internal/daemon`, `internal/ghroute`, `internal/intake`, `internal/leakguard`,
+`internal/runtime/sandbox`, `internal/workspace`), a test writes a file it or its program then
+executes (a stand-in git, gh, jj or curl, a wrapper on a PATH) with
+`packages/daemon/internal/execfile` (`execfile.Write`, `execfile.Append`), never `os.WriteFile` or
+an `os.OpenFile` of its own. A child
 another test forks while the file is open for writing holds the write descriptor until its own
 exec, and the kernel refuses to exec a file open for writing: `fork/exec …: text file busy`
 (ETXTBSY, Go issue 22315), which a serial run never meets. `execfile.Write` and `execfile.Append`
