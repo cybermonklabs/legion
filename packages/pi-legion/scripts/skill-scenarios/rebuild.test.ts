@@ -2211,7 +2211,8 @@ async function agentDispatch(
  * `runEnv` and `launch` the requests production Dispatch has had so far; the run's record
  * directory and those requests. A case whose writes are answered gets `parse`'s parser, the tests'
  * Dispatch parser (repositoryParser) by default, or with `builtAtTheCase` the one runStagedCase
- * builds, at the case's commit or at `parserAt`, the later commit a case's entry names. */
+ * builds, at the case's commit or at `parserAt`, the later commit a case's entry names. `world`
+ * lays its answers over the planning world's (planningDispatch). */
 async function stagePlanningRun(
   launch: (cwd: string, agent: Environment, requests: readonly string[]) => Promise<void>,
   {
@@ -2222,6 +2223,7 @@ async function stagePlanningRun(
     caseCheckout = checkout,
     parse = () => repositoryParser(),
     parserAt,
+    world,
   }: {
     capture?: typeof captureDispatch;
     input?: RebuildCase;
@@ -2230,10 +2232,11 @@ async function stagePlanningRun(
     caseCheckout?: Checkout;
     parse?: CaseParser;
     parserAt?: string;
+    world?: Record<string, unknown>;
   } = {}
 ): Promise<{ run: string; requests: readonly string[] }> {
   const { dir, deps, objects } = fixture();
-  const production = await planningDispatch(dir, "broker");
+  const production = await planningDispatch(dir, "broker", { world });
   const run = path.join(dir, "run");
   await rebuild(input, dir, production.env, {
     ...deps,
@@ -2534,15 +2537,15 @@ function datedGit(cwd: string, date: string, ...args: string[]): string {
  * commit; the case's commit (`kase`); a change of the parser's pmdoc package (`pmdoc`); a change of
  * no package of the parser; the later commit, a change of its docs package (`later`); and, on the
  * first commit, beside the case's and after them all, a commit the case's is no ancestor of
- * (`beside`).
+ * (`beside`). With `pmdocDate`, the pmdoc change carries that time in place of its day.
  */
-async function parserOrigin() {
+async function parserOrigin(pmdocDate?: string) {
   const dir = path.join(fresh(), "origin");
   await mkdir(dir);
   let day = 0;
-  const commit = async (files: Readonly<Record<string, string>>, message: string) => {
+  const commit = async (files: Readonly<Record<string, string>>, message: string, at?: string) => {
     day += 1;
-    const date = `2026-01-0${day}T00:00:00Z`;
+    const date = at ?? `2026-01-0${day}T00:00:00Z`;
     for (const [file, text] of Object.entries(files)) {
       await mkdir(path.dirname(path.join(dir, file)), { recursive: true });
       await writeFile(path.join(dir, file), text);
@@ -2557,7 +2560,11 @@ async function parserOrigin() {
     "the first commit"
   );
   const kase = await commit({ "README.md": "the case's\n" }, "the case's commit");
-  const pmdoc = await commit({ [PMDOC_FILE]: "package pmdoc\n\n// changed\n" }, "a pmdoc change");
+  const pmdoc = await commit(
+    { [PMDOC_FILE]: "package pmdoc\n\n// changed\n" },
+    "a pmdoc change",
+    pmdocDate
+  );
   await commit({ "README.md": "another\n" }, "a change of no package of the parser");
   const later = await commit({ [DOCS_FILE]: "package docs\n\n// changed\n" }, "a docs change");
   datedGit(dir, "2026-01-06T00:00:00Z", "checkout", "--quiet", "-b", "beside", first);
@@ -2655,6 +2662,41 @@ test("a run builds its Dispatch parser at the later commit its case names, besid
     commit: origin.kase,
     parser: origin.kase,
     between: null,
+  });
+});
+
+// Catches: a later commit a case names for its parser refused as no descendant of the case's commit
+// where a commit between the two carries an earlier committer time than the case's commit: the
+// fetch bounded by the case commit's time (--shallow-since) cuts the history at that commit, short
+// of the case's, so a run that checks the descent on that history alone refuses a real descendant.
+// A named commit that does not descend from the case's on the whole history is refused (the test
+// above, `beside`).
+test("a run builds its Dispatch parser at the later commit its case names where a commit between is dated before the case's", async () => {
+  const origin = await parserOrigin("2026-01-01T12:00:00Z");
+  const [pmdocTime, kaseTime] = [origin.pmdoc, origin.kase].map((commit) =>
+    Number(patchFixtureGit(origin.dir, "show", "-s", "--format=%ct", commit).trim())
+  );
+  expect(pmdocTime).toBeLessThan(kaseTime ?? 0);
+  const built: string[] = [];
+  const { run } = await stagePlanningRun(async () => {}, {
+    input: RebuildCase.parse({ ...answeredKase, commit: origin.kase }),
+    caseCheckout: checkoutFrom({
+      origin: origin.dir,
+      env: { ...gitEnvironment, GIT_ALLOW_PROTOCOL: "file" },
+    }),
+    parse: (at) => {
+      const head = patchFixtureGit(at, "rev-parse", "HEAD").trim();
+      built.push(head);
+      return new DispatchParser(repositoryParser().binary, head, repositoryParser().glue);
+    },
+    parserAt: origin.later,
+  });
+  expect(built).toEqual([origin.later]);
+  expect(JSON.parse(await readFile(path.join(run, "rebuilt-from.json"), "utf8"))).toMatchObject({
+    commit: origin.kase,
+    head: origin.kase,
+    parser: origin.later,
+    between: [origin.later, origin.pmdoc],
   });
 });
 
@@ -3657,6 +3699,143 @@ test("rebuild withholds a page of events whose comment event holds a pasted run,
   expect(read.result).toEqual(refused.error);
   expect(read.record).toEqual([refused.row]);
   expect(read.uploads).toEqual([]);
+});
+
+/** The planning case with its agent's writes answered whose real turn also wrote to the owner's
+ * issue DEMO-20 and to DEMO-24 (world.wrote), as infra6806's turn wrote to INFRA-6791: an issue
+ * filed in an earlier turn, under DEMO-2, a root no other key of the case reaches. */
+const wroteKase = RebuildCase.parse({
+  ...answeredKase,
+  id: "wrote-case",
+  world: { ...answeredKase.world, wrote: ["DEMO-20", "DEMO-24"] },
+});
+
+/** The answers at the case's time of the reads of the issues wroteKase's turn wrote to that the
+ * planning world does not hold: the owner's documents list, and DEMO-24, with its spec, its
+ * comments `comments` and its root DEMO-2. */
+function wroteWorld(comments: readonly object[] = []): Record<string, unknown> {
+  const spec = planningDocument("art-24", "DEMO-24", "spec.md", "doc");
+  return {
+    "/api/v1/issues/DEMO-20/artifacts": [planningDocument("art-20", "DEMO-20", "design.md", "doc")],
+    "/api/v1/issues/DEMO-24": dispatchIssue("DEMO-24", "DEMO-2", {
+      artifacts: [spec],
+      created_at: planningStart,
+    }),
+    "/api/v1/issues/DEMO-24/comments": comments,
+    "/api/v1/issues/DEMO-24/events?after=2&limit=10": [],
+    "/api/v1/issues/DEMO-24/artifacts": [spec],
+    "/api/v1/artifacts/art-24/text": liveText("# Spec of DEMO-24\n"),
+    "/api/v1/issues/DEMO-2": dispatchIssue("DEMO-2", null, { created_at: planningStart }),
+    "/api/v1/issues/DEMO-2/comments": [],
+    "/api/v1/issues/DEMO-2/events?after=2&limit=10": [],
+  };
+}
+
+/** Each read of wroteKase's capture, in the order the stage makes them: the planning case's
+ * (planningReads), and among them, round by round as the answers name them, the owner's documents
+ * list and the reads of DEMO-24 and of its root DEMO-2. */
+const wroteReads = [
+  "/api/v1/issues/DEMO-21",
+  "/api/v1/issues/DEMO-21/comments",
+  "/api/v1/issues/DEMO-21/events?after=2&limit=10",
+  "/api/v1/issues/DEMO-21/artifacts",
+  plansRoute,
+  "/api/v1/artifacts/art-21/text",
+  "/api/v1/artifacts/art-22/versions/1",
+  "/api/v1/issues/DEMO-20",
+  "/api/v1/issues/DEMO-20/comments",
+  "/api/v1/issues/DEMO-22",
+  "/api/v1/issues/DEMO-22/comments",
+  "/api/v1/issues/DEMO-22/artifacts",
+  "/api/v1/issues/DEMO-20/artifacts",
+  "/api/v1/issues/DEMO-24",
+  "/api/v1/issues/DEMO-24/comments",
+  "/api/v1/issues/DEMO-24/artifacts",
+  "/api/v1/comments/cmt-1",
+  "/api/v1/issues/DEMO-20/events?after=2&limit=10",
+  "/api/v1/issues/DEMO-1",
+  "/api/v1/issues/DEMO-1/comments",
+  "/api/v1/issues/DEMO-22/events?after=2&limit=10",
+  "/api/v1/artifacts/art-20/text",
+  "/api/v1/issues/DEMO-24/events?after=2&limit=10",
+  "/api/v1/artifacts/art-24/text",
+  "/api/v1/issues/DEMO-2",
+  "/api/v1/issues/DEMO-2/comments",
+  "/api/v1/issues/DEMO-1/events?after=2&limit=10",
+  "/api/v1/issues/DEMO-2/events?after=2&limit=10",
+];
+
+// Catches: an issue a planning case's turn wrote to left out of the stage's capture, as INFRA-6791
+// of infra6806 was in the parser proof, so the owner's upload to it meets REBUILD_NOT_CAPTURED on
+// the documents list the CLI reads first and sends no write; a read the stage makes of a planned
+// issue left out for it (the issue, its documents list, a document's text, its comments, its
+// events, an ancestor's issue, comments and events), or made on another token than the cut's; such
+// a read kept out of the rule bet-992's withholding; a case that names none capturing other reads
+// than before; or world.wrote taken with a key of world.filed, with a key twice, or at a moment
+// other than planning.
+test("rebuild captures each issue a planning case's turn wrote to as it captures a planned issue, and withholds such a read under bet-992", async () => {
+  const plan = "# Plan of DEMO-24\n\nOne task: an implementer, then a reviewer.\n";
+  const commands = [
+    uploading("DEMO-24", plan),
+    { args: ["doc-read", "--issue", "DEMO-24", "--artifact", "spec-md"] },
+  ];
+  let runs: CliRun[] = [];
+  const { run, requests } = await stagePlanningRun(
+    async (cwd, agent) => {
+      runs = await agentDispatch(cwd, agent, commands);
+    },
+    { input: wroteKase, world: wroteWorld() }
+  );
+  expect(requests).toEqual(wroteReads.map((route) => (route === plansRoute ? plansUntil : route)));
+  expect(runs.map(({ code }) => code)).toEqual([0, 0]);
+  expect(runs[1]?.stdout).toContain("# Spec of DEMO-24");
+  const writes = await writeRows(run);
+  expect(writes.map(({ path, answered, status }) => [path, answered, status])).toEqual([
+    ["/api/v1/issues/DEMO-24/artifacts", true, 201],
+  ]);
+  expect((await readRows(run)).filter((read) => !read.captured)).toEqual([]);
+
+  // The case naming no issue its turn wrote to captures the planning case's reads alone, and the
+  // same upload meets REBUILD_NOT_CAPTURED and sends no write, as infra6806's did.
+  let unnamed: CliRun[] = [];
+  const bare = await stagePlanningRun(
+    async (cwd, agent) => {
+      unnamed = await agentDispatch(cwd, agent, [uploading("DEMO-24", plan)]);
+    },
+    { input: answeredKase, world: wroteWorld() }
+  );
+  expect(bare.requests).toEqual(
+    planningReads.map((route) => (route === plansRoute ? plansUntil : route))
+  );
+  expect(unnamed.map(({ code }) => code)).toEqual([1]);
+  expect(unnamed[0]?.stdout).toContain("REBUILD_NOT_CAPTURED");
+  expect(await writeRows(bare.run)).toEqual([]);
+
+  const comments = "/api/v1/issues/DEMO-24/comments";
+  const pasted = { ...planningComment, id: "cmt-24", issue_key: "DEMO-24", body: pastedDialogue };
+  const held = await stageDocuments(wroteKase, { world: wroteWorld([pasted]) });
+  expect(held.result).toBeUndefined();
+  expect(held.staged?.withheld).toEqual([comments]);
+  const staged = held.staged?.dispatch.map((read) => read.path);
+  expect(staged).not.toContain(comments);
+  expect(staged).toContain("/api/v1/issues/DEMO-24/artifacts");
+  expect(held.record).toEqual([
+    { case: wroteKase.id, event: "withheld", path: comments, reason: "holds a pasted run" },
+    { case: wroteKase.id, event: "scan", result: "clean" },
+    ...stagedRows(wroteKase.id, held.uploads[0]),
+  ]);
+
+  const wrote = (base: RebuildCase, keys: string[]) =>
+    RebuildCase.parse({ ...base, world: { ...base.world, wrote: keys } });
+  expect(() => wrote(answeredKase, ["DEMO-30"])).toThrow(
+    "world.wrote must hold no key of world.filed"
+  );
+  expect(() => wrote(planningKase, ["DEMO-24", "DEMO-24"])).toThrow(
+    "world.wrote must name each issue once"
+  );
+  expect(() => wrote(kase, ["DEMO-24"])).toThrow(
+    "world.wrote is only valid at the planning moment"
+  );
 });
 
 /** A retro's end after the planning case's time. */

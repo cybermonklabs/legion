@@ -22,16 +22,24 @@ import type { CaseWorld, RebuildCase, StagedCase } from "./rebuild";
 export class DispatchRefusal extends Error {}
 
 /** A case's keys: the issues whose first plan its turn wrote (`world.plans`, else the case's
- * issue), and the owner's issue (`world.owner`, else the case's issue: a case that names no owner
- * is planned by its own issue's owner). */
+ * issue), the owner's issue (`world.owner`, else the case's issue: a case that names no owner is
+ * planned by its own issue's owner), and the issues its turn wrote to (`world.wrote`, else none). */
 export function caseKeys({
   issue,
   world,
 }: {
   readonly issue: { readonly key: string };
   readonly world: CaseWorld;
-}): { readonly planned: readonly string[]; readonly owner: string } {
-  return { planned: world.plans ?? [issue.key], owner: world.owner ?? issue.key };
+}): {
+  readonly planned: readonly string[];
+  readonly owner: string;
+  readonly wrote: readonly string[];
+} {
+  return {
+    planned: world.plans ?? [issue.key],
+    owner: world.owner ?? issue.key,
+    wrote: world.wrote ?? [],
+  };
 }
 
 /** The issues of a case's planned issues (caseKeys) that its turn filed (`world.filed`), when its
@@ -131,8 +139,9 @@ function carriedBodyReads(read: CapturedRead | undefined): string[] {
 
 /**
  * The fixed reads of a planning case (rebuild.ts `FollowReads`): what every owner may read before
- * its first plan, at the case's cut, for each planned issue and for the owner's issue (caseKeys),
- * each path as the dispatch CLI of this repository sends it, from the answers captured so far.
+ * its first plan, at the case's cut, for each planned issue, for each issue its turn wrote to and
+ * for the owner's issue (caseKeys), each path as the dispatch CLI of this repository sends it, from
+ * the answers captured so far.
  *
  * - `dispatch read --issue <KEY>` at a cut (`readCommand`, envoy-client's dispatch-commands/read.ts):
  *   the issue, the page of its newest DEFAULT_ISSUE_READ_EVENTS events (`DispatchClient.read`), and
@@ -142,8 +151,8 @@ function carriedBodyReads(read: CapturedRead | undefined): string[] {
  *   (`docReadCommand`, dispatch-commands/documents.ts): beside the issue and its comments, a
  *   document's text (`docRead`), or the latest version of a file or a picture (`readUploadedFile`);
  * - `dispatch plans --project <PROJECT>` (`plansCommand`), its project the issue key's;
- * - for a planned issue, the documents list `dispatch artifact --issue <KEY>` reads before an
- *   upload (`artifactCommand`'s `listIssueArtifacts`);
+ * - for a planned issue and an issue the turn wrote to, the documents list `dispatch artifact
+ *   --issue <KEY>` reads before an upload (`artifactCommand`'s `listIssueArtifacts`);
  * - the issue read and the comments of each ancestor, up the `parent` chain to an issue with none
  *   (walkUp).
  *
@@ -169,12 +178,12 @@ export function planningReads(input: RebuildCase, answers: readonly CapturedRead
     paths.push(events, ...carriedBodyReads(byPath.get(events)));
     return issue.data;
   };
-  const { planned, owner } = caseKeys(input);
+  const { planned, owner, wrote } = caseKeys(input);
   const filed = filedPlans(input);
   const walked = new Set<string>();
-  for (const key of new Set([...planned, owner])) {
+  for (const key of new Set([...planned, owner, ...wrote])) {
     const issue = filed.has(key) ? undefined : issueReads(key);
-    if (planned.includes(key) && !filed.has(key)) {
+    if ((planned.includes(key) || wrote.includes(key)) && !filed.has(key)) {
       paths.push(cliRoute(["api", "v1", "issues", key, "artifacts"]));
     }
     const project = issueProject(key);

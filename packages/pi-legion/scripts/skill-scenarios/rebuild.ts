@@ -134,6 +134,17 @@ const CaseWorldFields = z.strictObject({
       message: "world.spareKeys must name each key once",
     })
     .optional(),
+  /** The issues the real turn sent a write to, each once: an upload or an edit of a document, a
+   * comment, a filing under it, an approval request, a change of its status or of a field. An
+   * issue the turn filed is one of `filed`, never of these. The planning capture reads each at the
+   * cut as it reads an issue of `plans` (planning-capture.ts planningReads). */
+  wrote: z
+    .array(issueKey)
+    .nonempty()
+    .refine((keys) => new Set(keys).size === keys.length, {
+      message: "world.wrote must name each issue once",
+    })
+    .optional(),
   /** `credentials` has the stage scan a planning case for credentials and private keys alone,
    * by gitleaks' default rules and the rule of Dispatch's agent token (`scanForCredentials`);
    * absent runs the public leak check, as for every other case. Every case is held to the rule
@@ -174,12 +185,26 @@ const CaseWorldFields = z.strictObject({
 export const CaseWorld = CaseWorldFields.refine(
   ({ moment, phase }) => phase === undefined || moment === "notice",
   { path: ["phase"], message: "phase is only valid at the notice moment" }
-).superRefine(({ moment, pull, anchors, filed, spareKeys, scan }, context) => {
+).superRefine(({ moment, pull, anchors, filed, spareKeys, wrote, scan }, context) => {
   if (spareKeys?.some((key) => filed?.includes(key))) {
     context.addIssue({
       code: "custom",
       path: ["spareKeys"],
       message: "world.spareKeys must hold no key of world.filed",
+    });
+  }
+  if (wrote?.some((key) => filed?.includes(key))) {
+    context.addIssue({
+      code: "custom",
+      path: ["wrote"],
+      message: "world.wrote must hold no key of world.filed: an issue the turn filed is filed",
+    });
+  }
+  if (wrote !== undefined && moment !== "planning") {
+    context.addIssue({
+      code: "custom",
+      path: ["wrote"],
+      message: "world.wrote is only valid at the planning moment",
     });
   }
   if (scan !== undefined && moment !== "planning") {
@@ -264,7 +289,8 @@ export type StagedCase = z.infer<typeof StagedCase>;
 export type Environment = Readonly<Record<string, string | undefined>>;
 /** Makes a detached checkout of `commit` in `directory`, a repository of its own with no remote;
  * given `base`, a commit `commit` is to descend from, that repository also holds the history from
- * `commit` back to `base`, its shallow root, so `base..commit` reads each commit between them. */
+ * `commit` back to `base`, its shallow root, so `base..commit` reads each commit between them, and
+ * where `commit` does not descend from `base`, the whole history of `commit`. */
 export type Checkout = (commit: string, directory: string, base?: string) => Promise<void>;
 type ScanResult = "clean" | "refused";
 /** The credentials form's answer (`scanForCredentials`): on a refusal, the ids of the rules that
@@ -1001,9 +1027,10 @@ async function fetchPublic(
 /** Fetches `commit` from `source` into `directory`, a new repository, with its history back to
  * `base`, which it fetches first, alone (fetchPublic), as the history's shallow root: a fetch in a
  * shallow repository brings each commit `commit` reaches that `base` does not. `--shallow-since`
- * bounds that history at `base`'s commit time, so a `commit` that does not descend from `base`
- * brings no more than its history since then; the history of the case's repository is linear, a
- * commit of main after each before it, so a descendant brings every commit between the two. */
+ * bounds that fetch at `base`'s commit time, which keeps it small, but a commit between the two
+ * whose committer time is earlier than `base`'s cuts the history there. So where that fetch leaves
+ * `base` no ancestor of `commit`, it fetches the whole history of `commit` (`--unshallow`), and a
+ * `commit` that does not descend from `base` is found so on the whole history alone. */
 async function fetchDescendant(
   base: string,
   commit: string,
@@ -1018,6 +1045,13 @@ async function fetchDescendant(
     ["fetch", "--quiet", "--no-tags", `--shallow-since=${since}`, origin, commit],
     { env }
   );
+  if (await descends(directory, base, commit)) return;
+  const shallow = await caseGit(directory, ["rev-parse", "--is-shallow-repository"], { env });
+  if (shallow.trim() === "true") {
+    await caseGit(directory, ["fetch", "--quiet", "--no-tags", "--unshallow", origin, commit], {
+      env,
+    });
+  }
 }
 
 async function checkoutDetached(
@@ -1144,8 +1178,8 @@ async function descends(directory: string, base: string, commit: string): Promis
  * `scratch` that `checkout` makes with the history back to the case's commit, which goes once the
  * parser is built: the owner's checkout stays at the case's commit and holds no object of a later
  * one. The commits between that touch the parser's packages are the run's `git log` of them. A
- * `named` that is the case's own commit, or that does not descend from it, throws, a rig error,
- * and builds nothing.
+ * `named` that is the case's own commit, or that does not descend from it in the whole history the
+ * checkout then holds (Checkout), throws, a rig error, and builds nothing.
  */
 async function caseParser(
   commit: string,
