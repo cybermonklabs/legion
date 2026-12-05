@@ -27,4 +27,5 @@ GATE = harness("wait_in_place_test", "Test wait-in-place producer rule",
     (f"{SCRIPTS}/ci-ok.jq", "ci-ok.sh evaluates its verdict with this jq program"),
     (f"{SCRIPTS}/ci-ok-classes.sh", "the inventory runs selected_by classification and the reporter reads it"),
     (f"{SCRIPTS}/ci-ok-classes.jq", "ci-ok-classes.sh evaluates its classification with this jq program"),
+    (f"{SCRIPTS}/dispatch-browser-place-binaries.sh", "S4 and S43 run it through the shard and alone placement steps of dispatch-browser.yaml, which the static walk of the harness does not trace"),
 ])

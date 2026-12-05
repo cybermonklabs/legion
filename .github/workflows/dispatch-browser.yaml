@@ -43,6 +43,15 @@ on:
           step skips.
         type: string
         default: ""
+      merge-group-base:
+        description: >-
+          The base commit of the merge group that a replacement run of ci.yaml stands in for, as
+          ci.yaml's changes job validated it; empty on any other run, and where the caller passes
+          none. Each leg's wait step (.github/scripts/wait-in-place.sh) reads it as BASE_SHA, and a
+          value as the sign that the run may end with the marker of a producer cancelled from
+          outside.
+        type: string
+        default: ""
 
 env:
   # why: .github/ci-notes/dispatch-browser.md#why-goproxy-falls-through-to-direct
@@ -54,8 +63,6 @@ jobs:
     runs-on: ubuntu-24.04
     # why: .github/ci-notes/dispatch-browser.md#the-binaries-jobs-budget
     timeout-minutes: 10
-    outputs:
-      connections: ${{ steps.connections.outputs.connections }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -85,7 +92,8 @@ jobs:
           CGO_ENABLED=0 go build -ldflags='-s -w' -o "$RUNNER_TEMP/dispatch-e2e-bin/broker" ./cmd/cipherd
         working-directory: packages/envoy
       # The shard and alone jobs' containers have no Go, so e2e/harness-postgres.ts reads the
-      # stacks' connection limit from this output (DISPATCH_E2E_PG_CONNECTIONS) instead.
+      # stacks' connection limit (DISPATCH_E2E_PG_CONNECTIONS) from this output instead, which the
+      # step after it writes into the artifact those jobs download.
       - name: Read the connections each stack's Postgres must allow
         id: connections
         run: |
@@ -93,12 +101,19 @@ jobs:
           [[ "$connections" =~ ^[1-9][0-9]*$ ]] || { echo "::error::go run ./internal/dispatch/store/cmd/connections printed '$connections', not a positive whole number"; exit 1; }
           echo "connections=$connections" >> "$GITHUB_OUTPUT"
         working-directory: packages/envoy
+      # In the artifact and not a job output: a leg reads the limit of the attempt whose binaries its
+      # wait step selected, where a job output is the last attempt's.
+      - name: Write the connection limit into the binaries artifact
+        run: |
+          echo "${{ steps.connections.outputs.connections }}" > "$RUNNER_TEMP/dispatch-e2e-bin/connections.txt"
+          echo "packaged connection limit ${{ steps.connections.outputs.connections }}"
       # why: .github/ci-notes/dispatch-browser.md#why-the-binaries-artifacts-name-holds-no-run-attempt
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: ${{ inputs.job }}-binaries
           path: ${{ runner.temp }}/dispatch-e2e-bin
           if-no-files-found: error
+          overwrite: true
       # why: .github/ci-notes/dispatch-browser.md#the-ci-ok-report-step-on-every-job-of-this-workflow
       - name: Report ci-ok when this job decides a merge-group run
         if: always() && inputs.ci-ok-changes != ''
@@ -131,6 +146,7 @@ jobs:
           name: ${{ inputs.job }}-dashboard
           path: packages/dispatch/web/dist
           if-no-files-found: error
+          overwrite: true
       # why: .github/ci-notes/dispatch-browser.md#the-ci-ok-report-step-on-every-job-of-this-workflow
       - name: Report ci-ok when this job decides a merge-group run
         if: always() && inputs.ci-ok-changes != ''
@@ -141,7 +157,6 @@ jobs:
           job-status: ${{ job.status }}
 
   shard:
-    needs: [binaries, dashboard]
     runs-on: ubuntu-24.04
     # why: .github/ci-notes/dispatch-browser.md#the-shard-job-its-stacks-and-its-container
     container:
@@ -152,10 +167,11 @@ jobs:
         - /usr/bin/gh:/usr/local/bin/gh:ro
         - /usr/bin/yq:/usr/local/bin/yq:ro
     # why: .github/ci-notes/dispatch-browser.md#the-shard-jobs-shell-rule-its-measured-steps-and-its-budget
-    # 1,080 + 120 + 120 + 120 + 120 + 486 + 180 + 120 + 240 + 900 + 3 + 1 = 3,490 s, 58 min 10 s, rounded up to the 59 minutes below.
-    timeout-minutes: 59
+    # 1,080 + 120 + 120 + 120 + 120 + 486 + 180 + 120 + 240 + 900 + 3 + 1 = 3,490 s, 58 min 10 s, rounded up to 59 minutes,
+    # + the wait step's 35 minutes = the 94 minutes below.
+    timeout-minutes: 94
     env:
-      JOB_TIMEOUT_MINUTES: 59 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      JOB_TIMEOUT_MINUTES: 94 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
     strategy:
       fail-fast: false
       # why: .github/ci-notes/dispatch-browser.md#where-the-leg-count-is-written-and-how-it-was-chosen
@@ -165,61 +181,12 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      # why: .github/ci-notes/dispatch-browser.md#what-the-shard-job-downloads-in-place-of-a-go-build
-      - id: binaries
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
-        timeout-minutes: 2
-        continue-on-error: true
-        with:
-          name: ${{ inputs.job }}-binaries
-          path: packages/envoy/out/dispatch-e2e-binaries-1
-      # why: .github/ci-notes/dispatch-browser.md#why-the-second-read-of-the-binaries-is-a-script
-      - name: Download the binaries again, after a first attempt that did not complete
-        if: steps.binaries.outcome != 'success'
-        timeout-minutes: 2
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: .github/scripts/dispatch-browser-fetch-artifact.sh packages/envoy/out/dispatch-e2e-binaries-2 "${{ inputs.job }}-binaries"
-      # why: .github/ci-notes/dispatch-browser.md#what-the-shard-job-places-and-what-its-budget-leaves-for-it
-      - name: Place the binaries of the attempt that completed
-        env:
-          FIRST: ${{ steps.binaries.outcome }}
-        run: |
-          attempt=1
-          [ "$FIRST" = success ] || attempt=2
-          mkdir -p packages/envoy/out/dispatch-e2e-broker
-          cp -R "packages/envoy/out/dispatch-e2e-binaries-$attempt/." packages/envoy/out/dispatch-e2e-broker/
-      # why: .github/ci-notes/dispatch-browser.md#why-the-shard-job-makes-the-downloaded-binaries-executable
-      - name: Make the downloaded binaries executable
-        run: chmod +x packages/envoy/out/dispatch-e2e-broker/*
       - uses: ./.github/actions/setup-bun
       - run: bun install --frozen-lockfile
       # why: .github/ci-notes/dispatch-browser.md#why-every-job-that-runs-the-suite-builds-contracts-first
       - name: Build contracts for dispatch e2e
         run: bun run build:dispatch
         working-directory: packages/contracts
-      # why: .github/ci-notes/dispatch-browser.md#what-a-job-that-runs-rows-downloads-in-place-of-a-dashboard-build
-      - id: dashboard
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
-        timeout-minutes: 2
-        continue-on-error: true
-        with:
-          name: ${{ inputs.job }}-dashboard
-          path: packages/dispatch/out/dispatch-e2e-dashboard-1
-      - name: Download the dashboard again, after a first attempt that did not complete
-        if: steps.dashboard.outcome != 'success'
-        timeout-minutes: 2
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: .github/scripts/dispatch-browser-fetch-artifact.sh packages/dispatch/out/dispatch-e2e-dashboard-2 "${{ inputs.job }}-dashboard"
-      - name: Place the dashboard of the attempt that completed
-        run: |
-          from=packages/dispatch/out/dispatch-e2e-dashboard-${{ steps.dashboard.outcome == 'success' && '1' || '2' }}
-          if [ -e packages/dispatch/web/dist ]; then
-            echo "::error::packages/dispatch/web/dist exists before $from is placed there"
-            exit 1
-          fi
-          mv "$from" packages/dispatch/web/dist
       # why: .github/ci-notes/dispatch-browser.md#what-the-shard-jobs-postgresql-reading-records-and-why-it-is-a-script
       - name: Read the lanes' PostgreSQL and time its provider
         run: .github/scripts/dispatch-browser-postgres.sh 4
@@ -237,6 +204,104 @@ jobs:
         # 3 minutes hold the port wait's 120 s and the 24 s the step takes once the store answers.
         timeout-minutes: 3
         run: .github/scripts/dispatch-browser-wait-for-store.sh
+      # The steps above need no producer and run while the producers build; the steps below read
+      # what they made.
+      - name: Wait in place for binaries and dashboard
+        id: wait
+        # The later producer's limit, max(10, 6) minutes, + 25.
+        timeout-minutes: 35
+        env:
+          GH_TOKEN: ${{ github.token }}
+          STEP_TIMEOUT_MINUTES: 35 # this step's timeout-minutes, which the wait's own limit stays within
+          WAIT_CHECK_RUN_ID: ${{ job.check_run_id }}
+          WAIT_MERGE_GROUP_WORK: ${{ inputs.merge-group-base != '' && 'true' || '' }}
+          BASE_SHA: ${{ github.event.merge_group.base_sha || inputs.merge-group-base }}
+          HEAD_SHA: ${{ github.event.merge_group.head_sha || github.sha }}
+          HEAD_REF: ${{ github.event.merge_group.head_ref || github.ref }}
+        run: |
+          .github/scripts/wait-in-place.sh --caller "${{ inputs.job }}" --tools "gh yq" \
+            --producer binaries --artifact "${{ inputs.job }}-binaries" \
+            --producer dashboard --artifact "${{ inputs.job }}-dashboard"
+      # why: .github/ci-notes/dispatch-browser.md#what-the-shard-job-downloads-in-place-of-a-go-build
+      - name: Fail the leg when the run skipped the binaries job
+        if: steps.wait.outcome == 'success' && steps.wait.outputs.binaries_artifact_id == ''
+        run: .github/scripts/dispatch-browser-fetch-artifact.sh --id '' --producer "${{ inputs.job }} / binaries" packages/envoy/out/dispatch-e2e-binaries-1 "${{ inputs.job }}-binaries"
+      - name: Download the binaries by its id, first read
+        id: fetch-binaries
+        if: steps.wait.outcome == 'success' && steps.wait.outputs.binaries_first_read == 'script'
+        timeout-minutes: 2
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          .github/scripts/dispatch-browser-fetch-artifact.sh --id "${{ steps.wait.outputs.binaries_artifact_id }}" \
+            --producer "${{ inputs.job }} / binaries" packages/envoy/out/dispatch-e2e-binaries-1 "${{ inputs.job }}-binaries"
+      - name: Download the binaries, first read
+        id: binaries
+        if: steps.wait.outcome == 'success' && steps.wait.outputs.binaries_first_read == 'action'
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        timeout-minutes: 2
+        continue-on-error: true
+        with:
+          artifact-ids: ${{ steps.wait.outputs.binaries_artifact_id }}
+          path: packages/envoy/out/dispatch-e2e-binaries-1
+      # why: .github/ci-notes/dispatch-browser.md#why-the-second-read-of-the-binaries-is-a-script
+      - name: Download the binaries again, after a first attempt that did not complete
+        if: steps.wait.outcome == 'success' && steps.wait.outputs.binaries_artifact_id != '' && steps.fetch-binaries.outcome != 'success' && steps.binaries.outcome != 'success'
+        timeout-minutes: 2
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          .github/scripts/dispatch-browser-fetch-artifact.sh --id "${{ steps.wait.outputs.binaries_artifact_id }}" \
+            --producer "${{ inputs.job }} / binaries" packages/envoy/out/dispatch-e2e-binaries-2 "${{ inputs.job }}-binaries"
+      # why: .github/ci-notes/dispatch-browser.md#what-the-shard-job-places-and-what-its-budget-leaves-for-it
+      - name: Place the binaries of the attempt that completed
+        id: place-binaries
+        env:
+          FIRST: ${{ (steps.fetch-binaries.outcome == 'success' || steps.binaries.outcome == 'success') && 'success' || 'failure' }}
+        run: .github/scripts/dispatch-browser-place-binaries.sh "$FIRST" "${{ steps.wait.outputs.binaries_artifact_id }}"
+      # why: .github/ci-notes/dispatch-browser.md#why-the-shard-job-makes-the-downloaded-binaries-executable
+      - name: Make the downloaded binaries executable
+        run: chmod +x packages/envoy/out/dispatch-e2e-broker/*
+      # why: .github/ci-notes/dispatch-browser.md#what-a-job-that-runs-rows-downloads-in-place-of-a-dashboard-build
+      - name: Fail the leg when the run skipped the dashboard job
+        if: steps.wait.outcome == 'success' && steps.wait.outputs.dashboard_artifact_id == ''
+        run: .github/scripts/dispatch-browser-fetch-artifact.sh --id '' --producer "${{ inputs.job }} / dashboard" packages/dispatch/out/dispatch-e2e-dashboard-1 "${{ inputs.job }}-dashboard"
+      - name: Download the dashboard by its id, first read
+        id: fetch-dashboard
+        if: steps.wait.outcome == 'success' && steps.wait.outputs.dashboard_first_read == 'script'
+        timeout-minutes: 2
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          .github/scripts/dispatch-browser-fetch-artifact.sh --id "${{ steps.wait.outputs.dashboard_artifact_id }}" \
+            --producer "${{ inputs.job }} / dashboard" packages/dispatch/out/dispatch-e2e-dashboard-1 "${{ inputs.job }}-dashboard"
+      - name: Download the dashboard, first read
+        id: dashboard
+        if: steps.wait.outcome == 'success' && steps.wait.outputs.dashboard_first_read == 'action'
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        timeout-minutes: 2
+        continue-on-error: true
+        with:
+          artifact-ids: ${{ steps.wait.outputs.dashboard_artifact_id }}
+          path: packages/dispatch/out/dispatch-e2e-dashboard-1
+      - name: Download the dashboard again, after a first attempt that did not complete
+        if: steps.wait.outcome == 'success' && steps.wait.outputs.dashboard_artifact_id != '' && steps.fetch-dashboard.outcome != 'success' && steps.dashboard.outcome != 'success'
+        timeout-minutes: 2
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          .github/scripts/dispatch-browser-fetch-artifact.sh --id "${{ steps.wait.outputs.dashboard_artifact_id }}" \
+            --producer "${{ inputs.job }} / dashboard" packages/dispatch/out/dispatch-e2e-dashboard-2 "${{ inputs.job }}-dashboard"
+      - name: Place the dashboard of the attempt that completed
+        run: |
+          from=packages/dispatch/out/dispatch-e2e-dashboard-${{ (steps.fetch-dashboard.outcome == 'success' || steps.dashboard.outcome == 'success') && '1' || '2' }}
+          if [ -e packages/dispatch/web/dist ]; then
+            echo "::error::packages/dispatch/web/dist exists before $from is placed there"
+            exit 1
+          fi
+          mv "$from" packages/dispatch/web/dist
       - name: Browser-test dispatch dashboard (shard ${{ matrix.shard }} of ${{ strategy.job-total }})
         # why: .github/ci-notes/dispatch-browser.md#why-the-shard-job-calls-playwright-directly-and-what-its-browser-steps-budget-is
         # A hang guard, read from a p90 and not a bound on a healthy leg: 529 s x 1.75 x 1.115 =
@@ -250,7 +315,7 @@ jobs:
         timeout-minutes: 18
         run: |
           "$GITHUB_WORKSPACE/.github/scripts/dispatch-browser-shard-suite.sh" "${{ matrix.shard }}" "${{ inputs.lane }}" \
-            "${{ needs.binaries.outputs.connections }}" "${{ strategy.job-total }}"
+            "${{ steps.place-binaries.outputs.connections }}" "${{ strategy.job-total }}"
         working-directory: packages/dispatch
         # why: .github/ci-notes/dispatch-browser.md#why-the-file-stores-address-is-set-on-the-step-and-not-in-the-environment
         env:
@@ -258,41 +323,41 @@ jobs:
           DISPATCH_E2E_FILE_STORE_BUCKET: dispatch-e2e-files
       # why: .github/ci-notes/dispatch-browser.md#why-the-file-store-is-checked-again-after-the-browser-step
       - name: Check that no write grew the file store
-        if: always() && steps.file-store.outcome == 'success'
+        if: always() && steps.wait.outcome == 'success' && steps.file-store.outcome == 'success'
         # 2 minutes, past the check's own bounds (10 s for the master, 60 s for a weed shell), so a
         # store that stops answering fails it by the request that hung, not by this step's end.
         timeout-minutes: 2
         run: packages/envoy/internal/tests3/one-collection.sh check dispatch-e2e-objects "$RUNNER_TEMP/weed.log"
       # why: .github/ci-notes/dispatch-browser.md#why-the-shard-jobs-blob-upload-is-always-and-takes-one-directory
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
-        if: always()
+        if: always() && steps.wait.outcome == 'success'
         with:
           name: ${{ inputs.job }}-blob-shard-${{ matrix.shard }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/leg-report
       # why: .github/ci-notes/dispatch-browser.md#the-shard-legs-rows-artifact
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
-        if: always()
+        if: always() && steps.wait.outcome == 'success'
         with:
           name: ${{ inputs.job }}-rows-shard-${{ matrix.shard }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/leg-report/rows
       # why: .github/ci-notes/dispatch-browser.md#what-the-shard-job-collects-after-a-run
       - name: What the run left behind
-        if: always()
+        if: always() && steps.wait.outcome == 'success'
         run: .github/scripts/dispatch-browser-shard-record.sh
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
-        if: always()
+        if: always() && steps.wait.outcome == 'success'
         with:
           name: ${{ inputs.job }}-record-shard-${{ matrix.shard }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/dispatch-e2e-record
       # why: .github/ci-notes/dispatch-browser.md#why-the-shard-job-uploads-the-failed-rows-traces-always
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
-        if: always()
+        if: always() && steps.wait.outcome == 'success'
         with:
           name: ${{ inputs.job }}-test-results-shard-${{ matrix.shard }}-${{ github.run_attempt }}
           path: packages/dispatch/e2e/test-results
           if-no-files-found: ignore
       - name: Check this leg's own blob report and row lists
-        if: always()
+        if: always() && steps.wait.outcome == 'success'
         # why: .github/ci-notes/dispatch-browser.md#each-legs-own-check-and-its-budget
         # 3 x (30 + 30) + 10 + 20 = 210 s, + 6 x 1.15 = 216.9 s -> 4 min.
         timeout-minutes: 4
@@ -301,7 +366,7 @@ jobs:
           STEP_TIMEOUT_MINUTES: 4 # this step's timeout-minutes, which gh-read.sh's wait stays within as it does the job's
         run: .github/scripts/dispatch-browser-leg-check.sh own "shard-${{ matrix.shard }}" "${{ inputs.job }}"
       - name: Compare the shard legs' row ids
-        if: always()
+        if: always() && steps.wait.outcome == 'success'
         # why: .github/ci-notes/dispatch-browser.md#the-comparison-of-the-shard-legs-row-ids-and-its-budget
         # 2 x 210 = 420 s, + 127 + 8 x 2 x (10 + 10) = 447 s for the six downloads at once, + 4 x 1.15 = 871.6 s -> 15 min.
         timeout-minutes: 15
@@ -319,7 +384,6 @@ jobs:
           job-status: ${{ job.status }}
 
   alone:
-    needs: [binaries, dashboard]
     if: inputs.lane == 'full'
     runs-on: ubuntu-24.04
     # why: .github/ci-notes/dispatch-browser.md#the-alone-job-and-what-it-keeps-the-same-as-the-shard-job
@@ -331,10 +395,11 @@ jobs:
         - /usr/bin/gh:/usr/local/bin/gh:ro
         - /usr/bin/yq:/usr/local/bin/yq:ro
     # why: .github/ci-notes/dispatch-browser.md#the-alone-jobs-measured-steps-and-its-budget
-    # 180 + 120 + 120 + 120 + 120 + 408 + 240 + 900 + 1 = 2,209 s, 36 min 49 s, rounded up to the 37 minutes below.
-    timeout-minutes: 37
+    # 180 + 120 + 120 + 120 + 120 + 408 + 240 + 900 + 1 = 2,209 s, 36 min 49 s, rounded up to 37 minutes, + the wait
+    # step's 35 minutes = the 72 minutes below.
+    timeout-minutes: 72
     env:
-      JOB_TIMEOUT_MINUTES: 37 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      JOB_TIMEOUT_MINUTES: 72 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
     strategy:
       fail-fast: false
       matrix:
@@ -348,95 +413,144 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      # why: .github/ci-notes/dispatch-browser.md#what-the-alone-job-downloads-in-place-of-a-go-build
-      - id: binaries
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
-        timeout-minutes: 2
-        continue-on-error: true
-        with:
-          name: ${{ inputs.job }}-binaries
-          path: packages/envoy/out/dispatch-e2e-binaries-1
-      # why: .github/ci-notes/dispatch-browser.md#why-the-second-read-of-the-binaries-is-a-script
-      - name: Download the binaries again, after a first attempt that did not complete
-        if: steps.binaries.outcome != 'success'
-        timeout-minutes: 2
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: .github/scripts/dispatch-browser-fetch-artifact.sh packages/envoy/out/dispatch-e2e-binaries-2 "${{ inputs.job }}-binaries"
-      - name: Place the binaries of the attempt that completed
-        env:
-          FIRST: ${{ steps.binaries.outcome }}
-        run: |
-          attempt=1
-          [ "$FIRST" = success ] || attempt=2
-          mkdir -p packages/envoy/out/dispatch-e2e-broker
-          cp -R "packages/envoy/out/dispatch-e2e-binaries-$attempt/." packages/envoy/out/dispatch-e2e-broker/
-      # why: .github/ci-notes/dispatch-browser.md#why-the-alone-job-makes-the-downloaded-binaries-executable
-      - name: Make the downloaded binaries executable
-        run: chmod +x packages/envoy/out/dispatch-e2e-broker/*
       - uses: ./.github/actions/setup-bun
       - run: bun install --frozen-lockfile
       # why: .github/ci-notes/dispatch-browser.md#why-the-alone-job-builds-contracts
       - name: Build contracts for dispatch e2e
         run: bun run build:dispatch
         working-directory: packages/contracts
-      # why: .github/ci-notes/dispatch-browser.md#what-a-job-that-runs-rows-downloads-in-place-of-a-dashboard-build
-      - id: dashboard
+      # why: .github/ci-notes/dispatch-browser.md#what-the-alone-jobs-postgresql-reading-records
+      - name: Read the lanes' PostgreSQL and time its provider
+        run: .github/scripts/dispatch-browser-postgres.sh 1
+      # The steps above need no producer and run while the producers build; the steps below read
+      # what they made.
+      - name: Wait in place for binaries and dashboard
+        id: wait
+        # The later producer's limit, max(10, 6) minutes, + 25.
+        timeout-minutes: 35
+        env:
+          GH_TOKEN: ${{ github.token }}
+          STEP_TIMEOUT_MINUTES: 35 # this step's timeout-minutes, which the wait's own limit stays within
+          WAIT_CHECK_RUN_ID: ${{ job.check_run_id }}
+          WAIT_MERGE_GROUP_WORK: ${{ inputs.merge-group-base != '' && 'true' || '' }}
+          BASE_SHA: ${{ github.event.merge_group.base_sha || inputs.merge-group-base }}
+          HEAD_SHA: ${{ github.event.merge_group.head_sha || github.sha }}
+          HEAD_REF: ${{ github.event.merge_group.head_ref || github.ref }}
+        run: |
+          .github/scripts/wait-in-place.sh --caller "${{ inputs.job }}" --tools "gh yq" \
+            --producer binaries --artifact "${{ inputs.job }}-binaries" \
+            --producer dashboard --artifact "${{ inputs.job }}-dashboard"
+      # why: .github/ci-notes/dispatch-browser.md#what-the-alone-job-downloads-in-place-of-a-go-build
+      - name: Fail the leg when the run skipped the binaries job
+        if: steps.wait.outcome == 'success' && steps.wait.outputs.binaries_artifact_id == ''
+        run: .github/scripts/dispatch-browser-fetch-artifact.sh --id '' --producer "${{ inputs.job }} / binaries" packages/envoy/out/dispatch-e2e-binaries-1 "${{ inputs.job }}-binaries"
+      - name: Download the binaries by its id, first read
+        id: fetch-binaries
+        if: steps.wait.outcome == 'success' && steps.wait.outputs.binaries_first_read == 'script'
+        timeout-minutes: 2
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          .github/scripts/dispatch-browser-fetch-artifact.sh --id "${{ steps.wait.outputs.binaries_artifact_id }}" \
+            --producer "${{ inputs.job }} / binaries" packages/envoy/out/dispatch-e2e-binaries-1 "${{ inputs.job }}-binaries"
+      - name: Download the binaries, first read
+        id: binaries
+        if: steps.wait.outcome == 'success' && steps.wait.outputs.binaries_first_read == 'action'
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         timeout-minutes: 2
         continue-on-error: true
         with:
-          name: ${{ inputs.job }}-dashboard
-          path: packages/dispatch/out/dispatch-e2e-dashboard-1
-      - name: Download the dashboard again, after a first attempt that did not complete
-        if: steps.dashboard.outcome != 'success'
+          artifact-ids: ${{ steps.wait.outputs.binaries_artifact_id }}
+          path: packages/envoy/out/dispatch-e2e-binaries-1
+      # why: .github/ci-notes/dispatch-browser.md#why-the-second-read-of-the-binaries-is-a-script
+      - name: Download the binaries again, after a first attempt that did not complete
+        if: steps.wait.outcome == 'success' && steps.wait.outputs.binaries_artifact_id != '' && steps.fetch-binaries.outcome != 'success' && steps.binaries.outcome != 'success'
         timeout-minutes: 2
         env:
           GH_TOKEN: ${{ github.token }}
-        run: .github/scripts/dispatch-browser-fetch-artifact.sh packages/dispatch/out/dispatch-e2e-dashboard-2 "${{ inputs.job }}-dashboard"
+        run: |
+          .github/scripts/dispatch-browser-fetch-artifact.sh --id "${{ steps.wait.outputs.binaries_artifact_id }}" \
+            --producer "${{ inputs.job }} / binaries" packages/envoy/out/dispatch-e2e-binaries-2 "${{ inputs.job }}-binaries"
+      - name: Place the binaries of the attempt that completed
+        id: place-binaries
+        env:
+          FIRST: ${{ (steps.fetch-binaries.outcome == 'success' || steps.binaries.outcome == 'success') && 'success' || 'failure' }}
+        run: .github/scripts/dispatch-browser-place-binaries.sh "$FIRST" "${{ steps.wait.outputs.binaries_artifact_id }}"
+      # why: .github/ci-notes/dispatch-browser.md#why-the-alone-job-makes-the-downloaded-binaries-executable
+      - name: Make the downloaded binaries executable
+        run: chmod +x packages/envoy/out/dispatch-e2e-broker/*
+      # why: .github/ci-notes/dispatch-browser.md#what-a-job-that-runs-rows-downloads-in-place-of-a-dashboard-build
+      - name: Fail the leg when the run skipped the dashboard job
+        if: steps.wait.outcome == 'success' && steps.wait.outputs.dashboard_artifact_id == ''
+        run: .github/scripts/dispatch-browser-fetch-artifact.sh --id '' --producer "${{ inputs.job }} / dashboard" packages/dispatch/out/dispatch-e2e-dashboard-1 "${{ inputs.job }}-dashboard"
+      - name: Download the dashboard by its id, first read
+        id: fetch-dashboard
+        if: steps.wait.outcome == 'success' && steps.wait.outputs.dashboard_first_read == 'script'
+        timeout-minutes: 2
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          .github/scripts/dispatch-browser-fetch-artifact.sh --id "${{ steps.wait.outputs.dashboard_artifact_id }}" \
+            --producer "${{ inputs.job }} / dashboard" packages/dispatch/out/dispatch-e2e-dashboard-1 "${{ inputs.job }}-dashboard"
+      - name: Download the dashboard, first read
+        id: dashboard
+        if: steps.wait.outcome == 'success' && steps.wait.outputs.dashboard_first_read == 'action'
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        timeout-minutes: 2
+        continue-on-error: true
+        with:
+          artifact-ids: ${{ steps.wait.outputs.dashboard_artifact_id }}
+          path: packages/dispatch/out/dispatch-e2e-dashboard-1
+      - name: Download the dashboard again, after a first attempt that did not complete
+        if: steps.wait.outcome == 'success' && steps.wait.outputs.dashboard_artifact_id != '' && steps.fetch-dashboard.outcome != 'success' && steps.dashboard.outcome != 'success'
+        timeout-minutes: 2
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          .github/scripts/dispatch-browser-fetch-artifact.sh --id "${{ steps.wait.outputs.dashboard_artifact_id }}" \
+            --producer "${{ inputs.job }} / dashboard" packages/dispatch/out/dispatch-e2e-dashboard-2 "${{ inputs.job }}-dashboard"
       - name: Place the dashboard of the attempt that completed
         run: |
-          from=packages/dispatch/out/dispatch-e2e-dashboard-${{ steps.dashboard.outcome == 'success' && '1' || '2' }}
+          from=packages/dispatch/out/dispatch-e2e-dashboard-${{ (steps.fetch-dashboard.outcome == 'success' || steps.dashboard.outcome == 'success') && '1' || '2' }}
           if [ -e packages/dispatch/web/dist ]; then
             echo "::error::packages/dispatch/web/dist exists before $from is placed there"
             exit 1
           fi
           mv "$from" packages/dispatch/web/dist
-      # why: .github/ci-notes/dispatch-browser.md#what-the-alone-jobs-postgresql-reading-records
-      - name: Read the lanes' PostgreSQL and time its provider
-        run: .github/scripts/dispatch-browser-postgres.sh 1
       - name: Browser-test dispatch dashboard (${{ matrix.project }})
         # why: .github/ci-notes/dispatch-browser.md#why-the-alone-job-runs-one-stack-and-no-file-store-and-what-its-browser-steps-budget-is
         # 141 x 1.15 = 162 s -> 3 min.
         timeout-minutes: 3
         run: |
           "$GITHUB_WORKSPACE/.github/scripts/dispatch-browser-alone-suite.sh" "${{ matrix.project }}" \
-            "${{ needs.binaries.outputs.connections }}"
+            "${{ steps.place-binaries.outputs.connections }}"
         working-directory: packages/dispatch
       # why: .github/ci-notes/dispatch-browser.md#why-the-alone-jobs-blob-upload-is-always
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
-        if: always()
+        if: always() && steps.wait.outcome == 'success'
         with:
           name: ${{ inputs.job }}-blob-alone-${{ matrix.project }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/leg-report
       # why: .github/ci-notes/dispatch-browser.md#what-the-alone-job-collects-after-a-run
       - name: What the run left behind
-        if: always()
+        if: always() && steps.wait.outcome == 'success'
         run: .github/scripts/dispatch-browser-alone-record.sh
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
-        if: always()
+        if: always() && steps.wait.outcome == 'success'
         with:
           name: ${{ inputs.job }}-record-alone-${{ matrix.project }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/dispatch-e2e-record
       # why: .github/ci-notes/dispatch-browser.md#why-the-alone-job-uploads-the-failed-rows-traces
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
-        if: always()
+        if: always() && steps.wait.outcome == 'success'
         with:
           name: ${{ inputs.job }}-test-results-alone-${{ matrix.project }}-${{ github.run_attempt }}
           path: packages/dispatch/e2e/test-results
           if-no-files-found: ignore
       - name: Check this leg's own blob report and row lists
-        if: always()
+        if: always() && steps.wait.outcome == 'success'
         # why: .github/ci-notes/dispatch-browser.md#each-legs-own-check-and-its-budget
         # 3 x (30 + 30) + 10 + 20 = 210 s, + 6 x 1.15 = 216.9 s -> 4 min.
         timeout-minutes: 4
@@ -445,7 +559,7 @@ jobs:
           STEP_TIMEOUT_MINUTES: 4 # this step's timeout-minutes, which gh-read.sh's wait stays within as it does the job's
         run: .github/scripts/dispatch-browser-leg-check.sh own "alone-${{ matrix.project }}" "${{ inputs.job }}"
       - name: Compare the shard legs' row ids
-        if: always()
+        if: always() && steps.wait.outcome == 'success'
         # why: .github/ci-notes/dispatch-browser.md#the-comparison-of-the-shard-legs-row-ids-and-its-budget
         # 2 x 210 = 420 s, + 127 + 8 x 2 x (10 + 10) = 447 s for the six downloads at once, + 4 x 1.15 = 871.6 s -> 15 min.
         timeout-minutes: 15
@@ -464,12 +578,12 @@ jobs:
 
   # why: .github/ci-notes/dispatch-browser.md#what-the-two-process-job-runs
   multiprocess:
-    needs: dashboard
     if: inputs.lane == 'full'
     runs-on: ubuntu-24.04
     # why: .github/ci-notes/dispatch-browser.md#the-two-process-jobs-measured-steps-and-its-budgets
-    # 4 + 4 + 2 + 2 + 2 + 2 min plus 181 s, 120 s and the ci-ok report step's 1 s = 21 min 2 s -> 22 min.
-    timeout-minutes: 22
+    # 4 + 4 + 2 + 2 + 2 + 2 min plus 181 s, 120 s and the ci-ok report step's 1 s = 21 min 2 s -> 22 min, + the wait
+    # step's 31 minutes = 53 min.
+    timeout-minutes: 53
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -497,28 +611,6 @@ jobs:
       - name: Build contracts for dispatch e2e
         run: bun run build:dispatch
         working-directory: packages/contracts
-      # why: .github/ci-notes/dispatch-browser.md#what-a-job-that-runs-rows-downloads-in-place-of-a-dashboard-build
-      - id: dashboard
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
-        timeout-minutes: 2
-        continue-on-error: true
-        with:
-          name: ${{ inputs.job }}-dashboard
-          path: packages/dispatch/out/dispatch-e2e-dashboard-1
-      - name: Download the dashboard again, after a first attempt that did not complete
-        if: steps.dashboard.outcome != 'success'
-        timeout-minutes: 2
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: .github/scripts/dispatch-browser-fetch-artifact.sh packages/dispatch/out/dispatch-e2e-dashboard-2 "${{ inputs.job }}-dashboard"
-      - name: Place the dashboard of the attempt that completed
-        run: |
-          from=packages/dispatch/out/dispatch-e2e-dashboard-${{ steps.dashboard.outcome == 'success' && '1' || '2' }}
-          if [ -e packages/dispatch/web/dist ]; then
-            echo "::error::packages/dispatch/web/dist exists before $from is placed there"
-            exit 1
-          fi
-          mv "$from" packages/dispatch/web/dist
       # why: .github/ci-notes/dispatch-browser.md#what-the-two-process-dashboard-step-runs-against
       # B's build id: `packages/dispatch/web/vite.config.ts#__DISPATCH_BUILD__`.
       - name: Build the second dashboard the two-process rows read
@@ -545,6 +637,60 @@ jobs:
           [[ "$connections" =~ ^[1-9][0-9]*$ ]] || { echo "::error::go run ./internal/dispatch/store/cmd/connections printed '$connections', not a positive whole number"; exit 1; }
           echo "connections=$connections" >> "$GITHUB_OUTPUT"
         working-directory: packages/envoy
+      # The steps above need no producer and run while the dashboard job builds; the steps below
+      # read what it made.
+      - name: Wait in place for dashboard
+        id: wait
+        # The dashboard job's limit, 6 minutes, + 25.
+        timeout-minutes: 31
+        env:
+          GH_TOKEN: ${{ github.token }}
+          STEP_TIMEOUT_MINUTES: 31 # this step's timeout-minutes, which the wait's own limit stays within
+          WAIT_CHECK_RUN_ID: ${{ job.check_run_id }}
+          WAIT_MERGE_GROUP_WORK: ${{ inputs.merge-group-base != '' && 'true' || '' }}
+          BASE_SHA: ${{ github.event.merge_group.base_sha || inputs.merge-group-base }}
+          HEAD_SHA: ${{ github.event.merge_group.head_sha || github.sha }}
+          HEAD_REF: ${{ github.event.merge_group.head_ref || github.ref }}
+        run: .github/scripts/wait-in-place.sh --caller "${{ inputs.job }}" --producer dashboard --artifact "${{ inputs.job }}-dashboard"
+      # why: .github/ci-notes/dispatch-browser.md#what-a-job-that-runs-rows-downloads-in-place-of-a-dashboard-build
+      - name: Fail the leg when the run skipped the dashboard job
+        if: steps.wait.outcome == 'success' && steps.wait.outputs.dashboard_artifact_id == ''
+        run: .github/scripts/dispatch-browser-fetch-artifact.sh --id '' --producer "${{ inputs.job }} / dashboard" packages/dispatch/out/dispatch-e2e-dashboard-1 "${{ inputs.job }}-dashboard"
+      - name: Download the dashboard by its id, first read
+        id: fetch-dashboard
+        if: steps.wait.outcome == 'success' && steps.wait.outputs.dashboard_first_read == 'script'
+        timeout-minutes: 2
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          .github/scripts/dispatch-browser-fetch-artifact.sh --id "${{ steps.wait.outputs.dashboard_artifact_id }}" \
+            --producer "${{ inputs.job }} / dashboard" packages/dispatch/out/dispatch-e2e-dashboard-1 "${{ inputs.job }}-dashboard"
+      - name: Download the dashboard, first read
+        id: dashboard
+        if: steps.wait.outcome == 'success' && steps.wait.outputs.dashboard_first_read == 'action'
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        timeout-minutes: 2
+        continue-on-error: true
+        with:
+          artifact-ids: ${{ steps.wait.outputs.dashboard_artifact_id }}
+          path: packages/dispatch/out/dispatch-e2e-dashboard-1
+      - name: Download the dashboard again, after a first attempt that did not complete
+        if: steps.wait.outcome == 'success' && steps.wait.outputs.dashboard_artifact_id != '' && steps.fetch-dashboard.outcome != 'success' && steps.dashboard.outcome != 'success'
+        timeout-minutes: 2
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          .github/scripts/dispatch-browser-fetch-artifact.sh --id "${{ steps.wait.outputs.dashboard_artifact_id }}" \
+            --producer "${{ inputs.job }} / dashboard" packages/dispatch/out/dispatch-e2e-dashboard-2 "${{ inputs.job }}-dashboard"
+      - name: Place the dashboard of the attempt that completed
+        run: |
+          from=packages/dispatch/out/dispatch-e2e-dashboard-${{ (steps.fetch-dashboard.outcome == 'success' || steps.dashboard.outcome == 'success') && '1' || '2' }}
+          if [ -e packages/dispatch/web/dist ]; then
+            echo "::error::packages/dispatch/web/dist exists before $from is placed there"
+            exit 1
+          fi
+          mv "$from" packages/dispatch/web/dist
       - name: Browser-test dispatch dashboard against two server processes
         # why: .github/ci-notes/dispatch-browser.md#what-the-two-process-dashboard-step-runs-against
         # 202 s x 1.15 = 232 s -> 4 min.
@@ -566,7 +712,7 @@ jobs:
         working-directory: packages/dispatch
       # why: .github/ci-notes/dispatch-browser.md#why-the-two-process-jobs-upload-runs-on-failure-alone
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
-        if: failure()
+        if: failure() && steps.wait.outcome == 'success'
         with:
           name: ${{ inputs.job }}-multiprocess-test-results-${{ github.run_attempt }}
           path: packages/dispatch/e2e/test-results
@@ -580,12 +726,12 @@ jobs:
           job-status: ${{ job.status }}
 
   # why: .github/ci-notes/dispatch-browser.md#the-embedder-job-the-lanes-it-runs-on-and-its-budgets
-  # 4 + 4 + 2 + 2 + 2 min plus 136 s, 120 s and the ci-ok report step's 1 s = 18 min 17 s -> 19 min.
+  # 4 + 4 + 2 + 2 + 2 min plus 136 s, 120 s and the ci-ok report step's 1 s = 18 min 17 s -> 19 min, + the wait step's
+  # 31 minutes = 50 min.
   embedder:
-    needs: dashboard
     if: inputs.lane == 'pull-request' || inputs.lane == 'full'
     runs-on: ubuntu-24.04
-    timeout-minutes: 19
+    timeout-minutes: 50
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -614,28 +760,6 @@ jobs:
         # why: .github/ci-notes/dispatch-browser.md#why-the-embedder-job-builds-contracts
         run: bun run build:dispatch
         working-directory: packages/contracts
-      # why: .github/ci-notes/dispatch-browser.md#what-a-job-that-runs-rows-downloads-in-place-of-a-dashboard-build
-      - id: dashboard
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
-        timeout-minutes: 2
-        continue-on-error: true
-        with:
-          name: ${{ inputs.job }}-dashboard
-          path: packages/dispatch/out/dispatch-e2e-dashboard-1
-      - name: Download the dashboard again, after a first attempt that did not complete
-        if: steps.dashboard.outcome != 'success'
-        timeout-minutes: 2
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: .github/scripts/dispatch-browser-fetch-artifact.sh packages/dispatch/out/dispatch-e2e-dashboard-2 "${{ inputs.job }}-dashboard"
-      - name: Place the dashboard of the attempt that completed
-        run: |
-          from=packages/dispatch/out/dispatch-e2e-dashboard-${{ steps.dashboard.outcome == 'success' && '1' || '2' }}
-          if [ -e packages/dispatch/web/dist ]; then
-            echo "::error::packages/dispatch/web/dist exists before $from is placed there"
-            exit 1
-          fi
-          mv "$from" packages/dispatch/web/dist
       - name: Build the Dispatch server for the embedder lane
         # why: .github/ci-notes/dispatch-browser.md#why-the-embedder-jobs-server-build-carries-the-lane-in-its-name
         run: go build -o ./dispatch-e2e ./cmd/dispatch
@@ -658,6 +782,60 @@ jobs:
           [[ "$connections" =~ ^[1-9][0-9]*$ ]] || { echo "::error::go run ./internal/dispatch/store/cmd/connections printed '$connections', not a positive whole number"; exit 1; }
           echo "connections=$connections" >> "$GITHUB_OUTPUT"
         working-directory: packages/envoy
+      # The steps above need no producer and run while the dashboard job builds; the steps below
+      # read what it made.
+      - name: Wait in place for dashboard
+        id: wait
+        # The dashboard job's limit, 6 minutes, + 25.
+        timeout-minutes: 31
+        env:
+          GH_TOKEN: ${{ github.token }}
+          STEP_TIMEOUT_MINUTES: 31 # this step's timeout-minutes, which the wait's own limit stays within
+          WAIT_CHECK_RUN_ID: ${{ job.check_run_id }}
+          WAIT_MERGE_GROUP_WORK: ${{ inputs.merge-group-base != '' && 'true' || '' }}
+          BASE_SHA: ${{ github.event.merge_group.base_sha || inputs.merge-group-base }}
+          HEAD_SHA: ${{ github.event.merge_group.head_sha || github.sha }}
+          HEAD_REF: ${{ github.event.merge_group.head_ref || github.ref }}
+        run: .github/scripts/wait-in-place.sh --caller "${{ inputs.job }}" --producer dashboard --artifact "${{ inputs.job }}-dashboard"
+      # why: .github/ci-notes/dispatch-browser.md#what-a-job-that-runs-rows-downloads-in-place-of-a-dashboard-build
+      - name: Fail the leg when the run skipped the dashboard job
+        if: steps.wait.outcome == 'success' && steps.wait.outputs.dashboard_artifact_id == ''
+        run: .github/scripts/dispatch-browser-fetch-artifact.sh --id '' --producer "${{ inputs.job }} / dashboard" packages/dispatch/out/dispatch-e2e-dashboard-1 "${{ inputs.job }}-dashboard"
+      - name: Download the dashboard by its id, first read
+        id: fetch-dashboard
+        if: steps.wait.outcome == 'success' && steps.wait.outputs.dashboard_first_read == 'script'
+        timeout-minutes: 2
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          .github/scripts/dispatch-browser-fetch-artifact.sh --id "${{ steps.wait.outputs.dashboard_artifact_id }}" \
+            --producer "${{ inputs.job }} / dashboard" packages/dispatch/out/dispatch-e2e-dashboard-1 "${{ inputs.job }}-dashboard"
+      - name: Download the dashboard, first read
+        id: dashboard
+        if: steps.wait.outcome == 'success' && steps.wait.outputs.dashboard_first_read == 'action'
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        timeout-minutes: 2
+        continue-on-error: true
+        with:
+          artifact-ids: ${{ steps.wait.outputs.dashboard_artifact_id }}
+          path: packages/dispatch/out/dispatch-e2e-dashboard-1
+      - name: Download the dashboard again, after a first attempt that did not complete
+        if: steps.wait.outcome == 'success' && steps.wait.outputs.dashboard_artifact_id != '' && steps.fetch-dashboard.outcome != 'success' && steps.dashboard.outcome != 'success'
+        timeout-minutes: 2
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          .github/scripts/dispatch-browser-fetch-artifact.sh --id "${{ steps.wait.outputs.dashboard_artifact_id }}" \
+            --producer "${{ inputs.job }} / dashboard" packages/dispatch/out/dispatch-e2e-dashboard-2 "${{ inputs.job }}-dashboard"
+      - name: Place the dashboard of the attempt that completed
+        run: |
+          from=packages/dispatch/out/dispatch-e2e-dashboard-${{ (steps.fetch-dashboard.outcome == 'success' || steps.dashboard.outcome == 'success') && '1' || '2' }}
+          if [ -e packages/dispatch/web/dist ]; then
+            echo "::error::packages/dispatch/web/dist exists before $from is placed there"
+            exit 1
+          fi
+          mv "$from" packages/dispatch/web/dist
       - name: Browser-test the bar's two tiers against a counting embedder
         timeout-minutes: 4
         run: |
@@ -668,7 +846,7 @@ jobs:
       # `if: failure()`, as the multiprocess job's upload is: the chromium project retries a
       # failed row, but a row that fails after its retries fails this job and this upload runs.
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
-        if: failure()
+        if: failure() && steps.wait.outcome == 'success'
         with:
           name: ${{ inputs.job }}-embedder-test-results-${{ github.run_attempt }}
           path: packages/dispatch/e2e/test-results
@@ -682,12 +860,11 @@ jobs:
           job-status: ${{ job.status }}
 
   # why: .github/ci-notes/dispatch-browser.md#the-visual-review-its-docker-run-and-its-budgets
-  # 240 + 120 + 120 + 297 + 120 + 1 = 898 s -> 15 min.
+  # 240 + 120 + 120 + 297 + 120 + 1 = 898 s -> 15 min, + the wait step's 31 minutes = 46 min.
   visual:
-    needs: dashboard
     if: inputs.lane == 'full'
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 46
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -715,28 +892,6 @@ jobs:
         # why: .github/ci-notes/dispatch-browser.md#why-the-visual-job-builds-contracts
         run: bun run build:dispatch
         working-directory: packages/contracts
-      # why: .github/ci-notes/dispatch-browser.md#what-a-job-that-runs-rows-downloads-in-place-of-a-dashboard-build
-      - id: dashboard
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
-        timeout-minutes: 2
-        continue-on-error: true
-        with:
-          name: ${{ inputs.job }}-dashboard
-          path: packages/dispatch/out/dispatch-e2e-dashboard-1
-      - name: Download the dashboard again, after a first attempt that did not complete
-        if: steps.dashboard.outcome != 'success'
-        timeout-minutes: 2
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: .github/scripts/dispatch-browser-fetch-artifact.sh packages/dispatch/out/dispatch-e2e-dashboard-2 "${{ inputs.job }}-dashboard"
-      - name: Place the dashboard of the attempt that completed
-        run: |
-          from=packages/dispatch/out/dispatch-e2e-dashboard-${{ steps.dashboard.outcome == 'success' && '1' || '2' }}
-          if [ -e packages/dispatch/web/dist ]; then
-            echo "::error::packages/dispatch/web/dist exists before $from is placed there"
-            exit 1
-          fi
-          mv "$from" packages/dispatch/web/dist
       # why: .github/ci-notes/dispatch-browser.md#why-the-visual-job-installs-no-browser
       - name: Pull the pinned Playwright copy
         # why: .github/ci-notes/dispatch-browser.md#why-the-visual-job-pulls-the-pinned-playwright-copy-first
@@ -753,6 +908,60 @@ jobs:
           [[ "$connections" =~ ^[1-9][0-9]*$ ]] || { echo "::error::go run ./internal/dispatch/store/cmd/connections printed '$connections', not a positive whole number"; exit 1; }
           echo "connections=$connections" >> "$GITHUB_OUTPUT"
         working-directory: packages/envoy
+      # The steps above need no producer and run while the dashboard job builds; the steps below
+      # read what it made.
+      - name: Wait in place for dashboard
+        id: wait
+        # The dashboard job's limit, 6 minutes, + 25.
+        timeout-minutes: 31
+        env:
+          GH_TOKEN: ${{ github.token }}
+          STEP_TIMEOUT_MINUTES: 31 # this step's timeout-minutes, which the wait's own limit stays within
+          WAIT_CHECK_RUN_ID: ${{ job.check_run_id }}
+          WAIT_MERGE_GROUP_WORK: ${{ inputs.merge-group-base != '' && 'true' || '' }}
+          BASE_SHA: ${{ github.event.merge_group.base_sha || inputs.merge-group-base }}
+          HEAD_SHA: ${{ github.event.merge_group.head_sha || github.sha }}
+          HEAD_REF: ${{ github.event.merge_group.head_ref || github.ref }}
+        run: .github/scripts/wait-in-place.sh --caller "${{ inputs.job }}" --producer dashboard --artifact "${{ inputs.job }}-dashboard"
+      # why: .github/ci-notes/dispatch-browser.md#what-a-job-that-runs-rows-downloads-in-place-of-a-dashboard-build
+      - name: Fail the leg when the run skipped the dashboard job
+        if: steps.wait.outcome == 'success' && steps.wait.outputs.dashboard_artifact_id == ''
+        run: .github/scripts/dispatch-browser-fetch-artifact.sh --id '' --producer "${{ inputs.job }} / dashboard" packages/dispatch/out/dispatch-e2e-dashboard-1 "${{ inputs.job }}-dashboard"
+      - name: Download the dashboard by its id, first read
+        id: fetch-dashboard
+        if: steps.wait.outcome == 'success' && steps.wait.outputs.dashboard_first_read == 'script'
+        timeout-minutes: 2
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          .github/scripts/dispatch-browser-fetch-artifact.sh --id "${{ steps.wait.outputs.dashboard_artifact_id }}" \
+            --producer "${{ inputs.job }} / dashboard" packages/dispatch/out/dispatch-e2e-dashboard-1 "${{ inputs.job }}-dashboard"
+      - name: Download the dashboard, first read
+        id: dashboard
+        if: steps.wait.outcome == 'success' && steps.wait.outputs.dashboard_first_read == 'action'
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        timeout-minutes: 2
+        continue-on-error: true
+        with:
+          artifact-ids: ${{ steps.wait.outputs.dashboard_artifact_id }}
+          path: packages/dispatch/out/dispatch-e2e-dashboard-1
+      - name: Download the dashboard again, after a first attempt that did not complete
+        if: steps.wait.outcome == 'success' && steps.wait.outputs.dashboard_artifact_id != '' && steps.fetch-dashboard.outcome != 'success' && steps.dashboard.outcome != 'success'
+        timeout-minutes: 2
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          .github/scripts/dispatch-browser-fetch-artifact.sh --id "${{ steps.wait.outputs.dashboard_artifact_id }}" \
+            --producer "${{ inputs.job }} / dashboard" packages/dispatch/out/dispatch-e2e-dashboard-2 "${{ inputs.job }}-dashboard"
+      - name: Place the dashboard of the attempt that completed
+        run: |
+          from=packages/dispatch/out/dispatch-e2e-dashboard-${{ (steps.fetch-dashboard.outcome == 'success' || steps.dashboard.outcome == 'success') && '1' || '2' }}
+          if [ -e packages/dispatch/web/dist ]; then
+            echo "::error::packages/dispatch/web/dist exists before $from is placed there"
+            exit 1
+          fi
+          mv "$from" packages/dispatch/web/dist
       - name: Browser-test dispatch dashboard against its baselines
         # 183 x 1.15 = 211 s -> 4 min.
         timeout-minutes: 4
@@ -761,7 +970,7 @@ jobs:
         working-directory: packages/dispatch
       # why: .github/ci-notes/dispatch-browser.md#why-the-visual-jobs-upload-is-always
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
-        if: always()
+        if: always() && steps.wait.outcome == 'success'
         with:
           name: ${{ inputs.job }}-visual-${{ github.run_attempt }}
           # why: .github/ci-notes/dispatch-browser.md#why-the-visual-upload-keeps-a-pattern-that-matches-no-file

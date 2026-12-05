@@ -19,6 +19,8 @@ EXCLUDED = excluded('dispatch_references', "gates ci.yaml's dispatch-references 
     '.github/scripts/dispatch-browser-reading-row-durations.sh',
     '.github/scripts/dispatch-browser-latest-blobs.sh',
     '.github/scripts/dispatch-browser-fetch-artifact.sh',
+    '.github/scripts/wait-in-place.sh',
+    '.github/scripts/dispatch-browser-place-binaries.sh',
     # why: .github/ci-notes/ci.md#dispatch_references-the-eleven-spec-files-and-the-helpers-only-they-share
     'packages/dispatch/e2e/bare-references.e2e.ts',
     'packages/dispatch/e2e/btw.e2e.ts',
