@@ -1,9 +1,11 @@
 /** @stack real
- *  The row stays on the real stack for the reason its exemption in e2e/no-browser-rows.ts gives:
- *  its claim is `resetDatabase()` itself, on the harness's real Dispatch, the database that
- *  server migrated and the psql session a worker holds. */
+ *  The rows stay on the real stack for the reasons their exemptions in e2e/no-browser-rows.ts
+ *  give: each one's claim is `resetDatabase()` itself, or the backlink count work's read that rows
+ *  wait on after it, on the harness's real Dispatch, the database that server migrated and the psql
+ *  session a worker holds. */
 import { once } from "node:events";
 
+import { COUNT_WORK_SQL } from "./corpus-test";
 import { harnessApplicationName, spawnPsql, sql } from "./psql";
 import { dateIssueBack, resetDatabase, sqlLiteral } from "./seed";
 import { expect, test } from "./test";
@@ -181,5 +183,47 @@ test("a reset ends the backend of a reset its row gave up on, then empties the d
       holder.stdin.end();
       await closed;
     }
+  }
+});
+
+// The reset returns only once the server holds its backlink count definition again
+// (`untilBacklinkDefinitionRegistered`, e2e/seed.ts). Its delete empties
+// backlink_count_definitions, and the server registers its definition again at its identity
+// timer's next read of the catalog, up to a second later, which is when its mark loop and fill
+// start under it. A row that went on at once would meet a server that counts none of its writes
+// yet. The row's first statement after the reset reads the table.
+test("a reset returns once the server has registered its backlink count definition again", async () => {
+  await resetDatabase();
+  expect(
+    await sql("select count(*) from backlink_count_definitions"),
+    "the server's backlink count definition is registered when the reset returns"
+  ).not.toBe("0");
+});
+
+// The count work's read (`COUNT_WORK_SQL`, e2e/corpus-test.ts) counts the newest definition's
+// fill as work until it ends, whether it has started or not: the server records a fill's start
+// only once its fill loop takes the definition up, and a row that waited for the work to be quiet
+// in between would go on before the fill had stored a count. Once the work after the reset is
+// quiet, the row registers a definition after the server's, whose fill has not started; no server
+// holds it, so nothing starts that fill while the row reads, and the row deletes it at its end.
+test("the count work reads a fill of the newest definition that has not started as work", async () => {
+  await resetDatabase();
+  await expect
+    .poll(() => sql(COUNT_WORK_SQL), {
+      message: "the backlink count work after the reset was quiet",
+    })
+    .toBe("0");
+  const unfilled = sqlLiteral("e2e-reset-unfilled-definition");
+  try {
+    await sql(
+      `insert into backlink_count_definitions (id, build_hash, catalog_fingerprint, inputs, registered_at, seen_at)
+        values (${unfilled}, 'e2e', 'e2e', '{}', clock_timestamp(), clock_timestamp())`
+    );
+    expect(
+      await sql(COUNT_WORK_SQL),
+      "the newest definition's fill, not started, is the one piece of count work left"
+    ).toBe("1");
+  } finally {
+    await sql(`delete from backlink_count_definitions where id = ${unfilled}`);
   }
 });

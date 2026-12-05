@@ -1,3 +1,5 @@
+import { expect } from "@playwright/test";
+
 import { resetFakeEnvoy } from "./agents";
 import { forgetSessions, quiesceDocuments, resetLogins } from "./api";
 import { resetFakeBroker } from "./fake-broker-helpers";
@@ -644,11 +646,37 @@ ${storeDeletes
   );
 }
 
+/** How long a reset waits for the server to register its backlink count definition again
+ *  (`untilBacklinkDefinitionRegistered`): the server's identity timer reads the catalog every
+ *  second (`refs.BacklinkIdentityTick`) and registers the definition at its first read after the
+ *  delete, about 0.3 s after it in a builds Job's runs
+ *  (dispatch://INFRA-6776/comment/49b51fd2-0d6a-4944-ab11-0686e63c562a). 15 s is far above that, so
+ *  only a server that registers none fails the reset. */
+const DEFINITION_REGISTERED_TIMEOUT_MS = 15_000;
+
+/** Waits until `backlink_count_definitions` holds a row again, which the reset's delete emptied: the
+ *  server's identity timer registers its definition again at its next read of the catalog
+ *  (`refs.RunBacklinkIdentity`), and its mark loop and fill count the row's writes, and fill the
+ *  definition, only from that registration, which wakes them. A stack that runs no mark loop, fill
+ *  or sweep (`DISPATCH_TEST_BACKLINK_WORKER=0`) still runs that timer, so it registers its definition
+ *  too. It fails, naming the reset, at `DEFINITION_REGISTERED_TIMEOUT_MS`. */
+async function untilBacklinkDefinitionRegistered(): Promise<void> {
+  await expect
+    .poll(() => sql("SELECT count(*) FROM backlink_count_definitions"), {
+      intervals: [25],
+      message: `the reset: the server registered no backlink count definition within ${DEFINITION_REGISTERED_TIMEOUT_MS} ms of the reset's delete`,
+      timeout: DEFINITION_REGISTERED_TIMEOUT_MS,
+    })
+    .not.toBe("0");
+}
+
 /**
  * Empties every table, after the server has closed every live document and finished the
  * settlements in flight, so the documents the previous scenario had open finish writing before
  * the delete rather than failing against the emptied tables after it. The delete cannot
  * deadlock with whatever else still reaches the database (the comment above resetDatabaseOnce).
+ * It returns only once the server has registered its backlink count definition again
+ * (`untilBacklinkDefinitionRegistered`), so a row starts against a server that counts its writes.
  * It also clears the fake Envoy, whose
  * process-local subscriptions outlive an emptied database and otherwise match recycled issue keys,
  * the fake broker, whose seeded credential requests would otherwise reach every later row's
@@ -665,7 +693,8 @@ ${storeDeletes
  * (e2e/users.ts).
  *
  * The two sides are the timing fixture's parts `reset-sql` and `reset-fakes` (e2e/measure.ts):
- * the fakes are one part, settled together so one failing still lets the others finish.
+ * the fakes are one part, settled together so one failing still lets the others finish, and the
+ * wait for the definition is the SQL side's last step.
  */
 export async function resetDatabase(): Promise<void> {
   // In two-process mode a failed row or killed worker can leave one Dispatch process stopped or
@@ -677,7 +706,9 @@ export async function resetDatabase(): Promise<void> {
     await restoreProcesses();
   }
   const resets = await Promise.allSettled([
-    measured("reset-sql", () => quiesceDocuments().then(resetDatabaseOnce)),
+    measured("reset-sql", () =>
+      quiesceDocuments().then(resetDatabaseOnce).then(untilBacklinkDefinitionRegistered)
+    ),
     measured("reset-fakes", async () => {
       const fakes = await Promise.allSettled([
         resetFakeEnvoy(),

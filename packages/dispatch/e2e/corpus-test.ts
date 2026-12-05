@@ -231,8 +231,10 @@ export async function readStoredCounts(
 }
 
 /** The backlink count work the server has still to do: each mark no count definition has taken
- *  yet, each issue a taken mark still leaves to count, and a fill or a sweep of the newest
- *  definition that has started and not ended. It reads 0 once that work is quiet. */
+ *  yet, each issue a taken mark still leaves to count, a fill of the newest definition that has
+ *  not ended, whether it has started or not, and a sweep of it that has started and not ended. It
+ *  reads 0 once that work is quiet. A fill that has not started is work too: the server starts it
+ *  once it registers the definition, and until the fill ends an issue may hold no stored count. */
 export const COUNT_WORK_SQL = `select
   (select count(*) from public.backlink_marks m
     where not exists (select 1 from public.backlink_mark_takes t where t.mark_id = m.id))
@@ -240,7 +242,7 @@ export const COUNT_WORK_SQL = `select
   + (select count(*) from (
       select * from public.backlink_count_definitions order by registered_at desc limit 1
     ) d
-    where (d.fill_started_at is not null and d.fill_ended_at is null)
+    where d.fill_ended_at is null
       or d.last_sweep_started_at > coalesce(d.last_sweep_ended_at, '-infinity'::timestamptz))`;
 
 /** Parses a baseline JSON file written by the corpus settle Job (`DISPATCH_E2E_CORPUS_BASELINE`).

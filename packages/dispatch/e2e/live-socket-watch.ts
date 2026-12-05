@@ -87,14 +87,15 @@ export function watchLiveSockets(page: Page): LiveSockets {
 
 /** Waits until a count of `issue` is stored (`readStoredCounts`) and the server's backlink count
  *  work is quiet (`COUNT_WORK_SQL` reads 0: no mark left untaken, no issue mark left owed, no fill
- *  or sweep running). An issue page that loads the issue next then shows that count, and its
+ *  of the newest definition that has not ended, started or not, and no sweep running). An issue page that loads the issue next then shows that count, and its
  *  backlink_count view's first frame carries the same number, on which the page reads nothing
  *  more. Before a count is stored the first frame carries null, and a mark the setup's writes left
  *  that the worker counts during the load sends a notice, though the count does not move: the
  *  page reads the issue again on each (`useBacklinkCountNotice`,
  *  `web/src/features/issue/issue-page-read.ts`). A row that counts what a load reads starts here,
- *  so its count does not hang on how far the worker has got. After a reset the worker registers
- *  its definition again within a second and fills a database of a few issues, well inside 15 s. */
+ *  so its count does not hang on how far the worker has got. The reset returns once the server
+ *  has registered its definition again (`resetDatabase`), which wakes its mark loop and its fill
+ *  at once, and the fill of a database of a few issues ends well inside 15 s. */
 export async function untilCountSettled(issue: string): Promise<void> {
   await expect
     .poll(
