@@ -279,7 +279,7 @@ jobs:
           changes: ${{ inputs.ci-ok-changes }}
           job-status: ${{ job.status }}
 
-  # The rows that measure time, on a runner nothing else loads, beside the legs.
+  # The rows that a load on the runner can fail, on a runner nothing else loads, beside the legs.
   # why: .github/ci-notes/ci.md#why-envoys-go-tests-run-in-legs
   envoy-go-alone:
     name: envoy-go (alone)
@@ -357,7 +357,7 @@ jobs:
             ~/.cache/go-build
           key: go-envoy-test-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
           restore-keys: ${{ format('go-envoy-test-{0}-{1}-', runner.os, runner.arch) }}
-      # No sampler: nothing but the rows that measure time may load this runner.
+      # No sampler: nothing but the rows that a load on the runner can fail may load this runner.
       # why: .github/ci-notes/ci.md#the-cpu-time-of-each-envoy-go-test-binary
       - name: Record the runner's facts and start its CPU sample
         continue-on-error: true
@@ -439,10 +439,11 @@ jobs:
     name: envoy-go (race-impossible)
     if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-go']['race-impossible'] != null || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-go']['pg-stat'] != null
     runs-on: ubuntu-24.04-arm
-    # Four sequential Go test commands have a 10-minute timeout each, 40 minutes at most after
-    # about 2 of setup, the pg_stat_statements Postgres's own timeout-minutes of 3 and the CPU
-    # record's 3, plus the round-trip probe's 7 (5+2), so 55.
-    timeout-minutes: 55
+    # The harness pool starts all four Go test commands at once. Each has a 10-minute timeout.
+    # Allow 10 minutes for the tests and about 2 to compile them, after about 2 of setup and the
+    # pg_stat_statements Postgres's own timeout-minutes of 3. Allow 3 for the CPU record and the
+    # round-trip probe's 7 (5+2), so 27.
+    timeout-minutes: 27
     services:
       postgres:
         # ghcr.io/cybermonklabs/legion/ci, the copy of pgvector/pgvector (.github/ci-images.yaml)
@@ -461,7 +462,7 @@ jobs:
           --health-timeout 5s
           --health-retries 5
     env:
-      JOB_TIMEOUT_MINUTES: 55 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      JOB_TIMEOUT_MINUTES: 27 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
       DISPATCH_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
       BROKER_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
       BAZEL_UNIT: envoy-go/race-impossible

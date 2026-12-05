@@ -129,6 +129,13 @@ jobs:
       # Under .github/scripts/race_memory.py via --run_under, with RACE_MEM_LIMIT_KB=8388608
       # (8 GiB, half of a 16 GiB runner). GODEBUG=checkfinalizers=1 is in
       # the docs targets' own env.
+      # What this run cannot judge, or judges only at a smaller size, envoy-go runs plain, under
+      # the cleanup detector as well: the room-memory bounds, the upload past the decode cap, the
+      # settlement that stamps more blocks than ygo's default queue, and the two render-reuse
+      # storms, which run in both at two sizes, in envoy-go-race-impossible's step "Test what the
+      # race build cannot run at all or at full size" (docs_norace_test), and the xid window rows
+      # in envoy-go-alone's step "Test the timing-sensitive and xid-window rows, alone"
+      # (docs_alone_test).
       - name: Race-test the document service
         uses: ./.github/actions/bazel-test
         with:

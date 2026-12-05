@@ -2210,9 +2210,13 @@ each unit's reached targets across its legs:
 - `envoy-go`'s unit targets (`envoy-go/legs[5]`) in five legs, with the job
   `envoy-go-database-skips` downloading each leg's `test.log` once they all passed and running
   `packages/envoy/scripts/database-skips.sh --report` over the combined test2json events;
-- `envoy-go`'s other runner shapes beside the legs: `envoy-go-alone`, the rows that measure time;
-  `envoy-go-race-impossible`, the plain runs the race build cannot make (including the four
-  `pg_stat_statements` priorities tests on a second Postgres started on port 5433);
+- `envoy-go`'s other runner shapes beside the legs: `envoy-go-alone`, the rows that a load on the
+  runner can fail; `envoy-go-race-impossible`, the plain runs the race build cannot make (the bus's
+  allocation count, the API's two counts of the work of the walks of the list of terms and its
+  1 MB bound on the read route's judgment, and the documents package's memory bounds, render
+  storms, upload past the decode cap and settlement past ygo's default queue, and the four
+  `pg_stat_statements` priorities tests over its corpus of production's counts on a second
+  Postgres started on port 5433);
   `envoy-go-skips`, the skip counter's own test, the store-form counts, dispatch-route-adopt's
   tests and the five tagged vets; and
   `envoy-go-natslive`, the container-backed matrix, the integration suite and the callout check;
@@ -2234,9 +2238,10 @@ package, and the legs' `natscallout_test` runs the auth service's restart storm 
 
 - the unit packages' rows whose bound, measured from the test's own clock, is under twice its
   slowest reading (forty-five tests in twelve packages, read over paired runs);
-- the rows of the plain run the race build cannot make that measure time (every xid window test,
-  the xid rig's own tests, the API's 200 ms bound on the issue list, and the auth service's
-  restart storm), with the documents package running under Go's cleanup detector.
+- the rows of the plain run the race build cannot make that a load on the runner can fail (every
+  xid window test, the xid rig's own tests, the API's 200 ms bound on the issue list, and the auth
+  service's restart storm), with the documents package running under Go's cleanup detector.
+
 Measured with these legs on their own ubuntu-24.04-arm runners, each with its job's setup
 (throwaway run 45676312472): the unit legs took 607, 532, 398, 413 and 233 s as jobs, setup 76-90 s
 each; the race legs, with the listener whole in one, 1,057, 577, 671 and 362 s, before the
@@ -2347,18 +2352,28 @@ cannot follow.
 
 The step "Test what the race build cannot run at all or at full size" of envoy-go-race-impossible
 (.github/workflows/ci-job-envoy-go.yaml) runs the tests the race detector makes impossible that
-measure no time, which the race job of each of these packages therefore cannot make, so envoy-go
-keeps a plain run of exactly them: internal/bus counts HoldsSeed's allocations, which the race
-runtime's own allocations would be counted into; the API's priorities read's four tests run over a
-corpus of production's counts (15,771 issues, 699,947 events), whose seed is heavy work, and the
-bound's test prints read times, which the detector stretches; and the documents package measures the
-heap a room keeps, which the detector's shadow memory and instrumentation move. Those are out of the
-race build altogether (//go:build !race), and the two render-reuse storms run fewer seeds and fewer
-edits under it (raceEnabled), so this is their full-size run. The API's two tests of the work of the
-walks of the list of terms read raceEnabled too: the race build walks each of their sizes and holds
-what each walk found, and the API's first line in the step counts each walk's statements in a build
-of the package's tests with coverage counters (spec_form_terms_counted_test.go), on the service's
-Postgres. The API's second line runs the four on the
+hold no bound on the wall clock, which the race job of each of these packages therefore cannot
+make, so envoy-go keeps a plain run of exactly them: internal/bus counts HoldsSeed's allocations,
+which the race runtime's own allocations would be counted into; the API's priorities read's four
+tests run over a corpus of production's counts (15,771 issues, 699,947 events), whose seed is heavy
+work, and the bound's test prints read times, which the detector stretches; the API's read route
+judges a document of 1 MB in bounded work
+(TestTheReadRouteJudgesADocumentOfOneMebibyteInBoundedWork, spec_form_bound_plain_test.go), a ratio
+of the judging thread's CPU time and of the process's heap allocation between a broken document and
+a clean one, which the detector's shadow memory and instrumentation change; and the documents
+package measures the heap a room keeps, which the detector's shadow memory and instrumentation
+move, and holds two regressions at a size that cannot shrink: an upload past the decode cap of
+1 << 20 items (TestAnUploadPastTheDecodeCapRebuildsTheDocument), which took 150.3 s and peaked at
+1.6 GiB under the detector, and a settlement that stamps 150,000 blocks, more than ygo's default
+pending queue of 100,000 (TestASettlementStampsMoreBlocksThanYgosDefaultQueue), which grew the
+binary by about 2.7 GB under it. Neither of the two starts a goroutine of its own, and the parallel
+tests of their code stay in the race build. Those are out of the race build altogether
+(//go:build !race), and the two render-reuse storms run fewer seeds and fewer edits under it
+(raceEnabled), so this is their full-size run. The API's two tests of the work of the walks of the
+list of terms read raceEnabled too: the race build walks each of their sizes and holds what each
+walk found, and the API's first line in the step counts each walk's statements in a build of the
+package's tests with coverage counters (spec_form_terms_counted_test.go), on the service's
+Postgres, and runs the 1 MB bound. The API's second line runs the four on the
 Postgres the job's step "Start a Postgres that preloads pg_stat_statements" starts
 (DISPATCH_TEST_DATABASE_URL): the bound's test reads each statement's database time from
 pg_stat_statements, which a server loads only at its start, and the service starts on the one
@@ -2375,14 +2390,30 @@ TestThePrioritiesReadWalksIssuesOnceOnTheCorpus 42.2 s and
 TestThePrioritiesReadAnswersAsTheMergeBaseAnswers 12.3 s, 151.4 s for the package's run. The
 documents package's target runs under Go's cleanup detector (`GODEBUG=checkfinalizers=1`), as
 `envoy-go-race-docs`'s run of the rest of it does, since it is the one package that registers a
-cleanup. The rows of that run that measure time (the xid window tests, the xid rig, the API's
-issue-list bound and the auth service's restart storm) run alone in `envoy-go-alone`. The API's
+cleanup. The rows of that run that a load on the runner can fail (the xid window tests, the xid
+rig, the API's issue-list bound and the auth service's restart storm) run alone in
+`envoy-go-alone`.
+The 1 MB bound stays here: its heap ratio reads only its own process's allocations, its CPU ratio,
+which load on the cores can move, read 1.1 times the work against its bound of 3 while the step's
+four go test commands ran at once (job 145210735110, before the step ran Bazel targets), and the
+test binary runs it, a serial test, before any parallel test of its package starts. The API's
 mention sender claim model is out of the race build too, and runs in a job of its own,
 `envoy-go-claim-model`; the API's source guards, and `one_expression_guard_test.go` beside them,
 carry that tag as well and run in `text-checks`. `.github/scripts/go_name_lists.py` (rule 3)
 checks that every `//go:build !race` test and every `raceEnabled` test of a package in a race unit
 is covered by a plain unit, so a test added to either and missing from a plain target fails CI
-naming it. 10 minutes each is ample.
+naming it.
+
+The step's one `bazel test` runs the unit's three targets (`bus_norace_test`, `api_norace_test`
+and `docs_norace_test`) at the same time, as Bazel runs the test targets it is given when no
+`exclusive` tag holds one apart, and the pg-stat unit's `api_pg_stat_test` runs in the job's next
+step, "Test the priorities read against pg_stat_statements".
+That is safe because none of their tests holds a bound on the wall clock, and the rows that a load
+on the runner can fail stay in envoy-go-alone, as above. Each moved row is still a serial test in
+its own test process, so no other test runs in that process while the row reads its heap or its
+thread's CPU time. Each target keeps its own test log and events file, `-test.run`, 10-minute
+`--test_timeout`, GODEBUG and database URL, and `bazel test` names each target that failed and
+fails the step if any did.
 
 ## Why envoy-go-race-impossible starts a second Postgres
 
@@ -2407,6 +2438,7 @@ It then starts one sampler per service, with a round trip on each path every 200
 The job uploads the measurements in `pg/roundtrips-<service>.tsv` in its go-test-events artifact.
 `pg/services.tsv` maps invocations that use another server to its service name; the other invocations use `postgres`.
 The `race-impossible` job is the only one with a second Postgres, `pg-stat-statements`.
+The reader, `.github/scripts/go_cpu_record.py roundtrips`, matches each CPU row to an invocation by the events file of its package whose time window holds the row's start, and where two windows of one package overlap, as the two `internal/dispatch/api` commands of envoy-go-race-impossible's pooled step do, by the file whose events ran at least one of the tests the row's `-test.run` names and no other top-level test; a row still ambiguous or unmatched makes the reader exit 1.
 `pg/mode.txt` records the mode because the run API does not return dispatch inputs.
 
 The `round-trips` choice defaults to `default`, the mode used on pull requests, merge groups and the daily run.
@@ -2467,11 +2499,9 @@ too, with `continue-on-error: true`, so it fails neither the job nor its ci-ok r
 `timeout-minutes: 2`. The start's `timeout-minutes: 1` bounds its probe, which hashes 256 MiB once
 and once on each CPU, and its `continue-on-error: true` keeps a start that runs past that minute
 from failing the job or its tests, since no test result may depend on the record. Each job's
-`timeout-minutes` and `JOB_TIMEOUT_MINUTES` grew by those 3: the
-legs and envoy-go-skips from 35 to 38, envoy-go-race-impossible from 45 to 48, envoy-go-natslive from 50 to 53 and
-envoy-go-alone from 175 to 178. envoy-go-checks, which runs no go test, runs the same two steps, its
-report printing the usage line alone (`rows: "false"`, with no Postgres and no upload), and its
-limit went from 30 to 33.
+`timeout-minutes` and `JOB_TIMEOUT_MINUTES` include those 3. envoy-go-checks, which runs no go
+test, runs the same two steps, its report printing the usage line alone (`rows: "false"`, with no
+Postgres and no upload).
 
 With `-exec` go caches no test result, so a go test that `-count=1` did not already keep from the
 cache runs its binary every time: the `go test -list .` that `database-skips.sh` runs under a
@@ -2621,10 +2651,11 @@ is gone.
 The package's TestMain count of the services its tests left alive, which that job ran with -v
 to print, prints here too, since -json streams the binary's own output (`docs: 1286 services
 built, 0 still alive` in job 137289139255), and fails the run as it did there. What the race
-build cannot run or runs shrunk runs plain, under the cleanup detector too: the room-memory
-bounds and the full-size render-reuse storms in envoy-go-race-impossible's step "Test what the
-race build cannot run at all or at full size", and the xid window tests, whose gap bound only a
-plain build judges, in envoy-go-alone's step "Test the xid window rows, the API's issue-list
+build cannot run or runs shrunk runs plain, under the cleanup detector too: the room-memory bounds,
+the upload past the decode cap, the settlement that stamps more blocks than ygo's default queue
+and the full-size render-reuse storms in envoy-go-race-impossible's step "Test what the race build
+cannot run at all or at full size", and the xid window tests, whose gap bound only a plain build
+judges, in envoy-go-alone's step "Test the xid window rows, the API's issue-list
 bound and the auth service's storm, alone", on a runner nothing else loads.
 
 ## The real-process memory tests, and why they are a job of their own
