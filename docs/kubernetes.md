@@ -4435,8 +4435,7 @@ Every earlier release decodes an outbox row strictly, so it fails a row of a kin
 
 Stop every project's daemon on the database before running any way back or pinning the earlier image.
 The rollback target determines which ways back and blocks run.
-`git ls-tree -r --name-only <tag> packages/daemon/internal/store/migrations`, with `<tag>` the target release's tag, lists its migrations.
-Compare that list with the recorded versions from `select version from schema_version order by version desc`.
+`git ls-tree -r --name-only <tag> packages/daemon/internal/store/migrations`, with `<tag>` the tag of that release, lists the migrations it holds; compare them with the versions the store recorded, `select version from schema_version order by version desc`.
 First select newer migrations that the database recorded and the target release lacks.
 Run their ways back newest first, as each migration's rollback section instructs.
 Use the [merged-new-work rollback's version order](#rolling-back-the-release-that-adds-the-request-kind-the-merge-read-kind-and-the-never-merged-column) for migrations above `20261201223437_done_by_checks`.
