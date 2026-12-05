@@ -98,6 +98,7 @@ export const TYPED_BLOCK_WORDS = freeze({
     answered_at: "Answered at",
     answered_by: "Answered by",
     ci_check: "CI check",
+    ci_repo: "CI repository",
     copied_from: "Copied from",
     copied_from_document: "Copied from document",
     decided_by: "Decided by",

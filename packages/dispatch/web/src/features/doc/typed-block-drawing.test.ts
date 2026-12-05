@@ -44,6 +44,7 @@ const EXPECTED_TYPE_WORDS: Readonly<Record<string, string>> = {
  *  badge and heading instead). */
 const EXPECTED_ATTRIBUTE_WORDS: Readonly<Record<string, string>> = {
   ci_check: "CI check",
+  ci_repo: "CI repository",
   from_ask: "From question",
   merges: "Merges",
   model: "Model",
