@@ -57,10 +57,11 @@ const (
 //     issues_parent_key and events_issue_key_seq_key, which no migration of this release adds; so
 //     on a database at this release's schema both texts of each are measurable, and the pair is
 //     the committed regression check. The move's two sides are one text, and the before side
-//     drops events_backlog_moves, which migration 20261125131100 of this release adds, in its
-//     measuring transaction, which is rolled back; so the same database holds both of its sides
-//     too. The newest event and the backlog move are gated on their top plan node's shared
-//     buffers too, for the reason given where each is measured.
+//     drops events_backlog_moves, which migration 20261125131100 of this release adds, and
+//     events_issue_changes, which this branch's 20261124060000 adds (main before 20261125131100
+//     held neither), in its measuring transaction, which is rolled back; so the same database
+//     holds both of its sides too. The newest event and the backlog move are gated on their top
+//     plan node's shared buffers too, for the reason given where each is measured.
 //
 //   - Moved-read pairs (root R22, benchtime.PairMovedRead): the four gated statements whose
 //     document arm moved onto node_search (R17) - searchQuery, searchQueryMeaning against main's
@@ -579,15 +580,16 @@ const keyedMemberWalkQuery = `with recursive ` + keyedMemberTerms + `
 //     (keyedMemberWalkQuery), over their relations as two arrays (keys and priorities).
 //
 // Each of the first two is a pair whose two sides are one text. The before side drops
-// events_backlog_moves in its measuring transaction, which every reading rolls back, so it reads as
-// on the schema of main, and the after side reads through the index. Each pair is gated on its top
-// plan node's shared buffers under the plan made for its values and under the generic plan
-// (benchtime.Runner.PairBuffers): the gain is the events the lateral no longer reads. Each is
-// timed within the bound of benchtime.Runner.PairWithin, and not as a pair whose after side must
-// be faster: the lateral is a small part of each statement's work, so its gain can sit inside the
-// run-to-run spread of the rest of the statement, and a slower statement is still a regression.
-// The second fault runs the lateral once for each issue it lists, after the walk that finds them,
-// and the listing runs it for a page of every row of a project.
+// events_backlog_moves and events_issue_changes in its measuring transaction, which every reading
+// rolls back (withoutBacklogMoveIndexes), so it reads as on the schema of main before
+// 20261125131100, which held neither index, and the after side reads through the index. Each pair
+// is gated on its top plan node's shared buffers under the plan made for its values and under the
+// generic plan (benchtime.Runner.PairBuffers): the gain is the events the lateral no longer reads.
+// Each is timed within the bound of benchtime.Runner.PairWithin, and not as a pair whose after side
+// must be faster: the lateral is a small part of each statement's work, so its gain can sit inside
+// the run-to-run spread of the rest of the statement, and a slower statement is still a
+// regression. The second fault runs the lateral once for each issue it lists, after the walk that
+// finds them, and the listing runs it for a page of every row of a project.
 //
 // Neither walk has a before side. Each is timed alone (benchtime.Runner.After), and its top node's
 // shared buffers under each plan are logged (benchtime.Runner.AfterBuffers), which are its buffer
@@ -607,7 +609,7 @@ func measureBacklogMoveAndMemberWalk(t *testing.T, runner *benchtime.Runner, ids
 		} {
 			t.Logf("%s, sha256 %x:\n%s", text.name, sha256.Sum256([]byte(text.sql)), text.sql)
 		}
-		withoutIndex := []string{dropBacklogMoveIndex}
+		withoutIndex := withoutBacklogMoveIndexes
 		pairBuffers := func(name string, before, after benchtime.Statement) {
 			t.Run(name+", its top node's buffers", func(t *testing.T) {
 				runner.PairBuffers(t, name, before, after)

@@ -4,8 +4,8 @@
 // `?moved=true` (listIssuesQuery with $14 true, issueMovedJoin). The lateral reads the issue's
 // events newest first through the partial index events_backlog_moves
 // (store/migrations/20261125131100_events_backlog_moves.up.sql) and stops at the first event that
-// matches. Both statements answer the rows that they answer with that index dropped, which is the
-// schema of main.
+// matches. Both statements answer the rows that they answer with that index and this branch's
+// events_issue_changes dropped, which is the schema of main before 20261125131100.
 package api
 
 import (
@@ -29,10 +29,22 @@ import (
 // status backlog or icebox.
 const backlogMoveIndex = "events_backlog_moves"
 
-// dropBacklogMoveIndex drops backlogMoveIndex in a reading's transaction, which is rolled back: the
-// setup of a reading on the schema of main, and the first statement of each control that builds
-// another index under its name (backlogMoveSchemas).
+// dropBacklogMoveIndex drops backlogMoveIndex in a reading's transaction, which is rolled back.
 const dropBacklogMoveIndex = "drop index " + backlogMoveIndex
+
+// issueChangesIndex is this branch's partial index of every issue.created, issue.updated and
+// issue.closed event on (issue_key, seq) (store/migrations/20261124060000_issue_tree_issue_changes),
+// and dropIssueChangesIndex drops it in a reading's transaction, which is rolled back.
+const (
+	issueChangesIndex     = "events_issue_changes"
+	dropIssueChangesIndex = "drop index " + issueChangesIndex
+)
+
+// withoutBacklogMoveIndexes drops both indexes, and is the first setup of every reading that
+// stands for a schema other than the migration's: each without side, and each control, which then
+// builds its own index under backlogMoveIndex's name (backlogMoveSchemas). Main before
+// 20261125131100 held neither index.
+var withoutBacklogMoveIndexes = []string{dropBacklogMoveIndex, dropIssueChangesIndex}
 
 // backlogMoveProject is the one project of the corpus (seedBacklogMoveCorpus), and the project the
 // listing names.
@@ -340,21 +352,23 @@ func projectListingArguments(project string, moved bool) []any {
 // backlogMoveSchemas are the index under the name events_backlog_moves that each reading runs
 // with: the migration's own, and the three a control runs with. Each is made by statements that
 // the reading's transaction runs before its EXPLAIN, and the transaction is rolled back after it.
+// The migration's reading keeps both indexes; every control stands for a schema other than the
+// migration's, so its setup drops events_issue_changes too (withoutBacklogMoveIndexes): main
+// before 20261125131100 held neither index, and events_issue_changes, this branch's
+// 20261124060000_issue_tree_issue_changes, would otherwise serve the control's walk.
 var backlogMoveSchemas = []struct {
 	name    string
 	setup   []string
 	control bool
 }{
 	{"with events_backlog_moves", nil, false},
-	{"with events_backlog_moves dropped, as on main", []string{dropBacklogMoveIndex}, true},
-	{"with an index of every event under the name events_backlog_moves", []string{
-		dropBacklogMoveIndex,
-		"create index " + backlogMoveIndex + " on events (issue_key, seq)",
-	}, true},
-	{"with a partial index of every issue.updated under the name events_backlog_moves", []string{
-		dropBacklogMoveIndex,
-		"create index " + backlogMoveIndex + " on events (issue_key, seq) where type = 'issue.updated'",
-	}, true},
+	{"with events_backlog_moves and events_issue_changes dropped, as on main", withoutBacklogMoveIndexes, true},
+	{"with an index of every event under the name events_backlog_moves", append(slices.Clone(withoutBacklogMoveIndexes),
+		"create index "+backlogMoveIndex+" on events (issue_key, seq)",
+	), true},
+	{"with a partial index of every issue.updated under the name events_backlog_moves", append(slices.Clone(withoutBacklogMoveIndexes),
+		"create index "+backlogMoveIndex+" on events (issue_key, seq) where type = 'issue.updated'",
+	), true},
 }
 
 // TestTheBacklogMoveReadsTheNewestMoveThroughItsIndex holds the read of each issue's move into
@@ -623,12 +637,12 @@ func requireBacklogMoveCells(t *testing.T, read, key string, want *backlogMove, 
 }
 
 // TestTheBacklogMoveAnswersTheRowsItAnswersWithoutItsIndex holds the two statements that splice
-// backlogMoveLateral to the rows they answer on the schema of main, with events_backlog_moves
-// dropped in a transaction that is rolled back. Over the corpus of seedBacklogMoveCorpus, the
-// second fault of the priorities read's statement answers the same count, the same counts by
-// priority and the same rows, each with the time and the actor of its move and its `advances`
-// entries, and the listing with `?moved=true` answers the same rows with the same two cells of
-// the move.
+// backlogMoveLateral to the rows they answer on the schema of main before 20261125131100, with
+// events_backlog_moves and events_issue_changes dropped (withoutBacklogMoveIndexes) in a
+// transaction that is rolled back. Over the corpus of seedBacklogMoveCorpus, the second fault of
+// the priorities read's statement answers the same count, the same counts by priority and the
+// same rows, each with the time and the actor of its move and its `advances` entries, and the
+// listing with `?moved=true` answers the same rows with the same two cells of the move.
 //
 // Before the comparison, the answer read through the index is held to the corpus, so the
 // comparison is of answers that hold the moves: each row of the second fault carries the newest
@@ -640,7 +654,7 @@ func TestTheBacklogMoveAnswersTheRowsItAnswersWithoutItsIndex(t *testing.T) {
 	corpus := seedBacklogMoveCorpus(t)
 	settleSpeedCorpus(t, corpus.database)
 	withIndex := backlogMoveAnswers(t, corpus.database, corpus.priorities, nil)
-	withoutIndex := backlogMoveAnswers(t, corpus.database, corpus.priorities, []string{dropBacklogMoveIndex})
+	withoutIndex := backlogMoveAnswers(t, corpus.database, corpus.priorities, withoutBacklogMoveIndexes)
 
 	if withIndex.Count != len(corpus.backlog) || len(withIndex.Backlog) != len(corpus.backlog) {
 		t.Fatalf("the second fault counts %d rows and lists %d, want all %d of its rows of the corpus listed",
