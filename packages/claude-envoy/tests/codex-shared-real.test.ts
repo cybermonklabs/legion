@@ -1366,6 +1366,65 @@ scenario("first-prompt", () =>
   }),
 )
 
+// The thread whose first prompt starts the plugin's MCP server may keep no transcript (an ephemeral
+// thread or a fork), so it is never recorded or listed. When Codex unloads it and stops that server,
+// a recorded thread that is still loaded stays listed and keeps getting its messages.
+scenario("ephemeral-first", () =>
+  viaDaemon(async (home) => {
+    const control = await new ControlClient(home).open()
+    const before = launches().length
+    const { thread } = await control.call<{ thread: { id: string } }>("thread/start", {
+      cwd: home.cwd,
+      ephemeral: true,
+    })
+    const ephemeral: Thread = {
+      id: thread.id,
+      control,
+      server: (deadline = Date.now() + bound) =>
+        mcpLaunch(home, before, deadline, `MCP parent for ${thread.id}`),
+    }
+    await idle(ephemeral)
+    const ephemeralServer = await ephemeral.server()
+    const a = await startThread(home)
+    const firstA = await idle(a)
+    await listed(a.id, firstA.at)
+
+    control.close()
+    const closedAt = Date.now()
+    await until(
+      `plugin server ${ephemeralServer.pid} of ephemeral thread ${thread.id} to exit`,
+      closedAt + 15_000,
+      () => {
+        try {
+          return processCommand(ephemeralServer.pid).trim() === "" || undefined
+        } catch {
+          return true
+        }
+      },
+    )
+    console.log(
+      `plugin server ${ephemeralServer.pid} of ephemeral thread ${thread.id} exited after ${elapsed(closedAt)} s`,
+    )
+    // A is still loaded, so its rows stay through the bound a deregistration would take. Absence
+    // over a window of the real binary has no event to await: the roster is read until it ends.
+    const watchEnd = Date.now() + bound
+    while (Date.now() < watchEnd) {
+      const { listener, agents } = await roster()
+      expect(
+        listener.filter(({ session_id }) => session_id === a.id),
+        `${a.id} rows in GET /v1/sessions ${elapsed(closedAt)} s after the ephemeral thread closed`,
+      ).toHaveLength(1)
+      expect(
+        agents.filter(({ session_id }) => session_id === a.id),
+        `${a.id} rows in GET /api/v1/agents ${elapsed(closedAt)} s after the ephemeral thread closed`,
+      ).toHaveLength(1)
+      await Bun.sleep(Math.min(250, Math.max(0, watchEnd - Date.now())))
+    }
+    await delivery(a.id, "after-ephemeral-unload")
+    await absent(a.id, await ended(home, a))
+  }),
+)
+
 async function screen(home: Home, target: string) {
   const result = await command(
     ["tmux", "-S", home.tmux, "capture-pane", "-p", "-J", "-t", target],
