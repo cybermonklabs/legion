@@ -26,12 +26,14 @@ const (
 
 // The statement censuses at acca2ab8b1ac7490942272ea7c17d9684417ba1b,
 // b3772561232c0cf2768b36519de72dcfc3494c1b, 13689649e6e099ac518de70f595ae76b19a9bb91,
-// 966950dfdf8c625b4ddefa6cfa49d1659a14746a, feaa87185e4a551497ec04fb7a892b4fb8e0648d and
+// 966950dfdf8c625b4ddefa6cfa49d1659a14746a, feaa87185e4a551497ec04fb7a892b4fb8e0648d,
 // dbb9341268dc979bb354e3b65a7d8ec88f2acca3 (with db4f03ef038099132ff57c7e46d7f631ca190777 and
-// 55b3c73e06b985ed57e7167fdf6424bad44927d5) counted 12,320 distinct texts sent by the server's
-// tests (testdata/classof_sent.tsv.gz).
+// 55b3c73e06b985ed57e7167fdf6424bad44927d5) and 4d182c4498d23cf44bc35d1c04b7c5cbed513dd8 (with
+// 7fbd7ec06433dc73780753a9903b7972d62a5ccf, 6dba9924b12b359d7c787c18780e20f468817494,
+// 7f427931ec639e42b5f3cff75181588fa76b240e and 9c6c9f841e5d83e6cba3e1425c372e1faa5d7323) counted
+// 12,488 distinct texts sent by the server's tests (testdata/classof_sent.tsv.gz).
 // The spec sets the bound at twice that count, with a minimum of 4,096.
-const classCacheBound = max(4096, 2*12320)
+const classCacheBound = max(4096, 2*12488)
 
 var statementClasses = classCache{entries: make(map[string]statementClass)}
 
