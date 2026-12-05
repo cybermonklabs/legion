@@ -153,12 +153,9 @@ func cannotWriteCloseWait(row record.OutboxRow, err error) bool {
 // other failure is the run's, which the row's backoff retries. Such a refusal is Dispatch's own
 // answer (*dispatch.Error), read by its own status and code, so a failure that carries none is the
 // run's. A token refused twice is no such refusal: the document moved again between the two
-// writes, and the next run reads it afresh.
+// writes, so its 409 PRECONDITION_FAILED is Transient in the row, and the row retries it with a
+// fresh read of the token.
 func (r *outbox) closeWaitFailed(row record.OutboxRow, err error) error {
-	var stale *dispatch.StaleDocument
-	if errors.As(err, &stale) {
-		return err
-	}
 	var refusal *dispatch.Error
 	if !errors.As(err, &refusal) || fault.Dispatch(fault.DispatchCloseWait, refusal).Class != fault.Permanent {
 		return err

@@ -218,9 +218,9 @@ func moveFrom(ctx context.Context, github, graphql githubrest.Client, repo ghrep
 }
 
 // refCommit is the commit refs/heads/<branch> of repo names, and whether GitHub has that branch:
-// GitHub's not-found for the ref that is no rate limit (fault.GitHubBranchNotFound) is no such
-// branch, and every other answer other than 2xx is an error naming the ref and wrapping GitHub's
-// *githubrest.Answer.
+// the answer the ref read's own policy finds gone (fault.GitHubBranchRead: a not-found that is no
+// rate limit) is no such branch, and every other answer other than 2xx is an error naming the ref
+// and wrapping GitHub's *githubrest.Answer.
 func refCommit(ctx context.Context, github githubrest.Client, repo ghrepo.Repository, branch string) (string, bool, error) {
 	var read struct {
 		Object struct {
@@ -229,7 +229,7 @@ func refCommit(ctx context.Context, github githubrest.Client, repo ghrepo.Reposi
 	}
 	err := github.Get(ctx, "/git/ref/heads/"+RefPath(branch), &read)
 	var answer *githubrest.Answer
-	if errors.As(err, &answer) && !answer.RateLimited && fault.GitHubBranchRefused(fault.GitHubBranchCreate, answer.Status) == fault.GitHubBranchNotFound {
+	if errors.As(err, &answer) && answer.Fault(fault.GitHubBranchRead).Class == fault.Gone {
 		return "", false, nil
 	}
 	if err != nil {

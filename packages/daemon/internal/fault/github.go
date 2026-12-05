@@ -29,6 +29,7 @@ const (
 	GitHubRepositoryLimit          Op = "read_github_repository_limit"
 	GitHubReviewBody               Op = "read_review_body"
 	GitHubReviewPermission         Op = "read_review_permission"
+	GitHubBranchRead               Op = "read_github_branch"
 	GitHubBranchCreate             Op = "create_github_branch"
 	GitHubBranchMove               Op = "move_github_branch"
 	GitHubBranchMerge              Op = "merge_github_branch"
@@ -218,6 +219,8 @@ var githubRows = [...]ruleRow[githubAnswer]{
 	{GitHubReviewPermission, Architect, []rule[githubAnswer]{
 		githubRate, github2xx, githubMissing, githubStatusRule(http.StatusForbidden, Permanent), githubAuth, githubUnread,
 	}},
+	// The read of an issue branch's ref: a 404 that is no rate limit is no such branch.
+	{GitHubBranchRead, Architect, githubHTTPRules(githubMissing)},
 	// The REST calls of an issue branch's create or reset. The outbox ends the
 	// branch's row on a refusal the same call meets again and retries the rest.
 	{GitHubBranchCreate, Architect, []rule[githubAnswer]{githubRate, github2xx,

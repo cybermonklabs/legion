@@ -168,7 +168,6 @@ type rateReader struct {
 	// GitHub REST root the reading's own calls go to (empty is api.github.com).
 	project, process, githubAPI string
 	log                         *slog.Logger
-	tellRefusal                 func(context.Context, *fault.Error)
 	// readBound is rateReadBound; a test shortens it.
 	readBound time.Duration
 	// after is the wait before the next pass, time.After; a test cuts it short.
@@ -301,7 +300,6 @@ func (r *rateReader) pass(ctx context.Context) {
 			return
 		}
 		if err != nil {
-			appauth.TellStopped(ctx, err)
 			r.refusedList(app, err)
 			continue
 		}
@@ -441,7 +439,6 @@ func (r *rateReader) readCounters(ctx context.Context, app rateApp, installation
 	}
 	lease, err := r.apps.ReadToken(ctx, app.role, installation.Owner)
 	if err != nil {
-		appauth.TellStopped(ctx, err)
 		return core, graphQL, fmt.Errorf("mint the %s App's read token on %s: %w", app.role, installation.Owner, err)
 	}
 	if lease.Installation != installation.ID {
@@ -462,7 +459,6 @@ func (r *rateReader) readCounters(ctx context.Context, app rateApp, installation
 	var limits json.RawMessage
 	github := githubrest.Client{Token: lease.Token, API: githubrest.APIRoot(r.githubAPI)}
 	if err := github.Get(ctx, "/rate_limit", &limits); err != nil {
-		tellGitHubStop(ctx, fault.GitHubApp, err, r.tellRefusal)
 		return core, graphQL, fmt.Errorf("read the GraphQL counter: GET /rate_limit: %w", err)
 	}
 	if graphQL, err = githubrate.GraphQLBucket(limits); err != nil {
@@ -511,7 +507,6 @@ func (r *rateReader) core(ctx context.Context, installation, token string, state
 			if core, unread := githubrate.CoreBucket(answered); unread == nil {
 				return core, nil
 			}
-			tellGitHubStop(ctx, fault.GitHubInstallationCoreCounter, err, r.tellRefusal)
 			return githubrate.Bucket{}, fmt.Errorf("read the installation's first repository: %w", err)
 		}
 		state.repository = repository
@@ -528,7 +523,6 @@ func (r *rateReader) core(ctx context.Context, installation, token string, state
 	}
 	core, unread := githubrate.CoreBucket(headers)
 	if unread != nil {
-		tellGitHubStop(ctx, fault.GitHubCoreCounter, err, r.tellRefusal)
 		if err == nil {
 			err = unread
 		}

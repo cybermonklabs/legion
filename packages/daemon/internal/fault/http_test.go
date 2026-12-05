@@ -18,6 +18,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/fault"
+	"github.com/sjawhar/legion/daemon/internal/githubrest"
 )
 
 func httpFixture(t *testing.T, boundary, name string) (*http.Response, []byte) {
@@ -58,6 +59,7 @@ func TestTheDispatchPolicySortsEachAnswerItsFixturesHold(t *testing.T) {
 		{"missing-issue", fault.DispatchRead, fault.Gone, "ISSUE_NOT_FOUND"},
 		{"precondition-failed", fault.DispatchStatus, fault.Permanent, "PRECONDITION_FAILED"},
 		{"precondition-failed", fault.DispatchUploadOver, fault.CallerFault, "PRECONDITION_FAILED"},
+		{"precondition-failed", fault.DispatchCloseWait, fault.Transient, "PRECONDITION_FAILED"},
 		{"invalid", fault.DispatchStatus, fault.Permanent, "INVALID_QUERY"},
 		{"unavailable", fault.DispatchReach, fault.Transient, "503"},
 	} {
@@ -128,6 +130,9 @@ func TestTheDispatchPolicySortsEachAnswerItsFixturesHold(t *testing.T) {
 		{fault.DispatchArtifactToken, 404, "ARTIFACT_NOT_FOUND", "never written", fault.Gone},
 		{fault.DispatchArtifactToken, 404, "NOT_FOUND", "no route for GET", fault.Transient},
 		{fault.DispatchUploadOver, 409, "ISSUE_CLOSED", "closed", fault.Transient},
+		{fault.DispatchCloseWait, 409, "ISSUE_CLOSED", "closed", fault.Permanent},
+		{fault.DispatchCloseWait, 413, "CAP_EXCEEDED", "a markdown document is at most 1 MiB", fault.Permanent},
+		{fault.DispatchCloseWait, 503, "UNAVAILABLE", "Dispatch is down", fault.Transient},
 		{fault.DispatchCatchUp, 408, "TIMEOUT", "come back later", fault.Transient},
 		{fault.DispatchCatchUp, 429, "RATE_LIMITED", "slow down", fault.Transient},
 	} {
@@ -359,6 +364,11 @@ func TestTheGitHubPolicyMatchesWhatTheCallerDoes(t *testing.T) {
 		{"branch write leaves a rate-limited 403 to its retry", fault.GitHubBranchCreate, 403, http.Header{"X-Ratelimit-Remaining": {"0"}}, `{}`, fault.Transient},
 		{"branch move ends on a missing GraphQL endpoint", fault.GitHubBranchMove, 404, nil, `{}`, fault.Permanent},
 		{"branch move retries a 422 the REST create would end on", fault.GitHubBranchMove, 422, nil, `{}`, fault.Transient},
+		{"branch read finds no branch in a 404", fault.GitHubBranchRead, 404, nil, `{"message":"Not Found"}`, fault.Gone},
+		{"branch read ends on a 403", fault.GitHubBranchRead, 403, nil, `{}`, fault.Permanent},
+		{"branch read leaves a rate-limited 403 to its retry", fault.GitHubBranchRead, 403, http.Header{"X-Ratelimit-Remaining": {"0"}}, `{}`, fault.Transient},
+		{"branch read retries an outage", fault.GitHubBranchRead, 503, nil, `{}`, fault.Transient},
+		{"branch read takes the ref", fault.GitHubBranchRead, 200, nil, `{}`, fault.NoFault},
 		{"fork read takes a repository answer", fault.GitHubForkRepository, 200, nil, `{}`, fault.NoFault},
 		{"fork read rejects other 2xx", fault.GitHubForkRepository, 201, nil, `{}`, fault.Permanent},
 		{"relay cache stores a 200", fault.GitHubCacheStore, 200, nil, `{}`, fault.NoFault},
@@ -372,6 +382,24 @@ func TestTheGitHubPolicyMatchesWhatTheCallerDoes(t *testing.T) {
 				t.Errorf("%s: class = %v (%d), want %v (%d)", row.op, got, got, row.want, row.want)
 			}
 		})
+	}
+}
+
+// A branch read's 404 is no such branch only where it is no rate limit. Whether an answer is
+// GitHub's rate limit is read from its own headers and body (githubrest.Answer.RateLimited), and
+// Answer.Fault, which ghbranch's ref read calls, makes a rate-limited answer Transient whatever
+// its status.
+func TestABranchReadOfA404IsGoneOnlyWhereItIsNoRateLimit(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		limited bool
+		want    fault.Class
+	}{{false, fault.Gone}, {true, fault.Transient}} {
+		answer := &githubrest.Answer{Method: http.MethodGet, Path: "/git/ref/heads/legion/LEGION-5", Status: http.StatusNotFound,
+			Body: `{"message":"Not Found"}`, RateLimited: row.limited}
+		if got := answer.Fault(fault.GitHubBranchRead).Class; got != row.want {
+			t.Errorf("a branch read's 404, rate limited %t = %s, want %s", row.limited, got, row.want)
+		}
 	}
 }
 
