@@ -1,0 +1,91 @@
+{
+  "issue": "LEG-7",
+  "tasks": [
+    {
+      "task": "a",
+      "needs": null,
+      "planned": [
+        {
+          "step": 1,
+          "name": "implementer",
+          "state": "running"
+        },
+        {
+          "step": 2,
+          "name": "reviewer",
+          "state": "not started"
+        }
+      ],
+      "steps": [
+        {
+          "id": "5c15c945-298c-4e30-ba38-a548f8bb9f02",
+          "issue": "LEG-7",
+          "task": "a",
+          "step": 1,
+          "kind": "step",
+          "role": "implementer",
+          "type": "",
+          "agent": "",
+          "session": "",
+          "model": "",
+          "set_model": "",
+          "answers": null,
+          "generation": 1,
+          "attempt": 1,
+          "started_at": "2026-11-16T10:00:00Z",
+          "ended_at": null,
+          "result": "",
+          "returned_to": null,
+          "report": null,
+          "rating": null,
+          "rating_reason": null,
+          "experiment": null,
+          "variant": null
+        }
+      ]
+    },
+    {
+      "task": "b",
+      "needs": null,
+      "planned": [
+        {
+          "step": 1,
+          "name": "implementer",
+          "state": "running"
+        },
+        {
+          "step": 2,
+          "name": "reviewer",
+          "state": "not started"
+        }
+      ],
+      "steps": [
+        {
+          "id": "49df4c15-5dbc-46d8-af75-14a36858936f",
+          "issue": "LEG-7",
+          "task": "b",
+          "step": 1,
+          "kind": "step",
+          "role": "implementer",
+          "type": "",
+          "agent": "",
+          "session": "",
+          "model": "",
+          "set_model": "",
+          "answers": null,
+          "generation": 1,
+          "attempt": 1,
+          "started_at": "2026-11-16T10:01:00Z",
+          "ended_at": null,
+          "result": "",
+          "returned_to": null,
+          "report": null,
+          "rating": null,
+          "rating_reason": null,
+          "experiment": null,
+          "variant": null
+        }
+      ]
+    }
+  ]
+}
