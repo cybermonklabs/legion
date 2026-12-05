@@ -38,7 +38,7 @@
  *
  *  That run names no project, which is the default selection, and the three wall-clock projects
  *  carry `default: false` (`clockProjectNames`, e2e/configurations.ts), so it runs none of the
- *  four wall-clock files: `agent-workspace-timing.e2e.ts`, `heavy-bodies.e2e.ts`,
+ *  five wall-clock files: `agent-workspace-budget.e2e.ts`, `agent-workspace-timing.e2e.ts`, `heavy-bodies.e2e.ts`,
  *  `inbox-dismissed-timing.e2e.ts` and `nested-directive.e2e.ts`. Their slow-row markers land
  *  in "a file the report never ran" above. Read their rows from a second report:
  *
