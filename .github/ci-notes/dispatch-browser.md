@@ -200,7 +200,7 @@ must find the artifact this job uploaded on the attempt before.
 ## Why one job builds the dashboard every lane serves
 
 Each workflow call builds the primary dashboard (`packages/dispatch/web/dist`) once and uploads
-it as `<job>-dashboard`. Its thirteen consumers in the full lane are six shard legs, four alone
+it as `<job>-dashboard`. Its fourteen consumers in the full lane are seven shard legs, four alone
 legs (including `chromium-bus`), and the visual, multiprocess and embedder jobs.
 
 The dashboard job runs alongside the binaries job. The shards and alone jobs need both; the
@@ -519,6 +519,15 @@ counted:
 More legs again would be read the same way. Each leg pays about 112 s of setup (p50, job minus
 browser step) and its own wait for a runner. The browser step's guard is read again at the new
 count, since the drift of the placement is a larger share of a smaller leg.
+
+Why seven and not six: at six legs the slow runners' legs passed the 18 minutes a leg of a merge
+group is held to, and a better placement could not bring them back. Over 30 six-leg legs of five
+full-lane runs, each weighed by a table read the same day from `main`'s 30 newest full-lane runs,
+the placement held the heaviest leg within 1.09 times the mean, while a leg's rows ran 0.74 to
+1.19 times their table time: the runner, which no placement moves. Given the mean weight at its own
+runner's speed and its own setup, each of those legs' jobs gives a 90th percentile of 18.2 minutes
+at six legs and 15.8 at seven. Measured at seven legs over ten full-lane runs, each shard's job has
+a 90th percentile of 15.0 to 17.3 minutes, and the longest of the 70 took 17.6.
 
 ## What the shard job downloads in place of a Go build
 

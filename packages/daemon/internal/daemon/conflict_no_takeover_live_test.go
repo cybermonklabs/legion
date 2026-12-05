@@ -22,8 +22,9 @@
 // sign-off and retro asking nothing and the move into merging asking the merger, once, only after
 // its claim has a launch (never before the launch and again at its ready); step 7, the merger's
 // merge landing with no review asked of the reviewer; step 8, a red check in merging told to the
-// merger and not the implementer; step 9, GitHub's merge closing the issue, which never entered
-// implementing; and step 10, the merger's prompt as its launch carries it. The one completion of
+// merger and not the implementer; step 9, GitHub's merge moving the issue to verifying and the read
+// of its checks closing it, the issue never having entered implementing; and step 10, the merger's
+// prompt as its launch carries it. The one completion of
 // those steps, retro's in step 6, names its head and no record, since retro ends with none
 // (api/handoff.go, recordBacked). Their issue's GitHub, seed and claims are its own.
 //
@@ -118,8 +119,9 @@ type conflictNoTakeoverLive struct {
 // conflict began at step 2's push: the conflict in accepting that is recorded and asks no merge,
 // the sign-off and retro that ask nothing until retro's completion asks the merger in merging, the
 // merger's merge landing with no review asked of the reviewer, a red check on the new head told to
-// the merger and not the implementer, GitHub's merge closing the issue with no move into
-// implementing at any point, and the merger's prompt as its launch carries it.
+// the merger and not the implementer, GitHub's merge moving the issue to verifying and the read
+// of its checks closing it, with no move into implementing at any point, and the merger's prompt
+// as its launch carries it.
 func TestAConflictKeepsThePhaseAndTakesNoTurnOverLive(t *testing.T) {
 	// Not parallel: a live proof of the whole daemon, whose steps hold wall-clock bounds (liveSettle's
 	// quiet watch and each wait's own) that the parallel tests' load could make it miss.
@@ -133,7 +135,7 @@ func TestAConflictKeepsThePhaseAndTakesNoTurnOverLive(t *testing.T) {
 	r.step("step6-sign-off-and-retro-ask-nothing-and-merging-asks-the-merger", m.mergingAsksTheMerger)
 	r.step("step7-the-mergers-push-lands-and-asks-no-review", m.mergerMergeLands)
 	r.step("step8-a-red-check-in-merging-reaches-the-merger-and-not-the-implementer", m.redCheckReachesTheMerger)
-	r.step("step9-githubs-merge-closes-the-issue-which-never-entered-implementing", m.mergeClosesTheIssue)
+	r.step("step9-githubs-merge-moves-the-issue-to-verifying-and-its-checks-close-it-which-never-entered-implementing", m.mergeThenTheChecksCloseTheIssue)
 	r.step("step10-the-mergers-prompt-as-its-launch-carries-it", m.mergerPromptAsLaunched)
 }
 
