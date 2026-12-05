@@ -408,6 +408,7 @@ RUN set -- packages/proof-editor/proof-sdk-*.tgz; [ -e "$1" ] || set --; \
     { [ "$#" -eq 1 ] && [ -f "$1" ]; } \
     || { echo "the build context holds $# entries matching packages/proof-editor/proof-sdk-*.tgz, want one regular file" >&2; exit 1; }
 COPY packages/dispatch/package.json packages/dispatch/package.json
+COPY packages/dispatch/e2e/package.json packages/dispatch/e2e/package.json
 COPY packages/test-fixtures/package.json packages/test-fixtures/package.json
 COPY packages/envoy/internal/dispatch/pmdoc/gen/package.json packages/envoy/internal/dispatch/pmdoc/gen/package.json
 COPY docs/site/package.json docs/site/package.json
