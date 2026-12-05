@@ -629,8 +629,9 @@ var inlineMarkdown, storedMarkdown, flankingMarkdown = newInlineReader(editorRul
 // definition. diverged is whether the parse, under editorRules or storedRules, read a `*` or `_`
 // run that could open or close otherwise under flankingRules (flankingDivergenceKey); where it did
 // not, flankingMarkdown reads the same source as storedMarkdown does, to the same nodes and error.
-func parseInlineWithDefinitions(markdown string, labels []string, reader inlineReader) (nodes []*Node, diverged bool, err error) {
+func parseInlineWithDefinitions(markdown string, labels []string, reader inlineReader, readMath bool) (nodes []*Node, diverged bool, err error) {
 	context := parser.NewContext()
+	context.Set(readMathKey, readMath)
 	if len(labels) == 0 {
 		nodes, err = readInline(markdown, reader.run, context, nil)
 		return nodes, context.Get(flankingDivergenceKey) != nil, err

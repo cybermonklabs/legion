@@ -5,6 +5,27 @@ import { $prose } from "@milkdown/kit/utils";
 import { drawFormula } from "./math-dom";
 
 export class MathView implements NodeView {
+  static create(
+    views: Set<MathView>,
+    node: ProseMirrorNode,
+    view: EditorView,
+    getPos: () => number | undefined
+  ): NodeView {
+    const math = new MathView(node, view, getPos);
+    views.add(math);
+    return {
+      dom: math.dom,
+      contentDOM: math.contentDOM,
+      update: (node) => math.update(node),
+      ignoreMutation: (mutation) => math.ignoreMutation(mutation),
+      stopEvent: (event) => math.stopEvent(event),
+      destroy: () => {
+        views.delete(math);
+        math.destroy();
+      },
+    };
+  }
+
   readonly dom: HTMLElement;
   readonly contentDOM: HTMLElement;
   private readonly preview: HTMLElement;
@@ -105,21 +126,7 @@ export const mathViewPlugin = $prose(() => {
     node: ProseMirrorNode,
     view: EditorView,
     getPos: () => number | undefined
-  ): NodeView => {
-    const math = new MathView(node, view, getPos);
-    views.add(math);
-    return {
-      dom: math.dom,
-      contentDOM: math.contentDOM,
-      update: (node) => math.update(node),
-      ignoreMutation: (mutation) => math.ignoreMutation(mutation),
-      stopEvent: (event) => math.stopEvent(event),
-      destroy: () => {
-        views.delete(math);
-        math.destroy();
-      },
-    };
-  };
+  ): NodeView => MathView.create(views, node, view, getPos);
   return new Plugin({
     props: { nodeViews: { math_inline: create, math_block: create } },
     view: () => ({

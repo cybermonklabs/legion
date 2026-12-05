@@ -52,6 +52,11 @@ test("math draws in documents, comments, asks, messages and live turns @pr", asy
   const comment = await createComment(issue.key, { body: forms.markdown }, referenceAgent);
   const message = await createMessage(issue.key, { body: forms.markdown }, referenceAgent);
   const ask = await createAsk(issue.key, { question: forms.markdown }, referenceAgent);
+  const referenced = await createComment(
+    issue.key,
+    { body: "Valid $\\text{CORE-1}$ and invalid $\\text{CORE-1$.\n\nCORE-1\n" },
+    referenceAgent
+  );
   await publishAgentStreamFrame(
     SESSION_ID,
     {
@@ -87,10 +92,36 @@ test("math draws in documents, comments, asks, messages and live turns @pr", asy
     await thread.getByRole("button", { name: /Expand thread/ }).click();
     await expectMath(thread);
     await expectMath(turns.locator(conversationTurn(page, "message", message.id)));
+    const referenceThread = turns.locator(conversationTurn(page, "comment", referenced.id));
+    await referenceThread.getByRole("button", { name: /Expand thread/ }).click();
+    await expect(referenceThread.locator("annotation")).toHaveText("\\text{CORE-1}");
+    await expect(
+      referenceThread.locator('[data-math-state="error"] [data-math-source]')
+    ).toHaveText("\\text{CORE-1");
+    await expect(referenceThread.locator("[data-math] a")).toHaveCount(0);
+    await expect(referenceThread.getByRole("link", { name: /CORE-1/ })).toBeVisible();
     await page.goto("/");
     await expectMath(await askCard(page, ask.id));
     await page.goto(`/agents/${SESSION_ID}/live`);
     await expectMath(frontLiveView(page).getByTestId("agent-message-assistant"));
+    const live = frontLiveView(page).getByTestId("agent-message-assistant");
+    const drawn = await live.locator("[data-math-preview] math").first().elementHandle();
+    expect(drawn).not.toBeNull();
+    await publishAgentStreamFrame(SESSION_ID, {
+      kind: "message",
+      message: {
+        at: 1000,
+        id: "math-turn",
+        parts: [{ type: "text", text: `${forms.markdown}\nStreaming prose grows.\n` }],
+        role: "assistant",
+        streaming: false,
+      },
+      seq: 2,
+      v: 1,
+    });
+    await expect(live).toContainText("Streaming prose grows.");
+    await expectMath(live);
+    expect(await drawn?.evaluate((node) => node.isConnected)).toBe(true);
   } finally {
     await alice.close();
   }

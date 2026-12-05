@@ -30,6 +30,16 @@ test("ordinary release preserves CLI writes, document disposition and drawing fr
 }, testInfo) => {
   const text = fixture("math-release").markdown;
   const baseline = process.env.DISPATCH_MATH_BASELINE;
+  const blockSchema = z
+    .object({ version: z.number() })
+    .parse(
+      JSON.parse(
+        readFileSync(
+          new URL("../../envoy/internal/dispatch/pmdoc/schema/blocks.json", import.meta.url),
+          "utf8"
+        )
+      )
+    );
   if (!baseline) throw new Error("run this row through e2e/math-acceptance.ts ordinary");
   const home = mkdtempSync(join(tmpdir(), "math-unchanged-cli-"));
   const transcript: string[] = [];
@@ -53,6 +63,11 @@ test("ordinary release preserves CLI writes, document disposition and drawing fr
       headers: { Authorization: `Bearer ${e2eAgentToken}` },
     });
     expect(hook.status).toBe(404);
+    const schema = await alice.request.get(`${baseUrl}/api/v1/schema/blocks`);
+    expect(schema.status()).toBe(200);
+    expect(z.object({ version: z.number() }).parse(await schema.json()).version).toBe(
+      process.env.DISPATCH_MATH_BASELINE_MODE === "base" ? 14 : blockSchema.version
+    );
     await createProject({ key: "MATH", name: "Math release" });
     const issue = await createIssue({ project: "MATH", title: "Ordinary math writes" });
     const ids: Record<string, string> = {};

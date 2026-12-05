@@ -62095,6 +62095,223 @@
     }
   },
   {
+    "name": "math-lookahead",
+    "markdown": "Failed lookahead $a $a $a\nthen $x_2$ on the next line.\n\nFailed escaped lookahead $a \\\nthen $y_3$ on the next line.\n\n| Failed lookahead | Valid formula |\n| --- | --- |\n| $a $a | $z_4$ |\n",
+    "pm_json": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000001"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "Failed lookahead $a $a $a then $x_2$ on the next line."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000002"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "Failed escaped lookahead $a "
+            },
+            {
+              "type": "hardbreak",
+              "attrs": {
+                "isInline": false
+              }
+            },
+            {
+              "type": "text",
+              "text": "then $y_3$ on the next line."
+            }
+          ]
+        },
+        {
+          "type": "table",
+          "attrs": {
+            "blockId": "b-000003"
+          },
+          "content": [
+            {
+              "type": "table_header_row",
+              "attrs": {
+                "blockId": "b-000004"
+              },
+              "content": [
+                {
+                  "type": "table_header",
+                  "attrs": {
+                    "colspan": 1,
+                    "rowspan": 1,
+                    "colwidth": null,
+                    "alignment": null,
+                    "blockId": "b-000005"
+                  },
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "attrs": {
+                        "blockId": "b-000006"
+                      },
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "Failed lookahead"
+                        }
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "type": "table_header",
+                  "attrs": {
+                    "colspan": 1,
+                    "rowspan": 1,
+                    "colwidth": null,
+                    "alignment": null,
+                    "blockId": "b-000007"
+                  },
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "attrs": {
+                        "blockId": "b-000008"
+                      },
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "Valid formula"
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "table_row",
+              "attrs": {
+                "blockId": "b-000009"
+              },
+              "content": [
+                {
+                  "type": "table_cell",
+                  "attrs": {
+                    "colspan": 1,
+                    "rowspan": 1,
+                    "colwidth": null,
+                    "alignment": null,
+                    "blockId": "b-000010"
+                  },
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "attrs": {
+                        "blockId": "b-000011"
+                      },
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "$a $a"
+                        }
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "type": "table_cell",
+                  "attrs": {
+                    "colspan": 1,
+                    "rowspan": 1,
+                    "colwidth": null,
+                    "alignment": null,
+                    "blockId": "b-000012"
+                  },
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "attrs": {
+                        "blockId": "b-000013"
+                      },
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "$z_4$"
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "yjs_update_v1_b64": "ATIBAAcBC3Byb3NlbWlycm9yAwlwYXJhZ3JhcGgHAAEABgQAAQE2RmFpbGVkIGxvb2thaGVhZCAkYSAkYSAkYSB0aGVuICR4XzIkIG9uIHRoZSBuZXh0IGxpbmUuKAABAAdibG9ja0lkAXcIYi0wMDAwMDGHAQADCXBhcmFncmFwaAcAATkGBAABOhxGYWlsZWQgZXNjYXBlZCBsb29rYWhlYWQgJGEghwE6AwloYXJkYnJlYWsoAAFXCGlzSW5saW5lAXmHAVcGBAABWRx0aGVuICR5XzMkIG9uIHRoZSBuZXh0IGxpbmUuKAABOQdibG9ja0lkAXcIYi0wMDAwMDKHATkDBXRhYmxlBwABdwMQdGFibGVfaGVhZGVyX3JvdwcAAXgDDHRhYmxlX2hlYWRlcgcAAXkDCXBhcmFncmFwaAcAAXoGBAABexBGYWlsZWQgbG9va2FoZWFkKAABegdibG9ja0lkAXcIYi0wMDAwMDYoAAF5B2NvbHNwYW4BfQEoAAF5B3Jvd3NwYW4BfQEoAAF5B2Jsb2NrSWQBdwhiLTAwMDAwNYcBeQMMdGFibGVfaGVhZGVyBwABkAEDCXBhcmFncmFwaAcAAZEBBgQAAZIBDVZhbGlkIGZvcm11bGEoAAGRAQdibG9ja0lkAXcIYi0wMDAwMDgoAAGQAQdjb2xzcGFuAX0BKAABkAEHcm93c3BhbgF9ASgAAZABB2Jsb2NrSWQBdwhiLTAwMDAwNygAAXgHYmxvY2tJZAF3CGItMDAwMDA0hwF4Awl0YWJsZV9yb3cHAAGlAQMKdGFibGVfY2VsbAcAAaYBAwlwYXJhZ3JhcGgHAAGnAQYEAAGoAQUkYSAkYSgAAacBB2Jsb2NrSWQBdwhiLTAwMDAxMSgAAaYBB2NvbHNwYW4BfQEoAAGmAQdyb3dzcGFuAX0BKAABpgEHYmxvY2tJZAF3CGItMDAwMDEwhwGmAQMKdGFibGVfY2VsbAcAAbIBAwlwYXJhZ3JhcGgHAAGzAQYEAAG0AQUkel80JCgAAbMBB2Jsb2NrSWQBdwhiLTAwMDAxMygAAbIBB2NvbHNwYW4BfQEoAAGyAQdyb3dzcGFuAX0BKAABsgEHYmxvY2tJZAF3CGItMDAwMDEyKAABpQEHYmxvY2tJZAF3CGItMDAwMDA5KAABdwdibG9ja0lkAXcIYi0wMDAwMDMA",
+    "rendered_by_milkdown": "Failed lookahead $a $a $a then $x\\_2$ on the next line.\n\nFailed escaped lookahead $a \\\nthen $y\\_3$ on the next line.\n\n| Failed lookahead | Valid formula |\n| ---------------- | ------------- |\n| $a $a            | $z\\_4$        |\n",
+    "reading": {
+      "tables": [
+        [
+          [
+            "Failed lookahead",
+            "Valid formula"
+          ],
+          [
+            "$a $a",
+            "$z_4$"
+          ]
+        ]
+      ],
+      "paragraphs": [
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "Failed lookahead $a $a $a then $x_2$ on the next line."
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "Failed escaped lookahead $a then $y_3$ on the next line."
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "Failed lookahead"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "Valid formula"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "$a $a"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "$z_4$"
+        }
+      ]
+    }
+  },
+  {
     "name": "math-release",
     "markdown": "Math forms begin.\n\nInline $e^{i\\pi} + 1 = 0$ remains between prose.\n\n$$\n\\sum_{i=1}^{n} a_i\n$$\n\n```math\n\\int_0^1 x^2 \\, dx\n```\n\nInvalid $\\frac{1}{2$ stays local.\n\nIt costs $110 a month and $20 more.\n\nEscaped \\$5 is a price. Code `$x_y$` stays code.\n\nMath forms end.\n",
     "pm_json": {

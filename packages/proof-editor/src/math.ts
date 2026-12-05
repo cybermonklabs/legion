@@ -5,7 +5,7 @@ import type { Literal, Root } from "mdast";
 import type { Extension as FromMarkdownExtension } from "mdast-util-from-markdown";
 import { mathFromMarkdown } from "mdast-util-math";
 import { math } from "micromark-extension-math";
-import type { Code, Construct, State, Tokenizer } from "micromark-util-types";
+import type { Code, Construct, State, TokenizeContext, Tokenizer } from "micromark-util-types";
 import type { Processor, Transformer } from "unified";
 import { type BlockSchema, creatable } from "./block-schema";
 import { withBlockIdSpec } from "./editor/schema/block-ids";
@@ -44,9 +44,15 @@ export function mathCreatable(schema: BlockSchema | undefined): boolean {
   );
 }
 
+const unclosedMathInline = new WeakMap<TokenizeContext, { from: number; to: number }>();
+
 // The token owns its source. Markdown never interprets escapes, marks or HTML inside it.
 const inline: Tokenizer = function (effects, ok, nok) {
   if (this.previous === 36) return nok;
+  const context = this;
+  const from = context.now().offset;
+  const failed = unclosedMathInline.get(context);
+  if (failed !== undefined && from >= failed.from && from < failed.to) return nok;
   let previous: Code = null;
   return start;
   function start(code: Code): State | undefined {
@@ -59,7 +65,7 @@ const inline: Tokenizer = function (effects, ok, nok) {
     return body(code);
   }
   function body(code: Code): State | undefined {
-    if (ending(code)) return nok(code);
+    if (ending(code)) return unclosed(code);
     if (code === 36 && !whitespace(previous)) {
       effects.consume(code);
       return after;
@@ -69,7 +75,7 @@ const inline: Tokenizer = function (effects, ok, nok) {
     return code === 92 ? escaped : body;
   }
   function escaped(code: Code): State | undefined {
-    if (ending(code)) return nok(code);
+    if (ending(code)) return unclosed(code);
     previous = code;
     effects.consume(code);
     return body;
@@ -81,6 +87,16 @@ const inline: Tokenizer = function (effects, ok, nok) {
     }
     effects.exit("dispatchMathInline");
     return ok(code);
+  }
+  function unclosed(code: Code): State | undefined {
+    // Attempts rewind on failure. Retain only the suffix proved to have no closer.
+    const to = context.now().offset;
+    if (failed === undefined) unclosedMathInline.set(context, { from, to });
+    else {
+      failed.from = from;
+      failed.to = to;
+    }
+    return nok(code);
   }
 };
 

@@ -359,7 +359,10 @@ const excludedRefAncestorTags: Record<string, true> = { A: true, CODE: true, PRE
  *  holds it, `node` itself included. A text node is read where this answers for it. */
 function linkPassReads(node: Node, root: Node): boolean {
   for (let current: Node | null = node; current !== null && current !== root; ) {
-    if (current instanceof HTMLElement && excludedRefAncestorTags[current.tagName] === true) {
+    if (
+      current instanceof HTMLElement &&
+      (excludedRefAncestorTags[current.tagName] === true || current.hasAttribute("data-math"))
+    ) {
       return false;
     }
     current = current.parentNode;
@@ -750,7 +753,7 @@ export function collectReferenceAnchors(root: HTMLElement): ReferenceAnchor[] {
   const targets: ReferenceAnchor[] = [];
   const anchors = Array.from(
     root.querySelectorAll<HTMLAnchorElement>("a:not([data-dispatch-picture])")
-  );
+  ).filter((anchor) => anchor.closest("[data-math]") === null);
   // Read before any anchor is rewritten below: a link a hard break cuts is told by the anchors
   // that stand against it, each still carrying the address its author wrote.
   const formatting = anchors.map((anchor) => anchorFormatting(anchor, root));

@@ -2212,7 +2212,7 @@ func applyReplace(tree *batchTree, op model.EditOp, budget *pmdoc.WriteBudget) (
 		return nil, err
 	}
 	at, _ := pmdoc.ContainingTextblock(tree.node, r.From)
-	code := at.Node.Type == "code_block"
+	literal := at.Node.Type == "code_block" || at.Node.Type == "math_block"
 	var with *pmdoc.Node
 	// blocks says `with` names blocks of its own, which are written over the match by the
 	// rules the fit applies (blockReplacement), where one paragraph of text continues the
@@ -2220,7 +2220,7 @@ func applyReplace(tree *batchTree, op model.EditOp, budget *pmdoc.WriteBudget) (
 	blocks := false
 	level := 0
 	var tick *bool
-	if code {
+	if literal {
 		with = codeReplacement(op.With)
 	} else {
 		var replacement string
@@ -2353,7 +2353,7 @@ func applyReplace(tree *batchTree, op model.EditOp, budget *pmdoc.WriteBudget) (
 	// the two (blockReadBacks). What the block path wrote is judged after them, over the
 	// document as a whole (refuseWrittenBlocks).
 	backs := blockReadBacks{}
-	if code {
+	if literal {
 		return next, refuseCodeThatReshapesItsBlock(valid, next, found, at, "with", op.With, backs)
 	}
 	if err := refuseCodePipeInTableCell(valid, next, found, "with", "with", op.With, ""); err != nil {
@@ -2787,8 +2787,8 @@ func refuseCodeThatReshapesItsBlock(before pmdoc.ValidDocument, after *pmdoc.Nod
 	)}
 }
 
-// codeReplacement is what a replacement landing in a code block splices in: a code block's text
-// is literal, whitespace, markdown syntax and references alike, so it is the replacement as sent.
+// codeReplacement is what a replacement landing in a code or display-math block splices in:
+// its source is literal, whitespace, markdown syntax and references alike.
 func codeReplacement(text string) *pmdoc.Node {
 	paragraph := &pmdoc.Node{Type: "paragraph"}
 	if text != "" {

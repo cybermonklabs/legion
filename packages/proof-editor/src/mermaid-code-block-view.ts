@@ -226,19 +226,7 @@ export function mermaidCodeBlockPlugin(
             if (!mathCreatable(schema) || node.attrs.language !== "math") {
               return new MermaidCodeBlockView(node, view, drawMermaid);
             }
-            const math = new MathView(node, view, getPos);
-            mathViews.add(math);
-            return {
-              dom: math.dom,
-              contentDOM: math.contentDOM,
-              update: (node) => math.update(node),
-              ignoreMutation: (mutation) => math.ignoreMutation(mutation),
-              stopEvent: (event) => math.stopEvent(event),
-              destroy: () => {
-                mathViews.delete(math);
-                math.destroy();
-              },
-            };
+            return MathView.create(mathViews, node, view, getPos);
           },
         },
       },

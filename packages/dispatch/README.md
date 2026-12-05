@@ -173,6 +173,8 @@ A stored math node still draws and can be edited, without changing its formula s
 KaTeX and its stylesheet load only when a math node draws.
 Native display math serializes with dollar fences longer than any dollar run in its source.
 Stored `code_block(language=math)` keeps its code-fence spelling, so mixed documents retain both node kinds through saves.
+Reference decoration leaves formula source untouched, and streamed prose retains unchanged formula previews.
+CLI replacements inside a display formula write literal source, not Markdown.
 
 `DISPATCH_TEST_HOOKS=1 DISPATCH_TEST_CREATE_STAGED=1` enables the server's staged writers.
 The same pair at **build time** produces a test-only dashboard that enables math imports and typing, and draws legacy stored `code_block(language=math)` nodes as formulas.
@@ -222,13 +224,16 @@ The source check uses the ordinary dashboard against a staged server, edits exis
 The staged check reads document, version, comment, ask, message and live-turn formulas, then opens a no-math page in a fresh context.
 CLI output and browser request lists are Playwright attachments under the driver's printed `$TMPDIR/math-evidence-*` directory.
 The shared inputs are `pmdoc/testdata/corpus/math-*.md`; `bun run --cwd packages/envoy/internal/dispatch/pmdoc/gen gen` regenerates both the ordinary fixtures and the staged `math-fixtures.json`.
+The optional `math-speed.e2e.ts` driver runs only in an isolated clock project such as `--project=chromium-alone`, with an explicit `DISPATCH_MATH_TIMING_VARIANT=base` or `math`.
+It is not part of the ordinary browser lane or this release's acceptance timing requirements.
 
-For a manual browser session, use the standalone harness recipe below with a database of your own.
-Set `DISPATCH_TEST_CREATE_STAGED=1` for the server; keep `DISPATCH_E2E_SERVER_WEB_DIST` unset to prove schema-15 editing, or set it to the staged dashboard's absolute output path to prove staged typing and live turns.
-The printed port gives `http://127.0.0.1:<port>/auth/_dev/signin?login=alice`.
-After the source spec runs against that reused harness, its document is at `/issues/CORE-1/spec` and its read-only version at `/issues/CORE-1/artifact/spec?v=1`.
-Stop the standalone harness with its recorded PID, then drop only its database.
-
+For a manual browser session, start `e2e/harness-up.ts` with the standalone command below and a database of your own.
+Set `DISPATCH_TEST_CREATE_STAGED=1`; leave `DISPATCH_E2E_SERVER_WEB_DIST` unset for the ordinary dashboard, or set it to the staged dashboard's output path.
+Apply the harness's printed exports in the shell that runs the spec.
+From `packages/dispatch`, run `bunx playwright test --config e2e/playwright.config.ts --project=chromium --workers=1 e2e/math-source.e2e.ts`.
+Open `http://127.0.0.1:<printed port>/auth/_dev/signin?login=alice`, then `/issues/CORE-1/spec` or `/issues/CORE-1/artifact/spec?v=1`.
+Stop the harness with `kill "$math_harness_pid"` and `wait "$math_harness_pid"`, where `math_harness_pid` is the `$!` saved when starting it.
+Drop both owned databases after it stops: `dropdb --maintenance-db="$LEGION_TEST_PG_DSN" "$math_database"` and `dropdb --maintenance-db="$LEGION_TEST_PG_DSN" "${math_database}_broker"`, where `math_database` is the name you chose for this harness.
 
 For a spec you add or change, the applicable [browser CI checks](../../.github/ci-notes/ci.md#the-browser-suites-two-outputs-one-per-lane)
 must pass at the head to prove the change.

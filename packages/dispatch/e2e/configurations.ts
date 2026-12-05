@@ -303,6 +303,7 @@ export const clockSpecNames: readonly string[] = [
   "agent-workspace-budget",
   "agent-workspace-timing",
   "heavy-bodies",
+  "math-speed",
   "nested-directive",
 ];
 

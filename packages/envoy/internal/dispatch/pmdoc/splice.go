@@ -484,7 +484,7 @@ type nodeLocation struct {
 
 func isTextblock(nodeType string) bool {
 	switch nodeType {
-	case "paragraph", "heading", "code_block":
+	case "paragraph", "heading", "code_block", "math_block":
 		return true
 	default:
 		return false

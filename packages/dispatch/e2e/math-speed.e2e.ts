@@ -11,10 +11,14 @@ declare global {
 
 // Run this same driver against two separately built production servers. No route is
 // intercepted, no clock is replaced, and neither build receives a renderer-disable flag.
+test.skip(
+  process.env.DISPATCH_MATH_TIMING_VARIANT === undefined,
+  "requires an explicit base or math timing run"
+);
 test("record seven production loads through the last of fifty formulas", async ({
   browser,
 }, testInfo) => {
-  const variant = process.env.DISPATCH_MATH_TIMING_VARIANT ?? "math";
+  const variant = process.env.DISPATCH_MATH_TIMING_VARIANT;
   if (variant !== "base" && variant !== "math")
     throw new Error("DISPATCH_MATH_TIMING_VARIANT must be base or math.");
   await createProject({ key: "CORE", name: "Core" });

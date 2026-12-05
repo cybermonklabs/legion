@@ -234,3 +234,92 @@ func TestMathMixedStoredNodesSurviveReadBackAndEdits(t *testing.T) {
 		})
 	}
 }
+
+func TestMathHeldInlineSpellingReadBackKeepsGrammar(t *testing.T) {
+	const source = `\alpha+\{x_1*y\}`
+	for _, row := range []struct {
+		name string
+		text []*Node
+	}{
+		{"literal tilde text", []*Node{{Type: "text", Text: "~a~ "}}},
+		{"strong beside prose", []*Node{
+			{Type: "text", Text: "Which here?", Marks: []Mark{{Type: "strong", Attrs: Attrs{"marker": "*"}}}},
+			{Type: "text", Text: "Careful. "},
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			restoreNext, err := UseManifestForTest(manifestAsOf(t, 16))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer restoreNext()
+			formula := &Node{Type: "math_inline", Children: mathText(source)}
+			want := &Node{Type: "doc", Children: []*Node{{
+				Type: "paragraph", Children: append(row.text, formula),
+			}}}
+			EnsureBlockIDs(want)
+			doc := crdt.New(crdt.WithClientID(19))
+			fragment := doc.GetXmlFragment("prosemirror")
+			doc.Transact(func(txn *crdt.Transaction) { err = Update(txn, fragment, want) })
+			if err != nil {
+				t.Fatal(err)
+			}
+			restoreNext()
+			restoreN, err := UseManifestForTest(manifestAsOf(t, 15))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer restoreN()
+			assertReads := func() {
+				t.Helper()
+				stored, err := Read(fragment)
+				if err != nil || !stored.Equal(want) {
+					t.Fatalf("N storage changed the source or tree: %v", err)
+				}
+				markdown, err := Render(stored)
+				if err != nil {
+					t.Fatal(err)
+				}
+				replaced, _, err := ParseWritten(markdown, stored)
+				if err != nil || !replaced.Equal(want) {
+					gotJSON, _ := json.Marshal(replaced)
+					wantJSON, _ := json.Marshal(want)
+					t.Fatalf("N rendering %q changed the source or tree: %v\n got: %s\nwant: %s", markdown, err, gotJSON, wantJSON)
+				}
+				back, err := ReadBack(stored)
+				if err != nil || !back.Equal(want) || mathSource(back.Children[0].Children[len(row.text)]) != source {
+					t.Fatalf("N read-back changed the source or tree after %q: %v", markdown, err)
+				}
+			}
+			assertReads()
+			row.text[len(row.text)-1].Text += "Adjacent edit. "
+			doc.Transact(func(txn *crdt.Transaction) { err = Update(txn, fragment, want) })
+			if err != nil {
+				t.Fatal(err)
+			}
+			assertReads()
+		})
+	}
+}
+
+func TestMathFailedInlineLookaheadGrowsLinearly(t *testing.T) {
+	restore := CreateStagedForTest()
+	defer restore()
+	const full = 30_000
+	body := strings.Repeat("$a ", full/3) + "\n\nValid $x_1$.\n"
+	doc, err := Parse(body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(doc.Children) != 2 || TextContent(doc.Children[0]) != strings.TrimSpace(strings.Repeat("$a ", full/3)) ||
+		mathSource(doc.Children[1].Children[1]) != "x_1" {
+		t.Fatal("failed inline lookahead changed text or hid the next formula")
+	}
+	timeGrowsLinearly(t, linearRow{
+		name: "failed inline math lookahead", full: full,
+		input: func(size int) func() (string, error) {
+			markdown := strings.Repeat("$a ", size/3) + "\n\nValid $x_1$.\n"
+			return func() (string, error) { return parsed(Parse(markdown)) }
+		},
+	})
+}

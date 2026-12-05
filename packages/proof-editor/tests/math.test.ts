@@ -5,7 +5,8 @@ import { TextSelection } from "@milkdown/kit/prose/state";
 import { prosemirrorToYXmlFragment } from "y-prosemirror";
 import * as Y from "yjs";
 import { createHeadlessProof } from "../src/lib-headless";
-import { drawFormula } from "../src/math-dom";
+import { drawFormula, drawMath } from "../src/math-dom";
+import { parsedWithinCostBounds } from "./cpu-time";
 import { withDomWindow } from "./dom-window";
 import { withMarksEditor } from "./marks-editor";
 
@@ -64,6 +65,7 @@ for (const row of table.filter((row) => row.name.startsWith("math-"))) {
         "x",
       ]);
     }
+    if (row.name === "math-lookahead") expect(source).toEqual(["x_2", "y_3", "z_4"]);
   });
 }
 
@@ -263,4 +265,69 @@ test("legacy stored math code stays code at N and draws only when creation is en
       { blockSchema: schema }
     );
   }
+});
+
+test("Markdown paints retain settled math and redraw only changed or cancelled formulas", async () => {
+  await withDomWindow(async (window) => {
+    window.document.insertBefore(
+      window.document.implementation.createDocumentType("html", "", ""),
+      window.document.documentElement
+    );
+    const root = window.document.createElement("div") as unknown as HTMLElement;
+    root.innerHTML = '<span data-math="inline"><span data-math-source>x_1</span></span>';
+    const settle = async () => {
+      await import("../src/math-katex");
+      await Promise.resolve();
+    };
+    const first = drawMath(root);
+    await settle();
+    const preview = root.querySelector("[data-math-preview]");
+    const math = root.querySelector("math");
+    expect(math).not.toBeNull();
+    first();
+    const second = drawMath(root);
+    await settle();
+    expect(root.querySelector("[data-math-preview]")).toBe(preview);
+    expect(root.querySelector("math")).toBe(math);
+    second();
+    const source = root.querySelector<HTMLElement>("[data-math-source]");
+    if (!source) throw new Error("missing math source");
+    source.textContent = "\\frac{broken}{";
+    const cancelled = drawMath(root);
+    cancelled();
+    const retry = drawMath(root);
+    await settle();
+    expect(root.querySelector("[data-math]")?.getAttribute("data-math-state")).toBe("error");
+    expect(source.hidden).toBe(false);
+    const error = root.querySelector("[data-math-error]");
+    expect(error?.textContent).toContain("KaTeX");
+    retry();
+    const unchangedError = drawMath(root);
+    await settle();
+    expect(root.querySelector("[data-math-error]")).toBe(error);
+    unchangedError();
+    source.textContent = "x_2";
+    const recovered = drawMath(root);
+    await settle();
+    expect(root.querySelector("annotation")?.textContent).toBe("x_2");
+    expect(source.hidden).toBe(true);
+    expect(root.querySelector("[data-math-error]")).toBeNull();
+    recovered();
+  });
+});
+
+test("failed inline math lookahead grows linearly and leaves later formulas readable", async () => {
+  const engine = await createHeadlessProof({ blockSchema: stagedSchema });
+  const full = 10_000;
+  const parsed = parsedWithinCostBounds(
+    "failed inline math lookahead",
+    {
+      name: "unclosed dollar openers",
+      grow: (size) => `${"$a ".repeat(size)}\n\nValid $x_1$.\n`,
+      full,
+    },
+    (markdown) => engine.parseMarkdown(markdown)
+  );
+  expect(parsed.firstChild?.textContent).toBe("$a ".repeat(full).trimEnd());
+  expect(formulas(parsed)).toEqual(["x_1"]);
 });

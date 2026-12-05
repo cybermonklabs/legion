@@ -4,3 +4,5 @@ body: |-
   Creation remains staged until schema 16; ordinary Markdown keeps the previous grammar and drawing.
   Existing native math nodes use a lazy KaTeX renderer, and formula errors leave their source visible.
   Native display fences keep stored math distinct from legacy math-language code blocks.
+  Formula source stays literal through CLI display-math edits and reference decoration; streaming prose retains unchanged previews.
+  Both parsers avoid repeated scans after an unclosed inline-math opener, keeping failed lookahead linear in the source length.

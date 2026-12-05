@@ -205,3 +205,29 @@ test("keeps the unchanged list attached even when a longer run of edited sibling
     observer.disconnect();
   }
 });
+
+test("keeps generated math opaque while streaming prose and replaces changed source", () => {
+  const live = document.createElement("div");
+  const formula = (source: string) =>
+    `<span data-math="inline"><span data-math-source>${source}</span></span>`;
+  paint(live, draftOf(`<p>${formula("x_1")} prose.</p>`));
+  const shell = live.querySelector<HTMLElement>("[data-math]");
+  if (!shell) throw new Error("missing math shell");
+  shell.dataset.mathState = "ready";
+  shell.insertAdjacentHTML("beforeend", "<span data-math-preview><math>x</math></span>");
+  const preview = shell.lastChild;
+  const observer = new MutationObserver(() => {});
+  observer.observe(shell, { attributes: true, childList: true, subtree: true });
+  try {
+    paint(live, draftOf(`<p>${formula("x_1")} prose grows.</p>`), noOutlets);
+    expect(live.querySelector("[data-math]")).toBe(shell);
+    expect(shell.lastChild).toBe(preview);
+    expect(shell).toHaveAttribute("data-math-state", "ready");
+    expect(observer.takeRecords()).toHaveLength(0);
+    paint(live, draftOf(`<p>${formula("x_2")} prose grows.</p>`), noOutlets);
+    expect(live.querySelector("[data-math]")).not.toBe(shell);
+    expect(live.querySelector("[data-math-source]")).toHaveTextContent("x_2");
+  } finally {
+    observer.disconnect();
+  }
+});

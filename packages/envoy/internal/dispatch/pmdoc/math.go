@@ -36,6 +36,13 @@ type mathInlineParser struct{}
 
 var readMathKey = parser.NewContextKey()
 var keepMathCodeKey = parser.NewContextKey()
+var unclosedMathInlineKey = parser.NewContextKey()
+
+type unclosedMathInline struct {
+	parent   ast.Node
+	from, to int
+}
+
 var mathFenceAttr = []byte("pmdoc-math-fence")
 
 // New Markdown keeps the base grammar until both nodes are creatable. A read-back
@@ -80,16 +87,21 @@ func parseMathRendering(markdown string, held *Node) (*Node, error) {
 }
 
 func (mathInlineParser) Trigger() []byte { return []byte{'$'} }
-func (mathInlineParser) Parse(_ ast.Node, reader gmtext.Reader, pc parser.Context) ast.Node {
+func (mathInlineParser) Parse(parent ast.Node, reader gmtext.Reader, pc parser.Context) ast.Node {
 	if !readsMath(pc) {
 		return nil
 	}
-	line, _ := reader.PeekLine()
+	line, segment := reader.PeekLine()
 	if len(line) < 3 || line[1] == '$' || reader.PrecendingCharacter() == '$' {
 		return nil
 	}
 	next, _ := utf8.DecodeRune(line[1:])
 	if unicode.IsSpace(next) {
+		return nil
+	}
+	// No later opener in a suffix without a closer needs to scan that suffix again.
+	failed, _ := pc.Get(unclosedMathInlineKey).(*unclosedMathInline)
+	if failed != nil && failed.parent == parent && failed.to == segment.Stop && segment.Start >= failed.from {
 		return nil
 	}
 	for end := 1; end < len(line); end++ {
@@ -107,6 +119,11 @@ func (mathInlineParser) Parse(_ ast.Node, reader gmtext.Reader, pc parser.Contex
 		reader.Advance(end + 1)
 		return &mathInline{value: string(line[1:end])}
 	}
+	if failed == nil {
+		failed = &unclosedMathInline{}
+		pc.Set(unclosedMathInlineKey, failed)
+	}
+	*failed = unclosedMathInline{parent: parent, from: segment.Start, to: segment.Stop}
 	return nil
 }
 
