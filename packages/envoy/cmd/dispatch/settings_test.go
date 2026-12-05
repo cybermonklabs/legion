@@ -2688,15 +2688,19 @@ func TestTheNATSSOCKS5ProxyCarriesTheConnect(t *testing.T) {
 }
 
 // TestAProcessCreatesAStagedElementOnlyWhenTold checks that Dispatch refuses a document that puts
-// a decision block, and a plan that puts plan_role, both of which its manifest stages for the next
-// version, into a document that holds none, unless DISPATCH_TEST_CREATE_STAGED=1. It is the half of
-// TestEverySettingReachesItsReader's case for that setting that starts Dispatch processes, apart so
-// that it runs beside the other tests: it reads no process environment and no log.
+// a decision block, a plan that puts plan_role and a document that puts a check block carrying
+// ci_repo, each of which its manifest stages for the next version, into a document that holds none,
+// unless DISPATCH_TEST_CREATE_STAGED=1: without it, each is refused as an element the build reads
+// but cannot write yet. It is the half of TestEverySettingReachesItsReader's case for that setting
+// that starts Dispatch processes, apart so that it runs beside the other tests: it reads no process
+// environment and no log.
 //
 // A subprocess runs the shipped manifest alone, so this test writes the elements the shipped
-// manifest stages now that stand in a document by themselves: decision and plan_role, since a
-// reading sits in a decision or an ask and shaped is an attribute of an ask. It moves to the next
-// staged element at each version that makes decision or plan_role creatable. The hook on a made-up
+// manifest stages now that stand in a document by themselves: decision, plan_role and check's
+// ci_repo, since a reading sits in a decision or an ask and shaped is an attribute of an ask. The
+// check keeps the rules of a check CI proves (ci_check set, no run, no when but the default
+// before_merge, and a negative control), so the setting alone decides the answer. It moves to the
+// next staged element at each version that makes one of them creatable. The hook on a made-up
 // element is pmdoc's TestATestProcessCreatesAStagedElementOnlyWhenTold. This manifest creates
 // plan_task's merges, so each process, with the setting or without it, takes a plan that puts
 // merges into a document that holds none.
@@ -2704,8 +2708,9 @@ func TestAProcessCreatesAStagedElementOnlyWhenTold(t *testing.T) {
 	t.Parallel()
 	dispatchSlots.reserve(t, 2)
 	staged := []struct{ element, name, content string }{
-		{"decision", "decision.md", "The day it ships.\n\n:::decision{#decide}\nWe chose Friday.\n:::\n"},
-		{"plan_role", "plan.md", ":::plan_task{#default}\nShip it.\n:::\n\n:::plan_role{#prober type=\"testing\" model=\"m\"}\nProbe it.\n:::\n"},
+		{`typed block "decision"`, "decision.md", "The day it ships.\n\n:::decision{#decide}\nWe chose Friday.\n:::\n"},
+		{`typed block "plan_role"`, "plan.md", ":::plan_task{#default}\nShip it.\n:::\n\n:::plan_role{#prober type=\"testing\" model=\"m\"}\nProbe it.\n:::\n"},
+		{`attribute "ci_repo" of typed block "check"`, "gate.md", "The gate CI proves.\n\n:::check{#gate ci_check=\"go-checks\" ci_repo=\"acme/widgets\" negative_control=\"Break the build and watch this fail.\"}\nThe build passes.\n:::\n"},
 	}
 	merges, err := json.Marshal(map[string]string{
 		"name":    "merges.md",
@@ -2738,10 +2743,10 @@ func TestAProcessCreatesAStagedElementOnlyWhenTold(t *testing.T) {
 			}
 			refusal := ""
 			if run.refuses {
-				refusal = fmt.Sprintf("this Dispatch build reads typed block %q but cannot write it yet", document.element)
+				refusal = "this Dispatch build reads " + document.element + " but cannot write it yet"
 			}
 			if err := json.Unmarshal(answer.body, &refused); err != nil || answer.status != run.status || !strings.Contains(refused.Error, refusal) {
-				t.Errorf("%v: the post of a document holding a %s block answered %s, want %d %q", run.env, document.element, answer, run.status, refusal)
+				t.Errorf("%v: the post of a document holding %s answered %s, want %d %q", run.env, document.element, answer, run.status, refusal)
 			}
 		}
 		planned := process.send(t, http.MethodPost, "/api/v1/issues/"+key+"/artifacts", string(merges), asUser(dispatchTestLogin))
