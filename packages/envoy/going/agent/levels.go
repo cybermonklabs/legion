@@ -24,11 +24,11 @@ type Level struct {
 }
 
 // Levels is each level by the name going_runs.level holds: Fast, Standard and Deep (the spec's
-// design values, which the eval may change). The output tokens of each were set from
-// the output and reasoning tokens the real model, grok-4.7, wrote in one call of each level,
-// p50 / p99 / max: Fast 111 / 433 / 504, Standard 213 / 965 / 1163, Deep 326 / 2217 /
-// 2217. Each bound is about twice its level's max; a call that reaches it ends the run with
-// ReasonOutputTokens and offers Continue (cut). The reasoning tokens of each are the p99 of the
+// design values, which the eval may change). The output tokens of each are about twice the most
+// output and reasoning tokens one call of the level wrote in the measurement they come from,
+// p50 / p99 / max: Fast 111 / 433 / 504, Standard 213 / 965 / 1163, Deep 326 / 2217 / 2217;
+// a call that reaches its bound ends the run with ReasonOutputTokens and offers Continue
+// (cut). The reasoning tokens of each are the p99 of the
 // reasoning tokens one call of the level wrote: the model's max_tokens bounds its
 // completion tokens alone, so a call cut at 150 output tokens also wrote 129 reasoning tokens,
 // and calls under a bound of 150 wrote up to 522.
