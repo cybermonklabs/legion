@@ -1,7 +1,12 @@
+import type { AcceptedMessageDelivery } from "@legion/contracts";
 import type { DispatchDelivery, RenderInboundResult } from "@legion/envoy-client/delivery";
-import { type DispatchClient, DispatchWriteLandedError } from "@legion/envoy-client/dispatch-http";
+import {
+  type DispatchClient,
+  DispatchServiceError,
+  DispatchWriteLandedError,
+} from "@legion/envoy-client/dispatch-http";
 import { z } from "zod";
-import { type AcceptedUserTurn, handledAttemptKey } from "./dispatch-user-turn";
+import { type AcceptedUserTurn, handledAttemptKey, parseAttemptKey } from "./dispatch-user-turn";
 
 /**
  * The accept step every Envoy plugin takes before a frame becomes a person's own user turn
@@ -55,15 +60,19 @@ export type UserTurnRefusal =
 
 /** What a frame Dispatch accepted became: the delivery the host answers on, and the turn it
  *  injects. */
-export interface AcceptedUserTurnDelivery {
+export type AcceptedUserTurnDelivery = {
   readonly delivery: DispatchDelivery;
   readonly turn: AcceptedUserTurn;
-  /** Confirms a native transcript write. Never call this for a queue or a handled marker. */
-  readonly written?: () => Promise<void>;
-  readonly alreadyWritten?: boolean;
-  /** A stored reply or host refusal is authoritative; it is not another turn to inject. */
-  readonly answered?: boolean;
-}
+} & (
+  | { readonly receipt: "legacy" }
+  | { readonly receipt: "written" }
+  | { readonly receipt: "settled" }
+  | {
+      readonly receipt: "unwritten";
+      /** Confirms a native write, never a queue or a pre-accept handled marker. */
+      readonly confirmWrite: () => Promise<void>;
+    }
+);
 
 /** What a host supplies to the accept step; everything about it that differs between hosts. */
 export interface UserTurnAcceptOptions {
@@ -88,8 +97,6 @@ export interface UserTurnAcceptOptions {
   readonly warn: (refusal: UserTurnRefusal) => void;
   /** A host with native idempotent writes may reconcile a previously handled reservation. */
   readonly recoverHandled?: boolean;
-  /** Checks actual native rows, not the pre-accept handled marker. */
-  readonly wasWritten?: (delivery: DispatchDelivery) => boolean;
   /** Records whether this server supports receipts, without upgrading legacy accepts. */
   readonly receiptMode?: (key: string, supported: boolean) => void | Promise<void>;
 }
@@ -137,6 +144,143 @@ function turnFromAccept(accepted: unknown): AcceptedUserTurn | undefined {
   return { body: parsed.data.body, messageId: parsed.data.message_id, mode: parsed.data.delivery };
 }
 
+/** A server outcome takes precedence over independent receipt evidence, including legacy replies. */
+export function classifyUserTurnReceipt(
+  answer: AcceptedMessageDelivery
+): AcceptedUserTurnDelivery["receipt"] {
+  if (answer.answered === true || answer.reply_id != null) return "settled";
+  if (answer.write_receipt == null) return "legacy";
+  return answer.write_receipt === "written" ? "written" : "unwritten";
+}
+
+/** Uses the original accepting session even if the host moves while acquiring credentials. */
+export async function confirmWrite(
+  dispatch: () => Promise<DispatchClient | undefined>,
+  actorId: string,
+  messageId: string,
+  attempt: number
+): Promise<void> {
+  const client = await dispatch();
+  if (client === undefined) throw new Error("Dispatch is not configured for the write receipt");
+  await client.confirmMessageDeliveryWritten(messageId, attempt, {
+    actor: { id: actorId, kind: "session" },
+  });
+}
+
+/** Only Dispatch's definitive domain refusals end recovery; proxy/route/backend errors do not. */
+export function isFinalUserTurnRefusal(error: unknown, operation: "accept" | "recover"): boolean {
+  if (!(error instanceof DispatchServiceError) || !error.fromDispatch) return false;
+  // Only the dedicated recovery route distinguishes a missing message from a backend read error.
+  // Fresh accept retains its deployed ambiguous MESSAGE_NOT_FOUND for loadMessage errors.
+  if (operation === "recover" && error.status === 404) return error.code === "MESSAGE_NOT_FOUND";
+  if (error.status === 403) return error.code === "ACCEPT_FORBIDDEN";
+  if (error.status !== 409) return false;
+  return [
+    "ACCEPT_ALREADY_ACCEPTED",
+    "ACCEPT_NOT_DIRECT",
+    "ACCEPT_NOT_WRITTEN_BY_PERSON",
+    "ACCEPT_WRITTEN_BY_AGENT",
+    "ACCEPT_NOT_ASIDE_OR_STEER",
+    "ACCEPT_SUPERSEDED",
+    "ACCEPT_NOT_REQUESTED_BY_PERSON",
+    "ACCEPT_NOT_REQUESTED_BY_AUTHOR",
+    "ACCEPT_FAILED",
+    "ACCEPT_STALE",
+  ].includes(error.code);
+}
+
+function acceptedDelivery(
+  answer: AcceptedMessageDelivery,
+  delivery: DispatchDelivery,
+  dispatch: () => Promise<DispatchClient | undefined>,
+  actorId: string
+): AcceptedUserTurnDelivery | undefined {
+  const turn = turnFromAccept(answer);
+  if (turn === undefined || turn.messageId !== delivery.id) return undefined;
+  const receipt = classifyUserTurnReceipt(answer);
+  return receipt === "unwritten"
+    ? {
+        delivery,
+        turn,
+        receipt,
+        confirmWrite: () => confirmWrite(dispatch, actorId, delivery.id, delivery.attempt),
+      }
+    : { delivery, turn, receipt };
+}
+
+/** The durable receipt operations shared hosts expose, without any host or filesystem types. */
+export interface UserTurnReservations {
+  receiptAttempts(): readonly string[];
+  receiptMode(key: string, supported: boolean): void | Promise<void>;
+  confirmReceipt(key: string): Promise<void>;
+  nativeWritten(key: string): boolean;
+  settleNativeWrite(key: string, confirm: () => Promise<void>): Promise<void>;
+}
+
+/** Reconciles existing reservations only. Each host decides whether an unwritten turn may hand off. */
+export async function recoverReservations(options: {
+  readonly state: UserTurnReservations;
+  readonly dispatch: () => Promise<DispatchClient | undefined>;
+  readonly actorId: string;
+  readonly recovery:
+    | { readonly kind: "native-only" }
+    | {
+        readonly kind: "handoff";
+        readonly handoff: (
+          accepted: Extract<AcceptedUserTurnDelivery, { receipt: "unwritten" }>
+        ) => Promise<void>;
+      };
+  readonly warn: (messageId: string, error: unknown) => void;
+}): Promise<void> {
+  const { state, actorId, dispatch } = options;
+  for (const key of state.receiptAttempts()) {
+    const parsed = parseAttemptKey(key);
+    if (parsed === undefined) continue;
+    const { messageId, attempt } = parsed;
+    try {
+      const client = await dispatch();
+      if (client === undefined) continue;
+      const answer = await client.recoverMessageDelivery(messageId, attempt, {
+        actor: { id: actorId, kind: "session" },
+      });
+      if (answer.delivery !== "aside" && answer.delivery !== "steer")
+        throw new Error("recovery answered with an invalid delivery mode");
+      const accepted = acceptedDelivery(
+        answer,
+        {
+          id: messageId,
+          attempt,
+          mode: answer.delivery,
+          resource: "message",
+          issueKey: null,
+          body: answer.body,
+          replyPath: `/api/v1/messages/${encodeURIComponent(messageId)}/reply`,
+          replyFields: { attempt: String(attempt) },
+        },
+        dispatch,
+        actorId
+      );
+      if (accepted === undefined)
+        throw new Error("recovery answered without this message's stored body");
+      switch (accepted.receipt) {
+        case "legacy":
+          await state.receiptMode(key, false);
+          break;
+        case "settled":
+        case "written":
+          await state.confirmReceipt(key);
+          break;
+        case "unwritten":
+          if (state.nativeWritten(key)) await state.settleNativeWrite(key, accepted.confirmWrite);
+          else if (options.recovery.kind === "handoff") await options.recovery.handoff(accepted);
+      }
+    } catch (error) {
+      if (isFinalUserTurnRefusal(error, "recover")) await state.receiptMode(key, false);
+      else options.warn(messageId, error);
+    }
+  }
+}
+
 /**
  * The turn Dispatch says this frame is, or undefined for every frame that keeps its card, which
  * the caller then delivers as the card it always was.
@@ -168,33 +312,16 @@ export async function acceptUserTurn(
           beforeFirstSend: options.checkRecipient,
           writeReceipt: "required",
         });
-    const turn = turnFromAccept(accepted);
-    if (turn === undefined) {
+    const result = acceptedDelivery(accepted, delivery, options.dispatch, options.actorId);
+    if (result === undefined) {
       options.warn({ delivery, reason: "no-body" });
       return undefined;
     }
     await options.receiptMode?.(key, accepted.write_receipt != null);
-    return {
-      delivery,
-      ...(accepted.answered === true || accepted.reply_id != null ? { answered: true } : {}),
-      ...(accepted.write_receipt === "written" || options.wasWritten?.(delivery) === true
-        ? { alreadyWritten: true }
-        : {}),
-      turn,
-      ...(accepted.write_receipt === "pending" || accepted.write_receipt === "unconfirmed"
-        ? {
-            written: async () => {
-              const client = await options.dispatch();
-              if (client === undefined)
-                throw new Error("Dispatch is not configured for the write receipt");
-              await client.confirmMessageDeliveryWritten(delivery.id, delivery.attempt, {
-                actor: { id: options.actorId, kind: "session" },
-              });
-            },
-          }
-        : {}),
-    };
+    return result;
   } catch (error) {
+    if (isFinalUserTurnRefusal(error, alreadyHandled ? "recover" : "accept"))
+      await options.receiptMode?.(key, false);
     options.warn(
       error instanceof DispatchWriteLandedError
         ? { delivery, error, reason: "landed" }

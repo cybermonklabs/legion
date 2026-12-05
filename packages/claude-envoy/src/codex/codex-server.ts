@@ -720,7 +720,7 @@ export async function runCodexEnvoyServer(): Promise<void> {
               )
               return active === null ? undefined : codexDispatchClient(active, ms)
             },
-            expect: (text, messageId, written) => stream?.expect(text, messageId, written),
+            expect: (text, messageId, receipt) => stream?.expect(text, messageId, receipt),
             reply,
             sessionId: () => id.id,
             state,

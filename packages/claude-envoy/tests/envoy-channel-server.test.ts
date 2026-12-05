@@ -15,6 +15,7 @@ import { keyedLayer } from "@legion/envoy-client/test/keyed-layer"
 import { consumerDelivery } from "@legion/envoy-client/test/subscribe-answer"
 import {
   handledAttemptKey,
+  INTERRUPTED_COMMAND_REPLY,
   MOVED_ACCEPTED_SEND_REPLY,
   MOVED_BTW_REFUSAL,
   MOVED_COMMAND_REFUSAL,
@@ -33,7 +34,7 @@ import codexPkg from "../codex/package.json" with { type: "json" }
 import type { ModCallArguments, ModCallName, ModCallResults } from "../hooks/mod-protocol"
 import pkg from "../package.json" with { type: "json" }
 import { CODEX_ENVOY_USER_AGENT, codexDispatchClient } from "../src/codex/codex-server"
-import { createCodexUserTurnRouter } from "../src/codex/codex-user-turns"
+import { CODEX_COMMAND_REFUSAL, createCodexUserTurnRouter } from "../src/codex/codex-user-turns"
 import {
   type ChannelNotification,
   type ChannelNotifier,
@@ -793,7 +794,7 @@ for (const host of ["Claude Code", "Codex"] as const) {
         request: {
           actor: { kind: "session", id: recipient },
           attempt: 1,
-          body: "The message was not sent: this session closed before the command ran.",
+          body: host === "Codex" ? CODEX_COMMAND_REFUSAL : MOVED_COMMAND_REFUSAL,
         },
       }
       expect(replies).toEqual([refusal])
@@ -877,12 +878,20 @@ for (const host of ["Claude Code", "Codex"] as const) {
         expect(resumed.accepts).toEqual([])
         expect(resumed.modCalls).toEqual([])
         expect(resumed.writes).toEqual([])
-        expect(resumed.replies).toEqual(
-          status === "queued" ? [movedSendReply(FIRST_SEND, recipient, MOVED_COMMAND_REFUSAL)] : [],
-        )
-        expect((await readUserTurnState(restoredFile)).commands).toEqual([
-          [key, status === "queued" ? "answered" : "started"],
+        // R3 recovers every missing reply, never the command. Codex always refuses remote
+        // commands; Claude distinguishes a queued command from a result lost after start.
+        expect(resumed.replies).toEqual([
+          movedSendReply(
+            FIRST_SEND,
+            recipient,
+            host === "Codex"
+              ? CODEX_COMMAND_REFUSAL
+              : status === "started"
+                ? INTERRUPTED_COMMAND_REPLY
+                : MOVED_COMMAND_REFUSAL,
+          ),
         ])
+        expect((await readUserTurnState(restoredFile)).commands).toEqual([[key, "answered"]])
       } finally {
         await resumed.stop()
       }
@@ -1688,7 +1697,12 @@ test("a session answers Dispatch under the User-Agent it was started with", asyn
           notifier: new FakeNotifier(),
           router: (_state, reply) => {
             replies.push(reply)
-            return { prepare: async () => undefined, observe: () => undefined }
+            return {
+              prepare: async () => undefined,
+              observe: () => undefined,
+              recover: async () => undefined,
+              commandRefusal: undefined,
+            }
           },
         }),
         ...(userAgent === undefined ? {} : { userAgent }),

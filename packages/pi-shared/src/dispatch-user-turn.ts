@@ -43,6 +43,14 @@ export const MOVED_COMMAND_REFUSAL =
 export const INTERRUPTED_COMMAND_REPLY =
   "The session ended before it confirmed this command's result. The result is unknown. The command was not run again.";
 
+/** A returned command never runs again; a host's fixed refusal wins over an unknown result. */
+export function commandRecoveryReply(
+  status: string | undefined,
+  refusal: string | undefined
+): string {
+  return refusal ?? (status === "interrupted" ? INTERRUPTED_COMMAND_REPLY : MOVED_COMMAND_REFUSAL);
+}
+
 /**
  * Transcript entry recording one attempt of a person's direct message this session delivered, as
  * a card or as a turn: `{ message_id, attempt }`. Written before the card or turn goes out and
@@ -56,27 +64,9 @@ export const WRITE_RESERVATION_ENTRY = "envoy-dispatch-write-reservation";
 /** New plugins record a requested receipt before accepting. A legacy answer cancels that intent. */
 export function requestedWriteReceipts(entries: readonly unknown[]): Set<string> {
   const requested = new Set<string>();
-  for (const entry of entries) {
-    if (
-      typeof entry !== "object" ||
-      entry === null ||
-      !("type" in entry) ||
-      entry.type !== "custom"
-    )
-      continue;
-    if (!("customType" in entry) || entry.customType !== WRITE_RESERVATION_ENTRY) continue;
-    if (!("data" in entry) || typeof entry.data !== "object" || entry.data === null) continue;
-    const data = entry.data;
-    if (
-      !("message_id" in data) ||
-      typeof data.message_id !== "string" ||
-      !("attempt" in data) ||
-      typeof data.attempt !== "number" ||
-      !("requested" in data) ||
-      typeof data.requested !== "boolean"
-    )
-      continue;
-    const key = handledAttemptKey(data.message_id, data.attempt);
+  for (const { messageId, attempt, data } of handledRecords(entries, WRITE_RESERVATION_ENTRY)) {
+    if (!("requested" in data) || typeof data.requested !== "boolean") continue;
+    const key = handledAttemptKey(messageId, attempt);
     if (data.requested) requested.add(key);
     else requested.delete(key);
   }
@@ -88,21 +78,36 @@ export function handledAttemptKey(messageId: string, attempt: number): string {
   return `${messageId}#${attempt}`;
 }
 
+/** Reads a key without treating a malformed or fractional attempt as a recoverable delivery. */
+export function parseAttemptKey(
+  key: string
+): { readonly messageId: string; readonly attempt: number } | undefined {
+  const split = key.lastIndexOf("#");
+  const attempt = Number(key.slice(split + 1));
+  if (split < 1 || !Number.isSafeInteger(attempt) || attempt < 1) return undefined;
+  return { messageId: key.slice(0, split), attempt };
+}
+
 /** The `{ message_id, attempt }` record each `HANDLED_ATTEMPT_ENTRY` among a session's entries
  *  holds, in the order written. */
 function handledRecords(
-  entries: readonly unknown[]
-): { readonly messageId: string; readonly attempt: number }[] {
-  const records: { readonly messageId: string; readonly attempt: number }[] = [];
+  entries: readonly unknown[],
+  customType = HANDLED_ATTEMPT_ENTRY
+): { readonly messageId: string; readonly attempt: number; readonly data: object }[] {
+  const records: {
+    readonly messageId: string;
+    readonly attempt: number;
+    readonly data: object;
+  }[] = [];
   for (const entry of entries) {
     if (typeof entry !== "object" || entry === null) continue;
     if (!("type" in entry) || entry.type !== "custom") continue;
-    if (!("customType" in entry) || entry.customType !== HANDLED_ATTEMPT_ENTRY) continue;
+    if (!("customType" in entry) || entry.customType !== customType) continue;
     if (!("data" in entry) || typeof entry.data !== "object" || entry.data === null) continue;
     const { data } = entry;
     if (!("message_id" in data) || typeof data.message_id !== "string") continue;
     if (!("attempt" in data) || typeof data.attempt !== "number") continue;
-    records.push({ attempt: data.attempt, messageId: data.message_id });
+    records.push({ attempt: data.attempt, messageId: data.message_id, data });
   }
   return records;
 }

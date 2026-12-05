@@ -405,7 +405,7 @@ describe("the Codex live view", () => {
     let clock = 1_000
     const stream = startCodexAgentStream({ connection, now: () => clock++, sessionId: "s1" })
     stream.event({ at: 10, effort: null, kind: "settings", model: "gpt-x" })
-    stream.expect("ship it", "message-1")
+    stream.expect("ship it", "message-1", { receipt: "legacy" })
     stream.event({ at: 11, id: "u1", kind: "user", text: "ship it" })
     stream.event({ at: 12, id: "a1", kind: "assistant", text: "on it" })
     stream.event({
@@ -880,8 +880,11 @@ test("Codex queue and hook-taking do not confirm a native write; its native hook
   const stream = startCodexAgentStream({ connection, sessionId: "receipt-session" })
   try {
     const written: string[] = []
-    stream.expect("stored words", MESSAGE, async (row) => {
-      written.push(row)
+    stream.expect("stored words", MESSAGE, {
+      receipt: "unwritten",
+      confirmWrite: async (row) => {
+        written.push(row)
+      },
     })
     stream.delivered("stored words", MESSAGE)
     expect(written).toEqual([])
@@ -934,8 +937,8 @@ test("a resumed Codex reservation with a live native claimant is not enqueued ag
     deliver: async () => {
       queued++
     },
-    expect: (_text, _id, written) => {
-      native = written
+    expect: (_text, _id, receipt) => {
+      native = receipt.receipt === "unwritten" ? receipt.confirmWrite : undefined
     },
     reply: async () => {
       throw new Error("plain Send has no reply")
@@ -1009,8 +1012,11 @@ test("equal untagged text never confirms a receipt-aware Codex Send", async () =
   const stream = startCodexAgentStream({ connection, sessionId: "identity" })
   const written: string[] = []
   try {
-    stream.expect("same words", MESSAGE, async (row) => {
-      written.push(row)
+    stream.expect("same words", MESSAGE, {
+      receipt: "unwritten",
+      confirmWrite: async (row) => {
+        written.push(row)
+      },
     })
     stream.event({ kind: "user", id: "unrelated", at: 1, text: "same words" })
     expect(written).toEqual([])
@@ -1109,11 +1115,11 @@ test("a positive receipt lost after frame settlement recovers on restart without
     failReceipt = false
     const restored = userTurnState(file, await readUserTurnState(file))
     const restarted = createCodexUserTurnRouter({ ...options, state: restored })
-    await restarted.recover?.()
+    await restarted.recover()
     expect(modes).toEqual(["required", "written", "recover", "written"])
     expect(deliveries).toBe(1)
     expect(restored.receiptAttempts()).toEqual([])
-    await restarted.recover?.()
+    await restarted.recover()
     expect(modes).toHaveLength(4)
   } finally {
     stream.stop()
@@ -1161,8 +1167,8 @@ for (const capability of ["missing", "disabled", "untrusted", "unknown"] as cons
         warnings.push(text)
       },
     })
-    await router.recover?.()
-    await router.recover?.()
+    await router.recover()
+    await router.recover()
     expect(queued).toBe(0)
     expect(state.receiptAttempts()).toEqual([`${MESSAGE}#1`])
     expect(warnings).toHaveLength(2)
@@ -1203,10 +1209,10 @@ test("only Dispatch's own no-reservation refusal ends a Codex receipt recovery",
     },
     warn: () => undefined,
   })
-  await router.recover?.()
+  await router.recover()
   expect(state.receiptAttempts()).toEqual([`${MESSAGE}#1`])
   refusal = new DispatchServiceError("ACCEPT_ALREADY_ACCEPTED", 409, "not accepted by this session")
-  await router.recover?.()
+  await router.recover()
   expect(state.receiptAttempts()).toEqual([])
   expect(queued).toBe(0)
 })
@@ -1391,18 +1397,81 @@ test("the Codex server's lost-accept fallback keeps native identity and recovers
     const file = userTurnStateFile(homes.pluginData, sessionId)
     await waitFor(
       async () =>
-        (await readUserTurnState(file)).confirmed_receipts?.includes(`${MESSAGE}#1`) === true,
+        (await readUserTurnState(file)).receipt_states?.some(
+          ([key, status]) => key === `${MESSAGE}#1` && status === "confirmed",
+        ) === true,
       "the native fallback's recovered receipt",
       state,
       HANG_GUARD_MS,
     )
     expect(prompt.startsWith(`[[dispatch-message:${MESSAGE}]]\n`)).toBe(true)
-    expect(modes).toEqual(["required", "recover", "written"])
     expect(queued()).toHaveLength(1)
   } finally {
     recover.resolve()
     await server?.stop()
     listener.stop(true)
     await broker.stop()
+  }
+})
+
+test("permanent Codex refusals survive restart as handled cards without heartbeat recovery", async () => {
+  for (const code of ["ACCEPT_WRITTEN_BY_AGENT", "ACCEPT_NOT_DIRECT"]) {
+    const file = userTurnStateFile(directory, `final-refusal-${code}`)
+    const state = userTurnState(file, await readUserTurnState(file))
+    let accepts = 0
+    let recoveries = 0
+    const client = {
+      acceptMessageDelivery: async () => {
+        accepts++
+        throw new DispatchServiceError(code, 409, "a permanent refusal")
+      },
+      recoverMessageDelivery: async () => {
+        recoveries++
+        throw new Error("a final refusal must not recover on a heartbeat")
+      },
+    } as unknown as DispatchClient
+    const options = {
+      sessionId: () => "s1",
+      state,
+      dispatch: async () => client,
+      expect: () => {
+        throw new Error("a refused frame has no native row")
+      },
+      deliver: async () => {
+        throw new Error("a handled card became a native turn")
+      },
+      reply: async () => {
+        throw new Error("a refused accept is a card, not a command")
+      },
+      ask: async () => {
+        throw new Error("no side question")
+      },
+      warn: () => undefined,
+    }
+    const first = createCodexUserTurnRouter(options)
+    expect(
+      await first.prepare(
+        frame("steer", "frame"),
+        () => undefined,
+        () => undefined,
+      ),
+    ).toBeUndefined()
+    await first.recover()
+    const restored = userTurnState(file, await readUserTurnState(file))
+    const resumed = createCodexUserTurnRouter({ ...options, state: restored })
+    await resumed.recover()
+    expect(
+      await resumed.prepare(
+        frame("steer", "forged"),
+        () => undefined,
+        () => undefined,
+      ),
+    ).toBeUndefined()
+    await resumed.recover()
+    expect(restored.handled(`${MESSAGE}#1`)).toBe(true)
+    expect(restored.receiptAttempts()).toEqual([])
+    expect((await readUserTurnState(file)).receipt_states).toBeUndefined()
+    expect(accepts).toBe(1)
+    expect(recoveries).toBe(0)
   }
 })

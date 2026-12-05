@@ -180,6 +180,7 @@ import {
 import {
   type AcceptedUserTurnDelivery,
   acceptUserTurn,
+  confirmWrite,
   isUserTurnCandidate,
 } from "@legion/pi-shared/accept-user-turn";
 import {
@@ -1184,15 +1185,12 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       if (!receipt.seen || receipt.sending) continue;
       receipt.sending = true;
       void (async () => {
-        const client = await timedDispatchClient(
-          USER_TURN_ACCEPT_TIMEOUT_MS,
-          () => receipt.session
+        await confirmWrite(
+          () => timedDispatchClient(USER_TURN_ACCEPT_TIMEOUT_MS, () => receipt.session),
+          receipt.session,
+          receipt.message,
+          receipt.attempt
         );
-        if (client === undefined)
-          throw new Error("Dispatch is not configured for the write receipt");
-        await client.confirmMessageDeliveryWritten(receipt.message, receipt.attempt, {
-          actor: { kind: "session", id: receipt.session },
-        });
         nativeReceipts.delete(key);
       })().catch((error: unknown) => {
         receipt.sending = false;
@@ -2481,8 +2479,6 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       recoverHandled: writeReservations.has(
         handledAttemptKey(rendered.delivery.id, rendered.delivery.attempt)
       ),
-      wasWritten: (delivery) =>
-        nativeWrittenAttempts.has(handledAttemptKey(delivery.id, delivery.attempt)),
       receiptMode: (key, supported) => {
         if (supported || !writeReservations.delete(key)) return;
         pi.appendEntry(WRITE_RESERVATION_ENTRY, {
@@ -2710,8 +2706,8 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       });
       return undefined;
     }
-    if (accepted.alreadyWritten === true || accepted.answered === true) return accepted;
-    if (accepted.written !== undefined)
+    if (accepted.receipt === "written" || accepted.receipt === "settled") return accepted;
+    if (accepted.receipt === "unwritten")
       nativeReceipts.set(key, {
         session: owner.sessionID,
         message: delivery.id,
@@ -2722,7 +2718,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     const kind = commandKind(turn.body);
     if (kind !== undefined) ownedCommandKeys.add(key);
     if (kind === undefined) {
-      if (accepted.written === undefined) {
+      if (accepted.receipt === "legacy") {
         if (relayOpen(owner))
           owner.waitingHandoffs.set(held, () => replyToMovedSend(owner, delivery));
         else replyToMovedSend(owner, delivery);
@@ -3307,12 +3303,17 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
           if (outcome !== "closed") markPicturesShown(shownPictures(destination), card.shown);
         } else {
           const { turn } = accepted;
-          if (accepted.answered === true) {
+          if (accepted.receipt === "settled" || accepted.receipt === "written") {
             await taken();
             return;
           }
-          if (accepted.alreadyWritten === true) {
-            await accepted.written?.();
+          if (
+            accepted.receipt === "unwritten" &&
+            nativeWrittenAttempts.has(
+              handledAttemptKey(accepted.delivery.id, accepted.delivery.attempt)
+            )
+          ) {
+            await accepted.confirmWrite();
             await taken();
             return;
           }

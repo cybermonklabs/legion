@@ -21,6 +21,10 @@ import type { CodexTranscriptEvent } from "./codex-transcript"
  * (`delivered`). The viewer's control subject is answered as the Claude Code and Oh My Pi
  * sessions answer it (`../agent-stream-runner`, `packages/pi-envoy`).
  */
+export type CodexExpectedReceipt =
+  | { readonly receipt: "legacy" }
+  | { readonly receipt: "unwritten"; readonly confirmWrite: (row: string) => Promise<void> }
+
 export interface CodexAgentStream {
   event(event: CodexTranscriptEvent): void
   /** Records a line the hook took into a running turn, as a message of the conversation, tagged
@@ -28,7 +32,7 @@ export interface CodexAgentStream {
   delivered(text: string, dispatchMessageId?: string): void
   /** Expects the user message a person's message is about to become through `codex queue`, so
    *  its row is tagged with the Dispatch message it is and the page shows it once. */
-  expect(text: string, dispatchMessageId: string, written?: (row: string) => Promise<void>): void
+  expect(text: string, dispatchMessageId: string, receipt: CodexExpectedReceipt): void
   hasWritten(messageId: string, messageOf: (row: string) => string | undefined): boolean
   rebind(sessionId: string): void
   /** The session's NATS connection closed for good and the server opened `connection` in its
@@ -82,11 +86,10 @@ export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAg
   /** The last timestamp handed to a message: each gets one strictly past it, since the publisher
    *  keys an assistant message by its timestamp. */
   let allocated = 0
-  const expected: {
+  const expected: ({
     key: string
     dispatchMessageId: string
-    written?: (row: string) => Promise<void>
-  }[] = []
+  } & CodexExpectedReceipt)[] = []
   const toolNames = new Map<string, string>()
   const nativeRows = new Set<string>()
   const nativeByMessage = new Map<string, string>()
@@ -104,9 +107,10 @@ export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAg
     const index = expected.findIndex((entry) => entry.dispatchMessageId === messageId)
     if (index < 0) return
     const [entry] = expected.splice(index, 1)
-    void entry
-      ?.written?.(row)
-      .catch((error: unknown) => warn(`could not confirm a Codex native write: ${String(error)}`))
+    if (entry?.receipt === "unwritten")
+      void entry
+        .confirmWrite(row)
+        .catch((error: unknown) => warn(`could not confirm a Codex native write: ${String(error)}`))
   }
   const tagFor = (text: string, row: string): string | undefined => {
     const messageId = dispatchMessageId(text)
@@ -116,7 +120,7 @@ export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAg
     }
     // Equal text remains a legacy view-only tag. It must never confirm a modern reservation.
     const key = comparableLines(text).join("\n")
-    const index = expected.findIndex((entry) => entry.written === undefined && entry.key === key)
+    const index = expected.findIndex((entry) => entry.receipt === "legacy" && entry.key === key)
     if (index < 0) return undefined
     return expected.splice(index, 1)[0]?.dispatchMessageId
   }
@@ -232,19 +236,22 @@ export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAg
       // tag kept for that row is dropped rather than left for a later message with the same words.
       if (dispatchMessageId !== undefined) {
         const index = expected.findIndex((entry) => entry.dispatchMessageId === dispatchMessageId)
-        if (index >= 0 && expected[index]?.written === undefined) expected.splice(index, 1)
+        if (index >= 0 && expected[index]?.receipt === "legacy") expected.splice(index, 1)
       }
       record(
         { content: [{ text, type: "text" }], role: "user", timestamp: at(now()) },
         dispatchMessageId,
       )
     },
-    expect(text, dispatchMessageId, written) {
+    expect(text, dispatchMessageId, receipt) {
       const known = nativeByMessage.get(dispatchMessageId)
       if (known !== undefined) {
-        void written?.(known).catch((error: unknown) =>
-          warn(`could not confirm a Codex native write: ${String(error)}`),
-        )
+        if (receipt.receipt === "unwritten")
+          void receipt
+            .confirmWrite(known)
+            .catch((error: unknown) =>
+              warn(`could not confirm a Codex native write: ${String(error)}`),
+            )
         return
       }
       const prior = expected.findIndex((entry) => entry.dispatchMessageId === dispatchMessageId)
@@ -252,10 +259,10 @@ export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAg
       expected.push({
         dispatchMessageId,
         key: comparableLines(text).join("\n"),
-        ...(written === undefined ? {} : { written }),
+        ...receipt,
       })
       while (expected.length > EXPECTED_MAX) {
-        const removable = expected.findIndex((entry) => entry.written === undefined)
+        const removable = expected.findIndex((entry) => entry.receipt === "legacy")
         if (removable < 0) break
         expected.splice(removable, 1)
       }

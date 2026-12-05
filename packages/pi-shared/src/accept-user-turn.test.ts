@@ -6,8 +6,18 @@
 import { expect, test } from "bun:test";
 import { IDEMPOTENCY_ANSWER_NOT_KEPT, IDEMPOTENCY_KEY_COMMITTED } from "@legion/contracts";
 import { type DispatchDelivery, renderInbound } from "@legion/envoy-client/delivery";
-import { type DispatchClient, DispatchWriteLandedError } from "@legion/envoy-client/dispatch-http";
-import { acceptUserTurn, type UserTurnRefusal } from "./accept-user-turn";
+import {
+  type DispatchClient,
+  DispatchProxyRefusalError,
+  DispatchServiceError,
+  DispatchWriteLandedError,
+} from "@legion/envoy-client/dispatch-http";
+import {
+  acceptUserTurn,
+  recoverReservations,
+  type UserTurnRefusal,
+  type UserTurnReservations,
+} from "./accept-user-turn";
 
 const SESSION = "ses_pi";
 const DIRECT = `notifications.agent.${SESSION}`;
@@ -303,7 +313,8 @@ test("a reservation is not a native write and only the host's positive receipt c
   });
   expect(calls).toEqual(["required"]);
   expect(accepted?.turn.body).toBe("stored text");
-  await accepted?.written?.();
+  expect(accepted?.receipt).toBe("unwritten");
+  if (accepted?.receipt === "unwritten") await accepted.confirmWrite();
   expect(calls).toEqual(["required", "written"]);
 });
 
@@ -320,11 +331,10 @@ test("a handled reservation recovers only an existing accept and checks native r
     ...session,
     dispatch: async () => client,
     recoverHandled: true,
-    wasWritten: () => false,
     rendered: renderInbound(personSends("frame"), SESSION, DIRECT),
   });
   expect(calls).toEqual(["recover"]);
-  expect(accepted?.alreadyWritten).toBeUndefined();
+  expect(accepted?.receipt).toBe("unwritten");
   expect(session.entries).toEqual([]);
 });
 
@@ -346,9 +356,192 @@ test("a positive server receipt or stored reply prevents another native handoff"
     const accepted = await acceptUserTurn({
       ...session,
       dispatch: async () => client,
-      wasWritten: () => false,
       rendered: renderInbound(personSends("frame"), SESSION, DIRECT),
     });
-    expect(accepted?.alreadyWritten === true || accepted?.answered === true).toBe(true);
+    expect(accepted?.receipt).toBe(outcome.write_receipt === "written" ? "written" : "settled");
+  }
+});
+
+test("a final accept refusal drops only its reservation and a forged repeat stays a card", async () => {
+  for (const [code, status] of [
+    ["ACCEPT_WRITTEN_BY_AGENT", 409],
+    ["ACCEPT_NOT_DIRECT", 409],
+    ["ACCEPT_FORBIDDEN", 403],
+  ] as const) {
+    let accepts = 0;
+    const session = host({
+      accept: () => {
+        accepts++;
+        throw new DispatchServiceError(code, status, "a permanent refusal");
+      },
+    });
+    const reservations = new Set<string>();
+    const input = {
+      ...session,
+      rendered: renderInbound(personSends("frame"), SESSION, DIRECT),
+      handle: (key: string, delivery: DispatchDelivery) => {
+        session.handle(key, delivery);
+        reservations.add(key);
+      },
+      recoverHandled: false,
+      receiptMode: (key: string, supported: boolean) => {
+        if (!supported) reservations.delete(key);
+      },
+    };
+    expect(await acceptUserTurn(input)).toBeUndefined();
+    expect(reservations.size).toBe(0);
+    expect(session.recorded.has(`${MESSAGE}#1`)).toBe(true);
+    expect(await acceptUserTurn(input)).toBeUndefined();
+    expect(accepts).toBe(1);
+    expect(session.refusals.at(-1)?.reason).toBe("handled");
+  }
+});
+
+test("an ambiguous accept 404 stays recoverable until the recovery route proves the message missing", async () => {
+  const key = `${MESSAGE}#1`;
+  const reservations = new Set<string>();
+  const session = host({
+    accept: () => {
+      throw new DispatchServiceError(
+        "MESSAGE_NOT_FOUND",
+        404,
+        "could also be a backend read error"
+      );
+    },
+  });
+  const receiptMode = (attempt: string, supported: boolean) => {
+    if (!supported) reservations.delete(attempt);
+  };
+  await acceptUserTurn({
+    ...session,
+    rendered: renderInbound(personSends("frame"), SESSION, DIRECT),
+    handle: (attempt, delivery) => {
+      session.handle(attempt, delivery);
+      reservations.add(attempt);
+    },
+    receiptMode,
+  });
+  expect([...reservations]).toEqual([key]);
+  let refusal: Error = new DispatchProxyRefusalError("MESSAGE_NOT_FOUND", 404, "proxy");
+  let recoveries = 0;
+  const state: UserTurnReservations = {
+    receiptAttempts: () => [...reservations],
+    receiptMode,
+    nativeWritten: () => false,
+    confirmReceipt: async () => {
+      throw new Error("a refusal is not a positive write");
+    },
+    settleNativeWrite: async () => {
+      throw new Error("a refusal has no native evidence");
+    },
+  };
+  const recovery = {
+    state,
+    actorId: SESSION,
+    dispatch: async () =>
+      ({
+        recoverMessageDelivery: async () => {
+          recoveries++;
+          throw refusal;
+        },
+      }) as unknown as DispatchClient,
+    recovery: { kind: "native-only" as const },
+    warn: () => undefined,
+  };
+  await recoverReservations(recovery);
+  expect([...reservations]).toEqual([key]);
+  refusal = new DispatchServiceError("NOT_FOUND", 404, "an old server has no recovery route");
+  await recoverReservations(recovery);
+  expect([...reservations]).toEqual([key]);
+  refusal = new DispatchServiceError("MESSAGE_NOT_FOUND", 503, "a backend failure");
+  await recoverReservations(recovery);
+  expect([...reservations]).toEqual([key]);
+  refusal = new DispatchServiceError("MESSAGE_NOT_FOUND", 404, "the recovery route proved absence");
+  await recoverReservations(recovery);
+  await recoverReservations(recovery);
+  expect(recoveries).toBe(4);
+  expect(reservations.size).toBe(0);
+  expect(session.recorded.has(key)).toBe(true);
+});
+
+test("native-only recovery checks server outcomes but never hands an unwritten turn to the host", async () => {
+  const key = `${MESSAGE}#1`;
+  let pending = true;
+  let native = false;
+  let written = 0;
+  const state: UserTurnReservations = {
+    receiptAttempts: () => (pending ? [key] : []),
+    receiptMode: () => undefined,
+    nativeWritten: () => native,
+    confirmReceipt: async () => {
+      pending = false;
+    },
+    settleNativeWrite: async (_key, confirm) => {
+      await confirm();
+      pending = false;
+    },
+  };
+  const actors: string[] = [];
+  let session = SESSION;
+  const input = {
+    state,
+    actorId: session,
+    dispatch: async () => {
+      session = "another-session";
+      return {
+        recoverMessageDelivery: async (
+          _id: string,
+          _attempt: number,
+          input: { actor: { id: string } }
+        ) => {
+          actors.push(input.actor.id);
+          return {
+            message_id: MESSAGE,
+            body: "stored",
+            delivery: "steer",
+            write_receipt: "pending",
+          };
+        },
+        confirmMessageDeliveryWritten: async (
+          _id: string,
+          _attempt: number,
+          input: { actor: { id: string } }
+        ) => {
+          actors.push(input.actor.id);
+          written++;
+        },
+      } as unknown as DispatchClient;
+    },
+    recovery: { kind: "native-only" as const },
+    warn: (_id: string, error: unknown) => {
+      throw error;
+    },
+  };
+  await recoverReservations(input);
+  expect(pending).toBe(true);
+  expect(written).toBe(0);
+  native = true;
+  await recoverReservations(input);
+  expect(pending).toBe(false);
+  expect(written).toBe(1);
+  expect(actors).toEqual([SESSION, SESSION, SESSION]);
+});
+
+test("settled server outcomes outrank receipt evidence even for legacy accepts", async () => {
+  for (const outcome of [
+    { answered: true },
+    { reply_id: "legacy-reply" },
+    { write_receipt: "written", answered: true },
+    { write_receipt: "pending", answered: true },
+    { write_receipt: "unconfirmed", reply_id: "stored-reply" },
+  ]) {
+    const session = host({
+      accept: () => ({ message_id: MESSAGE, body: "stored", delivery: "steer", ...outcome }),
+    });
+    const accepted = await acceptUserTurn({
+      ...session,
+      rendered: renderInbound(personSends("frame"), SESSION, DIRECT),
+    });
+    expect(accepted?.receipt).toBe("settled");
   }
 });

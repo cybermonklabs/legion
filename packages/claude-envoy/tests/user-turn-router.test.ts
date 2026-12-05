@@ -238,7 +238,7 @@ async function harness(input: {
     ...(input.inbox === undefined ? {} : { inbox: input.inbox }),
   })
   return {
-    recover: async () => router.recover?.(),
+    recover: () => router.recover(),
     nativeRouter: router,
     accepts,
     directory,
@@ -1091,7 +1091,7 @@ for (const restart of [false, true]) {
       confirmMessageDeliveryWritten: async () => {
         modes.push("written")
         const saved = await readUserTurnState(userTurnStateFile(directory, SESSION))
-        expect(saved.native_writes).toEqual([`${MESSAGE}#1`])
+        expect(saved.receipt_states).toEqual([[`${MESSAGE}#1`, "written"]])
         if (failReceipt) throw new Error("receipt HTTP failure")
         return { ...accepted("native words"), write_receipt: "written" }
       },
@@ -1117,7 +1117,7 @@ for (const restart of [false, true]) {
     ).toBe(true)
     expect(modes).toEqual(["required"])
     await first.recover()
-    expect(modes).toEqual(["required"]) // A taken prompt is not evidence of a native write.
+    expect(modes).toEqual(["required", "recover"]) // Recovery alone is not native evidence.
     first.observe({
       kind: "append",
       uuid: "native-prompt-row",
@@ -1131,11 +1131,11 @@ for (const restart of [false, true]) {
     failReceipt = false
     const resumed = restart ? await harness(input) : first
     await resumed.recover()
-    expect(modes).toEqual(["required", "written", "recover", "written"])
+    expect(modes).toEqual(["required", "recover", "written", "recover", "written"])
     expect(resumed.state.receiptAttempts()).toEqual([])
     expect(mod.madeOf("session.message")).toHaveLength(1)
     await resumed.recover()
-    expect(modes).toHaveLength(4)
+    expect(modes).toHaveLength(5)
     const saved = userTurnState(resumed.stateFile, await readUserTurnState(resumed.stateFile))
     expect(saved.receiptAttempts()).toEqual([])
   })
@@ -1191,7 +1191,9 @@ for (const appendFirst of [false, true]) {
       await recovery
       await session.state.idle()
       await settled()
-      expect(modes).toEqual(["required", "written"])
+      expect(modes).toEqual(
+        appendFirst ? ["required", "written", "recover"] : ["required", "written"],
+      )
       expect(session.state.receiptAttempts()).toEqual([])
     } finally {
       returned.resolve({ as: "row", uuid: "native-shared-row" })

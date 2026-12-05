@@ -94,11 +94,10 @@ import {
 } from "@legion/envoy-client/transport"
 import { isUserTurnCandidate } from "@legion/pi-shared/accept-user-turn"
 import {
+  commandRecoveryReply,
   handledAttemptKey,
-  INTERRUPTED_COMMAND_REPLY,
   MOVED_ACCEPTED_SEND_REPLY,
   MOVED_BTW_REFUSAL,
-  MOVED_COMMAND_REFUSAL,
 } from "@legion/pi-shared/dispatch-user-turn"
 import { findPushedBranchHead, paneHandoffReport } from "@legion/pi-shared/handoff-record"
 import { RoleClaimStoppingError } from "@legion/pi-shared/role-claim-stopping"
@@ -797,11 +796,7 @@ export function createChannelDelivery(input: {
         movedReply(
           target,
           {
-            body:
-              refusal ??
-              (state.command(key) === "interrupted"
-                ? INTERRUPTED_COMMAND_REPLY
-                : MOVED_COMMAND_REFUSAL),
+            body: commandRecoveryReply(state.command(key), refusal),
           },
           recipient,
         ),
@@ -1302,7 +1297,7 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
     if (restored === undefined) return
     const state = userTurnState(file, restored)
     routing = { router: options.router(state, reply), state }
-    void routing.router.recover?.()
+    void routing.router.recover()
   }
 
   interface RelayHandoff {
@@ -2323,7 +2318,7 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
   }
   const heartbeat = async (fromRetry = false): Promise<void> => {
     if (shuttingDown) return
-    void routing?.router.recover?.()
+    void routing?.router.recover()
     reopenConnection()
     if (heartbeatInFlight) return
     heartbeatInFlight = true
