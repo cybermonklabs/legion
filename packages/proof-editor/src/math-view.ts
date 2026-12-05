@@ -175,6 +175,7 @@ export const mathViewPlugin = $prose(() => {
         }
         if (target === undefined) return false;
         view.dispatch(
+          // ProseMirror's own transaction flag shows the caret the reader just moved, not the page's place.
           view.state.tr.setSelection(TextSelection.create(view.state.doc, target)).scrollIntoView()
         );
         return true;
@@ -193,6 +194,7 @@ export const mathViewPlugin = $prose(() => {
         )
           return false;
         view.dispatch(
+          // The same transaction flag, on the character the reader just typed.
           view.state.tr.insert($cursor.pos, view.state.schema.text(text)).scrollIntoView()
         );
         return true;
