@@ -623,7 +623,9 @@ test("a coarse pointer keeps one 24 by 44 control on the caret block's first lin
         // The form follows the input in use: a mouse on a touch device serves the block under it,
         // and a tap serves the caret's block again.
         await paragraph.hover();
-        await expect(controls.getByRole("button", { name: "Move block", exact: true })).toBeVisible();
+        await expect(
+          controls.getByRole("button", { name: "Move block", exact: true })
+        ).toBeVisible();
         await heading.tap();
         await expect(control).toBeVisible();
         await control.click();
