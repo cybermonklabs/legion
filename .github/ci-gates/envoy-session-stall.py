@@ -4,7 +4,7 @@ GATE = gate("envoy_session_stall", STALL, runs=[
                'const spawned = Bun.spawn(["go", "build", "-o", `${build.bin}${path.sep}`, ...build.packages], {',
                f"buildGoBinaries, which both rigs of that directory call; this one's packages are the Envoy "
                f"stack's, built for {at(STALL, STALL_CLIENT)}, {at(STALL, 'Stall test of pi-envoy')} and "
-               f"{at(STALL, 'Stall test of claude-envoy')}", ENVOY, ["./internal/testnats/cmd/natsd", "./cmd/listener"], mode="build"),
+               f"{at(STALL, 'Stall test of claude-envoy')}", ENVOY, ["./internal/testnats/cmd/natsd", "./internal/testnats/cmd/fixturebuckets", "./cmd/listener"], mode="build"),
     script_run("packages/envoy-client/test/dispatch-stack.ts",
                'packages: ["./cmd/dispatch"],',
                f"the packages that rig hands buildGoBinaries, run by "
@@ -44,10 +44,10 @@ GATE = gate("envoy_session_stall", STALL, runs=[
                      "./cmd/dev-proxy-stands", "./cmd/cipher", "./cmd/ci-report", "./cmd/spec-check"], mode="build"),
     ceiling_run(STALL),
 ], exact=[
-    pinned_step(STALL, "Build natsd and the listener the Envoy stacks start", ENVOY,
-                'go build -o "$LEGION_ENVOY_STACK_BIN/" ./internal/testnats/cmd/natsd ./cmd/listener', [
-                    (ENVOY, ["./internal/testnats/cmd/natsd", "./cmd/listener"],
-                     "the natsd and listener binaries the Envoy stacks start", {"mode": "build"}),
+    pinned_step(STALL, "Build the Envoy stack binaries", ENVOY,
+                'go build -o "$LEGION_ENVOY_STACK_BIN/" ./internal/testnats/cmd/natsd ./internal/testnats/cmd/fixturebuckets ./cmd/listener', [
+                    (ENVOY, ["./internal/testnats/cmd/natsd", "./internal/testnats/cmd/fixturebuckets", "./cmd/listener"],
+                     "the binaries the Envoy stacks use to start natsd, provision its buckets and start the listener", {"mode": "build"}),
                 ]),
 ], reads=reads(
     ("packages/envoy-client/**", f"{at(STALL, STALL_CLIENT)}: src/__tests__/nats-stall.test.ts and test/*.ts, which the other two import"),

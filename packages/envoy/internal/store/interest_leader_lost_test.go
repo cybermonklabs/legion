@@ -9,6 +9,7 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -25,7 +26,7 @@ func relayedRegistry(t *testing.T, subject string) (*testnats.UnansweredRelay, *
 		t.Fatalf("connect through the relay: %v", err)
 	}
 	t.Cleanup(client.Close)
-	return relay, client.Connection(), openRegistry(t, client.Conn)
+	return relay, client.Connection(), openRegistry(t, bustest.Fixture(client.Conn))
 }
 
 // requireLostBeforeHalfTheBound arms relay to drop the next send of its subject, makes call within
@@ -84,6 +85,7 @@ func requireLostBeforeHalfTheBound(t *testing.T, relay *testnats.UnansweredRelay
 // again on the connection that came back reads the record and deletes it. Control: with
 // deleteInterest's read made without bus.BoundedOn, it waits out its bound and the row fails.
 func TestAnInterestDeleteLostWithItsConnectionFailsAtTheReconnectNotAtItsBound(t *testing.T) {
+	// Not parallel: the deregistration and reconnect must return within wall-clock bounds.
 	const (
 		holder = "ses_interest_delete_leader_lost"
 		role   = "reviewer"
@@ -122,6 +124,7 @@ func TestAnInterestDeleteLostWithItsConnectionFailsAtTheReconnectNotAtItsBound(t
 // the read made again on the connection that came back names the claim's holder. Control: with
 // roleClaimFromLeader's read made without bus.BoundedOn, it waits out its bound and the row fails.
 func TestALaneHoldersReadLostWithItsConnectionFailsAtTheReconnectNotAtItsBound(t *testing.T) {
+	// Not parallel: the read and reconnect must return within wall-clock bounds.
 	const holder = "ses_lane_holders_leader_lost"
 	role := contracts.ControllerRoleToken("lost")
 	lane, ok := bus.ControllerNoticeLane(role)
@@ -155,6 +158,7 @@ func TestALaneHoldersReadLostWithItsConnectionFailsAtTheReconnectNotAtItsBound(t
 // revision. Control: with readInterest's leader read made without bus.BoundedOn, it waits out its
 // bound and the row fails.
 func TestAPlanAfterAConflictLostWithItsConnectionFailsAtTheReconnectNotAtItsBound(t *testing.T) {
+	// Not parallel: the plan and reconnect must return within wall-clock bounds.
 	const (
 		sessionID = "ses_plan_leader_read_lost"
 		stored    = "notifications.team.stored"
@@ -191,6 +195,7 @@ func TestAPlanAfterAConflictLostWithItsConnectionFailsAtTheReconnectNotAtItsBoun
 // before half of it; the read made again on the connection that came back answers the record.
 // Control: with that read made without bus.BoundedOn, it waits out its bound and the row fails.
 func TestAnInterestRefreshLostWithItsConnectionFailsAtTheReconnectNotAtItsBound(t *testing.T) {
+	// Not parallel: the read and reconnect must return within wall-clock bounds.
 	const (
 		sessionID = "ses_interest_refresh_lost"
 		topic     = "notifications.team.stored"

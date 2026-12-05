@@ -9,6 +9,7 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -31,6 +32,7 @@ func relayedDeletes(t *testing.T, subject, sessionID string, entry SessionEntry)
 		t.Fatalf("connect through the relay: %v", err)
 	}
 	t.Cleanup(client.Close)
+	bustest.Fixture(client.Conn)
 	registry := openBindingRegistry(t, client)
 	if err := registry.Put(sessionID, entry); err != nil {
 		t.Fatalf("register %s: %v", sessionID, err)
@@ -103,6 +105,7 @@ func requireDeleted(t *testing.T, registry *SessionRegistry, sessionID string) {
 // and deletes it. Control: with Delete's read made without bus.BoundedOn, it waits out its bound
 // and the row fails.
 func TestASessionDeleteLostWithItsConnectionFailsAtTheReconnectNotAtItsBound(t *testing.T) {
+	// Not parallel: the delete and reconnect must return within wall-clock bounds.
 	const sessionID = "ses_delete_leader_lost"
 	relay, conn, registry := relayedDeletes(t, "$JS.API.STREAM.MSG.GET.KV_"+bus.SessionBucket, sessionID,
 		SessionEntry{Port: 13381, MachineID: "test-machine"})
@@ -130,6 +133,7 @@ func TestASessionDeleteLostWithItsConnectionFailsAtTheReconnectNotAtItsBound(t *
 // deletes it. Control: with DeleteIf's read made without bus.BoundedOn, it waits out its bound and
 // the row fails.
 func TestAConditionalDeleteLostWithItsConnectionAtItsFirstReadFailsAtTheReconnectNotAtItsBound(t *testing.T) {
+	// Not parallel: the delete and reconnect must return within wall-clock bounds.
 	const (
 		sessionID = "ses_delete_if_first_read_lost"
 		instance  = "instance-stopping"
@@ -164,6 +168,7 @@ func TestAConditionalDeleteLostWithItsConnectionAtItsFirstReadFailsAtTheReconnec
 // instance. Control: with DeleteIf's read made without bus.BoundedOn, it waits out its bound and
 // the row fails.
 func TestAConditionalDeleteLostWithItsConnectionAtItsLeaderReadFailsAtTheReconnectNotAtItsBound(t *testing.T) {
+	// Not parallel: the delete and reconnect must return within wall-clock bounds.
 	const sessionID = "ses_delete_if_leader_read_lost"
 	relay, conn, registry := relayedDeletes(t, "$JS.API.STREAM.MSG.GET.KV_"+bus.SessionBucket, sessionID,
 		SessionEntry{Port: 13381, MachineID: "test-machine", ClientInstanceID: "instance-live"})
@@ -197,6 +202,7 @@ func TestAConditionalDeleteLostWithItsConnectionAtItsLeaderReadFailsAtTheReconne
 // it. Control: with DeleteIf's fenced delete made without bus.BoundedOn, it waits out its bound and
 // the row fails.
 func TestAConditionalDeleteLostWithItsConnectionAtItsFencedDeletesLeaderReadFailsAtTheReconnectNotAtItsBound(t *testing.T) {
+	// Not parallel: the delete and reconnect must return within wall-clock bounds.
 	const (
 		sessionID = "ses_delete_if_fenced_read_lost"
 		instance  = "instance-stopping"

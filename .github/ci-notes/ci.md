@@ -4241,12 +4241,10 @@ compile beside the suites shares the processors with rows that read real clocks.
 compiles each command once, before the pool starts any suite, ./cmd/ci-report and ./cmd/spec-check
 among them, which the fixture CI job's suite builds beside the CI-result stack's four.
 
-natsd and the listener are linked once as well: the step "Build natsd and the listener the
-Envoy stacks start" links both into the directory LEGION_ENVOY_STACK_BIN names. The steps for the
-four stall suites, the newer-subject delivery suite and the role topics (test/envoy-stack.ts) and
-the step "Role takeover smoke" name the same directory, so each starts the two binaries and builds
-nothing. A link in each suite would share the processors with rows that read real clocks, as a
-compile does.
+The "Build the Envoy stack binaries" step links natsd, fixturebuckets and the listener once into
+the directory `LEGION_ENVOY_STACK_BIN` names. The four stall suites, the newer-subject delivery
+suite, the role topics suite and the role takeover smoke use the same binaries. Each provisions
+its own natsd before starting a listener. None links binaries beside rows that read real clocks.
 
 The suites are queued longest first by each suite's wall in the pool after that build, so that
 the shorter ones fill the other cores around the longest. For ten of them that wall is the

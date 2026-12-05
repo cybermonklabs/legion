@@ -8,6 +8,10 @@ import (
 	"sync/atomic"
 	"testing"
 
+	natsgo "github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/listenerwire"
 )
@@ -15,13 +19,43 @@ import (
 // /healthz's issuer fields name each configured issuer's discovery and leave the answer they are
 // added to as it was: a pair that is not configured is null, a configured one is false until its
 // issuer is read, and the status code and every other field are the answer's own, a 503 included,
-// so the fields never decide the status. Two answers are read, each as writeHealth writes it: the
-// handler's own starting answer and a dependency's unhealthy one (dependencyHealth).
+// so the fields never decide the status. The test reads starting, waiting for a bucket, degraded
+// after a bucket is deleted, and unhealthy answers, all written by writeHealth.
 func TestTheHealthzIssuerFieldsNeverDecideTheAnswer(t *testing.T) {
 	t.Parallel()
 	auth := listenerAPIAuth{verifier: oidc.NewLazyVerifier("http://127.0.0.1:1", listenerTestAudience)}
 	issuers := func(health *listenerwire.Health) { issuerHealthFields(auth, health) }
 	var starting atomic.Pointer[listenerDeps]
+	waiting := &missingBuckets{}
+	waiting.observe(bucketReads{missing: []string{bus.InterestBucket}})
+	waitingError, err := json.Marshal((&bucketsMissingError{buckets: []string{bus.InterestBucket}}).Error() + "; the listener's start waits for it and serves no route until it exists")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The server answers, the durable is bound, and the self-health monitor's read found the
+	// deleted role bucket missing, so /healthz answers 200 "degraded".
+	client := setupTestNATS(t)
+	const consumer = "listener-healthz-issuers-with-a-bucket-missing"
+	bindBoundDurable(t, client, consumer, func(msg *natsgo.Msg) { _ = msg.Ack() })
+	if err := bustest.Provision(client.Conn, 1); err != nil {
+		t.Fatalf("provision: %v", err)
+	}
+	if err := client.JS().DeleteKeyValue(bus.RoleClaimBucket); err != nil {
+		t.Fatalf("delete the role bucket: %v", err)
+	}
+	gone := &missingBuckets{}
+	gone.observe(readBuckets(t.Context(), client.JS(), []string{bus.RoleClaimBucket}))
+	if !gone.holdsAnyOf([]string{bus.RoleClaimBucket}) {
+		t.Fatalf("control: a read of the deleted role bucket did not find it missing")
+	}
+	var running atomic.Pointer[listenerDeps]
+	running.Store(&listenerDeps{client: client, consumer: consumer, caches: []listenerCache{
+		{name: "role claim", cache: pingStreamGone{}, buckets: []string{bus.RoleClaimBucket}, missing: gone},
+	}})
+	degradedError, err := json.Marshal((&bucketsMissingError{buckets: []string{bus.RoleClaimBucket}}).Error())
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, c := range []struct {
 		name   string
 		answer func(w http.ResponseWriter)
@@ -31,10 +65,26 @@ func TestTheHealthzIssuerFieldsNeverDecideTheAnswer(t *testing.T) {
 		{
 			name: "the starting answer",
 			answer: func(w http.ResponseWriter) {
-				healthzHandler(&starting, issuers).ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/healthz", nil))
+				healthzHandler(&starting, nil, issuers).ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/healthz", nil))
 			},
 			status: http.StatusOK,
 			fields: map[string]string{"status": `"starting"`},
+		},
+		{
+			name: "the waiting answer",
+			answer: func(w http.ResponseWriter) {
+				healthzHandler(&starting, waiting, issuers).ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/healthz", nil))
+			},
+			status: http.StatusServiceUnavailable,
+			fields: map[string]string{"status": `"waiting"`, "error": string(waitingError), "missing_buckets": `["` + bus.InterestBucket + `"]`},
+		},
+		{
+			name: "the degraded answer for a missing bucket",
+			answer: func(w http.ResponseWriter) {
+				healthzHandler(&running, gone, issuers).ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/healthz", nil))
+			},
+			status: http.StatusOK,
+			fields: map[string]string{"status": `"degraded"`, "error": string(degradedError), "missing_buckets": `["` + bus.RoleClaimBucket + `"]`},
 		},
 		{
 			name: "an unhealthy dependency",

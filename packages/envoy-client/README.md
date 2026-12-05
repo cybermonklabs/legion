@@ -348,18 +348,18 @@ means carrying the patch to the new version.
 `@legion/envoy-client/test/stall-scenario` (Bun only, not built, in `test/`) are what the stall
 tests run: a TCP proxy whose `freeze()` stops forwarding on, and stops reading, the connections
 open at that moment without closing either side, and which records when each connection was
-accepted, first subscribed and closed; a real natsd and listener that each stack builds with
-`go build` from `packages/envoy` into its own scratch directory, or starts from the directory
-`LEGION_ENVOY_STACK_BIN` names (its `monitorUrl` is natsd's monitoring port); and
+accepted, first subscribed and closed; a real natsd and listener on loopback, with the copied
+key-value buckets provisioned by `fixturebuckets` before the listener starts (`monitorUrl` is
+natsd's monitoring port); and
 `runFreezeScenario`, the freeze both plugins' stall tests put their session through. The stack's
 `exited()` names natsd or the listener once either has exited, with its exit code or signal, and
 each live wait (`@legion/test-fixtures/wait`'s `until`) checks it on every
 poll, so a process that exits mid-row fails the wait by name rather than at the command's guard.
-A `signal` handed to `startEnvoyStack` stops a start still in progress: the start ends its build or
-its wait, stops the processes it started and rejects. `startStoppableEnvoyStack` keeps a start with
-that stop: a live describe's `beforeAll` starts the stack with it and its `afterAll` calls the
-`stop` it answers, which aborts a start still running and stops a stack that started, so a
-`beforeAll` the guard cut off leaves nothing running.
+A `signal` handed to `startEnvoyStack` stops a start still in progress: the start ends its build,
+provisioning or wait, stops the processes it started and rejects. `startStoppableEnvoyStack` keeps
+a start with that stop: a live describe's `beforeAll` starts the stack with it and its `afterAll`
+calls the `stop` it answers, which aborts a start still running and stops a stack that started,
+so a `beforeAll` the guard cut off leaves nothing running.
 The stack's listener answers `consumer`, so the scenario checks consumer delivery across the
 freeze: the connection nats.js dials in place of the frozen one subscribes the relay subject again
 (`/connz`), the session's `envoy_sessions` entry names a new epoch, and the message sent during the
@@ -372,20 +372,20 @@ through a script each, `LEGION_E2E_ENVOY_STACK=1 bun run test:stall:nats`
 `LEGION_E2E_ENVOY_STACK=1 bun run test:newer-subject`. Each script is the command its
 step in the `envoy-session-stall` job queues in that job's harness pool, with the one guard of that
 command, its `--timeout`, and the row-deadline preload. `bun run test` is not that command: its
-first command's guard, 45000 ms, is far shorter than the stack's start when it builds natsd and
-the listener itself: under the calibrated load a run of the pi-envoy freeze row spent up to
+first command's guard, 45000 ms, is far shorter than the stack's start when it builds its own
+binaries: under the calibrated load a run of the pi-envoy freeze row spent up to
 558.0 s outside its row, most of it that start (the tester's Job infra-6556-t-fza-nrpfj).
 
-`LEGION_ENVOY_STACK_BIN`, when set and not empty, names an absolute directory holding `natsd` and
-`listener` built from this checkout (from `packages/envoy`,
-`go build -o <dir>/ ./internal/testnats/cmd/natsd ./cmd/listener`): each stack starts those two
-and builds nothing, and refuses to start when the value is not absolute or either binary is not a
-regular file there. The `envoy-session-stall` job links the two once into such a directory before
-its pool starts and sets the variable on each step whose suite starts this stack, so none of those
-suites links them beside rows that read real clocks. The three scripts' guards are sized on stacks
-started that way, so run them as the job does: link the two first and add
-`LEGION_ENVOY_STACK_BIN=<dir>` to each command above. A start that builds the two itself can take
-longer under load than the guard leaves it.
+`LEGION_ENVOY_STACK_BIN`, when nonempty, names an absolute directory containing `natsd`,
+`fixturebuckets` and `listener` as regular files. Build them from this checkout in `packages/envoy`:
+
+```bash
+go build -o <dir>/ ./internal/testnats/cmd/natsd ./internal/testnats/cmd/fixturebuckets ./cmd/listener
+```
+
+The `envoy-session-stall` job builds them once before its suites start. Run the stall commands
+above with `LEGION_ENVOY_STACK_BIN=<dir>` to use the same setup. Without it, each stack builds
+its own binaries in its scratch directory, which can take longer under load than the guard allows.
 
 `@legion/envoy-client/test/dispatch-stack` (Bun only, not built, in `test/`) is the same shape for
 a real Dispatch server: it builds `./cmd/dispatch` with `go build` from `packages/envoy` into its

@@ -35,18 +35,20 @@ func (kv KeyValue) watchRefused(create watchCreate, watch func() (jetstream.KeyW
 		return watch()
 	}
 	denied := func(sentAt time.Time) error { return kv.owner.deniedPublishMatching(create.matches, sentAt) }
-	return refusedByRecord(kv.owner, denied, watch, func(watcher jetstream.KeyWatcher) {
+	watcher, err := refusedByRecord(kv.owner, denied, watch, func(watcher jetstream.KeyWatcher) {
 		_ = watcher.Stop()
 		DrainWatcher(watcher)
 	})
+	if err == nil && kv.owner.hasBucketRefusalLog.Load() {
+		kv.owner.clearBucketRefusals([]string{create.prefix})
+	}
+	return watcher, err
 }
 
 // refusedAfterOn is call, a read or a write of one key, which the bus makes on every request it
-// serves, made on the caller's goroutine and read for the server's refusal of subjects only when
-// the server left it unanswered (refusedAfter): a call the server answers costs exactly what it
-// cost before, and a refused one names the refusal after its own wait, where it named only the
-// silence. Only the subjects the call sends are listed: a call takes the refusal of any subject it
-// lists, and one it does not send is another call's to answer.
+// serves, made on the caller's goroutine (refusedAfter). A refusal names the request after its
+// own wait; an answer clears any logged refusal for that bucket and request kind. Only the
+// subjects the call sends are listed, so a refusal of another kind is another call's to clear.
 func refusedAfterOn[T any](kv KeyValue, subjects func() []string, call func() (T, error)) (T, error) {
 	return refusedAfter(kv.owner, subjects, call)
 }
@@ -96,8 +98,7 @@ var natsPackage = reflect.TypeFor[nats.Conn]().PkgPath()
 // AllowDirect, keeps it in the handle's unexported useDirect, and reports it through no method
 // (nats.go@v1.55.0 kv.go:562-574, 642-668, 1353-1364), so it is read off the handle: a read of the
 // stream now would cost a request, and could answer otherwise than the read the handle was built
-// from. Only an unanswered read asks this (refusedAfter), so a read the server answers pays
-// nothing for it.
+// from. A read asks this only if unanswered or if a bucket refusal has been logged (refusedAfter).
 //
 // Any other handle nats.go did not build, a test's double (NewKeyValue), states nothing and is
 // taken to read directly, whatever handle it wraps, as nats.go's handle on every bucket this build

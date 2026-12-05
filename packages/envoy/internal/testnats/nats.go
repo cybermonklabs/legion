@@ -39,6 +39,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -1181,6 +1182,11 @@ func (g *NkeyGrant) Grant(t testing.TB, allow ...string) {
 	}
 }
 
+// Log is the server's log, with the debug and protocol trace: a publish the grant refuses is
+// there as `Permissions Violation for Publish to "<subject>"`, on the line of the connection
+// (`cid:<id>`, nats.Conn.GetClientID) that sent it.
+func (g *NkeyGrant) Log() string { return g.srv.Log() }
+
 func publishGrantConfig(user string, allow []string) string {
 	return grantConfig(user, "publish", allow)
 }
@@ -1276,12 +1282,12 @@ func awaitAuth(t testing.TB, uri string, admit bool) {
 	})
 }
 
-// ConnectSeed connects to uri as the nkey user whose seed is seed, or with no credential when seed
-// is "", with main's one-second connect timeout (connectSeedTimeout) and no reconnect, then opts,
-// and returns the connection or the server's answer: a test that expects a refusal reads it from
-// the error. It makes one try, whose dial and handshake that timeout bounds, which a caller may
-// replace by passing natsgo.Timeout among opts; a test whose verdict needs the server's answer
-// connects through AwaitConnectSeed instead.
+// ConnectSeed connects to uri as the nkey user whose seed is seed (SeedOption), or with no
+// credential when seed is "", with a one-second connect timeout (connectSeedTimeout) and no
+// reconnect, then opts. It returns the connection or the server's answer: a test that expects a
+// refusal reads it from the error. It makes one try, whose dial and handshake that timeout
+// bounds, which a caller may replace by passing natsgo.Timeout among opts; a test whose verdict
+// needs the server's answer connects through AwaitConnectSeed instead.
 func ConnectSeed(t testing.TB, uri, seed string, opts ...natsgo.Option) (*natsgo.Conn, error) {
 	t.Helper()
 	options := append([]natsgo.Option{natsgo.Timeout(connectSeedTimeout), natsgo.NoReconnect()}, seedOptions(t, seed)...)
@@ -1293,13 +1299,10 @@ func ConnectSeed(t testing.TB, uri, seed string, opts ...natsgo.Option) (*natsgo
 // nats.go:2017-2021, 2944).
 const connectSeedTimeout = time.Second
 
-// seedOptions is the option that signs a connect as the nkey user whose seed is seed, or none when
-// seed is "".
-func seedOptions(t testing.TB, seed string) []natsgo.Option {
+// SeedOption has a connection present the nkey user whose seed is seed, as a server started with
+// StartNkeyAuthorized requires of every client.
+func SeedOption(t testing.TB, seed string) natsgo.Option {
 	t.Helper()
-	if seed == "" {
-		return nil
-	}
 	user, err := nkeys.FromSeed([]byte(seed))
 	if err != nil {
 		t.Fatalf("read the seed: %v", err)
@@ -1308,7 +1311,17 @@ func seedOptions(t testing.TB, seed string) []natsgo.Option {
 	if err != nil {
 		t.Fatalf("read the seed's public key: %v", err)
 	}
-	return []natsgo.Option{natsgo.Nkey(public, user.Sign)}
+	return natsgo.Nkey(public, user.Sign)
+}
+
+// seedOptions is the option that signs a connect as the nkey user whose seed is seed
+// (SeedOption), or none when seed is "".
+func seedOptions(t testing.TB, seed string) []natsgo.Option {
+	t.Helper()
+	if seed == "" {
+		return nil
+	}
+	return []natsgo.Option{SeedOption(t, seed)}
 }
 
 // AwaitConnectSeed is ConnectSeed made until the end of a wait on a server's own fact (until,
@@ -1451,16 +1464,18 @@ func (a dialAttempt) String() string {
 // readWait and sent again when it runs out (waitForJetStream): only the leader of a cluster's meta
 // group answers one, so a member asked while that group has no leader answers nothing
 // (nats-server v2.15.1, jsAccountInfoRequest).
-func Connect(t testing.TB, uri string) *natsgo.Conn {
+// opts follow the wait's dial options and can supply a credential (SeedOption).
+func Connect(t testing.TB, uri string, opts ...natsgo.Option) *natsgo.Conn {
 	t.Helper()
-	return connectAs(t, uri, "")
+	return connectAs(t, uri, "", opts...)
 }
 
-// connectAs is Connect as the nkey user whose seed is seed, or with no credential when seed is "".
-func connectAs(t testing.TB, uri, seed string) *natsgo.Conn {
+// connectAs is Connect as the nkey user whose seed is seed, or with no credential when seed is "",
+// with opts after the wait's dial options and the credential.
+func connectAs(t testing.TB, uri, seed string, opts ...natsgo.Option) *natsgo.Conn {
 	t.Helper()
 	end := boundOf(t)
-	options := append([]natsgo.Option{natsgo.NoReconnect(), endDial(end)}, seedOptions(t, seed)...)
+	options := slices.Concat([]natsgo.Option{natsgo.NoReconnect(), endDial(end)}, seedOptions(t, seed), opts)
 	dial := until(t, end, fmt.Sprintf("a connection to the NATS server at %s", uri), func() (dialAttempt, bool) {
 		conn, err := natsgo.Connect(uri, options...)
 		return dialAttempt{conn: conn, err: err}, err == nil
