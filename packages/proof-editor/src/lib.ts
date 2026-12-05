@@ -116,6 +116,7 @@ import { caretAfterTypingPlugin } from './caret-after-typing';
 import { trailingNewlineInputPlugin } from './trailing-newline-input';
 import { recordMarkHistoryPlugin } from './record-mark-history';
 import {
+  connectWithLocalUndo,
   connectWithSharedUndo,
   releaseSharedUndo,
   sharedUndoBatchPlugin,
@@ -997,7 +998,7 @@ async function theConstruction(
           const ySyncOpts: YSyncOpts & { mapping: ProsemirrorMapping } = { mapping };
           collabService.mergeOptions({ ySyncOpts });
           if (sharedUndo) connectWithSharedUndo(view, editor.ctx, collabService, fragment);
-          else collabService.connect();
+          else connectWithLocalUndo(collabService, fragment);
         },
         betweenBatches: opts.betweenBatches,
         fragment,

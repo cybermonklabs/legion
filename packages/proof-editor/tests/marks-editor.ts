@@ -25,8 +25,9 @@ export interface MarksEditor {
   readonly handle: ProofEditorHandle;
   readonly view: EditorView;
   /** Presses Mod-z (undo) or Mod-Shift-z (redo), or a bare Backspace or Enter, in the editor, as a
-   *  reader does: the history keymap takes Mod-z first, and the collab keymap when that one
-   *  declines. */
+   *  reader does: an editor with shared undo answers Mod-z and Mod-Shift-z through Yjs first
+   *  (`withSharedUndoKeys`); in one with local undo the history keymap takes them, and the collab
+   *  keymap, whose Yjs manager captures nothing (`connectWithLocalUndo`), when that one declines. */
   press(chord: keyof typeof KEYS): void;
   depths(): { history: number; yjs: number };
   readonly ydoc: Y.Doc;
@@ -74,8 +75,14 @@ export async function withMarksEditor(
             ...KEYS[chord],
           }) as unknown as KeyboardEvent;
           // What ProseMirror's own keydown listener does with the event: offer it to every
-          // plugin's handleKeyDown in order. happy-dom does not deliver a synthetic keydown to
-          // that listener, so the harness makes the call itself.
+          // `handleDOMEvents` keydown handler, shared undo's among them, and where none takes it,
+          // to every plugin's handleKeyDown in order. happy-dom does not deliver a synthetic
+          // keydown to that listener, so the harness makes the calls itself.
+          const taken = view.someProp(
+            "handleDOMEvents",
+            (handlers) => handlers.keydown?.(view, event) || event.defaultPrevented
+          );
+          if (taken) return;
           view.someProp("handleKeyDown", (handleKeyDown) => handleKeyDown(view, event));
         },
         view,

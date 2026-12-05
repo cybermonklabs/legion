@@ -417,6 +417,19 @@ export function connectWithSharedUndo(
   view.updateState(view.state.reconfigure({ plugins }));
 }
 
+/** Connects `collabService` for an editor whose Undo and Redo are ProseMirror history's alone
+ *  (`undo: 'local'`): yUndoPlugin's manager over `fragment` captures nothing. ProseMirror offers
+ *  Mod-z, Mod-y and Mod-Shift-z to the collab keymap once Milkdown's history has declined them,
+ *  and y-prosemirror's `undo` and `redo` answer false on an empty stack, so the keys change
+ *  nothing there. yUndoPlugin's default manager would record the editor's writes, its history's
+ *  Undo among them, and would bring what it takes back from the room, as the collaboration's
+ *  change, which a host's filter of the reader's own edits lets through. */
+export function connectWithLocalUndo(collabService: CollabService, fragment: Y.XmlFragment): void {
+  const undoManager = new Y.UndoManager(fragment, { captureTransaction: () => false });
+  collabService.mergeOptions({ yUndoOpts: { undoManager } });
+  collabService.connect();
+}
+
 /** Releases `view`'s manager, where it has one, as the editor is torn down. */
 export function releaseSharedUndo(view: EditorView): void {
   liveUndoManagers.get(view)?.release();

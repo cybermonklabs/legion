@@ -11,12 +11,14 @@ import { DocumentStage } from "./document-stage";
 import { EDITOR_BOX_ATTRIBUTE } from "./node-caret";
 
 /**
- * The history the row's editor undoes from: its own, never the room's, which is `ProofDocument`'s
- * default. Two rows of one document share its one editor, and the row being edited holds every
- * transaction of the editor's own to its node's block (`node-caret.ts`'s `holdEditsToBlock`). The
- * editor's own Undo is such a transaction, so in one row it takes back no edit an earlier row made
- * in that row's block. A shared Undo comes back from the room as the collaboration's change, which
- * the hold lets through.
+ * The history the row's editor undoes from: its own alone, never the room's, which is
+ * `ProofDocument`'s default. Two rows of one document share its one editor, and the row being
+ * edited holds every transaction of the editor's own to its node's block (`node-caret.ts`'s
+ * `holdEditsToBlock`). The editor's own Undo is such a transaction, so in one row it takes back no
+ * edit an earlier row made in that row's block. A shared Undo comes back from the room as the
+ * collaboration's change, which the hold lets through, so once the editor's own history has
+ * nothing left to undo or redo, Undo and Redo change nothing rather than go on to the room's
+ * (`@legion/proof-editor`'s `connectWithLocalUndo`).
  */
 export const ROW_EDITOR_UNDO = "local";
 
