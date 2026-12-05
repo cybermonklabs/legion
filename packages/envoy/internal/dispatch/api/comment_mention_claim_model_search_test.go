@@ -757,9 +757,8 @@ func cmExplore(t *testing.T, v cmVariant, periods int) cmResult {
 // claim to lapse and the sweep to hand its send back, and CI guards what only they reach with
 // TestALostRefreshNeverRevivesALapsedClaim and TestAHandOffDuringASendsTryIsTriedAgainUnderItsClaim
 // on the database and TestAHandOffAfterTheRetryCheckIsNotDropped on a sender with stub statements.
-// The test is parallel, since the sender logs to the logger it is built with (cmLogs) and no run
-// sets the process's default logger. Its runs search one after another: each search keeps every
-// core busy (cmExplore's walkers), and two side by side took no less time (dispatch://INFRA-7850).
+// Its runs search one after another: each search keeps every core busy (cmExplore's walkers), and
+// two side by side took no less time.
 func TestTheMentionSenderClaimModel(t *testing.T) {
 	t.Parallel()
 	if model.DeliveryClaimLapse != cmLapsePeriods*mentionClaimRefresh {

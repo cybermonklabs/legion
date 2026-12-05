@@ -10,37 +10,32 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // The mention sender writes each of its WARN and ERROR lines through its log: to the logger it was
 // built with, and, built with none as the server's sender is (startMentionSender), to the default
 // logger as it is at that line. sendCommentMention, the sender's send, writes its two lines through
-// the same log. The first row builds a sender with a logger of its own and drives each of the ten
-// lines in turn: the stand-ins for its three statements fail, its one send waits and parks, and the
-// park's timer never runs, so no try is in flight while the test drives the rest; the send's two
-// lines run on a server whose pool is closed, so each of its statements fails before it reaches a
-// database. The second row builds the server's sender through startMentionSender, sets the default
-// logger after that, and writes a WARN of the sender and an ERROR of its send. So a line of the
-// sender that writes to slog.Default() past the logger the sender was built with fails the first
-// row, which finds the line in the default and not in the sender's logger; a nil logger resolved
-// once, when the sender is built, in newMentionSenderOn or in startMentionSender, fails the second,
-// whose lines then go to the default as it was before the row set it again; and a line of
-// sendCommentMention that does either fails the row that reads it.
+// the same log. The first row builds a sender through newMentionSender with a logger of its own and
+// drives each of the ten lines in turn: the stand-ins for its three statements fail, its one send
+// waits and parks, and the park's timer never runs, so no try is in flight while the test drives
+// the rest; its claims are refreshed once an hour on the real clock, so no refresh runs before the
+// row stops the sender; the send's two lines run on a server whose pool is closed, so each of its
+// statements fails before it reaches a database. The second row builds the server's sender through
+// startMentionSender and writes one WARN of the sender; it then sets the default logger again and
+// writes a second WARN of the sender and an ERROR of its send. So a line of the sender that writes
+// to slog.Default() past the logger the sender was built with, or a newMentionSender that drops
+// the logger it is handed, fails the first row, which finds the line in the default and not in the
+// sender's logger; a nil logger resolved once, when the sender is built (in startMentionSender or
+// newMentionSender) or when its log writes its first line, fails the second, whose later lines then
+// go to the default as it was before the row set it again; and a line of sendCommentMention that
+// does either fails the row that reads it.
 func TestTheMentionSenderWritesToItsLoggerAndWithNoneWhereTheDefaultPointsAtEachLine(t *testing.T) {
-	// Not parallel: it sets the process's default logger (logtest.SetDefault), which is what it tests.
+	// Not parallel: it sets the process's default logger (captureLogs), which is what it tests.
 	ctx := context.Background()
-	// setDefault makes a log of the row's own the default logger's until the row ends.
-	setDefault := func(t *testing.T) *storetest.LockedLog {
-		logs := &storetest.LockedLog{}
-		logtest.SetDefault(t, slog.NewTextHandler(logs, nil))
-		return logs
-	}
 	// written is message as the text handler writes it, so a line that is merely similar does not
 	// stand in for it.
 	written := func(message string) string { return "msg=" + strconv.Quote(message) }
@@ -59,10 +54,10 @@ func TestTheMentionSenderWritesToItsLoggerAndWithNoneWhereTheDefaultPointsAtEach
 
 	t.Run("a sender built with a logger writes every line to it and none to the default", func(t *testing.T) {
 		// The default catches any line that goes past the logger the sender was built with.
-		defaults := setDefault(t)
+		defaults := captureLogs(t)
 		logs := &storetest.LockedLog{}
 		lifetime, stop := context.WithCancel(ctx)
-		sender := newMentionSenderOn(lifetime, slog.New(slog.NewTextHandler(logs, nil)), time.Hour, clocktest.Held(),
+		sender := newMentionSender(lifetime, slog.New(slog.NewTextHandler(logs, nil)), time.Hour,
 			func(_ context.Context, item mentionSend) (mentionSend, bool) { return item, true },
 			func(context.Context, []mentionClaim) ([]mentionClaim, error) { return nil, errDatabaseUnreachable },
 			func(context.Context, []mentionClaim) ([]mentionClaim, error) { return nil, errDatabaseUnreachable },
@@ -134,27 +129,40 @@ func TestTheMentionSenderWritesToItsLoggerAndWithNoneWhereTheDefaultPointsAtEach
 	})
 
 	t.Run("the server's sender, built with none, writes where the default points at that line", func(t *testing.T) {
-		before := setDefault(t)
+		before := captureLogs(t)
 		lifetime, stop := context.WithCancel(ctx)
 		served := &server{lifetime: lifetime, deps: unreachable}
 		served.mentions = served.startMentionSender()
 		t.Cleanup(func() { stopMentionSender(t, stop, served.mentions) })
-		after := setDefault(t)
 		late := mentionSend{
 			comment: model.Comment{ID: "late", IssueKey: new("T-2")}, mention: ResolvedMention{Target: "session:s2"},
 			attempt: 1, claimed: time.Now(), heldFor: "s2", heldSince: time.Now().Add(-time.Minute),
 		}
+		early := late
+		early.comment = model.Comment{ID: "early", IssueKey: new("T-2")}
+		// The sender writes one line before the row sets the default again and the rest after it.
+		served.mentions.warnHeld(early, heldWait{session: "s2", by: model.MentionCopyHolder{EventID: 10}}, time.Now())
+		after := captureLogs(t)
 		served.mentions.warnHeld(late, heldWait{session: "s2", by: model.MentionCopyHolder{EventID: 11}}, time.Now())
 		served.sendCommentMention(ctx, late)
 
-		if got := before.String(); got != "" {
-			t.Errorf("the default as it was when the server's sender was built holds lines written after it was set again:\n%s", got)
+		if lines := before.Lines(written(heldWarn)); !strings.Contains(lines, " comment=early ") {
+			t.Errorf("the default as it was when the server's sender was built holds no line %q naming comment early:\n%s",
+				heldWarn, before.String())
+		}
+		if before.Lines(" comment=late ") != "" {
+			t.Errorf("the default as it was when the server's sender was built holds a line naming comment late, written after it was set again:\n%s",
+				before.String())
 		}
 		for _, message := range []string{heldWarn, ruleReadFailed} {
 			if lines := after.Lines(written(message)); !strings.Contains(lines, " comment=late ") {
 				t.Errorf("the default set after the server's sender was built holds no line %q naming comment late:\n%s",
 					message, after.String())
 			}
+		}
+		if after.Lines(" comment=early ") != "" {
+			t.Errorf("the default set after the server's sender was built holds a line naming comment early, written before it was set:\n%s",
+				after.String())
 		}
 	})
 }
