@@ -1,0 +1,15 @@
+# copy: src/lib-remark-frontmatter-plugin.ts
+# source: sjawhar/proof-sdk:src/lib-remark-frontmatter-plugin.ts
+# revision: 24a5fc94915cda5704897c497af6312c140db40d
+--- a/src/lib-remark-frontmatter-plugin.ts
++++ b/src/lib-remark-frontmatter-plugin.ts
+@@ -1,8 +1,7 @@
+-import type { MilkdownPlugin } from "@milkdown/ctx";
+ import { $remark } from "@milkdown/kit/utils";
+ import remarkFrontmatter from "remark-frontmatter";
+ 
+-export const libraryRemarkFrontmatterPlugin: MilkdownPlugin = $remark(
++export const libraryRemarkFrontmatterPlugin = $remark(
+   "remarkFrontmatter",
+   () => remarkFrontmatter,
+   ["yaml"]

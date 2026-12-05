@@ -216,6 +216,22 @@ export function duplicateRows<Row extends ListedRow>(
  *  would leave that test measuring a lane the shard job does not run. */
 export const stubProjectNames: readonly string[] = ["stub", "stub-phone"];
 
+// Specs of the stubbed layer, each named `*.stub.e2e.ts`: a real browser against a recording of
+// the API, with no Go server, no Postgres, no fakes, no sign-in and no reset (e2e/stub/). Only
+// the stub projects in e2e/playwright.config.ts run them: the config's top-level `testIgnore`
+// holds the pattern, and so does every other project that sets its own `testIgnore`, since
+// that overrides the top-level setting. A moved row lives in such a file rather than carrying an
+// annotation, because a real-stack spec takes its `test` from e2e/test.ts, which resets the
+// database before every row and signs the default context in: a stubbed row left among them would
+// pay that fixture for nothing (packages/dispatch/e2e/stub/README.md, "The stubbed layer").
+export const stubSpecs = /\.stub\.e2e\.ts$/;
+
+// Specs of two Dispatch processes behind the round-robin proxy (e2e/round-robin-proxy.ts), each
+// named `*.multiprocess.e2e.ts`. The default run ignores them, since they need both processes and
+// the proxy's own routes; two-process mode (DISPATCH_E2E_PROCESSES=2, `bun run e2e:multiprocess`)
+// runs them alone, in Chromium, since every other spec runs against one server already.
+export const multiprocessSpecs = /\.multiprocess\.e2e\.ts$/;
+
 /** The projects the pull-request lane runs, which is what
  *  `.github/workflows/dispatch-browser.yaml`'s shard job names for `lane: pull-request`. The
  *  lane is these four and the `@pr` tag; every other project, and every row without the tag,
