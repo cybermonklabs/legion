@@ -42,7 +42,9 @@ filegroup(
     name = "tree",
     srcs = [
         ":all_files",
+        "//tools/bazelci/cmd/bazel-goversions:all_files",
         "//tools/bazelci/cmd/bazel-pins:all_files",
+        "//tools/bazelci/cmd/bazel-tags:all_files",
         "//tools/bazelci/cmd/bun-manifest-fields:all_files",
         "//tools/bazelci/pins:all_files",
         "//tools/models/cmd/models:all_files",

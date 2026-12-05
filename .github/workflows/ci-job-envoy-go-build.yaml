@@ -92,6 +92,14 @@ jobs:
       BAZEL_TARGETS_3: >-
         //packages/envoy/cmd/dispatch:dispatch
         //packages/envoy/cmd/listener:listener
+      # The compile-only targets of spec R16: tests built under a transition to the race detector
+      # and not run, for the race_enabled_test.go files no race unit compiles (bazel-tags, the
+      # inventory, is tools/bazelci/cmd/bazel-tags). Each is tagged manual, and envoy-go's legs
+      # subtract it.
+      BAZEL_UNIT_4: envoy-go-build/compile-only
+      BAZEL_TARGETS_4: >-
+        //packages/envoy/internal/dispatch/pmdoc:pmdoc_race_build
+        //packages/envoy/internal/dispatch/specform:specform_race_build
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -208,6 +216,14 @@ jobs:
           job: envoy-go-build
           changes: ${{ inputs.ci-ok-changes }}
           unit: services
+          command: build
+      - name: Build the compile-only targets
+        if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-go-build']['compile-only'] != null
+        uses: ./.github/actions/bazel-test
+        with:
+          job: envoy-go-build
+          changes: ${{ inputs.ci-ok-changes }}
+          unit: compile-only
           command: build
       # A migration a database may already have run must keep its identity or declare -- replaces:
       # lines (internal/pgmigrate, Reconcile). Building and running the binary keeps exit code 2.

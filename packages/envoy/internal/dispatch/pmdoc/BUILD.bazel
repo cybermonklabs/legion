@@ -262,6 +262,18 @@ go_test_part(
     gc_goopts = ["-l"],
 )
 
+# Job envoy-go-build (unit envoy-go-build/compile-only): pmdoc's tests built with the race detector
+# and not run, so race_enabled_test.go compiles in a required target (spec R16): no race unit runs
+# this package. A build target, tagged manual: envoy-go's legs leave it out of the tests they run.
+# keep
+go_test_part(
+    name = "pmdoc_race_build",
+    of = "pmdoc_test",
+    args = [],
+    race = "on",
+    tags = ["manual"],
+)
+
 # The files gen/gen.ts reads and, with --check, compares: the corpus it renders, the fixtures,
 # engine answers and schema copies it writes, and the block schema gen/engine.ts reads
 # (//packages/envoy/internal/dispatch/pmdoc/gen:check).

@@ -135,6 +135,8 @@ jobs:
         -//packages/envoy/internal/cipher/natscallout:natscallout_alone_test
         -//packages/envoy/internal/dispatch/pmdoc:pmdoc_web_fixture_test
         -//packages/envoy/internal/dispatch/pmdoc:pmdoc_tables_noinline_test
+        -//packages/envoy/internal/dispatch/pmdoc:pmdoc_race_build
+        -//packages/envoy/internal/dispatch/specform:specform_race_build
         -//packages/envoy/internal/cipher/proxyrules:proxyrules_airlock_test
         -//packages/envoy/internal/cipher/proxyrules:proxyrules_fuzz_test
         -//packages/envoy/internal/cipher/proxyrules:airlock_model
@@ -635,6 +637,8 @@ jobs:
         //packages/envoy:go_vet_cipher_no_kubernetes
         //packages/envoy:go_vet_cipher_no_google
         //packages/envoy:go_vet_cipher_no_github
+        //packages/envoy:go_vet_windows
+        //packages/envoy:go_vet_freebsd_cipher
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -692,8 +696,9 @@ jobs:
         env: { ROUND_TRIPS_MODE: "${{ inputs.round-trips }}" }
         run: .github/scripts/postgres-roundtrips.sh start "postgres=${{ job.services.postgres.id }}:5432"
       # Runs the reached skips-unit targets: store-form backend-count rows, database-skips' own
-      # harness, dispatch-route-adopt, the modellive/moto vets and the vets of each build that
-      # leaves an identity provider out (-tags cipher_no_<kind>).
+      # harness, dispatch-route-adopt, the modellive/moto vets, the vets of each build that
+      # leaves an identity provider out (-tags cipher_no_<kind>), and the windows and freebsd vets
+      # of the files no CI platform builds otherwise (packages/envoy/BUILD.bazel).
       - name: Run the reached skips, route-adopter and live-vet targets with Bazel
         uses: ./.github/actions/bazel-test
         with:

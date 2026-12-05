@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "go_library", "go_test", "go_test_part")
 
 go_library(
     name = "specform",
@@ -59,4 +59,17 @@ go_test(
         "//packages/envoy/internal/testwait",
         "//packages/envoy/testcheckout",
     ],
+)
+
+# Job envoy-go-build (unit envoy-go-build/compile-only): specform's tests built with the race
+# detector and not run, so race_enabled_test.go compiles in a required target (spec R16): no race
+# unit runs this package. A build target, tagged manual: envoy-go's legs leave it out of the tests
+# they run.
+# keep
+go_test_part(
+    name = "specform_race_build",
+    of = "specform_test",
+    args = [],
+    race = "on",
+    tags = ["manual"],
 )
