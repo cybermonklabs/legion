@@ -42,16 +42,12 @@ func (r *seedRun) settleOwedWork(ctx context.Context) error {
 	if err := r.settleDocumentSearchFill(ctx); err != nil {
 		return err
 	}
-	searchItems, err := r.schemaCarriesSearchItems(ctx)
-	if err != nil {
-		return err
-	}
-	if searchItems {
+	if r.searchItems {
 		if err := r.settleSearchItems(ctx); err != nil {
 			return err
 		}
 	}
-	if err := r.checkNoOwedWork(ctx, searchItems); err != nil {
+	if err := r.checkNoOwedWork(ctx); err != nil {
 		return err
 	}
 	return r.checkNoOwedWindows(ctx)
@@ -75,38 +71,6 @@ func (r *seedRun) settleDocumentSearchFill(ctx context.Context) error {
 	}
 	fmt.Fprintf(r.out, "  document_search fill rows %d in %s\n", written, time.Since(started).Round(time.Millisecond))
 	return nil
-}
-
-// searchItemsQueueTable answers whether the schema carries search_items_queue (20261201082432),
-// read once from the catalogue as buildEverySearchTermStats reads its schema: the measurement
-// protocol seeds with --no-migrate a database migrated from the release before, and one before
-// 20261201082432 has neither the queue nor the search table it feeds, so nothing is owed there.
-const searchItemsQueueTable = `select to_regclass('search_items_queue') is not null`
-
-// schemaCarriesSearchItems answers searchItemsQueueTable.
-func (r *seedRun) schemaCarriesSearchItems(ctx context.Context) (bool, error) {
-	var present bool
-	if err := r.database.Pool.QueryRow(ctx, searchItemsQueueTable).Scan(&present); err != nil {
-		return false, fmt.Errorf("look for the search items queue: %w", err)
-	}
-	return present, nil
-}
-
-// excerptFreshnessTable answers whether the schema carries reference_excerpt_freshness
-// (20261204150510), read once from the catalogue as searchItemsQueueTable is, before the run
-// writes anything: the measurement protocol seeds with --no-migrate a database another commit
-// migrated, and one before 20261204150510 has no such table, so the seed records each document's
-// excerpts with that release's statement (recordExcerptsBeforeFreshness) and counts its stale
-// mentions by that release's rule (staleExcerptCountsBeforeFreshness).
-const excerptFreshnessTable = `select to_regclass('reference_excerpt_freshness') is not null`
-
-// schemaCarriesExcerptFreshness answers excerptFreshnessTable.
-func (r *seedRun) schemaCarriesExcerptFreshness(ctx context.Context) (bool, error) {
-	var present bool
-	if err := r.database.Pool.QueryRow(ctx, excerptFreshnessTable).Scan(&present); err != nil {
-		return false, fmt.Errorf("look for the excerpt freshness table: %w", err)
-	}
-	return present, nil
 }
 
 // settleSearchItems drains search_items_queue, which 20261201082432's triggers filled with a row
@@ -197,15 +161,15 @@ const staleExcerptCountsBeforeFreshness = `
 // searchItemsOwed is the items owed a search table row: the rows of search_items_queue, each of
 // which a server's worker would read its item for and write (api.RunSearchItemsWorker). It is a
 // statement of its own rather than a count of owedWorkCounts because a schema migrated from the
-// release before has no such table (searchItemsQueueTable), and a statement that names a table
-// that is not there fails whole.
+// release before has no such table (seedRun.searchItems), and a statement that names a table that
+// is not there fails whole.
 const searchItemsOwed = `select count(*) from search_items_queue`
 
 // checkNoOwedWork holds the database to the counts of owedWorkCounts, to staleExcerptCounts or,
-// where the run found no reference_excerpt_freshness (excerptFreshness),
-// staleExcerptCountsBeforeFreshness, and to searchItemsOwed where searchItems says the schema
-// carries the search table's queue.
-func (r *seedRun) checkNoOwedWork(ctx context.Context, searchItems bool) error {
+// where the run found no reference_excerpt_freshness (seedRun.excerptFreshness),
+// staleExcerptCountsBeforeFreshness, and to searchItemsOwed where the run found the search table's
+// queue (seedRun.searchItems).
+func (r *seedRun) checkNoOwedWork(ctx context.Context) error {
 	var blocks, grammar, items, excerpts, docSearchFill, stale, staleDocuments, search int
 	if err := r.database.Pool.QueryRow(ctx, owedWorkCounts).Scan(&blocks, &grammar, &items, &excerpts, &docSearchFill); err != nil {
 		return fmt.Errorf("count the owed work: %w", err)
@@ -217,7 +181,7 @@ func (r *seedRun) checkNoOwedWork(ctx context.Context, searchItems bool) error {
 	if err := r.database.Pool.QueryRow(ctx, staleCounts).Scan(&stale, &staleDocuments); err != nil {
 		return fmt.Errorf("count the stale excerpts: %w", err)
 	}
-	if searchItems {
+	if r.searchItems {
 		if err := r.database.Pool.QueryRow(ctx, searchItemsOwed).Scan(&search); err != nil {
 			return fmt.Errorf("count the items owed a search table row: %w", err)
 		}

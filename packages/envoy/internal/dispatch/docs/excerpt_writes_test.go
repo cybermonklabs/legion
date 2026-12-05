@@ -9,11 +9,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // refsUpdate is one row recorded by the clone-local after-update trigger on refs.
@@ -22,14 +19,13 @@ type refsUpdate struct {
 	FromID         string
 	ToKind         string
 	ToID           string
-	XID            string
 	ChangedColumns []string
 }
 
 // installRefsUpdateTrigger installs in the test's own clone an after-update trigger on refs that
-// records each updated row's primary key, transaction id (pg_current_xact_id) and the names of
-// every column whose value changed (OLD is distinct from NEW). It verifies the columns of refs
-// from pg_attribute first so a future migration adding a column cannot go unnoticed.
+// records each updated row's primary key and the names of every column whose value changed (OLD is
+// distinct from NEW). It verifies the columns of refs from pg_attribute first so a future
+// migration adding a column cannot go unnoticed.
 func installRefsUpdateTrigger(t *testing.T, database *store.Store) {
 	t.Helper()
 	ctx := context.Background()
@@ -76,7 +72,6 @@ func installRefsUpdateTrigger(t *testing.T, database *store.Store) {
 			from_id text not null,
 			to_kind text not null,
 			to_id text not null,
-			xid xid8 not null,
 			changed_columns text[] not null
 		);
 		create function test_record_refs_update() returns trigger language plpgsql as $$
@@ -93,8 +88,8 @@ func installRefsUpdateTrigger(t *testing.T, database *store.Store) {
 			if old.excerpt_block_id is distinct from new.excerpt_block_id then cols := array_append(cols, 'excerpt_block_id'); end if;
 			if old.excerpt_text is distinct from new.excerpt_text then cols := array_append(cols, 'excerpt_text'); end if;
 			if old.excerpt_version is distinct from new.excerpt_version then cols := array_append(cols, 'excerpt_version'); end if;
-			insert into test_refs_updates (from_kind, from_id, to_kind, to_id, xid, changed_columns)
-			values (new.from_kind, new.from_id, new.to_kind, new.to_id, pg_current_xact_id(), cols);
+			insert into test_refs_updates (from_kind, from_id, to_kind, to_id, changed_columns)
+			values (new.from_kind, new.from_id, new.to_kind, new.to_id, cols);
 			return null;
 		end $$;
 		create trigger test_record_refs_update
@@ -117,7 +112,7 @@ func latestRefsUpdateSeq(t *testing.T, database *store.Store) int64 {
 func refsUpdatesSince(t *testing.T, database *store.Store, afterSeq int64) ([]refsUpdate, int64) {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `
-		select seq, from_kind, from_id, to_kind, to_id, xid::text, changed_columns
+		select seq, from_kind, from_id, to_kind, to_id, changed_columns
 		from test_refs_updates
 		where seq > $1
 		order by seq
@@ -131,7 +126,7 @@ func refsUpdatesSince(t *testing.T, database *store.Store, afterSeq int64) ([]re
 	for rows.Next() {
 		var seq int64
 		var u refsUpdate
-		if err := rows.Scan(&seq, &u.FromKind, &u.FromID, &u.ToKind, &u.ToID, &u.XID, &u.ChangedColumns); err != nil {
+		if err := rows.Scan(&seq, &u.FromKind, &u.FromID, &u.ToKind, &u.ToID, &u.ChangedColumns); err != nil {
 			t.Fatalf("scan refs update: %v", err)
 		}
 		last = seq
@@ -193,6 +188,11 @@ func assertStoredExcerptsEqualCut(t *testing.T, database *store.Store, service *
 	if len(got) != len(want) {
 		t.Fatalf("document %s has %d refs rows, want %d from MentionExcerpts", artifactID, len(got), len(want))
 	}
+	for target := range want {
+		if _, ok := got[target]; !ok {
+			t.Fatalf("document %s has no refs row for %v, which MentionExcerpts cuts an excerpt for", artifactID, target)
+		}
+	}
 	for target, row := range got {
 		if row.ExcerptVersion == nil {
 			t.Fatalf("document %s target %v is still owed (excerpt_version null)", artifactID, target)
@@ -250,40 +250,10 @@ func largeListSuffix(items int) string {
 	return b.String()
 }
 
-// uploadDocumentVersionErr writes markdown as the document's next version as uploadDocumentVersion
-// does, returning any error instead of calling t.Fatalf so a goroutine may call it safely.
-func uploadDocumentVersionErr(ctx context.Context, service *Service, artifactID, markdown string) error {
-	alice := model.Actor{Kind: "user", ID: "alice"}
-	return joinedWrite(service, func(ctx context.Context) error {
-		precondition, err := replacementPrecondition(ctx, service, artifactID)
-		if err != nil {
-			return err
-		}
-		written, err := service.ReplaceText(ctx, artifactID, markdown, alice, precondition)
-		if err != nil {
-			return err
-		}
-		tx, _ := txFromContext(ctx)
-		var number int
-		if err := tx.QueryRow(ctx, `
-			insert into artifact_versions (artifact_id, number, markdown, authors)
-			select $1, max(number) + 1, $2, '[{"kind":"user","id":"alice"}]' from artifact_versions where artifact_id = $1
-			returning number
-		`, artifactID, written).Scan(&number); err != nil {
-			return err
-		}
-		_, write, err := service.IndexDocumentReferences(ctx, artifactID, number, written)
-		if err != nil {
-			return err
-		}
-		return causeInWritePhase(ctx, tx, write, graphstore.NoEvent)
-	})
-}
-
 // A rendered version write touches only the mention rows whose excerpt changed; a large version
 // owes each kept row once in the upload request and records it once across both drains in either
 // order, with zero writes on a forms replay; an unrendered identical upload owes once and records
-// at most once per row across drains.
+// each row exactly once across drains.
 func TestAVersionAndItsDrainsWriteOnlyTheMentionRowsWhoseExcerptChanges(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -323,7 +293,7 @@ func TestAVersionAndItsDrainsWriteOnlyTheMentionRowsWhoseExcerptChanges(t *testi
 
 	// Version 3: edits one cited block (CORE-25).
 	uploadDocumentVersion(t, database, service, fiftyDoc, buildFifty("Uncited paragraph two.", 25, "Edited paragraph 25 now cites"))
-	updates, seq = refsUpdatesSince(t, database, seq)
+	updates, _ = refsUpdatesSince(t, database, seq)
 	if len(updates) != 1 {
 		t.Fatalf("version 3 (one cited block edited) updated %d refs rows, want 1: %+v", len(updates), updates)
 	}
@@ -360,7 +330,7 @@ func TestAVersionAndItsDrainsWriteOnlyTheMentionRowsWhoseExcerptChanges(t *testi
 	largeV2 := "Unchanged block cites dispatch://CORE-101.\n\n" +
 		"Updated block now cites dispatch://CORE-102.\n\n" +
 		"Brand new block cites dispatch://CORE-104.\n\n" +
-		largeListSuffix(2000)
+		largeListSuffix(deferBlockIndexBlocks)
 
 	type drainOrder struct {
 		name      string
@@ -471,25 +441,19 @@ func TestAVersionAndItsDrainsWriteOnlyTheMentionRowsWhoseExcerptChanges(t *testi
 		if _, stillOwed := formsOwedRows(t, database)["artifact "+doc]; stillOwed {
 			t.Fatalf("%s: document %s still in refs_forms_owed after forms drain", order.name, doc)
 		}
-		replayUpdates, nextSeq := refsUpdatesSince(t, database, seq)
-		seq = nextSeq
+		replayUpdates, _ := refsUpdatesSince(t, database, seq)
 		if len(replayUpdates) != 0 {
 			t.Fatalf("%s: forms replay updated %d refs rows, want 0: %+v", order.name, len(replayUpdates), replayUpdates)
 		}
 		assertStoredExcerptsEqualCut(t, database, service, doc, 2, 2)
 	}
 
-	// 3. Unrendered upload (identical markdown replacement): one owe per kept row and at most one
+	// 3. Unrendered upload (identical markdown replacement): one owe per kept row and exactly one
 	// record of each row across drains.
 	unrenderedV1 := "Alpha cites dispatch://CORE-201.\n\nBeta cites dispatch://CORE-202.\n\nGamma cites dispatch://CORE-203.\n"
 	unrenderedDoc := writeIndexedDocument(t, database, service, "unrendered", unrenderedV1)
 	settle(t, database, unrenderedDoc)
-	var storedV1 string
-	if err := database.Pool.QueryRow(ctx, `
-		select markdown from artifact_versions where artifact_id = $1 and number = 1
-	`, unrenderedDoc).Scan(&storedV1); err != nil {
-		t.Fatalf("read stored v1 markdown: %v", err)
-	}
+	storedV1 := storedVersionMarkdown(t, database, unrenderedDoc, 1)
 	seq = latestRefsUpdateSeq(t, database)
 
 	uploadDocumentVersion(t, database, service, unrenderedDoc, storedV1)
@@ -534,7 +498,7 @@ func TestAVersionAndItsDrainsWriteOnlyTheMentionRowsWhoseExcerptChanges(t *testi
 		seenRecord[upd.ToID]++
 	}
 	for _, target := range unrenderedTargets {
-		if seenRecord[target] > 1 || seenRecord[target] != 1 {
+		if seenRecord[target] != 1 {
 			t.Fatalf("unrendered drain recorded target %s %d times, want 1", target, seenRecord[target])
 		}
 	}
@@ -578,13 +542,12 @@ func TestTheExcerptReconciliationRecordsUnderTheOwnersLock(t *testing.T) {
 
 	type reconcileResult struct {
 		documents int
-		full      bool
 		err       error
 	}
 	reconcileDone := make(chan reconcileResult, 1)
 	go func() {
-		docs, full, err := service.ReconcileReferenceExcerpts(ctx)
-		reconcileDone <- reconcileResult{documents: docs, full: full, err: err}
+		docs, _, err := service.ReconcileReferenceExcerpts(ctx)
+		reconcileDone <- reconcileResult{documents: docs, err: err}
 	}()
 
 	select {
@@ -594,7 +557,7 @@ func TestTheExcerptReconciliationRecordsUnderTheOwnersLock(t *testing.T) {
 	}
 
 	// Commit a newer version of > 2,000 blocks so its mention stays owed at version 2.
-	doc1V2 := "Version two updated text mentions dispatch://CORE-10.\n\n" + largeListSuffix(2000)
+	doc1V2 := "Version two updated text mentions dispatch://CORE-10.\n\n" + largeListSuffix(deferBlockIndexBlocks)
 	uploadDocumentVersion(t, database, service, doc1, doc1V2)
 	if version := blockIndexAt(t, database, doc1); version != nil {
 		t.Fatalf("doc1 version 2 block index = %d, want nil (large deferred version)", *version)
@@ -662,8 +625,8 @@ func TestTheExcerptReconciliationRecordsUnderTheOwnersLock(t *testing.T) {
 
 	reconcile2Done := make(chan reconcileResult, 1)
 	go func() {
-		docs, full, err := service.ReconcileReferenceExcerpts(ctx)
-		reconcile2Done <- reconcileResult{documents: docs, full: full, err: err}
+		docs, _, err := service.ReconcileReferenceExcerpts(ctx)
+		reconcile2Done <- reconcileResult{documents: docs, err: err}
 	}()
 
 	select {
@@ -674,28 +637,10 @@ func TestTheExcerptReconciliationRecordsUnderTheOwnersLock(t *testing.T) {
 
 	writeDone := make(chan error, 1)
 	go func() {
-		writeDone <- uploadDocumentVersionErr(ctx, service, doc2, "Version two cites dispatch://CORE-20.\n")
+		writeDone <- uploadDocumentVersionErr(service, doc2, "Version two cites dispatch://CORE-20.\n")
 	}()
 
-	owner := store.IssueOwner("CORE-1")
-	testwait.Until(t, "the concurrent version write to wait on CORE-1's owner lock", func() (int, bool) {
-		select {
-		case err := <-writeDone:
-			t.Fatalf("the version write returned (%v) before waiting on %s %s's owner lock", err, owner.Kind, owner.Key)
-		default:
-		}
-		var waiting int
-		if err := database.Pool.QueryRow(ctx, `
-			select count(*) from pg_locks
-			where locktype = 'advisory' and not granted and objsubid = 2
-				and database = (select oid from pg_database where datname = current_database())
-				and classid = ($2::bigint & 4294967295)::oid
-				and objid = (hashtext($1)::bigint & 4294967295)::oid
-		`, owner.LockKey(), int64(store.OwnerLockNamespace)).Scan(&waiting); err != nil {
-			t.Fatalf("read waiters on %s %s's owner lock: %v", owner.Kind, owner.Key, err)
-		}
-		return waiting, waiting > 0
-	})
+	waitForHeldOwnerLock(t, service, store.IssueOwner("CORE-1"), writeDone)
 	select {
 	case err := <-writeDone:
 		t.Fatalf("the version write completed (%v) while afterExcerptLock still held the owner lock", err)

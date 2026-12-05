@@ -53,12 +53,13 @@
 # Each server runs with header identity (X-Dispatch-User, trusted), NATS disabled, a fixed agent
 # token that is no credential, its settings in its environment and none on a command line, a home
 # under the scratch disk, and a port on 127.0.0.1 the kernel chose and held until the server serves
-# on it (scripts/e2e/lib/held-port.py), read back from its port file. Before it measures, the
-# script waits for the server's /healthz, then, for the head server, for its log to carry the line
-# its first marking of stale excerpts writes (`dispatch: marked stale reference excerpts owed` or
-# `dispatch: checked stale reference excerpts`, naming batches and longest_batch), which it
-# prints, and then until the counters of refs hold still. Each server is stopped with SIGTERM and
-# waited for once its measurement and the test are done.
+# on it (scripts/e2e/lib/held-port.py), read back from its port file (read_port_file,
+# scripts/e2e/lib/port-file.sh). Before it measures, the script waits for the server's /healthz,
+# then, for the head server, for its log to carry the line its first marking of stale excerpts
+# writes (`dispatch: marked stale reference excerpts owed` or `dispatch: checked stale reference
+# excerpts`, naming batches and longest_batch), which it prints, and then until the counters of
+# refs hold still. Each server is stopped with SIGTERM and waited for once its measurement is done,
+# before the test runs on the database it leaves.
 #
 # The counters hold still when n_tup_upd, n_tup_hot_upd and n_dead_tup of refs, each read in a
 # psql session of its own every 5 s (a session reads the statistics once and keeps that snapshot),
@@ -69,7 +70,8 @@
 #   EXCERPT_WRITES_START_BOUND   seconds for a server's /healthz (default 1800; the head migrates)
 #   EXCERPT_WRITES_MARK_BOUND    seconds for the head's marking line (default 3600)
 #   EXCERPT_WRITES_SETTLE_BOUND  seconds for the counters to hold still (default 3600)
-# and a server that has not exited 300 s after its SIGTERM fails the run.
+# and a server that has not exited 300 s after its SIGTERM fails the run; a server the exit trap
+# stops is given the same bound and then killed.
 #
 # For each version the script reads, before the write, the xmin of each of the document's mention
 # rows and the three counters; writes it with the document's current token as its precondition;
@@ -93,6 +95,8 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 root="$(cd ../.. && pwd)"
 readonly root
+# shellcheck source-path=SCRIPTDIR source=../../../scripts/e2e/lib/port-file.sh
+. "$root/scripts/e2e/lib/port-file.sh"
 
 usage() {
   printf 'usage: %s --base <commit> --head <commit> [--scale <f>]\n' "$0" >&2
@@ -144,6 +148,7 @@ mkdir -p "$LEGION_TESTPG_DIR" "$GOCACHE" "$GOTMPDIR" "$GOMODCACHE" "$scratch/bin
 current_step='starting'
 postgres_started=0
 server_pid=''
+server_status=0
 server_side=''
 server_log=''
 url=''
@@ -165,8 +170,7 @@ cleanup() {
   trap - EXIT
   set +e
   if [[ -n "$server_pid" ]]; then
-    kill -TERM "$server_pid" 2>/dev/null
-    wait "$server_pid" 2>/dev/null
+    end_server || printf 'excerpt-writes: the %s server had not exited %s s after its SIGTERM and was killed\n' "$server_side" "$stop_bound" >&2
   fi
   printf '\nexcerpt-writes: the result table\n'
   printf 'side\tcommit\tutc\tversion\trows_written\tn_tup_upd\tn_tup_hot_upd\tn_dead_tup\n'
@@ -311,7 +315,7 @@ tail -n 25 "$scratch/seed.log"
 # those (--pass), so nothing of the Job's environment reaches it and no setting is on a command
 # line.
 start_server() {
-  local side=$1 binary="$scratch/bin/$1/envoy-dispatch" port='' waited=0
+  local side=$1 binary="$scratch/bin/$1/envoy-dispatch" port='' held=0 waited=0
   server_side=$side
   server_log="$scratch/server-$side.log"
   mkdir -p "$scratch/home-$side" "$scratch/tmp-$side"
@@ -341,14 +345,13 @@ start_server() {
   ) >"$server_log" 2>&1 &
   server_pid=$!
   # held-port.py writes the port file before it executes the server, so it is there at once
-  # unless the helper failed; the wait shares the start's bound.
-  until [[ -s "$scratch/port-$side" ]]; do
-    kill -0 "$server_pid" 2>/dev/null || fail "the $side server exited before its port was held; $server_log holds its log"
-    ((waited < start_bound)) || fail "no port was held for the $side server within $start_bound s"
-    sleep 1
-    waited=$((waited + 1))
-  done
-  read -r port <"$scratch/port-$side"
+  # unless the helper failed; read_port_file waits port_file_seconds for it.
+  read_port_file "$scratch/port-$side" "$server_pid" port || held=$?
+  case $held in
+    0) ;;
+    1) fail "the $side server exited before its port was held; $server_log holds its log" ;;
+    *) fail "no port was held for the $side server within $port_file_seconds s" ;;
+  esac
   [[ "$port" =~ ^[0-9]+$ ]] || fail "the $side server's port file holds '$port'"
   url="http://127.0.0.1:$port"
   until curl -fsS --max-time 2 "$url/healthz" >/dev/null 2>&1; do
@@ -360,22 +363,32 @@ start_server() {
   printf 'excerpt-writes: the %s server serves %s (pid %s, log %s)\n' "$side" "$url" "$server_pid" "$server_log"
 }
 
-# stop_server stops the running server with SIGTERM and waits for it, at most stop_bound seconds.
-stop_server() {
-  local pid=$server_pid waited=0 status=0
+# end_server sends the running server SIGTERM and waits for it, at most stop_bound seconds, and
+# kills it with SIGKILL past that bound. It sets server_status to the server's exit status and
+# answers 1 where it had to kill the server, 0 otherwise; it fails nothing itself, so the exit trap
+# can call it too.
+end_server() {
+  local pid=$server_pid waited=0
   server_pid=''
+  server_status=0
   kill -TERM "$pid" 2>/dev/null || true
   while kill -0 "$pid" 2>/dev/null; do
     if ((waited >= stop_bound)); then
       kill -KILL "$pid" 2>/dev/null || true
       wait "$pid" 2>/dev/null || true
-      fail "the $server_side server had not exited $stop_bound s after its SIGTERM; $server_log holds its log"
+      return 1
     fi
     sleep 1
     waited=$((waited + 1))
   done
-  wait "$pid" || status=$?
-  printf 'excerpt-writes: the %s server stopped, exit status %s\n' "$server_side" "$status"
+  wait "$pid" || server_status=$?
+}
+
+# stop_server stops the running server (end_server) and fails the run where it had not exited
+# stop_bound seconds after its SIGTERM.
+stop_server() {
+  end_server || fail "the $server_side server had not exited $stop_bound s after its SIGTERM; $server_log holds its log"
+  printf 'excerpt-writes: the %s server stopped, exit status %s\n' "$server_side" "$server_status"
 }
 
 # post_document sends one upload's JSON body to the issue's artifacts as the person, writes the

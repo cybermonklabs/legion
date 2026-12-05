@@ -26,7 +26,7 @@ import (
 //     mainMarkStaleExcerpts sends it (recorded and not run here: benchtime's explain rolls back the
 //     update it measures), and main's StoredExcerpts of the most cited issue (mainStoredExcerpts).
 //   - With it, the rows are the after side: MarkStaleExcerpts' list of the documents its walk
-//     owes, from the walk's start (the nil uuid) and StaleExcerptsBatch documents at most
+//     owes, from the walk's start (staleExcerptsWalkStart) and staleExcerptsBatch documents at most
 //     (staleExcerptDocumentsQuery); its mark of the document citing the most cited issue that
 //     holds the most mention rows (markStaleDocumentStatement); and this build's StoredExcerpts of
 //     the most cited issue.
@@ -76,7 +76,7 @@ func TestExcerptStatementPlans(t *testing.T) {
 		order by 2 desc, r.from_id limit 1`, issue)
 	// MarkStaleExcerpts starts its walk at the nil uuid, which no document has.
 	runner.After(t, "reference excerpts: MarkStaleExcerpts' list of the documents it owes, from the start of its walk",
-		benchtime.Statement{SQL: staleExcerptDocumentsQuery, Args: []any{"00000000-0000-0000-0000-000000000000", StaleExcerptsBatch}})
+		benchtime.Statement{SQL: staleExcerptDocumentsQuery, Args: []any{staleExcerptsWalkStart, staleExcerptsBatch}})
 	runner.After(t, "reference excerpts: MarkStaleExcerpts' mark of the document citing the most cited issue",
 		benchtime.Statement{SQL: markStaleDocumentStatement, Args: []any{document}})
 	runner.After(t, "reference excerpts: StoredExcerpts of the most cited issue",

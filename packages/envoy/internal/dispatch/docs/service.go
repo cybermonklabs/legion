@@ -420,7 +420,7 @@ type Service struct {
 	// document owner's lock to record them. Nil outside tests; tests use it to commit a newer
 	// version in that window.
 	afterExcerptRead func(artifactID string)
-	// afterExcerptLock runs in reconcileReferenceExcerpts inside the recording transaction right
+	// afterExcerptLock runs in recordReconciledExcerpts inside the recording transaction right
 	// after lockArtifactOwner has taken the document owner's lock and before it checks the latest
 	// version or records the excerpts. Nil outside tests; tests use it to start a concurrent
 	// version write and observe it waiting on the owner lock.

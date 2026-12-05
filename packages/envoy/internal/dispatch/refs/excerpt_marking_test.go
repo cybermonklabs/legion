@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -51,9 +53,10 @@ func markedID(n int) string {
 // documents belong to.
 func createMarkingProject(t *testing.T, database *store.Store) {
 	t.Helper()
-	committed(t, database, "create the project", func(tx pgx.Tx) {
+	ctx := context.Background()
+	writeInTx(t, ctx, database.Pool, func(tx pgx.Tx) {
 		createReferenceProject(t, tx, "CORE")
-		if _, err := tx.Exec(context.Background(), `
+		if _, err := tx.Exec(ctx, `
 			insert into issues (key, project_key, number, title, created_by, rank)
 			values ('CORE-50', 'CORE', 50, 'The issue of the documents', '{"kind":"user","id":"alice"}', 'U')
 		`); err != nil {
@@ -66,7 +69,7 @@ func createMarkingProject(t *testing.T, database *store.Store) {
 func writeMarkedDocuments(t *testing.T, database *store.Store, documents ...markedDocument) {
 	t.Helper()
 	ctx := context.Background()
-	committed(t, database, "write the marking's documents", func(tx pgx.Tx) {
+	writeInTx(t, ctx, database.Pool, func(tx pgx.Tx) {
 		for _, document := range documents {
 			if !document.gone {
 				if _, err := tx.Exec(ctx, `
@@ -75,29 +78,8 @@ func writeMarkedDocuments(t *testing.T, database *store.Store, documents ...mark
 				`, document.id, document.issue, "marked-"+document.id[len(document.id)-4:]); err != nil {
 					t.Fatalf("create the document %s: %v", document.id, err)
 				}
-				for number := 1; number <= document.state.latest; number++ {
-					if _, err := tx.Exec(ctx, `
-						insert into artifact_versions (artifact_id, number, markdown, authors) values ($1, $2, $3, '[]')
-					`, document.id, number, fmt.Sprintf("version %d", number)); err != nil {
-						t.Fatalf("write version %d of %s: %v", number, document.id, err)
-					}
-				}
-				if document.state.freshness > 0 {
-					if _, err := tx.Exec(ctx, `
-						insert into reference_excerpt_freshness (artifact_id, version) values ($1::uuid, $2)
-					`, document.id, document.state.freshness); err != nil {
-						t.Fatalf("write the excerpt freshness of %s: %v", document.id, err)
-					}
-				}
 			}
-			for _, row := range document.state.rows {
-				if _, err := tx.Exec(ctx, `
-					insert into refs (from_kind, from_id, to_kind, to_id, excerpt_version, excerpt_block_id, excerpt_text)
-					values ('artifact', $1, 'issue', $2, nullif($3, 0), nullif($4, ''), nullif($5, ''))
-				`, document.id, row.target, row.version, row.block, row.text); err != nil {
-					t.Fatalf("write the mention of %s in %s: %v", row.target, document.id, err)
-				}
-			}
+			writeExcerptState(t, tx, document.id, document.state)
 		}
 	})
 }
@@ -158,16 +140,14 @@ func storedExcerptsOf(t *testing.T, q Queryer, mains bool, target string) map[st
 }
 
 // requireRefsReadThroughItsKey fails the test for each read of plan that no index condition keys,
-// a sequential scan among them, and for each read of refs through another index than refs_pkey:
-// the marking's statements read refs only through its key, never every mention. A plan that reads
+// a sequential scan among them, and for each read of refs through another index than refs_pkey or
+// through refs_pkey keyed by less than (from_kind, from_id): the marking's statements read refs
+// only through its key, one document's mentions at a time, never every mention. A plan that reads
 // refs through no index proves nothing, and fails too.
 func requireRefsReadThroughItsKey(t *testing.T, subject string, plan json.RawMessage) {
 	t.Helper()
 	for _, unkeyed := range explaintest.ScansWithoutIndexCond(t, plan) {
 		t.Errorf("%s reads %s, which no index condition keys:\n%s", subject, unkeyed, explaintest.Outline(t, plan))
-	}
-	if explaintest.SeqScansRelation(t, plan, "refs") {
-		t.Errorf("%s reads refs whole:\n%s", subject, explaintest.Outline(t, plan))
 	}
 	read := false
 	for _, scan := range explaintest.IndexScans(t, plan) {
@@ -175,8 +155,8 @@ func requireRefsReadThroughItsKey(t *testing.T, subject string, plan json.RawMes
 			continue
 		}
 		read = true
-		if scan.Index != "refs_pkey" || scan.Cond == "" {
-			t.Errorf("%s reads refs by %s (index condition %q), not through refs_pkey's key:\n%s", subject, scan, scan.Cond, explaintest.Outline(t, plan))
+		if scan.Index != "refs_pkey" || !strings.Contains(scan.Cond, "from_id") {
+			t.Errorf("%s reads refs by %s (index condition %q), not through refs_pkey's key on from_kind and from_id:\n%s", subject, scan, scan.Cond, explaintest.Outline(t, plan))
 		}
 	}
 	if !read {
@@ -223,19 +203,19 @@ func TestTheMarkingOwesWhatMainOwesAndReadsNoRefsScan(t *testing.T) {
 	}
 	const cited = "CORE-9"
 	var (
-		citingOne  = markedDocument{id: markedID(1), state: excerptState{latest: 2, rows: []excerptRow{cut(1, cited)}}}
-		citingTwo  = markedDocument{id: markedID(2), issue: "CORE-50", state: excerptState{latest: 2, rows: []excerptRow{cut(1, cited)}}}
-		behind     = markedDocument{id: markedID(3), state: excerptState{latest: 2, rows: []excerptRow{cut(1, "CORE-1"), cut(1, "CORE-2")}}}
-		partly     = markedDocument{id: markedID(4), issue: "CORE-50", state: excerptState{latest: 3, rows: []excerptRow{cut(3, "CORE-1"), cut(2, "CORE-2")}}}
-		owedAmong  = markedDocument{id: markedID(5), state: excerptState{latest: 2, rows: []excerptRow{cut(2, "CORE-1"), owedRow("CORE-2"), cut(2, "CORE-3")}}}
-		mainWrote  = markedDocument{id: markedID(6), state: excerptState{latest: 3, freshness: 2, rows: []excerptRow{cut(3, "CORE-1"), cut(3, "CORE-2")}}}
-		unrecorded = markedDocument{id: markedID(7), state: excerptState{latest: 2, freshness: 1, rows: []excerptRow{cut(1, "CORE-1"), cut(1, "CORE-2")}}}
-		citingTree = markedDocument{id: markedID(8), state: excerptState{latest: 2, rows: []excerptRow{cut(1, cited)}}}
-		pastFirst  = markedDocument{id: markedID(9), state: excerptState{latest: 2, rows: []excerptRow{cut(1, "CORE-1")}}}
-		gone       = markedDocument{id: markedID(10), gone: true, state: excerptState{rows: []excerptRow{cut(1, "CORE-1")}}}
+		citingOne   = markedDocument{id: markedID(1), state: excerptState{latest: 2, rows: []excerptRow{cut(1, cited)}}}
+		citingTwo   = markedDocument{id: markedID(2), issue: "CORE-50", state: excerptState{latest: 2, rows: []excerptRow{cut(1, cited)}}}
+		behind      = markedDocument{id: markedID(3), state: excerptState{latest: 2, rows: []excerptRow{cut(1, "CORE-1"), cut(1, "CORE-2")}}}
+		partly      = markedDocument{id: markedID(4), issue: "CORE-50", state: excerptState{latest: 3, rows: []excerptRow{cut(3, "CORE-1"), cut(2, "CORE-2")}}}
+		owedAmong   = markedDocument{id: markedID(5), state: excerptState{latest: 2, rows: []excerptRow{cut(2, "CORE-1"), owedRow("CORE-2"), cut(2, "CORE-3")}}}
+		mainWrote   = markedDocument{id: markedID(6), state: excerptState{latest: 3, freshness: 2, rows: []excerptRow{cut(3, "CORE-1"), cut(3, "CORE-2")}}}
+		unrecorded  = markedDocument{id: markedID(7), state: excerptState{latest: 2, freshness: 1, rows: []excerptRow{cut(1, "CORE-1"), cut(1, "CORE-2")}}}
+		citingThree = markedDocument{id: markedID(8), state: excerptState{latest: 2, rows: []excerptRow{cut(1, cited)}}}
+		pastFirst   = markedDocument{id: markedID(9), state: excerptState{latest: 2, rows: []excerptRow{cut(1, "CORE-1")}}}
+		gone        = markedDocument{id: markedID(10), gone: true, state: excerptState{rows: []excerptRow{cut(1, "CORE-1")}}}
 	)
-	documents := []markedDocument{citingOne, citingTwo, behind, partly, owedAmong, mainWrote, unrecorded, citingTree, pastFirst, gone}
-	citing := []string{citingOne.id, citingTwo.id, citingTree.id}
+	documents := []markedDocument{citingOne, citingTwo, behind, partly, owedAmong, mainWrote, unrecorded, citingThree, pastFirst, gone}
+	citing := []string{citingOne.id, citingTwo.id, citingThree.id}
 	for _, database := range []*store.Store{ours, twin} {
 		createMarkingProject(t, database)
 		writeMarkedDocuments(t, database, documents...)
@@ -250,14 +230,14 @@ func TestTheMarkingOwesWhatMainOwesAndReadsNoRefsScan(t *testing.T) {
 	const seqScansOff = "set local enable_seqscan = off"
 	requireRefsReadThroughItsKey(t, "the walk of stale documents, its generic plan", explaintest.GenericPlan(t, ctx, tx,
 		"stale_excerpt_documents", staleExcerptDocumentsQuery, []string{"uuid", "bigint"},
-		[]string{"'00000000-0000-0000-0000-000000000000'", "100"}, seqScansOff))
+		[]string{"'" + staleExcerptsWalkStart + "'", strconv.Itoa(staleExcerptsBatch)}, seqScansOff))
 	requireRefsReadThroughItsKey(t, "a document's marking, its generic plan", explaintest.GenericPlan(t, ctx, tx,
 		"mark_stale_document", markStaleDocumentStatement, []string{"text"}, []string{"'" + behind.id + "'"}, seqScansOff))
 	if err := tx.Rollback(ctx); err != nil {
 		t.Fatalf("end the plans' transaction: %v", err)
 	}
 	requireRefsReadThroughItsKey(t, "the walk of stale documents, under bound values", explaintest.AnalyzedPlanUnder(t, ctx, ours.Pool,
-		staleExcerptDocumentsQuery, []string{seqScansOff}, "00000000-0000-0000-0000-000000000000", 2))
+		staleExcerptDocumentsQuery, []string{seqScansOff}, staleExcerptsWalkStart, 2))
 	requireRefsReadThroughItsKey(t, "a document's marking, under bound values", explaintest.AnalyzedPlanUnder(t, ctx, ours.Pool,
 		markStaleDocumentStatement, []string{seqScansOff}, behind.id))
 
@@ -387,7 +367,7 @@ func TestTheMarkingOwesWhatMainOwesAndReadsNoRefsScan(t *testing.T) {
 		writeMarkedDocuments(t, database, a, b)
 	}
 	versionOf := func(database *store.Store, document markedDocument, text cutText, record func(*store.WriteBatch, string, int, map[Target]model.GraphExcerpt)) {
-		committed(t, database, "version 3 of "+document.id, func(tx pgx.Tx) {
+		writeInTx(t, ctx, database.Pool, func(tx pgx.Tx) {
 			writeVersion(t, tx, document.id, 3, text, func(batch *store.WriteBatch) { record(batch, document.id, 3, text.excerpts) })
 		})
 	}
@@ -437,21 +417,22 @@ func TestTheMarkingOwesWhatMainOwesAndReadsNoRefsScan(t *testing.T) {
 func TestASecondOweWritesNoOwedRowAndStillWakes(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
+	ctx := context.Background()
 	var document string
-	committed(t, database, "create the document", func(tx pgx.Tx) {
+	writeInTx(t, ctx, database.Pool, func(tx pgx.Tx) {
 		createReferenceProject(t, tx, "CORE")
 		document, _ = createReferenceArtifact(t, tx, "", "CORE", "large")
 	})
 	const mentions = 3
 	first := cutOf(citingParts(mentions, nil, "A paragraph that cites nothing."), "")
 	large := cutOf(largeParts(citingParts(mentions, nil, "A paragraph that cites nothing, edited."), 2001), "")
-	committed(t, database, "version 1", func(tx pgx.Tx) {
+	writeInTx(t, ctx, database.Pool, func(tx pgx.Tx) {
 		writeVersion(t, tx, document, 1, first, func(b *store.WriteBatch) { QueueRecordExcerpts(b, document, 1, first.excerpts) })
 	})
 	owe := func(number int) int64 {
 		t.Helper()
 		var updates int64
-		committed(t, database, fmt.Sprintf("version %d, too large to cut", number), func(tx pgx.Tx) {
+		writeInTx(t, ctx, database.Pool, func(tx pgx.Tx) {
 			updates = writeVersion(t, tx, document, number, large, func(b *store.WriteBatch) { ClearExcerpts(b, document) })
 		})
 		return updates
@@ -492,7 +473,7 @@ func TestClearExcerptsWaitsForARecordInFlight(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	ctx := context.Background()
-	committed(t, database, "create the project", func(tx pgx.Tx) { createReferenceProject(t, tx, "CORE") })
+	writeInTx(t, ctx, database.Pool, func(tx pgx.Tx) { createReferenceProject(t, tx, "CORE") })
 	core1 := Target{Kind: "issue", ID: "CORE-1"}
 	read := map[Target]model.GraphExcerpt{core1: {BlockID: "b1", Text: "the cut main's reconciliation read"}}
 	owes := []struct {
@@ -518,16 +499,12 @@ func TestClearExcerptsWaitsForARecordInFlight(t *testing.T) {
 				if moved, err := mainRecordExcerpts(ctx, record, id, 2, read); err != nil || !slices.Equal(moved, []Target{core1}) {
 					t.Fatalf("main's record of the owed row moved %v, %v; want CORE-1", moved, err)
 				}
-				var recordPID int32
-				if err := record.QueryRow(ctx, `select pg_backend_pid()`).Scan(&recordPID); err != nil {
-					t.Fatalf("read main's record's backend: %v", err)
-				}
 				clear, err := database.Pool.Begin(ctx)
 				if err != nil {
 					t.Fatalf("begin %s: %v", owe.name, err)
 				}
 				defer func() { _ = clear.Rollback(ctx) }()
-				var clearPID int32
+				var clearPID uint32
 				if err := clear.QueryRow(ctx, `select pg_backend_pid()`).Scan(&clearPID); err != nil {
 					t.Fatalf("read %s's backend: %v", owe.name, err)
 				}
@@ -538,18 +515,9 @@ func TestClearExcerptsWaitsForARecordInFlight(t *testing.T) {
 						return nil
 					})
 				}()
-				testwait.Until(t, owe.name+" waiting on main's record's backend (the backends it waits on last read)", func() ([]int32, bool) {
-					select {
-					case err := <-ended:
-						t.Fatalf("%s ended (%v) while main's record of the row was still open: it did not wait for that record", owe.name, err)
-					default:
-					}
-					var blockers []int32
-					if err := database.Pool.QueryRow(ctx, `select pg_blocking_pids($1)`, clearPID).Scan(&blockers); err != nil {
-						t.Fatalf("read what %s waits on: %v", owe.name, err)
-					}
-					return blockers, slices.Contains(blockers, recordPID)
-				})
+				if answer, early := storetest.WaitForQueuedBehind(t, record, clearPID, ended); early {
+					t.Fatalf("%s ended (%v) while main's record of the row was still open: it did not wait for that record", owe.name, answer)
+				}
 				if err := record.Commit(ctx); err != nil {
 					t.Fatalf("commit main's record: %v", err)
 				}
@@ -574,7 +542,7 @@ func TestClearExcerptsWaitsForARecordInFlight(t *testing.T) {
 		ends := make([]stampedExcerpt, len(owes))
 		for index, owe := range owes {
 			id := document(excerptState{latest: 2, rows: []excerptRow{{"CORE-1", stampedExcerpt{version: 1, block: "b1", text: "the cut of version 1"}}}})
-			committed(t, database, owe.name, func(tx pgx.Tx) {
+			writeInTx(t, ctx, database.Pool, func(tx pgx.Tx) {
 				writePhase(t, tx, owe.name, func(b *store.WriteBatch) { owe.owe(b, id) })
 			})
 			if row := documentRows(t, database.Pool, id)["CORE-1"]; row.excerpt.version != 0 {

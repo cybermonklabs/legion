@@ -4130,11 +4130,13 @@ func waitForPassBehind(
 
 // The first statement of each pass this test waits for, as pg_stat_activity shows it: the
 // reference-excerpt pass's read of documents whose freshness is behind their latest version
-// (refs.MarkStaleExcerpts, staleExcerptDocumentsQuery) and the block-index pass's read of the
+// (refs.MarkStaleExcerpts, staleExcerptDocumentsQuery), named by its probe of each document's
+// mention, which stands on one line of that query, so a re-indent of the query leaves it whole, and
+// which no other statement either process sends carries; and the block-index pass's read of the
 // documents owed an index (docs' owedDocuments), which reads each of its two partial indexes in a
 // branch of its own and holds this text in both.
 const (
-	referenceExcerptPassStatement = "select a.id::text, a.issue_key\n\tfrom artifacts a\n\tcross join lateral"
+	referenceExcerptPassStatement = "cross join lateral (select 1 from refs r where r.from_kind = 'artifact' and r.from_id = a.id::text limit 1) mention"
 	blockIndexPassStatement       = "select artifact_id from document_block_versions"
 )
 

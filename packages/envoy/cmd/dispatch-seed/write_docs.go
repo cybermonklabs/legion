@@ -161,9 +161,9 @@ func (r *seedRun) writeDocument(ctx context.Context, tx pgx.Tx, index int) error
 
 // recordExcerptsBeforeFreshness is the statement the release before 20261204150510 queued to record
 // a document's excerpts (its refs.QueueRecordExcerpts), kept here for a database another commit
-// migrated without reference_excerpt_freshness (--no-migrate, excerptFreshnessTable): it writes each
-// mention of the document $1 owed an excerpt or stamped below version $2, with the block and the
-// text $3 to $6 hold for its target, null where they hold none, stamped $2. Every mention of a
+// migrated without reference_excerpt_freshness (--no-migrate, seedRun.excerptFreshness): it writes
+// each mention of the document $1 owed an excerpt or stamped below version $2, with the block and
+// the text $3 to $6 hold for its target, null where they hold none, stamped $2. Every mention of a
 // seeded document is new, and so owed, so it writes the rows this release's record writes, without
 // the freshness row that schema has no table for.
 const recordExcerptsBeforeFreshness = `
@@ -175,18 +175,9 @@ const recordExcerptsBeforeFreshness = `
 	  and (r.excerpt_version is null or r.excerpt_version < $2)`
 
 // queueRecordExcerptsBeforeFreshness queues recordExcerptsBeforeFreshness on a write phase's batch
-// for the document fromID's version, with excerpts as the columns it unnests.
+// for the document fromID's version, with excerpts as the columns it unnests (refs.ExcerptColumns).
 func queueRecordExcerptsBeforeFreshness(b *store.WriteBatch, fromID string, version int, excerpts map[refs.Target]model.GraphExcerpt) {
-	kinds := make([]string, 0, len(excerpts))
-	ids := make([]string, 0, len(excerpts))
-	blockIDs := make([]string, 0, len(excerpts))
-	texts := make([]string, 0, len(excerpts))
-	for target, excerpt := range excerpts {
-		kinds = append(kinds, target.Kind)
-		ids = append(ids, target.ID)
-		blockIDs = append(blockIDs, excerpt.BlockID)
-		texts = append(texts, excerpt.Text)
-	}
+	kinds, ids, blockIDs, texts := refs.ExcerptColumns(excerpts)
 	b.Queue("record reference excerpts of "+fromID, recordExcerptsBeforeFreshness, fromID, version, kinds, ids, blockIDs, texts)
 }
 

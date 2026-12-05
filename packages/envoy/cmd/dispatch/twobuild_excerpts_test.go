@@ -128,7 +128,7 @@ func soloDatabase(t *testing.T, key, binary string) *store.Store {
 	})
 }
 
-func (s *excerptSide) start(t *testing.T) *dispatchProcess {
+func (s *excerptSide) start(t *testing.T) {
 	t.Helper()
 	options := dispatchOptions{
 		NATSURL:    s.nats,
@@ -139,7 +139,6 @@ func (s *excerptSide) start(t *testing.T) *dispatchProcess {
 	}
 	s.process = startDispatchProcessWith(t, s.databaseURL, options)
 	s.process.waitHealthy(t)
-	return s.process
 }
 
 func (s *excerptSide) stop(t *testing.T) {
@@ -191,11 +190,16 @@ func processOutputs(processes ...*dispatchProcess) string {
 	return out.String()
 }
 
+// unlockExcerptWorkerLeases gives back, in one statement, the session-level advisory locks of the
+// leases $2 names under the namespace $1, and answers true only where the session held every one
+// of them: duty.FreeSessionLock scans the one boolean pg_advisory_unlock answers.
+const unlockExcerptWorkerLeases = `select bool_and(pg_advisory_unlock($1, hashtext(n))) from unnest($2::text[]) n`
+
 // holdExcerptWorkerLeases takes, on one dedicated session of database, the session-level two-key
 // advisory locks of the three background drains (reference-excerpts, block-index and refs-forms),
 // keyed exactly as duty.takeLease keys them. While held, any server serving database skips those
-// passes ("leased pass skipped"). The returned release function frees all three locks once and is
-// also registered with t.Cleanup.
+// passes ("leased pass skipped"). The returned release function frees all three locks once,
+// requiring the session held each of them, and is also registered with t.Cleanup.
 func holdExcerptWorkerLeases(t *testing.T, label string, database *store.Store, processes ...*dispatchProcess) func() {
 	t.Helper()
 	ctx := context.Background()
@@ -204,20 +208,31 @@ func holdExcerptWorkerLeases(t *testing.T, label string, database *store.Store, 
 		t.Fatalf("%s: acquire a connection to hold worker leases: %v", label, err)
 	}
 	leases := []string{referenceExcerptsLease, docs.BlockIndexLease, docs.RefsFormsLease}
+	// abandon gives back the leases taken before a failure, or the connection as it is where none
+	// was taken.
+	var taken []string
+	abandon := func() {
+		if len(taken) == 0 {
+			conn.Release()
+			return
+		}
+		_ = duty.FreeSessionLock(conn, unlockExcerptWorkerLeases, excerptLeaseNamespace, taken)
+	}
 	deadline := time.Now().Add(excerptLeaseHoldTimeout)
 	for _, name := range leases {
 		for {
 			var held bool
 			if err := conn.QueryRow(ctx, `select pg_try_advisory_lock($1, hashtext($2))`,
 				excerptLeaseNamespace, name).Scan(&held); err != nil {
-				_ = duty.FreeSessionLock(conn, `select pg_advisory_unlock_all()`)
+				abandon()
 				t.Fatalf("%s: take the %q lease: %v", label, name, err)
 			}
 			if held {
+				taken = append(taken, name)
 				break
 			}
 			if time.Now().After(deadline) {
-				_ = duty.FreeSessionLock(conn, `select pg_advisory_unlock_all()`)
+				abandon()
 				t.Fatalf("%s: the %q lease stayed held for more than %s:\n%s",
 					label, name, excerptLeaseHoldTimeout, processOutputs(processes...))
 			}
@@ -227,7 +242,7 @@ func holdExcerptWorkerLeases(t *testing.T, label string, database *store.Store, 
 	var once sync.Once
 	release := func() {
 		once.Do(func() {
-			if err := duty.FreeSessionLock(conn, `select pg_advisory_unlock_all()`); err != nil {
+			if err := duty.FreeSessionLock(conn, unlockExcerptWorkerLeases, excerptLeaseNamespace, leases); err != nil {
 				t.Errorf("%s: free held worker leases: %v", label, err)
 			}
 		})
@@ -285,56 +300,11 @@ func waitForExcerptSettlement(t *testing.T, label string, database *store.Store,
 	}
 }
 
-// waitForDriftEmpty waits up to excerptSettlementTimeout for refs.DriftedExcerptsAt on database
-// to list no document.
-func waitForDriftEmpty(t *testing.T, label string, database *store.Store, processes ...*dispatchProcess) {
-	t.Helper()
-	ctx := context.Background()
-	deadline := time.Now().Add(excerptSettlementTimeout)
-	var last []refs.ExcerptDrift
-	for {
-		drifted, err := refs.DriftedExcerptsAt(ctx, database.Pool, 100, nil)
-		if err != nil {
-			t.Fatalf("%s: read DriftedExcerptsAt: %v", label, err)
-		}
-		if len(drifted) == 0 {
-			return
-		}
-		last = drifted
-		if time.Now().After(deadline) {
-			t.Fatalf("%s: drift still lists %+v after %s:\n%s",
-				label, last, excerptSettlementTimeout, processOutputs(processes...))
-		}
-		time.Sleep(100 * time.Millisecond)
-	}
-}
-
-// waitForProcessLease waits up to within for process to log line carrying lease=<lease>.
-func waitForProcessLease(t *testing.T, label string, process *dispatchProcess, message, lease string, within time.Duration) {
-	t.Helper()
-	deadline := time.Now().Add(within)
-	for len(process.logLines(message, "lease="+lease)) == 0 {
-		select {
-		case <-process.Exited:
-			t.Fatalf("%s: process exited before logging %s lease=%s:\n%s",
-				label, message, lease, process.Output.String())
-		default:
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("%s: process did not log %s lease=%s within %s:\n%s",
-				label, message, lease, within, process.Output.String())
-		}
-		time.Sleep(50 * time.Millisecond)
-	}
-}
-
 // uploadedExcerptDoc is the artifact metadata returned by POST /api/v1/issues/{key}/artifacts.
 type uploadedExcerptDoc struct {
-	ID      string
-	RefKey  string
-	Slug    string
-	Name    string
-	Version int
+	ID     string
+	RefKey string
+	Slug   string
 }
 
 // uploadExcerptDoc uploads content under name to issueKey through p, supplying the current
@@ -355,21 +325,15 @@ func uploadExcerptDoc(t *testing.T, p *dispatchProcess, issueKey, name, content 
 			ID     string `json:"id"`
 			RefKey string `json:"ref_key"`
 			Slug   string `json:"slug"`
-			Name   string `json:"name"`
 		} `json:"artifact"`
-		Version struct {
-			Number int `json:"number"`
-		} `json:"version"`
 	}
 	if err := json.Unmarshal(answer.body, &decoded); err != nil || decoded.Artifact.ID == "" {
 		t.Fatalf("decode upload %s to %s: %v: %s", name, issueKey, err, answer.body)
 	}
 	return uploadedExcerptDoc{
-		ID:      decoded.Artifact.ID,
-		RefKey:  decoded.Artifact.RefKey,
-		Slug:    decoded.Artifact.Slug,
-		Name:    decoded.Artifact.Name,
-		Version: decoded.Version.Number,
+		ID:     decoded.Artifact.ID,
+		RefKey: decoded.Artifact.RefKey,
+		Slug:   decoded.Artifact.Slug,
 	}
 }
 
@@ -488,18 +452,11 @@ func readBothReferencesRoutes(t *testing.T, label string, p *dispatchProcess, lo
 }
 
 func sameBlockPin(a, b *model.BlockPin) bool {
-	if a == nil || b == nil {
-		return a == b
-	}
-	return a.Version == b.Version && a.Ref == b.Ref && a.Text == b.Text &&
-		a.State == b.State && a.RemovedVersion == b.RemovedVersion
+	return a == b || (a != nil && b != nil && *a == *b)
 }
 
 func sameGraphExcerpt(a, b *model.GraphExcerpt) bool {
-	if a == nil || b == nil {
-		return a == b
-	}
-	return a.BlockID == b.BlockID && a.Text == b.Text
+	return a == b || (a != nil && b != nil && *a == *b)
 }
 
 func sortedGraphEdges(in []model.GraphEdge) []model.GraphEdge {
@@ -841,8 +798,8 @@ func writeBackoffOneHour(t *testing.T, label string, database *store.Store, docI
 func clearBackoffAndNotify(t *testing.T, label string, database *store.Store, docID string) {
 	t.Helper()
 	ctx := context.Background()
-	if _, err := database.Pool.Exec(ctx, `delete from reference_excerpt_backoff where artifact_id = $1::uuid`, docID); err != nil {
-		t.Fatalf("%s: delete reference_excerpt_backoff for %s: %v", label, docID, err)
+	if err := refs.ClearExcerptBackoff(ctx, database.Pool, docID); err != nil {
+		t.Fatalf("%s: %v", label, err)
 	}
 	if _, err := database.Pool.Exec(ctx, `select pg_notify($1, '')`, docs.ExcerptsOwedChannel); err != nil {
 		t.Fatalf("%s: notify %s: %v", label, docs.ExcerptsOwedChannel, err)
@@ -869,27 +826,6 @@ func owedMentionKeysByRefKey(t *testing.T, label string, database *store.Store) 
 		t.Fatalf("%s: scan owed mentions: %v", label, err)
 	}
 	return keys
-}
-
-// driftDocumentsByRefKey runs refs.DriftedExcerptsAt and maps each document to "<ref_key>@v<version>",
-// sorted, so two separate databases can be compared without comparing document UUIDs.
-func driftDocumentsByRefKey(t *testing.T, label string, database *store.Store) []string {
-	t.Helper()
-	ctx := context.Background()
-	drifted, err := refs.DriftedExcerptsAt(ctx, database.Pool, 100, nil)
-	if err != nil {
-		t.Fatalf("%s: read DriftedExcerptsAt: %v", label, err)
-	}
-	out := make([]string, 0, len(drifted))
-	for _, d := range drifted {
-		var refKey string
-		if err := database.Pool.QueryRow(ctx, `select ref_key from artifacts where id = $1::uuid`, d.FromID).Scan(&refKey); err != nil {
-			t.Fatalf("%s: read ref_key of drifted document %s: %v", label, d.FromID, err)
-		}
-		out = append(out, fmt.Sprintf("%s@v%d", refKey, d.Version))
-	}
-	slices.Sort(out)
-	return out
 }
 
 func largeListTail(items int) string {
@@ -1425,8 +1361,8 @@ func TestEachBuildAloneAnswersTheReferencesRoutesAlike(t *testing.T) {
 	writeBackoffOneHour(t, curr.name, curr.database, behindCurr.ID, 2)
 	prev.start(t)
 	curr.start(t)
-	waitForProcessLease(t, prev.name, prev.process, excerptLeaseRan, referenceExcerptsLease, 60*time.Second)
-	waitForProcessLease(t, curr.name, curr.process, excerptLeaseRan, referenceExcerptsLease, 60*time.Second)
+	prev.process.waitForLog(t, 60*time.Second, excerptLeaseRan, "lease="+referenceExcerptsLease)
+	curr.process.waitForLog(t, 60*time.Second, excerptLeaseRan, "lease="+referenceExcerptsLease)
 
 	compareAcrossSides(t, prev, curr, crossSideCheck{
 		stage:           "behind latest version after restart MarkStaleExcerpts (reconciliation held)",
@@ -1445,8 +1381,8 @@ func TestEachBuildAloneAnswersTheReferencesRoutesAlike(t *testing.T) {
 	// text on the artifact mentions edge.
 	clearBackoffAndNotify(t, prev.name, prev.database, behindPrev.ID)
 	clearBackoffAndNotify(t, curr.name, curr.database, behindCurr.ID)
-	waitForDriftEmpty(t, prev.name, prev.database, prev.process)
-	waitForDriftEmpty(t, curr.name, curr.database, curr.process)
+	waitForExcerptSettlement(t, prev.name, prev.database, nil, prev.process)
+	waitForExcerptSettlement(t, curr.name, curr.database, nil, curr.process)
 
 	compareAcrossSides(t, prev, curr, crossSideCheck{
 		stage:           "behind latest version after reconciliation",
@@ -1579,10 +1515,9 @@ func compareBothBuildsOnShared(
 //     same-build pairing);
 //   - after clearing the backoff and waking reconciliation, both builds serve the latest excerpts;
 //   - on rollback (this build stopped), the previous build alone writes a version changing one
-//     excerpt and then a version changing none; after each drain, both routes, the owed mention
-//     keys, and the drift query's documents and versions equal those of the twin database that the
-//     previous build alone served and that took the same writes in the same order (with its
-//     restarted process's first pass run too).
+//     excerpt and then a version changing none; after each drain, both routes and the owed mention
+//     keys equal those of the twin database that the previous build alone served and that took the
+//     same writes in the same order (with its restarted process's first pass run too).
 //
 // Negative control: if this build's write-on-change rule left a stale cut on an older-stamped row
 // (breaking invariant I) or if a rollback left residual owed rows or differing excerpts relative
@@ -1642,7 +1577,9 @@ func TestTwoBuildsAnswerAlikeAfterEachCommitOfTheRoll(t *testing.T) {
 	editV6 := "Edit " + editRef + " version six."
 	editV7 := "Edit " + editRef + " version seven."
 	editV10 := "Edit " + editRef + " version ten."
-	secondV5 := "Second " + secondRef + " version five."
+	// The second target's sentence holds no "version five.", so the quote v6 replaces is the edit
+	// target's alone.
+	secondV5 := "Second " + secondRef + " added in version 5."
 
 	// v1: initial upload by previous build.
 	v1MD := "# Roll\n\n" + keepText + "\n\n" + editV1 + "\n\nUncited paragraph alpha.\n"
@@ -1790,13 +1727,13 @@ func TestTwoBuildsAnswerAlikeAfterEachCommitOfTheRoll(t *testing.T) {
 	stop(t, curr)
 	twin.stop(t)
 	twin.start(t)
-	waitForProcessLease(t, twin.name, twin.process, excerptLeaseRan, referenceExcerptsLease, 60*time.Second)
+	twin.process.waitForLog(t, 60*time.Second, excerptLeaseRan, "lease="+referenceExcerptsLease)
 
 	writeBackoffOneHour(t, "shared database", builds.database, rollDoc.ID, v9Num)
 	prev = builds.startPrevious(t, referenceEnv())
-	waitForProcessLease(t, builds.previousName(), prev, excerptLeaseRan, referenceExcerptsLease, 60*time.Second)
+	prev.waitForLog(t, 60*time.Second, excerptLeaseRan, "lease="+referenceExcerptsLease)
 	curr = builds.startCurrent(t, referenceEnv())
-	waitForProcessLease(t, builds.currentName(), curr, excerptLeaseRan, referenceExcerptsLease, 60*time.Second)
+	curr.waitForLog(t, 60*time.Second, excerptLeaseRan, "lease="+referenceExcerptsLease)
 
 	gotOwed := owedMentionKeysByRefKey(t, "shared database after restart", builds.database)
 	var wantOwed []string
@@ -1819,7 +1756,7 @@ func TestTwoBuildsAnswerAlikeAfterEachCommitOfTheRoll(t *testing.T) {
 	// Delete the backoff row, notify dispatch_excerpts_owed, and once drift lists no document read
 	// both routes through both builds again: both answer the latest excerpts.
 	clearBackoffAndNotify(t, "shared database", builds.database, rollDoc.ID)
-	waitForDriftEmpty(t, "shared database", builds.database, prev, curr)
+	waitForExcerptSettlement(t, "shared database", builds.database, nil, prev, curr)
 	compareBothBuildsOnShared(t, "after previous build restart reconciliation settled",
 		builds.database, prev, curr, builds.previousName(), builds.currentName(),
 		rollDoc.RefKey, rollDoc.ID, []string{tKeep, tEdit, tSecond},
@@ -1827,9 +1764,9 @@ func TestTwoBuildsAnswerAlikeAfterEachCommitOfTheRoll(t *testing.T) {
 
 	// Rollback: stop this build's process; the previous build alone writes a version changing one
 	// excerpt (v10) and then a version changing none (v11), draining each, and after each drain
-	// both routes, the owed mention keys, and the drift query's documents and versions equal the
-	// twin database's (compared across databases as TestEachBuildAloneAnswersTheReferencesRoutesAlike
-	// compares them, never comparing created_at across databases).
+	// both routes and the owed mention keys equal the twin database's (compared across databases as
+	// TestEachBuildAloneAnswersTheReferencesRoutesAlike compares them, never comparing created_at
+	// across databases).
 	stop(t, curr)
 	rolledBack := &excerptSide{
 		name:        "rolled-back " + builds.previousName(),
@@ -1867,11 +1804,6 @@ func TestTwoBuildsAnswerAlikeAfterEachCommitOfTheRoll(t *testing.T) {
 		twinOwed := owedMentionKeysByRefKey(t, twin.name, twin.database)
 		if !slices.Equal(rolledOwed, twinOwed) {
 			t.Fatalf("%s: owed mention keys differ: rolled-back=%v twin=%v", stage, rolledOwed, twinOwed)
-		}
-		rolledDrift := driftDocumentsByRefKey(t, rolledBack.name, rolledBack.database)
-		twinDrift := driftDocumentsByRefKey(t, twin.name, twin.database)
-		if !slices.Equal(rolledDrift, twinDrift) {
-			t.Fatalf("%s: drift documents differ: rolled-back=%v twin=%v", stage, rolledDrift, twinDrift)
 		}
 	}
 

@@ -268,7 +268,6 @@ func mainMarkStaleExcerpts(ctx context.Context, q Execer) (int64, error) {
 // with. previous is true of main's, the build production runs, whose reconciliation records on the
 // pool, with no owner lock and no read of the document's latest version.
 type excerptBuild struct {
-	name        string
 	previous    bool
 	record      func(context.Context, Queryer, string, int, map[Target]model.GraphExcerpt) ([]Target, error)
 	queueRecord func(*store.WriteBatch, string, int, map[Target]model.GraphExcerpt)
@@ -283,11 +282,11 @@ type excerptBuild struct {
 // main's, kept above.
 var (
 	thisBuild = excerptBuild{
-		name: "this build", record: RecordExcerpts, queueRecord: QueueRecordExcerpts, moved: ExcerptsMoved,
+		record: RecordExcerpts, queueRecord: QueueRecordExcerpts, moved: ExcerptsMoved,
 		clear: ClearExcerpts, stored: StoredExcerpts, drifted: DriftedExcerptsAt, mark: MarkStaleExcerpts,
 	}
 	mainBuild = excerptBuild{
-		name: "main", previous: true, record: mainRecordExcerpts, queueRecord: mainQueueRecordExcerpts,
+		previous: true, record: mainRecordExcerpts, queueRecord: mainQueueRecordExcerpts,
 		moved: mainExcerptsMoved, clear: mainClearExcerpts, stored: mainStoredExcerpts, drifted: mainDriftedExcerptsAt,
 		mark: func(ctx context.Context, pool Pool) (int64, error) { return mainMarkStaleExcerpts(ctx, pool) },
 	}
@@ -307,7 +306,8 @@ const excerptPassBatch = 20
 
 // oracleDriftLimit is the limit the oracle reads the drift with: above the number of documents any
 // of its tests holds, so that it reads the whole set of documents the reconciliation owes, not the
-// schedule of its passes ("Readings the plan takes").
+// schedule of its passes, which depends on how many documents sort before each one and owe too and
+// is no answer of R3 (dispatch://INFRA-7790/artifact/plan-md).
 const oracleDriftLimit = 1000
 
 // oracleReaders are the readers the oracle reads every excerpt as: the author of the document and
@@ -447,7 +447,7 @@ func (o *excerptOracle) create(name string, n int, indexed bool) string {
 	o.t.Helper()
 	id := markedID(n)
 	for _, database := range o.order {
-		committed(o.t, database, "create the document "+name, func(tx pgx.Tx) {
+		writeInTx(o.t, context.Background(), database.Pool, func(tx pgx.Tx) {
 			if _, err := tx.Exec(context.Background(), `
 				insert into artifacts (id, project_key, slug, name, kind, created_by)
 				values ($1::uuid, 'CORE', $2, $2, 'doc', '{"kind":"user","id":"alice"}')
@@ -465,7 +465,7 @@ func (o *excerptOracle) create(name string, n int, indexed bool) string {
 func (o *excerptOracle) createIssue(key string, number int) {
 	o.t.Helper()
 	for _, database := range o.order {
-		committed(o.t, database, "create issue "+key, func(tx pgx.Tx) {
+		writeInTx(o.t, context.Background(), database.Pool, func(tx pgx.Tx) {
 			if _, err := tx.Exec(context.Background(), `
 				insert into issues (key, project_key, number, title, created_by, rank)
 				values ($1, 'CORE', $2, 'An issue the documents cite', '{"kind":"user","id":"alice"}', $3)
@@ -480,7 +480,7 @@ func (o *excerptOracle) createIssue(key string, number int) {
 func (o *excerptOracle) createComment(id, issue string) {
 	o.t.Helper()
 	for _, database := range o.order {
-		committed(o.t, database, "create comment "+id, func(tx pgx.Tx) {
+		writeInTx(o.t, context.Background(), database.Pool, func(tx pgx.Tx) {
 			insertPrefixComment(o.t, tx, id, issue, "A comment the documents cite.")
 		})
 	}
@@ -490,7 +490,7 @@ func (o *excerptOracle) createComment(id, issue string) {
 func (o *excerptOracle) reserve(kind, id string) {
 	o.t.Helper()
 	for _, database := range o.order {
-		committed(o.t, database, "reserve "+kind+" "+id, func(tx pgx.Tx) { reserveForAuthor(o.t, tx, kind, id) })
+		writeInTx(o.t, context.Background(), database.Pool, func(tx pgx.Tx) { reserveForAuthor(o.t, tx, kind, id) })
 	}
 }
 
@@ -574,7 +574,7 @@ func (o *excerptOracle) version(s excerptSide, document string, number int, txt 
 	read := o.cut(s.database, document, txt)
 	step := fmt.Sprintf("%s's version %d of %s", s.name, number, o.name(document))
 	var moved []Target
-	committed(o.t, s.database, step, func(tx pgx.Tx) {
+	writeInTx(o.t, ctx, s.database.Pool, func(tx pgx.Tx) {
 		if _, err := tx.Exec(ctx, `
 			insert into artifact_versions (artifact_id, number, markdown, authors) values ($1, $2, $3, '[]')
 		`, document, number, read.markdown); err != nil {
@@ -614,21 +614,12 @@ func (o *excerptOracle) version(s excerptSide, document string, number int, txt 
 }
 
 // unrecordedVersion writes version number of document, holding txt, into every database with no
-// record: the version's row alone, which no writer of either build writes (each records in its own
-// transaction) and MarkStaleExcerpts owes ("Readings the plan takes").
+// record (unrecordedVersionIn): the version's row alone, which no writer of either build writes,
+// since each records in its own transaction, and which MarkStaleExcerpts owes.
 func (o *excerptOracle) unrecordedVersion(document string, number int, txt oracleText) {
 	o.t.Helper()
 	for _, database := range o.order {
-		read := o.cut(database, document, txt)
-		committed(o.t, database, fmt.Sprintf("version %d of %s, with no record", number, o.name(document)), func(tx pgx.Tx) {
-			if _, err := tx.Exec(context.Background(), `
-				insert into artifact_versions (artifact_id, number, markdown, authors) values ($1, $2, $3, '[]')
-			`, document, number, read.markdown); err != nil {
-				o.t.Fatalf("write version %d of %s: %v", number, o.name(document), err)
-			}
-		})
-		o.databases[database].texts[document] = txt
-		o.history(database, document).cuts[number] = read
+		o.unrecordedVersionIn(database, document, number, txt)
 	}
 }
 
@@ -666,7 +657,7 @@ func (o *excerptOracle) replay(s excerptSide, document string) []Target {
 	read := o.cut(s.database, document, txt)
 	step := fmt.Sprintf("%s's replay of version %d of %s", s.name, latest, o.name(document))
 	var moved []Target
-	committed(o.t, s.database, step, func(tx pgx.Tx) {
+	writeInTx(o.t, ctx, s.database.Pool, func(tx pgx.Tx) {
 		o.indexBlocks(tx, document, latest, txt, read)
 		replacement, err := PlanReplace(ctx, tx, "artifact", document, text.Refs(read.located), nil)
 		if err != nil {
@@ -748,12 +739,12 @@ func (o *excerptOracle) record(read excerptRead) []Target {
 			o.t.Fatalf("%s: %v", step, err)
 		}
 	} else {
-		committed(o.t, s.database, step, func(tx pgx.Tx) {
-			var issue *string
-			if err := tx.QueryRow(ctx, `select issue_key from artifacts where id = $1::uuid`, document).Scan(&issue); err != nil {
-				o.t.Fatalf("%s: read the document's owner: %v", step, err)
+		writeInTx(o.t, ctx, s.database.Pool, func(tx pgx.Tx) {
+			owner, found, err := sourceOwner(ctx, tx, "artifact", document)
+			if err != nil || !found {
+				o.t.Fatalf("%s: read the document's owner: found %t, %v", step, found, err)
 			}
-			if err := store.LockOwners(ctx, tx, *store.OwnerOf(issue, &document)); err != nil {
+			if err := store.LockOwners(ctx, tx, *owner); err != nil {
 				o.t.Fatalf("%s: take the document owner's lock: %v", step, err)
 			}
 			if moved, err = s.build.record(ctx, tx, document, version, read.excerpts); err != nil {
@@ -1704,16 +1695,8 @@ func TestThisBuildsReconciliationLeavesTheRowsItCheckedAsMainAloneDoes(t *testin
 	mains := excerptSide{"main", mainBuild, storetest.Open(t)}
 	o := newExcerptOracle(t, ours, mains)
 	core1, sibling := issueTarget("CORE-1"), issueTarget("CORE-7")
-	textOf := func(mention, uncited string) oracleText {
-		return oracleText{parts: []part{
-			{"mention", "paragraph", mention},
-			{"sibling", "paragraph", "The sibling names CORE-7, an issue not yet made, by its bare key."},
-			{"uncited", "paragraph", uncited},
-		}}
-	}
-	const saved = "The mention cites dispatch://CORE-1."
-	first, second := textOf(saved, "A paragraph that cites nothing."), textOf(saved, "A paragraph that cites nothing, edited.")
-	live := textOf("The mention, edited and not saved, cites dispatch://CORE-1.", "A paragraph that cites nothing, edited.")
+	first, second := siblingText(savedMention, "A paragraph that cites nothing."), siblingText(savedMention, "A paragraph that cites nothing, edited.")
+	live := siblingText("The mention, edited and not saved, cites dispatch://CORE-1.", "A paragraph that cites nothing, edited.")
 	checked, control := o.create("checked", 1, false), o.create("control", 2, false)
 	for _, document := range []string{checked, control} {
 		o.each("version 1 of "+o.name(document), func(s excerptSide) any { return o.version(s, document, 1, first, true) })

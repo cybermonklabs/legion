@@ -29,24 +29,21 @@ import (
 // grammar's queue - `artifact`, its own block index, and `scope`, the sources around it - so the
 // id alone is read there, where a source settling its own index reads both (settleOwed). The
 // forms queue is settled after the delete from refs, which owes it the document whose edges it
-// deletes (migration 20261117025906).
+// deletes (migration 20261117025906). The excerpt freshness is deleted in that same statement, so
+// the removal sends no statement more than it did before the table: its transaction runs inside
+// the xid window the removal route holds to (api's TestXidWindowRouteTable).
 func ForgetDocument(ctx context.Context, q Execer, artifactID string) error {
 	if _, err := q.Exec(ctx, `delete from refs where from_kind = 'artifact' and from_id = $1`, artifactID); err != nil {
 		return fmt.Errorf("delete the references of the removed document %s: %w", artifactID, err)
 	}
 	if _, err := q.Exec(ctx, `
-		with grammar as (delete from refs_grammar_owed where id = $1::uuid)
+		with grammar as (delete from refs_grammar_owed where id = $1::uuid),
+		freshness as (delete from reference_excerpt_freshness where artifact_id = $1::uuid)
 		delete from refs_forms_owed where kind = 'artifact' and id = $1::uuid
 	`, artifactID); err != nil {
-		return fmt.Errorf("settle the index owed by the removed document %s: %w", artifactID, err)
+		return fmt.Errorf("settle the index owed by the removed document %s and delete its excerpt freshness: %w", artifactID, err)
 	}
-	if err := ClearExcerptBackoff(ctx, q, artifactID); err != nil {
-		return err
-	}
-	if _, err := q.Exec(ctx, `delete from reference_excerpt_freshness where artifact_id = $1::uuid`, artifactID); err != nil {
-		return fmt.Errorf("delete the excerpt freshness of the removed document %s: %w", artifactID, err)
-	}
-	return nil
+	return ClearExcerptBackoff(ctx, q, artifactID)
 }
 
 // DocumentIsCited answers whether any other node cites the document whose id is artifactID and

@@ -117,7 +117,7 @@ func MentionExcerpts(markdown string, blocks []model.ArtifactBlock, located []te
 // that writes in a write phase works them out first (ExcerptsMoved) and queues the statement alone
 // (QueueRecordExcerpts).
 func RecordExcerpts(ctx context.Context, q Queryer, fromID string, version int, excerpts map[Target]model.GraphExcerpt) ([]Target, error) {
-	kinds, ids, blockIDs, texts := excerptColumns(excerpts)
+	kinds, ids, blockIDs, texts := ExcerptColumns(excerpts)
 	moved, err := scanTargets(q.Query(ctx, recordExcerptsStatement, fromID, version, kinds, ids, blockIDs, texts))
 	if err != nil {
 		return nil, fmt.Errorf("record reference excerpts of %s: %w", fromID, err)
@@ -135,9 +135,24 @@ func RecordExcerpts(ctx context.Context, q Queryer, fromID string, version int, 
 // freshness as they stand when it runs, after the reconciliation of the references queued before
 // it.
 func QueueRecordExcerpts(b *store.WriteBatch, fromID string, version int, excerpts map[Target]model.GraphExcerpt) {
-	kinds, ids, blockIDs, texts := excerptColumns(excerpts)
+	kinds, ids, blockIDs, texts := ExcerptColumns(excerpts)
 	b.Queue("record reference excerpts of "+fromID, queueRecordExcerptsStatement, fromID, version, kinds, ids, blockIDs, texts)
 }
+
+// unnestedExcerpts is e, the excerpts $3 to $6 hold as the four parallel arrays ExcerptColumns
+// makes of them, one row a target: the opening of both recorders' statements.
+const unnestedExcerpts = `with e(kind, id, block_id, text) as (select * from unnest($3::text[], $4::text[], $5::text[], $6::text[]))`
+
+// freshnessBelowVersion is rule 3's test (RecordExcerpts): whether the freshness of the document
+// $1 is missing or below the version $2, read through reference_excerpt_freshness's key. Both
+// recorders' statements and ExcerptsMoved read it.
+const freshnessBelowVersion = `not exists (select 1 from reference_excerpt_freshness f where f.artifact_id = $1::text::uuid and f.version >= $2)`
+
+// raiseFreshness ends an insert into reference_excerpt_freshness, aliased f, of a document's
+// version: a row of a lower version is moved to it, and one at that version or above is left as
+// it is, so no write moves a document's freshness back. The record rule's rule 5 and
+// markStaleDocumentStatement write the freshness with it.
+const raiseFreshness = `on conflict (artifact_id) do update set version = excluded.version where f.version < excluded.version`
 
 // recordRuleWrites is the record rule's writes (RecordExcerpts), the tail of both recorders'
 // statements, which open with e, the excerpts as $3 to $6 unnest them, and document, one row
@@ -170,7 +185,7 @@ const recordRuleWrites = `
 	checked as (
 		insert into reference_excerpt_freshness as f (artifact_id, version)
 		select $1::text::uuid, $2 from document where recorded and unchecked
-		on conflict (artifact_id) do update set version = excluded.version where f.version < excluded.version
+		` + raiseFreshness + `
 	)
 	select w.to_kind, w.to_id from written w
 	where (w.served_block, w.served_text) is distinct from (w.block_after, w.text_after)
@@ -179,19 +194,19 @@ const recordRuleWrites = `
 // recordExcerptsStatement is RecordExcerpts' statement: the record rule with rule 1, which reads
 // the document's latest version through artifact_versions' (artifact_id, number) key.
 const recordExcerptsStatement = `
-	with e(kind, id, block_id, text) as (select * from unnest($3::text[], $4::text[], $5::text[], $6::text[])),
+	` + unnestedExcerpts + `,
 	document as (
 		select (select coalesce(max(v.number), 0) from artifact_versions v where v.artifact_id = $1::text::uuid) <= $2 as recorded,
-		       not exists (select 1 from reference_excerpt_freshness f where f.artifact_id = $1::text::uuid and f.version >= $2) as unchecked
+		       ` + freshnessBelowVersion + ` as unchecked
 	),` + recordRuleWrites
 
 // queueRecordExcerptsStatement is QueueRecordExcerpts' statement: the record rule's rules 2 to 5,
 // whose callers record the latest version by construction.
 const queueRecordExcerptsStatement = `
-	with e(kind, id, block_id, text) as (select * from unnest($3::text[], $4::text[], $5::text[], $6::text[])),
+	` + unnestedExcerpts + `,
 	document as (
 		select true as recorded,
-		       not exists (select 1 from reference_excerpt_freshness f where f.artifact_id = $1::text::uuid and f.version >= $2) as unchecked
+		       ` + freshnessBelowVersion + ` as unchecked
 	),` + recordRuleWrites
 
 // ExcerptsMoved is what RecordExcerpts would return for the document fromID's version, worked out
@@ -220,7 +235,7 @@ func ExcerptsMoved(ctx context.Context, q Queryer, fromID string, version int, h
 	}
 	rows, err := q.Query(ctx, `
 		select r.to_kind, r.to_id, r.excerpt_version, r.excerpt_block_id, r.excerpt_text,
-		       not exists (select 1 from reference_excerpt_freshness f where f.artifact_id = $1::text::uuid and f.version >= $2)
+		       `+freshnessBelowVersion+`
 		from refs r
 		where r.from_kind = 'artifact' and r.from_id = $1::text
 	`, fromID, version)
@@ -275,7 +290,11 @@ func ExcerptsMoved(ctx context.Context, q Queryer, fromID string, version int, h
 	return moved, nil
 }
 
-func excerptColumns(excerpts map[Target]model.GraphExcerpt) (kinds, ids, blockIDs, texts []string) {
+// ExcerptColumns is excerpts as the four parallel arrays a record statement unnests ($3 to $6 of
+// RecordExcerpts' and QueueRecordExcerpts' statements): each target's kind, id, block id and
+// text, at one index. The seed binds the record statement of the release before
+// reference_excerpt_freshness with it too.
+func ExcerptColumns(excerpts map[Target]model.GraphExcerpt) (kinds, ids, blockIDs, texts []string) {
 	kinds = make([]string, 0, len(excerpts))
 	ids = make([]string, 0, len(excerpts))
 	blockIDs = make([]string, 0, len(excerpts))
@@ -518,19 +537,23 @@ func NextExcerptRetryAt(ctx context.Context, q Queryer, at *time.Time) (wait tim
 // the block-index pass records the latest excerpt. It checks no cut, so it leaves the document's
 // freshness (reference_excerpt_freshness) as it is.
 //
-// It queues two statements. The first takes every mention row of the document `for no key
-// update`, in key order, so that it waits for a reconciliation of the previous build that is
-// writing one of them and takes no owner lock, as that build's own update of every row waits for
-// it. The second, a statement of its own so that it reads what that reconciliation committed, sets
-// null only the rows not owed already, so a second version too large to cut before any drain
-// writes no row, and always calls pg_notify on dispatch_excerpts_owed, which wakes the
-// reconciliation in every process at commit. A row it sets null announces itself there too
-// (refs_excerpts_owed_notify, migration 0153), and Postgres folds the two into one notification;
-// the call is what wakes the reconciliation where every row was owed already and the statement
-// writes none.
+// It queues two statements. The first takes `for no key update`, in key order, each mention row of
+// the document owed in its snapshot (excerpt_version null), so that it waits for a reconciliation
+// of the previous build that is writing one of them and takes no owner lock, as that build's own
+// update of every row waits for it. Only such a row needs the lock: the second statement's update
+// skips a row owed in its snapshot without waiting on it, but waits by itself on a row it sets
+// null that such a reconciliation is writing, and judges that row again as it stands once its lock
+// is granted. The second, a statement of its own so that it reads what that reconciliation
+// committed, sets null only the rows not owed already, so a second version too large to cut before
+// any drain writes no row, and calls pg_notify on dispatch_excerpts_owed where the document holds a
+// mention row (a probe of refs_pkey), which wakes the reconciliation in every process at commit; a
+// document with no mention row wakes nothing, as that build's update of no row wakes nothing. A row
+// it sets null announces itself there too (refs_excerpts_owed_notify, migration 0153), and Postgres
+// folds the two into one notification; the call is what wakes the reconciliation where every row
+// was owed already and the statement writes none.
 func ClearExcerpts(b *store.WriteBatch, fromID string) {
 	b.Queue("lock the reference excerpts of "+fromID, `
-		select 1 from refs where from_kind = 'artifact' and from_id = $1
+		select 1 from refs where from_kind = 'artifact' and from_id = $1 and excerpt_version is null
 		order by to_kind, to_id
 		for no key update
 	`, fromID)
@@ -540,19 +563,25 @@ func ClearExcerpts(b *store.WriteBatch, fromID string) {
 			where from_kind = 'artifact' and from_id = $1 and excerpt_version is not null
 		)
 		select pg_notify('dispatch_excerpts_owed', '')
+		where exists (select 1 from refs where from_kind = 'artifact' and from_id = $1)
 	`, fromID)
 }
 
-// StaleExcerptsBatch is how many documents one transaction of MarkStaleExcerpts takes. A batch
+// staleExcerptsBatch is how many documents one transaction of MarkStaleExcerpts takes. A batch
 // then holds at most that many owner locks, and a version write of one of its documents waits for
 // one batch at most: for each document a read of its latest version and freshness through their
 // keys, one update through refs_pkey and one freshness write.
-const StaleExcerptsBatch = 100
+const staleExcerptsBatch = 100
+
+// staleExcerptsWalkStart is where MarkStaleExcerpts' walk of artifacts' primary key starts: the
+// nil uuid, which no artifact has, since gen_random_uuid never makes it, so the walk starts before
+// every document.
+const staleExcerptsWalkStart = "00000000-0000-0000-0000-000000000000"
 
 // staleExcerptsSeams is a test's hold on one call of MarkStaleExcerpts, carried in the call's
 // context (withStaleExcerptsSeams) so that tests running beside each other each hold their own
 // call; production carries none. batch, where above zero, is how many documents a batch takes in
-// place of StaleExcerptsBatch. locked, where set, runs inside each batch's transaction once the
+// place of staleExcerptsBatch. locked, where set, runs inside each batch's transaction once the
 // batch holds its documents' owner locks and before it reads them again, with that transaction and
 // the batch's documents in id order. between, where set, runs after each batch commits and before
 // the next one reads, with the documents of the batch that committed.
@@ -599,7 +628,7 @@ func withStaleExcerptsSeams(ctx context.Context, seams staleExcerptsSeams) conte
 // with no record, and new documents. The reconciliation runs it once per process, in its first
 // pass.
 //
-// It walks, in id order and StaleExcerptsBatch documents to a transaction, the documents that hold
+// It walks, in id order and staleExcerptsBatch documents to a transaction, the documents that hold
 // a mention and whose freshness is missing or below their latest version
 // (staleExcerptDocumentsQuery), reading each through keys alone: artifacts' primary key, the
 // freshness row's, artifact_versions' (artifact_id, number) and a probe of refs_pkey. No statement
@@ -618,14 +647,12 @@ func withStaleExcerptsSeams(ctx context.Context, seams staleExcerptsSeams) conte
 func MarkStaleExcerpts(ctx context.Context, pool Pool) (int64, error) {
 	seams, _ := ctx.Value(staleExcerptsSeamsKey{}).(staleExcerptsSeams)
 	report, _ := ctx.Value(staleExcerptsReportKey{}).(*StaleExcerptsReport)
-	size := StaleExcerptsBatch
+	size := staleExcerptsBatch
 	if seams.batch > 0 {
 		size = seams.batch
 	}
 	var owed int64
-	// No artifact has the nil uuid, which gen_random_uuid never makes, so the walk starts before
-	// every document.
-	after := "00000000-0000-0000-0000-000000000000"
+	after := staleExcerptsWalkStart
 	for {
 		started := time.Now()
 		documents, marked, err := markStaleExcerptsBatch(ctx, pool, after, size, seams.locked)
@@ -686,7 +713,7 @@ const markStaleDocumentStatement = `
 	checked as (
 		insert into reference_excerpt_freshness as f (artifact_id, version)
 		select $1::text::uuid, latest from stale
-		on conflict (artifact_id) do update set version = excluded.version where f.version < excluded.version
+		` + raiseFreshness + `
 	)
 	select count(*) from owed`
 

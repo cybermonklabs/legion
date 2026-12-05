@@ -54,10 +54,10 @@ func rollSides(t *testing.T) (ours, mains, twin excerptSide) {
 // blindReplay is s's block-index pass, or forms drain, at document's latest version where it cannot
 // read the document (docs' ErrDocumentUnloadable, ErrDocOutsideSchema) or holds no stored state of
 // it: it indexes the version's saved markdown with no blocks (docs' indexOwedDocument), so the
-// excerpts it records, MentionExcerpts of that markdown with no blocks, hold none. It answers the
-// targets its record moves (ExcerptsMoved). The document indexes no blocks (create), as no test
-// that calls it reads a block edge.
-func (o *excerptOracle) blindReplay(s excerptSide, document string) []Target {
+// excerpts it records, MentionExcerpts of that markdown with no blocks, hold none. Its read phase
+// works out the targets its record moves (ExcerptsMoved), as that pass's does. The document indexes
+// no blocks (create), as no test that calls it reads a block edge.
+func (o *excerptOracle) blindReplay(s excerptSide, document string) {
 	o.t.Helper()
 	if o.indexed[document] {
 		o.t.Fatalf("a replay with no blocks of %s, which indexes its blocks: the oracle states no block index of a version read with none", o.name(document))
@@ -67,13 +67,12 @@ func (o *excerptOracle) blindReplay(s excerptSide, document string) []Target {
 	read := o.cut(s.database, document, o.databases[s.database].texts[document])
 	excerpts := MentionExcerpts(read.markdown, nil, read.located, testOrigins)
 	step := fmt.Sprintf("%s's replay of version %d of %s with no blocks", s.name, latest, o.name(document))
-	var moved []Target
-	committed(o.t, s.database, step, func(tx pgx.Tx) {
+	writeInTx(o.t, ctx, s.database.Pool, func(tx pgx.Tx) {
 		replacement, err := PlanReplace(ctx, tx, "artifact", document, text.Refs(read.located), nil)
 		if err != nil {
 			o.t.Fatalf("%s: plan its references: %v", step, err)
 		}
-		if moved, err = s.build.moved(ctx, tx, document, latest, replacement.Held(), excerpts); err != nil {
+		if _, err := s.build.moved(ctx, tx, document, latest, replacement.Held(), excerpts); err != nil {
 			o.t.Fatalf("%s: work out what its record moves: %v", step, err)
 		}
 		writePhase(o.t, tx, step, func(b *store.WriteBatch) {
@@ -81,15 +80,14 @@ func (o *excerptOracle) blindReplay(s excerptSide, document string) []Target {
 			s.build.queueRecord(b, document, latest, excerpts)
 		})
 	})
-	return moved
 }
 
-// unrecordedVersionIn is unrecordedVersion on database alone: version number of document, holding
-// txt, written with no record.
+// unrecordedVersionIn writes version number of document, holding txt, into database with no
+// record: the version's row alone (unrecordedVersion).
 func (o *excerptOracle) unrecordedVersionIn(database *store.Store, document string, number int, txt oracleText) {
 	o.t.Helper()
 	read := o.cut(database, document, txt)
-	committed(o.t, database, fmt.Sprintf("version %d of %s, with no record", number, o.name(document)), func(tx pgx.Tx) {
+	writeInTx(o.t, context.Background(), database.Pool, func(tx pgx.Tx) {
 		if _, err := tx.Exec(context.Background(), `
 			insert into artifact_versions (artifact_id, number, markdown, authors) values ($1, $2, $3, '[]')
 		`, document, number, read.markdown); err != nil {
@@ -100,11 +98,12 @@ func (o *excerptOracle) unrecordedVersionIn(database *store.Store, document stri
 	o.history(database, document).cuts[number] = read
 }
 
-// owedSet is what s's reconciliation owes, as a set ("Readings the plan takes"): the owed mentions,
-// and the documents and versions its drift lists at the oracle's moment, read with a limit above
-// the number of documents, each a line opening with its document's name. It leaves out whether a
-// backoff row stands for a listed document, which, where the previous build deferred a document it
-// owed, is that build's record of its deferral and no answer of R3.
+// owedSet is what s's reconciliation owes, as a set, which is what R3 compares of it rather than
+// the order its passes take the documents in (dispatch://INFRA-7790/artifact/plan-md): the owed
+// mentions, and the documents and versions its drift lists at the oracle's moment, read with a
+// limit above the number of documents, each a line opening with its document's name. It leaves out
+// whether a backoff row stands for a listed document, which, where the previous build deferred a
+// document it owed, is that build's record of its deferral and no answer of R3.
 func (o *excerptOracle) owedSet(s excerptSide) []string {
 	o.t.Helper()
 	drifted, err := s.build.drifted(context.Background(), s.database.Pool, oracleDriftLimit, o.at)
@@ -160,9 +159,9 @@ func backoffRows(t *testing.T, q Queryer, document string) int {
 }
 
 // openVersion is a rendered version write of a side's, begun in a transaction of its own and not
-// committed (beginVersion): its read phase has run - the version's row, its block index, the
-// targets its record moves (ExcerptsMoved) - and the two statements of its write phase that reach
-// refs are left for the test to run apart, the reconciliation of its references
+// committed (beginVersion): its read phase has run - the version's row, its block index, its work
+// on the targets its record moves (ExcerptsMoved) - and the two statements of its write phase that
+// reach refs are left for the test to run apart, the reconciliation of its references
 // (Replacement.Queue) and its record (queueRecord), so that another transaction can write between
 // them, as it can between any two statements of one write phase, or while the record waits.
 type openVersion struct {
@@ -173,9 +172,8 @@ type openVersion struct {
 	txt         oracleText
 	read        cutText
 	replacement Replacement
-	moved       []Target
 	tx          pgx.Tx
-	pid         int32
+	pid         uint32
 }
 
 // beginVersion begins s's rendered version number of document, holding txt, as version writes
@@ -202,7 +200,7 @@ func (o *excerptOracle) beginVersion(s excerptSide, document string, number int,
 	if v.replacement, err = PlanReplace(ctx, tx, "artifact", document, text.Refs(v.read.located), nil); err != nil {
 		o.t.Fatalf("%s: plan its references: %v", v.step(), err)
 	}
-	if v.moved, err = s.build.moved(ctx, tx, document, number, v.replacement.Held(), v.read.excerpts); err != nil {
+	if _, err := s.build.moved(ctx, tx, document, number, v.replacement.Held(), v.read.excerpts); err != nil {
 		o.t.Fatalf("%s: work out what its record moves: %v", v.step(), err)
 	}
 	return v
@@ -228,9 +226,9 @@ func (v *openVersion) record() {
 }
 
 // recordAcross runs the version's record while held, a transaction of holder's on the version's
-// database, has written rows of refs and not committed: it fails the test unless the record waits
-// on held's backend, then commits held and waits for the record to end.
-func (v *openVersion) recordAcross(held pgx.Tx, heldPID int32, holder string) {
+// database, has written rows of refs and not committed: it fails the test unless the record queues
+// behind held (storetest.WaitForQueuedBehind), then commits held and waits for the record to end.
+func (v *openVersion) recordAcross(held pgx.Tx, holder string) {
 	t := v.o.t
 	t.Helper()
 	ctx := context.Background()
@@ -241,18 +239,9 @@ func (v *openVersion) recordAcross(held pgx.Tx, heldPID int32, holder string) {
 			return nil
 		})
 	}()
-	testwait.Until(t, v.step()+"'s record waiting on "+holder+"'s backend (the backends it waits on last read)", func() ([]int32, bool) {
-		select {
-		case err := <-ended:
-			t.Fatalf("%s's record ended (%v) while %s was still open: it waited for no row that %s wrote", v.step(), err, holder, holder)
-		default:
-		}
-		var blockers []int32
-		if err := v.side.database.Pool.QueryRow(ctx, `select pg_blocking_pids($1)`, v.pid).Scan(&blockers); err != nil {
-			t.Fatalf("read what %s waits on: %v", v.step(), err)
-		}
-		return blockers, slices.Contains(blockers, heldPID)
-	})
+	if answer, early := storetest.WaitForQueuedBehind(t, held, v.pid, ended); early {
+		t.Fatalf("%s's record ended (%v) while %s was still open: it waited for no row that %s wrote", v.step(), answer, holder, holder)
+	}
 	if err := held.Commit(ctx); err != nil {
 		t.Fatalf("commit %s: %v", holder, err)
 	}
@@ -261,9 +250,9 @@ func (v *openVersion) recordAcross(held pgx.Tx, heldPID int32, holder string) {
 	}
 }
 
-// commit commits the version, takes it into what the oracle wrote of its database as version does,
-// and answers the targets its read phase named.
-func (v *openVersion) commit() []Target {
+// commit commits the version and takes it into what the oracle wrote of its database as version
+// does.
+func (v *openVersion) commit() {
 	o := v.o
 	o.t.Helper()
 	if err := v.tx.Commit(context.Background()); err != nil {
@@ -276,13 +265,12 @@ func (v *openVersion) commit() []Target {
 	h.cuts[v.number] = v.read
 	h.recorded[v.number] = true
 	h.settle(stampedRows(o.t, v.side.database.Pool, v.document), v.number)
-	return v.moved
 }
 
 // openRecord runs main's record of read, which main's reconciliation makes on the pool with no
 // owner lock (mainRecordExcerpts), in a transaction it leaves open, so that the rows it writes are
-// written and not committed; it answers that transaction and its backend.
-func (o *excerptOracle) openRecord(read excerptRead) (pgx.Tx, int32) {
+// written and not committed; it answers that transaction.
+func (o *excerptOracle) openRecord(read excerptRead) pgx.Tx {
 	o.t.Helper()
 	s := read.side
 	if !s.build.previous {
@@ -295,14 +283,10 @@ func (o *excerptOracle) openRecord(read excerptRead) (pgx.Tx, int32) {
 		o.t.Fatalf("%s: begin: %v", step, err)
 	}
 	o.t.Cleanup(func() { _ = tx.Rollback(context.Background()) })
-	var pid int32
-	if err := tx.QueryRow(ctx, `select pg_backend_pid()`).Scan(&pid); err != nil {
-		o.t.Fatalf("%s: read its backend: %v", step, err)
-	}
 	if _, err := s.build.record(ctx, tx, read.drift.FromID, read.drift.Version, read.excerpts); err != nil {
 		o.t.Fatalf("%s: %v", step, err)
 	}
-	return tx, pid
+	return tx
 }
 
 // The second exception's rebuild case. During the roll, main's reconciliation lists a document
@@ -446,57 +430,55 @@ func TestAMainReconciliationOfAnUnreadableDocumentClearsTheRowsItWritesUntilTheN
 
 // Class (b), main's replay of a document it cannot read, during the roll. This build writes
 // version 2, which leaves the mention's cut A, so its row keeps stamp 1 and the freshness is 2.
-// main's block-index pass, and in a second run its forms drain, replays version 2 as a document it
-// cannot read, indexing the saved markdown with no blocks (docs' indexOwedDocument): main's
-// QueueRecordExcerpts with the excerpts MentionExcerpts cuts from that markdown with no blocks,
-// which hold none, so the mention, stamped 1, loses A and is stamped 2. On a twin run of main's
-// statements alone, whose version 2 stamped the mention 2, the replay skips it, and it serves A:
-// the one difference, which the test asserts. A rendered version 3 is then written on both, and
-// this build writes the mention's version-3 cut (rule 3), as the twin does; after it both answer
-// alike.
+// main's block-index pass or its forms drain replays version 2 as a document it cannot read,
+// indexing the saved markdown with no blocks (docs' indexOwedDocument): main's QueueRecordExcerpts
+// with the excerpts MentionExcerpts cuts from that markdown with no blocks, which hold none, so the
+// mention, stamped 1, loses A and is stamped 2. The two paths reach refs through that one statement
+// here (blindReplay), so the test runs it once, for both; docs/excerpt_writes_test.go holds their
+// real paths. On a twin run of main's statements alone, whose version 2 stamped the mention 2, the
+// replay skips it, and it serves A: the one difference, which the test asserts. A rendered version
+// 3 is then written on both, and this build writes the mention's version-3 cut (rule 3), as the
+// twin does; after it both answer alike.
 func TestAPreviousBuildReplayOfAnUnreadableDocumentClearsTheRowsItWritesUntilTheNextVersionWrite(t *testing.T) {
 	t.Parallel()
 	mention := issueTarget("CORE-1")
 	textOf := func(uncited string) oracleText {
 		return oracleText{parts: []part{{"mention", "paragraph", savedMention}, {"uncited", "paragraph", uncited}}}
 	}
-	for _, run := range []string{"main's block-index pass", "main's forms drain"} {
-		t.Run(run, func(t *testing.T) {
-			ours, mains, twin := rollSides(t)
-			o := newExcerptOracle(t, ours, twin)
-			document := o.create("unreadable", 1, false)
-			second := textOf("A paragraph that cites nothing, edited.")
-			for _, s := range o.sides {
-				o.version(s, document, 1, textOf("A paragraph that cites nothing."), true)
-				o.version(s, document, 2, second, true)
-			}
-			cutA := o.cut(ours.database, document, second).excerpts[mention]
-			if row := stampedRows(t, ours.database.Pool, document)[mention]; row != stamped(1, cutA) {
-				t.Fatalf("this build's version 2 holds the mention as %+v; want it left at stamp 1, %+v", row, stamped(1, cutA))
-			}
-			requireFreshness(t, ours.database.Pool, "this build's version 2", document, 2)
-			o.requireAlike("version 2, which leaves the mention's cut")
-
-			step := run + "'s replay of version 2 of a document it cannot read"
-			o.blindReplay(mains, document)
-			o.blindReplay(twin, document)
-			if row := stampedRows(t, ours.database.Pool, document)[mention]; row != (stampedExcerpt{version: 2}) {
-				t.Errorf("after %s, the first database holds the mention as %+v; want it stamped 2 with no excerpt", step, row)
-			}
-			if row := stampedRows(t, twin.database.Pool, document)[mention]; row != stamped(2, cutA) {
-				t.Errorf("after %s, the twin holds the mention as %+v; want it left at %+v", step, row, stamped(2, cutA))
-			}
-			o.requireDifference(step, ours, twin, nil, o.servedLines(document, mention, cutA))
-
-			for _, s := range o.sides {
-				o.version(s, document, 3, textOf("A paragraph that cites nothing, edited again."), true)
-			}
-			if row := stampedRows(t, ours.database.Pool, document)[mention]; row != stamped(3, cutA) {
-				t.Errorf("this build's version 3 holds the mention as %+v; want its cut %+v (rule 3)", row, stamped(3, cutA))
-			}
-			o.requireAlike("version 3")
-		})
+	const run = "main's block-index pass or forms drain"
+	ours, mains, twin := rollSides(t)
+	o := newExcerptOracle(t, ours, twin)
+	document := o.create("unreadable", 1, false)
+	second := textOf("A paragraph that cites nothing, edited.")
+	for _, s := range o.sides {
+		o.version(s, document, 1, textOf("A paragraph that cites nothing."), true)
+		o.version(s, document, 2, second, true)
 	}
+	cutA := o.cut(ours.database, document, second).excerpts[mention]
+	if row := stampedRows(t, ours.database.Pool, document)[mention]; row != stamped(1, cutA) {
+		t.Fatalf("this build's version 2 holds the mention as %+v; want it left at stamp 1, %+v", row, stamped(1, cutA))
+	}
+	requireFreshness(t, ours.database.Pool, "this build's version 2", document, 2)
+	o.requireAlike("version 2, which leaves the mention's cut")
+
+	step := run + "'s replay of version 2 of a document it cannot read"
+	o.blindReplay(mains, document)
+	o.blindReplay(twin, document)
+	if row := stampedRows(t, ours.database.Pool, document)[mention]; row != (stampedExcerpt{version: 2}) {
+		t.Errorf("after %s, the first database holds the mention as %+v; want it stamped 2 with no excerpt", step, row)
+	}
+	if row := stampedRows(t, twin.database.Pool, document)[mention]; row != stamped(2, cutA) {
+		t.Errorf("after %s, the twin holds the mention as %+v; want it left at %+v", step, row, stamped(2, cutA))
+	}
+	o.requireDifference(step, ours, twin, nil, o.servedLines(document, mention, cutA))
+
+	for _, s := range o.sides {
+		o.version(s, document, 3, textOf("A paragraph that cites nothing, edited again."), true)
+	}
+	if row := stampedRows(t, ours.database.Pool, document)[mention]; row != stamped(3, cutA) {
+		t.Errorf("this build's version 3 holds the mention as %+v; want its cut %+v (rule 3)", row, stamped(3, cutA))
+	}
+	o.requireAlike("version 3")
 }
 
 // restartDelay is the history the tests of a restart that delays an owed document open with, on
@@ -663,7 +645,8 @@ func TestARestartsMarkingDelaysAnOwedDocumentByOnePass(t *testing.T) {
 // of it. The whole drift, read with a limit above the document count, lists 21 documents on the
 // first database and 1 on the twin, the difference being exactly the 20 stale documents no pass has
 // reached; the drift read at the pass's limit of 20 lists those 20 on the first and owed on the twin:
-// the schedule, which is no answer of R3 ("Readings the plan takes"), and the readings differ in
+// the schedule, which pass takes a document, depends on how many documents sort before it and owe
+// too and is no answer of R3 (dispatch://INFRA-7790/artifact/plan-md), and the readings differ in
 // those 20 documents alone. Once the passes drain both, the whole drifts and every read are equal.
 func TestALargeVersionOfADocumentARestartDelayedOwesTheSameRowsOnBoth(t *testing.T) {
 	t.Parallel()
@@ -757,7 +740,9 @@ func TestADelayedPassRecordsTheLiveTextItReadsUntilTheNextVersionWrite(t *testin
 // owes nothing and holds no backoff row. In a deferral of the previous build the oracle compares
 // the owed sets - the owed mentions and the documents and versions the drift lists - and not the
 // drift's BackedOff, the backoff row being that build's record of its deferral, which the next
-// record of the document deletes ("Readings the plan takes").
+// record of the document deletes: the drift's BackedOff only tells the reconciliation to delete
+// that row once it records the document, and is no read R3 holds the builds to
+// (dispatch://INFRA-7790/artifact/plan-md).
 //
 // A first run: before the retry is due, a sibling that rebuild-refs adds is owed at version 2 on
 // both, and the drift lists the document on the twin alone; at the retry both list it; and after
@@ -903,68 +888,66 @@ func TestADeferralOfThePreviousBuildLeavesABackoffRowTheNextRecordDeletes(t *tes
 // 2 leaves the comment's mention at stamp 1 with block A's cut (freshness 2), where main stamps it
 // 2; a second comment of the same issue then shares the short id's prefix, so the resolver keeps
 // block A's reference as written and the comment's cut of version 2 is block B's. main's forms
-// drain, and in a second run its block-index pass, replays version 2 with main's
-// QueueRecordExcerpts, whose guard admits the row stamped 1, and writes block B's cut stamped 2. A
-// twin run of main's statements alone, where the row is stamped 2, keeps block A's: the one
-// difference, which the test asserts. Version 3, which edits block B, is then written on both, and
-// this build writes its version-3 cut where it differs (rule 3), as the twin does; after it both
-// answer alike.
+// drain or its block-index pass replays version 2 with main's QueueRecordExcerpts, whose guard
+// admits the row stamped 1, and writes block B's cut stamped 2. The two paths reach refs through
+// that one statement here (replay), so the test runs it once, for both;
+// docs/excerpt_writes_test.go holds their real paths. A twin run of main's statements alone, where
+// the row is stamped 2, keeps block A's: the one difference, which the test asserts. Version 3,
+// which edits block B, is then written on both, and this build writes its version-3 cut where it
+// differs (rule 3), as the twin does; after it both answer alike.
 func TestAPreviousBuildReplayOfACheckedVersionHoldsItsCutUntilTheNextVersionWrite(t *testing.T) {
 	t.Parallel()
 	comment := Target{Kind: "comment", ID: citedComment}
 	uncited := func(body string) part { return part{"uncited", "paragraph", body} }
-	for _, run := range []string{"main's forms drain", "main's block-index pass"} {
-		t.Run(run, func(t *testing.T) {
-			ours, mains, twin := rollSides(t)
-			o := newExcerptOracle(t, ours, twin)
-			o.createComment(citedComment, "CORE-50")
-			document := o.create("checked", 1, false)
-			second := shortIDText(uncited("A paragraph that cites nothing, edited."))
-			for _, s := range o.sides {
-				o.version(s, document, 1, shortIDText(uncited("A paragraph that cites nothing.")), true)
-				o.version(s, document, 2, second, true)
-			}
-			cutA := o.cut(ours.database, document, second).excerpts[comment]
-			if cutA.BlockID != "block-a" {
-				t.Fatalf("while its short id names it alone, the comment's cut of version 2 is %+v; want block-a's", cutA)
-			}
-			if row := stampedRows(t, ours.database.Pool, document)[comment]; row != stamped(1, cutA) {
-				t.Fatalf("this build's version 2 holds the comment's mention as %+v; want it left at stamp 1, %+v", row, stamped(1, cutA))
-			}
-			requireFreshness(t, ours.database.Pool, "this build's version 2", document, 2)
-			o.requireAlike("version 2, which leaves the comment's cut")
-
-			o.createComment(sharingComment, "CORE-50")
-			cutB := o.cut(ours.database, document, second).excerpts[comment]
-			if cutB.BlockID != "block-b" {
-				t.Fatalf("once a second comment shares the short id's prefix, the comment's cut of version 2 is %+v; want block-b's", cutB)
-			}
-			step := run + "'s replay of version 2"
-			o.replay(mains, document)
-			o.replay(twin, document)
-			if row := stampedRows(t, ours.database.Pool, document)[comment]; row != stamped(2, cutB) {
-				t.Errorf("after %s, the first database holds the comment's mention as %+v; want %+v", step, row, stamped(2, cutB))
-			}
-			if row := stampedRows(t, twin.database.Pool, document)[comment]; row != stamped(2, cutA) {
-				t.Errorf("after %s, the twin holds the comment's mention as %+v; want it left at %+v", step, row, stamped(2, cutA))
-			}
-			o.requireDifference(step, ours, twin, o.servedLines(document, comment, cutB), o.servedLines(document, comment, cutA))
-
-			third := oracleText{parts: []part{
-				{"block-a", "paragraph", "Block A cites dispatch://CORE-50/comment/" + citedComment[:8] + "."},
-				{"block-b", "paragraph", "Block B, edited, cites dispatch://CORE-50/comment/" + citedComment + "."},
-				uncited("A paragraph that cites nothing, edited again."),
-			}}
-			for _, s := range o.sides {
-				o.version(s, document, 3, third, true)
-			}
-			cutC := o.cut(ours.database, document, third).excerpts[comment]
-			if row := stampedRows(t, ours.database.Pool, document)[comment]; row != stamped(3, cutC) {
-				t.Errorf("this build's version 3 holds the comment's mention as %+v; want its cut %+v (rule 3)", row, stamped(3, cutC))
-			}
-			o.requireAlike("version 3")
-		})
+	const run = "main's forms drain or block-index pass"
+	ours, mains, twin := rollSides(t)
+	o := newExcerptOracle(t, ours, twin)
+	o.createComment(citedComment, "CORE-50")
+	document := o.create("checked", 1, false)
+	second := shortIDText(uncited("A paragraph that cites nothing, edited."))
+	for _, s := range o.sides {
+		o.version(s, document, 1, shortIDText(uncited("A paragraph that cites nothing.")), true)
+		o.version(s, document, 2, second, true)
 	}
+	cutA := o.cut(ours.database, document, second).excerpts[comment]
+	if cutA.BlockID != "block-a" {
+		t.Fatalf("while its short id names it alone, the comment's cut of version 2 is %+v; want block-a's", cutA)
+	}
+	if row := stampedRows(t, ours.database.Pool, document)[comment]; row != stamped(1, cutA) {
+		t.Fatalf("this build's version 2 holds the comment's mention as %+v; want it left at stamp 1, %+v", row, stamped(1, cutA))
+	}
+	requireFreshness(t, ours.database.Pool, "this build's version 2", document, 2)
+	o.requireAlike("version 2, which leaves the comment's cut")
+
+	o.createComment(sharingComment, "CORE-50")
+	cutB := o.cut(ours.database, document, second).excerpts[comment]
+	if cutB.BlockID != "block-b" {
+		t.Fatalf("once a second comment shares the short id's prefix, the comment's cut of version 2 is %+v; want block-b's", cutB)
+	}
+	step := run + "'s replay of version 2"
+	o.replay(mains, document)
+	o.replay(twin, document)
+	if row := stampedRows(t, ours.database.Pool, document)[comment]; row != stamped(2, cutB) {
+		t.Errorf("after %s, the first database holds the comment's mention as %+v; want %+v", step, row, stamped(2, cutB))
+	}
+	if row := stampedRows(t, twin.database.Pool, document)[comment]; row != stamped(2, cutA) {
+		t.Errorf("after %s, the twin holds the comment's mention as %+v; want it left at %+v", step, row, stamped(2, cutA))
+	}
+	o.requireDifference(step, ours, twin, o.servedLines(document, comment, cutB), o.servedLines(document, comment, cutA))
+
+	third := oracleText{parts: []part{
+		{"block-a", "paragraph", "Block A cites dispatch://CORE-50/comment/" + citedComment[:8] + "."},
+		{"block-b", "paragraph", "Block B, edited, cites dispatch://CORE-50/comment/" + citedComment + "."},
+		uncited("A paragraph that cites nothing, edited again."),
+	}}
+	for _, s := range o.sides {
+		o.version(s, document, 3, third, true)
+	}
+	cutC := o.cut(ours.database, document, third).excerpts[comment]
+	if row := stampedRows(t, ours.database.Pool, document)[comment]; row != stamped(3, cutC) {
+		t.Errorf("this build's version 3 holds the comment's mention as %+v; want its cut %+v (rule 3)", row, stamped(3, cutC))
+	}
+	o.requireAlike("version 3")
 }
 
 // The second exception, class (b): a write of the previous build's reconciliation during the roll.
@@ -1163,8 +1146,7 @@ func TestAMainRecordInFlightAcrossAVersionThatLeavesTheRowServesTheCutItRead(t *
 				read := o.read(pair.recorder, document)
 				version := o.beginVersion(pair.writer, document, 3, third)
 				version.reconcile()
-				record, recordPID := o.openRecord(read)
-				version.recordAcross(record, recordPID, pair.recorder.name+"'s record of version 2")
+				version.recordAcross(o.openRecord(read), pair.recorder.name+"'s record of version 2")
 				version.commit()
 			}
 
@@ -1281,81 +1263,79 @@ func TestADelayedRecordOfAnOlderReadHoldsItsCutUntilTheNextVersionWrite(t *testi
 // Class (b), a marking of the previous build that this build's replay records. This build's
 // version 2 leaves the comment's mention at stamp 1 with block A's cut (freshness 2); main's
 // MarkStaleExcerpts, at a restart during the roll, sets the row null; a second comment of the same
-// issue then makes block A's short id ambiguous; this build's forms drain, and in a second run its
-// block-index pass, replays version 2 and records the owed row with block B's cut at version 2. A
-// third database holds the same history, but there main's reconciliation records the owed row
-// first, also with block B's cut, and the same replay, owed there too, then leaves it at a
-// freshness of 2. A twin run of main's statements alone, whose version 2 stamped the row 2, so that
-// its marking owes nothing and its replay skips the row, serves A: the class (b) difference, which
-// the test asserts right after the replay, the first and third databases answering alike. The
-// replay reads the document's references again, and so adds on each database the mention of block
-// A's short id as written, which no longer names the comment alone, and records it from block A.
-// Version 3 is then written on all three, and all answer alike.
+// issue then makes block A's short id ambiguous; this build's forms drain or its block-index pass
+// replays version 2 and records the owed row with block B's cut at version 2. The two paths reach
+// refs through one statement here (replay), so the test runs it once, for both;
+// docs/excerpt_writes_test.go holds their real paths. A third database holds the same history, but
+// there main's reconciliation records the owed row first, also with block B's cut, and the same
+// replay, owed there too, then leaves it at a freshness of 2. A twin run of main's statements alone,
+// whose version 2 stamped the row 2, so that its marking owes nothing and its replay skips the row,
+// serves A: the class (b) difference, which the test asserts right after the replay, the first and
+// third databases answering alike. The replay reads the document's references again, and so adds
+// on each database the mention of block A's short id as written, which no longer names the comment
+// alone, and records it from block A. Version 3 is then written on all three, and all answer alike.
 func TestAMarkingOfThePreviousBuildThatThisBuildsReplayRecordsAnswersAsItsReconciliationWould(t *testing.T) {
 	t.Parallel()
 	comment := Target{Kind: "comment", ID: citedComment}
 	uncited := func(body string) part { return part{"uncited", "paragraph", body} }
-	for _, run := range []string{"this build's forms drain", "this build's block-index pass"} {
-		t.Run(run, func(t *testing.T) {
-			replayed, reconciled := storetest.Open(t), storetest.Open(t)
-			ours := excerptSide{"this build", thisBuild, replayed}
-			mains := excerptSide{"main during the roll", mainBuild, replayed}
-			twin := excerptSide{"main alone", mainBuild, storetest.Open(t)}
-			oursThird := excerptSide{"this build, where main's reconciliation records", thisBuild, reconciled}
-			mainsThird := excerptSide{"main during the roll, where its reconciliation records", mainBuild, reconciled}
-			o := newExcerptOracle(t, ours, twin, oursThird)
-			o.createComment(citedComment, "CORE-50")
-			document := o.create("marked", 1, false)
-			second := shortIDText(uncited("A paragraph that cites nothing, edited."))
-			for _, s := range o.sides {
-				o.version(s, document, 1, shortIDText(uncited("A paragraph that cites nothing.")), true)
-				o.version(s, document, 2, second, true)
-			}
-			cutA := o.cut(ours.database, document, second).excerpts[comment]
-			for _, s := range []excerptSide{ours, oursThird} {
-				if row := stampedRows(t, s.database.Pool, document)[comment]; row != stamped(1, cutA) {
-					t.Fatalf("%s's version 2 holds the comment's mention as %+v; want it left at stamp 1, %+v", s.name, row, stamped(1, cutA))
-				}
-				requireFreshness(t, s.database.Pool, s.name+"'s version 2", document, 2)
-			}
-			if counts := []int64{o.mark(mains, nil), o.mark(twin, nil), o.mark(mainsThird, nil)}; !slices.Equal(counts, []int64{1, 0, 1}) {
-				t.Errorf("main's markings at its restart owed %v mentions on the first database, the twin and the third; want 1, 0 and 1", counts)
-			}
-			marked := []string{"marked: owes comment/" + citedComment, "marked: listed at version 2, backed off false"}
-			o.requireDifference("main's marking", ours, twin, marked, o.servedLines(document, comment, cutA))
-			o.requireAlike("main's marking", ours, oursThird)
-
-			o.createComment(sharingComment, "CORE-50")
-			cutB := o.cut(ours.database, document, second).excerpts[comment]
-			if cutB.BlockID != "block-b" {
-				t.Fatalf("once a second comment shares the short id's prefix, the comment's cut of version 2 is %+v; want block-b's", cutB)
-			}
-			o.replay(ours, document)
-			o.replay(twin, document)
-			if got := o.pass(mainsThird); !maps.Equal(got, map[string]string{"marked": fmt.Sprint([]Target{comment})}) {
-				t.Errorf("main's reconciliation pass on the third database answers %v; want its record of the comment's mention", got)
-			}
-			if got, served := o.excerptOf(oursThird, comment, document); !served || got != cutB {
-				t.Errorf("after main's reconciliation pass on the third database, it serves the comment's mention as %+v (%t); want block B's cut %+v", got, served, cutB)
-			}
-			o.replay(oursThird, document)
-			for _, want := range []struct {
-				side excerptSide
-				row  stampedExcerpt
-			}{{ours, stamped(2, cutB)}, {twin, stamped(2, cutA)}, {oursThird, stamped(2, cutB)}} {
-				if row := stampedRows(t, want.side.database.Pool, document)[comment]; row != want.row {
-					t.Errorf("after %s's replay, %s holds the comment's mention as %+v; want %+v", run, want.side.name, row, want.row)
-				}
-			}
-			o.requireDifference(run+"'s replay of version 2", ours, twin, o.servedLines(document, comment, cutB), o.servedLines(document, comment, cutA))
-			o.requireAlike(run+"'s replay of version 2, and main's reconciliation on the third database", ours, oursThird)
-
-			for _, s := range o.sides {
-				o.version(s, document, 3, shortIDText(uncited("A paragraph that cites nothing, edited again.")), true)
-			}
-			o.requireAlike("version 3", ours, twin, oursThird)
-		})
+	const run = "this build's forms drain or block-index pass"
+	replayed, reconciled := storetest.Open(t), storetest.Open(t)
+	ours := excerptSide{"this build", thisBuild, replayed}
+	mains := excerptSide{"main during the roll", mainBuild, replayed}
+	twin := excerptSide{"main alone", mainBuild, storetest.Open(t)}
+	oursThird := excerptSide{"this build, where main's reconciliation records", thisBuild, reconciled}
+	mainsThird := excerptSide{"main during the roll, where its reconciliation records", mainBuild, reconciled}
+	o := newExcerptOracle(t, ours, twin, oursThird)
+	o.createComment(citedComment, "CORE-50")
+	document := o.create("marked", 1, false)
+	second := shortIDText(uncited("A paragraph that cites nothing, edited."))
+	for _, s := range o.sides {
+		o.version(s, document, 1, shortIDText(uncited("A paragraph that cites nothing.")), true)
+		o.version(s, document, 2, second, true)
 	}
+	cutA := o.cut(ours.database, document, second).excerpts[comment]
+	for _, s := range []excerptSide{ours, oursThird} {
+		if row := stampedRows(t, s.database.Pool, document)[comment]; row != stamped(1, cutA) {
+			t.Fatalf("%s's version 2 holds the comment's mention as %+v; want it left at stamp 1, %+v", s.name, row, stamped(1, cutA))
+		}
+		requireFreshness(t, s.database.Pool, s.name+"'s version 2", document, 2)
+	}
+	if counts := []int64{o.mark(mains, nil), o.mark(twin, nil), o.mark(mainsThird, nil)}; !slices.Equal(counts, []int64{1, 0, 1}) {
+		t.Errorf("main's markings at its restart owed %v mentions on the first database, the twin and the third; want 1, 0 and 1", counts)
+	}
+	marked := []string{"marked: owes comment/" + citedComment, "marked: listed at version 2, backed off false"}
+	o.requireDifference("main's marking", ours, twin, marked, o.servedLines(document, comment, cutA))
+	o.requireAlike("main's marking", ours, oursThird)
+
+	o.createComment(sharingComment, "CORE-50")
+	cutB := o.cut(ours.database, document, second).excerpts[comment]
+	if cutB.BlockID != "block-b" {
+		t.Fatalf("once a second comment shares the short id's prefix, the comment's cut of version 2 is %+v; want block-b's", cutB)
+	}
+	o.replay(ours, document)
+	o.replay(twin, document)
+	if got := o.pass(mainsThird); !maps.Equal(got, map[string]string{"marked": fmt.Sprint([]Target{comment})}) {
+		t.Errorf("main's reconciliation pass on the third database answers %v; want its record of the comment's mention", got)
+	}
+	if got, served := o.excerptOf(oursThird, comment, document); !served || got != cutB {
+		t.Errorf("after main's reconciliation pass on the third database, it serves the comment's mention as %+v (%t); want block B's cut %+v", got, served, cutB)
+	}
+	o.replay(oursThird, document)
+	for _, want := range []struct {
+		side excerptSide
+		row  stampedExcerpt
+	}{{ours, stamped(2, cutB)}, {twin, stamped(2, cutA)}, {oursThird, stamped(2, cutB)}} {
+		if row := stampedRows(t, want.side.database.Pool, document)[comment]; row != want.row {
+			t.Errorf("after %s's replay, %s holds the comment's mention as %+v; want %+v", run, want.side.name, row, want.row)
+		}
+	}
+	o.requireDifference(run+"'s replay of version 2", ours, twin, o.servedLines(document, comment, cutB), o.servedLines(document, comment, cutA))
+	o.requireAlike(run+"'s replay of version 2, and main's reconciliation on the third database", ours, oursThird)
+
+	for _, s := range o.sides {
+		o.version(s, document, 3, shortIDText(uncited("A paragraph that cites nothing, edited again.")), true)
+	}
+	o.requireAlike("version 3", ours, twin, oursThird)
 }
 
 // The second exception, its first sequence: a restart of main's re-cuts the rows it owes. This

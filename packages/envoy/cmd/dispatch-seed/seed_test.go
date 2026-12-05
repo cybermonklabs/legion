@@ -311,11 +311,12 @@ func TestSeedCommentsOnTheSchemaBeforeAnswers(t *testing.T) {
 
 // TestSeedOnTheSchemaBeforeTheSearchTable seeds a database whose schema has no search table, the
 // schema of a release before 20261201082431 and 20261201082432, which the measurement protocol
-// seeds with --no-migrate (Seed). The step that drains the search table's queue reads the
-// catalogue for it (searchItemsQueueTable), finds none and so nothing owed, and the seed runs to
-// its end. As TestSeedBuildsTermStatisticsOnMainsSchema does, the test drops what those migrations
-// made from a database migrated to the head, since a test process has no checkout of that release
-// to migrate from: their trigger functions, whose triggers go with them, and their three tables.
+// seeds with --no-migrate (Seed). The run reads the catalogue for the search table's queue before
+// it writes anything (seedRun.searchItems), finds none, so the step that drains that queue finds
+// nothing owed, and the seed runs to its end. As TestSeedBuildsTermStatisticsOnMainsSchema does,
+// the test drops what those migrations made from a database migrated to the head, since a test
+// process has no checkout of that release to migrate from: their trigger functions, whose
+// triggers go with them, and their three tables.
 //
 // Negative control: with settleOwedWork draining and counting the queue whatever the schema
 // holds, the seed fails on the search_items_queue the database does not hold.
@@ -342,7 +343,7 @@ func TestSeedOnTheSchemaBeforeTheSearchTable(t *testing.T) {
 // TestSeedOnTheSchemaBeforeTheExcerptFreshnessTable seeds a database whose schema has no
 // reference_excerpt_freshness, the schema of a release before 20261204150510, which the
 // measurement protocol seeds with --no-migrate (Seed). The seed reads the catalogue for the table
-// (excerptFreshnessTable), finds none, records each document's excerpts with that release's
+// (seedRun.excerptFreshness), finds none, records each document's excerpts with that release's
 // statement (recordExcerptsBeforeFreshness) and counts its stale mentions by that release's rule
 // (staleExcerptCountsBeforeFreshness), and runs to its end owing nothing. As
 // TestSeedOnTheSchemaBeforeTheSearchTable does, the test drops what that migration made from a

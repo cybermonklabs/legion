@@ -164,21 +164,6 @@ func refsUpdatesOf(t *testing.T, tx pgx.Tx, write func()) int64 {
 	return tally() - before
 }
 
-// committed runs write in a transaction of its own and commits it.
-func committed(t *testing.T, database *store.Store, what string, write func(tx pgx.Tx)) {
-	t.Helper()
-	ctx := context.Background()
-	tx, err := database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("%s: begin: %v", what, err)
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	write(tx)
-	if err := tx.Commit(ctx); err != nil {
-		t.Fatalf("%s: commit: %v", what, err)
-	}
-}
-
 // writePhase runs queue's statements in tx as one write phase (store.RunWrite) and returns how
 // many rows of refs it updated.
 func writePhase(t *testing.T, tx pgx.Tx, what string, queue func(*store.WriteBatch)) int64 {
@@ -301,33 +286,41 @@ type excerptState struct {
 func writeState(t *testing.T, database *store.Store, slug string, state excerptState) string {
 	t.Helper()
 	var document string
-	committed(t, database, "write the state of "+slug, func(tx pgx.Tx) {
-		ctx := context.Background()
+	writeInTx(t, context.Background(), database.Pool, func(tx pgx.Tx) {
 		document, _ = createReferenceArtifact(t, tx, "", "CORE", slug)
-		for number := 1; number <= state.latest; number++ {
-			if _, err := tx.Exec(ctx, `
-				insert into artifact_versions (artifact_id, number, markdown, authors) values ($1, $2, $3, '[]')
-			`, document, number, fmt.Sprintf("version %d", number)); err != nil {
-				t.Fatalf("write version %d of %s: %v", number, slug, err)
-			}
-		}
-		for _, row := range state.rows {
-			if _, err := tx.Exec(ctx, `
-				insert into refs (from_kind, from_id, to_kind, to_id, excerpt_version, excerpt_block_id, excerpt_text)
-				values ('artifact', $1, 'issue', $2, nullif($3, 0), nullif($4, ''), nullif($5, ''))
-			`, document, row.target, row.version, row.block, row.text); err != nil {
-				t.Fatalf("write the mention of %s in %s: %v", row.target, slug, err)
-			}
-		}
-		if state.freshness > 0 {
-			if _, err := tx.Exec(ctx, `
-				insert into reference_excerpt_freshness (artifact_id, version) values ($1::uuid, $2)
-			`, document, state.freshness); err != nil {
-				t.Fatalf("write the excerpt freshness of %s: %v", slug, err)
-			}
-		}
+		writeExcerptState(t, tx, document, state)
 	})
 	return document
+}
+
+// writeExcerptState writes state of document into tx, straight into the tables: its versions 1 to
+// latest, each holding the text "version n", its mention rows, and its freshness row where state
+// has one.
+func writeExcerptState(t *testing.T, tx pgx.Tx, document string, state excerptState) {
+	t.Helper()
+	ctx := context.Background()
+	for number := 1; number <= state.latest; number++ {
+		if _, err := tx.Exec(ctx, `
+			insert into artifact_versions (artifact_id, number, markdown, authors) values ($1, $2, $3, '[]')
+		`, document, number, fmt.Sprintf("version %d", number)); err != nil {
+			t.Fatalf("write version %d of %s: %v", number, document, err)
+		}
+	}
+	for _, row := range state.rows {
+		if _, err := tx.Exec(ctx, `
+			insert into refs (from_kind, from_id, to_kind, to_id, excerpt_version, excerpt_block_id, excerpt_text)
+			values ('artifact', $1, 'issue', $2, nullif($3, 0), nullif($4, ''), nullif($5, ''))
+		`, document, row.target, row.version, row.block, row.text); err != nil {
+			t.Fatalf("write the mention of %s in %s: %v", row.target, document, err)
+		}
+	}
+	if state.freshness > 0 {
+		if _, err := tx.Exec(ctx, `
+			insert into reference_excerpt_freshness (artifact_id, version) values ($1::uuid, $2)
+		`, document, state.freshness); err != nil {
+			t.Fatalf("write the excerpt freshness of %s: %v", document, err)
+		}
+	}
 }
 
 // owedWakes listens on dispatch_excerpts_owed and on the probe channel, on a connection of its own
@@ -445,7 +438,7 @@ func TestNoWriteTouchesAMentionRowWhoseExcerptItLeaves(t *testing.T) {
 	}
 
 	var current string
-	committed(t, database, "create the document", func(tx pgx.Tx) {
+	writeInTx(t, ctx, database.Pool, func(tx pgx.Tx) {
 		createReferenceProject(t, tx, "CORE")
 		current, _ = createReferenceArtifact(t, tx, "", "CORE", "current")
 	})
@@ -454,7 +447,7 @@ func TestNoWriteTouchesAMentionRowWhoseExcerptItLeaves(t *testing.T) {
 	// Version 2 rewrites the block of CORE-2 alone: CORE-1 keeps its block's cut, and CORE-3, in
 	// no block, keeps none.
 	second := cutOf(citingParts(2, map[int]string{2: "Paragraph 2, rewritten, cites dispatch://CORE-2."}, "A paragraph that cites nothing."), outside)
-	committed(t, database, "version 1", func(tx pgx.Tx) {
+	writeInTx(t, ctx, database.Pool, func(tx pgx.Tx) {
 		writeVersion(t, tx, current, 1, first, func(b *store.WriteBatch) { QueueRecordExcerpts(b, current, 1, first.excerpts) })
 	})
 	leaves := func(writer string, write func()) {
@@ -465,7 +458,7 @@ func TestNoWriteTouchesAMentionRowWhoseExcerptItLeaves(t *testing.T) {
 	}
 
 	leaves("QueueRecordExcerpts at a newer version", func() {
-		committed(t, database, "version 2", func(tx pgx.Tx) {
+		writeInTx(t, ctx, database.Pool, func(tx pgx.Tx) {
 			writeVersion(t, tx, current, 2, second, func(b *store.WriteBatch) { QueueRecordExcerpts(b, current, 2, second.excerpts) })
 		})
 	})
@@ -474,12 +467,12 @@ func TestNoWriteTouchesAMentionRowWhoseExcerptItLeaves(t *testing.T) {
 		t.Fatalf("after version 2 the mention of CORE-2 holds %+v, want its rewritten block's cut %+v", got, want)
 	}
 	leaves("QueueRecordExcerpts at the version recorded", func() {
-		committed(t, database, "a replay of version 2", func(tx pgx.Tx) {
+		writeInTx(t, ctx, database.Pool, func(tx pgx.Tx) {
 			writePhase(t, tx, "record version 2 again", func(b *store.WriteBatch) { QueueRecordExcerpts(b, current, 2, second.excerpts) })
 		})
 	})
 	leaves("RecordExcerpts at the latest version", func() {
-		committed(t, database, "the reconciliation's record of version 2", func(tx pgx.Tx) {
+		writeInTx(t, ctx, database.Pool, func(tx pgx.Tx) {
 			if _, err := RecordExcerpts(ctx, tx, current, 2, second.excerpts); err != nil {
 				t.Fatalf("record version 2: %v", err)
 			}
@@ -494,15 +487,15 @@ func TestNoWriteTouchesAMentionRowWhoseExcerptItLeaves(t *testing.T) {
 	// A document whose rows a version too large to cut owed, before any drain records them.
 	var owed string
 	large := cutOf(largeParts(citingParts(2, nil, "A paragraph that cites nothing."), 2001), outside)
-	committed(t, database, "create a document whose rows are owed", func(tx pgx.Tx) {
+	writeInTx(t, ctx, database.Pool, func(tx pgx.Tx) {
 		owed, _ = createReferenceArtifact(t, tx, "", "CORE", "owed")
 		writeVersion(t, tx, owed, 1, first, func(b *store.WriteBatch) { QueueRecordExcerpts(b, owed, 1, first.excerpts) })
 	})
-	committed(t, database, "a version too large to cut", func(tx pgx.Tx) {
+	writeInTx(t, ctx, database.Pool, func(tx pgx.Tx) {
 		writeVersion(t, tx, owed, 2, large, func(b *store.WriteBatch) { ClearExcerpts(b, owed) })
 	})
 	leaves("a second ClearExcerpts", func() {
-		committed(t, database, "a second version too large to cut", func(tx pgx.Tx) {
+		writeInTx(t, ctx, database.Pool, func(tx pgx.Tx) {
 			writeVersion(t, tx, owed, 3, large, func(b *store.WriteBatch) { ClearExcerpts(b, owed) })
 		})
 	})
@@ -513,14 +506,16 @@ func TestNoWriteTouchesAMentionRowWhoseExcerptItLeaves(t *testing.T) {
 	}
 }
 
-// The rows of ce-written-once (dispatch://INFRA-7790): a document of 50 mentions of distinct
-// issues, each in a block of its own, recorded at version 1 before the measurement. Each later
-// version is one transaction, and inside it, before the commit, the updates of refs its write
-// phase made are read from pg_stat_xact_user_tables (refsUpdatesOf). Version 2 edits the block that
-// cites nothing, so it changes no excerpt: it updates no row, leaves every row's xmin as it was,
-// and moves the document's freshness to 2, and no mention's stamp. Version 3 rewrites one cited
-// block: it updates that row alone, stamped 3. Main's statement (mainQueueRecordExcerpts), run on
-// a twin document's version 2, updates all 50 rows, which proves the counter counts.
+// The rows of the check that a version which cuts its excerpts writes only the mention rows whose
+// excerpt changes, and changes no column of the others
+// (dispatch://INFRA-7790/artifact/verification-md#b-ce-written-once): a document of 50 mentions
+// of distinct issues, each in a block of its own, recorded at version 1 before the measurement.
+// Each later version is one transaction, and inside it, before the commit, the updates of refs its
+// write phase made are read from pg_stat_xact_user_tables (refsUpdatesOf). Version 2 edits the
+// block that cites nothing, so it changes no excerpt: it updates no row, leaves every row's xmin as
+// it was, and moves the document's freshness to 2, and no mention's stamp. Version 3 rewrites one
+// cited block: it updates that row alone, stamped 3. Main's statement (mainQueueRecordExcerpts),
+// run on a twin document's version 2, updates all 50 rows, which proves the counter counts.
 //
 // A version of more than 2,000 blocks, written through the upload path, cannot cut its excerpts in
 // its request: its ClearExcerpts updates the 50 rows, and the block-index pass's record at that
@@ -530,9 +525,10 @@ func TestNoWriteTouchesAMentionRowWhoseExcerptItLeaves(t *testing.T) {
 func TestAVersionWritesOnlyTheMentionRowsWhoseExcerptChanges(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
+	ctx := context.Background()
 	const mentions = 50
 	var measured, twin string
-	committed(t, database, "create the documents", func(tx pgx.Tx) {
+	writeInTx(t, ctx, database.Pool, func(tx pgx.Tx) {
 		createReferenceProject(t, tx, "CORE")
 		measured, _ = createReferenceArtifact(t, tx, "", "CORE", "measured")
 		twin, _ = createReferenceArtifact(t, tx, "", "CORE", "twin")
@@ -541,14 +537,14 @@ func TestAVersionWritesOnlyTheMentionRowsWhoseExcerptChanges(t *testing.T) {
 	if len(first.excerpts) != mentions {
 		t.Fatalf("version 1 cuts %d excerpts, want one for each of its %d mentions", len(first.excerpts), mentions)
 	}
-	committed(t, database, "version 1 of both documents", func(tx pgx.Tx) {
+	writeInTx(t, ctx, database.Pool, func(tx pgx.Tx) {
 		writeVersion(t, tx, measured, 1, first, func(b *store.WriteBatch) { QueueRecordExcerpts(b, measured, 1, first.excerpts) })
 		writeVersion(t, tx, twin, 1, first, func(b *store.WriteBatch) { mainQueueRecordExcerpts(b, twin, 1, first.excerpts) })
 	})
 
 	second := cutOf(citingParts(mentions, nil, "A paragraph that cites nothing, edited."), "")
 	var mains int64
-	committed(t, database, "main's version 2 of the twin", func(tx pgx.Tx) {
+	writeInTx(t, ctx, database.Pool, func(tx pgx.Tx) {
 		mains = writeVersion(t, tx, twin, 2, second, func(b *store.WriteBatch) { mainQueueRecordExcerpts(b, twin, 2, second.excerpts) })
 	})
 	if mains != mentions {
@@ -556,7 +552,7 @@ func TestAVersionWritesOnlyTheMentionRowsWhoseExcerptChanges(t *testing.T) {
 	}
 	before := documentRows(t, database.Pool, measured)
 	var updates int64
-	committed(t, database, "version 2", func(tx pgx.Tx) {
+	writeInTx(t, ctx, database.Pool, func(tx pgx.Tx) {
 		updates = writeVersion(t, tx, measured, 2, second, func(b *store.WriteBatch) { QueueRecordExcerpts(b, measured, 2, second.excerpts) })
 	})
 	if updates != 0 {
@@ -569,7 +565,7 @@ func TestAVersionWritesOnlyTheMentionRowsWhoseExcerptChanges(t *testing.T) {
 	rewritten := map[int]string{7: "Paragraph 7, rewritten, cites dispatch://CORE-7."}
 	third := cutOf(citingParts(mentions, rewritten, "A paragraph that cites nothing, edited."), "")
 	before = after
-	committed(t, database, "version 3", func(tx pgx.Tx) {
+	writeInTx(t, ctx, database.Pool, func(tx pgx.Tx) {
 		updates = writeVersion(t, tx, measured, 3, third, func(b *store.WriteBatch) { QueueRecordExcerpts(b, measured, 3, third.excerpts) })
 	})
 	if updates != 1 {
@@ -587,7 +583,7 @@ func TestAVersionWritesOnlyTheMentionRowsWhoseExcerptChanges(t *testing.T) {
 		t.Fatalf("the large version holds %d blocks and cuts %d excerpts, want 2001 and %d", large.blocks, len(large.excerpts), mentions)
 	}
 	before = after
-	committed(t, database, "version 4, too large to cut", func(tx pgx.Tx) {
+	writeInTx(t, ctx, database.Pool, func(tx pgx.Tx) {
 		updates = writeVersion(t, tx, measured, 4, large, func(b *store.WriteBatch) { ClearExcerpts(b, measured) })
 	})
 	if updates != mentions {
@@ -598,7 +594,7 @@ func TestAVersionWritesOnlyTheMentionRowsWhoseExcerptChanges(t *testing.T) {
 		return stampedExcerpt{block: was.excerpt.block, text: was.excerpt.text}
 	})
 	before = after
-	committed(t, database, "the block-index pass at version 4", func(tx pgx.Tx) {
+	writeInTx(t, ctx, database.Pool, func(tx pgx.Tx) {
 		updates = writePhase(t, tx, "record version 4", func(b *store.WriteBatch) { QueueRecordExcerpts(b, measured, 4, large.excerpts) })
 	})
 	if updates != mentions {
@@ -609,7 +605,7 @@ func TestAVersionWritesOnlyTheMentionRowsWhoseExcerptChanges(t *testing.T) {
 		return stamped(4, large.excerpts[Target{Kind: "issue", ID: id}])
 	})
 	before = after
-	committed(t, database, "a replay of version 4", func(tx pgx.Tx) {
+	writeInTx(t, ctx, database.Pool, func(tx pgx.Tx) {
 		updates = writePhase(t, tx, "record version 4 again", func(b *store.WriteBatch) { QueueRecordExcerpts(b, measured, 4, large.excerpts) })
 	})
 	if updates != 0 {
@@ -633,7 +629,7 @@ func TestARowIsWrittenOnlyWhenItIsOwedOrItsExcerptChanges(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	ctx := context.Background()
-	committed(t, database, "create the project", func(tx pgx.Tx) { createReferenceProject(t, tx, "CORE") })
+	writeInTx(t, ctx, database.Pool, func(tx pgx.Tx) { createReferenceProject(t, tx, "CORE") })
 
 	const (
 		queued         = "QueueRecordExcerpts"
@@ -811,7 +807,7 @@ func TestARowIsWrittenOnlyWhenItIsOwedOrItsExcerptChanges(t *testing.T) {
 			before := documentRows(t, database.Pool, document)
 			var updates int64
 			var moved []Target
-			committed(t, database, c.writer, func(tx pgx.Tx) {
+			writeInTx(t, ctx, database.Pool, func(tx pgx.Tx) {
 				switch c.writer {
 				case queued:
 					updates = writePhase(t, tx, c.writer, func(b *store.WriteBatch) { QueueRecordExcerpts(b, document, c.version, excerpts) })
@@ -887,7 +883,7 @@ func TestExcerptsMovedNamesTheTargetsWhoseServedAnswerTheWriteMoves(t *testing.T
 	t.Parallel()
 	database := storetest.Open(t)
 	ctx := context.Background()
-	committed(t, database, "create the project", func(tx pgx.Tx) { createReferenceProject(t, tx, "CORE") })
+	writeInTx(t, ctx, database.Pool, func(tx pgx.Tx) { createReferenceProject(t, tx, "CORE") })
 	core1 := Target{Kind: "issue", ID: "CORE-1"}
 	cutOne := model.GraphExcerpt{BlockID: "b1", Text: "cut one"}
 	served := func(t *testing.T, document string) (model.GraphExcerpt, bool) {
@@ -962,7 +958,7 @@ func TestExcerptsMovedNamesTheTargetsWhoseServedAnswerTheWriteMoves(t *testing.T
 				servedBefore, wasServed := served(t, document)
 				before := documentRows(t, database.Pool, document)["CORE-1"]
 				var moved []Target
-				committed(t, database, "the version write", func(tx pgx.Tx) {
+				writeInTx(t, ctx, database.Pool, func(tx pgx.Tx) {
 					if !state.replay {
 						writeVersion2(t, tx, document)
 					}
@@ -1046,7 +1042,7 @@ func TestTheFreshnessIsOneRowPerDocument(t *testing.T) {
 	database := storetest.Open(t)
 	ctx := context.Background()
 	var checked, removed, kept, mains string
-	committed(t, database, "create the documents", func(tx pgx.Tx) {
+	writeInTx(t, ctx, database.Pool, func(tx pgx.Tx) {
 		createReferenceProject(t, tx, "CORE")
 		checked, _ = createReferenceArtifact(t, tx, "", "CORE", "checked")
 		removed, _ = createReferenceArtifact(t, tx, "", "CORE", "removed")
@@ -1056,12 +1052,12 @@ func TestTheFreshnessIsOneRowPerDocument(t *testing.T) {
 	first := cutOf(citingParts(3, nil, "A paragraph that cites nothing."), "")
 	second := cutOf(citingParts(3, map[int]string{2: "Paragraph 2, rewritten, cites dispatch://CORE-2."}, "A paragraph that cites nothing."), "")
 	for _, document := range []string{checked, removed, kept} {
-		committed(t, database, "version 1", func(tx pgx.Tx) {
+		writeInTx(t, ctx, database.Pool, func(tx pgx.Tx) {
 			writeVersion(t, tx, document, 1, first, func(b *store.WriteBatch) { QueueRecordExcerpts(b, document, 1, first.excerpts) })
 		})
 		requireFreshness(t, database.Pool, "version 1", document, 1)
 	}
-	committed(t, database, "main's version 1", func(tx pgx.Tx) {
+	writeInTx(t, ctx, database.Pool, func(tx pgx.Tx) {
 		writeVersion(t, tx, mains, 1, first, func(b *store.WriteBatch) { mainQueueRecordExcerpts(b, mains, 1, first.excerpts) })
 	})
 	requireFreshness(t, database.Pool, "main's version 1", mains, 0)
@@ -1098,7 +1094,7 @@ func TestTheFreshnessIsOneRowPerDocument(t *testing.T) {
 		}, 3},
 		{"the reconciliation's record of a read of version 3, which version 4 passed", record(3), 3},
 	} {
-		committed(t, database, step.name, step.write)
+		writeInTx(t, ctx, database.Pool, step.write)
 		requireFreshness(t, database.Pool, step.name, checked, step.want)
 	}
 	if _, err := MarkStaleExcerpts(ctx, database.Pool); err != nil {
@@ -1107,12 +1103,12 @@ func TestTheFreshnessIsOneRowPerDocument(t *testing.T) {
 	requireFreshness(t, database.Pool, "MarkStaleExcerpts", checked, 4)
 	requireFreshness(t, database.Pool, "MarkStaleExcerpts", mains, 1)
 	requireFreshness(t, database.Pool, "MarkStaleExcerpts", kept, 1)
-	committed(t, database, "the reconciliation's record of version 4", record(4))
+	writeInTx(t, ctx, database.Pool, record(4))
 	requireFreshness(t, database.Pool, "the reconciliation's record of version 4", checked, 4)
 
 	// A document gone without ForgetDocument - removed by a build that keeps no freshness - leaves
 	// its mentions and its freshness row behind, and the orphan sweep deletes both.
-	committed(t, database, "remove a document as the previous build does", func(tx pgx.Tx) {
+	writeInTx(t, ctx, database.Pool, func(tx pgx.Tx) {
 		for _, statement := range []string{
 			`delete from artifact_versions where artifact_id = $1`,
 			`delete from artifacts where id = $1`,
@@ -1130,7 +1126,7 @@ func TestTheFreshnessIsOneRowPerDocument(t *testing.T) {
 	requireFreshness(t, database.Pool, "the orphan sweep", checked, 4)
 	requireFreshness(t, database.Pool, "the orphan sweep", kept, 1)
 
-	committed(t, database, "remove a document", func(tx pgx.Tx) {
+	writeInTx(t, ctx, database.Pool, func(tx pgx.Tx) {
 		if err := ForgetDocument(ctx, tx, checked); err != nil {
 			t.Fatalf("forget %s: %v", checked, err)
 		}

@@ -35,10 +35,16 @@ type seedRun struct {
 	// shares and which a table-row anchor names (renderVersion).
 	tableRow string
 
-	// excerptFreshness is whether the schema carries reference_excerpt_freshness, read once before
-	// the run writes anything (excerptFreshnessTable): it chooses how a document's excerpts are
-	// recorded (writeDocument) and by which rule its stale mentions are counted (checkNoOwedWork).
-	excerptFreshness bool
+	// searchItems and excerptFreshness are whether the schema carries search_items_queue
+	// (20261201082432) and reference_excerpt_freshness (20261204150510), read once from the
+	// catalogue before the run writes anything (schemaCarriesTable): the measurement protocol
+	// seeds with --no-migrate a database another commit migrated, which can predate either. A
+	// schema with no search_items_queue has neither the queue nor the search table it feeds, so
+	// nothing is owed there (settleOwedWork, checkNoOwedWork). One with no
+	// reference_excerpt_freshness records each document's excerpts with that release's statement
+	// (writeDocument, recordExcerptsBeforeFreshness) and counts its stale mentions by that
+	// release's rule (checkNoOwedWork, staleExcerptCountsBeforeFreshness).
+	searchItems, excerptFreshness bool
 
 	// subjects are the named rows the measurements take: filled as the run writes them.
 	subject subjects
@@ -76,11 +82,13 @@ func (r *seedRun) do(ctx context.Context) error {
 	r.bands = map[string]int{}
 	r.random = rand.New(rand.NewPCG(randomSeed+1, randomSeed^0x5851f42d4c957f2d))
 
-	freshness, err := r.schemaCarriesExcerptFreshness(ctx)
-	if err != nil {
+	var err error
+	if r.searchItems, err = schemaCarriesTable(ctx, r.database, "search_items_queue"); err != nil {
 		return err
 	}
-	r.excerptFreshness = freshness
+	if r.excerptFreshness, err = schemaCarriesTable(ctx, r.database, "reference_excerpt_freshness"); err != nil {
+		return err
+	}
 
 	planned := time.Now()
 	r.plan = newPlan(r.sizes)
