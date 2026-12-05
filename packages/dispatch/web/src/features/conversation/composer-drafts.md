@@ -73,6 +73,7 @@ For a stopped send, the offer also says that Dispatch may have delivered the sen
 Only Use my draft puts the offer in the field, with the options and settings of an ask.
 For a stopped send, Use my draft carries the send into the compose as a move of the person carries one, so Retry and Discard draft stay with it until the person sends or discards it.
 Use my draft changes neither the kind of the compose nor its mark, and a stopped send that it carries takes the words and the kind of the compose.
+On a closed issue's document, where neither the stopped send nor the compose has a mark, the stopped send keeps its own words, kind and send key.
 Discard my draft drops the offer, and so does the Discard of the compose.
 
 A compose of a kind that its closed issue refuses offers no Use my draft.
@@ -123,7 +124,7 @@ The card sends nothing of the kept reply until the person presses a control.
 ## An edit
 
 The editor of a comment keeps what the person wrote in the same way when its host takes it off the page.
-The moves of the host that do this are Collapse thread, another thread opened in the margin, and the Back of a phone thread view.
+It does so on any such move, for example Collapse thread, another thread opened in the margin, the Back of a phone thread view, a filter or a resolution that takes the thread or the comment out of its list, the loading or error line in place of the list, leaving the issue or the document, and the margin's Pinned tab.
 The editor keeps the edit with the body of the comment that the person wrote the edit over.
 The editor drawn for that comment next puts the edit back in its field only while the comment still holds that body, or reads as the edit would save it.
 Over a body that another writer changed, the field shows the newer body, read only, and the edit waits beside it with words that say that the comment changed since the edit was written.
