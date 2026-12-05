@@ -3763,6 +3763,7 @@ It then starts one sampler per service, with a round trip on each path every 200
 The job uploads the measurements in `pg/roundtrips-<service>.tsv` in its go-test-events artifact.
 `pg/services.tsv` maps invocations that use another server to its service name; the other invocations use `postgres`.
 The `race-impossible` job is the only one with a second Postgres, `pg-stat-statements`.
+The reader, `.github/scripts/go_cpu_record.py roundtrips`, matches each CPU row to an invocation by the events file of its package whose time window holds the row's start, and where two windows of one package overlap, as the two `internal/dispatch/api` commands of envoy-go-race-impossible's pooled step do, by the file whose events ran the tests the row's `-test.run` names; a row still ambiguous or unmatched makes the reader exit 1.
 `pg/mode.txt` records the mode because the run API does not return dispatch inputs.
 
 The `round-trips` choice defaults to `default`, the mode used on pull requests, merge groups and the daily run.
@@ -3832,11 +3833,9 @@ too, with `continue-on-error: true`, so it fails neither the job nor its ci-ok r
 `timeout-minutes: 2`. The start's `timeout-minutes: 1` bounds its probe, which hashes 256 MiB once
 and once on each CPU, and its `continue-on-error: true` keeps a start that runs past that minute
 from failing the job or its tests, since no test result may depend on the record. Each job's
-`timeout-minutes` and `JOB_TIMEOUT_MINUTES` grew by those 3: the
-legs and envoy-go-skips from 35 to 38, envoy-go-natslive from 50 to 53 and envoy-go-alone
-from 175 to 178. envoy-go-checks, which runs no go test, runs the same two steps, its
-report printing the usage line alone (`rows: "false"`, with no Postgres and no upload), and its
-limit went from 30 to 33.
+`timeout-minutes` and `JOB_TIMEOUT_MINUTES` include those 3. envoy-go-checks, which runs no go
+test, runs the same two steps, its report printing the usage line alone (`rows: "false"`, with no
+Postgres and no upload).
 
 With `-exec` go caches no test result, so a go test that `-count=1` did not already keep from the
 cache runs its binary every time: the `go test -list .` that `database-skips.sh` runs under a

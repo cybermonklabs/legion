@@ -1766,6 +1766,14 @@ k_change() {
   mv "$path.new" "$path"
 }
 
+# k_runs <events> <CPU row>: after the events' first event, at its time, a top-level run event for
+# each test the row's -test.run=^(A|B|...)$ names.
+k_runs() {
+  k_change "$1" -s --slurpfile row "$2" '
+    ($row[0].args[] | select(startswith("-test.run=^(")) | ltrimstr("-test.run=^(") | rtrimstr(")$") | split("|"))
+      as $names | .[0], (.[0] | .Action="run" | .Test=$names[]), .[1:][]'
+}
+
 k_job_line() {
   local dir=$1 id=$2 prefix
   prefix=$(cut -d ' ' -f 1 "$dir/logs/$id.txt")
@@ -1863,14 +1871,30 @@ k_change "$outside/artifacts/go-test-events-$race_id/cpu/$api_cpu.json" '.start=
 read_captured "$outside" cpu --by-invocation --run 92101
 check "a CPU row outside both invocation windows exits 1 and is named" \
   "$(is "$status:$(contains "$err" "CPU row $api_cpu: no invocation window holds start")" '1:true')"
+# The pooled step runs the two API commands at once: here both windows run from the default
+# file's first event to the pg-stat file's last, so each holds both rows' starts, and each file's
+# top-level run events name the tests of its own command's -test.run.
 overlapping="$k/race-overlapping-api-windows"
 cp -R "$race_b" "$overlapping"
 art="$overlapping/artifacts/go-test-events-$race_id"
+stat_end=$(jq -r -s '.[-1].Time' "$art/$stat_inv.jsonl")
 jq -c -s '.[0]' "$art/$default_inv.jsonl" > "$art/overlap"
 cat "$art/$stat_inv.jsonl" >> "$art/overlap"
 mv "$art/overlap" "$art/$stat_inv.jsonl"
+k_change "$art/$default_inv.jsonl" --arg end "$stat_end" 'if .Action=="pass" then .Time=$end else . end'
+k_runs "$art/$default_inv.jsonl" "$art/cpu/$api_cpu.json"
+k_runs "$art/$stat_inv.jsonl" "$art/cpu/$stat_cpu.json"
 read_captured "$overlapping" cpu --by-invocation --run 92101
-check "a CPU row held by both invocation windows exits 1 and is named" \
+check "CPU rows held by both API windows go to the file whose events ran the tests their -test.run names" \
+  "$(is "$status:$(pick "invocations: $race" "row_id=$api_cpu" key):$(pick "invocations: $race" "row_id=$stat_cpu" key)" \
+    "0:$default_key:$pg_stat")"
+same_tests="$k/race-overlapping-api-windows-same-tests"
+cp -R "$overlapping" "$same_tests"
+art="$same_tests/artifacts/go-test-events-$race_id"
+k_change "$art/$stat_inv.jsonl" 'select(.Action!="run")'
+k_runs "$art/$stat_inv.jsonl" "$art/cpu/$api_cpu.json"
+read_captured "$same_tests" cpu --by-invocation --run 92101
+check "a CPU row held by two API windows whose events ran the same tests exits 1 and is named" \
   "$(is "$status:$(contains "$err" "CPU row $api_cpu: multiple invocation windows")" '1:true')"
 
 echo "case K3: skip counter control keys, overlapping steps, and nested control events"
