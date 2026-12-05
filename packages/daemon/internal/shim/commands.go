@@ -120,12 +120,13 @@ func (s *shim) drainCommands() {
 // which that budget ends, and runAt, which runs one command in the directory it is given with the
 // request's environment, with stdin fed to it, ended at bound after the budget began, and answers
 // its trimmed standard output (workspace.RunCommand); its timeout names that bound. The directory
-// is the workspace's, or, for an adoption, the working copy of a task beside the issue's
-// (adoptionDir, in). run runs a command within the whole budget; the adoption's `jj workspace
-// update-stale` runs within less, which leaves the reads after it a reserve of the budget
-// (updateReserve). ctx bounds the work beside those commands too (workspace.ProvisionLockedTask
-// of a task's working copy, but for its checkout), and the waits for the working copies' locks end
-// with it (workspace_lock.go).
+// is the workspace's, or, for an adoption in the working copy of a task beside the issue's
+// (adoptionDir) and for the workspace read's snapshot of each task's working copy
+// (readWorkspaceWork), that working copy (in). run runs a command within the whole budget; the
+// adoption's `jj workspace update-stale` runs within less, which leaves the reads after it a
+// reserve of the budget (updateReserve). ctx bounds the work beside those commands too
+// (workspace.ProvisionLockedTask of a task's working copy, but for its checkout), and the waits
+// for the working copies' locks end with it (workspace_lock.go).
 type openedWorkspace struct {
 	dir    string
 	jj     string
@@ -134,8 +135,9 @@ type openedWorkspace struct {
 	runAt  func(at string, bound time.Duration, stdin []byte, args ...string) (string, error)
 }
 
-// in is opened with its commands run in the working copy at dir, for an adoption in the working
-// copy of a task beside the issue's (adoptionDir).
+// in is opened with its commands run in the working copy at dir: for an adoption in the working
+// copy of a task beside the issue's (adoptionDir), and for the workspace read's snapshot of each
+// task's working copy (readWorkspaceWork).
 func (o openedWorkspace) in(dir string) openedWorkspace {
 	o.dir = dir
 	return o

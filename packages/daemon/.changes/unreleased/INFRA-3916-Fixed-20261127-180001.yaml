@@ -24,7 +24,7 @@ body: |-
     In the issue's own working copy, the adoption, the shim's workspace read and its start at the
     branch each hold the new workspace lock (`.jj/legion-workspace.lock`) for their whole run. An
     adoption in the working copy of a task's own branch holds that working copy's lock
-    (`<task's working copy>.lock`, which its provision takes too) instead, from before its
+    (`<task's working copy>.lock`, under which its provision runs) instead, from before its
     provision runs to its last command, and the provision runs no `jj workspace update-stale` on
     a working copy that is there, except before the checkout of one whose checkout never
     finished, which holds no file; the workspace read only tries that lock and is refused while

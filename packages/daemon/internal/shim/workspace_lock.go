@@ -187,7 +187,7 @@ func (s *shim) lockTaskCopy(opened openedWorkspace, dir string) (func(), error) 
 	})
 	switch {
 	case errors.Is(err, context.DeadlineExceeded):
-		return nil, fmt.Errorf("worker-shim: the lock of the working copy %s was still held when the adoption had waited %s for it, the end of its budget of %s: another adoption in it, provision of it or workspace read's snapshot of it held it all that time; the adoption ran no jj or git command (%w)",
+		return nil, fmt.Errorf("worker-shim: the lock of the working copy %s was still held when the adoption had waited %s for it, the end of its budget of %s: another adoption in it, through its provision or its own commands, or a workspace read's snapshot of it held it all that time; the adoption ran no jj or git command (%w)",
 			dir, time.Since(began).Round(time.Millisecond), opened.budget, err)
 	case errors.Is(err, context.Canceled):
 		return nil, fmt.Errorf("worker-shim: the shim ended while the adoption waited for the lock of the working copy %s (%w)", dir, err)

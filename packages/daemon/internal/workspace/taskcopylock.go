@@ -65,7 +65,7 @@ func LockTaskCopy(ctx context.Context, dir string, log func(string)) (func(), er
 	}
 	took, err := tryFlock(file)
 	if err == nil && !took {
-		log(fmt.Sprintf("Another holder keeps the lock of the working copy %s: a provision of it, through its checkout or while it brings the working copy up to date, an adoption in it, or a workspace read's snapshot of it; this caller waits for the lock of its working copy, a flock of %s", dir, file.Name()))
+		log(fmt.Sprintf("Another holder keeps the lock of the working copy %s: an adoption in it, through its provision or its own commands, or a workspace read's snapshot of it; this caller waits for the lock of its working copy, a flock of %s", dir, file.Name()))
 		tick := time.NewTicker(taskCopyLockPoll)
 		defer tick.Stop()
 		for err == nil && !took {

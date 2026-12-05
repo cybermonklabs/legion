@@ -455,7 +455,7 @@ func TestTheWorkspaceLockKeepsTheAdoptionAndTheWorkspaceReadApart(t *testing.T) 
 		// The start's first jj command snapshots the working copy, so a start that ran it while
 		// an adoption held the lock would be the overlap the lock is for; it runs no jj at all. The
 		// workspace is in the directory workspace.Location gives WIDGETS-42, from whose name the shim
-		// reads that legion/WIDGETS-42 is its issue's own branch (adoptsBranch), so the start
+		// reads that legion/WIDGETS-42 is its issue's own branch (startsAtBranch), so the start
 		// reaches the lock.
 		located, err := workspace.Location(t.TempDir(), ghrepo.MustParse("acme/widgets"), "WIDGETS-42")
 		if err != nil {
