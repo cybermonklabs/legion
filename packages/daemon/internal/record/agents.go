@@ -36,19 +36,28 @@ import (
 //     that name, or a key holds it. A row with no name, such as one a daemon of the release before
 //     wrote beside this release's on one database, gives none, and pass 4 names the step.
 //  4. Each agent still with no name, in the order of its first step, takes the role of that first
-//     step (RoleName), where no agent of steps has that name and no other key holds it.
+//     step (RoleName), where no agent of steps has that name and no other key holds it. Where an
+//     agent with no key took that name, an agent with no key takes instead the role's first free
+//     numbered name (claim.NumberedAgentName: `<role>-2`, `<role>-3`, …), the name of the second
+//     agent of a role, such as the implementer of each of three tasks: free where no agent of steps
+//     has it, no key holds it and no step of steps is on a role of that name. NumberedAgentName
+//     cuts a long role so that the name stays of the role grammar and within its 32 bytes, as
+//     claim.AgentToken takes it, and two roles it cuts to one name give that name to one agent,
+//     since a name an agent took is not free.
 //
-// An agent left with no name would share its name with another agent, or take a key's: this
-// release runs one agent of each role for an issue, so the caller refuses, before it writes
-// anything, an owner's version in which such an agent has a step in a task the version writes anew
+// An agent left with no name would take a name a key holds, or, for an agent of a key, a name
+// another agent of the version holds: this release gives a numbered name only to an agent with no
+// key beside another such agent of its role, so the caller refuses, before it writes anything, an
+// owner's version in which such an agent has a step in a task the version writes anew
 // (UnnamedAgents, workflow's versionRefusal); a task the version keeps keeps its stored steps and
 // their names, one stored with no name among them. The project's default steps cannot be refused,
 // so their write stores such an agent with no name (workflow's defaultRows), as a row a daemon of
 // the release before wrote is stored, and pass 3 gives no step the empty name of such a row.
 //
 // On an issue whose plans name no key but the owner's, every step with no key is named for its
-// role: pass 3 finds the name its place had, which pass 4 gave it for its role, and pass 4 names
-// the rest, a step whose place's latest row holds no name among them.
+// role, by the role's own name or a numbered name of it: pass 3 finds the name its place had, which
+// pass 4 gave it for its role, and pass 4 names the rest, a step whose place's latest row holds no
+// name among them.
 //
 // The steps of one key are one agent (PlanStep.PlanAgent), so they share one name in every task.
 func NameAgents(earlier, steps []PlanStep, held []KeyName) []PlanStep {
@@ -56,16 +65,33 @@ func NameAgents(earlier, steps []PlanStep, held []KeyName) []PlanStep {
 	keyNames, holders := keyNamesHeld(earlier, held)
 	names := map[plan.Agent]claim.Agent{}
 	taken := map[claim.Agent]bool{}
+	// noKey is each name given to an agent with no key.
+	noKey := map[claim.Agent]bool{}
 	give := func(agent plan.Agent, name claim.Agent) {
 		names[agent] = name
 		if name != "" {
 			taken[name] = true
+			noKey[name] = agent.Key == ""
 		}
 	}
 	// heldByAnother is whether a key other than key holds name.
 	heldByAnother := func(name claim.Agent, key string) bool {
 		holder, held := holders[name]
 		return held && holder != key
+	}
+	// roles is the name of each role a step is on (RoleName), which no numbered name takes.
+	roles := map[claim.Agent]bool{}
+	for _, step := range named {
+		roles[RoleName(step.Role)] = true
+	}
+	// numbered is the first numbered name of role (claim.NumberedAgentName, from
+	// claim.FirstAgentNumber) that no agent took, no key holds and no step's role is.
+	numbered := func(role string) claim.Agent {
+		for n := claim.FirstAgentNumber; ; n++ {
+			if name := claim.NumberedAgentName(claim.Role(role), n); !taken[name] && !heldByAnother(name, "") && !roles[name] {
+				return name
+			}
+		}
 	}
 	for _, step := range named {
 		agent := step.PlanAgent()
@@ -100,11 +126,14 @@ func NameAgents(earlier, steps []PlanStep, held []KeyName) []PlanStep {
 			continue
 		}
 		name := RoleName(step.Role)
-		if taken[name] || heldByAnother(name, agent.Key) {
+		switch {
+		case !taken[name] && !heldByAnother(name, agent.Key):
+			give(agent, name)
+		case agent.Key == "" && noKey[name]:
+			give(agent, numbered(step.Role))
+		default:
 			give(agent, "")
-			continue
 		}
-		give(agent, name)
 	}
 	for i := range named {
 		named[i].Agent = names[named[i].PlanAgent()]
@@ -113,10 +142,11 @@ func NameAgents(earlier, steps []PlanStep, held []KeyName) []PlanStep {
 }
 
 // RoleName is the name an agent takes from the role of its first step (NameAgents' pass 4): the
-// role itself. A step's role is a role of the deployment's or one of Legion's (plan.Supported
-// refuses a plan's own role block), and config reads a role of the deployment's with
-// roleWordShape (config/roles.go), which takes a name of the role grammar (claim.IsRoleName), at
-// most 32 characters, the grammar of an agent's name, so a role needs no cut to be a name.
+// role itself, where a later agent with no key of that role takes a numbered name of it
+// (claim.NumberedAgentName). A step's role is a role of the deployment's or one of Legion's
+// (plan.Supported refuses a plan's own role block), and config reads a role of the deployment's
+// with roleWordShape (config/roles.go), which takes a name of the role grammar (claim.IsRoleName),
+// at most 32 characters, the grammar of an agent's name, so a role needs no cut to be a name.
 func RoleName(role string) claim.Agent { return claim.Agent(role) }
 
 // UnnamedAgent is an agent of a version that NameAgents gave no name: the agent's first step, the
@@ -132,11 +162,12 @@ type UnnamedAgent struct {
 // that has no name, with the name it would have taken — a key's newest earlier name, and
 // otherwise its role's (RoleName) — and the key that holds that name: the key of the agent of
 // named that holds it, and otherwise the key whose earlier row, or the lasting record, holds it
-// (keyNamesHeld). This release runs one agent of each role for an issue, and a name a key held is
-// that key's alone, so a version with such an agent that has a step in a task it writes anew is
-// refused before any write (workflow's versionRefusal, which takes a task the version keeps with
-// its stored names). held is required, as it is of NameAgents: a caller with no history passes
-// none of its own, and one that forgets it would read the names from the rows alone.
+// (keyNamesHeld). A name a key held is that key's alone, and this release gives a numbered name
+// only to an agent with no key beside another such agent of its role (NameAgents' pass 4), so a
+// version with such an agent that has a step in a task it writes anew is refused before any write
+// (workflow's versionRefusal, which takes a task the version keeps with its stored names). held is
+// required, as it is of NameAgents: a caller with no history passes none of its own, and one that
+// forgets it would read the names from the rows alone.
 func UnnamedAgents(earlier, named []PlanStep, held []KeyName) []UnnamedAgent {
 	keyNames, holders := keyNamesHeld(earlier, held)
 	var unnamed []UnnamedAgent
