@@ -292,6 +292,12 @@ export default defineConfig({
       "@legion/contracts/elapsed-text": fileURLToPath(
         new URL("../../contracts/src/elapsed-text.ts", import.meta.url)
       ),
+      "@legion/contracts/github-addresses": fileURLToPath(
+        new URL("../../contracts/src/github-addresses.ts", import.meta.url)
+      ),
+      "@legion/contracts/github-repository-names": fileURLToPath(
+        new URL("../../contracts/src/github-repository-names.ts", import.meta.url)
+      ),
       "@legion/contracts/ids": fileURLToPath(
         new URL("../../contracts/src/ids.ts", import.meta.url)
       ),
