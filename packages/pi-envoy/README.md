@@ -442,8 +442,10 @@ The plugin reads both settings once at startup.
 A change takes effect after Oh My Pi restarts.
 An unset, empty or `on` environment value and a missing file or section leave the check on.
 The environment value is trimmed.
-An unknown value leaves it on with a startup warning naming the variable, value and accepted values.
-An invalid file setting leaves it on with a startup warning naming the file and `askNudge.enabled`.
+An unknown value produces a startup warning naming the variable, value and accepted values.
+An invalid file setting produces a startup warning naming the file and `askNudge.enabled`.
+Each warning says the check stays on only when neither form disables it.
+Otherwise, it says which form turns the check off.
 A checkout's `askNudge` section is ignored with a startup notice naming the section and file.
 
 ## Development install

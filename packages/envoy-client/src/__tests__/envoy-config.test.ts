@@ -650,6 +650,7 @@ describe("readEnvoyConfig", () => {
         dispatch: { enabled: false },
         envoyError: null,
         askgateError: null,
+        askNudgeError: null,
       },
       missing: null,
       warnings: [],
@@ -2010,18 +2011,18 @@ describe("the ask self-check switch", () => {
       writeFile(file, { askNudge: section });
       expect(await askNudgeSetting(file)).toEqual({
         enabled: true,
-        error: `${file}: askNudge.enabled must be true or false; the run-end self-check stays on`,
+        error: `${file}: askNudge.enabled must be true or false`,
       });
     }
     writeFile(file, { askNudge: { on: false } });
     expect(await askNudgeSetting(file)).toEqual({
       enabled: true,
-      error: `${file}: unrecognized askNudge key(s): askNudge.on; the one askNudge key is askNudge.enabled, true or false; the run-end self-check stays on`,
+      error: `${file}: unrecognized askNudge key(s): askNudge.on; the one askNudge key is askNudge.enabled, true or false`,
     });
     writeFile(file, { askNudge: { enabled: false, on: false } });
     expect(await askNudgeSetting(file)).toEqual({
       enabled: true,
-      error: `${file}: unrecognized askNudge key(s): askNudge.on; the one askNudge key is askNudge.enabled, true or false; the run-end self-check stays on`,
+      error: `${file}: unrecognized askNudge key(s): askNudge.on; the one askNudge key is askNudge.enabled, true or false`,
     });
   });
 
@@ -2029,15 +2030,13 @@ describe("the ask self-check switch", () => {
     const file = writeFile(path.join(tempDir(), "envoy.json"), "{");
     expect(await askNudgeSetting(file)).toEqual({
       enabled: true,
-      error: `${file}: invalid JSON at line 1, column 2; askNudge.enabled is not read; the run-end self-check stays on`,
+      error: `${file}: invalid JSON at line 1, column 2; askNudge.enabled is not read`,
     });
     const dir = tempDir();
     const unreadable = await askNudgeSetting(dir);
     expect(unreadable.enabled).toBe(true);
     expect(unreadable.error).toStartWith(`${dir}: could not be read (`);
-    expect(unreadable.error).toEndWith(
-      "askNudge.enabled is not read; the run-end self-check stays on"
-    );
+    expect(unreadable.error).toEndWith("askNudge.enabled is not read");
   });
 
   test("reads its switch independently of other sections", async () => {
@@ -2085,7 +2084,11 @@ describe("the ask self-check switch", () => {
       const config = await readEnvoyConfig(file, env, { cwd });
       expect(config.kind).toBe("read");
       if (config.kind !== "read") throw new Error("the checkout's switch failed the settings read");
-      expect(config.warnings).toEqual([`askNudge in ${checkout} is not read; set it in ${file}`]);
+      expect(config.checkout).toMatchObject({
+        kind: "valid",
+        askNudgeError: `askNudge in ${checkout} is not read; set it in ${file}`,
+      });
+      expect(config.warnings).toEqual([]);
       expect(await askNudgeSetting(file)).toEqual({ enabled: true, error: null });
       expect((await dispatchSettings(env, config)).enabled).toBe(true);
     }

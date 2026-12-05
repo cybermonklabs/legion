@@ -1442,7 +1442,7 @@ describe("envoy OMP extension", () => {
   });
 
   describe("the ask self-check switch", () => {
-    // Each row imports a fresh plugin instance: both settings are read when the plugin starts.
+    // Each row needs a fresh plugin instance because static imports would share startup settings.
     for (const [name, environment, enabled] of [
       ["environment off", "off", undefined],
       ["trimmed environment off", " \toff\n", undefined],
@@ -1534,26 +1534,45 @@ describe("envoy OMP extension", () => {
     }
 
     for (const environment of ["false", "OFF", " \tunknown\n"]) {
-      test(`an unknown environment value ${JSON.stringify(environment)} warns once and stays enabled`, async () => {
-        process.env.ENVOY_ASK_NUDGE = environment;
-        const { default: envoyExtension }: EnvoyModule = await import(
-          `./envoy.ts?ask-nudge-unknown-${environment.trim()}`
-        );
-        const session = await bootAskNudge(envoyExtension, "ses_switch_unknown", () => ({}));
-        const warning = `envoy: ENVOY_ASK_NUDGE=${JSON.stringify(environment.trim())} is not read; accepted values are off, on, or empty; the run-end self-check stays on`;
-        expect(
-          session.notifications.filter((notice) => notice.includes("ENVOY_ASK_NUDGE"))
-        ).toEqual([warning]);
-        await session.userTurn();
-        await session.stop();
-        await session.userTurn();
-        await session.stop();
-        expect(session.queries).toHaveLength(4);
-        expect(session.asked).toHaveLength(2);
-        expect(
-          session.notifications.filter((notice) => notice.includes("ENVOY_ASK_NUDGE"))
-        ).toEqual([warning]);
-      });
+      for (const enabled of [undefined, false] as const) {
+        test(`an unknown environment value ${JSON.stringify(environment)} warns once with the check ${enabled === false ? "disabled by the file" : "enabled"}`, async () => {
+          process.env.ENVOY_ASK_NUDGE = environment;
+          if (enabled === false) {
+            writeFileSync(
+              join(configDirectory, "envoy.json"),
+              JSON.stringify({ ...ASKGATE_OFF, askNudge: { enabled } })
+            );
+          }
+          const { default: envoyExtension }: EnvoyModule = await import(
+            `./envoy.ts?ask-nudge-unknown-${environment.trim()}-${enabled ?? "default"}`
+          );
+          const session = await bootAskNudge(envoyExtension, "ses_switch_unknown", () => ({}));
+          const state =
+            enabled === false
+              ? "askNudge.enabled=false turns the run-end self-check off"
+              : "the run-end self-check stays on";
+          const warning = `envoy: ENVOY_ASK_NUDGE=${JSON.stringify(environment.trim())} is not read; accepted values are off, on, or empty; ${state}`;
+          expect(
+            session.notifications.filter((notice) => notice.includes("ENVOY_ASK_NUDGE"))
+          ).toEqual([warning]);
+          await session.userTurn();
+          await session.stop();
+          await session.userTurn();
+          await session.stop();
+          if (enabled === false) {
+            expect(session.queries).toEqual([]);
+            expect(session.asked).toEqual([]);
+            expect(session.fixture.deliveries).toEqual([]);
+            expect(session.notifications.join("\n")).not.toContain("self-check stays on");
+          } else {
+            expect(session.queries).toHaveLength(4);
+            expect(session.asked).toHaveLength(2);
+          }
+          expect(
+            session.notifications.filter((notice) => notice.includes("ENVOY_ASK_NUDGE"))
+          ).toEqual([warning]);
+        });
+      }
     }
 
     for (const environment of ["on", "off"] as const) {
@@ -1582,22 +1601,29 @@ describe("envoy OMP extension", () => {
           `./envoy.ts?ask-nudge-switch-invalid-${environment ?? "unset"}`
         );
         const session = await bootAskNudge(envoyExtension, "ses_switch_invalid", () => ({}));
+        const state =
+          environment === "off"
+            ? "ENVOY_ASK_NUDGE=off turns the run-end self-check off"
+            : "the run-end self-check stays on";
+        const warning = `envoy: ${file}: askNudge.enabled must be true or false; ${state}`;
         expect(
           session.notifications.filter((notice) => notice.includes("askNudge.enabled"))
-        ).toEqual([
-          `envoy: ${file}: askNudge.enabled must be true or false; the run-end self-check stays on`,
-        ]);
+        ).toEqual([warning]);
         await session.userTurn();
         await session.stop();
         if (environment === "off") {
           expect(session.queries).toEqual([]);
           expect(session.asked).toEqual([]);
           expect(session.fixture.deliveries).toEqual([]);
+          expect(session.notifications.join("\n")).not.toContain("self-check stays on");
         } else {
           expect(session.queries).toHaveLength(2);
           expect(session.asked).toHaveLength(1);
           expect(session.fixture.deliveries).toMatchObject([{ customType: ASK_REMINDER_TYPE }]);
         }
+        expect(
+          session.notifications.filter((notice) => notice.includes("askNudge.enabled"))
+        ).toEqual([warning]);
       });
     }
 
@@ -1630,30 +1656,48 @@ describe("envoy OMP extension", () => {
     }
 
     for (const unreadable of [false, true]) {
-      test(`a session file that ${unreadable ? "cannot be read" : "is not JSON"} warns and stays enabled`, async () => {
-        const file = join(configDirectory, unreadable ? "unreadable.json" : "envoy.json");
-        process.env.ENVOY_CONFIG_FILE = file;
-        if (unreadable) mkdirSync(file);
-        else writeFileSync(file, "{");
-        const { default: envoyExtension }: EnvoyModule = await import(
-          `./envoy.ts?ask-nudge-invalid-file-${unreadable}`
-        );
-        const session = await bootAskNudge(envoyExtension, "ses_switch_invalid_file", () => ({}));
-        const warnings = session.notifications.filter((notice) =>
-          notice.includes("askNudge.enabled")
-        );
-        expect(warnings).toHaveLength(1);
-        expect(warnings[0]).toContain(file);
-        expect(warnings[0]).toContain(unreadable ? "could not be read" : "invalid JSON");
-        // A broken whole file also disables Dispatch. Repair its live configuration so the
-        // check can read asks, without re-reading the switch captured at plugin startup.
-        if (unreadable) rmSync(file, { recursive: true });
-        writeFileSync(file, JSON.stringify({ ...ASKGATE_OFF, askNudge: { enabled: false } }));
-        await session.userTurn();
-        await session.stop();
-        expect(session.queries).toHaveLength(2);
-        expect(session.asked).toHaveLength(1);
-      });
+      for (const environment of [undefined, "off"] as const) {
+        test(`a session file that ${unreadable ? "cannot be read" : "is not JSON"} warns with environment ${environment ?? "unset"}`, async () => {
+          if (environment !== undefined) process.env.ENVOY_ASK_NUDGE = environment;
+          const file = join(configDirectory, unreadable ? "unreadable.json" : "envoy.json");
+          process.env.ENVOY_CONFIG_FILE = file;
+          if (unreadable) mkdirSync(file);
+          else writeFileSync(file, "{");
+          const { default: envoyExtension }: EnvoyModule = await import(
+            `./envoy.ts?ask-nudge-invalid-file-${unreadable}-${environment ?? "unset"}`
+          );
+          const session = await bootAskNudge(envoyExtension, "ses_switch_invalid_file", () => ({}));
+          const warnings = session.notifications.filter((notice) =>
+            notice.includes("askNudge.enabled")
+          );
+          expect(warnings).toHaveLength(1);
+          expect(warnings[0]).toContain(file);
+          expect(warnings[0]).toContain(unreadable ? "could not be read" : "invalid JSON");
+          expect(warnings[0]).toEndWith(
+            environment === "off"
+              ? "ENVOY_ASK_NUDGE=off turns the run-end self-check off"
+              : "the run-end self-check stays on"
+          );
+          // A broken whole file also disables Dispatch. Repair its live configuration so the
+          // check can read asks, without re-reading the switch captured at plugin startup.
+          if (unreadable) rmSync(file, { recursive: true });
+          writeFileSync(file, JSON.stringify({ ...ASKGATE_OFF, askNudge: { enabled: false } }));
+          await session.userTurn();
+          await session.stop();
+          if (environment === "off") {
+            expect(session.queries).toEqual([]);
+            expect(session.asked).toEqual([]);
+            expect(session.fixture.deliveries).toEqual([]);
+            expect(session.notifications.join("\n")).not.toContain("self-check stays on");
+          } else {
+            expect(session.queries).toHaveLength(2);
+            expect(session.asked).toHaveLength(1);
+          }
+          expect(
+            session.notifications.filter((notice) => notice.includes("askNudge.enabled"))
+          ).toEqual(warnings);
+        });
+      }
     }
 
     for (const [name, section] of [

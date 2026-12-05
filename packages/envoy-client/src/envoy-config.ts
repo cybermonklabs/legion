@@ -193,14 +193,11 @@ const CheckoutFileSchema = z.looseObject({
 });
 
 // Session switches are read apart from the other sections, so an invalid switch never fails
-// the Dispatch or Envoy read. Both switches accept the same one optional boolean.
+// the Dispatch or Envoy read.
 const SessionSwitchSectionSchema = z.strictObject({ enabled: z.boolean().optional() });
 
-/** AskGate on or off for a session, and why a section that could not be read leaves it on. */
-export type AskgateSetting = { readonly enabled: boolean; readonly error: string | null };
-
-/** The run-end self-check's session switch, with a diagnostic when an invalid setting stays on. */
-export type AskNudgeSetting = { readonly enabled: boolean; readonly error: string | null };
+/** A session switch, and a diagnostic when its setting cannot be read. */
+export type SessionSwitchSetting = { readonly enabled: boolean; readonly error: string | null };
 
 type EnvoyFile = z.infer<typeof EnvoyFileSchema>;
 
@@ -222,6 +219,8 @@ export type CheckoutEnvoyConfig =
       readonly envoyError: string | null;
       /** Set when the file holds an `askgate` section, which only the session's file sets. */
       readonly askgateError: string | null;
+      /** Set when the file holds an `askNudge` section, which only the session's file sets. */
+      readonly askNudgeError: string | null;
     }
   | { readonly kind: "invalid"; readonly path: string; readonly error: string };
 
@@ -251,8 +250,7 @@ export type EnvoyConfig =
       readonly checkout: CheckoutEnvoyConfig | null;
       /** Set when the chosen file does not exist. */
       readonly missing: MissingConfig | null;
-      /** Files or sections found and not read: checkout-only session switches and a checkout's
-       * `.opencode/envoy.json` while the checkout has no `.envoy/envoy.json`. */
+      /** A checkout's `.opencode/envoy.json` while it has no `.envoy/envoy.json`. */
       readonly warnings: readonly string[];
     };
 
@@ -709,6 +707,9 @@ export async function readEnvoyConfig(
       askgateError: Object.hasOwn(checkoutFile.settings, "askgate")
         ? `askgate in ${checkoutPath} is not read; set it in ${filePath}`
         : null,
+      askNudgeError: Object.hasOwn(checkoutFile.settings, "askNudge")
+        ? `askNudge in ${checkoutPath} is not read; set it in ${filePath}`
+        : null,
     };
   }
   // Whether the checkout's own file is there: what its read found, or, for one that could not be
@@ -729,9 +730,6 @@ export async function readEnvoyConfig(
           ),
         ]
       : [];
-  if (checkoutFile.kind === "valid" && Object.hasOwn(checkoutFile.settings, "askNudge")) {
-    warnings.push(`askNudge in ${checkoutPath} is not read; set it in ${filePath}`);
-  }
   const unreadOldUserFile =
     chosen.kind === "absent" ? await oldUserFileNotice(filePath, env, deviceOf) : undefined;
   return {
@@ -757,7 +755,7 @@ export async function readEnvoyConfig(
  * off. A section that does not parse, or a file that cannot be read or is not JSON, leaves it on
  * with an `error` that names the file and `askgate.enabled`.
  */
-export function askgateSetting(filePath: string): Promise<AskgateSetting> {
+export function askgateSetting(filePath: string): Promise<SessionSwitchSetting> {
   return sessionSwitchSetting(filePath, "askgate");
 }
 
@@ -765,19 +763,17 @@ export function askgateSetting(filePath: string): Promise<AskgateSetting> {
  * Read only `askNudge` from the session's envoy.json, as `askgateSetting` reads its own section.
  * Missing settings leave the self-check on. Invalid settings leave it on with a file/key error.
  */
-export function askNudgeSetting(filePath: string): Promise<AskNudgeSetting> {
+export function askNudgeSetting(filePath: string): Promise<SessionSwitchSetting> {
   return sessionSwitchSetting(filePath, "askNudge");
 }
 
-/** One parser for the session switches, with each section's fixed diagnostic label. */
 async function sessionSwitchSetting(
   filePath: string,
   section: "askgate" | "askNudge"
-): Promise<AskgateSetting> {
-  const label = section === "askgate" ? "AskGate" : "the run-end self-check";
-  const stayOn = (reason: string): AskgateSetting => ({
+): Promise<SessionSwitchSetting> {
+  const stayOn = (reason: string): SessionSwitchSetting => ({
     enabled: true,
-    error: `${reason}; ${label} stays on`,
+    error: section === "askgate" ? `${reason}; AskGate stays on` : reason,
   });
   let raw: string;
   try {
