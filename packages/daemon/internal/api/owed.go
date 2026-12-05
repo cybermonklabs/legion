@@ -115,7 +115,7 @@ func (s *server) claimOwed(w http.ResponseWriter, r *http.Request) {
 		s.refuse(w, r, http.StatusInternalServerError, "the daemon reads no issue record, so it cannot say what this claim owes")
 		return
 	}
-	position, err := s.handoffPosition(r.Context(), c.Issue)
+	position, err := s.handoffPosition(r.Context(), c.Issue, c.Token)
 	if err != nil {
 		s.logRequestFailure(r, err, "api: the record of a claim's issue could not be read for what it owes", "claim", req.ClaimToken)
 		s.refuse(w, r, http.StatusInternalServerError, "read the issue record: "+err.Error())
@@ -235,9 +235,10 @@ func (s *server) owningArchitect(ctx context.Context, issue record.Issue) (claim
 //     another role to merge the base forward onto the head the pull request stands at, the pull
 //     request is open, the merge has not landed, the role asked still owes it where the issue
 //     stands, and the ask's hold told this role to stop and to wait for the new head: the
-//     planner, the tester, the reviewer or the merger of the phase the issue stands in, for an ask
-//     of the implementer made after implementing, in that phase or carried into it, one that
-//     records no asked role included, and not once the implementer was told the ask is withdrawn.
+//     planner, the tester, the reviewer or the merger of the phase the issue stands in, or at step
+//     the role of the running step (record.MergeForwardWorker), for an ask of the implementer
+//     made after implementing, in that phase or carried into it, one that records no asked role
+//     included, and not once the implementer was told the ask is withdrawn.
 //     The completion fence of a merge forward (workflow's mergedForwardRefusal) reads that rule
 //     too, and so does every start of the phase's worker, which holds that worker by it rather
 //     than asking it (workflow's holdStartedWorker, mergeForwardOnEntry). The hold never reaches
@@ -274,7 +275,7 @@ func owedBy(c supervise.Claim, position completionPosition, owner claim.Token) O
 	serving, entry, _ := claimServes(c, *issue)
 	row := position.roleRow(c.Role)
 	if !record.PhaseOwed(serving, issue.Generation, entry, row.Entry, row.Completed(),
-		record.MergeForwardHolds(position.pullRequest, issue.Phase, c.Role),
+		record.MergeForwardHolds(position.pullRequest, *issue, issue.Phase, c.Role),
 		record.MergedInMerging(position.pullRequest, issue.Phase)) {
 		return nothing
 	}

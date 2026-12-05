@@ -3,7 +3,14 @@ import { expect, type Locator, type Page } from "@playwright/test";
 import { FOOT_HEIGHT_PROPERTY } from "../web/src/features/issue-page/identity-block";
 import { presetPath } from "../web/src/features/issue-page/issue-address";
 import type { Preset } from "../web/src/features/issue-page/page-words";
-import { gotoIssue, issuePage, openMenu, presetChooser, presetRow } from "./issue-page";
+import {
+  gotoIssue,
+  issuePage,
+  PRESET_CHOOSER,
+  presetChooser,
+  presetMenu,
+  presetRow,
+} from "./issue-page";
 import { type DrawnRow, nodeRows, parentOfRow, tree } from "./issue-page-g";
 
 /**
@@ -59,6 +66,7 @@ const SELECTORS = {
   nodeTag: "[data-node-margin] [data-node-tag]",
   /** A row of the outline, read inside the outline's own body, which no view's tree is drawn in. */
   outlineRow: "[data-issue-body] [data-node-row][data-row-key]",
+  presetChooser: PRESET_CHOOSER,
   presetRow: '[data-testid="issue-presets"]',
   stage: '[data-testid="issue-column"]',
   tree: '[role="tree"]',
@@ -590,7 +598,7 @@ export function activePreset(page: Page): Promise<string | null> {
     if (row === null) return null;
     const pressed = row.querySelector('button[aria-pressed="true"] [data-preset-name]');
     if (pressed !== null) return (pressed.textContent ?? "").trim();
-    const chooser = row.querySelector('button[aria-haspopup="menu"] [data-preset-name]');
+    const chooser = row.querySelector(`${selectors.presetChooser} [data-preset-name]`);
     return chooser === null ? null : (chooser.textContent ?? "").trim();
   }, SELECTORS);
 }
@@ -728,9 +736,9 @@ export async function pickPreset(page: Page, name: string): Promise<void> {
     return;
   }
   await presetChooser(page).click();
-  // Each item is named by its view's word and then its signal (`presetMenuItem`).
-  await openMenu(page)
-    .getByRole("menuitemradio", { name: new RegExp(`^${name}( |$)`) })
+  // Each choice is named by its view's word and then its signal (`presetMenuItem`).
+  await presetMenu(page)
+    .getByRole("radio", { name: new RegExp(`^${name}( |$)`) })
     .click();
 }
 

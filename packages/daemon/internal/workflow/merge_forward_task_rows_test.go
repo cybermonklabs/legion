@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
@@ -144,7 +145,7 @@ func TestAMergeForwardMessageIsJudgedAgainstTheRowItsNumberNames(t *testing.T) {
 			var pr *record.PullRequest
 			var left string
 			seedRecord(t, pool, func(tx pgx.Tx) (err error) {
-				_, pr, left, err = MergeForwardAt(t.Context(), record.NewStore(), tx, "LEGION-209", row.number, claim.RoleImplementer, record.MergeForwardAsk, row.head)
+				_, pr, left, err = MergeForwardAt(t.Context(), record.NewStore(), tx, plan.Deployment{}, "LEGION-209", row.number, claim.RoleImplementer, record.MergeForwardAsk, row.head)
 				return err
 			})
 			if pr == nil || pr.Number != row.want {

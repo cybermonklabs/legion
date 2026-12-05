@@ -103,7 +103,6 @@ const CLAIMED_ROWS_MAX = 64
 /** The session's model, as a `/config` row names it. */
 const MODEL_CONFIG_KEY = "model"
 
-/** What the router does to this session. */
 export interface ModSession {
   /** Whether the mod is polling the link now; nothing below reaches the session without one. */
   connected(): boolean
@@ -178,7 +177,6 @@ export interface ModSession {
   show(card: {
     readonly text: string
     readonly content: readonly ModContentBlock[]
-    /** The Envoy event this card is, which the mod's write is idempotent by. */
     readonly eventId?: string
   }): Promise<void>
   /**
@@ -210,27 +208,16 @@ export interface ModSession {
     readonly eventId?: string
     readonly failed?: (error: unknown) => void
   }): Promise<string | undefined>
-  /** Run one slash command and answer what it printed, which is the empty string where it
-   *  printed nothing. */
   runCommand(command: string, args: string): Promise<string>
-  /** Ask the model one question off to the side, with the conversation as its context, and answer
-   *  what it said. It adds nothing to the conversation. */
   fork(prompt: string): Promise<string>
-  /** Set the session's model, and answer the value Claude Code stored. */
   setModel(model: string): Promise<ModConfigValue>
-  /** Set the effort the mod puts on every later request, and answer what is now in force. */
   setEffort(effort: ModEffort | null): Promise<ModEffort | null>
 }
 
 export interface ModSessionOptions {
   readonly link: Pick<ModLink, "request" | "connected">
-  /** Where a failure that must not stop the session is written. */
   readonly warn: (text: string) => void
-  /** How long a run whose echo row has been claimed waits for the output row behind it;
-   *  `COMMAND_OUTPUT_MS` by default, named by the tests that drive it. */
   readonly commandOutputMs?: number
-  /** How long after its own answer a run may still claim an echo row; `COMMAND_ECHO_MS` by
-   *  default, named by the tests that drive it. */
   readonly commandEchoMs?: number
   /** How long a card's write waits for the mod's answer; `SHOW_TIMEOUT_MS` by default, named by
    *  the tests that drive it. */
@@ -247,11 +234,8 @@ interface CommandRun {
   claiming: boolean
   /** The echo row this run claimed, which is the row the live view draws nothing of. */
   echo?: string
-  /** Woken by that row, so a run claims and moves on the moment its echo lands. */
   claimed?: () => void
-  /** What the output row held, once the row behind this run's echo has been read. */
   output?: string
-  /** Woken by that row, so a result carrying no output answers the moment the row lands. */
   arrived?: () => void
 }
 
@@ -278,21 +262,10 @@ function resultOutput(result: ModCallResults["command.run"]): string | undefined
  */
 export function modSession(options: ModSessionOptions): ModSession {
   const { link, warn } = options
-  /** The `$.command.run` calls whose rows are still to come, oldest first. A run is here from
-   *  the call going out until the rows it claims have been read or the waits for them have
-   *  passed, so this holds what a person has running and nothing else. */
   const commandRuns: CommandRun[] = []
-  /** The echo rows this session's runs claimed, newest last and bounded by `CLAIMED_ROWS_MAX`:
-   *  what `runsCommandRow` answers from. */
   const claimedEchoes = new Set<string>()
-  /** The rows the mod stamped `pointer`, newest last and bounded by `CLAIMED_ROWS_MAX`: what
-   *  `runsUnreadPrompt` answers from. */
   const claimedUnreadPrompts = new Set<string>()
-  /** The rows the mod stamped `message`, newest last and bounded by `CLAIMED_ROWS_MAX`: what
-   *  `appendedRow` answers from. */
   const claimedAppends = new Set<string>()
-  /** The run whose claimed echo row was the last row of the `command` door to arrive, so the
-   *  output row directly behind that echo is read as its output and no later row is. */
   let behindEcho: CommandRun | undefined
   const outputMs = options.commandOutputMs ?? COMMAND_OUTPUT_MS
   const echoMs = options.commandEchoMs ?? COMMAND_ECHO_MS
@@ -332,22 +305,11 @@ export function modSession(options: ModSessionOptions): ModSession {
     run.arrived?.()
   }
 
-  /** This run is over: no row that arrives from here on is its. */
   const endRun = (run: CommandRun): void => {
     const at = commandRuns.indexOf(run)
     if (at !== -1) commandRuns.splice(at, 1)
   }
 
-  /**
-   * What the rows of `run` held, waited for in the order they arrive: the echo row inside
-   * `COMMAND_ECHO_MS` of the call's answer, then the output row directly behind it inside
-   * `COMMAND_OUTPUT_MS`. The waits are started the moment the call answers, which is when the
-   * run may first claim a row, and the run is one wait however many callers read it.
-   *
-   * A run that claimed no echo claimed nothing: it printed nothing here, and whatever the call
-   * itself answered is the only reply there is (`runCommand`). A run whose echo was claimed and
-   * whose output row never came printed nothing too.
-   */
   const commandRowsOf = async (run: CommandRun): Promise<string> => {
     try {
       const echoed = Promise.withResolvers<void>()
@@ -377,15 +339,6 @@ export function modSession(options: ModSessionOptions): ModSession {
     }
   }
 
-  /**
-   * Hand the mod one message and answer with the write it became.
-   *
-   * What the mod does with it — a row of the turn running, or the prompt of a new turn, and the
-   * one prompt that points the model at a row no request read — is the mod's own
-   * (`../hooks/mod-writer.ts`, `writeMessage`). What this file needs back is that answer, which
-   * is the proof the session has the message: `as` says which write it was, and a row's uuid
-   * comes with it.
-   */
   const written = async (
     message: ModUnreadMessage,
     content: readonly ModContentBlock[],
@@ -401,9 +354,6 @@ export function modSession(options: ModSessionOptions): ModSession {
     connected: () => link.connected(),
     observe(event) {
       if (event.kind !== "append") return
-      // Every row of the `command` door is read, and `commandRow` says whose it is: a row a
-      // run this session made claimed, or a row of a command a person typed at their own
-      // terminal, which belongs to nobody here.
       if (event.door === "command") commandRow(event.uuid, event.message.content)
       // What the mod stamped the row it wrote: the row one message became, which is the one
       // `isMeta` row the live view draws, or the row of the prompt pointing the model at
