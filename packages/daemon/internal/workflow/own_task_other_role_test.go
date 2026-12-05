@@ -149,6 +149,8 @@ func conflictDeliveries(t *testing.T, pool *pgxpool.Pool) []record.ConflictDeliv
 //     its tester's step, asks it again for b's head at that launch (askAgain);
 //   - the failure of the implementer's claim names the merge of b's head as owed to it, and the
 //     tester as held for it (owedAskClause);
+//   - the take of the task of b's tester, with a's #42 seeded again asking nothing, reads the merge
+//     of b's head as owed to the implementer (MergeForwardOwed);
 //   - b's tester's fail moves b back into implementing, which drops b's ask alone
 //     (mergeForwardOnEntry);
 //   - the ready of the implementer's launch 2, which owns the notice of each conflict delivered at
@@ -158,9 +160,9 @@ func conflictDeliveries(t *testing.T, pool *pgxpool.Pool) []record.ConflictDeliv
 //   - the end of that notice's delivery at launch 2 records it on b's #45 (ConflictNoticeEnded).
 //
 // The fault it catches is a reader of the issue's pull request, which is the pull request of the
-// task that merges (its controls: each of the eight readers reading the issue's own pull request,
-// record.Store.PullRequestRow, so each row withdraws, holds, asks, names, drops, tells, fences or
-// ends on a's #42, or on nothing, and a's record changes where a row writes it).
+// task that merges (its controls: each of the nine readers reading the issue's own pull request,
+// record.Store.PullRequestRow, so each row withdraws, holds, asks, names, reads, drops, tells,
+// fences or ends on a's #42, or on nothing, and a's record changes where a row writes it).
 func TestAConflictOfATaskOfAnotherRoleIsAskedForItsOwnPullRequest(t *testing.T) {
 	t.Parallel()
 	askedInImplementing, askedInTesting := ownTaskAsk(phase.Implementing), ownTaskAsk(phase.Testing)
@@ -225,6 +227,22 @@ func TestAConflictOfATaskOfAnotherRoleIsAskedForItsOwnPullRequest(t *testing.T) 
 			t.Fatalf("the worker-died notices of LEGION-208 are %+v, want one ending %q", died, owed)
 		}
 		assertMergingTaskAsSeeded(t, pool, askedInTesting)
+	})
+
+	t.Run("the take's read of the merge owed to b's agent", func(t *testing.T) {
+		t.Parallel()
+		pool := migratedPool(t)
+		engine := otherRoleIssue(t, pool, phase.Testing, &askedInTesting)
+		seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208", Repo: "sjawhar/legion", Number: 42,
+			Branch: claim.IssueBranch("LEGION-208"), Base: "main", HeadSHA: ownTaskHeadA, ConflictingHead: ownTaskHeadA, Failing: []string{}})
+
+		applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
+			asked, owed, err := MergeForwardOwed(ctx, engine.store, tx, "LEGION-208", claim.RoleTester, agentClaim(t, "LEGION-208", "tester"))
+			if err == nil && (!owed || asked != claim.RoleImplementer) {
+				t.Errorf("the take of b's tester reads the merge owed to %q (owed %t), want b's #45's ask of the implementer", asked, owed)
+			}
+			return err
+		})
 	})
 
 	t.Run("b's move back into implementing", func(t *testing.T) {

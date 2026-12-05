@@ -78,6 +78,8 @@ const (
 	// its own, beside OutcomeLaunchFailed, because the cause a claim fails under tells the two
 	// apart (CauseNeverRegistered, CauseLaunchRefused).
 	OutcomeNeverRegistered Outcome = "never_registered"
+	// OutcomeNeverReconnected is a ready process whose shim did not say hello again by its deadline.
+	OutcomeNeverReconnected Outcome = "never_reconnected"
 	// OutcomeStalePlugin is a registration on a plugin contract other than the daemon's own from
 	// a process a relaunch onto that contract already started (supervise's staleRegistration). A
 	// registration no relaunch was made for is no failure and names no outcome: it is the
@@ -105,8 +107,8 @@ func Outcomes() []Outcome {
 	return []Outcome{OutcomeUnrecognised, OutcomeAgentBusy, OutcomePromptRefused, OutcomeAdoptionRefused,
 		OutcomeStartAtRefused, OutcomeIdentityUnavailable, OutcomeBranchStartMarkUnavailable,
 		OutcomeTransportLost, OutcomeNoTurnStarted, OutcomeNoTurnRun, OutcomeProviderError,
-		OutcomeProcessDied, OutcomeLaunchFailed, OutcomeNeverRegistered, OutcomeStalePlugin,
-		OutcomeEarlierReleaseProcessEnded, OutcomeResumeByAgentUnregistered}
+		OutcomeProcessDied, OutcomeLaunchFailed, OutcomeNeverRegistered, OutcomeNeverReconnected,
+		OutcomeStalePlugin, OutcomeEarlierReleaseProcessEnded, OutcomeResumeByAgentUnregistered}
 }
 
 // RefusalOutcome is the member the error in err's chain that minted one carries — the stream's

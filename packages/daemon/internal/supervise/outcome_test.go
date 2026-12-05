@@ -54,6 +54,7 @@ func TestChargesDecidesEveryOutcome(t *testing.T) {
 		runtime.OutcomeProcessDied:                true,
 		runtime.OutcomeLaunchFailed:               true,
 		runtime.OutcomeNeverRegistered:            true,
+		runtime.OutcomeNeverReconnected:           true,
 		runtime.OutcomeStalePlugin:                true,
 		runtime.OutcomeEarlierReleaseProcessEnded: false,
 		runtime.OutcomeResumeByAgentUnregistered:  false,

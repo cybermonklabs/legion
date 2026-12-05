@@ -1135,6 +1135,9 @@ func TestTheStateRouteServesAPodItsPluginContractsClaimViews(t *testing.T) {
 				if !tc.basis {
 					want = withoutBasisKeys(t, want)
 				}
+				if tc.contract < entryNumber(taskTakeContract) {
+					want = withoutUnseenTaskValuesKey(t, want)
+				}
 				want = servedAt(t, want, tc.contract)
 				if withoutLowestContract(t, body) != withoutLowestContract(t, want) {
 					t.Fatalf("state = %s, want the state as this row's contract is served it, %s", body, want)
@@ -1213,6 +1216,7 @@ func TestTheStateRouteServesAPodItsPluginContractsClaimViews(t *testing.T) {
 			}
 			// Every row that reaches here is below intakeGiveUpsContract too.
 			delete(want, "intakeGiveUps")
+			delete(want, "unseenTaskValues")
 			delete(want, "contract")
 			delete(want, "dispatchCredential")
 			delete(want["daemon"].(map[string]any), "stateSeq")

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"strconv"
 	"sync"
 	"time"
 
@@ -74,6 +75,10 @@ type Conn struct {
 	state        runtime.ConnState
 	unresulted   string
 	failures     map[string]error
+	stateGate    chan struct{}
+	statesHeld   int
+	lastAsk      string
+	askCount     uint64
 }
 
 // NewConn is a connection that accepts everything and reports no turn in flight.
@@ -119,13 +124,68 @@ func (c *Conn) TakePromptResult() (string, bool) {
 	return delivery, delivery != ""
 }
 
-func (c *Conn) GetState(_ context.Context) (runtime.ConnState, error) {
+func (c *Conn) GetState(ctx context.Context) (runtime.ConnState, error) {
+	return c.GetStateForTurn(ctx, "")
+}
+
+// GetStateForTurn records the ask with the answer so tests can post the matching turn event.
+func (c *Conn) GetStateForTurn(ctx context.Context, ask string) (runtime.ConnState, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if gate := c.stateGate; gate != nil {
+		c.statesHeld++
+		c.mu.Unlock()
+		select {
+		case <-gate:
+		case <-ctx.Done():
+		}
+		c.mu.Lock()
+		c.statesHeld--
+		if err := ctx.Err(); err != nil {
+			return runtime.ConnState{}, err
+		}
+	}
 	if err := c.failures["GetState"]; err != nil {
 		return runtime.ConnState{}, err
 	}
-	return c.state, nil
+	c.askCount++
+	if ask == "" {
+		ask = "ask-" + strconv.FormatUint(c.askCount, 10)
+	}
+	c.lastAsk = ask
+	state := c.state
+	state.Ask = c.lastAsk
+	return state, nil
+}
+
+// HoldGetState holds later calls until the returned function is called or their context ends.
+func (c *Conn) HoldGetState() func() {
+	gate := make(chan struct{})
+	c.mu.Lock()
+	c.stateGate = gate
+	c.mu.Unlock()
+	return sync.OnceFunc(func() { close(gate) })
+}
+
+// StatesHeld reports how many GetState calls are waiting for the test to let them through.
+func (c *Conn) StatesHeld() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.statesHeld
+}
+
+// LastAsk returns the id of the most recent GetState answer, or "" before the first answer.
+func (c *Conn) LastAsk() string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.lastAsk
+}
+
+// StateAnswers counts successful state reads, independent of how their IDs were chosen.
+func (c *Conn) StateAnswers() uint64 {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.askCount
 }
 
 func (c *Conn) Shutdown(_ context.Context) error {

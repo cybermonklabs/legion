@@ -33,6 +33,8 @@ type Hello struct {
 	Claim        claim.Token
 	Generation   uint64
 	AgentSecrets *AgentSecretsIdentity
+	// BacklogWhole is the shim's report that it dropped no backlog frames.
+	BacklogWhole bool
 }
 
 // TurnStart is OMP's agent_start. DeliveryID is set only when the frame carried one — the shim's
@@ -46,6 +48,13 @@ type TurnStart struct {
 // TurnEnd is OMP's agent_end: the turn is over.
 type TurnEnd struct {
 	Claim claim.Token
+}
+
+// TurnAnswered reports whether a turn is running and the id of the get_state it answers.
+type TurnAnswered struct {
+	Claim     claim.Token
+	Streaming bool
+	Ask       string
 }
 
 // ToolStep is one tool call of the agent's turn beginning or ending
@@ -179,6 +188,7 @@ type Drained struct {
 func (Hello) isEvent()        {}
 func (TurnStart) isEvent()    {}
 func (TurnEnd) isEvent()      {}
+func (TurnAnswered) isEvent() {}
 func (ToolStep) isEvent()     {}
 func (PromptResult) isEvent() {}
 func (LateRefusal) isEvent()  {}

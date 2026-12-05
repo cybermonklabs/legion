@@ -102,8 +102,9 @@ func sinceMergeBase(t *testing.T, base set, name string) set {
 // known-session bucket's purge (sinceMergeBase), each added to every set built on listenerGrant,
 // the one grant Dispatch gained (withLegionStateDurable), added to the Dispatch set alone, and
 // the Legion daemons' task bucket: the listener's two sets end their publish list with the
-// bucket's reads (listenerTaskBucketReads), while Host, Dispatch, the session's set and the
-// daemon's gain nothing of it. So every row compares the full list.
+// bucket's reads (listenerTaskBucketReads), and the daemon's with its calls on the bucket
+// (daemonTaskBucketCalls), while Host, Dispatch and the session's set gain nothing of it. So
+// every row compares the full list.
 func TestEachGrantMatchesTheSetItReplaces(t *testing.T) {
 	var base mergeBase
 	readJSON(t, "testdata/merge-base-grants.json", &base)
@@ -123,7 +124,7 @@ func TestEachGrantMatchesTheSetItReplaces(t *testing.T) {
 		}
 	}
 	requireSet(t, base.SessionPattern, natsgrant.SessionPattern(), "SessionPattern()")
-	requireSet(t, base.Daemon, natsgrant.Daemon(), "Daemon()")
+	requireSet(t, withPublish(base.Daemon, daemonTaskBucketCalls), natsgrant.Daemon(), "Daemon()")
 	require.NotEmpty(t, base.DispatchDurables)
 	require.Equal(t, append(slices.Clone(base.DispatchDurables), "legion-state-events"), natsgrant.DispatchDurables())
 }

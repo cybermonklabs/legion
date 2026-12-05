@@ -1,17 +1,16 @@
 // Package legiontasks names the key-value bucket that carries each Legion claim's current task,
 // and what is written in it, for the programs that share it: the Legion daemon, which writes it,
 // and the Envoy listener, which reads it and relays each value to the session holding the claim's
-// role. The NATS grant that lets the listener read the bucket (natsgrant.Listener, which
-// envoy-infra's core renders for a hub's listener) is built from these names too, so the bucket,
-// its keys and the relay's headers are spelled in one place.
+// role. The NATS grants that let each of them reach the bucket (natsgrant.Daemon and
+// natsgrant.Listener, which envoy-infra's core renders for a hub's users) are built from these
+// names too, so the bucket, its keys and the relay's headers are spelled in one place.
 //
 // The bucket is the delivered copy of the daemon's record of each claim's current task, not a
-// second record: the daemon's store stays the truth, and the daemon is the bucket's one writer.
-// The daemon's NATS grant (natsgrant.Daemon) holds no subject of the bucket: the daemon code that
-// writes the bucket brings the daemon's grant. One bucket serves every project. A key is a
-// claim's token (`legion-<project>-<issue>-<n>-<role>`), so a daemon tells its own project's keys
-// by their prefix (OwnedBy). A value is the number of the claim's current task (Value): a worker
-// reads the number from its value, then asks its daemon for the task's text.
+// second record: the daemon's store stays the truth, and the daemon's grant (natsgrant.Daemon) is
+// the only one that may write the bucket. One bucket serves every project. A key is a claim's
+// token (`legion-<project>-<issue>-<n>-<role>`), so a daemon tells its own project's keys by their
+// prefix (OwnedBy). A value is the number of the claim's current task (Value): a worker reads the
+// number from its value, then asks its daemon for the task's text.
 //
 // A revision of the bucket restarts from 1 when the bucket is created again, so a revision is
 // read with the bucket's epoch, the creation time of its stream (Epoch).

@@ -260,5 +260,5 @@ func (m *Machine) queueRelaunch(ctx context.Context) error {
 	}
 	m.log.Info("supervise: the claim holds no task; a delivery of the daemon's own tells its agent what the relaunch ended",
 		"cause", ended.Cause, "ended", ended.Generation)
-	return m.queue(ctx, RequestDeliver{Claim: m.claim.Token, ID: relaunchTaskID(), Task: RelaunchSentence(ended)})
+	return m.queue(ctx, RequestDeliver{Claim: m.claim.Token, ID: relaunchTaskID(), Task: RelaunchSentence(ended), Origin: OriginNotice})
 }

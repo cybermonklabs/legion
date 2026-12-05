@@ -245,6 +245,7 @@ jobs:
           CI_FILTERS_BASE: ${{ github.event.merge_group.base_sha || steps.base.outputs.sha }}
           CI_FILTERS_BASE_COMPUTED: ${{ runner.temp }}/ci-filters-base
         run: .github/scripts/ci-filters-generate.sh "$RUNNER_TEMP/ci-filters.yaml"
+      # why: .github/ci-notes/ci.md#the-changes-job-computes-its-filters-when-it-runs
       - name: Keep the filters this run computed
         timeout-minutes: 3
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
@@ -252,6 +253,7 @@ jobs:
           name: ci-filters
           path: ${{ runner.temp }}/ci-filters.computed.yaml
           retention-days: 7
+          overwrite: true
       # why: .github/ci-notes/ci.md#what-the-filter-step-diffs-on-a-dispatched-run
       - uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
         id: filter

@@ -167,4 +167,4 @@ func (m *Machine) armAdoptionRetry(delivery string, activity AdoptionBackgroundH
 // one that says work runs holds it with no deadline. Before it adopts, the task still asks the
 // agent whether it is in a turn of its own, which records the claim working instead
 // (adoptionHeld, recordAgentTurn).
-func adoptionRetryDue(m *Machine, ctx context.Context, _ Event) error { return m.sendPending(ctx) }
+func adoptionRetryDue(m *Machine, ctx context.Context, _ Event) error { return m.offerOrSend(ctx) }

@@ -583,7 +583,7 @@ func (e *Engine) start(ctx context.Context, tx pgx.Tx, s TaskScope, role claim.R
 	if err != nil {
 		return err
 	}
-	return e.started(ctx, tx, s, role, sent, entry, startMarks{roundNamed: true})
+	return e.started(ctx, tx, s, role, sent, supervise.OriginPhaseStart, entry, startMarks{roundNamed: true})
 }
 
 // startTaskOf is what a start of a step (Engine.start) begun tells the worker of issue, s's copy,
@@ -803,7 +803,8 @@ func architectStartQueued(run record.RoleRun, current phase.Phase) bool {
 // raises instead (StartArchitect), and the rule that closes the difference between an architect's
 // owed and held work reaches a tree's root alone (ArchitectAtWork).
 func childArchitectStart(issue record.Issue) record.SuperviseRequest {
-	return record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: claim.RoleArchitect, Generation: issue.GenerationOf("start", claim.RoleArchitect)}
+	return record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: claim.RoleArchitect, Generation: issue.GenerationOf("start", claim.RoleArchitect),
+		Origin: supervise.OriginPhaseStart}
 }
 
 // restart starts the phase worker of a phase entry the issue never left: the architect's or the
@@ -878,7 +879,7 @@ func (e *Engine) restart(ctx context.Context, tx pgx.Tx, s TaskScope, role claim
 	if err != nil {
 		return err
 	}
-	return e.started(ctx, tx, s, role, sent, row.Entry, startMarks{resend: true, decided: true, freshSession: freshSession})
+	return e.started(ctx, tx, s, role, sent, supervise.OriginPhaseStart, row.Entry, startMarks{resend: true, decided: true, freshSession: freshSession})
 }
 
 // SendOwedEntry sends role the work the entry of its phases row names, at that entry, for a claim
@@ -904,7 +905,7 @@ func (e *Engine) restart(ctx context.Context, tx pgx.Tx, s TaskScope, role claim
 // worker another role's open merge holds is held with the work (holdSentWorker), as a worker a
 // move starts is; the ready of a launch holds it itself and sends through sendOwedEntry.
 func (e *Engine) SendOwedEntry(ctx context.Context, tx pgx.Tx, s TaskScope, role claim.Role, row record.PhaseRow) error {
-	if err := e.sendOwedEntry(ctx, tx, s, role, row, nil, startMarks{}); err != nil {
+	if err := e.sendOwedEntry(ctx, tx, s, role, row, supervise.OriginPhaseStart, nil, startMarks{}); err != nil {
 		return err
 	}
 	return e.holdSentWorker(ctx, tx, s.issue, s.plan, role, nil)
@@ -937,7 +938,7 @@ func (e *Engine) SendOwedEntry(ctx context.Context, tx pgx.Tx, s TaskScope, role
 // Where the start begins its worker's working copy is started's one rule, which no door names:
 // the branch of a next change until the start there has run in the generation.
 func (e *Engine) sendOwedEntry(ctx context.Context, tx pgx.Tx, s TaskScope, role claim.Role, row record.PhaseRow,
-	workers *stepWorkers, marks startMarks) error {
+	origin string, workers *stepWorkers, marks startMarks) error {
 	marks.roundNamed = row.EntryTask != ""
 	marks.reasserts = true
 	work := row.EntryTask
@@ -962,7 +963,7 @@ func (e *Engine) sendOwedEntry(ctx context.Context, tx pgx.Tx, s TaskScope, role
 			work, marks.roundNamed = namingTheReviewRound(work, role, at, row), true
 		}
 	}
-	return e.started(ctx, tx, s, role, work, row.Entry, marks)
+	return e.started(ctx, tx, s, role, work, origin, row.Entry, marks)
 }
 
 // entryWork is the task the worker of row's entry was given for it, as it was composed, before the
@@ -1031,7 +1032,7 @@ func (e *Engine) StartPromotedWorker(ctx context.Context, tx pgx.Tx, s TaskScope
 	if err != nil {
 		return false, err
 	}
-	return false, e.started(ctx, tx, s, role, sent, entry, startMarks{resumeTask: true, roundNamed: true})
+	return false, e.started(ctx, tx, s, role, sent, supervise.OriginPhaseStart, entry, startMarks{resumeTask: true, roundNamed: true})
 }
 
 // startMarks are the marks a start's request carries beside its entry, which tell the outbox and
@@ -1147,12 +1148,12 @@ type startMarks struct {
 // standing below it (repairSilence). A ready worker level with that row is given the phase's
 // resume task instead, and that one start is enqueued directly rather than through startOrOwe, for
 // the reason StartOrOwe's own comment gives, built by the same builder (startRequest).
-func (e *Engine) started(ctx context.Context, tx pgx.Tx, s TaskScope, role claim.Role, task string, entry int64, marks startMarks) error {
+func (e *Engine) started(ctx context.Context, tx pgx.Tx, s TaskScope, role claim.Role, task, origin string, entry int64, marks startMarks) error {
 	move := newsOfTheIssue
 	if marks.reasserts {
 		move = reassertion
 	}
-	start := startRequest(s, role, task, entry, marks)
+	start := startRequest(s, role, task, origin, entry, marks)
 	start.StartAt = startAtOf(s)
 	return startOrOwe(ctx, tx, e.store, e.cfg.SlotRule, s.issue.Key, start, e.now(), move, s.plan)
 }
@@ -1179,16 +1180,18 @@ func startAtOf(s TaskScope) *record.StartAt {
 	return nextChangeStartAt(issue)
 }
 
-// startRequest is the start of role's worker on s's step, at entry, with task and the marks of its
-// door: the one builder of a phase worker's start, which started writes for its doors and the
-// ready of a claim level with its entry enqueues as it is (readyWorkerTask). It names the plan task
-// whose step it starts (record.SuperviseRequest.PlanTask) for every start of a run with plan rows,
-// and none for a run with none (the task pullRequestTask answers), which is what
-// Store.EnqueueStart matches a pending start by, and the generation its start serves
-// (record.Issue.GenerationOf), as every writer of a start reads it.
-func startRequest(s TaskScope, role claim.Role, task string, entry int64, marks startMarks) record.SuperviseRequest {
+// startRequest is the start of role's worker on s's step, at entry, with task, the origin that
+// queued it (record.SuperviseRequest.Origin) and the marks of its door: the one builder of a phase
+// worker's start, which started writes for its doors and the ready of a claim level with its entry
+// enqueues as it is (readyWorkerTask). It names the plan task whose step it starts
+// (record.SuperviseRequest.PlanTask) for every start of a run with plan rows, and none for a run
+// with none (the task pullRequestTask answers), which is what Store.EnqueueStart matches a pending
+// start by, and the generation its start serves (record.Issue.GenerationOf), as every writer of a
+// start reads it.
+func startRequest(s TaskScope, role claim.Role, task, origin string, entry int64, marks startMarks) record.SuperviseRequest {
 	issue := s.issue
 	return record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: role, Task: task, PlanTask: s.pullRequestTask(),
+		Origin:     origin,
 		Generation: issue.GenerationOf("start", role), Phase: issue.Phase, Entry: entry, ResendEntry: marks.resend, Decided: marks.decided,
 		ResumeTask: marks.resumeTask, RoundNamed: marks.roundNamed && role == claim.RoleReviewer, RuleResume: marks.ruleResume,
 		FreshSession: marks.freshSession}

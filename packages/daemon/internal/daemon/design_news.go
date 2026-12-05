@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
@@ -545,7 +546,7 @@ func (r *outbox) settleNews(ctx context.Context, row record.OutboxRow, tree stri
 				continue
 			}
 			request := record.SuperviseRequest{Op: "start", Tree: start.Issue.Tree, Role: start.Role,
-				Generation: start.Issue.GenerationOf("start", start.Role), News: true}
+				Generation: start.Issue.GenerationOf("start", start.Role), News: true, Origin: supervise.OriginNews}
 			if start.Role != claim.RoleArchitect {
 				request.Phase, request.PlanTask = start.Phase, start.PlanTask
 			}

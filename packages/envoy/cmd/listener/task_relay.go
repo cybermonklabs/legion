@@ -34,10 +34,10 @@ const taskRelayInterval = 30 * time.Second
 // interval the role claim watcher reads its own bucket again at (internal/store's
 // roleClaimRepairInterval). The scheduled read is what takes a finished claim's record out of the
 // relay: the bucket keeps one revision of each key, on file, with no TTL, so a delete marker stays
-// until the bucket's writer purges it once it is old, and a purge sends a watch nothing, so only a
-// whole read that no longer finds the key drops its record and what was relayed of it
-// (taskCache.CompleteRead). Without it the relay would hold one record for each claim that ever
-// had a task until a rewatch.
+// until the bucket's writer purges it once it is old, with the purge natsgrant.Daemon grants, and a
+// purge sends a watch nothing, so only a whole read that no longer finds the key drops its record
+// and what was relayed of it (taskCache.CompleteRead). Without it the relay would hold one record
+// for each claim that ever had a task until a rewatch.
 const taskRelayReadInterval = time.Minute
 
 // taskRelayName labels the task relay's KV watcher and its lines (kvwatch.New).

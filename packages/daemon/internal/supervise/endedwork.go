@@ -24,9 +24,9 @@ import (
 //
 // A let-go that ended nothing worth telling — no turn running, no task taken back, no background
 // work reported, and a report of the process's last turn or no turn run in it (recordEnd) —
-// records nothing, so the zero value, Cause empty, is a claim whose let-gos ended nothing worth
-// telling or that has been let go of none. This is the one list of the ends that ended nothing
-// worth telling and still leave a record, with what each record tells:
+// normally leaves Cause empty. A death can still record TookBack when it gives a numbered
+// task back, and a running verdict can record SentAgain over that take-back, without a cause
+// to tell. These are the ends that still leave a record of the end:
 //
 //   - A death the runtime read a plain cause of (Death), of a claim holding a task: recordEnd
 //     records it whatever it cut off, untold, so the role's next task says what killed the
@@ -151,24 +151,20 @@ type EndedWork struct {
 	// carry the sentence too. A later death keeps it, since that death can be false as well: the
 	// record that death writes carries it (recordEnd), the judgement that types a record leaves it
 	// (retype), and a read that ends that death keeps it where the death took nothing back
-	// (reportedProcess). It ends with the process (letGo), with a turn that runs the task's prompt
-	// to its result, which writes the clear (promptResulted), and with the task (retirePending): a
-	// newer task that takes the place of one on the provider error's ladder, for one. It is stored
-	// in the claim's JSON with the rest of the record, and an earlier daemon reading the row
-	// passes over the key, so a rollback loses the sentence alone.
+	// (reportedProcess). It ends with the process (letGo) or when the task retires. For a push
+	// it ends when a turn runs the prompt to its result (promptResulted). For a take it ends
+	// when a later cut takes back a started turn. A provider error's retry keeps it on both
+	// paths. It is stored in the claim's JSON; rollback to a daemon that does not read it
+	// loses only the sentence.
 	SentAgain string `json:"sentAgain,omitempty"`
-	// TookBack is the id the take-back of a death died judged gave the task it took back
-	// (interrupted), written on that death's record where it keeps an earlier launch's (Earlier).
-	// Such a record can say the task's turn was cut off where either end cut it (joined), and the
-	// task can carry the marks of the earlier end's take-back whether that end is told or not, so
-	// neither says which end took the task back; the id does, on the daemon that judged the death
-	// and after a restart, for a verdict that finds the process running (reportedProcess). A
-	// record of a death that keeps no earlier one says it by its turn, the task's mark and the
-	// task's confirmation (TaskTurn, Delivery.Interrupted, Delivery.ConfirmedAt): a take-back that
-	// landed clears the confirmation, and one the store refused leaves the task confirmed. Such a
-	// record carries no id. It is stored in the claim's JSON with the rest of the record. An
-	// earlier daemon, which has no such key, ignores it: it never marks the record told at a
-	// running verdict, so after a rollback the death's record is told, in the false death's words.
+	// TookBack names the numbered task that the death itself took back, written with the take-back.
+	// A cut turn, interruption mark and cleared confirmation cannot tell apart the death's write
+	// and a different take-back that kept the process. A running verdict checks the id before
+	// undoing a take-back (reportedProcess). On the push path this field holds the new delivery id
+	// only when the death's record keeps an Earlier record; otherwise the verdict uses the turn,
+	// mark and confirmation. It is stored in the claim's JSON.
+	// For a numbered task it holds off another take until the process is let go or found running
+	// (deathTookBackPending), even when the write charging the death did not reach the store.
 	TookBack string `json:"tookBack,omitempty"`
 	// TookBackEarlierTask says the delivery named by TookBack was already marked as
 	// interrupted by Earlier, and the daemon that took it back had taken no clean result of the
@@ -191,11 +187,12 @@ type EndedWork struct {
 	// (joined) and which is what is told meanwhile, or one told already, which the death's
 	// record replaces. A false death erases nothing, so a verdict that finds the process running
 	// puts that record back as it stood, in place of the death's (reportedProcess). The death's
-	// take-back stores it untold where the confirmation that take-back clears told it and the
-	// daemon has taken no clean result of that prompt (interrupted). Put back untold, it is told
-	// at the next prompt in its own words, a death's plain sentence among them
-	// (dispatch://INFRA-1117 R9), and nothing of the false death: a task the take-back sent again
-	// goes behind it (Delivery.message). Put back told, it keeps the id of the confirmation that
+	// push take-back stores it untold where the confirmation it clears told it and the daemon
+	// took no clean result of that prompt (interrupted). A numbered take-back untells it only
+	// if the take told it (TakeTold.Ended) and still awaits its turn; a started take keeps it
+	// told. Put back untold, the next prompt tells it in its own words, including the earlier
+	// cause and nothing of the false death. A task the take-back sent again goes behind it
+	// (Delivery.message). Put back told, it keeps the id of the confirmation that
 	// told it, so where the take-back was refused, that prompt's result that takes the task back,
 	// a provider error or one that ran no turn, takes the telling back too (moveTelling), and the
 	// retry tells it again in its own sentence, as with no false death; a task sent again tells
@@ -263,6 +260,22 @@ type EndedWork struct {
 // recorded something and no turn has confirmed a prompt that carried it.
 func (e EndedWork) Tells() bool { return e.Cause != "" && !e.Told }
 
+// standsFor reports whether this record still describes the end of the given launch.
+func (e EndedWork) standsFor(generation uint64) bool {
+	return e.Cause != "" && e.Generation == generation && !e.Outlived
+}
+
+// untell clears a telling by this delivery and reports whether it changed the record.
+func (e *EndedWork) untell(id string) bool {
+	if !e.Told || e.ToldBy != id {
+		return false
+	}
+	e.Told, e.ToldBy = false, ""
+	return true
+}
+
+func (e EndedWork) ranWork() bool { return e.Turn || e.TaskTurn || e.Background }
+
 // joined is newer recorded over e, an earlier record nobody has been told yet: the newer moment,
 // cause, death and launch, and the union of what each ended — a turn either cut off, the task's
 // turn either cut off, every background kind either named, and no report where either process
@@ -270,6 +283,7 @@ func (e EndedWork) Tells() bool { return e.Cause != "" && !e.Told }
 // keeps it rather than dropping it. The cause, its death and whether the end was from outside the
 // pod are the newer's together, since the last two say what kind of end the cause names; so are
 // whether it was a death died judged (Died) and whether displaced judged it (Displaced).
+// The out-of-memory mark belongs to the newer death alone.
 func (e EndedWork) joined(newer EndedWork) EndedWork {
 	newer.Turn = newer.Turn || e.Turn
 	newer.TaskTurn = newer.TaskTurn || e.TaskTurn
@@ -466,10 +480,10 @@ func endNeverReady(never string) string { return "its agent " + never + ", so th
 // Before anything else it takes back a telling the let-go cannot vouch for, that of a confirmation
 // a turn took while the send of its prompt was in flight or a prompt of the task still waited on
 // its result (untellInFlight, where that rule is), so the record that telling had marked told is
-// untold again and the record written here joins it. The record it writes keeps the mark of a
-// task sent again to the process after a read found it running (EndedWork.SentAgain): the end it
-// records can be a false death too, after whose read that task goes again behind the same
-// sentence, and letGo, which calls this first, ends the mark with the process.
+// untold again and the record written here joins it. For an awaiting take, it joins only from
+// a local copy. The take-back's own write gives back what that take told (giveBackTake).
+// A new record carries SentAgain because the death may be false. The take-back can clear it when
+// it cuts a started take; letGo clears it with the process.
 //
 // It writes nothing itself: the record is a field of the claim, and the let-go's own write — the
 // launch's, the suspension's, the failure's, the retirement's, the death's charge, or the decision
@@ -497,16 +511,23 @@ func endNeverReady(never string) string { return "its agent " + never + ", so th
 // (EndedWork.Earlier), so a verdict that finds the process running puts it back as it stood
 // (reportedProcess): a false death erases nothing.
 func (m *Machine) recordEnd(ctx context.Context, cause string, death runtime.DeathCauseKind, fromOutside, displaced, died bool) {
-	m.untellInFlight()
+	p := m.claim.Pending
+	take := p != nil && p.Number != 0
+	if take {
+		// A recorded start makes earlier uncertainty moot, even if this end keeps the process.
+		if m.turnUnseen && !m.takeAwaitsTurn() {
+			m.setTurnUnseen(false)
+		}
+	} else {
+		m.untellInFlight()
+	}
 	if cause == noEnd || m.claim.Locator == nil {
 		return
 	}
 	if m.claim.DeathCharged {
 		return
 	}
-	// A record of this launch stands for its end, but one a running verdict outlived
-	// (EndedWork.Outlived): the process ran on after it, so this end is recorded as its own.
-	if held := m.claim.EndedWork; held.Cause != "" && held.Generation == m.claim.Generation && !held.Outlived {
+	if m.claim.EndedWork.standsFor(m.claim.Generation) {
 		return
 	}
 	state := m.endState()
@@ -519,9 +540,15 @@ func (m *Machine) recordEnd(ctx context.Context, cause string, death runtime.Dea
 	// running, a task it confirmed was in it. A confirmed task no decision takes back is in no
 	// turn cut off: the turn whose end runs a held suspension (suspendHeldAtEnd), whose task
 	// settle retires instead, and an idle claim's let-go that takes nothing back (suspendNow).
-	if p := m.claim.Pending; p != nil {
+	if p != nil {
 		taken := m.cutTurnOf != "" && p.ID == m.cutTurnOf
-		ended.TaskTurn = taken || (ended.Turn && !p.ConfirmedAt.IsZero())
+		if take {
+			// A let-go that records its own end counts an open task turn or a possibly
+			// unseen one as cut unless the task's report already decided the finish.
+			ended.TaskTurn = taken || (!m.finishOwed && ((ended.Turn && m.takesTurnRan()) || m.turnMayHaveRunUnseen()))
+		} else {
+			ended.TaskTurn = taken || (ended.Turn && !p.ConfirmedAt.IsZero())
+		}
 	}
 	// A claim idle or working has run a turn in this process: idle is reached only by a turn's
 	// end, and a relaunched process comes up through ready. A claim working for a compaction in
@@ -538,7 +565,7 @@ func (m *Machine) recordEnd(ctx context.Context, cause string, death runtime.Dea
 	// it stored.
 	ended.Reported = reported && !(ranTurn && report.At.Before(m.claim.LastTurnStart))
 	kept := ended.Death != "" && HoldsTask(m.claim.Pending)
-	if !kept && !ended.Turn && !ended.TaskTurn && !ended.Background && (ended.Reported || !ranTurn) {
+	if !kept && !ended.ranWork() && (ended.Reported || !ranTurn) {
 		return
 	}
 	ended.At = m.deps.Clock.Now()
@@ -546,11 +573,16 @@ func (m *Machine) recordEnd(ctx context.Context, cause string, death runtime.Dea
 		"cause", cause, "generation", ended.Generation, "turn", ended.Turn, "taskTurn", ended.TaskTurn,
 		"background", ended.Background, "kinds", ended.Kinds, "reported", ended.Reported,
 		"delivery", pendingID(m.claim.Pending))
-	held := m.claim.EndedWork
-	if held.Tells() {
-		ended = held.joined(ended)
+	toJoin := m.claim.EndedWork
+	if take && m.takeAwaitsTurn() && p.TakeTold.Ended {
+		// Use the earlier work if this take goes back. Keep the telling itself until
+		// the take-back writes, so a running verdict can restore it as it stood.
+		toJoin.untell(p.ID)
 	}
-	if died && held.Cause != "" && held.Generation != m.claim.Generation {
+	if toJoin.Tells() {
+		ended = toJoin.joined(ended)
+	}
+	if held := m.claim.EndedWork; died && held.Cause != "" && held.Generation != m.claim.Generation {
 		// The death can be false, and a false death erases nothing: the earlier launch's record
 		// it joins or replaces is kept whole, told or not, for the verdict that finds the process
 		// running to put back as it stood (reportedProcess), or untold where the death's take-back
@@ -564,26 +596,56 @@ func (m *Machine) recordEnd(ctx context.Context, cause string, death runtime.Dea
 		ended.Earlier = &held
 	}
 	ended.SentAgain = m.claim.EndedWork.SentAgain
-	m.claim.EndedWork, m.carried.ended = ended, false
+	if take {
+		// A repeated gone report can add a cause after the take-back was written.
+		ended.TookBack = m.claim.EndedWork.TookBack
+	}
+	m.claim.EndedWork = ended
+	if !take {
+		m.carried.ended = false
+	}
+}
+
+// takeCutOnEnd decides whether recordGoneEnd and interruptedTake treat the pending take as cut.
+func (m *Machine) takeCutOnEnd() bool {
+	p := m.claim.Pending
+	return p != nil && p.taken() && !m.finishOwed && (m.cutsTurn() || m.takesTurnRan() || m.turnMayHaveRunUnseen())
 }
 
 // recordGoneEnd is recordEnd for the decisions that find the claim's process already gone and
-// record its end before they take its task back (died, recordDisplaced). Each takes a confirmed
-// task back whatever the claim's state — died and endedFromOutside at once, displaced first thing
-// in its replacement (replaceProcess, replaceNow) — so the task is marked here as taken by this
-// decision (Machine.cutTurnOf), under the id it still holds, and the record says its turn was cut
-// off as the record of a let-go that follows its take-back says it. The take-back then moves the
-// mark to the id it gives the task (interrupted), and letGo clears it with the process. A
+// record its end before they take its task back (died, recordDisplaced). They take a confirmed
+// push task back whatever the claim's state. A taken task is cut when a turn runs, its
+// own turn ran or may have run unseen, unless its report already decided the finish (interruptedTake).
+// Mark the row under the id it still holds so the end records the cut before the take-back.
+// The mark follows the task's id on take-back (interrupted), and letGo clears it with the process. A
 // take-back the store refuses leaves the mark on the task it left confirmed, which no later
 // let-go of this process reads while the record of this launch stands (EndedWork.Generation);
 // a verdict that finds the process running, after which a later end records afresh
 // (EndedWork.Outlived), clears the mark with the judgement it ends (reportedProcess).
 // death, fromOutside, displaced and died are recordEnd's.
 func (m *Machine) recordGoneEnd(ctx context.Context, cause string, death runtime.DeathCauseKind, fromOutside, displaced, died bool) {
-	if p := m.claim.Pending; p != nil && !p.ConfirmedAt.IsZero() {
+	if p := m.claim.Pending; p != nil && (p.Number == 0 && !p.ConfirmedAt.IsZero() ||
+		m.takeCutOnEnd()) {
 		m.cutTurnOf = p.ID
 	}
 	m.recordEnd(ctx, cause, death, fromOutside, displaced, died)
+}
+
+// rememberFalseDeathTakeBack marks the death's own write of a taken task. If the death
+// kept an earlier end, it also saves that end's task marks and gives back the telling
+// the take-back removed. A missed report does not mark a death's take-back.
+func (m *Machine) rememberFalseDeathTakeBack(e *EndedWork, p *Delivery) {
+	e.TookBack = p.ID
+	if !e.Died || e.Generation != m.claim.Generation || e.Earlier == nil {
+		return
+	}
+	ran := m.ranTask == p.ID
+	e.TookBackEarlierTask = e.Earlier.TaskTurn && p.Interrupted && !ran
+	e.TookBackEarlierOutOfMemory = e.TookBackEarlierTask && p.OutOfMemory
+	earlier := *e.Earlier
+	if p.TakeTold.Ended && m.takeAwaitsTurn() && earlier.untell(p.ID) {
+		e.Earlier = &earlier
+	}
 }
 
 // endState is the claim's state as a let-go reads it for the turn it cuts off (recordEnd): the
@@ -612,6 +674,11 @@ func (m *Machine) endState() ClaimState {
 	}
 	return StateWorking
 }
+
+// cutsTurn reports whether a let-go or a deadline that takes a task back would cut off
+// a running turn. Use it instead of inTurn for those decisions: endState also accounts
+// for a compaction the gone verdict dropped and a held suspension running at turn end.
+func (m *Machine) cutsTurn() bool { return m.endState() == StateWorking }
 
 // launchActivity is the activity report the store holds for the launch the claim records now
 // (Deps.ClaimActivity), and whether it holds one. Only a report of this launch counts: the store

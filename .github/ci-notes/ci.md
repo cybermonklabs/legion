@@ -71,6 +71,15 @@ TypeScript listing, which only the changes job runs. The lane term still holds t
 suites back on a pull request that carries no `lane:<output>` label, as it does when their
 filters match; the merge group runs them.
 
+The changes job uploads `ci-filters` with `overwrite: true` for its re-runs. GitHub keeps a
+run's artifacts for the run, not for one attempt, and the lint and test jobs download
+`ci-filters` by name from the run. Without the overwrite, a re-run after a first attempt whose
+filters failed open (its Bun install timed out, say) keeps that first attempt's `# FAIL-OPEN:`
+file beside its own, and lint reads the first attempt's file and refuses it again, so no re-run
+of that run could pass. The overwrite deletes the earlier attempt's artifact before it uploads,
+so the jobs of the re-run read the filters the re-run computed (pull request #6827's run
+47028716373, attempt 2, which computed its filters, read attempt 1's file).
+
 The job keeps no Go cache: its key was exact, so each pull request's first run and every merge
 group missed it, and each miss saved 895 MB. It installs Go from go.dev's archive with
 .github/scripts/go-install-archive.sh rather than actions/setup-go, which spent 4.1 s of its 7 s

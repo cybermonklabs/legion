@@ -125,6 +125,10 @@ func (m *Machine) settleRefusal(ctx context.Context) {
 		return
 	}
 	m.refusal = nil
+	m.rereadReconnectAt = time.Time{}
+	if SaidReady(m.claim.State) {
+		m.rereadReconnectAt = m.timers[TimerRegistration].due
+	}
 	m.giveBackHeld()
 	m.reread(ctx, refusal.store)
 }
@@ -271,7 +275,8 @@ func (m *Machine) giveBackHeld() {
 //
 // Set by the rebuild, the state of the rule itself: refusal, cleared as the rebuild begins
 // (settleRefusal); rereadOwed and rereadDropped, set while no read of the row has landed and
-// cleared by the read that lands; writesWaitUntil, the end of the window that read opens (reread).
+// cleared by the read that lands; rereadReconnectAt, captured before the timers are disarmed and
+// cleared by the rebuild; writesWaitUntil, the end of the window that read opens (reread).
 // The timer of the window's end (TimerWindowEnd) is no part of a rebuilt machine: the rebuild
 // disarms every timer, and only a decision in the window that leaves a write owed arms it
 // (armWindowEnd).
@@ -289,6 +294,9 @@ func (m *Machine) giveBackHeld() {
 //   - registration, registrationRefused, identity, enrollmentSent, helloKey: kept where the row
 //     records the process each is for, since that process's shim sends this daemon no second
 //     hello; otherwise the registration is stopped and each is zeroed (keepRowsProcess).
+//   - connSeen, helloAsked, closedAt, askTurn, askedAt, askTrigger: kept for a claim the take
+//     model tracks when the row still records the same process. restoreView sets the reconnect
+//     deadline from that view and ask.
 //   - podLoad: kept where the row records the process whose load it holds, since a load has a
 //     bound once started; otherwise ended (keepRowsProcess).
 //
@@ -310,7 +318,25 @@ func (m *Machine) giveBackHeld() {
 // relaunch it; the launch's first step is its own claim write (writeTry), so a store that refuses
 // every write starts no process.
 func (m *Machine) rebuild(ctx context.Context, row Claim) {
+	// A failed take already answered the worker an error, so it will not ask again at this
+	// revision. Keep that refusal only if the row still owes the same task at that revision.
+	failed := m.rewrite
+	old, current, seen := m.claim.Pending, row.Pending, m.claim.TaskSeenRevision
+	keepFailedTake := failed.cause == TaskValueTakeFailed && old != nil && current != nil &&
+		current.Number != 0 && current.Number == failed.number && old.Number == current.Number &&
+		old.ID == current.ID && !old.taken() && !current.taken() &&
+		row.Generation == m.claim.Generation && row.Session == m.claim.Session &&
+		m.claim.TaskTakeState == TakeRefused && seen != (TaskRevision{}) && m.claim.sawLatestWrite() &&
+		row.TaskWrittenRevision == seen && (row.TaskSeenRevision == (TaskRevision{}) || !row.TaskSeenRevision.after(seen))
+	if keepFailedTake {
+		row.recordTake(RequestTake{Revision: seen}, TakeRefused)
+	}
 	process, enrollment := m.claim.Locator, m.claim.Enrollment
+	sameProcess := process != nil && row.Locator != nil && process.Incarnation == row.Locator.Incarnation
+	view, asked, closed := m.connSeen, m.helloAsked, m.closedAt
+	askTurn, askedAt, trigger := m.askTurn, m.askedAt, m.askTrigger
+	reconnectAt := m.rereadReconnectAt
+	m.rereadReconnectAt = time.Time{}
 	m.keepRowsProcess(row)
 	if enrollment != nil && (row.Enrollment == nil || *row.Enrollment != *enrollment) {
 		m.revoke(*enrollment)
@@ -318,8 +344,15 @@ func (m *Machine) rebuild(ctx context.Context, row Claim) {
 	if p := m.previous; p != nil && row.Locator != nil && p.Incarnation == row.Locator.Incarnation {
 		m.previous, m.stopUnconfirmed = nil, false
 	}
-	m.build(row)
-	if process != nil && (row.Locator == nil || row.Locator.Incarnation != process.Incarnation) {
+	m.build(row, sameProcess)
+	if sameProcess && m.keepsTakeBookkeeping() {
+		m.askTurn, m.askedAt, m.askTrigger = askTurn, askedAt, trigger
+		m.restoreView(view, asked, closed, reconnectAt)
+	}
+	if keepFailedTake {
+		m.rewrite = failed
+	}
+	if process != nil && !sameProcess {
 		m.previous = process
 		if err := m.stopPrevious(ctx); err != nil {
 			m.log.Error("supervise: after a refused claim write, the runtime did not stop the process the claim's row does not record",

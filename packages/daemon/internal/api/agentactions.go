@@ -138,7 +138,7 @@ func callerName(by supervise.SuspendSource) string {
 // agent, and a retry would then relaunch it past that hold.
 func (s *server) stopAgent(w http.ResponseWriter, r *http.Request) {
 	s.agentEventAction(w, r, stopOp, func(_ http.ResponseWriter, _ *http.Request, target claimTarget) (supervise.Event, bool) {
-		return supervise.RequestStop{Claim: target.token, By: target.by}, true
+		return supervise.RequestStop{Claim: target.token, By: target.by, WaitForReport: true}, true
 	})
 }
 

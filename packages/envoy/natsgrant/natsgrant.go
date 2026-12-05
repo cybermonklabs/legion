@@ -182,12 +182,11 @@ func sessionConsumerCalls() []string {
 // else, its watch's consumer create and delete, and their flow-control replies. The relay itself
 // makes no get: it relays each key from its watch's copy of the bucket, a key's current record on
 // a change of its role's holder included. The watch delivers on a reply inbox, which the listener
-// grant's subscribe already admits. The daemon is the bucket's one writer, so the reads add no
-// create or update of the bucket's stream and no publish to its keys: a listener that tried any of
-// them is refused. The bucket is not one of bus.ListenerBuckets, so listenerGrant, and Host,
-// Dispatch and the session's sets with it, hold none of the reads, and Edge, which is built on
-// this set, takes them out. Daemon holds no subject of the bucket either: the daemon code that
-// writes the bucket brings the daemon's grant.
+// grant's subscribe already admits. The daemon is the bucket's one writer (Daemon), so the reads
+// add no create or update of the bucket's stream and no publish to its keys: a listener that tried
+// any of them is refused. The bucket is not one of bus.ListenerBuckets, so listenerGrant, and Host,
+// Dispatch and the session's sets with it, hold none of them, and Edge, which is built on this
+// set, takes them out.
 func Listener(machineID string) Permissions {
 	grant := listenerGrant(machineID)
 	grant.Publish = append(grant.Publish, sessionConsumerCalls()...)
@@ -785,18 +784,38 @@ func ServiceMachineID(id string) bool {
 // receives every reply any client on the server gets, key-value reads and watch updates included,
 // such as the listener's envoy_roles and envoy_sessions watchers.
 //
-// It holds no subject of the task bucket (legiontasks.Bucket), though the daemon is the bucket's
-// one writer: the daemon code that writes the bucket brings the daemon's grant.
+// After those come the calls the daemon makes on the task bucket (legiontasks.Bucket), whose one
+// writer it is: JetStream's account info (`$JS.API.INFO`), which nats.go asks before it creates
+// any bucket; the info, create and update of the bucket's stream (legiontasks.Stream), since the
+// daemon creates the bucket when it is missing, reads the stream's creation time as the bucket's
+// epoch, and, when another daemon created the bucket first, nats.go reads the stream and sends an
+// update of the configuration it already holds; the stream's direct get and stored-message get,
+// which read one key; the publish to its keys (`$KV.legion_tasks.>`), every write and delete of a
+// value; the purge of its stream (`$JS.API.STREAM.PURGE.KV_legion_tasks`), which drops the delete
+// markers of the daemon's own project's keys once they are old, one key's subject at a time, since
+// the bucket keeps one revision of each key and has no TTL and so drops none of them itself; and
+// the calls of its watch of the whole bucket, an ordered consumer: the consumer's create (with the
+// filter subject in its subject) and delete, which a watch's reset and stop send, and its
+// flow-control replies (`$JS.FC.KV_legion_tasks.>`). These are KVWrite's calls on the bucket and
+// the purge, which stands after the key writes, the order a hub renders the daemon's user in. The
+// watch delivers on a subject nats.go makes under `_INBOX.`, which the reply subscribe above
+// already admits, so the bucket adds no subscribe. Every key is a claim of some project, and the
+// grant reaches every project's keys and its stream's whole purge: a daemon writes, deletes and
+// purges only its own project's keys (legiontasks.OwnedBy).
 func Daemon() Permissions {
+	tasks := KVWrite(legiontasks.Bucket)
+	keys := slices.Index(tasks, kvSubjects+legiontasks.Bucket+".>")
+	tasks = slices.Insert(tasks, keys+1, jsAPI+"STREAM.PURGE."+legiontasks.Stream)
 	return Permissions{
-		Publish: []string{
+		Publish: append([]string{
 			jsAPI + "STREAM.INFO." + bus.Stream,
 			jsAPI + "STREAM.MSG.GET." + bus.Stream,
 			jsAPI + "CONSUMER.INFO." + bus.Stream + ".>",
 			jsAPI + "CONSUMER.CREATE." + bus.Stream + ".>",
 			jsAPI + "CONSUMER.MSG.NEXT." + bus.Stream + ".>",
 			jsAck + bus.Stream + ".>",
-		},
+			jsAPI + "INFO",
+		}, tasks...),
 		Subscribe: []string{
 			bus.ExceptionTopicPrefix + contracts.RoleTopicPrefix + ">",
 			inboxes,

@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/wakepace"
@@ -109,6 +110,8 @@ const (
 	// never said it was ready, until the launch budget ran out (registrationDeadline). The one
 	// word covers both, which is what the deadline itself does.
 	CauseNeverRegistered FailureCause = "never_registered"
+	// CauseNeverReconnected: the agent was ready, but its shim did not reconnect before the launch budget ran out.
+	CauseNeverReconnected FailureCause = "never_reconnected"
 	// CauseStalePlugin: a relaunch onto the daemon's own plugin contract that ran out
 	// (staleRegistration).
 	CauseStalePlugin FailureCause = "stale_plugin"
@@ -152,6 +155,7 @@ var FailureCauses = []FailureCause{
 	CauseLaunchRefused,
 	CauseDied,
 	CauseNeverRegistered,
+	CauseNeverReconnected,
 	CauseStalePlugin,
 	CausePromptRetiresExhausted,
 	CauseProviderError,
@@ -407,4 +411,23 @@ func (m *Machine) chargePrompt(ctx context.Context, o runtime.Outcome) error {
 	}
 	m.claim.Budgets.PromptFailures = 0
 	return m.launch(ctx, noEnd)
+}
+
+const takeWaitEndedLine = "supervise: a take's wait ended"
+
+// chargeTake uses the prompt budgets but records the take wait and its bound.
+func (m *Machine) chargeTake(ctx context.Context, o runtime.Outcome, wait, why string) error {
+	m.log.Warn(takeWaitEndedLine, "outcome", string(o), "wait", wait, "bound", m.chargeBound(wait), "why", why)
+	return m.chargePrompt(ctx, o)
+}
+
+func (m *Machine) chargeBound(wait string) time.Duration {
+	switch wait {
+	case WaitTake:
+		return m.deps.Timeouts.Take
+	case WaitTurnStart:
+		return m.deps.Timeouts.TurnStart
+	default:
+		return 0
+	}
 }

@@ -35,7 +35,7 @@ func newClaimsCommand(stdout, stderr io.Writer) *cobra.Command {
 		claimsCommand("deliver", "give a claim a task", claimsDeliver, stdout, stderr),
 		claimsCommand("suspend", "suspend a claim, once the turn its agent is in ends", claimsSuspend, stdout, stderr),
 		claimsCommand("resume", "resume a suspended claim", claimRequest("resume"), stdout, stderr),
-		claimsCommand("stop", "stop a claim's agent", claimRequest("stop"), stdout, stderr),
+		claimsCommand("stop", "stop a claim's agent", claimsStop, stdout, stderr),
 		claimsCommand("retry", "retry a failed claim, or every failed claim; a claim with no process whose launch waits its paced turn launches now", claimsRetry, stdout, stderr),
 		claimsCommand("compact", "compact a claim's Oh My Pi session and send it the task it owes again", claimsCompact, stdout, stderr),
 		claimsCommand("forget-session", "clear a stopped claim's recorded session", claimsForgetSession, stdout, stderr),
@@ -528,7 +528,7 @@ func (c *claimsCall) retry(ctx context.Context, token string, failed, fresh bool
 	return code
 }
 
-// suspendPoll is how often claimsSuspend reads the claims while a suspension is held.
+// suspendPoll is how often the CLI checks a held suspension or stop.
 const suspendPoll = 250 * time.Millisecond
 
 // claimsSuspend suspends --claim. The daemon suspends a claim whose agent is in no turn at once
@@ -543,6 +543,13 @@ func claimsSuspend(c *claimsCall) action {
 }
 
 func (c *claimsCall) suspend(ctx context.Context, token string) int {
+	return c.postHeld(ctx, token, "suspend", func(op operator, _ string, _ []byte) ([]byte, bool) {
+		return c.awaitSuspended(ctx, op, legionclaim.Token(token))
+	})
+}
+
+// postHeld prints the claim the request answered, or the claim after its held request settles.
+func (c *claimsCall) postHeld(ctx context.Context, token, request string, await func(operator, string, []byte) ([]byte, bool)) int {
 	if code, ok := c.check("claim"); !ok {
 		return code
 	}
@@ -550,13 +557,13 @@ func (c *claimsCall) suspend(ctx context.Context, token string) int {
 	if !ok {
 		return 1
 	}
-	path := claimsRoute + "/" + url.PathEscape(token) + "/suspend"
+	path := claimsRoute + "/" + url.PathEscape(token) + "/" + request
 	status, answer, ok := c.request(ctx, op, http.MethodPost, path, nil)
 	if !ok {
 		return 1
 	}
 	if status == http.StatusAccepted {
-		if answer, ok = c.awaitSuspended(ctx, op, legionclaim.Token(token)); !ok {
+		if answer, ok = await(op, path, answer); !ok {
 			return 1
 		}
 		path = claimsRoute
@@ -572,6 +579,26 @@ func (c *claimsCall) suspend(ctx context.Context, token string) int {
 // every request it makes (operatorCall.bound), so the suspend request and this wait together take
 // no longer than the operator asked for.
 func (c *claimsCall) awaitSuspended(ctx context.Context, op operator, token legionclaim.Token) ([]byte, bool) {
+	return c.awaitHeld(ctx, op, token, "suspended",
+		"suspension held: its agent's turn has not ended, or the runtime refused the stop, which is tried again every probe interval",
+		func(seen *api.OperatorClaim) (bool, string) {
+			switch supervise.ClaimState(seen.State) {
+			case supervise.StateSuspended:
+				return true, ""
+			case supervise.StateFailed, supervise.StateRetired:
+				return false, fmt.Sprintf("%s is %s, so it will not be suspended", token, seen.State)
+			}
+			if !seen.SuspensionHeld {
+				return false, fmt.Sprintf("the daemon no longer holds the suspension of %s, which is %s: a start run against "+
+					"the claim dropped it, or the daemon restarted", token, seen.State)
+			}
+			return false, ""
+		})
+}
+
+// awaitHeld polls until judge finds the requested state or gives the reason to stop waiting.
+func (c *claimsCall) awaitHeld(ctx context.Context, op operator, token legionclaim.Token, unended, outlasted string,
+	judge func(*api.OperatorClaim) (settled bool, stopped string)) ([]byte, bool) {
 	for {
 		_, answer, ok := c.request(ctx, op, http.MethodGet, claimsRoute, nil)
 		if !ok {
@@ -584,31 +611,25 @@ func (c *claimsCall) awaitSuspended(ctx context.Context, op operator, token legi
 		}
 		i := slices.IndexFunc(list.Claims, func(claim api.OperatorClaim) bool { return claim.Token == token })
 		if i < 0 {
-			fmt.Fprintf(c.stderr, "%s: the daemon no longer holds %s, which was not suspended\n", c.name(), token)
+			fmt.Fprintf(c.stderr, "%s: the daemon no longer holds %s, which was not %s\n", c.name(), token, unended)
 			return nil, false
 		}
-		seen := list.Claims[i]
-		switch supervise.ClaimState(seen.State) {
-		case supervise.StateSuspended:
-			suspended, err := json.Marshal(seen)
+		seen := &list.Claims[i]
+		settled, stopped := judge(seen)
+		if settled {
+			ended, err := json.Marshal(seen)
 			if err != nil {
 				fmt.Fprintf(c.stderr, "%s: %v\n", c.name(), err)
 				return nil, false
 			}
-			// One line, as the daemon's own answers are.
-			return append(suspended, '\n'), true
-		case supervise.StateFailed, supervise.StateRetired:
-			fmt.Fprintf(c.stderr, "%s: %s is %s, so it will not be suspended\n", c.name(), token, seen.State)
-			return nil, false
+			return append(ended, '\n'), true
 		}
-		if !seen.SuspensionHeld {
-			fmt.Fprintf(c.stderr, "%s: the daemon no longer holds the suspension of %s, which is %s: a start run against "+
-				"the claim dropped it, or the daemon restarted\n", c.name(), token, seen.State)
+		if stopped != "" {
+			fmt.Fprintf(c.stderr, "%s: %s\n", c.name(), stopped)
 			return nil, false
 		}
 		if !c.until.IsZero() && !time.Now().Add(suspendPoll).Before(c.until) {
-			fmt.Fprintf(c.stderr, "%s: %s is still %s after the --wait bound of %s, its suspension held: its agent's turn has not ended, or the "+
-				"runtime refused the stop, which is tried again every probe interval\n", c.name(), token, seen.State, c.waited)
+			fmt.Fprintf(c.stderr, "%s: %s is still %s after the --wait bound of %s, its %s\n", c.name(), token, seen.State, c.waited, outlasted)
 			return nil, false
 		}
 		select {
@@ -618,6 +639,52 @@ func (c *claimsCall) awaitSuspended(ctx context.Context, op operator, token legi
 		case <-time.After(suspendPoll):
 		}
 	}
+}
+
+func claimsStop(c *claimsCall) action {
+	token := c.flags.String("claim", "", "the claim's token (required)")
+	return func(ctx context.Context, _ []string) int {
+		return c.postHeld(ctx, *token, "stop", func(op operator, path string, answer []byte) ([]byte, bool) {
+			var held api.OperatorClaim
+			if err := decodeAnswer(answer, &held); err != nil {
+				fmt.Fprintf(c.stderr, "%s: read the answer %s served: %v\n", c.name(), redact.URL(op.base+path), err)
+				return nil, false
+			}
+			fmt.Fprintf(c.stderr, "%s: %s\n", c.name(), stopHeldLine(held))
+			return c.awaitStopped(ctx, op, held)
+		})
+	}
+}
+
+func stopHeldLine(held api.OperatorClaim) string {
+	task := "its task"
+	if held.Pending != nil {
+		task += " " + held.Pending.ID
+	}
+	return fmt.Sprintf("the stop of %s is held for the report of the turn of %s, which has ended: the daemon stops the claim once that report comes, "+
+		"or, with no report, takes the task back as a cut turn and stops it at the report wait's bound (worker_turn_start_timeout_seconds), "+
+		"counted from that turn's end, or from the reconnect or the stop where the daemon restarted or the worker's connection was cut since that turn ended, "+
+		"or, while the worker's connection is cut, at the reconnect deadline; the daemon's log line of the hold names when it comes (due); waiting for the stop",
+		held.Token, task)
+}
+
+func (c *claimsCall) awaitStopped(ctx context.Context, op operator, held api.OperatorClaim) ([]byte, bool) {
+	return c.awaitHeld(ctx, op, held.Token, "stopped",
+		"stop held for the report of its take's turn: that report has not come and its bound has not passed, the runtime refused the release, "+
+			"which the daemon logs, or the daemon restarted, which forgets a held stop; read legion claims list, and run legion claims stop again if it is not retired",
+		func(seen *api.OperatorClaim) (bool, string) {
+			switch supervise.ClaimState(seen.State) {
+			case supervise.StateRetired:
+				return true, ""
+			case supervise.StateFailed, supervise.StateSuspended:
+				return false, fmt.Sprintf("%s is %s, so the held stop was dropped and it is not stopped; run legion claims stop again to stop it", held.Token, seen.State)
+			}
+			if held.Locator != nil && (seen.Locator == nil || seen.Locator.Incarnation != held.Locator.Incarnation) {
+				return false, fmt.Sprintf("the daemon no longer holds the stop of %s, which is %s: the process the stop waited on was let go before the "+
+					"report came, and the held stop with it; run legion claims stop again to stop it", held.Token, seen.State)
+			}
+			return false, ""
+		})
 }
 
 // claimsList prints every claim the daemon supervises, one line each, in token order.

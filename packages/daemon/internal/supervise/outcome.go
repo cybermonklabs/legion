@@ -75,6 +75,8 @@ func Charges(o runtime.Outcome) bool {
 		return true
 	case runtime.OutcomeNeverRegistered:
 		return true
+	case runtime.OutcomeNeverReconnected:
+		return true
 	case runtime.OutcomeStalePlugin:
 		return true
 	case runtime.OutcomeEarlierReleaseProcessEnded:
@@ -103,6 +105,8 @@ func failureCause(o runtime.Outcome) FailureCause {
 		return CauseLaunchRefused
 	case runtime.OutcomeNeverRegistered:
 		return CauseNeverRegistered
+	case runtime.OutcomeNeverReconnected:
+		return CauseNeverReconnected
 	case runtime.OutcomeStalePlugin:
 		return CauseStalePlugin
 	case runtime.OutcomeProviderError:

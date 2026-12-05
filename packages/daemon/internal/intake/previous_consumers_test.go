@@ -270,7 +270,7 @@ func daemonGrantStream(t *testing.T, spec ConsumerSpec, earlier []string) (*test
 	if err != nil {
 		t.Fatalf("open JetStream as the hub's admin: %v", err)
 	}
-	stream, err := admin.CreateStream(context.Background(), jetstream.StreamConfig{Name: notificationStream, Subjects: []string{"notifications.>"}})
+	stream, err := admin.CreateStream(context.Background(), jetstream.StreamConfig{Name: NotificationStream, Subjects: []string{"notifications.>"}})
 	if err != nil {
 		t.Fatalf("create the notification stream as the hub's admin: %v", err)
 	}
@@ -348,7 +348,7 @@ type watchedDelete struct {
 func watchDeletes(t *testing.T, url string) *deleteWatch {
 	t.Helper()
 	conn := testnats.Connect(t, url)
-	requests, err := conn.SubscribeSync("$JS.API.CONSUMER.DELETE." + notificationStream + ".>")
+	requests, err := conn.SubscribeSync("$JS.API.CONSUMER.DELETE." + NotificationStream + ".>")
 	if err != nil {
 		t.Fatalf("subscribe to the stream's consumer deletes: %v", err)
 	}

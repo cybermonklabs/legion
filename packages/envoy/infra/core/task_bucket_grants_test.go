@@ -15,7 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/legiontasks"
-	"github.com/sjawhar/envoy/natsgrant"
 )
 
 // taskKey is one claim's key in the task bucket.
@@ -27,63 +26,55 @@ var taskBucketConfig = jetstream.KeyValueConfig{
 	Bucket: legiontasks.Bucket, History: 1, Storage: jetstream.FileStorage, Replicas: 1,
 }
 
-// On one server enforcing the users this module renders, a writer holding the calls a writer of
-// the task bucket makes (natsgrant.KVWrite) creates the bucket, updates its stream, reads its
-// epoch, writes, reads, watches and deletes a claim's value; the listener's grant reads the same
-// epoch and value and watches every write, and the server refuses its write, delete, create and
-// update of the bucket; and the session's grant is refused every call on the bucket, each refusal
-// read as the server's own permissions violation naming the subject, not taken from a timeout.
-//
-// The writer stands in for the daemon, the bucket's one writer: DaemonPermissions holds no subject
-// of the bucket, and the daemon code that writes the bucket brings the daemon's grant.
+// On one server enforcing the users this module renders, the daemon's grant creates the task
+// bucket, updates its stream, reads its epoch, writes, reads, watches and deletes a claim's value;
+// the listener's grant reads the same epoch and value and watches every write, and the server
+// refuses its write, delete, create and update of the bucket; and the session's grant is refused
+// every call on the bucket, each refusal read as the server's own permissions violation naming the
+// subject, not taken from a timeout.
 func TestTaskBucketGrantsOnAServer(t *testing.T) {
-	writerSeed, writerKey := testnats.User(t)
+	daemonSeed, daemonKey := testnats.User(t)
 	listenerSeed, listenerKey := testnats.User(t)
 	sessionSeed, sessionKey := testnats.User(t)
-	// The writer's grant: JetStream's account info, which nats.go asks before it creates or updates
-	// a bucket, then the bucket's writes, and the reply inboxes the listener's user subscribes too.
-	writerGrant := core.Permissions{
-		Publish:   core.Rules{Allow: append([]string{"$JS.API.INFO"}, natsgrant.KVWrite(legiontasks.Bucket)...)},
-		Subscribe: core.Rules{Allow: []string{natsgo.InboxPrefix + ">"}},
-	}
+	daemonGrant := core.DaemonPermissions()
 	listenerGrant := core.ListenerPermissions("example-host-a")
 	sessionGrant := core.SessionPermissions()
 	config, err := core.Authorization{Users: []core.User{
-		{Name: "example-writer", NKey: writerKey, Publish: &writerGrant.Publish, Subscribe: &writerGrant.Subscribe, HasSeed: true},
+		{Name: "example-daemon", NKey: daemonKey, Publish: &daemonGrant.Publish, Subscribe: &daemonGrant.Subscribe, HasSeed: true},
 		{Name: "example-listener", NKey: listenerKey, Publish: &listenerGrant.Publish, Subscribe: &listenerGrant.Subscribe, HasSeed: true},
 		{Name: "example-session", NKey: sessionKey, Publish: &sessionGrant.Publish, Subscribe: &sessionGrant.Subscribe, HasSeed: true},
 	}}.Render(nil)
 	require.NoError(t, err)
 	_, uri := testnats.StartConfig(t, config, []string{"-js"}, false)
 
-	writer, writerLegacy, writerErrs := connectGranted(t, uri, writerSeed, 10*time.Second)
-	writerJS, err := jetstream.New(writer)
+	daemon, daemonLegacy, daemonErrs := connectGranted(t, uri, daemonSeed, 10*time.Second)
+	daemonJS, err := jetstream.New(daemon)
 	require.NoError(t, err)
 
-	// The writer creates the bucket (the account's info, then the stream's create), and updates
-	// its stream with the configuration it holds, as nats.go does when another writer created it
+	// The daemon creates the bucket (the account's info, then the stream's create), and updates
+	// its stream with the configuration it holds, as nats.go does when another daemon created it
 	// first.
-	kv, err := writerJS.CreateKeyValue(taskContext(t), taskBucketConfig)
-	require.NoError(t, err, "the writer's grant could not create the task bucket")
-	_, err = writerJS.UpdateKeyValue(taskContext(t), taskBucketConfig)
-	require.NoError(t, err, "the writer's grant could not update the task bucket's stream")
-	epoch := taskEpoch(t, writerJS)
+	kv, err := daemonJS.CreateKeyValue(taskContext(t), taskBucketConfig)
+	require.NoError(t, err, "the daemon's grant could not create the task bucket")
+	_, err = daemonJS.UpdateKeyValue(taskContext(t), taskBucketConfig)
+	require.NoError(t, err, "the daemon's grant could not update the task bucket's stream")
+	epoch := taskEpoch(t, daemonJS)
 
 	value, err := legiontasks.Value{Task: 1}.Encode()
 	require.NoError(t, err)
 	first, err := kv.Put(taskContext(t), taskKey, value)
-	require.NoError(t, err, "the writer's grant could not write a claim's value")
-	requireTaskValue(t, kv, writerLegacy, 1, first)
-	writerWatch := watchTasks(t, kv)
-	requireTaskUpdate(t, writerWatch, jetstream.KeyValuePut, 1, first)
-	requireTaskUpdatesCaughtUp(t, writerWatch)
+	require.NoError(t, err, "the daemon's grant could not write a claim's value")
+	requireTaskValue(t, kv, daemonLegacy, 1, first)
+	daemonWatch := watchTasks(t, kv)
+	requireTaskUpdate(t, daemonWatch, jetstream.KeyValuePut, 1, first)
+	requireTaskUpdatesCaughtUp(t, daemonWatch)
 
 	listener, listenerLegacy, listenerErrs := connectGranted(t, uri, listenerSeed, 10*time.Second)
 	listenerJS, err := jetstream.New(listener)
 	require.NoError(t, err)
 	read, err := listenerJS.KeyValue(taskContext(t), legiontasks.Bucket)
 	require.NoError(t, err, "the listener's grant could not open the task bucket")
-	require.Equal(t, epoch, taskEpoch(t, listenerJS), "the listener reads another epoch than the writer")
+	require.Equal(t, epoch, taskEpoch(t, listenerJS), "the listener reads another epoch than the daemon")
 	requireTaskValue(t, read, listenerLegacy, 1, first)
 	listenerWatch := watchTasks(t, read)
 	requireTaskUpdate(t, listenerWatch, jetstream.KeyValuePut, 1, first)
@@ -93,7 +84,7 @@ func TestTaskBucketGrantsOnAServer(t *testing.T) {
 	require.NoError(t, err)
 	second, err := kv.Put(taskContext(t), taskKey, value)
 	require.NoError(t, err)
-	requireTaskUpdate(t, writerWatch, jetstream.KeyValuePut, 2, second)
+	requireTaskUpdate(t, daemonWatch, jetstream.KeyValuePut, 2, second)
 	requireTaskUpdate(t, listenerWatch, jetstream.KeyValuePut, 2, second)
 
 	// The listener's writes are refused, each by the server naming the subject.
@@ -119,10 +110,10 @@ func TestTaskBucketGrantsOnAServer(t *testing.T) {
 	requirePublishRefused(t, listenerErrs, "$JS.API.STREAM.UPDATE."+legiontasks.Stream)
 	requireTaskValue(t, read, listenerLegacy, 2, second)
 
-	require.NoError(t, kv.Delete(taskContext(t), taskKey), "the writer's grant could not delete a claim's value")
-	deleted := requireTaskUpdate(t, writerWatch, jetstream.KeyValueDelete, 0, 0)
+	require.NoError(t, kv.Delete(taskContext(t), taskKey), "the daemon's grant could not delete a claim's value")
+	deleted := requireTaskUpdate(t, daemonWatch, jetstream.KeyValueDelete, 0, 0)
 	require.Equal(t, deleted, requireTaskUpdate(t, listenerWatch, jetstream.KeyValueDelete, 0, 0),
-		"the listener's watch saw the delete at another revision than the writer's")
+		"the listener's watch saw the delete at another revision than the daemon's")
 
 	// The session is refused the bucket's open, every subject a call on the bucket publishes, and
 	// the subscribe a watch's delivery needs.
@@ -154,9 +145,9 @@ func TestTaskBucketGrantsOnAServer(t *testing.T) {
 	require.NoError(t, session.Flush())
 	requireSubscribeRefused(t, sessionErrs, deliver)
 
-	require.NoError(t, writer.Flush())
+	require.NoError(t, daemon.Flush())
 	require.NoError(t, listener.Flush())
-	for name, errs := range map[string]<-chan error{"writer": writerErrs, "listener": listenerErrs} {
+	for name, errs := range map[string]<-chan error{"daemon": daemonErrs, "listener": listenerErrs} {
 		select {
 		case err := <-errs:
 			t.Fatalf("the server refused the %s's grant something it should hold: %v", name, err)

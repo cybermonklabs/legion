@@ -176,6 +176,29 @@ func (s SuspendSource) RetiresPhaseTask() bool {
 	return !s.Holds() && s != SuspendedByReleased
 }
 
+// TakeState is the daemon's decision on a take of the claim's last seen value revision.
+// The empty state means no take came at that revision.
+type TakeState string
+
+const (
+	TakeMade     TakeState = "made"
+	TakeAccepted TakeState = "accepted"
+	TakeRefused  TakeState = "refused"
+)
+
+// TaskRevision pairs a write's revision with the epoch of the bucket that assigned it.
+// A recreated bucket counts revisions from 1 again.
+type TaskRevision struct {
+	Epoch    string
+	Revision uint64
+}
+
+// TurnOutcomeKey identifies one turn report by launch generation and sequence within it.
+type TurnOutcomeKey struct {
+	Generation uint64 `json:"generation"`
+	Sequence   uint64 `json:"sequence"`
+}
+
 // SessionLoss is why a launch forgot the session its claim recorded and started a fresh agent
 // (startFresh), and "" for a launch that lost nothing (Claim.SessionLost).
 type SessionLoss string
@@ -269,6 +292,17 @@ type Claim struct {
 	// worker's turn. Zero is a claim that has retired no confirmed task of an entry, which every
 	// claim of a daemon upgraded in place is until its role's next start.
 	ServedEntry int64
+	// TaskWritten, TaskTaken and TaskFinished are the numbers of the latest task queued, taken
+	// and finished, respectively. Zero means no numbered task reached that point.
+	TaskWritten         uint64
+	TaskTaken           uint64
+	TaskFinished        uint64
+	TaskFinishedSession string
+	// TaskSeenRevision is the last value revision the worker reported seeing. TaskTakeState
+	// records its take of that revision, and TaskWrittenRevision records the last write.
+	TaskSeenRevision    TaskRevision
+	TaskTakeState       TakeState
+	TaskWrittenRevision TaskRevision
 	// Handshake is the handshake between the daemon and this claim's worker over the last phase
 	// entry the claim was queued a task of: that entry, the issue generation the task was of, when
 	// a task of that entry was first queued to the claim and when a turn of its worker first
@@ -449,6 +483,9 @@ type Claim struct {
 	// and they are persisted, so a daemon restart reads the run the reports before it left rather
 	// than starting the count again. They go with the session whose turns they are (forgetStored).
 	TurnOutcomes []TurnOutcome
+	// TurnOutcomeMark is the newest report dropped from the bounded window. It is stored
+	// with the oldest report still in the window, or zero if no report was dropped.
+	TurnOutcomeMark TurnOutcomeKey
 	// LastDeathCause is why the claim's process was last found gone — the runtime's own account of
 	// the death (runtime.Observation.Detail: an OOM kill, a node that went away, a pod the cluster
 	// evicted), behind the daemon's plain sentence of its cause where the runtime read one
@@ -642,6 +679,8 @@ type Claim struct {
 	// the machine of each claim it groups (Machine.RegisteredPods), and the store never writes or
 	// reads it (StoredClaim).
 	RegisteredPods RegisteredPods
+	// ReportOwed marks a take whose turn ended but whose report has not arrived. It is not stored.
+	ReportOwed bool
 	// PluginContract is the contract the current registration declared: 0 means no contract has
 	// been recorded, which every claim has at the first boot on this release. It is set whenever a
 	// registration records Session/SessionFile/CapabilityHash (register, reregister).
@@ -1079,10 +1118,9 @@ type ClaimView struct {
 	// process retired and relaunched in one decision (chargePrompt, the registration deadline) is
 	// not stopping: its claim keeps its role.
 	Stopping bool
-	// SendInFlight is whether a prompt of the claim's pending task is on its way to the agent:
-	// the send's own goroutine is running, between startSend and the outcome that ends it
-	// (fenceOutcome), so its adoption of the working copy or its prompt frame may be running
-	// right now. The claim still reads ready or idle meanwhile, because the turn that prompt asks
+	// SendInFlight is whether a prompt is on its way to the agent (startSend) or a take is
+	// adopting the working copy before it can be accepted (takePending).
+	// The claim still reads ready or idle meanwhile, because the turn that delivery asks
 	// for has not started — but the agent is about to be in one, and the adoption the prompt goes
 	// behind is already rewriting the working copy the issue's roles share. So a reader deciding
 	// who may adopt that working copy counts a send in flight as a turn (the daemon's
@@ -1098,6 +1136,19 @@ type ClaimView struct {
 	// launch waits (api's relaunchWaits); and the daemon's delivery wake reads it to hold a row
 	// until the turn of a launch that waits over no process (internal/daemon's wakeForDelivery).
 	WakeWaiting *WakeWaiting
+	// UnseenTask is the last task value the daemon wrote when its worker has not seen it.
+	UnseenTask *UnseenTask
+}
+
+// UnseenTask records the number and time of an unacknowledged value write.
+type UnseenTask struct {
+	Task      uint64
+	WrittenAt time.Time
+}
+
+// InTurn also includes a numbered task the worker accepted but has not yet started.
+func (c Claim) InTurn() bool {
+	return c.State == StateWorking || (c.Pending != nil && c.Pending.awaitsStart())
 }
 
 // treeRoot is whether the claim is its tree's root claim (claim.IsTreeArchitect), which ends only
@@ -1214,6 +1265,10 @@ type Timeouts struct {
 	// Stop is how long a suspension that arrives while the agent is in a turn waits for that turn
 	// to end before it stops the process anyway (worker_stop_timeout_seconds).
 	Stop time.Duration
+	// Take bounds the wait for a worker to take a task after seeing its value.
+	Take time.Duration
+	// TurnStart bounds the wait for an accepted take to start its turn or report its end.
+	TurnStart time.Duration
 	// LaunchBackoff is the first wait before a launch is tried again after a charged launch
 	// failure, doubled for each failure charged since the claim was last ready, and jittered
 	// (backoff.Wait): a launch the runtime refused, and a process relaunched after its charge
@@ -1230,6 +1285,28 @@ type Timeouts struct {
 	// it answers a question about the write rather than about a deployment, and only tests set it.
 	// Zero takes defaultClaimWrite.
 	ClaimWrite time.Duration
+}
+
+// TaskValues is the store of numbered task values, keyed by claim token.
+// It holds one value per claim, naming the task the record owes it. The daemon uses the
+// legion_tasks bucket on NATS; tests can supply a fake.
+//
+// Write returns the bucket's epoch and the revision it wrote, which the claim records as
+// its last write (Claim.TaskWrittenRevision). The machine writes and deletes under its lock
+// and the claim-write bound (writeBucket), without acquiring a database connection.
+// Read takes neither the lock nor the write bound: CurrentTask reads for a worker that
+// registers or asks, without copying a claim.
+type TaskValues interface {
+	Write(ctx context.Context, token claim.Token, number uint64) (epoch string, revision uint64, err error)
+	Delete(ctx context.Context, token claim.Token) error
+	Read(ctx context.Context, token claim.Token) (TaskValue, bool, error)
+}
+
+// TaskValue names a task and the bucket write that advertised it.
+type TaskValue struct {
+	Number   uint64
+	Epoch    string
+	Revision uint64
 }
 
 // Deps is what a machine is built from.
@@ -1306,8 +1383,8 @@ type Deps struct {
 	// another role is in a turn moves that role's worker onto a commit of this role's
 	// (dispatch://INFRA-714), and a task that would adopt waits instead (sendPending). The daemon
 	// answers it from the state its machines publish — a claim is StateWorking from its turn's
-	// start to its turn's end, and carries a send in flight from the moment its own prompt and
-	// that prompt's adoption go out (ClaimView.SendInFlight) — which is read without waiting on
+	// start to its turn's end, and carries a send in flight during a push send or a take's
+	// adoption (ClaimView.SendInFlight) — which is read without waiting on
 	// any decision in flight (Machine.View). nil holds no delivery back.
 	IssueInTurn func(issue string, except claim.Token) (claim.Token, bool)
 	// DeliveryWaits is the wait c's pending task waits on, unsent, for a reason of the daemon's
@@ -1382,6 +1459,9 @@ type Deps struct {
 	// asked only about a root architect's task of a run — never a phase worker's, never a task of
 	// no run such as an operator's or a production check's. nil sends every delivery.
 	RootHears func(ctx context.Context, c Claim, d Delivery) (bool, error)
+	// MergeForwardOwed names the role that owes a merge-forward reply, if any, on the pull request
+	// of the task whose working copy c's take adopts: the task whose running step c's agent holds.
+	MergeForwardOwed func(ctx context.Context, c Claim) (claim.Role, bool, error)
 	// RootTask is what a root architect's held task of a run says now: its text, what it names of
 	// the decisions a person made while nobody in the root's tree could hear them (Delivery.Kept),
 	// and what it carries of news of the approved design (Delivery.News), re-read from the record at
@@ -1457,6 +1537,8 @@ type Deps struct {
 	// cannot import api), compared against each claim's recorded PluginContract to decide whether a
 	// registration or a restored claim is stale.
 	PluginContract int
+	// TaskTakeContract is the first plugin contract that takes tasks. Zero disables takes.
+	TaskTakeContract int
 	// PluginRelaunchable is whether this daemon can relaunch a stale process onto a plugin at all:
 	// true under tmux always (the pane resumes on the host's own plugin, which the boot gate holds
 	// to this daemon's contract), and under Kubernetes iff a plugin pair to install is known. False
@@ -1653,6 +1735,10 @@ type Deps struct {
 	// connection pool (store.ForConcurrentWorker, which this package cannot import: the store
 	// imports it). nil applies the decision on the machine's context unchanged.
 	Worker func(context.Context) context.Context
+	// TaskValues writes and reads the numbered task values; nil means no bucket.
+	TaskValues TaskValues
+	// LockIssue serializes takes that adopt the same issue's working copy. Nil locks nothing.
+	LockIssue func(issue string) (unlock func())
 	// BoundWrite is ctx for one claim or delivery write, or claim read, of a decision (bounded):
 	// the wait for a connection of the store ends acquire after it begins, and the call itself
 	// ends write after it holds one, so a write queued behind the pool's other callers is not cut
@@ -1663,6 +1749,9 @@ type Deps struct {
 }
 
 func (d Deps) check() error {
+	if d.TaskTakeContract < 0 {
+		return fmt.Errorf("supervise: task take contract must be nonnegative, got %d", d.TaskTakeContract)
+	}
 	for _, bound := range []struct {
 		name  string
 		value int
@@ -1908,6 +1997,9 @@ type Machine struct {
 	// rereadDropped is how many events of each kind a read owed dropped (awaitRead), named in the
 	// line of the read that lands (RereadLine) and cleared with it; nil for none.
 	rereadDropped map[eventKind]int
+	// rereadReconnectAt is the ready claim's reconnect deadline before its timers were disarmed
+	// (settleRefusal). It survives a failed read and is consumed by rebuild.
+	rereadReconnectAt time.Time
 	// writesWaitUntil is the end of the window after a read that landed, the zero time for none:
 	// until then no claim write reaches the store, and each answers errWritesWait, which the rule
 	// owes (withheld). So a claim whose every write is refused tries one write in each probe
@@ -1952,6 +2044,37 @@ type Machine struct {
 	// LastAnswer), nil before any. It is apart from mu, so a read never waits on a decision, and it
 	// is memory only, as steppedAt is.
 	answer atomic.Pointer[sessionAnswer]
+	// Take state that does not survive this machine. Durable state lives on claim and its delivery.
+	taking           *taking
+	rewrite          valueRewrite
+	valueUnwritten   bool
+	valueWrittenAt   time.Time
+	valueUndeleted   valueDelete
+	seenFromStore    bool
+	unseenListed     bool
+	firstFor         firstWait
+	secondFor        time.Time
+	awaitsAct        bool
+	finishOwed       bool
+	restoredTake     bool
+	restoredHandoff  bool
+	admittedByAnswer bool
+	connSeen         connView
+	closedAt         time.Time
+	helloAsked       bool
+	turnUnseen       bool
+	turns            turnCount
+	turnsTask        uint64
+	askTurn          bool
+	askedAt          time.Time
+	askTrigger       string
+	heldStop         bool
+	heldStopBy       SuspendSource
+	heldReplacement  func(context.Context) (ProcessEnd, error)
+	handoff          *handoffGuard
+	reportedAhead    aheadReport
+	ladderOwed       *TurnOutcome
+	staleForEnd      bool
 	// sessionFrom is the first launch of the claim's current session: the launch that spawned it
 	// (spawn), which every later resume continues. The fence takes an answer of any launch from it
 	// to the claim's generation as the session's own and drops an answer of an earlier launch, which
@@ -2136,21 +2259,13 @@ type Machine struct {
 	// no delivery" for both a turn that is no task's and a turn this daemon never saw begin, and
 	// both are lines a reader can trust.
 	turnsDelivery string
-	// cutTurnOf is the id of the pending task the decision that lets the claim's process go takes
-	// back from that process (interrupted), and "" while no decision has taken one back from it.
-	// interrupted sets it to the id it gives the task. The two decisions that record the end of a
-	// process they found gone before they take its task back (died, displaced) set it first to the
-	// id the confirmed task still holds, since the take-back follows in either whatever the claim's
-	// state (recordGoneEnd), and the take-back then moves it to the new id. The take-back clears
-	// the task's confirmation, and it takes back a task whose turn ended while its prompt's result
-	// was still to come as it takes back one whose turn runs, so this, rather than the confirmation
-	// or the claim's state, is what tells the let-go that follows — in the same decision, or at the
-	// turn of a wake the replacement parked — that the task's turn was cut off (recordEnd,
-	// EndedWork.TaskTurn). letGo clears it with the process, and
-	// a verdict that finds the process running clears it with the decision or the death judgement
-	// it ends (reportedProcess): the process ran on, so the take-back that set it cut off no turn
-	// a later end of that process could record. It is memory only: a daemon restarted inside such
-	// a park records the end without it, from what the claim still holds.
+	// cutTurnOf is the id of the pending task whose turn was cut and may need to be included in
+	// the process's end record. A take-back can set it even if the process stays, and restoreTake
+	// can recover it from an interrupted row. recordGoneEnd also marks a cut before the take-back
+	// writes, so the end record can include it. The delivery is no longer confirmed once the
+	// take-back writes, so recordEnd cannot infer the cut from confirmation or the claim's state.
+	// A new take and letGo clear the mark. A running verdict clears the death's mark, but keeps
+	// a numbered task's cut if another decision took it back (reportedProcess).
 	cutTurnOf string
 	// carried is which of the claim's two untold records a prompt this machine sent to the claim's
 	// current process carried the sentence of (sentences, Delivery.message): the session the claim
@@ -2171,13 +2286,16 @@ type Machine struct {
 	// then ends it (askTurnOver).
 	compacting *compacting
 	// lostCompaction is the compaction a gone verdict dropped with the process it ran over
-	// (compactionLostProcess), kept for the let-go of that process alone and cleared by letGo,
-	// nil for none. The verdict drops the compaction before the death or the displacement
-	// records what the process ended, and a relaunch the wake pacing parks lets the process go
-	// a wake's turn later with the claim still in the working the compaction took it to, so
-	// recordEnd reads this, as it reads compacting, to tell that working from a turn's
-	// (endState). Nothing else reads it: for the rest of the daemon the compaction is gone. It
-	// is memory only, as compacting is.
+	// (compactionLostProcess), kept for the let-go of that process, nil for none. letGo and
+	// build clear it, and so does clearLostCompaction for a claim that keeps take bookkeeping.
+	// The gone verdict drops the compaction before the death or the displacement records what
+	// the process ended, and a relaunch the wake pacing parks lets the process go a wake's turn
+	// later with the claim still in the working the compaction took it to, so recordEnd reads
+	// this, as it reads compacting, to tell that working from a turn's (endState). The other
+	// readers are the controller's turn limit (endTurnPastBound), the stall backstop
+	// (backstopStalledTurn) and, for a take, cutsTurn (recordGoneEnd, interruptedTake,
+	// reportMissedAtDeadline, suspendTakeAtTimeout). For the rest of the daemon the compaction
+	// is gone. It is memory only, as compacting is.
 	lostCompaction *compacting
 	// heldStopBack is the state the claim's held suspension finds it in when it runs at the end of
 	// the turn, or of the compaction, the claim is still stored working for (suspendHeldAtEnd):
@@ -2394,7 +2512,7 @@ type Machine struct {
 	// over the claim beside the claim (publishedView.place), so a reader takes that wake's moment
 	// from the pacer when it reads rather than as the publish found it. stopping is whether that
 	// decision is stopping the claim's process for good (ClaimView.Stopping); the send in flight
-	// is read from send itself, which only a locked section changes (ClaimView.SendInFlight).
+	// is read from send and the take's adoption, which only locked sections change.
 	view     atomic.Pointer[publishedView]
 	stopping bool
 	// deciding is the event the decision in flight handles, nil between decisions (Deciding). It
@@ -2495,7 +2613,7 @@ func NewMachine(ctx context.Context, deps Deps, c Claim) (*Machine, error) {
 	}
 	m := &Machine{ctx: ctx, deps: deps, log: deps.Log.With("claim", string(c.Token))}
 	m.idle = sync.NewCond(&m.mu)
-	m.build(c)
+	m.build(c, false)
 	return m, nil
 }
 
@@ -2512,7 +2630,7 @@ func NewMachine(ctx context.Context, deps Deps, c Claim) (*Machine, error) {
 // one the claim's open update round holds, which no daemon has sent. The pods an agent of the claim
 // registered in are the row's joined with those memory holds, none for a new machine; a load of
 // the claim's pod is adopted only where the machine holds none (adoptPodLoad).
-func (m *Machine) build(c Claim) {
+func (m *Machine) build(c Claim, sameProcess bool) {
 	m.claim, m.rowState, m.sessionFrom = copyClaim(c), c.State, c.Generation
 	m.registeredPods = m.registeredPods.join(bootRegisteredPods(c))
 	m.timers, m.stale = map[TimerKind]armed{}, map[string]bool{}
@@ -2528,6 +2646,16 @@ func (m *Machine) build(c Claim) {
 	m.wake, m.pluginRelaunch = nil, nil
 	m.heldNames, m.unheldDelivery, m.refusalLogged, m.unagedSession = nil, "", "", ""
 	m.admitted.Store(nil)
+	m.resetTakeBuild()
+	keepTake := m.keepsTakeBookkeeping()
+	keepView := sameProcess && keepTake
+	if c.Locator != nil && keepTake {
+		// A future take in this process cannot count the turns an earlier daemon saw.
+		m.turns = turnCount{generation: c.Generation}
+		if !keepView {
+			m.setView(viewNoHello)
+		}
+	}
 	switch c.State {
 	case StateLaunching, StateShimConnected:
 		m.armBoot()
@@ -2546,11 +2674,55 @@ func (m *Machine) build(c Claim) {
 		// delivery in flight), its run marked served, and the turn's end would retire it: a task
 		// destroyed without ever reaching the worker. It stays pending and unconfirmed instead,
 		// and goes when the hold lifts, as it would have had this daemon never restarted.
-		m.askFirst = c.Pending != nil && c.Pending.ConfirmedAt.IsZero() && !c.openRoundHoldsTask()
+		m.askFirst = c.Pending != nil && c.Pending.Number == 0 && c.Pending.ConfirmedAt.IsZero() && !c.openRoundHoldsTask()
 	case StateWorking:
 		m.askFirst = true
 	}
+	m.restoreTake()
+	if !keepView && c.Locator != nil && SaidReady(c.State) {
+		m.armReconnectUnlessArmed()
+	}
 	m.publish()
+}
+
+// restoreTake restores only state derived from a numbered pending delivery.
+func (m *Machine) restoreTake() {
+	p := m.claim.Pending
+	if p == nil || p.Number == 0 {
+		return
+	}
+	c := &m.claim
+	m.awaitsAct = true
+	m.seenFromStore = c.TaskSeenRevision != (TaskRevision{})
+	m.turns = turnCount{generation: c.Generation}
+	if owed, ok := c.owedReport(); ok {
+		if p.awaitsStart() {
+			p.TurnStarted = true
+			m.resetPromptBudgets()
+			m.unsaved = true
+		}
+		if owed.ProviderError {
+			m.ladderOwed = &owed
+		} else {
+			m.finishOwed = true
+			if c.State == StateReady || c.State == StateIdle {
+				m.armEndFrameBound(p.ID)
+			}
+		}
+	}
+	if !p.taken() && p.Interrupted && c.Locator != nil &&
+		!(c.EndedWork.Tells() && c.EndedWork.TaskTurn && c.EndedWork.Generation != c.Generation) {
+		m.cutTurnOf = p.ID
+	}
+	if (c.State == StateReady || c.State == StateIdle) && c.Session != "" && p.taken() && m.staleRefusesClaim() {
+		m.askTurn, m.askTrigger = true, "boot"
+	}
+	m.restoredTake = p.taken()
+	if c.State == StateWorking && m.takeAwaitsTurn() {
+		m.restoredHandoff = true
+		m.protectTake(m.deps.Clock.Now().Add(runtime.CompactTimeout))
+	}
+	m.anchorRestored()
 }
 
 // Handle is one event: fenced, then looked up in the transition table, then acted on. A request
@@ -2679,6 +2851,10 @@ func (m *Machine) handle(ctx context.Context, ev Event, read func(), launched ch
 	}
 	m.mu.Lock()
 	defer m.unlock()
+	if adopted, ok := ev.(TakeAdopted); ok && adopted.t != nil && adopted.t == m.taking {
+		// The adoption has returned even if the outcome cannot reach its table row.
+		adopted.t.adopt = nil
+	}
 	if read != nil {
 		defer read()
 	}
@@ -2747,6 +2923,16 @@ func (m *Machine) handle(ctx context.Context, ev Event, read func(), launched ch
 	if pass, err := m.fence(ctx, ev); !pass {
 		return err
 	}
+	takeRow := pendingNumber(m.claim.Pending) != 0
+	if actOf(ev) && (takeRow || m.takeClaim()) {
+		m.awaitsAct = false
+	}
+	if takeRow || (m.helloAsked && m.claim.Pending == nil) {
+		switch ev.(type) {
+		case StreamTurnStart, StreamTurnEnd:
+			m.seeView()
+		}
+	}
 	if hello, ok := ev.(StreamHello); ok && hello.AgentSecrets != nil && m.claim.Locator != nil && m.deps.Secrets != nil {
 		identity := *hello.AgentSecrets
 		if e := m.claim.Enrollment; e != nil && e.Incarnation == m.claim.Locator.Incarnation {
@@ -2780,9 +2966,10 @@ func (m *Machine) handle(ctx context.Context, ev Event, read func(), launched ch
 		m.reparkWake(ctx, dropped)
 		return refusal
 	}
-	// A row ends only in a state it names, except that a held suspension may end in suspended from
-	// whichever row the end comes through (holdSuspension); a claim that holds none may not.
-	from, held := m.claim.State, m.held != nil
+	// A held suspension or stop may end in suspended or retired from whichever row runs it.
+	from, held, heldStop := m.claim.State, m.held != nil, m.heldStop
+	// A numbered report can also end the process it held for that report.
+	heldTakeReport := k.kind == onTurnOutcome && pendingNumber(m.claim.Pending) != 0 && m.workHeld()
 	err = r.act(m, ctx, ev)
 	if m.refusal == nil {
 		err = errors.Join(err, m.settle(ctx))
@@ -2796,7 +2983,8 @@ func (m *Machine) handle(ctx context.Context, ev Event, read func(), launched ch
 		}
 		return err
 	}
-	if to := m.claim.State; to != from && !slices.Contains(r.to, to) && (!held || to != StateSuspended) {
+	if to := m.claim.State; to != from && !slices.Contains(r.to, to) && (!held || to != StateSuspended) &&
+		(!heldStop || to != StateRetired) && (!heldTakeReport || to != StateLaunching && to != StateRetired) {
 		err = errors.Join(err, fmt.Errorf("supervise: row %q moved %s from %s to %s, %w %v",
 			r.name, m.claim.Token, from, to, errOutsideRow, r.to))
 	}
@@ -3151,7 +3339,7 @@ func (m *Machine) releaseHeld(ctx context.Context, row int64, task *RequestDeliv
 			"generation", task.Generation, "entry", task.Entry)
 		return nil
 	}
-	return m.sendPending(ctx)
+	return m.offerOrSend(ctx)
 }
 
 // EntryGiven records that this claim was given the work of phase entry entry (Claim.GivenEntry)
@@ -3203,7 +3391,7 @@ func (m *Machine) EntryGiven(ctx context.Context, entry int64) error {
 // The older work an unread task's run could be mistaken for is a run this claim was left
 // serving, and nothing else (serving's rule 3).
 func (c Claim) ServingRun() uint64 {
-	return serving(c.Pending, deliveredRun, c.ServingGeneration, c.ServingGeneration != 0, c.openRoundHoldsTask())
+	return serving(c.Pending, deliveredRun, c.ServingGeneration, c.ServingGeneration != 0, c.openRoundHoldsTask(), c.TaskTaken)
 }
 
 // ServingEntry is the phase entry of the task this claim's worker took, and 0 for a claim that
@@ -3217,7 +3405,7 @@ func (c Claim) ServingRun() uint64 {
 // task carried none — one of those starts, a pre-entry daemon's delivery — is on its first
 // entry still, and the fallback is what lets it complete.
 func (c Claim) ServingEntry() int64 {
-	return serving(c.Pending, deliveredEntry, c.ServedEntry, c.ServedEntry != 0, c.openRoundHoldsTask())
+	return serving(c.Pending, deliveredEntry, c.ServedEntry, c.ServedEntry != 0, c.openRoundHoldsTask(), c.TaskTaken)
 }
 
 // ServingAt is the run and the phase entry this claim serves while its issue stands at run
@@ -3252,6 +3440,15 @@ func (c Claim) ServingEntry() int64 {
 // run no turn has confirmed still serves the run and the entry it was left serving, and one whose
 // turn confirmed that task serves the task's run and entry (serving's first rule).
 func (c Claim) ServingAt(generation uint64, at phase.Phase) (run uint64, entry int64) {
+	if p := c.Pending; p != nil && p.Number != 0 {
+		if c.ServingGeneration == 0 && !p.takenWith(c) {
+			if !HoldsTaskOf(p, generation, at) {
+				return 0, 0
+			}
+			return p.Generation, p.Entry
+		}
+		return c.ServingRun(), c.ServingEntry()
+	}
 	if p := c.Pending; c.ServingGeneration == 0 && (p == nil || (p.ConfirmedAt.IsZero() && p.DeliveredAt.IsZero())) {
 		if !HoldsTaskOf(p, generation, at) {
 			return 0, 0
@@ -3287,7 +3484,7 @@ func HoldsTaskOf(pending *Delivery, generation uint64, at phase.Phase) bool {
 // whose own turn starts confirms the task (Machine.outstanding, turnStarted); a turn of the agent's
 // own confirms nothing. The look's two-hour bound is the backstop (workflow.CheckLookBound).
 func (c Claim) ServingCheck() CheckLook {
-	return serving(c.Pending, deliveredCheckLook, c.ServingCheckLook, c.servedAnything(), c.openRoundHoldsTask())
+	return serving(c.Pending, deliveredCheckLook, c.ServingCheckLook, c.servedAnything(), c.openRoundHoldsTask(), c.TaskTaken)
 }
 
 // ServingRetro is the run of the retro after an issue's close that the task this claim's worker
@@ -3311,7 +3508,7 @@ func (c Claim) ServingRetro() RetroRun {
 	if c.Pending != nil && (c.Pending.Phase != "" || c.Pending.takenAsLook()) {
 		retired = 0
 	}
-	return serving(c.Pending, deliveredRetroRun, retired, c.servedAnything(), c.openRoundHoldsTask())
+	return serving(c.Pending, deliveredRetroRun, retired, c.servedAnything(), c.openRoundHoldsTask(), c.TaskTaken)
 }
 
 // takenAsLook is whether a turn has confirmed this delivery as the task of a look: the one point
@@ -3379,13 +3576,19 @@ func deliveredRetroRun(d Delivery) RetroRun   { return d.RetroRun }
 // (Claim.servedAnything), since a claim in the middle of a phase run records neither, and a look or
 // a retro held to its own retired value alone would be handed to that worker while its run and its
 // entry answer the phase task.
-func serving[T comparable](pending *Delivery, carried func(Delivery) T, retired T, servedOlder, held bool) T {
+func serving[T comparable](pending *Delivery, carried func(Delivery) T, retired T, servedOlder, held bool, taken uint64) T {
 	var none T
 	if pending == nil {
 		return retired
 	}
 	value := carried(*pending)
 	if value == none {
+		return retired
+	}
+	if pending.Number != 0 {
+		if !pending.ConfirmedAt.IsZero() || (!servedOlder && pending.Number == taken) {
+			return value
+		}
 		return retired
 	}
 	if !pending.ConfirmedAt.IsZero() {
@@ -3511,6 +3714,7 @@ func (m *Machine) current() Claim {
 		c.AwaitsPod, c.AwaitsPodSince = cloneLocator(&awaited.pod), awaited.since
 	}
 	c.RegisteredPods = m.registeredPods.clone()
+	c.ReportOwed = m.reportWaitNow() == waitReport
 	return c
 }
 
@@ -3532,6 +3736,7 @@ func (m *Machine) current() Claim {
 func StoredClaim(c Claim) Claim {
 	c.Pending, c.SuspensionHeld, c.SuspensionHeldBy, c.Compacting, c.ProcessGone, c.AwaitsPod, c.AwaitsPodSince, c.RegisteredPods =
 		nil, false, "", false, false, nil, time.Time{}, RegisteredPods{}
+	c.ReportOwed = false
 	return c
 }
 
@@ -3547,11 +3752,24 @@ func StoredClaim(c Claim) Claim {
 // (dispatch://INFRA-5297's decision; the start and load-end lines are its record). The caller
 // holds mu.
 func (m *Machine) publish() {
-	view := &publishedView{ClaimView: ClaimView{Claim: m.current(), Stopping: m.stopping, SendInFlight: m.send != nil}}
+	sending := m.send != nil || m.taking != nil && m.taking.adopt != nil
+	view := &publishedView{ClaimView: ClaimView{Claim: m.current(), Stopping: m.stopping, SendInFlight: sending}}
 	if w := m.pacedWake(); w != nil {
 		view.place, view.WakeWaiting = w.place, &WakeWaiting{Kind: w.kind}
 	}
+	if p := m.claim.Pending; m.unseenListed && p != nil && p.Number != 0 {
+		view.UnseenTask = &UnseenTask{Task: p.Number, WrittenAt: m.valueWrittenAt}
+	}
 	m.view.Store(view)
+}
+
+// UnseenTaskValue reads the published wait without taking the machine lock.
+func (m *Machine) UnseenTaskValue() *UnseenTaskValue {
+	v := m.view.Load()
+	if v.UnseenTask == nil {
+		return nil
+	}
+	return &UnseenTaskValue{Claim: v.Token, Issue: v.Issue, Role: v.Role, Task: v.UnseenTask.Task, WrittenAt: v.UnseenTask.WrittenAt}
 }
 
 // pacedWake is the wake this machine holds while it waits for the wake pacing, and nil for none.
@@ -3627,6 +3845,7 @@ func (m *Machine) unlock() {
 	}
 	m.armWindowEnd()
 	m.endRefreshLane()
+	m.armWaits()
 	m.endPodPark()
 	m.endPodLoad()
 	m.tellWakeQueue()
@@ -3860,6 +4079,10 @@ func (m *Machine) fence(ctx context.Context, ev Event) (bool, error) {
 		return true, nil
 	case RequestReady:
 		return m.fenceRequest("ready", ev.Generation, ev.Session)
+	case RequestTaskSeen:
+		return m.fenceRequest("task_seen", ev.Generation, ev.Session)
+	case RequestTake:
+		return m.fenceRequest("take", ev.Generation, ev.Session)
 	case RequestExit:
 		return m.fenceRequest("exit", ev.Generation, ev.Session)
 	case PodUpdateSignalled:
@@ -3870,8 +4093,15 @@ func (m *Machine) fence(ctx context.Context, ev Event) (bool, error) {
 	case CompactEnded:
 		// The end of a compaction the claim no longer owns decides nothing, and it is answered
 		// rather than dropped: Machine.Compact reads what became of the compaction from this one
-		// answer, which is the only one made under the lock the claim moves behind.
+		// answer, which is the only one made under the lock the claim moves behind. Its only effect
+		// is on the handoff guard: Oh My Pi answered, so no handoff still runs in the session, and a
+		// take accepted over the dropped compaction (protectTake) needs no guard (compactEnded does
+		// the same for an end the claim owns). An unanswered end leaves the guard to its bound.
 		if !m.ownsCompaction(ev.Generation) {
+			if g := m.handoff; ev.Answered && g != nil && g.generation == ev.Generation {
+				m.cancelProtectedAsk()
+				m.handoff = nil
+			}
 			m.log.Warn("supervise: the compaction's end reached a claim that no longer holds it; the claim was not given back and sent nothing",
 				"generation", ev.Generation, "claimGeneration", m.claim.Generation, "state", m.claim.State)
 			return false, ErrCompactProcessGone
@@ -3888,7 +4118,7 @@ func (m *Machine) fence(ctx context.Context, ev Event) (bool, error) {
 // about the task that replaced it.
 func timesADelivery(kind TimerKind) bool {
 	switch kind {
-	case TimerTurn, TimerPromptRetry, TimerAdoptionRetry:
+	case TimerTurn, TimerPromptRetry, TimerAdoptionRetry, TimerTake, TimerTurnStart, TimerFinish, TimerReport:
 		return true
 	default:
 		return false
@@ -3924,7 +4154,7 @@ func (m *Machine) fenceOutcome(ctx context.Context, event string, generation uin
 	}
 	if own {
 		m.helloDuringSend = false
-		return false, m.sendPending(ctx)
+		return false, m.offerOrSend(ctx)
 	}
 	if generation != m.claim.Generation {
 		m.dropStale(event, "generation", fmt.Sprint(generation), fmt.Sprint(m.claim.Generation))
@@ -5232,15 +5462,14 @@ func (m *Machine) stopPrevious(ctx context.Context) error {
 // with the deaths it charged in the same statement: a claim restored from the store is charged
 // exactly what the daemon before it charged (Claim.DeathCharged).
 //
-// What the death ended is recorded first, before the take-back changes the task it finds
-// (recordGoneEnd, recordEnd): the process is gone whatever this decision goes on to do, every fact
-// the record reads is still as the death left it, and the relaunch that lets the process go can be
-// a wake's turn away. The take-back follows whatever the claim's state, an idle claim's task whose
-// prompt's result is still to come included, so a confirmed task is marked as taken by this
-// decision before the record is read (Machine.cutTurnOf), and the record says its turn was cut
-// off. The let-go that follows — the launch, the held suspension's or the failure's — finds this
-// launch's record standing, or the end decided, and adds none (recordEnd). The record says it is
-// of a death died judged (EndedWork.Died), so a later report of the process read as from outside
+// What the death ended is recorded first (recordGoneEnd, recordEnd). A confirmed push task
+// goes back before relaunch, including one whose turn ended with its result still to come.
+// A numbered take with no finish owed goes back in the death's own write, cut if a turn
+// ran or may have run unseen.
+// A running verdict undoes that take-back's marks (EndedWork.TookBack) and marks the task to
+// be taken again with a note. A first death under a held suspension writes the take-back
+// before stopping the process, so a refused write leaves the suspension held.
+// The record identifies a death judged here (EndedWork.Died), so a later report read as from outside
 // the pod, which can come before the decision where the take-back's write is owed, comes back
 // here (judge, judgedDeath; a refused one loses the record, as judgedDeath says). A record of
 // this launch that no judgement types (unjudgedRecord) — died's record of an earlier death of the
@@ -5294,7 +5523,12 @@ func (m *Machine) died(ctx context.Context, observation runtime.Observation) err
 		m.carried.ended = false
 	}
 	m.sessionGone(ctx)
-	if err := m.interrupted(ctx, "the process died in the task's turn", observation.OutOfMemory); err != nil {
+	const why = "the process died in the task's turn"
+	if pendingNumber(m.claim.Pending) == 0 {
+		if err := m.interrupted(ctx, why, observation.OutOfMemory); err != nil {
+			return err
+		}
+	} else if _, err := m.interruptedTake(ctx, why, observation.OutOfMemory, true); err != nil {
 		return err
 	}
 	if m.held != nil {
@@ -5752,7 +5986,7 @@ func forgetStored(c *Claim, abandoned AbandonedSession) {
 	}
 	c.Session, c.SessionFile = "", ""
 	c.AgentResumeGeneration = 0
-	c.TurnOutcomes = nil
+	c.TurnOutcomes, c.TurnOutcomeMark = nil, TurnOutcomeKey{}
 	c.ProviderErrorRun = 0
 	c.SessionRun = SessionRun{}
 }
@@ -5925,6 +6159,16 @@ func (m *Machine) retire(ctx context.Context, cause string, released bool) error
 		if err := m.retirePending(ctx); err != nil {
 			return err
 		}
+	} else if pendingNumber(m.claim.Pending) != 0 {
+		// letGo kept any mark of a turn the connection could not show.
+		// Write the take-back with the retirement so a retry can take it afresh.
+		tookBack, err := m.takeBackUnstarted(ctx, takenBackRetired)
+		if tookBack {
+			return m.putTakeAndClaim(ctx)
+		}
+		if err := errors.Join(err, m.persist(ctx)); err != nil {
+			return err
+		}
 	} else if err := m.persist(ctx); err != nil {
 		return err
 	}
@@ -6015,6 +6259,10 @@ const (
 // launching write is made (launchNow), and so does the stop of a replacement, whose record is the
 // relaunch's write (suspendProcess).
 func (m *Machine) letGo(ctx context.Context, cause string) afterRecord {
+	if pendingNumber(m.claim.Pending) != 0 {
+		// Only a let-go keeps the old view's uncertainty for a take-back after the view resets.
+		m.setTurnUnseen(m.turnMayHaveRunUnseen())
+	}
 	m.recordEnd(ctx, cause, "", false, false, false)
 	m.disarmAll()
 	m.relaunch, m.podRoundWaiting, m.awaitsPod = nil, false, nil
@@ -6031,8 +6279,19 @@ func (m *Machine) letGo(ctx context.Context, cause string) afterRecord {
 	}
 	m.held, m.heldLaunch = nil, false
 	m.staleRelaunch = nil
+	m.askTurn, m.askedAt, m.askTrigger = false, time.Time{}, ""
+	m.staleForEnd, m.heldReplacement, m.heldStop, m.heldStopBy = false, nil, false, ""
+	m.turnsTask, m.reportedAhead, m.rewrite = 0, aheadReport{}, valueRewrite{}
+	m.restoredHandoff, m.admittedByAnswer, m.helloAsked = false, false, false
+	m.cancelProtectedAsk()
+	m.handoff = nil
+	m.setView(viewWhole)
+	m.closedAt = time.Time{}
 	m.busyTurn = false
 	m.turnsDelivery, m.cutTurnOf, m.carried, m.claim.EndedWork.SentAgain = "", "", sentences{}, ""
+	if m.keepsTakeBookkeeping() {
+		m.claim.EndedWork.TookBack = ""
+	}
 	m.compacting, m.lostCompaction = nil, nil
 	m.processGone, m.goneDeath, m.claim.DeathCharged = false, runtime.Observation{}, false
 	after := afterRecord{forgetProcess: true}
@@ -6214,6 +6473,9 @@ func (m *Machine) judge(ctx context.Context, observation runtime.Observation, al
 // says nothing either way, so an uncertain verdict leaves what the last answer found standing
 // until one comes (judge's uncertain verdict, probe).
 //
+// The running verdict leaves lostCompaction in place: the claim may still be stored working
+// although no turn has started. letGo, build and clearLostCompaction clear it.
+//
 // Such a verdict clears what was charged for that process's death with it (Claim.DeathCharged),
 // the judgement of that death the record of the launch carries (EndedWork.Died), the turn that
 // record said the death cut off (EndedWork.Turn, TaskTurn) and the background work and report it
@@ -6239,10 +6501,10 @@ func (m *Machine) judge(ctx context.Context, observation runtime.Observation, al
 // to the process again behind the earlier end where it still tells, in that end's own words, with
 // the memory guidance of the marks the read puts back on it, and then the one sentence that says
 // the daemon read the process wrongly as ended (EndedWork.SentAgain, Delivery.message). A record
-// that keeps an earlier one tells that the take-back landed by the id it gave the task
-// (EndedWork.TookBack), and a record that keeps none by the task's turn, the task's mark and the
-// task unconfirmed: a take-back that lands clears the task's confirmation (interrupted), and one
-// the store refused leaves it. Where the false death overwrote the earlier task's marks, the read
+// of a death names the numbered task it took back by id (EndedWork.TookBack). On the push path
+// that id proves the take-back where the record keeps an earlier launch's; without one, the
+// recorded task turn, interruption mark and cleared confirmation prove it. Where the false death
+// overwrote the earlier task's marks, the read
 // restores the marks the take-back saved (EndedWork.TookBackEarlierTask and
 // TookBackEarlierOutOfMemory). The take-back saves them only where the daemon has taken no clean
 // result of the prompt it replaced since it started: a turn that ran that prompt to its result was
@@ -6294,33 +6556,28 @@ func (m *Machine) reportedProcess(observation runtime.Observation) (cleared, del
 	case ProcessRuns:
 		ended := &m.claim.EndedWork
 		judged := ended.Died && ended.Generation == m.claim.Generation
-		cleared = m.claim.DeathCharged || judged
+		cleared = m.claim.DeathCharged || judged || m.deathTookBackPending()
 		m.processGone, m.goneDeath, m.claim.DeathCharged = false, runtime.Observation{}, false
 		// A task an earlier false death took back keeps its mark where this death took nothing
 		// back: the death's record carried it (recordEnd).
 		sentAgain := ended.SentAgain
 		if p := m.claim.Pending; judged && p != nil {
-			// The death's take-back marked the task it took (interrupted) and cleared its
-			// confirmation, so a record of that death alone says the take-back landed on this
-			// launch's pending task where it says the task's turn was cut off (TaskTurn), the task
-			// carries the mark and no turn has confirmed it, here and after a restart alike, where
-			// the mark of the take-back is gone with memory. The record says the task's turn was
-			// cut off before the take-back is tried (recordGoneEnd), and the mark of an earlier
-			// end's take-back stays on the task while it lives, so a take-back the store refused
-			// leaves both standing over a task still confirmed. A record that keeps an earlier
-			// launch's (Earlier) can say the task's turn was cut off where either end cut it
-			// (joined), and the task can carry the earlier end's marks whether that end is told
-			// or not, so there the id the death's take-back gave the task says it
-			// (EndedWork.TookBack).
-			taken := ended.TaskTurn && p.Interrupted && p.ConfirmedAt.IsZero()
-			if ended.Earlier != nil {
-				taken = p.ID == ended.TookBack
+			// A numbered task can already be cut and untaken before the death, or a report
+			// bound may take it back after the death's own write failed. Only the death's
+			// take-back writes TookBack. Without an earlier record, the push path reads
+			// TaskTurn, Interrupted, and the cleared ConfirmedAt instead. A numbered
+			// task can go back uncut with the marks of an earlier cut still on it.
+			taken := p.ID == ended.TookBack
+			if p.Number == 0 && ended.Earlier == nil {
+				taken = ended.TaskTurn && p.Interrupted && p.ConfirmedAt.IsZero()
 			}
-			if taken {
+			if taken && (p.Number == 0 || ended.TaskTurn) {
 				p.Interrupted, p.OutOfMemory, delivery = false, false, true
 				if ended.TookBackEarlierTask {
 					p.Interrupted, p.OutOfMemory = true, ended.TookBackEarlierOutOfMemory
 				}
+			}
+			if taken {
 				sentAgain = p.ID
 			}
 		}
@@ -6340,10 +6597,19 @@ func (m *Machine) reportedProcess(observation runtime.Observation) (cleared, del
 				ended.Background, ended.Kinds, ended.Reported = false, nil, false
 				ended.Told, ended.ToldBy = true, ""
 			}
+			if m.keepsTakeBookkeeping() {
+				ended.TookBack = ""
+			}
 			ended.SentAgain = sentAgain
+		} else if cleared && m.deathTookBackPending() {
+			ended.SentAgain, ended.TookBack = ended.TookBack, ""
 		}
 		if cleared {
-			m.cutTurnOf = ""
+			p := m.claim.Pending
+			keepsCut := !delivery && p != nil && p.Number != 0 && !p.taken() && p.Interrupted && p.ID == m.cutTurnOf
+			if !keepsCut {
+				m.cutTurnOf = ""
+			}
 		}
 	}
 	return cleared, delivery
@@ -7016,6 +7282,16 @@ func claimOf(ev Event) claim.Token {
 	case StreamToolStep:
 		return ev.Claim
 	case StreamAnswered:
+		return ev.Claim
+	case StreamTurnAnswered:
+		return ev.Claim
+	case RequestTake:
+		return ev.Claim
+	case RequestTaskSeen:
+		return ev.Claim
+	case TakeAdopted:
+		return ev.Claim
+	case TaskValueRead:
 		return ev.Claim
 	case StreamPromptResult:
 		return ev.Claim

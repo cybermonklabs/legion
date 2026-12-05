@@ -130,15 +130,14 @@ func createTaskBucket(t *testing.T, url string) (jetstream.JetStream, jetstream.
 	return js, createTaskBucketOn(t, js)
 }
 
-// createTaskBucketOn creates the task bucket through js, the JetStream context of the bucket's
-// writer: the daemon's stand-in on a server with no users, the writer's user on one with them.
+// createTaskBucketOn creates the task bucket through js, the daemon's JetStream context.
 func createTaskBucketOn(t *testing.T, js jetstream.JetStream) jetstream.KeyValue {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	kv, err := js.CreateKeyValue(ctx, jetstream.KeyValueConfig{Bucket: legiontasks.Bucket, History: 1, Storage: jetstream.FileStorage})
 	if err != nil {
-		t.Fatalf("create the task bucket as its writer: %v", err)
+		t.Fatalf("create the task bucket as the daemon: %v", err)
 	}
 	return kv
 }
@@ -622,11 +621,11 @@ func relayedRecord(rig *taskRig, key string) (op string, held, relayed bool) {
 
 // A finished claim's value is deleted, and the delete is relayed to the session holding the
 // claim's role. The bucket keeps one revision a key, on file, with no TTL, so the delete marker
-// stays until the bucket's writer purges it once it is old, and a purge sends the watch nothing,
-// so the relay still holds the delete's record and what it relayed of it. Its watcher's scheduled
-// whole read of the bucket (taskRelayReadInterval, here a fifth of a second) finds no record of
-// the key, and both leave the relay's memory, while the record of a key the bucket still holds
-// stays.
+// stays until the bucket's writer purges it once it is old, with the purge natsgrant.Daemon
+// grants, and a purge sends the watch nothing, so the relay still holds the delete's record and
+// what it relayed of it. Its watcher's scheduled whole read of the bucket (taskRelayReadInterval,
+// here a fifth of a second) finds no record of the key, and both leave the relay's memory, while
+// the record of a key the bucket still holds stays.
 //
 // Without the scheduled read (kvwatch.WithScheduledRead), the delete's record would stay until a
 // rewatch, and the test would fail.
@@ -876,15 +875,13 @@ func TestTaskRelayWithoutTheGrantKeepsServingAndLogsTheGrant(t *testing.T) {
 // NATS user (natsgrant.Listener), and relays a claim's value to the session holding its role, on a
 // server where every client connects as a user of its own. The listener's main and
 // session-consumer connections and the test's view of the session consumers connect as a user
-// holding Listener's allow lists; the writer, which creates the bucket and writes the values, as a
-// user holding the calls a writer of the bucket makes (natsgrant.KVWrite); and the session, which
-// takes its frames on its relay subject, as a user holding its own grant (natsgrant.Session). The
-// writer stands in for the daemon, the bucket's one writer: natsgrant.Daemon holds no subject of
-// the bucket, and the daemon code that writes the bucket brings the daemon's grant. The other rows
-// that relay a value run on a server with no users, so a subject that the relay's open
-// (bus.OpenKeyValue) or its watch (kvwatch) sends and Listener lacks fails here alone.
+// holding Listener's allow lists; the daemon, which creates the bucket and writes the values, as a
+// user holding natsgrant.Daemon's; and the session, which takes its frames on its relay subject,
+// as a user holding its own grant (natsgrant.Session). The other rows that relay a value run on a
+// server with no users, so a subject that the relay's open (bus.OpenKeyValue) or its watch
+// (kvwatch) sends and Listener lacks fails here alone.
 //
-// The row makes the watch send each of those subjects. Before the relay's first read the writer
+// The row makes the watch send each of those subjects. Before the relay's first read the daemon
 // writes a burst of keys, claims no session holds, whose values come to 2.5 MiB, so every read of
 // the bucket delivers them: the watch is an ordered consumer, which runs flow control, and the
 // server asks it for a flow-control reply ($JS.FC.KV_legion_tasks.>) once more than 1 MiB of its
@@ -907,19 +904,16 @@ func TestTaskRelayRelaysUnderTheListenersOwnGrant(t *testing.T) {
 	const burstKeys, burstValueBytes = 40, 64 << 10
 	claim := "legion-infra-infra-2811-1-implementer"
 	listenerSeed, listenerKey := testnats.User(t)
-	writerSeed, writerKey := testnats.User(t)
+	daemonSeed, daemonKey := testnats.User(t)
 	sessionSeed, sessionKey := testnats.User(t)
-	listener := natsgrant.Listener(machineID)
-	// The writer's grant: JetStream's account info, which nats.go asks before it creates a bucket,
-	// then the bucket's writes, and the reply inboxes the listener's user subscribes too.
-	writerPublish := append([]string{"$JS.API.INFO"}, natsgrant.KVWrite(legiontasks.Bucket)...)
+	listener, daemon := natsgrant.Listener(machineID), natsgrant.Daemon()
 	own, err := natsgrant.Session(sessionID)
 	if err != nil {
 		t.Fatalf("natsgrant.Session(%q): %v", sessionID, err)
 	}
 	_, url := testnats.StartConfig(t, testnats.GrantedUsersConfig(
 		testnats.StaticUser{NKey: listenerKey, Publish: listener.Publish, Subscribe: listener.Subscribe},
-		testnats.StaticUser{NKey: writerKey, Publish: writerPublish, Subscribe: []string{natsgo.InboxPrefix + ">"}},
+		testnats.StaticUser{NKey: daemonKey, Publish: daemon.Publish, Subscribe: daemon.Subscribe},
 		testnats.StaticUser{NKey: sessionKey, Publish: own.Publish, Subscribe: own.Subscribe},
 	), []string{"-js"}, false)
 	// connect is a NATS connection as the user whose seed is seed, closed when the test ends.
@@ -933,12 +927,12 @@ func TestTaskRelayRelaysUnderTheListenersOwnGrant(t *testing.T) {
 		return conn
 	}
 
-	// The writer creates the bucket and writes the burst before the listener starts, so the relay's
+	// The daemon creates the bucket and writes the burst before the listener starts, so the relay's
 	// first read, and each read after it, delivers the whole burst. Each value of the burst is its
 	// task's encoding padded with JSON whitespace, which legiontasks.Decode reads as that task.
-	js, err := jetstream.New(connect("writer", writerSeed))
+	js, err := jetstream.New(connect("daemon", daemonSeed))
 	if err != nil {
-		t.Fatalf("open JetStream as the writer: %v", err)
+		t.Fatalf("open JetStream as the daemon: %v", err)
 	}
 	kv := createTaskBucketOn(t, js)
 	for i := range burstKeys {
@@ -948,7 +942,7 @@ func TestTaskRelayRelaysUnderTheListenersOwnGrant(t *testing.T) {
 		_, err := kv.Put(ctx, fmt.Sprintf("legion-infra-infra-%d-1-tester", 3000+i), value)
 		cancel()
 		if err != nil {
-			t.Fatalf("write key %d of the burst as the writer: %v", i, err)
+			t.Fatalf("write key %d of the burst as the daemon: %v", i, err)
 		}
 	}
 

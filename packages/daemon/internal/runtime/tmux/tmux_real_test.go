@@ -438,6 +438,14 @@ func (c *stubConn) GetState(ctx context.Context) (runtime.ConnState, error) {
 	return runtime.ConnState{IsStreaming: *data.IsStreaming}, nil
 }
 
+func (c *stubConn) GetStateForTurn(ctx context.Context, ask string) (runtime.ConnState, error) {
+	state, err := c.GetState(ctx)
+	if err == nil {
+		state.Ask = ask
+	}
+	return state, err
+}
+
 func (c *stubConn) Shutdown(context.Context) error {
 	c.shutdowns.Add(1)
 	if c.holdShutdowns.Load() {

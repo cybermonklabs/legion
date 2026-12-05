@@ -1,0 +1,14 @@
+kind: Changed
+body: |-
+  The daemon's NATS user may create, update, read, write and purge the Legion daemons' task
+  bucket, `legion_tasks`: `natsgrant.Daemon()` holds the bucket's subjects again, and envoy-infra
+  renders them into a `daemon: true` user's grant, so the broker's NATS auth service and the hub
+  answer a daemon's connection alike. This replaces, for a release that carries both, the
+  sentence of the task relay's entry that the daemon's user holds nothing of the bucket. The
+  daemon that writes the bucket is switched off in this release, so nothing writes it yet.
+  Applying the envoy-infra release replaces the VM of a `gcp:NatsHub` that has a `daemon: true`
+  user, once, with NATS down while it is replaced, since that user's rendered grant changes; a
+  hub with no such user keeps its VM.
+time: 2026-12-02T16:48:27Z
+custom:
+    Issue: pr6827

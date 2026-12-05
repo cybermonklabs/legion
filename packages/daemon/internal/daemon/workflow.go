@@ -914,6 +914,7 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, proje
 	engineCfg.ReadMergeState, engineCfg.HearRepository = w.queueMergeState, w.hearRecorded
 	engineCfg.FollowIssue = w.requestFollowOf
 	engineCfg.ReadBaseMergeStates = w.queueBaseMergeStates
+	engineCfg.MergeForwardEnded = w.mergeForwardEnded
 	engineCfg.StepAgent = w.stepAgent
 	engineCfg.ReadTotals = w.readTotals
 	// The one wake the engine causes is the catch-up a start writes in place of a launch
@@ -1602,6 +1603,26 @@ func engineConfig(cfg config.Config, reviewAppLogin string, hookPrompts map[stri
 	}
 }
 
+func (w *workflowRuntime) mergeForwardOwed(ctx context.Context, c supervise.Claim) (claim.Role, bool, error) {
+	var role claim.Role
+	var owed bool
+	err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		role, owed, err = workflow.MergeForwardOwed(ctx, w.records, tx, c.Issue, c.Role, c.Token)
+		return err
+	})
+	if err != nil {
+		return "", false, fmt.Errorf("read whether a merge forward of %s is owed to %s's task: %w", c.Issue, c.Token, err)
+	}
+	return role, owed, nil
+}
+
+func (w *workflowRuntime) mergeForwardEnded(issue string) {
+	if r := w.outboxWake.Load(); r != nil && r.supervisor != nil {
+		r.supervisor.wakeIssueClaims(issue)
+	}
+}
+
 // workflowAdmission is the workflow's admission over records and engine, as openWorkflow builds it
 // from cfg, on the daemon's one clock. The state's architect-stalled arms are this admission's
 // reading (source.architectStalls), so the state fixtures build theirs with it too
@@ -1693,25 +1714,20 @@ func engineHooks(hooks []config.Hook, prompts map[string]string) []workflow.Hook
 	return running
 }
 
-// connect opens Envoy's JetStream and this project's durable consumers, so a missing
-// notification stream refuses boot rather than leaving a daemon that reads no events. Boot runs it
-// before reconcile, whose Dispatch listing covers only what precedes a consumer created now. It
-// connects with nc, the credential readBoot chose (natsConnection): the daemon's service token
-// through natsauth.ConnectService, which presents user service and the token the file holds at
-// each CONNECT, tries a refused reconnect again rather than closing, and reports those refusals at
-// most once a minute; else its seed, or no credential, through natsauth.Connect. Either way it logs
-// what the server reports about the connection: every permission it refuses at error, every
-// disconnect at warn and every reconnect at info (natsauth.LogEvents), under
-// natsauth.ReconnectForever so a reconnect never gives up: a NATS outage mid-run never closes the
-// connection for good. A failed attempt here closes whatever it opened and clears it, so a later
-// call — this one retried after an unreachable NATS, or after the NATS auth service refused the
-// service token (natsauth.Credential.WaitsOut) — starts clean rather than leaking the connection
-// this one could not finish setting up. Close comes before natsauth.WithLastError on both failure
-// paths, never after: WithLastError only looks once the connection reports itself closed, and
-// Close does not clear what the connection last recorded.
+// connect opens intake on a new connection at the workflow's ordinary boot step.
 func (w *workflowRuntime) connect(ctx context.Context, cfg config.Config, nc natsConnection) error {
+	conn, err := dialNATS(cfg, nc, w.log)
+	if err != nil {
+		return err
+	}
+	return w.connectOn(ctx, cfg, conn)
+}
+
+// dialNATS uses the credential chosen at boot: a service token read on each CONNECT, or the
+// selected seed (possibly empty). The connection logs refusals and reconnects for its whole life.
+func dialNATS(cfg config.Config, nc natsConnection, log *slog.Logger) (*nats.Conn, error) {
 	name := natsauth.ConnectionName("legion-daemon "+cfg.Project, cfg.Revision)
-	options := []nats.Option{natsauth.LogEvents(w.log), natsauth.ReconnectForever()}
+	options := []nats.Option{natsauth.LogEvents(log), natsauth.ReconnectForever()}
 	var conn *nats.Conn
 	var err error
 	if nc.credential.Source() == natsauth.SourceServiceToken {
@@ -1721,8 +1737,15 @@ func (w *workflowRuntime) connect(ctx context.Context, cfg config.Config, nc nat
 		conn, err = natsauth.Connect(cfg.NatsURLs, nc.seed, name, options...)
 	}
 	if err != nil {
-		return fmt.Errorf("connect Envoy NATS: %w", err)
+		return nil, fmt.Errorf("connect Envoy NATS: %w", err)
 	}
+	return conn, nil
+}
+
+// connectOn opens JetStream and the workflow's durable consumers before the Dispatch listing,
+// which covers the events that precede those consumers. On failure, close and forget the
+// connection before reading its last error, so the retry starts clean.
+func (w *workflowRuntime) connectOn(ctx context.Context, cfg config.Config, conn *nats.Conn) error {
 	w.conn.Store(conn)
 	js, err := jetstream.New(conn)
 	if err != nil {
@@ -3728,11 +3751,11 @@ func (w *workflowRuntime) taskConfirmed(c supervise.Claim) {
 		ctx, cancel := context.WithTimeout(store.ForConcurrentWorker(context.Background()), readyReleaseTimeout)
 		defer cancel()
 		fact := intake.TaskConfirmed{Issue: c.Issue, Role: c.Role, Generation: c.Generation}
-		id, delivery := fmt.Sprintf("task-confirmed:%s:%d", c.Token, c.Generation), ""
-		if p := c.Pending; p != nil {
-			id, delivery = fmt.Sprintf("task-confirmed:%s:%s", c.Token, p.ID), p.ID
+		delivery := ""
+		if c.Pending != nil {
+			delivery = c.Pending.ID
 		}
-		_, err := intake.ApplyFact(ctx, w.pool, "supervise", id, fact, w.handlers...)
+		_, err := intake.ApplyFact(ctx, w.pool, "supervise", confirmationEventID(c), fact, w.handlers...)
 		if err != nil {
 			w.log.Warn("apply the confirmation of a task", "claim", c.Token, "error", err)
 		}
@@ -3740,6 +3763,19 @@ func (w *workflowRuntime) taskConfirmed(c supervise.Claim) {
 			w.taskConfirmedApplied(c.Token, delivery, err)
 		}
 	}()
+}
+
+// A take-back keeps both identifiers, so a second take confirms the same fact. The delivery
+// ID distinguishes new tasks that get old numbers after a rollback and roll-forward.
+func confirmationEventID(c supervise.Claim) string {
+	switch p := c.Pending; {
+	case p != nil && p.Number != 0:
+		return fmt.Sprintf("task-confirmed:%s:%s:task-%d", c.Token, p.ID, p.Number)
+	case p != nil:
+		return fmt.Sprintf("task-confirmed:%s:%s", c.Token, p.ID)
+	default:
+		return fmt.Sprintf("task-confirmed:%s:%d", c.Token, c.Generation)
+	}
 }
 
 // sessionLost applies the fact that a claim forgot its recorded session, for cause (supervise's

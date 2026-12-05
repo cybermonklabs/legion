@@ -1175,6 +1175,10 @@ func (s *supervision) completePodUpdate(ctx context.Context, issue string, snaps
 		s.log.Info("supervise: every worker of this update round has answered; the replacement waits for the turns still running, or for the round's bound",
 			"issue", issue, "round", round, "working", reading.working)
 		return nil, true
+	case waitsForReport:
+		s.log.Info("supervise: every worker of this update round has answered and no turn runs; the replacement waits for the report of a take whose turn has ended, or for the round's bound",
+			"issue", issue, "round", round, "reporting", reading.reporting)
+		return nil, true
 	case waitsForBackground:
 		s.log.Info("supervise: every worker of this update round has answered and no turn runs; the replacement waits for the background work its roles report, or for the round's bound",
 			append([]any{"issue", issue, "round", round}, reading.background.attributes()...)...)
@@ -1194,14 +1198,14 @@ func (s *supervision) completePodUpdate(ctx context.Context, issue string, snaps
 }
 
 // replacementWait is the one reading that holds a round's pod replacement back, and
-// replacementReady where none of the seven does. The zero value is a wait rather than the
+// replacementReady where none of the eight does. The zero value is a wait rather than the
 // go-ahead, because what these readings decide is the deletion of a pod's disk: a reading nobody
 // took may hold a replacement for a sweep, and may not make one.
 //
 // The same rule is what both switches over it are written to (completePodUpdate,
 // replacePodForRound): replacementReady is the one case that reaches the replacement, and every
 // other value waits, the ones below named each with the line its caller logs and whatever else
-// it decides, and anything else in a default that logs and replaces nothing. An eighth reading
+// it decides, and anything else in a default that logs and replaces nothing. A ninth reading
 // added here and missed at one of the two sites would otherwise delete a disk there, and in
 // replacePodForRound call ReplacePod with the empty process of a reading that set none.
 type replacementWait int
@@ -1241,21 +1245,24 @@ const (
 	// replacementReady is every reading passed: the round's pod may be replaced, through the
 	// process the reading carries.
 	replacementReady
+	// waitsForReport is a completed take whose report is still owed before the bound.
+	waitsForReport
 )
 
-// replacementReading is what the seven readings answered over one live group: the claim the
+// replacementReading is what the eight readings answered over one live group: the claim the
 // round's pod is replaced through (podProcess), or the first reading that holds the replacement
 // back with what its caller has to name of it — the claims that have not answered (unanswered,
 // read by unansweredClaims), the agents a hold is over (for waitsForResume, and for
-// waitsForProcessInItsPod where a hold was read), the roles whose turns run, or the roles whose
-// reports hold the round (backgroundHold). Nothing but the fields the wait names is set, and
-// through is set for replacementReady alone.
+// waitsForProcessInItsPod where a hold was read), the roles whose turns run, the roles whose take
+// reports are still owed, or the background reports that hold the round (backgroundHold).
+// Only the fields the wait names are set, and through is set for replacementReady alone.
 type replacementReading struct {
 	wait       replacementWait
 	through    supervise.Claim
 	unanswered []supervise.Claim
 	held       []supervise.Claim
 	working    []string
+	reporting  []string
 	background backgroundHold
 }
 
@@ -1272,6 +1279,7 @@ type roundEnd struct {
 	answered    []supervise.Claim
 	unanswered  []supervise.Claim
 	working     []string
+	reporting   []string
 	background  backgroundHold
 	lineWritten bool
 }
@@ -1292,11 +1300,19 @@ func (e roundEnd) holding() (unanswered []supervise.Claim, working []string, bac
 	return e.unanswered, e.working, e.background
 }
 
+// reportingHeld is the take-only hold; it expires at the same bound as holding.
+func (e roundEnd) reportingHeld() []string {
+	if e.past {
+		return nil
+	}
+	return e.reporting
+}
+
 // bounded is whether the bound is what let the replacement through: the bound has come, and the
-// same reading taken before the bound would have held the replacement (holding) for an answer
-// not given, a turn that runs, or a report of background work or the lack of one.
+// same reading taken before the bound would have held the replacement for an
+// answer, a running turn, a take's report, or an activity report.
 func (e roundEnd) bounded() bool {
-	return e.past && (len(e.unanswered) > 0 || len(e.working) > 0 || e.background.holds())
+	return e.past && (len(e.unanswered) > 0 || len(e.working) > 0 || len(e.reporting) > 0 || e.background.holds())
 }
 
 // readRoundEnd is the round's end as group reads at the clock's now, under the round's bound
@@ -1310,6 +1326,7 @@ func readRoundEnd(group []supervise.Claim, round string, clock roundClock) round
 		answered:   answeredClaims(group, round, clock),
 		unanswered: unansweredClaims(group, round, clock),
 		working:    workingClaims(group),
+		reporting:  reportingClaims(group),
 		background: backgroundClaims(group, round),
 	}
 }
@@ -1396,7 +1413,7 @@ func (c roundClock) passesOver(of supervise.Claim, round string) bool {
 	return of.PassedOverByRound() && !c.holds.owes(of, round)
 }
 
-// readReplacement takes the seven readings that hold a round's pod replacement back over one live
+// readReplacement takes the eight readings that hold a round's pod replacement back over one live
 // group, at the clock's now and under the round's bound (clock), and answers either the claim the
 // round's pod is replaced through or the first reading that holds it. Both the walk that
 // finds a round complete (completePodUpdate) and the replacement that walk leaves for afterwards
@@ -1435,9 +1452,9 @@ func (c roundClock) passesOver(of supervise.Claim, round string) bool {
 // its caller weighs with the hold (roundWithNoProcessInItsPod), so it asks first whether the pod
 // is there at all.
 //
-// The reports come after the turn and before two pods at once. A turn that runs is named first,
-// on the line of the turns, so the line of the reports is written only once no turn runs and
-// names the background work alone.
+// The take's turn report comes after the turn and before the background report; both are read
+// before two pods at once. A turn that runs is named first, on the line of the turns, so the
+// line of the background reports is written only once no turn runs or take report is owed.
 //
 // Gone comes before the turn: whether this round's pod is still there is asked before the round
 // waits on a turn, on reported background work or on a replacement in flight, because each of
@@ -1462,7 +1479,8 @@ func readReplacement(live []supervise.Claim, round string, clock roundClock) rep
 		}
 		return replacementReading{wait: waitsForPause}
 	}
-	unanswered, working, background := readRoundEnd(live, round, clock).holding()
+	end := readRoundEnd(live, round, clock)
+	unanswered, working, background := end.holding()
 	if len(unanswered) > 0 {
 		return replacementReading{wait: waitsForAnswer, unanswered: unanswered}
 	}
@@ -1471,6 +1489,9 @@ func readReplacement(live []supervise.Claim, round string, clock roundClock) rep
 	}
 	if len(working) > 0 {
 		return replacementReading{wait: waitsForTurn, working: working}
+	}
+	if reporting := end.reportingHeld(); len(reporting) > 0 {
+		return replacementReading{wait: waitsForReport, reporting: reporting}
 	}
 	if background.holds() {
 		return replacementReading{wait: waitsForBackground, background: background}
@@ -1553,18 +1574,19 @@ type podReplacement struct {
 // one of their own: the sweep read the holds before its walk read the claims, so the walk can read
 // a claim that a pause's stop has stopped and miss the hold that stop wrote with it. The holds are
 // read after the claims, and that order is the rule (the read says why). A read of the holds that
-// fails gives this replacement up and is logged, and nothing ends. The seven readings that hold a
+// fails gives this replacement up and is logged, and nothing ends. The eight readings that hold a
 // replacement back are taken again over those reads and at the clock as it stands now, through a
 // roundClock of its own, by the one predicate the walk itself asked (readReplacement), and each of
 // them gives this replacement up: a suspension that holds, a project's pause's hold of the pod (as
 // this step read it, podPauseHolds), a claim that has not answered before the bound
 // (unansweredClaims), no live claim
 // recording a process in the round's own pod nor one whose launch waits on it (podProcess), a turn
-// running in the issue before the bound, a claim with a process in the round's pod whose report
-// names background work that runs or that has no report since its last turn before the bound, and
-// claims recording two pods. This read takes each report from the store as it stands now, so a
-// report that came after the walk's snapshot is weighed here (roundGroup). None of them ends
-// anything: the round stays open, and the next sweep decides it afresh from claims it reads then.
+// running in the issue before the bound, a turn report still owed for a completed take, a claim
+// with a process in the round's pod whose report names background work that runs or that has no
+// report since its last turn before the bound, and claims recording two pods. This read takes
+// each report from the store as it stands now and weighs any report that came after the walk's
+// snapshot (roundGroup). None of them ends anything: the round stays open, and the next sweep
+// decides it afresh from claims it reads then.
 // A suspension that holds and two pods at once are not stepped over by the bound, so each is told
 // once the bound has come (tellLateRound), as the walk tells them; a pause's hold is told to
 // nobody. No process in the round's pod is decided by the walk alone, which asks the runtime
@@ -1713,6 +1735,10 @@ func (s *supervision) replacePodForRound(ctx context.Context, replace podReplace
 	case waitsForTurn:
 		s.log.Info("supervise: a turn of this issue runs now the sweep has reached this update round's replacement, and the round's bound has not come; nothing was replaced and the round stays open",
 			"issue", issue, "round", round, "pod", pod, "working", reading.working)
+		return
+	case waitsForReport:
+		s.log.Info("supervise: the report of a take whose turn has ended is still owed now the sweep has reached this update round's replacement, and the round's bound has not come; nothing was replaced and the round stays open",
+			"issue", issue, "round", round, "pod", pod, "reporting", reading.reporting)
 		return
 	case waitsForBackground:
 		s.log.Info("supervise: a role of this issue reports background work now the sweep has reached this update round's replacement, and the round's bound has not come; nothing was replaced and the round stays open",
@@ -2012,10 +2038,12 @@ func (s *supervision) roundReplaced(ctx context.Context, issue, round, pod, reas
 	// The walk's retry of a launch's replacement carries the launch's reading again, which says the
 	// line is written (roundEnd.lineWritten, endRoundALaunchReplaced).
 	if bounded && !ended.lineWritten {
-		s.log.Info("supervise pod update replaced at the bound",
-			append([]any{"issue", issue, "round", round, "pod", pod,
-				"answered", namesOf(ended.answered), "unanswered", namesOf(ended.unanswered), "working", ended.working},
-				ended.background.attributes()...)...)
+		attrs := []any{"issue", issue, "round", round, "pod", pod,
+			"answered", namesOf(ended.answered), "unanswered", namesOf(ended.unanswered), "working", ended.working}
+		if len(ended.reporting) != 0 {
+			attrs = append(attrs, "reporting", ended.reporting)
+		}
+		s.log.Info("supervise pod update replaced at the bound", append(attrs, ended.background.attributes()...)...)
 	}
 	// The round is over only once its replacement's record is finished, in the transaction that
 	// queues the architect's notice: a store that refuses that notice leaves the round open, and
@@ -2384,22 +2412,22 @@ var errReplacementNotDue = errors.New("the pod replacement is no longer due")
 // replacementDue is the daemon's last word on a replacement, which the runtime asks under the
 // pod's launch turn and one statement before the write that ends every process in that pod. It
 // reads the issue's claims as they are at that instant, at the clock as it stands then, and
-// refuses the replacement when one of seven readings holds it. Whatever the clock says: a
+// refuses the replacement when one of eight readings holds it. Whatever the clock says: a
 // suspension that holds over an agent the round asks (heldClaims), a hold of a project's pause that
 // keeps the pod (roundClock.held, read under the turn, below), a hold over an unused pod whose read
 // did not cover every head of its disk or did not find it clean (unusedDiskRefusal), and a claim of
 // the issue that started a turn after the read of the workspace began (turnsSince, read.at; R7 of
 // #5285). Only before the round's bound: a claim that has not answered (unansweredClaims, which
 // names a claim that a project's pause still keeps whether or not it has a session), a claim of the
-// issue that runs a turn, or a claim with a process in the round's pod whose report names
-// background work that runs or that has no report since its last turn (roundEnd.holding). It does
-// not call readReplacement: it takes the five of that predicate's readings that are about the
-// claims and the hold, through the same helpers, because the runtime asks it only of a pod it found
-// there. Those readings take the claims masked (masked), since what they let through deletes the
-// pod's disk. What it read of the round's end is left in ended, which the replacement's log lines
-// name, and that is read as the claims hold it, unmasked: the lines say what each claim answered
-// (noticeGroup). The Sandbox runtime asks this only of a pod that is there (replacePodForRound), so
-// the suspension it reads first is a hold over a pod there is to replace.
+// issue that runs a turn, a completed take whose turn report is still owed, or a claim with a
+// process in the round's pod whose report names background work that runs or that has no report
+// since its last turn (roundEnd). It does not call readReplacement: it takes that predicate's six
+// readings about the claims and holds through the same helpers, because the runtime asks it only
+// of a pod it found there. Those readings take the claims masked (masked), since allowing the
+// replacement deletes the pod's disk. What it read of the round's end is left in ended, which the
+// replacement's log lines name. It reads ended from the unmasked claims: the lines say what each
+// claim answered (noticeGroup). The Sandbox runtime asks this only of a pod that is there
+// (replacePodForRound), so the suspension it reads first is a hold over a pod there is to replace.
 //
 // A turn that started after the read can have made work the read did not see, so the read is no
 // word of the disk the replacement would take: the replacement is refused, and the next sweep
@@ -2462,12 +2490,16 @@ func (s *supervision) replacementDue(issue, round string, read workspaceRead, en
 			return fmt.Errorf("%w: %s started a turn after the read of the workspace", errReplacementNotDue, strings.Join(turned, ", "))
 		}
 		*ended = readRoundEnd(told, round, clock)
-		unanswered, working, background := readRoundEnd(live, round, clock).holding()
+		end := readRoundEnd(live, round, clock)
+		unanswered, working, background := end.holding()
 		if len(unanswered) > 0 {
 			return fmt.Errorf("%w: %s has not answered it, or its machine was deciding something", errReplacementNotDue, strings.Join(namesOf(unanswered), ", "))
 		}
 		if len(working) > 0 {
 			return fmt.Errorf("%w: the turn of %s runs now", errReplacementNotDue, strings.Join(working, ", "))
+		}
+		if reporting := end.reportingHeld(); len(reporting) > 0 {
+			return fmt.Errorf("%w: the report of the take's turn of %s is still owed", errReplacementNotDue, strings.Join(reporting, ", "))
 		}
 		if background.holds() {
 			return fmt.Errorf("%w: %s", errReplacementNotDue, background.refusal())
@@ -5369,6 +5401,18 @@ func unwaitedOnThePod(group []supervise.Claim, round string, earlierWork bool) [
 		}
 	}
 	return unwaited
+}
+
+// reportingClaims names takes whose turns ended but whose reports are still owed.
+// A working claim is already named by workingClaims and belongs only there.
+func reportingClaims(group []supervise.Claim) []string {
+	var reporting []string
+	for _, c := range group {
+		if c.ReportOwed && c.State != supervise.StateWorking {
+			reporting = append(reporting, string(c.Role))
+		}
+	}
+	return reporting
 }
 
 // workingClaims is every claim of the group whose worker runs a turn now, by role.

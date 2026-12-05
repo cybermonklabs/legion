@@ -371,11 +371,17 @@ func (e *Engine) readyWorkerTask(ctx context.Context, tx pgx.Tx, issue record.Is
 	}
 	row := phaseRowIn(workers.rows, issue, scope.walk, role)
 	if OwedEntry(run, *root, row.Entry) {
-		if err := e.sendOwedEntry(ctx, tx, scope, role, row, &workers, startMarks{}); err != nil {
+		if err := e.sendOwedEntry(ctx, tx, scope, role, row, supervise.OriginPhaseStart, &workers, startMarks{}); err != nil {
 			return err
 		}
 		e.logOnCommit(ctx, "workflow: a ready worker behind the entry its phases row names is sent that entry's work",
 			"issue", issue.Key, "role", role, "phase", issue.Phase, "entry", row.Entry, "launch", fact.Launch)
+		return nil
+	}
+	if finishedInItsSession(*held) {
+		e.logOnCommit(ctx, "workflow: a ready worker that finished its last task in this session is given nothing; its own reminder wakes it",
+			"claim", token, "issue", issue.Key, "role", role, "phase", issue.Phase, "launch", fact.Launch,
+			"task", held.TaskFinished, "session", held.Session)
 		return nil
 	}
 	// The resume task writes the reports of the steps before from the ready's read of the rows
@@ -395,12 +401,19 @@ func (e *Engine) readyWorkerTask(ctx context.Context, tx pgx.Tx, issue record.Is
 	// of a phase worker's start (startRequest), so it names the plan task of its step and the
 	// generation of its role's start (record.Issue.GenerationOf) as every other start of the step
 	// does; a reviewer's carries its round named, so the queue adds none (startMarks.roundNamed).
-	if err := e.enqueue(ctx, tx, issue.Key, startRequest(scope, role, resume, 0, startMarks{resumeTask: true, roundNamed: named})); err != nil {
+	if err := e.enqueue(ctx, tx, issue.Key, startRequest(scope, role, resume, supervise.OriginResume, 0,
+		startMarks{resumeTask: true, roundNamed: named})); err != nil {
 		return err
 	}
 	e.logOnCommit(ctx, "workflow: a ready worker that holds its issue's phase with no work pending is given its phase's task",
 		"issue", issue.Key, "role", role, "phase", issue.Phase, "launch", fact.Launch)
 	return nil
+}
+
+// A claim that already finished work in the session it resumes needs no resume task.
+// A later task dropped unfinished does not erase the work that session already did.
+func finishedInItsSession(held record.RoleClaim) bool {
+	return held.TaskWritten != 0 && held.TaskFinishedSession != "" && held.Session == held.TaskFinishedSession
 }
 
 // readyStep is the first open step of issue whose role is role (OpenStepsOf, in task id order),

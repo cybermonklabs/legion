@@ -39,6 +39,7 @@ func runTheWaysBackFromTheTreeRunThroughTheTaskCopies(t *testing.T, conn *wayBac
 		{migrations.OutboxKinds, outboxKindsRelease},
 		{mergedIntoIssueBaseVersion, "the release that records stacked merges"},
 		{branchRefusalsVersion, branchRefusalsRelease},
+		{taskNumbersVersion, taskNumbersRelease},
 		{pullRequestsByTaskVersion, pullRequestsByTaskRelease},
 		{migrations.TaskCopies, taskCopiesRelease},
 	} {

@@ -74,6 +74,16 @@ func (e *Engine) putPullRequest(ctx context.Context, tx pgx.Tx, pr record.PullRe
 	if err := e.store.PutPullRequest(ctx, tx, pr); err != nil {
 		return err
 	}
+	if recorded != nil && e.cfg.MergeForwardEnded != nil {
+		before, after := recorded.MergeForward, pr.MergeForward
+		// A synchronize or reopen writes the head first, then records the ask's landing.
+		// Keep recognizing the ask between those writes so the landing reports just one end.
+		if before != nil && before.Landed == "" && !before.Withdrawn &&
+			(after == nil || after.Landed != "" || after.Withdrawn || after.Head != before.Head || after.Asked() != before.Asked() ||
+				(recorded.State == record.PullRequestOpen && pr.State != record.PullRequestOpen)) {
+			e.mergeForwardEnds(ctx, pr.Issue)
+		}
+	}
 	if recorded != nil && !pullRequestNews(*recorded, pr) {
 		return nil
 	}

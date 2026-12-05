@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
 // workerSilentNotice is the notice of a worker that stopped between turns, which the daemon
@@ -211,7 +212,7 @@ func (e *Engine) repairSilence(ctx context.Context, tx pgx.Tx, s TaskScope, root
 	given := run.Claim.GivenEntry
 	behind := OwedEntry(run, root, row.Entry)
 	if behind {
-		if err := e.sendOwedEntry(ctx, tx, s, fact.Role, row, nil, startMarks{}); err != nil {
+		if err := e.sendOwedEntry(ctx, tx, s, fact.Role, row, supervise.OriginSilence, nil, startMarks{}); err != nil {
 			return err
 		}
 	} else {
@@ -219,7 +220,7 @@ func (e *Engine) repairSilence(ctx context.Context, tx pgx.Tx, s TaskScope, root
 		if err != nil {
 			return err
 		}
-		if err := e.started(ctx, tx, s, fact.Role, resume, 0, startMarks{resumeTask: true, reasserts: true}); err != nil {
+		if err := e.started(ctx, tx, s, fact.Role, resume, supervise.OriginSilence, 0, startMarks{resumeTask: true, reasserts: true}); err != nil {
 			return err
 		}
 	}

@@ -31,6 +31,7 @@ type RuntimeObservation struct{ Observation runtime.Observation }
 type StreamHello struct {
 	Claim        claim.Token
 	Generation   uint64
+	BacklogWhole bool
 	AgentSecrets *AgentSecretsIdentity
 }
 
@@ -43,6 +44,15 @@ type StreamTurnStart struct {
 
 // StreamTurnEnd is the agent's turn ending.
 type StreamTurnEnd struct{ Claim claim.Token }
+
+// StreamTurnAnswered reports the turn state the agent returned on its connection.
+type StreamTurnAnswered struct {
+	Claim     claim.Token
+	Streaming bool
+	Ask       string
+}
+
+func (StreamTurnAnswered) isEvent() {}
 
 // IssueTurnEnded is a turn ending on another claim of this claim's issue, posted by the daemon to
 // every other claim of the issue once that turn's own machine has recorded its end. The roles of
@@ -186,9 +196,15 @@ const (
 	TimerBoot TimerKind = "boot"
 	// TimerRegistration is the registration deadline, which runs until the agent is ready: a live
 	// process whose agent never registered, or registered and never said it was ready, is retired.
+	// After ready, a numbered task (or a take-capable claim awaiting its first hello after
+	// restoration) can use the same timer for its reconnect deadline.
 	TimerRegistration TimerKind = "registration"
 	// TimerTurn is the wait for the turn an outstanding prompt, acknowledged or held, should start.
-	TimerTurn TimerKind = "turn"
+	TimerTurn      TimerKind = "turn"
+	TimerFinish    TimerKind = "finish"
+	TimerTake      TimerKind = "take"
+	TimerTurnStart TimerKind = "turn_start"
+	TimerReport    TimerKind = "report"
 	// TimerProbe is the re-probe of an uncertain process.
 	TimerProbe TimerKind = "probe"
 	// TimerSuspend is the held suspension's timer (holdSuspension): the stop timeout of its wait for
@@ -732,6 +748,8 @@ type MessageMarked struct {
 type RequestStop struct {
 	Claim claim.Token
 	By    SuspendSource
+	// WaitForReport holds a one-agent stop when a numbered task still owes its report.
+	WaitForReport bool
 }
 
 // RequestTreeClose is the workflow closing a tree: every claim of a tree whose linger expired,
@@ -854,6 +872,8 @@ type RequestDeliver struct {
 	ID     string
 	Branch string
 	Phase  phase.Phase
+	// Origin names the source that queued the task.
+	Origin string
 	// Generation is the issue generation the task belongs to, and is what a completion reported
 	// for it is attributed to. An operator's own task names none.
 	Generation uint64
@@ -963,14 +983,26 @@ type RequestExit struct {
 // that generation, which belongs in its own place in the order the run is derived in, and the
 // secret the route authenticates is the current registration's either way.
 type RequestTurnOutcome struct {
-	Claim      claim.Token
-	Generation uint64
-	Sequence   uint64
-	Refused    bool
-	Message    string
-	HTTPStatus int
-	Unprompted bool
-	Code       string
+	Claim         claim.Token
+	Generation    uint64
+	Sequence      uint64
+	Refused       bool
+	Message       string
+	HTTPStatus    int
+	Unprompted    bool
+	Code          string
+	Task          uint64
+	Held          uint64
+	ProviderError *ProviderError
+}
+
+// ProviderError is the provider failure a producer reports for its turn.
+type ProviderError struct {
+	Provider  string
+	Model     string
+	Retryable bool
+	Message   string
+	Status    int
 }
 
 // RequestCompact takes the claim for a compaction of its Oh My Pi session, which is what a claim
@@ -990,6 +1022,8 @@ type CompactEnded struct {
 	Claim      claim.Token
 	Generation uint64
 	Compacted  bool
+	// Answered distinguishes a refusal from a handoff that may still be running.
+	Answered bool
 }
 
 func (RuntimeObservation) isEvent()   {}
@@ -1071,6 +1105,10 @@ const (
 	// The end of the window after a refused claim write, when a decision in it left a write owed
 	// (armWindowEnd).
 	onWindowEndTimer eventKind = timerPrefix + eventKind(TimerWindowEnd)
+	onFinishTimer    eventKind = timerPrefix + eventKind(TimerFinish)
+	onTakeTimer      eventKind = timerPrefix + eventKind(TimerTake)
+	onTurnStartTimer eventKind = timerPrefix + eventKind(TimerTurnStart)
+	onReportTimer    eventKind = timerPrefix + eventKind(TimerReport)
 
 	onSpawn         eventKind = "request_spawn"
 	onRegister      eventKind = "request_register"
@@ -1089,6 +1127,11 @@ const (
 	onExit          eventKind = "request_exit"
 	onTurnOutcome   eventKind = "request_turn_outcome"
 	onCompact       eventKind = "request_compact"
+	onTurnAnswered  eventKind = "stream_turn_answered"
+	onTaskSeen      eventKind = "request_task_seen"
+	onTake          eventKind = "request_take"
+	onTakeAdopted   eventKind = "take_adopted"
+	onTaskValueRead eventKind = "task_value_read"
 
 	onCompactEnded eventKind = "compact_ended"
 
@@ -1125,6 +1168,8 @@ func kindOf(ev Event) eventKind {
 		return onToolStep
 	case StreamAnswered:
 		return onAnswered
+	case StreamTurnAnswered:
+		return onTurnAnswered
 	case StreamPromptResult:
 		return onPromptResult
 	case StreamClosed:
@@ -1159,6 +1204,14 @@ func kindOf(ev Event) eventKind {
 		return onRegister
 	case RequestReady:
 		return onReady
+	case RequestTaskSeen:
+		return onTaskSeen
+	case RequestTake:
+		return onTake
+	case TakeAdopted:
+		return onTakeAdopted
+	case TaskValueRead:
+		return onTaskValueRead
 	case RequestSuspend:
 		return onSuspend
 	case RequestResume:
@@ -1206,6 +1259,10 @@ func requestName(ev Event) (string, bool) {
 		return "register", true
 	case RequestReady:
 		return "ready", true
+	case RequestTaskSeen:
+		return "task_seen", true
+	case RequestTake:
+		return "take", true
 	case RequestSuspend:
 		return "suspend", true
 	case RequestResume, RequestRuleResume:
@@ -1347,6 +1404,27 @@ func fillTable(t *builder) {
 	t.row(onClosed, "the connection closed: probe the process", closed, []ClaimState{StateLaunching, StateFailed}, live...)
 	t.ignore(onClosed, noProcess, processless...)
 
+	t.row(onTurnAnswered, "the agent answered the reconnect turn-state request",
+		turnAnswered, []ClaimState{StateWorking, StateIdle, StateLaunching, StateFailed, StateSuspended}, StateReady, StateIdle, StateWorking)
+	t.ignore(onTurnAnswered, "no registered, ready agent's turn is being asked about", unready...)
+	t.ignore(onTurnAnswered, noProcess, gone...)
+
+	t.row(onTaskSeen, "record the revision of the value the worker saw", taskSeen, nil, StateRegistered, StateReady, StateWorking, StateIdle)
+	t.ignore(onTaskSeen, notRegistered, unregistered...)
+	t.ignore(onTaskSeen, noProcess, gone...)
+
+	t.row(onTake, "answer the worker's take from the record", take, []ClaimState{StateWorking}, prompted...)
+	t.row(onTake, "refuse a take in a turn unless the restored claim was waiting for the turn's end", takeInTurn,
+		[]ClaimState{StateIdle}, StateWorking)
+	t.row(onTake, "refuse a take before the worker is ready", takeNotReady, nil, StateLaunching, StateShimConnected, StateRegistered)
+	t.ignore(onTake, "no process of this claim can take a task", processless...)
+
+	t.row(onTaskValueRead, "reconcile the task value with the pending row", valueRead, nil, slices.Concat(live, processless)...)
+	t.row(onTakeAdopted, "the adoption finished: accept or refuse the pending take", adopted,
+		[]ClaimState{StateLaunching, StateFailed, StateSuspended}, prompted...)
+	t.row(onTakeAdopted, "the claim moved during adoption: refuse the take", adoptedTooLate, nil,
+		slices.Concat(unready, gone, []ClaimState{StateWorking})...)
+
 	// The prompt's own outcome, from the send's goroutine.
 	t.row(onAcked, "the prompt was acknowledged: wait for its turn, or, for a task a turn has already confirmed, only record the prompt (takeAck)", acked, nil, prompted...)
 	t.row(onAcked, "a turn already confirmed the delivery: the prompt is still outstanding until its result (under a compaction, the plain acknowledgement)", ackedInTurn, nil, StateWorking)
@@ -1380,7 +1458,9 @@ func fillTable(t *builder) {
 	// event that has already happened.
 	t.row(onTurnEnd, "a turn the daemon never saw begin ended: send the task it holds", blindTurnEnded,
 		[]ClaimState{StateReady, StateIdle, StateWorking}, prompted...)
-	t.ignore(onTurnEnd, "the agent is not ready, so no turn of a delivery is in flight", unready...)
+	t.row(onTurnEnd, "a turn ended before ready: its sequence is no longer known for take reports", turnEndedBeforeReady,
+		nil, StateShimConnected, StateRegistered)
+	t.ignore(onTurnEnd, "no registered shim can send a turn end", StateQueued, StateLaunching, StateLaunchUncertain)
 	t.ignore(onTurnEnd, noProcess, gone...)
 
 	t.row(onIssueTurnEnd, "a turn ended elsewhere on the issue: send the task that was waiting for the working copy they share",
@@ -1416,13 +1496,30 @@ func fillTable(t *builder) {
 
 	t.row(onDeadline, "the registration deadline: the agent never registered, or never said it was ready", registrationDeadline,
 		[]ClaimState{StateLaunching, StateFailed, StateSuspended}, StateLaunching, StateShimConnected, StateRegistered)
-	t.ignore(onDeadline, "the agent is ready, so the boot watch is over", StateReady, StateWorking, StateIdle)
+	t.row(onDeadline, "the take's reconnect deadline: retire a silent shim or replace an unanswered hello", reconnectDeadline,
+		[]ClaimState{StateLaunching, StateFailed, StateSuspended, StateRetired}, StateReady, StateWorking, StateIdle)
 	t.ignore(onDeadline, "no boot is being watched", processless...)
 
 	t.row(onTurnTimer, "an outstanding prompt started no turn", noTurn, []ClaimState{StateLaunching, StateFailed, StateSuspended, StateWorking}, prompted...)
 	t.ignore(onTurnTimer, "the turn started", StateWorking)
 	t.ignore(onTurnTimer, noSend, unready...)
 	t.ignore(onTurnTimer, noSend, gone...)
+
+	t.row(onTakeTimer, "write an unseen value again or charge a worker that saw it and did not ask for it", takeBoundOver,
+		[]ClaimState{StateLaunching, StateFailed, StateSuspended}, StateReady, StateIdle, StateWorking)
+	t.ignore(onTakeTimer, "no ready process waits on a value", slices.Concat(unready, gone)...)
+
+	t.row(onTurnStartTimer, "charge a take whose turn did not start and take it back", turnStartBoundOver,
+		[]ClaimState{StateLaunching, StateFailed, StateSuspended, StateRetired}, prompted...)
+	t.ignore(onTurnStartTimer, "a turn is running or no ready process awaits a turn", slices.Concat(unready, gone, []ClaimState{StateWorking})...)
+
+	t.row(onFinishTimer, "retry the owed finish of a task", finishAtTurnsEnd,
+		[]ClaimState{StateLaunching, StateFailed, StateSuspended, StateRetired}, StateReady, StateIdle, StateWorking)
+	t.ignore(onFinishTimer, "no ready process owes a task's finish", slices.Concat(unready, gone)...)
+
+	t.row(onReportTimer, "take back the task whose report did not arrive and run what waited for it", reportBoundOver,
+		[]ClaimState{StateLaunching, StateSuspended, StateFailed, StateRetired}, StateReady, StateIdle, StateWorking)
+	t.ignore(onReportTimer, "no ready process owes a take's turn report", slices.Concat(unready, gone)...)
 
 	// The ladder's wait after a turn that ended in a provider error. It is armed only where such
 	// a turn can end — a claim working its task, or one whose turn already ended — and is dropped
@@ -1770,10 +1867,19 @@ func observe(m *Machine, ctx context.Context, ev Event) error {
 		if err := m.ensureEnrolled(ctx); err != nil {
 			return err
 		}
+		if pendingNumber(m.claim.Pending) != 0 {
+			if m.claim.State == StateWorking && m.askFirst && m.connSeen == viewWhole {
+				return m.askTurnOver(ctx, ev)
+			}
+			if m.askTurn && !m.askedAt.IsZero() && !m.helloAsked {
+				m.askRestoredTurn(ctx)
+			}
+			return m.offerOrSend(ctx)
+		}
 		if m.claim.State == StateWorking {
 			return m.askTurnOver(ctx, ev)
 		}
-		return m.sendPending(ctx)
+		return m.offerOrSend(ctx)
 	}, TimerProbe, m.deps.Timeouts.Probe)
 }
 
@@ -1786,6 +1892,7 @@ func observe(m *Machine, ctx context.Context, ev Event) error {
 // deadline alone, counted from the hello rather than from the launch.
 func helloed(m *Machine, ctx context.Context, _ Event) error {
 	m.claim.State = StateShimConnected
+	m.setView(viewWhole)
 	m.armRegistration()
 	if err := m.persist(ctx); err != nil {
 		return err
@@ -1796,16 +1903,23 @@ func helloed(m *Machine, ctx context.Context, _ Event) error {
 // enrolledOnly is a hello in a state the reconnect changes nothing about — the shim connected or
 // the agent registered, not yet ready — except that the reconnected shim may need the enrollment
 // it never received, or the resumed claim its first one.
-func enrolledOnly(m *Machine, ctx context.Context, _ Event) error { return m.ensureEnrolled(ctx) }
+func enrolledOnly(m *Machine, ctx context.Context, _ Event) error {
+	m.setView(viewWhole)
+	return m.ensureEnrolled(ctx)
+}
 
-func reconnected(m *Machine, ctx context.Context, _ Event) error {
+func reconnected(m *Machine, ctx context.Context, ev Event) error {
+	if pendingNumber(m.claim.Pending) != 0 {
+		return m.reconnectTake(ctx, ev.(StreamHello))
+	}
+	m.helloWithoutTask(ev.(StreamHello))
 	if m.send != nil {
 		m.helloDuringSend = true
 	}
 	if err := m.ensureEnrolled(ctx); err != nil {
 		return err
 	}
-	return m.sendPending(ctx)
+	return m.offerOrSend(ctx)
 }
 
 // reconnectedMidTurn is the shim's hello while the claim is working. Within one daemon's life the
@@ -1816,6 +1930,10 @@ func reconnected(m *Machine, ctx context.Context, _ Event) error {
 // ended while the shim was away would end it here and be sent the task ahead of that turn's own
 // replayed frames. The sweep asks for it (observe, askTurnOver).
 func reconnectedMidTurn(m *Machine, ctx context.Context, ev Event) error {
+	if pendingNumber(m.claim.Pending) != 0 {
+		return m.reconnectTake(ctx, ev.(StreamHello))
+	}
+	m.helloWithoutTask(ev.(StreamHello))
 	if err := m.ensureEnrolled(ctx); err != nil {
 		return err
 	}
@@ -1823,6 +1941,44 @@ func reconnectedMidTurn(m *Machine, ctx context.Context, ev Event) error {
 		return nil
 	}
 	return m.askTurnOver(ctx, ev)
+}
+
+func (m *Machine) reconnectTake(ctx context.Context, hello StreamHello) error {
+	served := m.helloView()
+	if err := m.bindRestoredAnchor(ctx, hello); err != nil {
+		return err
+	}
+	m.readBacklog(hello)
+	if err := m.ensureEnrolled(ctx); err != nil {
+		return err
+	}
+	if !m.askView(ctx, served) && pendingNumber(m.claim.Pending) != 0 {
+		if m.askTurn {
+			m.askRestoredTurn(ctx)
+		} else {
+			m.askTakeTurn(ctx)
+			return nil
+		}
+	}
+	return m.offerOrSend(ctx)
+}
+
+func (m *Machine) askTakeTurn(ctx context.Context) {
+	if conn, ok := m.deps.Conns.Conn(m.claim.Token); ok {
+		m.streamingTake(ctx, conn)
+	}
+}
+
+// askRestoredTurn asks for the ordered turn state after a stale plugin reconnects.
+// The hello already armed its deadline, even if enrollment failed before the ask.
+func (m *Machine) askRestoredTurn(ctx context.Context) {
+	if pendingNumber(m.claim.Pending) == 0 {
+		return
+	}
+	if _, armed := m.timers[TimerRegistration]; !armed {
+		m.armAt(TimerRegistration, m.laterOfHandoff(m.askedAt.Add(m.reconnectBound())), "")
+	}
+	m.askTakeTurn(ctx)
 }
 
 // unansweredAsksWarn is the count of unanswered asks in a row from which askTurnOver logs each one
@@ -1885,6 +2041,7 @@ func (m *Machine) askTurnOver(ctx context.Context, ev Event) error {
 		// Streaming answers askFirst's question for good: the agent is still in the turn an
 		// earlier daemon saw start, and its agent_end ends it (turnEnded). It leaves busyTurn's
 		// armed, as the doc above says.
+		m.clearLostCompaction()
 		m.askFirst = false
 		return nil
 	}
@@ -1898,6 +2055,9 @@ func (m *Machine) askTurnOver(ctx context.Context, ev Event) error {
 }
 
 func closed(m *Machine, ctx context.Context, _ Event) error {
+	if m.keepsTakeBookkeeping() {
+		m.closeView()
+	}
 	return m.probe(ctx, nothing, TimerProbe, m.deps.Timeouts.Probe)
 }
 
@@ -2104,7 +2264,7 @@ func ackedInTurn(m *Machine, ctx context.Context, ev Event) error {
 // write proves the frame went out, not that Oh My Pi received it, and where it did, the pinned Oh
 // My Pi parks a prompt that reaches it while a handoff runs and admits and acknowledges it only
 // once the handoff ends, so the send's wait can run out with the prompt still to start its turn.
-// Nothing is taken back, recorded or charged, and the prompt is kept as the task's held prompt.
+// Nothing is taken back or charged, and the prompt is kept as the task's held prompt.
 // Every other end of a held send takes the path below as any send's does, a wait that ran out
 // before the prompt was written among them — an adoption of the working copy, an identity mint, a
 // protocol negotiation (startSend) — since no prompt went out: the task is not sent, waits for the
@@ -2451,6 +2611,9 @@ func (m *Machine) recordAgentTurn(ctx context.Context, line string) error {
 // the agent's word makes too (turnStartedWhileBusy).
 func turnStarted(m *Machine, ctx context.Context, ev Event) error {
 	m.claim.State = StateWorking
+	if pendingNumber(m.claim.Pending) != 0 || m.reportedAhead.task != 0 {
+		return m.startOfTurn(ctx)
+	}
 	return m.beginTurn(ctx, ev.(StreamTurnStart), m.startTurn)
 }
 
@@ -2598,16 +2761,42 @@ func (m *Machine) staleStep(s StreamToolStep) bool {
 // this daemon's own compaction the turn is recorded on the compaction too: its end would otherwise
 // reach an idle claim, where it means nothing, and the compaction's end would send the owed task
 // into a running agent (compactEnded). A restored claim whose times show a turn open is in the
-// turn an earlier daemon saw start, and a start read again changes nothing.
+// turn an earlier daemon saw start. A start read again changes only the take turn count, since
+// it may follow an end this daemon missed.
 //
 // A turn recorded from the agent's word and a compaction never meet: a compaction is taken only
 // from a ready or idle claim (compactStart), and recordAgentTurn records only a ready or idle one.
 func turnStartedWhileBusy(m *Machine, ctx context.Context, ev Event) error {
+	wasWithoutTurn := m.workingForNoTurn()
+	m.clearLostCompaction()
+	if pendingNumber(m.claim.Pending) != 0 || m.reportedAhead.task != 0 {
+		if m.keepsTakeBookkeeping() {
+			// A start frame is evidence of a turn now, not work left by a restore.
+			m.askFirst = false
+		}
+		if m.admittedByAnswer {
+			m.admittedByAnswer = false
+			return nil
+		}
+		// A restart during compaction leaves working with no live compaction or open turn.
+		if _, open := m.claim.OpenTurn(); !wasWithoutTurn && (m.compacting != nil || open) {
+			m.counted().lose()
+			return nil
+		}
+		m.restoredHandoff = false
+		if m.compacting != nil {
+			m.compacting.inTurn, m.compacting.back = true, StateIdle
+		}
+		return m.startOfTurn(ctx)
+	}
 	if m.busyTurn {
 		m.busyTurn = false
 		return m.beginTurn(ctx, ev.(StreamTurnStart), m.busyTurnBegun)
 	}
 	if _, open := m.claim.OpenTurn(); m.compacting == nil && open {
+		if m.keepsTakeBookkeeping() {
+			m.counted().lose()
+		}
 		return nil
 	}
 	if m.compacting != nil {
@@ -2721,21 +2910,43 @@ func (m *Machine) busyTurnBegun(delivery string) {
 // return (endTurn), because the turn ended, and it closes a start line of its own: a turn that
 // starts under a compaction writes one too (turnStartedWhileBusy), so a reader counting starts
 // against ends finds the pair.
-func turnEnded(m *Machine, ctx context.Context, _ Event) error {
-	m.endTurn()
+func turnEnded(m *Machine, ctx context.Context, ev Event) error {
+	takeRow := pendingNumber(m.claim.Pending) != 0
+	ranTake := m.turnsTask != 0 || m.takesTurnRan()
+	if takeRow || ranTake {
+		if _, frame := ev.(StreamTurnEnd); frame && m.workingForNoTurn() {
+			m.markTurnUnseen()
+		}
+		m.logTakeTurn(turnEndedLine, m.turnsTask)
+		m.turnsTask = 0
+		m.restoredHandoff = false
+	} else {
+		m.endTurn()
+	}
+	if takeRow || ranTake || m.keepsTakeBookkeeping() {
+		// A turn admitted by an answer can outlive the numbered row it was admitted over.
+		m.admittedByAnswer = false
+		m.counted().ended++
+	}
 	m.turnsEnded.Add(1)
 	m.claim.LastTurnEnd = m.deps.Clock.Now()
 	m.claim.Budgets.Deaths = 0
+	m.clearLostCompaction()
+	if takeRow || ranTake {
+		m.resetPromptBudgets()
+		if !ranTake {
+			m.claim.SessionRun = SessionRun{TurnFinished: true}
+		}
+		return m.turnEndedTake(ctx)
+	}
 	// A finished turn is the session working: its run of ended launches starts again, and it is
 	// a session that has finished a turn (SessionRun, dispatch://INFRA-2045 R1).
 	m.claim.SessionRun = SessionRun{TurnFinished: true}
 	if m.compacting != nil {
-		m.log.Info("supervise: a turn ended while this claim's session is being compacted; the claim stays working until the compaction ends")
-		m.compacting.inTurn, m.compacting.back = false, StateIdle
-		return nil
+		return m.endTurnUnderCompaction(ctx, m.keepsTakeBookkeeping())
 	}
 	m.askFirst, m.busyTurn = false, false
-	if m.held != nil && !m.stopWaitsForResult() {
+	if m.held != nil && !m.heldStop && !m.stopWaitsForResult() {
 		if err := m.suspendHeldAtEnd(ctx, StateIdle); err != nil {
 			if m.held == nil {
 				// The stop landed and let the process go; only its write failed, and the claim is
@@ -2759,6 +2970,57 @@ func turnEnded(m *Machine, ctx context.Context, _ Event) error {
 		// the task is still in the worker's hands. What is held for the turn waits for that
 		// answer: a pause's hold as stopWaitsForResult says, and the rest as afterTurn says.
 		return nil
+	}
+	return m.afterTurn(ctx)
+}
+
+func (m *Machine) turnEndedTake(ctx context.Context) error {
+	m.askFirst = false
+	if m.keepsTakeBookkeeping() {
+		m.busyTurn = false
+	}
+	if m.compacting != nil {
+		return m.endTurnUnderCompaction(ctx, true)
+	}
+	if m.heldStop {
+		return m.endWithHeldStop(ctx, StateIdle, m.armEndFrameBound)
+	}
+	if m.held != nil {
+		return m.runHeldAtEnd(ctx, StateIdle, m.armEndFrameBound)
+	}
+	return m.endNothingHeld(ctx, StateIdle, m.armEndFrameBound)
+}
+
+func (m *Machine) endTurnUnderCompaction(ctx context.Context, persist bool) error {
+	m.log.Info("supervise: a turn ended while this claim's session is being compacted; the claim stays working until the compaction ends")
+	m.compacting.inTurn, m.compacting.back = false, StateIdle
+	if persist {
+		// Keep the turn end across a restart that forgets the live compaction.
+		return m.persist(ctx)
+	}
+	return nil
+}
+
+// endNothingHeld gives a numbered task's claim back without replacing the
+// process while the take awaits its turn, its report, or an owed finish.
+func (m *Machine) endNothingHeld(ctx context.Context, back ClaimState, armFinish func(string)) error {
+	m.claim.State = back
+	if err := m.persist(ctx); err != nil {
+		return err
+	}
+	if p := m.claim.Pending; p != nil && p.Number != 0 {
+		phase := m.takePhase()
+		if phase == waitFinish {
+			armFinish(p.ID)
+			return nil
+		}
+		if phase.reportToCome() {
+			if held := m.staleRelaunch; held != nil && m.staleForEnd {
+				m.staleForEnd = false
+				m.log.Info(phase.waitsLine(), "task", p.Number, "held", "relaunch", "trigger", *held)
+			}
+			return nil
+		}
 	}
 	return m.afterTurn(ctx)
 }
@@ -2798,13 +3060,22 @@ func turnEnded(m *Machine, ctx context.Context, _ Event) error {
 // The mark is not re-armed for that: it waits for a turn, and this turn has ended. The pending
 // send does not wait on the answer either: it runs whichever way the gate answered.
 func (m *Machine) afterTurn(ctx context.Context) error {
+	if m.heldStop {
+		return m.runHeldStop(ctx)
+	}
+	if held := m.heldReplacement; held != nil {
+		m.heldReplacement = nil
+		if _, err := held(ctx); err != nil {
+			return err
+		}
+	}
 	if held := m.staleRelaunch; held != nil {
 		m.staleRelaunch = nil
 		if err := m.refreshPlugin(ctx, *held, nil); err != nil {
 			return err
 		}
 	}
-	return m.sendPending(ctx)
+	return m.offerOrSend(ctx)
 }
 
 // blindTurnEnded is a turn ending on a claim the daemon never saw start one: it is ready or idle,
@@ -2822,12 +3093,37 @@ func (m *Machine) afterTurn(ctx context.Context) error {
 // can take it.
 func blindTurnEnded(m *Machine, ctx context.Context, _ Event) error {
 	p := m.claim.Pending
+	if m.keepsTakeBookkeeping() {
+		count := m.counted()
+		count.ended++
+		if !count.known || m.reportedAhead.sequence <= count.ended {
+			m.reportedAhead = aheadReport{}
+		}
+	}
+	if p != nil && p.Number != 0 {
+		m.log.Info("supervise: a turn this daemon never saw begin has ended")
+		m.disarm(TimerReport)
+		m.markTurnUnseen()
+		if m.resetPromptBudgets() {
+			if err := m.persist(ctx); err != nil {
+				return err
+			}
+		}
+		return m.offerOrSend(ctx)
+	}
 	if p == nil || !p.ConfirmedAt.IsZero() || !p.DeliveredAt.IsZero() {
 		return nil
 	}
 	m.log.Info("supervise: a turn this daemon never saw begin has ended; the task it holds unread is sent now",
 		"delivery", p.ID, "phase", string(p.Phase), "generation", p.Generation)
-	return m.sendPending(ctx)
+	return m.offerOrSend(ctx)
+}
+
+func turnEndedBeforeReady(m *Machine, _ context.Context, _ Event) error {
+	if m.keepsTakeBookkeeping() {
+		m.counted().lose()
+	}
+	return nil
 }
 
 // issueTurnEnded is a turn ending on another claim of this claim's issue. It carries nothing the
@@ -2835,7 +3131,7 @@ func blindTurnEnded(m *Machine, ctx context.Context, _ Event) error {
 // (sendPending), so a wake that arrives while another role has started one holds the task again,
 // and a wake that never arrives — a turn whose process died instead of ending it — costs nothing,
 // because the sweep's next observation asks the same question.
-func issueTurnEnded(m *Machine, ctx context.Context, _ Event) error { return m.sendPending(ctx) }
+func issueTurnEnded(m *Machine, ctx context.Context, _ Event) error { return m.offerOrSend(ctx) }
 
 // promptResulted is Oh My Pi's answer to the one question the turn frames cannot settle: which
 // turn was this prompt's. The prompt's work is over, so the delivery's life is over with it —
@@ -2987,7 +3283,7 @@ func promptResulted(m *Machine, ctx context.Context, ev Event) error {
 		}
 	}
 	if m.claim.State == StateWorking {
-		return m.sendPending(ctx)
+		return m.offerOrSend(ctx)
 	}
 	if m.pauseHoldAtResult() {
 		return m.suspendHeld(ctx)
@@ -3249,7 +3545,7 @@ func noTurn(m *Machine, ctx context.Context, _ Event) error {
 		m.answered(id)
 		m.log.Warn("supervise: the prompt the handoff held started no turn; its task goes again under its id once nothing holds it, charged nothing",
 			"delivery", id)
-		return m.sendPending(ctx)
+		return m.offerOrSend(ctx)
 	}
 	outcome, read := runtime.OutcomeNoTurnStarted, taskRead
 	if p := m.claim.Pending; p != nil && m.answeredBusy == p.ID {
@@ -3310,6 +3606,22 @@ func register(m *Machine, ctx context.Context, ev Event) error {
 	m.claim.AgentResumeGeneration = 0
 	m.claim.CapabilityHash = bytes.Clone(r.CapabilityHash)
 	m.claim.PluginContract = r.PluginContract
+	var converted uint64
+	if p := m.claim.Pending; (p != nil && p.Number != 0) || (p == nil && m.claim.TaskWritten != 0) {
+		m.claim.TaskSeenRevision, m.claim.TaskTakeState = TaskRevision{}, ""
+		m.seenFromStore = false
+		if p != nil && !m.takeClaim() {
+			converted = p.Number
+			if p.awaitsStart() {
+				m.giveBackTake(&m.claim, p)
+			}
+			p.Number = 0
+			p.clearTake()
+			m.carryTakeBack(true)
+			m.rewrite, m.valueUnwritten = valueRewrite{}, false
+			m.valueUndeleted = valueDelete{number: converted, cause: valueDeletedDropped}
+		}
+	}
 	if r.PluginContract == m.deps.PluginContract {
 		m.claim.PluginRelaunchFor = 0
 	}
@@ -3318,6 +3630,9 @@ func register(m *Machine, ctx context.Context, ev Event) error {
 	m.armRegistration()
 	if err := m.persist(ctx); err != nil {
 		return err
+	}
+	if converted != 0 {
+		m.deleteAgain(ctx)
 	}
 	// A stale registration's process is let go by its relaunch, so it is never enrolled: the
 	// refusal returns before the enrollment a current registration gets.
@@ -3380,7 +3695,11 @@ func ready(m *Machine, ctx context.Context, _ Event) error {
 	// The start failure's time goes with it (Claim.LastStartFailureAt).
 	m.claim.Budgets.LaunchFailures, m.claim.PendingCause = 0, ""
 	m.claim.LastStartFailure, m.claim.LastStartFailureAt = "", time.Time{}
-	m.disarm(TimerRegistration)
+	if m.reconnectEligible() {
+		m.readyView()
+	} else {
+		m.disarm(TimerRegistration)
+	}
 	if m.held != nil {
 		return m.suspendHeld(ctx)
 	}
@@ -3406,7 +3725,7 @@ func finishReady(m *Machine, ctx context.Context) error {
 	if err := m.queueRelaunch(ctx); err != nil {
 		return err
 	}
-	return m.sendPending(ctx)
+	return m.offerOrSend(ctx)
 }
 
 // reready persists the in-memory ready state before answering an agent retry: a prior ready's
@@ -3414,6 +3733,9 @@ func finishReady(m *Machine, ctx context.Context) error {
 // suspension still wins: the retry completes that suspension instead of publishing ready and
 // releasing notices to a claim the operator or workflow is stopping.
 func reready(m *Machine, ctx context.Context, _ Event) error {
+	if pendingNumber(m.claim.Pending) != 0 && m.held != nil && !m.heldRunsNow() {
+		return nil
+	}
 	if m.held != nil {
 		return m.suspendHeld(ctx)
 	}
@@ -3650,6 +3972,9 @@ func stop(m *Machine, ctx context.Context, ev Event) error {
 		return &RefusedError{State: m.claim.State, Request: "stop", Err: err}
 	}
 	if !m.claim.treeRoot() {
+		if ev.(RequestStop).WaitForReport && m.boundedReportHolds() {
+			return m.holdStop(by)
+		}
 		return m.end(ctx, endStopped)
 	}
 	closable, err := m.treeClosable(ctx)
@@ -3851,10 +4176,16 @@ func deliverLater(m *Machine, ctx context.Context, ev Event) error {
 }
 
 func deliverNow(m *Machine, ctx context.Context, ev Event) error {
+	written := m.claim.TaskWritten
 	if err := m.queue(ctx, ev.(RequestDeliver)); err != nil {
 		return err
 	}
-	return m.sendPending(ctx)
+	if m.claim.TaskWritten != written {
+		// queue already attempted this value write. A bucket error is retried
+		// at the next event, not a second time in this event.
+		return nil
+	}
+	return m.offerOrSend(ctx)
 }
 
 // deliverResuming queues a task on a suspended claim and resumes it for that task, for two of the
@@ -3987,7 +4318,7 @@ func openPodUpdate(m *Machine, ctx context.Context, ev Event) error {
 	// the old round (clearUpdate), and nothing else would send that task until the claim's next
 	// observation. sendPending hands nothing to a claim in a turn, and nothing to a task another
 	// hold stands over, so a claim with no held task costs nothing here.
-	return m.sendPending(ctx)
+	return m.offerOrSend(ctx)
 }
 
 // updateTaskPrefix starts the delivery id of every ask an update round queued as a task, which
@@ -4097,6 +4428,11 @@ func (m *Machine) dropsUpdateTask() bool {
 // and a claim that still holds one is answered nothing there.
 func (m *Machine) dropUpdateTask(ctx context.Context) error {
 	if m.dropsUpdateTask() {
+		if p := m.claim.Pending; p.Number != 0 {
+			m.log.Info("supervise: the update round is over for this claim; the ask an older daemon queued as a task and nothing took is dropped",
+				"round", m.claim.UpdateRound, "task", p.Number, "delivery", p.ID)
+			return m.dropTakePending(ctx, valueDeletedDropped)
+		}
 		m.log.Info("supervise: the update round is over for this claim; the ask an older daemon queued as a task and nothing read is taken back",
 			"round", m.claim.UpdateRound, "delivery", m.claim.Pending.ID)
 		if err := m.retirePending(ctx); err != nil {
@@ -4168,7 +4504,7 @@ func (m *Machine) leaveRound(ctx context.Context) error {
 	if err := m.persist(ctx); err != nil {
 		return err
 	}
-	return m.sendPending(ctx)
+	return m.offerOrSend(ctx)
 }
 
 // endCurrentPluginRound ends a plugin round over a claim whose registration has just recorded

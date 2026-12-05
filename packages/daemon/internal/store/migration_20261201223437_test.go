@@ -355,11 +355,11 @@ func seedTheWait(t *testing.T, store *Store, project string) {
 // The way back of the release that closes an issue when its checks pass, run as its header carries it:
 // block A for the one project, then block B. Block A prints the list a person keeps, the issue that
 // stood in verifying and its open defect, moves that issue to merging with status retro, and deletes
-// the rows the release before cannot decode and keeps every other. Fourteen migrations stand above
-// this one. The test migrates the store through 20261204000400_tree_run, so it holds thirteen of
+// the rows the release before cannot decode and keeps every other. Fifteen migrations stand above
+// this one. The test migrates the store through 20261204000400_tree_run, so it holds fourteen of
 // them, and a rollback to a release before this one runs their ways back first, newest first:
-// those from the tree run's down to the task copies'
-// (runTheWaysBackFromTheTreeRunThroughTheTaskCopies), the tree run's among them giving each pod row
+// those from the tree run's down to the task copies' (runTheWaysBackFromTheTreeRunThroughTheTaskCopies),
+// 20261202105859_task_numbers' among them and the tree run's giving each pod row
 // of the outbox its root's generation, 3, and then 20261201223438_merged_new_work's, which changes
 // this migration's table of defects. The store holds no migration above 20261204000400, so not
 // 20261204000500_stacked_merge_snapshots, whose own way back would run before theirs. Block B then
@@ -521,13 +521,14 @@ func TestTheWayBackRunsForEachProjectInAnyOrder(t *testing.T) {
 
 // A database of every migration below 20261201223437, upgraded with this release, ends at the
 // schema a fresh database of this release holds: each column, constraint, function, index and
-// version recorded. The migrations it lacks are this one and the fourteen above it,
-// merged_new_work, task_copies, pull_requests_by_task, branch_refusals, merged_into_issue_base,
-// the outbox kinds', 20261203085337_phase_step_key, 20261203110224_claim_session_agent, the held
-// task's 20261204000100_task_held, the step wait's 20261204000200_step_wait, the waited starts'
-// 20261204000201_waited_starts, the delivery branch's 20261204000300_delivery_branch,
-// 20261204000400_tree_run and 20261204000500_stacked_merge_snapshots, with any later one, and the
-// upgrade applies them in version order, as a fresh database does. A database
+// version recorded. The migrations it lacks are this one and the fifteen above it,
+// merged_new_work, task_copies, pull_requests_by_task, task_numbers, branch_refusals,
+// merged_into_issue_base, the outbox kinds', 20261203085337_phase_step_key,
+// 20261203110224_claim_session_agent, the held task's 20261204000100_task_held, the step wait's
+// 20261204000200_step_wait, the waited starts' 20261204000201_waited_starts, the delivery branch's
+// 20261204000300_delivery_branch, 20261204000400_tree_run and
+// 20261204000500_stacked_merge_snapshots, with any later one, and the upgrade applies them in
+// version order, as a fresh database does. A database
 // of every migration below 20261202072600_task_copies is compared in migration_20261202072600_test.go,
 // migration_20261202072700_test.go builds a database through the version below
 // 20261202072700_pull_requests_by_task and migrates it, a database that lacks the outbox kinds

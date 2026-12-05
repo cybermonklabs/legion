@@ -39,10 +39,34 @@ func (m *Machine) repoint(ctx context.Context, observation runtime.Observation) 
 	if loc := m.claim.Locator; loc != nil {
 		incarnation = loc.Incarnation
 	}
+	held := !observation.DaemonAPIMoved
+	if held && m.boundedReportHolds() {
+		m.holdReplacement("repoint", m.replacing(repointInterruption, ordinaryEnd, endRepointed),
+			"incarnation", incarnation, "detail", observation.Detail)
+		return nil
+	}
 	m.log.Warn("supervise: the process is alive at a stale address; replacing it with one at the current address",
 		"incarnation", incarnation, "detail", observation.Detail)
-	_, err := m.replaceProcess(ctx, "the process at a stale address is replaced mid-turn", ordinaryEnd, endRepointed)
+	_, err := m.replaceProcess(ctx, repointInterruption, ordinaryEnd, endRepointed, held)
 	return err
+}
+
+const repointInterruption = "the process at a stale address is replaced mid-turn"
+
+// Hold only the first replacement until the report or its bound. The
+// replacement rechecks the claim and the launch gate when it runs.
+func (m *Machine) holdReplacement(by string, run func(context.Context) (ProcessEnd, error), attrs ...any) {
+	if m.heldReplacement != nil {
+		return
+	}
+	m.log.Info(m.takePhase().waitsLine(), append([]any{"task", pendingNumber(m.claim.Pending), "held", "replacement", "by", by}, attrs...)...)
+	m.heldReplacement = run
+}
+
+func (m *Machine) replacing(interruption string, outOfMemory bool, ending string) func(context.Context) (ProcessEnd, error) {
+	return func(ctx context.Context) (ProcessEnd, error) {
+		return m.replaceProcess(ctx, interruption, outOfMemory, ending, true)
+	}
 }
 
 // displaced is the claim's process found gone, or found to be some other process, through no
@@ -96,7 +120,7 @@ func (m *Machine) repoint(ctx context.Context, observation runtime.Observation) 
 func (m *Machine) displaced(ctx context.Context, observation runtime.Observation) error {
 	m.recordDisplaced(ctx, observation, endDisplaced, false)
 	m.markDisplaced()
-	_, err := m.replaceProcess(ctx, displacedMidTurn, observation.OutOfMemory, endDisplaced)
+	_, err := m.replaceProcess(ctx, displacedMidTurn, observation.OutOfMemory, endDisplaced, false)
 	return err
 }
 
@@ -234,7 +258,7 @@ func (m *Machine) endedFromOutside(ctx context.Context, observation runtime.Obse
 		m.markFromOutside()
 		written = m.persist(ctx)
 	}
-	_, err := m.replaceProcess(ctx, displacedMidTurn, observation.OutOfMemory, endFromOutside)
+	_, err := m.replaceProcess(ctx, displacedMidTurn, observation.OutOfMemory, endFromOutside, false)
 	return errors.Join(written, err)
 }
 
@@ -562,7 +586,7 @@ func (e ProcessEnd) TellsOwner() bool { return e != EndNotMade }
 // write is refused, its tries run the launch budget out, the held suspension's write is refused
 // — and the end is what happened to the worker, which is decided here, once, rather than at each
 // call site.
-func (m *Machine) replaceProcess(ctx context.Context, interruption string, outOfMemory bool, ending string) (ProcessEnd, error) {
+func (m *Machine) replaceProcess(ctx context.Context, interruption string, outOfMemory bool, ending string, held bool) (ProcessEnd, error) {
 	found := ""
 	if loc := m.claim.Locator; loc != nil {
 		found = loc.Incarnation
@@ -572,7 +596,7 @@ func (m *Machine) replaceProcess(ctx context.Context, interruption string, outOf
 	// unset here: a refusal an earlier replacement of this claim met is not what the end reached
 	// now says of the process it let go (stopUnconfirmed, backstopStalledTurn).
 	m.stopUnconfirmed = false
-	err := m.replaceNow(ctx, interruption, outOfMemory, ending)
+	err := m.replaceNow(ctx, interruption, outOfMemory, ending, held)
 	return m.endReached(found, parked), err
 }
 
@@ -584,7 +608,16 @@ func (m *Machine) replaceProcess(ctx context.Context, interruption string, outOf
 // as stale as it left it (refreshStalePlugins in internal/daemon). A take-back that lands marks
 // the task as taken from that process's turn, which the let-go that follows records
 // (Machine.cutTurnOf), here or at the parked launch's turn.
-func (m *Machine) replaceNow(ctx context.Context, interruption string, outOfMemory bool, ending string) error {
+func (m *Machine) replaceNow(ctx context.Context, interruption string, outOfMemory bool, ending string, held bool) error {
+	if pendingNumber(m.claim.Pending) != 0 && m.held == nil {
+		var again func(context.Context) (ProcessEnd, error)
+		if held {
+			again = m.replacing(interruption, outOfMemory, ending)
+		}
+		return m.launchReplacing(ctx, ending, func(ctx context.Context) error {
+			return m.interrupted(ctx, interruption, outOfMemory)
+		}, again)
+	}
 	if err := m.interrupted(ctx, interruption, outOfMemory); err != nil {
 		return err
 	}
@@ -592,6 +625,30 @@ func (m *Machine) replaceNow(ctx context.Context, interruption string, outOfMemo
 		return m.endHeld(ctx, false, stopOwed)
 	}
 	return m.launch(ctx, ending)
+}
+
+// launchReplacing takes a numbered task back only when its old process will
+// actually be let go. A parked wake keeps the take-back and its cause.
+func (m *Machine) launchReplacing(ctx context.Context, ending string, takeBack func(context.Context) error, replaceAgain func(context.Context) (ProcessEnd, error)) error {
+	kind := m.pluginRelaunch.waitsUnder()
+	again := func(ctx context.Context) error { return m.launchReplacing(ctx, ending, takeBack, replaceAgain) }
+	if err := m.checkLaunch(ctx); err != nil {
+		return m.relaunchRefused(ctx, kind, again, err)
+	}
+	now, parked := true, m.wake
+	err := m.reserveWake(ctx, false, nil, func(ctx context.Context) error {
+		if now {
+			if err := takeBack(ctx); err != nil {
+				return err
+			}
+		}
+		return m.launchNow(ctx, false, false, false, ending)
+	}, again)
+	now = false
+	if m.wake != nil && m.wake != parked {
+		m.wake.takeBack, m.wake.replaceAgain = takeBack, replaceAgain
+	}
+	return err
 }
 
 // endReached is the end a replacement made, read from the claim it left beside found, the

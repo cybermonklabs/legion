@@ -1434,6 +1434,8 @@ type SuperviseRequest struct {
 	// so a rollback past this field needs no such row queued.
 	Claim claim.Token `json:"claim,omitempty"`
 	Task  string      `json:"task,omitempty"`
+	// Origin is stored in OutboxRow.Origin, not serialized in the payload.
+	Origin string `json:"-"`
 	// PlanTask is the id of the plan task whose step a phase worker's start starts
 	// (workflow's startRequest) or tells news to (the daemon's settleNews), for a run with plan
 	// rows; Task is that start's text. Every other request names none: a start of a run with no
@@ -3399,7 +3401,11 @@ func NewOutboxRow(issue string, payload OutboxPayload, nextAt time.Time) (Outbox
 	if err != nil {
 		return OutboxRow{}, fmt.Errorf("encode outbox payload: %w", err)
 	}
-	return OutboxRow{Kind: payload.OutboxKind(), Issue: issue, Payload: encoded, NextAt: nextAt}, nil
+	row := OutboxRow{Kind: payload.OutboxKind(), Issue: issue, Payload: encoded, NextAt: nextAt}
+	if req, ok := payload.(SuperviseRequest); ok {
+		row.Origin = req.Origin
+	}
+	return row, nil
 }
 
 // DecodeOutboxPayload strictly decodes a row's typed payload.

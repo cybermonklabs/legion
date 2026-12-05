@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
@@ -122,6 +123,45 @@ func (e *Engine) mergeForward(ctx context.Context, tx pgx.Tx, issue record.Issue
 	return nil
 }
 
+// MergeForwardOwed reads the same ask as the merge-forward outbox, on the pull request of the task
+// whose running step the agent of role's claim token holds (agentTask, on the plan of the issue's
+// run), read as its row alone among each task's (record.Store.TaskPullRequestRows): the task whose
+// working copy that agent's take adopts, as askAgain reads it for that agent. A closed pull request
+// owes no merge until it reopens, and a missing issue or pull request owes none.
+func MergeForwardOwed(ctx context.Context, st record.Store, tx pgx.Tx, key string, role claim.Role, token claim.Token) (claim.Role, bool, error) {
+	issue, err := st.Issue(ctx, tx, key)
+	if err != nil || issue == nil || !record.InWorkflow(*issue) {
+		return "", false, err
+	}
+	stored, err := st.Plan(ctx, tx, key, issue.Generation)
+	if err != nil {
+		return "", false, err
+	}
+	task, err := agentTask(ctx, st, tx, *issue, stored, role, token, nil)
+	if err != nil {
+		return "", false, err
+	}
+	prs, err := st.TaskPullRequestRows(ctx, tx, key)
+	if err != nil {
+		return "", false, err
+	}
+	pr := pullRequestOfTaskIn(prs, task)
+	if pr == nil {
+		return "", false, nil
+	}
+	asked, owed := record.OwedMergeForward(*pr, record.StandsAt(*issue))
+	if !owed {
+		return "", false, nil
+	}
+	return asked.Asked(), true, nil
+}
+
+func (e *Engine) mergeForwardEnds(ctx context.Context, issue string) {
+	if ended := e.cfg.MergeForwardEnded; ended != nil {
+		store.OnCommit(ctx, func() { ended(issue) })
+	}
+}
+
 // mergeForwardOnEntry applies the merge policy of the phase the transition of s's task just
 // entered, on the pull request of that task (record.Store.PullRequestOfTask), whatever the plan's
 // count of tasks. Implementing owns changes to the branch and clears the old ask. Testing and
@@ -141,7 +181,7 @@ func (e *Engine) mergeForwardOnEntry(ctx context.Context, tx pgx.Tx, s TaskScope
 		return e.tellConfirmedConflict(ctx, tx, issue, pr)
 	}
 	if classify.ConflictDefersForRound(issue) {
-		if err := e.withdrawUnowed(ctx, tx, issue, pr); err != nil {
+		if err := e.withdrawUnowedOnEntry(ctx, tx, issue, pr); err != nil {
 			return err
 		}
 		if classify.ConflictRound(*pr) {
@@ -165,10 +205,23 @@ func (e *Engine) mergeForwardOnEntry(ctx context.Context, tx pgx.Tx, s TaskScope
 			}
 		}
 	}
-	if err := e.withdrawUnowed(ctx, tx, issue, pr); err != nil {
+	if err := e.withdrawUnowedOnEntry(ctx, tx, issue, pr); err != nil {
 		return err
 	}
 	return e.tellConfirmedConflict(ctx, tx, issue, pr)
+}
+
+// withdrawUnowedOnEntry handles both ways an open ask can stop being owed on a phase move.
+func (e *Engine) withdrawUnowedOnEntry(ctx context.Context, tx pgx.Tx, issue record.Issue, pr *record.PullRequest) error {
+	if err := e.withdrawUnowed(ctx, tx, issue, pr); err != nil {
+		return err
+	}
+	// Withdrawal reports its own end through putPullRequest. An ask left on the record can also
+	// stop being owed on a phase move without a pull request write.
+	if ask, open := record.OpenMergeForward(*pr); open && !ask.Withdrawn && !record.MergeForwardOwedAt(ask, record.StandsAt(issue)) {
+		e.mergeForwardEnds(ctx, issue.Key)
+	}
+	return nil
 }
 
 // heldWorker is the worker of the phase issue stands at that the merge owed at the head pr stands
