@@ -3,9 +3,9 @@ body: |-
     A refusal of `legion.yaml` no longer prints a value the operator wrote outside its key's
     grammar, so a token pasted into the wrong key never reaches the daemon's log or the output of
     `legion config check`. The refusal names the line, the key or the place of such a value. It
-    prints a value only where the value fits its key's grammar and holds no run of 8 hex digits and
-    no run of 10 letters and digits that holds a digit, read in any case where the grammar takes
-    capitals. This covers a hook's `name`, `on`, `roles` and `moves`, a backend of
+    prints a value only where the value fits its key's grammar and holds no run of 8 hex digits, no
+    run of 10 letters and digits that holds a digit and no run of 16 letters and digits, read in
+    any case. This covers a hook's `name`, `on`, `roles` and `moves`, a backend of
     `worker_backends`, an experiment's `mode`, `unit`, `on_variant` and `roles`, a variant's name,
     `plan` and `weight`, `project`, a project's `slack_channels`, `commit_issue_trailer_repos`,
     `watched_workflows`, `production_check` and `default_steps`, `repository_renames`,

@@ -79,6 +79,7 @@ func (s countsStart) endedAfterListening() time.Duration { return s.ended.Sub(s.
 // it listened after its recount ended, when the recount failed or reached its bound, or when
 // coverageRecountTimeout is less than four times the recount's time.
 func TestTheServerFillsTheCoverageCountsAtScale(t *testing.T) {
+	// Not parallel: load can slow the fill or recount past a quarter of its timeout, which the test checks.
 	databaseURL := os.Getenv(coverageFillURLEnv)
 	if databaseURL == "" {
 		t.Skip(coverageFillURLEnv + " is unset: it must name the copy of the corpus at scale S that " +
@@ -95,7 +96,7 @@ func TestTheServerFillsTheCoverageCountsAtScale(t *testing.T) {
 	t.Cleanup(database.Pool.Close)
 	fillLengthLine("database %s", config.Database)
 	if filled(t, database) {
-		failFillLength(t, nil, "search_coverage_filled holds done_at before the first start, so %s is no first deploy's database", config.Database)
+		failFillLength(t, nil, "search_coverage_project_filled holds done_at before the first start, so %s is no first deploy's database", config.Database)
 	}
 	options := dispatchOptions{}
 	if timeout := os.Getenv(coverageFillTimeoutHook); timeout != "" {

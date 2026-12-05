@@ -145,6 +145,12 @@ const CASES: readonly WriteRowCase[] = [
     call: (client) => client.resolveAsk("ask-1", { kind: "resolved", reason: "done", actor }),
   },
   {
+    method: "answerAsk",
+    route: "POST /api/v1/asks/{id}/answer",
+    call: (client) =>
+      client.answerAsk("ask-1", { selected: ["Ship"], expected_edited_at: null, actor }),
+  },
+  {
     method: "requestApproval",
     route: "POST /api/v1/artifacts/{id}/approval-requests",
     call: (client) => client.requestApproval("doc-1", { actor, summary: "Approve it" }),
@@ -492,6 +498,40 @@ describe("every keyed write reads Dispatch's declared answer as its row, by the 
     expect(strict).toEqual([]);
   });
 
+  test("each message row and the accept row read an answer whose delivery carries withdrawn_at", async () => {
+    const methods: Partial<Record<WriteRowCase["method"], true>> = {
+      message: true,
+      agentMessage: true,
+      messageReply: true,
+      editMessage: true,
+      acceptMessageDelivery: true,
+    };
+    const withdrawnAt = "2026-12-01T00:00:01Z";
+    const rows = CASES.filter((row) => methods[row.method]);
+    expect(rows).toHaveLength(Object.keys(methods).length);
+    for (const row of rows) {
+      const [answer] = answersOf(row.route);
+      if (answer === undefined) throw new Error(`${row.route} declares no 2xx`);
+      const original = instance(answer.schema, "most") as Record<string, unknown>;
+      let body: Record<string, unknown>;
+      if (row.method === "acceptMessageDelivery") {
+        body = { ...original, withdrawn_at: withdrawnAt };
+      } else {
+        const [delivery] = original.deliveries as Record<string, unknown>[];
+        expect(delivery).toBeDefined();
+        body = { ...original, deliveries: [{ ...delivery, withdrawn_at: withdrawnAt }] };
+      }
+      const read = await outcome(
+        row,
+        answer.status,
+        "application/json",
+        JSON.stringify(body),
+        "this"
+      );
+      expect(read.answered, row.method).toEqual(body);
+    }
+  });
+
   // The walk above opens every kind a row is built of, and reads a value that holds no member as
   // holding no closed object. A kind it does not open (a tuple, a lazy schema) could hold one, so
   // it is refused by name rather than read as clean.
@@ -527,6 +567,59 @@ describe("every keyed write reads Dispatch's declared answer as its row, by the 
       landed: undefined,
       thrown: undefined,
     });
+  });
+
+  // `issueCommand` reads the create's `due_date` to say a day was not saved, and
+  // `issueUpdateCommand` reads the PATCH's to say what it set. A Dispatch older than due dates
+  // answers none, and that answer is still the call's: the command says itself what it means. A
+  // due date in a form no Dispatch answers is no answer of the call's.
+  test("an issue create and an issue update answered with a due date, with null and without due_date are the call's answer", async () => {
+    for (const method of ["issue", "updateIssue"] as const) {
+      const row = CASES.find((written) => written.method === method);
+      const [answer] = row === undefined ? [] : answersOf(row.route);
+      if (row === undefined || answer === undefined) {
+        throw new Error(`the table drives no ${method}`);
+      }
+      const { due_date: _, ...withoutDueDate } = instance(answer.schema, "least") as Record<
+        string,
+        unknown
+      >;
+      const day = "2026-12-03";
+      for (const [reading, body, expected] of [
+        ["a day", { ...withoutDueDate, due_date: day }, { answered: true, due_date: day }],
+        ["null", { ...withoutDueDate, due_date: null }, { answered: true, due_date: null }],
+        [
+          "no due_date, as a Dispatch older than due dates answers",
+          withoutDueDate,
+          { answered: true },
+        ],
+        [
+          "a number",
+          { ...withoutDueDate, due_date: 20261203 },
+          { answered: false, landed: DISPATCH_ANSWER_LOST },
+        ],
+      ] as const) {
+        const got = await outcome(
+          row,
+          answer.status,
+          "application/json",
+          JSON.stringify(body),
+          "this"
+        );
+        const answered = got.answered as Record<string, unknown> | undefined;
+        expect(
+          {
+            answered: answered !== undefined,
+            ...(answered !== undefined && "due_date" in answered
+              ? { due_date: answered.due_date }
+              : {}),
+            ...(got.landed === undefined ? {} : { landed: got.landed }),
+            ...(got.thrown === undefined ? {} : { thrown: got.thrown }),
+          },
+          `${method}, answered with ${reading}`
+        ).toEqual(expected);
+      }
+    }
   });
 
   for (const row of CASES) {

@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"strings"
@@ -12,10 +13,11 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
-	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // roleLaneProbePeriod is the self-health period the tests here run the monitor at, in place of
@@ -37,14 +39,20 @@ const roleLaneInactiveText = "role lane subscription inactive"
 // listener whose bus, caches and bound durable are on another server, with the self-health monitor
 // running over both at roleLaneProbePeriod. The lane server's one user may subscribe to the role
 // lane's subject, in either queue group, under granted, and not under revoked, and the test changes
-// that grant by a reload or a restart. The server traces every protocol line, so the test counts the
-// subscriptions the lane sends and the server's refusals of them. busLogs holds what the bus logs
-// through the default logger, the lane's line for a change of queue group among it. Each probe runs
-// under gate, so a test that holds it orders a change of the grant against the probes
-// (reloadBetweenProbes).
+// that grant by a reload or a restart (config). The lane presents no credential and the server
+// admits it as that user, as an open test server admits a listener: a lane that connects by a seed
+// subscribes no private role lane (bus.Client.ConnectsBySeed), which
+// TestTheSelfHealthProbeLogsNothingForAHealthyRoleLane has the probe ask for again. The server
+// traces every protocol line, so the test counts the subscriptions the lane sends and the server's
+// refusals of them. busLogs holds what the lane's client logs, through a logger of the rig's own
+// (bus.WithLogger), the lane's line for a change of queue group among it, so the rig reads its own
+// lane's lines alone and runs beside other tests. The lane redials at once after a cut
+// (bus.WithPromptReconnect), where nats.go's own wait is a second; no row reads how soon it
+// redials. Each probe runs under gate, so a test that holds it orders a change of the grant against
+// the probes (reloadBetweenProbes).
 type roleLaneHealthRig struct {
 	server           *testnats.Server
-	uri, seed        string
+	uri              string
 	public           string
 	granted, revoked string
 	lane             *bus.Client
@@ -63,14 +71,12 @@ type roleLaneHealthRig struct {
 func newRoleLaneHealthRig(t *testing.T, consumer string) *roleLaneHealthRig {
 	t.Helper()
 	rig := &roleLaneHealthRig{received: make(chan string, 16), logs: &lockedBuffer{}, busLogs: &lockedBuffer{}}
-	logtest.SetDefault(t, slog.NewJSONHandler(rig.busLogs, nil))
-	rig.seed, rig.public = testnats.User(t)
-	rig.granted = testnats.SubscribeGrantConfig(rig.public, "_INBOX.>", contracts.RoleTopicPrefix+">")
-	rig.revoked = testnats.SubscribeGrantConfig(rig.public, "_INBOX.>")
-	rig.server, rig.uri = testnats.StartConfig(t, rig.granted, []string{"-DV", "-js"}, false)
-	seed := rig.seed
+	_, rig.public = testnats.User(t)
+	rig.granted = rig.config("_INBOX.>", contracts.RoleTopicPrefix+">")
+	rig.revoked = rig.config("_INBOX.>")
+	rig.server, rig.uri = testnats.StartConfig(t, rig.granted, []string{"-DV", "-js"}, true)
 	lane, _, err := bus.ConnectRoleLane([]string{rig.uri}, roleLaneHealthMachine, func(msg *natsgo.Msg) { rig.received <- msg.Subject },
-		bus.WithEnvironment(testnats.SeedOnly(seed)))
+		bus.WithEnvironment(testnats.SeedOnly("")), bus.WithLogger(slog.New(slog.NewJSONHandler(rig.busLogs, nil))), bus.WithPromptReconnect())
 	if err != nil {
 		t.Fatalf("open the role lane: %v", err)
 	}
@@ -93,7 +99,7 @@ func newRoleLaneHealthRig(t *testing.T, consumer string) *roleLaneHealthRig {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		runSelfHealthMonitor(ctx, logging.NewWithWriter("test", rig.logs),
+		runSelfHealthMonitor(ctx, clock.Real(), logging.NewWithWriter("test", rig.logs),
 			func() error {
 				rig.gate.Lock()
 				defer rig.gate.Unlock()
@@ -118,6 +124,13 @@ func newRoleLaneHealthRig(t *testing.T, consumer string) *roleLaneHealthRig {
 	}
 	t.Cleanup(rig.stop)
 	return rig
+}
+
+// config is the lane server's configuration: its one user, held to subscribe only to allow's
+// subjects (testnats.SubscribeGrantConfig), as which it admits a client that presents no
+// credential (no_auth_user).
+func (r *roleLaneHealthRig) config(allow ...string) string {
+	return testnats.SubscribeGrantConfig(r.public, allow...) + fmt.Sprintf("no_auth_user: %q\n", r.public)
 }
 
 // reloadBetweenProbes reloads the server with config while no probe runs. A probe that sent the
@@ -206,12 +219,13 @@ func (r *roleLaneHealthRig) revoke(t *testing.T) {
 // least two periods, and /healthz answers 503 for it.
 func (r *roleLaneHealthRig) requireFailing(t *testing.T) {
 	t.Helper()
-	waitFor(t, "the self-health probe to fail on the role lane twice", func() bool { return r.failures() >= 2 })
-	var code int
-	var body map[string]any
-	waitFor(t, "/healthz to answer 503 for the role lane", func() bool {
-		code, body = r.get()
-		return code == http.StatusServiceUnavailable && body["error"] == roleLaneInactiveText
+	testwait.Until(t, "the self-health probe to fail on the role lane twice", func() (int, bool) {
+		failures := r.failures()
+		return failures, failures >= 2
+	})
+	testwait.Until(t, "/healthz to answer 503 for the role lane", func() (string, bool) {
+		code, body := r.get()
+		return fmt.Sprintf("%d %v", code, body), code == http.StatusServiceUnavailable && body["error"] == roleLaneInactiveText
 	})
 }
 
@@ -219,9 +233,12 @@ func (r *roleLaneHealthRig) requireFailing(t *testing.T) {
 // fails when any of them failed on the role lane or /healthz does not answer 200 healthy.
 func (r *roleLaneHealthRig) requireStopped(t *testing.T) {
 	t.Helper()
-	waitFor(t, "the monitor to log self-health recovered", r.recovered)
+	testwait.Eventually(t, "the monitor to log self-health recovered", r.recovered)
 	failed, probed := r.failures(), r.probes.Load()
-	waitFor(t, "five more probes", func() bool { return r.probes.Load() >= probed+5 })
+	testwait.Until(t, "five more probes", func() (int64, bool) {
+		probes := r.probes.Load()
+		return probes - probed, probes >= probed+5
+	})
 	if after := r.failures(); after != failed {
 		t.Fatalf("the probe failed on the role lane %d more times after it recovered; the monitor logged:\n%s", after-failed, r.logs.String())
 	}
@@ -234,25 +251,26 @@ func (r *roleLaneHealthRig) requireStopped(t *testing.T) {
 // it, so a lane read as healthy is one the server delivers to.
 func (r *roleLaneHealthRig) requireDelivers(t *testing.T) {
 	t.Helper()
-	conn, err := testnats.ConnectSeed(t, r.uri, r.seed)
+	r.requireDeliversOn(t, contracts.RoleTopicPrefix+"health-probe")
+}
+
+// requireDeliversOn publishes a role message on topic as the lane's user and waits for the lane to
+// receive it.
+func (r *roleLaneHealthRig) requireDeliversOn(t *testing.T, topic string) {
+	t.Helper()
+	conn, err := testnats.ConnectSeed(t, r.uri, "")
 	if err != nil {
 		t.Fatalf("connect the publisher: %v", err)
 	}
 	defer conn.Close()
-	topic := contracts.RoleTopicPrefix + "health-probe"
 	if err := conn.Publish(topic, []byte("{}")); err != nil {
 		t.Fatalf("publish %s: %v", topic, err)
 	}
 	if err := conn.Flush(); err != nil {
 		t.Fatalf("flush %s: %v", topic, err)
 	}
-	select {
-	case got := <-r.received:
-		if got != topic {
-			t.Fatalf("the role lane received %s, want %s", got, topic)
-		}
-	case <-time.After(listenerWaitBound(t)):
-		t.Fatalf("the role lane received nothing on %s", topic)
+	if got := testwait.Receive(t, "the role lane to receive "+topic, r.received); got != topic {
+		t.Fatalf("the role lane received %s, want %s", got, topic)
 	}
 }
 
@@ -269,8 +287,9 @@ func (r *roleLaneHealthRig) requireDelivers(t *testing.T) {
 // the machine's group is not the one the reconnect sends, which would keep the lane in that group
 // and have each listener's lane forward every role message.
 func TestTheSelfHealthProbeFailsWhileTheRoleLaneIsRefusedAndStopsOnceItIsBack(t *testing.T) {
-	// Not parallel: it swaps the default logger (logtest.SetDefault in newRoleLaneHealthRig).
+	t.Parallel()
 	t.Run("a reload gives the grant back", func(t *testing.T) {
+		t.Parallel()
 		rig := newRoleLaneHealthRig(t, "role-lane-health-reload")
 		rig.revoke(t)
 		rig.requireFailing(t)
@@ -290,12 +309,13 @@ func TestTheSelfHealthProbeFailsWhileTheRoleLaneIsRefusedAndStopsOnceItIsBack(t 
 	})
 
 	t.Run("a reload takes away only the shared group's grant", func(t *testing.T) {
+		t.Parallel()
 		rig := newRoleLaneHealthRig(t, "role-lane-health-shared")
 		machineQueue := bus.ListenerQueue(roleLaneHealthMachine)
-		rig.revoked = testnats.SubscribeGrantConfig(rig.public, "_INBOX.>", contracts.RoleTopicPrefix+"> "+machineQueue)
+		rig.revoked = rig.config("_INBOX.>", contracts.RoleTopicPrefix+"> "+machineQueue)
 		from := rig.traceFrom()
 		rig.revoke(t)
-		waitFor(t, "the self-health probe to fail on the role lane", func() bool { return rig.failures() >= 1 })
+		testwait.Eventually(t, "the self-health probe to fail on the role lane", func() bool { return rig.failures() >= 1 })
 
 		rig.requireStopped(t)
 		rig.requireDelivers(t)
@@ -315,12 +335,13 @@ func TestTheSelfHealthProbeFailsWhileTheRoleLaneIsRefusedAndStopsOnceItIsBack(t 
 	})
 
 	t.Run("a reconnect", func(t *testing.T) {
+		t.Parallel()
 		rig := newRoleLaneHealthRig(t, "role-lane-health-reconnect")
 		rig.revoke(t)
 		rig.requireFailing(t)
 
-		// A restart onto the grant drops every connection: the lane reconnects and nats.go sends
-		// its subscription again.
+		// A restart onto the grant drops every connection: the lane reconnects, at once
+		// (bus.WithPromptReconnect), and nats.go sends its subscription again.
 		rig.server.Restart(t, rig.granted)
 		rig.requireStopped(t)
 		rig.requireDelivers(t)
@@ -347,12 +368,15 @@ func TestTheSelfHealthProbeFailsWhileTheRoleLaneIsRefusedAndStopsOnceItIsBack(t 
 // the lane's two queue groups, the shared one and the machine's, and no more: the server refuses
 // each SUB, and nothing else sends one.
 func TestTheSelfHealthProbeSendsARefusedRoleLaneAgainOncePerPeriod(t *testing.T) {
-	// Not parallel: it swaps the default logger (logtest.SetDefault in newRoleLaneHealthRig).
+	t.Parallel()
 	rig := newRoleLaneHealthRig(t, "role-lane-health-missing")
 	from := rig.traceFrom()
 	rig.revoke(t)
 	rig.requireFailing(t)
-	waitFor(t, "the self-health probe to fail on the role lane four times", func() bool { return rig.failures() >= 4 })
+	testwait.Until(t, "the self-health probe to fail on the role lane four times", func() (int, bool) {
+		failures := rig.failures()
+		return failures, failures >= 4
+	})
 	rig.stop()
 	// The flush returns once the server has handled every protocol line the lane sent before it,
 	// so the trace holds every SUB the probes sent.
@@ -379,12 +403,28 @@ func TestTheSelfHealthProbeSendsARefusedRoleLaneAgainOncePerPeriod(t *testing.T)
 	}
 }
 
-// A role lane that stays granted fails no probe, and the probe sends it no subscription.
+// A role lane that stays granted fails no probe, and the probe sends it no subscription. The
+// lane's private subscription (private.*.notifications.role.>), which this grant refuses at the
+// lane's connect while the public one serves, is sent again by the probe once a reload grants it
+// (checkRoleLane), and a role message on a private role lane then
+// reaches the lane, still with no probe failed: a probe that sent a refused subscription only while
+// the public lane was inactive would never ask for the private one again.
 func TestTheSelfHealthProbeLogsNothingForAHealthyRoleLane(t *testing.T) {
-	// Not parallel: it swaps the default logger (logtest.SetDefault in newRoleLaneHealthRig).
+	t.Parallel()
 	rig := newRoleLaneHealthRig(t, "role-lane-health-control")
 	from := rig.traceFrom()
-	waitFor(t, "ten probes", func() bool { return rig.probes.Load() >= 10 })
+	testwait.Until(t, "ten probes", func() (int64, bool) {
+		probes := rig.probes.Load()
+		return probes, probes >= 10
+	})
+	privateLane := contracts.PrivateSubject("*", contracts.RoleTopicPrefix+">")
+	rig.reloadBetweenProbes(t, rig.config("_INBOX.>", contracts.RoleTopicPrefix+">", privateLane))
+	reloaded := rig.traceFrom()
+	testwait.Until(t, "a probe to send the private role lane again under the new grant", func() (bool, bool) {
+		sent := strings.Contains(rig.server.Log()[reloaded:], "<<- [SUB "+privateLane+" ")
+		return sent, sent
+	})
+	rig.requireDeliversOn(t, contracts.PrivateSubject("PRIV", contracts.RoleTopicPrefix+"health-probe"))
 	rig.stop()
 	if err := rig.lane.Conn.Flush(); err != nil {
 		t.Fatalf("flush the role lane: %v", err)

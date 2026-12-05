@@ -67,11 +67,15 @@ type broadcastSend struct {
 // resolution may take. See resolveBroadcastSessions for why a send needs both.
 const broadcastResolveConcurrency = 8
 
+// broadcastResolveTimeout runs on the server's clock (Deps.Clock), as the listener client's
+// window on each read does: a test whose stand-in holds a read runs the server on a clocktest
+// fake and holds it still, so that neither the budget nor the window ends the read before the
+// test lets the listener answer.
 const broadcastResolveTimeout = 5 * time.Second
 
-// broadcastResolveAllowance is the budget a send's recipient resolution runs under:
-// broadcastResolveTimeout on every server the deployment builds, since register sets no
-// broadcastResolveBudget, and whatever a test set otherwise.
+// broadcastResolveAllowance is the budget a send's recipient resolution runs under, on the
+// server's clock: broadcastResolveTimeout on every server the deployment builds, since register
+// sets no broadcastResolveBudget, and whatever a test set otherwise.
 func (s *server) broadcastResolveAllowance() time.Duration {
 	return cmp.Or(s.broadcastResolveBudget, broadcastResolveTimeout)
 }
@@ -90,9 +94,11 @@ type broadcast struct {
 }
 
 // attachTrees registers the broadcast's body with the request's reader, which fills the tree
-// from the table's row of that text or, where there is none, from a reading of it.
+// from the table's row of that text or, where there is none, from a reading of it. A broadcast is
+// a message, so its body is read in the body mode (displayTreeReader.body), as each recipient's
+// copy of it is (shapedMessage.shape).
 func (b *broadcast) attachTrees(reader *displayTreeReader) {
-	reader.text(&b.BodyTree, b.Body)
+	reader.body(&b.BodyTree, b.Body)
 }
 
 // broadcastSummary is one row of the broadcast list: the send, how many sessions it reached,
@@ -210,7 +216,15 @@ func (s *server) sendBroadcast(w http.ResponseWriter, r *http.Request, actor mod
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	targets := resolveBroadcastTargets(requested, delivery, sessions)
+	// A session the writer does not see is no recipient, as a session id that does not exist is
+	// none (resolveBroadcastTargets), so neither the answer, its refusal nor the broadcast's later
+	// reads show that it exists.
+	hidden, err := hiddenDeliverySessions(r.Context(), s.deps.Store.Pool, requested)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	targets := resolveBroadcastTargets(requested, delivery, sessions, hidden)
 	recipients := make([]broadcastTarget, 0, len(targets))
 	excluded := make([]broadcastExclusion, 0)
 	for _, target := range targets {
@@ -349,17 +363,19 @@ func (s *server) replayBroadcast(w http.ResponseWriter, r *http.Request, point b
 // session the listener knows nothing about is still missing from the map, and still excluded.
 //
 // The reads run broadcastResolveConcurrency at a time under one budget taken from the
-// request's context (broadcastResolveAllowance), and those two together are what keep a send's
-// resolution short: one request may name contracts.MaxBroadcastRecipients sessions, so a
-// hundred reads that each wait out a five-second listener timeout, run one after another,
-// would hold the request for the better part of ten minutes. Bounded at eight in flight and
-// cut off at five seconds altogether, the resolution costs a send five seconds at worst,
-// whatever the listener does.
+// request's context (broadcastResolveAllowance) on the server's clock, and those two together
+// are what keep a send's resolution short: one request may name contracts.MaxBroadcastRecipients
+// sessions, so a hundred reads that each wait out a five-second listener timeout, run one after
+// another, would hold the request for the better part of ten minutes. Bounded at eight in flight
+// and cut off at five seconds altogether, the resolution costs a send five seconds at worst,
+// whatever the listener does. The budget ends the reads by its context's end, and nothing here
+// reads it back through ctx.Deadline(): on a clocktest fake that context reports its parent's
+// deadline, never the fake's own, so a test's budget reaches no wall-clock deadline of net/http's.
 func (s *server) resolveBroadcastSessions(
 	ctx context.Context, requested []string,
 ) (map[string]dispatchenvoy.Session, error) {
 	budget := s.broadcastResolveAllowance()
-	ctx, cancel := context.WithTimeout(ctx, budget)
+	ctx, cancel := s.clock().WithTimeout(ctx, budget)
 	defer cancel()
 	var mu sync.Mutex
 	live := make(map[string]dispatchenvoy.Session, len(requested))
@@ -418,14 +434,19 @@ func (s *server) resolveBroadcastSessions(
 // record alone (advertisesDelivery judges its mode): the listener stores its copy for it and
 // hands it over when it runs again. Only a record the registry itself calls gone is no session
 // to send to, as a missing record is.
+//
+// A session of hidden, those the writer does not see (hiddenDeliverySessions), is left out as a
+// session id that does not exist is, with "no live session" and no title, and sent nothing: a
+// copy to it would be a direct message to a session its writer cannot see, which row security
+// refuses its writer, and BroadcastClause hides every broadcast with such a copy from her.
 func resolveBroadcastTargets(
-	requested []string, delivery string, live map[string]dispatchenvoy.Session,
+	requested []string, delivery string, live map[string]dispatchenvoy.Session, hidden map[string]bool,
 ) []broadcastTarget {
 	targets := make([]broadcastTarget, 0, len(requested))
 	for _, sessionID := range requested {
 		session, ok := live[sessionID]
 		switch {
-		case !ok, session.State == dispatchenvoy.StateGone:
+		case !ok, hidden[sessionID], session.State == dispatchenvoy.StateGone:
 			targets = append(targets, broadcastTarget{sessionID: sessionID, reason: "no live session"})
 		case !advertisesDelivery(session, delivery):
 			targets = append(targets, broadcastTarget{
@@ -564,8 +585,9 @@ func (s *server) writeBroadcast(
 		return broadcastRead{}, nil, err
 	}
 	// One text, however many recipients: every copy holds the body the broadcast was sent with,
-	// and all of them share the one row keying on the text alone gives them.
-	s.storeDisplayTrees(ctx, sent.ID, body)
+	// and all of them share the one row keying on the text alone gives them, in the body mode
+	// every copy and the broadcast itself are read in.
+	s.storeBodyDisplayTrees(ctx, sent.ID, body)
 	return sent, events, nil
 }
 
@@ -615,7 +637,7 @@ func (s *server) deliverBroadcast(ctx context.Context, sends []broadcastSend, de
 				// own; the worker must then send nothing, because an attempt of its own would
 				// put a second frame on the session's subject. Of two senders that both found
 				// the attempt owed, the one that claims it sends and the other stops here.
-				_, err = s.deliverMessageResuming(sending, send.message, delivery, actor, nil, send.attempt)
+				_, err = s.deliverMessageWith(sending, send.message, delivery, actor, nil, send.attempt, nil)
 				if errors.Is(err, errAttemptNotPending) {
 					continue
 				}
@@ -816,6 +838,9 @@ func (s *server) loadBroadcastRecipients(ctx context.Context, who model.Actor, b
 	if err != nil {
 		return nil, err
 	}
+	if err := s.attachMessageDeliveries(ctx, s.deps.Store.Pool, deliveries, pointersOf(messages)...); err != nil {
+		return nil, err
+	}
 	replies, err := s.loadMessageReplyChains(ctx, s.deps.Store.Pool, ids)
 	if err != nil {
 		return nil, err
@@ -825,7 +850,6 @@ func (s *server) loadBroadcastRecipients(ctx context.Context, who model.Actor, b
 	}
 	recipients := make([]broadcastRecipient, len(messages))
 	for index, message := range messages {
-		message.Deliveries = deliveries[message.ID]
 		recipients[index].SessionID = strings.TrimPrefix(messageTarget(message.Target), "session:")
 		recipients[index].Message.Message = message
 		recipients[index].Message.shape(reader)

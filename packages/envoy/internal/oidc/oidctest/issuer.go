@@ -37,6 +37,8 @@ import (
 	"time"
 
 	jose "github.com/go-jose/go-jose/v4"
+
+	"github.com/sjawhar/envoy/internal/clock"
 )
 
 // TB is the part of *testing.T this package uses. Taking the interface keeps
@@ -90,11 +92,13 @@ type Issuer struct {
 	issuerClaim       string
 	discoveryStatus   int
 	discoveryDelay    time.Duration
+	discoveryHold     <-chan struct{}
 	discoveryRequests int
 	served            []jose.JSONWebKey
 	jwksRequests      int
 	keysStatus        int
 	keysDelay         time.Duration
+	keysHold          <-chan struct{}
 	omitCodeFlow      bool
 	omitRevocation    bool
 	// tokenAuthMethods is the discovery document's token_endpoint_auth_methods_supported, no such
@@ -132,9 +136,14 @@ type codeFlow struct {
 	token           tokenFailure
 	// tokenRequests is each token request's client authentication (TokenRequests).
 	tokenRequests []string
-	// tokenDelay is the token endpoint's wait before it answers (DelayToken).
+	// tokenDelay and tokenClock are how long the token endpoint waits before it answers and
+	// the clock it waits on (DelayTokenOn).
 	tokenDelay time.Duration
-	revocation revocation
+	tokenClock clock.Clock
+	// tokenBodyDelay and tokenBodyClock hold back part of a granted answer (SlowTokenBodyOn).
+	tokenBodyDelay time.Duration
+	tokenBodyClock clock.Clock
+	revocation     revocation
 	// omitRefresh makes a code exchange answer with no refresh token
 	// (OmitRefreshTokens).
 	omitRefresh bool
@@ -346,6 +355,44 @@ func (i *Issuer) DelayKeys(d time.Duration) {
 	i.keysDelay = d
 }
 
+// HoldDiscovery makes the discovery document, from now on, wait until the test
+// calls release or the client hangs up: an issuer slow to answer whose answer
+// comes at the moment the test chooses, on a fake clock of its own, rather
+// than once a span of the machine's clock has passed (DelayDiscovery). release
+// lets every held answer go and every later one answer at once; the test's
+// end calls it too, so no held answer outlives the test, and a second call
+// does nothing. Each held read is counted as it arrives (DiscoveryRequests).
+func (i *Issuer) HoldDiscovery(t TB) (release func()) {
+	t.Helper()
+	hold, release := newHold(t)
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	i.discoveryHold = hold
+	return release
+}
+
+// HoldKeys is HoldDiscovery for the key-set endpoint: every read from now on
+// waits until the test calls release or the client hangs up, and is counted
+// as it arrives (JWKSFetches), so a test sees a read under way and lets it
+// land when it chooses.
+func (i *Issuer) HoldKeys(t TB) (release func()) {
+	t.Helper()
+	hold, release := newHold(t)
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	i.keysHold = hold
+	return release
+}
+
+// newHold is a channel an endpoint's answer waits on and release, which closes it once, also
+// when the test ends.
+func newHold(t TB) (<-chan struct{}, func()) {
+	hold := make(chan struct{})
+	release := sync.OnceFunc(func() { close(hold) })
+	t.Cleanup(release)
+	return hold, release
+}
+
 // FailKeys makes the key-set endpoint answer with an HTTP status instead of
 // the set; a status of 0 makes it answer the set again. It is an issuer whose
 // JWKS cannot be read while its discovery document still reads, the outage a
@@ -555,13 +602,26 @@ func (i *Issuer) StallToken(status int) {
 	i.codeFlow.token = tokenFailure{status: status, cut: cutStall}
 }
 
-// DelayToken makes the token endpoint wait d before it answers each grant, or until the client
-// hangs up: an issuer slow to answer. The answer, a grant or a refusal, is the one the issuer's
-// state gives once the wait is over.
+// DelayToken makes the token endpoint wait d on the wall clock before it answers each grant.
 func (i *Issuer) DelayToken(d time.Duration) {
+	i.DelayTokenOn(clock.Real(), d)
+}
+
+// DelayTokenOn makes the token endpoint wait d on c before it answers each grant, or until the
+// client hangs up. The answer is the grant or refusal the issuer's state gives once the wait ends.
+func (i *Issuer) DelayTokenOn(c clock.Clock, d time.Duration) {
 	i.mu.Lock()
 	defer i.mu.Unlock()
-	i.codeFlow.tokenDelay = d
+	i.codeFlow.tokenClock, i.codeFlow.tokenDelay = c, d
+}
+
+// SlowTokenBodyOn flushes the headers and the first part of each granted token response,
+// then waits d on c or until the client hangs up before sending the rest.
+// Call SlowTokenBodyOn(c, 0) to stop delaying responses.
+func (i *Issuer) SlowTokenBodyOn(c clock.Clock, d time.Duration) {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	i.codeFlow.tokenBodyClock, i.codeFlow.tokenBodyDelay = c, d
 }
 
 // TokenRequests is how every request the token endpoint has received authenticated its client,
@@ -792,9 +852,9 @@ func (i *Issuer) handleDiscovery(w http.ResponseWriter, r *http.Request) {
 	i.mu.Lock()
 	i.discoveryRequests++
 	status, issuer, omitCodeFlow, omitRevocation, delay := i.discoveryStatus, i.issuerClaim, i.omitCodeFlow, i.omitRevocation, i.discoveryDelay
-	tokenAuthMethods := i.tokenAuthMethods
+	tokenAuthMethods, hold := i.tokenAuthMethods, i.discoveryHold
 	i.mu.Unlock()
-	if !wait(r, delay) {
+	if !wait(r, clock.Real(), delay) || !held(r, hold) {
 		return
 	}
 	if status != 0 {
@@ -926,14 +986,20 @@ func tokenError(w http.ResponseWriter, status int, code string) {
 	_ = json.NewEncoder(w).Encode(map[string]string{"error": code})
 }
 
-// wait holds an answer back for delay, or until the client hangs up, and reports whether the
-// client is still there to answer.
-func wait(r *http.Request, delay time.Duration) bool {
-	if delay <= 0 {
+// wait holds an answer back for delay on c, or until the client hangs up, and reports whether the
+// delay passed without cancellation. With no delay, it does not read c.
+func wait(r *http.Request, c clock.Clock, delay time.Duration) bool {
+	return delay <= 0 || c.Sleep(r.Context(), delay) == nil
+}
+
+// held holds an answer back until hold closes, or until the client hangs up, and reports whether
+// the client is still there to answer. A nil hold holds nothing.
+func held(r *http.Request, hold <-chan struct{}) bool {
+	if hold == nil {
 		return true
 	}
 	select {
-	case <-time.After(delay):
+	case <-hold:
 		return true
 	case <-r.Context().Done():
 		return false
@@ -966,14 +1032,17 @@ func randomUserCode() string {
 	return string(code)
 }
 
-func (i *Issuer) handleKeys(w http.ResponseWriter, _ *http.Request) {
+func (i *Issuer) handleKeys(w http.ResponseWriter, r *http.Request) {
 	i.mu.Lock()
 	i.jwksRequests++
 	set := jose.JSONWebKeySet{Keys: append([]jose.JSONWebKey(nil), i.served...)}
-	delay, status := i.keysDelay, i.keysStatus
+	delay, status, hold := i.keysDelay, i.keysStatus, i.keysHold
 	i.mu.Unlock()
 	if delay > 0 {
 		time.Sleep(delay)
+	}
+	if !held(r, hold) {
+		return
 	}
 	if status != 0 {
 		http.Error(w, "key set unavailable", status)

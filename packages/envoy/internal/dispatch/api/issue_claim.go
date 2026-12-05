@@ -1,6 +1,7 @@
 package api
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -191,8 +192,8 @@ var errHolderUnjudged = errors.New("claim holder was not covered by the liveness
 // ago, so the two can disagree by that much and only this one decides a write.
 //
 // It must be called with nothing held: it is a cross-service HTTP call of up to five seconds,
-// and each process's pool is bounded (store.sharedPoolSize), so a connection held across it is
-// one fewer for that process's other requests, and a row lock held across it stalls every
+// and each process's request pool is bounded (store.requestPoolSize), so a connection held across
+// it is one fewer for that process's other requests, and a row lock held across it stalls every
 // process that writes the issue. An unreachable or unconfigured listener is a 503, never
 // "unknown, therefore free" — Dispatch does not hand one session's work to another on a
 // transport error, which is also why only the read answers "unknown" and goes on. Only a
@@ -521,6 +522,25 @@ type claimAnswer struct {
 	LegionManagedStatus *bool `json:"legion_managed_status,omitempty"`
 }
 
+// claimWalkTimeout bounds the claim's Legion-managed walk, as the statement_timeout of the
+// savepoint it runs in (claimLegionManagedStatus): the 500 ms the advice path bounds the same
+// predicate with (writeAdvice, write_advice.go).
+const claimWalkTimeout = 500 * time.Millisecond
+
+// boundClaimWalk is the statement the claim's walk opens its savepoint with: the walk is bounded
+// by claimWalkTimeout, unless a test set a bound of its own (server.claimWalkBound).
+//
+// The bound is written rounded up to whole milliseconds. Postgres counts statement_timeout in
+// whole milliseconds and reads 0 as no timeout at all, so a bound under a millisecond truncated
+// to 0 would let the walk it was set to cut off run to its end; rounded up, every bound stays a
+// bound, at most a millisecond longer. A unit finer than ms does not help: the server rounds a
+// '500us' to the nearest millisecond, which is 0 again. claimWalkTimeout is whole milliseconds,
+// so it is written exactly.
+func (s *server) boundClaimWalk() string {
+	bound := cmp.Or(s.claimWalkBound, claimWalkTimeout)
+	return fmt.Sprintf("set local statement_timeout = '%dms'", int64((bound+time.Millisecond-1)/time.Millisecond))
+}
+
 // claimLegionManagedStatus answers whether Legion owns key's status for a claim answer, or nil
 // when the walk failed. It runs in a savepoint of the claim's own transaction rather than on it
 // directly, because a failed statement aborts the transaction it ran in: on the transaction
@@ -533,10 +553,11 @@ type claimAnswer struct {
 // connection are not statement failures, and they used to be the claim's: a context cancelled
 // under the walk left the savepoint open and made the claim's COMMIT fail. So the walk runs on
 // a context no cancellation reaches (context.WithoutCancel), and what bounds it once
-// cancellation cannot is the 500 ms statement timeout below - the same bound, for the same
-// reason, as the one writeAdvice puts on this very predicate (write_advice.go). A connection
-// that dies under the walk still fails the claim, as it fails every other statement in it.
-func claimLegionManagedStatus(ctx context.Context, tx pgx.Tx, key string) *bool {
+// cancellation cannot is the 500 ms statement timeout below (claimWalkTimeout) - the same bound,
+// for the same reason, as the one writeAdvice puts on this very predicate (write_advice.go). A
+// connection that dies under the walk still fails the claim, as it fails every other statement
+// in it.
+func (s *server) claimLegionManagedStatus(ctx context.Context, tx pgx.Tx, key string) *bool {
 	// Detached from the caller's cancellation, so a client hang-up or a write deadline landing
 	// here cannot skip the savepoint's rollback and leave the claim's transaction holding an
 	// aborted savepoint that its COMMIT would then refuse.
@@ -546,15 +567,17 @@ func claimLegionManagedStatus(ctx context.Context, tx pgx.Tx, key string) *bool 
 		slog.Warn("dispatch: claim legion_managed_status omitted", "issue", key, "error", err)
 		return nil
 	}
-	// Healthy walks complete in single-digit milliseconds. Bound this one at 500 ms, as the
-	// advice path bounds the same predicate, so neither a future plan regression nor the
+	// Healthy walks complete in single-digit milliseconds. Bound this one at claimWalkTimeout, as
+	// the advice path bounds the same predicate, so neither a future plan regression nor the
 	// detached context above can hold the issue's owner lock and a pool connection indefinitely.
-	if _, err := walk.Exec(walkCtx, "set local statement_timeout = '500ms'"); err != nil {
+	if _, err := walk.Exec(walkCtx, s.boundClaimWalk()); err != nil {
 		_ = walk.Rollback(walkCtx)
 		slog.Warn("dispatch: claim legion_managed_status omitted", "issue", key, "error", err)
 		return nil
 	}
-	managed, err := legionManagedStatus(walkCtx, walk, key)
+	// The walk is legionManagedStatusSQL, unless a test stood a statement of its own in for it
+	// (server.claimWalkStatement).
+	managed, err := legionManagedStatusBy(walkCtx, walk, cmp.Or(s.claimWalkStatement, legionManagedStatusSQL), key)
 	if err != nil {
 		_ = walk.Rollback(walkCtx)
 		slog.Warn("dispatch: claim legion_managed_status omitted", "issue", key, "error", err)
@@ -627,7 +650,7 @@ func (s *server) claimWrite(
 	// claimLegionManagedStatus runs it in a savepoint, on a context no cancellation reaches,
 	// bounded by its own statement timeout, and a claim is what stops two sessions working one
 	// issue.
-	managed := claimLegionManagedStatus(ctx, tx, key)
+	managed := s.claimLegionManagedStatus(ctx, tx, key)
 	applied := claimApplied{issue: before, legionManagedStatus: managed}
 	if change.changed {
 		// The moment the claim is stamped with, read where the update's own now() would have
@@ -731,6 +754,12 @@ func (s *server) claimIssue(w http.ResponseWriter, r *http.Request) {
 // /api/v1/issues/{key}/claim and PUT /api/v2/issues/{key}/claim. A claim its holder sends again
 // keeps the claim as it stands and writes nothing, which is the no-op rule of the /api/v2 PUT
 // (dispatch://INFRA-4071/spec R8: a claim's holder is the caller who set it).
+//
+// A claim made in a session's name is refused, 403 SESSION_OUTSIDE_PROJECT, when that session does
+// not see the issue's project (refuseSessionOutsideIssue): the claimant is sent what a person tells
+// the issue (the outbox's addClaimantRoute). It is read before the claim's cycle, which writes
+// nothing until it decides; an issue the caller does not see answers no project here and is the
+// missing issue that cycle answers.
 func (s *server) claimIssueAs(w http.ResponseWriter, r *http.Request, input claimIssueInput) {
 	actor, ok := s.requireActor(w, r, input.Actor)
 	if !ok {
@@ -743,6 +772,12 @@ func (s *server) claimIssueAs(w http.ResponseWriter, r *http.Request, input clai
 		return
 	}
 	key := r.PathValue("key")
+	if actor.Kind == "session" {
+		if err := s.refuseSessionOutsideIssue(r.Context(), key, actor.ID, "claim this issue"); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+	}
 	rule := personRule{override: input.Force, forcible: true}
 	s.claimCycle(w, r, key, actor, rule, func(before model.Issue, judged judgement) (claimChange, error) {
 		if before.ClosedAt != nil {

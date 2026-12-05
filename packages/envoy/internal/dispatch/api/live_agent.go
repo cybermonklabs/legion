@@ -5,11 +5,12 @@ import (
 	"encoding/json"
 	"log/slog"
 	"sync"
-	"time"
 
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // The agent view is one live session's own conversation on a page's live socket: its turns, tool
@@ -76,15 +77,46 @@ func (s *server) startAgentView(ctx context.Context, stream liveStreamer, sub st
 // startAgentSubscription starts sub's view of sessionID's conversation on a goroutine of its own and
 // returns at once. The goroutine writes the subscription's frames through stream until ctx ends or
 // the subscription is stopped: the responder verdict first, then the session's replay when it has
-// one, then each frame the session publishes, and an ended frame should the view fall behind
-// (behind), or the relay drop the viewer or fail it (dropped).
+// one, then each frame the session publishes, and an ended frame should the view fall behind, its
+// caller no longer read the session or come to see otherwise (behind), or the relay drop the viewer
+// or fail it (dropped).
 func (s *server) startAgentSubscription(ctx context.Context, stream liveStreamer, sub string, sessionID string) liveSubscription {
-	return runSubscription(ctx, func(ctx context.Context) { s.relayAgentConversation(ctx, stream, sub, sessionID) })
+	running := runSubscription(ctx, func(ctx context.Context) { s.relayAgentConversation(ctx, stream, sub, sessionID) })
+	running.agentExit = &s.natsExit
+	return running
 }
 
 // relayAgentConversation is one agent subscription's whole life: it returns once the subscription
 // has ended, on its own or because ctx did.
+//
+// A session whose conversation the caller may not read (agentSessionHidden) answers as one nobody
+// holds: the no-responder verdict and nothing after it, and the relay never subscribes to the
+// session, tells it a viewer is attached or asks for its replay. The view relays the session's raw
+// transcript, which holds whatever the session read, so the rule is asked again, under the viewer
+// the socket holds then, before the session's replay, before each batch of its frames and before
+// each re-arm: a write that ties the session to a project the caller does not see commits before
+// the session publishes the frame after it, and only a read here, after that commit, orders the
+// rule before the frame. A session the caller may no longer read ends the view (behind), and so
+// does a move of the socket's sight (refreshSight); the page subscribes again and is answered as
+// above.
 func (s *server) relayAgentConversation(ctx context.Context, stream liveStreamer, sub, sessionID string) {
+	sight := sightOf(stream)
+	hidden, err := s.agentSessionHidden(sight.Viewing(ctx), sessionID)
+	if err != nil {
+		s.endAgentAfterFailure(ctx, stream, sub, "read whether the caller sees the session", err)
+		return
+	}
+	if hidden {
+		if stream.SendWait(ctx, liveAgentFrame(sub, agentEventResponder, responderEvent(false))) != nil {
+			return
+		}
+		select {
+		case <-ctx.Done():
+		case <-sight.moved:
+			_ = stream.SendWait(ctx, liveEnded(sub, liveEndedBehind))
+		}
+		return
+	}
 	source := s.deps.AgentStream
 	queue := newAgentStreamQueue()
 	// queue.overflow closes once a frame would take the view past its budget; dropped once the
@@ -101,7 +133,7 @@ func (s *server) relayAgentConversation(ctx context.Context, stream liveStreamer
 		queue.push(frame)
 	})
 	if err != nil {
-		endAgentAfterFailure(ctx, stream, sub, "subscribe to the session's frames", err)
+		s.endAgentAfterFailure(ctx, stream, sub, "subscribe to the session's frames", err)
 		return
 	}
 	var stopRelayOnce sync.Once
@@ -111,7 +143,7 @@ func (s *server) relayAgentConversation(ctx context.Context, stream liveStreamer
 	// before the first turn, not after it.
 	if err := source.Watch(sessionID); err != nil {
 		stopRelay()
-		endAgentAfterFailure(ctx, stream, sub, "tell the session a viewer is attached", err)
+		s.endAgentAfterFailure(ctx, stream, sub, "tell the session a viewer is attached", err)
 		return
 	}
 
@@ -131,16 +163,44 @@ func (s *server) relayAgentConversation(ctx context.Context, stream liveStreamer
 		}
 		return stream.SendWait(ctx, liveAgentFrame(sub, event, data)) == nil
 	}
+	// endView ends the view (behind) and tells the session nothing more; it is always false.
+	endView := func() bool {
+		stopRelay()
+		_ = stream.SendWait(ctx, liveEnded(sub, liveEndedBehind))
+		return false
+	}
+	// stillReads asks the rule again under the viewer the socket holds now, and reports whether the
+	// view goes on: a sight that moved, a session the caller may no longer read and a failed read
+	// each end it. A viewer that sees every project reads the session (agentSessionHidden), so its
+	// view goes on with no context built for the ask.
+	stillReads := func() bool {
+		if sight.hasMoved() {
+			return endView()
+		}
+		if sight.SeesEveryProject(ctx) {
+			return true
+		}
+		hidden, err := s.agentSessionHidden(sight.Viewing(ctx), sessionID)
+		if err != nil {
+			stopRelay()
+			s.endAgentAfterFailure(ctx, stream, sub, "read whether the caller still sees the session", err)
+			return false
+		}
+		if hidden {
+			return endView()
+		}
+		return true
+	}
 	// answer says whether anyone is listening on the session's control subject, which says whether
 	// it can stream at all - every plugin release that can answers, and one that predates the live
-	// view never does - and then sends the history it answered with. A session that answers with
-	// nothing has simply not spoken yet, and a replay that failed for any other reason leaves the
-	// viewer the live conversation with no history behind it.
+	// view never does - and then sends the history it answered with, once the rule is asked again
+	// (stillReads). A session that answers with nothing has simply not spoken yet, and a replay that
+	// failed for any other reason leaves the viewer the live conversation with no history behind it.
 	answer := func(replay agentstream.Frame, responding bool) bool {
 		if !send(agentEventResponder, responderEvent(responding)) {
 			return false
 		}
-		return len(replay) == 0 || send(agentEventReplay, replay)
+		return len(replay) == 0 || (stillReads() && send(agentEventReplay, replay))
 	}
 	replay, responding := s.replayAgentStream(ctx, source, sessionID)
 	if !answer(replay, responding) {
@@ -162,7 +222,31 @@ func (s *server) relayAgentConversation(ctx context.Context, stream liveStreamer
 			return ""
 		}
 	}
-	rearm := time.NewTicker(s.agentWatchInterval)
+	// tick is one re-arm's work: the session hears again that a viewer is attached and, while it
+	// has not answered on its control subject, is asked again for its replay. It is false once the
+	// view has ended.
+	tick := func() bool {
+		if err := source.Watch(sessionID); err != nil {
+			stopRelay()
+			s.endAgentAfterFailure(ctx, stream, sub, "re-arm the session", err)
+			return false
+		}
+		if responding {
+			return true
+		}
+		// The session was not on its control subject when this viewer arrived. It may be now - a
+		// session restarted onto a plugin that streams - so every re-arm asks again, and the first
+		// answer delivers its history without the page subscribing again.
+		retry, answered := s.replayAgentStream(ctx, source, sessionID)
+		if !answered {
+			return true
+		}
+		responding = true
+		return answer(retry, true)
+	}
+	// The re-arm runs every agentStreamWatchInterval on the server's clock, so the session hears
+	// from this viewer.
+	rearm := clock.NewTicker(s.clock(), agentStreamWatchInterval, false)
 	defer rearm.Stop()
 	for {
 		var frames []agentstream.Frame
@@ -170,30 +254,23 @@ func (s *server) relayAgentConversation(ctx context.Context, stream liveStreamer
 		select {
 		case <-ctx.Done():
 			return
+		case <-sight.moved:
+			endView()
+			return
 		case <-queue.overflow:
 		case <-dropped:
 		case <-queue.wake:
 			frames, size = queue.take()
-		case <-rearm.C:
-			if err := source.Watch(sessionID); err != nil {
-				stopRelay()
-				endAgentAfterFailure(ctx, stream, sub, "re-arm the session", err)
+		case <-rearm.C():
+			rearm.Took()
+			// The session hears from this viewer again only while the caller may still read it.
+			if !stillReads() {
 				return
 			}
-			if responding {
-				continue
-			}
-			// The session was not on its control subject when this viewer arrived. It may be now -
-			// a session restarted onto a plugin that streams - so every re-arm asks again, and the
-			// first answer delivers its history without the page subscribing again.
-			retry, answered := s.replayAgentStream(ctx, source, sessionID)
-			if !answered {
-				continue
-			}
-			responding = true
-			if !answer(retry, true) {
+			if !tick() {
 				return
 			}
+			rearm.Next()
 			continue
 		}
 		// A frame goes only while nothing has ended the view: sending what was queued after the
@@ -201,6 +278,9 @@ func (s *server) relayAgentConversation(ctx context.Context, stream liveStreamer
 		// page's subscribe replays it whole, which is the honest answer.
 		if reason := endedBy(); reason != "" {
 			_ = stream.SendWait(ctx, liveEnded(sub, reason))
+			return
+		}
+		if len(frames) > 0 && !stillReads() {
 			return
 		}
 		for _, frame := range frames {
@@ -212,17 +292,40 @@ func (s *server) relayAgentConversation(ctx context.Context, stream liveStreamer
 	}
 }
 
+// agentSessionHidden reports whether the viewer ctx carries may not read session's conversation:
+// dispatch_session_content_visible, the session content rule (access.SessionContentClause) over the
+// viewer, since the view relays the session's transcript, which holds whatever the session read: no
+// viewer reads a session that acted in or reached a project it does not see, and one that names no
+// list is bounded by the sight of the people tied to it (session_owners). A viewer that sees every
+// project (model.Viewer.SeesEveryProject), or the session's own, reads it whatever the database
+// holds, so nothing is asked; any other is asked on the request store under its viewer. A
+// context that carries no viewer is refused (store.ErrNoViewer) rather than read as the server's
+// own work.
+func (s *server) agentSessionHidden(ctx context.Context, session string) (bool, error) {
+	if err := store.RequireViewer(ctx); err != nil {
+		return false, err
+	}
+	viewer, _ := store.ViewerFrom(ctx)
+	if viewer.SeesEveryProject() || (viewer.Session != "" && viewer.Session == session) {
+		return false, nil
+	}
+	var visible bool
+	err := s.deps.Store.Pool.QueryRow(ctx, `select public.dispatch_session_content_visible($1)`, session).Scan(&visible)
+	return !visible, err
+}
+
 // endAgentAfterFailure ends a view whose relay call failed with an ended frame (dropped), so its
 // page subscribes again rather than watching a session that never hears of it. It waits
-// agentStreamRetry first: a page answers an ended frame by subscribing again at once, and a relay
-// that keeps failing would otherwise have the page and the subscription take turns as fast as the
-// failure comes back. A view whose own context ended (stopped, or its socket closed) sends nothing.
-func endAgentAfterFailure(ctx context.Context, stream liveStreamer, sub, what string, err error) {
+// agentStreamRetry on the server's clock first: a page answers an ended frame by subscribing again
+// at once, and a relay that keeps failing would otherwise have the page and the subscription take
+// turns as fast as the failure comes back. A view whose own context ended (stopped, or its socket
+// closed) sends nothing.
+func (s *server) endAgentAfterFailure(ctx context.Context, stream liveStreamer, sub, what string, err error) {
 	if ctx.Err() != nil {
 		return
 	}
 	slog.Warn("dispatch: an agent view could not "+what+"; it ends, and its page subscribes again", "error", err)
-	if !waitFor(ctx, agentStreamRetry) {
+	if s.clock().Sleep(ctx, agentStreamRetry) != nil {
 		return
 	}
 	_ = stream.SendWait(ctx, liveEnded(sub, liveEndedDropped))

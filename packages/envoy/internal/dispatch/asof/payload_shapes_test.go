@@ -58,7 +58,6 @@ var shapeReaders = map[string]func(*shapeSeed){
 	"project.created":          readProjectSteps,
 	"project.updated":          readProjectSteps,
 	"settings.project_default_assignee.updated": readProjectDefault,
-	"settings.repo_project.updated":             readRepoProject,
 }
 
 // Each shadow reads a table's past from the payloads of its events, and production's log holds
@@ -74,7 +73,8 @@ var shapeReaders = map[string]func(*shapeSeed){
 // First the inventory: each row of the shape list whose type the shadows name has a reader here
 // and its captured event, and each captured event is such a row.
 func TestEachShadowReadsEveryPayloadShapeProductionHolds(t *testing.T) {
-	named := eventTypesTheShadowsName()
+	w := newWorld(t)
+	named := eventTypesTheShadowsName(t, w)
 	captured := map[string]bool{}
 	for _, name := range payloadFixtureNames(t) {
 		captured[name] = true
@@ -104,7 +104,6 @@ func TestEachShadowReadsEveryPayloadShapeProductionHolds(t *testing.T) {
 		}
 	}
 
-	w := newWorld(t)
 	defaults := &columnDefaults{w: w, values: map[string]any{}}
 	for _, shape := range shapes {
 		t.Run(shape.name(), func(t *testing.T) {
@@ -114,18 +113,48 @@ func TestEachShadowReadsEveryPayloadShapeProductionHolds(t *testing.T) {
 }
 
 // eventTypeLiteral is an event type as a SQL string literal: words of lower-case letters and
-// underscores, joined by dots ('issue.created', 'settings.repo_project.updated').
+// underscores, joined by dots ('issue.created', 'project.updated').
 var eventTypeLiteral = regexp.MustCompile(`'([a-z_]+(?:\.[a-z_]+)+)'`)
 
-// eventTypesTheShadowsName are the event types that the shadows' SQL names: the types whose events
+// eventTypesTheShadowsName are the event types that the shadows' SQL names, and the bodies of the
+// owner-run functions it calls, which read each row's events (shadowSQL): the types whose events
 // a shadow reads.
-func eventTypesTheShadowsName() map[string]bool {
+func eventTypesTheShadowsName(t *testing.T, w world) map[string]bool {
+	t.Helper()
 	named := map[string]bool{}
-	sql := asof.Shadows(asof.CutAt(time.Now()), asof.ShadowedTables()...)
-	for _, match := range eventTypeLiteral.FindAllStringSubmatch(sql, -1) {
+	for _, match := range eventTypeLiteral.FindAllStringSubmatch(shadowSQL(t, w), -1) {
 		named[match[1]] = true
 	}
 	return named
+}
+
+// ownerLookupCall is a call of an owner-run function of schema public in a shadow's SQL.
+var ownerLookupCall = regexp.MustCompile(`\bpublic\.(dispatch_[a-z_]+)\(`)
+
+// shadowSQL is the SQL of every shadow, followed by the body, as the catalog holds it, of each
+// owner-run function it calls (plan D6, form F2): a shadow reads its rows' events through them.
+func shadowSQL(t *testing.T, w world) string {
+	t.Helper()
+	sql := asof.Shadows(asof.CutAt(time.Now()), asof.ShadowedTables()...)
+	var called []string
+	for _, match := range ownerLookupCall.FindAllStringSubmatch(sql, -1) {
+		if !slices.Contains(called, match[1]) {
+			called = append(called, match[1])
+		}
+	}
+	rows, err := w.database.Pool.Query(context.Background(),
+		`select p.prosrc from pg_proc p where p.pronamespace = 'public'::regnamespace and p.proname = any($1)`, called)
+	if err != nil {
+		t.Fatalf("read the bodies of the owner-run functions the shadows call: %v", err)
+	}
+	bodies, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatalf("read the bodies of the owner-run functions the shadows call: %v", err)
+	}
+	if len(bodies) != len(called) {
+		t.Fatalf("the shadows call %d owner-run functions (%s), and the catalog holds %d of them", len(called), strings.Join(called, ", "), len(bodies))
+	}
+	return sql + "\n" + strings.Join(bodies, "\n")
 }
 
 // payloadShape is one row of the shape list.
@@ -592,6 +621,7 @@ var issueStateFields = []payloadField{
 	field("claimed_by", jsonbValue, "claim", "actor"),
 	field("claimed_at", timeValue, "claim", "at"),
 	field("repo", textValue, "repo"),
+	field("due_date", textValue, "due_date"),
 }
 
 // readIssueState: an issue.created, issue.updated or issue.closed payload is the whole issue. The
@@ -970,26 +1000,4 @@ func readProjectSteps(s *shapeSeed) {
 func readProjectDefault(s *shapeSeed) {
 	s.appendCaptured()
 	s.checkFields("projects", []payloadField{field("default_assignee", textValue, "assignee")}, "key = $1", "ACME")
-}
-
-// readRepoProject: a settings.repo_project.updated payload is a repository's mapping
-// ({"mapping": model.RepoProject, "deleted"}), which the shadow takes from the newest of the
-// repository's at the cut. A deleted mapping is no row.
-func readRepoProject(s *shapeSeed) {
-	s.appendCaptured()
-	mapping, _ := s.payload["mapping"].(map[string]any)
-	repo, _ := mapping["repo"].(string)
-	if deleted, _ := s.payload["deleted"].(bool); deleted {
-		if rows := s.read(`select repo from repo_projects where repo = $1`, repo); len(rows) != 0 {
-			s.t.Errorf("repo_projects at the cut holds the deleted mapping of the repository: %v", rows)
-		}
-		return
-	}
-	s.checkFields("repo_projects", []payloadField{
-		field("project", textValue, "mapping", "project"),
-		field("created_by", jsonbValue, "mapping", "created_by"),
-		field("created_at", timeValue, "mapping", "created_at"),
-		field("is_default", scalarValue, "mapping", "default"),
-		field("renamed_to", textValue, "mapping", "renamed_to"),
-	}, "repo = $1", repo)
 }

@@ -65,7 +65,9 @@ func TestRepairIssueAsksAtBootWithdrawsAndLogsItsCounts(t *testing.T) {
 	var logs bytes.Buffer
 	logtest.SetDefault(t, slog.NewTextHandler(&logs, nil))
 
-	repairIssueAsks(ctx, api.Deps{Store: database, Docs: documents, Events: broker}, issueAskRepairBootTimeout)
+	// On the API's dependencies as main hands them over (appCtx.APIDeps): the request store beside
+	// the system store. The repair marks its own context as the server's own work.
+	repairIssueAsks(ctx, api.Deps{Store: storetest.Request(t, database), System: database, Docs: documents, Events: broker}, issueAskRepairBootTimeout)
 
 	if out := logs.String(); !strings.Contains(out, "repaired the asks of closed and reopened issues") || !strings.Contains(out, "withdrawn=1 restored=0 swept=0") {
 		t.Errorf("logged, want the counts withdrawn=1 restored=0 swept=0:\n%s", out)
@@ -91,6 +93,7 @@ func TestRepairIssueAsksAtBootWithdrawsAndLogsItsCounts(t *testing.T) {
 // restores the clean one. The process itself builds the dependencies the pass runs on, so only the
 // started binary shows which ones the pass gets.
 func TestTheStartedServersRepairPassJudgesTheFormOfTheSpec(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	databaseURL := database.Pool.Config().ConnString()
 	options := dispatchOptions{Env: map[string]string{"DISPATCH_SPEC_ROOTS": "ACME-1"}}
@@ -136,6 +139,7 @@ func TestTheStartedServersRepairPassJudgesTheFormOfTheSpec(t *testing.T) {
 // withdrawal reopened both. The boot's pass leaves resolved, with the finding, the request whose
 // spec defines session again, and restores the one whose spec defines a new term.
 func TestTheStartedServersRepairPassLeavesASecondDefinitionResolved(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	databaseURL := database.Pool.Config().ConnString()
 	options := dispatchOptions{Env: map[string]string{"DISPATCH_SPEC_ROOTS": "ACME-1"}}

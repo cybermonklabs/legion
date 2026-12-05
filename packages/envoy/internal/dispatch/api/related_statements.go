@@ -74,7 +74,9 @@ type relatedStatement struct {
 // 40-word OR query (TestRelatedRecallOnDuplicates). ts_rank_cd, normalised into [0, 1) and scaled
 // by a thousandth, only orders items holding the same lexemes. Each lexeme is tested with @@
 // against a tsquery of its own (relatedTermWeights), a binary search of the item's sorted vector,
-// not by unnesting the vector, which costs a document's whole length.
+// not by unnesting the vector, which costs a document's whole length. It tests no index: the arm
+// has found its row through its owner-run candidate function and read it by key under row
+// security (searchKeywordLegs), and the rank reads that row's own vector.
 func relatedCoordinationRank(searchColumn string) string {
 	return "((select sum(w.idf) from term_weights w where " + searchColumn + " @@ w.tq) + 0.001 * ts_rank_cd(" + searchColumn + ", q.tsq, 32))"
 }

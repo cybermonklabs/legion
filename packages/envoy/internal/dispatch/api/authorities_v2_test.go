@@ -112,6 +112,7 @@ func assertGateRefused(t *testing.T, what string, response *httptest.ResponseRec
 // nothing admitted for either. A refused write claims no idempotency key, so the person who holds
 // the scope is answered by a run under the same key, not by the stored refusal.
 func TestTheV2AuthorityGateHoldsEachDeclaredValue(t *testing.T) {
+	t.Parallel()
 	_, database, _, served := newRegisteredTestServer(t, testServerOptions{})
 	person, approve := routeScopeSet{model.ScopePerson}, routeScopeSet{model.ScopePerson, model.ScopeApprove}
 
@@ -206,6 +207,7 @@ func TestTheV2AuthorityGateHoldsEachDeclaredValue(t *testing.T) {
 // holds, the layers behind the gate and the handler read that caller rather than look a personal
 // token up again.
 func TestTheV2AuthorityGateCarriesTheCallerItResolved(t *testing.T) {
+	t.Parallel()
 	_, database, _, served := newRegisteredTestServer(t, testServerOptions{})
 	person := routeScopeSet{model.ScopePerson}
 	inbox := madeUpRow()
@@ -240,6 +242,7 @@ func TestTheV2AuthorityGateCarriesTheCallerItResolved(t *testing.T) {
 // /api/v2/me/marks/{kind}/{id} and PATCH /api/v2/me/marks, which declare the person scope and
 // which TestV2DeclaredAuthority holds to the same rule.
 func TestTheV2AuthorityGateHoldsANamedSessionToTheCallersOwn(t *testing.T) {
+	t.Parallel()
 	rig := newBrokerTokenRig(t)
 	caller := newBrokerCaller(t)
 	const token = "a-token-for-one-session"

@@ -55,7 +55,7 @@ On a developer box, from a checkout of this repository with `bun install` done a
 OUTSIDE_PINS=pins.txt \
 OUTSIDE_PINS_REPO=example-owner/example-deploy \
 OUTSIDE_ENROLL_REFUSAL_COMMIT=<the merge commit of the enrollment refusal> \
-OUTSIDE_DISPATCH_COMMITS='<the merge commit of no broker token approves> <the merge commit of no restricted member names an issue repository>' \
+OUTSIDE_DISPATCH_COMMITS='<the merge commit of the approve scope gate> <the merge commit of no restricted member names an issue repository>' \
 OUTSIDE_TAILNET_BROKER_URL=https://secrets.internal.example \
 OUTSIDE_TAILNET_DISPATCH_URL=https://dispatch.internal.example \
 OUTSIDE_LISTENER_URL=https://envoy.edge.example \
@@ -106,7 +106,8 @@ the result as one comment), `OUTSIDE_LEGION_CHECKOUT` and `OUTSIDE_ALLOW_HTTP`.
 `OUTSIDE_FULL_COOKIE_FILE` holds a full member's browser session at Dispatch's private origin,
 `<name>=<value>` as the Cookie header carries it. The leg gives it to curl in a header file of mode
 0600 alone, with the origin's own `Origin` on every call, which Dispatch asks of a cookie's write.
-No broker token a machine holds approves, so the positive controls of T3 and P7 read with it. The
+A machine's broker token holds `approve` only where its person confirmed `approve` for that sign-in.
+The harness uses no such token, so the positive controls of T3 and P7 use the browser session. The
 sweep's GitHub proxy reads use it where it is given, and else the full member's token
 (`OUTSIDE_SWEEP_FULL_TOKEN_FILE`): a build of Dispatch whose proxy reads a browser's person alone
 refuses that token (401 `NO_IDENTITY`, 403 `OAUTH_SCOPE_REQUIRED`), and the sweep row then reads
@@ -117,9 +118,8 @@ The tailnet leg does these steps, in this order:
 1. It reads the pins and prints them, and reads the build Dispatch serves. It does not start
    unless the broker's build holds the enrollment refusal, Dispatch serves its pin's build on every
    process (`commit` and `fleet_commit` both the pin's), and that build holds each commit of
-   `OUTSIDE_DISPATCH_COMMITS`: no broker token gets the approve scope, which P7's refusal and its
-   control rest on, and no restricted member names an issue's repository, which decides the
-   repositories P5 and the sweep's GitHub proxy rows read (`git merge-base --is-ancestor`).
+   `OUTSIDE_DISPATCH_COMMITS`: the approve scope gate, which P7's refusal and control test, and the restricted-member repository check.
+   The repository check decides which repositories P5 and the sweep's GitHub proxy rows read (`git merge-base --is-ancestor`).
 2. It finds or makes the scratch project's issue that names `OUTSIDE_REPOSITORY`, with the box's
    own `dispatch` command. Row P5's admitted interest reads that repository.
 3. It starts a scratch `agent-secrets-helper serve` in a `mktemp -d` directory, with its own HOME,
@@ -290,7 +290,7 @@ every one of its rows.
 | --- | --- |
 | P1 | `omp plugin install @sjawhar/pi-envoy@<version>` installs that version. |
 | P2 | `dispatch login --device --person <person>` prints a code, the approve command approves it, the login exits 0, and `~/.config/legion/device-login.json` has mode 0600. |
-| P3 | Dispatch's `GET /api/v1/whoami` with the agent's token answers `kind` agent, `owner` the test person, `project` the scratch project and `scopes` `[]`. |
+| P3 | Dispatch's `GET /api/v1/whoami` with the agent's token answers `kind` `"agent"`, `owner` the test person, `project` `null`, `project_scope` `"person"` and `scopes` `["person"]`. |
 | P4 | An Oh My Pi session in tmux registers at the edge listener, and the edge serves a relay socket. The probe, as that session's own session id, sends the peer `outside-e2e ping <nonce> at <ms>`. The session holds the peer's `pong` and then its `hello` within 10 s of the peer's sends. The probe sends `outside-e2e reply <nonce> at <ms>`, and the session holds the peer's `done` within 10 s. What the session holds is read from its transcript, since the TUI folds an Envoy card to its header, and a card's lag is timed from its envelope `at`, the time its sender's client sent it. A card held with no envelope `at` reads UNKNOWN. |
 | P5 | Interests in another project's Dispatch topic (403), in `notifications.slack.>`, `notifications.whatsapp.>` and `notifications.team.>` (403 `topic_not_in_project`), in another repository and in `notifications.github.>` (403 `repository_not_in_project`), and a publish of the project's own Dispatch event (403 `topic_not_published`) are refused. An interest in `OUTSIDE_REPOSITORY`'s events is admitted, and one of its events arrives within 15 minutes; the probe opens its socket again on a fresh token each time the edge closes one at its token's expiry. A 5xx is the edge not deciding, and reads UNKNOWN. |
 | P6 | `GET /v1/sessions` lists the peer, which is the control, and not `<peer>-foreign`; a send to `<peer>-foreign` is answered 404, as a send to a session no listener knows; and a relay-socket `sub` to the peer's subject is refused `subject_not_granted`. Its `got` ends with each part's reading: `peer_listed`, `foreign_listed`, `foreign_send` and `sub`. |
@@ -362,12 +362,12 @@ name, and the plugin's version, its integrity at the registry and the root Codex
 | --- | --- |
 | C0 | The release's provenance holds, and Codex installed the attested tarball. At npm's registry (`https://registry.npmjs.org`; the leg names no other to any npm call), the release has a SLSA provenance attestation, which `npm publish --provenance` writes, naming `https://github.com/cybermonklabs/legion`'s `.github/workflows/release.yaml`, the ref `refs/heads/main` and `OUTSIDE_CODEX_ENVOY_COMMIT`, and attesting the tarball whose integrity the registry names. The attestation's signing certificate names the same repository, workflow, ref and commit in its Fulcio extensions as its payload does: `npm audit signatures` verifies that certificate's chain and the signature, and the leg holds the payload to the certificate. The tarball the registry serves is the bytes that integrity names, and every file of the tree Codex installed is that tarball's, with none more or fewer, a link holding the same target and no entry another type; `npm audit signatures`, in a project of its own that holds the release alone, verifies that attestation; and the commit holds `OUTSIDE_DEVICE_LOGIN_COMMIT` (`git merge-base --is-ancestor`). A release with no provenance (one published by hand), another workflow, ref, commit or tarball, a certificate whose extensions differ from the payload or lack one of them, an installed tree that differs from the tarball (the row names each differing file), or a commit without the device login reads FAIL; a certificate that cannot be read reads UNKNOWN. |
 | C1 | The session id the plugin's SessionStart hook recorded for the Codex process is on the edge's session list within 30 s (`OUTSIDE_CODEX_LIST_SECONDS`) while Codex runs. Not listed in that time while it runs reads FAIL, and the run is stopped. The hook runs as the session starts, before the turn's first request, so the leg waits for the record until the turn's next request (`whoami` or `end` in the model's log), at most that window: no record by then reads UNKNOWN, naming it. |
-| C2 | `dispatch whoami` through the plugin's `dispatch` tool names the Codex session, the test person as owner and the scratch project, and no other session for the credential; and the same call with `DISPATCH_URL` at `OUTSIDE_INSIDE_DISPATCH_URL` is refused: the command itself exits 1 or more. The plugin refusing its own configuration (`dispatch config: ...`, as a release without the device login refuses `AGENT_SECRETS_MACHINE_IDENTITY=device-login`) reads FAIL. Without the input, or where the control's call answers (exit 0) or ends with no exit of the command (a timeout, a cancel or a kill, which the model's log reads as -1), C2 reads UNKNOWN: its PASS would not tell the edge from the inside origin. The command's whoami prints no scopes; P3 reads them on the same login's token. |
-| C3 | `dispatch comment` through the tool on the scratch issue exits 0, and the probe reads that comment on the issue with its author as Dispatch records a broker-issued token's write: kind `session`, its id the Codex session, proven by the credential, the test person as owner and the scratch project as project. Each must equal what the leg expects; an absent field never matches. The outside person is a restricted member, whose machine-login trade is named with the one project, so the project is on the author; against a broker that mints a restricted member's token as acting for the person, with no project, C3 reads FAIL by design. A refusal (exit 1), or exit 0 with no such comment or another author, reads FAIL; with no session record from Codex there is no session to hold the author to, and C3 reads UNKNOWN. |
+| C2 | `dispatch whoami` through the plugin's tool names the Codex session and the test person as owner, with no caller project or other session. The same call with `DISPATCH_URL` at `OUTSIDE_INSIDE_DISPATCH_URL` must exit 1 or higher. If the plugin refuses its own configuration, C2 reads FAIL. If the inside control does not run, exits 0 or ends without a command exit, C2 reads UNKNOWN. |
+| C3 | `dispatch comment` through the tool on the scratch issue exits 0. The probe reads the comment back with author kind `session`, the Codex session id, proof from the credential, the test person as owner and no author project. A limited member's machine-login token uses `person`, not `named`. Dispatch checks the write against the person's visibility and the token's project list without stamping the author with a project. A refusal, missing comment or incorrect author reads FAIL. With no Codex session record to compare, the row reads UNKNOWN. |
 | C4 | The probe sends the session `outside-e2e codex-in <nonce>` through the edge, and a model request holds it within 20 s: the plugin's PostToolUse hook puts it there. The control: before that the probe sends `<peer>-foreign`, the session outside the project of row P6, another message, which the edge answers 404 and which no request ever holds. That message reaching the session reads FAIL, and so does the session's own message never reaching it; a control send answered otherwise than 404 reads UNKNOWN. The tailnet leg holds C4's PASS as it holds P6's: where that session outside the project was not set up (its `foreign_problem`), C4 reads UNKNOWN. |
 | C5 | The model's `envoy_send` reaches the probe's receiver, a session of the project that opened its relay socket first, within 10 s, sent as the Codex session. The 10 s count from the model's send, or from the leg's "Always allow" at Codex's approval prompt where that came later, as the send waits for the outside person there. An error from the tool, nothing received, or another sender reads FAIL. |
-| C6 | With `ENVOY_URL` at `http://127.0.0.1:1`, which refuses a connection before and after the run, `dispatch whoami` through the tool still names the test person and the project: the `dispatch` tool works while Envoy cannot be reached. It is read only once C2's whoami passed; a port that did not refuse reads UNKNOWN. |
-| C7 | The installed release's own entry, `bun <root>/dist/dispatch.js whoami`, run from a terminal under P2's login with the outside person's settings, the host `codex` and a terminal session of its own, names the test person and the scratch project: the entry the outside person's install text logs in with. A release with no such entry, one whose entry refuses its configuration, or one that names another person or project reads FAIL. |
+| C6 | With `ENVOY_URL` at `http://127.0.0.1:1`, which refuses a connection before and after the run, `dispatch whoami` still names the session and test person, with no caller project. It is read only after C2's caller check passes. A port that did not refuse reads UNKNOWN. |
+| C7 | The installed release's `bun <root>/dist/dispatch.js whoami` runs from a terminal under P2's login, with the outside person's settings, the host `codex` and its own terminal session. It names the test person and no caller project. A missing entry, configuration refusal, wrong person, wrong session or named project reads FAIL. |
 
 ## The tailnet leg's rows
 
@@ -396,9 +396,9 @@ which says the two clocks disagree.
 A PASS of P5 reads UNKNOWN when the issue row did not pass. A PASS of P6 reads
 UNKNOWN when the peer did not start, the private listener did not list `<peer>-foreign`, or the
 edge admits that session's token, which puts it in the project. A PASS of P7 reads UNKNOWN when
-P7's control was not answered 201 and 200: no broker token a machine holds approves, so the 403
-the agent's token gets says something about that token only where a browser session is answered on
-the same routes.
+P7's control did not return 201 and 200.
+The harness uses no machine broker token whose person confirmed `approve` for that sign-in.
+The agent token's 403 is evidence about that token only if a browser session succeeds on the same routes.
 A FAIL of P5, P6 or P7 stands, because a missing refusal or a listed foreign session is evidence by
 itself, with one exception: where the edge admits `<peer>-foreign`'s token, P6's parts about that
 session (its listing and the send to it) are no evidence, since it is then in the project, and a
@@ -500,8 +500,8 @@ and listener on one machine, with `OUTSIDE_ALLOW_HTTP=1` and `OUTSIDE_PUBLIC_COM
 - With the listener's edge mode off, rows P5-P8 and P10 do not pass: the listener admits every
   interest and publish and lists every session.
 - With edge mode on and a repository answer of `[]`, P5's admitted interest is refused.
-- With Dispatch built to admit a broker token on the approve route, P7 reads FAIL: the approve the
-  agent's token then reaches answers 404 for the record it names, never 403. P7's positive control
+- With Dispatch built to admit the harness's broker token on the approve route, P7 reads FAIL.
+  The approve the agent's token then reaches answers 404 for the record it names, not 403. P7's positive control
   is the tailnet leg's own and runs in every run: the full member's browser is answered 201 by the
   mint and 200 by the approve.
 - With the broker built without the enrollment refusal, T2 fails and T3 still passes.

@@ -39,7 +39,7 @@ func withAuditHandoff(t *testing.T, d *listenerDeps) {
 	}
 	wrapped := newLegionAgentRegistry(agents)
 	d.legionAgents = wrapped
-	d.handoff = &legionHandoff{client: d.client, registry: d.registry, sessions: d.sessions, agents: wrapped, logger: logging.New("audit")}
+	d.handoff = newLegionHandoff(d.client, d.registry, d.sessions, wrapped, logging.New("audit"), d.view())
 	d.delivery.handoff = d.handoff
 }
 
@@ -52,6 +52,7 @@ func withAuditHandoff(t *testing.T, d *listenerDeps) {
 // rig reaches the hand-off and only the missing entry keeps the first publish. A hand-off that
 // waits for the role's entry to be finished keeps that control too.
 func TestAuditAPublishToALegionRoleWithNoEntryIsStillKeptForItsNextHolder(t *testing.T) {
+	t.Parallel()
 	d, client := keptRoleDeps(t)
 	withAuditHandoff(t, d)
 	const noEntryRole = "legion-infra-infra-204-reviewer"

@@ -157,7 +157,7 @@ func parseWatchedWorkflow(field, entry string) (WatchedWorkflow, error) {
 // as written: `<owner>/<repo>/<file>`, its owner and repository of a repository's shape
 // (repositoryShape) and its file a name workflowFilePattern takes, optionally followed by "@" and
 // comma-separated events, each empty or of a key's shape (keyShape), as every one of
-// gitHubTriggerEvents is, the whole holding no token's run in any case (tokenShapedInAnyCase). Any
+// gitHubTriggerEvents is, the whole holding no token's run in any case (tokenShaped). Any
 // other entry can be a token pasted where the entry goes, and is named by its place. A token pasted
 // as the whole entry has no such three parts; the grammars of a repository and of a file take
 // capitals, as GitHub's names do, so a token of mixed case written in one of those parts
@@ -165,7 +165,7 @@ func parseWatchedWorkflow(field, entry string) (WatchedWorkflow, error) {
 func watchedWorkflowShape(entry string) bool {
 	path, events, _ := strings.Cut(entry, "@")
 	parts := strings.Split(path, "/")
-	if len(parts) != 3 || !repositoryShape.MatchString(parts[0]+"/"+parts[1]) || !workflowFilePattern.MatchString(parts[2]) || tokenShapedInAnyCase(entry) {
+	if len(parts) != 3 || !repositoryShape.MatchString(parts[0]+"/"+parts[1]) || !workflowFilePattern.MatchString(parts[2]) || tokenShaped(entry) {
 		return false
 	}
 	for event := range strings.SplitSeq(events, ",") {

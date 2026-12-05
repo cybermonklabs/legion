@@ -10,15 +10,16 @@
 // keys outside it every pod needs.
 //
 // Load reads the file and nothing it names: a path key (`instructions`, `private_name_rules_file`,
-// `envoy_token_file`, `nats_nkey_seed_file`, `nats_daemon_nkey_seed_file`,
-// `nats_daemon_service_token_file`, `operator_token_file`, `hooks[].prompt_file`,
-// `runtime.kubernetes.kubeconfig`) is resolved
+// `envoy_token_file`, `envoy_daemon_token_file`, `nats_nkey_seed_file`,
+// `nats_daemon_nkey_seed_file`, `nats_daemon_service_token_file`, `operator_token_file`,
+// `hooks[].prompt_file`, `roles.<name>.prompt_file`, `runtime.kubernetes.kubeconfig`) is resolved
 // against the file's directory and kept as a path. What sits at that path is read at boot, by
-// ReadSecretPointer, Config.ReadInstructions, ReadHookPrompt, the daemon's read of the
-// private-name rule file (internal/daemon's launchSecrets), and the runtime's client, so a
+// ReadSecretPointer, Config.ReadInstructions, ReadHookPrompt, ReadRolePrompt, the daemon's read of
+// the private-name rule file (internal/daemon's launchSecrets), and the runtime's client, so a
 // configuration loads on a machine that has none of the files it names; `legion config check`
 // then reads them as boot does (daemon.CheckStart). The daemon reads an instructions file again
-// at each launch, so an edit of one needs no restart.
+// at each launch, so an edit of one needs no restart, and reads `envoy_daemon_token_file` at each
+// clean stop of a role's session alone (notify.HTTPPublisher.StopsAs).
 package config
 
 import (
@@ -44,6 +45,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
+	"github.com/sjawhar/legion/daemon/internal/plan"
+	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shim"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -190,6 +193,12 @@ type Config struct {
 	// EnvoyTokenFile is the Envoy bearer's file, "" when none; every pane receives the token as
 	// a 0600 file of its own.
 	EnvoyTokenFile string
+	// EnvoyDaemonTokenFile is the file holding a token of the daemon's own platform identity, which
+	// its clean stop of a role's session presents to the Envoy listener in EnvoyTokenFile's place
+	// (notify.HTTPPublisher.StopsAs), read afresh at each stop and never handed to a pod, "" when
+	// the file names none. The loader refuses it naming a file a pod receives
+	// (checkEnvoyDaemonTokenFile).
+	EnvoyDaemonTokenFile string
 	// NatsNkeySeedFile is the file holding the NATS nkey user seed every pane receives, and the
 	// daemon connects as when it has neither a service token (NatsDaemonServiceTokenFile, else
 	// NATS_DAEMON_SERVICE_TOKEN_FILE) nor a seed of its own, "" when the file names none
@@ -264,15 +273,9 @@ type Config struct {
 	// number of minutes rather than of hours because the bound is tens of minutes (readMinutes),
 	// and no deployment may set it under its floor (minWorkerSilence, checkWorkerSilence).
 	WorkerSilence time.Duration
-	// WorkerBackground is how long the background work a phase worker's own session reports may
-	// stand before the daemon tells that worker's architect of it (`worker_background_hours`,
-	// four hours by default). A worker whose session reports background work running is left
-	// alone by the silence repair above, because a bound cannot tell a worker with a
-	// forty-minute job from one whose job hung; this is the other half of that, and it sends
-	// nothing at all — the daemon names the worker to its architect once and the architect
-	// decides (internal/daemon's tellSilentPhaseWorkers, workflow's workerBackgroundStalled).
-	// The key is a number of hours because that bound is hours, and no deployment may set it at
-	// or under WorkerSilence (checkWorkerBackground).
+	// WorkerBackground is the age that triggers an architect notice for a running activity
+	// report or a working-copy adoption hold (`worker_background_hours`, default four hours).
+	// The notice does not prompt a worker or release the hold. The key must exceed WorkerSilence.
 	WorkerBackground time.Duration
 	// PodUpdateMaxOpenRounds is how many issues may hold an open pod-update round at once
 	// (`pod_update_max_open_rounds`), and PodUpdateRoundsPerMinute how many rounds one sweep may
@@ -307,6 +310,12 @@ type Config struct {
 	ControllerSessionMaxAge time.Duration
 	// Capabilities is the `capabilities` block; the zero value with none.
 	Capabilities Capabilities
+	// Roles is `roles`: the roles the deployment defines of its own, in the file's order, each
+	// with its type, prompt file, model and GitHub App (Role); nil while the file defines none.
+	Roles []Role
+	// RoleTypes is `role_types`: the types of a step the deployment adds to Legion's five, in the
+	// file's order; nil while the file names none.
+	RoleTypes []plan.Type
 	// WorkerBackends is `worker_backends`: the phase-worker roles that run on a backend other than
 	// Oh My Pi, by role; a role it leaves out runs on Oh My Pi (BackendFor).
 	WorkerBackends map[claim.Role]runtime.Backend
@@ -498,6 +507,8 @@ type fileConfig struct {
 	EnvoyURL             *string
 	NatsURLs             []string
 	EnvoyTokenFile       *string
+	// EnvoyDaemonTokenFile is `envoy_daemon_token_file`.
+	EnvoyDaemonTokenFile *string
 	NatsNkeySeedFile     *string
 	// NatsDaemonNkeySeedFile is `nats_daemon_nkey_seed_file`.
 	NatsDaemonNkeySeedFile *string
@@ -537,6 +548,8 @@ type fileConfig struct {
 	Capabilities             *Capabilities
 	Durations                map[string]int
 	Counts                   map[string]int
+	Roles                    []Role
+	RoleTypes                []plan.Type
 	WorkerBackends           map[claim.Role]runtime.Backend
 	RoleConfigFiles          map[claim.Role][]string
 	WorkerStallBackstops     map[claim.Role]time.Duration
@@ -660,60 +673,38 @@ func classify(node *yaml.Node) error {
 // letter, 40 characters at most.
 var keyGrammar = regexp.MustCompile(`^[a-z][a-z0-9_]{0,39}$`)
 
-// keyHexRun is a run of 8 or more hexadecimal digits, which no key of the configuration holds and
-// a lower-case hex token that fits keyGrammar does (an API key of 32 hex digits, a legacy GitHub
-// token of 40).
-var keyHexRun = regexp.MustCompile(`[0-9a-f]{8,}`)
-
-// keyAlphanumericRun is a run of 10 or more letters and digits; one that holds a digit is a
-// token's (a lower-case base36 token holds few runs of 8 hex digits), and no key of the
-// configuration holds one: its words are joined by "_", and none of 10 letters holds a digit.
-var keyAlphanumericRun = regexp.MustCompile(`[a-z0-9]{10,}`)
-
 // keyShape reports whether name has a key's shape: keyGrammar's, holding no token's run
-// (tokenShaped). An unknown key of that shape is named as written, so a
-// typo keeps its help (`unknown key dispach_url`); any other name, one holding an upper-case
-// letter, a "-", a ":", a "/", an "@", a space, a run of hex digits or a long run of letters and
-// digits, as a token (`sk-ant-…`, `ghp_…`, a hex key, a base36 token) or a URL does, is named by
-// its line alone (unknownKeyAt). A typo holding a "-" or an upper-case letter is named by its line
-// too; a short token of the grammar's letters (`abc_0123456`) is still named as written.
+// (redact.TokenShaped). No key of the configuration holds a run of 8 hex digits, which a lower-case
+// hex token that fits keyGrammar does (an API key of 32 hex digits, a legacy GitHub token of 40),
+// a run of 10 letters and digits that holds a digit, as a lower-case base36 token does, or a run
+// of 16 letters and digits: its words are joined by "_", none of 10 letters holds a digit, and
+// none is 16 letters long. It decides only how a refusal names a name the loader refuses anyway:
+// an unknown key of that shape is named as written, so a typo keeps its help (`unknown key
+// dispach_url`); any other name, one holding an upper-case letter, a "-", a ":", a "/", an "@", a
+// space, a run of hex digits or a long run of letters and digits, as a token (`sk-ant-…`, `ghp_…`,
+// a hex key, a base36 token) or a URL does, is named by its line alone (unknownKeyAt). A typo
+// holding a "-" or an upper-case letter is named by its line too; a short token of the grammar's
+// letters (`abc_0123456`) is still named as written.
 func keyShape(name string) bool {
-	return keyGrammar.MatchString(name) && !tokenShaped(name)
+	return keyGrammar.MatchString(name) && !redact.TokenShaped(name)
 }
 
-// tokenShaped reports whether name holds a token's run: a keyHexRun, or a keyAlphanumericRun that
-// holds a digit. No key of the configuration and no name of a role holds one. Both runs are of
-// lower-case letters and digits, so it finds a lower-case token, a hex key or a base36 token,
-// and seldom a token of mixed case (`ghp_…`, `sk-ant-…`, a base64 token), which rarely holds
-// such a run. So it is never a reader's guard alone: a reader names a name as written only when
-// it fits that reader's grammar too, the key grammar (keyShape) or the role grammar
-// (roleWordShape), neither of which a token holding an upper-case letter fits; tokenShaped refuses
-// the lower-case token that fits one, such as a 32-hex API key that starts with a letter, which
-// fits the role grammar (roleWord).
+// tokenShaped reports whether name, read in any case, holds a token's run (redact.TokenShaped, the
+// daemon's one token rule): a run of 8 hex digits, or a run of 10 letters and digits that holds a
+// digit or is 16 long. No key of the configuration and no name of a role holds one. It decides only
+// how a refusal names a value: a reader names a value as written only when it fits that reader's
+// grammar too, the key grammar (keyShape) or the role grammar (roleWordShape), neither of which a
+// token holding an upper-case letter fits, or a grammar that takes capitals, a repository's
+// (repositoryShape), an owner's, a workflow's file (workflowFilePattern) or a provider_keys
+// variable (providerVarName), whose token of mixed case (`glpat-…`, an access key's id) shows only
+// its run. A real name holding such a run (`Python3Utilities`) is then named by its place too:
+// only the printing narrows, never what the reader takes.
 func tokenShaped(name string) bool {
-	if keyHexRun.MatchString(name) {
-		return true
-	}
-	for _, run := range keyAlphanumericRun.FindAllString(name, -1) {
-		if strings.ContainsAny(run, "0123456789") {
-			return true
-		}
-	}
-	return false
-}
-
-// tokenShapedInAnyCase reports whether value holds a token's run (tokenShaped) read in lower case:
-// the check for a value a grammar that takes capitals accepted, a repository's (repositoryShape)
-// or an owner's, or a workflow's file (workflowFilePattern). Such a grammar takes a token of mixed
-// case (`ghp_…`, `sk-ant-…`), whose runs tokenShaped, reading lower-case letters and digits alone,
-// rarely finds as written. A real name holding such a run (`Python3Utilities`) is then named by its
-// place too: only the printing narrows, never what the reader takes.
-func tokenShapedInAnyCase(value string) bool {
-	return tokenShaped(strings.ToLower(value))
+	return redact.TokenShaped(name)
 }
 
 // keyShapeWords is keyShape as a refusal says it.
-const keyShapeWords = "lower-case letters, digits and _, from a letter, 40 at most, with no run of 8 hex digits and no run of 10 letters and digits that holds a digit"
+const keyShapeWords = "lower-case letters, digits and _, from a letter, 40 at most, with no run of 8 hex digits, no run of 10 letters and digits that holds a digit and no run of 16 letters and digits"
 
 // unknownKeyAt is the refusal of an unknown key whose name has no key's shape (keyShape), under the
 // mapping under names ("" at the file's root): its line, never its text. Such a name is no typo of
@@ -777,8 +768,8 @@ var pathWord = regexp.MustCompile(`^[a-z0-9._/-]+$`)
 // control character goes with them, and its refusal names its key alone. A key whose own grammar
 // a path must fit (a clean absolute path, cleanAbsolutePath) names no path that falls outside that
 // grammar, whatever its shape; pathShape is for the keys whose path the reader holds to no
-// grammar, read only once the file is loaded: `instructions` (readDeploymentInstructions) and a
-// hook's `prompt_file` (ReadHookPrompt).
+// grammar, read only once the file is loaded: `instructions` (readDeploymentInstructions), a
+// hook's `prompt_file` (ReadHookPrompt) and a role's `prompt_file` (ReadRolePrompt).
 func pathShape(path string) bool {
 	return pathWord.MatchString(path) && !tokenShaped(path)
 }
@@ -1180,11 +1171,11 @@ var providerVarName = regexp.MustCompile(`^[A-Z_][A-Z0-9_]*$`)
 const providerVarRule = "must be an upper-case environment variable name (upper-case letters, digits, and underscores, not starting with a digit)"
 
 // providerVarNamed is env, the variable of the provider_keys entry at entry (from 1), as a refusal
-// names it: as written where it holds no token's run in any case (tokenShapedInAnyCase), since
+// names it: as written where it holds no token's run in any case (tokenShaped), since
 // providerVarName takes capitals and an upper-case token, such as an access key's id, fits it, and
 // `the variable of entry n` otherwise.
 func providerVarNamed(env string, entry int) string {
-	if tokenShapedInAnyCase(env) {
+	if tokenShaped(env) {
 		return fmt.Sprintf("the variable of entry %d", entry)
 	}
 	return env
@@ -1280,7 +1271,7 @@ func readProviderKeys(value *yaml.Node, key string) ([]ProviderKey, error) {
 			return nil, fmt.Errorf("%s names %s, which the daemon sets on every pane and pod (the role's GitHub App tokens are the gh files under LEGION_GH_OWNERS_DIR, GH_CONFIG_DIR its issue's owner's and LEGION_GH_PATH the real gh `legion gh` runs; GH_TOKEN, GITHUB_TOKEN and GH_HOST are emptied so nothing outranks them), so a provider key may not use that name", key, env)
 		}
 		if earlier, twice := seen[env]; twice {
-			if tokenShapedInAnyCase(env) {
+			if tokenShaped(env) {
 				return nil, fmt.Errorf("%s entry %d names the variable entry %d names: a variable is named once", key, entry, earlier)
 			}
 			return nil, fmt.Errorf("%s names %s twice", key, env)
@@ -1653,6 +1644,12 @@ func resolve(file fileConfig, env func(string) string, configDir string) (Config
 	if err := resolveStage3(file, configDir, &cfg); err != nil {
 		return Config{}, err
 	}
+	if err := checkEnvoyDaemonTokenFile(cfg); err != nil {
+		return Config{}, err
+	}
+	if err := resolveRoles(file, configDir, &cfg); err != nil {
+		return Config{}, err
+	}
 	if err := resolveControllerLaunch(file, &cfg); err != nil {
 		return Config{}, err
 	}
@@ -1693,6 +1690,10 @@ func resolve(file fileConfig, env func(string) string, configDir string) (Config
 		return Config{}, err
 	}
 	cfg.Hooks = settleHooks(file.Hooks, configDir)
+	// Every key whose names it judges is set by now.
+	if err := checkDeploymentRoleKeys(cfg); err != nil {
+		return Config{}, err
+	}
 	if cfg.Runtime.Name == "kubernetes" {
 		if err := checkPodReachable(cfg); err != nil {
 			return Config{}, err
@@ -1761,7 +1762,7 @@ func checkProviderKeyFiles(file fileConfig) error {
 		if key.File != "" {
 			// By the variable alone: the path can be the provider's key itself, pasted after `file:/`.
 			field := "provider_keys." + key.Env
-			if tokenShapedInAnyCase(key.Env) {
+			if tokenShaped(key.Env) {
 				field = fmt.Sprintf("provider_keys entry %d", index+1)
 			}
 			return fmt.Errorf("%s names a file, which only runtime tmux reads: under runtime kubernetes a provider key is a key of the providers Secret", field)
@@ -1939,6 +1940,9 @@ func resolveStage2(file fileConfig, configDir string, cfg *Config) error {
 	if file.EnvoyTokenFile != nil {
 		cfg.EnvoyTokenFile = underConfig(*file.EnvoyTokenFile, configDir)
 	}
+	if file.EnvoyDaemonTokenFile != nil {
+		cfg.EnvoyDaemonTokenFile = underConfig(*file.EnvoyDaemonTokenFile, configDir)
+	}
 	if file.NatsNkeySeedFile != nil {
 		cfg.NatsNkeySeedFile = underConfig(*file.NatsNkeySeedFile, configDir)
 	}
@@ -1947,6 +1951,50 @@ func resolveStage2(file fileConfig, configDir string, cfg *Config) error {
 	}
 	if file.NatsDaemonServiceTokenFile != nil {
 		cfg.NatsDaemonServiceTokenFile = underConfig(*file.NatsDaemonServiceTokenFile, configDir)
+	}
+	return nil
+}
+
+// podSecret is a file of the configuration whose contents a launch carries: the key that names
+// it, the file, and what of a pod holds what it reads.
+type podSecret struct {
+	key, file, holder string
+}
+
+// podSecrets are the files of the configuration whose contents a launch carries: the launch
+// secrets (internal/daemon's launchSecrets), the NATS seed among them, which a pod reads from the
+// providers Secret's key of the same name (internal/daemon's providersSecrets); the Dispatch
+// bearer each launch is handed a copy of, and the shared one a launch into a pod built before
+// dispatch_token_broker gets; and each provider key read from a file, which every pane's Oh My Pi
+// receives in its environment.
+func podSecrets(cfg Config) []podSecret {
+	secrets := []podSecret{
+		{"envoy_token_file", cfg.EnvoyTokenFile, "every launch carries as ENVOY_TOKEN"},
+		{"nats_nkey_seed_file", cfg.NatsNkeySeedFile, "every launch carries as NATS_NKEY_SEED, a key of the providers Secret under runtime kubernetes"},
+		{cfg.PrivateNameRulesNamedBy, cfg.PrivateNameRulesFile, "every launch carries as its leak guard's rules"},
+		{"dispatch_token_file", cfg.DispatchTokenFile, "every launch carries a copy of"},
+		{"dispatch_token_transition_file", cfg.DispatchTokenTransitionFile, "a launch into a pod built before dispatch_token_broker carries"},
+	}
+	for i, key := range cfg.ProviderKeys {
+		secrets = append(secrets, podSecret{providerEntryNamed(key.Env, i+1), key.File, "every pane's Oh My Pi receives in its environment"})
+	}
+	return secrets
+}
+
+// checkEnvoyDaemonTokenFile refuses an envoy_daemon_token_file that names a file whose contents a
+// launch carries (podSecrets), naming both keys and never the path: the daemon's own token would
+// then reach every pod, and the listener removes, for that token, the registration of any session
+// of the daemon's projects. The paths are compared as the loader settled them, cleaned, so a link
+// or a second mount of one token is not seen here.
+func checkEnvoyDaemonTokenFile(cfg Config) error {
+	if cfg.EnvoyDaemonTokenFile == "" {
+		return nil
+	}
+	own := filepath.Clean(cfg.EnvoyDaemonTokenFile)
+	for _, secret := range podSecrets(cfg) {
+		if secret.file != "" && filepath.Clean(secret.file) == own {
+			return fmt.Errorf("envoy_daemon_token_file names the file %s names, whose contents %s; the daemon's own token reaches no pod, so give it a file of its own", secret.key, secret.holder)
+		}
 	}
 	return nil
 }

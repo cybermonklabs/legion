@@ -150,7 +150,16 @@ func duplicateKeyLexemes(ctx context.Context, q queryer, project string) (map[st
 // issues.search and into document_search (migration 20261101182447, one row per document holding
 // its latest version's vector), so each term is one probe of a GIN index and no candidate's spec
 // vector is read more than once per term. project_key, the status and the ancestors are filters
-// on the rows those index scans produced, never the driving predicate.
+// on the rows those index scans produced, never the driving predicate. Each probe is the owner-run
+// candidate function search's keyword arms read (searchKeywordLegs), dispatch_issue_matches and
+// dispatch_document_matches: under row security no index serves `@@`, which is not leakproof, so
+// the function reads the GIN index as its owner, narrows by the project ($1), applies the viewer
+// rule of its table's policy and answers keys, by which the statement reads each issue and
+// document under row security. The rule is the policy's own, so the limit of five candidates
+// counts no issue the filer cannot read and loses none it can. Each kind's probes are taken in a
+// materialized CTE of their own (issue_matches, document_matches), so each function runs once a
+// term, whatever order the planner gives the joins to issues and artifacts, as search's arms take
+// theirs (matchedOnce).
 //
 // Not the obvious shape - one tsquery to find the candidates, then relatedCoordinationRank's
 // per-candidate `sum(idf) from term_weights where search @@ tq` - because that tests each
@@ -176,16 +185,25 @@ with term_weights as (
     from unnest($2::text[], $3::float8[]) w(lexeme, idf)
 ),
 picked as (select coalesce(sum(idf), 0) as weight from term_weights),
+issue_matches as materialized (
+  select w.lexeme, w.idf, found.key
+    from term_weights w
+    cross join lateral dispatch_issue_matches(w.tq, $1) found
+),
+document_matches as materialized (
+  select w.lexeme, w.idf, found.artifact_id
+    from term_weights w
+    cross join lateral dispatch_document_matches(w.tq, $1) found
+),
 hits as (
   select i.key, w.lexeme, w.idf
-    from term_weights w
-    join issues i on i.search @@ w.tq
-   where i.project_key = $1 and i.status <> 'done' and i.key <> all($4::text[])
+    from issue_matches w
+    join issues i on i.key = w.key
+   where i.status <> 'done' and i.key <> all($4::text[])
   union
   select i.key, w.lexeme, w.idf
-    from term_weights w
-    join document_search d on d.search @@ w.tq
-    join artifacts a on a.id = d.artifact_id and a.kind = 'doc' and a.is_primary
+    from document_matches w
+    join artifacts a on a.id = w.artifact_id and a.kind = 'doc' and a.is_primary
     join issues i on i.key = a.issue_key
    where i.project_key = $1 and i.status <> 'done' and i.key <> all($4::text[])
 ),
@@ -385,11 +403,12 @@ func (s *server) duplicateGate(
 ) duplicateGateResult {
 	bound := s.duplicateGateBound()
 	// The clock starts before the bound does, so a read the bound ends records at least the bound.
-	start := time.Now()
-	gateCtx, cancel := context.WithTimeout(ctx, bound)
+	clock := s.clock()
+	start := clock.Now()
+	gateCtx, cancel := clock.WithTimeout(ctx, bound)
 	defer cancel()
 	candidates, err := s.readDuplicateCandidates(gateCtx, project, title, spec, ancestors, bound, duplicateNudgeScore)
-	readMS, stage := milliseconds(time.Since(start)), nearCopyReadStage(err)
+	readMS, stage := milliseconds(clock.Now().Sub(start)), nearCopyReadStage(err)
 	switch {
 	case err == nil:
 		return duplicateGateResult{Candidates: candidates, ReadMS: readMS, ReadStage: stage}

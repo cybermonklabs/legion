@@ -21,6 +21,7 @@ import (
 // request, and an answer of the broker's Dispatch cannot read is Dispatch's own failure: each is a
 // logged 500, never the other record nor the 503 of a broker out of reach.
 func TestTheCredentialStateAnswersItsOwnRecordAlone(t *testing.T) {
+	t.Parallel()
 	tour := newRouteTour(t)
 	route := tour.requireMounted(t, http.MethodPut, "/credential-requests/{id}/state")
 	approve := func(t *testing.T, record string) (int, string) {
@@ -65,6 +66,7 @@ func TestTheCredentialStateAnswersItsOwnRecordAlone(t *testing.T) {
 // before the compare reads the record, and nothing is relayed or looked up, as /api/v1 refuses
 // that token its approve.
 func TestTheCredentialStateNoOpAdmitsWhomTheBrokerLetsDecide(t *testing.T) {
+	t.Parallel()
 	tour := newRouteTour(t)
 	route := tour.requireMounted(t, http.MethodPut, "/credential-requests/{id}/state")
 	service := "legion-daemon"
@@ -167,6 +169,7 @@ func TestTheCredentialStateNoOpAdmitsWhomTheBrokerLetsDecide(t *testing.T) {
 // among them, answers person null. The page reads the broker's rows into its own type before it
 // slices them, so a member that type lacked would never reach a client of /api/v2.
 func TestAPersonsPodLoginNamesItsPersonOnV2(t *testing.T) {
+	t.Parallel()
 	tour := newRouteTour(t)
 	route := tour.requireMounted(t, http.MethodGet, "/machine-logins")
 	tour.secrets.answer(http.MethodGet, "/v1/launcher-credentials", http.StatusOK,
@@ -192,6 +195,7 @@ func TestAPersonsPodLoginNamesItsPersonOnV2(t *testing.T) {
 // or more, and any other source is 400 INVALID_QUERY, as its description says, rather than the 404
 // of a source on no document.
 func TestAnAskSourceThatIsNoIDIsRefused(t *testing.T) {
+	t.Parallel()
 	tour := newRouteTour(t)
 	route := tour.requireMounted(t, http.MethodGet, "/asks")
 	for _, source := range []string{"ask:abc", "comment:not-an-id"} {
@@ -209,6 +213,7 @@ func TestAnAskSourceThatIsNoIDIsRefused(t *testing.T) {
 // The description is emphasis nested 4,000 deep, the shape that cost the browser's parser the
 // square of its depth: its tree is every character of it as text.
 func TestAV2PriorityListCarriesEachDescriptionsTree(t *testing.T) {
+	t.Parallel()
 	handler, _ := newTestHandlerWithStore(t)
 	written := strings.Repeat("*a ", 4_000) + "b" + strings.Repeat(" c*", 4_000)
 	priorityTreesRequest(t, handler, http.MethodPost, "/api/v1/priorities",
@@ -230,6 +235,7 @@ func TestAV2PriorityListCarriesEachDescriptionsTree(t *testing.T) {
 // field_trees of that handoff's /api/v1 read, and the phase's latest answers version 2 alone, with
 // version 2's trees.
 func TestAV2HandoffReadCarriesTheFieldTreesOfItsV1Read(t *testing.T) {
+	t.Parallel()
 	tour := newRouteTour(t)
 	contract := newTourContract(t)
 	// recordHandoff records a handoff of phase on the issue key as tourRecipient, with body as its

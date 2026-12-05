@@ -262,7 +262,7 @@ func (s *server) listEventLogV2(w http.ResponseWriter, r *http.Request) {
 	}
 	arguments = append(arguments, query.Limit, query.Offset)
 	statement += fmt.Sprintf(` order by e.id %s limit $%d offset $%d`, sqlDirection(order), len(arguments)-1, len(arguments))
-	events, err := s.readEventRows(r.Context(), s.requestReader(r), statement, arguments...)
+	events, err := s.readEventRows(r.Context(), s.deps.Store.Pool, s.requestReader(r), statement, arguments...)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -339,7 +339,7 @@ func (s *server) readOwnerEventsV2(ctx context.Context, who model.Actor, owner o
 	}
 	statement := eventSelect + ` where ` + where + ` order by e.seq ` + sqlDirection(read.sort) +
 		` limit ` + argument(read.page.Limit) + ` offset ` + argument(read.page.Offset)
-	events, err := s.readEventRows(ctx, who, statement, arguments...)
+	events, err := s.readEventRows(ctx, s.deps.Store.Pool, who, statement, arguments...)
 	if err != nil {
 		return page[model.Event]{}, err
 	}

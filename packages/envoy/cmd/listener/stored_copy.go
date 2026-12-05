@@ -7,8 +7,10 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/listenerwire"
 )
@@ -28,11 +30,28 @@ import (
 // "<its text>: <reason>", so writeBusUnavailable writes the reason alone after the prefix.
 var errStoredCopyUnread = errors.New("no stored copy read")
 
-// storedPublish is the publish of an envelope on its own topic that returns the stream's
-// acknowledgement: bus.Client.PublishAckWithin for both routes in the listener, and a function of
-// the test's own where a test stands in for an answer of the stream's, as keptRolePublish is for
-// a keep.
-type storedPublish func(ctx context.Context, item contracts.Envelope) (bus.StoredAck, error)
+// storedPublish is the publish of an envelope on subject, its own topic or that topic's private
+// form (inForm), that returns the stream's acknowledgement: publishOn over the listener's bus
+// client for the send route (publishOnClient), publishOnTransport over it bound to the transport
+// the publish route decided for that route (publishOnDecided), and a function of the test's own
+// where a test stands in for an answer of the stream's, as keptRolePublish is for a keep.
+type storedPublish func(ctx context.Context, subject string, item contracts.Envelope) (bus.StoredAck, error)
+
+// publishOnClient is the storedPublish of the send route: publishOn over client.
+func publishOnClient(client *bus.Client) storedPublish {
+	return func(ctx context.Context, subject string, item contracts.Envelope) (bus.StoredAck, error) {
+		return publishOn(ctx, client, subject, item)
+	}
+}
+
+// publishOnDecided is the storedPublish of the publish route: publishOnTransport over client, on
+// the transport the route judged once for subject (bus.Client.PublishTakesJetStream) and counted
+// the message's recipients by (recipientCounts).
+func publishOnDecided(client *bus.Client, jetStream bool) storedPublish {
+	return func(ctx context.Context, subject string, item contracts.Envelope) (bus.StoredAck, error) {
+		return publishOnTransport(ctx, client, subject, item, jetStream)
+	}
+}
 
 // storedReader reads the message the stream holds on a subject at a sequence or after it:
 // bus.Client in the listener, and a reader of the test's own where a test stands in for a read
@@ -44,13 +63,22 @@ type storedReader interface {
 // requestSender is who a send or a publish speaks for, which decides how much of a stored copy
 // its answer may carry (answer): the event_id, source and source_session of the envelope the
 // route built from the request, where the request presented a secrets-broker token the session
-// that token proves (brokerCaller), and whether the request names the key-taken answer as one it
-// reads (listenerwire.ReadsKeyTaken).
+// that token proves and the projects and person it lists (brokerCaller), whether the request names
+// the key-taken answer as one it reads (listenerwire.ReadsKeyTaken), and, for a message of a
+// project the view answers closing, private or unknown, that answer (ofProject).
 type requestSender struct {
 	eventID, source, session string
 	proven                   bool
 	tokenSession             string
+	tokenProjects            []string
+	tokenPerson              string
 	readsKeyTaken            bool
+	// private is the view's answer for the project of the request's message where it is not
+	// public, and nil for a message of no project or of a public one. Every copy the stream holds
+	// under the request's message id is a message of that project: a message id names the subject
+	// in that project's form (bus.ForwardMsgID, bus.KeptMsgID, the hand-off's), so no copy of
+	// another form answers it.
+	private *projectAnswer
 }
 
 // senderOf is the sender of r, whose route built item from it.
@@ -58,8 +86,20 @@ func senderOf(r *http.Request, item contracts.Envelope) requestSender {
 	sender := requestSender{eventID: item.EventID, source: item.Source, session: item.SourceSession, readsKeyTaken: readsKeyTaken(r)}
 	if caller, ok := brokerCaller(r); ok {
 		sender.proven, sender.tokenSession = true, caller.Session
+		sender.tokenProjects, sender.tokenPerson = caller.Projects, caller.Person
 	}
 	return sender
+}
+
+// ofProject is s as the sender of a message of the project answer is the view's one answer for,
+// the answer the route stores the message in the form of: a closing, private or unknown project's
+// copies are whole only to a token that sees the project, and a public one's, or a message of no
+// project's, to the sender each copy names (mayRead).
+func (s requestSender) ofProject(answer projectAnswer) requestSender {
+	if !answer.public() {
+		s.private = &answer
+	}
+	return s
 }
 
 // readsKeyTaken is whether r names the key-taken answer among those it reads, in any of its
@@ -113,28 +153,39 @@ func (s requestSender) answer(held, asked contracts.Envelope) contracts.Envelope
 // proved a session with a broker token, that is held's. A copy that names no session has no owner
 // a caller can prove, so it is whole only for its own request: a caller that names no session,
 // with or without a token, may be anyone that names none, the Legion daemon's role messages
-// (no source and no session) and Dispatch's sends among them.
+// (no source and no session) and Dispatch's sends among them. A copy of a closing, private or
+// unknown project (ofProject) is whole, beside its own request, only to a broker token that lists
+// the project and whose person the project's value names (projectAnswer.seenBy), so a caller with
+// no broker token, one on a platform identity token, and a token that does not see the project
+// each get none of its words by naming its source and source_session; no session sees an unknown
+// project.
 func (s requestSender) mayRead(held contracts.Envelope) bool {
 	if held.EventID == s.eventID {
 		return true
+	}
+	if s.private != nil && !s.private.seenBy(s.tokenProjects, s.tokenPerson) {
+		return false
 	}
 	return held.SourceSession != "" && held.Source == s.source && held.SourceSession == s.session &&
 		(!s.proven || held.SourceSession == s.tokenSession)
 }
 
-// publishHeld publishes *item within ctx through publish, marks record's charge by the stream's
-// answer to that publish (senderCharge.published), and leaves in *item the answer of the envelope
-// the stream holds for it, which it reads through reader, as sender may read it
-// (requestRecord.answerStored). It is the one publish of the send route and of the topic publish,
-// so neither answers its own envelope for a copy its sender may read, or names another sender's
-// words: a route answers *item. It publishes through publishPastInProcess, so a refusal of the
-// publish as still in process under an earlier one is made again until the stream names that
-// one's copy.
+// publishHeld publishes *item on subject - its own topic, or that topic's private form for a
+// message of a closing or private project (inForm) - within ctx through publish, marks record's
+// charge by the stream's answer to that publish (senderCharge.published), and leaves in *item the
+// answer of the envelope the stream holds for it, which it reads on subject through reader, as
+// sender may read it (requestRecord.answerStored). It is the one publish of the send route and of
+// the topic publish, so neither answers its own envelope for a copy its sender may read, or names
+// another sender's words: a route answers *item. It publishes through publishPastInProcess, so a
+// refusal of the publish as still in process under an earlier one is made again until the stream
+// names that one's copy. The pause before each such send is waited on the real clock
+// (clock.Real), on which the route's own window already runs.
 //
 // A publish the stream stored as a new copy leaves *item as it was, and duplicate false. A
 // duplicate verdict names the copy the stream holds under the same message id, at its sequence
 // (bus.StoredAck), and *item becomes the answer of that copy as storedCopy reads it: whole for its
-// own sender, and for anyone else the key-taken answer or the envelope the route built
+// own sender (for a copy of a closing, private or unknown project, on a broker token that sees
+// the project), and for anyone else the key-taken answer or the envelope the route built
 // (requestSender.answer). duplicate is whether that copy is another request's, which is when its
 // event_id is not *item's: a caller's repeat under the same idempotency_key built a new envelope,
 // with a new event_id, that no stored message carries. A verdict that answers the bus's own resend
@@ -148,13 +199,13 @@ func (s requestSender) mayRead(held contracts.Envelope) bool {
 // an in-process refusal of a send nothing answered) may be the one this request's first send
 // stored, so that error is bus.ErrUnacknowledged too (mayBeOwnUnread), and its 503 says
 // maybe_stored as every answer that may have stored the message does (mayHaveStored).
-func publishHeld(ctx context.Context, reader storedReader, publish storedPublish, record *requestRecord, sender requestSender, item *contracts.Envelope) (duplicate bool, err error) {
-	ack, err := publishPastInProcess(ctx, func() (bus.StoredAck, error) { return publish(ctx, *item) })
+func publishHeld(ctx context.Context, reader storedReader, publish storedPublish, subject string, record *requestRecord, sender requestSender, item *contracts.Envelope) (duplicate bool, err error) {
+	ack, err := publishPastInProcess(ctx, clock.Real(), func() (bus.StoredAck, error) { return publish(ctx, subject, *item) })
 	record.charge.published(ack, err)
 	if err != nil || !ack.Duplicate {
 		return false, err
 	}
-	held, err := storedCopy(ctx, reader, item.Topic, *item, ack.Sequence)
+	held, _, err := storedCopy(ctx, reader, subject, *item, ack.Sequence)
 	if err != nil {
 		if ack.Resent {
 			return false, mayBeOwnUnread{err}
@@ -167,20 +218,20 @@ func publishHeld(ctx context.Context, reader storedReader, publish storedPublish
 // answerStored makes *item, the envelope a route built for its request, the answer of held, a
 // copy the stream or the role's kept lane holds under the request's message id, as sender may
 // read it (requestSender.answer). The record's line then names that copy's event_id, whatever the
-// answer carries, and, from the envelope built for the request (asked), who asked and with what
-// words. duplicate is whether held is another request's copy, which is when its event_id is not
-// the built envelope's.
+// answer carries, and the requesting envelope's source and source_session. duplicate reports
+// whether the held copy has a different event_id from the requesting envelope.
 func (rec *requestRecord) answerStored(item *contracts.Envelope, held contracts.Envelope, sender requestSender) (duplicate bool) {
-	asked := *item
-	rec.asked = &asked
+	duplicate = held.EventID != item.EventID
+	rec.source, rec.sourceSession = item.Source, item.SourceSession
 	rec.held = held.EventID
-	*item = sender.answer(held, asked)
-	return held.EventID != asked.EventID
+	rec.item = nil
+	*item = sender.answer(held, *item)
+	return duplicate
 }
 
 // mayBeOwnUnread is a stored copy that could not be read when it may be the request's own: after a
 // resend's duplicate verdict (publishHeld), and after a role forward of the same send that failed
-// with no refusal (roleSend.deliveredHeld). It is the read's own error, whose text it keeps, and
+// with no refusal (roleSend.heldCopy). It is the read's own error, whose text it keeps, and
 // bus.ErrUnacknowledged, since an earlier send went unanswered and may have stored the copy the
 // verdict names.
 type mayBeOwnUnread struct{ error }
@@ -189,13 +240,14 @@ func (e mayBeOwnUnread) Unwrap() []error { return []error{e.error, bus.ErrUnackn
 
 // storedCopy reads, through reader, the copy a duplicate verdict on item's publish to subject
 // named at seq: the message the stream holds at seq on subject, item's own topic for a send or a
-// topic publish and the holder's agent subject for a role forward (roleSend.deliveredHeld). Its
-// message id is made of its dedupe key and the subject it was stored on (bus.ForwardMsgID), and
-// the read is of that subject alone, so the message is that copy only when it is at seq itself and
-// carries item's dedupe key. Its envelope's own topic is not compared: a role forward stored on a
-// holder's agent subject under that holder's own send key (contracts.RoleForwardDedupeKey) keeps
-// its role topic, and is the copy a direct send under the same key repeats. Every other answer is
-// an error wrapping errStoredCopyUnread:
+// topic publish and the holder's agent subject for a role forward (roleSend.heldCopy), each in the
+// form the message was stored in (inForm). Its message id is made of its dedupe key and the
+// subject it was stored on (bus.ForwardMsgID, or the id a role forward takes past a withdrawn
+// frame, withdrawnForwardMsgID), and the read is of that subject alone, so the message is that
+// copy only when it is at seq itself and carries item's dedupe key. Its envelope's own topic is
+// not compared: a role forward stored on a holder's agent subject under that holder's own send key
+// (contracts.RoleForwardDedupeKey) keeps its role topic, and is the copy a direct send under the
+// same key repeats. Every other answer is an error wrapping errStoredCopyUnread:
 //
 //   - sequence 0, which names no copy, refused before any read as a defence: the read would hand
 //     back the subject's first message, another one. nats-server v2.10.29 acknowledged a
@@ -209,25 +261,32 @@ func (e mayBeOwnUnread) Unwrap() []error { return []error{e.error, bus.ErrUnackn
 //     remember an id whose copy has aged out: the next message on subject, or none, is no copy
 //     of this message, whatever dedupe key it carries;
 //   - a message there that does not decode, or carries another dedupe key.
-func storedCopy(ctx context.Context, reader storedReader, subject string, item contracts.Envelope, seq uint64) (contracts.Envelope, error) {
-	if seq == 0 {
-		return contracts.Envelope{}, fmt.Errorf("%w: the stream's duplicate verdict on %s named no sequence", errStoredCopyUnread, subject)
-	}
-	stored, err := reader.NextStoredMessage(ctx, subject, seq)
+func storedCopy(ctx context.Context, reader storedReader, subject string, item contracts.Envelope, seq uint64) (contracts.Envelope, time.Time, error) {
+	stored, err := readStoredAt(ctx, reader, subject, seq)
 	if err != nil {
-		return contracts.Envelope{}, fmt.Errorf("%w: read sequence %d of %s: %v", errStoredCopyUnread, seq, subject, err)
-	}
-	if stored.Sequence != seq {
-		return contracts.Envelope{}, fmt.Errorf("%w: the stream holds nothing at sequence %d of %s, and its next message there is at %d",
-			errStoredCopyUnread, seq, subject, stored.Sequence)
+		return contracts.Envelope{}, time.Time{}, fmt.Errorf("%w: %v", errStoredCopyUnread, err)
 	}
 	var held contracts.Envelope
 	if err := json.Unmarshal(stored.Data, &held); err != nil {
-		return contracts.Envelope{}, fmt.Errorf("%w: decode sequence %d of %s: %v", errStoredCopyUnread, seq, subject, err)
+		return contracts.Envelope{}, time.Time{}, fmt.Errorf("%w: decode sequence %d of %s: %v", errStoredCopyUnread, seq, subject, err)
 	}
 	if held.DedupeKey != item.DedupeKey {
-		return contracts.Envelope{}, fmt.Errorf("%w: sequence %d of %s holds dedupe key %q, not %q",
+		return contracts.Envelope{}, time.Time{}, fmt.Errorf("%w: sequence %d of %s holds dedupe key %q, not %q",
 			errStoredCopyUnread, seq, subject, held.DedupeKey, item.DedupeKey)
 	}
-	return held, nil
+	return held, stored.Time, nil
+}
+
+func readStoredAt(ctx context.Context, reader storedReader, subject string, seq uint64) (bus.StoredMessage, error) {
+	if seq == 0 {
+		return bus.StoredMessage{}, fmt.Errorf("the stream's duplicate verdict on %s named no sequence", subject)
+	}
+	stored, err := reader.NextStoredMessage(ctx, subject, seq)
+	if err != nil {
+		return bus.StoredMessage{}, fmt.Errorf("read sequence %d of %s: %w", seq, subject, err)
+	}
+	if stored.Sequence != seq {
+		return bus.StoredMessage{}, fmt.Errorf("the stream holds nothing at sequence %d of %s, and its next message there is at %d", seq, subject, stored.Sequence)
+	}
+	return stored, nil
 }

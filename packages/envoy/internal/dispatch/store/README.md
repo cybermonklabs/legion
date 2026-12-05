@@ -49,6 +49,34 @@ The decoders that make this true are the listener's (`cmd/listener/delivery.go`)
 
 `../../../cmd/dispatch/README.md` has the rule for each surface ("Two builds at once") and for migrations with their examples ("Database migrations"), the naming and the identifiers a set is refused for, and what the census is held to.
 
+**A request runs as `dispatch_app` under the viewer its context carries.**
+`Open` opens the system pool, which runs as the login that owns the tables and meets no policy.
+`OpenRequestPool` opens a request pool beside it once `Migrate` has made the role, and refuses, closing it, unless the role one of its connections runs as is `dispatch_app`, no superuser, not `BYPASSRLS`, and the owner of no relation of schema `public`.
+Each of its connections runs `set role dispatch_app` when it connects.
+Under a context that carries a viewer (`WithViewer`), the request pool begins each transaction with one settings statement: `set_config('role', 'dispatch_app', true)` and the six viewer settings, each local to the transaction.
+A statement of `Query`, `QueryRow` or `Exec`, and a batch of `SendBatch`, runs in a transaction of its own: the begin, the settings, the statement and the commit go as one pipelined batch on one connection, and the pool reads the commit's answer once the rows close, the row is scanned, the statement returns or the batch closes.
+A statement that fails leaves its transaction failed, and the pool rolls it back on the same connection before it gives the connection back.
+A statement whose arguments name a query mode or a result format cannot go in a pipeline, so it runs in a transaction begun with the settings in the round trip of its begin, two round trips more than on the system pool.
+`Begin` and `BeginTx` send the settings in the round trip of the begin, and so does the read-only transaction of each statement at a cut, so a read at a past time sees only what the viewer sees.
+Under a context with no viewer the request pool refuses before any SQL (`ErrNoViewer`), unless the context carries the mark of the server's own work (`WithSystemWork`), which runs the statement on the system pool it was opened beside; a viewer wins over the mark.
+`WithoutSystemWork` clears the mark, as the API does on every request's context, and `RequireViewer` refuses a context with no viewer whatever its mark.
+The request pool hands out no connection, copy or separate pool (`ErrRequestPoolRefuses`), since a statement sent on one would run outside the viewer's settings.
+The nested-acquire mark is one mark across both pools: a caller that holds a connection of either is refused one of the other.
+`Pool.IsRequest` tells a request pool from the system pool, and the system pool closes the request pools opened beside it and counts their connections in `Use`.
+`storetest.Request` is a test's request store beside its database, and `storetest.RequestAsOwner` is the same store run as the owner, which sends the settings and meets no policy.
+
+**Row security decides which rows the request role reads and writes.**
+`RowSecurityClasses` names each table's class with its reason, and `TestEveryTableIsClassedForRowSecurity` holds it to the catalog.
+A table of a class with a policy has row security enabled, not forced, and one policy named `viewer` that passes every role but `dispatch_app`, so the owner (the migrations, the system pool, the release before this one) and the read login read every row, and `dispatch_app` reads and writes a row only where the viewer's settings pass its class's rule.
+The role migration's default privileges let `dispatch_app` read and write each table a later migration makes as soon as it exists, so a change that makes a table adds its class to `RowSecurityClasses`, and gives a table of a class with a policy its row security and its policy in the migration that makes it.
+Each rule past the fast path is a `security definer` function, and so is each lookup that reads, for a request, an index the request role cannot use; a trigger function that writes rows of another scope runs as its owner too.
+Each pins `search_path` to `pg_catalog, public`, and `TestEveryTriggerAndFunctionDeclaresHowItRunsUnderTheRequestRole` holds every function to how it runs.
+`AsOwner` runs a Go rule as the owner inside a request's transaction and puts `dispatch_app` back after it, also when the rule fails; on a transaction of another role, or of an open viewer while no project is private, it switches nothing.
+`AsOwnerIn` runs such a rule on what it is handed: through `AsOwner` on a transaction, and on a pool each statement in a transaction of its own.
+There, under a viewer whose transaction `AsOwner` would switch, the settings statement sets the role to `none` where it would set `dispatch_app`, so the statement runs as the owner and still goes with its begin, settings and commit as one round trip, and the role ends with that transaction.
+`QueueAsOwner` puts statements of a write phase's batch between a switch to the owner and a switch back to `dispatch_app`, in the same pipelined batch; `Send` decides as `AsOwner` does whether the transaction needs them, sends neither where it does not, and rolls the transaction back on a failure between a switch it sent and the switch back it read.
+`../../../cmd/dispatch/README.md` ("Database migrations") has the classes, the role, the rules a policy keeps for the read login, the forms an index read takes under row security, and the accepted residuals.
+
 **A read at a past time binds each statement to the cut.**
 Package `internal/dispatch/asof` reads Dispatch as it stood at a past time, the cut.
 A route that answers `as_of` runs its present statements under a context that carries the cut (`asof.WithCut`).
@@ -57,7 +85,7 @@ Under such a context `Pool` binds each statement before it sends it (`asof.Bind`
 PostgreSQL resolves the table's name to that member before the table, so the statement reads the table as it stood at the cut.
 So a read at a cut runs the filters, the joins, the order and the pages of the read at the present.
 A shadow answers the columns of its table at the cut (`asof.ShadowedTables`, `TestEveryShadowAnswersEveryColumnOfItsTable`).
-It reads `events`, the append-only tables, `post_body_history`, `schema_migrations`, and the present rows of `issues`, `issue_links`, `issue_components`, `priority_tuples`, `projects`, `repo_projects`, `asks`, `comments`, `messages`, `comment_deliveries`, `message_deliveries` and `artifacts`.
+It reads `events`, the append-only tables, `post_body_history`, `schema_migrations`, and the present rows of `issues`, `issue_links`, `issue_components`, `priority_tuples`, `projects`, `asks`, `comments`, `messages`, `comment_deliveries`, `message_deliveries` and `artifacts`.
 It keeps a present row only where the row existed at the cut, and takes the row's values at the cut from the events where they record them.
 The cut is a `timestamptz` literal in each shadow, written from the parsed time and never from the text of a request.
 Each base table in a shadow is named with the schema `public`, so no shadow reads another shadow.
@@ -77,21 +105,22 @@ The separate pools that `Rooms`, `RoomAppends`, `Compaction` and `Horizon` hand 
 Under a context with no cut, the pool sends each statement as the caller wrote it.
 A table that a read at a cut reads with no shadow is in `asof.MachineryTables`, the state of Dispatch's own machinery read as it is now, or in `asof.CutReadTables`, read under a predicate of its own that holds the read to the cut, each with its reason.
 
-**Eleven indexes on `events` serve the reads at a cut.**
+**Ten indexes on `events` serve the reads at a cut.**
 `events` is larger than the 1 GiB that a migration may touch (`pgmigrate.CensusTableLimit`), so each index is a migration of its own, marked `-- pgmigrate:non-transactional`.
 Each holds one `CREATE INDEX CONCURRENTLY IF NOT EXISTS`, which the census exempts from its size limit, and a `.census.sql` of `select 0`.
 The build takes `SHARE UPDATE EXCLUSIVE` on `events`, which no ordinary read or write of `events` waits on.
 Each header names the size of the index on a copy of production's event log and the read that it serves.
-The predicate of each partial index is its shadow's list of types, word for word, because the planner uses a partial index only when the read's condition implies its predicate.
-`asof.TestEachEventIndexNamesTheTypesItsShadowReads` compares the list of types of each index whose predicate is `type in (…)` or `type not in (…)` with its shadow's list: each index below but `events_created_at`, which has no predicate, and `events_repo_project` and `events_artifact_renamed`, whose predicate names one type.
-`asof.TestTheShadowsUseTheirIndexes` reads the plan of a read through each shadow at a cut, and holds each of the eleven indexes to the read it serves.
+The predicate of each partial index that serves a shadow matches the shadow's list of types because the planner uses a partial index only when the read's condition implies its predicate.
+`asof.TestEachEventIndexNamesTheTypesItsShadowReads` compares the type list of each index whose predicate is `type in (…)` or `type not in (…)` with its shadow's list.
+`events_created_at` has no predicate, and the predicates of `events_artifact_renamed` and `events_repo_project` each name one type.
+`asof.TestTheShadowsUseTheirIndexes` checks that each of the ten indexes appears in the plan of the read it serves.
 A build that fails leaves an invalid index, which the planner does not use, and the next boot drops it and builds it again.
 Reads at a cut stay correct until then, and slower.
 
 - `20261120004315_events_issue_state`, `(issue_key, seq desc) include (created_at)` over `asof.IssueStateTypes`: the newest state of each issue at the cut (the `issues` shadow).
 
-- `20261120004316_events_ask_state`, `((payload->>'id'), id desc) include (created_at)` over `asof.AskStateTypes`: the newest state of each ask at the cut (the `asks` shadow).
-  Its predicate also holds `created_at is not null`, which each of its reads implies by comparing `created_at` with a cut and a present read of an ask's events does not, so no present read takes it in place of `events_ask_payload_id` (the migration's comment gives the measurement).
+- `20261120004316_events_ask_state`, `((payload->>'id'), id desc) include (created_at)` over `asof.AskStateTypes`: the newest state of each ask at the cut (the `asks` shadow), and each read at the cut built on `asof.AskEventsAtCut`: an ask's edits and answers (`api`'s `askEventsSource`), the asks' opening event ids (`events`' `openedEventIDsQuery`), a copied ask's history (`docs`' `copiedAskHistoryStatement`) and a session's answers (`sessionanswers`' `cutAnswerEvents`).
+  Its predicate also holds `created_at is not null`, which each of its reads implies by comparing `created_at` with `'-infinity'`, a test every event passes: the owner lookups of migration `20261203222830` that read it (`dispatch_ask_state_at`, `dispatch_ask_state_after`, `dispatch_ask_handed_back_at`, `dispatch_ask_opened_by_session_at`, `dispatch_ask_events_at` and `dispatch_ask_unchanged_after`) each make that comparison, and a present read of an ask's events does not, so no present read takes it in place of `events_ask_payload_id` (the migration's comment gives the measurement).
 
 - `20261120004317_events_created_at`, `(created_at, id)`: the largest id of the events at the cut, at which a page of `GET /api/v1/events/log` at the cut ends (`asof.NewestEventIDStatement`).
 
@@ -104,7 +133,9 @@ Reads at a cut stay correct until then, and slower.
 
 - `20261120140004_events_message_state`, the same key over the message types: the `edited_at` and the body of a message at the cut (the `messages` shadow).
 
-- `20261120140005_events_repo_project`, `(created_at)` over `settings.repo_project.updated`: the mapping of each repository to a project at the cut (the `repo_projects` shadow).
+- `20261120140005_events_repo_project`, `(created_at)` over `settings.repo_project.updated`, serves no read in this release.
+  The index stays with the table `repo_projects`, which this release still holds.
+  The release that drops `repo_projects` can also drop the index.
 
 - `20261120140006_events_ask_follower`, `((payload->>'ask_id'), id) include (created_at)` over `asof.AskFollowerTypes`: the follows and unfollows of an ask at the cut (the `ask_followers` shadow).
 
@@ -136,6 +167,7 @@ To keep deleted posts out of that ranking without fetching the matched posts' ro
 Two concurrent partial indexes serve those anti-joins, each with a `select 0` census:
 
 - `20261124162630_comments_deleted`, `(id)` on `comments` where `deleted_at is not null`.
+
 - `20261124162631_messages_deleted`, `(id)` on `messages` where `deleted_at is not null`.
 
 `Store.TextVersionsAt(ctx, cut)` answers the relation only for a cut at or before the reach.
@@ -157,14 +189,29 @@ This includes an event that a transaction still open will commit.
 
 3. B, the oldest `created_at` of the events above the cursor, read in a later statement with its own snapshot, which checks the cursor against the newest event again.
 
-4. The reach: the earliest of A, B and T0 less 1 s, less 1 µs.
+4. The reach: the earliest of A, B and T0 less the margin, 1 s, less 1 µs.
 
 A transaction open at step 2 is in A.
 A transaction that commits after step 2 and before step 3 is in B.
 A transaction that starts after step 2 started after T0.
-The 1 s covers the moment between the start of a transaction and its report of `xact_start`.
+The margin covers the moment between the start of a transaction and its report of `xact_start`.
+It is a parameter of `ComputeTextVersionsReach`: zero is 1 s, which every serving process uses.
+A test may pass a shorter one, through `Store.TextVersionsReachMargin` and the fill's own field, so its waits on the database's clock pass it sooner; no deployment sets either.
 No value is computed, and the stored reach stands, while a backend that can write an event is in a transaction whose start this role cannot read.
 The same is true while the cursor is more than 5,000 events behind the newest event, and while it is past the newest event after a reset of the log that the fill has not found yet.
 The fill stores the reach in each batch's transaction and never lowers it, and a reset of the event log sets it to null.
 `Store.TextVersionsReach` computes the reach again and answers the later of the computed reach and the stored reach.
 So a database whose fill is caught up and quiet is not refused a cut that the fill has reached.
+
+**The search table holds one row for every item that today's keyword arms search.**
+Migration `20261201082431_search_items` creates `search_items` and `search_items_fill`, and `20261201082432_search_items_queue` creates `search_items_queue` and its triggers, with no foreign key.
+`search_items` holds one row for each issue, each document of kind `doc` in a project whose latest version holds markdown, each comment, each ask and each message on an issue, keyed by its kind and the id that today's arm answers for it (`buildSearchKeywordLegs` in `../api/search.go`).
+A row holds the item's project, issue, author, written time and the node that `refs.VisibleEnd` reads, its text as the functions of its kind's `search` column make it, its vector, and a name field (an issue's key and title as `SearchNameOfIssue` joins them, or a document's name and slug with the name's extension left out as `SearchNameOfDocument` joins them, in the words `SearchNameWords` makes); it holds no issue status, no issue `updated_at` and no visibility.
+A row's vector is the vector today's arm of its kind matches, copied as it stands: an issue's, a comment's, an ask's and a message's is the item's own `search` column, and a document's is its `document_search` vector, so a document's name and slug are in its text and its name and not in its vector.
+A trigger on `issues`, `artifacts`, `document_search`, `comments`, `asks` and `messages` writes at most one queue row inside the person's transaction, and nothing else; a message with no issue, which no arm searches, writes none.
+The worker's batch (`Store.DrainSearchItemsQueue`) takes the oldest queue rows, reads each item's current row from the live tables, and writes the row, or deletes it where no arm searches the item any more.
+The fill (`Store.FillSearchItems`) walks the five kinds in key order in committed batches, resumes from the cursor in `search_items_fill`, and records the fill done with `completed_at` after the message kind.
+The migration records the fill done itself on a database that holds no searchable item.
+Both writers take one transaction-scoped advisory lock before they read, so a row written from an older read never lands over one written from a newer read.
+A fill batch reads at most `SearchItemsFillBatch` items: a pass starts at one item and each kind at one item again, and the size doubles after a batch that held that lock under half of `SearchItemsFillBatchTarget` and scales down by the target over the time held after a batch past it, since a worker batch waits behind the fill batch that holds it.
+Nothing in this release reads the table: a later release builds its indexes on the filled table.

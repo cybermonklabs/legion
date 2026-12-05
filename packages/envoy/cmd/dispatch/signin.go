@@ -295,14 +295,16 @@ func signInFlow(boot bootConfig) *oidc.CodeFlow {
 	return signInFlowOn(boot, clock.Real())
 }
 
-// signInFlowOn is signInFlow with each revocation's bound, oidc.TokenTimeout, armed on c
-// (oidc.NewCodeFlowOn): clock.Real from signInFlow, and a test's clocktest.Fake, which ends a
-// revocation the pool holds only where the test moves it.
+// signInFlowOn is signInFlow with each refresh request's and revocation's bound, oidc.TokenTimeout,
+// armed on c (oidc.NewCodeFlowOn). signInFlow uses clock.Real. A test that passes a clocktest.Fake
+// must move it to time out a request the pool holds.
 func signInFlowOn(boot bootConfig, c clock.Clock) *oidc.CodeFlow {
 	if boot.SignInIssuer == "" {
 		return nil
 	}
-	return oidc.NewCodeFlowOn(boot.SignInIssuer, boot.SignInClientID, boot.SignInClientSecret, boot.SignInDomain, c)
+	// A zero OIDCDiscoveryRetry, every deployment's, leaves discovery's waits as they are.
+	return oidc.NewCodeFlowOn(boot.SignInIssuer, boot.SignInClientID, boot.SignInClientSecret, boot.SignInDomain, c,
+		oidcDiscoveryRetry(boot)...)
 }
 
 // openPeople is the people store main serves boot with over pool, and the keys session cookies are

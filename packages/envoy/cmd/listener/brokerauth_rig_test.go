@@ -2,7 +2,6 @@ package main
 
 import (
 	"bytes"
-	"context"
 	"errors"
 	"maps"
 	"net/http"
@@ -23,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // brokerRig is a listener's /v1 as a deployment runs it, with every piece of the broker-token
@@ -57,22 +57,23 @@ type brokerRig struct {
 func newBrokerRig(t *testing.T) *brokerRig {
 	t.Helper()
 	client := setupPublishTestClient(t)
-	registry, err := store.Open(t.Context(), client.Conn, store.WithReplicas(1))
+	ctx := testwait.Context(t)
+	registry, err := store.Open(ctx, client.Conn, store.WithReplicas(1))
 	if err != nil {
 		t.Fatalf("open the interest and role registry: %v", err)
 	}
-	waitForRegistry(t, registry)
-	sessions, err := session.OpenSessionRegistry(t.Context(), client.Conn, session.WithSessionReplicas(1))
+	if err := registry.WaitForCacheReady(ctx); err != nil {
+		t.Fatalf("warm the interest and role claim caches: %v", err)
+	}
+	sessions, err := session.OpenSessionRegistry(ctx, client.Conn, session.WithSessionReplicas(1))
 	if err != nil {
 		t.Fatalf("open the session registry: %v", err)
 	}
-	ready, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	if err := sessions.WaitForCacheReady(ready); err != nil {
+	if err := sessions.WaitForCacheReady(ctx); err != nil {
 		t.Fatalf("warm the session cache: %v", err)
 	}
 	// The rig mounts every v1 route, so it needs the delivery the real listener always carries:
-	// the roles/set handler drains the role's kept message through it (runKeptRoleDrain), and the
+	// the roles/set handler drains the role's kept message through it (runTakenRoleDrain), and the
 	// registration route gives the session its own consumer through the session-consumer
 	// connection, a listener without which refuses every registration (consumer_error). It
 	// needs the Legion agent registry too, which the /v1/legion/agents routes read: main always
@@ -85,7 +86,7 @@ func newBrokerRig(t *testing.T) *brokerRig {
 		client:       client,
 		registry:     registry,
 		sessions:     sessions,
-		consumers:    setupSessionConsumers(t, client),
+		consumers:    setupSessionConsumers(t, client, sessions),
 		legionAgents: newLegionAgentRegistry(agents),
 	})
 
@@ -109,9 +110,9 @@ func newBrokerRig(t *testing.T) *brokerRig {
 	registerV1Routes(routes, deps, "test-machine", logger)
 	return &brokerRig{
 		deps:    deps,
-		handler: apiAuth(listenerAPIAuth{brokers: tokens, logger: logger}, routes),
+		handler: apiAuth(listenerAPIAuth{brokers: tokens, privateProjects: allPublicView(), logger: logger}, routes),
 		open:    apiAuth(listenerAPIAuth{logger: logger}, routes),
-		daemon:  apiAuth(listenerAPIAuth{token: listenerTestToken, brokers: tokens, logger: logger}, routes),
+		daemon:  apiAuth(listenerAPIAuth{token: listenerTestToken, brokers: tokens, privateProjects: allPublicView(), logger: logger}, routes),
 		routes:  routes,
 		broker:  broker,
 		caller:  ciphertokentest.NewCaller(t),
@@ -241,7 +242,7 @@ func TestBrokerTokenBindsEveryWriteRouteToTheSessionItNames(t *testing.T) {
 		if answer.Code != http.StatusUnauthorized {
 			t.Fatalf("a revoked token: status = %d, want 401; body = %s", answer.Code, answer.Body.String())
 		}
-		if _, err := rig.deps.registry.Get(context.Background(), bound); err != nil {
+		if _, err := rig.deps.registry.Get(testwait.Context(t), bound); err != nil {
 			t.Fatalf("read %s's interests after the refusal: %v", bound, err)
 		}
 	})
@@ -282,7 +283,7 @@ func TestBrokerTokenBindsEveryWriteRouteToTheSessionItNames(t *testing.T) {
 			t.Fatalf("DELETE /v1/interests/%s under a token naming %s: status = %d, want 403; body = %s",
 				other, bound, refused.Code, refused.Body.String())
 		}
-		if _, err := rig.deps.registry.Get(context.Background(), other); err != nil {
+		if _, err := rig.deps.registry.Get(testwait.Context(t), other); err != nil {
 			t.Fatalf("read %s's interests after the refusal: %v", other, err)
 		}
 		own := rig.call(t, rig.handler, http.MethodDelete, token, "/v1/interests/"+bound, "")
@@ -298,7 +299,7 @@ func TestBrokerTokenBindsEveryWriteRouteToTheSessionItNames(t *testing.T) {
 			t.Fatalf("DELETE /v1/sessions/%s under a token naming %s: status = %d, want 403; body = %s",
 				other, bound, refused.Code, refused.Body.String())
 		}
-		if _, err := rig.deps.sessions.Refresh(context.Background(), other); err != nil {
+		if _, err := rig.deps.sessions.Refresh(testwait.Context(t), other); err != nil {
 			t.Fatalf("%s's registration after the refusal: %v", other, err)
 		}
 		// The Claude Code /clear handoff's own shape: the client instance id of the process
@@ -340,6 +341,7 @@ func TestBrokerTokenBindsEveryWriteRouteToTheSessionItNames(t *testing.T) {
 // the token's session and the path and never the token. The daemon's own credential, the shared
 // bearer its registry writer sends, still writes each, to a listener that takes broker tokens too.
 func TestNoBrokerTokenWritesTheLegionAgentRegistry(t *testing.T) {
+	t.Parallel()
 	rig := newBrokerRig(t)
 	const (
 		bound = "ses_rig_legion_bound"
@@ -376,11 +378,11 @@ func TestNoBrokerTokenWritesTheLegionAgentRegistry(t *testing.T) {
 	}
 	agents := rig.deps.legionAgents.store()
 	for _, session := range []string{bound, other} {
-		if _, err := agents.Get(context.Background(), session); !errors.Is(err, legionagents.ErrNotFound) {
+		if _, err := agents.Get(testwait.Context(t), session); !errors.Is(err, legionagents.ErrNotFound) {
 			t.Fatalf("after the refusals the registry read of %s answered %v, want no entry", session, err)
 		}
 	}
-	if _, found, err := agents.Project(context.Background(), "infra"); err != nil || found {
+	if _, found, err := agents.Project(testwait.Context(t), "infra"); err != nil || found {
 		t.Fatalf("after the refusals the project infra's record is found %t (%v), want none", found, err)
 	}
 
@@ -395,7 +397,7 @@ func TestNoBrokerTokenWritesTheLegionAgentRegistry(t *testing.T) {
 			t.Fatalf("%s under the daemon's bearer: status = %d, body = %s; want 200", write.name, answer.Code, answer.Body.String())
 		}
 	}
-	if _, found, err := agents.Project(context.Background(), "infra"); err != nil || !found {
+	if _, found, err := agents.Project(testwait.Context(t), "infra"); err != nil || !found {
 		t.Fatalf("after the daemon's writes the project infra's record is found %t (%v), want it stored", found, err)
 	}
 }
@@ -570,7 +572,9 @@ func TestAPIAuthRefusesANarrowedTokenOfEveryKindOnEveryV1Route(t *testing.T) {
 		named           = "ses_rig_named"
 		namedToken      = "access-token-of-a-named-project"
 	)
-	answers := ciphertokentest.NarrowedAnswers(t, rig.caller.JKT(), narrowedSession, time.Now().Add(time.Hour).Unix())
+	// The answers expire at a fixed moment past any run of this row, so each is live wherever the
+	// verifier's clock stands and the row reads no clock to name it.
+	answers := ciphertokentest.NarrowedAnswers(t, rig.caller.JKT(), narrowedSession, time.Date(2100, 1, 1, 0, 0, 0, 0, time.UTC).Unix())
 	var refused []walkToken
 	for _, kind := range slices.Sorted(maps.Keys(answers)) {
 		token := "access-token-narrowed-from-a-" + kind
@@ -604,8 +608,10 @@ func TestSpentProofsRefuseAProofTheBucketAlreadyHolds(t *testing.T) {
 		return spentProofs{kv: kv}
 	}
 	first, second := open(), open()
-	ctx := context.Background()
-	expiry := time.Now().Add(time.Minute)
+	ctx := testwait.Context(t)
+	// The bucket's TTL decides how long a spent proof is kept, and spentProofs reads no expiry of
+	// the proof's own, so any moment stands for it.
+	expiry := time.Date(2026, 11, 22, 12, 0, 0, 0, time.UTC)
 
 	used, err := first.CheckAndSetDPoPProofUsed(ctx, "jti-rig-1", "jkt", "", "POST", "http://127.0.0.1:9020/v1/messages/send", expiry)
 	if err != nil || used {
@@ -668,7 +674,7 @@ func TestBrokerTokensRefuseABusWithNoJetStream(t *testing.T) {
 	request := httptest.NewRequest(http.MethodGet, "/v1/sessions", nil)
 	request.Host = "127.0.0.1:9020"
 	request.Header.Set("Authorization", "DPoP some-access-token")
-	apiAuth(listenerAPIAuth{brokers: tokens, logger: logging.NewWithWriter("test-machine", &bytes.Buffer{})},
+	apiAuth(listenerAPIAuth{brokers: tokens, privateProjects: allPublicView(), logger: logging.NewWithWriter("test-machine", &bytes.Buffer{})},
 		http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })).
 		ServeHTTP(recorder, request)
 	if recorder.Code != http.StatusServiceUnavailable {

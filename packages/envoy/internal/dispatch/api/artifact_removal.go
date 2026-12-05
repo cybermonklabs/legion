@@ -27,6 +27,12 @@ import (
 // order, which is the one docs/persistence.go states: the owner's lock first, then the room, as a
 // settlement takes them, and a room's own writers take no owner lock, so this joins no lock cycle.
 //
+// Every lock it waits for after the owner's lock waits at most artifactRemovalLockTimeout: the
+// room's, and each lock its reads and its deletes take, among them the checks of the foreign keys
+// to artifacts (id) that the delete of the artifact row runs, each such check a probe of an index
+// led by its key's column. A wait past it ends the statement, the transaction rolls back with
+// nothing removed, and the route answers as it answers any statement that failed.
+//
 // Four refusals read the artifact row alone: the kind, the role, the issue's spec and a
 // project's document (artifactRowIsUntouched). The removal answers them from the row
 // beginArtifactWrite re-read, before the room's lock. A DELETE of the spec, of a role document
@@ -64,7 +70,9 @@ import (
 // there next is dated later still. Where the
 // store holds a node already, live or gone, no first node is written: a live one is stated gone,
 // and a gone one (an earlier document's, whose address a build before this one took again) is
-// left as it is, rather than moved live at a created_at that may predate its gone statement.
+// left as it is, rather than moved live at a created_at that may predate its gone statement. The
+// first node stays for good: a rollback to any earlier release, and a write an older build makes
+// in any later roll, still reach it.
 //
 // The room is closed on every process that holds one, through the room-sync notification this
 // transaction sends before it commits (docs.AnnounceDocumentRemoved): a room left open on
@@ -91,6 +99,13 @@ func (s *server) removeArtifact(w http.ResponseWriter, r *http.Request) {
 	// own writers hold.
 	if refusal := artifactRowIsUntouched(artifact); refusal != nil {
 		s.writeHandlerError(w, r, refusal)
+		return
+	}
+	// From here on each lock the removal waits for, the room's first, waits at most
+	// artifactRemovalLockTimeout; the owner's lock above was waited for as every writer of the
+	// issue waits for it.
+	if _, err := tx.Exec(r.Context(), artifactRemovalLockTimeout); err != nil {
+		s.writeHandlerError(w, r, fmt.Errorf("bound the lock waits of the removal of %s: %w", artifact.ID, err))
 		return
 	}
 	// The document's room, taken after the owner's lock and before anything of the document is
@@ -195,6 +210,26 @@ func (s *server) removeArtifact(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
+// artifactRemovalLockTimeout bounds each lock wait of a removal once it holds the issue's owner
+// lock: the document's room, the tables and rows its reads and deletes take, and the check of each
+// foreign key to artifacts (id) that the delete of the artifact row runs. Every comment, ask and
+// upload of the issue queues behind that owner lock, so a removal that meets a lock it cannot take
+// gives up rather than hold them for as long as the lock's holder lives: Postgres ends the waiting
+// statement with lock_not_available (55P03), the transaction rolls back with nothing removed, and
+// the route answers 500 INTERNAL, as it answers any statement that failed (writeHandlerError). The
+// document stands as it was, and the removal sent again once the holder lets go removes it.
+//
+// It is set after the owner lock, which it leaves unbounded: every writer of the issue waits its
+// turn for that lock, and its holder writes and commits. It is five seconds, the bound the store's
+// rename pass gives a statement that waits on a row a request holds (repoRenameLockTimeout) and
+// the migration runner gives every migration (pgmigrate.LockTimeout), and not the 200 ms of a
+// search's progress read (embeddingProjectKeysFilledLockWait), whose answer that search can do
+// without. The removal waits on purpose for a room's own writer - a batch of browser updates, a
+// compaction, a snapshot - to let the room's lock go, so that it reads what that writer stored
+// and refuses (artifactIsUntouched), and 200 ms would refuse a removal behind any such writer
+// that ran longer.
+const artifactRemovalLockTimeout = `set local lock_timeout = '5s'`
+
 // artifactRowIsUntouched answers the refusal the artifact's own row reads, or nil when that row
 // is a document of an issue. These are the four tests R10 names first - the kind, the role, the
 // issue's spec and the owner - and each reads a column of the row beginArtifactWrite re-read
@@ -280,56 +315,60 @@ func artifactIsUntouched(ctx context.Context, tx pgx.Tx, artifact model.Artifact
 	if unsettled {
 		return artifactNotUntouched(artifact, "an edit of it has not settled")
 	}
-	// What points at the document. An ask or a comment of an issue names one of its documents
-	// through its anchor or, for an ask written back as a question block, through
-	// block_artifact_id: asks_one_owner and comments_one_owner keep artifact_id for a project's
-	// documents, which this route does not remove. An approval request names every document it
-	// asks about in approval.documents, the spec and the issue's Verification document together
-	// among them.
-	var points struct {
-		comment, ask, approval, review, result, read bool
-	}
-	if err := tx.QueryRow(ctx, `
-		select exists(select 1 from comments c
-		              where c.artifact_id = $1 or c.anchor->>'artifact_id' = $2),
-		       exists(select 1 from asks k where k.kind <> 'approval'
-		              and (k.artifact_id = $1 or k.block_artifact_id = $1 or k.anchor->>'artifact_id' = $2)),
-		       exists(select 1 from asks k where k.kind = 'approval'
-		              and (k.artifact_id = $1 or k.block_artifact_id = $1
-		                   or jsonb_path_query_array(k.approval, '$."documents"[*]."artifact_id"') @> to_jsonb($2::text))),
-		       exists(select 1 from artifact_reviews w where w.artifact_id = $1),
-		       exists(select 1 from check_results c where c.check_artifact_id = $1),
-		       exists(select 1 from user_document_reads u where u.artifact_id = $1)
-	`, artifact.ID, artifact.ID).Scan(
-		&points.comment, &points.ask, &points.approval, &points.review, &points.result, &points.read,
-	); err != nil {
-		return fmt.Errorf("read what points at %s: %w", artifact.ID, err)
-	}
-	switch {
-	case points.comment:
-		return artifactNotUntouched(artifact, "a comment points at it")
-	case points.ask:
-		return artifactNotUntouched(artifact, "an ask points at it")
-	case points.approval:
-		return artifactNotUntouched(artifact, "an approval request points at it")
-	case points.review:
-		return artifactNotUntouched(artifact, "a review points at it")
-	case points.result:
-		return artifactNotUntouched(artifact, "a check result points at it")
-	case points.read:
-		return artifactNotUntouched(artifact, "a person has read it")
-	}
-	// What cites the document, read by package refs, which owns the three tables a link is
-	// stored in and the shape of each (refs.DocumentIsCited): a mention of the document in
-	// anybody's text, or of a block of it, is work the removal would leave pointing at nothing.
-	cited, err := refs.DocumentIsCited(ctx, tx, artifact.ID, artifact.RefKey)
-	if err != nil {
-		return err
-	}
-	if cited {
-		return artifactNotUntouched(artifact, "something in Dispatch links to it")
-	}
-	return nil
+	// What points at the document, and what cites it, read as the owner (store.AsOwner, in tx): a
+	// comment, an ask or a citation in a project the caller does not see still refuses the removal,
+	// as it would refuse anybody's, and the refusal names only the test the document failed.
+	return store.AsOwner(ctx, tx, func(tx pgx.Tx) error {
+		// An ask or a comment of an issue names one of its documents through its anchor or, for an
+		// ask written back as a question block, through block_artifact_id: asks_one_owner and
+		// comments_one_owner keep artifact_id for a project's documents, which this route does not
+		// remove. An approval request names every document it asks about in approval.documents,
+		// the spec and the issue's Verification document together among them.
+		var points struct {
+			comment, ask, approval, review, result, read bool
+		}
+		if err := tx.QueryRow(ctx, `
+			select exists(select 1 from comments c
+			              where c.artifact_id = $1 or c.anchor->>'artifact_id' = $2),
+			       exists(select 1 from asks k where k.kind <> 'approval'
+			              and (k.artifact_id = $1 or k.block_artifact_id = $1 or k.anchor->>'artifact_id' = $2)),
+			       exists(select 1 from asks k where k.kind = 'approval'
+			              and (k.artifact_id = $1 or k.block_artifact_id = $1
+			                   or jsonb_path_query_array(k.approval, '$."documents"[*]."artifact_id"') @> to_jsonb($2::text))),
+			       exists(select 1 from artifact_reviews w where w.artifact_id = $1),
+			       exists(select 1 from check_results c where c.check_artifact_id = $1),
+			       exists(select 1 from user_document_reads u where u.artifact_id = $1)
+		`, artifact.ID, artifact.ID).Scan(
+			&points.comment, &points.ask, &points.approval, &points.review, &points.result, &points.read,
+		); err != nil {
+			return fmt.Errorf("read what points at %s: %w", artifact.ID, err)
+		}
+		switch {
+		case points.comment:
+			return artifactNotUntouched(artifact, "a comment points at it")
+		case points.ask:
+			return artifactNotUntouched(artifact, "an ask points at it")
+		case points.approval:
+			return artifactNotUntouched(artifact, "an approval request points at it")
+		case points.review:
+			return artifactNotUntouched(artifact, "a review points at it")
+		case points.result:
+			return artifactNotUntouched(artifact, "a check result points at it")
+		case points.read:
+			return artifactNotUntouched(artifact, "a person has read it")
+		}
+		// What cites the document, read by package refs, which owns the three tables a link is
+		// stored in and the shape of each (refs.DocumentIsCited): a mention of the document in
+		// anybody's text, or of a block of it, is work the removal would leave pointing at nothing.
+		cited, err := refs.DocumentIsCited(ctx, tx, artifact.ID, artifact.RefKey)
+		if err != nil {
+			return err
+		}
+		if cited {
+			return artifactNotUntouched(artifact, "something in Dispatch links to it")
+		}
+		return nil
+	})
 }
 
 // artifactNotUntouched is the 409 refusing the removal of a document that holds something or that

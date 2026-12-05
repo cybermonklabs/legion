@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -139,9 +140,10 @@ func TestADocumentSocketRefusesEachCredentialItDoesNotAdmit(t *testing.T) {
 
 	// The server most rows are sent to: its people sign in with a cookie, and it takes the shared
 	// bearer, personal tokens, service-account tokens and the stub broker's tokens.
-	served := newDocumentSocketTokenRig(t, time.Hour, nil, verifyingServiceAccounts)
+	served := newDocumentSocketTokenRig(t, time.Hour, nil, verifyingServiceAccounts, withBrokerTokenServer)
+	served.createSpec(t)
 	door := openedDoor(t, served.server, served.artifactID, served.cookie)
-	broker := served.tokens.broker
+	broker := served.broker
 	caller := newBrokerCaller(t)
 	writer := mintPersonalToken(t, served.tokens.handler, brokerTestPerson, "a writer", []string{model.ScopePerson}).Token
 	reader := readOnlyPersonalTokens(t, served.tokens)[0].token
@@ -157,18 +159,21 @@ func TestADocumentSocketRefusesEachCredentialItDoesNotAdmit(t *testing.T) {
 	limited := newDocumentSocketTokenRig(t, time.Hour, nil, brokerTokenOptions(func(o *ciphertoken.Options) {
 		o.AddressLimit = ratelimit.Limit{Every: time.Minute, Burst: 1}
 	}))
+	limited.createSpec(t)
 	limitedDoor := openedDoor(t, limited.server, limited.artifactID, limited.cookie)
 
 	// A server whose broker is at a port the test holds and nothing listens on.
 	refused := "http://" + testport.Refused(t)
 	unanswered := newDocumentSocketTokenRig(t, time.Hour, nil, brokerTokenOptions(func(o *ciphertoken.Options) { o.BrokerURL = refused }))
+	unanswered.createSpec(t)
 	unansweredDoor := openedDoor(t, unanswered.server, unanswered.artifactID, unanswered.cookie)
 
 	// A server whose person signed in through a sign-in pool, and which has no broker configured.
 	// Once the door is read, the person's confirmation is dated two hours back and the issuer
 	// answers no refresh, as in TestASignInIssuerOutageAnswersTheAPIAndTheDocumentSocket503AndKeepsTheSession:
-	// the cookie's lapsed confirmation cannot be renewed.
-	pooled := newDocumentSocketRig(t, time.Hour)
+	// the cookie's lapsed confirmation cannot be renewed. Its clock is a fake no one moves, so its
+	// socket's heartbeat never comes.
+	pooled := newDocumentSocketRig(t, time.Hour, clocktest.New(time.Now()))
 	pooledDoor := openedDoor(t, pooled.server, pooled.artifactID, pooled.cookie)
 	if _, err := pooled.database.Pool.Exec(ctx, `update people set confirmed_at = now() - interval '2 hours' where email = $1`, pooled.email); err != nil {
 		t.Fatalf("date the confirmation two hours back: %v", err)

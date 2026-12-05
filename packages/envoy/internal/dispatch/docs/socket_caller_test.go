@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
@@ -351,6 +352,10 @@ func TestATokenConnectionIsReadAsTheSessionItIs(t *testing.T) {
 
 	t.Run("left out of the authors whose marks the sweep keeps", func(t *testing.T) {
 		service, artifactID, age := newUnrecordedMarkService(t)
+		// The socket's admission reads its room on the request store (readAdmittedIssue), which
+		// newUnrecordedMarkService's service is built without: it gets the one newTestService's
+		// services are built with, before any socket opens.
+		service.request = storetest.Request(t, service.store)
 		seedServiceText(t, service, artifactID, "The quick brown fox")
 		server := handedCallerServer(t, service, caller)
 		connectWithScope(t, server.URL, artifactID, session.ID, "read-write", "The quick brown fox\n")

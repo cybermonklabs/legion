@@ -206,13 +206,11 @@ func newFormsLiveAhead() formsLiveAhead {
 	return formsLiveAhead{documents: liveAheadDocuments{}, rows: map[string]refs.Owed{}}
 }
 
-// remember records document, listed under row, as found live ahead.
 func (memo formsLiveAhead) remember(row refs.Owed, document owedDocument) {
 	memo.documents[document.id] = document
 	memo.rows[document.id] = row
 }
 
-// forget drops what memo holds of document artifactID.
 func (memo formsLiveAhead) forget(artifactID string) {
 	delete(memo.documents, artifactID)
 	delete(memo.rows, artifactID)
@@ -241,11 +239,9 @@ func (memo formsLiveAhead) forgetUnlisted(after refs.Owed, taken []refs.Owed, fu
 	}
 }
 
-// formsDocumentDrain is what drainFormsDocument did with one document's row.
 type formsDocumentDrain int
 
 const (
-	// formsDocumentIndexed: this drain indexed the document and settled its row.
 	formsDocumentIndexed formsDocumentDrain = iota
 	// formsDocumentGone: the document is gone or holds no markdown version, and its row was
 	// settled.

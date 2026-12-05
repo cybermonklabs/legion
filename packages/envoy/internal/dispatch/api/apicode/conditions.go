@@ -60,6 +60,10 @@ var (
 	// DeployRunMissing is the {id} of a deploy run (GET /api/v2/deploy-runs/{id}) that names no
 	// run of the deployment's deploy repository Dispatch holds.
 	DeployRunMissing = Condition{"deploy run missing"}
+	// SearchRecordMissing is the {id} of a search record (POST
+	// /api/v2/search-records/{id}/opened-hits) that names no record: no search made it, or the
+	// search's record is not stored yet, which a hit opened before that store ends meets.
+	SearchRecordMissing = Condition{"search record missing"}
 )
 
 // The conditions of a path value written in no form the object it names takes.
@@ -71,7 +75,11 @@ var (
 	// whitespace, a control character or <>"'`[]| (text.IsSessionID).
 	SessionIDMalformed = Condition{"session id malformed"}
 	// SessionIDBlank is a {session_id} of a session's conversations that is blank.
-	SessionIDBlank = Condition{"session id blank"}
+	SessionIDBlank          = Condition{"session id blank"}
+	InterruptSessionNotUUID = Condition{"interrupt session id is not a uuid"}
+	InterruptTurnInvalid    = Condition{"interrupt turn id missing, empty or over its length limit"}
+	InterruptUnanswered     = Condition{"session absent, silent or returned an invalid stop answer"}
+	InterruptUnavailable    = Condition{"agent stream relay unavailable or control request failed"}
 )
 
 // The conditions of what the object a request's path names is, where the route serves another.
@@ -203,9 +211,13 @@ var (
 	HandoffInputInvalid = Condition{"handoff input invalid"}
 	// AgentTokenNameBlank is a personal token's name given blank.
 	AgentTokenNameBlank = Condition{"agent token name blank"}
-	// TokenScopesInvalid is a personal token's scopes left out of a change of them, or naming a
-	// scope the deployment does not know or the caller does not hold.
+	// TokenScopesInvalid is a scope set the token cannot hold, or an attempt to edit a read-only
+	// token's scopes.
 	TokenScopesInvalid = Condition{"token scopes invalid"}
+	// TokenPatchEmpty is a personal token edit that names neither scopes nor projects.
+	TokenPatchEmpty = Condition{"token patch names neither scopes nor projects"}
+	// TokenProjectsInvalid is a token's list that exceeds its bound or names an unseen project.
+	TokenProjectsInvalid = Condition{"token projects invalid"}
 	// MarkKindUnknown is a mark's kind that is none a mark has.
 	MarkKindUnknown = Condition{"mark kind unknown"}
 	// MarkStateInvalid is a mark's set or a document mark's read_version the write refuses.
@@ -267,6 +279,15 @@ var (
 	// DirectThreadOfAnotherSession is a direct conversation read as a session it is not addressed
 	// to and that has not replied in it.
 	DirectThreadOfAnotherSession = Condition{"direct conversation read as a session outside it"}
+)
+
+// The conditions of the session a write gives work of a project, or sends one of its items.
+var (
+	// SessionCannotSeeProject is a write that routes an issue to a session, adds a session to an
+	// ask's followers, claims an issue in a session's name, mentions a session or a role a session
+	// holds, or sends a session a targeted message, when that session does not see the issue's or
+	// the document's project (access.SessionSeesProjectClause).
+	SessionCannotSeeProject = Condition{"session given work or an item of a project it does not see"}
 )
 
 // The conditions of the delivery attempt an accept names (PUT
@@ -363,7 +384,8 @@ var (
 	// or a write that changes or drops the block of an open ask.
 	AskBlockRefused = Condition{"ask block refused"}
 	// CICheckRuleBroken is a check block a write puts into a document that carries ci_check and
-	// breaks one of the rules of a check CI proves.
+	// breaks one of the rules of a check CI proves, or that carries ci_repo and breaks one of its
+	// rules: no ci_check beside it, or a value that is not one GitHub owner/repo.
 	CICheckRuleBroken = Condition{"ci check rule broken"}
 	// DocumentPastSizeBound is a write that would leave a document, its margin or the marks on its
 	// text larger than the server stores.
@@ -391,8 +413,10 @@ var (
 	AdvancesInvalid          = Condition{"advances invalid"}
 	AdvancesRevisionMoved    = Condition{"advances revision moved"}
 	AssigneeNotSignedIn      = Condition{"assignee nobody signed in as"}
+	DefaultAssigneeNotFull   = Condition{"default assignee is not a full member"}
 	BlockedByInvalid         = Condition{"blocked_by invalid"}
 	ComponentsInvalid        = Condition{"components invalid"}
+	DueDateInvalid           = Condition{"due_date invalid"}
 	IssueInputInvalid        = Condition{"issue input invalid"}
 	PriorityInvalid          = Condition{"priority invalid"}
 	LabelsInvalid            = Condition{"labels invalid"}
@@ -447,15 +471,18 @@ var (
 	ResultInputInvalid     = Condition{"result input invalid"}
 	ResultCountsContradict = Condition{"result counts contradict its verdict"}
 	ResultOfCICheck        = Condition{"result of a check CI proves"}
-	CheckReworded          = Condition{"check reworded while its result was written"}
-	ResultRetractedBefore  = Condition{"result retracted before"}
-	RetractionByOther      = Condition{"retraction by a caller the result is not open to"}
-	RetractionReasonBlank  = Condition{"retraction reason blank"}
-	StepInputInvalid       = Condition{"step input invalid"}
-	StepOfAnotherIssue     = Condition{"step of another issue"}
-	StepWriterNotTheDaemon = Condition{"step or plan written by another than the project's daemon"}
-	PlanInputInvalid       = Condition{"plan input invalid"}
-	PlanOfAnotherIssue     = Condition{"plan of another issue"}
+	// ResultPassWithoutNegativeControl is a pass of a before_merge check whose negative_control is
+	// absent, empty or whitespace alone.
+	ResultPassWithoutNegativeControl = Condition{"pass of a before_merge check with no negative control"}
+	CheckReworded                    = Condition{"check reworded while its result was written"}
+	ResultRetractedBefore            = Condition{"result retracted before"}
+	RetractionByOther                = Condition{"retraction by a caller the result is not open to"}
+	RetractionReasonBlank            = Condition{"retraction reason blank"}
+	StepInputInvalid                 = Condition{"step input invalid"}
+	StepOfAnotherIssue               = Condition{"step of another issue"}
+	StepWriterNotTheDaemon           = Condition{"step or plan written by another than the project's daemon"}
+	PlanInputInvalid                 = Condition{"plan input invalid"}
+	PlanOfAnotherIssue               = Condition{"plan of another issue"}
 )
 
 // The conditions of an ask's write: its reword, its answer, its decline and resolution, its
@@ -480,7 +507,7 @@ var (
 	FollowOfAnotherSession  = Condition{"follow of another session without the person scope"}
 )
 
-// The conditions of what a search, a going request and a related search name.
+// The conditions of what a search, a going request, a related search and an opened hit name.
 var (
 	// SearchAuthorInvalid is a search's author filter that is no one actor id.
 	SearchAuthorInvalid = Condition{"search author invalid"}
@@ -494,6 +521,8 @@ var (
 	// SearchCoverageCountsBehind is a search coverage asked while more writes wait to be folded
 	// into the counts it reads than the read reads.
 	SearchCoverageCountsBehind = Condition{"search coverage counts behind"}
+	// SearchAtCapacity is a meaning search refused before it can take a slot.
+	SearchAtCapacity = Condition{"meaning search at capacity"}
 	// SearchTimedOut is a search whose keyword or meaning statement ran past its bound.
 	SearchTimedOut = Condition{"search timed out"}
 	// CredentialNamesNobody is a going request from a credential that names nobody, whose run
@@ -507,6 +536,13 @@ var (
 	// ExcludeIssueInvalid is an issue a related search excludes that is no issue key of the
 	// project, or a list of them longer than the bound.
 	ExcludeIssueInvalid = Condition{"excluded issue invalid"}
+	// OpenedHitNotAtItsRank is an opened hit whose search's record holds no result of the hit's
+	// kind and id at the hit's rank, its place in the answer's results plus the answer's offset.
+	OpenedHitNotAtItsRank = Condition{"opened hit not at its rank"}
+	// SearchRecordsWindowOverADay is a read of the search records (GET /api/v2/search-records)
+	// whose window is no window of at most 24 hours: from or to left out, or to more than 24 hours
+	// after from.
+	SearchRecordsWindowOverADay = Condition{"search records window over 24 hours"}
 )
 
 // The conditions of what a session group, a project, an architecture source and a priority write
@@ -576,6 +612,7 @@ var (
 	BrokerApproverIsGroup          = Condition{"APPROVER_IS_GROUP relayed from the secrets broker"}
 	BrokerApproverReplaced         = Condition{"APPROVER_REPLACED relayed from the secrets broker"}
 	BrokerApproverRequired         = Condition{"APPROVER_REQUIRED relayed from the secrets broker"}
+	BrokerBrowserSignInRequired    = Condition{"BROWSER_SIGN_IN_REQUIRED relayed from the secrets broker"}
 	BrokerCodeMismatch             = Condition{"CODE_MISMATCH relayed from the secrets broker"}
 	BrokerCodeRequired             = Condition{"CODE_REQUIRED relayed from the secrets broker"}
 	BrokerCredentialIDInput        = Condition{"CREDENTIAL_ID_INPUT relayed from the secrets broker"}
@@ -588,6 +625,7 @@ var (
 	BrokerInvalidDismissal         = Condition{"INVALID_DISMISSAL relayed from the secrets broker"}
 	BrokerInvalidLookup            = Condition{"INVALID_LOOKUP relayed from the secrets broker"}
 	BrokerInvalidRevoke            = Condition{"INVALID_REVOKE relayed from the secrets broker"}
+	BrokerIssuerUnavailable        = Condition{"ISSUER_UNAVAILABLE relayed from the secrets broker"}
 	BrokerJudgeDecides             = Condition{"JUDGE_DECIDES relayed from the secrets broker"}
 	BrokerKeyBindsReadToken        = Condition{"KEY_BINDS_READ_TOKEN relayed from the secrets broker"}
 	BrokerKeyHoldsLiveCredential   = Condition{"KEY_HOLDS_LIVE_CREDENTIAL relayed from the secrets broker"}
@@ -696,6 +734,10 @@ var (
 	// session's reword of an ask (PATCH /api/v2/asks/{id}). Whether the caller wrote the post is
 	// read from the post's row, so the handler decides it, after the post is found.
 	NotTheAuthor = Condition{"caller not the author"}
+	// SearchRecordOfAnotherCaller is an opened hit of a search another caller made (POST
+	// /api/v2/search-records/{id}/opened-hits): the record's caller kind and id, as the search's
+	// access-log line named them, are not those of the caller that reports the hit.
+	SearchRecordOfAnotherCaller = Condition{"search record of another caller"}
 )
 
 // The conditions of what a deployment configures.
@@ -706,4 +748,38 @@ var (
 	// DeliveryUnconfigured is a request to a route that reads the deployment's delivery settings,
 	// on a Dispatch that holds none (no delivery_settings row).
 	DeliveryUnconfigured = Condition{"delivery settings unconfigured"}
+)
+
+// The conditions of deployment membership and project access.
+var (
+	AccessAccountMissing   = Condition{"caller is not a configured access service account"}
+	AccessListAtCapacity   = Condition{"project access list is full"}
+	AccessInputInvalid     = Condition{"project access or access group input is invalid"}
+	AccessPersonMissing    = Condition{"the access answer names no person"}
+	AccessGroupAtCapacity  = Condition{"access group membership is full"}
+	AccessGroupMissing     = Condition{"access group missing"}
+	AccessGroupNotOwned    = Condition{"caller does not own the access group"}
+	AdminMissing           = Condition{"caller is not a Dispatch administrator"}
+	DatabaseMissing        = Condition{"database unavailable"}
+	FullMemberMissing      = Condition{"caller is not a full member"}
+	MemberInputInvalid     = Condition{"member email or kind is invalid"}
+	MemberStillOwns        = Condition{"member still owns a project or access group"}
+	AccessOwnerNotAllowed  = Condition{"new access owner is not a signed-in full member"}
+	PrivateVisibilityOff   = Condition{"private project visibility is not enabled"}
+	ProjectAccessNotOwned  = Condition{"caller does not own the project"}
+	ProjectTokenMissing    = Condition{"no live token names the project"}
+	TokenIDMalformed       = Condition{"token ID is not a UUID"}
+	MachineApprovalPending = Condition{"machine login approval is in flight during access removal"}
+)
+
+// The conditions of the bucket envoy_private_projects, which an access write writes before its
+// transaction commits (access.WriteWithBucket).
+var (
+	// PrivateBucketMissing is an access write that must write the bucket while Dispatch cannot: the
+	// hub refused the call or did not answer it in time, the server's NATS client connects by an
+	// nkey seed, or Dispatch has no bus connected (access.ErrBucketUnavailable).
+	PrivateBucketMissing = Condition{"private projects bucket unavailable"}
+	// PrivateBucketValuePastPayload is an access write whose value of the bucket is larger than the
+	// hub's maximum payload (privatebucket.ErrValueTooLarge).
+	PrivateBucketValuePastPayload = Condition{"private projects bucket value past the hub's maximum payload"}
 )

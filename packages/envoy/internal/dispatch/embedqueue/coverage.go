@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -29,8 +30,9 @@ const coverageStatementRows = 500
 // after a failed run before it tries that run again. While a rolling deploy that changes the
 // identity still has an old-configuration process embedding, that process commits vectors the
 // new identity must drop; ten minutes was the whole pass's period before, and nothing faster is
-// owed to a vector search already filters out by identity. A test of the recheck shortens it for
-// its own Run alone (Deps.identityRecheck).
+// owed to a vector search already filters out by identity. The wait runs on the queue's clock
+// (Deps.Clock), so a test that wants the recheck moves that clock there: this is the one interval
+// the coverage loop runs under.
 const identityRecheckInterval = 10 * time.Minute
 
 // issueKind is the one kind of row meaning search ranks that no indexer owns, and so the one
@@ -339,16 +341,55 @@ var settleDeadNothingToEmbed = `
 	from picked
 	where e.kind = picked.kind and e.id = picked.id`
 
-// foreignRows tells whether any row of the covered kinds ($1) holds what dropForeignVectors
-// or readmitForeignDead would change for the configured identity ($2): a vector another identity
-// made, or a row dead under another identity. Each exists stops at the first such row, so a
-// database that holds some answers quickly; one that holds none reads every row once.
-const foreignRows = `
-	select exists (
-		select 1 from embeddings where kind = any($1) and embedding is not null and model is distinct from $2
-	) or exists (
-		select 1 from embeddings where kind = any($1) and dead and dead_model is distinct from $2
-	)`
+// foreignRows tells whether any row of the covered kinds (coverageKinds) holds what
+// dropForeignVectors or readmitForeignDead would change for the configured identity ($1): a vector
+// another identity made (`embedding is not null and model is distinct from $1`), or a row dead
+// under another identity (`dead and dead_model is distinct from $1`). It reads a few blocks of two
+// indexes to answer it, however many rows the covered kinds hold.
+//
+// No index reads `is distinct from`, so a statement that tests it reads every row of the covered
+// kinds when no row of another identity exists, which is what the pass finds on every run but those
+// after an embedder change. The identity is never null, being a Go string, and for text under a
+// deterministic collation, as the database's default is, a <> b holds exactly where a < b or a >
+// b does. So a column is distinct from the identity exactly where it sorts below it, sorts above
+// it or is null, and each arm asks those three: the first entry below the identity, the first
+// above it and the first null, of migration 20261204071104_embeddings_vector_model's index (model,
+// over the covered kinds' rows with a vector) for the vector arm and of
+// 20261204071105_embeddings_dead_model's (dead_model, over their dead rows) for the dead arm.
+// coalesce answers its first argument that is not null and evaluates none after it, so the
+// statement stops at the first probe that finds a row.
+//
+// Each probe orders by its index's key and stops at its first row, and is a scalar subquery.
+// Postgres prices an exists, and an unordered limit 1, for the first row it expects to meet, and
+// under the generic plan it takes `model < $1` to keep a third of the rows, so a sequential scan
+// looks as cheap as the index: written as the three tests in exists arms, the statement still read
+// embeddings by a Seq Scan there (66,630 blocks). A sequential scan must read and sort every
+// matching row to answer an ordered probe, so the ordered read of the index is the plan whatever
+// the statistics say, and each probe reads one descent of its index (12 blocks for all six,
+// measured locally under both plans). An exists would not keep the order: simplify_EXISTS_query
+// strips the order by and the limit inside one.
+//
+// The kinds are literals (coverageKindsIn), not a parameter: the planner reads a partial index only
+// where it proves the index's predicate from the statement's conditions, and under the generic plan
+// `kind = any($1)` has no value to prove one from. The list is the two indexes' kind test word for
+// word, so a change to coverageKinds is a change to both indexes too, and owes a migration that
+// builds them again with it; without one the answer stays right and each probe reads embeddings
+// by a scan again. TestForeignRowsAnswersWhatMainsStatementAnswers holds its answers, and
+// TestForeignRowsReadsEmbeddingsThroughTheModelIndexes holds its plans.
+var foreignRows = func() string {
+	probe := func(rows, test, order string) string {
+		return `(select true from embeddings where ` + coverageKindsIn + ` and ` + rows + ` and ` + test + ` order by ` + order + ` limit 1)`
+	}
+	return `
+	select coalesce(
+	       ` + probe("embedding is not null", "model < $1", "model") + `,
+	       ` + probe("embedding is not null", "model > $1", "model desc") + `,
+	       ` + probe("embedding is not null", "model is null", "model") + `,
+	       ` + probe("dead", "dead_model < $1", "dead_model") + `,
+	       ` + probe("dead", "dead_model > $1", "dead_model desc") + `,
+	       ` + probe("dead", "dead_model is null", "dead_model") + `,
+	       false)`
+}()
 
 // foreignRowsLeft counts the rows foreignRows looks for, the vectors and the dead rows apart, for
 // the warning Cover logs when it leaves them in place.
@@ -358,9 +399,17 @@ const foreignRowsLeft = `
 	from embeddings where kind = any($1)`
 
 // coverageKinds is every kind meaning search covers, the one this pass builds (issueKind)
-// and the window kinds the indexers own (windowCoverageKinds), and the argument foreignRows and
-// foreignRowsLeft take.
+// and the window kinds the indexers own (windowCoverageKinds), and the argument foreignRowsLeft
+// takes. foreignRows names them as literals instead (coverageKindsIn).
 var coverageKinds = append([]string{issueKind}, windowCoverageKinds...)
+
+// coverageKindsIn is the test a row of embeddings meets to be of a covered kind (coverageKinds),
+// each kind a literal, as foreignRows' probes name it: `kind in ('issue', 'document_block', …)`, in
+// coverageKinds' order. It is, word for word, the kind test of the predicates of the two indexes
+// those probes read (migrations 20261204071104_embeddings_vector_model and
+// 20261204071105_embeddings_dead_model), so the planner proves each index's predicate from it
+// under any plan; foreignRows says why the kinds are no parameter there.
+var coverageKindsIn = "kind in ('" + strings.Join(coverageKinds, "', '") + "')"
 
 // coverStep is one statement of the coverage pass, run until it changes nothing.
 type coverStep struct {
@@ -400,7 +449,7 @@ func recordSources(ctx context.Context, database *store.Store, recorded *int64) 
 // identity other than identity: a vector another model or place made, or a row dead under one.
 func foreignRowsExist(ctx context.Context, deps Deps, identity string) (bool, error) {
 	var foreign bool
-	if err := deps.Store.Pool.QueryRow(ctx, foreignRows, coverageKinds, identity).Scan(&foreign); err != nil {
+	if err := deps.Store.Pool.QueryRow(ctx, foreignRows, identity).Scan(&foreign); err != nil {
 		return false, fmt.Errorf("coverage pass: find other identities' rows: %w", err)
 	}
 	return foreign, nil
@@ -634,17 +683,17 @@ func recheckCoverage(ctx context.Context, deps Deps) (identityRun, error) {
 // where recording them only at boot would let that cost grow for as long as the process lives.
 //
 // What that costs, while there is nothing to do, is activeIdentity's reads - the one
-// embedder_active row and the live server processes - and two statements more: foreignRows, the
-// two exists over the covered kinds, which stops at the first row of another identity and
-// otherwise reads their rows once, and recordIssueSources, which reads every issue's inputs (the
-// latest primary version's id and xmin, never its markdown) and its recorded source, and builds
-// and hashes the text only of an issue whose inputs are not the recorded ones: with nothing to
-// do, none (about 5 ms over 335 issues on a test Postgres, where hashing every issue's text took
-// 150 ms). A run that finds a row of another identity pays two statements per kind on top, each
-// repeated until it changes nothing, and only while such rows remain and this process's embedder
-// holds the active identity. One read of the queue's rows every ten minutes is the right price
-// for what it buys: without it a vector another identity commits after this process's boot pass
-// is matched by no search and reached by no scan for as long as this process lives.
+// embedder_active row and the live server processes - and two statements more: foreignRows, six
+// probes that each read one descent of an index of embeddings, whatever the covered kinds hold,
+// and recordIssueSources, which reads every issue's inputs (the latest primary version's id and
+// xmin, never its markdown) and its recorded source, and builds and hashes the text only of an
+// issue whose inputs are not the recorded ones: with nothing to do, none (about 5 ms over 335
+// issues on a test Postgres, where hashing every issue's text took 150 ms). A run that finds a
+// row of another identity pays two statements per kind on top, each repeated until it changes
+// nothing, and only while such rows remain and this process's embedder holds the active identity.
+// Six probes of two indexes of embeddings every ten minutes are the right price for what they buy:
+// without them a vector another identity commits after this process's boot pass is matched by no
+// search and reached by no scan for as long as this process lives.
 //
 // A run that skipped the steps because the embedder had not answered runs them again as soon as
 // it does (Deps.proven: the queue's first successful embed), not ten minutes later; one that
@@ -654,11 +703,13 @@ func recheckCoverage(ctx context.Context, deps Deps) (identityRun, error) {
 // after identityRecheckInterval, a failed boot pass as the whole pass since it may have failed
 // before its later steps: every step is idempotent and safe beside a live write, so nothing is
 // lost by waiting. A boot pass whose report alone failed has done every step, so it does not
-// fail (coverPass). The context ending returns at once.
+// fail (coverPass). The context ending returns at once. The wait between runs is a timer on the
+// queue's clock (Deps.Clock).
 //
 // After each pass that succeeded it reports the wait it settles into to a test of this package
 // (reportParked).
 func runCoverage(ctx context.Context, deps Deps) {
+	c := deps.clock()
 	pass := coverPass
 	for {
 		steps, err := pass(ctx, deps)
@@ -667,20 +718,20 @@ func runCoverage(ctx context.Context, deps Deps) {
 		case ctx.Err() != nil:
 			return
 		case err != nil:
-			slog.Error("dispatch embedqueue: coverage pass failed; it runs again later", "error", err, "retryIn", deps.identityRecheck)
+			slog.Error("dispatch embedqueue: coverage pass failed; it runs again later", "error", err, "retryIn", identityRecheckInterval)
 		default:
 			pass = recheckCoverage
 			if steps.skipped && steps.mine {
 				answered = deps.proven.answered()
 			}
 		}
-		timer := time.NewTimer(duty.Jittered(deps.identityRecheck))
+		timer := c.NewTimer(duty.Jittered(identityRecheckInterval))
 		deps.reportParked(err, answered)
 		select {
 		case <-ctx.Done():
 			timer.Stop()
 			return
-		case <-timer.C:
+		case <-timer.C():
 		case <-answered:
 			timer.Stop()
 		}
@@ -706,33 +757,53 @@ func (d Deps) reportParked(err error, answered <-chan struct{}) {
 	}
 }
 
+// sessionItems is the session count of coverageReadStatement: the listed sessions the request
+// role's viewer may read (access.SessionClause, the rule of the policies of a session's rows),
+// else, for any other role, every listed session, as main's statement counts them.
+var sessionItems = `case when dispatch_request_role() then coalesce((
+		select count(*) from route_roster roster cross join lateral jsonb_array_elements(roster.sessions) listed
+		where ` + access.SessionClause("listed->>'session_id'", "(select dispatch_viewer())") + `), 0)
+	else coalesce((select jsonb_array_length(sessions) from route_roster), 0) end`
+
 // notIndexedKinds is every kind of node meaning search and keyword search hold no row of at
-// all, in the order the report lists them, each with the expression that counts how many of it
-// the database holds, read from the table that holds that kind: components from components,
-// sessions from the listener's stored session list (route_roster, Dispatch's one record of
-// which sessions exist, '[]' when the listener has not answered and no row at all before the
-// first answer, so a deployment that resolves none counts 0), a document version from
-// artifact_versions (only a document's latest text is indexed, and then as windows of its
-// blocks, so no version row is an item of any covered kind), a result from check_results and a
-// handoff from handoffs.
+// all, in the order the report lists them, each with how many of it the database holds, read from
+// the table that holds that kind: components from components, sessions from the listener's stored
+// session list (route_roster, Dispatch's one record of which sessions exist, '[]' when the
+// listener has not answered and no row at all before the first answer, so a deployment that
+// resolves none counts 0), a document version from artifact_versions (only a document's latest
+// text is indexed, and then as windows of its blocks, so no version row is an item of any covered
+// kind), a result from check_results and a handoff from handoffs.
 //
 // Naming them is the point: with the report carrying the covered kinds alone, a reader could
 // not tell a kind that is covered with nothing left to embed from one nothing indexes.
 //
-// kept says whether the coverage counts keep the kind's count. Each kind's is kept but the
-// session's: the recount counts a kept kind from its table (items) into its one class
+// Each kind sets exactly one of items and projects. The coverage counts keep every kind's count
+// but the session's, and a kept kind is one with projects: the recount counts it from its table
+// into its one class for each project (projects, a select of (project_key, items), one row per
+// project, the empty key for rows of no project, as search_coverage_count_rows reads each row's
+// project: a component's own, a version's document's, a result's and a handoff's issue's)
 // (countsGroups) and the report reads that class, while route_roster holds one row whatever the
 // sessions it lists, so the report reads the session count (items) from that row itself
-// (coverageReadStatement).
+// (coverageReadStatement). Each groups by the key it joins on before it joins, so a project's
+// documents and issues are read once each rather than once a row. Under the request role the
+// session count is of the listed sessions the viewer may read, each judged by
+// access.SessionClause over the viewer the settings give (route_roster itself passes an open
+// viewer alone, so a limited member's credential counts none); any other role, the boot pass's
+// owner, counts every listed session (sessionItems).
 var notIndexedKinds = []struct {
-	kind, items string
-	kept        bool
+	kind, items, projects string
 }{
-	{"component", "(select count(*) from components)", true},
-	{"session", "coalesce((select jsonb_array_length(sessions) from route_roster), 0)", false},
-	{"document_version", "(select count(*) from artifact_versions)", true},
-	{"result", "(select count(*) from check_results)", true},
-	{"handoff", "(select count(*) from handoffs)", true},
+	{"component", "", "select project_key, count(*) from components group by project_key"},
+	{"session", sessionItems, ""},
+	{"document_version", "", `select coalesce(a.project_key, ''), sum(v.items)::bigint
+		from (select artifact_id, count(*) as items from artifact_versions group by artifact_id) v
+		left join artifacts a on a.id = v.artifact_id group by 1`},
+	{"result", "", `select coalesce(i.project_key, ''), sum(r.items)::bigint
+		from (select issue_key, count(*) as items from check_results group by issue_key) r
+		left join issues i on i.key = r.issue_key group by 1`},
+	{"handoff", "", `select coalesce(i.project_key, ''), sum(h.items)::bigint
+		from (select issue_key, count(*) as items from handoffs group by issue_key) h
+		left join issues i on i.key = h.issue_key group by 1`},
 }
 
 // notIndexedPositions is each notIndexedKinds kind's place in the report's list, so the rows of
@@ -745,8 +816,8 @@ var notIndexedPositions = func() map[string]int {
 	return positions
 }()
 
-// coverageDeltaBound is how many delta rows (search_coverage_deltas) the report reads at most
-// before it refuses with ErrCoverageFoldBehind, and the number the route's message names
+// coverageDeltaBound is how many delta rows (search_coverage_project_deltas) the report reads at
+// most before it refuses with ErrCoverageFoldBehind, and the number the route's message names
 // (100,000). Delta rows build up only while no fold runs - during
 // a recount, which holds the counts lock for at most its statement bound (coverageRecountTimeout),
 // or while the fold fails - so the bound must be at least four times twice the most rows
@@ -755,9 +826,10 @@ var notIndexedPositions = func() map[string]int {
 const coverageDeltaBound = 100000
 
 // ErrCoverageNotFilled is what Coverage answers while no fill of the coverage counts has ended
-// since the migration that made them (search_coverage_filled holds no row): the counts loop fills
-// them in the background after the server listens (RunCounts), and until a fill ends the counts
-// hold nothing to answer. The route answers it 503 SEARCH_COVERAGE_NOT_FILLED.
+// since the migration that made the counts by project (search_coverage_project_filled holds no
+// row): the counts loop fills them in the background after the server listens (RunCounts), and
+// until a fill ends the counts hold nothing to answer. The route answers it 503
+// SEARCH_COVERAGE_NOT_FILLED.
 var ErrCoverageNotFilled = errors.New("the search coverage counts are not filled yet")
 
 // ErrCoverageFoldBehind is what Coverage answers when it read more than coverageDeltaBound delta
@@ -769,21 +841,24 @@ var ErrCoverageFoldBehind = fmt.Errorf(
 
 // coverageReadStatement is the report's one statement (coverageRead), so one snapshot and one
 // now() answer every count and every age. $1 is the identity, the empty string when none is
-// configured, and then no item is current. It reads:
+// configured, and then no item is current. It reads, each under the row security of its
+// transaction's role (on the request store, the caller's viewer: Coverage):
 //
-//   - search_coverage_filled's one row, by its key: whether a fill has ended
+//   - search_coverage_project_filled's one row, by its key: whether a fill has ended
 //     (ErrCoverageNotFilled);
-//   - every base row (search_coverage_counts) and at most coverageDeltaBound + 1 delta rows
-//     (search_coverage_deltas), with how many delta rows it read (ErrCoverageFoldBehind), summed by
-//     class: a class is (kind, model, matched, dead), as the counting triggers and the recount
-//     write it (migration 20261124011834_search_coverage_counts), model being the empty string
-//     where not matched;
-//   - for each covered kind, the oldest lacking item, through the first entry of an index: for a
-//     window kind, of the unembedded half (windowUnembedded) by kind and not dead, of the embedded
-//     half (windowEmbedded) by kind, not dead and each model other than the identity's that one of
-//     the kind's live matched classes names, and of the embedded rows that name no model, which are
-//     current for no identity; for the issue, the same over search_coverage_issues' two partial
-//     indexes, by not dead and by not dead and model;
+//   - every base row (search_coverage_project_counts) and at most coverageDeltaBound + 1 delta
+//     rows (search_coverage_project_deltas) that its row security passes, with how many delta rows
+//     it read (ErrCoverageFoldBehind), summed by class over their projects: a class is (kind,
+//     model, matched, dead), as the counting triggers and the recount write it (migrations
+//     20261124011834_search_coverage_counts and 20261128230939_search_coverage_project_counts),
+//     model being the empty string where not matched, and a viewer's sum holds the projects it sees,
+//     with the rows of no project (the empty key) where it is open;
+//   - for each covered kind, the oldest lacking item it may read, through the first entry of an
+//     index: for a window kind, of the unembedded half (windowUnembedded) by kind and not dead, of
+//     the embedded half (windowEmbedded) by kind, not dead and each model other than the identity's
+//     that one of the kind's live matched classes names, and of the embedded rows that name no
+//     model, which are current for no identity; for the issue, the same over search_coverage_issues'
+//     two partial indexes, by not dead and by not dead and model;
 //   - route_roster's one row, the session count, which no count keeps.
 //
 // A covered kind's items are the sum of its classes; current, of those matched under the
@@ -793,10 +868,10 @@ var ErrCoverageFoldBehind = fmt.Errorf(
 // testdata/main_route_coverage_statement.sql), after two that every row carries: how many delta
 // rows the statement read, and whether the counts are filled.
 //
-// What it reads does not grow with the corpus: a base row for each class, the bounded delta rows,
-// one index entry for each probe, and route_roster's row. Under planCoverage's settings no other
-// path reads a probe's rows: each orders by the key after its index's equality keys, and the paths
-// that would sort or scan the table are off.
+// What it reads does not grow with the corpus: a base row for each class and project, the bounded
+// delta rows, one index entry for each probe, and route_roster's row. Under planCoverage's
+// settings no other path reads a probe's rows: each orders by the key after its index's equality
+// keys, and the paths that would sort or scan the table are off.
 var coverageReadStatement = func() string {
 	const current = "matched and $1::text <> '' and model = $1::text"
 	// otherModels is the earliest wait of probe over each model a live matched class of kind names
@@ -827,23 +902,23 @@ var coverageReadStatement = func() string {
 	}
 	for _, kind := range notIndexedKinds {
 		items, from := "coalesce(sum(items), 0)", " from classes where kind = '"+kind.kind+"'"
-		if !kind.kept {
+		if kind.projects == "" {
 			items, from = kind.items, ""
 		}
 		arms = append(arms, "select '"+kind.kind+"'::text, false, ("+items+")::bigint, 0::bigint, 0::bigint, null::bigint"+from)
 	}
 	return `
 		with deltas as (
-			select kind, model, matched, dead, items from search_coverage_deltas limit ` + strconv.Itoa(coverageDeltaBound+1) + `
+			select kind, model, matched, dead, items from search_coverage_project_deltas limit ` + strconv.Itoa(coverageDeltaBound+1) + `
 		),
 		classes as (
 			select kind, model, matched, dead, sum(items)::bigint as items
-			from (select kind, model, matched, dead, items from search_coverage_counts
+			from (select kind, model, matched, dead, items from search_coverage_project_counts
 			      union all
 			      select kind, model, matched, dead, items from deltas) kept
 			group by kind, model, matched, dead
 		)
-		select (select count(*) from deltas), exists (select 1 from search_coverage_filled where id), counted.*
+		select (select count(*) from deltas), exists (select 1 from search_coverage_project_filled where id), counted.*
 		from (` + strings.Join(arms, "\n\t\tunion all ") + `) counted`
 }()
 
@@ -991,6 +1066,13 @@ func planCoverage(ctx context.Context, tx pgx.Tx) error {
 // It reads the counts the writes keep (coverageRead), in one statement, and never counts an item's
 // rows: it answers ErrCoverageNotFilled while no fill has ended, ErrCoverageFoldBehind when more
 // than coverageDeltaBound delta rows wait for the fold, and otherwise the counts.
+//
+// It counts what database's role may read. On the request store (the route, api's
+// searchCoverage) its transaction runs as dispatch_app under the caller's viewer, so the counts
+// by project, whose row security passes a project's rows to its viewers alone and the rows of no
+// project to an open viewer alone, sum the items of the projects that viewer sees, and the oldest
+// lacking ages are of items it may read (plan departure 16, INFRA-6168). On the system store (the
+// boot pass) it counts every project.
 //
 // It reads in a read-only transaction whose statement runs under coverageStatementTimeout, and a
 // statement Postgres ends at that bound while ctx is live answers ErrCoverageTimedOut

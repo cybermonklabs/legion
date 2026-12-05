@@ -49,8 +49,6 @@ type Reader struct {
 	items map[prefixKey]string
 }
 
-// sourceReads is what the readers of one write of a source read of that source and not of its
-// writer: the issues its bare keys name and the question map of its document.
 type sourceReads struct {
 	// issues is every key a reader was asked about, to whether it names an issue, so the
 	// parts of one ask ask about a repeated key once.
@@ -67,8 +65,6 @@ type sourceReads struct {
 	pending *PendingDocument
 }
 
-// prefixKey is one short id as the resolver reads its candidates (readPrefixCandidates): the kind
-// of item it names, the owner it is resolved within, and the prefix itself.
 type prefixKey struct {
 	kind   string
 	scope  Scope
@@ -82,11 +78,15 @@ type prefixKey struct {
 // resolves only among the items writer may see, through the predicate every read of the graph
 // binds (readPrefixCandidates, VisibleKind): an answer that counted an item writer may not see -
 // a prefix it shares with a visible one, left ambiguous - would tell the writer that item exists
-// (R9, R19). The writer is the author the source records and not the credential that made the
-// write, so every path that indexes the stored text again (RebuildAll, ReindexOwed) resolves it
-// for the same person the write did. A source that records no author resolves for the zero actor,
-// which proves nobody and so sees no item reserved for its author. An ask's answer part is the one
-// text of a source that another person wrote, and it resolves for its answerer (writtenBy).
+// (R9, R19). A bare issue key's existence is read as the table owner (Issues,
+// resolveIssueExistenceAsOwner), as the dispatch:// form and the re-index paths already behave, so
+// every path stores the same derived reference rows; the write's answer and every read the writer
+// makes afterwards still see only what the writer may see. The writer is the author the source
+// records and not the credential that made the write, so every path that indexes the stored text
+// again (RebuildAll, ReindexOwed) resolves its short ids for the same person the write did. A
+// source that records no author resolves for the zero actor, which proves nobody and so sees no
+// item reserved for its author. An ask's answer part is the one text of a source that another
+// person wrote, and it resolves for its answerer (writtenBy).
 func NewReader(ctx context.Context, q Queryer, writer model.Actor, fromKind, fromID string, origins text.Origins) *Reader {
 	return &Reader{ctx: ctx, q: q, writer: writer, kind: fromKind, id: fromID, origins: origins, source: &sourceReads{}}
 }
@@ -108,9 +108,6 @@ func NewReaderInScope(ctx context.Context, q Queryer, writer model.Actor, fromKi
 	return reader
 }
 
-// Origins are the server's origins the reader reads its mentions with, whose dashboard URLs are
-// references: what a write that cuts the head of the same text an edge shows cuts it against
-// (EditedTargets).
 func (r *Reader) Origins() text.Origins {
 	return r.origins
 }
@@ -166,11 +163,12 @@ func (r *Reader) Mentions(body string) []text.Located {
 	return located
 }
 
-// Issues reports which of keys names an issue that exists, so a bare key is stored as a
-// reference only when it has a target. Mentions asks with the distinct keys of one body, and
-// this reads the ones no reader of the write's source has been asked about yet (sourceReads),
-// which is all of them for the first text the write reads and the new ones alone for every text
-// after it.
+// Issues reports which of keys names an issue that exists, read as the table owner
+// (resolveIssueExistenceAsOwner), so a bare key is stored as a reference whenever it has a target
+// on every path (request writes, ReindexOwed and RebuildAll). Mentions asks with the distinct keys
+// of one body, and this reads the ones no reader of the write's source has been asked about yet
+// (sourceReads), which is all of them for the first text the write reads and the new ones alone
+// for every text after it.
 func (r *Reader) Issues(keys []string) (map[string]bool, error) {
 	source := r.source
 	unknown := make([]string, 0, len(keys))
@@ -180,7 +178,7 @@ func (r *Reader) Issues(keys []string) (map[string]bool, error) {
 		}
 	}
 	if len(unknown) > 0 {
-		found, err := resolveIssueTargets(r.ctx, r.q, unknown)
+		found, err := resolveIssueExistenceAsOwner(r.ctx, r.q, unknown)
 		if err != nil {
 			r.failed("read the issues a text writes bare", err)
 			return nil, nil
@@ -334,7 +332,6 @@ func PrefixScope(prefix text.Prefix) (kind string, scope Scope, id string, ok bo
 	return "", Scope{}, "", false
 }
 
-// failed logs a failure reaching the database, which leaves the text indexed as it is written.
 func (r *Reader) failed(what string, err error) {
 	slog.Error("dispatch: could not "+what+"; it is indexed as it is written",
 		"kind", r.kind, "id", r.id, "error", err)

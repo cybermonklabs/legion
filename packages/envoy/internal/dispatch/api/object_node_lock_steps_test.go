@@ -9,9 +9,11 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // TestEveryObjectNodeWriterTakesTheStoreLockOrder holds the create sites that write an ask's
@@ -125,19 +127,19 @@ func (r *storeWriterRig) approvalRequest() storeWriter {
 // node and then its row (createAskBlock), appends the ask.opened with the settlement's other
 // events, and then the facts the node write stated, under that event (appendEvents). Each run
 // uploads a document holding a block of its own and settles it in settler, a document service of
-// its own on the rig's one connection, so the settlement's transaction runs on the backend the
-// test watches; the rig's own service settles an hour on, never inside the test. A settlement
-// runs on the service's own goroutine, so a run's write ends once the block's ask is there, which
-// the settlement's commit puts there.
+// its own on the rig's one system connection (callSystem), the store a document service runs on,
+// so the settlement's transaction runs on the backend the test watches (onSystem). The rig's own
+// document service never settles a document of itself inside the test, and settler runs on a fake
+// clock that nothing moves, so the one settlement settler runs is the one a run arms at once
+// (SettleNow), a timer of no delay that the fake fires as it is armed. A settlement runs on the
+// service's own goroutine, so a run's write ends once the block's ask is there, which the
+// settlement's commit puts there.
 func (r *storeWriterRig) askBlockSettle(t *testing.T) storeWriter {
-	settler := docs.New(docs.Deps{Store: r.callStore, Events: r.direct.deps.Events, Origins: testOrigins, Settle: time.Hour})
-	t.Cleanup(func() {
-		if err := settler.Shutdown(context.Background()); err != nil {
-			t.Errorf("shut down the settling document service: %v", err)
-		}
-	})
+	settler := docs.New(docs.Deps{Store: r.callSystem, Events: r.direct.deps.Events, Origins: testOrigins, Clock: clocktest.New(time.Now())})
+	shutDownAtEnd(t, settler)
 	return storeWriter{
-		name: "createAskBlock",
+		name:     "createAskBlock",
+		onSystem: true,
 		steps: append([]storeStep{ownerLockStep(store.IssueOwner(r.issue))},
 			objectNodeSteps("the ask", "asks", "insert into asks (")...),
 		ready: func(t *testing.T, ctx context.Context) storeWriterRun {
@@ -153,31 +155,32 @@ func (r *storeWriterRig) askBlockSettle(t *testing.T) storeWriter {
 }
 
 // askBlockOpened waits for the ask of block on document, which the commit of the settlement that
-// opens it puts there, and answers an error once the settlement has had longer than any run waits
-// for it.
+// opens it puts there, and answers an error when a read of the ask fails or the wait gives up. Its
+// one bound is the test binary's deadline, through the shared wait's helper form
+// (testwait.InHelper): the write runs on a goroutine of its own, where no method of t may run.
 func (r *storeWriterRig) askBlockOpened(ctx context.Context, document, block string) error {
-	within := 3 * storeStepWait
-	for deadline := time.Now().Add(within); ; time.Sleep(5 * time.Millisecond) {
+	var readErr error
+	if err := testwait.InHelper("api", fmt.Sprintf("the settlement of %s to open an ask for block %s", document, block), func() bool {
 		var open bool
 		if err := r.database.Pool.QueryRow(ctx, `
 			select exists (select 1 from asks where block_artifact_id = $1::uuid and block_id = $2)
 		`, document, block).Scan(&open); err != nil {
-			return fmt.Errorf("read the ask of block %s: %w", block, err)
+			readErr = fmt.Errorf("read the ask of block %s: %w", block, err)
+			return true
 		}
-		if open {
-			return nil
-		}
-		if time.Now().After(deadline) {
-			return fmt.Errorf("the settlement of %s opened no ask for block %s within %s", document, block, within)
-		}
+		return open
+	}); err != nil {
+		return err
 	}
+	return readErr
 }
 
 // broadcastCopy is a broadcast's copy to one session (writeBroadcast), called as the broadcast
 // route calls it once its recipients are resolved: it writes the broadcast's row, which owns its
 // copies, then the copy's node, the copy's row, its message.created and the facts the node write
-// stated. It is called on the rig's direct server, so no delivery runs on the rig's one connection
-// behind it; the attempt it opens stays pending, and nothing here sweeps it.
+// stated. It is called on the rig's direct server, under the viewer of alice, who sends the
+// broadcast, so no delivery runs on the rig's one connection behind it; the attempt it opens stays
+// pending, and nothing here sweeps it.
 func (r *storeWriterRig) broadcastCopy() storeWriter {
 	return storeWriter{
 		name: "writeBroadcast",
@@ -188,8 +191,9 @@ func (r *storeWriterRig) broadcastCopy() storeWriter {
 		}}, objectNodeSteps("the copy", "messages", "insert into messages (")...),
 		ready: func(t *testing.T, ctx context.Context) storeWriterRun {
 			actor := model.Actor{Kind: "user", ID: "alice"}
+			sender := store.WithViewer(ctx, personViewer(t, r.database, "alice"))
 			return storeWriterRun{write: func() error {
-				_, _, err := r.direct.writeBroadcast(ctx, actor, "A broadcast the lock steps hold.", "btw",
+				_, _, err := r.direct.writeBroadcast(sender, actor, "A broadcast the lock steps hold.", "btw",
 					[]broadcastTarget{{sessionID: "s1", title: "planner"}}, []broadcastExclusion{})
 				return err
 			}}

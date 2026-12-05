@@ -17,6 +17,7 @@ import {
  */
 
 const NOTIFICATIONS = "notifications.";
+const PRIVATE_PREFIX = "private.";
 const EXCEPTION_PREFIX = "notifications.envoy.exceptions.";
 const KEPT_PREFIX = "notifications.envoy.kept.";
 
@@ -51,17 +52,10 @@ function legionTokenProject(token: string | undefined): string {
     : NO_PROJECT;
 }
 
-/**
- * The project a role works for, read from the role's own name: a Legion role,
- * `legion-<token>-…` (`roleToken`, `controllerToken`), works for the project whose key is its
- * token in upper case, and every other role, a lead role among them, for none (`NO_PROJECT`).
- */
 export function roleProject(role: string): string {
   return legionTokenProject(LEGION_ROLE_TOKEN.exec(role)?.[1]);
 }
 
-/** A role-lane name's project, read from the tokens after the lane's prefix: the new form's
- * first of two, the old form's role. */
 function roleLaneProject(rest: readonly string[]): string {
   return rest.length >= 2 ? projectOfToken(rest[0]) : roleProject(rest[0] ?? "");
 }
@@ -77,7 +71,6 @@ export interface SubjectProject {
 }
 
 interface SubjectProjectRow {
-  /** The family the row reads, as the pattern that names all of it. */
   readonly family: string;
   readonly read: (rest: readonly string[]) => { project: string; repo?: string };
 }
@@ -98,7 +91,6 @@ const SUBJECT_PROJECT_ROWS: readonly SubjectProjectRow[] = [
     family: "notifications.dispatch.issue.>",
     read: (rest) => ({ project: issueProject(rest[0] ?? "") ?? projectOfToken(rest[0]) }),
   },
-  // Dispatch's document and project events, each named under its project already.
   {
     family: "notifications.dispatch.document.>",
     read: (rest) => ({ project: projectOfToken(rest[0]) }),
@@ -107,7 +99,6 @@ const SUBJECT_PROJECT_ROWS: readonly SubjectProjectRow[] = [
     family: "notifications.dispatch.project.>",
     read: (rest) => ({ project: projectOfToken(rest[0]) }),
   },
-  // Dispatch's own start (startup.Subject), which is no project's.
   { family: "notifications.dispatch.server.>", read: none },
   // One session's messages: the new form names a project, the old form none.
   {
@@ -121,7 +112,6 @@ const SUBJECT_PROJECT_ROWS: readonly SubjectProjectRow[] = [
     family: "notifications.legion.>",
     read: (rest) => ({ project: rest.length >= 2 ? legionTokenProject(rest[0]) : NO_PROJECT }),
   },
-  // A repository's events: the name holds no project, so the reader gets the repository alone.
   {
     family: "notifications.github.>",
     read: (rest) => ({
@@ -133,7 +123,6 @@ const SUBJECT_PROJECT_ROWS: readonly SubjectProjectRow[] = [
   { family: "notifications.ghostwispr.>", read: none },
   { family: "notifications.whatsapp.>", read: none },
   { family: "notifications.team.>", read: none },
-  // A failed delivery's report is the project's of the name it reports on.
   {
     family: "notifications.envoy.exceptions.>",
     read: (rest) => {
@@ -143,7 +132,6 @@ const SUBJECT_PROJECT_ROWS: readonly SubjectProjectRow[] = [
         : { project: NO_PROJECT };
     },
   },
-  // The listener's kept role messages and their drain cursors, each a role lane's.
   {
     family: "notifications.envoy.kept.>",
     read: (rest) =>
@@ -171,12 +159,46 @@ export function subjectProjectFamilies(): string[] {
 }
 
 /**
+ * The private form of a notification subject, `private.<project>.<subject>`: the one name a
+ * message of a private project travels under, `project` a project key as Dispatch writes it and
+ * `subject` the whole notification subject the message has while the project is public.
+ */
+export function privateSubject(project: string, subject: string): string {
+  return `${PRIVATE_PREFIX}${project}.${subject}`;
+}
+
+/**
+ * A name in the private form (`privateSubject`) read back to its project and the notification
+ * subject it wraps, or undefined for a name in no private form: one that does not begin
+ * `private.`, one whose project is no project key (`PROJECT_KEY_PATTERN`; a lower-case key or a
+ * wildcard is none), and one whose rest does not begin `notifications.`. Every other reader here
+ * reads the subject it wraps, never the private name.
+ */
+export function splitPrivate(name: string): { project: string; subject: string } | undefined {
+  if (!name.startsWith(PRIVATE_PREFIX)) return undefined;
+  const rest = name.slice(PRIVATE_PREFIX.length);
+  const dot = rest.indexOf(".");
+  if (dot < 0) return undefined;
+  const project = rest.slice(0, dot);
+  const subject = rest.slice(dot + 1);
+  return PROJECT_KEY_PATTERN.test(project) && subject.startsWith(NOTIFICATIONS)
+    ? { project, subject }
+    : undefined;
+}
+
+/**
  * The project a message name belongs to. Every family the stream carries, and the role lanes,
  * have a row (`subjectProjectFamilies`); a family with none, and a wildcard where a project
- * would be, answer `NO_PROJECT`. `ok` is false only for a name that does not begin
- * `notifications.`, which no delivery carries.
+ * would be, answer `NO_PROJECT`. A name in the private form (`splitPrivate`) is its project's,
+ * whatever the subject it wraps reads as, with that subject's repository. `ok` is false only for
+ * a name that neither begins `notifications.` nor is in the private form, which no delivery
+ * carries.
  */
 export function subjectProject(subject: string): SubjectProject {
+  const wrapped = splitPrivate(subject);
+  if (wrapped !== undefined) {
+    return { project: wrapped.project, repo: subjectProject(wrapped.subject).repo, ok: true };
+  }
   if (!subject.startsWith(NOTIFICATIONS)) return { project: "", repo: "", ok: false };
   for (const row of SUBJECT_PROJECT_ROWS) {
     const prefix = row.family.slice(0, -1);
@@ -188,7 +210,6 @@ export function subjectProject(subject: string): SubjectProject {
   return { project: NO_PROJECT, repo: "", ok: true };
 }
 
-/** A kept lane's role or cursor name: its kind and the tokens after it. */
 function keptLane(topic: string): { kind: string; rest: string[] } | undefined {
   if (!topic.startsWith(KEPT_PREFIX)) return undefined;
   const [kind, ...rest] = topic.slice(KEPT_PREFIX.length).split(".");
@@ -238,8 +259,6 @@ export function canonicalTopic(topic: string): { canonical: string; legacy: bool
   return unchanged;
 }
 
-/** Whether `token` may stand in a new-form name's project position for a twin: a project key,
- * `NO_PROJECT`, or a wildcard over every project. */
 function isProjectPosition(token: string | undefined): boolean {
   return (
     token !== undefined &&
@@ -286,11 +305,6 @@ export function legacyTwin(canonical: string): string | undefined {
   return undefined;
 }
 
-/**
- * Every form a reader takes `topic` in while the old form is read: `topic`, then its new form
- * when it is in the old one (`canonicalTopic`), then its old form when it is in the new one
- * (`legacyTwin`). A topic of a family the rename does not move is its one form.
- */
 export function topicForms(topic: string): string[] {
   const { canonical, legacy } = canonicalTopic(topic);
   if (legacy) return [topic, canonical];

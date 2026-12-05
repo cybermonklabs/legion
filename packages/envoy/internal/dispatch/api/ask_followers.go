@@ -15,7 +15,7 @@ import (
 )
 
 // Ask followers: the sessions an ask's answer, edits, resolution, and replies reach
-// directly. Every session that writes to an ask follows it (asks.QueueFollowAuthor at each
+// directly. Every session that writes to an ask follows it (asks.PlanFollowAuthor at each
 // insert site); these routes let a session leave or rejoin and a person curate the list.
 //
 // A credential acting as the addressed session — the session a broker-issued token proved,
@@ -152,10 +152,28 @@ func (s *server) askFollowerActor(
 // through it and answer in their own shape; it writes a refusal itself and answers false. readBack
 // reads, on the write's own transaction and before it commits, what a /api/v2 route answers, so a
 // read that fails rolls the write back (askReadBack); /api/v1's routes read nothing back (nil).
+//
+// A follow is refused, 403 SESSION_OUTSIDE_PROJECT, for a session that does not see the project
+// the ask is of, as the writer reads the ask (askProjectSeenByWriter, refuseSessionsOutsideProject):
+// a follower is sent every answer and reply of the ask (the outbox's addFollowerRoutes), so
+// following is being given the ask's thread. It is judged before the transaction opens, so a
+// refusal writes nothing; an ask the writer does not see answers no project there and is the
+// missing ask the transaction answers. An unfollow takes nothing from a session and is refused
+// nothing for it.
 func (s *server) writeAskFollower(
 	w http.ResponseWriter, r *http.Request, actor model.Actor, askID, sessionID string, follow bool,
 	readBack func(ctx context.Context, q queryer) error,
 ) bool {
+	if follow {
+		project, err := s.askProjectSeenByWriter(r.Context(), askID)
+		if err == nil {
+			err = s.refuseSessionsOutsideProject(r.Context(), []string{sessionID}, project, "follow this ask")
+		}
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return false
+		}
+	}
 	tx, err := s.begin(r.Context())
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -173,15 +191,20 @@ func (s *server) writeAskFollower(
 	}
 	eventType := "ask.follower_added"
 	var changed bool
-	var followed asks.Followed
+	// What the change states on the ask's node, held for the event that records it, below: the
+	// follower's node and the followed_by the follow states, or the retraction the unfollow does.
+	var held graphstore.Uncaused
 	if follow {
 		// The follower is a node of the store from this write on, made before the event that
 		// records the follow exists and moved onto it below.
+		var followed asks.Followed
 		followed, err = asks.Follow(r.Context(), tx, askID, sessionID, actor, time.Now(), graphstore.NoEvent)
-		changed = followed.Added
+		changed, held = followed.Added, followed.Uncaused
 	} else {
 		eventType = "ask.follower_removed"
-		changed, err = asks.Unfollow(r.Context(), tx, askID, sessionID)
+		var unfollowed asks.Unfollowed
+		unfollowed, err = asks.Unfollow(r.Context(), tx, askID, sessionID, actor, time.Now().UTC())
+		changed, held = unfollowed.Removed, unfollowed.Uncaused
 	}
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -194,11 +217,11 @@ func (s *server) writeAskFollower(
 		}
 		return s.readFollowerBack(w, r, tx, readBack)
 	}
-	// The follow's node waits for the event that records it: the two are one batch, the node's
+	// The change's node facts wait for the event that records it: the two are one batch, the
 	// facts appended right after the event, under its id (appendCausingEvent).
 	event, err := s.appendCausingEvent(r.Context(), tx, own.event(eventType, actor, model.AskFollowerEventPayload{
 		AskID: askID, SessionID: sessionID, By: actor,
-	}), followed.Uncaused)
+	}), held)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return false

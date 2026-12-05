@@ -1,0 +1,16 @@
+kind: Changed
+body: |-
+  `envoy-dispatch project-owner` and `envoy-dispatch member-kind` write the bucket
+  `envoy_private_projects` as the server does when their change reaches it: a change of a closing or
+  private project's owner, or one whose former or new owner is a limited member, and every change
+  of a member's kind. For such a change they read the server's own NATS settings (`NATS_URLS` or
+  `envoy.natsUrls`, the NATS credential and `ENVOY_NATS_REPLICAS`) and connect only then; a client
+  connecting by an nkey seed asks the hub for no bucket and refuses the write, with no NATS server
+  configured the change is refused naming the bus, and with `DISPATCH_NATS_DISABLED=1` no bucket is
+  written. Each exits 1, writing nothing, when the bucket does not take the write. The boot's
+  `DISPATCH_PROJECT_OWNER_FALLBACK` grant runs before NATS connects, so it leaves a closing
+  or private project with no owner, logged at ERROR, and the boot refuses to serve naming it: give
+  such a project an owner with `envoy-dispatch project-owner`.
+time: 2026-11-29T14:49:21Z
+custom:
+    Issue: pr6268

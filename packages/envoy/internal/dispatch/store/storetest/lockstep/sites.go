@@ -23,18 +23,23 @@ func StoreWriteCallSites() map[string]string { return maps.Clone(storeWriteCallS
 // no test of, so each fails graphstore's TestEveryStoreWriteCallSiteIsListed until it is put right.
 var storeWriteCallSites = map[string]string{
 	// The follow of an ask, which records the following session's node in the caller's
-	// transaction or write phase, and each site that moves that node onto the event it appends
-	// after the follow, and appends the node's base attributes under it, through QueueCaused:
-	// the follower route (appendCausingEvent), an ask's create, an approval request renewed,
-	// and a settlement's asks, each stated right after its ask.opened (appendEvents). asks'
+	// transaction or write phase - spliced into the follower insert, or for a session that follows
+	// as its write's own actor in a statement of its own before it, as the owner
+	// (queueActorFollowerNode) - and its followed_by where the caller's event is in hand
+	// (queueFollowedBy), and each site that moves that node onto the event it appends after the
+	// follow, and appends the node's base attributes under it, through QueueCaused: the follower
+	// route (appendCausingEvent), an ask's create, an approval request renewed, and a settlement's
+	// asks, each stated right after its ask.opened (appendEvents). asks'
 	// TestAFollowTakesTheStoreLockOrder proves both steps on the follow alone, and each caller's
 	// test proves them inside its caller. The comment path and a delivery's reply give the follow
 	// their own event instead, which it states in its own statement.
-	"asks/followers.go#queueFollow":    "asks#TestAFollowTakesTheStoreLockOrder",
-	"api/server.go#appendCausingEvent": "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
-	"api/asks.go#openAsk":              "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
-	"api/reviews.go#renewApprovalAsk":  "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
-	"docs/settlement.go#appendEvents":  "docs#TestEveryDocsStoreWriterTakesTheStoreLockOrder",
+	"asks/followers.go#queueFollow":            "asks#TestAFollowTakesTheStoreLockOrder",
+	"asks/followers.go#queueActorFollowerNode": "asks#TestAFollowTakesTheStoreLockOrder",
+	"asks/followers.go#queueFollowedBy":        "asks#TestAFollowTakesTheStoreLockOrder",
+	"api/server.go#appendCausingEvent":         "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
+	"api/asks.go#openAsk":                      "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
+	"api/reviews.go#renewApprovalAsk":          "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
+	"docs/settlement.go#appendEvents":          "docs#TestEveryDocsStoreWriterTakesTheStoreLockOrder",
 	// The block index's cause: each site that appends what a version's index pass stated under
 	// the event that recorded the version, through QueueCaused (refs'
 	// TestCausedTakesTheStoreLockOrder proves the step on its own): an upload, a version write's
@@ -125,6 +130,27 @@ var storeWriteCallSites = map[string]string{
 	"graphstore/people.go#QueueSessionRecorded": "graphstore#TestAuthoredAndReachedTakeTheStoreLockOrder",
 	"graphstore/write.go#Caused":                "graphstore#TestEveryStoreWriteTakesOneLockOrder",
 	"graphstore/write.go#Write":                 "graphstore#TestEveryStoreWriteTakesOneLockOrder",
+	// The one writer of an ask's answer state: asks.Settled.Queue states the answer on the ask's
+	// node, appended under the event it is given or held for the caller's, and then writes the
+	// row; the catch-up of a follow another build recorded states it on the node. Each site that
+	// appends what a transition held under the event it appends after it, through QueueCaused:
+	// the answer, resolve and decline routes' transition, an issue's close and reopen, the
+	// approval carry's answer, and a settlement's retractions and restorations (appendEvents,
+	// above). The settlement states beside them the readability of each ask whose block it read,
+	// as that ask node's `invalid` value, through the writer of that value (PlanInvalidReasons),
+	// and the backfill of the boot step's first phase states the asks and the followers written
+	// before this release, each batch under its owners' locks first. The decisions step's catch-up
+	// drives Settle, under the ask's owner lock and then its row.
+	"api/ask_transitions.go#closeAskTx":                  "api#TestEveryAskTransitionTakesTheStoreLockOrder",
+	"api/issue_ask_lifecycle.go#recordWithdrawnAsksTx":   "api#TestEveryAskTransitionTakesTheStoreLockOrder",
+	"api/issue_ask_lifecycle.go#recordRestoredAsksTx":    "api#TestEveryAskTransitionTakesTheStoreLockOrder",
+	"asks/followers.go#CatchUpFollower":                  "docs#TestTheDecisionsStepsWritersTakeTheStoreLockOrder",
+	"asks/invalid.go#PlanInvalidReasons":                 "docs#TestEverySettlementWriterTakesTheStoreLockOrder",
+	"asks/settle.go#Queue":                               "docs#TestTheCatchUpTakesTheAsksOwnerRowBeforeItsRow",
+	"docs/approval_carry.go#answerApprovalAsk":           "docs#TestEverySettlementWriterTakesTheStoreLockOrder",
+	"docs/ask_blocks.go#claimCopies":                     "docs#TestEverySettlementWriterTakesTheStoreLockOrder",
+	"graphcensus/backfill_asks.go#writeAskBatch":         "graphcensus#TestTheAskBatchesTakeEveryOwnerRowBeforeTheirRows",
+	"graphcensus/backfill_asks.go#writeAskFollowerBatch": "graphcensus#TestTheAskBatchesTakeEveryOwnerRowBeforeTheirRows",
 	// The publisher's record of a batch, which splices the store's arms into its statement, and
 	// its record of a fallback pass, which splices in what each published copy delivered.
 	"outbox/mentions.go#recordFallbackCopies": "outbox#TestAFallbackCopyThePassPublishedIsADelivery",

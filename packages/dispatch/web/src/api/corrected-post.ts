@@ -259,8 +259,9 @@ export const REFUSAL_FAMILIES: Readonly<Record<string, RefusalWrite>> = {
  * someone reads its answer and puts it in one (`corrected-post-families.test.ts`).
  */
 export const NO_POST_FAMILIES: Readonly<Record<string, string>> = {
+  "access-groups": "access group names, owners and member emails",
   "agent-artifacts": "a session's files and their names",
-  "agent-tokens": "the reader's agent tokens: names, scopes and times",
+  "agent-tokens": "the reader's agent tokens: names, scopes, projects and times",
   "agents issue-picker": "the issues the Agents page's picker offers: keys and titles",
   architecture: "a project's architecture components",
   "architecture-sources": "the repositories a project's architecture is read from",
@@ -286,6 +287,8 @@ export const NO_POST_FAMILIES: Readonly<Record<string, string>> = {
   "github-link": "a linked pull request as GitHub answers it",
   "github-link-checks": "a linked pull request's checks as GitHub answers them",
   handoff: "one phase handoff with its body: a handoff is no comment or message",
+  "handoff-body":
+    "one handoff's body, kept for the page's life: a handoff is no comment or message",
   handoffs: "an issue's phase handoffs, without their bodies",
   "issue-ancestors": "the parents of the issues a listing holds: keys and titles",
   "issue-summary": "an issue's title and status for a link's card (census C.15)",
@@ -298,12 +301,15 @@ export const NO_POST_FAMILIES: Readonly<Record<string, string>> = {
   "legion-issue":
     "an issue's Legion state: its phase, its roles' claims and the daemon's last read",
   "machine-logins": "the reader's machine logins",
+  members: "the members' emails, kinds and sign-in status",
   "new-issue-settings": "the label and session a new issue from the bar takes",
   priorities: "the priorities and the work under them",
   "priorities full": "the priorities and the work under them",
   "priorities history": "one priority's history of its own fields",
   "priorities summary": "the two counts of work under no priority and parked under one",
   project: "a project's documents by name, as `artifacts` lists an issue's",
+  "project-access": "a project's owner, visibility and access list",
+  "project-access-tokens": "a project's personal token metadata",
   "project-default-assignees": "each project's default assignee",
   projects: "the projects",
   "references questions": "which asks a source cites, by id (census C.15)",
@@ -314,7 +320,7 @@ export const NO_POST_FAMILIES: Readonly<Record<string, string>> = {
   "user-state": "the reader's read, pin and dismiss marks per issue",
   users: "everyone who has signed in",
   whoami: "the signed-in principal",
-  "whoami-scopes": "the scopes the signed-in person's own credential holds (GET /api/v1/whoami)",
+  "whoami-details": "the caller's membership and credential details",
 };
 
 /**

@@ -125,7 +125,7 @@ type Project struct {
 	// asks RunsByDefault, which resolves the unset field.
 	DefaultSteps []plan.Step
 	// place is the project's place among `projects` in the file's order, `[n]`, where its key holds
-	// a token's run in any case (tokenShapedInAnyCase), since the project key's grammar takes
+	// a token's run in any case (tokenShaped), since the project key's grammar takes
 	// capitals and a key such as DEADBEEF fits it; "" where a refusal names the project by its key.
 	// readProjects sets it, and every refusal names the project through projectField.
 	place string
@@ -198,6 +198,12 @@ type GitHubApp struct {
 type GitHubApps struct {
 	Implement GitHubApp
 	Review    GitHubApp
+	// OneAppForBothRoles is `github_apps.one_app_for_both_roles`, a test deployment's setting: one
+	// App runs every role, as the Claude Code test deployment's does in a Legion pod whose secrets
+	// broker serves no review App. The loader takes it only where both roles name one app_id, and
+	// the boot then takes one bot login for both roles where it would refuse it
+	// (daemon's appLoginsAtBoot). False, the default, changes nothing.
+	OneAppForBothRoles bool
 }
 
 // missingDispatchTokenFile is the one refusal of a Dispatch URL without its bearer, in the daemon's
@@ -227,7 +233,7 @@ func CheckProjectKey(project string) error {
 
 // readProjects is `projects`, and the warnings its projects raise (Config.Warnings), in file
 // order: a key a project still sets that the daemon no longer reads is warned about, never
-// refused. A project whose key holds a token's run in any case (tokenShapedInAnyCase) is named by
+// refused. A project whose key holds a token's run in any case (tokenShaped) is named by
 // its place among the projects (`projects[1]`, Project.place) in every refusal and warning of it,
 // and so is a channel two projects name that holds one, by the two entries' places.
 func readProjects(value *yaml.Node, key string) (map[string]Project, []string, error) {
@@ -253,7 +259,7 @@ func readProjects(value *yaml.Node, key string) (map[string]Project, []string, e
 			return nil, nil, fmt.Errorf(`%s key %q must match %s`, key, name, claim.ProjectKeyPattern)
 		}
 		place := ""
-		if tokenShapedInAnyCase(name) {
+		if tokenShaped(name) {
 			place = fmt.Sprintf("[%d]", index/2)
 		}
 		if earlier, exists := projects[name]; exists {
@@ -272,7 +278,7 @@ func readProjects(value *yaml.Node, key string) (map[string]Project, []string, e
 		for entry, channel := range project.SlackChannels {
 			owner, taken := channelOwner[channel]
 			switch {
-			case taken && tokenShapedInAnyCase(channel):
+			case taken && tokenShaped(channel):
 				return nil, nil, fmt.Errorf("%s.slack_channels entry %d names the channel %s.slack_channels entry %d names: a channel's mentions reach one project's controller",
 					field, entry+1, owner.field, owner.index+1)
 			case taken:
@@ -445,7 +451,7 @@ func readSlackChannels(value *yaml.Node, key string) ([]string, error) {
 			return nil, fmt.Errorf("%s is not a Slack channel id (C or G, then capital letters and digits, such as C0123ABCD)", entryNamed(key, index, channel))
 		}
 		if earlier := slices.Index(channels[:index], channel); earlier >= 0 {
-			if tokenShapedInAnyCase(channel) {
+			if tokenShaped(channel) {
 				return nil, fmt.Errorf("%s entry %d names the channel entry %d names: a channel is named once", key, index+1, earlier+1)
 			}
 			return nil, fmt.Errorf("%s names %q twice", key, channel)
@@ -556,24 +562,40 @@ func readGitHubApps(value *yaml.Node, key string) (*GitHubApps, error) {
 	if value.Tag == "!!null" || value.Kind != yaml.MappingNode {
 		return nil, fmt.Errorf("%s must be a mapping", key)
 	}
-	roles, err := describedMembers(value, key, "github_apps")
+	members, err := describedMembers(value, key, "github_apps")
 	if err != nil {
 		return nil, err
 	}
 	for _, role := range []string{"implement", "review"} {
-		if roles[role] == nil {
+		if members[role] == nil {
 			return nil, fmt.Errorf("%s.%s is required", key, role)
 		}
 	}
-	implement, err := readGitHubApp(roles["implement"], key+".implement")
+	implement, err := readGitHubApp(members["implement"], key+".implement")
 	if err != nil {
 		return nil, err
 	}
-	review, err := readGitHubApp(roles["review"], key+".review")
+	review, err := readGitHubApp(members["review"], key+".review")
 	if err != nil {
 		return nil, err
 	}
-	return &GitHubApps{Implement: implement, Review: review}, nil
+	apps := &GitHubApps{Implement: implement, Review: review}
+	oneApp, err := readBool(members["one_app_for_both_roles"], key+".one_app_for_both_roles")
+	if err != nil {
+		return nil, err
+	}
+	if oneApp == nil || !*oneApp {
+		return apps, nil
+	}
+	// The setting says one App runs both roles, so two ids are a file that says two things, which
+	// the boot would only find out after reading both Apps' logins from GitHub. The loader refuses
+	// it instead, so `legion config check` refuses it too.
+	if reviewID, implementID := strings.TrimSpace(review.AppID), strings.TrimSpace(implement.AppID); reviewID != implementID {
+		return nil, fmt.Errorf("%s.one_app_for_both_roles is true, but %s.review names App %s and %s.implement App %s: the setting runs one App in both roles",
+			key, key, reviewID, key, implementID)
+	}
+	apps.OneAppForBothRoles = true
+	return apps, nil
 }
 
 func readGitHubApp(value *yaml.Node, key string) (GitHubApp, error) {
@@ -675,7 +697,8 @@ func ResolveGitHubApps(apps GitHubApps) (GitHubApps, error) {
 	if err != nil {
 		return GitHubApps{}, err
 	}
-	return GitHubApps{Implement: implement, Review: review}, nil
+	apps.Implement, apps.Review = implement, review
+	return apps, nil
 }
 
 func resolveGitHubApp(app GitHubApp, field string) (GitHubApp, error) {
@@ -760,27 +783,14 @@ func keyCommandWords(command string) []redact.Word {
 	return words
 }
 
-// keyCommandHexRun and keyCommandAlphanumericRun are the two runs tokenShaped reads (keyHexRun,
-// keyAlphanumericRun), matched in any case: a command and the program it runs take capitals.
-var (
-	keyCommandHexRun          = regexp.MustCompile(`(?i)` + keyHexRun.String())
-	keyCommandAlphanumericRun = regexp.MustCompile(`(?i)` + keyAlphanumericRun.String())
-)
-
-// keyCommandRunsScrubbed is text with every token's run tokenShapedInAnyCase finds replaced by
-// keyCommandRunShown, wherever it stands: a run of 10 or more letters and digits that holds a digit,
-// and a run of 8 or more hex digits, each in any case. The text is read whole, never split into
-// words first, so a run inside a longer word (`app/<run>`, `--name=<run>`) is found as one written
-// alone is; a run the program printed of its own, the key's value or a part of it among them, is
-// found as one the command wrote is.
+// keyCommandRunsScrubbed is text with every token's run tokenShaped finds replaced by
+// keyCommandRunShown, wherever it stands and in any case (redact.TokenRunsShown): a run of 8 or
+// more hex digits, and a run of 10 or more letters and digits that holds a digit or is 16 long. The
+// text is read whole, never split into words first, so a run inside a longer word (`app/<run>`,
+// `--name=<run>`) is found as one written alone is; a run the program printed of its own, the
+// key's value or a part of it among them, is found as one the command wrote is.
 func keyCommandRunsScrubbed(text string) string {
-	text = keyCommandAlphanumericRun.ReplaceAllStringFunc(text, func(run string) string {
-		if strings.ContainsAny(run, "0123456789") {
-			return keyCommandRunShown
-		}
-		return run
-	})
-	return keyCommandHexRun.ReplaceAllString(text, keyCommandRunShown)
+	return redact.TokenRunsShown(text, keyCommandRunShown)
 }
 
 // keyCommandShown is text, private_key_command's stderr or a line of it, as the daemon prints it:
@@ -1060,7 +1070,7 @@ func resolveStage3(file fileConfig, configDir string, cfg *Config) error {
 		case len(cfg.NatsURLs) == 0:
 			return errors.New("nats_urls is required when dispatch_url is configured: the workflow's intake reads Envoy's notification stream")
 		case !ok:
-			if tokenShapedInAnyCase(cfg.Project) {
+			if tokenShaped(cfg.Project) {
 				return errors.New("projects must configure the project the key project names, the daemon's own")
 			}
 			return fmt.Errorf("projects must configure %s, the daemon's own project", cfg.Project)

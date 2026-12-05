@@ -81,6 +81,7 @@ func registerAs(t *testing.T, known *session.KnownSessions, principal string, se
 // the empty list, never null. A session whose principal no registration recorded is named by
 // none, its records notwithstanding, since nothing says its successors are its principal's.
 func TestTheSuccessorsRouteNamesTheSessionsThatReplacedASession(t *testing.T) {
+	t.Parallel()
 	client := setupPublishTestClient(t)
 	known := openKnownSessionsOn(t, client.Conn, time.Now)
 	const replaced, unrecorded = "ses_successors_route_replaced", "ses_successors_route_unrecorded"
@@ -92,7 +93,7 @@ func TestTheSuccessorsRouteNamesTheSessionsThatReplacedASession(t *testing.T) {
 		bus.HandoverSubject("plain-role", unrecorded, "ses_successors_route_a"),
 	)
 	mux := http.NewServeMux()
-	registerV1Routes(mux, &listenerDeps{client: client, known: known}, "test-machine", logging.New("test"))
+	registerV1Routes(mux, &listenerDeps{client: client, known: known, delivery: allPublicDelivery()}, "test-machine", logging.New("test"))
 
 	answer, recorder := readSuccessors(t, mux, replaced)
 	requireStatus(t, recorder, http.StatusOK, "the successors of "+replaced)
@@ -120,6 +121,7 @@ func TestTheSuccessorsRouteNamesTheSessionsThatReplacedASession(t *testing.T) {
 // session of another principal (stranger, beyond), or names another principal than theirs or
 // one beside no successor (beyond, whom nobody replaced).
 func TestTheSuccessorsRouteFollowsAChainOfOnePrincipal(t *testing.T) {
+	t.Parallel()
 	client := setupPublishTestClient(t)
 	known := openKnownSessionsOn(t, client.Conn, time.Now)
 	const (
@@ -137,7 +139,7 @@ func TestTheSuccessorsRouteFollowsAChainOfOnePrincipal(t *testing.T) {
 		bus.HandoverSubject("plain-role", stranger, beyond),
 	)
 	mux := http.NewServeMux()
-	registerV1Routes(mux, &listenerDeps{client: client, known: known, dispatchPrincipal: testDispatchPrincipal}, "test-machine", logging.New("test"))
+	registerV1Routes(mux, &listenerDeps{client: client, known: known, dispatchPrincipal: testDispatchPrincipal, delivery: allPublicDelivery()}, "test-machine", logging.New("test"))
 
 	for session, want := range map[string][]string{
 		first: {grandheir, heir, spare},
@@ -160,6 +162,7 @@ func TestTheSuccessorsRouteFollowsAChainOfOnePrincipal(t *testing.T) {
 // case fails where the route stops after a fixed number of hops and answers the sessions it
 // reached as the whole list; the control is the session one before the end, which has one.
 func TestTheSuccessorsRouteFollowsAChainOfAnyLength(t *testing.T) {
+	t.Parallel()
 	client := setupPublishTestClient(t)
 	known := openKnownSessionsOn(t, client.Conn, time.Now)
 	chain := make([]string, 11)
@@ -173,7 +176,7 @@ func TestTheSuccessorsRouteFollowsAChainOfAnyLength(t *testing.T) {
 	}
 	writeHandoverRecords(t, client, subjects...)
 	mux := http.NewServeMux()
-	registerV1Routes(mux, &listenerDeps{client: client, known: known}, "test-machine", logging.New("test"))
+	registerV1Routes(mux, &listenerDeps{client: client, known: known, delivery: allPublicDelivery()}, "test-machine", logging.New("test"))
 
 	for _, c := range []struct {
 		name, session string
@@ -200,15 +203,16 @@ func TestTheSuccessorsRouteFollowsAChainOfAnyLength(t *testing.T) {
 // names no Dispatch principal. Each case fails where the route names the principal to any caller;
 // the control is Dispatch's read, which names it.
 func TestTheSuccessorsRouteNamesThePrincipalToDispatchAlone(t *testing.T) {
+	t.Parallel()
 	client := setupPublishTestClient(t)
 	known := openKnownSessionsOn(t, client.Conn, time.Now)
 	const replaced, heir = "ses_successors_principal_replaced", "ses_successors_principal_heir"
 	registerAs(t, known, "person:ada@example.com", replaced, heir)
 	writeHandoverRecords(t, client, bus.HandoverSubject("plain-role", replaced, heir))
 	named := http.NewServeMux()
-	registerV1Routes(named, &listenerDeps{client: client, known: known, dispatchPrincipal: testDispatchPrincipal}, "test-machine", logging.New("test"))
+	registerV1Routes(named, &listenerDeps{client: client, known: known, dispatchPrincipal: testDispatchPrincipal, delivery: allPublicDelivery()}, "test-machine", logging.New("test"))
 	unnamed := http.NewServeMux()
-	registerV1Routes(unnamed, &listenerDeps{client: client, known: known}, "test-machine", logging.New("test"))
+	registerV1Routes(unnamed, &listenerDeps{client: client, known: known, delivery: allPublicDelivery()}, "test-machine", logging.New("test"))
 
 	for _, row := range []struct {
 		name      string
@@ -240,15 +244,16 @@ func TestTheSuccessorsRouteNamesThePrincipalToDispatchAlone(t *testing.T) {
 // the route answers that read 503; the control is the same read through the store whose bucket is
 // open, which names the successor.
 func TestTheSuccessorsRouteNamesNoneWhileTheKnownSessionBucketIsNotOpen(t *testing.T) {
+	t.Parallel()
 	client := setupPublishTestClient(t)
 	known := openKnownSessionsOn(t, client.Conn, time.Now)
 	const replaced, heir = "ses_successors_shut_replaced", "ses_successors_shut_heir"
 	registerAs(t, known, "example-fleet", replaced, heir)
 	writeHandoverRecords(t, client, bus.HandoverSubject("plain-role", replaced, heir))
 	shut := http.NewServeMux()
-	registerV1Routes(shut, &listenerDeps{client: client, known: &session.KnownSessions{}, dispatchPrincipal: testDispatchPrincipal}, "test-machine", logging.New("test"))
+	registerV1Routes(shut, &listenerDeps{client: client, known: &session.KnownSessions{}, dispatchPrincipal: testDispatchPrincipal, delivery: allPublicDelivery()}, "test-machine", logging.New("test"))
 	open := http.NewServeMux()
-	registerV1Routes(open, &listenerDeps{client: client, known: known, dispatchPrincipal: testDispatchPrincipal}, "test-machine", logging.New("test"))
+	registerV1Routes(open, &listenerDeps{client: client, known: known, dispatchPrincipal: testDispatchPrincipal, delivery: allPublicDelivery()}, "test-machine", logging.New("test"))
 
 	t.Run("case: the store whose bucket is not open names no successor", func(t *testing.T) {
 		answer, recorder := readSuccessors(t, shut, replaced)
@@ -271,6 +276,7 @@ func TestTheSuccessorsRouteNamesNoneWhileTheKnownSessionBucketIsNotOpen(t *testi
 // stream read alone (the relay drops what follows the STREAM.INFO request), and the control is
 // the same read before that, which the same connection answers.
 func TestTheSuccessorsRouteAnswersAnUnansweredReadWith503(t *testing.T) {
+	t.Parallel()
 	relay := startListenerRelay(t, testnats.URL(t))
 	client, err := bus.ConnectOwningStream([]string{relay.relayed}, bus.WithReplicas(1))
 	if err != nil {
@@ -282,7 +288,7 @@ func TestTheSuccessorsRouteAnswersAnUnansweredReadWith503(t *testing.T) {
 	registerAs(t, known, "", replaced, "ses_successors_silent_b")
 	writeHandoverRecords(t, client, bus.HandoverSubject("plain-role", replaced, "ses_successors_silent_b"))
 	mux := http.NewServeMux()
-	registerV1Routes(mux, &listenerDeps{client: client, known: known}, "test-machine", logging.New("test"))
+	registerV1Routes(mux, &listenerDeps{client: client, known: known, delivery: allPublicDelivery()}, "test-machine", logging.New("test"))
 
 	answer, recorder := readSuccessors(t, mux, replaced)
 	requireStatus(t, recorder, http.StatusOK, "control: the successors of "+replaced+" while the bus answers")
@@ -306,6 +312,7 @@ func TestTheSuccessorsRouteAnswersAnUnansweredReadWith503(t *testing.T) {
 // PRIV reader is told of the PRIV session that replaced a session and not of the INFRA one. The
 // control is the same read through the routes with no edge hold, which names both.
 func TestAnEdgeNamesOnlyTheSuccessorsOfTheTokensProjects(t *testing.T) {
+	t.Parallel()
 	rig := newEdgeRig(t)
 	const reader, priv, infra, replaced = "ses_edge_successors_reader", "ses_edge_successors_priv", "ses_edge_successors_infra", "ses_edge_successors_replaced"
 	token := rig.personToken(reader, "PRIV")

@@ -26,6 +26,7 @@ import (
 // carries the queued copy whole, and nothing is woken. So the person's message is answered by the
 // daemon about one wait after it was queued, rather than waiting for a run that never comes.
 func TestDispatchsQueuedCopyForAStoppedLegionAgentIsHandedToItsDaemonAtTheGiveUp(t *testing.T) {
+	t.Parallel()
 	harness := newListenerDeliveryHarness(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
@@ -70,10 +71,7 @@ func TestDispatchsQueuedCopyForAStoppedLegionAgentIsHandedToItsDaemonAtTheGiveUp
 
 	cfg := harness.config
 	cfg.unplaceableRetryWindow = aloneWindow
-	cfg.handoff = &legionHandoff{
-		client: cfg.client, registry: cfg.registry, sessions: cfg.sessions,
-		agents: newLegionAgentRegistry(agents), logger: logging.NewWithWriter("test", harness.logs),
-	}
+	cfg.handoff = newLegionHandoff(cfg.client, cfg.registry, cfg.sessions, newLegionAgentRegistry(agents), logging.NewWithWriter("test", harness.logs), cfg.privateProjects)
 	wakes := subscribeWakes(t, harness.client.Conn)
 	run := startEnvelopeDeliveryThrough(t, harness, jetStreamDeliveryHandler(cfg), target, item, 0)
 

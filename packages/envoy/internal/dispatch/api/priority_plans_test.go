@@ -66,7 +66,10 @@ func TestPrioritiesReadKeepsItsPlans(t *testing.T) {
 	// shared buffers and their caching are the whole Postgres server's, which the package's
 	// parallel tests use at the same time; it runs alone, as it did on main.
 	corpus := seedSpeedCorpus(t)
-	database := corpus.server.deps.Store
+	// The explaining connections are opened from the system store's configuration, and the reads
+	// run on them as the owner, as on main; their EXPLAIN under the request role is work step 6's
+	// (plan D6).
+	database := corpus.server.deps.System
 
 	baselinePlans := &explainedStatements{}
 	baselineStore, baselineBackend := explainingConnection(t, database, baselinePlans,
@@ -77,6 +80,12 @@ func TestPrioritiesReadKeepsItsPlans(t *testing.T) {
 	baselineDeps, heldDeps := corpus.server.deps, corpus.server.deps
 	baselineDeps.Store, heldDeps.Store = baselineStore, heldStore
 	baselineServer, heldServer := directServer(baselineDeps), directServer(heldDeps)
+	// Each server reads the fill of priority_members once and keeps the answer
+	// (priorityMembersFilled), so each reads it here, before the read that sets the baseline: every
+	// run held then sends the read's own statements over the stored membership, the corpus's fill
+	// having run (seedSpeedCorpus).
+	requirePriorityMembersRead(t, baselineServer, true, "the speed corpus, the baseline's connection")
+	requirePriorityMembersRead(t, heldServer, true, "the speed corpus, the held connection")
 
 	reads := []struct {
 		name    string

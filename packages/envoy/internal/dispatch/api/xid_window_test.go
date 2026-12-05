@@ -29,9 +29,10 @@ import (
 // to running none inside the window (refuseAdvisoryReadsInXidWindow): those reads are queries,
 // back to back, which D6 alone would pass. Each request runs under a marked context
 // (storetest.MarkXid), so only the transactions the request itself ran are judged; the server's
-// background work shares the pool but not the verdict. The server settles documents after an
-// hour, so no settlement races the measured request, except where a route needs settlement to
-// have run first (the block ask). The fixture itself is xid_fixture_test.go's.
+// background work shares the pool but not the verdict. The server settles documents only after
+// xidFixtureSettlesNothing, past any test's deadline, so no settlement races the measured request,
+// except where a route needs settlement to have run first (the block ask). The fixture itself is
+// xid_fixture_test.go's.
 //
 // This file, the route window table's (route_xid_window_test.go and the files of its rows),
 // issue_ask_repair_xid_window_test.go and delivery's xid_window_test.go build without the race
@@ -41,20 +42,22 @@ import (
 // window rows, the API's issue-list bound and the auth service's storm, alone" runs them, judging
 // shape and gaps both.
 //
-// Seeding the fixture is most of what a window test costs: twenty anchored writes on a 40 KB
+// Seeding the fixture is most of what a window test would cost: twenty anchored writes on a 40 KB
 // spec, each of which renders the spec, about fifteen seconds of a race-built run on a two-core
-// pod against well under one for the measured request. So the measurements run as steps on as
-// few fixtures as their requests allow (runXidSteps), each step a subtest that seeds what its
-// own request needs, waits for the database to fall quiet and measures that request alone. A
-// step anchors its writes on a spare cell of its own (takeSpare) and acts on a seed item no
-// other step touches, so it meets the fixture as a fixture of its own would show it, plus the
-// rows the steps before it added beside its own; and the steps of a run are ordered so that no
-// step meets a state that would send its request down another path: the anchored writes before
-// the spec is versioned, the versions before an approval request is open (every version moves an
-// open request, a path of its own on the route window table), and the claim last. A measurement
-// whose request needs what no run can leave it - a spec its approver approved, a request over two
-// documents, a document store that fails a load, an ask a step before it closed - keeps a fixture
-// of its own.
+// pod against well under one for the measured request. So each fixture is seeded once per test
+// binary, into a filled template every fixture of its seeding clones (newXidFixture,
+// storetest.OpenFilled), and the measurements run as steps on as few fixtures as their requests
+// allow (runXidSteps), each step a subtest that seeds what its own request needs, waits for the
+// work that seeding left running to end and measures that request alone. A step anchors its
+// writes on a spare cell of its own (takeSpare) and acts on a seed item no other step touches, so
+// it meets the fixture as a fixture of its own would show it,
+// plus the rows the steps before it added beside its own; and the steps of a run are ordered so
+// that no step meets a state that would send its request down another path: the anchored writes
+// before the spec is versioned, the versions before an approval request is open (every version
+// moves an open request, a path of its own on the route window table), and the claim last. A
+// measurement whose request needs what no run can leave it - a spec its approver approved, a
+// request over two documents, a document store that fails a load, an ask a step before it closed
+// - keeps a fixture of its own.
 
 // xidStep is one measurement of a run of steps on one fixture (runXidSteps): the subtest's name,
 // and the step itself, which seeds what its request needs on the fixture the steps before it
@@ -65,12 +68,13 @@ type xidStep struct {
 }
 
 // runXidSteps runs steps in order on f, each as a subtest. Before each step it waits for the
-// database to fall quiet (awaitQuietDatabase) - and where settled, for every document to settle
-// as well - so the work the steps before it left running, a mention's send or a version's
-// settlement, has finished and the step measures its request alone. A failed step does not stop
-// the run: a window's verdict is read after its request answered, so the fixture holds what that
-// request wrote and each later step still answers for its own window alone; a step whose request
-// was refused fails as a rig problem, which names it.
+// fixture server's background work to end and no other backend to hold an xid
+// (awaitQuietDatabase) - and where settled, for every document to settle as well - so the work
+// the steps before it left running, a mention's send or a version's settlement, has finished and
+// the step measures its request alone. A failed step does not stop the run: a window's verdict is
+// read after its request answered, so the fixture holds what that request wrote and each later
+// step still answers for its own window alone; a step whose request was refused fails as a rig
+// problem, which names it.
 func runXidSteps(t *testing.T, f *xidFixture, settled bool, steps []xidStep) {
 	t.Helper()
 	for _, step := range steps {
@@ -177,8 +181,10 @@ func (f *xidFixture) uploadVerification(t *testing.T) {
 
 // TestXidWindowsOnTheLargeSpec measures, as steps on one fixture, every route whose request needs
 // nothing a step before it could have changed: the anchored writes and the writes beside the spec
-// first, then the versions of the spec, then the approval request and its hand-back, and the
-// claim last.
+// first, then the versions of the spec, then the approval request and its hand-back, then the
+// claim, and last the create with a spec again, made while the deployment holds a private project
+// (xidWindowIssueCreateWithSpecAs), which takes every request after it off the policies' fast
+// path.
 func TestXidWindowsOnTheLargeSpec(t *testing.T) {
 	// Not parallel: the xid rig measures only in a test that runs alone in the process
 	// (XidTracer.Measure fails in a parallel test).
@@ -210,6 +216,8 @@ func TestXidWindowsOnTheLargeSpec(t *testing.T) {
 		{"approval request opened", xidWindowApprovalRequestOpened},
 		{"approval request handed back", xidWindowApprovalRequestHandedBack},
 		{"claim", xidWindowClaim},
+		{"issue create with spec, one private project, an open viewer", xidWindowIssueCreateWithSpecAs(xidPrivateOpenViewer, false)},
+		{"issue create with spec, one private project, a limited member", xidWindowIssueCreateWithSpecAs(xidPrivateLimitedViewer, true)},
 	})
 }
 
@@ -246,7 +254,7 @@ func xidWindowAskCreateAnchored(t *testing.T, f *xidFixture) {
 // the id of the ask settlement opened from it. A block ask's row is opened by settlement, so this
 // fixture settles twenty milliseconds after each write, as the default server does, and waits for
 // every settlement to finish before it answers, so the measured request runs alone. A block ask is
-// the one whose transitions write its block back into the document (SetBlockAttributes,
+// the one whose transitions write its block back into the document (KeepAskBlockInStep,
 // SetAskBlockText); an anchored ask's touch only its row.
 func newBlockAskFixture(t *testing.T) (*xidFixture, string) {
 	t.Helper()
@@ -407,7 +415,7 @@ func xidWindowUploadReplace(t *testing.T, f *xidFixture) {
 }
 
 // An upload of the text a person approved carries his approval to the version it writes
-// (docs.CarryRestoredApproval). Everything that carry is decided on - the document's newest
+// (docs.CarryUploadedApproval). Everything that carry is decided on - the document's newest
 // review, the approved version's text, its decision blocks' rows and the open approval request -
 // is read in the route's read phase, and what it writes - the request's answer, when one is open,
 // and the review - is queued with the route's own writes, so the window is that one batch and the
@@ -577,16 +585,82 @@ func xidWindowPlanReview(t *testing.T, f *xidFixture) {
 	})
 }
 
+// xidIssueCreateWithSpecWindow is the window of a create with a spec, by a session as
+// xidWindowIssueCreateWithSpec makes it and by a person while a project is private
+// (xidWindowIssueCreateWithSpecAs).
+var xidIssueCreateWithSpecWindow = storetest.XidWindowOf(10,
+	"the create's inline steering writes - the project's next number, the rank lock, the rank read, the issue row, its blocked_by links and its artifact row - "+
+		"the two reads that load the issue it answers with, the queued batch and its COMMIT")
+
 func xidWindowIssueCreateWithSpec(t *testing.T, f *xidFixture) {
 	spec, _ := xidSpec(2)
-	f.measureAdvised(t, http.StatusCreated, storetest.XidWindowOf(10,
-		"the create's inline steering writes - the project's next number, the rank lock, the rank read, the issue row, its blocked_by links and its artifact row - "+
-			"the two reads that load the issue it answers with, the queued batch and its COMMIT"), func(h http.Handler) *httptest.ResponseRecorder {
+	f.measureAdvised(t, http.StatusCreated, xidIssueCreateWithSpecWindow, func(h http.Handler) *httptest.ResponseRecorder {
 		return sessionRequest(t, h, http.MethodPost, "/api/v1/issues", map[string]any{
 			"project": xidProject, "title": "Second large spec for the reviewers", "spec": spec, "force": true,
 			"actor": sessionActor(),
 		})
 	})
+}
+
+// xidPrivateProject is the private project the window rows measured while a project is private
+// seed (seedPrivateReach). While the deployment holds it, no statement of the request role takes
+// the policies' fast path, and each rule AsOwner runs switches to the owner and back (plan D5).
+const xidPrivateProject = "PRIV"
+
+// The two viewers a write is measured as while xidPrivateProject is private: an open full member
+// its access list names, and a limited member its access list and the write's own project's name
+// (a limited member sees no project its list does not name).
+const (
+	xidPrivateOpenViewer    = rlsMember
+	xidPrivateLimitedViewer = rlsListed
+)
+
+// seedPrivateReach makes the deployment of handler hold xidPrivateProject, private and owned by
+// rlsOwner, the first time it is asked, and names login on its access list. A limited login is
+// recorded as a limited member and named on project's list too, so it sees project, the one its
+// write names, as well.
+func seedPrivateReach(t *testing.T, handler http.Handler, database *store.Store, deps Deps, project, login string, limited bool) {
+	t.Helper()
+	ctx := context.Background()
+	var held bool
+	if err := database.Pool.QueryRow(ctx, `select exists (select 1 from projects where key = $1)`, xidPrivateProject).Scan(&held); err != nil {
+		t.Fatalf("read whether %s exists: %v", xidPrivateProject, err)
+	}
+	if !held {
+		if created := dispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{
+			"key": xidPrivateProject, "name": "The private project",
+		}, rlsOwner); created.Code != http.StatusCreated {
+			t.Fatalf("create %s: status=%d body=%s", xidPrivateProject, created.Code, created.Body.String())
+		}
+		makeRLSPrivate(t, database, deps.Events, xidPrivateProject)
+	}
+	if limited {
+		if _, err := database.Pool.Exec(ctx, `
+			insert into people (email, member_kind) values ($1, 'restricted')
+			on conflict (email) do update set member_kind = excluded.member_kind`, login); err != nil {
+			t.Fatalf("record %s as a limited member: %v", login, err)
+		}
+		listOnProject(t, database, project, "person", login)
+	}
+	listOnProject(t, database, xidPrivateProject, "person", login)
+}
+
+// xidWindowIssueCreateWithSpecAs is xidWindowIssueCreateWithSpec's create made by login at a
+// browser once the deployment holds a private project login reaches (seedPrivateReach): an open
+// full member, or a limited member whose list names that project and the fixture's. The private
+// project takes the create's statements off the policies' fast path and runs its rules read as
+// the owner through AsOwner's switch, and its window is the all-public create's.
+func xidWindowIssueCreateWithSpecAs(login string, limited bool) func(t *testing.T, f *xidFixture) {
+	return func(t *testing.T, f *xidFixture) {
+		seedPrivateReach(t, f.handler, f.database, f.deps, xidProject, login, limited)
+		awaitQuietDatabase(t, f.database, false)
+		spec, _ := xidSpec(2)
+		f.measureAdvised(t, http.StatusCreated, xidIssueCreateWithSpecWindow, func(h http.Handler) *httptest.ResponseRecorder {
+			return dispatchRequest(t, h, http.MethodPost, "/api/v1/issues", map[string]any{
+				"project": xidProject, "title": "Second large spec for the reviewers, filed by " + login, "spec": spec, "force": true,
+			}, login)
+		})
+	}
 }
 
 // A create naming a GitHub issue Dispatch already tracks answers that issue

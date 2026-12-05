@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"mime"
 	"net"
 	"net/http"
@@ -17,11 +18,14 @@ import (
 	"unicode"
 
 	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/config"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/fold"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/oidc"
+	"github.com/sjawhar/envoy/internal/ratelimit"
 	"github.com/sjawhar/envoy/internal/redact"
 	"github.com/sjawhar/envoy/listenerwire"
 )
@@ -81,6 +85,13 @@ type listenerAPIAuth struct {
 	// listener serves, empty on every other listener. Non-empty, /v1 admits a broker token alone,
 	// and only one EdgeAdmits admits (project_scope.go).
 	edgeProjects []string
+	// privateProjects is the listener's view of envoy_private_projects (private_projects.go): when
+	// the view answers a verified broker token's person limited (limitation), apiAuth marks the
+	// request held to the projects the person is held to (withLimitedHold), and while it cannot
+	// tell the limitation of the person a token names (limitUnknown) it answers the request 503
+	// private_projects_unconfirmed (writeUnconfirmed) before any route runs. v1API, which main
+	// builds /v1 with, refuses an auth without one.
+	privateProjects *privateProjects
 	// allowedHosts is ENVOY_ALLOWED_HOSTS, the names an open /v1 serves beside loopback.
 	allowedHosts []string
 	// logger takes every refusal and every warned admission; apiAuth refuses an auth without one.
@@ -90,8 +101,23 @@ type listenerAPIAuth struct {
 	// route names the route a request reaches, the counter's path label (startingGate.route);
 	// nil names the pattern the request was routed by (http.Request.Pattern).
 	route func(*http.Request) string
-	// now is the clock the once-a-minute warnings read; nil is time.Now.
-	now func() time.Time
+	// clock is what identityBudget is armed on (identityCheck) and what the once-a-minute
+	// admission warnings read (newAdmissionWarnings): nil in production and in every test that
+	// does not drive time, read as clock.Real then (clk). A test that asserts the budget or the
+	// warning window hands a clocktest.Fake here, reads the budget armed on it as the request
+	// arrives or moves the fake across the minute, rather than waiting on the machine's own
+	// clock.
+	clock clock.Clock
+}
+
+// clk is the clock identityBudget is armed on and the once-a-minute admission warnings read: the
+// one a test gave the auth, and clock.Real for an auth built without one, which every production
+// build is.
+func (a listenerAPIAuth) clk() clock.Clock {
+	if a.clock == nil {
+		return clock.Real()
+	}
+	return a.clock
 }
 
 // requiresBearer reports whether /v1 takes a bearer, which is what closes it to a caller that
@@ -115,19 +141,16 @@ type googleIdentities struct {
 	accounts []string
 }
 
-// admits judges raw as a Google identity token of a listed account, and answers that account, in
-// lower case, the principal the request is admitted as (withVerifiedPrincipal), with a nil error.
-// It logs the one line that says why when it is not: the class, the account when the token names
+// admitsGoogle judges raw as a Google identity token of an account google lists, with
+// identityBudget armed on the auth's clock (clk, identityCheck), and answers that account, in lower
+// case, the principal the request is admitted as (withVerifiedPrincipal), with a nil error. It
+// logs the one line that says why when it is not: the class, the account when the token names
 // one, and the path, never the token. The classes are oidc.Reason's for a token that does not
 // verify, no_email for one minted without format=full (it names no account), email_not_verified,
 // and not_listed. Its error is the verifier's own, which matches oidc.ErrIssuerUnavailable when no
 // verdict was reached (refuseIdentityToken).
-func (g *googleIdentities) admits(r *http.Request, raw string, logger *logging.Logger) (string, error) {
-	var claims oidc.Claims
-	check, err := identityCheck(r, g.verifier)
-	if err == nil {
-		claims, err = g.verifier.VerifyGoogleIdentity(check, raw)
-	}
+func (a listenerAPIAuth) admitsGoogle(r *http.Request, raw string) (string, error) {
+	claims, err := identityCheck(r, a.clk(), a.google.verifier, a.google.verifier.VerifyGoogleIdentity, raw)
 	account := fold.ASCII(claims.Email)
 	var reason string
 	switch {
@@ -137,7 +160,7 @@ func (g *googleIdentities) admits(r *http.Request, raw string, logger *logging.L
 		reason = "no_email"
 	case !claims.EmailVerified:
 		reason = "email_not_verified"
-	case !slices.Contains(g.accounts, account):
+	case !slices.Contains(a.google.accounts, account):
 		reason = "not_listed"
 	default:
 		return account, nil
@@ -146,7 +169,7 @@ func (g *googleIdentities) admits(r *http.Request, raw string, logger *logging.L
 	if account != "" {
 		attrs = append(attrs, slog.String("account", account))
 	}
-	logger.Warn("listener: Google identity token rejected", attrs...)
+	a.logger.Warn("listener: Google identity token rejected", attrs...)
 	return "", identityRefusal(err, reason)
 }
 
@@ -158,11 +181,7 @@ func (g *googleIdentities) admits(r *http.Request, raw string, logger *logging.L
 // is the verifier's own, which matches oidc.ErrIssuerUnavailable when no verdict was reached
 // (refuseIdentityToken).
 func (a listenerAPIAuth) admitsServiceAccount(r *http.Request, raw string) (string, error) {
-	var claims oidc.Claims
-	check, err := identityCheck(r, a.verifier)
-	if err == nil {
-		claims, err = a.verifier.Verify(check, raw)
-	}
+	claims, err := identityCheck(r, a.clk(), a.verifier, a.verifier.Verify, raw)
 	if err != nil {
 		a.logger.Warn("listener: service-account token rejected",
 			slog.String("reason", oidc.Reason(err)),
@@ -181,33 +200,56 @@ func (a listenerAPIAuth) admitsServiceAccount(r *http.Request, raw string) (stri
 
 // identityBudget bounds the whole of an identity token's check against its issuer, from the moment
 // the check begins, as the request arrives: the wait for the issuer's discovery document and then
-// the wait for its key set,
-// together. Each read can take longer on its own (an issuer that accepts the connection and never
-// answers holds a discovery attempt for 10 s and a key-set read for oidc.DefaultKeysFetchTimeout,
-// 10 s too), and one after the other they can pass the 10 s newHTTPServer gives a route to write
-// its answer, which would cut the request off with no answer at all rather than the 503
-// refuseIdentityToken gives. It is below the 5 s Dispatch's client gives a call to the listener,
-// so Dispatch reads the 503 rather than its own timeout. A read the budget cuts short carries on
-// in the background and is kept for the next request.
+// the wait for its key set, together. Each read can take longer on its own (an issuer that accepts
+// the connection and never answers holds a discovery attempt for 10 s and a key-set read for
+// oidc.DefaultKeysFetchTimeout, 10 s too), and one after the other they can pass the 10 s
+// newHTTPServer gives a route to write its answer, which would cut the request off with no answer
+// at all rather than the 503 refuseIdentityToken gives. It is below the 5 s Dispatch's client
+// gives a call to the listener, so Dispatch reads the 503 rather than its own timeout. A read the
+// budget cuts short carries on in the background and is kept for the next request. It is armed on
+// the auth's clock (listenerAPIAuth.clk), the machine's own in production.
 const identityBudget = 4 * time.Second
 
-// identityCheck waits, until identityBudget after it begins at the latest, for verifier
-// to have read its issuer's discovery document, reading it if no attempt is under way, and answers
-// the context to verify the token on: the request's own, with the rest of that budget as its keys
-// deadline (oidc.WithKeysDeadline). Its error matches oidc.ErrIssuerUnavailable. The budget never
-// ends that context itself: a verification whose context ends is oidc.ErrCancelled, which is a
-// 401, while a key read cut short by the keys deadline is oidc.ErrIssuerUnavailable, the 503.
-func identityCheck(r *http.Request, verifier *oidc.LazyVerifier) (context.Context, error) {
-	deadline := time.Now().Add(identityBudget)
+// discoveryRetrySpacingBuild and discoveryRetryFirstBuild are a test build's discovery timings
+// for each identity token verifier the listener builds, as time.ParseDuration reads them, which a
+// test that runs the listener's binary sets with -ldflags (-X main.discoveryRetrySpacingBuild=10ms
+// -X main.discoveryRetryFirstBuild=20ms; every test build takes them, promptListenerBuildFlags), as
+// relaySocketCheckBuild is set. They are empty in every other build, whose verifiers keep oidc's
+// own: 5 s between two failed attempts (oidc.WithDiscoveryRetrySpacing), and a first wait of 1 s
+// in the background loop after a failed one (oidc.WithDiscoveryRetryFirst). With them, a test
+// whose issuer cannot be read and then answers again sees the listener's background loop fail
+// round after round, and a token admitted, within milliseconds rather than seconds.
+var (
+	discoveryRetrySpacingBuild string
+	discoveryRetryFirstBuild   string
+)
+
+// listenerDiscoveryOptions is what every identity token verifier the listener builds takes
+// (oidc.NewLazyVerifier): the timings of a test build that set them, and oidc's own where a build
+// left either unset (a zero duration, which each option ignores). A build that set either to no
+// positive duration stops at package init.
+var listenerDiscoveryOptions = []oidc.LazyOption{
+	oidc.WithDiscoveryRetrySpacing(listenerBuildDuration("discoveryRetrySpacingBuild", discoveryRetrySpacingBuild, 0)),
+	oidc.WithDiscoveryRetryFirst(listenerBuildDuration("discoveryRetryFirstBuild", discoveryRetryFirstBuild, 0)),
+}
+
+// identityCheck arms identityBudget on clk as the check begins, waits until the budget ends at the
+// latest for verifier to have read its issuer's discovery document, reading it if no attempt is
+// under way, and then verifies raw with verify on the request's own context, carrying the rest of
+// that budget as its keys deadline (oidc.WithKeysDeadline). It disarms the budget once verify has
+// returned, before its caller answers. An error of the discovery wait matches
+// oidc.ErrIssuerUnavailable. The budget never ends the context verify runs on: a verification
+// whose context ends is oidc.ErrCancelled, which is a 401, while a key read cut short by the keys
+// deadline is oidc.ErrIssuerUnavailable, the 503.
+func identityCheck(r *http.Request, clk clock.Clock, verifier *oidc.LazyVerifier, verify func(context.Context, string) (oidc.Claims, error), raw string) (oidc.Claims, error) {
+	budget, release := clk.WithTimeout(r.Context(), identityBudget)
+	defer release()
 	if !verifier.Discovered() {
-		wait, cancel := context.WithDeadline(r.Context(), deadline)
-		err := verifier.Discover(wait)
-		cancel()
-		if err != nil {
-			return nil, err
+		if err := verifier.Discover(budget); err != nil {
+			return oidc.Claims{}, err
 		}
 	}
-	return oidc.WithKeysDeadline(r.Context(), deadline), nil
+	return verify(oidc.WithKeysDeadline(r.Context(), budget), raw)
 }
 
 // identityRefusal is the error an identity token that was judged and not admitted reads as: the
@@ -222,12 +264,12 @@ func identityRefusal(err error, reason string) error {
 // refuseIdentityToken answers an identity token this listener did not admit. A token the verifier
 // reached no verdict on, because the issuer's discovery or key set could not be read
 // (oidc.ErrIssuerUnavailable), is the 503 with Retry-After: 1 a broker token the broker could not
-// check gets (refuseBrokerToken): the listener could not run the check, which is its own failure
-// rather than the token's. A 401 would tell Dispatch's client its account token was refused, and
-// that client makes a refused call again on the shared token with no role mark (cmd/dispatch's
-// listener client), so an issuer outage would send Dispatch's role-route messages unmarked, where
-// no takeover copies them for the role's next holder. Every other outcome is the 401 every other
-// refused credential gets here.
+// be asked about gets (refuseBrokerToken): the listener could not run the check, which is its own
+// failure rather than the token's. A 401 would tell Dispatch's client its account token was
+// refused, and that client makes a refused call again on the shared token with no role mark
+// (cmd/dispatch's listener client), so an issuer outage would send Dispatch's role-route messages
+// unmarked, where no takeover copies them for the role's next holder. Every other outcome is the
+// 401 every other refused credential gets here.
 func refuseIdentityToken(w http.ResponseWriter, err error) {
 	if errors.Is(err, oidc.ErrIssuerUnavailable) {
 		w.Header().Set("Retry-After", "1")
@@ -273,9 +315,6 @@ type admissionWarnings struct {
 }
 
 func newAdmissionWarnings(now func() time.Time) *admissionWarnings {
-	if now == nil {
-		now = time.Now
-	}
 	return &admissionWarnings{now: now, last: map[string]time.Time{}, held: map[string]int{}}
 }
 
@@ -381,13 +420,23 @@ func apiAuth(auth listenerAPIAuth, next http.Handler) http.Handler {
 		panic("listener API auth built with Google identities but no verifier for them")
 	}
 	open := !auth.requiresBearer()
-	warnings := newAdmissionWarnings(auth.now)
+	warnings := newAdmissionWarnings(auth.clk().Now)
 	admit := func(w http.ResponseWriter, r *http.Request, credential string) {
 		path := r.Pattern
 		if auth.route != nil {
 			path = auth.route(r)
 		}
 		auth.requests.Inc([2]string{"credential", credential}, [2]string{"path", path})
+		if record := requestRecordOf(r); record != nil {
+			record.credential = credential
+			switch credential {
+			case credentialBroker:
+				caller, _ := brokerCaller(r)
+				record.principal = caller.Session
+			case credentialOIDC, credentialGoogle:
+				record.principal = verifiedPrincipal(r)
+			}
+		}
 		warnings.admitted(auth.logger, credential, path, r)
 		next.ServeHTTP(w, r)
 	}
@@ -450,6 +499,14 @@ func apiAuth(auth listenerAPIAuth, next http.Handler) http.Handler {
 					return
 				}
 				ctx = withEdgeHold(ctx, auth.logger)
+			} else {
+				switch limit := auth.privateProjects.limitation(caller.Person, caller.Projects); {
+				case limit.state == limitLimited:
+					ctx = withLimitedHold(ctx, limit.projects, auth.privateProjects, auth.logger)
+				case limit.state == limitUnknown && caller.Person != "":
+					writeUnconfirmed(w, requestRecordOf(r))
+					return
+				}
 			}
 			if spend != nil {
 				w = &proofReleasingWriter{ResponseWriter: w, r: r, spend: spend, logger: auth.logger}
@@ -484,7 +541,7 @@ func apiAuth(auth listenerAPIAuth, next http.Handler) http.Handler {
 		if raw, ok := strings.CutPrefix(authorization, bearerPrefix); ok && oidc.LooksLikeJWT(raw) {
 			switch {
 			case auth.google != nil && (auth.verifier == nil || auth.google.verifier.Issues(raw)):
-				account, err := auth.google.admits(r, raw, auth.logger)
+				account, err := auth.admitsGoogle(r, raw)
 				if err == nil {
 					admit(w, r.WithContext(withVerifiedPrincipal(r.Context(), account)), credentialGoogle)
 					return
@@ -537,14 +594,17 @@ func (a listenerAPIAuth) readEdgeCaller(w http.ResponseWriter, r *http.Request) 
 //
 // Three of the outcomes are not refusals of the caller and are not answered as one. A broker
 // that gave no answer is a 503, for the reason Dispatch answers one: a caller told its token was
-// refused would discard a token that may be perfectly live, where a 503 asks it to come back. A
-// spent-proof store that did not answer is the same 503: the listener could not run the check,
-// which is its own failure rather than the token's, and a client does not retry a 401, so a NATS
-// fault of a few seconds would otherwise fail every send a live token makes. A source address
-// with no introspection left in its bucket is the 429 that bucket exists to write, carrying the
-// wait it must come back after; nothing of it reached the broker. Every other outcome is the
-// same 401 and the same body every other refused credential gets here, so the answer tells an
-// unauthenticated caller nothing about which credentials this listener takes.
+// refused would discard a token that may be perfectly live, where a 503 asks it to come back. Its
+// Retry-After is the wait the broker's own 503 named (ciphertoken.RetryAfter), as the broker
+// answers when it could not check this listener's own account token because the key set of that
+// token's issuer could not be read, rounded up to whole seconds, and 1 where the broker named
+// none. A spent-proof store that did not answer is the same 503: the listener could not run the
+// check, which is its own failure rather than the token's, and a client does not retry a 401, so
+// a NATS fault of a few seconds would otherwise fail every send a live token makes. A source
+// address with no introspection left in its bucket is the 429 that bucket exists to write,
+// carrying the wait it must come back after; nothing of it reached the broker. Every other
+// outcome is the same 401 and the same body every other refused credential gets here, so the
+// answer tells an unauthenticated caller nothing about which credentials this listener takes.
 //
 // None of the 503s here comes after the proof is spent, so a retry of the same request with the
 // same proof, the one Google's load balancer sends after a 503, is judged afresh: the broker is
@@ -562,7 +622,11 @@ func refuseBrokerToken(w http.ResponseWriter, logger *logging.Logger, r *http.Re
 		w.Header().Set("Retry-After", "1")
 		writeJSONError(w, http.StatusServiceUnavailable, "service starting")
 	case errors.Is(err, ciphertoken.ErrBrokerUnreachable):
-		w.Header().Set("Retry-After", "1")
+		retryAfter := 1
+		if wait, named := ciphertoken.RetryAfter(err); named {
+			retryAfter = ratelimit.RetryAfterSeconds(wait)
+		}
+		w.Header().Set("Retry-After", strconv.Itoa(retryAfter))
 		writeJSONError(w, http.StatusServiceUnavailable, "the secrets broker cannot be reached; try again in a minute")
 	case errors.Is(err, ciphertoken.ErrRateLimited):
 		w.Header().Set("Retry-After", strconv.Itoa(brokers.retryAfter()))
@@ -726,47 +790,96 @@ func resolveListenerGoogleConfig(getenv func(string) string) (audience string, a
 	return audience, accounts, nil
 }
 
-// dispatchPrincipalShape is the refusal of an ENVOY_DISPATCH_PRINCIPAL of neither shape
-// (resolveListenerDispatchPrincipal).
-const dispatchPrincipalShape = "ENVOY_DISPATCH_PRINCIPAL must be one system:serviceaccount:<namespace>:<name> subject or one Google service account address, got %q"
+// principalShape is the refusal of a principal of neither shape (admittedPrincipal), naming the
+// setting that holds it.
+const principalShape = "%s must be one system:serviceaccount:<namespace>:<name> subject or one Google service account address, got %q"
 
 // resolveListenerDispatchPrincipal reads ENVOY_DISPATCH_PRINCIPAL, Dispatch's own principal: the
 // one verified caller whose POST /v1/messages/send may carry a role mark (sendHandler). It is a
-// projected service-account subject, system:serviceaccount:<namespace>:<name>, or a Google
-// service account's address, compared in lower case as Google's email claim is, and it is the
-// principal an identity token of that account proves (withVerifiedPrincipal). Unset names nobody,
-// and then every send carrying a role is refused. A value of neither shape refuses the start
-// naming it, and so does one no credential this listener takes could prove: a subject beside no
-// ENVOY_OIDC_ISSUER pair, or one a set ENVOY_OIDC_ACCOUNTS leaves out, and an address beside no
-// Google pair, or one ENVOY_OIDC_GOOGLE_ACCOUNTS does not list. Each of those would refuse every
-// role send Dispatch makes, so it is refused at the start rather than one send at a time.
+// principal admittedPrincipal takes. Unset names nobody, and then every send carrying a role is
+// refused. A value admittedPrincipal refuses would refuse every role send Dispatch makes, so it is
+// refused at the start rather than one send at a time.
 func resolveListenerDispatchPrincipal(getenv func(string) string, issuer string, accounts, googleAccounts []string) (string, error) {
 	value := strings.TrimSpace(getenv("ENVOY_DISPATCH_PRINCIPAL"))
 	if value == "" {
 		return "", nil
 	}
+	return admittedPrincipal("ENVOY_DISPATCH_PRINCIPAL", value, issuer, accounts, googleAccounts)
+}
+
+// admittedPrincipal is value, which setting holds, as the principal an identity token of that
+// account proves (withVerifiedPrincipal): a projected service-account subject,
+// system:serviceaccount:<namespace>:<name>, as written, or a Google service account's address in
+// lower case, as Google's email claim is compared. A value of neither shape is a refusal naming the
+// setting and the value, and so is one no credential this listener takes could prove: a subject
+// beside no ENVOY_OIDC_ISSUER pair, or one a set ENVOY_OIDC_ACCOUNTS leaves out, and an address
+// beside no Google pair, or one ENVOY_OIDC_GOOGLE_ACCOUNTS does not list.
+func admittedPrincipal(setting, value, issuer string, accounts, googleAccounts []string) (string, error) {
 	if rest, prefixed := strings.CutPrefix(value, serviceAccountSubjectPrefix); prefixed {
 		namespace, name, found := strings.Cut(rest, ":")
 		switch {
 		case !found || namespace == "" || name == "" || strings.Contains(name, ":") || strings.ContainsFunc(value, unicode.IsSpace):
-			return "", fmt.Errorf(dispatchPrincipalShape, value)
+			return "", fmt.Errorf(principalShape, setting, value)
 		case issuer == "":
-			return "", fmt.Errorf("ENVOY_DISPATCH_PRINCIPAL %q is a service-account subject, which only a projected token proves, and needs ENVOY_OIDC_ISSUER and ENVOY_OIDC_AUDIENCE", value)
+			return "", fmt.Errorf("%s %q is a service-account subject, which only a projected token proves, and needs ENVOY_OIDC_ISSUER and ENVOY_OIDC_AUDIENCE", setting, value)
 		case len(accounts) > 0 && !slices.Contains(accounts, value):
-			return "", fmt.Errorf("ENVOY_DISPATCH_PRINCIPAL %q is not one of the subjects ENVOY_OIDC_ACCOUNTS admits, so no token of it could be admitted", value)
+			return "", fmt.Errorf("%s %q is not one of the subjects ENVOY_OIDC_ACCOUNTS admits, so no token of it could be admitted", setting, value)
 		}
 		return value, nil
 	}
 	address := fold.ASCII(value)
 	switch {
 	case !oidc.EmailShape.MatchString(address):
-		return "", fmt.Errorf(dispatchPrincipalShape, value)
+		return "", fmt.Errorf(principalShape, setting, value)
 	case len(googleAccounts) == 0:
-		return "", fmt.Errorf("ENVOY_DISPATCH_PRINCIPAL %q is an address, which only a Google identity token proves, and needs ENVOY_OIDC_GOOGLE_AUDIENCE and ENVOY_OIDC_GOOGLE_ACCOUNTS", value)
+		return "", fmt.Errorf("%s %q is an address, which only a Google identity token proves, and needs ENVOY_OIDC_GOOGLE_AUDIENCE and ENVOY_OIDC_GOOGLE_ACCOUNTS", setting, value)
 	case !slices.Contains(googleAccounts, address):
-		return "", fmt.Errorf("ENVOY_DISPATCH_PRINCIPAL %q is not one of the accounts ENVOY_OIDC_GOOGLE_ACCOUNTS admits, so no token of it could be admitted", value)
+		return "", fmt.Errorf("%s %q is not one of the accounts ENVOY_OIDC_GOOGLE_ACCOUNTS admits, so no token of it could be admitted", setting, value)
 	}
 	return address, nil
+}
+
+// legionDaemonEntryShape is the refusal of an entry of ENVOY_LEGION_DAEMON_PRINCIPALS that is not
+// a principal, "=", and a list of projects (resolveListenerLegionDaemonPrincipals).
+const legionDaemonEntryShape = "ENVOY_LEGION_DAEMON_PRINCIPALS holds entries <principal>=<PROJECT>[,<PROJECT>...] separated by spaces, got %q"
+
+// resolveListenerLegionDaemonPrincipals reads ENVOY_LEGION_DAEMON_PRINCIPALS, each Legion daemon's
+// own principal with the projects that daemon serves (legionDaemonPrincipals): entries
+// <principal>=<PROJECT>[,<PROJECT>...] separated by white space. Each principal is one
+// admittedPrincipal takes, and each project a project key (contracts.ProjectKeyPattern), as
+// Dispatch creates it and a registration records it. Unset or blank names no daemon, and then a
+// daemon's clean stop of a session of a closing or private project is refused as any caller's
+// with no broker token is. An entry of another shape, a principal admittedPrincipal refuses, a
+// project that is no project key, and a principal two entries name each refuse the start, naming
+// the entry or the principal: each would leave a daemon's stop refused, or its projects read other
+// than its writer meant, one stop at a time.
+func resolveListenerLegionDaemonPrincipals(getenv func(string) string, issuer string, accounts, googleAccounts []string) (legionDaemonPrincipals, error) {
+	entries := strings.Fields(getenv("ENVOY_LEGION_DAEMON_PRINCIPALS"))
+	if len(entries) == 0 {
+		return nil, nil
+	}
+	daemons := make(legionDaemonPrincipals, len(entries))
+	for _, entry := range entries {
+		named, list, found := strings.Cut(entry, "=")
+		if !found || named == "" || list == "" {
+			return nil, fmt.Errorf(legionDaemonEntryShape, entry)
+		}
+		principal, err := admittedPrincipal("ENVOY_LEGION_DAEMON_PRINCIPALS principal", named, issuer, accounts, googleAccounts)
+		if err != nil {
+			return nil, err
+		}
+		if _, twice := daemons[principal]; twice {
+			return nil, fmt.Errorf("ENVOY_LEGION_DAEMON_PRINCIPALS names the principal %q in two entries; give each daemon one entry that lists all its projects", principal)
+		}
+		projects := strings.Split(list, ",")
+		for _, project := range projects {
+			if !projectKeyPattern.MatchString(project) {
+				return nil, fmt.Errorf("ENVOY_LEGION_DAEMON_PRINCIPALS entry %q names %q, which is no project key (%s)", entry, project, contracts.ProjectKeyPattern)
+			}
+		}
+		daemons[principal] = projects
+	}
+	return daemons, nil
 }
 
 // describeListenerDispatchPrincipal names, for the boot log, whose sends may carry a role mark:
@@ -776,6 +889,20 @@ func describeListenerDispatchPrincipal(principal string) string {
 		return "refused from every caller (ENVOY_DISPATCH_PRINCIPAL is unset)"
 	}
 	return "accepted from " + principal + " alone"
+}
+
+// describeListenerLegionDaemonPrincipals names, for the boot log, whose clean stop of a role's
+// session reaches the sessions of a closing or private project: each principal
+// ENVOY_LEGION_DAEMON_PRINCIPALS names, in order, with its projects, or nobody's.
+func describeListenerLegionDaemonPrincipals(daemons legionDaemonPrincipals) string {
+	if len(daemons) == 0 {
+		return "refused for a session of a closing or private project (ENVOY_LEGION_DAEMON_PRINCIPALS is unset)"
+	}
+	entries := make([]string, 0, len(daemons))
+	for _, principal := range slices.Sorted(maps.Keys(daemons)) {
+		entries = append(entries, principal+" for "+strings.Join(daemons[principal], ","))
+	}
+	return "accepted from " + strings.Join(entries, "; ")
 }
 
 // splitAccountList is the one rule both account lists are read by: commas and white space alike

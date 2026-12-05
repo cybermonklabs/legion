@@ -98,7 +98,7 @@ func TestAHeldMentionSendIsCountedAndReportedOnce(t *testing.T) {
 	// The outbox runs on a pool of its own, as cmd/dispatch's does, so the traced pool counts the
 	// server's statements alone.
 	outboxDeps := deps
-	outboxDeps.Store = database
+	outboxDeps.System = database
 	runOutboxBeside(t, outboxDeps, view)
 	waitUntil(t, "the issue's first events published", func() bool {
 		return unpublishedEvents(t, database, issue.Key) == 0

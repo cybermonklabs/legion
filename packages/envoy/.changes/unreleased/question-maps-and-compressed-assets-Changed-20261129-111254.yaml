@@ -1,0 +1,5 @@
+kind: Changed
+body: 'Dispatch sends the dashboard''s JavaScript, CSS and SVG files of at least 1 KiB in brotli or gzip, as the browser accepts, from copies the web build writes beside them, with `Vary: Accept-Encoding`; an asset of another build is read from the store with one call, and a copy another compressor wrote for a shared asset is no longer logged as a collision. The question map of a document (`GET /api/v1/references/questions`) costs one statement to Postgres, two when a block is copied from another document. The ask events settlement writes for a question block (`ask.opened` of a new block among them) carry `block_artifact`, the document that holds the block, as the other ask events already do.'
+time: 2026-11-29T11:12:54.420991599Z
+custom:
+    Issue: pr6273

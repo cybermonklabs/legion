@@ -61,6 +61,9 @@ func markWriteRefusals() []apicode.Refusal {
 // change of them (tokenScopes).
 var tokenScopesInvalidRefusal = apicode.Refusal{Condition: apicode.TokenScopesInvalid, Code: apicode.TokenScopesInput}
 
+// tokenProjectsInvalidRefusal is the refusal of a personal token's project list (tokenProjects).
+var tokenProjectsInvalidRefusal = apicode.Refusal{Condition: apicode.TokenProjectsInvalid, Code: apicode.TokenProjectsInput}
+
 // markKinds are the kinds of mark (the route map's section (e)), in the order a list of every kind
 // answers them.
 var markKinds = []string{"issue", "agent", "document", "thread", "message", "ask"}
@@ -171,7 +174,7 @@ func (s *server) listAgentTokensV2(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	tokens, err := s.agentTokensOf(r.Context(), actor.ID)
+	tokens, err := s.agentTokensOf(r.Context(), actor)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -220,9 +223,8 @@ func (s *server) revokeAgentTokenV2(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// updateAgentTokenV2 answers PATCH /api/v2/me/agent-tokens/{id}: the scopes PATCH
-// /api/v1/me/agent-tokens/{id} sets (updateAgentTokenScopesFrom), the token held to be the
-// caller's first.
+// updateAgentTokenV2 replaces the named scopes or projects as the v1 PATCH does, after checking
+// that the caller holds the token.
 func (s *server) updateAgentTokenV2(w http.ResponseWriter, r *http.Request) {
 	actor, ok := s.actingPerson(w, r)
 	if !ok || !s.requireAgentTokenV2(w, r, actor.ID, r.PathValue("id")) {
@@ -338,8 +340,8 @@ type (
 	}
 	askMarkV2Input struct {
 		// SnoozedUntil is an RFC3339 time, or null to un-snooze; it stays raw so the two can be
-		// told from a body that leaves it out.
-		SnoozedUntil json.RawMessage `json:"snoozed_until"`
+		// told from a body that leaves it out, which planAskMark refuses.
+		SnoozedUntil json.RawMessage `json:"snoozed_until" required:"true"`
 	}
 )
 
@@ -502,18 +504,22 @@ func defaultMark(kind, id string) markV2 {
 }
 
 // The caller's stored marks of a kind but agent's, each read from the kind's own table: $1 the
-// caller's login, and $2 the one target to read, every target where it is null, by target id.
-const (
-	issueMarksQuery = `select issue_key, pinned, last_read_seq, dismissed, seq from user_issue_state
+// caller's login, and $2 the one target to read, every target where it is null, by target id. A
+// target keyed by a uuid column is compared as the uuid $2 names in its canonical spelling, the
+// only one the column's text has, so the table's typed key serves the read under row security
+// (plan D6, form F1): a cast of the column to text calls uuid_out, which is not leakproof.
+const issueMarksQuery = `select issue_key, pinned, last_read_seq, dismissed, seq from user_issue_state
 		where login = $1 and ($2::text is null or issue_key = $2) order by issue_key`
+
+var (
 	documentMarksQuery = `select artifact_id::text, version, read_at from user_document_reads
-		where login = $1 and ($2::text is null or artifact_id::text = $2) order by artifact_id`
+		where login = $1 and ($2::text is null or artifact_id = ` + store.CanonicalUUID("$2") + `) order by artifact_id`
 	threadMarksQuery = `select thread_id::text, read_through, dismissed_at, version from user_threads
-		where login = $1 and ($2::text is null or thread_id::text = $2) order by thread_id`
+		where login = $1 and ($2::text is null or thread_id = ` + store.CanonicalUUID("$2") + `) order by thread_id`
 	messageMarksQuery = `select message_id::text, dismissed_at from user_agent_thread_dismissed
-		where login = $1 and ($2::text is null or message_id::text = $2) order by message_id`
+		where login = $1 and ($2::text is null or message_id = ` + store.CanonicalUUID("$2") + `) order by message_id`
 	askMarksQuery = `select ask_id::text, snoozed_until from user_ask_snooze
-		where login = $1 and ($2::text is null or ask_id::text = $2) order by ask_id`
+		where login = $1 and ($2::text is null or ask_id = ` + store.CanonicalUUID("$2") + `) order by ask_id`
 )
 
 // marksOf is the caller's stored marks of kind, on the one target only names or on every target
@@ -1018,14 +1024,14 @@ func lockMarkThreads(
 }
 
 // markProjects is the project of every issue ($1), ask ($2) and thread of the caller's ($3, $4) a
-// request of the caller's marks names, each once: the issue's; the ask's issue's or its document's,
-// as askProjectRead reads it; and the caller's user_threads row's, which a thread the caller has no
-// row for has none of.
+// request of the caller's marks names, each once: the issue's; the ask's issue's or its document's
+// (ownerProjectKey), as askProjectRead reads it; and the caller's user_threads row's, which a
+// thread the caller has no row for has none of.
 const markProjects = `
 	select project_key from (
 		select project_key from issues where key = any($1::text[])
 		union
-		select coalesce(i.project_key, ar.project_key)
+		select ` + ownerProjectKey + `
 		from asks a
 		left join issues i on i.key = a.issue_key
 		left join artifacts ar on ar.id = a.artifact_id
@@ -1090,7 +1096,7 @@ func (s *server) planMarkWrite(w http.ResponseWriter, r *http.Request, actor mod
 			return 1, []model.Event{event}, nil
 		}, true
 	case agentMarkV2Input:
-		parsed, err := parseUserAgentStateInput(write.id, userAgentStateInput(input))
+		parsed, err := parseUserAgentStateInput(s.clock().Now(), write.id, userAgentStateInput(input))
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return nil, false
@@ -1135,7 +1141,7 @@ func (s *server) planThreadMark(w http.ResponseWriter, r *http.Request, actor mo
 		return nil, false
 	}
 	if input.ReadThrough != nil {
-		if _, err := parseAgentStateCutoff("read_through", input.ReadThrough); err != nil {
+		if _, err := parseAgentStateCutoff(s.clock().Now(), "read_through", input.ReadThrough); err != nil {
 			s.writeHandlerError(w, r, err)
 			return nil, false
 		}
@@ -1257,7 +1263,7 @@ func (s *server) patchMarksByFilter(w http.ResponseWriter, r *http.Request, acto
 		return 0, false
 	}
 	checked := func(name string, mark *string) bool {
-		if _, err := parseAgentStateCutoff(name, mark); err != nil {
+		if _, err := parseAgentStateCutoff(s.clock().Now(), name, mark); err != nil {
 			s.writeHandlerError(w, r, err)
 			return false
 		}

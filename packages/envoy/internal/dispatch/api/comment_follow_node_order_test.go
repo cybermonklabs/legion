@@ -12,7 +12,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -50,10 +49,12 @@ func TestACommentInAnAskThreadTakesItsAuthorsNodesInAscendingOrder(t *testing.T)
 	// it starts and no other session queued behind the same row is taken for it.
 	call := storetest.SingleConnection(t, rig.database)
 	callDeps := rig.deps
-	callDeps.Store = call
+	callDeps.Store = testDeps(t, call).Store
 	routes := http.NewServeMux()
 	t.Cleanup(Register(routes, t.Context(), callDeps).Wait)
-	backend := singleConnectionBackend(t, ctx, call)
+	// Read before the call starts, because a call that does not wait hands its connection back
+	// before the test could read it there.
+	backend := requestBackend(t, callDeps.Store)
 
 	// Neither node is in the store before this: the person has written nothing, and the broker's
 	// session has not been recorded. Both are new, which is the case the order has to survive.
@@ -117,19 +118,6 @@ func TestACommentInAnAskThreadTakesItsAuthorsNodesInAscendingOrder(t *testing.T)
 	if !follows {
 		t.Errorf("the session that commented in the ask's thread does not follow the ask")
 	}
-}
-
-// singleConnectionBackend is the backend of a one-connection store's connection, which the call
-// under test runs on. It is read before the call starts, because a call that does not wait hands
-// its connection back before the test could read it there.
-func singleConnectionBackend(t *testing.T, ctx context.Context, single *store.Store) uint32 {
-	t.Helper()
-	conn, err := single.Pool.Acquire(ctx)
-	if err != nil {
-		t.Fatalf("acquire the call's connection: %v", err)
-	}
-	defer conn.Release()
-	return conn.Conn().PgConn().PID()
 }
 
 // orderDeadlockNote names a 40P01 in a failure, the answer this test exists to keep out of the

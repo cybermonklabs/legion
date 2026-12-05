@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  In Dispatch Settings, full members can manage their access groups, and administrators can set
+  member kinds and pre-register email addresses. Personal token owners can choose which private
+  projects a token lists, when they create it or later.
+time: 2026-11-28T22:20:00Z
+custom:
+    Issue: INFRA-6170

@@ -65,15 +65,6 @@ const (
 	// last Server.Apply on a room no peer is in returns (New). A peer that returns within it
 	// rejoins the warm room rather than reloading the document.
 	roomIdleTimeout = time.Minute
-	// peerWriteQueueBytes is how many bytes ygo may queue for one browser beyond its handshake
-	// before it closes the browser (Server.PeerWriteQueueBytes). Most of what it queues is other
-	// browsers' updates it relays, each at most the 64 MiB ygo reads in one frame
-	// (Server.MaxMessageBytes' default), so a browser is closed only once it has fallen two whole
-	// largest edits behind. A frame that crosses the budget is still queued and the budget is
-	// credited as frames are written, so a browser that reads keeps up whatever its document's
-	// size, and one that stops reading holds a bounded queue rather than every update the room
-	// sends it.
-	peerWriteQueueBytes = 128 << 20
 )
 
 // DefaultSettle is the settle delay of a service whose Deps.Settle names none (zero or less): how
@@ -106,6 +97,12 @@ type Deps struct {
 	UnrecordedMarkTTL time.Duration
 	MaxLiveRooms      int
 	MaxDocConnections int
+	// DeferBlockIndexBlocks is the number of blocks above which a document write leaves its block
+	// index to the block-index reconciliation (deferBlockIndexBlocks, IndexDocumentReferences).
+	// Zero or less means deferBlockIndexBlocks, 2,000, and a deployment leaves it zero. Only a
+	// test sets another, so that a write past the bound needs a document of a few blocks rather
+	// than two thousand.
+	DeferBlockIndexBlocks int
 	// TestHooks keeps the state the test hooks read and steer (testhooks_rooms.go); cmd/dispatch
 	// sets it under DISPATCH_TEST_HOOKS=1. Without it every hook answers ErrTestHooksOff.
 	TestHooks bool
@@ -119,7 +116,7 @@ type Deps struct {
 	// it on the wall clock whatever Clock is.
 	ShutdownDrainDeadline clock.Deadline
 	// PeerWriteDeadline is the end a test gives ygo's deadline on each write to a document socket
-	// (Server.PeerWriteTimeout), in place of the fork's ten seconds from the write's start; the
+	// (Server.PeerWriteTimeout), in place of peerWriteTimeout from the write's start; the
 	// zero value is production's, and a deployment leaves it zero. ygo counts the deadline from
 	// each write, so a moment becomes the span from New to it (socketWriteTimeout), which ends
 	// every later write's deadline no sooner than that moment. A test hands its give-up, so a page
@@ -129,22 +126,25 @@ type Deps struct {
 	// whose request context was cancelled with a cause (Server.CloseFrameTimeout), the
 	// admission-revoked close among them (schemaAdmission.cancel), in place of the fork's one
 	// second; the zero value is production's, and a deployment leaves it zero. It becomes a span
-	// as PeerWriteDeadline does. A test hands its give-up, so a close that waits behind a message
-	// a loaded machine is slow to send, or that the machine is slow to write, still goes out,
-	// where the second would end the socket with no close frame.
+	// as PeerWriteDeadline does, and that span also bounds the close a refused socket gets before
+	// anything of the document is sent (closeRefusedSocket), in place of its own one second. A test
+	// hands its give-up, so a close that waits behind a message a loaded machine is slow to send,
+	// or that the machine is slow to write, still goes out, where the second would end the socket
+	// with no close frame.
 	CloseFrameDeadline clock.Deadline
 	// Clock is the clock a room query's wait, its flush answer's timeout and an answer's send
-	// bound run on (roomQueries), a published write's loss check (publishedLossTimeout,
-	// recordPublishedLoss), VerifyMark's wait for a mark (MarkWait, markTimerOn), a cold read's
-	// fold (coldReadTimeout), the compaction queue's waits (compactionQueue), an issue's
-	// settlement budget at its close (SettleIssueDocuments), Shutdown's drain budget
-	// (ShutdownDrainBudget) and each room's settlement timer (scheduleSettleAfterLocked); nil
-	// means the real clock. A test hands a clocktest fake and moves it past the wait; with a fake,
-	// every settlement waits until the test moves the fake past its delay. It is also, when set,
-	// the clock the reference excerpt reconciliation reads the moment it stamps and judges a
-	// document's retry at (excerptMoment): nil, as production leaves it, hands those statements no
-	// moment, so the database's own now() does both; a Clock that is set, clock.Real() included,
-	// puts them on that clock.
+	// bound run on (roomQueries), the awareness relay's send bound (roomSyncSendTimeout,
+	// relayClock), a conditional edit's release bound (conditionalEditReleaseTimeout), a published
+	// write's loss check (publishedLossTimeout, recordPublishedLoss), VerifyMark's wait for a mark
+	// (MarkWait, markTimerOn), a cold read's fold (coldReadTimeout), the compaction queue's waits
+	// (compactionQueue), an issue's settlement budget at its close (SettleIssueDocuments),
+	// Shutdown's drain budget (ShutdownDrainBudget) and each room's settlement timer
+	// (scheduleSettleAfterLocked); nil means the real clock. A test hands a clocktest fake and
+	// moves it past the wait; with a fake, every settlement waits until the test moves the fake
+	// past its delay. It is also, when set, the clock the reference excerpt reconciliation reads
+	// the moment it stamps and judges a document's retry at (excerptMoment): nil, as production
+	// leaves it, hands those statements no moment, so the database's own now() does both; a Clock
+	// that is set, clock.Real() included, puts them on that clock.
 	Clock clock.Clock
 	// BuildCommit is the commit this process's binary was built from (cmd/dispatch's buildCommit),
 	// the empty string for an unstamped build. The block-index tick keys its build's event cursor
@@ -168,6 +168,14 @@ type Deps struct {
 	// Persistence the caller hands, which keeps its builder's), the ygo server's lines
 	// (Server.Logger) and the lease lines of the service's duty loops.
 	Logger *slog.Logger
+	// Request is the request store (api.Deps.Store), whose statements run as dispatch_app under the
+	// viewer the context carries: the document socket's admission reads its room on it under the
+	// viewer of the person its browser signed in as (readAdmittedIssue, plan D1, D11), and so does
+	// each recheck of an open socket, on an access notification (AccessChanged) or a heartbeat
+	// (StillReads). Store stays the system store. A service that serves document sockets needs it:
+	// with none, the admission refuses every socket (errNoRequestStore). A service that serves
+	// none, the backfill command's, leaves it nil.
+	Request *store.Store
 }
 
 // VersionedStore is Dispatch's transactional extension of ygo's durable room
@@ -223,6 +231,10 @@ type Service struct {
 	events      *events.Broker
 	identity    identity.Identity
 	origins     text.Origins
+	// request is the request store a document socket's admission and each recheck of an open socket
+	// read its room on, under its person's viewer (Deps.Request); nil refuses every socket
+	// (errNoRequestStore).
+	request *store.Store
 	// formGate is the form gate of The Spec that each carry of an approval asks (SetFormGate),
 	// nil until api.NewSpecForm sets it: a carry with no gate writes nothing (writeCarriedReview).
 	formGate          atomic.Pointer[FormGate]
@@ -248,6 +260,10 @@ type Service struct {
 	// (markVersionedDocuments, readEventsAfterCursor, refs.PlanBlocks). A test sets another to run
 	// a build of that rule beside this one.
 	markingRule int
+	// blockIndexBound is Deps.DeferBlockIndexBlocks, deferBlockIndexBlocks when that is zero or
+	// less: the number of blocks above which IndexDocumentReferences leaves a version's blocks to
+	// the block-index reconciliation.
+	blockIndexBound int
 	// eventHorizon is the event log's safe horizon the block-index tick reads, which
 	// blockIndexHorizon builds under horizonOnce on the first tick that asks for it.
 	horizonOnce  sync.Once
@@ -617,9 +633,10 @@ type Service struct {
 	roomSlots     roomSlots
 	residentRooms atomic.Int64
 	connections   atomic.Int64
-	// documentSockets holds the close of every document socket this process is serving, keyed by
-	// the record the socket holds (holdDocumentSocket): the schema switch closes them all
-	// (CloseDocumentSockets), and each socket forgets its own as it ends.
+	// documentSockets holds every document socket this process is serving, each keyed by its own
+	// record (holdDocumentSocket): the schema switch closes them all (CloseDocumentSockets), an
+	// access change asks each to read its room again (AccessChanged), and each socket forgets its
+	// own as it ends.
 	documentSockets sync.Map
 	// schemaSwitches counts the schema switches this process has run (CloseDocumentSockets). A
 	// socket's admission reads it before it reads the document and again once the socket is
@@ -705,11 +722,15 @@ func logTo(logger *slog.Logger) *slog.Logger {
 	return logger
 }
 
+// artifactOwner is what a write to a document reads of it: its issue (nil for a project's own
+// document), its project, and, where lockArtifactOwner loaded it, its slug, name and whether it is
+// its issue's spec (Primary); another reader may set the owner fields alone.
 type artifactOwner struct {
 	IssueKey *string
 	Project  string
 	Slug     string
 	Name     string
+	Primary  bool
 }
 
 // lockArtifactOwner loads an artifact's owner, then takes that owner's lock (store.LockOwner): the
@@ -722,9 +743,9 @@ type artifactOwner struct {
 func lockArtifactOwner(ctx context.Context, tx pgx.Tx, artifactID string) (artifactOwner, bool, error) {
 	var owner artifactOwner
 	if err := tx.QueryRow(ctx, `
-		select issue_key, coalesce(project_key, ''), slug, name
+		select issue_key, coalesce(project_key, ''), slug, name, is_primary
 		from artifacts where id = $1
-	`, artifactID).Scan(&owner.IssueKey, &owner.Project, &owner.Slug, &owner.Name); err != nil {
+	`, artifactID).Scan(&owner.IssueKey, &owner.Project, &owner.Slug, &owner.Name, &owner.Primary); err != nil {
 		return artifactOwner{}, false, fmt.Errorf("load document owner: %w", err)
 	}
 	if owner.IssueKey == nil {
@@ -1084,6 +1105,10 @@ func New(deps Deps) *Service {
 	if connectionCap <= 0 {
 		connectionCap = maxRoomConnections
 	}
+	blockIndexBound := deps.DeferBlockIndexBlocks
+	if blockIndexBound <= 0 {
+		blockIndexBound = deferBlockIndexBlocks
+	}
 	// The Go memory limit is the process's, set before New runs (GOMEMLIMIT, or the runtime's
 	// default of none), so the budget is read once here.
 	readBudget := readBudgetFor(debug.SetMemoryLimit(-1))
@@ -1098,6 +1123,7 @@ func New(deps Deps) *Service {
 	}
 	service := &Service{
 		store:             deps.Store,
+		request:           deps.Request,
 		persistence:       persist,
 		processID:         processID,
 		events:            deps.Events,
@@ -1115,6 +1141,7 @@ func New(deps Deps) *Service {
 		shutdownDrain:     deps.ShutdownDrainDeadline,
 		buildCommit:       deps.BuildCommit,
 		markingRule:       refs.BlockIndexMarkingRule,
+		blockIndexBound:   blockIndexBound,
 		reads:             newDocumentReads(readBudget),
 		roomCap:           roomCap,
 		connectionCap:     connectionCap,
@@ -1163,12 +1190,15 @@ func New(deps Deps) *Service {
 	// ygo's check of each update the service broadcasts (Server.BroadcastUpdate) takes no pending
 	// queue: the room has already applied the update (reearth/ygo#268, in the pinned fork).
 	srv.MaxPendingItems = service.maxPendingItems
+	srv.MaxMessageBytes = maxMessageBytes
+	srv.PeerWriteQueueSize = peerWriteQueueFrames
 	srv.PeerWriteQueueBytes = peerWriteQueueBytes
-	// ygo's deadlines on each write to a socket and on the close frame a cancelled socket is sent:
-	// the fork's own ten seconds and one second, unless a test hands an end of its own
-	// (Deps.PeerWriteDeadline, Deps.CloseFrameDeadline).
-	srv.PeerWriteTimeout = socketWriteTimeout(deps.PeerWriteDeadline)
-	srv.CloseFrameTimeout = socketWriteTimeout(deps.CloseFrameDeadline)
+	// The deadline on each write to a socket: what the slowest reader the budget admits needs to
+	// drain it (peerWriteTimeout), unless a test hands an end of its own (Deps.PeerWriteDeadline).
+	srv.PeerWriteTimeout = socketWriteTimeout(deps.PeerWriteDeadline, peerWriteTimeout)
+	// The deadline on the close frame a cancelled socket is sent: the fork's own one second, unless
+	// a test hands an end of its own (Deps.CloseFrameDeadline).
+	srv.CloseFrameTimeout = socketWriteTimeout(deps.CloseFrameDeadline, 0)
 	// A room whose last peer leaves, or that only Server.Apply touches, stays resident until it has
 	// been idle for roomIdleTimeout: ygo stamps a room idle when its last peer leaves, and when an
 	// Apply on a room no peer is in returns (reearth/ygo#269). Idle eviction refuses a room any
@@ -1237,13 +1267,13 @@ func New(deps Deps) *Service {
 }
 
 // socketWriteTimeout is the span ygo arms on a write to a document socket under end, a Deps
-// deadline in place of one of ygo's own (Deps.PeerWriteDeadline, Deps.CloseFrameDeadline): zero,
-// which ygo reads as its own default, for the zero value; for a moment, the span from now to it on
+// deadline in place of production's (Deps.PeerWriteDeadline, Deps.CloseFrameDeadline): production
+// for the zero value, where 0 leaves ygo its own default; for a moment, the span from now to it on
 // the real clock, which ygo's socket deadlines run on, so every write after New ends no sooner
 // than that moment; and for no end the longest span a duration holds, since ygo reads zero or
 // less as its default and has no value for none.
-func socketWriteTimeout(end clock.Deadline) time.Duration {
-	span, bounded := end.Within(clock.Real(), 0)
+func socketWriteTimeout(end clock.Deadline, production time.Duration) time.Duration {
+	span, bounded := end.Within(clock.Real(), production)
 	if !bounded {
 		return math.MaxInt64
 	}
@@ -1710,6 +1740,7 @@ func (s *Service) scheduleSettleAfterLocked(room string, state *roomState, delay
 	// production, so a test whose service runs on a fake fires the settlement by moving the fake
 	// past delay, and reads the deadline it was armed for (Armed).
 	owner, record := weak.Make(s), weak.Make(state)
+	due := s.clock.Now().Add(delay)
 	timer := s.clock.AfterFunc(delay, func() {
 		s := owner.Value()
 		if s == nil {
@@ -1731,7 +1762,7 @@ func (s *Service) scheduleSettleAfterLocked(room string, state *roomState, delay
 		}
 		s.settleRoom(room, generation)
 	})
-	state.settle = timer
+	state.settle, state.settleDue = timer, due
 	s.attachSettleTimer(timerID, timer)
 }
 

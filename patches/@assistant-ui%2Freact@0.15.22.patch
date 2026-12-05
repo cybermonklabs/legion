@@ -1,0 +1,84 @@
+diff --git a/dist/primitives/composer/trigger/triggerKeyboardResource.js b/dist/primitives/composer/trigger/triggerKeyboardResource.js
+index 4b79cbae20731f604f247e2bc7ba406a9c97a258..b6d355a33a9ccd69a1be7596fc59ea036c118e63 100644
+--- a/dist/primitives/composer/trigger/triggerKeyboardResource.js
++++ b/dist/primitives/composer/trigger/triggerKeyboardResource.js
+@@ -14,26 +14,20 @@ const useTriggerKeyboardResource = (t0) => {
+ 	const $ = c(22);
+ 	const { navigableList, isSearchMode, activeCategoryId, query, popoverId, open, selectItem, selectCategory, goBack, close } = t0;
+ 	const [highlightedIndex, setHighlightedIndex] = useState(0);
+-	let t1;
+-	if ($[0] !== activeCategoryId || $[1] !== isSearchMode || $[2] !== navigableList) {
+-		t1 = {
+-			navigableList,
+-			isSearchMode,
+-			activeCategoryId
+-		};
+-		$[0] = activeCategoryId;
+-		$[1] = isSearchMode;
+-		$[2] = navigableList;
+-		$[3] = t1;
+-	} else t1 = $[3];
+-	const [highlightScope, setHighlightScope] = useState(t1);
+-	if (highlightScope.navigableList !== navigableList || highlightScope.isSearchMode !== isSearchMode || highlightScope.activeCategoryId !== activeCategoryId) {
+-		setHighlightScope({
+-			navigableList,
+-			isSearchMode,
+-			activeCategoryId
+-		});
+-		setHighlightedIndex(0);
++	const [highlightScope, setHighlightScope] = useState(() => ({
++		navigableList,
++		isSearchMode,
++		activeCategoryId,
++		query,
++		open
++	}));
++	const sameScope = highlightScope.open === open && highlightScope.query === query && highlightScope.isSearchMode === isSearchMode && highlightScope.activeCategoryId === activeCategoryId;
++	if (!sameScope || highlightScope.navigableList !== navigableList) {
++		// A new answer for the same query can move the selected item before Enter.
++		const selected = sameScope && open ? highlightScope.navigableList[highlightedIndex] : void 0;
++		const retained = selected ? navigableList.findIndex((entry) => entry.id === selected.id) : -1;
++		setHighlightScope({ navigableList, isSearchMode, activeCategoryId, query, open });
++		setHighlightedIndex(retained < 0 ? 0 : retained);
+ 	}
+ 	let t2;
+ 	if ($[4] !== highlightedIndex || $[5] !== navigableList.length) {
+diff --git a/src/primitives/composer/trigger/triggerKeyboardResource.ts b/src/primitives/composer/trigger/triggerKeyboardResource.ts
+index bce7699f049cb4418847fd1fa57379ca689bd60b..b8265f2f8719fc49e4b9ed8fc3e50ad44295ea6a 100644
+--- a/src/primitives/composer/trigger/triggerKeyboardResource.ts
++++ b/src/primitives/composer/trigger/triggerKeyboardResource.ts
+@@ -58,19 +58,24 @@ const useTriggerKeyboardResource = ({
+   close: () => void;
+ }): TriggerKeyboardResourceOutput => {
+   const [highlightedIndex, setHighlightedIndex] = useState(0);
+-  const [highlightScope, setHighlightScope] = useState({
++  const [highlightScope, setHighlightScope] = useState(() => ({
+     navigableList,
+     isSearchMode,
+     activeCategoryId,
+-  });
+-
+-  if (
+-    highlightScope.navigableList !== navigableList ||
+-    highlightScope.isSearchMode !== isSearchMode ||
+-    highlightScope.activeCategoryId !== activeCategoryId
+-  ) {
+-    setHighlightScope({ navigableList, isSearchMode, activeCategoryId });
+-    setHighlightedIndex(0);
++    query,
++    open,
++  }));
++  const sameScope =
++    highlightScope.open === open &&
++    highlightScope.query === query &&
++    highlightScope.isSearchMode === isSearchMode &&
++    highlightScope.activeCategoryId === activeCategoryId;
++  if (!sameScope || highlightScope.navigableList !== navigableList) {
++    // A new answer for the same query can move the selected item before Enter.
++    const selected = sameScope && open ? highlightScope.navigableList[highlightedIndex] : undefined;
++    const retained = selected ? navigableList.findIndex((entry) => entry.id === selected.id) : -1;
++    setHighlightScope({ navigableList, isSearchMode, activeCategoryId, query, open });
++    setHighlightedIndex(retained < 0 ? 0 : retained);
+   }
+ 
+   const highlightIndex = useEffectEvent((index: number) => {

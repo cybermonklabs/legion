@@ -3,8 +3,11 @@ package outbox
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
+	"os"
+	"os/exec"
 	"slices"
 	"strconv"
 	"strings"
@@ -1706,17 +1709,29 @@ func TestTheClaimSkipsPendingCommandsAndBackedOffRows(t *testing.T) {
 	// Not parallel: building both backlogs occupies the same Postgres server
 	// as the other tests. Run this fixture before the parallel tests resume.
 	costs := make([]claimCost, 2)
+	// measured counts the sizes measureClaim returned from. A size whose database storetest.Open
+	// skips ends its subtest inside measureClaim, since a skip stops the subtest's goroutine, so
+	// the count's line runs only for a size that measured. The subtests run one after another,
+	// and each t.Run returns once its subtest has ended, so the count needs no lock.
+	measured := 0
 	t.Run("measure", func(t *testing.T) {
 		// Keep the sizes far enough apart to catch a walk of the retry index
 		// even when the claim reads other indexes for a fixed cost.
 		for i, rows := range []int{1000, 16000} {
 			t.Run(strconv.Itoa(rows), func(t *testing.T) {
 				costs[i] = measureClaim(t, rows)
+				measured++
 			})
 		}
 	})
 	if t.Failed() {
 		return
+	}
+	// A skipped subtest does not fail its parent, so a size that skipped leaves its zero claimCost
+	// here: no plan to log and no figure to compare.
+	if measured < len(costs) {
+		t.Skipf("measured %d of the %d backlog sizes, so there are no two figures to compare: each size that did not measure skipped, and its own skip says why",
+			measured, len(costs))
 	}
 	small, big := costs[0], costs[1]
 	for _, cost := range costs {
@@ -1765,6 +1780,54 @@ func TestTheClaimSkipsPendingCommandsAndBackedOffRows(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// TestTheClaimSkipsPendingCommandsAndBackedOffRows skips, and does not panic, in a run with no
+// database. Each size it measures opens a database through storetest.Open, which skips that size
+// when DISPATCH_TEST_DATABASE_URL is unset, and a skipped subtest does not fail its parent. A
+// panic in the row ends the whole test binary, so in a run without a database every other test
+// of the package would lose its result too. CI sets the variable, so no other test runs the row
+// without one.
+//
+// The row runs again alone, in a run of this test binary of its own with the variable taken out
+// of that run's environment: the variable belongs to the process, and unsetting it here would
+// unset it for every test running beside this one. alonetest.Run starts such a run too, but it
+// adds a variable and wants the run to pass with measurements, where this one takes a variable
+// away and wants a skip.
+func TestTheClaimRowSkipsWithoutADatabase(t *testing.T) {
+	t.Parallel()
+	const row = "TestTheClaimSkipsPendingCommandsAndBackedOffRows"
+	child := exec.Command(os.Args[0], "-test.run=^"+row+"$", "-test.count=1", "-test.v")
+	for _, entry := range os.Environ() {
+		if !strings.HasPrefix(entry, storetest.DatabaseURLEnv+"=") {
+			child.Env = append(child.Env, entry)
+		}
+	}
+	output, err := child.CombinedOutput()
+	var exit *exec.ExitError
+	if err != nil && !errors.As(err, &exit) {
+		t.Fatalf("start the run of %s without a database: %v", row, err)
+	}
+	// A run that never started the row shows nothing about it: a -test.run that matches no test
+	// exits 0 with no skip to read, so a renamed row would leave this test passing on nothing.
+	if !strings.Contains(string(output), "=== RUN   "+row+"\n") {
+		t.Fatalf("UNKNOWN: the run without a database never started %s, so it shows nothing about the row (exit: %v):\n%s",
+			row, err, output)
+	}
+	// The defect itself: the row panicked, and the panic ended the binary, not the row alone.
+	if strings.Contains(string(output), "panic: ") {
+		t.Fatalf("%s panicked in a run without a database:\n%s", row, output)
+	}
+	// Any other failure of the row or of its binary, such as a row that fails rather than skips.
+	if err != nil {
+		t.Fatalf("the run of %s without a database exited with %v, want 0:\n%s", row, err, output)
+	}
+	// A pass is no answer either: a row that passed without a database passed on figures it
+	// never measured, and a reader of a run without -v could not tell it from a real pass.
+	if !strings.Contains(string(output), "--- SKIP: "+row+" (") {
+		t.Fatalf("%s did not skip in a run without a database, want a skip that says how many sizes it measured:\n%s",
+			row, output)
 	}
 }
 

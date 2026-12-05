@@ -331,7 +331,9 @@ func issuerURL(raw string) bool {
 // holdsSpaceOrControl is whether value holds whitespace (unicode.IsSpace) or a control character
 // (unicode.IsControl) anywhere: the one test of a listener's oidcIssuer and oidcAudience, which the
 // listener reads trimmed (oidc.ConfigFromEnv), and of the natsAudience of the hub's listener and
-// of gcp:Dispatch, which must equal the broker's own audience, read trimmed (checkNatsAudience).
+// of gcp:Dispatch, which must equal the broker's own audience, read trimmed (checkNatsAudience),
+// and of a tailnetIdentity's clientId and audience, which containerboot takes verbatim
+// (checkTailnetIdentity).
 func holdsSpaceOrControl(value string) bool {
 	return strings.ContainsFunc(value, unicode.IsSpace) || strings.ContainsFunc(value, unicode.IsControl)
 }

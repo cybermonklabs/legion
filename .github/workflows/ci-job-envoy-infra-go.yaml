@@ -15,7 +15,7 @@ name: CI job envoy-infra-go
 # runs. envoy-infra-build checks the module's format, vets it as linux and as darwin compile it
 # and runs its unit tests under the race detector, which a pull request runs. envoy-infra-go runs
 # the live tests against nats-server and Postgres, a slow suite: its `envoy_infra_go` output is
-# held back on a pull request without the label full-ci or lane:envoy_infra_go, so it runs in
+# held back on a pull request without the label lane:envoy_infra_go, so it runs in
 # the merge queue (.github/ci-notes/ci.md#which-lane-a-job-runs-in-the-pull-request-or-the-merge-queue).
 #
 # Each job's last step reports ci-ok for its caller: on a merge-group run the job's own result
@@ -189,8 +189,8 @@ jobs:
       # step ran without it. With the fill's entry the step took 50 s (run 44565671151); with none,
       # 234 s (run 44563221379), against 28 to 34 s for the plain step.
       # These are the untagged tests of core, seed and gcp that envoy-infra-go's live step leaves
-      # out by its -run, so ci_job_reads.py's TAG_RUNS holds this job's filter to every file that
-      # step reads.
+      # out by its -run, so the TAG_RUNS entry of .github/ci-gates/envoy-infra-go.py holds this
+      # job's filter to every file that step reads.
       - name: Unit test envoy-infra
         run: scripts/race-unit.sh run
         working-directory: packages/envoy/infra

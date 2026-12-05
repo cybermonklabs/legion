@@ -1,0 +1,12 @@
+-- 20261128213825_projects_closing_since.up.sql — the database time a project began closing.
+--
+-- The owner's switch to private sets closing_since through access.StartClosing. The
+-- membership answer uses it to tell the secrets broker not to mint developer-box tokens
+-- for the project. access.SetVisibility clears it when the owner completes the switch to
+-- private or sets the project public.
+--
+-- Adding a nullable column with no default changes only the catalog and rewrites no rows.
+-- The ALTER holds the table's ACCESS EXCLUSIVE lock for the catalog write alone, with the
+-- migration runner's lock timeout bounding the wait. The previous release does not read
+-- or write this column. The identifier is the UTC moment this migration was written.
+alter table projects add column closing_since timestamptz;

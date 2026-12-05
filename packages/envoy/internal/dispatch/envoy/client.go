@@ -11,7 +11,6 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"net"
 	"net/http"
 	"net/http/httptrace"
 	"net/url"
@@ -21,6 +20,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/nettimeout"
 	"github.com/sjawhar/envoy/internal/redact"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/roleholder"
@@ -79,12 +79,23 @@ var ErrNotFound = errors.New("envoy listener: session not found")
 // and every ErrUnavailable say nothing about who holds the role.
 var ErrNoRoleHolder = errors.New("envoy listener: no live session holds the role")
 
-// noRoleHolderError is an ErrNoRoleHolder carrying the listener's own reason as its text, so a
-// caller that records the failure records the words it recorded before.
-type noRoleHolderError struct{ reason string }
+// roleRefusalError preserves the listener's reason and classifies the refusal for errors.Is.
+type roleRefusalError struct {
+	kind   error
+	reason string
+}
 
-func (e noRoleHolderError) Error() string        { return e.reason }
-func (e noRoleHolderError) Is(target error) bool { return target == ErrNoRoleHolder }
+func (e roleRefusalError) Error() string        { return e.reason }
+func (e roleRefusalError) Is(target error) bool { return target == e.kind }
+
+// ErrRoleNotKept reports the listener's 404 to a send marked with a role (SendInput.Role) that
+// kept nothing (listenerwire.CodeRoleNotKept): the role's claim no longer named the send's target,
+// no session holds the role live and no Legion daemon took the message, and the send names no
+// source session, so a kept copy would have ended with no word to anyone. The listener raised the
+// role's wake report, so a released pod may claim the role again, and a send made again then
+// reaches it. Every such error matches it under errors.Is and reads as the listener's own reason,
+// which the delivery attempt records.
+var ErrRoleNotKept = errors.New("envoy listener: a send for a role no session holds live was not kept")
 
 // ErrRefilling reports a list read (Sessions, ListInterests) the listener refused because its
 // copy of the bucket cannot be served yet: it has not completed a read of the bucket, or has not
@@ -179,7 +190,17 @@ type Session struct {
 	TmuxPlace    *listenerwire.TmuxPlace `json:"tmux_place,omitempty"`
 	Roles        []string                `json:"roles"`
 	Capabilities []string                `json:"capabilities"`
-	LastSeen     int64                   `json:"last_seen"`
+	// Projects is the listener's sorted list of the projects the session's credential names:
+	// [] for a credential that names none, and nil for a session the listener sent no list for,
+	// one whose entry an earlier listener build wrote or any session of a listener that predates
+	// the field. The two stay apart, because a list Dispatch does not know is no credential that
+	// names none: the route roster stores nil as no projects key and [] as "projects":[]
+	// (omitzero), and the session rule passes a session with no history and no stored list to no
+	// viewer but its own while a project is private (access.SessionClause). Dispatch reads it
+	// there and serves it to no caller: agentResponse shadows it with a field nothing sets, and
+	// the OpenAPI document declares neither (api.unservedFields).
+	Projects []string `json:"projects,omitzero"`
+	LastSeen int64    `json:"last_seen"`
 	// State is StateLive, StateUnresponsive or StateGone, as the listener judged this record
 	// when it answered, or StateStopped, which only SessionIncludingStopped reads. A listener
 	// that predates the field names none, and normalize reads that as StateLive: every session
@@ -189,7 +210,8 @@ type Session struct {
 }
 
 // normalize fills in what a listener may leave out: the id of the one session that was asked
-// about, the empty lists a decoder leaves nil, and the state an older listener does not name.
+// about, the empty lists a decoder leaves nil, and the state an older listener does not name. It
+// leaves Projects as the listener sent it: a list it did not send is unknown, never empty.
 func (s *Session) normalize(sessionID string) {
 	if s.SessionID == "" {
 		s.SessionID = sessionID
@@ -219,6 +241,7 @@ func sessionOf(info listenerwire.SessionInfo, sessionID string) Session {
 		TmuxPlace:    info.TmuxPlace,
 		Roles:        info.Roles,
 		Capabilities: info.Capabilities,
+		Projects:     info.Projects,
 		LastSeen:     info.LastSeen,
 		State:        string(info.State),
 	}
@@ -239,7 +262,7 @@ type SendInput struct {
 	// ConnectedOnly asks the listener to refuse a stopped target rather than store the message
 	// for it: a 409 with the reason "the session is stopped", and nothing stored. Dispatch sets it
 	// on every send of a model or thinking switch the session runs as its own turn
-	// (api.isSessionSwitch), whose line would otherwise apply at an unknown later time, and on
+	// (model.IsSessionSwitch), whose line would otherwise apply at an unknown later time, and on
 	// every send of a message whose agents-route request asked for it. Unset, the field is left
 	// out of the body.
 	ConnectedOnly bool
@@ -252,6 +275,12 @@ type SendInput struct {
 	// is made on that identity only (WithAccountTokenFile or WithGoogleIdentity, Send); a client
 	// that presents no identity refuses it (ErrNoListenerIdentity) and logs it at Error.
 	Role string
+	// Project is the project the delivered event is of when that project is closing or private
+	// (access.ClosedToDeveloperBoxesSQL), and "" for a public one or an event of no project. It
+	// reaches the listener as listenerwire.SendRequest.Project, which stores the message in that
+	// project's private form; unset, the field is left out of the
+	// body.
+	Project string
 }
 
 // SendResult identifies the listener envelope emitted for a successful delivery. Duplicate
@@ -598,12 +627,16 @@ func (c *Client) Sessions(ctx context.Context) ([]Session, error) {
 	return sessions, nil
 }
 
-// ListInterests returns every session's persisted topic subscriptions,
-// live or not: the source Dispatch reads to find which sessions would
-// receive an issue's or document's events. Its failures are Sessions'.
-func (c *Client) ListInterests(ctx context.Context) ([]listenerwire.InterestRow, error) {
+// ListInterests returns persisted topic subscriptions, live or not. An empty subject asks for
+// every row. A non-empty subject asks the listener for matching rows, but older listeners return
+// every row. Its failures are Sessions'.
+func (c *Client) ListInterests(ctx context.Context, subject string) ([]listenerwire.InterestRow, error) {
 	const route = "/v1/interests/"
-	response, err := c.get(ctx, route, "")
+	query := ""
+	if subject != "" {
+		query = "?subject=" + url.QueryEscape(subject)
+	}
+	response, err := c.get(ctx, route, query)
 	if err != nil {
 		return nil, err
 	}
@@ -771,7 +804,7 @@ func (c *Client) lapsedRoleHolder(ctx context.Context, response *http.Response) 
 	}
 	err := listenerRefusal(response, refusal.Error)
 	if roleholder.IsNoHolderReason(string(refusal.Reason)) && !errors.Is(err, ErrUnavailable) {
-		return Session{}, noRoleHolderError{reason: err.Error()}
+		return Session{}, roleRefusalError{kind: ErrNoRoleHolder, reason: err.Error()}
 	}
 	return Session{}, err
 }
@@ -852,28 +885,41 @@ func (c *Client) SessionIncludingStopped(ctx context.Context, sessionID string) 
 	return c.readSession(ctx, sessionID, includeUnresponsiveAndStopped)
 }
 
-// readSession is the one GET /v1/registry/<session_id> both reads make, under the include
-// selector each asks with.
+// SessionPlugin reads plugin telemetry without adding fields to the session roster.
+func (c *Client) SessionPlugin(ctx context.Context, sessionID string) (plugin, version string, err error) {
+	info, err := c.readSessionInfo(ctx, sessionID, includeUnresponsive)
+	return info.Plugin, info.PluginVersion, err
+}
+
 func (c *Client) readSession(ctx context.Context, sessionID, include string) (Session, error) {
+	info, err := c.readSessionInfo(ctx, sessionID, include)
+	if err != nil {
+		return Session{}, err
+	}
+	return sessionOf(info, sessionID), nil
+}
+
+// readSessionInfo reads one GET /v1/registry/<session_id> under the caller's include selector.
+func (c *Client) readSessionInfo(ctx context.Context, sessionID, include string) (listenerwire.SessionInfo, error) {
 	route := "/v1/registry/" + url.PathEscape(sessionID)
 	response, err := c.get(ctx, route, include)
 	if err != nil {
-		return Session{}, err
+		return listenerwire.SessionInfo{}, err
 	}
 	defer response.Body.Close()
 	switch response.StatusCode {
 	case http.StatusOK:
 	case http.StatusNotFound, http.StatusBadRequest, http.StatusRequestEntityTooLarge:
-		return Session{}, ErrNotFound
+		return listenerwire.SessionInfo{}, ErrNotFound
 	default:
-		return Session{}, unavailableGetStatus(response, route)
+		return listenerwire.SessionInfo{}, unavailableGetStatus(response, route)
 	}
 
 	var info listenerwire.SessionInfo
 	if err := json.NewDecoder(response.Body).Decode(&info); err != nil {
-		return Session{}, fmt.Errorf("%w: decode GET %s response: %v", ErrUnavailable, route, err)
+		return listenerwire.SessionInfo{}, fmt.Errorf("%w: decode GET %s response: %v", ErrUnavailable, route, err)
 	}
-	return sessionOf(info, sessionID), nil
+	return info, nil
 }
 
 // Agent returns the Legion agent registry's entry for one session (listenerwire.LegionAgentAnswer,
@@ -1012,6 +1058,7 @@ func (c *Client) Send(ctx context.Context, input SendInput) (SendResult, error) 
 		},
 		TargetSession: input.TargetSession,
 		ConnectedOnly: input.ConnectedOnly,
+		Project:       input.Project,
 	}
 	if message.Urgency != "" {
 		send.Urgency = &message.Urgency
@@ -1106,8 +1153,7 @@ func keptSend(response *http.Response) (SendResult, error) {
 // requestWritten can. The cause is wrapped, not formatted, so a caller can ask the same question
 // again. Either way no listener answered, so both are ErrUnreachable.
 func sendTransportError(err error, requestWritten bool) error {
-	var timeout net.Error
-	timedOut := errors.Is(err, context.DeadlineExceeded) || (errors.As(err, &timeout) && timeout.Timeout())
+	timedOut := nettimeout.InChain(err)
 	if requestWritten && timedOut {
 		return unreachable(fmt.Errorf("%w: %w: POST /v1/messages/send: %w", ErrUnavailable, ErrReceiptTimeout, err))
 	}
@@ -1122,8 +1168,9 @@ func sendTransportError(err error, requestWritten bool) error {
 // 408, so each is "ask again" rather than the listener's verdict on the request. Any other status
 // with a JSON reason is that reason alone, which a delivery records and a person reads verbatim
 // ("no live session <id>", "message is required", "unauthorized"). The reason is kept on the
-// unavailable error too, for the same reader. Any other status without one is ErrUnavailable
-// alone: the listener answered, and asking again repeats it.
+// unavailable error too, for the same reader. A send's 404 whose code says a marked send kept
+// nothing (listenerwire.CodeRoleNotKept) is ErrRoleNotKept, its text that same reason. Any other
+// status without one is ErrUnavailable alone: the listener answered, and asking again repeats it.
 func listenerResponseError(response *http.Response) error {
 	var body listenerwire.APIError
 	if err := json.NewDecoder(response.Body).Decode(&body); err != nil {
@@ -1131,6 +1178,9 @@ func listenerResponseError(response *http.Response) error {
 	}
 	if response.StatusCode == http.StatusServiceUnavailable && body.Code == listenerwire.CodeMaybeStored {
 		return unreachable(fmt.Errorf("%w: %w: listener returned %d: %s", ErrUnavailable, ErrStoreUnconfirmed, response.StatusCode, body.Error))
+	}
+	if response.StatusCode == http.StatusNotFound && body.Code == listenerwire.CodeRoleNotKept && body.Error != "" {
+		return roleRefusalError{kind: ErrRoleNotKept, reason: body.Error}
 	}
 	return listenerRefusal(response, body.Error)
 }

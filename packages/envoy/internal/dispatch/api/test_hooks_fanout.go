@@ -1,7 +1,6 @@
 package api
 
 import (
-	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/json"
@@ -19,6 +18,7 @@ import (
 	gws "github.com/gorilla/websocket"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/pglisten"
@@ -50,16 +50,20 @@ const (
 	// "OWNG"), a conditional edit's admission's (docs.conditionalEditQueueLockNamespace, "QUEU"),
 	// a person's marks' (personMarksLockNamespace, "MARK"), the issue dependencies'
 	// (lockProjectIssueDependencies), the deployment's own issue dependencies'
-	// (lockDeploymentIssueDependencies) and the boot's repository rename pass's
-	// (store.repoRenameLockNamespace, "RNAM"). The second key is the listening connection's
-	// backend pid, which no other live connection has, so two processes' keys never meet.
+	// (lockDeploymentIssueDependencies), the boot's repository rename pass's
+	// (store.repoRenameLockNamespace, "RNAM") and the session projects fill's
+	// (access.sessionProjectsFillLockNamespace, "SESP"). The second key is the listening
+	// connection's backend pid, which no other live connection has, so two processes' keys never
+	// meet.
 	testHookLockNamespace int32 = 0x484F4F4B
 	// testHookTimeout bounds a call: the wait for this process's own listener, and then for every
 	// other process's acknowledgement. A hook's own work - closing streams, or quiesce's flush of
 	// each live document - takes milliseconds in a test; ten seconds is a process that is not
 	// going to answer. It is the timeout every deployment with the hooks on and the browser
-	// harness run: Deps.TestHookTimeout replaces it only when set, and neither
-	// routes.BuildAppContext nor cmd/dispatch sets it; only this package's tests do.
+	// harness run. A call's wait runs on the server's clock (server.clock), the real one wherever
+	// Deps.Clock is nil, so a test drives a fake to the timeout rather than waiting it out. A
+	// hook's local action and an acknowledgement's send keep a bound of their own on the real
+	// clock (heard, acknowledge).
 	testHookTimeout = 10 * time.Second
 	// testHookPoll is how often a waiting call reads the held locks again, which is how it stops
 	// waiting for a process that died after the call was sent.
@@ -172,7 +176,7 @@ func (f *testHookFanout) dial(ctx context.Context) (*pgx.Conn, error) {
 	f.key = 0
 	clear(f.partial)
 	f.mu.Unlock()
-	conn, err := f.server.deps.Store.Pool.Listener(ctx)
+	conn, err := f.server.deps.System.Pool.Listener(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -308,8 +312,7 @@ func (f *testHookFanout) call(ctx context.Context, call testHookCall) (int, []by
 	}
 	id := rand.Text()
 	parts := splitTestHookCall(id, string(encoded))
-	timeout := f.timeout()
-	ctx, cancel := context.WithTimeout(ctx, timeout)
+	ctx, cancel := f.server.clock().WithTimeout(ctx, testHookTimeout)
 	defer cancel()
 
 	wait := &testHookWait{acks: map[int32]testHookAck{}, arrived: make(chan struct{}, 1)}
@@ -340,10 +343,16 @@ func (f *testHookFanout) call(ctx context.Context, call testHookCall) (int, []by
 	timedOut := func(missing []int32) (int, []byte) {
 		return testHookFailure(http.StatusGatewayTimeout, "TEST_HOOK_TIMEOUT",
 			fmt.Sprintf("no acknowledgement within %v from the test-hook process(es) holding lock key %s (each key is the backend pid of that process's listening connection)",
-				timeout, joinKeys(missing)))
+				testHookTimeout, joinKeys(missing)))
 	}
-	poll := time.NewTicker(testHookPoll)
+	// The poll of the held locks runs on the server's clock, as the call's timeout does, so a test
+	// that drives a fake decides when each poll runs. The call arms its next poll only once the
+	// poll before it has returned and the call has gone round still owing an acknowledgement
+	// (clock.Ticker's Next), so a test that sees that poll armed knows the one before it left the
+	// call waiting.
+	poll := clock.NewTicker(f.server.clock(), testHookPoll, false)
 	defer poll.Stop()
+	polled := false
 	for {
 		f.mu.Lock()
 		var missing []int32
@@ -364,9 +373,14 @@ func (f *testHookFanout) call(ctx context.Context, call testHookCall) (int, []by
 			}
 			return http.StatusOK, nil
 		}
+		if polled {
+			poll.Next()
+			polled = false
+		}
 		select {
 		case <-wait.arrived:
-		case <-poll.C:
+		case <-poll.C():
+			poll.Took()
 			held, err := f.heldKeys(ctx)
 			if err != nil {
 				if ctx.Err() != nil {
@@ -375,16 +389,11 @@ func (f *testHookFanout) call(ctx context.Context, call testHookCall) (int, []by
 				return f.unanswered(ctx, err, "the processes holding a test-hook lock could not be read")
 			}
 			awaited = slices.DeleteFunc(awaited, func(key int32) bool { return !slices.Contains(held, key) })
+			polled = true
 		case <-ctx.Done():
 			return timedOut(missing)
 		}
 	}
-}
-
-// timeout is how long a call waits: testHookTimeout, or the server's Deps.TestHookTimeout when
-// set.
-func (f *testHookFanout) timeout() time.Duration {
-	return cmp.Or(f.server.deps.TestHookTimeout, testHookTimeout)
 }
 
 // awaitOwnLock waits until this process's own lock is among the held ones, and answers them.
@@ -440,7 +449,7 @@ func (f *testHookFanout) unanswered(ctx context.Context, err error, what string)
 		own := f.key
 		f.mu.Unlock()
 		return testHookFailure(http.StatusGatewayTimeout, "TEST_HOOK_TIMEOUT",
-			fmt.Sprintf("%s within %v (lock key %d)", what, f.timeout(), own))
+			fmt.Sprintf("%s within %v (lock key %d)", what, testHookTimeout, own))
 	}
 	return testHookFailure(http.StatusServiceUnavailable, "TEST_HOOK_UNAVAILABLE", what+": "+err.Error())
 }

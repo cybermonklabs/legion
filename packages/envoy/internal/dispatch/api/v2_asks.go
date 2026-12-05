@@ -577,21 +577,26 @@ func askListOrder(sort querySort) string {
 	return "i.priority asc nulls last, waiting_on desc, coalesce(lr.created_at, a.created_at) desc, a.id desc"
 }
 
-// askStateCondition is the condition of an ask list's state, the state written in as a literal so
-// the partial index an open read can use stays eligible under a generic plan (asks.go,
-// listIssueAsksQuery*). An open ask on the list across projects is one whose issue is open too, as
-// the Inbox and GET /api/v1/asks/open read it; acrossProjects says which list it is.
+// askStateCondition is the condition of an ask list's state, the state written in as a literal. A
+// state is the ask's node's (askNodeStateOf), which every row the list shows carries
+// (scanAskRead), so a list by state is picked by the state it shows (R3), as the owner lists of
+// /api/v1 pick it. Only the open list across projects keeps the partial index of open asks
+// (asks_open) usable, since a generic plan reads its row's state as that literal: an open ask
+// there is one whose row and node are both open (askOpenOf), so the index picks the candidates by
+// the row's state, and whose issue is open too, as the Inbox and GET /api/v1/asks/open read it;
+// acrossProjects says which list it is. Every other list filters on the node's state alone, which
+// no index of asks holds, as the same lists of /api/v1 do (asks.go, listIssueAsksQuery*).
 func askStateCondition(state string, acrossProjects bool) string {
 	switch state {
 	case "open":
 		if acrossProjects {
-			return "a.state = 'open' and (i.key is null or i.closed_at is null)"
+			return askOpenOf("a") + " and (i.key is null or i.closed_at is null)"
 		}
-		return "a.state = 'open'"
+		return askNodeStateOf("a") + " = '" + asks.StateOpen + "'"
 	case "answered":
-		return "a.state = 'answered'"
+		return askNodeStateOf("a") + " = '" + asks.StateAnswered + "'"
 	case "resolved":
-		return "a.state = 'resolved'"
+		return askNodeStateOf("a") + " = '" + asks.StateResolved + "'"
 	}
 	return ""
 }
@@ -652,7 +657,7 @@ func (s *server) listAsksV2(w http.ResponseWriter, r *http.Request) {
 		read.where(condition)
 	}
 	if len(query.Project) > 0 {
-		read.where("coalesce(i.project_key, ar.project_key) = any(" + read.argument(query.Project) + "::text[])")
+		read.where(ownerProjectKey + " = any(" + read.argument(query.Project) + "::text[])")
 	}
 	// The person each ask waits on, three steps resolved as it is read (askedOfPersonExpression),
 	// as the Inbox's ?assignee= reads it (inboxAssigneeFilter); every login is resolved before the
@@ -676,7 +681,7 @@ func (s *server) listAsksV2(w http.ResponseWriter, r *http.Request) {
 		read.where(askedOfPersonExpression + " = " + read.argument(login))
 	}
 	if query.AuthorSession != "" {
-		read.where("a.author->>'kind' = 'session' and a.author->>'id' = " + read.argument(query.AuthorSession))
+		read.where(askAuthorSessionCondition(read.argument(query.AuthorSession)))
 	}
 	if query.From != nil {
 		read.where("a.created_at >= " + read.argument(*query.From))
@@ -697,11 +702,7 @@ func (s *server) listAsksV2(w http.ResponseWriter, r *http.Request) {
 			rows, err = s.askV2Rows(r.Context(), tx, read, nil)
 			return err
 		}
-		if err := tx.QueryRow(r.Context(), `select count(*),
-				count(*) filter (where a.state = 'open' and `+waitingOnExpression+` = 'human'),
-				count(*) filter (where a.state = 'open' and `+waitingOnExpression+` = 'agent')
-			`+askReadFrom+`
-			where `+read.clause(), read.arguments...).Scan(&answer.Count, &answer.WaitingOnHuman, &answer.WaitingOnAgent); err != nil {
+		if err := tx.QueryRow(r.Context(), askListCountStatement(read), read.arguments...).Scan(&answer.Count, &answer.WaitingOnHuman, &answer.WaitingOnAgent); err != nil {
 			return fmt.Errorf("count the asks: %w", err)
 		}
 		var err error
@@ -748,6 +749,26 @@ func (s *server) listAsksV2(w http.ResponseWriter, r *http.Request) {
 	answer.Count = answer.Total
 	answer.Document = &questions.Document
 	WriteJSON(w, http.StatusOK, answer)
+}
+
+// askAuthorSessionCondition is the condition of GET /api/v2/asks' author_session, the session
+// bound as session: its asks are the ones dispatch_session_asks answers (plan D6, form F2,
+// migration 20261129182417), which reads asks_session_author_created_at_id_idx as the owner, since
+// under row security no index serves the author's expression; each is read by its id under row
+// security.
+func askAuthorSessionCondition(session string) string {
+	return "a.id in (select found.id from public.dispatch_session_asks(array[" + session + "::text]) found)"
+}
+
+// askListCountStatement is GET /api/v2/asks' count of the asks read keeps, and of the open ones
+// whose turn is a person's and an agent's. An open ask is counted by the state its row shows, its
+// node's (askNodeStateOf), as the rows of a question map count it.
+func askListCountStatement(read askV2Read) string {
+	return `select count(*),
+				count(*) filter (where ` + askNodeStateOf("a") + ` = 'open' and ` + waitingOnExpression + ` = 'human'),
+				count(*) filter (where ` + askNodeStateOf("a") + ` = 'open' and ` + waitingOnExpression + ` = 'agent')
+			` + askReadFrom + `
+			where ` + read.clause()
 }
 
 // getAskV2 answers GET /api/v2/asks/{id}: the one ask, its thread with include=thread.

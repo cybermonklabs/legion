@@ -89,7 +89,7 @@ var replayReadKinds = []string{rkRead, rkDocRead, rkCommentRef, rkSearch}
 // replayDerived are the event types the server derives from another write: never sent.
 var replayDerived = map[string]bool{
 	evChildStatus: true, evCommentAnchorRefreshed: true, evCommentReopened: true,
-	evMessageDelivery: true, evMessageAccepted: true,
+	evMessageDelivery: true, evMessageAccepted: true, evMessageWithdrawn: true,
 }
 
 // --- inputs ----------------------------------------------------------------------------------------
@@ -831,7 +831,7 @@ type rpAsk struct {
 }
 
 // replayPatchFields are the issue fields an issue.updated is re-sent with when they changed.
-var replayPatchFields = []string{"title", "status", "labels", "priority", "route", "assignee", "parent", "blocked_by", "repo", "external_links"}
+var replayPatchFields = []string{"title", "status", "labels", "priority", "route", "assignee", "parent", "blocked_by", "repo", "due_date", "external_links"}
 
 // --- writes ----------------------------------------------------------------------------------------
 

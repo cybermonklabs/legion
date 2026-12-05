@@ -147,7 +147,8 @@ It refuses:
   listener's own `machineId`: the set names that machine's durable consumer and queue group.
 - `listenerMachineId`: the user of one listener alone, which no session shares, granted
   `ListenerHostPermissions(listenerMachineId)`: the listener's own set, the session consumers'
-  calls included, with a plain `notifications.>` subscribe nothing uses any more. Give it that
+  calls and the task bucket's reads included, with a plain `notifications.>` subscribe nothing
+  uses any more. Give it that
   listener's `machineId`. Use it where the listener's process is the only one holding the seed,
   so it keeps its sessions' consumers; a host whose sessions connect as the same user takes
   `machineId` instead, since a session holding this set could create, pull and delete any
@@ -164,7 +165,18 @@ It refuses:
   broker's `BROKER_NATS_SERVICES` for machine id `<hostname>`, with the same grant
   ([`gcp:Dispatch`'s inputs](../README.md#inputs-1)).
 - `daemon: true`: the dedicated user of one Legion daemon, granted `DaemonPermissions()` (see
-  [Permission sets](../README.md#permission-sets)). Its seed belongs only to that daemon.
+  [Permission sets](../README.md#permission-sets)). Its seed belongs only to that daemon. The set
+  holds no consumer delete, so the server refuses the delete each daemon start sends for the
+  consumer its earlier releases made,
+  `$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.legion-go-<project>-dispatch-server`: the server
+  logs a `Publish Violation` naming it, which an `aws:NatsService`'s `auth-error` filter counts
+  into `AuthErrors`; the daemon logs `NATS refused the daemon a permission` at error and
+  `intake: an earlier release's durable consumer's delete was not answered in time` at warn, and
+  starts. A daemon user that should delete that consumer takes `permissions` instead: the set's
+  entries and that delete, for its project.
+
+  The set holds nothing of the task bucket `legion_tasks`, whose one writer is the daemon: the
+  daemon code that writes the bucket brings the daemon's grant.
 - `permissions`: `{publish, subscribe}`, each a `nats:Rules`, an `allow` list and an optional
   `deny` list of subject patterns, for any other client.
 
@@ -217,6 +229,16 @@ through it is not registered at all and receives nothing until its listener's gr
 session consumers. Every set above subscribes to the role lanes in the queue group every listener
 shares, `envoy-roles`, beside the machine's own, since each user runs a listener.
 
+`ListenerPermissions`, `ListenerHostPermissions` and `WebhookListenerHostPermissions`, and no
+other set, also hold the reads of the task bucket `legion_tasks`, the delivered copy of each
+Legion daemon's record of each claim's current task: its stream's info, its direct and
+stored-message gets, its watch's consumer create and delete and their flow-control replies, with
+which a listener that gives consumer delivery relays each claim's value to the session holding the
+claim's role. They hold no create, update or write of the bucket, whose one writer is the daemon.
+The bucket is not one of the listener's buckets, so a `machineId`, `dispatchMachineId` or
+`sessionUser` user holds nothing of it. A `daemon: true` user holds nothing of it either: the
+daemon code that writes the bucket brings the daemon's grant.
+
 `nkey` is the public key `envoy-infra seed generate` prints, and the seed stays in the secret
 store it wrote (see [NATS seeds](../README.md#nats-seeds)): a host's listener reads it from there
 into its `seed` with the hub's `natsUrl` as its `natsUrls`, and a Legion daemon reads its own. In the authorization `core`
@@ -262,7 +284,7 @@ listener refuses the same `%` and length at start. The refusal names the field i
 two listeners on one durable and queue group, so the later one is refused, as
 `users[2]: dispatchMachineId gives the same durable name as users[0].machineId` or
 `… as the hub's own listener`. Every `dispatchMachineId` user also binds Dispatch's fixed durables
-`delivery-events`, `delivery-jobs` and `legion-state-events`, so a second one is refused the same
+`delivery-events`, `delivery-jobs`, `legion-state-events` and `legion-state-private-events`, so a second one is refused the same
 way, as `users[3]: dispatchMachineId gives the same durable name as users[2].dispatchMachineId`.
 So a machine's credential is rotated in its single entry, never beside it: the consumer declares
 a new secret, empty (see [Making a seed](../README.md#making-a-seed)); `envoy-infra seed generate`
@@ -379,39 +401,24 @@ exporter's port, 7777. `gcp:NatsHub` opens 8222 only to Google Cloud's health-ch
 rule), from which its group's health check reads `/healthz`; no input widens that, so it has
 nothing to refuse.
 
-`privateProjects` is checked when the hub is planned, and renders one thing itself: the server tag
-`server_tags: ["envoy-private-projects"]` after the ping lines (the README's
-[NATS authorization](../README.md#nats-authorization)). nats-server copies it into every
-authorization request. The auth service does not read it yet: its private-hub admission, later
-work, is to admit Dispatch's hub-admission proof only on a request that carries it, and there to
-admit a listener only in required privacy mode. A change that brings
-the hub to what `privateProjects` demands (the callout, no session user, no client user beside the
-auth service's) reaches a running server only when that server restarts: it changes `auth_callout`,
-its `auth_users` or `no_auth_user`, and nats-server 2.15.1 refuses that whole reload, the tag that
-comes with it included. On `gcp:ClusteredNatsHub` each pod takes such a change as the pod roll
-restarts that pod (below), and until then it keeps its old `no_auth_user`, seeded users and tags.
-The tag alone arrives sooner. When it is the only change in `auth.conf`, as when `privateProjects`
-is set or removed on a hub that already has the callout and the auth service's user alone, the
-reloader's reload adds it to (or removes it from) a pod before the roll restarts that pod, and that
-reload closes each client the auth service named, which reconnects through the callout
-([A reload, not a replacement](#a-reload-not-a-replacement)). Beside `privateProjects` the chart
-waits on the hub pods' NetworkPolicy, so no pod takes the tag, by reload or by restart, before the
-policy that closes 8222 is applied. On `gcp:NatsHub` the VM takes the demands and the tag when the
-group replaces the VM. Turn on Dispatch's `DISPATCH_PRIVATE_PROJECTS` only after the hub's
-update has completed on every server: every pod of the clustered hub has restarted, or the VM hub's
-new VM is up.
+`privateProjects` is checked when the hub is planned, and renders nothing itself. What it demands
+(the callout, no session user, no client user beside the auth service's) reaches a running server
+only when that server restarts: it changes `auth_callout`, its `auth_users` or `no_auth_user`, and
+nats-server 2.15.1 refuses that whole reload. On `gcp:ClusteredNatsHub` each pod takes such a
+change as the pod roll restarts that pod (below), and until then it keeps its old `no_auth_user`
+and seeded users. Beside `privateProjects` the chart waits on the hub pods' NetworkPolicy, so no
+pod restarts on the chart's new configuration before the policy that closes 8222 is applied. On
+`gcp:NatsHub` the VM takes the demands when the group replaces the VM. No setting turns private
+projects on: Dispatch writes a project's key to `envoy_private_projects` once someone makes the
+project private or starts closing it. Do either only after the hub's update has completed on every
+server: every pod of the clustered hub that the update rolls has restarted, or the VM hub's new VM
+is up.
 
 Turn the hub's `privateProjects` off only after every project is public again; a project switched
 back to public releases what was written while it was private. Nothing orders the apply that
 removes it: without `privateProjects` the chart does not wait on the NetworkPolicy, so a policy
-that opens 8222 in the same apply can do so before a pod drops the tag, and a pod keeps the tag
-until its reload or its restart. With every project public, an open 8222 names no private
-project's subjects or connections, and a pod that still carries the tag has no private project to
-admit anyone to. On `gcp:ClusteredNatsHub`, give `monitorNamespaces` back only in a later apply
-than the one that removes `privateProjects`, after that apply has restarted every hub pod on the
-untagged lines (each pod's `envoy-infra.sjawhar.dev/auth-callout` annotation is the untagged
-hash), so that no pod carries the tag while 8222 is open, the order the chart keeps when the tag
-comes.
+that opens 8222 in the same apply is applied in no order with the chart. With every project
+public, an open 8222 names no private project's subjects or connections.
 
 ## The hub's listener
 
@@ -472,6 +479,31 @@ secret and writes the seed with `envoy-infra seed generate`, whose printed key i
 (see [Making a seed](../README.md#making-a-seed)). The seed reaches the listener's environment as
 `NATS_NKEY_SEED` through `docker run --env-file`, which Docker reads as root, since the listener's
 image runs as an unprivileged user.
+
+The listener's user holds a grant on the `envoy_listener` bucket (`ListenerPermissions`),
+which is for a machine's delivery lease, the hand-back marks of its stopping pods
+and its delivery ledger.
+No listener opens the bucket yet:
+the listener of dispatch://INFRA-557 and dispatch://INFRA-6344 will.
+By a key write, each user may write only its own machine's keys there:
+`lease.listener-<machine id>` (the lease),
+`handback.listener-<machine id>.*` (the lease's hand-back marks)
+and `delivery.listener-<machine id>.*.*` (the delivery ledger)
+(`natsgrant.ListenerState`),
+with the machine id spelled as in the bucket's keys (`bus.ListenerLeaseKey`).
+[Updating a hub](#updating-a-hub) says what the release that adds this grant does to each hub.
+
+The listener's user also holds a grant on the `envoy_last_seen` bucket,
+which is for every session's last-seen record, `seen.*`.
+No listener opens this bucket yet either; the same later listener will.
+Each user may write and read every session's record there (`natsgrant.LastSeen`),
+because a role claim names its holder session and no machine,
+so that listener will read a record across machines.
+A grant acts on subjects alone, so every listener user can still purge either bucket
+with a `Nats-Rollup: all` write to a key it may write
+and change either bucket's configuration through `$JS.API.STREAM.UPDATE`
+(see [Permission sets](../README.md#permission-sets)).
+The same release adds this grant ([Updating a hub](#updating-a-hub)).
 
 ### The listener's broker check
 
@@ -831,6 +863,13 @@ The release that adds `envoy_known_sessions` to `bus.ListenerBuckets()` adds tha
 `DispatchPermissions`, which changes the rendered users of every hub with a `listener`, a
 `machineId`, a `listenerMachineId` or a `dispatchMachineId` user: upgrading such a hub to it
 replaces its VM once, with the outage below, and a hub with none of them keeps its VM.
+The release that grants `envoy_listener` and `envoy_last_seen` adds their calls
+(`natsgrant.ListenerState`, `natsgrant.LastSeen`) to `ListenerPermissions`, and so to
+`ListenerHostPermissions`, `WebhookListenerHostPermissions`, `HostPermissions` and
+`DispatchPermissions`, which changes the rendered users of every hub with a `listener`, a
+`machineId`, a `listenerMachineId` or a `dispatchMachineId` user: upgrading such a hub to it
+replaces its VM once, with the outage below, and a hub with none of them keeps its VM. A clustered
+hub reloads its users instead ([A reload, not a replacement](#a-reload-not-a-replacement)).
 The release that limits Dispatch's lane and GitHub's lane adds a publish deny to every set built
 on the listener grant: `notifications.dispatch.>` and `notifications.github.>` to
 `ListenerPermissions`, `ListenerHostPermissions` and `HostPermissions`, and
@@ -853,6 +892,12 @@ neither variable for a hub that sets neither input, so such a hub keeps its VM. 
 or removing either input changes the listener's `docker run` command in the cloud-config, so it
 replaces the VM once, with the outage below, and the new VM's listener starts with every sender's
 count full.
+The release that adds the Legion task bucket `legion_tasks` adds the bucket's reads to
+`ListenerPermissions`, and so to `ListenerHostPermissions` and `WebhookListenerHostPermissions`,
+while `HostPermissions`, `DispatchPermissions`, `SessionPermissions` and `DaemonPermissions` gain
+nothing of it; that changes the rendered users of every hub with a `listener` or a
+`listenerMachineId` user: upgrading such a hub to it replaces its VM once, with the outage below,
+and a hub with neither keeps its VM.
 The cloud-config is the instance
 template's `user-data`, and a template cannot change. The group then replaces its VM at once
 (`PROACTIVE`, minimal action `REPLACE`), deleting it before it creates the next (`RECREATE`, no
@@ -1158,17 +1203,14 @@ reload of them the server would take is an edit of their value (`server/reload.g
 interval when it re-arms (`client.go:6037-6050`), so each connection would take such an edit at
 its timer's next re-arm, within one interval of 20 s. The hub writes the SHA-256 of `auth.conf`'s
 callout lines, `core.Authorization.CalloutLines()` (the `auth_callout` block, which has no
-`timeout` line, the ping lines and, beside `privateProjects`, the server tag), into the hub pods'
-annotation `envoy-infra.sjawhar.dev/auth-callout` (absent without `authCallout`), which rolls the
-pods, by the same depends-on order as the session user's roll, on a change of any of them: a pod
-restarted on the old `auth.conf` would keep the old callout, and the reload that later brings the
-new one would be refused. nats-server also reloads `server_tags` (`server/reload.go:360-366`,
-`:1698-1699`), so a change of the tag alone reaches a pod by its reloader before the roll restarts
-it, and that reload, like every reload, decides each callout connection again (above). The roll
-is there so that every server takes a change of these lines at one known moment, its pod's restart,
-after the ConfigMap is applied; a reload comes when the kubelet updates the mounted file, which
-nothing orders. The ping lines are in the digest so that every server applies an edit of them at
-that moment, with every connection's timer started fresh. The routes' own ping in
+`timeout` line, and the ping lines), into the hub pods' annotation
+`envoy-infra.sjawhar.dev/auth-callout` (absent without `authCallout`), which rolls the pods, by the
+same depends-on order as the session user's roll, on a change of either: a pod restarted on the old
+`auth.conf` would keep the old callout, and the reload that later brings the new one would be
+refused. The roll is there so that every server takes a change of these lines at one known moment,
+its pod's restart, after the ConfigMap is applied. The ping lines are in the digest so that every
+server applies an edit of them at that moment, with every connection's timer started fresh. The
+routes' own ping in
 `nats.conf`'s `cluster` block
 ([below](#two-ports-guarded-by-the-networkpolicy-alone)) appears and goes with the callout, so it
 always arrives with a roll. A change of a user's grant or name alone leaves the lines and the pods

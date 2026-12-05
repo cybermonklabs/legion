@@ -8,6 +8,7 @@ import (
 	"go/ast"
 	"go/token"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -178,9 +179,68 @@ func TestRoutesTablePinsEveryRegisteredRoute(t *testing.T) {
 			t.Fatalf("route %q has auth %q", key, route.Auth)
 		}
 	}
-	// Fifteen hooks, each mounted at its /api/v1 path and at its /api/v2/_test path.
-	if got := len((&server{deps: Deps{TestHooksEnabled: true}}).routes()); got != len(routes)+2*15 {
-		t.Fatalf("test hooks add fifteen rows at two paths each: got %d, want %d", got, len(routes)+2*15)
+	// The table with the test hooks is this one and the hooks, each by name at its /api/v1 path
+	// and at its /api/v2/_test path, so a table that loses one row and gains another fails naming
+	// both, where a count of its rows would pass.
+	hooked := map[string]bool{}
+	for _, route := range (&server{deps: Deps{TestHooksEnabled: true}}).routes() {
+		hooked[route.Method+" "+route.Pattern] = true
+	}
+	want := slices.Concat(slices.Collect(maps.Keys(seen)), testHookNamesAt(apiV1), testHookNamesAt(apiV2))
+	requireRouteNames(t, "the table mounted with Deps.TestHooksEnabled", hooked, want)
+}
+
+// testHookNames is every route the table mounts only with Deps.TestHooksEnabled, by its name at
+// its /api/v1 path.
+var testHookNames = []string{
+	"POST /api/v1/live/_test/disconnect",
+	"POST /api/v1/live/_test/rotate",
+	"POST /api/v1/artifacts/_test/quiesce",
+	"POST /api/v1/artifacts/{id}/_test/outside-schema",
+	"POST /api/v1/artifacts/{id}/_test/newer-content",
+	"POST /api/v1/agents/{session_id}/stream/_test/publish",
+	"GET /api/v1/artifacts/_test/rooms",
+	"GET /api/v1/artifacts/{id}/_test/ask-attributes",
+	"GET /api/v1/artifacts/{id}/_test/room-counters",
+	"POST /api/v1/artifacts/{id}/_test/hold-persistence",
+	"PUT /api/v1/artifacts/{id}/_test/live-write-pauses/{point}",
+	"GET /api/v1/artifacts/{id}/_test/live-write-pauses/{point}",
+	"DELETE /api/v1/artifacts/{id}/_test/live-write-pauses/{point}",
+	"POST /api/v1/writes/_test/slow",
+	"POST /api/v1/settings/new-issue/_test",
+	"GET /api/v1/messages/_test/queued",
+}
+
+// testHookNamesAt is each hook of testHookNames by its name where version mounts it: at its
+// /api/v1 path, or at its /api/v2/_test path (testHookV2Pattern).
+func testHookNamesAt(version apiVersion) []string {
+	names := slices.Clone(testHookNames)
+	if version == apiV1 {
+		return names
+	}
+	for index, name := range names {
+		method, pattern, _ := strings.Cut(name, " ")
+		names[index] = method + " " + testHookV2Pattern(pattern)
+	}
+	return names
+}
+
+// requireRouteNames fails t naming each route of want that got, the routes what names, does not
+// hold, and each route got holds that want does not, so a set that loses one route and gains
+// another fails naming both.
+func requireRouteNames(t *testing.T, what string, got map[string]bool, want []string) {
+	t.Helper()
+	wanted := make(map[string]bool, len(want))
+	for _, name := range want {
+		wanted[name] = true
+		if !got[name] {
+			t.Errorf("%s: no %s", what, name)
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(got)) {
+		if !wanted[name] {
+			t.Errorf("%s: %s, which the list does not name", what, name)
+		}
 	}
 }
 
@@ -586,12 +646,14 @@ func TestEveryIDRouteIsNamed(t *testing.T) {
 func routeProbePath(pattern string) string {
 	replacements := []struct{ from, to string }{
 		{"/projects/{key}", "/projects/TEST"},
+		{"/access-answers/{key}", "/access-answers/TEST"},
 		{"/issues/{key}", "/issues/TEST-1"},
 		{"/me/issues/{key}", "/me/issues/TEST-1"},
 		{"{id}", "00000000-0000-0000-0000-000000000001"},
 		{"{session_id}", "s1"},
 		{"{block_id}", "b1"},
 		{"{login}", "alice"},
+		{"{email}", "probe@example.com"},
 		{"{owner}", "owner"},
 		{"{repo}", "repo"},
 		{"{slug}", "spec"},
@@ -620,11 +682,30 @@ func routeProbeBody(route apiRoute) string {
 		return `{"state":"approved"}`
 	case "POST /api/v1/messages/{id}/reply", "POST /api/v1/comments/{id}/reply":
 		return `{"actor":{"kind":"session","id":"s1"},"attempt":1,"body":"probe"}`
+	case "PUT /api/v1/members/{email}", "PUT /api/v2/members/{email}":
+		return `{"member_kind":"full"}`
 	}
 	if probe, _, _, union := unionProbe(route, map[string]any{"actor": map[string]any{"kind": "session", "id": "s1"}}); union {
 		return probe
 	}
 	return `{"actor":{"kind":"session","id":"s1"}}`
+}
+
+// routeRequestTypes is the zero value of each Go type route's request may be: its shape's request
+// (apiRoute.shape), or for a state or kind union, whose shape leaves the request out, each of its
+// arms. The decision-block guard reads a route's body off it (mountedRequests), and so does
+// TestEverySessionActorWriteRouteAnswersAsWithEveryProjectPublic, which the -race run builds where
+// it leaves the guard out, so it is declared here, in a file every build of the tests compiles.
+func routeRequestTypes(route apiRoute) []any {
+	switch route.Body.Kind {
+	case bodyStateUnion, bodyKindUnion:
+		requests := make([]any, 0, len(route.Body.Arms))
+		for _, arm := range slices.Sorted(maps.Keys(route.Body.Arms)) {
+			requests = append(requests, route.Body.Arms[arm])
+		}
+		return requests
+	}
+	return []any{route.shape().Request}
 }
 
 // authRefusal reports whether a response is the server turning the caller away for what its
@@ -642,7 +723,7 @@ func authRefusal(response *httptest.ResponseRecorder) (bool, string) {
 		}
 		_ = json.Unmarshal(response.Body.Bytes(), &body)
 		switch body.Code {
-		case apicode.OAuthScopeRequired.V1Name(), "REPLY_FORBIDDEN", "ACCEPT_FORBIDDEN", "HANDOFF_FORBIDDEN":
+		case apicode.OAuthScopeRequired.V1Name(), apicode.AccessAccountRequired.V1Name(), "REPLY_FORBIDDEN", "ACCEPT_FORBIDDEN", "HANDOFF_FORBIDDEN":
 			return true, "403 " + body.Code
 		}
 	}
@@ -701,7 +782,11 @@ func personalTokenOwnedBy(t *testing.T, database *store.Store, owner string, sco
 // probe meets the check a priority of 0 makes.
 func TestRoutesTableAuthCellsMatchHandlers(t *testing.T) {
 	t.Parallel()
-	handler, database := newTestHandlerWithStore(t)
+	issuer := newServiceTokenIssuer(t)
+	handler, database, _ := newTestServer(t, testServerOptions{
+		admins: []string{"alice"}, oidc: issuer.verifier(t), accessAccounts: []string{serviceTokenSubject},
+	})
+	service := issuer.mint(t, serviceTokenAudience)
 	personal := personalTokenHolding(t, database, model.ScopePerson, model.ScopeApprove)
 	personOnly := personalTokenHolding(t, database, model.ScopePerson)
 	withP0 := personalTokenHolding(t, database, model.ScopePerson, model.ScopeApprove, model.ScopeP0)
@@ -711,6 +796,11 @@ func TestRoutesTableAuthCellsMatchHandlers(t *testing.T) {
 	probe := func(t *testing.T, route apiRoute, credential string) *httptest.ResponseRecorder {
 		t.Helper()
 		request := httptest.NewRequest(route.Method, routeProbePath(route.Pattern), bytes.NewReader([]byte(routeProbeBody(route))))
+		if accessAnswerPattern(route.Pattern) {
+			query := request.URL.Query()
+			query.Set("person", "alice")
+			request.URL.RawQuery = query.Encode()
+		}
 		request.Header.Set("Content-Type", "application/json")
 		switch credential {
 		case "cookie":
@@ -735,6 +825,10 @@ func TestRoutesTableAuthCellsMatchHandlers(t *testing.T) {
 		response := probe(t, route, credential)
 		if refused, why := authRefusal(response); refused {
 			t.Fatalf("%s %s is %q but refuses a %s caller with %s: %s", route.Method, route.Pattern, route.Auth, credential, why, response.Body.String())
+		}
+		if (route.Pattern == "/api/v1/members" || route.Pattern == "/api/v1/members/{email}" ||
+			route.Pattern == "/api/v2/members" || route.Pattern == "/api/v2/members/{email}") && response.Code != http.StatusOK {
+			t.Fatalf("%s %s admitted an admin's %s credential but did not succeed: %d %s", route.Method, route.Pattern, credential, response.Code, response.Body.String())
 		}
 	}
 	expectRefused := func(t *testing.T, route apiRoute, credential string) {
@@ -774,9 +868,25 @@ func TestRoutesTableAuthCellsMatchHandlers(t *testing.T) {
 			case authBearer:
 				expectRefused(t, route, "anonymous")
 				expectRefused(t, route, "cookie")
-				expectAdmitted(t, route, "bearer")
+				if accessAnswerPattern(route.Pattern) {
+					expectRefused(t, route, "bearer")
+					expectRefused(t, route, personal)
+					expectAdmitted(t, route, service)
+				} else {
+					expectAdmitted(t, route, "bearer")
+				}
 			}
 		})
+	}
+}
+
+// accessAnswerPattern identifies the bearer rows that require an allowlisted service identity.
+func accessAnswerPattern(pattern string) bool {
+	switch pattern {
+	case "/api/v1/access/person", "/api/v1/access/projects/{key}", "/api/v2/access/person", "/api/v2/access-answers/{key}":
+		return true
+	default:
+		return false
 	}
 }
 
@@ -796,6 +906,10 @@ func TestEveryRouteThatWasABrowsersAloneNamesThePersonScope(t *testing.T) {
 		// person's as the default assignee above is: it weakens a check, which no credential the
 		// deployment configured may do.
 		"DELETE /api/v1/projects/{key}/proven-sessions",
+		// Removing a project's spec source is #6380's own row, and the person's as turning the
+		// proven-sessions setting off is: it can take a repository's issues out of the person
+		// gate, which no credential the deployment configured may do.
+		"DELETE /api/v1/projects/{key}/spec-sources/{owner}/{repo}",
 		"GET /api/v1/me/agent-tokens",
 		"POST /api/v1/me/agent-tokens",
 		"DELETE /api/v1/me/agent-tokens/{id}",
@@ -881,6 +995,10 @@ func TestEveryRouteThatWasABrowsersAloneNamesThePersonScope(t *testing.T) {
 		// The scope edit is the one route that was no row at all before INFRA-1017: it is the
 		// person's own, as the mint and the revoke beside it are.
 		"PATCH /api/v1/me/agent-tokens/{id}",
+		// The access routes name people or change who may see a project.
+		"PATCH /api/v1/projects/{key}/access",
+		"PUT /api/v1/projects/{key}/access/people/{email}",
+		"DELETE /api/v1/projects/{key}/access/people/{email}",
 	}
 	for _, name := range browserOnly {
 		route, declared := declaredRoute(name)

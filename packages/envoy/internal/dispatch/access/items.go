@@ -79,7 +79,7 @@ func BroadcastClause(idExpr, viewerParam string) string {
 	return clause("BroadcastClause", fmt.Sprintf(`exists (
 		select 1 from broadcasts clause_broadcast
 		where clause_broadcast.id = (%[1]s)
-			and (%[2]s or (clause_broadcast.author->>'kind' = 'user' and clause_broadcast.author->>'id' = %[3]s))
+			and (%[2]s or (clause_broadcast.author->>'kind' = 'user' and dispatch_canonical_login(clause_broadcast.author->>'id') = %[3]s))
 			and not exists (
 				select 1 from messages clause_broadcast_copy
 				where clause_broadcast_copy.broadcast_id = clause_broadcast.id

@@ -35,6 +35,7 @@ import (
 
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
@@ -48,6 +49,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubapi"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -66,7 +68,12 @@ type AppContext struct {
 	Sessions   auth.SessionStore
 	People     auth.PeopleStore
 	Identity   identity.Identity
-	Store      *store.Store
+	// Store is the system store (AppContextOptions.System): the owner's pool, which the router's
+	// own routes read through People, Sessions, Identity and the event head - the /auth routes,
+	// which are no row of the API's table and run under no viewer - and on which the GitHub proxy
+	// resolves its person's viewer (repositoryGate). The API's rows run on AppContextOptions.Store,
+	// the request store, through the API's dependencies.
+	Store *store.Store
 	// SignIn is the sign-in issuer's authorization code flow and SignInRule who it admits: the
 	// members of a Cognito pool's group, or the people of a Google Workspace domain. A nil SignIn
 	// is a test/local header-identity or dev sign-in server, whose /auth/start and /auth/callback
@@ -122,6 +129,10 @@ type AppContextOptions struct {
 	SignInRule  identity.SignInRule
 	Store       *store.Store
 	AgentTokens *auth.SharedAgentTokens
+	// Admins are the administrator emails from DISPATCH_ADMINS. See api.Deps.
+	Admins []string
+	// AccessAccounts are the service-account subjects from DISPATCH_ACCESS_ACCOUNTS. See api.Deps.
+	AccessAccounts []string
 	// NewIssueLabel and NewIssueSession configure the issue the search bar files from a person's
 	// typed words (cmd/dispatch: DISPATCH_NEW_ISSUE_LABEL, DISPATCH_NEW_ISSUE_SESSION); empty
 	// where the deployment configured neither. See api.DepsInput.
@@ -176,18 +187,26 @@ type AppContextOptions struct {
 	// of the listener's holds that session: cmd/dispatch's NATS client, its recorder under the
 	// test hooks with NATS disabled, and nil otherwise. See api.Deps.AgentPublisher.
 	AgentPublisher api.AgentPublisher
+	// PrivateBucket is the bucket envoy_private_projects every access write writes: cmd/dispatch's,
+	// from its NATS client, or access.NoBucket with NATS disabled. See api.Deps.PrivateBucket.
+	PrivateBucket *access.Bucket
 	// Lifetime is the process context the API's background work runs on, which New passes to
 	// api.Register as its lifetime; required, since api.Register refuses a nil one.
 	Lifetime context.Context
 	// Renames is the rename pairs main read once at boot (store.ReadRepoRenames). See
 	// api.DepsInput.
 	Renames refs.Renames
+	// MergeWindowRepos is the repositories the merge window runs for, none where it does not run;
+	// see api.DepsInput.
+	MergeWindowRepos []string
 	// AgentSecretsURL/AgentSecretsTokenFile configure the credential-request UI's secrets broker
 	// client; empty URL means the feature is off. See api.DepsInput.
 	AgentSecretsURL       string
 	AgentSecretsTokenFile string
 	// LegionStatusScope is DISPATCH_LEGION_STATUS_SCOPE. See api.Deps.LegionStatusScope.
 	LegionStatusScope bool
+	// SearchHedgeAfter is DISPATCH_SEARCH_HEDGE_AFTER. See api.Deps.SearchHedgeAfter.
+	SearchHedgeAfter time.Duration
 	// Files is the uploaded-file store main built from DISPATCH_FILE_STORE_BUCKET; nil keeps
 	// files in Postgres. See api.DepsInput.
 	Files            files.Store
@@ -229,6 +248,10 @@ type AppContextOptions struct {
 	// ParentStatusRule is DISPATCH_PARENT_STATUS_RULE as the boot read it; the zero value is off.
 	// See api.Deps.ParentStatusRule.
 	ParentStatusRule api.ParentStatusRule
+	// System is the system store (api.DepsInput.System): the owner's pool, which the work before
+	// the viewer and the API's own work run on, beside Store, the request store (plan D1).
+	// BuildAppContext passes it to api.DepsInput.System.
+	System *store.Store
 	// TrustedProxyRanges are the proxies whose X-Forwarded-For Dispatch trusts (cmd/dispatch:
 	// DISPATCH_TRUSTED_PROXY_RANGES): the caller address every request is keyed and logged by is
 	// read under them (resolveClientAddress, auth.ResolveForwardedAddress). nil trusts none, and
@@ -271,8 +294,11 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 	}
 	apiDeps, err := api.NewDeps(api.DepsInput{
 		Store:                  opts.Store,
+		System:                 opts.System,
 		Identity:               opts.Identity,
 		AgentTokens:            opts.AgentTokens,
+		Admins:                 opts.Admins,
+		AccessAccounts:         opts.AccessAccounts,
 		NewIssueLabel:          opts.NewIssueLabel,
 		NewIssueSession:        opts.NewIssueSession,
 		SpecForm:               opts.SpecForm,
@@ -289,6 +315,7 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		Answerer:               opts.Answerer,
 		Events:                 opts.Events,
 		Renames:                opts.Renames,
+		MergeWindowRepos:       opts.MergeWindowRepos,
 		App:                    opts.App,
 		GitHubAPIBase:          opts.GitHubAPIBase,
 		GitHubRate:             opts.GitHubRate,
@@ -296,9 +323,11 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		BrokerTokens:           opts.BrokerTokens,
 		AgentStream:            opts.AgentStream,
 		AgentPublisher:         opts.AgentPublisher,
+		PrivateBucket:          opts.PrivateBucket,
 		AgentSecretsURL:        opts.AgentSecretsURL,
 		AgentSecretsTokenFile:  opts.AgentSecretsTokenFile,
 		LegionStatusScope:      opts.LegionStatusScope,
+		SearchHedgeAfter:       opts.SearchHedgeAfter,
 		Files:                  opts.Files,
 		TestHooksEnabled:       opts.TestHooksEnabled,
 		RouteRosterTTL:         opts.RouteRosterTTL,
@@ -329,7 +358,7 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		Sessions:        opts.Sessions,
 		People:          opts.People,
 		Identity:        opts.Identity,
-		Store:           opts.Store,
+		Store:           opts.System,
 		SignIn:          opts.SignIn,
 		SignInRule:      opts.SignInRule,
 		InsecureCookie:  opts.InsecureCookie,
@@ -390,9 +419,10 @@ type router struct {
 // work (api.Background): its Wait returns once every keyed write's handler and every delivery a
 // request left running past its answer has settled, and the delivery hub, every live socket and
 // their subscriptions, and the event stream relay have ended after the process lifetime is
-// cancelled; its ResumeDeliveries is the delivery sweep's pass the maintenance loop runs
-// (api.RunMaintenanceSweep). The caller's address is resolved outside everything else
-// (resolveClientAddress), so no check reads a request before it.
+// cancelled. ArmExit sets the deadline for agent-stream subscription joins and queued-message
+// publishes before draining HTTP. ResumeDeliveries is the delivery sweep's pass
+// the maintenance loop runs (api.RunMaintenanceSweep). The caller's address is resolved outside
+// everything else (resolveClientAddress), so no check reads a request before it.
 func New(ctx *AppContext) (http.Handler, api.Background) {
 	mux := http.NewServeMux()
 	r, background := mount(ctx, mux)
@@ -416,12 +446,16 @@ func mount(ctx *AppContext, mux api.RouteMux) (*router, api.Background) {
 		assets:       newAssetCache(maxCachedAssetBytes),
 	}
 	// Every route the server itself answers writes one access-log line (accesslog.Handler); the
-	// dashboard's own files, served by staticHandler, write none.
+	// dashboard's own files, served by staticHandler, write none. The /auth routes are no row of
+	// the API's table: they resolve their caller here (login) and read only the system store's
+	// sign-in records and the event log's head, never a project's row (plan D3).
 	mux.HandleFunc("GET /auth/start", accesslog.HandlerFunc("/auth/start", r.googleSignInHere(r.authStart)))
 	mux.HandleFunc("GET /auth/callback", accesslog.HandlerFunc("/auth/callback", r.googleSignInHere(r.authCallback)))
 	mux.HandleFunc("POST /auth/logout", accesslog.HandlerFunc("/auth/logout", r.authLogout))
 	mux.HandleFunc("GET /auth/whoami", accesslog.HandlerFunc("/auth/whoami", r.authWhoami))
-	// The proxy's calls to GitHub are the API's, as every row's of the table are.
+	// The proxy's calls to GitHub are the API's, as every row's of the table are. It is no row
+	// either: it resolves its caller here (login) and that person's viewer on the system store, and
+	// asks the repository rule on the request store under that viewer (repositoryGate).
 	mux.HandleFunc(githubapi.Prefix, accesslog.HandlerFunc(githubapi.Prefix, api.TagGitHubCalls(r.apiGithubRest)))
 	background := api.Register(mux, r.ctx.lifetime, r.ctx.apiDeps)
 	r.eventHead = ctx.eventHead
@@ -494,11 +528,12 @@ func (r *router) authStart(w http.ResponseWriter, req *http.Request) {
 // state was used, yet each completes at most once: the callback clears the cookie before anything
 // else, the issuer's authorization code is single-use, and Exchange accepts only an ID token
 // carrying the nonce the cookie bound the sign-in to. An exchange that meets an issuer this
-// process has not discovered (another process started the sign-in), or a token endpoint that
-// cannot answer it (a 5xx, a 408 or a 429, an answer whose body was cut off, or no answer:
-// oidc.ErrIssuerUnavailable), is answered 503 SIGNIN_UNAVAILABLE. Every other answer of the token
-// endpoint - a 4xx with or without an OAuth error, a 2xx that names an error or holds no token, a
-// 3xx - and every other failure of the sign-in is answered 502.
+// process has not discovered (another process started the sign-in), a token endpoint that
+// cannot answer it (a 5xx, a 408 or a 429, an answer whose body was cut off, or no answer), or a
+// key set of the issuer that cannot be read to check the ID token (each oidc.ErrIssuerUnavailable)
+// is answered 503 SIGNIN_UNAVAILABLE. Every other answer of the token endpoint - a 4xx with or
+// without an OAuth error, a 2xx that names an error or holds no token, a 3xx - and every other
+// failure of the sign-in is answered 502.
 func (r *router) authCallback(w http.ResponseWriter, req *http.Request) {
 	if r.ctx.SignIn == nil {
 		signInUnconfigured(w)
@@ -522,7 +557,7 @@ func (r *router) authCallback(w http.ResponseWriter, req *http.Request) {
 	}
 	session, err := r.ctx.SignIn.Exchange(req.Context(), r.ctx.hosts.callbackURL(req), code, pending.Nonce)
 	if errors.Is(err, oidc.ErrIssuerUnavailable) {
-		slog.Warn("dispatch: sign-in code exchange failed: the sign-in issuer is undiscovered or could not answer", "error", err)
+		slog.Warn("dispatch: sign-in code exchange failed: the sign-in issuer is undiscovered, could not answer, or its key set could not be read", "error", err)
 		identity.WriteError(w, fmt.Errorf("%w: %w", identity.ErrSignInUnavailable, err))
 		return
 	}
@@ -654,12 +689,57 @@ func (r *router) authWhoami(w http.ResponseWriter, req *http.Request) {
 	api.WriteJSON(w, http.StatusOK, whoamiAnswer{EventHead: strconv.FormatInt(head, 10), Kind: "user", Login: email, Origins: r.ctx.hosts.origins})
 }
 
-// apiGithubRest serves the web app's GitHub reads to a person, as the GitHub App.
+// apiGithubRest serves the web app's GitHub reads to a person, as the GitHub App, of a repository
+// that person may see (repositoryGate): any other repository answers as one the App is not
+// installed on, with GitHub sent nothing, and a held read follows no redirect off its repository
+// (githubapi.ProxyREST).
 func (r *router) apiGithubRest(w http.ResponseWriter, req *http.Request) {
-	if _, ok := r.login(w, req); !ok {
+	login, ok := r.login(w, req)
+	if !ok {
 		return
 	}
-	githubapi.ProxyREST(w, req, r.ctx.apiDeps.GitHub)
+	githubapi.ProxyREST(w, req, r.ctx.apiDeps.GitHub, func(owner, repo string) (githubapi.Gate, error) {
+		return r.repositoryGate(req.Context(), login, owner+"/"+repo)
+	})
+}
+
+// repositoryVisibleQuery asks the repository rule, dispatch_repo_visible, the one the delivery
+// tables' policies ask too, whether the viewer the request store runs it under may read the
+// repository bound at $1.
+const repositoryVisibleQuery = `select dispatch_repo_visible($1)`
+
+// repositoryGate is the GitHub proxy's gate for the person login and repository, owner/name as
+// the proxy's path spells it (githubapi.Gate). It resolves the person's viewer on the system store
+// as the API's viewer middleware resolves a browser's (access.ResolveCaller of model.BrowserActor),
+// and Hidden is whether the repository rule, asked on the request store under that viewer
+// (store.WithViewer), refuses the repository: the rule passes one that an issue of a project the
+// person sees resolves to (its own repository, an ancestor's in the same project, or the project's
+// default), and, to a full member, one no issue of any project resolves to. The rule is asked of
+// the name in lower case, the case every issue's repository and every project's default is stored
+// in, since GitHub reads a name in any case: a hidden repository spelled in another case is still
+// that repository. A viewer that sees every project (model.Viewer.SeesEveryProject), whom the
+// rule passes every repository, is not asked it. Held is whether the deployment holds a private
+// project or the person is a limited member: the proxy then follows no redirect off the
+// repository, and with neither it follows GitHub's redirects as it always did. The gate asks
+// GitHub nothing. A router with no store, a test's, has no viewer to resolve, so it reads the
+// person as seeing no repository: every repository is hidden there.
+func (r *router) repositoryGate(ctx context.Context, login, repository string) (githubapi.Gate, error) {
+	system, request := r.ctx.Store, r.ctx.apiDeps.Store
+	if system == nil || request == nil {
+		return githubapi.Gate{Hidden: true, Held: true}, nil
+	}
+	viewer, err := access.ResolveCaller(ctx, system.Pool, model.BrowserActor(login))
+	if err != nil {
+		return githubapi.Gate{}, fmt.Errorf("resolve the viewer of %s: %w", login, err)
+	}
+	if viewer.SeesEveryProject() {
+		return githubapi.Gate{}, nil
+	}
+	var visible bool
+	if err := request.Pool.QueryRow(store.WithViewer(ctx, viewer), repositoryVisibleQuery, strings.ToLower(repository)).Scan(&visible); err != nil {
+		return githubapi.Gate{}, fmt.Errorf("read whether %s sees %s: %w", login, repository, err)
+	}
+	return githubapi.Gate{Hidden: !visible, Held: viewer.AnyPrivate || viewer.Restricted}, nil
 }
 
 // login is the signed-in person the request's cookie names, and the caller its access-log line
@@ -739,6 +819,8 @@ func (r *router) staticHandler(w http.ResponseWriter, req *http.Request) {
 			// A 304 keeps it, and net/http drops it from an error it answers instead (a file
 			// removed after its stat), so a failure is never kept for an asset's year.
 			w.Header().Set("Cache-Control", assetCacheControl)
+			serveAsset(w, req, candidate)
+			return
 		}
 		serveFile(w, req, candidate)
 		return
@@ -777,15 +859,19 @@ func isRetainedAssetPath(normalized string) bool {
 }
 
 // serveRetainedAsset answers a local asset miss — a file of another build than this process's —
-// from the asset store, through the process's cache of what the store has answered (r.assets). A
-// cached object is served at once, with no reservation below: it is in memory whichever request
-// holds it. On a miss the whole object is read under retainedAssetFetchTimeout before anything is
-// written, so a slow or failed read is an uncached 502 and never a 200 carrying the immutable
-// header; the browser's download of the bytes read is not bounded by that timeout. A read that
-// instead runs out of that shared bound (errors.Is(err, context.DeadlineExceeded), most often
-// because most of it was already spent waiting for memory-cap room) is answered the same way the
-// cap's own refusal is, a 503, not a 502 store failure: the store was never actually unhealthy,
-// only asked too late to answer in time.
+// from the asset store, through the process's cache of what the store has answered (r.assets).
+// It asks the store in one call for each compressed copy of the file the request accepts, best
+// first, then for the file itself (acceptedAssetKeys), so a build published before it wrote copies
+// costs one store call, as one that wrote them does. The cache and the read are keyed by that
+// whole list, so a second request with the same list asks the store nothing. A cached object is
+// served at once, with no reservation below: it is in memory whichever request holds it. On a miss
+// the whole object is read under retainedAssetFetchTimeout before anything is written, so a slow
+// or failed read is an uncached 502 and never a 200 carrying the immutable header; the browser's
+// download of the bytes read is not bounded by that timeout. A read that instead runs out of that
+// shared bound (errors.Is(err, context.DeadlineExceeded), most often because most of it was already
+// spent waiting for memory-cap room) is answered the same way the cap's own refusal is, a 503, not
+// a 502 store failure: the store was never actually unhealthy, only asked too late to answer in
+// time.
 //
 // An object stays in memory until its client has read it, so the bytes misses hold at once are
 // capped at maxRetainedBytesHeld. Before asking the store a miss reserves the most one object can
@@ -801,8 +887,10 @@ func isRetainedAssetPath(normalized string) bool {
 // the request until that read ends: a client that abandons each request the moment it reaches
 // the store cannot hold more store reads at once than the cap has room for.
 func (r *router) serveRetainedAsset(w http.ResponseWriter, req *http.Request, key string) {
-	if asset, ok := r.assets.Get(key); ok {
-		writeRetainedAsset(w, req, key, asset)
+	keys := acceptedAssetKeys(key, req.Header.Get("Accept-Encoding"))
+	list := strings.Join(keys, "\x00")
+	if answered, asset, ok := r.assets.lookup(list, keys); ok {
+		writeRetainedAsset(w, req, key, assetEncodingOf(key, answered), asset)
 		return
 	}
 	ctx, cancel := context.WithTimeout(req.Context(), retainedAssetFetchTimeout)
@@ -820,7 +908,7 @@ func (r *router) serveRetainedAsset(w http.ResponseWriter, req *http.Request, ke
 	// once the reservation is handed to a read the request stopped waiting for.
 	defer func() { r.retainedHeld.Release(held) }()
 
-	asset, pending, err := r.readRetainedAsset(ctx, key)
+	answer, pending, err := r.readRetainedAsset(ctx, list, keys)
 	if pending != nil {
 		go func(held int64) {
 			<-pending
@@ -847,49 +935,63 @@ func (r *router) serveRetainedAsset(w http.ResponseWriter, req *http.Request, ke
 		writeCodeError(w, http.StatusBadGateway, "retained asset store unavailable", codeAssetStoreUnavailable)
 		return
 	}
-	r.retainedHeld.Release(held - int64(len(asset)))
-	held = int64(len(asset))
-	writeRetainedAsset(w, req, key, asset)
+	r.retainedHeld.Release(held - int64(len(answer.asset)))
+	held = int64(len(answer.asset))
+	writeRetainedAsset(w, req, key, assetEncodingOf(key, answer.key), answer.asset)
 }
 
-// readRetainedAsset reads key from the asset store into the cache, once however many requests
-// miss it at the same moment: the first starts the read and the rest wait for its answer, each
-// within its own ctx. The read is bounded by retainedAssetFetchTimeout from its start and not by
-// the first request's context, so that request's client going away fails none of the others. A
-// failed read caches nothing, and the next miss asks the store again. When ctx ends before the
-// read answers, it returns ctx's error and the channel the read will still answer on, so the
-// caller can keep the read's reservation until it does; it returns no channel otherwise.
-func (r *router) readRetainedAsset(ctx context.Context, key string) ([]byte, <-chan singleflight.Result, error) {
-	read := r.assets.reads.DoChan(key, func() (any, error) {
+// retainedAnswer is what the store answered a list of keys with: the key it held first, and the
+// whole object stored under it.
+type retainedAnswer struct {
+	key   string
+	asset []byte
+}
+
+// readRetainedAsset reads keys, joined as list, from the asset store into the cache, once however
+// many requests miss that list at the same moment: the first starts the read and the rest wait for
+// its answer, each within its own ctx. The read is bounded by retainedAssetFetchTimeout from its
+// start and not by the first request's context, so that request's client going away fails none of
+// the others. A failed read caches nothing, and the next miss asks the store again. When ctx ends
+// before the read answers, it returns ctx's error and the channel the read will still answer on,
+// so the caller can keep the read's reservation until it does; it returns no channel otherwise.
+func (r *router) readRetainedAsset(ctx context.Context, list string, keys []string) (retainedAnswer, <-chan singleflight.Result, error) {
+	read := r.assets.reads.DoChan(list, func() (any, error) {
 		// A read that finished between this request's cache miss and its flight answers it.
-		if asset, ok := r.assets.Get(key); ok {
-			return asset, nil
+		if answered, asset, ok := r.assets.lookup(list, keys); ok {
+			return retainedAnswer{key: answered, asset: asset}, nil
 		}
 		readCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), retainedAssetFetchTimeout)
 		defer cancel()
-		asset, err := r.ctx.AssetStore.GetAsset(readCtx, key)
+		answered, asset, err := r.ctx.AssetStore.GetAsset(readCtx, keys)
 		if err != nil {
 			return nil, err
 		}
-		r.assets.Put(key, asset)
-		return asset, nil
+		r.assets.Put(assetCacheKey{keys: list, answered: answered}, asset)
+		return retainedAnswer{key: answered, asset: asset}, nil
 	})
 	select {
 	case result := <-read:
 		if result.Err != nil {
-			return nil, nil, result.Err
+			return retainedAnswer{}, nil, result.Err
 		}
-		return result.Val.([]byte), nil, nil
+		return result.Val.(retainedAnswer), nil, nil
 	case <-ctx.Done():
-		return nil, read, ctx.Err()
+		return retainedAnswer{}, read, ctx.Err()
 	}
 }
 
-// writeRetainedAsset answers a whole object the asset store holds. Its key names content-hashed
-// build output, so the browser may keep it for a year.
-func writeRetainedAsset(w http.ResponseWriter, req *http.Request, key string, asset []byte) {
+// writeRetainedAsset answers a whole object the asset store holds for key, the file the browser
+// asked for, in encoding, or as the file itself when encoding is empty. Its key names
+// content-hashed build output, so the browser may keep it for a year. Its type is always key's:
+// a compressed copy's own name would give application/octet-stream, which nosniff makes a browser
+// refuse to run as a module script.
+func writeRetainedAsset(w http.ResponseWriter, req *http.Request, key, encoding string, asset []byte) {
 	w.Header().Set("Cache-Control", assetCacheControl)
 	w.Header().Set("Content-Type", contentType(key))
+	varyOnAssetEncoding(w.Header(), key)
+	if encoding != "" {
+		w.Header().Set("Content-Encoding", encoding)
+	}
 	http.ServeContent(w, req, key, time.Time{}, bytes.NewReader(asset))
 }
 
@@ -980,6 +1082,107 @@ func DashboardBuild(webDistDir string) string {
 		return ""
 	}
 	return pageTag(page)
+}
+
+// assetEncodings are the compressed copies the dashboard's build writes beside each JavaScript,
+// CSS and SVG asset of at least 1 KiB (packages/dispatch/web/src/precompressed-assets.ts), each
+// under the asset's name and its suffix, in the order Dispatch prefers them: brotli is the smaller.
+var assetEncodings = []struct{ coding, suffix string }{{"br", ".br"}, {"gzip", ".gz"}}
+
+// compressibleAsset reports whether path names a file the build writes compressed copies of:
+// JavaScript, CSS or SVG, text a browser reads whole.
+func compressibleAsset(path string) bool {
+	switch filepath.Ext(path) {
+	case ".js", ".css", ".svg":
+		return true
+	}
+	return false
+}
+
+// CompressedCopyOf reports whether key names a compressed copy the build writes beside an asset
+// (assetEncodings), and returns the key of that asset. A copy is named for its asset, not for its
+// own bytes, and two compressors write different bytes for one asset, so two builds that share an
+// asset can hold different copies of it under one key (dashboard.Publish).
+func CompressedCopyOf(key string) (asset string, ok bool) {
+	for _, encoding := range assetEncodings {
+		if asset, ok := strings.CutSuffix(key, encoding.suffix); ok && compressibleAsset(asset) {
+			return asset, true
+		}
+	}
+	return "", false
+}
+
+// serveAsset serves path, a file of this process's build under /assets/: as the first compressed
+// copy beside it that the request accepts (acceptedAssetKeys), under path's own type, or, where
+// the request accepts none or the build wrote none (a file under 1 KiB, or one that is not
+// JavaScript, CSS or SVG), as serveFile serves path. Either way the answer carries the Vary a
+// cache needs to keep one answer for each encoding (varyOnAssetEncoding). A copy the filesystem
+// fails to open is a 500, as a failed stat of the asset itself is (staticHandler).
+func serveAsset(w http.ResponseWriter, req *http.Request, path string) {
+	varyOnAssetEncoding(w.Header(), path)
+	keys := acceptedAssetKeys(path, req.Header.Get("Accept-Encoding"))
+	// The last key is path itself, which serveFile serves.
+	for _, copied := range keys[:len(keys)-1] {
+		file, err := os.Open(copied)
+		if isMissingFile(err) {
+			continue
+		}
+		var info fs.FileInfo
+		if err == nil {
+			defer file.Close()
+			info, err = file.Stat()
+		}
+		if err != nil {
+			// A failure is never kept for an asset's year.
+			w.Header().Del("Cache-Control")
+			writeCodeError(w, http.StatusInternalServerError, "read failed", codeStaticReadFailed)
+			return
+		}
+		w.Header().Set("Content-Type", contentType(path))
+		w.Header().Set("Content-Encoding", assetEncodingOf(path, copied))
+		http.ServeContent(w, req, path, info.ModTime(), file)
+		return
+	}
+	serveFile(w, req, path)
+}
+
+// varyOnAssetEncoding adds `Vary: Accept-Encoding` to the answer for asset when it is a file the
+// build writes compressed copies of (compressibleAsset), so a cache between the browser and
+// Dispatch keeps one answer for each encoding. The header goes by the kind of file, not by whether
+// a copy exists, so a JavaScript, CSS or SVG file under 1 KiB carries it too. Any other file is
+// the same bytes for every request and varies on nothing.
+func varyOnAssetEncoding(header http.Header, asset string) {
+	if compressibleAsset(asset) {
+		header.Add("Vary", "Accept-Encoding")
+	}
+}
+
+// acceptedAssetKeys lists the names a request for key, an asset, accepts, best first: for a
+// compressible asset, each compressed copy the request's Accept-Encoding takes (assetEncodings),
+// then key itself, always last. The key is a file path of this process's build (serveAsset) or a
+// store key of another build's asset (serveRetainedAsset).
+func acceptedAssetKeys(key, acceptEncoding string) []string {
+	keys := make([]string, 0, len(assetEncodings)+1)
+	if compressibleAsset(key) {
+		for _, encoding := range assetEncodings {
+			if api.AcceptsEncoding(acceptEncoding, encoding.coding) {
+				keys = append(keys, key+encoding.suffix)
+			}
+		}
+	}
+	return append(keys, key)
+}
+
+// assetEncodingOf is the coding of answered, one of the keys acceptedAssetKeys lists for key: the
+// coding whose suffix it adds to key, or none when it is key itself.
+func assetEncodingOf(key, answered string) string {
+	suffix, _ := strings.CutPrefix(answered, key)
+	for _, encoding := range assetEncodings {
+		if suffix == encoding.suffix {
+			return encoding.coding
+		}
+	}
+	return ""
 }
 
 func serveFile(w http.ResponseWriter, req *http.Request, path string) {

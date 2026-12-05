@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // The API's road to a mention asks the rule for a role route an earlier event still owes by the
@@ -68,7 +69,9 @@ func TestTheAPIsMentionWaitsForARoleRouteItsSessionHoldsNow(t *testing.T) {
 			`, issue.Key, earlierID, row.owed); err != nil {
 				t.Fatalf("set the earlier event owing %v: %v", row.owed, err)
 			}
-			by, err := served.mentionCopyHolderFor(ctx, model.Event{ID: laterID}, "s1")
+			// The read a held send makes again before it tries once more, on the mention sender's
+			// own context: the server's work, under the system-work mark (store.WithSystemWork).
+			by, err := served.mentionCopyHolderFor(store.WithSystemWork(ctx), model.Event{ID: laterID}, "s1")
 			if err != nil {
 				t.Fatalf("read the rule: %v", err)
 			}

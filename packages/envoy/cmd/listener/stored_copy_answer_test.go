@@ -90,8 +90,8 @@ func TestADuplicateVerdictOnTheRequestsOwnCopyAnswersNoDuplicate(t *testing.T) {
 	// storedThen stores stored on topic under key's message id, as the stream holds the first
 	// send's copy, and answers the publish as the stream answers the resend.
 	storedThen := func(stored contracts.Envelope) storedPublish {
-		return func(ctx context.Context, item contracts.Envelope) (bus.StoredAck, error) {
-			ack, err := client.PublishStoredAck(ctx, item.Topic, stored, bus.ForwardMsgID(item.DedupeKey, item.Topic))
+		return func(ctx context.Context, subject string, item contracts.Envelope) (bus.StoredAck, error) {
+			ack, err := client.PublishStoredAck(ctx, subject, stored, bus.ForwardMsgID(item.DedupeKey, subject))
 			if err != nil {
 				return bus.StoredAck{}, err
 			}
@@ -106,7 +106,7 @@ func TestADuplicateVerdictOnTheRequestsOwnCopyAnswersNoDuplicate(t *testing.T) {
 		item := envelope()
 		own := item
 		charge := &senderCharge{sender: "ses_own_copy", giveBack: func() {}}
-		duplicate, err := publishHeld(ctx, client, storedThen(own), &requestRecord{charge: charge}, requestSender{source: item.Source, session: item.SourceSession}, &item)
+		duplicate, err := publishHeld(ctx, client, storedThen(own), item.Topic, &requestRecord{charge: charge}, requestSender{source: item.Source, session: item.SourceSession}, &item)
 		if err != nil || duplicate || !reflect.DeepEqual(item, own) {
 			t.Fatalf("a resend's verdict on the request's own copy answered duplicate %t, %+v (%v); want no duplicate and its own copy whole, %+v",
 				duplicate, item, err, own)
@@ -121,7 +121,7 @@ func TestADuplicateVerdictOnTheRequestsOwnCopyAnswersNoDuplicate(t *testing.T) {
 		item.DedupeKey = bus.PublishDedupePrefix + uuid.NewString()
 		other := item
 		other.EventID = id.New()
-		duplicate, err := publishHeld(ctx, client, storedThen(other), &requestRecord{}, requestSender{source: item.Source, session: item.SourceSession}, &item)
+		duplicate, err := publishHeld(ctx, client, storedThen(other), item.Topic, &requestRecord{}, requestSender{source: item.Source, session: item.SourceSession}, &item)
 		if err != nil || !duplicate || !reflect.DeepEqual(item, other) {
 			t.Fatalf("a verdict on another request's copy answered duplicate %t, %+v (%v); want duplicate and that copy whole, %+v",
 				duplicate, item, err, other)

@@ -65,8 +65,8 @@ Legion's coordinator works only the issues handed to it, which are the ones carr
 label `legion`. That lets Legion share a project with people and other agents. A person sets the
 label from the issue header, or asks Legion's own **controller** agent to set it for them; the
 controller never hands over work on its own. An agent that finds a problem outside its own issue
-files no issue: it fixes a defect with a clear fix itself, in its own pull request or a separate
-pull request of its tree. The controller files for Legion a defect in a repository the agent's
+files no issue: it fixes a defect with a clear fix itself, in a separate pull request of its tree,
+from `main`. The controller files for Legion a defect in a repository the agent's
 token does not reach, and passes no message on. A problem that needs a decision goes to a person
 in a Dispatch ask.
 
@@ -82,9 +82,11 @@ Two decisions stay with people:
 
 - **The design gate.** Before implementation starts, a person approves the root issue's spec at a
   specific version in Dispatch. A later version of the spec closes the gate again until someone
-  approves it, unless that version is the person's own answer to a decision block and the answer is
-  the whole change since the version they approved: then Dispatch records their approval at the new
-  version and the gate reopens. The gate is on by default; a deployment can turn it off.
+  approves it, unless every change since the approved version is one that Dispatch carries an
+  approval over, such as an answer to a decision block
+  ([Documents](/legion/dispatch/documents/#approvals) lists them): then Dispatch records the
+  approval at the new version and the gate reopens. The gate is on by default; a deployment can
+  turn it off.
 - **The merge.** The merger reads the pull request and merges it itself, at the head it read and
   under a message it writes. The repository's own rules decide
   whether and when it lands, so a check it requires, or a review a person must give, stays

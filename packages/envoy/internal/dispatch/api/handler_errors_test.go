@@ -19,8 +19,9 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// closedByClientLine is the one line closedByClient writes for a request its client closed.
-const closedByClientLine = `level=DEBUG msg="dispatch: API request closed by its client"`
+// closedByClientLine is the one line accesslog.ClosedByClient writes for a request its client
+// closed.
+const closedByClientLine = `level=DEBUG msg="dispatch: request closed by its client"`
 
 // captureDebugLog is captureLog with debug lines kept, so a test reads the closed request's line.
 func captureDebugLog(t *testing.T) *logBuffer {
@@ -46,9 +47,19 @@ func handlerErrorLines(logged *logBuffer) (closed, failures []string) {
 	return closed, failures
 }
 
-// errorLines are every level=ERROR line a buffer holds, whoever wrote it, in order.
 func errorLines(logged *logBuffer) []string {
-	return strings.FieldsFunc(logged.Lines("level=ERROR"), func(r rune) bool { return r == '\n' })
+	return errorLinesIn(logged.String())
+}
+
+// errorLinesIn are logged's level=ERROR lines in order, whoever wrote them, without line feeds.
+func errorLinesIn(logged string) []string {
+	var lines []string
+	for line := range strings.Lines(logged) {
+		if strings.Contains(line, "level=ERROR") {
+			lines = append(lines, strings.TrimSuffix(line, "\n"))
+		}
+	}
+	return lines
 }
 
 // routeLines are the request lines a buffer holds for method and route.
@@ -196,7 +207,10 @@ func TestAServerCancelStillAnswers500WithItsErrorLine(t *testing.T) {
 // to finish: the write commits, its key stores the answer, which a repeat under the key is
 // replayed, and the request line keeps the 201 the write answered, with no level=ERROR line from
 // the close. The insert waits on a lock this test holds on projects, so the close lands while the
-// write runs.
+// write runs. The lock is share mode, which conflicts with the insert's row exclusive lock and
+// with no read: the request reads projects before its insert - the resolution of its viewer
+// (access.VisibleProjectsSQL) and the project rule of row security - and a lock that held those
+// reads too would stop the request before it reached the insert.
 func TestAKeyedWriteItsClientClosedFinishesWithNoErrorLine(t *testing.T) {
 	// Not parallel: it swaps the default logger (captureDebugLog, logtest.SetDefault).
 	handler, database := newTestHandlerWithStore(t)
@@ -206,7 +220,7 @@ func TestAKeyedWriteItsClientClosedFinishesWithNoErrorLine(t *testing.T) {
 		t.Fatalf("begin the lock's transaction: %v", err)
 	}
 	defer func() { _ = lock.Rollback(context.Background()) }()
-	if _, err := lock.Exec(t.Context(), `lock table projects in access exclusive mode`); err != nil {
+	if _, err := lock.Exec(t.Context(), `lock table projects in share mode`); err != nil {
 		t.Fatalf("lock projects: %v", err)
 	}
 

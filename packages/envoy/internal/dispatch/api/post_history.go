@@ -105,7 +105,7 @@ func queuePostBodyHistory(ledger *docs.Ledger, kind refs.ItemKind, itemID, body 
 // delete ended the attempt and nothing about whether a frame reached the session: a sender whose
 // claim the delete settled after its frame left (queueDeletedPostSettlement) never learns which,
 // and one that learns it before its send sends nothing (deliverResolvedCommentMention,
-// deliverMessageResuming).
+// deliverMessageWith).
 const deletedPostDeliveryError = contracts.DeletedPostDeliveryError
 
 // deleteContendedRetryAfter is the Retry-After, in whole seconds, that a delete's 409
@@ -449,7 +449,7 @@ func (s *server) postHistory(ctx context.Context, kind refs.ItemKind, id string,
 			limit $6 offset $7`
 	tallyRows := `post_body_history
 			where ` + column + ` = p.id`
-	if _, atCut := asof.CutFrom(ctx); atCut {
+	if cut, atCut := asof.CutFrom(ctx); atCut {
 		rowsAtCut := asof.CommentHistoryRowsAtCut
 		if kind == refs.ItemMessage {
 			rowsAtCut = asof.MessageHistoryRowsAtCut
@@ -461,7 +461,7 @@ func (s *server) postHistory(ctx context.Context, kind refs.ItemKind, id string,
 					from post_body_history
 					where ` + column + ` = p.id
 				) numbered
-				where numbered.place <= ` + rowsAtCut + `
+				where numbered.place <= ` + rowsAtCut(cut.Literal()) + `
 			) kept`
 		page = `
 			select id, body, edited_by, edited_at

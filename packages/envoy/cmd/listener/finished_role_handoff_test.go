@@ -47,7 +47,7 @@ func withFinishedHandoff(t *testing.T, d *listenerDeps) {
 	}
 	wrapped := newLegionAgentRegistry(agents)
 	d.legionAgents = wrapped
-	d.handoff = &legionHandoff{client: d.client, registry: d.registry, sessions: d.sessions, agents: wrapped, logger: logging.New("finished-role")}
+	d.handoff = newLegionHandoff(d.client, d.registry, d.sessions, wrapped, logging.New("finished-role"), d.view())
 	d.delivery.handoff = d.handoff
 }
 
@@ -71,6 +71,7 @@ type handedPublishAnswer struct {
 // line and its count read handed_off, as the agent subject's hand-off's do, and the line names the
 // agent it was handed to (sendHandedOff).
 func TestAPublishToAFinishedLegionRoleIsHandedToItsDaemonAndNotKept(t *testing.T) {
+	t.Parallel()
 	d, client := keptRoleDeps(t)
 	withFinishedHandoff(t, d)
 	logs := &cmdtest.LockedBuffer{}

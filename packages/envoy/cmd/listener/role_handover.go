@@ -72,17 +72,18 @@ const handoverRecordLife = contracts.DeliveryDuplicateWindow
 var errHandoverUnrecorded = errors.New("the claim landed, but the handover record of the session it replaces did not store, so claim again")
 
 // publishHandover writes the handover record of a claim of role that landed for successor and
-// named previous as the session it replaces (bus.HandoverSubject), with the claim's time on the
-// listener's clock, so the record's passes (runTakeoverPass) copy what previous did not read to
-// successor and to the kept lane of each role it is a message of. The record's subject is the same
-// for every such claim, and a write that finds the subject already holds a record is an earlier
-// claim's (or its own first send's), whose passes go on from where they stopped: that is no error,
-// and no second record is written (bus.Client.WriteHandoverRecord), so a session that claims its
-// role again at every registration costs one record. A successor id no session consumer can be
-// named for (bus.SessionConsumerName) has no subject to copy to, so it gets none; the claim route
-// refuses a previous_session_id of that kind before it writes anything (roleSetHandler), and
-// calls this only on a listener that is no edge (claimHandover), whose grant publishes no takeover
-// lane (natsgrant.Edge).
+// named previous as the session it replaces (bus.HandoverSubject), in the form of role's project as
+// the view reads it (roleForm), with the claim's time on the listener's clock, so the record's
+// passes (runTakeoverPass) copy what previous did not read to successor and to the kept lane of
+// each role it is a message of. The record's subject is the same for every such claim in one form,
+// and a write that finds the subject already holds a record is an earlier claim's (or its own first
+// send's), whose passes go on from where they stopped: that is no error, and no second record is
+// written (bus.Client.WriteHandoverRecord), so a session that claims its role again at every
+// registration costs one record. A successor id no session consumer can be named for
+// (bus.SessionConsumerName) has no subject to copy to, so it gets none; the claim route refuses a
+// previous_session_id of that kind before it writes anything (roleSetHandler), and calls this only
+// on a listener that is no edge (claimHandover), whose grant publishes no takeover lane
+// (natsgrant.Edge).
 func publishHandover(ctx context.Context, cfg listenerDeliveryHandlerConfig, role, previous, successor string) error {
 	if _, ok := bus.SessionConsumerName(successor); !ok {
 		return nil
@@ -92,10 +93,10 @@ func publishHandover(ctx context.Context, cfg listenerDeliveryHandlerConfig, rol
 			return fmt.Errorf("%w: record the handover of %s's messages to %s for role %s: %w", errHandoverUnrecorded, previous, successor, role, err)
 		}
 	}
-	writeCtx, cancel := context.WithTimeout(ctx, takeoverRecordWindow)
+	writeCtx, cancel := context.WithTimeout(ctx, sendRequestBound(takeoverRecordWindow))
 	defer cancel()
 	record := bus.TakeoverRecord{Role: role, Previous: previous, ClaimedAt: cfg.now().UnixMilli()}
-	if err := cfg.client.WriteHandoverRecord(writeCtx, bus.HandoverSubject(role, previous, successor), record); err != nil {
+	if err := cfg.client.WriteHandoverRecord(writeCtx, cfg.roleForm(role, bus.HandoverSubject(role, previous, successor)), record); err != nil {
 		return fmt.Errorf("%w: record the handover of %s's messages to %s for role %s: %w", errHandoverUnrecorded, previous, successor, role, err)
 	}
 	return nil
@@ -400,10 +401,10 @@ const (
 )
 
 // recordedPrincipal is what the known-session bucket's leader records of the principal sessionID
-// last registered as (principalRecord), read within handoverReadBound, and that principal, which
-// is "" for every answer but principalRecorded. A read that did not answer is the error.
+// last registered as (principalRecord), read within sendRequestBound(handoverReadBound), and that
+// principal, which is "" for every answer but principalRecorded. A read that did not answer is the error.
 func recordedPrincipal(ctx context.Context, known *session.KnownSessions, sessionID string) (string, principalRecord, error) {
-	readCtx, cancel := context.WithTimeout(ctx, handoverReadBound)
+	readCtx, cancel := context.WithTimeout(ctx, sendRequestBound(handoverReadBound))
 	defer cancel()
 	record, found, err := known.Read(readCtx, sessionID)
 	switch {
@@ -429,7 +430,7 @@ func sessionLiveNow(ctx context.Context, cfg listenerDeliveryHandlerConfig, sess
 	if cfg.sessions == nil {
 		return false, errors.New("this listener holds no session registry")
 	}
-	_, _, err := liveSessionEntry(ctx, cfg.sessions, sessionID, roleHolderReadTimeout, sessionIsLive, cfg.sessions.RefreshFromLeader)
+	_, _, err := liveSessionEntry(ctx, cfg.clk(), cfg.sessions, sessionID, roleHolderReadTimeout, sessionIsLive, cfg.sessions.RefreshFromLeader)
 	switch {
 	case errors.Is(err, nats.ErrKeyNotFound):
 		return false, nil
@@ -462,7 +463,13 @@ func messageToSession(frame roleFrame, session string) bool {
 // replaced the other - and its answer is no error. A clustered stream's refusal of an id still in
 // process under another publish (bus.ErrDuplicateInProcess) is published again until the answer
 // names that publish's copy (publishPastInProcess).
-func handOverDirectFrame(ctx context.Context, cfg listenerDeliveryHandlerConfig, previous, successor string, frame roleFrame, seq uint64) error {
+//
+// form is the view's answer for the project of the message, which the subject it was stored on
+// names (the private form's project, none for the public form): the copy is stored in that
+// answer's form, on private.<P>.notifications.agent.<successor> for a closing or private project's
+// message, its envelope's topic still the public subject. The pass that calls it makes no copy
+// while the view cannot tell that project (runTakeoverPass), so form is public or private.
+func handOverDirectFrame(ctx context.Context, cfg listenerDeliveryHandlerConfig, previous, successor string, frame roleFrame, seq uint64, form projectAnswer) error {
 	item := frame.envelope()
 	handed := item
 	handed.Topic = contracts.LegacyAgentSubject(successor)
@@ -470,22 +477,24 @@ func handOverDirectFrame(ctx context.Context, cfg listenerDeliveryHandlerConfig,
 	if handed.EventID == "" {
 		handed.EventID = handedOverEventID(previous, seq)
 	}
-	msgID := handedOverMsgID(successor, handed.EventID)
-	if _, err := publishPastInProcess(ctx, func() (bus.StoredAck, error) {
-		return cfg.keepPublish(ctx, handed.Topic, handed, msgID)
+	subject := form.form(handed.Topic)
+	msgID := handedOverMsgID(subject, handed.EventID)
+	if _, err := publishPastInProcess(ctx, cfg.clk(), func() (bus.StoredAck, error) {
+		return cfg.keepPublish(ctx, subject, handed, msgID)
 	}); err != nil {
 		return fmt.Errorf("hand %s's message %s over to %s: %w", previous, handed.EventID, successor, err)
 	}
 	return nil
 }
 
-// handedOverMsgID is the message id a copy of the message eventID names goes to successor's agent
-// subject under (handOverDirectFrame): successor's subject, `:handover:` and the event id, so the
-// stream keeps one copy of a message for a session however many passes, records and hops make it.
-// Two sessions that each replaced the other copy a message to and fro once each and no more: the
-// copy that comes back is a new frame of the same event, which the id the first copy took drops.
-func handedOverMsgID(successor, eventID string) string {
-	return contracts.LegacyAgentSubject(successor) + ":handover:" + eventID
+// handedOverMsgID is the message id a copy of the message eventID names goes to subject, its
+// successor's agent subject in the form the copy is stored in, under (handOverDirectFrame): that
+// subject, `:handover:` and the event id, so the stream keeps one copy of a message for a session
+// however many passes, records and hops make it. Two sessions that each replaced the other copy a
+// message to and fro once each and no more: the copy that comes back is a new frame of the same
+// event, which the id the first copy took drops.
+func handedOverMsgID(subject, eventID string) string {
+	return subject + ":handover:" + eventID
 }
 
 // handedOverEventID is the event id the first copy of a message that names none takes

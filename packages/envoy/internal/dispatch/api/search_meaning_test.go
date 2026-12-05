@@ -51,10 +51,6 @@ type fakeEmbedder struct {
 	// before a test's concurrent goroutines start and never mutated after, so they need no lock;
 	// callsMu guards calls, the one field tests mutate concurrently.
 	errFor map[embed.InputType]error
-	// delay holds every call that long before it answers; a call whose context ends first answers
-	// the context's error then. It models a model service slower than its caller allows (the
-	// related-item check's meaning allowance).
-	delay time.Duration
 	// holdDocuments, once set, holds every InputDocument call before it answers: the call is
 	// counted in holding, says so on documentsHeld (without waiting for a reader), and waits until
 	// releaseDocuments is closed or its context ends, then answers as it would have. It models
@@ -84,13 +80,6 @@ func (f *fakeEmbedder) Embed(ctx context.Context, texts []string, inputType embe
 		case <-ctx.Done():
 		}
 		f.holding.Add(-1)
-	}
-	if f.delay > 0 {
-		select {
-		case <-time.After(f.delay):
-		case <-ctx.Done():
-			return nil, ctx.Err()
-		}
 	}
 	err := f.err
 	if e, ok := f.errFor[inputType]; ok {
@@ -1588,9 +1577,9 @@ func TestAProjectScopedSearchAnswersWhenTheFillsProgressRowCannotBeScanned(t *te
 	// The search runs on a store of one connection, so the connection that holds the cached
 	// plan is the connection it searches on (storetest.SingleConnection, as the issue read's
 	// own prepared-statement test uses it). Preparing the read on every connection of the
-	// shared pool instead means holding all sixty-four of them at once (store.sharedPoolSize),
+	// shared pool instead means holding all sixty-four of them at once (store.systemPoolSize),
 	// which a busy server refuses with SQLSTATE 53300.
-	deps.Store = storetest.SingleConnection(t, database)
+	deps.Store = testDeps(t, storetest.SingleConnection(t, database)).Store
 	served := directServer(deps)
 	cacheTheProgressRead(t, deps.Store)
 	for _, statement := range []string{
@@ -1605,8 +1594,11 @@ func TestAProjectScopedSearchAnswersWhenTheFillsProgressRowCannotBeScanned(t *te
 	// The keyword check goes through the fixture's handler, whose store is the shared pool and
 	// not the one connection above, so the search below is still the first on that connection.
 	requireNoKeywordHit(t, handler, "q=wibbleflorp&project="+project)
-	response, err := served.runSearch(context.Background(),
+	response, err := served.runSearch(store.WithViewer(context.Background(), personViewer(t, database, "alice")), directSearchOrigin(),
 		searchParameters{text: "wibbleflorp", project: project, limit: searchDefaultLimit})
+	// The search's record is stored on the direct server's own background work, which no cleanup
+	// waits for.
+	served.detached.wait()
 	if err != nil {
 		t.Fatalf("the first scoped search on the connection holding that plan: %v, want the joined statement's page", err)
 	}
@@ -1690,7 +1682,9 @@ func TestAProjectScopedSearchDoesNotWaitOutTheStatementBoundForALockedProgressRo
 func cacheTheProgressRead(t *testing.T, database *store.Store) {
 	t.Helper()
 	var done bool
-	if err := database.Pool.QueryRow(t.Context(), embeddingProjectKeysFilledQuery).Scan(&done); err != nil {
+	// Under a viewer that sees no project, as a request store runs it: the progress row is in a
+	// table no policy holds.
+	if err := database.Pool.QueryRow(store.WithViewer(t.Context(), model.Viewer{}), embeddingProjectKeysFilledQuery).Scan(&done); err != nil {
 		t.Fatalf("read the fill's progress to prepare its plan: %v", err)
 	}
 }

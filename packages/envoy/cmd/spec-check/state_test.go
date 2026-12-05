@@ -43,16 +43,23 @@ func TestScenarios(t *testing.T) {
 			expect(t, runBinary(t, binary, "", "state", "--scenario", dir), result{stdout: wantOf(t, dir)})
 		})
 	}
-	t.Run("control: carry with no tie counts c1's failing example at neither c2 nor m2", func(t *testing.T) {
+	// R9: the tie at the commit that a fault was planted on says which paths the fault may change,
+	// and a tie that is not known states no such limit. No result and no failing example counts at
+	// another commit (R8), so a tie carries nothing: with
+	// no tie at all, carry reads the states of its want.txt. The control is a tie that leaves the
+	// fault's path out, where the planted fault counts nowhere and each subject that it decided
+	// reads unknown.
+	t.Run("with no tie, carry reads its own states, and a tie without the fault's path reads unknown", func(t *testing.T) {
 		t.Parallel()
-		dir := copyScenario(t, "carry")
-		writeFile(t, filepath.Join(dir, "ties.json"), []byte("{}\n"))
-		got := runBinary(t, binary, "", "state", "--scenario", dir)
+		want := wantOf(t, fixture(t, "scenarios", "carry"))
+		none := copyScenario(t, "carry")
+		writeFile(t, filepath.Join(none, "ties.json"), []byte("{}\n"))
+		expect(t, runBinary(t, binary, "", "state", "--scenario", none), result{stdout: want})
+		narrow := copyScenario(t, "carry")
+		writeFile(t, filepath.Join(narrow, "ties.json"), []byte(`{"c2":{"a-restart-loses-no-message":["docs/x.md"]},"m2":{"a-restart-loses-no-message":["docs/x.md"]}}`+"\n"))
+		got := runBinary(t, binary, "", "state", "--scenario", narrow)
 		if got.code != 0 || got.stderr != "" {
 			t.Fatalf("exit %d, stderr %q: want exit 0 and nothing on stderr", got.code, got.stderr)
-		}
-		if got.stdout == wantOf(t, fixture(t, "scenarios", "carry")) {
-			t.Errorf("with no tie, the state is carry's want.txt")
 		}
 		unplaced := "  check a-restart-loses-no-message: unknown (no_failing_example)"
 		for _, subject := range []string{"c2, the head of listener-restart", "m2, the head of main"} {

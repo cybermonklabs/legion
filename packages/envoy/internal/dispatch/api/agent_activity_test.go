@@ -94,39 +94,64 @@ func TestTheAgentsLastActivityAnswersWhatMainsStatementDid(t *testing.T) {
 	}
 }
 
-// The last activity reaches events only through events_session_actor_created_at_idx, the
-// partial index on ((actor->>'id'), created_at desc) for a session actor, and reads it once
-// for each session, stopping at that session's first row. Naming the index alone decides
-// nothing here: main's grouped read uses the same index, with the same condition, and reads
-// every event of every listed session through it. The lateral is what holds the read to one
-// row a session, and the plan says so in the loops and the rows of the one node that reads
-// events.
+// The last activity reaches events through events_session_actor_created_at_idx, the partial
+// index on ((actor->>'id'), created_at desc) for a session actor, and reads it once for each
+// session, stopping at that session's first row. Under the request role the index is read by
+// dispatch_session_last_event (plan D6, form F3), as its owner, so the test holds two plans: the
+// statement's under the request role, which calls the function once a session and reads each
+// event it answers by events' primary key alone, and the plan of the function's body, read from
+// pg_proc and run as its owner for one session, which reads the index keyed by the session and
+// stops at one row. Naming the index alone decides nothing here: main's grouped read uses the
+// same index, with the same condition, and reads every event of every listed session through it.
+// The limit is what holds the read to one row a session, and the body's plan says so in the rows
+// of the one node that reads events.
 func TestTheAgentsLastActivityReadsEventsThroughTheSessionActorIndex(t *testing.T) {
 	t.Parallel()
 	database := newAgentActivityFixture(t)
-	plan := planWithoutSeqScans(t, database, agentLastActivityQuery, agentActivitySessions)
+	request := storetest.Request(t, database)
+	keys := explaintest.NewIndexKeys(database.Pool)
+	const lookup, index = "dispatch_session_last_event", "events_session_actor_created_at_idx"
+
+	plan := requestPlanWithoutSeqScans(t, database, agentLastActivityQuery, agentActivitySessions)
 	if unkeyed := explaintest.ScansWithoutIndexCond(t, plan); len(unkeyed) > 0 {
 		t.Errorf("the last activity reads %v, which no index serves:\n%s", unkeyed, plan)
 	}
-	const index = "events_session_actor_created_at_idx"
-	explaintest.NewIndexKeys(database.Pool).RequireIndexKeyed(t, plan, index, "the last activity", explaintest.CondRequired)
+	if !planCallsFunction(t, plan, lookup) {
+		t.Errorf("the last activity under the request role calls no %s:\n%s", lookup, plan)
+	}
+	keys.RequireIndexKeyed(t, plan, "events_pkey", "the last activity's read of each newest event", explaintest.CondRequired)
+	root, raw := analyzePlan(t, request, agentLastActivityQuery, agentActivitySessions)
+	calls := 0
+	for _, node := range root.everyNode() {
+		if node.FunctionName != lookup {
+			continue
+		}
+		calls++
+		if node.Loops != float64(len(agentActivitySessions)) {
+			t.Errorf("the last activity calls %s %v times for %d sessions; want once a session:\n%s",
+				lookup, node.Loops, len(agentActivitySessions), raw)
+		}
+	}
+	if calls != 1 {
+		t.Errorf("the last activity calls %s from %d nodes; want the lateral's one:\n%s", lookup, calls, raw)
+	}
 
 	// `Actual Rows` is the average over the loops, so a read that stops at one row answers at
-	// most one however many of the sessions have an event; main's one grouped read answers
-	// every event it read.
-	root, raw := analyzePlan(t, database, agentLastActivityQuery, agentActivitySessions)
+	// most one; main's one grouped read answered every event it read.
+	body := candidatePlanWithoutSeqScans(t, database, lookup, "planner")
+	keys.RequireIndexKeyed(t, body, index, "the last activity, in "+lookup, explaintest.CondRequired)
+	bodyRoot, bodyRaw := analyzePlan(t, database, lookupBody(t, database, lookup), "planner")
 	read := 0
-	for _, node := range root.everyNode() {
+	for _, node := range bodyRoot.everyNode() {
 		if node.IndexName != index {
 			continue
 		}
 		read++
-		if node.Loops != float64(len(agentActivitySessions)) || node.Rows > 1 {
-			t.Errorf("the last activity reads events %v times for %d sessions, %v rows each; want one read a session of one row:\n%s",
-				node.Loops, len(agentActivitySessions), node.Rows, raw)
+		if node.Loops != 1 || node.Rows > 1 {
+			t.Errorf("%s reads events %v times, %v rows each; want one read of one row:\n%s", lookup, node.Loops, node.Rows, bodyRaw)
 		}
 	}
 	if read != 1 {
-		t.Errorf("the last activity reads events through %s %d times; want the lateral's one read:\n%s", index, read, raw)
+		t.Errorf("%s reads events through %s %d times; want its one read:\n%s", lookup, index, read, bodyRaw)
 	}
 }

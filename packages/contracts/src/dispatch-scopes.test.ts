@@ -22,13 +22,9 @@ test("ActorActSchema reads an act that records p0", () => {
   });
 });
 
-/** A sentence that names a priority of 0, and a sentence that names the p0 scope, as the route
- *  index's own test reads them (`TestTheRouteIndexSaysAPriorityOf0NeedsP0`, in
- *  packages/envoy/internal/dispatch/api/issue_p0_scope_test.go). */
 const NAMES_PRIORITY_0 = /\bpriority (of )?`?0\b/i;
 const NAMES_P0 = /\bp0\b/;
 
-/** Where one sentence of a description ends and the next begins. */
 const SENTENCE_END = /[.!?](?:\s+|$)/;
 
 // The document is emitted from the Go route table, so this holds the table's own sentence as every

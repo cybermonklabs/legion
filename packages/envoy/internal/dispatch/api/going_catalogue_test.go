@@ -26,11 +26,13 @@ import (
 
 // goingMutatingRoutesWithNoTool is every write of the served table no action of the catalogue
 // performs. Nearly all of them are the catalogue's gap and this tree's follow-up work: an
-// operation the bar cannot yet propose. Four are not, the two review routes and the two routes
-// of the proven-sessions setting, and their rows say why.
+// operation the bar cannot yet propose. The writes of the tools goingToolsLeftOut names are not,
+// nor are the document header's review route and the command bar's own report of an opened hit,
+// and their rows say why.
 // TestTheMutatingRoutesNoToolSpecNames holds the list to the table, so a write added later is
 // named here or in goingToolRoutes and never silently missing.
 var goingMutatingRoutesWithNoTool = []string{
+	"DELETE /api/v1/access-groups/{name}",
 	"DELETE /api/v1/artifacts/{id}",
 	"DELETE /api/v1/artifacts/{id}/subscribers/{session_id}",
 	"DELETE /api/v1/delivery/session-groups/{id}",
@@ -38,6 +40,9 @@ var goingMutatingRoutesWithNoTool = []string{
 	"DELETE /api/v1/me/agent-tokens/{id}",
 	"DELETE /api/v1/me/asks/{id}/snooze",
 	"DELETE /api/v1/priorities/{id}",
+	"DELETE /api/v1/projects/{key}/access/groups/{name}",
+	"DELETE /api/v1/projects/{key}/access/people/{email}",
+	"DELETE /api/v1/projects/{key}/access/tokens/{id}",
 	"DELETE /api/v1/projects/{key}/architecture-sources/{owner}/{repo}",
 	"DELETE /api/v1/projects/{key}/legion/daemon",
 	// The proven-sessions setting's two routes, which dispatch_project_update performs.
@@ -45,10 +50,18 @@ var goingMutatingRoutesWithNoTool = []string{
 	// and the loop that proposes operations on Dispatch's graph must never propose that. Keep
 	// both here; never give either a row.
 	"DELETE /api/v1/projects/{key}/proven-sessions",
+	// The spec sources setting's two writes, which dispatch_spec_source performs. goingToolRoutes
+	// gives neither a row on purpose: each names which repositories' approved spec a project
+	// holds, and the loop that proposes operations on Dispatch's graph must never propose that.
+	// Keep both here; never give either a row.
+	"DELETE /api/v1/projects/{key}/spec-sources/{owner}/{repo}",
 	"PATCH /api/v1/artifacts/{id}",
 	"PATCH /api/v1/delivery/session-groups/{id}",
 	"PATCH /api/v1/me/agent-tokens/{id}",
 	"PATCH /api/v1/priorities/{id}",
+	"PATCH /api/v1/projects/{key}/access",
+	// The stop belongs to the live view, not the command bar's graph operations.
+	"POST /api/v1/agents/{session_id}/interrupts",
 	"POST /api/v1/artifacts/{id}/blocks/{block_id}/keep",
 	"POST /api/v1/artifacts/{id}/rebuild",
 	// The two review routes: this one, the document header's, and the one dispatch_review
@@ -59,6 +72,9 @@ var goingMutatingRoutesWithNoTool = []string{
 	"POST /api/v1/artifacts/{id}/versions",
 	// dispatch_review's review, kept here for the reason the document header's above is.
 	"POST /api/v1/artifacts/{id}/versions/{number}/reviews",
+	// dispatch_answer's answer, kept here for the reason the reviews above are: an answer records
+	// a person's answer in their name, and an approval request's answer is a review of its
+	// document. goingToolRoutes gives it no row on purpose; never give it one.
 	"POST /api/v1/asks/{id}/answer",
 	"POST /api/v1/asks/{id}/decline",
 	"POST /api/v1/broadcasts",
@@ -93,12 +109,17 @@ var goingMutatingRoutesWithNoTool = []string{
 	// Only a CI job's results token writes this row, and the going loop acts as an agent session,
 	// so no tool of the catalogue performs it.
 	"POST /api/v1/projects/{key}/results",
+	// The command bar's own report of a hit a person opened from a search's answer: no agent tool
+	// opens a hit, so no tool of the catalogue performs it.
+	"POST /api/v1/search-records/{id}/opened-hits",
 	"POST /api/v1/signins/{id}/revoke",
+	"PUT /api/v1/access-groups/{name}",
 	"PUT /api/v1/asks/{id}/asked-of",
 	"PUT /api/v1/issues/{key}/design-gates",
 	"PUT /api/v1/issues/{key}/plans/{id}",
 	"PUT /api/v1/issues/{key}/role-holders",
 	"PUT /api/v1/issues/{key}/steps/{id}",
+	"PUT /api/v1/issues/{key}/steps/{id}/commit-set",
 	"PUT /api/v1/issues/{key}/steps/{id}/experiment",
 	"PUT /api/v1/issues/{key}/steps/{id}/rating",
 	"PUT /api/v1/me/agents/{session_id}/state",
@@ -106,13 +127,20 @@ var goingMutatingRoutesWithNoTool = []string{
 	"PUT /api/v1/me/documents/{id}/read",
 	"PUT /api/v1/me/issues/{key}/state",
 	"PUT /api/v1/me/threads/{id}/read",
+	"PUT /api/v1/members/{email}",
+	"PUT /api/v1/projects/{key}/access/groups/{name}",
+	"PUT /api/v1/projects/{key}/access/people/{email}",
 	"PUT /api/v1/projects/{key}/architecture-sources/{owner}/{repo}",
+	// Publishing requires the project's proven daemon. The bar must not propose a clear either.
+	"PUT /api/v1/projects/{key}/controller",
 	"PUT /api/v1/projects/{key}/default-assignee",
 	"PUT /api/v1/projects/{key}/default-repository",
 	"PUT /api/v1/projects/{key}/gated-steps",
 	"PUT /api/v1/projects/{key}/legion/daemon",
 	// The proven-sessions setting's other route, kept here for the reason its DELETE above is.
 	"PUT /api/v1/projects/{key}/proven-sessions",
+	// The spec sources setting's other write, kept here for the reason its DELETE above is.
+	"PUT /api/v1/projects/{key}/spec-sources/{owner}/{repo}",
 	"PUT /api/v1/settings/delivery",
 }
 
@@ -224,11 +252,42 @@ func TestTheCatalogueIsTheDispatchToolsThatWrite(t *testing.T) {
 	})
 }
 
+// TestTheCatalogueLeavesOutEachToolItsListNames: each tool goingToolsLeftOut names is a dispatch
+// tool, named once and with a reason, that goingToolRoutes gives no row, and the /api/v1
+// description names it.
+func TestTheCatalogueLeavesOutEachToolItsListNames(t *testing.T) {
+	t.Parallel()
+	specs := map[string]bool{}
+	for _, spec := range contracts.DispatchTools {
+		specs[spec.Name] = true
+	}
+	description := goingCatalogueDescription()
+	named := map[string]bool{}
+	for _, left := range goingToolsLeftOut {
+		if named[left.Tool] {
+			t.Errorf("goingToolsLeftOut names %s twice", left.Tool)
+		}
+		named[left.Tool] = true
+		if !specs[left.Tool] {
+			t.Errorf("goingToolsLeftOut names %s, which is no dispatch tool", left.Tool)
+		}
+		if strings.TrimSpace(left.Reason) == "" {
+			t.Errorf("goingToolsLeftOut gives %s no reason", left.Tool)
+		}
+		if _, held := goingToolRoutes[left.Tool]; held {
+			t.Errorf("goingToolRoutes gives %s rows, which goingToolsLeftOut leaves out", left.Tool)
+		}
+		if !strings.Contains(description, left.Tool) || !strings.Contains(description, left.Reason) {
+			t.Errorf("the catalogue's description %q does not name %s and its reason", description, left.Tool)
+		}
+	}
+}
+
 // TestTheMutatingRoutesNoToolSpecNames: the catalogue's gap, named rather than refused. A write
 // of the served table no catalogue action performs is an operation the bar cannot yet propose,
-// or, for the two review routes and the two routes of the proven-sessions setting, one it must
-// never propose, and the list is committed here so a write added later is either given a tool or
-// added to it.
+// or, for the writes of the tools goingToolsLeftOut names and the document header's review
+// route, one it must never propose, and the list is committed here so a write added later is
+// either given a tool or added to it.
 func TestTheMutatingRoutesNoToolSpecNames(t *testing.T) {
 	t.Parallel()
 	routes := (&server{}).routes()
@@ -468,6 +527,7 @@ func TestAGoingActionTheCatalogueDoesNotHoldIsRefusedWithNoRequestMade(t *testin
 // call that names project and no issue fills neither row of dispatch_result, and the caller
 // refuses it before any request, naming what the issue row needs.
 func TestAGoingResultCallNamingAProjectFillsNoRoute(t *testing.T) {
+	t.Parallel()
 	catalogue, err := BuildGoingCatalogue()
 	if err != nil {
 		t.Fatalf("build the catalogue: %v", err)
@@ -588,6 +648,8 @@ func TestTheGoingCatalogueIsMountedOnTheServedTable(t *testing.T) {
 // the /api/v2 catalogue builds on the served table, and a /api/v2 row naming a route of /api/v1, or
 // fixing a body member the tool takes as an argument, fails the build.
 func TestTheV2GoingTableIsTheSuccessorsOfTheV1Table(t *testing.T) {
+	// Not parallel: its subtests add a tool's rows to goingToolRoutesV2, the table every server of
+	// the package reads at Register.
 	served := &server{}
 	routes := served.routes()
 	declared := map[string]bool{}
@@ -689,6 +751,7 @@ func (d *handlerDoer) Do(request *http.Request) (*http.Response, error) {
 // arguments fill, are answered the status the route answers, and send no body member their route
 // does not declare: the argument that picks the row stays out, and the state is the row's own.
 func TestTheV2ClaimFollowAndResolveRunThroughTheCallerAgainstV2(t *testing.T) {
+	t.Parallel()
 	tour := newRouteTour(t)
 	issue := tour.issue(t)
 	ask := tour.ask(t, issue)

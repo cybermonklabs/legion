@@ -22,15 +22,18 @@ import (
 	"github.com/sjawhar/envoy/internal/roles"
 )
 
-// keptExpiryNotices is the filter every expiry notice matches (bus.KeptExpiredSubject).
+// keptExpiryNotices is the filter every expiry notice matches (bus.KeptExpiredSubject), whose
+// private form under any project the notices' read reads beside it (bus.NextInEitherForm): a
+// listener stores a notice in the form of the copy it reports on.
 const keptExpiryNotices = bus.KeptExpiredSubjectPrefix + ">"
 
 // readKeptExpiries reads the expiry notices the stream holds past the outbox's cursor
-// (outbox_kept_expiry_cursor, keptExpiryStart), batchSize of them at most, in stream order, and
-// records each with the cursor's move past it in one transaction (recordKeptExpiry), so a notice
-// is recorded once however often the read is made and whichever process makes it. It reports full
-// when it read a whole batch, so the holder reads again at once, and failed when a read or a
-// record failed: the cursor stands before that notice, and the next read takes it up again.
+// (outbox_kept_expiry_cursor, keptExpiryStart), in either form (bus.NextInEitherForm), batchSize
+// of them at most, in stream order, and records each with the cursor's move past it in one
+// transaction (recordKeptExpiry), so a notice is recorded once however often the read is made and
+// whichever process makes it. It reports full when it read a whole batch, so the holder reads
+// again at once, and failed when a read or a record failed: the cursor stands before that notice,
+// and the next read takes it up again.
 //
 // Only the publisher hold's holder records a notice: each record's transaction reads the hold's
 // row and writes nothing - no expiry, no record, no cursor move - while instance does not hold it
@@ -46,7 +49,7 @@ func (o *Outbox) readKeptExpiries(ctx context.Context, hold fence) (full, failed
 		return false, failed
 	}
 	for range batchSize {
-		stored, err := deps.KeptLanes.NextStoredMessage(ctx, keptExpiryNotices, after+1)
+		stored, err := bus.NextInEitherForm(ctx, deps.KeptLanes, keptExpiryNotices, after+1)
 		if errors.Is(err, natsgo.ErrMsgNotFound) {
 			return false, false
 		}
@@ -163,7 +166,8 @@ func (r *keptStreamRead) refresh(ctx context.Context, reader KeptLaneReader, for
 // A notice is passed over with one Error line, and only the cursor moves, when it names no copy
 // this outbox kept for a role: its body does not decode; it names no source event; its role is no
 // role name (roles.Valid); it was stored on another role's expiry subject than the one its role
-// names; the stream holds something else than that event's copy at the sequence the notice names
+// names, in either form (a private project's notice is on that subject's private form); the
+// stream holds something else than that event's copy at the sequence the notice names
 // (noticedCopy); or the event it names was never routed to that role - the event's own
 // destinations, and its comment's fallback rows, do not name the role's topic - which an event the
 // log does not hold is not either. No read of such a notice will ever name one. Only a NATS user
@@ -182,7 +186,7 @@ func recordKeptExpiry(ctx context.Context, deps Deps, instance uuid.UUID, stored
 	case refusal != nil:
 	case !roles.Valid(notice.Role):
 		refusal = fmt.Errorf("its role %q is no role name", notice.Role)
-	case stored.Subject != bus.KeptExpiredSubject(notice.Role):
+	case contracts.PublicForm(stored.Subject) != bus.KeptExpiredSubject(notice.Role):
 		refusal = fmt.Errorf("it was stored on %s, not on role %s's expiry subject", stored.Subject, notice.Role)
 	default:
 		// Read before the transaction, which holds no lock across a read of NATS.
@@ -286,36 +290,28 @@ func noticedCopy(ctx context.Context, reader KeptLaneReader, stored bus.StoredMe
 		notice.Role, notice.Sequence, first.Sequence), nil
 }
 
-// laneCopyState is what a role's kept lane holds at one stream sequence, read against the copy of
-// one event under one dedupe key (laneCopyAt).
 type laneCopyState int
 
 const (
-	// laneCopyNone: the lane holds no message at that sequence.
 	laneCopyNone laneCopyState = iota
-	// laneCopyUndecodable: the lane holds a message there that no read can decode.
 	laneCopyUndecodable
-	// laneCopyOther: the lane holds a decoded message there that is not the event's copy under
-	// the dedupe key.
 	laneCopyOther
-	// laneCopyOfEvent: the lane holds Dispatch's copy of the event under the dedupe key there.
 	laneCopyOfEvent
 )
 
-// laneCopy is what laneCopyAt read: its state, the message's envelope where it decodes, and why it
-// does not decode where it does not.
 type laneCopy struct {
 	state     laneCopyState
 	item      contracts.Envelope
 	decodeErr error
 }
 
-// laneCopyAt reads what role's kept lane holds at seq, against Dispatch's copy of the event whose
-// id is eventID under dedupeKey (copyOfEvent). It is the one read of the copy at a sequence that
-// the notice's record (noticedCopy) and the keep it owes (readExpiredCopy) both make, so both judge
-// a copy by one rule. A failed read is returned.
+// laneCopyAt reads what role's kept lane holds at seq, in either form (bus.NextInEitherForm: a copy
+// of a closing or private project's message is kept on the lane's private form), against Dispatch's
+// copy of the event whose id is eventID under dedupeKey (copyOfEvent). It is the one read of the
+// copy at a sequence that the notice's record (noticedCopy) and the keep it owes (readExpiredCopy)
+// both make, so both judge a copy by one rule. A failed read is returned.
 func laneCopyAt(ctx context.Context, reader KeptLaneReader, role string, seq uint64, eventID, dedupeKey string) (laneCopy, error) {
-	stored, err := reader.NextStoredMessage(ctx, bus.KeptRoleSubject(role), seq)
+	stored, err := bus.NextInEitherForm(ctx, reader, bus.KeptRoleSubject(role), seq)
 	if errors.Is(err, natsgo.ErrMsgNotFound) || err == nil && stored.Sequence != seq {
 		return laneCopy{state: laneCopyNone}, nil
 	}

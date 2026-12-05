@@ -19,9 +19,10 @@ import (
 )
 
 // The wake report's wire shape is what the Legion daemon's decoder reads
-// (packages/daemon/internal/intake/decode.go, decodeListenerWake): a kind, the role token or the
-// session, and the listener's own clock in epoch milliseconds. A role report names no session
-// and an agent report no role, so a daemon never matches one against the wrong claim.
+// (packages/daemon/internal/intake/decode.go, decodeListenerWake): a kind, the listener's own
+// clock in epoch milliseconds, and any role token, session or followed topic the kind needs.
+// A role report names no session and an agent or followed-topic report no role, so a daemon
+// never matches one against the wrong claim.
 func TestTheWakeReportsWireShape(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -38,6 +39,11 @@ func TestTheWakeReportsWireShape(t *testing.T) {
 			name:   "an agent message",
 			report: wakeReport{Kind: wakeKindAgent, Session: "session-1", At: 1762070400000},
 			want:   map[string]any{"kind": "agent_message", "session": "session-1", "at": float64(1762070400000)},
+		},
+		{
+			name:   "a followed topic",
+			report: wakeReport{Kind: wakeKindFollowed, Session: "session-1", Topic: "notifications.team.example", At: 1762070400000},
+			want:   map[string]any{"kind": "followed_topic", "session": "session-1", "topic": "notifications.team.example", "at": float64(1762070400000)},
 		},
 		{
 			name:   "the liveness report",
@@ -70,7 +76,7 @@ func TestTheWakeReportsWireShape(t *testing.T) {
 // client in a test answers its 404s as it always did.
 func TestAWakeReportWithNoBusIsDropped(t *testing.T) {
 	t.Parallel()
-	publishWakeReport(context.Background(), nil, logging.New("test"), wakeReport{Kind: wakeKindReady})
+	publishWakeReport(context.Background(), nil, logging.New("test"), bus.LegionWakeTopic, wakeReport{Kind: wakeKindReady})
 	reportAgentWake(nil, logging.New("test"), "")
 	if !bus.StreamCaptures(bus.LegionWakeTopic) {
 		t.Fatalf("the stream does not capture the wake topic")
@@ -82,7 +88,7 @@ func TestAWakeReportWithNoBusIsDropped(t *testing.T) {
 // missing one required field is dropped by publishWakeReport's own Validate, and a dropped
 // listener_ready holds every daemon's release gate shut for ever (the daemon's
 // workflowRuntime.listenerLive). So this reads what actually crossed the bus, for each of the
-// three kinds, and checks every field contracts.Envelope.Validate requires — source_event_id,
+// four kinds, and checks every field contracts.Envelope.Validate requires — source_event_id,
 // the one that was missing, among them.
 func TestEveryWakeReportCrossesTheBusAsAValidEnvelope(t *testing.T) {
 	t.Parallel()
@@ -105,9 +111,21 @@ func TestEveryWakeReportCrossesTheBusAsAValidEnvelope(t *testing.T) {
 	for _, report := range []wakeReport{
 		{Kind: wakeKindRole, Role: "legion-legion-legion-208-implementer"},
 		{Kind: wakeKindAgent, Session: "session-1"},
+		{Kind: wakeKindFollowed, Session: "session-1", Topic: "notifications.team.example"},
 		{Kind: wakeKindReady},
 	} {
-		publishWakeReport(context.Background(), client, logging.New("test"), report)
+		logger := logging.New("test")
+		var key string
+		if report.Kind == wakeKindFollowed {
+			now := time.Now()
+			report.At = now.UnixMilli()
+			key = followedWakeID(report.Session, report.Topic, now)
+			if err := storeKeyedWake(t.Context(), client, logger, bus.LegionWakeTopic, report, key); err != nil {
+				t.Fatalf("store the followed-topic wake: %v", err)
+			}
+		} else {
+			publishWakeReport(t.Context(), client, logger, bus.LegionWakeTopic, report)
+		}
 		message, err := subscription.NextMsg(10 * time.Second)
 		if err != nil {
 			t.Fatalf("the %s report never reached %s: %v", report.Kind, bus.LegionWakeTopic, err)
@@ -147,6 +165,15 @@ func TestEveryWakeReportCrossesTheBusAsAValidEnvelope(t *testing.T) {
 		if payload["kind"] != report.Kind {
 			t.Errorf("the %s report's payload says kind %v", report.Kind, payload["kind"])
 		}
+		if report.Kind == wakeKindFollowed {
+			if payload["topic"] != report.Topic || payload["session"] != report.Session {
+				t.Errorf("followed-topic payload = %v, want topic %s and session %s", payload, report.Topic, report.Session)
+			}
+			if item.EventID != keyedEventID(key) || item.DedupeKey != key || message.Header.Get(nats.MsgIdHdr) != key {
+				t.Errorf("followed-topic event ID %q, dedupe key %q and message ID %q, want IDs derived from %q",
+					item.EventID, item.DedupeKey, message.Header.Get(nats.MsgIdHdr), key)
+			}
+		}
 	}
 }
 
@@ -170,7 +197,7 @@ func TestAWakeReportIsRetriedUntilTheBusTakesIt(t *testing.T) {
 	reported := make(chan struct{})
 	go func() {
 		defer close(reported)
-		publishWakeReport(context.Background(), client, logging.New("test"),
+		publishWakeReport(context.Background(), client, logging.New("test"), bus.LegionWakeTopic,
 			wakeReport{Kind: wakeKindAgent, Session: "session-released"})
 	}()
 
@@ -215,14 +242,13 @@ func TestAWakeReportIsRetriedUntilTheBusTakesIt(t *testing.T) {
 // of the reports in flight held all that time: the grant refuses it again however often it is
 // sent.
 func TestAWakeReportTheGrantRefusesIsGivenUpAtOnce(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (t.Setenv in
-	// deniedGrantClient).
+	t.Parallel()
 	client := deniedGrantClient(t, bus.LegionWakeTopic)
 	logs := &lockedBuffer{}
 	lifetime, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	started := time.Now()
-	publishWakeReport(lifetime, client, logging.NewWithWriter("test", logs), wakeReport{Kind: wakeKindAgent, Session: "session-denied"})
+	publishWakeReport(lifetime, client, logging.NewWithWriter("test", logs), bus.LegionWakeTopic, wakeReport{Kind: wakeKindAgent, Session: "session-denied"})
 	elapsed := time.Since(started)
 	output := logs.String()
 	if !strings.Contains(output, "legion wake report not published") || !strings.Contains(output, `bus: NATS denied the publish to \"`+bus.LegionWakeTopic) {
@@ -283,7 +309,7 @@ func TestWakeReportsEndWithTheListenerAndAreCappedInFlight(t *testing.T) {
 // with a report dated in the future.
 func TestThePublishRouteRefusesTheLegionWakeTopic(t *testing.T) {
 	t.Parallel()
-	recorder, _ := publishThrough(&listenerDeps{}, `{"topic":"`+bus.LegionWakeTopic+`","message":"listener_ready","source":"envoy"}`)
+	recorder, _ := publishThrough(&listenerDeps{delivery: allPublicDelivery()}, `{"topic":"`+bus.LegionWakeTopic+`","message":"listener_ready","source":"envoy"}`)
 	if recorder.Code != http.StatusBadRequest {
 		t.Fatalf("publishing %s answered %d; want it refused with 400, body %s", bus.LegionWakeTopic, recorder.Code, recorder.Body)
 	}

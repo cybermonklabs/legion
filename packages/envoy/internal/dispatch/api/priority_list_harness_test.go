@@ -17,18 +17,28 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// The harness the listing's tests of dispatch://INFRA-5609 share: the request that reads back
-// the listing statement it sent, a server whose one connection runs every statement under a
-// forced plan, and that statement's plan and counts on that connection. Its four readers are
-// TestAPriorityListAnswersWithinItsBoundOnEveryPlan, TestAPriorityListAnswersAsTheMergeBaseAnswers,
-// TestNoListingRequestReadsMoreOnTheGenericPlan and TestNoListingShapeReadsMoreThanMainsText.
+// The harness the listing's tests share: the request that reads back the listing statement it
+// sent, a server whose one connection runs every statement under a forced plan, and that
+// statement's plan and counts on that connection. Its readers are the eight tests
+// TestAPriorityListAnswersWithinItsBoundOnEveryPlan,
+// TestAPriorityListAnswersAsTheMergeBaseAnswers,
+// TestAPriorityListAnswersAsTheMergeBaseAnswersBeforeTheFill,
+// TestAPriorityListForAViewerOfAPrivateProjectAnswersAsTheWalk,
+// TestAPriorityListStatementPrefixStopsAtTheFirstParameterOrConstant,
+// TestNoListingRequestReadsMoreOnTheGenericPlan and TestNoListingShapeReadsMoreThanMainsText, and
+// TestListIssuesOrderMatchesEnUSOnKeysAndRanksThatSortApart.
 
-// listingStatements are the eight statement texts the issue listings send: the four listIssues
+// listingStatements are the sixteen statement texts the issue listings send: the four listIssues
 // sends (issueSummaryQuery), and the four GET /api/v2/issues sends over the filters of /api/v2
-// (listIssuesV2Query and the three beside it), which issueListingQuery writes as it writes the four.
+// (listIssuesV2Query and the three beside it), which issueListingQuery writes as it writes the
+// four, each of them as walked and as read from priority_members (the stored texts, which the
+// server sends once the fill is done, only for a request that names an `advances` key and only to
+// a reader that sees every row of priority_members).
 var listingStatements = []string{
 	listIssuesQuery, listPinnedIssuesQuery, listIssuesPageQuery, listPinnedIssuesPageQuery,
 	listIssuesV2Query, listPinnedIssuesV2Query, listIssuesV2PageQuery, listPinnedIssuesV2PageQuery,
+	listIssuesStoredQuery, listPinnedIssuesStoredQuery, listIssuesPageStoredQuery, listPinnedIssuesPageStoredQuery,
+	listIssuesV2StoredQuery, listPinnedIssuesV2StoredQuery, listIssuesV2PageStoredQuery, listPinnedIssuesV2PageStoredQuery,
 }
 
 // listingRequest makes one GET of target as alice on a context trace counts, holds it to 200 OK,
@@ -70,22 +80,30 @@ func planCacheStore(t *testing.T, database *store.Store, mode string, connection
 }
 
 // forcedPlan is a server over database whose pool holds one connection, which runs every
-// statement under plan_cache_mode = mode: store is the server's own pool, the one connection
-// every read of handler runs on, and trace sees what a counted request sends.
+// statement under plan_cache_mode = mode: requests is the server's request store, opened beside
+// that pool on its settings (store.OpenRequestPoolForTest) and of one connection too, the one
+// connection every read of handler runs on, as production's reads run on the request pool;
+// viewed is alice's viewer, the one the reads run under, under which explain reads that
+// connection, since a request pool hands out no connection (requestBackend); and trace sees what
+// a counted request sends.
 type forcedPlan struct {
-	mode    string
-	handler http.Handler
-	store   *store.Store
-	trace   *speedTrace
+	mode     string
+	handler  http.Handler
+	requests *store.Store
+	viewed   context.Context
+	trace    *speedTrace
 }
 
 func newForcedPlan(t *testing.T, database *store.Store, mode string) forcedPlan {
 	t.Helper()
 	trace := &speedTrace{}
-	handler, served, _, _ := newRegisteredTestServer(t, testServerOptions{
+	handler, served, deps, _ := newRegisteredTestServer(t, testServerOptions{
 		store: planCacheStore(t, database, mode, 1), tracer: trace, identity: headerIdentity(database),
 	})
-	return forcedPlan{mode: mode, handler: handler, store: served, trace: trace}
+	return forcedPlan{
+		mode: mode, handler: handler, requests: deps.Store,
+		viewed: store.WithViewer(context.Background(), personViewer(t, served, "alice")), trace: trace,
+	}
 }
 
 // read is one GET of target as alice, held to 200 OK.
@@ -113,19 +131,15 @@ type forcedPlanReading struct {
 // explain reads statement's plan on the forced plan's connection, with the arguments it was sent
 // with, and stops the test unless the connection ran it at least runs times, every time under the
 // plan it forces: a reading of another plan or of another connection is no reading of this one.
+// Each of its statements runs on the request store's one connection under alice's viewer, so the
+// plan is the one the reads ran, with the row security policies they meet.
 func (p forcedPlan) explain(t *testing.T, statement speedStatement, runs int) forcedPlanReading {
 	t.Helper()
-	ctx := context.Background()
-	connection, err := p.store.Pool.Acquire(ctx)
-	if err != nil {
-		t.Fatalf("take the forced plan's connection: %v", err)
-	}
-	defer connection.Release()
 	var reading forcedPlanReading
-	if err := connection.QueryRow(ctx, "select current_setting('jit'), current_setting('plan_cache_mode')").Scan(&reading.jit, &reading.mode); err != nil {
+	if err := p.requests.Pool.QueryRow(p.viewed, "select current_setting('jit'), current_setting('plan_cache_mode')").Scan(&reading.jit, &reading.mode); err != nil {
 		t.Fatalf("read the connection's settings: %v", err)
 	}
-	if err := connection.QueryRow(ctx, "select generic_plans, custom_plans from pg_prepared_statements where statement = $1",
+	if err := p.requests.Pool.QueryRow(p.viewed, "select generic_plans, custom_plans from pg_prepared_statements where statement = $1",
 		statement.sql).Scan(&reading.generic, &reading.custom); err != nil {
 		t.Fatalf("read how the connection planned the listing: %v", err)
 	}
@@ -137,16 +151,16 @@ func (p forcedPlan) explain(t *testing.T, statement speedStatement, runs int) fo
 		t.Fatalf("the connection runs plan_cache_mode = %s and ran the listing under %d generic and %d custom plans, want %s and all of %d runs under the plan it names: the runs were not all on that connection under that plan",
 			reading.mode, reading.generic, reading.custom, p.mode, runs)
 	}
-	if _, err := connection.Exec(ctx, "prepare forced_plan_statement as "+statement.sql); err != nil {
+	if _, err := p.requests.Pool.Exec(p.viewed, "prepare forced_plan_statement as "+statement.sql); err != nil {
 		t.Fatalf("prepare the listing: %v", err)
 	}
 	defer func() {
-		if _, err := connection.Exec(ctx, "deallocate forced_plan_statement"); err != nil {
+		if _, err := p.requests.Pool.Exec(p.viewed, "deallocate forced_plan_statement"); err != nil {
 			t.Errorf("deallocate the listing: %v", err)
 		}
 	}()
 	var raw []byte
-	if err := connection.QueryRow(ctx, "explain (analyze, buffers, format json) execute forced_plan_statement"+speedLiterals(t, statement.arguments)).Scan(&raw); err != nil {
+	if err := p.requests.Pool.QueryRow(p.viewed, "explain (analyze, buffers, format json) execute forced_plan_statement"+speedLiterals(t, statement.arguments)).Scan(&raw); err != nil {
 		t.Fatalf("explain the listing under %s: %v", p.mode, err)
 	}
 	var plans []struct {
@@ -210,7 +224,8 @@ func (p forcedPlan) warm(t *testing.T, target string, began time.Time, budget ti
 }
 
 // statementPrefix is statement's text up to its first parameter or constant: a `$` before a digit,
-// a quote, or a digit that starts a number rather than continuing a name (`t1`).
+// a quote, a digit that starts a number rather than continuing a name (`t1`), or a standalone
+// `true` or `false`, which pg_stat_statements numbers as it numbers a parameter.
 func statementPrefix(statement string) string {
 	for at := range len(statement) {
 		switch c := statement[at]; {
@@ -218,15 +233,35 @@ func statementPrefix(statement string) string {
 			return statement[:at]
 		case c == '$' && at+1 < len(statement) && statement[at+1] >= '0' && statement[at+1] <= '9':
 			return statement[:at]
-		case c >= '0' && c <= '9' && at > 0:
-			before := statement[at-1]
-			if before != '_' && !(before >= '0' && before <= '9') &&
-				!(before >= 'a' && before <= 'z') && !(before >= 'A' && before <= 'Z') {
-				return statement[:at]
-			}
+		case c >= '0' && c <= '9' && at > 0 && !identifierByte(statement[at-1]):
+			return statement[:at]
+		case strings.HasPrefix(statement[at:], "true") && standalone(statement, at, at+len("true")),
+			strings.HasPrefix(statement[at:], "false") && standalone(statement, at, at+len("false")):
+			return statement[:at]
 		}
 	}
 	return statement
+}
+
+// TestAPriorityListStatementPrefixStopsAtTheFirstParameterOrConstant holds statementPrefix to the
+// first thing pg_stat_statements numbers: a parameter, a quoted or a numeric constant, and a
+// standalone `true` or `false`, but not those letters inside a longer name.
+func TestAPriorityListStatementPrefixStopsAtTheFirstParameterOrConstant(t *testing.T) {
+	t.Parallel()
+	for _, check := range []struct{ statement, want string }{
+		{"select a from t1 where b = any($11::text[])", "select a from t1 where b = any("},
+		{"select a from t where b = 'x'", "select a from t where b = "},
+		{"select a from t limit 5", "select a from t limit "},
+		{"select true as named from t", "select "},
+		{"select m.key, false from m", "select m.key, "},
+		{"select (true)", "select ("},
+		{"select a from t where not b = true", "select a from t where not b = "},
+		{"select istrue, untrue, true_value, falsey, is_false from t", "select istrue, untrue, true_value, falsey, is_false from t"},
+	} {
+		if got := statementPrefix(check.statement); got != check.want {
+			t.Errorf("statementPrefix(%q) = %q, want %q", check.statement, got, check.want)
+		}
+	}
 }
 
 // listingStatementTime is statement's calls and total execution time in database, as

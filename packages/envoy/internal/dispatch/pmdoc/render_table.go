@@ -93,9 +93,6 @@ func codePipesOutOfCode(nodes []*Node) ([]*Node, []string) {
 	}
 	var out []*Node
 	var held []string
-	// run is how many backslashes the code span written so far ends with, from opens, the index of
-	// its first node, under marks; opens is -1 outside code. heldOpens is opens of the last span
-	// held reports.
 	run, opens, heldOpens := 0, -1, -1
 	var marks []Mark
 	for index, node := range nodes {
@@ -146,8 +143,6 @@ func codePipesOutOfCode(nodes []*Node) ([]*Node, []string) {
 	return out, held
 }
 
-// codeSpanMarks is the marks node is written under (writtenMarks) when it is code-marked text, a
-// node of a code span (codePipesOutOfCode), and false when it is not.
 func codeSpanMarks(node *Node) ([]Mark, bool) {
 	if node.Type != "text" || !HasMark(node, "inlineCode") {
 		return nil, false
@@ -155,8 +150,6 @@ func codeSpanMarks(node *Node) ([]Mark, bool) {
 	return writtenMarks(node, true, true), true
 }
 
-// codeSpanText is the text of the code span whose first node is nodes[opens], written under marks
-// (codePipesOutOfCode).
 func codeSpanText(nodes []*Node, opens int, marks []Mark) string {
 	var text strings.Builder
 	for _, node := range nodes[opens:] {
@@ -267,8 +260,6 @@ func (r *renderer) tableGrid(table *Node) (grid [][]*Node, headerCells int) {
 			kind = "table_header"
 		}
 		var cells []*Node
-		// fill adds the empty cells a span from a row above covers at the next position, and past
-		// it every position up to until, while the budget lasts.
 		fill := func(until int) {
 			for {
 				spanning, spanned := covered[[2]int{rowIndex, len(cells)}]
@@ -322,7 +313,6 @@ func (r *renderer) tableGrid(table *Node) (grid [][]*Node, headerCells int) {
 	return grid, headerCells
 }
 
-// tableSpan is how many columns or rows a cell's colspan or rowspan covers: at least one.
 func tableSpan(value any) int {
 	return max(1, int(num(value, 1)))
 }
@@ -339,7 +329,6 @@ const maxColspan = 1000
 // past its header.
 const maxSpanCells = 100_000
 
-// emptyTableCell is an empty cell of kind with like's alignment, or none when like is nil.
 func emptyTableCell(kind string, like *Node) *Node {
 	var alignment any
 	if like != nil {

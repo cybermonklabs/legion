@@ -349,6 +349,11 @@ const slowLinkWait = 40 * time.Second
 // update's answer is lost, so only a read-back whose wait grows past 1.2 s after its lost reads
 // (updateReadLimit) finds the update. A read-back that keeps firstUpdateReadWait cuts every read
 // before its answer and gives up at slowLinkWait.
+//
+// The client connects before the link slows (SetLatency): the connect is the row's setup, and
+// through the slow link its CONNECT reaches nats-server 1.2 s and the machine's delays after the
+// server sends its INFO, against the server's 2 s auth timeout, so on a loaded machine the server
+// can end the connect with "Authentication Timeout" before the row reads anything.
 func TestAReadBackOverALinkSlowerThanTheFirstReadWaitFindsTheUpdate(t *testing.T) {
 	t.Parallel()
 	uri := URL(t)
@@ -362,12 +367,10 @@ func TestAReadBackOverALinkSlowerThanTheFirstReadWaitFindsTheUpdate(t *testing.T
 	if err != nil {
 		t.Fatalf("add stream: %v", err)
 	}
-	proxy := StartProxy(t, uri, ProxyLatency(1200*time.Millisecond))
-	conn, err := natsgo.Connect(proxy.URL(), natsgo.Timeout(30*time.Second), natsgo.NoReconnect())
-	if err != nil {
-		t.Fatalf("connect through the slow link: %v", err)
-	}
+	proxy := StartProxy(t, uri)
+	conn := Connect(t, proxy.URL())
 	t.Cleanup(conn.Close)
+	proxy.SetLatency(1200 * time.Millisecond)
 	js, err := conn.JetStream(MaxWait(t))
 	if err != nil {
 		t.Fatal(err)

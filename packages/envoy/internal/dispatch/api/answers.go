@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -39,7 +40,10 @@ func parseMyAnswersPage(r *http.Request) (limit, offset int, err error) {
 // listMyAnswers returns the caller's real answer transitions (answerEventsQuery) and their replies
 // on asks, newest first. A reply the caller edited carries the time of the edit (edited_at), and
 // one the caller deleted carries its mark (deleted_at, deleted_by) and the empty body the delete
-// left, so the page says that the post is edited or deleted.
+// left, so the page says that the post is edited or deleted. Each row's ask state, and whether its
+// answer is the one the ask holds now (current), are the ask's node's (askAnswerRead), as every
+// read of an answer reads them (R3): an answer is current while the ask is answered and its answer
+// was given at that answer's time.
 func (s *server) listMyAnswers(w http.ResponseWriter, r *http.Request) {
 	caller, ok := s.actingPerson(w, r)
 	if !ok {
@@ -63,32 +67,7 @@ func (s *server) listMyAnswers(w http.ResponseWriter, r *http.Request) {
 // /api/v1/me/answers answers and GET /api/v2/me/answers answers in the envelope. Total is the count
 // of the whole list as the page's rows carry it, so a page past the end carries none.
 func (s *server) readMyAnswers(r *http.Request, caller model.Actor, limit, offset int) (model.MyAnswersResponse, error) {
-	rows, err := s.deps.Store.Pool.Query(r.Context(), `
-		with answered as (
-		`+answerEventsQuery(`e.created_at as at, 'answer' as kind, e.payload->>'id' as ask_id,
-		       e.payload->'answer' as answer, null::uuid as reply_id, null::text as body, e.id as event_id,
-		       null::timestamptz as reply_edited_at, null::timestamptz as deleted_at, null::jsonb as deleted_by`,
-		// The canonical login on both halves: a row a build stored under a login before sign-in
-		// lower-cased it is the same person's (user_threads_login, as the replies half reads).
-		`user_threads_login(e.actor->>'id') = $1`)+`
-		), mine as (
-			select * from answered
-			union all
-			select c.created_at, 'reply', c.ask_id::text, null, c.id, c.body, null, c.edited_at, c.deleted_at, c.deleted_by
-			from comments c
-			where c.ask_id is not null and c.author->>'kind' = 'user' and user_threads_login(c.author->>'id') = $1
-		)
-		select m.at, m.kind, m.ask_id, m.answer, m.reply_id, m.body, m.event_id, m.reply_edited_at, m.deleted_at, m.deleted_by, `+askItemRefExpression+` as ref,
-		       a.question, a.kind, a.state, a.edited_at,
-		       coalesce(a.state = 'answered' and m.kind = 'answer' and a.answer->>'at' = m.answer->>'at', false) as current,
-		       i.key, i.title, ar.project_key, ar.slug, ar.name, count(*) over () as total
-		from mine m
-		join asks a on a.id = m.ask_id::uuid
-		left join issues i on i.key = a.issue_key
-		left join artifacts ar on ar.id = a.artifact_id
-		order by m.at desc, m.event_id desc nulls last, m.reply_id desc nulls last
-		limit $2 offset $3
-	`, model.CanonicalLogin(caller.ID), limit, offset)
+	rows, err := s.deps.Store.Pool.Query(r.Context(), myAnswersStatement, model.CanonicalLogin(caller.ID), limit, offset)
 	if err != nil {
 		return model.MyAnswersResponse{}, err
 	}
@@ -98,7 +77,8 @@ func (s *server) readMyAnswers(r *http.Request, caller model.Actor, limit, offse
 	response := model.MyAnswersResponse{Rows: []model.MyAnswerRow{}, Limit: limit, Offset: offset}
 	for rows.Next() {
 		var row model.MyAnswerRow
-		var answer []byte
+		var answer, askAnswer, nodeAnswer []byte
+		var askState string
 		var replyID *string
 		var body *string
 		var eventID *int64
@@ -121,9 +101,10 @@ func (s *server) readMyAnswers(r *http.Request, caller model.Actor, limit, offse
 			&row.Ref,
 			&row.Question,
 			&row.AskKind,
-			&row.AskState,
+			&askState,
+			&askAnswer,
+			&nodeAnswer,
 			&editedAt,
-			&row.Current,
 			&issueKey,
 			&issueTitle,
 			&project,
@@ -154,6 +135,12 @@ func (s *server) readMyAnswers(r *http.Request, caller model.Actor, limit, offse
 				ID: *replyID, Body: *body, EditedAt: replyEditedAt, DeletedAt: deletedAt, DeletedBy: deletedBy,
 			}
 		}
+		ask, err := askAnswerRead(row.AskID, askState, askAnswer, nodeAnswer)
+		if err != nil {
+			return model.MyAnswersResponse{}, err
+		}
+		row.AskState = ask.State
+		row.Current = row.Answer != nil && ask.State == asks.StateAnswered && ask.Answer != nil && ask.Answer.At.Equal(row.Answer.At)
 		response.Total = int(total)
 		response.Rows = append(response.Rows, row)
 	}
@@ -162,8 +149,10 @@ func (s *server) readMyAnswers(r *http.Request, caller model.Actor, limit, offse
 	}
 	// Each row's texts are registered once the page is whole: the question the answer was given
 	// to, the text written with it and each label it chose, and the body of a reply, all of them
-	// stored texts the table holds the trees of. A row of a slice still being appended to is a row
-	// the reader must not hold the address of.
+	// stored texts the table holds the trees of. The reply is a comment, so its body is read in
+	// the body mode its write stored (displayTreeReader.body); the rest are an ask's, read in the
+	// latest one. A row of a slice still being appended to is a row the reader must not hold the
+	// address of.
 	for index := range response.Rows {
 		row := &response.Rows[index]
 		reader.text(&row.QuestionTree, row.Question)
@@ -172,9 +161,44 @@ func (s *server) readMyAnswers(r *http.Request, caller model.Actor, limit, offse
 			registerChosenLabels(reader, row.Answer)
 		}
 		if row.Reply != nil {
-			reader.text(&row.Reply.BodyTree, row.Reply.Body)
+			reader.body(&row.Reply.BodyTree, row.Reply.Body)
 		}
 	}
 	reader.resolve()
 	return response, nil
 }
+
+// myAnswersStatement is readMyAnswers' read, $1 the caller's canonical login, $2 the page's limit
+// and $3 its offset.
+//
+// The caller's own words are found by their login, which no row the viewer reads gives as a key,
+// and the indexes that hold them by author (events_ask_answered_by_user,
+// comments_ask_replies_by_user) key an expression no condition under row security keeps. So each
+// half takes the ids of its rows from an owner-run function that applies the table's own rule
+// itself (plan D6, form F3, migration 20261129182417), dispatch_person_answer_events and
+// dispatch_person_ask_replies, and reads each row by its id under row security.
+var myAnswersStatement = `
+		with answered as (
+		` + answerEventsQuery(`e.created_at as at, 'answer' as kind, e.payload->>'id' as ask_id,
+		       e.payload->'answer' as answer, null::uuid as reply_id, null::text as body, e.id as event_id,
+		       null::timestamptz as reply_edited_at, null::timestamptz as deleted_at, null::jsonb as deleted_by`, `events e`,
+	// The canonical login on both halves: a row a build stored under a login before sign-in
+	// lower-cased it is the same person's (user_threads_login, which both functions compare).
+	`e.id in (select found.id from public.dispatch_person_answer_events($1) found)`) + `
+		), mine as (
+			select * from answered
+			union all
+			select c.created_at, 'reply', c.ask_id::text, null, c.id, c.body, null, c.edited_at, c.deleted_at, c.deleted_by
+			from comments c
+			where c.id in (select found.id from public.dispatch_person_ask_replies($1) found)
+		)
+		select m.at, m.kind, m.ask_id, m.answer, m.reply_id, m.body, m.event_id, m.reply_edited_at, m.deleted_at, m.deleted_by, ` + askItemRefExpression + ` as ref,
+		       a.question, a.kind, a.state, a.answer, ` + askNodeAnswerColumn + `, a.edited_at,
+		       i.key, i.title, ar.project_key, ar.slug, ar.name, count(*) over () as total
+		from mine m
+		join asks a on a.id = m.ask_id::uuid
+		left join issues i on i.key = a.issue_key
+		left join artifacts ar on ar.id = a.artifact_id
+		order by m.at desc, m.event_id desc nulls last, m.reply_id desc nulls last
+		limit $2 offset $3
+	`

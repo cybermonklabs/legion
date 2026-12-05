@@ -8,6 +8,7 @@ package api
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"sync/atomic"
@@ -18,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // documentSocketPattern is the path of the document socket, which register mounts beside the
@@ -87,12 +89,15 @@ func (held *documentSocketWrite) armOnWritable(write *documentSpecWrite) func(wr
 }
 
 // documentSpecWrite is a document socket's write that the spec-writer rule holds: who writes, as
-// the rule judges the token's write (specWriter), the document's artifact id, and the write of
-// that document the rule judges (specWriteOfDocument), on the document's issue.
+// the rule judges the token's write (specWriter), the document's artifact id, the write of that
+// document the rule judges (specWriteOfDocument), on the document's issue, and the token's viewer
+// the upgrade resolved (documentWritable), under which the heartbeat reads the rule again on the
+// request store.
 type documentSpecWrite struct {
 	writer   specWriter
 	artifact string
 	write    specWrite
+	viewer   model.Viewer
 }
 
 // documentSocketWriteKey carries a document socket's documentSocketWrite on its request's context.
@@ -113,15 +118,18 @@ func holdDocumentSocketWrite(next http.HandlerFunc) http.HandlerFunc {
 //   - A broker-issued token (ciphertoken.Presented) is asked what the live socket's heartbeat asks
 //     of one (brokerTokenHeartbeat), the one check both sockets call, so a check added to it holds
 //     here too. Then, for a socket armed to write a document the spec-writer rule holds
-//     (documentSocketWrite), the rule is judged again (specWriterRefusesDocument), since its
-//     answer can change while the socket is open: the architect role moves, the label legion is
-//     added, the project is marked. A refusal, or a read of the rule that fails, logs one line and
-//     answers errDocumentWriteRevoked, which closes the socket with 4412; the provider
-//     reconnects, and the new upgrade decides the write afresh. A socket the holder leaves
-//     unarmed costs no read.
+//     (documentSocketWrite), the rule is judged again (specWriterRefusesDocument), under the
+//     token's viewer the upgrade resolved (documentSpecWrite.viewer), since its answer can change
+//     while the socket is open: the architect role moves, the label legion is added, the project
+//     is marked. A refusal, or a read of the rule that fails, logs one line and answers
+//     errDocumentWriteRevoked, which closes the socket with 4412; the provider reconnects, and
+//     the new upgrade decides the write afresh. A socket the holder leaves unarmed costs no read.
+//     Whether the socket still reads its room is asked of it on an access change alone
+//     (docs.Service.AccessChanged), not here.
 //   - Any other request was admitted by its sign-in (refuseDocumentSocketCredential), which is
-//     asked again (signInStillResolves). A bearer sent beside the cookie is never read, so it
-//     never keeps the socket open once the sign-in has ended.
+//     asked again, with whether the person it names still reads the socket's room
+//     (signInStillResolves, docs.Service.StillReads). A bearer sent beside the cookie is never
+//     read, so it never keeps the socket open once the sign-in has ended.
 func (s *server) documentSocketStillResolves(r *http.Request) error {
 	if _, presented := ciphertoken.Presented(r); !presented {
 		return s.signInStillResolves(r)
@@ -137,7 +145,7 @@ func (s *server) documentSocketStillResolves(r *http.Request) error {
 	if armed == nil {
 		return nil
 	}
-	refuses, err := specWriterRefusesDocument(r.Context(), s.deps.Store.Pool, armed.writer, armed.write)
+	refuses, err := specWriterRefusesDocument(store.WithViewer(r.Context(), armed.viewer), s.deps.Store.Pool, armed.writer, armed.write)
 	switch {
 	case err != nil && r.Context().Err() != nil:
 		// The socket's own end cut the read short: it is closing already, and closes nothing more.
@@ -277,7 +285,7 @@ func (s *server) decideDocumentSocketWrite(next http.HandlerFunc) http.HandlerFu
 		mayWrite := false
 		var recheck *documentSpecWrite
 		if person {
-			if mayWrite, recheck, err = s.documentWritable(r, recorded); err != nil {
+			if mayWrite, recheck, err = s.documentWritable(r, caller, recorded); err != nil {
 				s.writeHandlerError(w, r, err)
 				return
 			}
@@ -294,11 +302,11 @@ func (s *server) decideDocumentSocketWrite(next http.HandlerFunc) http.HandlerFu
 	}
 }
 
-// documentWritable is whether the broker-issued token r presents, whose caller names a person and
-// is recorded as recorded, may write the document of r's room, as the edits route decides the same
-// token's write and through the same reads of the caller (callerProject, specWriterOf), and, for a
-// write the spec-writer rule holds and passes, that write, which the socket's heartbeat judges
-// again (documentSpecWrite; nil for every other answer):
+// documentWritable is whether the broker-issued token r presents, whose caller, caller, names a
+// person and is recorded as recorded, may write the document of r's room, as the edits route
+// decides the same token's write and through the same reads of the caller (callerProject,
+// specWriterOf), and, for a write the spec-writer rule holds and passes, that write, which the
+// socket's heartbeat judges again (documentSpecWrite; nil for every other answer):
 //
 //   - A token that names a project writes a document exactly where withinProjectScope lets it:
 //     the document belongs to a project, read with its visibility as the project check reads it
@@ -313,12 +321,20 @@ func (s *server) decideDocumentSocketWrite(next http.HandlerFunc) http.HandlerFu
 //     no later answer of the rule can refuse it. A document the rule does not hold is judged no
 //     further.
 //
+// The reads run on the request store under the viewer the edits route reads the same token's
+// write under: caller's, resolved on the system store (resolveViewer), as withViewer resolves it
+// for every row of the table. So row security, and the project check's answer for a project that
+// viewer does not see (ownerProject), judge the socket's write as they judge the edits route's.
 // A room that is no artifact (ARTIFACT_NOT_FOUND, isArtifactNotFound) is a no as well, and the
 // api package writes no 404 for it: the document service answers that room 404 itself. The reads
-// go to the pool and hold no transaction (store.ErrNestedAcquire). Any other error is a read that
-// failed, which the caller answers.
-func (s *server) documentWritable(r *http.Request, recorded model.Actor) (bool, *documentSpecWrite, error) {
-	ctx, room, pool := r.Context(), r.PathValue("room"), s.deps.Store.Pool
+// go to the pool and hold no transaction (store.ErrNestedAcquire). Any other error, a viewer that
+// could not be resolved among them, is a read that failed, which the caller answers.
+func (s *server) documentWritable(r *http.Request, caller, recorded model.Actor) (bool, *documentSpecWrite, error) {
+	viewer, err := s.resolveViewer(r.Context(), caller)
+	if err != nil {
+		return false, nil, fmt.Errorf("resolve the viewer of the request's caller: %w", err)
+	}
+	ctx, room, pool := store.WithViewer(r.Context(), viewer), r.PathValue("room"), s.deps.Store.Pool
 	if covers, scoped := s.callerProject(r); scoped {
 		project, private, err := artifactProject(ctx, pool, room)
 		if err != nil || !projectCovers(r, covers, project, private) {
@@ -344,7 +360,7 @@ func (s *server) documentWritable(r *http.Request, recorded model.Actor) (bool, 
 	if err != nil || refuses {
 		return false, nil, err
 	}
-	return true, &documentSpecWrite{writer: writer, artifact: artifact.ID, write: write}, nil
+	return true, &documentSpecWrite{writer: writer, artifact: artifact.ID, write: write, viewer: viewer}, nil
 }
 
 // specWriterRefusesDocument is whether the spec-writer rule refuses writer write, a write of a

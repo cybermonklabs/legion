@@ -39,6 +39,14 @@ func (m *mockPublisher) PublishEachWithin(_ context.Context, item contracts.Enve
 	return m.err
 }
 
+// PublishStoredAs records item as stored on subject, as PublishEachWithin records it on its topic.
+func (m *mockPublisher) PublishStoredAs(_ context.Context, _ string, item contracts.Envelope, _ string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.published = append(m.published, item)
+	return m.err
+}
+
 // mockRecorder records CIRecorder calls for test assertions.
 type mockRecorder struct {
 	calls      []contracts.CIObservation
@@ -62,16 +70,15 @@ func (m *mockRecorder) RecordSuite(_ context.Context, observation contracts.CIOb
 var filterDate, filterTime = regexp.MustCompile(`^\d{4}/\d{2}/\d{2}$`), regexp.MustCompile(`^\d{2}:\d{2}:\d{2}$`)
 
 // countedAsAFailedPublish reports whether line is one the listener's webhook-publish-failure-filter
-// counts: `[date=%^\d{4}/\d{2}/\d{2}$%, time=%^\d{2}:\d{2}:\d{2}$%,
-// source=github||source=slack||source=ghostwispr, verb=publish, result=failed*, ...]`, a
-// space-delimited pattern over the line's words.
+// counts: `[date=%^\d{4}/\d{2}/\d{2}$%, time=%^\d{2}:\d{2}:\d{2}$%, source=github||source=slack,
+// verb=publish, result=failed*, ...]`, a space-delimited pattern over the line's words.
 func countedAsAFailedPublish(line string) bool {
 	words := strings.Fields(line)
 	if len(words) < 5 || !filterDate.MatchString(words[0]) || !filterTime.MatchString(words[1]) {
 		return false
 	}
 	switch words[2] {
-	case "github", "slack", "ghostwispr":
+	case "github", "slack":
 	default:
 		return false
 	}
@@ -95,14 +102,13 @@ func TestAWebhookDeliveryStillInProcessIsNotLoggedAsAFailedPublish(t *testing.T)
 	push := []byte(`{"ref":"refs/heads/main","repository":{"name":"legion","owner":{"login":"sjawhar"},"full_name":"sjawhar/legion"}}`)
 	slackEvent := []byte(`{"type":"event_callback","event_id":"ev-in-process","team_id":"T01234567",` +
 		`"event":{"type":"message","channel":"C01234567","user":"U01234567","text":"hello world"}}`)
-	summary := []byte(`{"event_type":"summary_ready","payload":{"session_id":"20260326041629","type":"summary_ready"}}`)
 	routes := []struct {
 		source  string
-		handler func(Publisher) http.Handler
+		handler func(SlackPublisher) http.Handler
 		request func() *http.Request
 	}{
-		{"github", func(p Publisher) http.Handler {
-			return GitHubHandler(secret, "@legion", "", "", p, &mockRecorder{}, NewBodyBudget(DefaultBodyBudget, nil))
+		{"github", func(p SlackPublisher) http.Handler {
+			return GitHubHandler(secret, "@legion", "", p, &mockRecorder{}, NewBodyBudget(DefaultBodyBudget, nil))
 		}, func() *http.Request {
 			req := httptest.NewRequest(http.MethodPost, "/webhook/github", bytes.NewReader(push))
 			req.Header.Set("X-GitHub-Delivery", "d-in-process")
@@ -110,22 +116,13 @@ func TestAWebhookDeliveryStillInProcessIsNotLoggedAsAFailedPublish(t *testing.T)
 			req.Header.Set("X-Hub-Signature-256", githubSign(secret, push))
 			return req
 		}},
-		{"slack", func(p Publisher) http.Handler {
-			return SlackHandler(secret, p, NewBodyBudget(DefaultBodyBudget, nil))
+		{"slack", func(p SlackPublisher) http.Handler {
+			return SlackHandler(secret, p, NewBodyBudget(DefaultBodyBudget, nil), NoSlackChannelProject)
 		}, func() *http.Request {
 			req := httptest.NewRequest(http.MethodPost, "/webhook/slack", bytes.NewReader(slackEvent))
 			ts := strconv.FormatInt(time.Now().Unix(), 10)
 			req.Header.Set("X-Slack-Request-Timestamp", ts)
 			req.Header.Set("X-Slack-Signature", slackSign(secret, ts, slackEvent))
-			return req
-		}},
-		{"ghostwispr", func(p Publisher) http.Handler {
-			return GhostWisprHandler(secret, p, NewBodyBudget(DefaultBodyBudget, nil))
-		}, func() *http.Request {
-			req := httptest.NewRequest(http.MethodPost, "/webhook/ghostwispr", bytes.NewReader(summary))
-			req.Header.Set("X-GhostWispr-Delivery", "d-in-process")
-			req.Header.Set("X-GhostWispr-Event", "summary_ready")
-			req.Header.Set("X-GhostWispr-Signature", ghostWisprSign(secret, summary))
 			return req
 		}},
 	}

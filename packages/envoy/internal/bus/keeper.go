@@ -31,9 +31,9 @@ func WithKeepInterval(interval time.Duration) ConnectOption {
 // c (keep). A test of a program that connects through this package hands it a clocktest.Fake,
 // which reports the period the keeper arms (AwaitArmedAt), so the test moves the keeper's time
 // past that period and waits for what the pass keeps, without waiting out a period or shortening
-// it. Only the period is on c: the hang guard of a pass's steps stays on the wall clock
-// (keepPass). It is exported for those tests, as WithKeepInterval is: no deployment sets it, and
-// no caller outside a test may.
+// it. Only the period is on c: the hang guard of a pass's steps runs on the client's own clock
+// (WithClock), and the limit of each read of a pass on the wall clock (keepPass). It is exported for
+// those tests, as WithKeepInterval is: no deployment sets it, and no caller outside a test may.
 func WithKeepClock(c clock.Clock) ConnectOption {
 	return clientOption(func(o *connectOpts) { o.keepClock = c })
 }
@@ -112,24 +112,29 @@ func (c *Client) keep(done chan struct{}, cfg nats.StreamConfig, buckets []strin
 // natsversion.VersionWait passes keeps nothing of the stream that pass and logs why, since an
 // empty version is no reading of the server; a pass runs only while the client is connected
 // (keep). Its requests go through the client's JetStream context (Client.JS), so a pass the
-// connection dropped under logs `bus: NATS is reconnecting`, not nats.go's own refusal.
+// connection dropped under logs `bus: NATS is reconnecting`, not nats.go's own refusal. A refused
+// update that only adds this build's private forms (privateFormsRefused) is logged as the start
+// logs it (warnPrivateFormsRefused), at most once every privateFormsWarnEvery, so a hub that
+// refuses it for good costs a line a minute while every period asks again.
 func (c *Client) keepPass(cfg *nats.StreamConfig, buckets []string) {
 	ctx, cancel := c.untilStopped()
 	defer cancel()
-	defaultsAnUnsetCap, err := connectedDefaultsAnUnsetCap(ctx, c.Connection())
+	defaultsAnUnsetCap, err := c.connectedDefaultsAnUnsetCap(ctx, c.Connection())
 	js := c.JS()
 	// Each step's first read of the stream, and the read after an update that drew no answer, is
 	// sent again while the server leaves it unanswered (readAgain, updateStream), and those reads
 	// end when the client stops or the step's hang guard passes, the one a start's step takes
-	// (startHangGuard), or a test's (withKeeperStepGuard). The step's update is one send under the
-	// JetStream context's own wait, which the connection's close at a stop ends too (awaitKeeper);
-	// the next pass, 30 s later, makes the step again either way.
+	// (startHangGuard), or a test's (withKeeperStepGuard), armed on the client's clock (WithClock);
+	// each read's own limit stays on the wall clock (readLimitOf). The step's update is one send
+	// under the JetStream context's own wait, which the connection's close at a stop ends too
+	// (awaitKeeper); the next pass, 30 s later, makes the step again either way.
 	guard := startHangGuard
 	if c.keeperStepGuard > 0 {
 		guard = c.keeperStepGuard
 	}
+	guarded := withWaitClock(ctx, c.ownClock())
 	step := func(run func(ctx context.Context) error) error {
-		ctx, cancel := hangGuard(ctx, guard)
+		ctx, cancel := hangGuard(guarded, guard)
 		defer cancel()
 		return run(ctx)
 	}
@@ -140,9 +145,12 @@ func (c *Client) keepPass(cfg *nats.StreamConfig, buckets []string) {
 			return err
 		})
 	}
+	var privateForms *privateFormsRefused
 	switch {
 	case err != nil && c.stopped():
 		return
+	case errors.As(err, &privateForms):
+		c.warnPrivateFormsRefused(privateForms)
 	case err != nil:
 		c.log().Warn("envoy nats keeper could not restore the stream", slog.String("name", c.name), slog.String("stream", Stream), slog.String("error", err.Error()))
 	case len(restored) > 0:
@@ -182,6 +190,29 @@ func (c *Client) awaitKeeper() {
 	}
 }
 
+// privateFormsWarnEvery is how often, at most, a client logs one refusal of this build's private
+// forms that it asks again for on its own, so a hub that refuses them for good, as every hub whose
+// grants predate them does, costs a line a minute: the update that adds them to the deployed stream
+// (privateFormsRefused), which an owning client's start logs and a later ensure or keeper pass,
+// every period, logs again only once this has passed since the last line; and each request of them
+// a connection's server refused (refusalThrottle), such as the role lane's subscribe of the private
+// role lanes, sent again at every self-health probe.
+const privateFormsWarnEvery = time.Minute
+
+// privateFormsRefusedLine is the line warnPrivateFormsRefused logs.
+const privateFormsRefusedLine = "envoy nats stream: the hub refused the update that adds this release's private forms of the stream's subjects; the client serves on the deployed stream, which carries every public subject, and the keeper asks again every period"
+
+// warnPrivateFormsRefused logs refused at WARN, with the private forms it would have added and the
+// server's refusal, unless the client logged it less than privateFormsWarnEvery ago, read on the
+// keeper's clock (WithKeepClock), whose periods ask again (privateFormsWarn).
+func (c *Client) warnPrivateFormsRefused(refused *privateFormsRefused) {
+	if !c.privateFormsWarn.allow(Stream) {
+		return
+	}
+	c.log().Warn(privateFormsRefusedLine, slog.String("name", c.name), slog.String("stream", Stream),
+		slog.Any("missing", refused.missing), slog.String("error", refused.err.Error()))
+}
+
 // keepStream puts back what cfg, this binary's stream with the deployment's settings, asks of the
 // stream and a concurrent start or an operator took away. It writes keptStream: the stream as it
 // read it, with copies below cfg's count raised to it, a byte limit below cfg's, or none, raised to
@@ -218,7 +249,8 @@ func (c *Client) awaitKeeper() {
 // build's or carrying the role lanes, the two streams a first read leaves alone; the fields it
 // returns are those of the last update against the read it was made from, so a field another
 // writer set between two sends is not reported as one this pass restored. The lines of its reads
-// sent again go to logger.
+// sent again go to logger. A refusal of an update that only adds this build's private forms comes
+// back as a privateFormsRefused (refusedUpdate), as a start's does (ensureStreamWithConfig).
 func keepStream(ctx context.Context, logger *slog.Logger, js nats.JetStreamContext, cfg *nats.StreamConfig, defaultsAnUnsetCap bool) ([]string, error) {
 	info, err := readAgain(ctx, logger, Stream+" STREAM.INFO", readLimitOf(ctx), func() (*nats.StreamInfo, error) { return js.StreamInfo(Stream) })
 	if err != nil {
@@ -246,7 +278,7 @@ func keepStream(ctx context.Context, logger *slog.Logger, js nats.JetStreamConte
 	})
 	switch {
 	case err != nil:
-		return nil, refusedSettings(err, &update.from.Config, &update.sent)
+		return nil, refusedUpdate(err, &update.from.Config, &update.sent)
 	case update.declined && !newerBuild(update.from):
 		return nil, roleLanesLeftToAStart(update.from)
 	case update.declined:

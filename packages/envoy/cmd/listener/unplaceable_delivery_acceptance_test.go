@@ -237,7 +237,7 @@ func TestAnAgentDeliveryLogsAtWarnASessionReadThatDidNotAnswer(t *testing.T) {
 	})
 
 	failure := errors.New("the session bucket's read did not answer")
-	swapSessionBucket(t, harness.sessions, func(kv natsgo.KeyValue) natsgo.KeyValue {
+	swapSessionBucket(t, nil, harness.sessions, func(kv natsgo.KeyValue) natsgo.KeyValue {
 		return bucketThatFails{KeyValue: kv, err: failure}
 	})
 
@@ -322,7 +322,7 @@ func startEnvelopeDeliveryThrough(t *testing.T, harness listenerDeliveryHarness,
 	if err := harness.client.Conn.Flush(); err != nil {
 		t.Fatalf("flush the exception probe: %v", err)
 	}
-	if err := publishDeliveryException(harness.client, item, "delivery_failed", ""); err != nil {
+	if err := publishDeliveryException(harness.client, harness.config.privateProjects, item, "", "delivery_failed", ""); err != nil {
 		t.Fatalf("control: publish an exception on %s's lane: %v", subject, err)
 	}
 	if _, err := exceptions.NextMsg(listenerWaitBound(t)); err != nil {
@@ -381,8 +381,8 @@ func agentWakesFor(t *testing.T, subscription *natsgo.Subscription, sessionID st
 	}
 }
 
-// A released Legion role's session loses its record when it stops, while its interest row, which
-// names the listener it registered through, stays until the reaper deletes it 10 to 20 minutes
+// A released Legion role's session loses its record when it stops, while its interest row still
+// names the listener it registered through until the reaper stops or deletes it 10 to 20 minutes
 // later. A copy on its agent subject - a person's answer Dispatch routes to it, say - then takes
 // the path of a session with no record: it waits once for the agent wait, and then this listener
 // reports one wake, which brings the pod back. It is never acknowledged in silence, as a copy

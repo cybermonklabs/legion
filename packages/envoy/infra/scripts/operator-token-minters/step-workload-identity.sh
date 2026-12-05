@@ -19,7 +19,7 @@ pool_name="the workload pool's project"
 # settings_verdict. The reviews carry the witness. PASS when it recorded neither a finding nor an
 # UNKNOWN.
 read_other_cluster() {
-  local cstep="$1" principal="$2" where="$3" groups_mode="$4" settings="${5:-}" ns name pair acts accounts=0
+  local cstep="$1" principal="$2" where="$3" groups_mode="$4" settings="${5:-}" ns name pair acts accounts=0 sa_rec_jq sa_st=0 sa_parts=()
   local -A exists=()
   mark
   for pair in "${GUARDED[@]}"; do
@@ -44,13 +44,31 @@ read_other_cluster() {
     unknown "$cstep" "the API server refused the ServiceAccounts' list (it needs list on serviceaccounts, container.serviceAccounts.list on GKE): $(first_line "$WORK/serviceaccounts.err")"
     return
   fi
-  if ! is_list "$WORK/serviceaccounts.json" "$WORK/serviceaccounts.err"; then
+  # The list is read twice (uid_map's UID map and each account's record), each read its own
+  # program's text. One jq holds the list to is_list and prints the two as PART_JQ's parts; when it
+  # did not run whole, is_list runs alone, and so does each read whose part failed, at its place.
+  sa_rec_jq='.items[] | [.metadata.namespace, .metadata.name] | rec'
+  { jq -r -s --arg r "$principal" "$PART_JQ$JQ_REC$LIST_JQ"'
+    list_merged(
+      part('"$UID_MAP_JQ"'), part('"$sa_rec_jq"')
+    )' "$WORK/serviceaccounts.json" >"$WORK/sa-parts.out"; } 2>"$WORK/serviceaccounts.err" || sa_st=$?
+  if [ "$sa_st" -eq "$MERGED_OK" ]; then
+    mapfile -t sa_parts <"$WORK/sa-parts.out"
+  elif ! is_list "$WORK/serviceaccounts.json" "$WORK/serviceaccounts.err"; then
     unknown "$cstep" "the API server's list of ServiceAccounts could not be read: $(first_line "$WORK/serviceaccounts.err")"
     return
   fi
   # The cluster's ServiceAccounts by UID, for a member by UID that the minters' follow meets.
-  uid_map "$WORK/serviceaccounts.json" "$principal"
-  jq -r "$JQ_REC"'.items[] | [.metadata.namespace, .metadata.name] | rec' "$WORK/serviceaccounts.json" >"$WORK/serviceaccounts.rec"
+  if part_at sa_parts 0; then
+    part_lines sa_parts >>"$WORK/uids.tsv"
+  else
+    uid_map "$WORK/serviceaccounts.json" "$principal"
+  fi
+  if part_at sa_parts 1; then
+    part_lines sa_parts >"$WORK/serviceaccounts.rec"
+  else
+    jq -r "$JQ_REC$sa_rec_jq" "$WORK/serviceaccounts.json" >"$WORK/serviceaccounts.rec"
+  fi
   printf '%s\n%s\n' "$WITNESS_RECORD" "$ANONYMOUS_RECORD" >"$WORK/principals.rec"
   while IFS="$US" read -r -u 3 ns name; do
     if system_namespace "$ns"; then
@@ -72,17 +90,17 @@ read_other_cluster() {
   # The writes of a binding or a role in each namespace that holds a RoleBinding are reviewed
   # beside the guard rights, and live_named reads the rules that limit any of them by name from
   # this cluster's own roles; step-rbac.sh says why.
-  guard_rights="$(with_rights "$(with_rights "$(with_rights "$(with_rights "$GUARD_RIGHTS" "$CUSTOM_RIGHTS")" "$ADMISSION_RIGHTS")" "$POWER_RIGHTS")" "$BINDING_RIGHTS")"
+  join_rights guard_rights "$GUARD_RIGHTS" "$CUSTOM_RIGHTS" "$ADMISSION_RIGHTS" "$POWER_RIGHTS" "$BINDING_RIGHTS"
   # A cluster that is no GKE cluster runs kube-controller-manager's own approver of kubelet client
   # certificates (NODE_CLIENT_RIGHTS).
-  [ "$groups_mode" != own ] || guard_rights="$(with_rights "$guard_rights" "$NODE_CLIENT_RIGHTS")"
+  [ "$groups_mode" != own ] || join_rights guard_rights "$guard_rights" "$NODE_CLIENT_RIGHTS"
   # Every cluster has default/default, so a list that holds no ServiceAccount outside the system
   # namespaces is not the cluster's whole list; its binding subjects are still reviewed.
   [ "$accounts" -gt 0 ] ||
     unknown "$cstep" "the cluster lists no ServiceAccount outside its system namespaces, though every cluster has default/default, so its list cannot be read as whole"
   if [ "$((accounts + BOUND))" -eq 0 ]; then
     unknown "$cstep" "the cluster lists no ServiceAccount outside its system namespaces and no binding subject to review, so there is no principal to review"
-  elif ! review "$KUBE" "$(principals_json "$WORK/principals.rec")" "$guard_rights"; then
+  elif ! review "$KUBE" "$WORK/principals.rec" "$guard_rights"; then
     unknown "$cstep" "$REVIEW_ERROR"
   elif judge_reviews "$cstep" "$where" "$principal"; then
     live_named "$KUBE" "$cstep" "$where" "$principal" "$guard_rights"
@@ -103,8 +121,11 @@ if [ "$CLUSTERS_LISTED" != true ]; then
 else
   [ "$CLUSTERS_COMPLETE" = true ] ||
     unknown "$step" "the project's cluster list is incomplete (live: clusters), so a cluster it leaves out is not read"
-  if [ "$CLUSTERS_COMPLETE" = true ] && [ "$OPERATOR_FOUND" = true ] && [ "$(wc -l <"$WORK/clusters.tsv")" -eq 1 ]; then
-    pass "$step" "the project runs the operator's cluster $CLUSTER alone"
+  if [ "$CLUSTERS_COMPLETE" = true ] && [ "$OPERATOR_FOUND" = true ]; then
+    # The list's lines, counted by the shell as `wc -l` counts them: each that ends in a line break.
+    cluster_lines=0
+    while IFS= read -r _; do cluster_lines=$((cluster_lines + 1)); done <"$WORK/clusters.tsv"
+    [ "$cluster_lines" -ne 1 ] || pass "$step" "the project runs the operator's cluster $CLUSTER alone"
   fi
   while IFS=$'\t' read -r -u 5 cluster location; do
     label="$PROJECT/$location/$cluster"
@@ -165,7 +186,7 @@ fleet_memberships() {
 # projects/$POOL_PROJECT/locations/-/COLLECTION, each page's JSON a line of PAGES. Returns 1 with
 # HUB_ERROR, naming PERMISSION, when the listing was refused or a page is not JSON.
 hub_list() {
-  local token page="" quoted_page pages=0 status why
+  local token page="" quoted_page pages=0 status why merged_st merged_page
   HUB_ERROR=""
   if ! have curl; then
     HUB_ERROR="curl is not on PATH"
@@ -204,11 +225,25 @@ hub_list() {
       HUB_ERROR="the GKE Hub API refused the listing of projects/$POOL_PROJECT/locations/-/$1 (it needs $2 there): $why"
       return 1
     fi
-    if ! jq -c . "$WORK/hub-page.json" >>"$3" 2>"$WORK/hub.err"; then
+    # One jq prints the page compact and then its next page token, each its own program's text. A
+    # page that is not one object, or a token that is not null, false or a string with no line break
+    # or NUL (which $(...) would change), runs the two reads alone, each printing its own error.
+    merged_st=0
+    { jq -r -c -s 'if length == 1 then .[0]
+        | if type == "object" and (.nextPageToken == null or .nextPageToken == false
+               or (.nextPageToken | type == "string" and (index("\n") | not) and (index("\u0000") | not)))
+          then ., (.nextPageToken // ""), ("" | halt_error('"$MERGED_OK"'))
+          else empty end
+      else empty end' "$WORK/hub-page.json" >"$WORK/hub-page.out"; } 2>"$WORK/hub.err" || merged_st=$?
+    if [ "$merged_st" -eq "$MERGED_OK" ]; then
+      { IFS= read -r merged_page; IFS= read -r page || true; } <"$WORK/hub-page.out"
+      printf '%s\n' "$merged_page" >>"$3"
+    elif ! jq -c . "$WORK/hub-page.json" >>"$3" 2>"$WORK/hub.err"; then
       HUB_ERROR="the GKE Hub API's answer is not JSON: $(first_line "$WORK/hub.err")"
       return 1
+    else
+      page="$(jq -r '.nextPageToken // ""' "$WORK/hub-page.json")"
     fi
-    page="$(jq -r '.nextPageToken // ""' "$WORK/hub-page.json")"
     [ -n "$page" ] || break
   done
 }

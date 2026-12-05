@@ -13,6 +13,7 @@ import { http } from "msw";
 import type { ReactNode } from "react";
 import { MemoryRouter, useLocation, useNavigate } from "react-router-dom";
 
+import { controlBar } from "../../__tests__/chips-line";
 import { answerRequests } from "../../__tests__/network";
 import { answerIssuePatches } from "../../__tests__/send-answers";
 import { ApiError, api } from "../../api/client";
@@ -228,6 +229,28 @@ test("the bare project path opens on Architecture when the project has sources, 
   }
 });
 
+test("the bare project path with a query opens on Architecture without it when the project has sources", async () => {
+  const page = renderPage(
+    "/projects/CORE?label=frontend&q=core",
+    undefined,
+    "alice",
+    [],
+    [coreSource]
+  );
+  try {
+    // The filter parameters are the Issues tab's; the Architecture tab carries no query.
+    await waitFor(() =>
+      expect(screen.getByTestId("location").textContent).toBe("/projects/CORE/architecture")
+    );
+    expect(screen.getByRole("tab", { name: "Architecture" })).toHaveAttribute(
+      "aria-selected",
+      "true"
+    );
+  } finally {
+    page.restore();
+  }
+});
+
 test("the bare project path opens on Issues with the filter parameters forwarded when there is no source, and the tab is absent", async () => {
   const page = renderPage("/projects/CORE?label=frontend&q=core");
   try {
@@ -329,6 +352,39 @@ test("renders header, tabs, and the Issues panel; /documents selects Documents",
     expect(screen.getByRole("tab", { name: "Documents" })).toHaveAttribute("aria-selected", "true");
   } finally {
     documents.restore();
+  }
+});
+
+test("Access follows Documents and loads only while its tab is open", async () => {
+  const user = userEvent.setup();
+  const readAccess = spyOn(api, "getProjectAccess").mockResolvedValue({
+    groups: [],
+    not_signed_in: [],
+    owner: "bob@example.com",
+    people: [],
+    project: "CORE",
+    slack_channels: [],
+    slack_channels_changed_at: null,
+    visibility: "public",
+  });
+  const page = renderPage("/projects/CORE/documents");
+  try {
+    expect(
+      await screen.findByRole("tab", { name: "Documents", selected: true })
+    ).toBeInTheDocument();
+    const tabs = within(screen.getByRole("tablist", { name: "Project" })).getAllByRole("tab");
+    expect(tabs.map((tab) => tab.textContent)).toEqual(["Issues", "Documents", "Access"]);
+    expect(readAccess).not.toHaveBeenCalled();
+    await user.click(screen.getByRole("tab", { name: "Access" }));
+    expect(screen.getByTestId("location").textContent).toBe("/projects/CORE/access");
+    const panel = within(screen.getByRole("tabpanel", { name: "Access" }));
+    expect(await panel.findByText("bob@example.com")).toBeInTheDocument();
+    expect(readAccess).toHaveBeenCalledWith("CORE");
+    await user.click(screen.getByRole("tab", { name: "Documents" }));
+    expect(screen.queryByText("bob@example.com")).not.toBeInTheDocument();
+  } finally {
+    page.restore();
+    readAccess.mockRestore();
   }
 });
 
@@ -495,7 +551,7 @@ test("keeps an unpersisted List or Board choice while identity is pending", asyn
   }
 });
 
-test("List table and Board strip share the URL's status, labels and search", async () => {
+test("List table and Board control row share the URL's status, labels and search", async () => {
   const user = userEvent.setup();
   const viewKey = "dispatch.project.issue-view:alice";
   const page = renderPage("/projects/CORE?label=frontend&q=core&status=todo");
@@ -505,9 +561,12 @@ test("List table and Board strip share the URL's status, labels and search", asy
     expect(screen.getByRole("button", { name: "Filter Labels: 1 picked" })).toBeTruthy();
     expect(screen.getByRole("searchbox", { name: "Search issues" })).toHaveValue("core");
     await user.click(screen.getByRole("button", { name: "Board" }));
-    expect(await screen.findByRole("button", { name: "Filters · 2 active" })).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Remove Label: frontend filter" })).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Remove Search: core filter" })).toBeTruthy();
+    expect(await screen.findByRole("button", { name: "Filters · 2" })).toBeTruthy();
+    // Read in the Board's bar: its Filters panel, open while a narrowing is on, lists the same
+    // chips again at its top.
+    const bar = within(controlBar("the Board", page.view.container));
+    expect(bar.getByRole("button", { name: "Remove Label: frontend filter" })).toBeTruthy();
+    expect(bar.getByRole("button", { name: "Remove Search: core filter" })).toBeTruthy();
     await user.click(screen.getByRole("button", { name: "List" }));
     expect(await screen.findByRole("button", { name: "Filter Status: 1 picked" })).toBeTruthy();
     expect(screen.getByTestId("location").textContent).toContain("status=todo");
@@ -518,7 +577,7 @@ test("List table and Board strip share the URL's status, labels and search", asy
   }
 });
 
-test("typing v in the strip's search input never toggles the view", async () => {
+test("typing v in the control row's search input never toggles the view", async () => {
   const user = userEvent.setup();
   const viewKey = "dispatch.project.issue-view:alice";
   const page = renderPage("/projects/CORE?label=frontend");
@@ -607,6 +666,7 @@ function todo(key: string, title: string): IssueSummary {
     components: { mode: "inherit", ids: [], unknown: [], reason: null, inherited_from: null },
     created_at: "2026-09-13T00:00:00Z",
     created_by: null,
+    due_date: null,
     key,
     labels: [],
     last_seq: 1,

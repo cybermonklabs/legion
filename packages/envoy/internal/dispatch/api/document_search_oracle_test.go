@@ -22,14 +22,16 @@ import (
 // compare the rows.
 //
 // Every piece is a literal copy, including the pieces this change does not touch (the fused
-// score, searchPageAndTailSQL, the meaning CTEs, relatedCoordinationRank) and the two expressions
-// the package builds in Go (store.CastableUUID's cast and askBlockNodeSQL), so that nothing of
-// the oracle is built from the package's own helpers: an oracle sharing a helper with the
-// statement under test changes with it, and the comparison then holds nothing. The cost is that
-// an edit to a part of these statements this change leaves alone has to be copied here too,
+// score, searchPageAndTailSQL, the meaning CTEs, relatedCoordinationRank) and the three
+// expressions the package builds in Go (store.CastableUUID's cast, askBlockNodeSQL and
+// askSearchTextOf), so that nothing of the oracle is built from the package's own helpers: an
+// oracle sharing a helper with the statement under test changes with it, and the comparison then
+// holds nothing. The cost is that an edit to a part of these statements this change leaves alone
+// has to be copied here too,
 // which is what the equality tests report when it is not - INFRA-1042's one scored list across
 // the kinds (mainFusedSQL for search and mainRelatedFusedSQL for the related-item check,
-// ts_rank_cd's normalisation flag, a page that names no kind) is
+// ts_rank_cd's normalisation flag, a page that names no kind) and this change's text of an ask
+// hit, its answer read from the ask's node (askSearchTextOf), are
 // copied below for exactly that reason, so the only thing these statements still answer
 // differently by is their document arm.
 //
@@ -169,13 +171,30 @@ select t.total, t.reachable, r.kind, case when r.owner_artifact_id is null then 
   -- column); the two must stay in sync. issue reuses r.issue_title, already carried from the
   -- same issues row by kinds, rather than re-reading it. ask reads the text its search vector is
   -- built from (asks_search: the question, then ask_search_suffix's option labels and
-  -- descriptions, answer text and selected labels), so its snippet shows what the query matched.
+  -- descriptions, answer text and selected labels), so its snippet shows what the query matched,
+  -- with the answer read from the ask's node (askSearchTextOf, which says why the vector is the
+  -- row's).
   left join lateral (
     select case r.kind
       when 'issue' then r.issue_title
       when 'document' then (select v.markdown from artifact_versions v where v.artifact_id = r.artifact_id order by v.number desc limit 1) -- re-resolves the latest version kinds already found once; accepted, bounded by the page size
       when 'comment' then (select c.body from comments c where c.id = r.id::uuid)
-      when 'ask' then (select k.question || ' ' || ask_search_suffix(k.options, k.answer) from asks k where k.id = r.id::uuid)
+      when 'ask' then (select k.question || ' ' || ask_search_suffix(k.options,
+          case when k.node_kind is null then k.answer
+               when (select f.to_id from (select distinct on (t.kind) t.to_id, t.asserted
+                       from graph_tuples t
+                       where t.from_kind = 'ask' and t.from_id = k.id::text and t.kind = 'answer_state' and t.to_kind = 'value'
+                       order by t.kind, t.seq desc) f where f.asserted offset 0) = 'answered'
+               then jsonb_build_object(
+                 'text', (select f.to_id from (select distinct on (t.kind) t.to_id, t.asserted
+                       from graph_tuples t
+                       where t.from_kind = 'ask' and t.from_id = k.id::text and t.kind = 'answer' and t.to_kind = 'value'
+                       order by t.kind, t.seq desc) f where f.asserted offset 0),
+                 'selected', ((select f.to_id from (select distinct on (t.kind) t.to_id, t.asserted
+                       from graph_tuples t
+                       where t.from_kind = 'ask' and t.from_id = k.id::text and t.kind = 'selected' and t.to_kind = 'value'
+                       order by t.kind, t.seq desc) f where f.asserted offset 0))::jsonb) end)
+        from asks k where k.id = r.id::uuid)
       when 'message' then (select m.body from messages m where m.id = r.id::uuid)
     end as text
   ) txt on true
@@ -697,12 +716,13 @@ func meaningDocumentArmOf(t *testing.T, statement string) (opener, arm string) {
 }
 
 // meaningDocumentArmRows runs statement's meaning_document_candidates alone, bound to arguments,
-// and answers its rows ordered by document and window. The CTE runs behind the statement's own
-// opener, and beside it a CTE that names every parameter cast to the type Postgres gives it in
+// and returns its rows ordered by document and window. similarity is the score expression for
+// that statement's candidate row shape. The arm runs behind the statement's opener, beside a CTE
+// that names every parameter cast to the type Postgres gives it in
 // the whole statement (statementLiterals): the CTE reads only some of them, and a parameter no
 // part of a statement reads has no type Postgres can bind it with. Nothing reads that CTE, so
 // it is planned away.
-func meaningDocumentArmRows(t *testing.T, connection *pgxpool.Conn, statement string, arguments []any) []meaningDocumentArmRow {
+func meaningDocumentArmRows(t *testing.T, connection *pgxpool.Conn, statement, similarity string, arguments []any) []meaningDocumentArmRow {
 	t.Helper()
 	ctx := context.Background()
 	opener, arm := meaningDocumentArmOf(t, statement)
@@ -712,7 +732,7 @@ func meaningDocumentArmRows(t *testing.T, connection *pgxpool.Conn, statement st
 		typed[index] = fmt.Sprintf("$%d::%s", index+1, name)
 	}
 	rows, err := connection.Query(ctx, opener+arm+",\nevery_parameter as (select "+strings.Join(typed, ", ")+")\n"+
-		"select id::text, window_id, updated_at, r from meaning_document_candidates order by id, window_id", arguments...)
+		"select id::text, window_id, updated_at, "+similarity+" from meaning_document_candidates order by id, window_id", arguments...)
 	if err != nil {
 		t.Fatalf("run the meaning document arm alone: %v", err)
 	}
@@ -780,7 +800,7 @@ func (f meaningDocumentDateFixture) requireDocumentsAndDates(t *testing.T, rows 
 // and compares each row's document, window, date and cosine, for every project scope and with
 // an updated_since between two versions' dates. Then it runs each whole statement, this build's
 // and main's, under the settings the route runs meaning statements under
-// (searchScanSettings(searchMeaningScan), the bound among them), and compares the answers row
+// (searchScanSettings with searchMeaningScan and the statement bound), and compares the answers row
 // for row.
 //
 // The statements are search's three meaning statements and the related-item check's six, which
@@ -806,14 +826,14 @@ func TestTheMeaningDocumentArmAnswersMainsRowsAndDates(t *testing.T) {
 					t.Fatalf("the arm cut from main's statement is not main's frozen arm:\n%s\nwant\n%s", arm, statement.mainArm)
 				}
 			}
-			want := meaningDocumentArmRows(t, connection, statement.main, statement.arguments)
-			got := meaningDocumentArmRows(t, connection, statement.live, statement.arguments)
+			want := meaningDocumentArmRows(t, connection, statement.main, "r", statement.arguments)
+			got := meaningDocumentArmRows(t, connection, statement.live, searchMeaningSimilarity, statement.arguments)
 			if !slices.Equal(got, want) {
 				t.Errorf("this build's meaning document arm answered\n%v\nwant main's\n%v", got, want)
 			}
 			fixture.requireDocumentsAndDates(t, got, statement.project, statement.since)
 
-			settings := searchScanSettings(searchMeaningScan)
+			settings := searchScanSettings(searchMeaningScan, searchStatementBound)
 			wantAnswer := documentSearchRows(t, ctx, fixture.database, statement.main, statement.arguments, settings)
 			gotAnswer := documentSearchRows(t, ctx, fixture.database, statement.live, statement.arguments, settings)
 			if !slices.Equal(gotAnswer, wantAnswer) {

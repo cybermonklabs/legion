@@ -43,6 +43,13 @@ const REPOSITORY = "[A-Za-z0-9_.-]{1,100}/[A-Za-z0-9_.-]{1,100}";
 const WORKFLOW_PATH = "[A-Za-z0-9_./-]{1,200}";
 const GIT_REF = "refs/[A-Za-z0-9_./-]{1,200}";
 const WORKFLOW_REF = "[A-Za-z0-9_./@-]{1,400}";
+/** A ref pattern a result entry lists its workflow under (`refs/heads/*`), and a list of them as
+ *  the policy joins them, with ", ". */
+const REF_PATTERN = "refs/[A-Za-z0-9_./*?\\[\\]-]{1,200}";
+const REF_PATTERN_LIST = `${REF_PATTERN}(?:, ${REF_PATTERN}){0,31}`;
+/** The forms a CI run's claims must have (Go's `ciRunClaims`, each claim's `form`). */
+const CLAIM_FORM =
+  "(?:40 lowercase hex digits|a positive decimal number a signed 64-bit integer holds)";
 const IDENTITY = `(?:${K8S_ACCOUNT}|${REPOSITORY}/${WORKFLOW_PATH}|${EMAIL})`;
 const FIXED_SESSION = "[A-Za-z0-9._:@/+-]{1,200}";
 const PROJECT_LIST = `${PROJECT_SLOT}(?: ${PROJECT_SLOT}){0,31}`;
@@ -59,7 +66,7 @@ const URI = "[A-Za-z0-9:/._-]{1,200}";
  *  joins them (`oauthwire.ConsentableScopes`). */
 const SCOPE_WORD = "[a-z][a-z0-9_-]{0,63}";
 const SCOPE_LIST = `${SCOPE_WORD}(?:, ${SCOPE_WORD}){0,7}`;
-/** The exchange policy's one sentence of what a session name may be (Go's `sessionRule`). */
+/** The exchange policy's one sentence of what a session name may be (Go's `exchange.SessionRule`). */
 const SESSION_RULE =
   "a session name is printable, carries no whitespace, '\\*' or '>', and is at most [0-9]{1,4} bytes";
 
@@ -93,8 +100,14 @@ const POLICY_SENTINELS = {
   sessionFixed: "exchange: the entry fixes the session name its tokens carry",
   projectsFixed: "exchange: the request names projects other than the one its entry gives",
   projectsNoPerson: "exchange: a token that names no person names no project",
+  twoEntries: "exchange: two entries list this identity",
+  // The two below are sent by a broker before the release where a restricted member's machine
+  // login and Dispatch sign-in take a list of projects under the scope `person`; no broker of that
+  // release or later sends them, and they stay so that this client prints an older broker's reason.
   restrictedOneProject: "exchange: a restricted member's machine login names exactly one project",
   restrictedSignIn: "exchange: a restricted member's Dispatch sign-in is given no token",
+  approverKindUnknown:
+    "exchange: the machine login's approver is of no member kind the decision was told",
 } as const;
 
 function policy(sentinel: keyof typeof POLICY_SENTINELS, format: string, ...slots: string[]) {
@@ -146,6 +159,33 @@ const POLICY_REFUSAL_PATTERNS: readonly string[] = [
     "no entry lists the workflow %s of %s on %s",
     WORKFLOW_PATH,
     REPOSITORY,
+    GIT_REF
+  ),
+  // A job written in a result entry's workflow at a ref other than the one the entry takes it at,
+  // such as the copy on the run's own branch, and a run of one repository whose job is another
+  // repository's result entry's workflow (`exchange.Set.resultRun`).
+  policy(
+    "noEntry",
+    "a run of %s on %s ran a job written in %s, and the result entry of that workflow takes it at %s: a copy at any other ref, the branch's own among them, is not the entry's workflow, since a push to that ref can change it",
+    REPOSITORY,
+    GIT_REF,
+    WORKFLOW_REF,
+    GIT_REF
+  ),
+  policy(
+    "noEntry",
+    "a run of %s on %s ran a job written in %s, the workflow of a result entry of %s, and a result entry takes the runs of its own repository alone",
+    REPOSITORY,
+    GIT_REF,
+    WORKFLOW_REF,
+    REPOSITORY
+  ),
+  policy(
+    "twoEntries",
+    "the result entries of the workflow %s of %s under the ref patterns %s all match %s; list the workflow under patterns no ref matches two of",
+    WORKFLOW_PATH,
+    REPOSITORY,
+    REF_PATTERN_LIST,
     GIT_REF
   ),
   policy(
@@ -232,6 +272,7 @@ const POLICY_REFUSAL_PATTERNS: readonly string[] = [
   policy("sessionInvalid", "%s named a session of %d bytes; %s", IDENTITY, NUMBER, SESSION_RULE),
   policy("claimMissing", "the subject token carries no %s claim", CLAIM),
   policy("claimMissing", "the subject token's %s claim is not a non-empty string", CLAIM),
+  policy("claimMissing", "the subject token's %s claim is not %s", CLAIM, CLAIM_FORM),
   policy(
     "projectsFixed",
     "%s's entry names no project, and the request named %s",
@@ -254,13 +295,25 @@ const POLICY_REFUSAL_PATTERNS: readonly string[] = [
     JOB_LIST,
     PROJECT_SLOT
   ),
+  // A restricted member's machine login asking for no project or for several, as a broker before
+  // the release of the `person` scope for restricted members refused it; no later broker does.
   policy(
     "restrictedOneProject",
     "%s is a restricted member, who sees only the projects that name them, and the trade asked for %d; set AGENT_SECRETS_PROJECTS to the one project this session works on",
     PERSON_SLOT,
     NUMBER
   ),
-  // A restricted member's Dispatch sign-in, which would act in every project its person reaches.
+  // A machine login decided with no word on what kind of member its approver is
+  // (`exchange.ApproverUnknown`), which no caller of the policy means to ask for: the broker
+  // asks Dispatch before it decides, so this says the broker asked nothing.
+  policy(
+    "approverKindUnknown",
+    "%s's machine login was decided with member kind %d",
+    PERSON_SLOT,
+    NUMBER
+  ),
+  // A restricted member's Dispatch sign-in, as a broker before the release of the `person` scope for
+  // restricted members refused it; no later broker does.
   policy(
     "restrictedSignIn",
     "%s is a restricted member, whose machine's token is held to one project, and a Dispatch sign-in acts in every project its person may reach; sign in to Dispatch in a browser instead",
@@ -292,7 +345,12 @@ const KNOWN_BROKER_REFUSAL_PATTERNS: readonly RegExp[] = [
   `The subject token was refused: its entry names the project ${PROJECT_SLOT}, which its person ${PERSON_SLOT} cannot see\\.`,
   `The subject token was refused: its entry names no project, and its person ${PERSON_SLOT} is a restricted member, who sees only the projects that name them\\.`,
   "Dispatch could not be asked whether the token's person sees the projects it names; try again\\.",
+  // A machine login's trade while Dispatch cannot be asked what kind of member its approver is
+  // (`approverUnreachable`): the broker's sentence now, and the one a broker before the release of
+  // the `person` scope for restricted members sends, kept so that this client prints that reason.
+  "Dispatch could not be asked what kind of member the machine login's approver is, so this broker cannot tell how long the token may live; try again\\.",
   "Dispatch could not be asked what kind of member the machine login's approver is, so this broker cannot tell whether the token is held to one project; try again\\.",
+  `The token names the project ${PROJECT_SLOT}, which is private or turning private, and a developer box gets no token of such a project: work on it in a session of the project's own namespace\\.`,
   `The session name '${SESSION_SLOT}' belongs to another identity: one the broker's configuration fixes it for, or one that has written under it within the last [0-9]{1,4} days\\. Ask under a name of your own\\.`,
   `No registration says this pod may write under the session name '${SESSION_SLOT}'\\. A pod writes under a session name its deployment registered for it\\.`,
   `Refused: this pod's registration for session '${SESSION_SLOT}' is bound to another key; a role trades only for its own session\\.`,
@@ -353,6 +411,7 @@ const LIBRARY_DESCRIPTIONS: readonly string[] = [
   "The request is missing a required parameter, includes an invalid parameter value, includes a parameter more than once, or is otherwise malformed.",
   "The authorization server is currently unable to handle the request due to a temporary overloading or maintenance of the server.",
   "The authorization server encountered an unexpected condition that prevented it from fulfilling the request.",
+  "The requested resource is invalid, missing, unknown, or malformed.",
 ];
 const REFUSAL_CODE_PREFIX = /^[A-Z][A-Z_]{1,63}: /;
 /** The prefixes the broker writes in place of the library's sentence: a code and a colon. */

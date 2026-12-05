@@ -126,8 +126,8 @@ func TestResponseShapes(t *testing.T) {
 		{
 			// unsettled is a member of the text read, false for a text a version holds.
 			name:   "artifactText",
-			named:  artifactText{Markdown: "# Spec", Token: "tok-1", Version: new(7)},
-			before: map[string]any{"markdown": "# Spec", "version": new(7), "token": "tok-1", "unsettled": false},
+			named:  artifactText{Asks: []model.TextAsk{}, Markdown: "# Spec", Token: "tok-1", Version: new(7)},
+			before: map[string]any{"asks": []model.TextAsk{}, "markdown": "# Spec", "version": new(7), "token": "tok-1", "unsettled": false},
 		},
 		{
 			name: "editArtifactResponse",
@@ -305,9 +305,18 @@ func TestResponseShapes(t *testing.T) {
 			before: map[string]string{"error": "not found", "code": "NOT_FOUND"},
 		},
 		{
-			name:   "whoamiUser",
-			named:  whoamiUser{Kind: "user", Login: "alice", Scopes: scopes},
-			before: map[string]any{"kind": "user", "login": "alice", "scopes": scopes},
+			name:  "whoamiUser",
+			named: whoamiUser{Kind: "user", Login: "alice", Scopes: scopes, Admin: false, MemberKind: "full"},
+			// A map would sort the new fields among the original fields instead of appending them.
+			before: struct {
+				Kind       string   `json:"kind"`
+				Login      string   `json:"login"`
+				Scopes     []string `json:"scopes"`
+				Admin      bool     `json:"admin"`
+				MemberKind string   `json:"member_kind"`
+			}{
+				Kind: "user", Login: "alice", Scopes: scopes, Admin: false, MemberKind: "full",
+			},
 		},
 		{
 			name: "whoamiAgent",

@@ -26,36 +26,38 @@ func clearEnvoyEnvironment(t *testing.T) {
 
 func TestLoadWebhookConfig(t *testing.T) {
 	cases := []struct {
-		name              string
-		env               map[string]string
-		wantGitHub        bool
-		wantSlack         bool
-		wantGhostW        bool
-		wantReviewerAppID string
-		wantErr           bool
+		name             string
+		env              map[string]string
+		wantGitHub       bool
+		wantSlack        bool
+		wantVerdictAppID string
+		wantErr          bool
+		// wantErrText, when set, is text the error must hold.
+		wantErrText string
 	}{
 		{name: "empty ENVOY_WEBHOOKS", env: map[string]string{"ENVOY_WEBHOOKS": ""}},
 		{name: "unset ENVOY_WEBHOOKS", env: map[string]string{}},
 		{
-			name:    "github enabled without reviewer app ID → error",
-			env:     map[string]string{"ENVOY_WEBHOOKS": "github", "ENVOY_GITHUB_WEBHOOK_SECRET": "s"},
-			wantErr: true,
+			name:        "github enabled without a verdict app ID → error",
+			env:         map[string]string{"ENVOY_WEBHOOKS": "github", "ENVOY_GITHUB_WEBHOOK_SECRET": "s"},
+			wantErr:     true,
+			wantErrText: "ENVOY_VERDICT_APP_ID required when github enabled",
 		},
 		{
-			name:              "github enabled with secret and reviewer app ID",
-			env:               map[string]string{"ENVOY_WEBHOOKS": "github", "ENVOY_GITHUB_WEBHOOK_SECRET": "s", "ENVOY_REVIEWER_APP_ID": "app123"},
-			wantGitHub:        true,
-			wantReviewerAppID: "app123",
+			name:             "github enabled with secret and verdict app ID",
+			env:              map[string]string{"ENVOY_WEBHOOKS": "github", "ENVOY_GITHUB_WEBHOOK_SECRET": "s", "ENVOY_VERDICT_APP_ID": "5341240"},
+			wantGitHub:       true,
+			wantVerdictAppID: "5341240",
 		},
 		{
-			name: "github reviewer app ID is trimmed",
+			name: "github verdict app ID is trimmed",
 			env: map[string]string{
 				"ENVOY_WEBHOOKS":              "github",
 				"ENVOY_GITHUB_WEBHOOK_SECRET": "s",
-				"ENVOY_REVIEWER_APP_ID":       " 12345 ",
+				"ENVOY_VERDICT_APP_ID":        " 12345 ",
 			},
-			wantGitHub:        true,
-			wantReviewerAppID: "12345",
+			wantGitHub:       true,
+			wantVerdictAppID: "12345",
 		},
 		{
 			name:    "github enabled without secret → error",
@@ -73,28 +75,16 @@ func TestLoadWebhookConfig(t *testing.T) {
 			wantErr: true,
 		},
 		{
-			name:    "ghostwispr enabled without secret → error",
-			env:     map[string]string{"ENVOY_WEBHOOKS": "ghostwispr"},
-			wantErr: true,
-		},
-		{
-			name: "ghostwispr enabled with secret",
-			env: map[string]string{
-				"ENVOY_WEBHOOKS":                  "ghostwispr",
-				"ENVOY_GHOSTWISPR_SIGNING_SECRET": "s",
-			},
-			wantGhostW: true,
-		},
-		{
-			name: "all three enabled",
+			name: "ghostwispr, which ENVOY_WEBHOOKS does not take, beside a secret for it → error naming it",
 			env: map[string]string{
 				"ENVOY_WEBHOOKS":                  "github,slack,ghostwispr",
 				"ENVOY_GITHUB_WEBHOOK_SECRET":     "s",
 				"ENVOY_SLACK_SIGNING_SECRET":      "s",
+				"ENVOY_VERDICT_APP_ID":            "5341240",
 				"ENVOY_GHOSTWISPR_SIGNING_SECRET": "s",
-				"ENVOY_REVIEWER_APP_ID":           "app123",
 			},
-			wantGitHub: true, wantSlack: true, wantGhostW: true, wantReviewerAppID: "app123",
+			wantErr:     true,
+			wantErrText: `unknown webhook provider "ghostwispr" in ENVOY_WEBHOOKS`,
 		},
 		{
 			name: "whitespace trimming",
@@ -102,9 +92,9 @@ func TestLoadWebhookConfig(t *testing.T) {
 				"ENVOY_WEBHOOKS":              " github , slack ",
 				"ENVOY_GITHUB_WEBHOOK_SECRET": "s",
 				"ENVOY_SLACK_SIGNING_SECRET":  "s",
-				"ENVOY_REVIEWER_APP_ID":       "app123",
+				"ENVOY_VERDICT_APP_ID":        "5341240",
 			},
-			wantGitHub: true, wantSlack: true, wantReviewerAppID: "app123",
+			wantGitHub: true, wantSlack: true, wantVerdictAppID: "5341240",
 		},
 		{
 			name:    "unknown provider → error",
@@ -122,9 +112,10 @@ func TestLoadWebhookConfig(t *testing.T) {
 			wantErr: true,
 		},
 		{
-			name:    "github with whitespace-only reviewer app ID → error",
-			env:     map[string]string{"ENVOY_WEBHOOKS": "github", "ENVOY_GITHUB_WEBHOOK_SECRET": "s", "ENVOY_REVIEWER_APP_ID": "  "},
-			wantErr: true,
+			name:        "github with whitespace-only verdict app ID → error",
+			env:         map[string]string{"ENVOY_WEBHOOKS": "github", "ENVOY_GITHUB_WEBHOOK_SECRET": "s", "ENVOY_VERDICT_APP_ID": "  "},
+			wantErr:     true,
+			wantErrText: "ENVOY_VERDICT_APP_ID required when github enabled",
 		},
 	}
 
@@ -139,6 +130,9 @@ func TestLoadWebhookConfig(t *testing.T) {
 				if err == nil {
 					t.Fatal("expected error, got nil")
 				}
+				if !strings.Contains(err.Error(), tc.wantErrText) {
+					t.Fatalf("error %q, want one holding %q", err, tc.wantErrText)
+				}
 				return
 			}
 			if err != nil {
@@ -150,26 +144,26 @@ func TestLoadWebhookConfig(t *testing.T) {
 			if (cfg.Slack != nil) != tc.wantSlack {
 				t.Errorf("Slack enabled = %v, want %v", cfg.Slack != nil, tc.wantSlack)
 			}
-			if (cfg.GhostWispr != nil) != tc.wantGhostW {
-				t.Errorf("GhostWispr enabled = %v, want %v", cfg.GhostWispr != nil, tc.wantGhostW)
-			}
-			if cfg.GitHub != nil && cfg.GitHub.ReviewerAppID != tc.wantReviewerAppID {
-				t.Errorf("GitHub.ReviewerAppID = %q, want %q", cfg.GitHub.ReviewerAppID, tc.wantReviewerAppID)
+			if cfg.GitHub != nil && cfg.GitHub.VerdictAppID != tc.wantVerdictAppID {
+				t.Errorf("GitHub.VerdictAppID = %q, want %q", cfg.GitHub.VerdictAppID, tc.wantVerdictAppID)
 			}
 		})
 	}
 }
 
 // ENVOY_VERDICT_APP_ID is a GitHub App's id, which GitHub's JSON gives as a whole number above 0
-// and the listener compares as written (contracts.VerdictAppsOwnSuite): any other non-blank value
-// would match no App and leave every suite in the record, so the listener refuses to start and
-// names the variable. Unset or blank is no verdict App, and the value is trimmed.
+// and the listener compares as written (contracts.ReviewerVerdictDecision,
+// contracts.VerdictAppsOwnSuite): any other non-blank value would match no App, so the listener
+// refuses to start and names the variable. Unset or blank reads ENVOY_REVIEWER_APP_ID in its place
+// (envconf.Renamed), and the value is trimmed. The setting keeps this rule beside the one that
+// leaves out every suite whose App cannot hold a head (contracts.GithubSuiteCanHold), which needs
+// no setting.
 func TestLoadWebhookConfigReadsTheVerdictAppID(t *testing.T) {
 	for _, tc := range []struct {
 		value, want, err string
 	}{
-		{value: "", want: ""},
-		{value: "  ", want: ""},
+		{value: "", want: "5341243"},
+		{value: "  ", want: "5341243"},
 		{value: " 5341240 ", want: "5341240"},
 		{value: "not-a-number", err: `ENVOY_VERDICT_APP_ID "not-a-number" is not a GitHub App id`},
 		{value: "05341240", err: `ENVOY_VERDICT_APP_ID "05341240" is not a GitHub App id`},
@@ -181,7 +175,7 @@ func TestLoadWebhookConfigReadsTheVerdictAppID(t *testing.T) {
 			clearEnvoyEnvironment(t)
 			t.Setenv("ENVOY_WEBHOOKS", "github")
 			t.Setenv("ENVOY_GITHUB_WEBHOOK_SECRET", "s")
-			t.Setenv("ENVOY_REVIEWER_APP_ID", "1")
+			t.Setenv("ENVOY_REVIEWER_APP_ID", "5341243")
 			t.Setenv("ENVOY_VERDICT_APP_ID", tc.value)
 			cfg, err := LoadWebhookConfig()
 			if tc.err != "" {
@@ -200,77 +194,24 @@ func TestLoadWebhookConfigReadsTheVerdictAppID(t *testing.T) {
 	}
 }
 
-// TestLoadWebhookConfigRefusesGhostWisprWithoutASecret reads the start-up path the listener's main
-// calls and stops on: Ghost Wispr enabled with no signing secret refuses the start with an error
-// naming ENVOY_GHOSTWISPR_SIGNING_SECRET, as Slack and GitHub with no secret do, and Ghost Wispr
-// with a secret gets its route with that secret.
-func TestLoadWebhookConfigRefusesGhostWisprWithoutASecret(t *testing.T) {
-	for _, tc := range []struct {
-		name       string
-		env        map[string]string
-		wantErr    string // the variable the error names; empty wants the Ghost Wispr route
-		wantSecret string
-	}{
-		{
-			name:    "ghostwispr with no signing secret",
-			env:     map[string]string{"ENVOY_WEBHOOKS": "ghostwispr"},
-			wantErr: "ENVOY_GHOSTWISPR_SIGNING_SECRET",
-		},
-		{
-			name:    "ghostwispr with a blank signing secret",
-			env:     map[string]string{"ENVOY_WEBHOOKS": "ghostwispr", "ENVOY_GHOSTWISPR_SIGNING_SECRET": " \t "},
-			wantErr: "ENVOY_GHOSTWISPR_SIGNING_SECRET",
-		},
-		{
-			name: "ghostwispr beside github and slack, which have their secrets",
-			env: map[string]string{
-				"ENVOY_WEBHOOKS":              "github,slack,ghostwispr",
-				"ENVOY_GITHUB_WEBHOOK_SECRET": "s",
-				"ENVOY_SLACK_SIGNING_SECRET":  "s",
-			},
-			wantErr: "ENVOY_GHOSTWISPR_SIGNING_SECRET",
-		},
-		{
-			name:    "control: slack with no signing secret",
-			env:     map[string]string{"ENVOY_WEBHOOKS": "slack"},
-			wantErr: "ENVOY_SLACK_SIGNING_SECRET",
-		},
-		{
-			name:    "control: github with no webhook secret",
-			env:     map[string]string{"ENVOY_WEBHOOKS": "github"},
-			wantErr: "ENVOY_GITHUB_WEBHOOK_SECRET",
-		},
-		{
-			name:       "control: ghostwispr with a signing secret",
-			env:        map[string]string{"ENVOY_WEBHOOKS": "ghostwispr", "ENVOY_GHOSTWISPR_SIGNING_SECRET": "s3cret"},
-			wantSecret: "s3cret",
-		},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			clearEnvoyEnvironment(t)
-			t.Setenv("ENVOY_REVIEWER_APP_ID", "1")
-			for k, v := range tc.env {
-				t.Setenv(k, v)
-			}
-			cfg, err := LoadWebhookConfig()
-			route := cfg != nil && cfg.GhostWispr != nil
-			t.Logf("LoadWebhookConfig(ENVOY_WEBHOOKS=%s) = ghostwispr route %v, err %v", tc.env["ENVOY_WEBHOOKS"], route, err)
-			if tc.wantErr != "" {
-				if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
-					t.Fatalf("err = %v, want an error naming %s", err, tc.wantErr)
-				}
-				if cfg != nil {
-					t.Fatalf("cfg = %+v beside the error, want none", cfg)
-				}
-				return
-			}
-			if err != nil {
-				t.Fatalf("err = %v, want the Ghost Wispr route", err)
-			}
-			if !route || cfg.GhostWispr.Secret != tc.wantSecret {
-				t.Fatalf("cfg.GhostWispr = %+v, want the route with secret %q", cfg.GhostWispr, tc.wantSecret)
-			}
-		})
+// A value of ENVOY_REVIEWER_APP_ID that is no GitHub App id starts the listener, matching no App,
+// with a warning naming it; a value of ENVOY_VERDICT_APP_ID that is no App id refuses the start
+// (TestLoadWebhookConfigReadsTheVerdictAppID).
+func TestOldVerdictAppSettingIsRead(t *testing.T) {
+	clearEnvoyEnvironment(t)
+	t.Setenv("ENVOY_WEBHOOKS", "github")
+	t.Setenv("ENVOY_GITHUB_WEBHOOK_SECRET", "s")
+	t.Setenv("ENVOY_REVIEWER_APP_ID", "app123")
+	logged := captureLog(t)
+	cfg, err := LoadWebhookConfig()
+	if err != nil {
+		t.Fatalf("LoadWebhookConfig() error = %v, want none", err)
+	}
+	if cfg.GitHub.VerdictAppID != "app123" {
+		t.Fatalf("GitHub.VerdictAppID = %q, want %q, which matches no App", cfg.GitHub.VerdictAppID, "app123")
+	}
+	if want := `WARN ENVOY_REVIEWER_APP_ID "app123" is not a GitHub App id`; !strings.Contains(logged.String(), want) {
+		t.Fatalf("the start logged %q, want a line holding %q", logged.String(), want)
 	}
 }
 
@@ -319,7 +260,7 @@ func TestLoadWebhookConfigRepositoryRenames(t *testing.T) {
 			clearEnvoyEnvironment(t)
 			t.Setenv("ENVOY_WEBHOOKS", "github")
 			t.Setenv("ENVOY_GITHUB_WEBHOOK_SECRET", "s")
-			t.Setenv("ENVOY_REVIEWER_APP_ID", "app123")
+			t.Setenv("ENVOY_VERDICT_APP_ID", "5341240")
 			t.Setenv("ENVOY_GITHUB_REPOSITORY_RENAMES", tc.renames)
 
 			cfg, err := LoadWebhookConfig()
