@@ -2310,4 +2310,52 @@ printf '%s\n' '# named step-kind: a note limits prints after its rows' >> "$root
 run_tool "$root" check --limits "$root/limits.tsv"
 check "check passes" "$(is "$status" 0)"
 
+echo "case: limits --files writes the rows of the named file's in steps alone, from the reading of that file"
+# The run of the case "the ordinal gives each of the two setup-bun steps its own runs", kept as a
+# read --files ci-job-tool-fallback-arm.yaml keeps it: the reading a step a later merge adds takes
+# its row from, which rebound --add then puts into the TSV of the whole reading.
+make_cache files-arm 7 --files ci-job-tool-fallback-arm.yaml 46971203955
+reading_tool "$fixtures/heads/$h_merge" limits --cache "$work/files-arm" --end "$t0" \
+  --files .github/workflows/ci-job-tool-fallback-arm.yaml
+arm_rows=$(awk -F '\t' '!/^#/ && (NR == 1 || $3 == ".github/workflows/ci-job-tool-fallback-arm.yaml")' \
+  <<<"$merge_out")
+check "its rows are the rows of that file's 5 in steps that limits over the whole reading wrote, and no other" \
+  "$(is "$(grep -v '^#' <<<"$out" || true)" "$arm_rows")"
+check "its counts cover those 5 rows alone" \
+  "$(contains "$out" '^# rows: 5; by rule and fallback: 1\.5x / none 1, bounded other work / none 4$')"
+check "it exits 0, each of its rows computed, and reads no log of another file's step" \
+  "$(is "$status|$gh_calls" "0|")"
+reading_tool "$fixtures/heads/$h_merge" limits --cache "$work/merge" --end "$t0" --files ci-job-tool-fallback-arm.yaml
+check "over a cache that holds no reading of that file, it exits 2, prints no TSV, and names the reading's key" \
+  "$(is "$status|$out|$(contains "$(<"$work/stderr")" "holds no reading end=$t0 days=7 files=ci-job-tool-fallback-arm\.yaml: run read first$")" '2||true')"
+
+echo "case: rebound --add sizes the row of an in step its TSV lacks from a second TSV, and refuses a step neither holds"
+# The TSV of the case "the 30-day rule", which rebound gives back byte for byte, without the row of
+# Install tmux, as the TSV of a reading lacks a step a later merge adds. The --add TSV holds that
+# row with a limit of 99 minutes, which rebound sizes anew, and the row of a step the TSV holds with
+# 999 samples, which rebound does not use.
+limits_of "$fixtures/heads/$h_lanes" thirty
+whole=$out
+tmux_key=$(cell ci-job-daemon-go.yaml daemon-go-race-legs 7 key)
+restore_key=$(cell ci-job-daemon-go.yaml daemon-go-race-legs 4 key)
+K="$tmux_key" awk -F '\t' '$1 != ENVIRON["K"]' <<<"$whole" > "$work/rebound-lacks.tsv"
+K="$tmux_key" R="$restore_key" awk -F '\t' -v OFS='\t' '
+  NR == 1 { print; next }
+  $1 == ENVIRON["K"] { $2 = 99; print }
+  $1 == ENVIRON["R"] { $8 = 999; print }' <<<"$whole" > "$work/rebound-add.tsv"
+reading_tool "$fixtures/heads/$h_lanes" rebound --limits "$work/rebound-lacks.tsv" --add "$work/rebound-add.tsv"
+check "exits 0 and writes the whole TSV, byte for byte" "$(is "$status|$out" "0|$whole")"
+check "the added row of Install tmux is sized anew: 2 minutes, 1.5 x 9 s, not the 99 it came with" \
+  "$(is "$(cell ci-job-daemon-go.yaml daemon-go-race-legs 7 limit_minutes)/$(cell ci-job-daemon-go.yaml daemon-go-race-legs 7 arithmetic)" "2/1.5 × 9 s")"
+check "the cache restore's row is the TSV's own, of 1 sample, not the 999 of the --add TSV's row" \
+  "$(is "$(keyed "$restore_key" samples)" 1)"
+check "it makes no API call" "$(is "$gh_calls" "")"
+reading_tool "$fixtures/heads/$h_lanes" rebound --limits "$work/rebound-lacks.tsv"
+check "without --add it exits 2, prints no TSV, and names the step the TSV holds no row of" \
+  "$(is "$status|$out|$(contains "$(<"$work/stderr")" '^rebound: \.github/workflows/ci-job-daemon-go\.yaml#daemon-go-race-legs step 7 (Install tmux) \[.*\]: .*/rebound-lacks\.tsv holds no row of it, and 0 of its name whose key the head lacks: run limits over a reading$')" '2||true')"
+R="$restore_key" awk -F '\t' 'NR == 1 || $1 == ENVIRON["R"]' <<<"$whole" > "$work/rebound-add-other.tsv"
+reading_tool "$fixtures/heads/$h_lanes" rebound --limits "$work/rebound-lacks.tsv" --add "$work/rebound-add-other.tsv"
+check "with an --add TSV that holds no row of its key either, it exits 2, prints no TSV, and names the step and both TSVs" \
+  "$(is "$status|$out|$(contains "$(<"$work/stderr")" '^rebound: \.github/workflows/ci-job-daemon-go\.yaml#daemon-go-race-legs step 7 (Install tmux) \[.*\]: .*/rebound-lacks\.tsv holds no row of it, and 0 of its name whose key the head lacks; .*/rebound-add-other\.tsv holds no row of its key either: run limits over a reading$')" '2||true')"
+
 summary "step-limits.py"

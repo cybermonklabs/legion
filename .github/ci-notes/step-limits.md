@@ -42,6 +42,9 @@ It recomputes the smaller bounds a step takes to fit below its job's limit less 
 It refuses a row with no successful run whose fallback names no other work, rather than size its limit by a guess.
 An unchanged bound produces the same TSV.
 
+A step that a later merge of `main` adds after the tree the reading sized takes its row from `limits --files <its files>` over a reading of those files in the same window, `read --end 2026-12-04T17:00:00Z --days 7 --files <its files>` (`.github/scripts/step-limits.py#cmd_limits`).
+`rebound --add <that TSV>` adds that row to the reading's TSV and sizes it as every other row, keeping the TSV's own rows and `#` lines (`.github/scripts/step-limits.py#cmd_rebound`).
+
 ### The mirror-chain correction
 
 A `ghcr-mirror` second source takes three independent ladders: the token, the blob request and its redirected store request (`.github/scripts/ci-tools.sh#ci_tools__fetch_ghcr`).

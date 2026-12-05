@@ -127,7 +127,7 @@ What a reading's cache gives, read from the cache alone (but for job logs):
       longest first until one is kept, and one is kept when the log holds no ##[error] line from
       the step's started_at to a second past its completed_at; a log GitHub does not give makes the
       sample unknown and unused.
-  limits --end <T0> --cache <dir> [--days 7] [--cache-30 <dir>]
+  limits --end <T0> --cache <dir> [--days 7] [--cache-30 <dir>] [--files <file>...]
       Each `in` step's limit at the head (the working tree), as `check --limits` reads it (below),
       from the reading `read --end <T0> --days <n>` kept in <dir>: min(job - 1, max(2, ceil(1.5 x
       longest / 60))) minutes over every leg it ran on, the job's limit its smallest applicable.
@@ -159,17 +159,27 @@ What a reading's cache gives, read from the cache alone (but for job logs):
       successful run that unmatched records of any reading name, a frozen install's included, but
       for those three kinds) until it can be computed, and limits exits 1 while any is, or while
       any file of the reading is unread; 2 where the cache holds no such reading.
-  rebound --limits <tsv>
+      With --files, from the reading `read --end <T0> --days <n> --files <file>...` kept in <dir>,
+      and a row for each `in` step of those files alone, each by its path's file name as read takes
+      it: a step a later merge adds after the tree a reading sized takes its row from a reading of
+      its files in the same window, and rebound --add puts that row into the TSV. Every other part
+      is as above for those rows: the `#` lines of steps and the counts cover the rows written, and
+      the join's (unmatched records, unresolved jobs, refused runs) the runs of that reading.
+  rebound --limits <tsv> [--add <tsv>]
       The TSV `limits` wrote, again under the BOUNDS of the head: each row of an `in` step keeps
       what the reading gave it (its samples and longest run, its fallback and kind of no
       successful run, its job's limit, the B of its frozen install's site) and takes its bound and
       its limit anew by the functions `limits` sizes it with, so a change of a bound needs no new
       reading. The `#` lines of the reading are kept, and the named steps and the counts are written
-      anew. It exits 2, naming the step, where the TSV holds no row of an `in` step, where a
-      frozen install's B would move (the count of its installs over B is the reading's), or where a
-      row with no successful run that does not run its bounded command alone has a fallback that
-      names no other work to size it by; 1 while a row is `unread`, `pending` or `unmatched`, or a
-      shared mapping does not fit.
+      anew. It exits 2, naming the step, where neither the TSV nor --add holds a row of an `in`
+      step, where a frozen install's B would move (the count of its installs over B is the
+      reading's), or where a row with no successful run that does not run its bounded command alone
+      has a fallback that names no other work to size it by; 1 while a row is `unread`, `pending` or
+      `unmatched`, or a shared mapping does not fit.
+      With --add, an `in` step the TSV holds no row of, by its key or as a renamed row, takes the
+      row of its key in the --add TSV (as `limits --files` writes one) and is sized as every other
+      row, the B of a frozen install's site read from that TSV's `# frozen-bun B` line. A row of
+      --add whose key the TSV holds is not used, and no other `#` line of --add is written.
   audit --start <t> --end <t> --cache <dir>
       The reader of c-setup-production: reads the runs of [start, end) as `read --files ci.yaml`
       does (or takes that reading from the cache), and prints each `in` step at the head of the
@@ -4660,13 +4670,16 @@ def cmd_limits(args: argparse.Namespace) -> int:
     cache = Path(args.cache)
     cache30 = Path(args.cache_30) if args.cache_30 else cache
     log = _Log(sys.stderr)
-    key = reading_key(end, args.days, None)
+    key = reading_key(end, args.days, args.files)
     reading = _readings(cache).get(key)
     if reading is None:
         print(f"limits: {cache / 'state.json'} holds no reading {key}: run read first", file=sys.stderr)
         return 2
     everything = inventory_steps(root)
-    records = [r for r in everything if r.disposition.startswith("in:")]
+    # With --files, the rows of the in steps of the files it names alone, by file name as `read --files` takes them.
+    only = {Path(n).name for n in args.files} if args.files else None
+    records = [r for r in everything
+               if r.disposition.startswith("in:") and (only is None or Path(r.workflow).name in only)]
     head = HeadSteps.of(everything)
     in_keys = {r.key for r in records}
 
@@ -4911,30 +4924,43 @@ def _reading_note(note: str) -> list[str]:
     return [part for part in text.split("; ") if part and part != "\0"]
 
 
-def cmd_rebound(args: argparse.Namespace) -> int:
-    """A limits TSV again, each row sized under the current BOUNDS from what the reading gave it, as the earlier TSV
-    holds it: its samples and longest run, its fallback and kind of no successful run, its job's limit, and the B of
-    its frozen install's site. So a change of a bound needs no new reading."""
-    root = Path(args.root).resolve()
-    path = Path(args.limits)
+def _limits_rows(path: Path) -> tuple[dict[str, dict[str, str]], list[str], dict[str, tuple[int, str]]]:
+    """A limits TSV as rebound reads it: each row by its key, the `#` lines, and each frozen install site's line by its
+    step's name: the B its installs gave, and the line past that name. ValueError where the file cannot be read or its
+    first line is not limits' header."""
     try:
         lines = path.read_text(encoding="utf-8").splitlines()
     except OSError as exc:
-        print(f"rebound: {path}: {exc}", file=sys.stderr)
-        return 2
+        raise ValueError(f"{path}: {exc}") from exc
     if not lines or tuple(lines[0].split("\t")) != LIMITS_COLUMNS:
-        print(f"rebound: {path} is no limits TSV: its first line is not limits' header", file=sys.stderr)
-        return 2
-    old: dict[str, dict[str, str]] = {}
+        raise ValueError(f"{path} is no limits TSV: its first line is not limits' header")
+    rows: dict[str, dict[str, str]] = {}
     notes: list[str] = []
     for line in lines[1:]:
         if line.startswith("#"):
             notes.append(line)
         else:
             cells = line.split("\t")
-            old[cells[0]] = dict(zip(LIMITS_COLUMNS, cells))
-    # Each frozen install site's line by its step's name: the B its installs gave, and the line past that name.
+            rows[cells[0]] = dict(zip(LIMITS_COLUMNS, cells))
     sites = {m.group(1): (int(m.group(2)), line[m.end(1) + 2:]) for line in notes if (m := _FROZEN_LINE_RE.match(line))}
+    return rows, notes, sites
+
+
+def cmd_rebound(args: argparse.Namespace) -> int:
+    """A limits TSV again, each row sized under the current BOUNDS from what the reading gave it, as the earlier TSV
+    holds it: its samples and longest run, its fallback and kind of no successful run, its job's limit, and the B of
+    its frozen install's site. So a change of a bound needs no new reading. With --add, an in step the TSV holds no
+    row of takes its key's row from that second TSV, such as `limits --files` writes for a step a later merge added."""
+    root = Path(args.root).resolve()
+    path = Path(args.limits)
+    add = Path(args.add) if args.add else None
+    try:
+        old, notes, sites = _limits_rows(path)
+        # Of --add, the rows by key and the B of each frozen install's site; its other `#` lines are not written.
+        added, _, added_sites = _limits_rows(add) if add else ({}, [], {})
+    except ValueError as exc:
+        print(f"rebound: {exc}", file=sys.stderr)
+        return 2
     records = [r for r in inventory_steps(root) if r.disposition.startswith("in:")]
     # A step whose key the head changed (its command's words, a --limit-minutes say) is the row of the same display
     # name in its job that no head step's key names, where only one row is: the reading joins a named step whose
@@ -4954,12 +4980,16 @@ def cmd_rebound(args: argparse.Namespace) -> int:
         return 2
 
     for r in records:
-        was = old.get(r.key)
+        was, source, source_sites = old.get(r.key), path, sites
         if was is None:
             renamed = gone.get((r.workflow, r.job_id, r.display_name), [])
-            if len(renamed) != 1:
-                return refuse(r, f"{path} holds no row of it, and {len(renamed)} of its name whose key the head lacks")
-            was = renamed[0]
+            if len(renamed) == 1:
+                was = renamed[0]
+            elif r.key in added:
+                was, source, source_sites = added[r.key], add, added_sites
+            else:
+                return refuse(r, f"{path} holds no row of it, and {len(renamed)} of its name whose key the head lacks"
+                                 + (f"; {add} holds no row of its key either" if add else ""))
         row: dict[str, Any] = {**was, "key": r.key, "workflow": r.workflow, "job": r.job_id, "step": r.step_index,
                                "display_name": r.display_name, "identity": f"{r.identity}::{r.ordinal}"}
         rows.append(row)
@@ -4989,9 +5019,9 @@ def cmd_rebound(args: argparse.Namespace) -> int:
                                  "its limit by")
         b = said = None
         if was["frozen_bun_b"] != "-":
-            site = sites.get(f"{was['workflow']}#{was['job']} step {was['step']} ({was['display_name']})")
+            site = source_sites.get(f"{was['workflow']}#{was['job']} step {was['step']} ({was['display_name']})")
             if site is None:
-                return refuse(r, f"it takes B {was['frozen_bun_b']} s and {path} names no B of its site")
+                return refuse(r, f"it takes B {was['frozen_bun_b']} s and {source} names no B of its site")
             b, said = site
         rule, calc = step_limit(r, seconds, other, arithmetic, ns is not None, b, job_limit, fallback)
         if said is not None:
@@ -5154,12 +5184,18 @@ def build_parser() -> argparse.ArgumentParser:
     p_limits.add_argument("--cache", required=True, help="The cache that read kept the reading in")
     p_limits.add_argument("--cache-30", default=None, metavar="DIR",
                           help=f"The cache of the {LONG_DAYS}-day readings, where it is not --cache")
+    p_limits.add_argument("--files", nargs="+", default=None, metavar="FILE",
+                          help="Take the reading `read --files` kept of these files under .github/workflows, and write "
+                               "the rows of their in steps alone")
     p_limits.set_defaults(func=cmd_limits)
 
     p_rebound = sub.add_parser("rebound", parents=[root_parent],
                                help="A limits TSV again, each row sized under the current BOUNDS from the reading an "
                                     "earlier TSV holds")
     p_rebound.add_argument("--limits", required=True, help="The limits TSV the reading gave")
+    p_rebound.add_argument("--add", default=None, metavar="TSV",
+                           help="A limits TSV, such as limits --files wrote, whose row of an in step --limits holds no "
+                                "row of is sized with the others")
     p_rebound.set_defaults(func=cmd_rebound)
 
     p_audit = sub.add_parser("audit", parents=[root_parent],
