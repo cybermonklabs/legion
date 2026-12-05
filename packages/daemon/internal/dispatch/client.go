@@ -17,6 +17,7 @@ import (
 
 	"github.com/sjawhar/envoy/httpoutage"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/tlsalert"
 )
@@ -128,7 +129,20 @@ func firstRequest(r *http.Request) *http.Request {
 func (c *HTTPClient) ListIssues(ctx context.Context, project string, statuses []string) ([]IssueSummary, error) {
 	query := url.Values{}
 	query.Set("project", project)
+	return c.listIssues(ctx, query, statuses)
+}
 
+// ListChildren reads GET /api/v1/issues?parent=<parent> with no project: every issue whose
+// Dispatch parent is parent, in any project, in Dispatch's order.
+func (c *HTTPClient) ListChildren(ctx context.Context, parent string) ([]IssueSummary, error) {
+	query := url.Values{}
+	query.Set("parent", parent)
+	return c.listIssues(ctx, query, nil)
+}
+
+// listIssues reads GET /api/v1/issues with query, and keeps the summaries whose status is one of
+// statuses, all of them for none, in Dispatch's order.
+func (c *HTTPClient) listIssues(ctx context.Context, query url.Values, statuses []string) ([]IssueSummary, error) {
 	var response []issueSummaryResponse
 	if err := c.request(ctx, http.MethodGet, "/api/v1/issues?"+query.Encode(), nil, &response); err != nil {
 		return nil, err
@@ -260,6 +274,8 @@ func (c *HTTPClient) IssueResults(ctx context.Context, key string) (IssueResults
 
 // IssueResultsAt reads GET /api/v1/issues/{key}/results?at=<commit>: the same states, each check
 // compared with the one commit alone. A read that names no commit is refused before it is sent.
+// The close reads it at the newest merge's final head, for a before_merge check that has no
+// subject there.
 func (c *HTTPClient) IssueResultsAt(ctx context.Context, key, commit string) (IssueResults, error) {
 	if commit == "" {
 		return IssueResults{}, fmt.Errorf("read the results of %s at a commit: no commit is named", key)
@@ -348,6 +364,30 @@ func (c *HTTPClient) SetStatusAt(ctx context.Context, issue Issue, status string
 		Status:           status,
 		ExpectedSequence: issue.LastSeq,
 		Actor:            c.actor(issue.Key),
+	}, &response); err != nil {
+		return Issue{}, err
+	}
+	return response.issue(), nil
+}
+
+// SetAcceptanceStatus makes write, the daemon's own acceptance of an issue — retro, which sign_off
+// writes, or done, which close_root writes — under its key (AcceptanceWrite.Key), sent with
+// refuse_open_foreign_children, so Dispatch refuses it while a child of another project is open
+// under the issue. That refusal is a 409 FOREIGN_CHILD_OPEN *Error whose Issues name each such
+// child with its project and status. Dispatch takes the field beside retro or done alone, and
+// holds the lock every parent write takes across its check and its write, so no child is filed
+// under the issue between the two. The write is fenced on write.Sequence (expected_sequence), as
+// SetStatusAt's is: Dispatch refuses it with ISSUE_CHANGED when anything was recorded on the issue
+// since, so a person's move after that read is never written over. Dispatch's keyed layer settles
+// the request under its key: the error, nil included, reads as a Verdict (VerdictOf), and a
+// 2xx that names no key back is answered as an *Error whose verdict is Unsettled.
+func (c *HTTPClient) SetAcceptanceStatus(ctx context.Context, write AcceptanceWrite) (Issue, error) {
+	var response issueResponse
+	if err := c.requestKeyed(ctx, http.MethodPatch, "/api/v1/issues/"+url.PathEscape(write.Issue), write.Key, daemonWrite{
+		Status:                    write.Status,
+		ExpectedSequence:          write.Sequence,
+		RefuseOpenForeignChildren: true,
+		Actor:                     c.actor(write.Issue),
 	}, &response); err != nil {
 		return Issue{}, err
 	}
@@ -591,6 +631,80 @@ func (c *HTTPClient) UploadArtifact(ctx context.Context, key, name, content stri
 	}
 	return response.Artifact.Slug, nil
 }
+
+// ArtifactToken reads GET /api/v1/issues/{key}/artifacts/{slug}/text and answers the document's
+// whole-document token and the number of its newest version. The route also answers the
+// document's markdown, which is not kept. A 404 ARTIFACT_NOT_FOUND, an issue that holds no
+// document of that slug, is ErrDocumentNotFound wrapped around Dispatch's own refusal, so a
+// caller tells a document never written from a read that failed.
+func (c *HTTPClient) ArtifactToken(ctx context.Context, key, slug string) (DocumentToken, error) {
+	var response struct {
+		Token   string `json:"token"`
+		Version *int   `json:"version"`
+	}
+	if err := c.request(ctx, http.MethodGet, "/api/v1/issues/"+url.PathEscape(key)+"/artifacts/"+url.PathEscape(slug)+"/text", nil, &response); err != nil {
+		var refusal *Error
+		if errors.As(err, &refusal) && artifactNotFound(refusal) {
+			return DocumentToken{}, documentNotFound(err)
+		}
+		return DocumentToken{}, err
+	}
+	if response.Token == "" {
+		return DocumentToken{}, fmt.Errorf("read the token of Dispatch document %s of %s: the answer names no token", slug, key)
+	}
+	read := DocumentToken{Token: response.Token}
+	if response.Version != nil {
+		read.Version = *response.Version
+	}
+	return read, nil
+}
+
+// UploadArtifactOver writes a markdown document on the issue through POST
+// /api/v1/issues/{key}/artifacts, as the daemon's own session, over the version whose
+// whole-document token it names (precondition.document), and returns the slug Dispatch filed it
+// under. An empty token names none, which is the first write of a document. A token the document
+// moved past is refused 409 PRECONDITION_FAILED, whose body names the token that stands
+// (current.document): that refusal is a *StaleDocument carrying it, so the caller can write again
+// over what stands now. Every other refusal is Dispatch's *Error, as every route's is.
+func (c *HTTPClient) UploadArtifactOver(ctx context.Context, key, name, content, token string) (string, error) {
+	upload := artifactUpload{Name: name, Content: content, Actor: c.actor(key)}
+	if token != "" {
+		upload.Precondition = &uploadPrecondition{Document: token}
+	}
+	payload, err := c.call(ctx, http.MethodPost, "/api/v1/issues/"+url.PathEscape(key)+"/artifacts", upload)
+	var refusal *Error
+	if errors.As(err, &refusal) && refusal.Status == http.StatusConflict && refusal.Code == preconditionFailed {
+		var stale struct {
+			Current struct {
+				Document string `json:"document"`
+			} `json:"current"`
+		}
+		// A body that does not decode names no standing token, which the caller reads as such.
+		_ = json.Unmarshal(payload, &stale)
+		return "", &StaleDocument{Current: stale.Current.Document, Err: refusal}
+	}
+	if err != nil {
+		return "", err
+	}
+	var response struct {
+		Artifact struct {
+			Slug string `json:"slug"`
+		} `json:"artifact"`
+	}
+	if err := json.Unmarshal(payload, &response); err != nil {
+		return "", fmt.Errorf("decode Dispatch POST upload of %s of %s response: %w", name, key, err)
+	}
+	if response.Artifact.Slug == "" {
+		return "", fmt.Errorf("upload Dispatch document %s of %s: the answer names no slug", name, key)
+	}
+	return response.Artifact.Slug, nil
+}
+
+// preconditionFailed is Dispatch's own spelling of the 409 a write answers when the token it names
+// is not the one that stands (packages/envoy/internal/dispatch/api/handler_errors.go,
+// preconditionBody). No mechanism shares a value between this module and Dispatch's, so the
+// spellings change together.
+const preconditionFailed = "PRECONDITION_FAILED"
 
 // EventsAfter reads the issue's Dispatch event log after sequence after, oldest first, through GET
 // /api/v1/issues/{key}/events?after=…, every page of it: each event as Dispatch serves it, which is
@@ -963,43 +1077,17 @@ func (c *HTTPClient) Whoami(ctx context.Context) (Caller, error) {
 }
 
 func (c *HTTPClient) request(ctx context.Context, method, path string, body, into any) error {
-	bounded, cancel := context.WithTimeout(ctx, c.timeout)
-	defer cancel()
+	return c.requestKeyed(ctx, method, path, "", body, into)
+}
 
-	var encoded []byte
-	var err error
-	if body != nil {
-		encoded, err = json.Marshal(body)
-		if err != nil {
-			return fmt.Errorf("encode Dispatch %s %s: %w", method, path, err)
-		}
-	}
-	route := c.baseURL + path
-	request, err := http.NewRequestWithContext(bounded, method, route, bytes.NewReader(encoded))
+// requestKeyed is request under key (IdempotencyKeyHeader), "" for none. A keyed answer's *Error
+// says whether it named the key back (Error.Echoed) and was replayed (Error.Replayed), and a 2xx
+// that names no key back is no answer of Dispatch's keyed layer: it is answered as such an *Error,
+// not decoded.
+func (c *HTTPClient) requestKeyed(ctx context.Context, method, path, key string, body, into any) error {
+	payload, err := c.callKeyed(ctx, method, path, key, body)
 	if err != nil {
-		return fmt.Errorf("create Dispatch %s %s: %w", method, path, redact.RequestError(dispatchServer, route, err))
-	}
-	request.Header.Set("Accept", "application/json")
-	request.Header.Set("User-Agent", c.userAgent)
-	if body != nil {
-		request.Header.Set("Content-Type", "application/json")
-	}
-
-	// A request that got no answer is named through redact.RequestError, before transportFailure
-	// reads its class: dispatch_url can carry a user name and a password, and a dial's or a
-	// resolver's error names the host, which is a password's tail when it holds an unencoded "@".
-	// The error unwraps to the request's own, so TransportRefusal and TransientError read it.
-	response, err := c.httpClient.Do(request)
-	if err != nil {
-		return fmt.Errorf("call Dispatch %s %s: %w", method, path, transportFailure(redact.RequestError(dispatchServer, route, err)))
-	}
-	defer response.Body.Close()
-	payload, err := io.ReadAll(response.Body)
-	if err != nil {
-		return fmt.Errorf("read Dispatch %s %s: %w", method, path, transportFailure(redact.RequestError(dispatchServer, route, err)))
-	}
-	if response.StatusCode/100 != 2 {
-		return dispatchError(response.StatusCode, response.Status, payload)
+		return err
 	}
 	if into == nil {
 		return nil
@@ -1008,6 +1096,69 @@ func (c *HTTPClient) request(ctx context.Context, method, path string, body, int
 		return fmt.Errorf("decode Dispatch %s %s response: %w", method, path, err)
 	}
 	return nil
+}
+
+// call makes one request, bounded by the client's timeout, and answers the body Dispatch sent with
+// the error: nil for a 2xx answer, Dispatch's refusal (*Error) for any other, with the refusal's
+// own body beside it for a caller that reads more of it than its code (UploadArtifactOver), or a
+// failure of the transport, with no body.
+func (c *HTTPClient) call(ctx context.Context, method, path string, body any) ([]byte, error) {
+	return c.callKeyed(ctx, method, path, "", body)
+}
+
+// callKeyed is call under key (IdempotencyKeyHeader), "" for none. A refusal of a keyed request
+// says whether it named the key back (Error.Echoed) and was replayed (Error.Replayed), beside its
+// body as call answers it, and a 2xx that names no key back is answered as an *Error with no body.
+func (c *HTTPClient) callKeyed(ctx context.Context, method, path, key string, body any) ([]byte, error) {
+	bounded, cancel := context.WithTimeout(ctx, c.timeout)
+	defer cancel()
+
+	var encoded []byte
+	var err error
+	if body != nil {
+		encoded, err = json.Marshal(body)
+		if err != nil {
+			return nil, fmt.Errorf("encode Dispatch %s %s: %w", method, path, err)
+		}
+	}
+	route := c.baseURL + path
+	request, err := http.NewRequestWithContext(bounded, method, route, bytes.NewReader(encoded))
+	if err != nil {
+		return nil, fmt.Errorf("create Dispatch %s %s: %w", method, path, redact.RequestError(dispatchServer, route, err))
+	}
+	request.Header.Set("Accept", "application/json")
+	request.Header.Set("User-Agent", c.userAgent)
+	if body != nil {
+		request.Header.Set("Content-Type", "application/json")
+	}
+	if key != "" {
+		request.Header.Set(IdempotencyKeyHeader, key)
+	}
+
+	// A request that got no answer is named through redact.RequestError, before transportFailure
+	// reads its class: dispatch_url can carry a user name and a password, and a dial's or a
+	// resolver's error names the host, which is a password's tail when it holds an unencoded "@".
+	// The error unwraps to the request's own, so TransportRefusal and TransientError read it.
+	response, err := c.httpClient.Do(request)
+	if err != nil {
+		return nil, fmt.Errorf("call Dispatch %s %s: %w", method, path, transportFailure(redact.RequestError(dispatchServer, route, err)))
+	}
+	defer response.Body.Close()
+	payload, err := io.ReadAll(response.Body)
+	if err != nil {
+		return nil, fmt.Errorf("read Dispatch %s %s: %w", method, path, transportFailure(redact.RequestError(dispatchServer, route, err)))
+	}
+	echoed := key != "" && response.Header.Get(IdempotencyKeyHeader) == key
+	replayed := strings.TrimSpace(response.Header.Get(IdempotencyReplayedHeader)) == "?1"
+	if response.StatusCode/100 != 2 {
+		refusal := dispatchError(response.StatusCode, response.Status, payload)
+		refusal.Echoed, refusal.Replayed = echoed, replayed
+		return payload, refusal
+	}
+	if key != "" && !echoed {
+		return nil, &Error{Status: response.StatusCode, Message: fmt.Sprintf("Dispatch's %s answer named no key back, so it is no answer of the keyed layer", response.Status), Replayed: replayed}
+	}
+	return payload, nil
 }
 
 // TransportRefusal reports whether err, anywhere in its chain, is a failure of Dispatch's transport
@@ -1061,8 +1212,9 @@ func (c *HTTPClient) actor(key string) actor {
 
 func dispatchError(status int, statusText string, payload []byte) *Error {
 	var response struct {
-		Code  string `json:"code"`
-		Error string `json:"error"`
+		Code   string          `json:"code"`
+		Error  string          `json:"error"`
+		Issues json.RawMessage `json:"issues"`
 	}
 	if err := json.Unmarshal(payload, &response); err != nil {
 		response.Error = strings.TrimSpace(string(payload))
@@ -1070,5 +1222,32 @@ func dispatchError(status int, statusText string, payload []byte) *Error {
 	if response.Error == "" {
 		response.Error = statusText
 	}
-	return &Error{Status: status, Code: response.Code, Message: response.Error}
+	refusal := &Error{Status: status, Code: response.Code, Message: response.Error}
+	// Only the issues of the two refusals of an acceptance write are read: another refusal's list
+	// has a shape of its own. A list that does not decode leaves Issues empty, and the code and the
+	// message stand.
+	if len(response.Issues) == 0 {
+		return refusal
+	}
+	switch response.Code {
+	case ForeignChildOpen:
+		_ = json.Unmarshal(response.Issues, &refusal.Issues)
+	case ParentStatusConflict:
+		var holding []struct {
+			Key      string `json:"key"`
+			Status   string `json:"status"`
+			Relation string `json:"relation"`
+		}
+		if json.Unmarshal(response.Issues, &holding) != nil {
+			return refusal
+		}
+		// The rule names the parent too where it holds the rule, which holds no child: only the
+		// child entries are the children that hold the write.
+		for _, issue := range holding {
+			if issue.Relation == "child" {
+				refusal.Issues = append(refusal.Issues, ForeignChild{Key: issue.Key, Project: claim.ProjectOfKey(issue.Key), Status: issue.Status})
+			}
+		}
+	}
+	return refusal
 }
