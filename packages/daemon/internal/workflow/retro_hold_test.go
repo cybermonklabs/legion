@@ -22,7 +22,7 @@ const heldParentChild = "LEGION-209"
 // rules for ending a child, as the pr-merged notice does. retroHeldStarts is the sentence every
 // retro-held notice ends its own words with.
 const heldParentReason = "LEGION-208 passed its last step, and Legion holds it before its retro while these issues beneath it are still in the workflow: LEGION-209. " +
-	"A parent is accepted only once no issue beneath it is still in the workflow. Run each one to done, or end it. " + retroHeldStarts + " " +
+	"A parent is accepted only once no issue beneath it is still in the workflow and not in verifying. Run each one to done, or end it. " + retroHeldStarts + " " +
 	record.StatusNotTakenYet + " " + record.EndChildRule
 
 // approveReview settles LEGION-208's review round as approved (approvesReviewOf).
@@ -77,17 +77,17 @@ func lastStepEnd(t *testing.T, pool *pgxpool.Pool, key, role string) string {
 }
 
 // A parent whose plan has no acceptance step passes its last step while an issue beneath it is in
-// the workflow. A parent is accepted only once no issue beneath it is still in the workflow, so
-// Legion holds it before its retro: issues.phase held, from retro for its children, its task held
-// at the retro's place for its children, with no slot
-// and no retro started, its owner told once in a retro-held notice naming the child. The child's
-// leave is the last one, so the hold ends, the parent stands in retro, its Dispatch status is
-// written retro, and the implementer starts the retro once, at a raised entry, with the task the
-// approval would have started it with; a task held with the parent, as the upgrade to the release
-// that holds a task leaves it, runs again at its retro. The control is the same parent with no
-// child, which moves into its retro at the approval with no hold. The twin is an issue with no plan
-// rows, which walks today's line: its approval takes it to accepting, and the child's leave
-// changes nothing of it.
+// the workflow. A parent is accepted only once no issue beneath it has work still to happen
+// (record.WorkBeneath), so Legion holds it before its retro: issues.phase held, from retro for
+// its children, its task held at the retro's place for its children, with no slot and no retro
+// started, its owner told once in a retro-held notice naming the child. The child's leave is the
+// last one, so the hold ends, the parent stands in retro, its Dispatch status is written retro,
+// and the implementer starts the retro once, at a raised entry, with the task the approval would
+// have started it with; a task held with the parent, as the upgrade to the release that holds a
+// task leaves it, runs again at its retro. The control is the same parent with no child, which
+// moves into its retro at the approval with no hold. The twin is an issue with no plan rows, which
+// walks today's line: its approval takes it to accepting, and the child's leave changes nothing of
+// it.
 func TestAParentWithNoAcceptanceIsHeldBeforeItsRetro(t *testing.T) {
 	t.Parallel()
 	// parent is LEGION-208 walking `implementer reviewer`, standing in reviewing at step 2, with
@@ -101,8 +101,8 @@ func TestAParentWithNoAcceptanceIsHeldBeforeItsRetro(t *testing.T) {
 		if child {
 			stepChild(t, pool, heldParentChild, phase.Implementing, nil)
 		}
-		move(t, pool, engine, root.Key, TriggerGateOpened, "", record.PhaseRow{})
-		move(t, pool, engine, root.Key, TriggerImplementationReady, "", record.PhaseRow{})
+		move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
+		move(t, pool, engine, root.Key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
 		assertWalksAt(t, pool, engine, root.Key, phase.Reviewing, record.TaskPlace{Kind: record.PlaceStep, Position: 2})
 		return pool, engine, logged
 	}
@@ -275,10 +275,10 @@ func TestAParentMovedBackOutOfMergingIsToldTheMoveThatHeldIt(t *testing.T) {
 	engine, _ := loggedEngine()
 	root := stepRoot(t, pool, phase.Admitted)
 	seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "reviewer")
-	move(t, pool, engine, root.Key, TriggerGateOpened, "", record.PhaseRow{})
-	move(t, pool, engine, root.Key, TriggerImplementationReady, "", record.PhaseRow{})
+	move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
+	move(t, pool, engine, root.Key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
 	approveReview(t, pool, engine)
-	move(t, pool, engine, root.Key, TriggerRetroCompleted, "", record.PhaseRow{})
+	move(t, pool, engine, root.Key, TriggerRetroCompleted, record.TaskPlace{}, record.PhaseRow{})
 	assertWalksAt(t, pool, engine, root.Key, phase.Merging, record.TaskPlace{Kind: record.PlaceMerge})
 	stepChild(t, pool, heldParentChild, phase.Implementing, nil)
 
@@ -293,7 +293,7 @@ func TestAParentMovedBackOutOfMergingIsToldTheMoveThatHeldIt(t *testing.T) {
 	const movedBack = "LEGION-208 moved back from merging, and Legion holds it before its retro while "
 	beneath := record.Notice{Kind: "retro-held", Role: claim.RoleImplementer, Phase: phase.Retro, Reason: movedBack +
 		"these issues beneath it are still in the workflow: LEGION-209. " +
-		"A parent is accepted only once no issue beneath it is still in the workflow. Run each one to done, or end it. " + retroHeldStarts + " " +
+		"A parent is accepted only once no issue beneath it is still in the workflow and not in verifying. Run each one to done, or end it. " + retroHeldStarts + " " +
 		record.StatusNotTakenYet + " " + record.EndChildRule}
 	if got := noticesOf(t, pool, root.Key, "retro-held"); !reflect.DeepEqual(got, []record.Notice{beneath}) {
 		t.Fatalf("the retro-held notices after the move back = %+v, want %+v", got, []record.Notice{beneath})
@@ -335,9 +335,9 @@ func TestAParentWhoseSignOffIsNotItsLastStepIsHeldBeforeItsRetro(t *testing.T) {
 		engine, logged := loggedEngine()
 		root := stepRoot(t, pool, phase.Admitted)
 		seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "acceptance:owner", "reviewer")
-		move(t, pool, engine, root.Key, TriggerGateOpened, "", record.PhaseRow{})
+		move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
 		reportsHandoff(t, pool, engine, root.Key, claim.RoleImplementer, 3)
-		move(t, pool, engine, root.Key, TriggerImplementationReady, "", record.PhaseRow{})
+		move(t, pool, engine, root.Key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
 		if result := signsOff(t, pool, engine, root.Key); result.Refusal != nil {
 			t.Fatalf("the sign-off was refused: %+v", result.Refusal)
 		}
@@ -388,9 +388,9 @@ func TestAParentWhoseSignOffIsNotItsLastStepIsHeldBeforeItsRetro(t *testing.T) {
 		engine, logged := loggedEngine()
 		root := stepRoot(t, pool, phase.Admitted)
 		seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "acceptance:owner", "reviewer")
-		move(t, pool, engine, root.Key, TriggerGateOpened, "", record.PhaseRow{})
+		move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
 		reportsHandoff(t, pool, engine, root.Key, claim.RoleImplementer, 3)
-		move(t, pool, engine, root.Key, TriggerImplementationReady, "", record.PhaseRow{})
+		move(t, pool, engine, root.Key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
 		if result := signsOff(t, pool, engine, root.Key); result.Refusal != nil {
 			t.Fatalf("the sign-off was refused: %+v", result.Refusal)
 		}
@@ -415,8 +415,8 @@ func TestAParentWhoseSignOffIsNotItsLastStepIsHeldBeforeItsRetro(t *testing.T) {
 		engine, logged := loggedEngine()
 		root := stepRoot(t, pool, phase.Admitted)
 		seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "reviewer", "acceptance:owner")
-		move(t, pool, engine, root.Key, TriggerGateOpened, "", record.PhaseRow{})
-		move(t, pool, engine, root.Key, TriggerImplementationReady, "", record.PhaseRow{})
+		move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
+		move(t, pool, engine, root.Key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
 		approveReview(t, pool, engine)
 		assertWalksAt(t, pool, engine, root.Key, phase.Accepting, record.TaskPlace{Kind: record.PlaceStep, Position: 3})
 
@@ -452,11 +452,11 @@ func TestAReviewersReportAfterItsApprovalHeldAParentForItsChildrenIsTaken(t *tes
 	root := stepRoot(t, pool, phase.Admitted)
 	seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "reviewer")
 	stepChild(t, pool, heldParentChild, phase.Implementing, nil)
-	move(t, pool, engine, root.Key, TriggerGateOpened, "", record.PhaseRow{})
-	move(t, pool, engine, root.Key, TriggerImplementationReady, "", record.PhaseRow{})
+	move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
+	move(t, pool, engine, root.Key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
 	seedClaimSession(t, pool, "reviewer-claim", "ses-reviewer")
 	// The review event approves the round before the reviewer reports: its row has no report yet.
-	move(t, pool, engine, root.Key, TriggerReviewApproved, "", roleRowOf(t, pool, engine, root.Key, claim.RoleReviewer))
+	move(t, pool, engine, root.Key, TriggerReviewApproved, record.TaskPlace{}, roleRowOf(t, pool, engine, root.Key, claim.RoleReviewer))
 	if held := issueOf(t, pool, engine, root.Key); !record.HeldForChildren(held) {
 		t.Fatalf("%s after the approval stands in %s with hold %+v, want held from retro for its children", root.Key, held.Phase, held.Hold)
 	}
@@ -499,7 +499,7 @@ func TestAHeldRetroNamesTheReportOfADeploymentRolesLastStep(t *testing.T) {
 	parent := func(t *testing.T, child bool) (*pgxpool.Pool, *Engine) {
 		t.Helper()
 		pool := migratedPool(t)
-		engine := returnEngine()
+		engine := deploymentEngine()
 		root := stepRoot(t, pool, phase.Admitted)
 		seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "checker")
 		if _, err := pool.Exec(t.Context(), "update plan_steps set type = 'testing' where issue = $1 and task = 'a' and position = 2", root.Key); err != nil {
@@ -508,7 +508,7 @@ func TestAHeldRetroNamesTheReportOfADeploymentRolesLastStep(t *testing.T) {
 		if child {
 			stepChild(t, pool, heldParentChild, phase.Implementing, nil)
 		}
-		move(t, pool, engine, root.Key, TriggerGateOpened, "", record.PhaseRow{})
+		move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
 		stepReports(t, pool, engine, root.Key, claim.RoleImplementer, "built", "impl-1")
 		assertWalksAt(t, pool, engine, root.Key, phase.Step, stepPlace(2))
 		stepVerdict(t, pool, engine, root.Key, "checker", "pass", "All clear.")

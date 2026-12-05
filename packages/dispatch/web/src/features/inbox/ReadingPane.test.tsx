@@ -835,9 +835,11 @@ test("an approval of two documents answers the ask at the revision shown", async
     // The refresh's reads land inside the row, so none of them reaches the network after it.
     await waitFor(() => expect(getArtifactVersion).toHaveBeenCalled());
   } finally {
+    // The view goes before the stubs: a refresh it starts after its reads landed then has no
+    // observer to run for, where with the stubs gone first it read the version from the network.
+    view.unmount();
     getArtifactVersion.mockRestore();
     answerAsk.mockRestore();
-    view.unmount();
   }
 });
 
@@ -1329,9 +1331,9 @@ test("an approval's floor rises inside its observer's notification and comes dow
     });
     expect(box.style.minHeight).toBe("260px");
   } finally {
+    view.unmount();
     requestFrame.mockRestore();
     cancelFrame.mockRestore();
-    view.unmount();
     resizing.restore();
   }
 });
