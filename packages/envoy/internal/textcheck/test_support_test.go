@@ -91,6 +91,11 @@ var envoySupportList = []supportListEntry{
 	},
 	{
 		kind:   entryTestSupport,
+		entry:  "internal/dispatch/embedharness",
+		reason: "The embedding comparison and floor fit that its own tests, run by scripts/embed-harness.sh, and the API's duplicate-recall test run.",
+	},
+	{
+		kind:   entryTestSupport,
 		entry:  "internal/tests3",
 		reason: "The S3 container rig for tests.",
 	},

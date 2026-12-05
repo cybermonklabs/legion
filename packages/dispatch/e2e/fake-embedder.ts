@@ -15,14 +15,16 @@ import { harnessPorts } from "./harness-ports";
 //
 // What it answers is a unit vector of `dimension` floats drawn from the text's own hash, so two
 // texts that are not the same are near-orthogonal: a cosine of about 0 ± 0.03 at this width,
-// well under the floor search keeps a meaning hit above (searchMeaningFloor, 0.25). A row that
+// well under the floor search keeps a meaning hit above (`vectorsets.DefaultFloor`, 0.25, the
+// floor of the current embedder's vector set with no `DISPATCH_EMBED_FLOOR`). A row that
 // wants a hit by meaning seeds a group of words through `/__fixture/markers`: every text
 // holding one of a group's words is embedded as that group, so a query and the item a row means
 // it to find take one vector - a cosine of exactly 1 - while nothing else comes near either.
 // The words are matched without regard to case, as the dev embedder reads a text's words.
 
-/** Cohere Embed v4's width, which the server asks for and the embeddings column is sized for
- *  (`embed.Dimension`). An answer of any other width is refused by the client. */
+/** Cohere Embed v4's width, which the server asks for with no `DISPATCH_EMBED_SIZE` and the
+ *  embeddings column is sized for (`embed.DefaultDimension`). An answer of any other width is
+ *  refused by the client. */
 const dimension = 1536;
 
 /** What the server sends: Cohere Embed v4's own body (`bedrockEmbedRequest`). */

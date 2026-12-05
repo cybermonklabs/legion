@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/vectorsets"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
@@ -46,6 +47,14 @@ const issueKind = "issue"
 // issue_embedding_spec(new.key)).
 const issueText = `issue_embedding_text(i.title, issue_embedding_spec(i.key))`
 
+// issueTextAt is an issue's text over issues i at the text version of set, a set of the new
+// store: the expression the issue's write-time triggers send to every live set of the new store
+// (embedding_set_enqueue_issue, migration 20261130135509), byte for byte. At text version 1 it is
+// issueText's text, since embedding_issue_text's version 1 is issue_embedding_text exactly.
+func issueTextAt(set vectorsets.Set) string {
+	return `embedding_issue_text(` + strconv.Itoa(set.TextVersion.Number()) + `::smallint, i.key, i.title, issue_embedding_spec(i.key))`
+}
+
 // contentHash renders embeddings_enqueue's own content_hash expression (0072, 0118) over the text
 // expression expr, so a hash computed here equals the content_hash a trigger would store for that
 // text.
@@ -70,15 +79,33 @@ func contentHash(expr string) string {
 // Issues whose text has nothing to embed are kept in: repairStaleIssues needs them, so a row
 // whose issue's text became empty with the trigger off takes that text and the queue settles it,
 // dropping the vector of the text the item no longer holds.
-var issueRows = `select s.id, s.text, ` + contentHash("s.text") + ` as hash, s.written_at
-	from (select i.key as id, ` + issueText + ` as text, i.created_at as written_at from issues i) s`
+var issueRows = issueRowsOf(issueText)
+
+// issueRowsOf is issueRows with each issue's text the expression text over issues i: issueText
+// for the embeddings store's set, issueTextAt for a set of the new store.
+func issueRowsOf(text string) string {
+	return issueRowsFrom("issues i", text)
+}
+
+// issueRowsFrom is issueRowsOf over relation, which it names i: `issues i`, or a common table
+// expression holding the issues a statement builds rows for, which it reads the key, the title
+// and the time of (insertMissingIssuesStatement).
+func issueRowsFrom(relation, text string) string {
+	return `select s.id, s.text, ` + contentHash("s.text") + ` as hash, s.written_at
+	from (select i.key as id, ` + text + ` as text, i.created_at as written_at from ` + relation + `) s`
+}
 
 // issueItems is the issues worth a vector: those whose text has something to embed (not
 // nothingToEmbed, which is the empty string or white space alone). An item with nothing to embed
 // is not covered, since it matches nothing by meaning, so insertMissingIssues gives it no row
 // and the queue settles the row it already holds with no vector. The coverage counts apply the
 // same test their own way (search_coverage_issue_refresh's has_text).
-var issueItems = issueRows + " where not " + nothingToEmbed("s.text")
+var issueItems = issueItemsOf(issueRows)
+
+// issueItemsOf is issueItems over rows, an issueRowsOf.
+func issueItemsOf(rows string) string {
+	return rows + " where not " + nothingToEmbed("s.text")
+}
 
 // windowCoverageKinds is every kind whose rows the writers of windows own: one row per window
 // of a document's, a comment's, a message's blocks or of an ask's parts (INFRA-370). Migration
@@ -209,6 +236,38 @@ var insertMissingIssues = `
 	limit $2
 	on conflict (kind, id) do nothing`
 
+// insertMissingIssuesStatement is insertMissingIssues over set's rows, which takes the kind as $1
+// and the bound as $2: main's for the embeddings store's set, and for a set of the new store the
+// same insert into its rows of embedding_set_rows, each issue at the set's text version
+// (issueTextAt), exactly as the issue triggers' embedding_set_enqueue_issue would insert it.
+//
+// The set's own form finds the issues it has no row of first, in a materialized common table
+// expression, and builds the text of those alone: the test that the text has something to embed
+// stands on the issue scan, so a statement that built the text first would read and detoast every
+// issue's spec markdown, at the boot pass and at each recheck of the set's queue
+// (recheckSetCoverage, every identityRecheckInterval). The fence is what orders the two: the
+// anti-join reads the set's rows through their key alone, so a recheck with nothing missing reads
+// no spec at all, and a pass that inserts page after page reads each page's specs rather than
+// every issue's each time. It inserts the same rows as the one statement would: the bound is
+// still taken after the text test, and a row a trigger wrote between the read and the insert is
+// left as it stands (on conflict do nothing).
+func insertMissingIssuesStatement(set vectorsets.Set) string {
+	if set.Store == vectorsets.EmbeddingsStore {
+		return insertMissingIssues
+	}
+	id := setID(set)
+	return `
+	with missing as materialized (
+		select i.key, i.title, i.created_at from issues i
+		where not exists (select 1 from embedding_set_rows e where e.set_id = ` + id + ` and e.kind = $1::text and e.id = i.key)
+	)
+	insert into embedding_set_rows (set_id, kind, id, text_snapshot, content_hash, project_key)
+	select ` + id + `, $1::text, item.id, item.text, item.hash, embeddings_owner_project_key($1::text, item.id)
+	from (` + issueItemsOf(issueRowsFrom("missing i", issueTextAt(set))) + `) item
+	limit $2
+	on conflict (set_id, kind, id) do nothing`
+}
+
 // repairStaleIssues points up to $2 issue rows whose content_hash is not the hash of the issue's
 // current text (text changed with the trigger off, as a restore or replication does) at that
 // text, starting the row's wait and attempts again as embeddings_enqueue does on a text change;
@@ -233,6 +292,31 @@ var repairStaleIssues = `
 	    pending_since = now()
 	from stale
 	where e.kind = stale.kind and e.id = stale.id and e.content_hash = stale.seen`
+
+// repairStaleIssuesStatement is repairStaleIssues over set's rows, which takes the kind as $1 and
+// the bound as $2: main's for the embeddings store's set, and for a set of the new store the same
+// compare-and-swap over its rows of embedding_set_rows, each issue at the set's text version
+// (issueTextAt), whose rows record no identity.
+func repairStaleIssuesStatement(set vectorsets.Set) string {
+	if set.Store == vectorsets.EmbeddingsStore {
+		return repairStaleIssues
+	}
+	id := setID(set)
+	return `
+	with stale as (
+		select e.kind, e.id, e.content_hash as seen, item.text, item.hash
+		from (` + issueRowsOf(issueTextAt(set)) + `) item
+		join embedding_set_rows e on e.set_id = ` + id + ` and e.kind = $1::text and e.id = item.id
+		where e.content_hash <> item.hash
+		limit $2
+	)
+	update embedding_set_rows e
+	set text_snapshot = stale.text, content_hash = stale.hash, attempt_count = 0,
+	    confirmed_failures = 0, dead = false, next_attempt_at = now(),
+	    pending_since = now()
+	from stale
+	where e.set_id = ` + id + ` and e.kind = stale.kind and e.id = stale.id and e.content_hash = stale.seen`
+}
 
 // recordIssueSources records the source (issueSource) of up to $1 issues whose current source is
 // not the one recorded, or that have none recorded, and whose embeddings row holds the issue's
@@ -339,6 +423,29 @@ var settleDeadNothingToEmbed = `
 	set ` + settledNothingToEmbed("$2") + `
 	from picked
 	where e.kind = picked.kind and e.id = picked.id`
+
+// settleDeadStatement is settleDeadNothingToEmbed over set's rows, which takes the kind as $1, the
+// embedder's identity as $2 and the bound as $3: main's for the embeddings store's set, whose
+// settled row records the identity, and for a set of the new store the same settle of its rows of
+// embedding_set_rows, whose settled row records none, and none settled for an embedder of another
+// identity (setIdentityIs).
+func settleDeadStatement(set vectorsets.Set) string {
+	if set.Store == vectorsets.EmbeddingsStore {
+		return settleDeadNothingToEmbed
+	}
+	id := setID(set)
+	return `
+	with picked as (
+		select kind, id from embedding_set_rows
+		where set_id = ` + id + ` and kind = $1 and dead and ` + nothingToEmbed("text_snapshot") + ` and ` + setIdentityIs(set, "$2") + `
+		limit $3
+		for update skip locked
+	)
+	update embedding_set_rows e
+	set ` + settledSetRowNothingToEmbed + `
+	from picked
+	where e.set_id = ` + id + ` and e.kind = picked.kind and e.id = picked.id`
+}
 
 // foreignRows tells whether any row of the covered kinds ($1) holds what dropForeignVectors
 // or readmitForeignDead would change for the configured identity ($2): a vector another identity
@@ -466,7 +573,14 @@ type identityRun struct {
 // whether it left any in place and its loop keeps looking (runCoverage): the identity it is
 // configured with becomes the active one once no live process carries the one before it, and
 // from then on its runs do the dropping.
+//
+// A queue of a set of the new store (Deps.Set) runs neither step and reads nothing for them: the
+// steps act on the embeddings store's rows, whose identities embedder_active decides, and the set
+// fixes its own identity, so nothing of another identity is in it to drop or admit again.
 func runIdentitySteps(ctx context.Context, deps Deps, identity string) (identityRun, error) {
+	if deps.Set.Store != vectorsets.EmbeddingsStore {
+		return identityRun{active: identity, mine: true}, nil
+	}
 	mine, active, err := deps.embedderActive(ctx)
 	if err != nil {
 		return identityRun{}, fmt.Errorf("coverage pass: %w", err)
@@ -528,6 +642,18 @@ func runIdentitySteps(ctx context.Context, deps Deps, identity string) (identity
 // alone. The pass has no way to window an owner, so a row it added would name a window nothing
 // wrote, and every whole-text row the block-index tick retires would come back at the next
 // boot, be embedded again, and be retired again, for ever.
+//
+// It covers deps.Set. For a set of the new store it settles, adds and repairs the set's rows, each
+// issue at the set's text version (buildRows), and the coverage loop runs those steps again at
+// every recheck (recheckCoverage, coverSetRows), since the issue triggers reach the set only from
+// the moment its catalog row is visible: an issue written before that and committed after a run's
+// insert has no row until a later run adds it. A run of the steps that changes no issue row
+// records that the set holds a row of every issue (vectorsets.RecordIssuesFilled), so the set's
+// own counts count every issue; a pass whose first run changed an issue row runs the steps once
+// more at once (coverSetRows), so a new set's boot pass, which adds every issue's row, records it
+// when it ends rather than at the recheck identityRecheckInterval later. It records no issue
+// source, runs no identity step and reads no report: the sources and the coverage counts are the
+// embeddings store's, and the set fixes its identity.
 func Cover(ctx context.Context, deps Deps) error {
 	_, err := coverPass(ctx, deps)
 	return err
@@ -536,24 +662,14 @@ func Cover(ctx context.Context, deps Deps) error {
 // coverPass is Cover, returning what its identity steps found for runCoverage.
 func coverPass(ctx context.Context, deps Deps) (identityRun, error) {
 	identity := deps.Embedder.Identity()
-	var added, repaired, recorded, settled int64
-	// Every covered kind settles its dead rows with nothing to embed; only the kind this pass
-	// builds (issueKind) takes the other three steps, since no statement here may invent a
-	// window.
-	for _, kind := range coverageKinds {
-		step := coverStep{&settled, settleDeadNothingToEmbed, []any{kind, identity, coverageStatementRows}}
-		if err := step.run(ctx, deps, kind); err != nil {
-			return identityRun{}, err
-		}
+	added, repaired, settled, err := buildRows(ctx, deps, identity, true)
+	if err != nil {
+		return identityRun{}, err
 	}
-	for _, step := range []coverStep{
-		{&added, insertMissingIssues, []any{issueKind, coverageStatementRows}},
-		{&repaired, repairStaleIssues, []any{issueKind, coverageStatementRows}},
-	} {
-		if err := step.run(ctx, deps, issueKind); err != nil {
-			return identityRun{}, err
-		}
+	if deps.Set.Store != vectorsets.EmbeddingsStore {
+		return coverSetRows(ctx, deps, identity, added, repaired, settled, true)
 	}
+	var recorded int64
 	// After the repair, so a row it pointed at its issue's current text is recorded now.
 	if err := recordSources(ctx, deps.Store, &recorded); err != nil {
 		return identityRun{}, err
@@ -593,11 +709,119 @@ func coverPass(ctx context.Context, deps Deps) (identityRun, error) {
 	return steps, nil
 }
 
+// buildRows runs the steps of the coverage pass that build deps.Set's rows, each until a statement
+// changes nothing, and answers what each changed: every covered kind settles its dead rows with
+// nothing to embed, and only the kind this pass builds (issueKind) takes the insert of each issue
+// that has no row and the repair of each issue row whose text is stale, since no statement here
+// may invent a window. pass says the run is the boot pass's, which takes the repair whatever the
+// set holds (repairsStaleIssues).
+func buildRows(ctx context.Context, deps Deps, identity string, pass bool) (added, repaired, settled int64, err error) {
+	settle := settleDeadStatement(deps.Set)
+	for _, kind := range coverageKinds {
+		step := coverStep{&settled, settle, []any{kind, identity, coverageStatementRows}}
+		if err := step.run(ctx, deps, kind); err != nil {
+			return 0, 0, 0, err
+		}
+	}
+	steps := []coverStep{{&added, insertMissingIssuesStatement(deps.Set), []any{issueKind, coverageStatementRows}}}
+	repairs, err := repairsStaleIssues(ctx, deps, pass)
+	if err != nil {
+		return 0, 0, 0, err
+	}
+	if repairs {
+		steps = append(steps, coverStep{&repaired, repairStaleIssuesStatement(deps.Set), []any{issueKind, coverageStatementRows}})
+	}
+	for _, step := range steps {
+		if err := step.run(ctx, deps, issueKind); err != nil {
+			return 0, 0, 0, err
+		}
+	}
+	return added, repaired, settled, nil
+}
+
+// repairsStaleIssues reports whether this run of buildRows takes the repair of the issue rows
+// whose text is stale (repairStaleIssuesStatement). That statement builds and hashes every
+// issue's text, so it reads and detoasts every issue's spec markdown, which is the cost the boot
+// pass pays once, as main's pass does, for the texts a write with the triggers off left stale.
+//
+// A recheck of a set of the new store takes it only while the set is not recorded as holding a
+// row of every issue (embedding_sets.issues_filled_at, vectorsets.IssuesFilled): what the recheck
+// is there to find is the issue of a write that started before the set's catalog row was visible
+// to its trigger, and the record is made by the first run that adds and repairs nothing, which is
+// after that write has committed. Past it a recheck would read every spec every
+// identityRecheckInterval for a row that a live write keeps current.
+func repairsStaleIssues(ctx context.Context, deps Deps, pass bool) (bool, error) {
+	if pass || deps.Set.Store == vectorsets.EmbeddingsStore {
+		return true, nil
+	}
+	filled, err := vectorsets.IssuesFilled(ctx, deps.Store, deps.Set)
+	if err != nil {
+		return false, fmt.Errorf("coverage recheck: %w", err)
+	}
+	return !filled, nil
+}
+
+// coverSetRows ends a run of buildRows over a set of the new store, the boot pass's (pass) or a
+// recheck's, whose counts are added, repaired and settled. A run that added or repaired an issue
+// row is no evidence that the set holds a row of every issue, so the steps run once more at once,
+// and the counts logged are both runs'; the run that adds and repairs no issue row, the first or
+// that second one, records that the set holds a row of every issue
+// (vectorsets.RecordIssuesFilled). A new set's boot pass adds every issue's row, so without the
+// second run the set would be filled only at the recheck identityRecheckInterval after it. The
+// run is logged, a recheck's only when it changed a row. The set fixes its identity, so the run is
+// the active identity's.
+func coverSetRows(ctx context.Context, deps Deps, identity string, added, repaired, settled int64, pass bool) (identityRun, error) {
+	issuesChanged := added > 0 || repaired > 0
+	if issuesChanged {
+		addedAgain, repairedAgain, settledAgain, err := buildRows(ctx, deps, identity, pass)
+		if err != nil {
+			return identityRun{}, err
+		}
+		issuesChanged = addedAgain > 0 || repairedAgain > 0
+		added, repaired, settled = added+addedAgain, repaired+repairedAgain, settled+settledAgain
+	}
+	if !issuesChanged {
+		if err := vectorsets.RecordIssuesFilled(ctx, deps.Store, deps.Set); err != nil {
+			return identityRun{}, fmt.Errorf("coverage pass: %w", err)
+		}
+	}
+	changed := []any{"set", deps.Set.ID, "identity", identity, "textVersion", deps.Set.TextVersion.Number(),
+		"added", added, "repaired", repaired, "deadNothingToEmbedSettled", settled}
+	switch {
+	case pass:
+		slog.Info("dispatch embedqueue: coverage pass", changed...)
+	case added > 0 || repaired > 0 || settled > 0:
+		slog.Info("dispatch embedqueue: coverage recheck", changed...)
+	}
+	return identityRun{active: identity, mine: true}, nil
+}
+
 // recheckCoverage is the coverage loop's later run: the identity steps, then the step that
 // records issue sources (recordIssueSources), logged when either changed anything. A failure of
-// either is the run's failure, which runCoverage tries again after identityRecheckInterval.
+// either is the run's failure, which runCoverage tries again after identityRecheckInterval. A set
+// of the new store has neither, as the identity steps and the issue sources are the embeddings
+// store's: its recheck runs the steps that build its rows again (buildRows, coverSetRows), which
+// add the row of an issue written before the set's catalog row was visible to its trigger. The
+// recheck of the queue of the process's current set then keeps every set (maintainSets).
 func recheckCoverage(ctx context.Context, deps Deps) (identityRun, error) {
+	steps, err := recheckSetCoverage(ctx, deps)
+	if err != nil {
+		return steps, err
+	}
+	maintainSets(ctx, deps)
+	return steps, nil
+}
+
+// recheckSetCoverage is recheckCoverage's steps over deps.Set's own rows.
+func recheckSetCoverage(ctx context.Context, deps Deps) (identityRun, error) {
 	identity := deps.Embedder.Identity()
+	if deps.Set.Store != vectorsets.EmbeddingsStore {
+		added, repaired, settled, err := buildRows(ctx, deps, identity, false)
+		if err != nil {
+			return identityRun{}, err
+		}
+		return coverSetRows(ctx, deps, identity, added, repaired, settled, false)
+	}
 	steps, err := runIdentitySteps(ctx, deps, identity)
 	if err != nil {
 		return steps, err
@@ -614,10 +838,37 @@ func recheckCoverage(ctx context.Context, deps Deps) (identityRun, error) {
 	return steps, nil
 }
 
+// maintainSets keeps every vector set, at each recheck of the coverage loop of the queue of this
+// process's current set (deps.Sets), and of no other queue, so a process keeps them once: it builds
+// each index a live set of the new store lacks (vectorsets.BuildIndexes), marks the owners of each
+// live set not yet marked (vectorsets.MarkOwners), both of which the boot runs too, so a build or a
+// backfill page that failed, on a deadlock with a writer for one, runs again here rather than at
+// the next boot; and drops each set no live process names, nor this process (vectorsets.Drop). Each
+// runs whatever the one before answered. What failed is logged at ERROR and runs again at the next
+// recheck; it fails nothing of the recheck, whose steps over the set's own rows are done.
+func maintainSets(ctx context.Context, deps Deps) {
+	if deps.Sets == nil {
+		return
+	}
+	if current := deps.Sets.State().Current; current == nil || current.ID != deps.Set.ID {
+		return
+	}
+	built := vectorsets.BuildIndexes(ctx, deps.Store)
+	marked := vectorsets.MarkOwners(ctx, deps.Store)
+	dropped := vectorsets.Drop(ctx, deps.Store, deps.Sets.IDs())
+	if err := errors.Join(built, marked, dropped); err != nil && ctx.Err() == nil {
+		slog.Error("dispatch embedqueue: coverage recheck could not keep every vector set; it runs again at the next recheck",
+			"error", err, "retryIn", identityRecheckInterval)
+	}
+}
+
 // runCoverage runs Cover once at start, and the identity steps and the step that records issue
 // sources (recordIssueSources) every identityRecheckInterval (jittered) after it, for as long as
 // the process runs. Writes reach the queue through their triggers in their own transactions, so
-// the rest of the pass - what no trigger saw - has nothing new to find until the next boot.
+// the rest of the pass - what no trigger saw - has nothing new to find until the next boot. A set
+// of the new store is the exception: its recheck runs the steps that build its rows instead
+// (recheckCoverage), since an issue written before the set's catalog row was visible to its
+// trigger, and committed after the pass's insert, is one no trigger saw after the boot.
 //
 // The identity steps do have something new to find at any moment: a process of the configuration
 // before a rolling deploy keeps embedding until it stops, and every vector it commits is one
@@ -1011,9 +1262,22 @@ func planCoverage(ctx context.Context, tx pgx.Tx) error {
 // caller that leaves once the rows are read still hands its connection back to the pool rather
 // than pgx destroying it over a rollback it refused to send.
 func Coverage(ctx context.Context, database *store.Store, identity string) (model.SearchCoverage, error) {
-	tx, err := database.Pool.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
+	var report model.SearchCoverage
+	err := inCoverageTransaction(ctx, database, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
+		var err error
+		report, err = coverageRead(ctx, tx, identity)
+		return err
+	})
+	return report, err
+}
+
+// inCoverageTransaction runs fn in a transaction of options that Coverage's bound and settings
+// hold: its statements each run under coverageStatementTimeout, and under planCoverage's settings.
+// The rollback runs on a context the caller's cancellation does not end (Coverage says why).
+func inCoverageTransaction(ctx context.Context, database *store.Store, options pgx.TxOptions, fn func(pgx.Tx) error) error {
+	tx, err := database.Pool.BeginTx(ctx, options)
 	if err != nil {
-		return model.SearchCoverage{}, fmt.Errorf("search coverage: %w", err)
+		return fmt.Errorf("search coverage: %w", err)
 	}
 	defer func() {
 		rollback, cancel := context.WithTimeout(context.WithoutCancel(ctx), coverageRollbackTimeout)
@@ -1021,12 +1285,12 @@ func Coverage(ctx context.Context, database *store.Store, identity string) (mode
 		_ = tx.Rollback(rollback)
 	}()
 	if _, err := tx.Exec(ctx, store.StatementTimeoutSetting(coverageStatementTimeout)); err != nil {
-		return model.SearchCoverage{}, fmt.Errorf("search coverage: bound the statement: %w", err)
+		return fmt.Errorf("search coverage: bound the statement: %w", err)
 	}
 	if err := planCoverage(ctx, tx); err != nil {
-		return model.SearchCoverage{}, err
+		return err
 	}
-	return coverageRead(ctx, tx, identity)
+	return fn(tx)
 }
 
 // coverageRead runs the report's one statement (coverageReadStatement) for identity in tx, a
@@ -1038,7 +1302,31 @@ func Coverage(ctx context.Context, database *store.Store, identity string) (mode
 // covered kind's counts with lacking computed here, an oldest lacking age past the statement's
 // now() read as 0, each not-indexed kind's items, and the totals.
 func coverageRead(ctx context.Context, tx pgx.Tx, identity string) (model.SearchCoverage, error) {
-	var report model.SearchCoverage
+	return refusingUnread(readCoverageRows(ctx, tx, identity, coverageReadStatement, identity))
+}
+
+// refusingUnread answers a report readCoverageRows read, or the refusal its counts call for:
+// ErrCoverageNotFilled where they are not filled, ErrCoverageFoldBehind where the statement read
+// more than coverageDeltaBound delta rows.
+func refusingUnread(report model.SearchCoverage, deltaRows int64, filled bool, err error) (model.SearchCoverage, error) {
+	switch {
+	case err != nil:
+		return model.SearchCoverage{}, err
+	case !filled:
+		return model.SearchCoverage{}, ErrCoverageNotFilled
+	case deltaRows > coverageDeltaBound:
+		return model.SearchCoverage{}, ErrCoverageFoldBehind
+	}
+	return report, nil
+}
+
+// readCoverageRows runs statement with args in tx, a statement whose rows are
+// coverageReadStatement's (each kind's delta rows read, whether the counts are filled, and the
+// kind's six columns), and answers the report it reads under identity, with how many delta rows it
+// read and whether its counts are filled: each covered kind's counts with lacking computed here, an
+// oldest lacking age past the statement's now() read as 0, each not-indexed kind's items, and the
+// totals.
+func readCoverageRows(ctx context.Context, tx pgx.Tx, identity, statement string, args ...any) (report model.SearchCoverage, deltaRows int64, filled bool, err error) {
 	if identity != "" {
 		place, name := embed.IdentityPlace(identity)
 		report.Identity, report.Place, report.Model = &identity, &place, &name
@@ -1054,24 +1342,22 @@ func coverageRead(ctx context.Context, tx pgx.Tx, identity string) (model.Search
 	for position, kind := range notIndexedKinds {
 		report.NotIndexed[position].Kind = kind.kind
 	}
-	rows, err := tx.Query(ctx, coverageReadStatement, identity)
+	rows, err := tx.Query(ctx, statement, args...)
 	if err != nil {
-		return model.SearchCoverage{}, coverageFailed(ctx, err)
+		return model.SearchCoverage{}, 0, false, coverageFailed(ctx, err)
 	}
 	defer rows.Close()
-	var deltaRows int64
-	var filled bool
 	for rows.Next() {
 		var kind string
 		var indexed bool
 		var counts model.SearchCoverageCounts
 		if err := rows.Scan(&deltaRows, &filled, &kind, &indexed, &counts.Items, &counts.Current, &counts.Failed, &counts.OldestLackingSeconds); err != nil {
-			return model.SearchCoverage{}, coverageFailed(ctx, err)
+			return model.SearchCoverage{}, 0, false, coverageFailed(ctx, err)
 		}
 		if !indexed {
 			position, ok := notIndexedPositions[kind]
 			if !ok {
-				return model.SearchCoverage{}, fmt.Errorf("search coverage: unknown kind %q", kind)
+				return model.SearchCoverage{}, 0, false, fmt.Errorf("search coverage: unknown kind %q", kind)
 			}
 			report.NotIndexed[position].Items = counts.Items
 			continue
@@ -1084,18 +1370,12 @@ func coverageRead(ctx context.Context, tx pgx.Tx, identity string) (model.Search
 		}
 		into, ok := kinds[kind]
 		if !ok {
-			return model.SearchCoverage{}, fmt.Errorf("search coverage: unknown kind %q", kind)
+			return model.SearchCoverage{}, 0, false, fmt.Errorf("search coverage: unknown kind %q", kind)
 		}
 		*into = counts
 	}
 	if err := rows.Err(); err != nil {
-		return model.SearchCoverage{}, coverageFailed(ctx, err)
-	}
-	switch {
-	case !filled:
-		return model.SearchCoverage{}, ErrCoverageNotFilled
-	case deltaRows > coverageDeltaBound:
-		return model.SearchCoverage{}, ErrCoverageFoldBehind
+		return model.SearchCoverage{}, 0, false, coverageFailed(ctx, err)
 	}
 	for _, counts := range kinds {
 		report.Total.Items += counts.Items
@@ -1106,5 +1386,166 @@ func coverageRead(ctx context.Context, tx pgx.Tx, identity string) (model.Search
 			report.Total.OldestLackingSeconds = counts.OldestLackingSeconds
 		}
 	}
+	return report, deltaRows, filled, nil
+}
+
+// setIssueUnembedded is the test a row of a set of the new store meets to be an issue lacking a
+// vector of its current text, word for word the predicate of embedding_set_rows_issue_unembedded_since
+// (migration 20261130135509), whose entries the report's probe of the issue's oldest wait reads; a
+// window kind's probe reads embedding_set_rows_window_unembedded_since through windowUnembedded,
+// that index's predicate, as the embeddings store's probe reads its counterpart.
+var setIssueUnembedded = "kind = '" + issueKind + "' and " + somethingToEmbed("text_snapshot") + " and (embedding is null or embedded_hash is distinct from content_hash)"
+
+// setCoverageStatement is the report's one statement over set, a set of the new store, in the
+// shape of coverageReadStatement's rows: it reads the set's counts (embedding_set_counts and at
+// most coverageDeltaBound + 1 of its delta rows), and for each covered kind the oldest lacking item
+// through the first entry of an index, the issue's (setIssueUnembedded) or the window kinds'
+// (windowUnembedded), by the set, the kind where the index holds several and not dead. A set fixes
+// its identity, so each of its rows that holds a vector of its current text is current, and none is
+// of another model. Its filled column holds while the set is filled (embedding_sets.filled_at) and
+// every index of it stands valid in pg_index ($1, vectorsets.IndexNames, read as
+// vectorsets.IndexesStand reads it), so a set restored with its fill recorded is not answered
+// before its indexes are built.
+//
+// With notIndexed, the set is the current set, and the statement reads the not-indexed kinds as
+// coverageReadStatement does, from the embeddings store's counts and route_roster, whose fill its
+// filled column holds to as well, and counts their delta rows with the set's; without it, the set
+// is the next set, and the statement reads nothing but the set's.
+func setCoverageStatement(set vectorsets.Set, notIndexed bool) string {
+	id := setID(set)
+	arms := make([]string, 0, len(coverageKinds)+len(notIndexedKinds))
+	for _, kind := range coverageKinds {
+		probe := "select pending_since from embedding_set_rows where set_id = " + id + " and not dead and " + setIssueUnembedded
+		if kind != issueKind {
+			probe = "select pending_since from embedding_set_rows where set_id = " + id + " and kind = '" + kind + "' and not dead and (" + windowUnembedded + ")"
+		}
+		arms = append(arms, `select '`+kind+`'::text as kind, true as indexed, coalesce(sum(items), 0)::bigint as items,
+			       coalesce(sum(items) filter (where matched), 0)::bigint as current,
+			       coalesce(sum(items) filter (where dead and not matched), 0)::bigint as failed,
+			       floor(extract(epoch from now() - (`+probe+` order by pending_since limit 1)))::bigint as oldest
+			from set_classes where kind = '`+kind+`'`)
+	}
+	ctes := `set_deltas as (
+			select kind, matched, dead, items from embedding_set_count_deltas where set_id = ` + id + ` limit ` + strconv.Itoa(coverageDeltaBound+1) + `
+		),
+		set_classes as (
+			select kind, matched, dead, sum(items)::bigint as items
+			from (select kind, matched, dead, items from embedding_set_counts where set_id = ` + id + `
+			      union all
+			      select kind, matched, dead, items from set_deltas) kept
+			group by kind, matched, dead
+		)`
+	deltaRows := `(select count(*) from set_deltas)`
+	filled := `exists (select 1 from embedding_sets s where s.id = ` + id + ` and s.filled_at is not null) and ` + vectorsets.IndexesStand("$1::text[]")
+	if notIndexed {
+		for _, kind := range notIndexedKinds {
+			items, from := "coalesce(sum(items), 0)", " from classes where kind = '"+kind.kind+"'"
+			if !kind.kept {
+				items, from = kind.items, ""
+			}
+			arms = append(arms, "select '"+kind.kind+"'::text, false, ("+items+")::bigint, 0::bigint, 0::bigint, null::bigint"+from)
+		}
+		ctes = `deltas as (
+			select kind, model, matched, dead, items from search_coverage_deltas limit ` + strconv.Itoa(coverageDeltaBound+1) + `
+		),
+		classes as (
+			select kind, model, matched, dead, sum(items)::bigint as items
+			from (select kind, model, matched, dead, items from search_coverage_counts
+			      union all
+			      select kind, model, matched, dead, items from deltas) kept
+			group by kind, model, matched, dead
+		),
+		` + ctes
+		deltaRows = `(select count(*) from deltas) + ` + deltaRows
+		filled = `exists (select 1 from search_coverage_filled where id) and ` + filled
+	}
+	return `
+		with ` + ctes + `
+		select ` + deltaRows + `, ` + filled + `, counted.*
+		from (` + strings.Join(arms, "\n\t\tunion all ") + `) counted`
+}
+
+// lastMoveStatement reads the newest move of search from one set to the next
+// (embedding_set_moves), with the identity and the text version of both sets: the embeddings
+// store's set, whose catalog row names no identity, by embedder_active's, the identity of its
+// vectors.
+const lastMoveStatement = `
+	select m.moved_at,
+	       coalesce(f.identity, (select identity from embedder_active)), f.text_version,
+	       coalesce(t.identity, (select identity from embedder_active)), t.text_version,
+	       m.to_lacking, m.to_failed, m.from_failed
+	from embedding_set_moves m
+	join embedding_sets f on f.id = m.from_set_id
+	join embedding_sets t on t.id = m.to_set_id
+	order by m.moved_at desc, m.to_set_id desc
+	limit 1`
+
+// SetsCoverage is the coverage route's report (GET /api/v1/search/coverage) of state, a process's
+// vector sets (vectorsets.Sets.State), nil for a process that registered none. Its fields count the
+// current set alone: the embeddings store's set as Coverage counts it, under identity, the
+// configured current embedder's (empty with none), and a set of the new store from its own counts
+// (setCoverageStatement), which answers ErrCoverageNotFilled until the set is filled. Next counts
+// the next set alone, with whether it is filled, and LastMove is the newest move's record
+// (lastMoveStatement). Every statement reads one snapshot: the transaction is repeatable-read and
+// read-only, under Coverage's bound and settings (inCoverageTransaction).
+func SetsCoverage(ctx context.Context, database *store.Store, identity string, state *vectorsets.State) (model.SearchCoverage, error) {
+	var report model.SearchCoverage
+	err := inCoverageTransaction(ctx, database, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
+		var err error
+		if state == nil || state.Current == nil || state.Current.Store == vectorsets.EmbeddingsStore {
+			report, err = coverageRead(ctx, tx, identity)
+		} else {
+			current := *state.Current
+			report, err = refusingUnread(readCoverageRows(ctx, tx, current.Identity, setCoverageStatement(current, true), vectorsets.IndexNames(current)))
+		}
+		if err != nil {
+			return err
+		}
+		if state != nil && state.Next != nil {
+			if report.Next, err = nextCoverageRead(ctx, tx, *state.Next); err != nil {
+				return err
+			}
+		}
+		report.LastMove, err = lastMoveRead(ctx, tx)
+		return err
+	})
+	if err != nil {
+		return model.SearchCoverage{}, err
+	}
 	return report, nil
+}
+
+// nextCoverageRead reads the next set's counts (setCoverageStatement, with no not-indexed kind) in
+// tx, and answers them with the set's identity, place, model, text version and size, and whether it
+// is filled. It answers ErrCoverageFoldBehind where it read more than coverageDeltaBound delta
+// rows; a next set not filled is no refusal, since the report says so.
+func nextCoverageRead(ctx context.Context, tx pgx.Tx, set vectorsets.Set) (*model.SearchCoverageNext, error) {
+	report, deltaRows, filled, err := readCoverageRows(ctx, tx, set.Identity, setCoverageStatement(set, false), vectorsets.IndexNames(set))
+	if err != nil {
+		return nil, err
+	}
+	if deltaRows > coverageDeltaBound {
+		return nil, ErrCoverageFoldBehind
+	}
+	place, name := embed.IdentityPlace(set.Identity)
+	return &model.SearchCoverageNext{
+		Identity: set.Identity, Place: place, Model: name, TextVersion: set.TextVersion.Number(), Size: set.Dimension,
+		Filled: filled, Total: report.Total, Kinds: report.Kinds,
+	}, nil
+}
+
+// lastMoveRead reads the newest move's record (lastMoveStatement) in tx, nil before any move.
+func lastMoveRead(ctx context.Context, tx pgx.Tx) (*model.SearchCoverageMove, error) {
+	var move model.SearchCoverageMove
+	var fromVersion, toVersion int16
+	err := tx.QueryRow(ctx, lastMoveStatement).Scan(&move.MovedAt, &move.From.Identity, &fromVersion, &move.To.Identity, &toVersion,
+		&move.ToLacking, &move.ToFailed, &move.FromFailed)
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+		return nil, nil
+	case err != nil:
+		return nil, coverageFailed(ctx, fmt.Errorf("read the last move of search: %w", err))
+	}
+	move.From.TextVersion, move.To.TextVersion = int(fromVersion), int(toVersion)
+	return &move, nil
 }

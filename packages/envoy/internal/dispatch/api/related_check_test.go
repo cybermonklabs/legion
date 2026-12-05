@@ -205,7 +205,9 @@ func TestRelatedCheckRanksMoreChosenWordsAboveOneRepeated(t *testing.T) {
 		t.Run(stage.name, func(t *testing.T) {
 			t.Parallel()
 			deps := deps
-			deps.Embedder = stage.embedder
+			if stage.embedder != nil {
+				deps.VectorSets = mainVectorSets(t, database, stage.embedder)
+			}
 			suggestions := awaitRelatedCheck(t, directServer(deps),
 				relatedInput{project: "COORD", text: "Zymurgy ledger quokka marmot"})
 			if suggestions.Search != stage.search {
@@ -421,7 +423,7 @@ func TestRelatedCheckMeaningLeavesExcludedIssuesOutOfItsWindow(t *testing.T) {
 	const keeperTitle = "Our own nightly backup cousin"
 	embedder := &fakeEmbedder{vectors: map[string][]float32{text: queryVector()}}
 	handler, database, deps := newTestServer(t, testServerOptions{clock: clocktest.Held()})
-	deps.Embedder = embedder
+	deps.VectorSets = mainVectorSets(t, database, embedder)
 	srv := directServer(deps)
 	createSuggestionProject(t, handler, "MWIN")
 	titles, vectors := relatedVectorCrowd(suggestionSearchDepth)
@@ -467,12 +469,12 @@ func TestRelatedCheckMeaningEmbedderFailingSearchesByKeywordsOnly(t *testing.T) 
 // The fake clock exposes all three timers and the embedder exposes its context.
 func TestRelatedCheckMeaningEmbedderPastThreeSecondsSearchesByKeywordsOnly(t *testing.T) {
 	t.Parallel()
-	handler, _, deps := newTestServer(t, testServerOptions{clock: clocktest.Held()})
+	handler, database, deps := newTestServer(t, testServerOptions{clock: clocktest.Held()})
 	createSuggestionProject(t, handler, "MSLOW")
 	key := createSearchIssue(t, handler, "MSLOW", "Nightly backups overrun their window", "")
 	srv := directServer(deps)
 	embedder := &heldQueryEmbedder{fakeEmbedder: &fakeEmbedder{}, called: make(chan context.Context, 1)}
-	srv.deps.Embedder = embedder
+	srv.deps.VectorSets = mainVectorSets(t, database, embedder)
 	clk := clocktest.New(fakeClockEpoch)
 	srv.deps.Clock = clk
 	request, cancel := context.WithCancel(t.Context())
@@ -588,7 +590,7 @@ func TestRelatedCheckMeaningFindsAProjectsItemBeyondOtherProjectsNearerVectors(t
 	})
 	indexDeps := deps
 	indexDeps.Store = indexStore
-	indexDeps.Embedder = embedder
+	indexDeps.VectorSets = mainVectorSets(t, database, embedder)
 
 	suggestions := awaitRelatedCheck(t, directServer(indexDeps), relatedInput{project: "MINE", text: text})
 	if suggestions.Search != "meaning_and_keywords" {

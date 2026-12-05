@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/vectorsets"
 )
 
 const (
@@ -452,16 +453,19 @@ func (s *server) runRelatedCheck(
 	// Stage 2 runs on a context of its own ending at relatedMeaningAllowance from the check's
 	// start (server.meaningBound in a test), so the embedding and the meaning query both stop
 	// there and leave the rest of the allowance to stage 1. A question's cross-project leg runs
-	// on that context too, so the wait for it below never outlives it either.
+	// on that context too, so the wait for it below never outlives it either. The stage reads one
+	// snapshot of the vector sets, taken here before it embeds the text, so its embedding, its
+	// statements, their floor and the cross-project leg read one set (searchSnapshot).
 	meaningAllowance := min(cmp.Or(s.meaningBound, relatedMeaningAllowance), allowance)
 	var meaning chan relatedStage
 	var meaningCtx context.Context
 	endMeaning := context.CancelFunc(func() {})
 	reason := ""
+	read, embeds := s.searchSnapshot()
 	switch {
 	case input.keywordsOnly:
 		reason = relatedReasonKeywordsRequested
-	case s.deps.Embedder == nil:
+	case !embeds:
 		reason = relatedReasonNoEmbedder
 	default:
 		meaningCtx, endMeaning = clk.WithDeadline(bounded, started.Add(meaningAllowance))
@@ -503,7 +507,7 @@ func (s *server) runRelatedCheck(
 		// (relatedStage.cross), and the leg runs on until the check's wait for it is over.
 		meaning = make(chan relatedStage, 1)
 		s.goReadWorker(func() {
-			stage := s.relatedMeaningStage(meaningRead, crossRead, project, input.text, pick, excluded)
+			stage := s.relatedMeaningStage(meaningRead, crossRead, read, project, input.text, pick, excluded)
 			stage.took = clk.Now().Sub(stagesStarted)
 			meaning <- stage
 		})
@@ -611,7 +615,8 @@ func (s *server) runRelatedCheck(
 // relatedMeaningStage is stage 2: the text's embedding, started at once, then, once stage 1 has
 // picked the terms, the meaning query over them, which leaves out the owners excluded names. Its
 // reason is empty when it answered and names why it did not otherwise; ctx ends at the meaning
-// allowance.
+// allowance. read is the check's one snapshot of the vector sets (searchSnapshot): its embedder
+// embeds the text, and the meaning query and the cross-project leg read its set at its floor.
 //
 // crossRead is the second connection mark runRelatedCheck took for the cross-project leg, which
 // it takes only where the check's own write is a question (relatedInput.question), and nil
@@ -639,7 +644,7 @@ func (s *server) runRelatedCheck(
 // allowance, the check returns keyword results. decisionBlockChecks describes the
 // queue when one edit contains several questions.
 func (s *server) relatedMeaningStage(
-	ctx, crossRead context.Context, project, text string, pick *relatedPick, excluded []string,
+	ctx, crossRead context.Context, read vectorsets.Snapshot, project, text string, pick *relatedPick, excluded []string,
 ) relatedStage {
 	failed := func(reason string, err error) relatedStage {
 		if ctx.Err() != nil || searchStatementEnded(err) {
@@ -655,7 +660,7 @@ func (s *server) relatedMeaningStage(
 	if err := slot.take(ctx); err != nil {
 		return failed(relatedReasonMeaningTimeout, err)
 	}
-	vector, err := s.embedQuery(ctx, text)
+	vector, err := s.embedQuery(ctx, read.Embedder, text)
 	if err != nil {
 		return failed(relatedReasonEmbedFailed, err)
 	}
@@ -666,7 +671,7 @@ func (s *server) relatedMeaningStage(
 		// back at the grace rather than at the meaning deadline.
 		cross = make(chan []model.SearchResult, 1)
 		s.goReadWorker(func() {
-			results, err := s.relatedOtherProjects(crossRead, vector, project, s.deps.Embedder.Identity())
+			results, err := s.relatedOtherProjects(crossRead, read, vector, project)
 			if err != nil {
 				slog.Warn("dispatch: the related-item check offers no answered question of another project",
 					"reason", crossProjectDropReason(crossRead, err), "error", err)
@@ -691,7 +696,7 @@ func (s *server) relatedMeaningStage(
 	if err := slot.take(ctx); err != nil {
 		return failed(relatedReasonMeaningTimeout, err)
 	}
-	response, err := s.relatedMeaningSearch(ctx, project, pick.terms, vector, excluded)
+	response, err := s.relatedMeaningSearch(ctx, read, project, pick.terms, vector, excluded)
 	if err != nil {
 		return failed(relatedReasonMeaningFailed, err)
 	}
@@ -738,7 +743,8 @@ func (s *server) awaitCrossProject(meaningCtx context.Context, cross <-chan []mo
 	}
 }
 
-// relatedMeaningSearch runs the check's meaning statement in a read transaction of its own
+// relatedMeaningSearch runs the check's meaning statement over read's set, at its floor and under
+// its embedder's identity, in a read transaction of its own
 // (beginMeaningScan), so that the check's meaning query reads the index as search's own does: it
 // runs the same arms, and searchMeaningScan, which that transaction sets, is what either of them
 // needs of the index scan (searchMeaningScan says what each setting is for). beginSearchScan
@@ -746,7 +752,7 @@ func (s *server) awaitCrossProject(meaningCtx context.Context, cross <-chan []mo
 // settings, and relatedMeaningStage, the caller, reports a statement that bound ends as the
 // meaning search not answering.
 func (s *server) relatedMeaningSearch(
-	ctx context.Context, project string, picked relatedTerms, vector []float32, excluded []string,
+	ctx context.Context, read vectorsets.Snapshot, project string, picked relatedTerms, vector []float32, excluded []string,
 ) (model.SearchResponse, error) {
 	tx, err := s.beginMeaningScan(ctx)
 	if err != nil {
@@ -754,18 +760,19 @@ func (s *server) relatedMeaningSearch(
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
 	// The flag is read only where it can change the statement, as search reads it
-	// (runMeaningSearch): a check naming no project runs the unscoped one either way.
-	filled := project != "" && embeddingProjectKeysFilled(ctx, tx)
-	return s.relatedSearch(ctx, tx, relatedMeaningStatementFor(project, filled), project, picked, excluded,
-		embed.Literal(vector), searchMeaningFloor, s.deps.Embedder.Identity())
+	// (runMeaningSearch): a check naming no project runs the unscoped one either way, and a set
+	// of the new store needs no read of it (projectKeysFilled).
+	filled := project != "" && projectKeysFilled(ctx, tx, read.Set)
+	return s.relatedSearch(ctx, tx, relatedMeaningStatementFor(read.Set, project, filled), project, picked, excluded,
+		embed.Literal(vector), read.Floor, read.Embedder.Identity())
 }
 
-// relatedMeaningStatementFor is the meaning statement for a check of project, filled being what
-// embeddingProjectKeysFilled answered in the check's own transaction: the unscoped one, whose
-// arms carry no project predicate, where no project is named; the scoped one, whose meaning
-// arms read `e.project_key = $2`, where one is named and the fill has labelled the rows stored
-// before that column; and the joined one, whose arms read the owner each of them joins, until
-// it has - which is the only one of the three a row the fill has not reached can answer.
+// relatedMeaningStatementFor is the meaning statement over set for a check of project, filled
+// being what projectKeysFilled answered for that set in the check's own transaction: the unscoped
+// one, whose arms carry no project predicate, where no project is named; the scoped one, whose
+// meaning arms read `e.project_key = $2`, where one is named and the fill has labelled the rows
+// stored before that column; and the joined one, whose arms read the owner each of them joins,
+// until it has - which is the only one of the three a row the fill has not reached can answer.
 // Search picks among the same three the same way (meaningStatementFor); meaningProjectScope
 // argues why there are three statements rather than one predicate.
 //
@@ -773,20 +780,21 @@ func (s *server) relatedMeaningSearch(
 // or updated_since has to run the joined statement, whose comment arm applies those three
 // inside its candidate limit, and no check can narrow by them at all - the check's own q binds
 // all three empty (relatedQOpener), which is the same q every statement here opens with.
-func relatedMeaningStatementFor(project string, filled bool) relatedStatement {
+func relatedMeaningStatementFor(set vectorsets.Set, project string, filled bool) relatedStatement {
+	statements := relatedMeaningStatementsOf(set)
 	switch {
 	case project == "":
-		return relatedMeaningStatement
+		return statements.every
 	case filled:
-		return relatedMeaningScopedStatement
+		return statements.scoped
 	default:
-		return relatedMeaningJoinedStatement
+		return statements.joined
 	}
 }
 
 // relatedSearch runs one of the check's two statements with the parameters search passes its own
 // ($1 the chosen lexemes as a tsquery, $4 the first term for the snippet window), then meaning,
-// the meaning query's further three ($9 the vector, $10 searchMeaningFloor, $11 the embedder's
+// the meaning query's further three ($9 the vector, $10 the set's floor, $11 the embedder's
 // identity), none for the keyword query, then the chosen lexemes and their idf, the keyword
 // arms' weights. An empty tsquery (no term chosen) matches nothing, so the meaning query then
 // ranks by meaning alone.

@@ -1549,8 +1549,8 @@ func TestAFoldBesideLiveWritesLosesAndDoublesNothing(t *testing.T) {
 }
 
 // countsLockWaits names, by backend, every session of this test's database that waits for the
-// counts lock (countsLock), with the backends that hold it from it (pg_blocking_pids), and how many
-// sessions hold it.
+// counts lock (vectorsets.CountsLock), with the backends that hold it from it (pg_blocking_pids),
+// and how many sessions hold it.
 const countsLockWaits = `
 	select coalesce(array_agg(pid) filter (where not granted), '{}'),
 	       coalesce(array_agg(blocker) filter (where not granted), '{}'),

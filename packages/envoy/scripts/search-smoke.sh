@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# Prints what a searcher sees for each query in a file: Dispatch's own server, started against
-# DATABASE_URL (a corpus copy from corpus-copy.sh), answers GET /api/v1/search, and each answer
-# prints as one line of totals and its rows as `pos kind owner id snippet`, where a deleted
-# comment's or message's row says who deleted it and when in place of the snippet. The output is
-# plain text, so two builds' runs diff; `took_ms` sits on its own line for that reason.
+# Run in the builds Job as the evaluation account, against the copy that corpus-copy.sh
+# restores there. Dispatch answers GET /api/v1/search for each query in the file. The Job
+# passes --no-snippets so its output carries no item text. Each answer prints totals,
+# timing on its own line, and rows of `pos kind owner id`. Without the flag, each row also
+# prints up to 60 characters of the snippet, or who deleted the post and when.
 #
 # The server runs with a throwaway HOME, a made-up agent token and a trusted identity header, so it
 # reads no operator configuration and holds no credential; NATS is off. It migrates the database
@@ -11,7 +11,7 @@
 set -euo pipefail
 
 usage() {
-  printf 'usage: DATABASE_URL=<copy> %s --queries <file> [--binary <envoy-dispatch>] [--limit N] [--offset N]\n' "$0" >&2
+  printf 'usage: DATABASE_URL=<copy> %s --queries <file> [--binary <envoy-dispatch>] [--limit N] [--offset N] [--no-snippets]\n' "$0" >&2
   exit 2
 }
 
@@ -19,12 +19,14 @@ queries=""
 binary=""
 limit=20
 offset=0
+no_snippets=false
 while (($# > 0)); do
   case "$1" in
     --queries) queries="${2:?}"; shift 2 ;;
     --binary) binary="${2:?}"; shift 2 ;;
     --limit) limit="${2:?}"; shift 2 ;;
     --offset) offset="${2:?}"; shift 2 ;;
+    --no-snippets) no_snippets=true; shift ;;
     *) usage ;;
   esac
 done
@@ -38,12 +40,22 @@ done
 workdir="$(mktemp -d)"
 server_pid=""
 cleanup() {
-  if [[ -n "$server_pid" ]]; then
-    kill "$server_pid" 2>/dev/null && wait "$server_pid" 2>/dev/null
+  if [[ -n "$server_pid" ]] && kill "$server_pid" 2>/dev/null; then
+    wait "$server_pid" 2>/dev/null || true
   fi
   rm -rf "$workdir"
 }
 trap cleanup EXIT
+
+report_server_log() {
+  local log="${workdir}/server.log"
+  if [[ "$no_snippets" == true ]]; then
+    printf 'server log: %s (%d lines)\n' "$log" "$(wc -l <"$log")" >&2
+  else
+    printf 'server log:\n' >&2
+    cat "$log" >&2
+  fi
+}
 
 if [[ -z "$binary" ]]; then
   binary="${workdir}/envoy-dispatch"
@@ -76,11 +88,15 @@ read_port_file "${workdir}/port" "$server_pid" port || waited=$?
 case $waited in
   0) ;;
   1)
-    printf 'the server exited before its port was held; its log:\n' >&2
-    cat "${workdir}/server.log" >&2
+    printf 'the server exited before its port was held\n' >&2
+    report_server_log
     exit 1
     ;;
-  *) printf 'no port was held for the server within %d seconds\n' "$port_file_seconds" >&2; exit 1 ;;
+  *)
+    printf 'no port was held for the server within %d seconds\n' "$port_file_seconds" >&2
+    if [[ "$no_snippets" == true ]]; then report_server_log; fi
+    exit 1
+    ;;
 esac
 readonly base="http://127.0.0.1:${port}"
 
@@ -90,13 +106,16 @@ for _ in $(seq 1 300); do
     break
   fi
   if ! kill -0 "$server_pid" 2>/dev/null; then
-    printf 'the server exited; its log:\n' >&2
-    cat "${workdir}/server.log" >&2
+    printf 'the server exited\n' >&2
+    report_server_log
     exit 1
   fi
   sleep 1
 done
-curl -fsS "${base}/healthz" >/dev/null
+if ! curl -fsS "${base}/healthz" >/dev/null; then
+  if [[ "$no_snippets" == true ]]; then report_server_log; fi
+  exit 1
+fi
 
 while IFS= read -r query || [[ -n "$query" ]]; do
   [[ -z "$query" || "$query" == \#* ]] && continue
@@ -106,10 +125,16 @@ while IFS= read -r query || [[ -n "$query" ]]; do
   # once its delete commits, since the delete takes its windows with its body; a hit of one all
   # the same, which the mark is the backstop for, carries an empty snippet and its delete mark,
   # and prints the mark in the snippet's place.
-  jq -r --arg query "$query" --argjson offset "$offset" '
+  jq -r --arg query "$query" --argjson offset "$offset" --argjson no_snippets "$no_snippets" '
     "== \($query)  total=\(.total // "-") reachable=\(.reachable // "-")",
     "   took_ms=\(.took_ms)",
     (.results | to_entries[] | .value as $hit |
-      "\(.key + 1 + $offset)\t\($hit.kind)\t\(if $hit.owner.kind == "issue" then $hit.owner.key else "\($hit.owner.project)/\($hit.owner.slug)" end)\t\($hit.id)\t\(if $hit.deleted_at then "Deleted by \(if $hit.deleted_by then "\($hit.deleted_by.kind) \($hit.deleted_by.id)" else "its author" end) at \($hit.deleted_at)" else ($hit.snippet | gsub("</?mark>"; "") | gsub("\\s+"; " ") | .[0:60]) end)")
+      "\(.key + 1 + $offset)\t\($hit.kind)\t\(if $hit.owner.kind == "issue" then $hit.owner.key else "\($hit.owner.project)/\($hit.owner.slug)" end)\t\($hit.id)" +
+      if $no_snippets then ""
+      elif $hit.deleted_at then
+        "\tDeleted by \(if $hit.deleted_by then "\($hit.deleted_by.kind) \($hit.deleted_by.id)" else "its author" end) at \($hit.deleted_at)"
+      else
+        "\t\($hit.snippet | gsub("</?mark>"; "") | gsub("\\s+"; " ") | .[0:60])"
+      end)
   ' <<<"$answer"
 done <"$queries"

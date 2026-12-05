@@ -464,6 +464,30 @@ func (l Locking) PinSession(ctx context.Context, conn *pgx.Conn) error {
 	return l.pin(ctx, conn, false)
 }
 
+// PinIndexBuildSession is the zero Locking's PinIndexBuildSession, production's: lock_timeout at
+// IndexBuildLockTimeout.
+func PinIndexBuildSession(ctx context.Context, conn *pgx.Conn) error {
+	return Locking{}.PinIndexBuildSession(ctx, conn)
+}
+
+// PinIndexBuildSession pins conn's session as PinSession does, then sets its lock_timeout at l's
+// IndexBuildTimeout (IndexBuildLockTimeout says why), session-local as PinSession's lock_timeout
+// is, which it replaces. It is the session a concurrent index build and the drop of an index
+// concurrently run in: a marked migration's (ExecNonTransactional, whose deferred restore gives
+// the caller's value back) and Dispatch's builds and drops of a vector set's indexes
+// (internal/dispatch/vectorsets), whose drop of a leftover (DropLeftoverIndex) execWatched
+// watches and reports at that bound.
+func (l Locking) PinIndexBuildSession(ctx context.Context, conn *pgx.Conn) error {
+	if err := l.PinSession(ctx, conn); err != nil {
+		return err
+	}
+	build, args := setConfig(false, []setting{{"lock_timeout", l.indexBuildTimeoutSetting()}})
+	if _, err := conn.Exec(ctx, build, args...); err != nil {
+		return fmt.Errorf("set the index build's lock_timeout: %w", err)
+	}
+	return nil
+}
+
 // execer is what pin runs its statements on: a transaction or a connection.
 type execer interface {
 	Exec(ctx context.Context, sql string, arguments ...any) (pgconn.CommandTag, error)

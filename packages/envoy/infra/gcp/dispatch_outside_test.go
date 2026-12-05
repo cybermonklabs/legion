@@ -193,6 +193,7 @@ func TestDispatchPodWithoutOutsideInputsIsUnchanged(t *testing.T) {
 		{"dispatch-pod-with-verdict-app.golden", func() *gcp.DispatchArgs { return dispatchVerdictAppArgs(t) }},
 		{"dispatch-pod-with-azure-key.golden", dispatchArgsWith(setAzureKey)},
 		{"dispatch-pod-with-azure-federation.golden", dispatchArgsWith(setAzureFederation)},
+		{"dispatch-pod-with-next-embedder.golden", dispatchNextEmbedderArgs},
 		{"dispatch-pod-with-azure-answerer.golden", dispatchArgsWith(setAzureChat)},
 		{"dispatch-pod-with-chat-endpoint.golden", dispatchArgsWith(setChatEndpoint)},
 		{dispatchPublicOriginGolden, dispatchPublicOriginArgs},

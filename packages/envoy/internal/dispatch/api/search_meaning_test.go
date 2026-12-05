@@ -112,7 +112,7 @@ func (f *fakeEmbedder) Limits() embed.Limits { return new(embed.BedrockClient).L
 // results, or two "unrelated" vectors would accidentally correlate with each other (never with
 // the query itself, which only ever compares against dimension 0).
 func angledVector(similarity float64, axis int) []float32 {
-	v := make([]float32, embed.Dimension)
+	v := make([]float32, embed.DefaultDimension)
 	v[0] = float32(similarity)
 	v[axis] = float32(math.Sqrt(1 - similarity*similarity))
 	return v
@@ -125,6 +125,12 @@ func queryVector() []float32 { return angledVector(1, 1) }
 // defaultVector stands in for unrelated content this file never explicitly maps: cosine 0 with
 // queryVector(), comfortably below searchMeaningFloor.
 func defaultVector() []float32 { return angledVector(0, 1) }
+
+// searchMeaningFloor is main's floor, which a search of the embeddings store's set binds at $10:
+// main's constant of the name, kept here as the value main binds (vectorsets.DefaultFloor is the
+// floor a test server's embedder is registered with, mainVectorSets), so a test that binds a
+// meaning statement itself binds it as main does.
+const searchMeaningFloor = 0.25
 
 // issueEmbeddingText is the text an issue created with a one-paragraph spec embeds (0140's
 // issue_embedding_text): its title, a blank line and its spec as the primary document stores it,
@@ -487,9 +493,9 @@ func TestSearchAnswersKeywordOnlyWhenTheEmbedderFails(t *testing.T) {
 }
 
 // TestSearchAnswersKeywordOnlyWithNoEmbedderConfigured covers the other half of "a Dispatch
-// without model-service credentials": Deps.Embedder is nil, exactly the production boot state
-// when the default Bedrock client's AWS config load fails (cmd/dispatch's newEmbedder), and
-// search still answers, keyword-only, saying so.
+// without model-service credentials": Deps.VectorSets gives search no embedder (it is nil here,
+// and in production a boot whose default Bedrock client's AWS config load fails registers no
+// vector set, cmd/dispatch's newEmbedder), and search still answers, keyword-only, saying so.
 func TestSearchAnswersKeywordOnlyWithNoEmbedderConfigured(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)

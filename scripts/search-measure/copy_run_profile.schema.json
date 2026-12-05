@@ -1,0 +1,84 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Dispatch copy run profile",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "namespace",
+    "service_account",
+    "job_name_prefix",
+    "image",
+    "class_selector_key",
+    "classes",
+    "runtime_class",
+    "storage_class",
+    "labels",
+    "pod_labels",
+    "session_title_annotation",
+    "bucket",
+    "export_prefix",
+    "google_account",
+    "gateway",
+    "azure",
+    "cloud_logging_project"
+  ],
+  "properties": {
+    "namespace": { "type": "string", "minLength": 1 },
+    "service_account": { "type": "string", "minLength": 1 },
+    "job_name_prefix": { "type": "string", "minLength": 1 },
+    "image": { "type": "string", "pattern": "^[^@\\s]+@sha256:[a-f0-9]{64}$" },
+    "class_selector_key": { "type": "string", "minLength": 1 },
+    "classes": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["long", "long_ondemand"],
+      "properties": {
+        "long": { "type": "string", "minLength": 1 },
+        "long_ondemand": { "type": "string", "minLength": 1 }
+      }
+    },
+    "runtime_class": { "type": "string", "minLength": 1 },
+    "storage_class": { "type": "string", "minLength": 1 },
+    "labels": {
+      "type": "object",
+      "additionalProperties": false,
+      "patternProperties": { "^": { "type": "string" } }
+    },
+    "pod_labels": {
+      "type": "object",
+      "additionalProperties": false,
+      "patternProperties": { "^": { "type": "string" } }
+    },
+    "session_title_annotation": { "type": "string", "minLength": 1 },
+    "google_account": { "type": "string", "minLength": 1 },
+    "bucket": { "type": "string", "minLength": 1 },
+    "export_prefix": { "type": "string", "minLength": 1 },
+    "gateway": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["audience", "url", "pod_labels"],
+      "properties": {
+        "audience": { "type": "string", "minLength": 1 },
+        "url": { "type": "string", "minLength": 1 },
+        "pod_labels": {
+          "type": "object",
+          "additionalProperties": false,
+          "patternProperties": { "^": { "type": "string" } }
+        }
+      }
+    },
+    "azure": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["tenant_id", "client_id", "endpoint", "token_audience", "token_path"],
+      "properties": {
+        "tenant_id": { "type": "string", "minLength": 1 },
+        "client_id": { "type": "string", "minLength": 1 },
+        "endpoint": { "type": "string", "minLength": 1 },
+        "token_audience": { "type": "string", "minLength": 1 },
+        "token_path": { "type": "string", "minLength": 1 }
+      }
+    },
+    "cloud_logging_project": { "type": "string", "minLength": 1 }
+  }
+}

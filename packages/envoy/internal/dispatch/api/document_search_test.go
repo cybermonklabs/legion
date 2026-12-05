@@ -193,7 +193,7 @@ func (f documentSearchFixture) statements() []documentSearchStatement {
 	// both sides of each comparison read the same rows.
 	subject := searchParameters{text: word, project: f.project, limit: searchDefaultLimit}
 	searchArguments := searchQueryArguments(subject)
-	searchMeaningArguments := searchMeaningQueryArguments(subject, queryVector(), f.embedder.Identity())
+	searchMeaningArguments := searchMeaningQueryArguments(subject, queryVector(), searchMeaningFloor, f.embedder.Identity())
 	relatedKeyword, relatedMeaning := f.relatedArguments()
 	documents := []string{f.notes, f.atlas}
 	return []documentSearchStatement{

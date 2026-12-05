@@ -75,6 +75,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/texttreefill"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions"
+	"github.com/sjawhar/envoy/internal/dispatch/vectorsets"
 	"github.com/sjawhar/envoy/internal/envconf"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/oidc"
@@ -427,9 +428,14 @@ type bootConfig struct {
 	// present lets its meaning statement run before it starts its keyword statement beside it
 	// (api.Deps.SearchHedgeAfter). Zero, unset, is no hedge.
 	SearchHedgeAfter time.Duration
-	// Embedder is where meaning search embeds text (DISPATCH_EMBEDDER and DISPATCH_AZURE_*),
-	// checked whole; newEmbedder builds its client.
+	// Embedder is the current embedder of meaning search, the one search reads (DISPATCH_EMBEDDER,
+	// DISPATCH_AZURE_*, and DISPATCH_EMBED_SIZE, DISPATCH_EMBED_TEXT_VERSION and
+	// DISPATCH_EMBED_FLOOR), checked whole; newEmbedder builds its client.
 	Embedder embedderConfig
+	// NextEmbedder is the embedder whose vector set fills beside the current one's, which search
+	// moves to once it is whole (the DISPATCH_NEXT_* settings), checked whole; nil with none.
+	// newNextEmbedder builds its client.
+	NextEmbedder *embedderConfig
 	// Answerer is where the server generates text (DISPATCH_ANSWERER, and the DISPATCH_AZURE_CHAT_*
 	// or DISPATCH_CHAT_* settings of the place it names), checked whole; an empty Place is no
 	// model configured, which the server says at boot rather than refusing to start.
@@ -794,8 +800,10 @@ func main() {
 	// the default place, finds no AWS region/credentials at boot - a CI job or a devbox with no
 	// AWS_REGION set - which newEmbedder logs as a warning rather than a reason to refuse to boot.
 	// DISPATCH_TEST_EMBEDDER_OFF=1 is the same nil without that check, for a test process that
-	// does have the variables and no model service to spend them on.
-	var embedder embed.Embedder
+	// does have the variables and no model service to spend them on. nextEmbedder is the next
+	// embedder's client, nil with none, and nil too where there is no current embedder, since a
+	// next set is only ever the one search moves to from the current set.
+	var embedder, nextEmbedder embed.Embedder
 	if boot.EmbedderOff {
 		slog.Warn("dispatch: meaning search unavailable", "error", "DISPATCH_TEST_EMBEDDER_OFF=1")
 	} else {
@@ -805,6 +813,72 @@ func main() {
 			os.Exit(1)
 		}
 		embedder = client
+		switch {
+		case boot.NextEmbedder == nil:
+		case embedder == nil:
+			slog.Warn("dispatch: a next embedder is configured beside no current embedder, so this process fills no vector set", "next", boot.NextEmbedder.Place)
+		default:
+			if nextEmbedder, err = newNextEmbedder(*boot.NextEmbedder); err != nil {
+				slog.Error("dispatch: build the next embedder", "error", err)
+				os.Exit(1)
+			}
+		}
+	}
+
+	// The vector sets this process's embedders fill and search reads (vectorsets.Register,
+	// migration 20261130135509): the current embedder's and the next embedder's, each at the text
+	// version, size and floor its settings give it (vectorSetKey); the current embedder at main's
+	// text, size and floor, the settings' defaults, registers the embeddings store's set; and none
+	// with no embedder. Search and the related-item check take one snapshot of these sets for each
+	// request (api.Deps.VectorSets): the set they read, the client that embeds their query, never
+	// wrapped for search, and its floor.
+	var vectorSetup vectorsets.Setup
+	if embedder != nil {
+		vectorSetup.Current = vectorSetKey(boot.Embedder, embedder)
+	}
+	if nextEmbedder != nil {
+		vectorSetup.Next = vectorSetKey(*boot.NextEmbedder, nextEmbedder)
+	}
+	vectorSets, err := vectorsets.Register(ctx, database, vectorSetup)
+	if err != nil {
+		slog.Error("dispatch: register the vector sets", "error", err)
+		os.Exit(1)
+	}
+	// What the registered sets owe the boot. A set of the new store that holds no counts, as a set
+	// restored from a night does, is recounted before the process serves, so no count of it is
+	// read before it is counted; every live set of the new store takes the indexes it lacks from
+	// the builder, which runs beside the rest of the boot because a concurrent build waits for
+	// every older transaction; and every live set of the new store not yet marked marks every
+	// owner the window arm would take for it, whose windows the arm then writes in it, beside the
+	// rest of the boot too, since that backfill pages through the deployment's owners.
+	if err := vectorsets.RecountUncounted(ctx, database); err != nil {
+		slog.Error("dispatch: recount the vector sets that hold no counts", "error", err)
+		os.Exit(1)
+	}
+	go func() {
+		if err := vectorsets.BuildIndexes(ctx, database); err != nil && ctx.Err() == nil {
+			slog.Error("dispatch: build the vector sets' indexes", "error", err)
+		}
+	}()
+	go func() {
+		if err := vectorsets.MarkOwners(ctx, database); err != nil && ctx.Err() == nil {
+			slog.Error("dispatch: mark the owners of the new vector sets owed their windows", "error", err)
+		}
+	}()
+	// One embedding queue for each vector set this process registered, each filled by the embedder
+	// configured for that set, at that embedder's limits (embedqueue.Run, below): the current
+	// embedder's set, the next embedder's beside it where one is configured, and none with no
+	// embedder. Each holds the process's sets, so the coverage loop of the current set's queue
+	// keeps every set at each recheck: the indexes a set lacks, the owners a set has not marked,
+	// and the drop of each set no live process names. The two sets are read from one state, the
+	// snapshot every reader of the sets takes (vectorsets.Sets.State).
+	var embeddingQueues []embedqueue.Deps
+	registeredSets := vectorSets.State()
+	if registeredSets.Current != nil {
+		embeddingQueues = append(embeddingQueues, embedqueue.Deps{Store: database, Embedder: embedder, Set: *registeredSets.Current, Sets: vectorSets})
+	}
+	if registeredSets.Next != nil {
+		embeddingQueues = append(embeddingQueues, embedqueue.Deps{Store: database, Embedder: nextEmbedder, Set: *registeredSets.Next, Sets: vectorSets})
 	}
 
 	// answerer is nil where the deployment configured no model, which newAnswerer logs: the
@@ -841,7 +915,7 @@ func main() {
 		ServerURL:      serverURL,
 		Docs:           documentService,
 		SpecForm:       &specForm,
-		Embedder:       embedder,
+		VectorSets:     vectorSets,
 		Events:         broker,
 		Renames:        renames,
 		App:            appCfg,
@@ -1210,21 +1284,27 @@ func main() {
 	// rooms' room sync are registered on the one hub. The delivery hub and the event stream relay
 	// still hold listener connections of their own (store.Pool.Listener).
 	//
-	// A wake is registered only for a loop that will read it: with no embedder embedqueue.Run
-	// returns at once, without NATS or the GitHub App no delivery intake starts to route by the
-	// delivery settings, without NATS no Legion state intake starts to read a project's daemon on
-	// a write of its Legion setting, and without the GitHub App this process keeps no copy of the
-	// GitHub reads' record (below), so none of those channels is LISTENed on.
+	// A wake is registered only for a loop that will read it: with no embedder no embedding queue
+	// starts, without NATS or the GitHub App no delivery intake starts to route by the delivery
+	// settings, without NATS no Legion state intake starts to read a project's daemon on a write of
+	// its Legion setting, and without the GitHub App this process keeps no copy of the GitHub reads'
+	// record (below), so none of those channels is LISTENed on.
 	listenerHub := &pglisten.Hub{
 		Owner: "dispatch",
 		Dial: func(ctx context.Context) (*pgx.Conn, error) {
 			return database.Pool.Dedicated(ctx, docs.ListenerApplicationPrefix+documentService.ProcessID())
 		},
 	}
-	var embeddingsWake, settingsWake, legionSettingsWake, gitHubReadsWake <-chan struct{}
-	if embedder != nil {
-		embeddingsWake = listenerHub.Wake(embedqueue.WakeChannel)
+	var settingsWake, legionSettingsWake, gitHubReadsWake <-chan struct{}
+	// Each embedding queue has a wake of its own: a Wake is one buffered signal, which one reader
+	// takes, and every set's enqueue notifies the one channel.
+	for i := range embeddingQueues {
+		embeddingQueues[i].Wake = listenerHub.Wake(embedqueue.WakeChannel)
 	}
+	// The vector sets' wake: a move of search from the current set to the next one, which a fold of
+	// any process records (vectorsets.Move), notifies it, and this process then reads its sets again
+	// (vectorsets.Sets.Follow, below), as each fold of its own counts loop does too.
+	vectorSetsWake := listenerHub.Wake(vectorsets.MovedChannel)
 	excerptsWake := listenerHub.Wake(docs.ExcerptsOwedChannel)
 	editNoticesWake := listenerHub.Wake(docs.EditNoticesChannel)
 	eventsWake := listenerHub.Wake(api.EventsChannel)
@@ -1267,23 +1347,29 @@ func main() {
 	textVersionsEventsWake := listenerHub.Wake(api.EventsChannel)
 	textVersionsReleasedWake := listenerHub.Wake(duty.HoldReleasedChannel)
 
-	// embedqueue.Run no-ops when its own Deps.Embedder is nil, so this always starts: the server's
-	// embedding queue keeps coverage itself, so a later deploy that gives meaning search a place
-	// to embed needs no other wiring change and no person-run step to cover existing content.
-	// It gets a rate-limited wrapper around the same client api.Deps holds unwrapped above
-	// (embedder, BuildAppContext's Embedder option): the queue is the only embedqueue caller, and
-	// pacing only its calls - never a live search request's own query embedding, which always
-	// goes straight through the unwrapped client - is what keeps saturating background work from
-	// taking live search down with it (LEGION-549 round 5; embed.RateLimitedEmbedder's own doc
-	// comment has the AIMD mechanism and the headroom this leaves). Deps.Paced makes the wrapper
-	// and keeps it as the queue's pace, so the pace's wait renews the queue's claim on the rows it
-	// waits to embed, and a canary that meets an outage backs the pace off. A nil embedder (meaning
-	// search off) stays nil rather than becoming a non-nil wrapper around nothing, which
-	// embedqueue.Run's own nil check depends on. The queue starts before this process registers
-	// below; it embeds and drops only while its embedder's identity is the active one, which every
-	// process decides from the live registry rows (embedqueue, active.go), so a process configured
-	// with another embedder than the fleet's leaves the vectors as they are.
-	go embedqueue.Run(ctx, embedqueue.Deps{Store: database, Embedder: embedder, Wake: embeddingsWake}.Paced())
+	// Each embedding queue (embeddingQueues, one for each registered set) runs embedqueue.Run: the
+	// server's embedding queue keeps coverage itself, so a later deploy that gives meaning search a
+	// place to embed needs no other wiring change and no person-run step to cover existing content.
+	// Each gets a rate-limited wrapper around its set's client, the current set's being the same
+	// client the current set's key holds unwrapped above (embedder, which api.Deps.VectorSets'
+	// snapshot hands search): the queues are the only embedqueue callers, and pacing only their
+	// calls - never a live search request's own query embedding, which always goes straight
+	// through the unwrapped client - is what keeps saturating background work from taking live
+	// search down with it (LEGION-549 round 5; embed.RateLimitedEmbedder's own doc comment has
+	// the AIMD mechanism and the headroom this leaves). Deps.Paced makes the wrapper and keeps
+	// it as the queue's pace, so the pace's wait renews the queue's claim on the rows it waits
+	// to embed, and a canary that meets an outage backs the pace off. Each queue reserves its
+	// tokens from its embedder identity's bucket, so the queues of two sets on one deployment
+	// stay inside that deployment's background share together.
+	// The queues start before this process registers below; the embeddings store's set's queue
+	// embeds and drops only while its embedder's identity is the active one, which every process
+	// decides from the live registry rows (embedqueue, active.go), so a process configured with
+	// another embedder than the fleet's leaves the vectors as they are, while a set of the new store
+	// fixes its identity, and every process configured with it fills it.
+	for _, queue := range embeddingQueues {
+		go embedqueue.Run(ctx, queue.Paced())
+	}
+	go vectorSets.Follow(ctx, vectorSetsWake)
 	// The block schema the store holds, read again each time a supertag write announces itself.
 	// A read that fails, and a value the install refuses, leaves the installed schema in place
 	// and is read again; a store a newer build migrated is installed at this build's own
@@ -1709,7 +1795,10 @@ func main() {
 	// keyword fill it takes nothing and writes nothing until serving closes, so no start waits for a
 	// count and the route answers 503 SEARCH_COVERAGE_NOT_FILLED until the first fill ends. Every
 	// way out from here waits for it (waitCounts) before the pool closes: once ctx is cancelled it
-	// returns at once, rolling back the fill, fold or recount in flight. The four
+	// returns at once, rolling back the fill, fold or recount in flight. Each fold folds every vector
+	// set's counts, records filled each set that is, runs the move from this process's current set
+	// to its next one when it is configured with both, and reads the process's sets again
+	// (CountsDeps.Sets); each recount recounts every live set too. The four
 	// DISPATCH_TEST_COVERAGE_* settings, read only under DISPATCH_TEST_HOOKS=1, shorten the fill's
 	// timeout, its first retry bound and the route's bound, and make fills fail, for a test of each.
 	if boot.CoverageFillTimeout > 0 {
@@ -1727,7 +1816,7 @@ func main() {
 	countsStopped := make(chan struct{})
 	go func() {
 		defer close(countsStopped)
-		embedqueue.RunCounts(ctx, embedqueue.CountsDeps{Store: database, Serving: serving})
+		embedqueue.RunCounts(ctx, embedqueue.CountsDeps{Store: database, Serving: serving, Sets: vectorSets})
 	}()
 	waitCounts := func() { <-countsStopped }
 	// exitAfterIntakes ends a process that started its intakes, its keyword fill and its counts
@@ -1822,6 +1911,7 @@ func main() {
 		SchemaCreatable:  pmdoc.SchemaCreatable(),
 		EmbedderIdentity: embedderIdentity,
 		FileStore:        fileStore != nil,
+		VectorSetIDs:     vectorSets.IDs(),
 	}, registryPruneLeases, announcer)
 	if err != nil {
 		// A deploy that stops this process while the registration waits for a refusing peer's
@@ -2355,11 +2445,12 @@ func resolveBootConfig(env settingValues) (bootConfig, error) {
 	if boot.TrustedProxyRanges, err = parseTrustedProxyRanges(env.get("DISPATCH_TRUSTED_PROXY_RANGES")); err != nil {
 		return bootConfig{}, err
 	}
-	boot.Embedder, err = resolveEmbedder(env)
+	boot.Embedder, boot.NextEmbedder, err = resolveEmbedder(env)
 	if err != nil {
 		return bootConfig{}, err
 	}
-	boot.Answerer, err = resolveAnswerer(env, boot.Embedder.Place)
+	embedderOnAzure := boot.Embedder.Place == embed.PlaceAzure || (boot.NextEmbedder != nil && boot.NextEmbedder.Place == embed.PlaceAzure)
+	boot.Answerer, err = resolveAnswerer(env, embedderOnAzure)
 	if err != nil {
 		return bootConfig{}, err
 	}

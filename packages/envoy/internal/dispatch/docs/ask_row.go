@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
 // AskColumns selects one ask row, aliased a, in the order ScanAsk reads it.
@@ -152,6 +153,12 @@ func askResolution(kind, reason string, actor model.Actor, at time.Time) model.A
 // documents whose blocks wait for it, and its follow of the versions written while the issue was
 // closed (MarkReopenOwedAskDocuments, FollowClosedIssueVersions), which read an approval request
 // and the asks' events.
+//
+// The write of each answer marks that ask owed its windows (asks_item_blocks_owed), and so owed
+// them in every live vector set of the new store, in the order the writes take the asks, which is
+// no set order. So the marks are taken first, queued before the first settle in the mark order
+// every statement takes them in, (set_id, kind, owner_key) (embedding_windows_owe_owners,
+// migration 20261130135509), and each settle's marks are rows this transaction then holds already.
 func WriteRestoredAsks(ctx context.Context, tx pgx.Tx, restored []model.Ask, actor model.Actor, at time.Time, held []graphstore.Uncaused) error {
 	if len(restored) == 0 {
 		return nil
@@ -160,8 +167,16 @@ func WriteRestoredAsks(ctx context.Context, tx pgx.Tx, restored []model.Ask, act
 		return fmt.Errorf("restore %d withdrawn asks with %d held writes: one is held for each", len(restored), len(held))
 	}
 	ids := make([]string, len(restored))
+	owners := make([]string, len(restored))
 	for index, ask := range restored {
 		ids[index] = ask.ID
+		owners[index] = refs.ItemAsk.WindowOwnerKey(ask.ID)
+	}
+	if err := writeExec(ctx, tx, "mark the restored asks owed their windows in every vector set",
+		`select public.embedding_windows_owe_owners($1, $2::text[])`, refs.ItemAsk.WindowKind(), owners); err != nil {
+		return err
+	}
+	for index, ask := range restored {
 		change := asks.Reopened()
 		change.Who, change.At, change.Held = actor, at, &held[index]
 		settled, err := planSettle(ctx, tx, ask.ID, change)

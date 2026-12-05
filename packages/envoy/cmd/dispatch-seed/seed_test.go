@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"regexp"
 	"slices"
@@ -45,7 +46,7 @@ func seedAtOnce(t *testing.T, scale float64, databases ...*store.Store) []*seedR
 	for index, database := range databases {
 		seeds.Go(func() {
 			started := time.Now()
-			runs[index], failures[index] = seed(context.Background(), database, scale, io.Discard)
+			runs[index], failures[index] = seed(context.Background(), database, scale, NextSet{}, io.Discard)
 			t.Logf("seed %d of %d at scale %v in %s", index+1, len(databases), scale,
 				time.Since(started).Round(time.Millisecond))
 		})
@@ -162,6 +163,56 @@ func TestSeedAtASmallScale(t *testing.T) {
 	t.Run("the keyword fill reads the seeded log to its newest event", func(t *testing.T) {
 		assertKeywordFillReadsTheLog(t, first)
 	})
+}
+
+func TestDocumentWindowCountSkipsDuplicateBlockIDs(t *testing.T) {
+	document := drawnDocument{
+		title:  "Example",
+		latest: "# One\n# Two\n",
+		blocks: []model.ArtifactBlock{
+			{ID: "heading", Type: "heading", From: 0, To: 6},
+			{ID: "heading", Type: "heading", From: 6, To: 12},
+		},
+	}
+	if count := documentWindowCount(document); count != 1 {
+		t.Errorf("document window count = %d, want 1 for two headings with the same id", count)
+	}
+}
+
+func TestPlanCountsEveryKindTheSeedWrites(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	planned, err := planSearch(ctx, testScale)
+	if err != nil {
+		t.Fatalf("plan the seed: %v", err)
+	}
+	database := storetest.Open(t)
+	seedAtOnce(t, testScale, database)
+
+	// Match embedqueue's issueItems and windowItems, not the set of rows with vectors.
+	rows, err := database.Pool.Query(ctx, `
+		select 'issue' as kind, count(*) from issues i
+		where issue_embedding_text(i.title, issue_embedding_spec(i.key)) ~ '[^[:space:]]'
+		union all
+		select kind, count(*) from embeddings
+		where kind in `+refs.WindowKinds+` and text_snapshot ~ '[^[:space:]]'
+		group by kind
+	`)
+	if err != nil {
+		t.Fatalf("read seeded coverage counts: %v", err)
+	}
+	seeded := map[string]int{}
+	var kind string
+	var count int
+	if _, err := pgx.ForEachRow(rows, []any{&kind, &count}, func() error {
+		seeded[kind] = count
+		return nil
+	}); err != nil {
+		t.Fatalf("read seeded coverage counts: %v", err)
+	}
+	if !maps.Equal(planned.Kinds, seeded) {
+		t.Errorf("planned counts = %v, seeded coverage counts = %v", planned.Kinds, seeded)
+	}
 }
 
 // assertWindowVectors holds the vectors of the four window kinds to the seed's rule

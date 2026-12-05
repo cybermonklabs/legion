@@ -2748,7 +2748,7 @@ const searchResultsItem = `
 // so no two windows of a corpus share a vector.
 func searchResultsVectorSQL(dimension, n string) string {
 	return pairVectorSQL("("+dimension+") + 1",
-		fmt.Sprintf("%d + (%d * (%s) + (%s)) %% %d", len(searchResultsKinds)+1, len(searchResultsKinds), n, dimension, embed.Dimension-len(searchResultsKinds)),
+		fmt.Sprintf("%d + (%d * (%s) + (%s)) %% %d", len(searchResultsKinds)+1, len(searchResultsKinds), n, dimension, embed.DefaultDimension-len(searchResultsKinds)),
 		"0.9 - 0.0002 * ("+n+")")
 }
 
@@ -2772,7 +2772,7 @@ func newSearchResultsFixture(t *testing.T) searchResultsFixture {
 	t.Helper()
 	embedder := &fakeEmbedder{vectors: map[string][]float32{}}
 	for dimension, kind := range searchResultsKinds {
-		vector := make([]float32, embed.Dimension)
+		vector := make([]float32, embed.DefaultDimension)
 		vector[dimension] = 1
 		embedder.vectors[kind.word] = vector
 	}
@@ -3058,7 +3058,7 @@ func TestSearchAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 								}
 								arguments, settings := searchQueryArguments(parameters), searchScanSettings(searchKeywordScan, searchStatementBound)
 								if statement.meaning {
-									arguments = searchMeaningQueryArguments(parameters, vectors[0], fixture.embedder.Identity())
+									arguments = searchMeaningQueryArguments(parameters, vectors[0], searchMeaningFloor, fixture.embedder.Identity())
 									settings = searchScanSettings(searchMeaningScan, searchStatementBound)
 								}
 								if statement.generic && project != every {
@@ -3195,12 +3195,12 @@ func TestASearchAtACutAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 					arguments, settings := searchQueryArguments(parameters), searchScanSettings(searchKeywordScan, searchStatementBound)
 					live := searchAsOfQuery(versions, statement.ranksFirst, parameters.kinds)
 					if statement.meaning {
-						arguments = searchMeaningQueryArguments(parameters, vectors[0], w.embedder.Identity())
+						arguments = searchMeaningQueryArguments(parameters, vectors[0], searchMeaningFloor, w.embedder.Identity())
 						settings = searchScanSettings(searchMeaningScan, searchStatementBound)
-						live = searchAsOfMeaningQuery(versions, statement.ranksFirst, parameters.kinds)
+						live = searchAsOfMeaningQuery(searchEmbeddingsStore, versions, statement.ranksFirst, parameters.kinds)
 					}
 					if statement.scoped {
-						live = searchAsOfMeaningScopedQuery(versions, statement.ranksFirst, parameters.kinds)
+						live = searchAsOfMeaningScopedQuery(searchEmbeddingsStore, versions, statement.ranksFirst, parameters.kinds)
 					}
 					main := mainAt588aAsOfStatement(statement.main, statement.meaning, cut.Time(), uint8(parameters.kinds))
 					want := readStatementAnswer(t, ctx, w.database, main, arguments, settings)

@@ -1,9 +1,12 @@
-// Package embed calls Cohere Embed v4 for Dispatch's meaning search, on AWS Bedrock
-// (BedrockClient) or on Azure AI Foundry (AzureClient), one place per deployment: one vector
-// per window of an item's neighbouring blocks (Windows), embedded after commit through
-// embedqueue's durable retry queue, and one query vector per search request that asks for it.
-// A local harness embeds at neither place: DevClient hashes words into a vector and calls
-// nothing.
+// Package embed holds the embedder clients of Dispatch's meaning search. BedrockClient calls
+// Cohere Embed v4 on AWS Bedrock. AzureClient calls the model that a deployment of Azure AI
+// Foundry serves, which is Cohere Embed v4 under the deployment the settings name by default. The
+// settings of a Dispatch deployment choose a current embedder and, beside it, an optional next
+// embedder (cmd/dispatch's resolveEmbedder), and each is a client of this package that asks for
+// vectors of the size of the vector set it fills (vectorsets). A client embeds one vector per
+// window of an item's neighbouring blocks (itemblocks.Windows), after commit through embedqueue's
+// durable retry queue, and one query vector per search request that asks for it. A local harness
+// embeds at neither place: DevClient hashes words into a vector and calls nothing.
 package embed
 
 import (
@@ -19,11 +22,13 @@ import (
 )
 
 const (
-	// Dimension is the embedding width every embeddings.embedding column and HNSW index
-	// (0072_embeddings_core.up.sql) is sized for. Changing it means a new migration and a full
-	// re-embed; this package does not detect a Dispatch already carrying vectors at another width.
-	// Both places are asked for this width, so a vector from either fits the same column.
-	Dimension = 1536
+	// DefaultDimension is the size an embedder asks its model service for, and its vectors are
+	// stored at, when it is configured with none (DISPATCH_EMBED_SIZE, DISPATCH_NEXT_EMBED_SIZE
+	// unset, or a client built with a size of 0): Cohere Embed v4's 1,536, the width of the
+	// embeddings table's vector(1536) column and of its HNSW index (0072_embeddings_core.up.sql).
+	// Each client asks for the size it is built with, the size of the vector set it fills, so a
+	// vector from any of them fits its set (vectorsets.Key.Dimension).
+	DefaultDimension = 1536
 	// MaxInputRunes bounds one text's length before it is sent, by either client. The model's
 	// context is generous (128k tokens) but an unbounded document would pay to embed far more
 	// than a search result ever shows; this is a generous multiple of the 4,000-character snippet
@@ -129,9 +134,11 @@ type Embedder interface {
 	Limits() Limits
 }
 
-// The places meaning search embeds at, as an embedder identity names them (IdentityPlace) and
-// as DISPATCH_EMBEDDER selects them: Cohere Embed v4 on AWS Bedrock or on Azure AI Foundry, and
-// the local harness's own embedder (DevClient), which DISPATCH_DEV_EMBEDDER builds and no
+// The places meaning search embeds at, as an embedder identity names them (IdentityPlace) and as
+// the settings select them. DISPATCH_EMBEDDER selects the current embedder's place: AWS Bedrock,
+// which serves Cohere Embed v4, or Azure AI Foundry, which serves the model of the deployment it
+// is given. DISPATCH_NEXT_EMBEDDER selects Azure AI Foundry for a next embedder. The third place
+// is the local harness's own embedder (DevClient), which DISPATCH_DEV_EMBEDDER builds and no
 // deployment runs.
 const (
 	PlaceBedrock = "bedrock"

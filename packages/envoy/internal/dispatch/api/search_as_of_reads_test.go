@@ -143,7 +143,7 @@ func TestASearchAtACutReadsNoMoreBlocksPerArmThanThePresent(t *testing.T) {
 		t.Fatalf("the search of %s at the present ran a meaning statement other than meaningScoped, the statement the read path picks for one project once the fill is done", project)
 	}
 	atCut := cutReadsMeaningStatement(t, statements, handler, withAsOf(t, target, cut), cut.String())
-	scoped, err := asof.Bind(searchAsOfMeaningScopedQuery(store.TextVersions{Cut: cut.Time()}, true, searchKinds(0)), cut)
+	scoped, err := asof.Bind(searchAsOfMeaningScopedQuery(searchEmbeddingsStore, store.TextVersions{Cut: cut.Time()}, true, searchKinds(0)), cut)
 	if err != nil {
 		t.Fatalf("bind searchAsOfMeaningScopedQuery to the cut: %v", err)
 	}
@@ -281,9 +281,9 @@ func loadCutReadsWindows(t *testing.T, database *store.Store, corpus *asOfSynthe
 	t.Helper()
 	kinds := corpus.windowKinds()
 	random := rand.New(rand.NewPCG(asOfSyntheticSeed, cutReadsWindowStream))
-	components := make([]float64, embed.Dimension-1)
-	vector := make([]byte, 4+4*embed.Dimension)
-	binary.BigEndian.PutUint16(vector, embed.Dimension)
+	components := make([]float64, embed.DefaultDimension-1)
+	vector := make([]byte, 4+4*embed.DefaultDimension)
+	binary.BigEndian.PutUint16(vector, embed.DefaultDimension)
 	kind, index := 0, 0
 	rows := pgx.CopyFromFunc(func() ([]any, error) {
 		for kind < len(kinds) && index == kinds[kind].count {

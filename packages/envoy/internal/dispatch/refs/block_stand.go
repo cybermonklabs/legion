@@ -159,7 +159,7 @@ func readBlockStand(ctx context.Context, q Queryer, artifactID string) (blockSta
 // A version holding no block is marked like any other, and the arm lists it: an issue created
 // with no spec carries a spec.md whose markdown is empty, and a document whose last block an edit
 // removed still holds the windows of the text it had. Writing a document's windows is what
-// deletes the window rows its blocks no longer stand for (writeWindows' `dropped`), so leaving
+// deletes the window rows its blocks no longer stand for (windowsStatement's `dropped`), so leaving
 // such a version unmarked here would leave those rows standing for text the document no longer
 // holds; the arm finds it by the version recorded here rather than by a row of document_blocks it
 // has none of (documentsOwedWindowsQuery).

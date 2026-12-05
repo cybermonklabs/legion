@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/vectorsets"
 )
 
 // A search at a past time, the cut (decision 8 of INFRA-4620's plan), runs statements of its own.
@@ -39,9 +40,11 @@ import (
 //   - The issue arms read the issues shadow, and every row filter reads the state at the cut.
 //   - A meaning arm walks its windows nearest first and keeps a window only when its item did not
 //     change after the cut, and only a window embedded at or before the cut (searchAsOfMeaningBody).
-//     A search of one project walks that project's windows alone once the embeddings project_key
-//     fill is done (searchAsOfMeaningScopedQuery). An issue, a comment, an ask or a message that
-//     did not change after the cut is read from its present row, and so is the issue a post or a
+//     A search of one project walks that project's windows alone (searchAsOfMeaningScopedQuery)
+//     once the embeddings project_key fill is done, and over a set of the new store from the
+//     set's first row, since every writer of embedding_set_rows labels a row with its project as
+//     it writes it (projectKeysFilled). An issue, a comment, an ask or a message that did not
+//     change after the cut is read from its present row, and so is the issue a post or a
 //     document belongs to (searchAsOfRowThen); a document itself is read from the artifacts shadow
 //     whether it changed or not. Each item is read once, by the test of its window, which carries
 //     what the arm projects of it. The comment and document arms read the issue of the windows
@@ -547,41 +550,45 @@ func searchAsOfQuery(versions store.TextVersions, ranksFirst bool, kinds searchK
 		searchQueryBodyReading(searchAsOfKeywordLegs(searchAsOfLiteral(versions), ranksFirst, kinds.candidateKinds()), searchFusedSQL, kinds.exclusion(), searchAsOfTexts, searchAsOfShown, searchSeenParam)
 }
 
-// searchAsOfMeaningQuery is searchQueryMeaning at the cut of versions: the same seventeen
-// parameters, over searchAsOfMeaningBody. Each meaning arm joins its owner and narrows by the
-// project and the three filters inside its candidate limit, as the joined shape does
+// searchAsOfMeaningQuery is searchQueryMeaning at the cut of versions, over the vector set set: the
+// same seventeen parameters, over searchAsOfMeaningBody. Each meaning arm joins its owner and
+// narrows by the project and the three filters inside its candidate limit, as the joined shape does
 // (meaningOneProjectJoined), which answers for every row whether or not the fill of
 // embeddings.project_key labelled it, and each walks the windows of every project. ranksFirst
-// chooses its keyword legs' reading of the posts, as it does searchAsOfQuery's. It is the
-// statement of a search at a cut that names no project, or that names one before the fill is done
-// (meaningStatementAtACut).
-func searchAsOfMeaningQuery(versions store.TextVersions, ranksFirst bool, kinds searchKinds) string {
-	return searchAsOfMeaningQueryWalking(versions, ranksFirst, meaningEveryProject, kinds)
+// chooses its keyword legs' reading of the posts, as it does searchAsOfQuery's, and kinds is the
+// kinds the search asks for, as it is there. It is the statement of a search at a cut that names no
+// project, or that names one before the fill is done (meaningStatementAtACut). A search at a cut
+// reads the set search reads now (runMeaningSearch): set is the embeddings store's set, which
+// main's text reads, or a set of the new store, which its windows walk reads in its place
+// (searchAsOfWindows).
+func searchAsOfMeaningQuery(set vectorsets.Set, versions store.TextVersions, ranksFirst bool, kinds searchKinds) string {
+	return searchAsOfMeaningQueryWalking(set, versions, ranksFirst, meaningEveryProject, kinds)
 }
 
 // searchAsOfMeaningScopedQuery is searchAsOfMeaningQuery with each arm's walk narrowed to the one
 // project $2 names, by the window's own column (searchAsOfWindows under meaningOneProject), as
 // meaningOneProject narrows each candidate CTE at the present: the statement of a search at a cut
-// that names one project once the fill has labelled every window (meaningStatementAtACut). Each
-// arm's test keeps its project predicate on the owner it joins, as searchAsOfMeaningQuery's does,
-// so the walk only leaves out windows that test refuses, and both statements keep the same windows
-// in the same order.
-func searchAsOfMeaningScopedQuery(versions store.TextVersions, ranksFirst bool, kinds searchKinds) string {
-	return searchAsOfMeaningQueryWalking(versions, ranksFirst, meaningOneProject, kinds)
+// that names one project once the fill has labelled every window of set, which a set of the new
+// store has from its first row (projectKeysFilled, meaningStatementAtACut). Each arm's test keeps
+// its project predicate on the owner it joins, as searchAsOfMeaningQuery's does, so the walk only
+// leaves out windows that test refuses, and both statements keep the same windows in the same
+// order.
+func searchAsOfMeaningScopedQuery(set vectorsets.Set, versions store.TextVersions, ranksFirst bool, kinds searchKinds) string {
+	return searchAsOfMeaningQueryWalking(set, versions, ranksFirst, meaningOneProject, kinds)
 }
 
 // searchAsOfMeaningQueryWalking is searchAsOfMeaningQuery with each arm's walk reading the
-// windows of scope (searchAsOfWindows): meaningEveryProject for every project's, meaningOneProject
-// for those of the project $2 names.
-func searchAsOfMeaningQueryWalking(versions store.TextVersions, ranksFirst bool, scope meaningProjectScope, kinds searchKinds) string {
+// windows of set of scope (searchAsOfWindows): meaningEveryProject for every project's,
+// meaningOneProject for those of the project $2 names.
+func searchAsOfMeaningQueryWalking(set vectorsets.Set, versions store.TextVersions, ranksFirst bool, scope meaningProjectScope, kinds searchKinds) string {
 	return searchQOpener(12) + searchAsOfVersions(versions, ranksFirst, searchMeaningSeenParam, kinds) +
-		searchAsOfMeaningBody(searchAsOfLiteral(versions), ranksFirst, scope, kinds.exclusion(), searchMeaningSeenParam, kinds.candidateKinds())
+		searchAsOfMeaningBody(set, searchAsOfLiteral(versions), ranksFirst, scope, kinds.exclusion(), searchMeaningSeenParam, kinds.candidateKinds())
 }
 
-// searchAsOfMeaningBody is searchQueryMeaningBody at the cut, a timestamptz literal: each meaning
-// arm keeps a window only when the window was embedded at or before the cut with the query's
-// model identity ($11), since a window embedded later was pending at the cut (D1), and only when
-// its item did not change after the cut. The item's version at the cut (text_versions) is
+// searchAsOfMeaningBody is searchQueryMeaningBody at the cut, a timestamptz literal, over set:
+// each meaning arm keeps a window only when the window was embedded at or before the cut with the
+// query's model identity ($11), since a window embedded later was pending at the cut (D1), and
+// only when its item did not change after the cut. The item's version at the cut (text_versions) is
 // compared with its present row, as text and version and never as vectors: an edit of case or
 // punctuation alone keeps the vector, and the fill lags, so the time a version ended is no
 // evidence.
@@ -625,7 +632,7 @@ func searchAsOfMeaningQueryWalking(versions store.TextVersions, ranksFirst bool,
 // candidate CTEs do before their limits, so a node the acting person may not see takes no place
 // in the cut. exclude is the kinds the search leaves out (searchKinds.exclusion), applied where
 // the arms meet as searchQueryMeaningBody applies it.
-func searchAsOfMeaningBody(cut string, ranksFirst bool, scope meaningProjectScope, exclude string, seen int, kinds searchKinds) string {
+func searchAsOfMeaningBody(set vectorsets.Set, cut string, ranksFirst bool, scope meaningProjectScope, exclude string, seen int, kinds searchKinds) string {
 	project := meaningOneProjectJoined.candidateProject
 	issueThen := func(optional bool) string {
 		return searchAsOfRowThen(optional, "issues", "present_issue", "i", "key", asof.IssueUnchangedAfter("present_issue", cut),
@@ -634,7 +641,7 @@ func searchAsOfMeaningBody(cut string, ranksFirst bool, scope meaningProjectScop
 	issue := `meaning_issue_candidates as (
   select w.item as issue_key, w.item as id, w.kept->>'title' as issue_title, w.kept->>'status' as issue_status,
          (w.kept->>'updated_at')::timestamptz as updated_at, w.distance
-    from ` + searchAsOfWindows("issue", cut, `e.id`, scope,
+    from ` + searchAsOfWindows(set, "issue", cut, `e.id`, scope,
 		`jsonb_build_object('title', i.title, 'status', i.status, 'updated_at', i.updated_at)`, `
                 from public.issues present_issue`+issueThen(false)+`
                 join text_versions v on v.kind = 'issue' and v.id = i.key
@@ -649,7 +656,7 @@ func searchAsOfMeaningBody(cut string, ranksFirst bool, scope meaningProjectScop
 	statusThen := searchAsOfIssueStatus("present_issue", cut)
 	document := searchAsOfKeptIssues("document", cut, `w.kept->>'issue_key' as issue_key, w.item as id, w.window_id, w.covers,
          w.kept->>'owner_project' as owner_project, w.kept->>'owner_slug' as owner_slug, w.kept->>'owner_name' as owner_name`,
-		searchAsOfWindows("document_block", cut, windowOwnerUUID, scope,
+		searchAsOfWindows(set, "document_block", cut, windowOwnerUUID, scope,
 			`jsonb_build_object('issue_key', a.issue_key, 'owner_project', p.key, 'owner_slug', a.slug, 'owner_name', a.name,
                    'created_at', v.created_at, `+searchAsOfPresentIssue+`)`, `
                 from artifacts a
@@ -668,7 +675,7 @@ func searchAsOfMeaningBody(cut string, ranksFirst bool, scope meaningProjectScop
 	comment := searchAsOfKeptIssues("comment", cut, `w.kept->>'issue_key' as issue_key, (w.kept->>'artifact_id')::uuid as artifact_id,
          w.kept->'anchor' as anchor, w.item as id, w.window_id, w.covers, w.kept->>'owner_project' as owner_project,
          w.kept->>'owner_slug' as owner_slug, w.kept->>'owner_name' as owner_name`,
-		searchAsOfWindows("comment_block", cut, windowItemUUID, scope,
+		searchAsOfWindows(set, "comment_block", cut, windowItemUUID, scope,
 			`jsonb_build_object('issue_key', c.issue_key, 'artifact_id', c.artifact_id, 'anchor', c.anchor, 'owner_project', p.key,
                    'owner_slug', a.slug, 'owner_name', a.name, 'created_at', c.created_at, `+searchAsOfPresentIssue+`)`, `
                 from public.comments present_comment`+commentThen+`
@@ -690,7 +697,7 @@ func searchAsOfMeaningBody(cut string, ranksFirst bool, scope meaningProjectScop
          w.kept->>'block_id' as block_id, w.window_id, w.covers, w.kept->>'issue_title' as issue_title,
          w.kept->>'issue_status' as issue_status, w.kept->>'owner_project' as owner_project, w.kept->>'owner_slug' as owner_slug,
          w.kept->>'owner_name' as owner_name, (w.kept->>'updated_at')::timestamptz as updated_at, w.distance
-    from ` + searchAsOfWindows("ask_part", cut, windowItemUUID, scope,
+    from ` + searchAsOfWindows(set, "ask_part", cut, windowItemUUID, scope,
 		`jsonb_build_object('issue_key', k.issue_key, 'artifact_id', k.artifact_id, 'block_artifact_id', k.block_artifact_id,
                    'anchor', k.anchor, 'block_id', `+askBlockNodeSQL+`, 'issue_title', i.title, 'issue_status', i.status,
                    'owner_project', p.key, 'owner_slug', a.slug, 'owner_name', a.name, 'updated_at', coalesce(i.updated_at, k.created_at))`, `
@@ -710,7 +717,7 @@ func searchAsOfMeaningBody(cut string, ranksFirst bool, scope meaningProjectScop
 	message := `meaning_message_candidates as (
   select w.kept->>'issue_key' as issue_key, w.item as id, w.window_id, w.covers, w.kept->>'issue_title' as issue_title,
          w.kept->>'issue_status' as issue_status, (w.kept->>'updated_at')::timestamptz as updated_at, w.distance
-    from ` + searchAsOfWindows("message_block", cut, windowItemUUID, scope,
+    from ` + searchAsOfWindows(set, "message_block", cut, windowItemUUID, scope,
 		`jsonb_build_object('issue_key', m.issue_key, 'issue_title', i.title, 'issue_status', i.status, 'updated_at', i.updated_at)`, `
                 from public.messages present_message`+messageThen+`
                 join `+searchAsOfVersionThen("message", "m", cut)+` on true
@@ -725,18 +732,18 @@ func searchAsOfMeaningBody(cut string, ranksFirst bool, scope meaningProjectScop
 		searchMeaningRankedPage(searchAsOfKeywordLegs(cut, ranksFirst, kinds), searchFusedSQL, exclude, searchAsOfTexts, searchAsOfShown, seen, kinds)
 }
 
-// searchAsOfWindows is one meaning arm's walk at the cut, under the alias w: the windows of
-// embeddings of kind embedded at or before the cut with the query's model, of every project under
-// scope meaningEveryProject and of the project $2 names under meaningOneProject, nearest to the
-// query's embedding ($9) first, each kept only when check holds of it, until limit of them are
-// kept. check is the from list and the where clause of a select over the window e: the window's
-// item, its version at the cut, its present row and the arm's filters, which the arm joined and
-// filtered before. kept is what that select answers for a window that passes, a jsonb object of
-// the columns the arm projects of the window's item, its issue and its document, where the comment
-// and document arms carry their issue's present row in place of the issue at the cut
-// (searchAsOfKeptIssues) (never null: jsonb_build_object answers an object). Each kept window
-// carries its id, its covers, its distance, item, an expression over e that gives the item's key,
-// and kept, so the arm reads no item again for the windows it keeps.
+// searchAsOfWindows is one meaning arm's walk at the cut, under the alias w: the windows of set
+// of kind embedded at or before the cut with the query's model (meaningSetFrom, meaningSetMatch),
+// of every project under scope meaningEveryProject and of the project $2 names under
+// meaningOneProject, nearest to the query's embedding ($9, meaningSetDistance) first, each kept
+// only when check holds of it, until limit of them are kept. check is the from list and the where
+// clause of a select over the window e: the window's item, its version at the cut, its present row
+// and the arm's filters, which the arm joined and filtered before. kept is what that select answers
+// for a window that passes, a jsonb object of the columns the arm projects of the window's item,
+// its issue and its document, where the comment and document arms carry their issue's present row
+// in place of the issue at the cut (searchAsOfKeptIssues) (never null: jsonb_build_object answers
+// an object). Each kept window carries its id, its covers, its distance, item, an expression over e
+// that gives the item's key, and kept, so the arm reads no item again for the windows it keeps.
 //
 // The walk is three levels. The inner one reads the kind's windows with their cheap filters alone,
 // nearest first; OFFSET 0 keeps it a subquery of its own, so the planner pushes no outer test into
@@ -761,13 +768,16 @@ func searchAsOfMeaningBody(cut string, ranksFirst bool, scope meaningProjectScop
 // select, the planner read the comments first, expecting 1 and getting 1,478, and read all 2,796
 // comment windows again for each of them, so every search with meaning at the corpus's newest
 // event ended at searchStatementBound and answered 503 SEARCH_TIMEOUT.
-func searchAsOfWindows(kind, cut, item string, scope meaningProjectScope, kept, check, limit string) string {
+func searchAsOfWindows(set vectorsets.Set, kind, cut, item string, scope meaningProjectScope, kept, check, limit string) string {
+	distance := meaningSetDistance(set, "x", "$9::vector")
 	walk := ""
 	if scope == meaningOneProject {
 		// The window's own column, as meaningOneProject reads it at the present (migration
 		// 20261109120000). Once the fill is done every window carries the project of its item, and
 		// no route moves an item between projects (project_scope.go), so a window's present project
-		// is its item's project at the cut.
+		// is its item's project at the cut. A row of embedding_set_rows has the same column, which
+		// its every writer labels as it writes the row (migration 20261130135509,
+		// projectKeysFilled).
 		walk = " and x.project_key = $2"
 	}
 	return `(
@@ -777,10 +787,10 @@ func searchAsOfWindows(kind, cut, item string, scope meaningProjectScope, kept, 
                  (select ` + kept + check + `
                    limit 1) as kept
             from (
-              select x.id, x.covers, x.embedding <=> $9::vector as distance
-                from embeddings x
-               where x.kind = '` + kind + `' and x.embedding is not null and x.model = $11 and x.embedded_at <= ` + cut + walk + `
-               order by x.embedding <=> $9::vector
+              select x.id, x.covers, ` + distance + ` as distance
+                ` + meaningSetFrom(set, "x") + `
+               where x.kind = '` + kind + `' and x.embedding is not null and ` + meaningSetMatch(set, "x", "$11") + ` and x.embedded_at <= ` + cut + walk + `
+               order by ` + distance + `
               offset 0
             ) e
           offset 0

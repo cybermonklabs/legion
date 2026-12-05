@@ -43,11 +43,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/files"
 	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
+	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/vectorsets"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -222,9 +224,17 @@ type testServerOptions struct {
 	// queues none.
 	agentPublisher   AgentPublisher
 	noAgentPublisher bool
-	// embedder wires meaning search (LEGION-549); nil (every test but the meaning search tests'
-	// own) is the deployment with no embedder configured, where search answers keyword-only.
+	// embedder wires meaning search (LEGION-549): the server's process registers it as its current
+	// embedder at main's text, size and floor, as cmd/dispatch registers its embedder
+	// (mainVectorSets), which puts its set in the embeddings store; nil (every test but the meaning
+	// search tests' own) is the deployment with no embedder configured, where search answers
+	// keyword-only.
 	embedder embed.Embedder
+	// vectorSets is the vector sets the server's process registered (vectorsets.Register), each
+	// key with its embedder and its floor, which search reads one snapshot of for each request and
+	// the coverage route counts, in embedder's place; nil (every test but the vector set tests' own)
+	// is a process that registered embedder's set alone, or none without an embedder.
+	vectorSets *vectorsets.Sets
 	// answerer answers a going request's question (INFRA-1279); nil (every test but the going
 	// routes' own) is the deployment with no model configured, where a run is recorded and its
 	// stream carries the no-model-configured error.
@@ -481,6 +491,10 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 	if database == nil {
 		database = storetest.Open(t)
 	}
+	vectorSets := options.vectorSets
+	if vectorSets == nil && options.embedder != nil {
+		vectorSets = mainVectorSets(t, database, options.embedder)
+	}
 	if options.tracer != nil {
 		database = &store.Store{Pool: storetest.Traced(t, database.Pool, options.tracer, nil)}
 	}
@@ -563,7 +577,7 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 		AgentSecretsTokenFile:  agentSecretsTokenFile,
 		AgentStream:            options.agentStream,
 		AgentPublisher:         agentPublisher,
-		Embedder:               options.embedder,
+		VectorSets:             vectorSets,
 		Answerer:               options.answerer,
 		Files:                  options.files,
 		DashboardEntry:         options.dashboardEntry,
@@ -604,6 +618,21 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 	// so a test that did not wait for them would close its database under a worker still writing.
 	atEnd(func() { waitBackgroundOf(t, served) })
 	return mux, database, deps, served
+}
+
+// mainVectorSets registers embedder on database as a process's current embedder at main's text,
+// size and floor, as cmd/dispatch registers its embedder: the embeddings store's set, read by
+// main's statements at vectorsets.DefaultFloor.
+func mainVectorSets(t testing.TB, database *store.Store, embedder embed.Embedder) *vectorsets.Sets {
+	t.Helper()
+	sets, err := vectorsets.Register(context.Background(), database, vectorsets.Setup{Current: &vectorsets.Key{
+		Identity: embedder.Identity(), TextVersion: itemblocks.TextOne, Dimension: embed.DefaultDimension,
+		Embedder: embedder, Floor: vectorsets.DefaultFloor,
+	}})
+	if err != nil {
+		t.Fatalf("register the test server's embedder %s: %v", embedder.Identity(), err)
+	}
+	return sets
 }
 
 // waitBackgroundOf waits out served's background work at a test's end. A handler may be held on a

@@ -316,7 +316,7 @@ func searchSplitStatements(t *testing.T) map[string]map[string]searchSplitSQL {
 		return strings.Replace(statement, mainAt4975SearchKeywordLegs, searchSplitRankFreeLegs, 1)
 	}
 	headMeaning := func(scope meaningProjectScope) string {
-		return searchQOpener(12) + searchQueryMeaningBody(searchSplitRankFreeLegs, searchFusedSQL, "", searchMeaningSeenParam, scope)
+		return searchQOpener(12) + searchQueryMeaningBody(searchEmbeddingsStore, searchSplitRankFreeLegs, searchFusedSQL, "", searchMeaningSeenParam, scope)
 	}
 	return map[string]map[string]searchSplitSQL{
 		searchSplitMain: {

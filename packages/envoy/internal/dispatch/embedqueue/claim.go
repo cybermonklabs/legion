@@ -8,6 +8,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
+	"github.com/sjawhar/envoy/internal/dispatch/vectorsets"
 )
 
 // callBound is the most one Embed call this queue makes may take, whatever the place:
@@ -91,7 +92,7 @@ func (c *claimRenewal) due(need time.Duration) time.Duration {
 }
 
 // extendClaim pushes next_attempt_at of each of rows claimWindow past now, keeping scanPending's
-// claim on them.
+// claim on them, in the rows of deps.Set (extendClaimStatement).
 func extendClaim(ctx context.Context, deps Deps, rows []pendingRow) error {
 	kinds := make([]string, len(rows))
 	ids := make([]string, len(rows))
@@ -103,12 +104,25 @@ func extendClaim(ctx context.Context, deps Deps, rows []pendingRow) error {
 	// concurrent write already changed is no longer this claim's to protect, and touching it
 	// anyway would delay that write's own, fresher embeddings_enqueue up to claimWindow for no
 	// reason - the row's new content_hash makes it eligible again immediately otherwise.
-	_, err := deps.Store.Pool.Exec(ctx, `
+	_, err := deps.Store.Pool.Exec(ctx, extendClaimStatement(deps.Set), kinds, ids, hashes, claimWindow)
+	return err
+}
+
+// extendClaimStatement is extendClaim's statement over set's rows, which takes the rows' kinds, ids
+// and hashes as $1 to $3 and claimWindow as $4: main's for the embeddings store's set, and for a
+// set of the new store the same extend of its rows of embedding_set_rows.
+func extendClaimStatement(set vectorsets.Set) string {
+	if set.Store != vectorsets.EmbeddingsStore {
+		return `
+		update embedding_set_rows e set next_attempt_at = now() + $4
+		from unnest($1::text[], $2::text[], $3::text[]) as v(kind, id, content_hash)
+		where e.set_id = ` + setID(set) + ` and e.kind = v.kind and e.id = v.id and e.content_hash = v.content_hash`
+	}
+	return `
 		update embeddings e set next_attempt_at = now() + $4
 		from unnest($1::text[], $2::text[], $3::text[]) as v(kind, id, content_hash)
 		where e.kind = v.kind and e.id = v.id and e.content_hash = v.content_hash
-	`, kinds, ids, hashes, claimWindow)
-	return err
+	`
 }
 
 // resolve removes committed rows from the set a claimRenewal still protects: once a row commits
@@ -146,9 +160,9 @@ func excludingRows(rows, exclude []pendingRow) []pendingRow {
 }
 
 // reserveBackgroundTokens estimates texts' tokens (embed.EstimateTokens) and reserves them
-// against the embedder's BackgroundTokensPerMinute in the shared, database-backed budget
-// (reserveTokens), waiting out whatever debt that reservation leaves - renewing renewal's claim
-// during a wait longer than renewClaimInterval, not only before or after it. embedRows' own
+// against the embedder's BackgroundTokensPerMinute in the shared, database-backed budget of its
+// identity (reserveTokens), waiting out whatever debt that reservation leaves - renewing renewal's
+// claim during a wait longer than renewClaimInterval, not only before or after it. embedRows' own
 // per-group reservations call reserveTokens directly with chunkForBudget's already-computed token
 // total instead of this helper, so the one-off embedCanary probes (confirmSoloFailure's, and the
 // coverage pass's proveEmbedder) are its only callers. Best-effort: a reservation that fails to
@@ -156,53 +170,96 @@ func excludingRows(rows, exclude []pendingRow) []pendingRow {
 // embed.RateLimitedEmbedder's own in-process, reactive AIMD backoff is the backstop if this
 // proactive ceiling is ever skipped or under-estimates a call.
 func reserveBackgroundTokens(ctx context.Context, deps Deps, texts []string, renewal *claimRenewal) {
-	reserveTokens(ctx, deps, embed.EstimateTokens(texts), deps.Embedder.Limits().BackgroundTokensPerMinute, renewal)
+	reserveTokens(ctx, deps, deps.Embedder.Identity(), embed.EstimateTokens(texts), deps.Embedder.Limits().BackgroundTokensPerMinute, renewal)
 }
 
-// reserveTokens draws tokens from embeddings_rate_limit's one shared row (migration 0078),
-// refilling it continuously at ceilingPerMinute/60 tokens per second and capping it at
-// ceilingPerMinute (one statement does both: a plain token bucket), then waits out whatever
-// negative balance - debt - that reservation leaves before returning, so the caller's real
-// model-service call never races ahead of the budget it just drew down. The row is in the
-// database, not in-process memory, because a place's quota belongs to the whole account or
-// deployment, not to one caller: every envoy-dispatch process's background work draws from the
-// same bucket, and embed.RateLimitedEmbedder's in-process, reactive pacing alone cannot keep a
-// live search request in one process safe from throttling another process's background work
-// causes. ceilingPerMinute is the configured place's BackgroundTokensPerMinute (two thirds of its
-// quota, the rest left to live queries) in estimated tokens (embed.EstimateTokens counts 4
-// characters a token), not what the model service counts. The cap and the refill together can
-// release about twice the ceiling in one minute, so a minute can pass the quota even when the
-// estimate is exact: through LEGION-549's Bedrock backfill (2026-10-11, 72 minutes, 15,117 rows)
-// Bedrock counted about 7% more input tokens than the estimate, about 220,600 a minute against
-// a 300,000 quota with 8 minutes above it (peak 431,590), and throttled none of it. Dense text
-// (hex, CJK) costs about 3.5x the estimate and more on Azure (EstimateTokens' comment), so
-// background work on it can pass the deployment's quota; the 429s that follow are throttles,
-// which the queue retries without counting them against any row. That is accepted.
+// sharedTokensStatement draws $1 tokens from embeddings_rate_limit's one row (migration 0078),
+// refilled at $2 a minute and capped at $2, and answers what it leaves: main's statement, word for
+// word. The row has no key and the statement no where, as the build before this one updates it.
+const sharedTokensStatement = `
+		update embeddings_rate_limit
+		set tokens_available = least($2::double precision, tokens_available + extract(epoch from now() - last_refill_at) * ($2::double precision / 60.0)) - $1::double precision,
+		    last_refill_at = now()
+		returning tokens_available
+	`
+
+// identityTokensStatement is sharedTokensStatement over the row of embedding_rate_limits for the
+// identity $3, made full, at $2 tokens less the $1 drawn, the first time the identity reserves.
+const identityTokensStatement = `
+		insert into embedding_rate_limits as r (identity, tokens_available)
+		values ($3, $2::double precision - $1::double precision)
+		on conflict (identity) do update
+		set tokens_available = least($2::double precision, r.tokens_available + extract(epoch from now() - r.last_refill_at) * ($2::double precision / 60.0)) - $1::double precision,
+		    last_refill_at = now()
+		returning tokens_available`
+
+// embeddingsStoreIdentity answers whether the identity $1 is the embeddings store's,
+// embedder_active's (migration 20261101030538).
+const embeddingsStoreIdentity = `select exists (select 1 from embedder_active where identity = $1)`
+
+// reserveTokens draws tokens from identity's token bucket, refilling it continuously at
+// ceilingPerMinute/60 tokens per second and capping it at ceilingPerMinute (one statement does
+// both: a plain token bucket), then waits out whatever negative balance - debt - that reservation
+// leaves before returning, so the caller's real model-service call never races ahead of the budget
+// it just drew down. The bucket is in the database, not in-process memory, because a place's quota
+// belongs to the whole account or deployment, not to one caller: every envoy-dispatch process's
+// background work under one identity draws from the same bucket, and
+// embed.RateLimitedEmbedder's in-process, reactive pacing alone cannot keep a live search request
+// in one process safe from throttling another process's background work causes.
+// ceilingPerMinute is the configured place's BackgroundTokensPerMinute (two thirds of its quota,
+// the rest left to live queries) in estimated tokens (embed.EstimateTokens counts 4 characters a
+// token), not what the model service counts. The cap and the refill together can release about
+// twice the ceiling in one minute, so a minute can pass the quota even when the estimate is exact:
+// through LEGION-549's Bedrock backfill (2026-10-11, 72 minutes, 15,117 rows) Bedrock counted about
+// 7% more input tokens than the estimate, about 220,600 a minute against a 300,000 quota with 8
+// minutes above it (peak 431,590), and throttled none of it. Dense text (hex, CJK) costs about
+// 3.5x the estimate and more on Azure (EstimateTokens' comment), so background work on it can pass
+// the deployment's quota; the 429s that follow are throttles, which the queue retries without
+// counting them against any row. That is accepted.
+//
+// An identity names one deployment (embed.Embedder.Identity), so a bucket per identity is a bucket
+// per deployment (RC6 of dispatch://INFRA-5538): the passes of two sets on one deployment, the
+// current set's and a next set's at another text version or size, share one bucket and together
+// keep inside the background share, and two deployments keep a bucket each. The embeddings store's
+// identity, embedder_active's, draws from embeddings_rate_limit's one row as on main
+// (sharedTokensStatement), so it shares that row with the build before this one; every other
+// identity draws from its own row of embedding_rate_limits (identityTokensStatement). A queue of
+// the embeddings store's set reserves only while its identity is the active one (embedderActive),
+// so it draws from that row with no read; a queue of a set of the new store reads embedder_active
+// first (embeddingsStoreIdentity), so a next set on the deployment of the embeddings store's set
+// draws from the row that set's queue draws from.
 //
 // Two processes may reserve with different ceilings: two builds whose places set different
 // limits, during the release that changes them. Each statement refills at most its own ceiling's
-// rate and caps at its own ceiling, so the row never refills faster than the larger ceiling, and
+// rate and caps at its own ceiling, so the bucket never refills faster than the larger ceiling, and
 // each process waits out its debt at its own rate, never faster than the larger one: together they
 // take no more than one process with the larger ceiling would, the larger ceiling a minute once
-// the row is in debt. Only a process whose embedder's identity is active reserves at all
-// (ProcessBatch, Cover).
+// the bucket is in debt. Only a process whose embedder's identity is active reserves from the
+// embeddings store's set's queue at all (ProcessBatch, Cover); a set of the new store's queue
+// reserves in every process configured with the set.
 //
 // chunkForBudget already keeps one reservation's own tokens at or under ceilingPerMinute, but the
-// wait can still run past renewClaimInterval when other debt was already on the row (another
+// wait can still run past renewClaimInterval when other debt was already on the bucket (another
 // process's, or this one's own earlier groups) - waitOutDebt renews the claim each time it falls
 // due during the wait, not only before or after it, so a claim never lapses mid-wait;
 // renewal.renew is a safe no-op on nil (a caller with no claim to protect, such as a test
 // exercising the budget alone). ceilingPerMinute is a parameter rather than read from deps here so
 // a test can reserve against a ceiling of its own. The wait runs on the queue's clock
 // (Deps.Clock), where a test reads it as the deadline it arms rather than waiting it out.
-func reserveTokens(ctx context.Context, deps Deps, tokens, ceilingPerMinute int, renewal *claimRenewal) {
+func reserveTokens(ctx context.Context, deps Deps, identity string, tokens, ceilingPerMinute int, renewal *claimRenewal) {
+	shared := deps.Set.Store == vectorsets.EmbeddingsStore
+	if !shared {
+		if err := deps.Store.Pool.QueryRow(ctx, embeddingsStoreIdentity, identity).Scan(&shared); err != nil {
+			slog.Error("dispatch embedqueue: background token-budget reservation failed: read the embeddings store's identity", "error", err)
+			return
+		}
+	}
+	statement, args := sharedTokensStatement, []any{float64(tokens), float64(ceilingPerMinute)}
+	if !shared {
+		statement, args = identityTokensStatement, append(args, identity)
+	}
 	var available float64
-	if err := deps.Store.Pool.QueryRow(ctx, `
-		update embeddings_rate_limit
-		set tokens_available = least($2::double precision, tokens_available + extract(epoch from now() - last_refill_at) * ($2::double precision / 60.0)) - $1::double precision,
-		    last_refill_at = now()
-		returning tokens_available
-	`, float64(tokens), float64(ceilingPerMinute)).Scan(&available); err != nil {
+	if err := deps.Store.Pool.QueryRow(ctx, statement, args...).Scan(&available); err != nil {
 		slog.Error("dispatch embedqueue: background token-budget reservation failed", "error", err)
 		return
 	}

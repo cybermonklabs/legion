@@ -1,0 +1,29 @@
+{
+  "namespace": "builds",
+  "service_account": "example-evaluation",
+  "google_account": "evaluation@example-project.iam.gserviceaccount.invalid",
+  "job_name_prefix": "example-copy-run-",
+  "image": "example.invalid/golang@sha256:1111111111111111111111111111111111111111111111111111111111111111",
+  "class_selector_key": "example.invalid/compute-class",
+  "classes": { "long": "build-long", "long_ondemand": "build-long-ondemand" },
+  "runtime_class": "gvisor",
+  "storage_class": "build-scratch",
+  "labels": { "example.invalid/session": "{session}" },
+  "pod_labels": { "example.invalid/session": "{session}", "example.invalid/kind": "copy-run" },
+  "session_title_annotation": "example.invalid/session-title",
+  "bucket": "example-bucket",
+  "export_prefix": "ACME/search-export/",
+  "gateway": {
+    "audience": "example.invalid",
+    "url": "https://gateway.example.invalid/v1",
+    "pod_labels": { "example.invalid/use-gateway": "true" }
+  },
+  "azure": {
+    "tenant_id": "00000000-0000-0000-0000-000000000001",
+    "client_id": "00000000-0000-0000-0000-000000000002",
+    "endpoint": "https://azure.example.invalid/v1",
+    "token_audience": "api://example.invalid",
+    "token_path": "/var/run/secrets/azure/tokens/example-token"
+  },
+  "cloud_logging_project": "example-project"
+}

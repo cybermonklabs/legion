@@ -70,10 +70,16 @@ const CoverageCounts = z
   .refine((counts) => counts.items === counts.current + counts.lacking + counts.failed);
 type CoverageCounts = z.infer<typeof CoverageCounts>;
 
-/** The coverage report, `GET /api/v1/search/coverage`. Its kinds are whatever it lists. */
+/** The coverage report, `GET /api/v1/search/coverage`. Its kinds are whatever it lists. Its
+ * place is the one its current embedder's identity names (`embed.IdentityPlace`), which is
+ * Bedrock or Azure for the clients Dispatch has. The check also accepts the two places of a
+ * Vertex AI embedder's identity, a publisher model (`vertex`) and a Model Garden endpoint
+ * (`vertex-endpoint`), which only a Dispatch build with a Vertex AI client answers. The report's
+ * `next` and `last_move` (a next embedder's vector set, and the newest move of search to one) pass
+ * through unread: the object is loose. */
 const CoverageReport = z.looseObject({
   identity: z.string().nullable(),
-  place: z.enum(["bedrock", "azure"]).nullable(),
+  place: z.enum(["bedrock", "azure", "vertex", "vertex-endpoint"]).nullable(),
   total: CoverageCounts,
   kinds: z
     .record(z.string().regex(/^[a-z][a-z0-9_]{0,31}$/), CoverageCounts)

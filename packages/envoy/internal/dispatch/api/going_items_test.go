@@ -40,8 +40,8 @@ func seedGoingItemText(t *testing.T, database *store.Store) seededItemTexts {
 	`, issueKey, project, seeded.issueTitle)
 	seedItemTextSpec(t, database.Pool, project, issueKey, seeded.issueSpec)
 	// issue_embedding_text composes the issue's text out of its title and the markdown of the
-	// latest version of its primary document, which is what meaning search embedded and so what
-	// an answer is shown.
+	// latest version of its primary document, which is what a vector set at text version 1 embeds
+	// and what an answer is shown at either text version.
 	seeded.texts["issue:"+issueKey] = seeded.issueTitle + "\n\n" + seeded.issueSpec
 
 	var document string
@@ -134,11 +134,12 @@ func addItemTextVersion(t *testing.T, pool *store.Pool, artifactID string, numbe
 }
 
 // Every kind search ranks answers that item's own stored text: an issue its title and its spec as
-// issue_embedding_text composes them, which is what meaning search embedded for it, a document
-// the markdown of its latest version, a comment and a message their bodies, and an ask the
-// question and suffix search ranks it by. An item the database holds nothing for is absent from
-// the answer, and so is one whose text is only white space, which matches nothing by meaning
-// either.
+// issue_embedding_text composes them, which is what meaning search embeds for it at text version
+// 1 (a set at text version 2 embeds only the start of the spec, and the answer still gets the
+// whole), a document the markdown of its latest version, a comment and a message their bodies,
+// and an ask the question and suffix search ranks it by. An item the database holds nothing for
+// is absent from the answer, and so is one whose text is only white space, which matches nothing
+// by meaning either.
 func TestGoingItemTextAnswersEachKindsOwnText(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)

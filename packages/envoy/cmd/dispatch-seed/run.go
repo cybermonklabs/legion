@@ -20,6 +20,8 @@ type seedRun struct {
 	sizes    sizes
 	out      io.Writer
 	started  time.Time
+	// nextSet is the step next-set, whose Size is 0 where the run writes no next vector set.
+	nextSet NextSet
 
 	plan   *seedPlan
 	random *rand.Rand
@@ -34,6 +36,12 @@ type seedRun struct {
 	// tableRow is the block id of the first table's first body row, which every latest version
 	// shares and which a table-row anchor names (renderVersion).
 	tableRow string
+
+	// embedded is every (kind, id) the step embeddings gave a vector, in the order it drew them
+	// (embeddedRows): the step next set gives a vector to the same rows, in the same order, and
+	// the step list below runs embeddings before it, so it reads them here rather than running
+	// that statement, the run's heaviest read, a second time.
+	embedded struct{ kinds, ids []string }
 
 	// subjects are the named rows the measurements take: filled as the run writes them.
 	subject subjects
@@ -59,6 +67,13 @@ const (
 	batchItems     = 250
 )
 
+// startDraw initializes the same row layout and text stream for a write and a search plan.
+func (r *seedRun) startDraw() {
+	r.bands = map[string]int{}
+	r.random = rand.New(rand.NewPCG(randomSeed+1, randomSeed^0x5851f42d4c957f2d))
+	r.plan = newPlan(r.sizes)
+}
+
 // do writes the whole data set and reports it. The order is the order the foreign keys demand:
 // projects, then their architecture and issues, then the priorities the issues of every project
 // advance, then the documents the issues own, then the asks, comments and messages over both,
@@ -68,15 +83,17 @@ const (
 // project — and are written after the issues because the relations they take are stated on
 // issue keys.
 func (r *seedRun) do(ctx context.Context) error {
-	r.bands = map[string]int{}
-	r.random = rand.New(rand.NewPCG(randomSeed+1, randomSeed^0x5851f42d4c957f2d))
-
 	planned := time.Now()
-	r.plan = newPlan(r.sizes)
+	r.startDraw()
 	fmt.Fprintf(r.out, "planned %d issues, %d documents, %d asks, %d comments and %d messages in %s\n",
 		len(r.plan.issues), len(r.plan.documents), len(r.plan.asks), len(r.plan.comments),
 		len(r.plan.messages), time.Since(planned).Round(time.Millisecond))
 
+	// A step the run does not ask for has no function, and is not run.
+	var nextSet func(context.Context) error
+	if r.nextSet.Size > 0 {
+		nextSet = r.writeNextSet
+	}
 	steps := []struct {
 		name string
 		run  func(context.Context) error
@@ -96,10 +113,14 @@ func (r *seedRun) do(ctx context.Context) error {
 		{"event counters", r.settleEventCounters},
 		{"owed work", r.settleOwedWork},
 		{"embeddings", r.writeEmbeddings},
+		{"next set", nextSet},
 		{"term statistics", r.buildTermStatistics},
 		{"vacuum", r.vacuum},
 	}
 	for _, step := range steps {
+		if step.run == nil {
+			continue
+		}
 		started := time.Now()
 		if err := step.run(ctx); err != nil {
 			return fmt.Errorf("%s: %w", step.name, err)

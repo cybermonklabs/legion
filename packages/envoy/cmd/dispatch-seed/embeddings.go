@@ -22,7 +22,7 @@ const embeddingDimensions = 1536
 // embeddingCentres is how many clusters the vectors are drawn around, and embeddingJitter how far
 // a row is drawn from its centre. Two random vectors of 1,536 dimensions are near orthogonal, so
 // vectors drawn uniformly score about zero against a random query and every meaning arm of search
-// would return nothing: below api/search.go's searchMeaningFloor of 0.25 a row never reaches the
+// would return nothing: below the set's floor, 0.25 by default (vectorsets.DefaultFloor), a row never reaches the
 // legs at all. A row drawn as normalise(centre + jitter * unit) scores about 1/sqrt(1+jitter^2)
 // against its centre - 0.89 at this jitter - and about zero against any other centre, so a query
 // taken from a centre finds that centre's rows and only those.
@@ -60,27 +60,20 @@ func (r *seedRun) writeEmbeddings(ctx context.Context) error {
 	if _, err := r.database.Pool.Exec(ctx, `drop index if exists embeddings_cosine`); err != nil {
 		return fmt.Errorf("drop the HNSW index: %w", err)
 	}
-	centres := newEmbeddingCentres()
+	centres := newEmbeddingCentres(embeddingDimensions)
 	kinds, ids, err := r.embeddedRows(ctx)
 	if err != nil {
 		return err
 	}
+	// The step next set gives a vector to the same rows, and reads them from here rather than
+	// running embeddedRows, the run's heaviest read, a second time.
+	r.embedded.kinds, r.embedded.ids = kinds, ids
 	random := rand.New(rand.NewPCG(randomSeed+2, randomSeed^0xd1b54a32d192ed03))
 	literal := make([]string, 0, embeddingBatch)
 	at := baseTime.Add(seedSpan)
 	if err := r.inBatches(ctx, "embeddings", len(ids), embeddingBatch,
 		func(ctx context.Context, tx pgx.Tx, from, to int) error {
-			literal = literal[:0]
-			for index := from; index < to; index++ {
-				centre := centres[index%embeddingCentres]
-				// The first row of each cluster is the centre itself, so the command can name a
-				// row whose vector is exactly the query a measurement binds.
-				if index < embeddingCentres {
-					literal = append(literal, vectorLiteral(centre))
-					continue
-				}
-				literal = append(literal, vectorLiteral(aroundCentre(centre, random)))
-			}
+			literal = vectorBatch(literal, centres, random, from, to)
 			_, err := tx.Exec(ctx, `
 				update embeddings e
 				   set embedding = v.embedding::vector, model = $1, embedded_hash = e.content_hash,
@@ -114,8 +107,8 @@ func (r *seedRun) writeEmbeddings(ctx context.Context) error {
 // whole, in the order embeddedRows takes them: a document's, an ask's, a comment's and a
 // message's. Each holds the embeddings kind of its windows, how many rows of the kind the plan
 // holds, and the owner key of the plan's row at an index, which each of that row's windows' ids
-// begins with (refs.writeWindows). refs.WindowKinds is the same kinds as a literal SQL list, the
-// list embeddings_window_owner's partial predicate names (migration 20261102233630).
+// begins with (refs.windowsStatement). refs.WindowKinds is the same kinds as a literal SQL list,
+// the list embeddings_window_owner's partial predicate names (migration 20261102233630).
 var windowedKinds = []struct {
 	kind  string
 	count func(plan *seedPlan) int
@@ -175,7 +168,7 @@ func (r *seedRun) embeddedRows(ctx context.Context) (kinds, ids []string, err er
 			owners = append(owners, windowed.owner(r.plan, index))
 		}
 	}
-	// A window's id is "<owner key>#<its first block>" (refs.writeWindows). The first window of
+	// A window's id is "<owner key>#<its first block>" (refs.windowsStatement). The first window of
 	// every owner is read in one pass over the window rows and joined to the owners the rule takes.
 	// A probe for each owner's first window by id (order by id limit 1) is one the planner answers
 	// by walking the primary key of (kind, id) in order until a row of the owner turns up: at scale
@@ -205,19 +198,38 @@ func (r *seedRun) embeddedRows(ctx context.Context) (kinds, ids []string, err er
 	return kinds, ids, nil
 }
 
-// newEmbeddingCentres is the cluster centres, each a unit vector from the run's fixed seed.
-func newEmbeddingCentres() [][]float64 {
+// newEmbeddingCentres is the cluster centres, each a unit vector of dimension components from the
+// run's fixed seed.
+func newEmbeddingCentres(dimension int) [][]float64 {
 	random := rand.New(rand.NewPCG(randomSeed+3, randomSeed^0x2545f4914f6cdd1d))
 	centres := make([][]float64, embeddingCentres)
 	for index := range centres {
-		centres[index] = unitVector(random)
+		centres[index] = unitVector(random, dimension)
 	}
 	return centres
 }
 
-// unitVector is a vector of embeddingDimensions normal components, normalised.
-func unitVector(random *rand.Rand) []float64 {
-	vector := make([]float64, embeddingDimensions)
+// vectorBatch is the literals of the rows from up to to of a draw around centres, appended to
+// literal emptied: the first row of each cluster is the centre itself, so the command can name a
+// row whose vector is exactly the query a measurement binds, and every later row is drawn around
+// its cluster's centre out of random. The embeddings store's vectors and the next set's are each
+// drawn this way, out of a random stream of their own, and one slice serves a whole run.
+func vectorBatch(literal []string, centres [][]float64, random *rand.Rand, from, to int) []string {
+	literal = literal[:0]
+	for index := from; index < to; index++ {
+		centre := centres[index%embeddingCentres]
+		if index < embeddingCentres {
+			literal = append(literal, vectorLiteral(centre))
+			continue
+		}
+		literal = append(literal, vectorLiteral(aroundCentre(centre, random)))
+	}
+	return literal
+}
+
+// unitVector is a vector of dimension normal components, normalised.
+func unitVector(random *rand.Rand, dimension int) []float64 {
+	vector := make([]float64, dimension)
 	for index := range vector {
 		vector[index] = random.NormFloat64()
 	}
@@ -227,8 +239,8 @@ func unitVector(random *rand.Rand) []float64 {
 // aroundCentre is one row's vector: its centre pushed in a random direction by embeddingJitter
 // and normalised again.
 func aroundCentre(centre []float64, random *rand.Rand) []float64 {
-	offset := unitVector(random)
-	vector := make([]float64, embeddingDimensions)
+	offset := unitVector(random, len(centre))
+	vector := make([]float64, len(centre))
 	for index := range vector {
 		vector[index] = centre[index] + embeddingJitter*offset[index]
 	}
@@ -253,7 +265,7 @@ func normalise(vector []float64) []float64 {
 // vectorLiteral is a vector as pgvector reads one. Six decimals is far finer than the differences
 // cosine distance turns on here and keeps a row's text to about 11 KB.
 func vectorLiteral(vector []float64) string {
-	out := make([]byte, 0, embeddingDimensions*10)
+	out := make([]byte, 0, len(vector)*10)
 	out = append(out, '[')
 	for index, value := range vector {
 		if index > 0 {

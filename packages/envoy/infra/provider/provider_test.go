@@ -284,12 +284,27 @@ func TestSchemaServesTheDispatchComponentWithItsSecrets(t *testing.T) {
 	require.False(t, dispatch.InputProperties["natsAudience"].Secret)
 	require.NotContains(t, dispatch.RequiredInputs, "natsAudience")
 	// The Azure embedder's inputs are references and identifiers, never the key: the key form
-	// takes a Secret Manager path, the keyless form a tenant and a client id.
+	// takes a Secret Manager path, the keyless form a tenant and a client id. A next embedder's
+	// are the same, and it takes no credential of its own.
 	for _, input := range []string{
-		"azureEmbedEndpoint", "azureEmbedDeployment", "azureEmbedTokensPerMinute", "azureEmbedKeySecret",
+		"azureEmbedEndpoint", "azureEmbedDeployment", "azureEmbedQueryDeployment", "azureEmbedTokensPerMinute", "azureEmbedKeySecret",
 		"azureTenantId", "azureClientId", "azureFederationAudience",
+		"nextAzureEmbedEndpoint", "nextAzureEmbedDeployment", "nextAzureEmbedQueryDeployment", "nextEmbedTokensPerMinute",
 	} {
 		require.Contains(t, dispatch.InputProperties, input)
+		require.False(t, dispatch.InputProperties[input].Secret, input)
+		require.NotContains(t, dispatch.RequiredInputs, input)
+	}
+	// Each embedder's vector set (dispatch://INFRA-5538, RC5) is two optional plain integers, its
+	// size and its text version, and an optional plain number, its floor; and each tokens-a-minute
+	// row is an optional plain integer.
+	for input, typ := range map[string]string{
+		"embedSize": "integer", "embedTextVersion": "integer", "embedFloor": "number",
+		"nextEmbedSize": "integer", "nextEmbedTextVersion": "integer", "nextEmbedFloor": "number",
+		"azureEmbedTokensPerMinute": "integer", "nextEmbedTokensPerMinute": "integer",
+	} {
+		require.Equal(t, typ, dispatch.InputProperties[input].Type, input)
+		require.True(t, dispatch.InputProperties[input].Plain, input)
 		require.False(t, dispatch.InputProperties[input].Secret, input)
 		require.NotContains(t, dispatch.RequiredInputs, input)
 	}
@@ -508,8 +523,9 @@ func TestConstructRefusesAFractionInEveryIntegerInput(t *testing.T) {
 	}
 	// aws:NatsService logRetentionDays; aws:WebhookListener logRetentionDays, natsReplicas,
 	// senderMessagesPerMinute and senderMessageBurst; gcp:Dispatch replicas, pprofPort,
-	// azureEmbedTokensPerMinute, senderMessagesPerMinute and senderMessageBurst; gcp:NatsHub
-	// diskSizeGb; gcp:ClusteredNatsHub natsReplicas, streamMaxBytes, maxFileStoreGb and diskSizeGb;
-	// host:Listener port, senderMessagesPerMinute and senderMessageBurst.
-	require.GreaterOrEqual(t, covered, 18)
+	// azureEmbedTokensPerMinute, embedSize, embedTextVersion, nextEmbedTokensPerMinute,
+	// nextEmbedSize, nextEmbedTextVersion, senderMessagesPerMinute and senderMessageBurst;
+	// gcp:NatsHub diskSizeGb; gcp:ClusteredNatsHub natsReplicas, streamMaxBytes, maxFileStoreGb
+	// and diskSizeGb; host:Listener port, senderMessagesPerMinute and senderMessageBurst.
+	require.GreaterOrEqual(t, covered, 23)
 }

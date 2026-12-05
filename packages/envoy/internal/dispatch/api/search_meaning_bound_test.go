@@ -1279,10 +1279,10 @@ func TestEverySearchStatementAtACutRunsInsideItsBoundedTransaction(t *testing.T)
 	textOf := func(set searchKinds, of reading) string {
 		statement := searchAsOfQuery(versions, of.ranksFirst, set)
 		if of.meaning {
-			statement = searchAsOfMeaningQuery(versions, of.ranksFirst, set)
+			statement = searchAsOfMeaningQuery(searchEmbeddingsStore, versions, of.ranksFirst, set)
 		}
 		if of.scoped {
-			statement = searchAsOfMeaningScopedQuery(versions, of.ranksFirst, set)
+			statement = searchAsOfMeaningScopedQuery(searchEmbeddingsStore, versions, of.ranksFirst, set)
 		}
 		bound, err := asof.Bind(statement, cut)
 		if err != nil {
@@ -1954,7 +1954,7 @@ func TestASearchAtACutKeepsItsSplitOnAServerThatHedges(t *testing.T) {
 	if err != nil {
 		t.Fatalf("bind the keyword statement to the cut: %v", err)
 	}
-	meaningAtTheCut, err := asof.Bind(searchAsOfMeaningQuery(versions, true, searchKinds(0)), cut)
+	meaningAtTheCut, err := asof.Bind(searchAsOfMeaningQuery(searchEmbeddingsStore, versions, true, searchKinds(0)), cut)
 	if err != nil {
 		t.Fatalf("bind the meaning statement to the cut: %v", err)
 	}

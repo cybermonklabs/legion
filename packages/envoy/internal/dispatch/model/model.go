@@ -1286,14 +1286,22 @@ type SearchResponse struct {
 	SearchID string `json:"search_id,omitempty"`
 }
 
-// SearchCoverage is how much of what meaning search covers has a current vector from the
-// configured embedder (INFRA-393, GET /api/v1/search/coverage and GET /api/v2/search-coverage).
-// Identity is the embedder's identity (embed.Embedder.Identity), Place ("bedrock", "azure", or
-// "dev" for the local harness's own embedder, which no deployment runs) and Model are read from
-// it; all three are null when no embedder is configured, and then nothing is current.
+// SearchCoverage is how much of what meaning search covers has a current vector in the vector set
+// of the configured current embedder (INFRA-393, GET /api/v1/search/coverage and GET
+// /api/v2/search-coverage). Identity is that embedder's identity (embed.Embedder.Identity), Place
+// ("bedrock", "azure", or "dev" for the local harness's own embedder, which no deployment runs)
+// and Model are read from it; all three are null when no embedder is configured, and then nothing
+// is current.
 //
 // Kinds and Total cover what the index holds; NotIndexed names what it does not, so a reader
-// can tell a kind that is covered and complete from one nothing indexes at all.
+// can tell a kind that is covered and complete from one nothing indexes at all. They count the
+// configured current embedder's vector set alone (dispatch://INFRA-5538, RC4), as they counted the
+// configured identity's vectors before a set had a next one.
+//
+// Next counts the next vector set alone, the one a next embedder configured beside the current one
+// fills, and is absent with no next embedder. LastMove is the record of the newest move of search
+// from one set to the next, absent before any. Both are members of the report itself, never of
+// Kinds, so a reader of the fields above reads them as it did.
 type SearchCoverage struct {
 	Identity   *string                    `json:"identity"`
 	Place      *string                    `json:"place"`
@@ -1301,12 +1309,55 @@ type SearchCoverage struct {
 	Total      SearchCoverageCounts       `json:"total"`
 	Kinds      SearchCoverageKinds        `json:"kinds"`
 	NotIndexed []SearchCoverageNotIndexed `json:"not_indexed"`
+	Next       *SearchCoverageNext        `json:"next,omitempty"`
+	LastMove   *SearchCoverageMove        `json:"last_move,omitempty"`
+}
+
+// SearchCoverageNext is SearchCoverage's count of the next vector set (dispatch://INFRA-5538,
+// RC4): the next embedder's identity, with its place and model read from it as SearchCoverage's
+// are, the text version its passages and issues are embedded at (1 or 2), the size of its vectors,
+// whether it is filled (its indexes stand, every owner of it was marked and has its windows, it
+// holds a row of every issue, and its counts were folded since; a set once filled stays filled),
+// and its Total and Kinds, counted from its own vectors alone as SearchCoverage's are from the
+// current set's. Search moves to it by itself once it is filled with nothing lacking and no more
+// items failed than the current set has.
+type SearchCoverageNext struct {
+	Identity    string               `json:"identity"`
+	Place       string               `json:"place"`
+	Model       string               `json:"model"`
+	TextVersion int                  `json:"text_version"`
+	Size        int                  `json:"size"`
+	Filled      bool                 `json:"filled"`
+	Total       SearchCoverageCounts `json:"total"`
+	Kinds       SearchCoverageKinds  `json:"kinds"`
+}
+
+// SearchCoverageMove is the record of a move of search from one vector set to the next
+// (dispatch://INFRA-5538, RC4, embedding_set_moves): its moment, the set it moved from and the set
+// it moved to, and the counts it was decided on, read at that moment: the next set's items lacking a
+// vector (0, as the move waits for none) and its items failed for good, and the current set's items
+// failed for good, which the next set's were at most.
+type SearchCoverageMove struct {
+	MovedAt    time.Time             `json:"moved_at"`
+	From       SearchCoverageMoveSet `json:"from"`
+	To         SearchCoverageMoveSet `json:"to"`
+	ToLacking  int64                 `json:"to_lacking"`
+	ToFailed   int64                 `json:"to_failed"`
+	FromFailed int64                 `json:"from_failed"`
+}
+
+// SearchCoverageMoveSet names one vector set of a move: its embedder identity, null for the set of
+// main's embeddings table when no identity is recorded active for it, and its text version.
+type SearchCoverageMoveSet struct {
+	Identity    *string `json:"identity"`
+	TextVersion int     `json:"text_version"`
 }
 
 // SearchCoverageKinds is SearchCoverage's counts for each kind meaning search ranks: the issue,
-// whose vector is its title and the head of its spec, and one kind for each kind of window of
-// blocks - a document's, a comment's, a message's and an ask's parts - whose items are the
-// windows themselves, not the documents or the comments they belong to.
+// whose vector is of its title and its spec at text version 1 and of its key, its title and the
+// start of its spec at text version 2, and one kind for each kind of window of blocks - a
+// document's, a comment's, a message's and an ask's parts - whose items are the windows
+// themselves, not the documents or the comments they belong to.
 type SearchCoverageKinds struct {
 	Issue         SearchCoverageCounts `json:"issue"`
 	DocumentBlock SearchCoverageCounts `json:"document_block"`
@@ -1328,8 +1379,8 @@ type SearchCoverageNotIndexed struct {
 }
 
 // SearchCoverageCounts splits Items, the searchable items of a kind (or of all of them), into
-// Current (embedded at the item's current text by the configured identity), Failed (dead and not
-// current) and Lacking (the rest). An item whose text is empty or only white space is not
+// Current (embedded at the item's current text in the vector set the counts are of), Failed (dead
+// and not current) and Lacking (the rest). An item whose text is empty or only white space is not
 // searchable by meaning and is in none of them: it needs no vector. OldestLackingSeconds is how
 // long the longest-waiting lacking item has waited for its vector, counted from when its row last
 // became pending or from when the item was written, whichever is later; null when nothing lacks.

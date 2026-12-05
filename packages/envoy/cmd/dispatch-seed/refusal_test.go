@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
 	"strings"
 	"testing"
 )
@@ -100,5 +101,64 @@ func TestRunNamesAFlagItRefusesWithoutItsValue(t *testing.T) {
 				t.Errorf("stderr = %q, which quotes the argument", stderr.String())
 			}
 		})
+	}
+}
+
+func TestRunPlanRefusesADatabaseURL(t *testing.T) {
+	at := "@"
+	dsn := "postgres://seed:zqsecret0123" + at + "db.invalid/dispatch"
+	for _, value := range []string{dsn, ""} {
+		var stdout, stderr bytes.Buffer
+		code := run(t.Context(), []string{"--plan", "--database-url=" + value}, &stdout, &stderr)
+		if code != 2 || stdout.Len() != 0 ||
+			stderr.String() != "dispatch-seed: --database-url cannot be used with --plan\n" {
+			t.Fatalf("run = %d, stdout %q, stderr %q; want a refusal naming only the flags", code, stdout.String(), stderr.String())
+		}
+	}
+}
+
+func TestRunPlanRefusesNoMigrate(t *testing.T) {
+	for _, arg := range []string{"--no-migrate", "--no-migrate=false"} {
+		var stdout, stderr bytes.Buffer
+		code := run(t.Context(), []string{arg, "--plan"}, &stdout, &stderr)
+		if code != 2 || stdout.Len() != 0 ||
+			stderr.String() != "dispatch-seed: --no-migrate cannot be used with --plan\n" {
+			t.Fatalf("run = %d, stdout %q, stderr %q; want a refusal naming only the flags", code, stdout.String(), stderr.String())
+		}
+	}
+}
+
+func TestRunPlanPrintsEveryKindAndTheirSum(t *testing.T) {
+	t.Setenv("DATABASE_URL", "not a Postgres DSN")
+	var stdout, stderr bytes.Buffer
+	code := run(t.Context(), []string{"--plan", "--scale", "0.01"}, &stdout, &stderr)
+	if code != 0 || stderr.Len() != 0 {
+		t.Fatalf("run = %d, stderr %q; want exit 0 with no stderr", code, stderr.String())
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(stdout.Bytes(), &fields); err != nil || len(fields) != 3 {
+		t.Fatalf("stdout = %q; want exactly one JSON object with three fields: %v", stdout.String(), err)
+	}
+	var got searchPlan
+	if err := json.Unmarshal(stdout.Bytes(), &got); err != nil {
+		t.Fatalf("decode the plan: %v", err)
+	}
+	if got.Scale != 0.01 {
+		t.Errorf("scale = %v, want 0.01", got.Scale)
+	}
+	kinds := []string{"issue", "document_block", "comment_block", "message_block", "ask_part"}
+	if len(got.Kinds) != len(kinds) {
+		t.Errorf("kinds = %v, want exactly %v", got.Kinds, kinds)
+	}
+	sum := 0
+	for _, kind := range kinds {
+		n := got.Kinds[kind]
+		if n <= 0 {
+			t.Errorf("%s = %d, want a positive count", kind, n)
+		}
+		sum += n
+	}
+	if got.Total != sum {
+		t.Errorf("total = %d, want the sum %d", got.Total, sum)
 	}
 }
