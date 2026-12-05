@@ -892,6 +892,19 @@ type VolumeReported func(ctx context.Context, issue, podUID string, report shimw
 // fails the launch as any of its steps does.
 type RoundPodEnds func(ctx context.Context, token claim.Token, podUID string) (bool, error)
 
+// PauseStopCovers is the daemon's reading of the stops of a project's pauses that stopped a role of
+// issue (internal/daemon's pauseStopCoversAtLaunch, R7 of dispatch://INFRA-6576): whether one of
+// them covers podUID, the live pod of issue's Sandbox that a launch would end for a reason of its
+// own, because a stop names that pod, or names no pod yet. The stops are the store's stopped rows,
+// of any pause, ended or open, and the stops the machines of the issue's claims owe the store,
+// from the moment a machine makes one. The runtime asks it under the pod's launch turn, and a yes
+// has the launch read every head of the pod's disk first and keep the pod where that read finds
+// work or cannot be made. A launch that makes a read of its own before its act (a replacement's
+// ordinary read) asks a no again after that read, and a yes then keeps the pod, since the stop came
+// during a read that was not of every head (D4 of dispatch://INFRA-6576). An error fails the launch
+// as any of its steps does.
+type PauseStopCovers func(ctx context.Context, issue, podUID string) (bool, error)
+
 // RegistrationDeadline is the registration deadline's base Boot×RegistrationIntervals bound plus
 // grace: the supervisor's armRegistration calls it with ProvisionBound before a claim's hello and
 // with zero after, so the one computation is the deadline's.

@@ -62,9 +62,10 @@ func TestAKeptPodsMomentFallsBeforeATurnThatStartedAsItsRoundRead(t *testing.T) 
 }
 
 // The Legion reviewer's point 12: the holder the boot binds (plan.launchRounds, daemon.run) and
-// prepareSandbox hands the Sandbox runtime as its RoundPodEnds, LaunchTakes and LaunchTook forwards
-// each call to what it was bound to, and before it is bound keeps every pod, records nothing,
-// refuses nothing and tells nobody.
+// prepareSandbox hands the Sandbox runtime as its RoundPodEnds, LaunchTakes, LaunchTook and
+// PauseStopCovers forwards each call to what it was bound to, and before it is bound keeps every
+// pod, records nothing, refuses nothing, tells nobody and reads no pod as covered by a stop of a
+// project's pause.
 func TestTheLaunchHolderForwardsEachHookItIsBoundTo(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -77,12 +78,16 @@ func TestTheLaunchHolderForwardsEachHookItIsBoundTo(t *testing.T) {
 		t.Fatalf("an unbound holder's takes = %v, want nothing refused", err)
 	}
 	holder.took(ctx, taken)
+	if covered, err := holder.stopCovers(ctx, podUpdateIssue, podUpdatePod); covered || err != nil {
+		t.Fatalf("an unbound holder's stopCovers = %t, %v; want no pod covered", covered, err)
+	}
 
-	var asked, recorded, told int
+	var asked, recorded, told, covers int
 	refused := errors.New("the store refuses the record")
 	holder.bind(func(context.Context, claim.Token, string) (bool, error) { asked++; return true, nil },
 		func(context.Context, runtime.TakenPod) error { recorded++; return refused },
-		func(context.Context, runtime.TakenPod) { told++ })
+		func(context.Context, runtime.TakenPod) { told++ },
+		func(context.Context, string, string) (bool, error) { covers++; return true, nil })
 	if ends, err := holder.ends(ctx, "token", podUpdatePod); !ends || err != nil || asked != 1 {
 		t.Fatalf("the bound holder's ends = %t, %v after %d readings; want the bound reading's answer, once", ends, err, asked)
 	}
@@ -91,5 +96,8 @@ func TestTheLaunchHolderForwardsEachHookItIsBoundTo(t *testing.T) {
 	}
 	if holder.took(ctx, taken); told != 1 {
 		t.Fatalf("the bound holder told %d times, want once", told)
+	}
+	if covered, err := holder.stopCovers(ctx, podUpdateIssue, podUpdatePod); !covered || err != nil || covers != 1 {
+		t.Fatalf("the bound holder's stopCovers = %t, %v after %d readings; want the bound reading's answer, once", covered, err, covers)
 	}
 }

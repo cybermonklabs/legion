@@ -1,0 +1,381 @@
+package sandbox
+
+// R7 of dispatch://INFRA-6576 (verification's c-stopped-work, cases (k) and (l)), the launch's
+// side: a launch removes a pod in which a project's pause stopped a role only after a launcher of
+// the pod has read every head of its disk and found nothing that origin lacks. The daemon says
+// whether a stop of a pause covers the pod (Options.PauseStopCovers); here a stand-in answers that
+// one stop covers P, the pod of each case. Two acts of a launch's own are held to it: (k) the
+// replacement of P for a reason of the launch's own, the reviewer's launcher Secret bound to
+// another pod (launcherBound), which reaches no update round; and (l) the suspension of P's
+// Sandbox that relabels it for the issue's new tree (ensureSandbox), with no process of the old
+// tree left in P. Each act is tried with a commit origin lacks that no bookmark names, which only
+// the read of every head counts; with a launcher whose reply does not affirm that read, as an older
+// launcher gives; and with a clean read of every head. The first two keep P: the launch touches
+// nothing and waits for P's update round (runtime.AwaitingPodRound). The third lets the act go on,
+// and its line names P's uid, the read's scope and what it found. A stop made during the
+// replacement's ordinary read, after its first question found none, keeps P too, since no read of
+// every head was made (D4); the relabel makes no read of its own, so it asks once. A control has no
+// stop cover P, and the act goes on as it did before R7.
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"slices"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+
+	corev1 "k8s.io/api/core/v1"
+	k8sruntime "k8s.io/apimachinery/pkg/runtime"
+
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
+)
+
+// stoppedHead is the working-copy commit each launcher's read here names.
+const stoppedHead = "9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a2f1e0d"
+
+// The launcher's answers to a read: unbookmarkedRead finds tookCommit, a commit origin lacks that no
+// bookmark names; unaffirmedRead finds nothing and does not affirm the read of every head, as a
+// launcher older than that read answers, and it is the clean answer to an ordinary read; cleanRead
+// affirms the read of every head and finds nothing.
+var (
+	unbookmarkedRead = shimwire.WorkspaceWorkResult{OK: true, Head: stoppedHead, Count: 1, Commits: []string{tookCommit}, AllHeads: true}
+	unaffirmedRead   = shimwire.WorkspaceWorkResult{OK: true, Head: stoppedHead}
+	cleanRead        = shimwire.WorkspaceWorkResult{OK: true, Head: stoppedHead, AllHeads: true}
+)
+
+// stopAsk is one question a launch asked the daemon's PauseStopCovers: the issue and the pod.
+type stopAsk struct{ issue, pod string }
+
+// pauseStops is a PauseStopCovers that answers as the daemon's reading of the stops of a
+// project's pauses answers where one stop names one pod: the pod the case names (cover), from the
+// question the stop is made at on, and no other pod. It counts and records each question.
+type pauseStops struct {
+	mu    sync.Mutex
+	pod   string
+	from  int
+	asked []stopAsk
+}
+
+// cover has a stop name pod from the from-th question on, counted from 1.
+func (p *pauseStops) cover(pod string, from int) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.pod, p.from = pod, from
+}
+
+func (p *pauseStops) covers(_ context.Context, issue, pod string) (bool, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.asked = append(p.asked, stopAsk{issue: issue, pod: pod})
+	return pod != "" && pod == p.pod && len(p.asked) >= p.from, nil
+}
+
+func (p *pauseStops) questions() []stopAsk {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return slices.Clone(p.asked)
+}
+
+// The question of the daemon at which the stop over P of a case is made (stoppedLaunchCase.stopAt).
+const (
+	// noStop is the control: no stop covers P.
+	noStop = 0
+	// stopBefore is a stop made before the launch: the first question finds it.
+	stopBefore = 1
+	// stopDuringRead is a stop made during the launch's read, after its first question found none:
+	// the second question finds it.
+	stopDuringRead = 2
+)
+
+// stoppedLaunchCase is one reading of the stops over P and the read of P's disk a launch makes
+// before its act: the launcher's answer, the question the stop over P is made at (noStop,
+// stopBefore, stopDuringRead), whether the launch keeps P, and what the read of every head's line
+// says it found (launchRead.attrs), or, for a stop made during the read, what the launch's
+// ordinary read found.
+type stoppedLaunchCase struct {
+	name   string
+	answer shimwire.WorkspaceWorkResult
+	stopAt int
+	keeps  bool
+	found  string
+}
+
+var stoppedLaunchCases = []stoppedLaunchCase{
+	{name: "a_commit_no_bookmark_names", answer: unbookmarkedRead, stopAt: stopBefore, keeps: true, found: "found work"},
+	{name: "a_launcher_that_does_not_affirm_the_read_of_every_head", answer: unaffirmedRead, stopAt: stopBefore, keeps: true, found: "failed"},
+	{name: "a_clean_read_of_every_head", answer: cleanRead, stopAt: stopBefore, found: "found no work"},
+	{name: "a_stop_made_during_the_read", answer: unaffirmedRead, stopAt: stopDuringRead, keeps: true, found: "found no work"},
+	{name: "control:_no_stop_covers_the_pod", answer: oneCommitRead, stopAt: noStop},
+}
+
+// withStoppedLaunch hands the runtime stops as its PauseStopCovers, has its log written as JSON to
+// logs, and has every fake launcher read the workspace and answer answer.
+func withStoppedLaunch(stops *pauseStops, logs *lockedLog, answer shimwire.WorkspaceWorkResult) []rigOption {
+	return []rigOption{withWorkspaceRead(answer), withOptions(func(o *Options) {
+		o.PauseStopCovers = stops.covers
+		o.Log = slog.New(slog.NewJSONHandler(logs, &slog.HandlerOptions{Level: slog.LevelInfo}))
+	})}
+}
+
+// readScopes is the scope of each workspace read the launchers of tokens were sent, in order: true
+// for the read of every head, false for the ordinary read.
+func readScopes(g *rig, tokens ...claim.Token) []bool {
+	var scopes []bool
+	for _, token := range tokens {
+		for _, frame := range g.sent(token) {
+			if read, ok := frame.(shimwire.WorkspaceWork); ok {
+				scopes = append(scopes, read.AllHeads)
+			}
+		}
+	}
+	return scopes
+}
+
+// wantStoppedRead holds the launch of tc over pod P of issue to its questions to the daemon about
+// P, to the reads it sent the launchers of tokens, and to its lines. ordinary is the scopes of the
+// reads the act makes of its own with no stop over P (false for the ordinary read): one for a
+// replacement (launchTaken), none for a relabel. An act that makes a read of its own asks the
+// daemon again after that read where its first question found no stop; one that makes none asks
+// once.
+//
+//   - A stop made before the launch: one question, the one read of every head of P's disk with no
+//     ordinary read, and one line of that read, which names P's uid, the read's scope and what it
+//     found: the keep's line where tc keeps P, the clean read's otherwise.
+//   - A stop made during the read (a replacement's alone): two questions, the first answered no and
+//     the second, after the ordinary read, yes; and one line that says the stop came during the
+//     read, which names P's uid and the ordinary read and what it found.
+//   - No stop: the questions above, each answered no, the act's own reads, and no line of a covered
+//     pod.
+func wantStoppedRead(t *testing.T, g *rig, logs *lockedLog, stops *pauseStops, tc stoppedLaunchCase, issue, pod string, ordinary []bool, tokens ...claim.Token) {
+	t.Helper()
+	asks := 1
+	if len(ordinary) > 0 && tc.stopAt != stopBefore {
+		asks = 2
+	}
+	if asked, want := stops.questions(), slices.Repeat([]stopAsk{{issue: issue, pod: pod}}, asks); !slices.Equal(asked, want) {
+		t.Errorf("the launch asked the daemon whether a pause's stop covers %+v, want %+v", asked, want)
+	}
+	kept, clean, during := logged(t, logs, pauseStopReadKeptLine), logged(t, logs, pauseStopReadCleanLine), logged(t, logs, pauseStopDuringReadLine)
+	wantScopes := ordinary
+	if tc.stopAt == stopBefore {
+		wantScopes = []bool{true}
+	}
+	if scopes := readScopes(g, tokens...); !slices.Equal(scopes, wantScopes) {
+		t.Errorf("the launchers were sent reads of the scopes %v (true for every head), want %v", scopes, wantScopes)
+	}
+	switch tc.stopAt {
+	case noStop:
+		if len(kept)+len(clean)+len(during) != 0 {
+			t.Errorf("the launch logged %+v, %+v and %+v, want no read of a pod a pause's stop covers", kept, clean, during)
+		}
+	case stopDuringRead:
+		if len(during) != 1 || len(kept)+len(clean) != 0 {
+			t.Errorf("the launch logged the stops during the read %+v, the keeps %+v and the clean reads %+v, want one line of the stop made during its read", during, kept, clean)
+			return
+		}
+		line := during[0]
+		if line["uid"] != pod || line["workspaceReadPod"] != pod || line["workspaceRead"] != tc.found || line["workspaceReadScope"] != "ordinary" {
+			t.Errorf("the line of the stop made during the read is %+v, want of pod %s, naming the ordinary read and that it %s", line, pod, tc.found)
+		}
+	default:
+		lines, other, want := clean, kept, "clean read"
+		if tc.keeps {
+			lines, other, want = kept, clean, "keep"
+		}
+		if len(lines) != 1 || len(other)+len(during) != 0 {
+			t.Errorf("the launch logged the keeps %+v, the clean reads %+v and the stops during the read %+v, want one line of its read of P, the %s", kept, clean, during, want)
+			return
+		}
+		line := lines[0]
+		if line["uid"] != pod || line["workspaceReadPod"] != pod || line["workspaceReadScope"] != "allHeads" || line["workspaceRead"] != tc.found {
+			t.Errorf("the read's line is %+v, want of pod %s, of scope allHeads, and that it %s", line, pod, tc.found)
+		}
+		if tc.found == "failed" && !strings.Contains(stringOf(line["workspaceReadError"]), "did not affirm") {
+			t.Errorf("the read's line names the error %v, want the launcher's reply that did not affirm the read of every head", line["workspaceReadError"])
+		}
+	}
+}
+
+// stringOf is a logged value as text, "" for none.
+func stringOf(value any) string {
+	text, _ := value.(string)
+	return text
+}
+
+// wantWaitsForP holds err, a launch's answer, to the refusal that keeps P and waits for its update
+// round: runtime.AwaitingPodRound naming P, with why the pause's stop keeps it.
+func wantWaitsForP(t *testing.T, err error, pod string) {
+	t.Helper()
+	var refusal *runtime.AwaitingPodRound
+	if !errors.As(err, &refusal) || refusal.Pod.Sandbox.PodUID != pod || !strings.Contains(refusal.Reason, "a project's pause stopped a role in pod") {
+		t.Fatalf("the launch answered %v, want a wait for the update round of P, %s, which a pause's stop keeps", err, pod)
+	}
+}
+
+// wantPKept holds the issue's pod, the pod named name, to P, pod, kept: there, still P, and not
+// being deleted.
+func wantPKept(t *testing.T, g *rig, name, pod string) {
+	t.Helper()
+	switch p := g.pod(name); {
+	case p == nil:
+		t.Errorf("the issue has no pod after the kept launch, want P, %s, kept", pod)
+	case string(p.UID) != pod || p.DeletionTimestamp != nil:
+		t.Errorf("the issue's pod after the kept launch is %s (being deleted: %t), want P, %s, kept", p.UID, p.DeletionTimestamp != nil, pod)
+	}
+}
+
+// sandboxState is the Sandbox name as a failure names it: its tree label and its mode.
+func sandboxState(g *rig, name string) string {
+	s := g.sandbox(name)
+	if s == nil {
+		return "no Sandbox"
+	}
+	return fmt.Sprintf("the Sandbox of tree %s, %s", s.Labels[labelTree], s.mode())
+}
+
+// suspensions is how many of g's writes suspend the Sandbox name.
+func suspensions(t *testing.T, g *rig, name string) int {
+	t.Helper()
+	count := 0
+	for _, step := range steps(t, g.writes(), name) {
+		if step == "suspend" {
+			count++
+		}
+	}
+	return count
+}
+
+// (k) The reviewer's start would replace P, the pod the tester runs in, because the reviewer's
+// launcher Secret binds another pod (launcherBound): a reason of the launch's own, which reaches no
+// update round. A pause's stop covers P, so a launcher of P reads every head of its disk first. The
+// unbookmarked commit and the reply that does not affirm the read each keep P: the launch writes,
+// records and patches nothing, and waits for P's update round. The clean read lets the replacement
+// go on, and the daemon is told of that read, with no second, ordinary read made. A stop made
+// while the launch makes its ordinary read, after its first question found none, keeps P the same
+// way, though that read found nothing: it was no read of every head. The control, with no stop over
+// P, replaces P over the ordinary read, as before.
+func TestALaunchReplacesAPodAPauseStoppedARoleInForItsOwnReasonOnlyOverACleanReadOfEveryHead(t *testing.T) {
+	t.Parallel()
+	for _, tc := range stoppedLaunchCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var stops pauseStops
+			var took tookLaunches
+			var recorded atomic.Int32
+			logs := &lockedLog{}
+			g := newRig(t, nil, append(withStoppedLaunch(&stops, logs, tc.answer), withOptions(func(o *Options) {
+				o.LaunchTook = took.record
+				o.LaunchTakes = func(context.Context, runtime.TakenPod) error { recorded.Add(1); return nil }
+			}))...)
+			testerLoc := g.spawn(workerSpec(t))
+			name, pod := testerLoc.Sandbox.Name, testerLoc.Sandbox.PodUID
+			if tc.stopAt != noStop {
+				stops.cover(pod, tc.stopAt)
+			}
+			editSecret(g, roleSecretName(name, claim.RoleReviewer), func(s *corev1.Secret) {
+				s.Annotations[launcherPodUIDAnnotation] = "uid-another-pod"
+			})
+			g.launcher(otherToken)
+			g.clearActions()
+			reviewerLoc, err := g.r.Spawn(g.ctx, testSpec(t, otherToken, claim.RoleReviewer, testTree))
+			if tc.keeps {
+				wantPKept(t, g, name, pod)
+				if wrote := g.sandboxWrites(); len(wrote) != 0 {
+					t.Errorf("the kept launch wrote %v, want nothing", wrote)
+				}
+				if n := recorded.Load(); n != 0 || len(took.all()) != 0 {
+					t.Errorf("the kept launch had the daemon record %d replacements and was told %+v, want none", n, took.all())
+				}
+				wantWaitsForP(t, err, pod)
+			} else {
+				if err != nil {
+					t.Fatalf("the reviewer's start = %v, want P replaced", err)
+				}
+				if reviewerLoc.Sandbox.PodUID == pod || suspensions(t, g, name) != 1 {
+					t.Fatalf("the reviewer started in pod %s after %d suspensions, want one suspension and a pod in P's place, %s", reviewerLoc.Sandbox.PodUID, suspensions(t, g, name), pod)
+				}
+				want := readTaken(otherToken, pod, runtime.PodAct(pod), workerSpec(t).Repository.String())
+				if tc.stopAt == stopBefore {
+					want.Work = runtime.WorkspaceWork{Head: stoppedHead, PodUID: pod}
+				}
+				took.want(t, want, "not bound", "")
+			}
+			wantStoppedRead(t, g, logs, &stops, tc, testTree, pod, []bool{false}, workerToken, otherToken)
+		})
+	}
+}
+
+// (l) A child of a closed tree, re-admitted as a root of its own, finds the Sandbox its old tree
+// left Running, with P, the old tree's pod, live and no process of the old tree left in it, so the
+// launch would suspend the Sandbox to relabel it for the issue's new tree (ensureSandbox). A pause's
+// stop covers P, so a launcher of P reads every head of its disk first. The unbookmarked commit and
+// the reply that does not affirm the read each keep P: the launch sends no patch at all, neither the
+// relabel nor the suspension, and waits for P's update round. The clean read lets the relabel
+// suspend the Sandbox, once. The relabel makes no read of its own, so it asks the daemon once, and
+// a stop made after that question comes during no read of the relabel's: the case of a stop made
+// during the read is the replacement's alone. The control, with no stop over P, suspends it with no
+// read, as before.
+func TestARelabelSuspendsAPodAPauseStoppedARoleInOnlyOverACleanReadOfEveryHead(t *testing.T) {
+	t.Parallel()
+	orphan := claim.Token("legion-legion-legion-209-architect")
+	name := SandboxName(orphan)
+	oldTree := map[string]string{labelProject: testProject, labelTree: labelValue(testTree), labelIssue: labelValue("LEGION-209")}
+	for _, tc := range stoppedLaunchCases {
+		if tc.stopAt == stopDuringRead {
+			continue
+		}
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var stops pauseStops
+			logs := &lockedLog{}
+			g := newRig(t, []k8sruntime.Object{sandboxObject(t, name, "uid-sandbox-old-tree", modeRunning, oldTree)},
+				withStoppedLaunch(&stops, logs, tc.answer)...)
+			g.eventually("the old tree's pod in the runtime's pod store", func() bool {
+				stored, pod := g.r.storedPod(name), g.pod(name)
+				return stored != nil && pod != nil && stored.UID == pod.UID
+			})
+			pod := string(g.pod(name).UID)
+			if tc.stopAt != noStop {
+				stops.cover(pod, tc.stopAt)
+			}
+			g.launcher(orphan)
+			g.clearActions()
+			spec := testSpec(t, orphan, claim.RoleArchitect, "LEGION-209")
+			spec.Tree = "LEGION-209"
+			loc, err := g.r.Spawn(g.ctx, spec)
+			relabels := 0
+			for _, w := range g.writes() {
+				if w.resource == "sandboxes" && w.verb == "patch" && strings.Contains(w.patch, labelPatchPath(labelTree)) {
+					relabels++
+				}
+			}
+			if tc.keeps {
+				if relabels != 0 || suspensions(t, g, name) != 0 {
+					t.Errorf("the kept launch sent %d relabels and %d suspensions (%v), want neither", relabels, suspensions(t, g, name), g.writes())
+				}
+				if s := g.sandbox(name); s == nil || s.Labels[labelTree] != labelValue(testTree) || s.mode() != modeRunning {
+					t.Errorf("after the kept launch the issue has %s, want the old tree's Sandbox Running and labelled for %s, as it was", sandboxState(g, name), testTree)
+				}
+				wantPKept(t, g, name, pod)
+				wantWaitsForP(t, err, pod)
+			} else {
+				if err != nil {
+					t.Fatalf("the orphan root's launch = %v, want the Sandbox relabelled and P suspended", err)
+				}
+				if relabels != 1 || suspensions(t, g, name) != 1 {
+					t.Fatalf("the launch sent %d relabels and %d suspensions (%v), want the one patch that relabels the Sandbox and suspends it", relabels, suspensions(t, g, name), g.writes())
+				}
+				if s := g.sandbox(name); s == nil || s.Labels[labelTree] != labelValue("LEGION-209") || loc.Sandbox.PodUID == pod {
+					t.Fatalf("the issue has %s and the launch runs in pod %s, want the Sandbox relabelled for LEGION-209 and a pod in P's place, %s", sandboxState(g, name), loc.Sandbox.PodUID, pod)
+				}
+			}
+			wantStoppedRead(t, g, logs, &stops, tc, "LEGION-209", pod, nil, orphan)
+		})
+	}
+}

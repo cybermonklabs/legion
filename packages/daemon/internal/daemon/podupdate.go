@@ -3340,6 +3340,31 @@ func (s *supervision) roundPodEndsAtLaunch(ctx context.Context, token claim.Toke
 	return true, nil
 }
 
+// pauseStopCoversAtLaunch is the daemon's runtime.PauseStopCovers: whether a stop of a project's
+// pause that stopped a role of issue covers podUID, the issue's live pod that a launch would end
+// for a reason of its own — replace it (internal/runtime/sandbox's relaunch) or suspend its Sandbox
+// to relabel it for the issue's new tree (ensureSandbox) — so that the launch reads every head of
+// the pod's disk first (R7 of dispatch://INFRA-6576). It reads the stops as the update round reads
+// them (podPauseHolds), for this one issue: first the stops the machines of the issue's claims owe
+// the store (issueOwedStops), then the store's stopped rows, of any pause, ended or open, with a row
+// that names no pod bound to the issue's live pod as the runtime reads it (pauseStopPods). The owed
+// stops come first for the reason they do there: a stop whose record lands between the two reads
+// is then in one of them.
+//
+// It runs under the pod's launch turn, and, for a claim's launch, inside the launching machine's
+// decision. So it reads each claim from its machine's published view (issueOwedStops,
+// supervise.Machine.OwedPauseStops), never from Machine.Claim, which waits out a decision that may
+// wait on this very launch turn, as roundPodEndsAtLaunch reads them. A read of the store's rows that
+// fails is the launch's error, which fails the launch before anything of the pod is touched.
+func (s *supervision) pauseStopCoversAtLaunch(ctx context.Context, issue, podUID string) (bool, error) {
+	owed := map[string]pods.PauseStopPods{issue: s.issueOwedStops(issue)}
+	stops, err := s.pauseStopPods(ctx, []string{issue}, owed)
+	if err != nil {
+		return false, fmt.Errorf("read the stops of a project's pause that stopped a role of %s: %w", issue, err)
+	}
+	return stops[issue].Covers(podUID), nil
+}
+
 // launchSiblingKeeps is the launching claim of group, the claim of token, and why a sibling of it
 // in group keeps the round's pod for the launch, "" where none does (roundPodEndsAtLaunch): a
 // sibling that records a process in the pod, or one whose launch into the pod this hook kept the
