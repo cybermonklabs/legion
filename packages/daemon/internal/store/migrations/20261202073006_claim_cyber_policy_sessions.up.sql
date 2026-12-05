@@ -8,11 +8,11 @@
 -- answer loop can still be asked to answer from it: a person's reply to an ask that session opened,
 -- or a role message sent before the new session registers. So no model the daemon calls by itself
 -- may be sent the content of a session this column lists (supervise.Claim.CyberPolicySessions and
--- supervise.Claim.SessionHeldForCyberPolicy). The claim's machine adds its session in the write
--- that fails it under `cyber_policy`, and again where it forgets the session of a claim still
--- held, which a release that recorded none failed (supervise's fail and forgetStored). The claim
--- store writes the stored list with each session of the machine's that it lacks added after it
--- (upsertClaim), so no write takes a session out.
+-- supervise.Claim.SessionHeldForCyberPolicy). The claim's machine adds its session where it
+-- forgets the session of a claim still held, which only a release before this one failed and
+-- which recorded none (supervise's forgetStored). The claim store writes the stored list with each
+-- session of the machine's that it lacks added after it (upsertClaim), so no write takes a session
+-- out.
 --
 -- A claim held now that still records its session needs no row here: it is held whatever session
 -- the loop answers from, and the retry that ends the hold records the session it forgets. The
