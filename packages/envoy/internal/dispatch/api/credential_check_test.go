@@ -768,10 +768,9 @@ func socketCheckWaitsOnAFlight() bool {
 // is let go once the check waits on the flight. The bucket refuses the request 429, and the check
 // asks the broker again, spending nothing, so the socket stays open with the broker's fresh kept
 // answer.
-//
-// Not parallel: the row reads every goroutine of the process (socketCheckWaitsOnAFlight), and
-// another test's socket check waiting on a flight would read as this one's.
 func TestASocketCheckJoinedToARateLimitedRequestGetsTheBrokersAnswer(t *testing.T) {
+	// Not parallel: the row reads every goroutine of the process (socketCheckWaitsOnAFlight), and
+	// another test's socket check waiting on a flight would read as this one's.
 	const check = time.Second
 	fake := clocktest.New(time.Now())
 	cacheClock := &verifierClock{fake: clocktest.New(fake.Now())}
