@@ -36,7 +36,7 @@ Send refuses a press at an address that is not the address of the refusal, and t
 Text that the person types while the host holds the composer away from the address of a refusal is kept for the address that the composer shows, and the refusal keeps its own draft.
 
 A typed draft stays too.
-A composer that has a send name keeps a typed draft for the address where the person wrote it, unless the composer is a standing box or an inline reply.
+A composer that has a send name keeps a typed draft for the address where the person wrote it, unless the composer is a standing box or an inline reply, or its host keeps the draft itself, as the Inbox's compose dialog does.
 Such composers include the docked composer, the composer of a phone thread view, the composer of an Agents row, the issue page's box, the margin's compose and the editor of a comment.
 A host can move such a composer from reply to reply, or take it off the page.
 
