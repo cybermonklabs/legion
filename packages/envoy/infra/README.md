@@ -157,7 +157,7 @@ named after `<n>` rather than after the hub's own name:
 | PriorityClass read `<n>-priority-class` (only with `priorityClassName`) | Reads the class. The chart, the tailnet hosts and the session listener wait on the read, so a missing class fails the preview rather than the rollout. |
 | Helm chart `<n>` (`kubernetes:helm.sh/v4:Chart`) | The bundled NATS chart, release `<n>`. It renders the protected StatefulSet `<n>` (see [The protected StatefulSet](#the-protected-statefulset)); the client Service `serviceName` on port 4222; the headless Service `<n>-headless`; the ConfigMap `<n>-config` with `nats.conf` and `auth.conf`; and the PodDisruptionBudget `<n>` with `maxUnavailable: 1`. It renders no nats-box Deployment or test Pod. |
 | NetworkPolicy `<n>` | An Ingress policy on the hub pods: TCP 4222 from every pod of each `clientNamespaces` namespace, with `tailnet` from the tailnet hosts, which forward the tailnet's 4222, and with a session listener from the listener's pod; TCP 6222, the route port, from the hub pods alone; TCP 8222, monitoring, from each `monitorNamespaces` namespace, and from none without one; TCP 7777, the exporter, from each `metricsNamespaces` namespace. |
-| PodMonitoring `<n>` (`monitoring.googleapis.com/v1`) | Google Managed Prometheus scrapes each hub pod's exporter on its port `prom-metrics` every 30 seconds. |
+| PodMonitoring `<n>` (`monitoring.googleapis.com/v1`) | Google Managed Prometheus scrapes each hub pod's exporter on its port `prom-metrics` every 30 seconds, and keeps no `nats_consumer_*` series but those of the consumers `ossv-find-builder` and `ossv-find-test`, without their `consumer_desc` ([Metrics and alerts](#metrics-and-alerts)). |
 | Secret `<n>-tailnet-authkey` (only with `tailnetAuthKey`) | `tailnetAuthKey`, under the key `TS_AUTHKEY`. |
 | ConfigMap `<n>-tailnet` (only with `tailnet`) | The tailnet hosts' serve config, `serve.json`: the Service's port 4222 forwarded as TCP to `<serviceName>.<namespace>.svc.cluster.local:4222`, and its port 9020 to the session listener's own Service, `<n>-listener.<namespace>.svc.cluster.local:9020`. |
 | ServiceAccount `<n>-tailnet` (only with `tailnet`) | The tailnet hosts' account. It mounts no token because no container calls the Kubernetes API. With `tailnetIdentity` it carries `iam.gke.io/gcp-service-account: <googleServiceAccount>`. |
@@ -777,7 +777,9 @@ the stream's names; it has no metric of whether a copy is current. An alert on a
 than three current copies therefore counts the servers whose copy's `nats_stream_last_seq` equals
 the stream's highest; a KV bucket is the stream `KV_<bucket>`, so the same query covers it. The
 PodMonitoring drops every series named `nats_consumer_*`, each of which names a JetStream consumer,
-so none reaches Managed Prometheus; `-jsz=streams` would serve none of them, but no
+so none reaches Managed Prometheus but those of the OSS Verify find-index runner's two consumers,
+`ossv-find-builder` and `ossv-find-test`, whose names carry no project's text and which it keeps
+without their `consumer_desc`; `-jsz=streams` would serve none of them, but no
 `nats_stream_limit_bytes` or `nats_stream_limit_messages` either.
 [Metrics and alerts](docs/nats-hub.md#metrics-and-alerts) in `docs/nats-hub.md` gives the metric
 names, their labels and the PromQL. A pod that is down, a hub pod (container `nats`), a tailnet
@@ -5175,12 +5177,15 @@ client on the server gets, other listeners' durable push deliveries included. Th
 `core/dispatch_permissions_live_test.go`, which also checks Dispatch's own user is refused a
 publish to a session's frames.
 
-Four grants have no static set, since no hub renders a user for them: the auth service alone
-answers them, to the `BROKER_NATS_SERVICES` entries of kinds `operator`, `probe`, `jsread` and
-`stepdown`. The first two are each listed once, as `operator/-/*=<account>` and
-`probe/-/*=<account>`, `jsread` once for each account the deployment's Legion pods run under, as
-`jsread/-/*=<account>`, and `stepdown` once for each account the operator's step-down command runs
-under, as `stepdown/-/*=<account>`. A client asks for a `stepdown` entry with the CONNECT user
+Six grants have no static set, since no hub renders a user for them: the auth service alone
+answers them, to the `BROKER_NATS_SERVICES` entries of kinds `operator`, `probe`, `jsread`,
+`stepdown`, `ossv-find` and `ossv-find-consumers`. The first two are each listed once, as
+`operator/-/*=<account>` and `probe/-/*=<account>`, `jsread` once for each account the
+deployment's Legion pods run under, as `jsread/-/*=<account>`, `stepdown` once for each account
+the operator's step-down command runs under, as `stepdown/-/*=<account>`, and `ossv-find` and
+`ossv-find-consumers` each for the one account of the OSS Verify find-index runner and of the Job
+that makes its consumers, as `ossv-find/-/*=<account>` and `ossv-find-consumers/-/*=<account>`.
+A client asks for a `stepdown` entry with the CONNECT user
 `stepdown` (`natscred.StepDownUser`, which `natscred.StepDown` presents) and for an entry of every
 other kind with the user `service`, so one account may be named in a `stepdown` entry and in one
 entry of another kind, the user `service` reaching the other (below).
@@ -5281,6 +5286,34 @@ entry's grant, never both; a token whose account has no entry for the user it se
 `service_not_listed`. Two `stepdown` entries of one account, or two of its entries of other kinds,
 are refused at the broker's start, naming both. The deployment's `hub-stepdown` must connect as
 the user `stepdown`.
+
+`natsgrant.OSSVFind()` is the grant of the OSS Verify find-index runner, which reads GitHub push
+events from the two durable consumers `ossv-find-builder` and `ossv-find-test` of
+`ENVOY_NOTIFICATIONS` (`natsgrant.OSSVFindDurables()`). For each of the two it publishes
+`$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.<durable>`,
+`$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.<durable>` and
+`$JS.ACK.ENVOY_NOTIFICATIONS.<durable>.>`, and it subscribes its own inbox prefix alone,
+`_INBOX_ossv_find.>` (`natsgrant.OSSVFindInbox`), so the runner connects with the inbox prefix
+`_INBOX_ossv_find`, never `_INBOX.>`; it has no deny list. It reads no other consumer, every
+other kind that reads consumers of the stream reaching all of them (`Daemon()` and the listener
+kinds' session consumer calls), and it holds no consumer create, so the runner cannot change the
+filters it reads through, and no stored-message get and no direct get.
+`natsgrant.OSSVFindConsumers()` is the grant of the Job that makes those two consumers: for each
+it publishes `$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.<durable>`, the create of a durable whose
+filter subjects are in the request's body, which also updates an existing one, and
+`$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.<durable>`, and it subscribes `_INBOX_ossv_find_consumers.>`
+(`natsgrant.OSSVFindConsumersInbox`) alone; it holds no next message, no acknowledgement, no
+consumer delete, no stored-message get and no direct get. Each prefix is one subject token, so
+neither kind's subscribe reaches the other's inbox. NATS authorizes subjects alone, so a create's
+body can name any filter subject, and a push consumer's deliver subject under the Job's own inbox
+prefix: a holder of `ossv-find-consumers` can read every message a filter it names admits, as for
+every grant that holds a consumer create. So the deployment runs that kind only in the Job of its
+apply. Both grants name consumers of the notification stream, which serves every project, so
+neither can be held to projects: each entry takes no machine id and `*` alone, and the broker
+refuses one with a machine id, with `-` or with a list of projects at its start, naming the entry.
+One account is named in one of the two entries: both are asked for by the user `service`, and two
+entries of one account for that user are refused at the broker's start, naming both. A broker
+older than this release refuses to start on either entry, as an entry of an unknown kind.
 
 **The operator's clocks.** Every `envoy-infra hold` command signs the row it writes with its own
 machine's clock, and the broker refuses a row signed more than five minutes
