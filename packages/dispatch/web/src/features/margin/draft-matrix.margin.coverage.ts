@@ -206,9 +206,12 @@ export const coverage: readonly CoverageEntry[] = [
     cells(`${HOST} · another thread opened, then back`)
   ),
   ...answers("ThreadList | ThreadCard | address prop | owner={owner}", { reason: REASONS[1] }),
+  ...answers("ThreadList | ThreadCard | address prop | <ThreadCard {...cardActions}>", {
+    reason: REASONS[1],
+  }),
   ...answers("ThreadList | ThreadCard | address prop | thread={thread}", { reason: REASONS[7] }),
   ...answers(
-    "ThreadList | ThreadCard | address prop | replyMutationKey={marginReplySendKey(thread.key)}",
+    "ThreadList | ThreadCard | address prop | replyMutationKey={replyMutationKey}",
     cells(`${HOST} · another thread opened, then back`),
     { reason: REASONS[7] }
   ),
