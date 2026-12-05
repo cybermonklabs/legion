@@ -7,6 +7,11 @@
  * `e2e/parse-counting.ts` installs, which say how that count reaches a built page. The last row
  * is the control: the same pages, served with every tree stripped from their answers, draw the
  * same texts by parsing the markdown themselves, and the counter sees those parses.
+ *
+ * @stack real every row counts what the browser parsed while the page drew a text the live server
+ * stored, which is the whole claim: a recording would answer the trees a recording holds rather
+ * than the trees this server sends, and its first row seeds the texts the rest of the file counts
+ * over, which only a live server does
  */
 import { type BrowserContext, expect, type Locator, type Page, test } from "@playwright/test";
 
@@ -29,6 +34,7 @@ import {
   syncArchitectureSource,
 } from "./api";
 import { seedFakeGithub } from "./fake-github-helpers";
+import { modKey } from "./keyboard-palette";
 import {
   countParses,
   type ParseCounts,
@@ -372,7 +378,7 @@ function surfaces(seeded: Seeded): Surface[] {
         await page.goto("/");
         await expect(page.getByRole("heading", { level: 1, name: "Inbox" })).toBeVisible();
         await page.locator("body").focus();
-        await page.keyboard.press("Control+k");
+        await page.keyboard.press(`${await modKey(page)}+k`);
         const search = page.getByRole("combobox", { name: "Search" });
         await search.fill(searchTerm);
         await expect(

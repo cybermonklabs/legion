@@ -6,7 +6,10 @@ import {
   AccessGroupChangedEventPayloadSchema,
   ArtifactVersionEventPayloadSchema,
   AskAnsweredEventPayloadSchema,
+  MessageDeliverySchema,
+  MessageWithdrawnEventPayloadSchema,
   WrittenArtifactVersionEventPayloadSchema,
+  WrittenMessageEventPayloadSchema,
 } from "./dispatch-api";
 
 /**
@@ -66,6 +69,7 @@ const PAYLOAD_TYPES = [
   "MessageAcceptedEventPayload",
   "MessageDeliveryEventPayload",
   "MessageEventPayload",
+  "MessageWithdrawnEventPayload",
   "PriorityUpdatedEventPayload",
   "Project",
   "ProjectAccessChangedEventPayload",
@@ -126,7 +130,7 @@ const CONSTANT_LIST_TYPES = [
  * aliases by. So a regeneration that moves one of the twelve reds the typecheck by that name, and
  * a thirteenth is added by passing that assertion rather than by being written here.
  */
-const SCHEMA_DERIVATIONS = 73;
+const SCHEMA_DERIVATIONS = 74;
 
 /** The payloads whose shape the Go route table holds, so the generated module is their one
  *  definition and the split declares none of them: a `project.*` event carries the project row a
@@ -389,4 +393,45 @@ describe("an artifact.version event with and without its diff", () => {
       AccessGroupChangedEventPayloadSchema.safeParse({ name: "reviewers", change: "renamed" }).error
     ).toBeDefined();
   });
+});
+
+test("message rows and written events accept deliveries with or without withdrawn_at", () => {
+  const id = "11111111-1111-4111-8111-111111111111";
+  const delivery = {
+    message_id: id,
+    attempt: 1,
+    delivery: "steer",
+    session_id: "ses_one",
+    state: "queued",
+    envelope_id: null,
+    error: null,
+    reply_id: null,
+    created_at: "2026-12-01T00:00:00Z",
+  } as const;
+  for (const mark of [{}, { withdrawn_at: null }, { withdrawn_at: "2026-12-01T00:00:01Z" }]) {
+    const shape = { ...delivery, ...mark };
+    expect(MessageDeliverySchema.parse(shape)).toEqual(shape);
+    expect(
+      WrittenMessageEventPayloadSchema.parse({
+        id,
+        issue_key: null,
+        author: { kind: "user", id: "alice" },
+        target: "session:ses_one",
+        in_reply_to: null,
+        deliveries: [shape],
+        created_at: delivery.created_at,
+      }).deliveries
+    ).toEqual([shape]);
+  }
+  const receipt = {
+    message_id: id,
+    attempt: 1,
+    session_id: "ses_one",
+    target: "session:ses_one",
+    turn_id: "turn-1",
+  };
+  expect(MessageWithdrawnEventPayloadSchema.parse(receipt)).toEqual(receipt);
+  expect(
+    MessageWithdrawnEventPayloadSchema.safeParse({ ...receipt, body: "not carried" }).success
+  ).toBe(false);
 });

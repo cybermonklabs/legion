@@ -2,9 +2,12 @@
 
 Read it before you walk a path one component at a time, trust a tool's binary or set a stack limit in your pod, and before you report a duration measured there.
 
-Issue pods run under gVisor unless the deployment's `runtime.kubernetes.sandbox` puts the issue in a GKE Sandbox microVM (`docs/kubernetes.md`, "Issue pods in microVMs"). These items are about a gVisor pod.
+Issue pods run under gVisor unless the deployment's `runtime.kubernetes.sandbox` puts the issue in a GKE Sandbox microVM (cybermonklabs/legion's `docs/kubernetes.md`, "Pods in microVMs").
+These items are about a gVisor pod.
 
-- Under gVisor `openat` with `O_DIRECTORY|O_NOFOLLOW` follows a link to a directory, and `openat2` can return `ENOSYS`. Open each path component with `O_PATH|O_NOFOLLOW|O_CLOEXEC` and read its kind with `fstat`.
+- Under gVisor `openat` with `O_DIRECTORY|O_NOFOLLOW` follows a link to a directory, and `openat2` can return `ENOSYS`.
+  Open each path component with `O_PATH|O_NOFOLLOW|O_CLOEXEC` and read its kind with `fstat`.
+
 - Read off a tool's binary whether it calls `openat2`:
 
   ```sh
@@ -15,6 +18,11 @@ Issue pods run under gVisor unless the deployment's `runtime.kubernetes.sandbox`
   [ "$bad" -eq 0 ] || { echo "this binary calls openat2 and fails under gVisor"; exit 2; }
   ```
 
-  An undefined `openat2` symbol proves the binary calls it. Its absence proves nothing: a call through `syscall(SYS_openat2, …)` leaves only `syscall` in the table. A total of zero is a static binary or a failed `nm`, not a clean result. To show a binary safe, trace it.
+  An undefined `openat2` symbol proves the binary calls it.
+  Its absence proves nothing: a call through `syscall(SYS_openat2, …)` leaves only `syscall` in the table.
+  A total of zero is a static binary or a failed `nm`, not a clean result.
+  To show a binary safe, trace it.
+
 - Set the stack with `ulimit -S -s <n>` first, the hard limit only where it reads `unlimited`, then read both back and refuse a mismatch: `unlimited` gives 8 MiB under gVisor, which caps the stack at 128 MiB.
+
 - Compare durations within one pod only, and label every figure taken in a gVisor pod a gVisor figure.
