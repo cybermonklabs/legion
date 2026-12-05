@@ -620,8 +620,11 @@ test("a coarse pointer keeps one 24 by 44 control on the caret block's first lin
         Math.abs(target.y + target.height / 2 - (text.firstTop + text.firstBottom) / 2)
       ).toBeLessThan(1);
       if (name === "Fold block") {
-        // A hover on another block must not take a coarse-pointer control away from the caret.
+        // The form follows the input in use: a mouse on a touch device serves the block under it,
+        // and a tap serves the caret's block again.
         await paragraph.hover();
+        await expect(controls.getByRole("button", { name: "Move block", exact: true })).toBeVisible();
+        await heading.tap();
         await expect(control).toBeVisible();
         await control.click();
         await expect(paragraph).toHaveAttribute("hidden", "until-found");
@@ -631,6 +634,8 @@ test("a coarse pointer keeps one 24 by 44 control on the caret block's first lin
         await expect(paragraph).not.toHaveAttribute("hidden");
       }
     }
+    // A tap is the input in use, so the caret's block, the empty line, decides the control.
+    await editor.locator(":scope > p").last().tap();
     await placeCaret(page, "after", "End");
     await page.keyboard.press("Enter");
     await expect(editor.locator(":scope > p").last()).toHaveText("");
