@@ -24,6 +24,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/testdbcost"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -583,12 +585,28 @@ type scratchDispatch struct {
 	command *exec.Cmd
 	exited  chan error
 	output  *syncBuffer
+	// ready is when the last start's wait saw GET /api/v1 answer 200.
+	ready time.Time
+	// fatalf is how start fails the test: t.Fatalf, which newScratchDispatch sets. A test of a start
+	// that fails sets its own, which must end the goroutine that runs start as t.Fatalf does
+	// (runtime.Goexit), since start goes on past a fatalf that returns
+	// (TestAScratchDispatchsFirstStartIsOneSpanAndARestartIsNone).
+	fatalf func(format string, args ...any)
 }
 
 // startScratchDispatchOn gives the server a scratch database of its own on the test DSN's
 // Postgres (testdb.PlainDatabase: a child process reads it) and starts the cmd/dispatch this
 // process built.
 func startScratchDispatchOn(t *testing.T, options scratchDispatchOptions) *scratchDispatch {
+	t.Helper()
+	d := newScratchDispatch(t, options)
+	d.start()
+	return d
+}
+
+// newScratchDispatch is the server startScratchDispatchOn starts, before its first start, so that a
+// test of start itself can set what start reads (fatalf) first.
+func newScratchDispatch(t *testing.T, options scratchDispatchOptions) *scratchDispatch {
 	t.Helper()
 	database := testdb.PlainDatabase(t, "dispatch_scratch_test")
 	root := options.root
@@ -603,19 +621,25 @@ func startScratchDispatchOn(t *testing.T, options scratchDispatchOptions) *scrat
 		t: t, binary: testbuild.EnvoyBinary(t, "./cmd/dispatch"), dir: filepath.Join(root, "packages", "envoy"),
 		webDist: filepath.Join(root, "packages", "dispatch", "web", "dist"), database: database,
 		natsURL: options.natsURL, token: scratchAgentToken, home: filepath.Join(t.TempDir(), "home"),
-		log: options.log, env: options.env,
+		log: options.log, env: options.env, fatalf: t.Fatalf,
 	}
 	if err := os.MkdirAll(d.home, 0o700); err != nil {
 		t.Fatalf("create scratch Dispatch home: %v", err)
 	}
 	t.Cleanup(d.stop)
-	d.start()
 	return d
 }
 
 // start runs the server and returns once it has logged that it serves on its port and GET /api/v1
 // there answers 200. The first start serves on a port the kernel chooses; a restart serves on the
 // same one again.
+//
+// The first start is one span of the test process (packages/envoy/testdbcost): kind migrate, key
+// "daemon scratch dispatch", the database's name and process=child. It holds the child's boot, its
+// migration of an empty database included, from just before the launch until the wait sees the
+// 200, and ends as failed before each failure of the test that follows the launch. It is in the
+// test process because the child's own migration is in no span: cmd/dispatch is a program, not a
+// test binary, and links no testdbcost. A restart migrates nothing and records none.
 func (d *scratchDispatch) start() {
 	t := d.t
 	t.Helper()
@@ -627,8 +651,10 @@ func (d *scratchDispatch) start() {
 		deadline = testDeadline.Add(-10 * time.Second)
 	}
 	// Dispatch serves on the port's own socket (DISPATCH_LISTEN_FD), which the first start makes
-	// (ownPort) and every later start reuses, so a restart serves on the same port.
-	if d.socket == nil {
+	// (ownPort) and every later start reuses, so a restart serves on the same port, and a start
+	// that finds no socket is the first.
+	first := d.socket == nil
+	if first {
 		d.socket, d.port = ownPort(t)
 		d.base = fmt.Sprintf("http://127.0.0.1:%d", d.port)
 	}
@@ -637,10 +663,10 @@ func (d *scratchDispatch) start() {
 	// else the option allows.
 	fd := int(d.socket.Fd())
 	if err := syscall.SetsockoptInt(fd, syscall.SOL_SOCKET, syscall.SO_REUSEADDR, 1); err != nil {
-		t.Fatalf("let scratch Dispatch's socket listen past its closed connections: %v", err)
+		d.fatalf("let scratch Dispatch's socket listen past its closed connections: %v", err)
 	}
 	if err := syscall.Listen(fd, syscall.SOMAXCONN); err != nil {
-		t.Fatalf("listen on scratch Dispatch's port %d: %v", d.port, err)
+		d.fatalf("listen on scratch Dispatch's port %d: %v", d.port, err)
 	}
 	listening := fmt.Sprintf(`msg="dispatch: listening" addr=127.0.0.1:%d`, d.port)
 	command := exec.Command(d.binary)
@@ -686,10 +712,21 @@ func (d *scratchDispatch) start() {
 		command.Stdout = io.MultiWriter(output, d.log)
 	}
 	command.Stderr = command.Stdout
+	var span *testdbcost.Span
+	if first {
+		database, err := url.Parse(d.database)
+		if err != nil {
+			// url.Parse's error, and the error it wraps, can quote the URL's password, so none of it is printed.
+			d.fatalf("scratch Dispatch's database URL does not parse")
+		}
+		span = testdbcost.Start(t, "migrate", "daemon scratch dispatch",
+			testdbcost.DB(strings.TrimPrefix(database.Path, "/")), testdbcost.String("process", "child"))
+	}
 	// Dispatch inherits the socket and the test keeps its own copy (ownPort).
 	err := command.Start()
 	if err != nil {
-		t.Fatalf("start scratch Dispatch: %v", err)
+		span.End(err)
+		d.fatalf("start scratch Dispatch: %v", err)
 	}
 	exited := make(chan error, 1)
 	go func() { exited <- command.Wait() }()
@@ -698,7 +735,8 @@ func (d *scratchDispatch) start() {
 		select {
 		case err := <-exited:
 			d.command = nil
-			t.Fatalf("scratch Dispatch exited before it was ready (%v):\n%s", err, output.String())
+			span.End(errors.New("scratch Dispatch exited before it was ready"))
+			d.fatalf("scratch Dispatch exited before it was ready (%v):\n%s", err, output.String())
 		default:
 		}
 		// The wait names this start's process by its own output, a buffer each start makes anew:
@@ -709,13 +747,16 @@ func (d *scratchDispatch) start() {
 		if response, err := pollClient.Get(d.base + "/api/v1"); err == nil {
 			response.Body.Close()
 			if response.StatusCode == http.StatusOK {
+				d.ready = time.Now()
 				return true
 			}
 		}
 		return false
 	}) {
-		t.Fatalf("scratch Dispatch did not become ready:\n%s", output.String())
+		span.End(errors.New("scratch Dispatch did not become ready"))
+		d.fatalf("scratch Dispatch did not become ready:\n%s", output.String())
 	}
+	span.End(nil)
 }
 
 // ownPort is a loopback port the kernel chooses, held until t ends by a TCP socket that each start
