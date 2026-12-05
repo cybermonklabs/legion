@@ -370,10 +370,7 @@ func TestAReadyStartOfAPlanOfOneTaskReadsThePlanTwice(t *testing.T) {
 // changes the steps of the running a and is refused with the one reason that names a, and a keeps
 // the steps it started with: its review approved, a is done at step 2, its last. g, whose need is
 // done, starts and runs its changed steps, its tester's pass moving it to its new review; no tester
-// of k ever starts. Each role's steps name one key, whose agent holds its role's name: a key's
-// name is that key's alone, and this release gives no agent of a key a numbered name
-// (record.NameAgents), so a version whose new key would take a role's name another key holds is
-// refused (AgentUnnamed).
+// of k ever starts. Each role's steps name one key, whose agent holds its role's name.
 //
 // The fault it catches is a version that changes what runs (its control: plan.RunningChange taking
 // every change of a running task, under which version 3 is taken and the assertion of the refusal
