@@ -58,6 +58,7 @@ import {
 import { waitForIssueFacts, writeRoleEvent } from "./legion-facts-seed";
 import { SEED_ACTOR, settledCounters } from "./legion-seed";
 import { sql } from "./psql";
+import { settledValue } from "./settled";
 import { chipsInLineAndPanel } from "./table-controls-real";
 import { expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
@@ -1380,6 +1381,99 @@ test("a rolling Closed window keeps its page read and its filter on one clock: h
       .poll(() => tabCount(page, "Done"), { message: "Done's tab counts the rows it lists" })
       .toBe(2);
   } finally {
+    await context.close();
+  }
+});
+
+// R11 and the architect's ruling on INFRA-3221's test round 10 (dispatch://INFRA-3221/comment/
+// 2da1f7b0-8cbe-45e9-846f-bd2c84e2c64e), found by INFRA-3221's tester: a rolling Closed window's
+// read moves on at each hour boundary, and a read that only moves the window forward by an hour
+// takes no reader's place. While the next hour's read is out, Done keeps the previous hour's rows
+// on screen in the same table, and its box keeps the reader's scroll; once the read answers, the
+// rows are that read's and the scroll stays.
+// SLOW(>=2s): a project and 60 done issues written, and Done read across an hour boundary.
+test("a rolling Closed window's hourly move keeps the table, its rows and the reader's scroll while the next hour's read is out", async ({
+  browser,
+}) => {
+  const project = "HOURS";
+  await createProject({ key: project, name: "Hourly move" });
+  const start = Math.floor(Date.now() / HOUR) * HOUR + 50 * MINUTE;
+  const keys: string[] = [];
+  for (let n = 0; n < 60; n += 1) {
+    const issue = await createIssue({ project, title: `Closed issue ${n}` });
+    await patchIssue(issue.key, { status: "done" });
+    keys.push(issue.key);
+  }
+  for (const [n, key] of keys.entries()) {
+    await sql(
+      `UPDATE issues SET closed_at = '${iso(start - (n + 1) * HOUR)}' WHERE key = '${key}'`
+    );
+  }
+  let release = () => {};
+  const held = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const context = await asUser(browser, "alice");
+  try {
+    const page = await context.newPage();
+    await page.setViewportSize({ height: 900, width: 1440 });
+    await page.clock.install({ time: start });
+    // The first window's reads pass; a read of a later window waits until the row lets it go.
+    let first: string | null = null;
+    let heldReads = 0;
+    await page.route(/\/api\/v1\/issues\?/, async (route) => {
+      const since = new URL(route.request().url()).searchParams.get("closed_since");
+      if (since !== null) {
+        first ??= since;
+        if (since !== first) {
+          heldReads += 1;
+          await held;
+        }
+      }
+      await route.continue();
+    });
+    await page.goto(`/projects/${project}/issues?view=done&f.closed=7d`);
+    const table = issuesTable(page);
+    // The table draws the rows in and near its box alone, so the row reads the rows it draws.
+    await expect.poll(async () => (await rowKeys(table))[0]).toBe(keys[0]);
+    const box = page.getByTestId("issues-table-scroll");
+    await box.evaluate((node) => {
+      node.scrollTop = 600;
+    });
+    await expect.poll(() => box.evaluate((node) => node.scrollTop)).toBeGreaterThan(0);
+    const scrolled = await box.evaluate((node) => node.scrollTop);
+    const drawn = await settledValue("the scrolled table's rows", () => rowKeys(table));
+    expect(drawn.length, "the scrolled table draws no row").toBeGreaterThan(0);
+    await table.evaluate((node) => node.setAttribute("data-hour-mark", ""));
+
+    await page.clock.fastForward("15:00");
+    await expect
+      .poll(() => heldReads, { message: "the hour boundary moves Done's read on" })
+      .toBeGreaterThan(0);
+    expect(
+      await page.locator("table[data-hour-mark]").count(),
+      "the hour's move drew the table again"
+    ).toBe(1);
+    expect(
+      await rowKeys(table),
+      "the previous hour's rows left the screen while the next read was out"
+    ).toEqual(drawn);
+    expect(await box.evaluate((node) => node.scrollTop), "the reader's scroll was lost").toBe(
+      scrolled
+    );
+
+    release();
+    await expect.poll(() => rowKeys(table)).toEqual(drawn);
+    expect(
+      await page.locator("table[data-hour-mark]").count(),
+      "the answer drew the table again"
+    ).toBe(1);
+    expect(
+      await box.evaluate((node) => node.scrollTop),
+      "the answer took the reader's scroll"
+    ).toBe(scrolled);
+  } finally {
+    release();
     await context.close();
   }
 });
