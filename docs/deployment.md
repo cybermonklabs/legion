@@ -1108,8 +1108,6 @@ A name in no row of this table is the pane's as the daemon holds it.
 | `LEGION_STALL_RESUME_MS` | sets | How long after a resume the pane's plugin waits before it asks the daemon whether the claim owes work; told only where the daemon's own environment holds it. |
 | `LEGION_STALL_STEP_MS` | sets | The gap between the steps of the pane's plugin's recovery ladder for an overdue tool call; told only where the daemon's own environment holds it. |
 | `LEGION_STALL_WAITING_MS` | sets | How long a WAITING reply buys before the pane's plugin reminds the worker again; told only where the daemon's own environment holds it. |
-| `LEGION_REFUSAL_COOLDOWN_MS` | sets | How long the pane's session first stays on the weaker model after a provider's content filter refused a turn; told only where the daemon's own environment holds it. |
-| `LEGION_REFUSAL_COOLDOWN_MAX_MS` | sets | The longest the pane's session stays on the weaker model after such refusals; told only where the daemon's own environment holds it. |
 | `HOME` | sets | Under a pane user, that user's home, where the pane keeps its Oh My Pi profile and sessions: the daemon's own home is the daemon user's, which the pane user cannot write. |
 | `USER` | sets | Under a pane user, that user's name: the pane's processes run as that account, and the daemon's own name would tell them they run as the daemon's user. |
 | `LOGNAME` | sets | Under a pane user, the same name, for a program that reads `LOGNAME` rather than `USER`. |

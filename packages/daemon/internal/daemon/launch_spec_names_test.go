@@ -32,17 +32,16 @@ const launchSpecNamesList = "../runtime/tmux/testdata/launch_spec_names.txt"
 // each secret of its Secrets, which a pane is told behind a `<NAME>_FILE` pointer. The names are
 // read by running the builders with every condition that adds one turned on: SpawnSpec for each
 // of Legion's roles, for a role the deployment defines and for the controller
-// (controllerSpawnSpec), with a git identity, with the stall limits and the refusal cooldowns in
-// the daemon's environment (stallLimitVariables, refusalCooldownVariables), and with a reviewer's
-// host launch, its head, its own clone and its git (reviewerGit), whose numbered GIT_CONFIG_KEY_<n>
-// and GIT_CONFIG_VALUE_<n> are read as their classes; the secrets are the launch secrets
-// (launchSecrets) with each of them configured. So a name a builder starts carrying fails here
-// until the list has its line, and then the tmux runtime's table test until the guide's table has
-// its row; and a name no builder carries any more fails here until its line is out, and then that
-// test until its row is.
+// (controllerSpawnSpec), with a git identity, with the stall limits in the daemon's environment
+// (stallLimitVariables), and with a reviewer's host launch, its head, its own clone and its git
+// (reviewerGit), whose numbered GIT_CONFIG_KEY_<n> and GIT_CONFIG_VALUE_<n> are read as their
+// classes; the secrets are the launch secrets (launchSecrets) with each of them configured. So a
+// name a builder starts carrying fails here until the list has its line, and then the tmux
+// runtime's table test until the guide's table has its row; and a name no builder carries any more
+// fails here until its line is out, and then that test until its row is.
 func TestTheTmuxRuntimesListOfLaunchSpecNamesIsWhatTheBuildersCarry(t *testing.T) {
-	// Not parallel: it sets the stall limits and the refusal cooldowns in the whole process's environment (t.Setenv).
-	for _, name := range slices.Concat(stallLimitVariables, refusalCooldownVariables) {
+	// Not parallel: it sets the stall limits in the whole process's environment (t.Setenv).
+	for _, name := range stallLimitVariables {
 		t.Setenv(name, "1")
 	}
 	composer, err := prompts.New(t.TempDir())
