@@ -409,7 +409,11 @@ type OneTreeCases struct {
 // cybermonklabs/legion's 6fe28d84, as SeedOneTree does, and it answers what it wrote.
 func WriteOneTreeCases(t testing.TB, pool *store.Pool, fixture Fixture) OneTreeCases {
 	t.Helper()
+	// The cases are rows a shared helper writes for its test, so they are a seed of their own
+	// (testdbcost), as Write's are.
+	seed := testdbcost.Start(t, "seed", "legiontest.WriteOneTreeCases", testdbcost.DB(pool.Config().ConnConfig.Database))
 	cases, err := writeOneTreeCases(t.Context(), pool, fixture)
+	seed.End(err)
 	if err != nil {
 		t.Fatalf("write the cases of the one tree of %s: %v", fixture.Project, err)
 	}
