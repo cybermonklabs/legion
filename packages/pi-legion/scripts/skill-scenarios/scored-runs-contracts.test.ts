@@ -706,6 +706,15 @@ test("each file of the label's daemon in the rig parses, and one with an extra k
   expect(
     parsing({
       request: [RigDaemonRequest, RIG_DAEMON_REQUEST],
+      "request, the tester's first turn": [
+        RigDaemonRequest,
+        {
+          ...RIG_DAEMON_REQUEST,
+          moment: "testing",
+          role: "tester",
+          steps: ["implementer", "tester", "reviewer"],
+        },
+      ],
       "request, the intercept control": [
         RigDaemonRequest,
         { ...RIG_DAEMON_REQUEST, paneDaemon: "intercept-report" },
@@ -719,6 +728,7 @@ test("each file of the label's daemon in the rig parses, and one with an extra k
     })
   ).toEqual([
     "request",
+    "request, the tester's first turn",
     "request, the intercept control",
     "ready",
     "ready at a first launch",

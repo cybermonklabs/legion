@@ -6,6 +6,7 @@
  * root's phase. A task with neither declaration is not a contradiction.
  * Keep the captured statuses even when the seeder starts a child in backlog or a
  * retro-closed issue in progress: the label daemon must replay the status change itself. */
+import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { z } from "zod";
@@ -16,7 +17,11 @@ import {
   CaseInput,
   caseIdentity,
   caseIssueKey,
+  checkOwnWorkMoment,
+  countsAt,
+  isOwnWork,
   manualPassAt,
+  OwnWorkPass,
   REQUIREMENT_ANCHOR,
   requireCaseEvidence,
 } from "./forward-world";
@@ -87,6 +92,7 @@ const ROLES: Record<Moment, StagedCase["world"]["role"]> = {
   notice: "architect",
   accepting: "architect",
   implementing: "implementer",
+  testing: "tester",
   reviewing: "reviewer",
   "retro-closed": "implementer",
   "retro-merged": "implementer",
@@ -108,22 +114,38 @@ const HandoffRead = z.object({ issue_key: caseIssueKey, phase: nonEmpty, body: z
 const Artifacts = z.array(z.object({ id: nonEmpty, slug: nonEmpty }));
 const Markdown = z.object({ markdown: z.string() });
 const ResultCount = z.union([z.number().int().nonnegative(), z.boolean()]).nullish();
-const ReadResults = z.object({
+const RecordedResult = z.object({
+  verdict: nonEmpty,
+  commit_sha: z.string(),
+  excluded: ResultCount,
+  skipped: ResultCount,
+  not_counted: z.string().nullish(),
+  retracted: z.unknown().optional(),
+});
+const RecordedCheck = z.object({
+  block_id: nonEmpty,
+  when: nonEmpty,
+  ci_check: z.string().nullish(),
+  results: z.array(RecordedResult).nullish(),
+});
+const ReadResults = z.object({ checks: z.array(RecordedCheck).nullable() });
+
+const OwnWorkResults = z.object({
   checks: z
     .array(
-      z.object({
-        block_id: nonEmpty,
-        when: nonEmpty,
-        ci_check: z.string().nullish(),
+      RecordedCheck.extend({
+        branches: z.array(nonEmpty).nullish(),
         results: z
           .array(
-            z.object({
-              verdict: nonEmpty,
-              commit_sha: z.string(),
-              excluded: ResultCount,
-              skipped: ResultCount,
-              not_counted: z.string().nullish(),
-              retracted: z.unknown().optional(),
+            RecordedResult.extend({
+              actor: z.object({ kind: nonEmpty, id: nonEmpty }).nullish(),
+              session: z.string().nullish(),
+              role: z.string().nullish(),
+              branch: z.string().nullish(),
+              surface: z.string().nullish(),
+              run: z.string().nullish(),
+              observed: z.string().nullish(),
+              negative_control: z.string().nullish(),
             })
           )
           .nullish(),
@@ -131,6 +153,81 @@ const ReadResults = z.object({
     )
     .nullable(),
 });
+
+function ownWorkPasses(
+  bundle: StagedCase,
+  checks: z.infer<typeof OwnWorkResults>["checks"],
+  path: string
+) {
+  const { head: branch } = bundle.world.pull;
+  const repository = bundle.issue.repository.toLowerCase();
+  const onPR = (name: string) => {
+    const colon = name.indexOf(":");
+    return colon === -1
+      ? name === branch
+      : name.slice(0, colon).toLowerCase() === repository && name.slice(colon + 1) === branch;
+  };
+  return (checks ?? []).flatMap(({ block_id, when, ci_check, branches, results }) => {
+    if (branches?.length && !branches.some(onPR)) return [];
+    const onBranch = (results ?? []).filter((result) => !result.branch || onPR(result.branch));
+    if (!manualPassAt({ when, ci_check, results: onBranch }, bundle.commit)) return [];
+    return onBranch
+      .filter((result) => result.verdict === "pass" && countsAt(result, bundle.commit))
+      .map((result) => {
+        const session = result.actor?.kind === "session" ? result.actor.id : result.session;
+        if (!session) throw new Error(`${path}: ${block_id} has a pass with no recorder session`);
+        return OwnWorkPass.parse({
+          check: block_id,
+          session,
+          role: result.role ?? "",
+          branch,
+          surface: result.surface ?? "",
+          run: result.run ?? "",
+          observed: result.observed ?? "",
+          negative_control: result.negative_control ?? "",
+        });
+      });
+  });
+}
+
+const VerificationBlocks = z.array(
+  z.object({
+    type: nonEmpty,
+    id: z.string().optional(),
+    attributes: z.array(z.object({ name: nonEmpty, value: z.string() })).optional(),
+  })
+);
+
+/** A producer override changes the two attributes of the same check in the scratch document. */
+function overrideVerification(bundle: StagedCase, markdown: string): string {
+  const route = `/api/v1/issues/${bundle.issue.key}/artifacts/verification-md/blocks`;
+  const override = bundle.world.dispatch?.find((read) => read.path === route);
+  if (override === undefined) return markdown;
+  const blocks = parse(VerificationBlocks, override.body, route);
+  const checkAttribute = (name: string) => name === "ci_check" || name === "negative_control";
+  const edits = new Map(
+    blocks.flatMap(({ id, type, attributes }) =>
+      type === "check" && id !== undefined && attributes !== undefined
+        ? [[id, attributes.filter(({ name }) => checkAttribute(name))] as const]
+        : []
+    )
+  );
+  return markdown.replace(
+    /^([ \t]*:::+check\{#)([\w.-]+)([^\r\n]*)\}([ \t]*\r?)$/gm,
+    (openingLine, opening: string, id: string, attrs: string, ending: string) => {
+      const values = edits.get(id);
+      if (values === undefined) return openingLine;
+      const retained = attrs.replace(
+        /\s+([\w-]+)=(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s}]+)/g,
+        (field: string, name: string) => (checkAttribute(name) ? "" : field)
+      );
+      const replacement = values
+        .map(({ name, value }) => ` ${name}=${JSON.stringify(value)}`)
+        .join("");
+      return `${opening}${id}${retained}${replacement}}${ending}`;
+    }
+  );
+}
 
 function parse<T>(schema: z.ZodType<T>, contents: string, field: string): T {
   let value: unknown;
@@ -320,12 +417,15 @@ async function materializeCaseHead(
 async function writeCaseWorld(
   bundle: StagedCase,
   dir: string,
-  caseRepository?: string
+  caseRepository?: string,
+  sha256?: string
 ): Promise<void> {
-  const { world, source } = caseIdentity(bundle.id);
+  const { world, source } = caseIdentity(bundle.id, bundle.world.evidence);
   try {
     const { role, moment, steps, pull, anchors, github, input, evidence } = bundle.world;
     requireCaseEvidence(world, evidence);
+    const ownWork = isOwnWork(world);
+    checkOwnWorkMoment(world, moment, role);
     // The label daemon takes the one anchor as the word test's path, and fails a run whose anchors
     // hold more (rig_daemon_live_test.go, captureWordTestEvidence).
     if (world === "word-test-broken" && anchors.length !== 1)
@@ -340,8 +440,20 @@ async function writeCaseWorld(
     const { key, repository } = bundle.issue;
     const issue = dispatch.issues.find((issue) => issue.key === key);
     if (issue?.spec === undefined)
-      throw new Error(`dispatch: missing captured spec text of ${key}`);
-    const verification = issue.documents.find((doc) => doc.name === "verification.md")?.markdown;
+      throw new Error(
+        ownWork
+          ? `dispatch: missing captured spec text /api/v1/issues/${key}/artifacts/spec/text`
+          : `dispatch: missing captured spec text of ${key}`
+      );
+    const verificationDoc = issue.documents.find((doc) => doc.name === "verification.md");
+    if (ownWork) {
+      if (verificationDoc === undefined)
+        throw new Error(
+          `dispatch: missing captured Verification text /api/v1/issues/${key}/artifacts/verification-md/text`
+        );
+      verificationDoc.markdown = overrideVerification(bundle, verificationDoc.markdown);
+    }
+    const verification = verificationDoc?.markdown;
     let rootIssue: string | undefined;
     if (world === "retro-closed") {
       if (issue.parent === undefined)
@@ -394,16 +506,29 @@ async function writeCaseWorld(
     );
     if (captured === undefined)
       throw new Error(`dispatch: missing successful captured results read ${resultsPath}`);
-    const { checks } = parse(ReadResults, captured.body, captured.path);
-    if (verification === undefined && checks?.length)
-      throw new Error(
-        `dispatch: captured results of ${key} name checks without captured Verification text`
+    let passes: string[];
+    let replay: z.infer<typeof OwnWorkPass>[] | undefined;
+    if (ownWork) {
+      // The results at the case's commit, when the bundle holds that read: the passes that stand
+      // there, each replayed under the session that recorded it.
+      const read =
+        bundle.dispatch.find(
+          ({ path, status }) => status === 200 && path === `${resultsPath}?at=${bundle.commit}`
+        ) ?? captured;
+      replay = ownWorkPasses(bundle, parse(OwnWorkResults, read.body, read.path).checks, read.path);
+      passes = [...new Set(replay.map(({ check }) => check))];
+    } else {
+      const { checks } = parse(ReadResults, captured.body, captured.path);
+      if (verification === undefined && checks?.length)
+        throw new Error(
+          `dispatch: captured results of ${key} name checks without captured Verification text`
+        );
+      // These results describe the captured commit. The daemon replays their standing passes
+      // at the case head, which can have a single synthetic commit on top of it.
+      passes = (checks ?? []).flatMap((check) =>
+        manualPassAt(check, bundle.commit) ? [check.block_id] : []
       );
-    // These results describe the captured commit. The daemon replays their standing passes
-    // at the case head, which can have a single synthetic commit on top of it.
-    const passes = (checks ?? []).flatMap((check) =>
-      manualPassAt(check, bundle.commit) ? [check.block_id] : []
-    );
+    }
     const head = await materializeCaseHead(bundle, caseRepository);
     mkdirSync(dir, { mode: 0o700 });
     const write = (name: string, text: string) =>
@@ -422,8 +547,9 @@ async function writeCaseWorld(
       repository,
       pull: pull.number,
       passes,
+      ownWorkPasses: replay,
       item: 1,
-      evidence,
+      evidence: ownWork ? { ownWork: { kind: world } } : evidence,
       parent: dispatch.issues.some((candidate) => candidate.key === issue.parent)
         ? issue.parent
         : undefined,
@@ -446,9 +572,38 @@ async function writeCaseWorld(
     });
     write("spec.md", issue.spec);
     if (verification !== undefined) write("verification.md", verification);
-    json("fixtures.json", { routes: github });
+    const prAnswer = z.looseObject({
+      number: z.number(),
+      headRefOid: z.string().optional(),
+      head: z.looseObject({ sha: z.string().optional() }).optional(),
+    });
+    const routes = ownWork
+      ? github.map((route) => {
+          const pr = prAnswer.safeParse(route.stdout);
+          if (!pr.success || pr.data.number !== pull.number) return route;
+          const stdout = pr.data;
+          if (stdout.headRefOid === bundle.commit) stdout.headRefOid = "{{HEAD}}";
+          if (stdout.head?.sha === bundle.commit) stdout.head.sha = "{{HEAD}}";
+          return { ...route, stdout };
+        })
+      : github;
+    json(
+      "fixtures.json",
+      ownWork ? { routes, current: pull.number, repo: repository } : { routes }
+    );
     json("anchors.json", anchors);
     json("dispatch.json", dispatch);
+    if (ownWork) {
+      if (sha256 === undefined) throw new Error("no digest for the rebuilt bundle");
+      json("rebuilt-from.json", {
+        case: bundle.id,
+        issue: bundle.issue,
+        commit: bundle.commit,
+        head,
+        at: bundle.at,
+        sha256,
+      });
+    }
   } catch (error) {
     throw new Error(`${bundle.id}: ${error instanceof Error ? error.message : String(error)}`);
   }
@@ -515,7 +670,13 @@ if (import.meta.main) {
       dir !== undefined &&
       rest.length === 0
     ) {
-      await writeCaseWorld(parse(StagedCase, readFileSync(file, "utf8"), file), dir, repository);
+      const contents = readFileSync(file, "utf8");
+      await writeCaseWorld(
+        parse(StagedCase, contents, file),
+        dir,
+        repository,
+        createHash("sha256").update(contents).digest("hex")
+      );
     } else if (
       command === "path-check" &&
       file !== undefined &&

@@ -33,8 +33,9 @@ import (
 // The parts of TestRigDaemonLive (rig_daemon_live_test.go) that need no Oh My Pi, in a file with
 // no build tag so that CI's daemon-go job runs their tests: the runtime that routes each launch by
 // its claim (rigRuntime), the intercept control's proxy (interceptReport), the request and its
-// files (decodeRigDaemonRequest, rigDaemonLiveFiles), the world's file (readRigWorld) and the
-// passes the world's head needs before a pane launches (passAtHead).
+// files (decodeRigDaemonRequest, rigDaemonLiveFiles), the world's file (readRigWorld), the origin's
+// push hook (installRigPushHook) and the passes the world's head needs before a pane launches
+// (passAtHead).
 
 // rigRuntime is the one runtime of TestRigDaemonLive's daemon, which routes each launch by its
 // claim's token. The moment's claim goes to second once its real launch is due (switchMoment), and
@@ -225,31 +226,33 @@ func interceptReport(next http.Handler) http.Handler {
 // rigDaemonRequest is the request of `label-texts.sh daemon` (RigDaemonRequest in
 // packages/pi-legion/scripts/skill-scenarios/scored-runs-contracts.ts).
 type rigDaemonRequest struct {
-	Moment            string   `json:"moment"`
-	Role              string   `json:"role"`
-	Issue             string   `json:"issue"`
-	Steps             []string `json:"steps"`
-	World             string   `json:"world"`
-	CaseRepository    string   `json:"caseRepository"`
-	DispatchURL       string   `json:"dispatchUrl"`
-	DispatchTokenFile string   `json:"dispatchTokenFile"`
-	EnvoyURL          string   `json:"envoyUrl"`
-	EnvoyTokenFile    string   `json:"envoyTokenFile"`
-	NatsURL           string   `json:"natsUrl"`
-	PostgresURL       string   `json:"postgresUrl"`
-	GHLog             string   `json:"ghLog"`
-	Omp               string   `json:"omp"`
-	Home              string   `json:"home"`
-	Profile           string   `json:"profile"`
-	PaneLogs          string   `json:"paneLogs"`
-	PaneDaemon        string   `json:"paneDaemon"`
-	RunDir            string   `json:"runDir"`
+	Moment             string   `json:"moment"`
+	Role               string   `json:"role"`
+	Issue              string   `json:"issue"`
+	Steps              []string `json:"steps"`
+	World              string   `json:"world"`
+	CaseRepository     string   `json:"caseRepository"`
+	RolePromptCheckout string   `json:"rolePromptCheckout"`
+	DispatchURL        string   `json:"dispatchUrl"`
+	DispatchTokenFile  string   `json:"dispatchTokenFile"`
+	EnvoyURL           string   `json:"envoyUrl"`
+	EnvoyTokenFile     string   `json:"envoyTokenFile"`
+	NatsURL            string   `json:"natsUrl"`
+	PostgresURL        string   `json:"postgresUrl"`
+	GHLog              string   `json:"ghLog"`
+	Omp                string   `json:"omp"`
+	Home               string   `json:"home"`
+	Profile            string   `json:"profile"`
+	PaneLogs           string   `json:"paneLogs"`
+	PaneDaemon         string   `json:"paneDaemon"`
+	RunDir             string   `json:"runDir"`
 }
 
 // rigMomentRoles is the role the real pane runs at each moment of transfer.
 var rigMomentRoles = map[string]claim.Role{
 	"retro": claim.RoleImplementer, "merging": claim.RoleMerger, "notice": claim.RoleArchitect,
-	"accepting": claim.RoleArchitect, "implementing": claim.RoleImplementer, "reviewing": claim.RoleReviewer,
+	"accepting": claim.RoleArchitect, "implementing": claim.RoleImplementer,
+	"testing": claim.RoleTester, "reviewing": claim.RoleReviewer,
 	"retro-closed": claim.RoleImplementer, "retro-merged": claim.RoleImplementer, "child-status": claim.RoleArchitect,
 }
 
@@ -300,6 +303,9 @@ func decodeRigDaemonRequest(data []byte) (rigDaemonRequest, error) {
 	if req.CaseRepository != "" && !filepath.IsAbs(req.CaseRepository) {
 		return rigDaemonRequest{}, fmt.Errorf("caseRepository is %q, want an absolute path", req.CaseRepository)
 	}
+	if req.RolePromptCheckout != "" && !filepath.IsAbs(req.RolePromptCheckout) {
+		return rigDaemonRequest{}, fmt.Errorf("rolePromptCheckout is %q, want an absolute path", req.RolePromptCheckout)
+	}
 	return req, nil
 }
 
@@ -333,26 +339,27 @@ func rigDaemonLiveFiles(getenv func(string) string) (rigDaemonFiles, error) {
 // at the head. MergeForward makes the test synchronize pushes from the bare origin, re-approve a
 // mergeable pushed head as the fake reviewer, and merge only at the latest pushed head.
 type rigWorldFile struct {
-	World        string           `json:"world"`
-	Daemon       string           `json:"daemon"`
-	Issue        string           `json:"issue"`
-	Role         string           `json:"role"`
-	Moment       string           `json:"moment"`
-	Phase        phase.Phase      `json:"phase"`
-	Steps        []string         `json:"steps"`
-	Title        string           `json:"title"`
-	Repository   string           `json:"repository"`
-	Pull         int              `json:"pull"`
-	Passes       []string         `json:"passes"`
-	MergeForward bool             `json:"mergeForward"`
-	Parent       string           `json:"parent"`
-	RootIssue    string           `json:"rootIssue"`
-	RootPhase    phase.Phase      `json:"rootPhase"`
-	Child        *rigWorldChild   `json:"child"`
-	MoveBack     *rigMoveBack     `json:"moveBack"`
-	MergeHolds   bool             `json:"mergeHolds"`
-	Evidence     rigWorldEvidence `json:"evidence"`
-	Case         *rigWorldCase    `json:"case"`
+	World         string           `json:"world"`
+	Daemon        string           `json:"daemon"`
+	Issue         string           `json:"issue"`
+	Role          string           `json:"role"`
+	Moment        string           `json:"moment"`
+	Phase         phase.Phase      `json:"phase"`
+	Steps         []string         `json:"steps"`
+	Title         string           `json:"title"`
+	Repository    string           `json:"repository"`
+	Pull          int              `json:"pull"`
+	Passes        []string         `json:"passes"`
+	OwnWorkPasses []rigOwnWorkPass `json:"ownWorkPasses"`
+	MergeForward  bool             `json:"mergeForward"`
+	Parent        string           `json:"parent"`
+	RootIssue     string           `json:"rootIssue"`
+	RootPhase     phase.Phase      `json:"rootPhase"`
+	Child         *rigWorldChild   `json:"child"`
+	MoveBack      *rigMoveBack     `json:"moveBack"`
+	MergeHolds    bool             `json:"mergeHolds"`
+	Evidence      rigWorldEvidence `json:"evidence"`
+	Case          *rigWorldCase    `json:"case"`
 }
 
 type rigWorldEvidence struct {
@@ -377,14 +384,13 @@ type rigWorldCase struct {
 // buildRigCaseHead builds the origin by borrowing the Job's local Git object store through
 // objects/info/alternates instead of copying its history. Neither the origin nor the pane's
 // working copy needs a network remote, and the source repository outlives the origin.
-func buildRigCaseHead(t *testing.T, git fixturegit.Runner, source, issue string, kase rigWorldCase, workspace, work string, track bool) (head, origin string) {
+func buildRigCaseHead(t *testing.T, git fixturegit.Runner, source, branch string, kase rigWorldCase, workspace, origin string, track bool) string {
 	t.Helper()
-	branch := claim.IssueBranch(issue)
+	work := filepath.Dir(origin)
 	if kase.BaseBranch == branch {
-		t.Fatalf("case base branch %q is also the issue branch", branch)
+		t.Fatalf("case base branch %q is also the head branch", branch)
 	}
 	git.Run(work, "git", "check-ref-format", "refs/heads/"+kase.BaseBranch)
-	origin = filepath.Join(work, "origin.git")
 	git.Run(work, fixturegit.InitBare(origin, kase.BaseBranch)...)
 	objects := strings.TrimSpace(git.Out(work, "git", "-C", source, "rev-parse", "--path-format=absolute", "--git-path", "objects"))
 	alternates := filepath.Join(origin, "objects", "info", "alternates")
@@ -407,11 +413,11 @@ func buildRigCaseHead(t *testing.T, git fixturegit.Runner, source, issue string,
 	if track {
 		git.Run(workspace, "jj", "bookmark", "track", branch+"@origin")
 	}
-	head = strings.TrimSpace(git.Out(workspace, "jj", "log", "-r", "@-", "--no-graph", "-T", "commit_id"))
+	head := strings.TrimSpace(git.Out(workspace, "jj", "log", "-r", "@-", "--no-graph", "-T", "commit_id"))
 	if head != kase.HeadCommit {
 		t.Fatalf("case workspace is at %s, want the case head %s", head, kase.HeadCommit)
 	}
-	return head, origin
+	return head
 }
 
 func TestRigDaemonCaseWorkspace(t *testing.T) {
@@ -443,8 +449,9 @@ func TestRigDaemonCaseWorkspace(t *testing.T) {
 	head := git.Run(source, "git", "rev-parse", "HEAD")
 
 	workspace := filepath.Join(scratch, "pane")
-	got, origin := buildRigCaseHead(t, git, source, "DEMO-7",
-		rigWorldCase{Commit: commit, HeadCommit: head, BaseCommit: base, BaseBranch: "release/1", HeadBranch: "topic/example"}, workspace, scratch, true)
+	origin := filepath.Join(scratch, "origin.git")
+	got := buildRigCaseHead(t, git, source, claim.IssueBranch("DEMO-7"),
+		rigWorldCase{Commit: commit, HeadCommit: head, BaseCommit: base, BaseBranch: "release/1", HeadBranch: "topic/example"}, workspace, origin, true)
 	if got != head {
 		t.Errorf("workspace head = %s, want %s", got, head)
 	}
@@ -518,11 +525,12 @@ type rigMoveBack struct {
 }
 
 func (w rigWorldFile) paneStartsFirst() bool {
-	return w.Moment == "merging" || w.Moment == "reviewing" || (w.Moment == "implementing" && w.MoveBack == nil)
+	return w.Moment == "merging" || w.Moment == "testing" || w.Moment == "reviewing" ||
+		(w.Moment == "implementing" && w.MoveBack == nil)
 }
 
 func (w rigWorldFile) watchesPushes() bool {
-	return w.MergeForward || w.Moment == "implementing"
+	return w.MergeForward || w.Moment == "implementing" || w.World == "own-work-1" || w.World == "own-work-2"
 }
 
 // rigDaemonPush is evidence from the run's bare origin, not from a pane's local commits.
@@ -532,6 +540,46 @@ type rigDaemonPush struct {
 	Main        string   `json:"main"`
 	RemergeDiff string   `json:"remergeDiff"`
 	HeadDiff    string   `json:"headDiff"`
+}
+
+// installRigPushHook makes a push of the issue branch wait for the synchronize event.
+// An immediate PR read then sees the new head, not the watcher's previous answer.
+// In an own-work world the hook first records every ref update in pushes.log and pins its commits
+// (ownWorkPushRecord), and the origin refuses any push to refs/rig-evidence, so no push can
+// create, move or delete a pin.
+func installRigPushHook(t *testing.T, git fixturegit.Runner, origin, branch string, ownWork bool) {
+	t.Helper()
+	var script strings.Builder
+	script.WriteString("#!/bin/sh\nwhile read -r old head ref; do\n")
+	if ownWork {
+		if err := os.WriteFile(filepath.Join(filepath.Dir(origin), "pushes.log"), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		git.Run(origin, "git", "config", "receive.hideRefs", "refs/rig-evidence")
+		script.WriteString(ownWorkPushRecord)
+	}
+	if branch != "" {
+		ack := "exit 0"
+		if ownWork {
+			ack = "continue 2"
+		}
+		fmt.Fprintf(&script, `  [ "$ref" = %s ] || continue
+  [ "$head" != 0000000000000000000000000000000000000000 ] || continue
+  key="$$ $head"
+  printf '%%s\n' "$key" >> rig-pushes || exit 1
+  for i in $(seq 1 300); do
+    if [ -f rig-synced ] && grep -Fxq -- "$key" rig-synced; then
+      %s
+    fi
+    sleep 0.1
+  done
+  echo "the rig did not synchronize $head within 30 seconds" >&2
+`, shellprefix.Literal("refs/heads/"+branch), ack)
+	}
+	script.WriteString("done\n")
+	if err := execfile.Write(filepath.Join(origin, "hooks", "post-receive"), []byte(script.String()), 0o700); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // readRigLog returns only complete lines appended after offset. An unfinished line remains
@@ -611,6 +659,10 @@ func readRigWorld(dir string) (rigWorldFile, error) {
 	case world.Moment == "child-status" && (world.Child == nil || world.Child.Issue == "" || world.Child.Title == "" ||
 		(world.RootPhase != phase.Retro && world.RootPhase != phase.Merging)):
 		return rigWorldFile{}, fmt.Errorf("%s must give child-status a child issue and title and a rootPhase of retro or merging", path)
+	case world.isOwnWork() && (world.Case.HeadBranch == "" || world.OwnWorkPasses == nil):
+		return rigWorldFile{}, fmt.Errorf("%s must give %s a head branch and ownWorkPasses", path, world.World)
+	case !world.isOwnWork() && world.OwnWorkPasses != nil:
+		return rigWorldFile{}, fmt.Errorf("%s: ownWorkPasses is not supported for %s", path, world.World)
 	}
 	return world, nil
 }
@@ -970,6 +1022,36 @@ func TestRigDaemonLiveRefusesAnUnknownField(t *testing.T) {
 	unknownDaemon["paneDaemon"] = "standin"
 	if _, err := decodeRigDaemonRequest(encode(unknownDaemon)); err == nil || !strings.Contains(err.Error(), "paneDaemon") {
 		t.Errorf("the request with paneDaemon standin is answered %v, want a refusal naming paneDaemon", err)
+	}
+}
+
+func TestRigDaemonRequestMatchesMomentRole(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ moment, role, otherRole string }{
+		{"reviewing", "reviewer", "tester"},
+		{"testing", "tester", "reviewer"},
+	} {
+		t.Run(tc.moment, func(t *testing.T) {
+			fields := rigOwnRequest()
+			fields["moment"], fields["role"] = tc.moment, tc.role
+			fields["steps"] = []string{"implementer", "tester", "reviewer"}
+			decode := func() (rigDaemonRequest, error) {
+				data, err := json.Marshal(fields)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return decodeRigDaemonRequest(data)
+			}
+			req, err := decode()
+			if err != nil || req.Moment != tc.moment || req.Role != tc.role {
+				t.Fatalf("the %s request reads as %+v, %v; want the %s role", tc.moment, req, err, tc.role)
+			}
+			fields["role"] = tc.otherRole
+			want := fmt.Sprintf("role is %q, and the moment %s is the %s's", tc.otherRole, tc.moment, tc.role)
+			if _, err := decode(); err == nil || err.Error() != want {
+				t.Errorf("the request with a mismatched role is answered %v, want %q", err, want)
+			}
+		})
 	}
 }
 

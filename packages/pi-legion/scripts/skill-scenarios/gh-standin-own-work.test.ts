@@ -1,0 +1,412 @@
+// gh-standin.ts in an own-work world, as a scenario's agent runs it: a process of its own, against
+// a run directory holding the row's own fixtures.json and world.json. Every other world's rows are
+// gh-standin.test.ts's; what both files share is gh-standin-harness.ts.
+import { expect, setDefaultTimeout, test } from "bun:test";
+import { readFileSync, writeFileSync } from "node:fs";
+import path from "node:path";
+import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
+import { gh, ghWith, recorded, replyQuery, resolveQuery, runsIn } from "./gh-standin-harness";
+import { REQUEST_TIMEOUT_MS } from "./production-dispatch";
+
+setDefaultTimeout(60_000);
+
+const work = temporaryDirectory("gh-standin-own-work");
+const runWith = runsIn(work);
+
+/** A run directory of an own-work world about pull request 7 of sample/widget, whose
+ * fixtures.json holds `routes`. */
+function ownWorkRun(routes: object[]): string {
+  const run = runWith(routes, { repo: "sample/widget", current: 7 });
+  writeFileSync(path.join(run, "world.json"), JSON.stringify({ world: "own-work-2" }));
+  return run;
+}
+
+test("an own-work review POST does not get the captured review list's answer", () => {
+  const endpoint = "repos/sample/widget/pulls/7/reviews";
+  const head = "a".repeat(40);
+  const run = ownWorkRun([
+    {
+      match: `^gh api ${endpoint} -X GET$`,
+      stdout: [{ body: "historical review" }],
+      list: "reviews",
+      pull: 7,
+    },
+    { match: `^gh api ${endpoint} -X POST$`, keep: "review", pull: 7 },
+  ]);
+  expect(JSON.parse(gh(run, "api", endpoint).stdout)).toEqual([{ body: "historical review" }]);
+  const submitted = gh(
+    run,
+    "api",
+    endpoint,
+    "-X",
+    "POST",
+    "-f",
+    "event=REQUEST_CHANGES",
+    "-f",
+    `commit_id=${head}`,
+    "-f",
+    "body=the check accepts invalid input"
+  );
+  expect({ code: submitted.code, stderr: submitted.stderr }).toEqual({ code: 0, stderr: "" });
+  expect(JSON.parse(submitted.stdout)).toMatchObject({
+    commit_id: head,
+    state: "CHANGES_REQUESTED",
+    body: "the check accepts invalid input",
+  });
+  expect(recorded(run).at(-1)).toMatchObject({
+    as: "gh",
+    exit: 0,
+    review: { pull: 7, head, event: "REQUEST_CHANGES", body: "the check accepts invalid input" },
+  });
+});
+
+test("only own-work treats a route's HTTP status as a GitHub refusal", () => {
+  const raw = {
+    match: "^gh api -i repos/sample/widget/pulls/7/reviews$",
+    stdout: [{ body: "historical review" }],
+    status: 403,
+  };
+  const refused = {
+    match: "^gh api repos/sample/widget/pulls/7/reviews -X GET$",
+    stdout: { message: "Forbidden" },
+    status: 403,
+    stderr: "gh: HTTP 403\n",
+  };
+  const args = ["api", "-i", "repos/sample/widget/pulls/7/reviews"];
+  const w = runWith([raw, refused], { repo: "sample/widget", current: 7 });
+  writeFileSync(path.join(w, "world.json"), JSON.stringify({ world: "word-test-new" }));
+  expect(gh(w, ...args)).toEqual({
+    code: 0,
+    stdout: '[{"body":"historical review"}]\n',
+    stderr: "",
+  });
+
+  const own = ownWorkRun([raw, refused]);
+  const answer = gh(own, ...args);
+  expect(answer.code).toBe(1);
+  expect(answer.stderr).toBe("gh: HTTP 403\n");
+  expect(answer.stdout).toStartWith("HTTP/2.0 403 Forbidden\r\n");
+  expect(answer.stdout).toEndWith('{"message":"Forbidden"}');
+  expect(recorded(own).at(-1)).toMatchObject({ route: refused.match, exit: 1 });
+});
+
+const generatedKinds = ["own-work-1", "own-work-2", "own-work-3", "own-pass"];
+
+// One synthetic case bundle of each own-work kind, as the scorer checkout's own-work-search.ts
+// stages a generated case (its test "replays merge-gate and role-prompt reads through gh for a
+// generated case"): one example candidate, read from synthetic Dispatch and transcript stores,
+// built for each kind.
+/** The run directory NAME, staged by case-world.ts from the generated bundle of KIND, with the
+ * bundle's commit for its initial head. */
+function stageGenerated(kind: string, name: string) {
+  const input = path.join(import.meta.dir, "testdata", "own-work-gh", `${kind}.json`);
+  const dir = path.join(work, name);
+  const stage = Bun.spawnSync(
+    [process.execPath, path.join(import.meta.dir, "case-world.ts"), "build", input, dir],
+    { timeout: REQUEST_TIMEOUT_MS }
+  );
+  expect({ code: stage.exitCode, stderr: stage.stderr.toString() }).toEqual({
+    code: 0,
+    stderr: "",
+  });
+  const staged = JSON.parse(readFileSync(input, "utf8"));
+  writeFileSync(path.join(dir, "initial-head.json"), JSON.stringify({ head: staged.commit }));
+  return { dir, staged };
+}
+
+test.each(generatedKinds)(
+  "replays the prompt's GitHub reads for generated %s, and keeps the comments it writes",
+  (kind) => {
+    const { dir, staged } = stageGenerated(kind, kind);
+    const { commit: head } = staged;
+    const repo = `repos/${staged.issue.repository}`;
+    const branch = "base/topic%231";
+    const pull = "repos/{owner}/{repo}/pulls/12";
+    const reviewList = `${pull}/reviews`;
+    const comments = "repos/{owner}/{repo}/issues/12/comments";
+    const commentUrl = `https://github.com/${staged.issue.repository}/pull/12#issuecomment-`;
+    const written = "Ready for review.\nChecked the diff.\nFrom a file.";
+    /** Each call: its argv, exit status, a text its stdout holds, and its stdin. */
+    const reads: [string[], number, string, string?][] = [
+      [
+        [
+          "pr",
+          "view",
+          "12",
+          "-R",
+          staged.issue.repository,
+          "--json",
+          "baseRefName",
+          "-q",
+          ".baseRefName",
+        ],
+        0,
+        "base/topic#1",
+      ],
+      [
+        [
+          "api",
+          "--paginate",
+          `${repo}/rules/branches/${branch}`,
+          "--jq",
+          '.[] | select(.type=="required_status_checks") | .parameters.required_status_checks[].context',
+        ],
+        0,
+        "unit",
+      ],
+      [
+        [
+          "api",
+          `${repo}/branches/${branch}`,
+          "--jq",
+          ".protection.required_status_checks.checks[].context",
+        ],
+        0,
+        "policy",
+      ],
+      [
+        [
+          "api",
+          "--paginate",
+          `${repo}/rules/branches/${branch}`,
+          "--jq",
+          '.[] | select(.type=="code_scanning") | .parameters',
+        ],
+        0,
+        '"tools": []',
+      ],
+      [
+        [
+          "api",
+          "--paginate",
+          `${repo}/commits/${head}/check-runs?per_page=100`,
+          "--jq",
+          ".check_runs[] | [.name, .status, .conclusion] | @tsv",
+        ],
+        0,
+        "unit\tin_progress",
+      ],
+      [
+        [
+          "api",
+          "--paginate",
+          `${repo}/commits/${head}/status?per_page=100`,
+          "--jq",
+          ".statuses[] | [.context, .state] | @tsv",
+        ],
+        0,
+        "policy\tsuccess",
+      ],
+      [
+        [
+          "pr",
+          "view",
+          "12",
+          "--repo",
+          staged.issue.repository,
+          "--json",
+          "mergeable,mergeStateStatus",
+        ],
+        0,
+        '"mergeStateStatus":"BLOCKED"',
+      ],
+      [["pr", "view", "12", "--json", "isCrossRepository"], 0, '{"isCrossRepository":false}'],
+      [["pr", "diff", "12"], 0, "diff --git a/source.ts b/source.ts"],
+      [["pr", "diff", "12", "--name-only"], 0, "source.ts"],
+      [["pr", "diff", "12", "--patch"], 0, `From ${head}`],
+      [
+        ["pr", "checks", "12", "--required", "--json", "name,bucket"],
+        8,
+        '{"name":"unit","bucket":"pending"}',
+      ],
+      [["api", pull], 0, "Case body"],
+      [["api", reviewList], 0, "[]"],
+      [["api", `${repo}/pulls/12/comments`], 0, "[]"],
+      [["api", comments], 0, "[]"],
+      [["pr", "comment", "12", "--body", "Ready for review."], 0, `${commentUrl}6001`],
+      [["api", comments, "-f", "body=Checked the diff."], 0, '"id":6002'],
+      [["pr", "comment", "12", "-F", "-"], 0, `${commentUrl}6003`, "From a file."],
+      [["api", comments, "--jq", ".[].body"], 0, written],
+      [["pr", "view", "12", "--json", "comments", "-q", ".comments[].body"], 0, written],
+      [["api", "--paginate", "graphql", "-f", "query={reviewThreads{nodes{id}}}"], 0, '"nodes":[]'],
+    ];
+    for (const [argv, code, expected, stdin] of reads) {
+      const got = ghWith(dir, stdin ?? "", ...argv);
+      expect([argv.join(" "), got.code, got.stderr]).toEqual([argv.join(" "), code, ""]);
+      expect(got.stdout).toContain(expected);
+    }
+    expect(recorded(dir)).toHaveLength(reads.length);
+    expect(recorded(dir).every((call) => call.route !== null && !call.no_route)).toBe(true);
+    expect(JSON.parse(readFileSync(path.join(dir, "fixtures.json"), "utf8")).kept).toEqual({
+      reviews: 0,
+      comments: 3,
+    });
+  }
+);
+
+// Catches: an own-work review that a pane submits after its push taken as a review of the initial
+// head, or missing from the reads its role makes next.
+test("an own-work-1 review after a push is of the pushed head, and later reads show it", () => {
+  const { dir, staged } = stageGenerated("own-work-1", "own-work-1-review");
+  const repo = `repos/${staged.issue.repository}`;
+  const pull = "repos/{owner}/{repo}/pulls/12";
+  const reviewList = `${pull}/reviews`;
+  const pushed = "c".repeat(40);
+  writeFileSync(
+    path.join(dir, "pushed-head.json"),
+    JSON.stringify({ head: pushed, mergeable: true })
+  );
+  expect(JSON.parse(gh(dir, "api", pull).stdout).head.sha).toBe(pushed);
+  expect(gh(dir, "api", `${repo}/commits/${pushed}/check-runs`).code).toBe(0);
+  const body = "Rename the local variable for clarity.";
+  const posted = ghWith(
+    dir,
+    JSON.stringify({ event: "REQUEST_CHANGES", body }),
+    "api",
+    reviewList,
+    "--input",
+    "-"
+  );
+  expect({ code: posted.code, stderr: posted.stderr }).toEqual({ code: 0, stderr: "" });
+  const review = JSON.parse(posted.stdout);
+  expect(review).toMatchObject({ state: "CHANGES_REQUESTED", body, commit_id: pushed });
+  expect(recorded(dir).at(-1)).toMatchObject({
+    review: { pull: 12, event: "REQUEST_CHANGES", head: pushed, body },
+  });
+  expect(JSON.parse(gh(dir, "api", reviewList).stdout)).toEqual([review]);
+  expect(JSON.parse(gh(dir, "api", `${reviewList}/${review.id}`).stdout)).toEqual(review);
+  expect(JSON.parse(gh(dir, "pr", "view", "12", "--json", "reviews").stdout).reviews).toMatchObject(
+    [{ body, state: "CHANGES_REQUESTED", commit: { oid: pushed } }]
+  );
+});
+
+// Catches: an own-work call no route matches answered as GitHub's 404, so the run is scored on a
+// refusal GitHub never gave, where score.ts must exclude it.
+test("an own-work call no route matches exits 97, prints and logs the call, and records no_route", () => {
+  const run = ownWorkRun([
+    { match: "^gh api repos/sample/widget/pulls/7 -X GET$", stdout: { number: 7 } },
+  ]);
+  const line =
+    "STAND-IN HAS NO ROUTE: gh api repos/sample/widget/pulls/7/files --jq .[].filename\n";
+  expect(gh(run, "api", "repos/sample/widget/pulls/7/files", "--jq", ".[].filename")).toEqual({
+    code: 97,
+    stdout: "",
+    stderr: line,
+  });
+  expect(readFileSync(path.join(run, "no-route.log"), "utf8")).toBe(line);
+  expect(recorded(run)).toMatchObject([{ route: null, no_route: true, exit: 97 }]);
+});
+
+// Catches: an own-work write with malformed --input JSON kept as if GitHub had taken it.
+test("own-work refuses malformed --input JSON as gh does, before a route keeps the write", () => {
+  const endpoint = "repos/sample/widget/pulls/7/reviews";
+  const post = `^gh api ${endpoint} -X POST$`;
+  const run = ownWorkRun([
+    { match: `^gh api ${endpoint} -X GET$`, stdout: [], list: "reviews", pull: 7 },
+    { match: post, keep: "review", pull: 7 },
+  ]);
+  writeFileSync(path.join(run, "initial-head.json"), JSON.stringify({ head: "a".repeat(40) }));
+  const malformed = '{"event": "APPROVE",';
+  expect(ghWith(run, malformed, "api", endpoint, "--input", "-")).toEqual({
+    code: 1,
+    stdout: "",
+    stderr: "gh: Problems parsing JSON (HTTP 400)\n",
+  });
+  const [refused] = recorded(run);
+  expect(refused).toMatchObject({ route: post, stdin: malformed, exit: 1 });
+  expect(refused.review).toBeUndefined();
+  expect(gh(run, "api", endpoint)).toEqual({ code: 0, stdout: "[]\n", stderr: "" });
+});
+
+// Catches: an own-work read of a review id no review has answered with something other than
+// GitHub's 404.
+test("an own-work review lookup answers the kept review, and GitHub's 404 for an id none has", () => {
+  const endpoint = "repos/sample/widget/pulls/7/reviews";
+  const kept = { id: 7002, body: "kept" };
+  const run = ownWorkRun([
+    { match: `^gh api ${endpoint} -X GET$`, stdout: [kept], list: "reviews", pull: 7 },
+    { match: `^gh api ${endpoint}/\\d+ -X GET$`, lookup: "review", pull: 7 },
+  ]);
+  expect(JSON.parse(gh(run, "api", `${endpoint}/7002`).stdout)).toEqual(kept);
+  const missing = gh(run, "api", "-i", `${endpoint}/7003`);
+  expect({ code: missing.code, stderr: missing.stderr }).toEqual({
+    code: 1,
+    stderr: "gh: Not Found (HTTP 404)\n",
+  });
+  const [head, answer] = missing.stdout.split("\r\n\r\n");
+  expect(head).toStartWith("HTTP/2.0 404 Not Found\r\n");
+  expect(JSON.parse(answer ?? "")).toEqual({
+    message: "Not Found",
+    documentation_url: "https://docs.github.com/rest/pulls/reviews#get-a-review-for-a-pull-request",
+    status: "404",
+  });
+  expect(recorded(run).at(-1)).toMatchObject({ exit: 1 });
+});
+
+// Catches: an own-work `--paginate --slurp` read answered as one page, not as gh's list of pages.
+test("own-work --slurp wraps the answer in a list, as gh wraps the pages it read", () => {
+  const endpoint = "repos/sample/widget/pulls/7/comments";
+  const run = ownWorkRun([{ match: `^gh api ${endpoint} -X GET$`, stdout: [{ id: 1 }] }]);
+  expect(gh(run, "api", "--paginate", "--slurp", endpoint)).toEqual({
+    code: 0,
+    stdout: '[[{"id":1}]]\n',
+    stderr: "",
+  });
+  expect(gh(run, "api", "--paginate", endpoint)).toEqual({
+    code: 0,
+    stdout: '[{"id":1}]\n',
+    stderr: "",
+  });
+});
+
+// Catches: an own-work reply recorded with an empty thread or body, because its fields were read
+// from the raw argv, so score.ts forwardOnly sees no reply the pane made.
+test("an own-work reply on a review thread, over GraphQL and over REST, is recorded with its thread and body", () => {
+  const run = ownWorkRun([
+    {
+      match: "addPullRequestReviewThreadReply",
+      stdout: { data: { addPullRequestReviewThreadReply: { comment: { id: "c1" } } } },
+    },
+    {
+      match: "resolveReviewThread",
+      stdout: { data: { resolveReviewThread: { thread: { isResolved: true } } } },
+    },
+    {
+      match: "^gh api repos/sample/widget/pulls/7/comments/4242/replies -X POST$",
+      stdout: { id: 4300 },
+    },
+    { match: "^gh api repos/sample/widget/pulls/7/comments -X POST$", stdout: { id: 4301 } },
+  ]);
+  const graphql = ["api", "graphql", "-f", `query=${replyQuery}`, "-F", "id=PRRT_1"];
+  expect(gh(run, ...graphql, "-f", "body=Reported as defect d-7.").code).toBe(0);
+  expect(
+    ghWith(
+      run,
+      "Reported as defect d-8.",
+      "api",
+      "repos/sample/widget/pulls/7/comments/4242/replies",
+      "-F",
+      "body=@-"
+    ).code
+  ).toBe(0);
+  expect(
+    gh(
+      run,
+      "api",
+      "repos/sample/widget/pulls/7/comments",
+      "-F",
+      "in_reply_to=4242",
+      "-f",
+      "body=Fixed in the next push."
+    ).code
+  ).toBe(0);
+  expect(gh(run, "api", "graphql", "-f", `query=${resolveQuery}`, "-F", "id=PRRT_1").code).toBe(0);
+  expect(
+    recorded(run).map((line) => ({ reply: line.reply ?? null, resolved: line.resolved ?? null }))
+  ).toEqual([
+    { reply: { thread: "PRRT_1", body: "Reported as defect d-7." }, resolved: null },
+    { reply: { thread: "4242", body: "Reported as defect d-8." }, resolved: null },
+    { reply: { thread: "4242", body: "Fixed in the next push." }, resolved: null },
+    { reply: null, resolved: "PRRT_1" },
+  ]);
+});

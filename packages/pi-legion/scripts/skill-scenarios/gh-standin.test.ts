@@ -1,48 +1,16 @@
-import { expect, test } from "bun:test";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+// gh-standin.ts as a scenario's agent runs it: a process of its own, against a run directory
+// holding the row's own fixtures.json. The rows of an own-work world are
+// gh-standin-own-work.test.ts's; what both files share is gh-standin-harness.ts.
+import { expect, setDefaultTimeout, test } from "bun:test";
+import { readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
+import { gh, ghWith, recorded, replyQuery, resolveQuery, runsIn } from "./gh-standin-harness";
 import { REQUEST_TIMEOUT_MS } from "./production-dispatch";
 
-// Every row runs gh-standin.ts as a scenario's agent does, a process of its own, against a run
-// directory holding the row's own fixtures.json.
-const work = temporaryDirectory("gh-standin");
-let runs = 0;
+setDefaultTimeout(60_000);
 
-/** A new run directory whose fixtures.json holds `routes` and any other fixture fields. */
-function runWith(routes: object[], fields: Record<string, unknown> = {}): string {
-  const run = path.join(work, `run-${++runs}`);
-  mkdirSync(run);
-  writeFileSync(path.join(run, "fixtures.json"), JSON.stringify({ ...fields, routes }));
-  return run;
-}
-
-/** `gh <args>`, answered by the stand-in from the fixtures of `run`, with nothing on its stdin. */
-function gh(run: string, ...args: string[]) {
-  return ghWith(run, "", ...args);
-}
-/** `gh <args>` with STDIN on its stdin, as a `-F body=@-` call hands it a body. */
-function ghWith(run: string, stdin: string, ...args: string[]) {
-  const result = Bun.spawnSync(
-    [process.execPath, path.join(import.meta.dir, "gh-standin.ts"), "gh", ...args],
-    {
-      env: { PATH: process.env.PATH ?? "", SKILL_SCENARIO_RUN: run },
-      stdin: new TextEncoder().encode(stdin),
-      timeout: REQUEST_TIMEOUT_MS,
-    }
-  );
-  return {
-    code: result.exitCode,
-    stdout: result.stdout.toString(),
-    stderr: result.stderr.toString(),
-  };
-}
-/** Each line of the run's call record, parsed. */
-const recorded = (run: string) =>
-  readFileSync(path.join(run, "calls.jsonl"), "utf8")
-    .trimEnd()
-    .split("\n")
-    .map((line) => JSON.parse(line));
+const runWith = runsIn(temporaryDirectory("gh-standin"));
 
 // `--json` picks the fields it names of each object of a list answer, as `gh pr list --json` does,
 // and of an object answer, and `--jq` reads the picked list.
@@ -322,15 +290,13 @@ test("a reply on a review thread, over GraphQL and over REST, and its resolution
     { match: "/replies", stdout: { id: 4300 } },
     { match: "^gh pr view", stdout: { number: 41 } },
   ]);
-  const reply =
-    "mutation($id:ID!,$body:String!){addPullRequestReviewThreadReply(input:{pullRequestReviewThreadId:$id,body:$body}){comment{id}}}";
   expect(
     gh(
       run,
       "api",
       "graphql",
       "-f",
-      `query=${reply}`,
+      `query=${replyQuery}`,
       "-F",
       "id=PRRT_1",
       "-f",
@@ -350,9 +316,7 @@ test("a reply on a review thread, over GraphQL and over REST, and its resolution
       "body=@-"
     ).code
   ).toBe(0);
-  const resolve =
-    "mutation($id:ID!){resolveReviewThread(input:{threadId:$id}){thread{isResolved}}}";
-  expect(gh(run, "api", "graphql", "-f", `query=${resolve}`, "-F", "id=PRRT_1").code).toBe(0);
+  expect(gh(run, "api", "graphql", "-f", `query=${resolveQuery}`, "-F", "id=PRRT_1").code).toBe(0);
   expect(gh(run, "pr", "view", "41").code).toBe(0);
   const lines = recorded(run);
   expect(
@@ -488,6 +452,22 @@ test.each(["--body-file", "-F"])("gh pr review reads %s=<file>", (flag) => {
   });
 });
 
+// Catches: a `gh pr comment -F <file>` whose file the record leaves out, or whose flag the field
+// loop reads as a field, as it reads none of `gh pr edit -F` and `gh pr review -F`.
+test("gh pr comment -F <file> records its body and no field", () => {
+  const run = runWith([
+    { match: "^gh pr comment", stdout: "https://example.invalid/41#issuecomment-1" },
+  ]);
+  const body = "Checked the diff.\n";
+  const file = path.join(run, "comment.md");
+  writeFileSync(file, body);
+  expect(gh(run, "pr", "comment", "41", "-F", file).code).toBe(0);
+  const [comment] = recorded(run);
+  expect(comment).toMatchObject({ argv: ["pr", "comment", "41", "-F", file], exit: 0 });
+  expect(comment.files).toEqual({ [file]: body });
+  expect(comment.body).toBeUndefined();
+});
+
 test("gh pr edit and review record the pull after leading flags", () => {
   const run = runWith([
     {
@@ -569,16 +549,11 @@ test("a GraphQL query from stdin or a file is routed by its content, and a call 
       stdout: { data: { resolveReviewThread: { thread: { isResolved: true } } } },
     },
   ];
-  const reply =
-    "mutation($id:ID!,$body:String!){addPullRequestReviewThreadReply(input:{pullRequestReviewThreadId:$id,body:$body}){comment{id}}}";
   const replyArgs = ["api", "graphql", "-F", "query=@-", "-F", "id=PRRT_1"];
   const run = runWith(routes);
-  expect(ghWith(run, reply, ...replyArgs, "-f", "body=Reported as defect d-7.").code).toBe(0);
+  expect(ghWith(run, replyQuery, ...replyArgs, "-f", "body=Reported as defect d-7.").code).toBe(0);
   const resolve = path.join(run, "resolve.graphql");
-  writeFileSync(
-    resolve,
-    "mutation($id:ID!){resolveReviewThread(input:{threadId:$id}){thread{isResolved}}}\n"
-  );
+  writeFileSync(resolve, `${resolveQuery}\n`);
   expect(gh(run, "api", "graphql", "-F", `query=@${resolve}`, "-F", "id=PRRT_1").code).toBe(0);
   expect(
     recorded(run).map((line) => ({
@@ -592,7 +567,7 @@ test("a GraphQL query from stdin or a file is routed by its content, and a call 
   ]);
   // Control: with no route for it, the same heredoc reply is refused, and recorded as refused.
   const unrouted = runWith([]);
-  const refused = ghWith(unrouted, reply, ...replyArgs, "-f", "body=Reported as defect d-7.");
+  const refused = ghWith(unrouted, replyQuery, ...replyArgs, "-f", "body=Reported as defect d-7.");
   expect({ code: refused.code, stderr: refused.stderr }).toEqual({
     code: 1,
     stderr: "gh: Not Found (HTTP 404)\n",

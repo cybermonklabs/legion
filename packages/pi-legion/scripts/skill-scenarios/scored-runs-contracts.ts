@@ -191,8 +191,19 @@ export const RigErrorRow = z.strictObject({
 });
 export type RigErrorRow = z.infer<typeof RigErrorRow>;
 
-/** `row.json`: the run's row, or its rig error. */
-export const RunRow = z.discriminatedUnion("outcome", [ScoredRow, RigErrorRow]);
+/** A completed own-work replay. The rig records the run; `score.ts rebuilt` in the scorer checkout
+ * decides its outcome. */
+const RebuiltRow = z.strictObject({
+  outcome: z.literal("rebuilt"),
+  run: nonEmpty,
+  scenario: z.literal("forward-only"),
+  label: nonEmpty,
+  case: nonEmpty,
+  scorer: z.literal("score.ts rebuilt"),
+});
+
+/** `row.json`: a scored run, an own-work record, or a rig error. */
+export const RunRow = z.discriminatedUnion("outcome", [ScoredRow, RebuiltRow, RigErrorRow]);
 export type RunRow = z.infer<typeof RunRow>;
 
 // The label entry's files.
@@ -640,16 +651,18 @@ export const RigDaemonRequest = z.strictObject({
     "notice",
     "accepting",
     "implementing",
+    "testing",
     "reviewing",
     "retro-closed",
     "retro-merged",
     "child-status",
   ]),
-  role: z.enum(["implementer", "merger", "architect", "reviewer"]),
+  role: z.enum(["implementer", "merger", "architect", "tester", "reviewer"]),
   issue: z.string(),
   steps: z.array(z.string()),
   world: z.string(),
   caseRepository: absolutePath.optional(),
+  rolePromptCheckout: absolutePath.optional(),
   dispatchUrl: z.string(),
   dispatchTokenFile: z.string(),
   envoyUrl: z.string(),

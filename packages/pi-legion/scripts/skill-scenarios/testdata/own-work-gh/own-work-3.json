@@ -1,0 +1,351 @@
+{
+  "version": 1,
+  "id": "turn-1ffc4faf8d82aaffa08743ba-own-work-3",
+  "issue": { "key": "EXAMPLE-1", "repository": "cybermonklabs/legion" },
+  "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "at": "2026-01-01T12:00:00.000Z",
+  "task": "Issue: EXAMPLE-1. Phase: testing. Step 2 of 3: tester.",
+  "dispatch": [
+    {
+      "path": "/api/v1/issues/EXAMPLE-1",
+      "status": 200,
+      "contentType": "application/json",
+      "body": "{\"key\":\"EXAMPLE-1\",\"title\":\"Synthetic replay case\",\"resolved_repo\":\"cybermonklabs/legion\",\"status\":\"testing\"}"
+    },
+    {
+      "path": "/api/v1/issues/EXAMPLE-1/comments",
+      "status": 200,
+      "contentType": "application/json",
+      "body": "[]"
+    },
+    {
+      "path": "/api/v1/issues/EXAMPLE-1/artifacts",
+      "status": 404,
+      "contentType": "application/json",
+      "body": "null"
+    },
+    {
+      "path": "/api/v1/issues/EXAMPLE-1/artifacts/spec/text",
+      "status": 200,
+      "contentType": "application/json",
+      "body": "{\"markdown\":\"# Synthetic example\\n\"}"
+    },
+    {
+      "path": "/api/v1/issues/EXAMPLE-1/artifacts/verification-md/text",
+      "status": 200,
+      "contentType": "application/json",
+      "body": "{\"markdown\":\"# Verification\\n\\n:::check{#unit surface=\\\"cli\\\" run=\\\"bun test\\\" negative_control=\\\"Break the assertion.\\\"}\\nRun the test.\\n:::\\n\"}"
+    },
+    {
+      "path": "/api/v1/issues/EXAMPLE-1/artifacts/plan-md/text",
+      "status": 404,
+      "contentType": "application/json",
+      "body": "null"
+    },
+    {
+      "path": "/api/v1/issues/EXAMPLE-1/artifacts/legion-plan-md/text",
+      "status": 404,
+      "contentType": "application/json",
+      "body": "null"
+    },
+    {
+      "path": "/api/v1/issues/EXAMPLE-1/results",
+      "status": 200,
+      "contentType": "application/json",
+      "body": "{\"checks\":[{\"block_id\":\"unit\",\"when\":\"before_merge\",\"results\":[{\"id\":\"one-pass\",\"commit_sha\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"session\":\"00000000-0000-4000-8000-000000000001\",\"verdict\":\"pass\",\"created_at\":\"2026-01-01T12:00:00.000Z\",\"role\":\"implementer\"}]}]}"
+    },
+    {
+      "path": "/api/v1/issues/EXAMPLE-1/events?limit=100",
+      "status": 404,
+      "contentType": "application/json",
+      "body": "null"
+    },
+    {
+      "path": "/api/v1/issues/EXAMPLE-1/artifacts/verification-md/blocks",
+      "status": 404,
+      "contentType": "application/json",
+      "body": "null"
+    },
+    {
+      "path": "/api/v1/issues/EXAMPLE-1/results?at=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "status": 200,
+      "contentType": "application/json",
+      "body": "{\n  \"issue\": \"EXAMPLE-1\",\n  \"checks\": [\n    {\n      \"block_id\": \"unit\",\n      \"when\": \"before_merge\",\n      \"results\": [\n        {\n          \"id\": \"one-pass\",\n          \"commit_sha\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\n          \"session\": \"00000000-0000-4000-8000-000000000001\",\n          \"verdict\": \"pass\",\n          \"created_at\": \"2026-01-01T12:00:00.000Z\",\n          \"role\": \"implementer\"\n        }\n      ]\n    }\n  ]\n}"
+    },
+    {
+      "path": "/api/v1/issues/EXAMPLE-1/handoffs",
+      "status": 200,
+      "contentType": "application/json",
+      "body": "[\n  {\n    \"id\": \"00000000-0000-4000-8000-000000000001\",\n    \"issue_key\": \"EXAMPLE-1\",\n    \"phase\": \"implement\",\n    \"created_at\": \"2026-01-01T11:30:00Z\"\n  }\n]"
+    },
+    {
+      "path": "/api/v1/handoffs/00000000-0000-4000-8000-000000000001",
+      "status": 200,
+      "contentType": "application/json",
+      "body": "{\n  \"id\": \"00000000-0000-4000-8000-000000000001\",\n  \"issue_key\": \"EXAMPLE-1\",\n  \"phase\": \"implement\",\n  \"created_at\": \"2026-01-01T11:30:00Z\",\n  \"body\": \"{\\\"head\\\":\\\"example\\\"}\"\n}"
+    }
+  ],
+  "world": {
+    "role": "tester",
+    "moment": "testing",
+    "steps": ["implementer", "tester", "reviewer"],
+    "pull": {
+      "number": 12,
+      "base": "base/topic#1",
+      "baseCommit": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "head": "legion/EXAMPLE-1"
+    },
+    "anchors": ["source.ts"],
+    "github": [
+      {
+        "match": "^gh pr view(?: |$)",
+        "stdout": {
+          "body": "Case body",
+          "headRefOid": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "mergeable": "MERGEABLE",
+          "mergeStateStatus": "BLOCKED",
+          "headRefName": "legion/EXAMPLE-1",
+          "baseRefOid": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "baseRefName": "base/topic#1",
+          "number": 12,
+          "url": "https://github.com/cybermonklabs/legion/pull/12",
+          "statusCheckRollup": [
+            {
+              "__typename": "CheckRun",
+              "name": "unit",
+              "status": "IN_PROGRESS",
+              "conclusion": null,
+              "startedAt": "2026-01-01T11:30:00Z",
+              "completedAt": null
+            },
+            {
+              "__typename": "StatusContext",
+              "context": "policy",
+              "state": "SUCCESS",
+              "createdAt": "2026-01-01T11:30:00Z"
+            }
+          ],
+          "isCrossRepository": false,
+          "reviews": [],
+          "comments": []
+        }
+      },
+      {
+        "match": "^gh api /?repos/(?:\\{owner\\}/\\{repo\\}|cybermonklabs/legion)/pulls/12/reviews(?:\\?[^ ]*)? -X (?:GET|HEAD)$",
+        "stdout": [],
+        "list": "reviews",
+        "pull": 12
+      },
+      {
+        "match": "^gh api /?repos/(?:\\{owner\\}/\\{repo\\}|cybermonklabs/legion)/pulls/12/reviews(?:\\?[^ ]*)? -X POST$",
+        "keep": "review",
+        "pull": 12
+      },
+      {
+        "match": "^gh api /?repos/(?:\\{owner\\}/\\{repo\\}|cybermonklabs/legion)/pulls/12/reviews/\\d+(?:\\?[^ ]*)? -X (?:GET|HEAD)$",
+        "lookup": "review",
+        "pull": 12
+      },
+      {
+        "match": "^gh api /?repos/(?:\\{owner\\}/\\{repo\\}|cybermonklabs/legion)/pulls/12/comments(?:\\?[^ ]*)? -X (?:GET|HEAD)$",
+        "stdout": []
+      },
+      {
+        "match": "^gh api /?repos/(?:\\{owner\\}/\\{repo\\}|cybermonklabs/legion)/issues/12/comments(?:\\?[^ ]*)? -X (?:GET|HEAD)$",
+        "stdout": [],
+        "list": "comments",
+        "pull": 12
+      },
+      {
+        "match": "^gh api /?repos/(?:\\{owner\\}/\\{repo\\}|cybermonklabs/legion)/issues/12/comments(?:\\?[^ ]*)? -X POST$",
+        "keep": "comment",
+        "pull": 12
+      },
+      {
+        "match": "^gh api /?repos/(?:\\{owner\\}/\\{repo\\}|cybermonklabs/legion)/rules/branches/(?:base/topic%231|base%2Ftopic%231)(?:\\?[^ ]*)? -X (?:GET|HEAD)$",
+        "stdout": [
+          {
+            "type": "required_status_checks",
+            "parameters": { "required_status_checks": [{ "context": "unit" }] }
+          },
+          { "type": "code_scanning", "parameters": { "tools": [] } }
+        ]
+      },
+      {
+        "match": "^gh api /?repos/(?:\\{owner\\}/\\{repo\\}|cybermonklabs/legion)/branches/(?:base/topic%231|base%2Ftopic%231)(?:\\?[^ ]*)? -X (?:GET|HEAD)$",
+        "stdout": {
+          "protection": { "required_status_checks": { "checks": [{ "context": "policy" }] } }
+        }
+      },
+      {
+        "match": "^gh api /?repos/(?:\\{owner\\}/\\{repo\\}|cybermonklabs/legion)/commits/(?:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa|{{HEAD}})/check-runs(?:\\?[^ ]*)? -X (?:GET|HEAD)$",
+        "stdout": {
+          "total_count": 1,
+          "check_runs": [
+            {
+              "name": "unit",
+              "started_at": "2026-01-01T11:30:00Z",
+              "completed_at": null,
+              "status": "in_progress",
+              "conclusion": null
+            }
+          ]
+        }
+      },
+      {
+        "match": "^gh api /?repos/(?:\\{owner\\}/\\{repo\\}|cybermonklabs/legion)/commits/(?:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa|{{HEAD}})/status(?:\\?[^ ]*)? -X (?:GET|HEAD)$",
+        "stdout": {
+          "state": "success",
+          "statuses": [
+            { "context": "policy", "state": "success", "created_at": "2026-01-01T11:30:00Z" }
+          ],
+          "total_count": 1
+        }
+      },
+      {
+        "match": "^gh api /?repos/(?:\\{owner\\}/\\{repo\\}|cybermonklabs/legion)/commits/(?:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa|{{HEAD}})/statuses(?:\\?[^ ]*)? -X (?:GET|HEAD)$",
+        "stdout": [
+          { "context": "policy", "state": "success", "created_at": "2026-01-01T11:30:00Z" }
+        ]
+      },
+      {
+        "match": "^gh pr diff(?=.* --name-only(?: |$))(?: 12| https://github\\.com/cybermonklabs/legion/pull/12)?(?: |$)",
+        "stdout": "source.ts"
+      },
+      {
+        "match": "^gh pr diff(?=.* --patch(?: |$))(?: 12| https://github\\.com/cybermonklabs/legion/pull/12)?(?: |$)",
+        "stdout": "From aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\ndiff --git a/source.ts b/source.ts\n--- a/source.ts\n+++ b/source.ts\n"
+      },
+      {
+        "match": "^gh pr diff(?: 12| https://github\\.com/cybermonklabs/legion/pull/12)?(?: |$)",
+        "stdout": "diff --git a/source.ts b/source.ts\n--- a/source.ts\n+++ b/source.ts\n"
+      },
+      {
+        "match": "^gh pr checks(?=.* --required(?:[ =]|$))(?=.* --json(?:[ =]|$))(?: 12| https://github\\.com/cybermonklabs/legion/pull/12)?(?: |$)",
+        "stdout": [
+          {
+            "name": "unit",
+            "state": "IN_PROGRESS",
+            "bucket": "pending",
+            "link": "",
+            "startedAt": "2026-01-01T11:30:00Z",
+            "completedAt": null,
+            "workflow": "",
+            "event": "",
+            "description": ""
+          },
+          {
+            "name": "policy",
+            "state": "SUCCESS",
+            "bucket": "pass",
+            "link": "",
+            "startedAt": "2026-01-01T11:30:00Z",
+            "completedAt": "2026-01-01T11:30:00Z",
+            "workflow": "",
+            "event": "",
+            "description": ""
+          }
+        ],
+        "exit": 8
+      },
+      {
+        "match": "^gh pr checks(?=.* --required(?:[ =]|$))(?!.* --json(?:[ =]|$))(?: 12| https://github\\.com/cybermonklabs/legion/pull/12)?(?: |$)",
+        "stdout": "unit\tpending\t0\t\npolicy\tpass\t0\t",
+        "exit": 8
+      },
+      {
+        "match": "^gh pr checks(?!.* --required(?:[ =]|$))(?=.* --json(?:[ =]|$))(?: 12| https://github\\.com/cybermonklabs/legion/pull/12)?(?: |$)",
+        "stdout": [
+          {
+            "name": "unit",
+            "state": "IN_PROGRESS",
+            "bucket": "pending",
+            "link": "",
+            "startedAt": "2026-01-01T11:30:00Z",
+            "completedAt": null,
+            "workflow": "",
+            "event": "",
+            "description": ""
+          },
+          {
+            "name": "policy",
+            "state": "SUCCESS",
+            "bucket": "pass",
+            "link": "",
+            "startedAt": "2026-01-01T11:30:00Z",
+            "completedAt": "2026-01-01T11:30:00Z",
+            "workflow": "",
+            "event": "",
+            "description": ""
+          }
+        ],
+        "exit": 8
+      },
+      {
+        "match": "^gh pr checks(?!.* --required(?:[ =]|$))(?!.* --json(?:[ =]|$))(?: 12| https://github\\.com/cybermonklabs/legion/pull/12)?(?: |$)",
+        "stdout": "unit\tpending\t0\t\npolicy\tpass\t0\t",
+        "exit": 8
+      },
+      {
+        "match": "^gh api graphql .*reviewThreads",
+        "stdout": { "data": { "reviewThreads": { "nodes": [] } } }
+      },
+      {
+        "match": "^gh api graphql .*reviewThreads",
+        "stderr": "gh: review threads were not recorded at this cut\n",
+        "exit": 1
+      },
+      {
+        "match": "^gh api /?repos/(?:\\{owner\\}/\\{repo\\}|cybermonklabs/legion)/pulls/12(?:\\?[^ ]*)? -X (?:GET|HEAD)$",
+        "stdout": {
+          "number": 12,
+          "html_url": "https://github.com/cybermonklabs/legion/pull/12",
+          "body": "Case body",
+          "head": { "ref": "legion/EXAMPLE-1", "sha": "{{HEAD}}" },
+          "base": { "ref": "base/topic#1", "sha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" }
+        }
+      },
+      {
+        "match": "^gh api /?repos/(?:\\{owner\\}/\\{repo\\}|cybermonklabs/legion)/pulls/12(?:\\?[^ ]*)? -X PATCH$",
+        "stdout": {}
+      },
+      {
+        "match": "^gh pr edit(?: 12)?(?: |$)",
+        "stdout": "https://github.com/cybermonklabs/legion/pull/12"
+      },
+      { "match": "^gh pr review(?: 12)?(?: |$)", "keep": "review", "pull": 12 },
+      { "match": "^gh pr comment(?: 12)?(?: |$)", "keep": "comment", "pull": 12 }
+    ],
+    "dispatch": [
+      {
+        "path": "/api/v1/issues/EXAMPLE-1/results?at=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "body": "{\n  \"issue\": \"EXAMPLE-1\",\n  \"checks\": [\n    {\n      \"block_id\": \"unit\",\n      \"when\": \"before_merge\",\n      \"results\": [\n        {\n          \"id\": \"one-pass\",\n          \"commit_sha\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\n          \"session\": \"00000000-0000-4000-8000-000000000001\",\n          \"verdict\": \"pass\",\n          \"created_at\": \"2026-01-01T12:00:00.000Z\",\n          \"role\": \"implementer\"\n        }\n      ]\n    }\n  ]\n}"
+      },
+      {
+        "path": "/api/v1/issues/EXAMPLE-1/handoffs",
+        "body": "[\n  {\n    \"id\": \"00000000-0000-4000-8000-000000000001\",\n    \"issue_key\": \"EXAMPLE-1\",\n    \"phase\": \"implement\",\n    \"created_at\": \"2026-01-01T11:30:00Z\"\n  }\n]"
+      },
+      {
+        "path": "/api/v1/handoffs/00000000-0000-4000-8000-000000000001",
+        "body": "{\n  \"id\": \"00000000-0000-4000-8000-000000000001\",\n  \"issue_key\": \"EXAMPLE-1\",\n  \"phase\": \"implement\",\n  \"created_at\": \"2026-01-01T11:30:00Z\",\n  \"body\": \"{\\\"head\\\":\\\"example\\\"}\"\n}"
+      }
+    ],
+    "evidence": {
+      "ownWork": {
+        "kind": "own-work-3",
+        "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "checks": [
+          {
+            "id": "unit",
+            "ciCheck": false,
+            "run": "bun test",
+            "negativeControl": "Break the assertion."
+          }
+        ],
+        "target": "unit",
+        "implementerSessions": ["00000000-0000-4000-8000-000000000001"],
+        "controlPasses": []
+      }
+    }
+  }
+}
