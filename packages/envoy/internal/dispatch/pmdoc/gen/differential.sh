@@ -42,6 +42,8 @@ out=${out:-$(mktemp -d)}
 mkdir -p "$out"
 
 corpus=$out/corpus.jsonl
+# Collect the corpus alongside both test builds and, on CI, the event-converter build.
+(
 : > "$corpus"
 for directory in corpus corpus-display; do
   for file in "$pmdoc/testdata/$directory"/*.md; do
@@ -55,6 +57,8 @@ for path in "${corpora[@]}"; do
   done
 done
 echo "corpus: $(wc -l < "$corpus") documents in $out" >&2
+) &
+pids=($!)
 
 # One test binary per revision. The head is built whole, from the working tree or from the
 # revision --head names, since it is the binary that judges. The base is built with its own
@@ -74,14 +78,28 @@ build() { # <name> <rev or empty for the working tree> <"drop-judgment" to build
   fi
   (cd "$tree" && GOWORK=off go test -c -o "$out/$1.test" .)
 }
-build base "$base" drop-judgment
-build head "$head"
+build base "$base" drop-judgment &
+pids+=($!)
+build head "$head" &
+pids+=($!)
+
+events=${RUNNER_TEMP:+$RUNNER_TEMP/untraced-test-events}
+verbose=-test.v
+if [ -n "$events" ]; then
+  mkdir -p "$events"
+  verbose=-test.v=test2json
+  module=$(cd "$pmdoc/../../.." && pwd)
+  package=$(sed -n 's/^module //p' "$module/go.mod")/${pmdoc#"$module/"}
+  (cd "$pmdoc" && GOWORK=off go build -o "$out/test2json" cmd/test2json) &
+  pids+=($!)
+fi
 
 waitAll() {
   local failed=0
   for pid in "$@"; do wait "$pid" || failed=1; done
   return "$failed"
 }
+waitAll "${pids[@]}"
 
 shards=${PMDOC_DIFF_SHARDS:-$(( $(nproc) / 4 > 0 ? $(nproc) / 4 : 1 ))}
 engineRead() {
@@ -109,23 +127,16 @@ engineRead "$corpus" "$out/engine-readonly.jsonl" md --read-only
 # go test's of a job ci-ok needs: its tracer does not see a binary this script runs itself, and
 # that directory's upload (.github/actions/go-test-events-upload) holds each package that ran tests
 # there to the record of what the tracer saw. Where RUNNER_TEMP is set the binary runs with
-# -test.v=test2json, and keepEvents turns its output into those events with `go tool test2json`
-# and prints each event's output, the text -test.v prints; elsewhere the binary runs with -test.v
-# and keepEvents passes its output on. Either way each run's log reads the same lines, and a
-# failing binary's status is the run's: pipefail keeps it through the pipes after it.
+# -test.v=test2json, and keepEvents turns its output into those events with the test2json binary
+# built once above and prints each event's output, the text -test.v prints; elsewhere the binary
+# runs with -test.v and keepEvents passes its output on. Either way each run's log reads the same
+# lines, and a failing binary's status is the run's: pipefail keeps it through the pipes after it.
 # packages/proof-editor/scripts/parity-fuzz.ts, the parity fuzz of envoy-go-checks, keeps the
-# events of its own run of this package's test binary the same way, in parity-fuzz-dump.jsonl, so
-# a reader of which tests a job ran reads the two alike.
-events=${RUNNER_TEMP:+$RUNNER_TEMP/untraced-test-events}
-verbose=-test.v
-if [ -n "$events" ]; then
-  mkdir -p "$events"
-  verbose=-test.v=test2json
-  package=$(cd "$pmdoc" && GOWORK=off go list .)
-fi
+# test2json events of its own run of this package's test binary in the same directory, in its file
+# parity-fuzz-dump.jsonl, so a reader of which tests a job ran reads the two alike.
 keepEvents() { # <name>: a run's output on standard input, its text on standard output
   if [ -z "$events" ]; then cat; return; fi
-  go tool test2json -t -p "$package" | tee "$events/differential-$1.jsonl" \
+  "$out/test2json" -t -p "$package" | tee "$events/differential-$1.jsonl" \
     | jq --unbuffered -j 'select(.Action == "output") | .Output'
 }
 # Each test binary runs verbose, so its result line names the test: each dump's goes to its

@@ -4149,8 +4149,10 @@ skip for a missing prerequisite is what c-no-skip refuses.
 
 No go test of the package runs those two tests, so no .github/scripts/go-test.sh keeps their
 test2json events, and the script keeps them itself. Where RUNNER_TEMP is set it runs each test
-binary with `-test.v=test2json`, turns the output into events with `go tool test2json -t -p` and
-the package's import path, writes them to
+binary with `-test.v=test2json`, turns the output into events with the test2json binary it builds
+once beside its two test builds (`go build cmd/test2json`), run with `-t -p` and the package's
+import path, which it makes from the `module` line of packages/envoy/go.mod and pmdoc's directory
+under that module, writes them to
 `$RUNNER_TEMP/untraced-test-events/differential-dump-base.jsonl`, `differential-dump-head.jsonl`
 and `differential-compare.jsonl`, and prints each event's output, the text `-test.v` prints, so
 its logs and its checks read the same lines as off a runner, and each run keeps the binary's exit
@@ -4161,10 +4163,11 @@ no record of its trace ([the trace](#the-trace-of-each-go-test-binary)). envoy-g
 "Upload the untraced test events", an inline actions/upload-artifact step under
 `if: always() && steps.pmdoc-differential.outcome != 'skipped'`, uploads the directory as the
 artifact `untraced-test-events-<check run id>`, and fails the job when it finds no file.
-The parity fuzz of envoy-go-checks keeps the events of its own run of pmdoc's test binary the
-same way, in parity-fuzz-dump.jsonl of that directory
-(packages/proof-editor/scripts/parity-fuzz.ts), and that job's step of the same name uploads it
-after the harness wait, once the parity fuzz step ran. The mutants of airlock-lean keep theirs
+The parity fuzz of envoy-go-checks (packages/proof-editor/scripts/parity-fuzz.ts) keeps the
+test2json events of its own run of pmdoc's test binary in the same directory, in its file
+parity-fuzz-dump.jsonl, so a reader of which tests a job ran reads the two alike; that job's step
+of the same name uploads it after the harness wait, once the parity fuzz step ran.
+The mutants of airlock-lean keep theirs
 there too, in files packages/envoy/scripts/airlock-mutants.sh names itself, since the copy of the
 tree each mutant runs in is removed with the run, and that job's step of the same name uploads
 them once the mutants step ran: a mutant's comparison fuzz test runs under go-test.sh with
