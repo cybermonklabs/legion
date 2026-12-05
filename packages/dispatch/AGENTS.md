@@ -19,7 +19,7 @@ The Go server's guide: `packages/envoy/cmd/dispatch/AGENTS.md`.
 
 - Truncate inside a flex control with `components/TruncatedText.tsx`.
 
-- Search, sort and filter controls: a page draws these.
+- A page draws its search, sort and filter controls with the shared components of `components/`.
   `components/one-definition.test.ts` refuses a page's own search box, `<table>`, panel, hand-written control mark and value import of the table library, but not a `<select>`.
   It also refuses a page's own list filter: an `<input>` with `role="combobox"` or `aria-autocomplete`, or a text-taking `<input>` with `aria-controls`.
   It also refuses a page's own chip, a `<button>` whose opening tag holds `rounded-full` and `aria-pressed`: a page draws `components/Chip.tsx`.
