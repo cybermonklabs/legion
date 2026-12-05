@@ -15,6 +15,7 @@ import (
 // options, so it reads where the store places them while the restoration's part_of is still held
 // for its event. Each part's part_of is asserted once (causedByEvent).
 func TestASettlementThatRestoresAndRewordsAnAskStatesEachPartOfOnce(t *testing.T) {
+	t.Parallel()
 	service, artifactID := newTestService(t)
 	service.settle = time.Hour
 	ctx := context.Background()

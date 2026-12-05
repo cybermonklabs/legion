@@ -497,6 +497,7 @@ func TestEdgesIntoANodesBlocksAnswerWhatMainsStatementDid(t *testing.T) {
 // that stands and no other, and the item's own part_of from its block where it is not excluded,
 // and the count of the item is the number of rows its list shows.
 func TestTheInReadAndTheBacklinkCountAgreeOnTheStoresArms(t *testing.T) {
+	t.Parallel()
 	w := &edgesFixtureWriter{rows: map[string][][]any{}, nodes: map[[2]string]bool{}}
 	w.add("projects", "CORE", "CORE project", "alice", w.at())
 	w.issue("CORE-1", "CORE", 1)

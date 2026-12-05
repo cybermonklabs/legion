@@ -315,6 +315,8 @@ type meInboxCase struct {
 // cases of a session's copy left to a mention of it - sent, failed and still being sent - read the
 // copies the outbox delivered out of the comment's node beside the attempt's own delivery.
 func TestOneInboxKeepsEverySubtractionRule(t *testing.T) {
+	// Not parallel: its walk-depth case swaps the default logger (meInboxWalkDepthCase,
+	// logtest.SetDefault).
 	cases := []meInboxCase{
 		{"the person's own ask, comment and message draw no delivery to them", meInboxOwnWrites},
 		{"a session whose mention of a comment was sent gets no second copy", meInboxMentionSent},

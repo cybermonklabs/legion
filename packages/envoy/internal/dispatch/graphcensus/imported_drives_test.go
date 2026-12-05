@@ -589,8 +589,8 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 	}, {
 		// The session answers that second attempt with a reply naming the first block of the
 		// comment it answers.
-		Name: "api/comment_delivery.go#replyComment, naming a block", Database: r.database,
-		Sites: comment("api/comment_delivery.go#replyComment", "api/comment_delivery.go#queueAnsweredDelivery",
+		Name: "api/comment_delivery.go#answerCommentDelivery, naming a block", Database: r.database,
+		Sites: comment("api/comment_delivery.go#answerCommentDelivery", "api/comment_delivery.go#queueAnsweredDelivery",
 			"refs/reply_blocks.go#Queue"),
 		Drive: func(t *testing.T) {
 			r.request(t, http.MethodPost, "/api/v1/comments/"+r.mentioned+"/reply", map[string]any{

@@ -91,6 +91,7 @@ func graphEdgesRestatements(t *testing.T) []string {
 // It holds as well that the last restatement is no head: the union of the two must date after
 // both, or a database that ran the heads in version order would end on one of them.
 func TestGraphEdgesAnswersEveryRowEachRestatementOfItAnswered(t *testing.T) {
+	t.Parallel()
 	database, service := blockIndexService(t)
 	ctx := context.Background()
 

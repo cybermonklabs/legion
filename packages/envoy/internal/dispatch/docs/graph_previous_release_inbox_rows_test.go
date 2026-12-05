@@ -41,6 +41,7 @@ import (
 // again. Its control is the catch-up taken out of writeObjectNodesAnotherBuildWrote: the rows stay
 // unmarked after each tick.
 func TestAThreadMarkAndAnAttemptThePreviousReleaseMoveAfterTheBackfillAreMarkedAgainByTheTick(t *testing.T) {
+	t.Parallel()
 	database, service := blockIndexService(t)
 	ctx := context.Background()
 

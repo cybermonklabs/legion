@@ -20,6 +20,7 @@ import (
 // graph_edges targets one), Node finds an attempt the store holds, and BacklinkCounts counts one
 // rather than refusing its kind. A registry left without the kind fails each of these, named.
 func TestDeliveryAttemptIsAResolvedNodeKind(t *testing.T) {
+	t.Parallel()
 	kind := graphstore.KindDeliveryAttempt
 	if loader, ok := nodeRegistry[kind]; !ok || loader == nil {
 		t.Errorf("nodeRegistry carries no loader for %q, so no read of the graph resolves a delivery attempt", kind)

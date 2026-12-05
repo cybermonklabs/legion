@@ -40,6 +40,7 @@ import (
 // or user_threads and no difference, no comments row the old triggers would still write for, and no
 // citation of those comments the store does not state.
 func TestWhatThePreviousReleaseWritesBesideACommentAfterTheBackfillReachesTheStore(t *testing.T) {
+	t.Parallel()
 	database, service := blockIndexService(t)
 	ctx := context.Background()
 

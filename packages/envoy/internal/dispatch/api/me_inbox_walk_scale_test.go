@@ -119,6 +119,8 @@ func (figure walkScaleFigure) String() string {
 // It runs when LEGION_SCALE_TEST is 1 and skips otherwise: two seeds, two backfills and 1,206 timed
 // reads cost minutes, which no ordinary run of this package pays.
 func TestTheOneReadsInboxStatesDoNotGrowWithTheDismissedHistory(t *testing.T) {
+	// Not parallel: it times 1,206 reads with a wall clock and holds them to bounds, which other
+	// tests' load on the same cores and Postgres would move.
 	if os.Getenv(dismissedScaleEnv) != "1" {
 		t.Skipf("set %s=1 to run the one read's walk-scale measurement", dismissedScaleEnv)
 	}

@@ -21,6 +21,7 @@ import (
 // graphstore.ToPerson. A delete's empty text names nobody, so it retracts every mention but the
 // route's.
 func TestTheRetractionOfWhatAnItemsTextNoLongerNamesKeepsItsRoutes(t *testing.T) {
+	t.Parallel()
 	at := time.Date(2026, 11, 26, 0, 0, 0, 0, time.UTC)
 	maker := model.Actor{Kind: "user", ID: "alice"}
 	const (

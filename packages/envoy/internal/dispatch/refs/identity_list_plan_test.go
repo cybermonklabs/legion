@@ -42,6 +42,7 @@ const (
 //     kind is a literal, are no part of the plan - reading no tuple: the rows its index answered
 //     and its filter refused are none.
 func TestAPersonsListKeysEveryReadOfTheStoreOnThePerson(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	ctx := context.Background()
 	mentioning := seedAMailedPerson(t, database)

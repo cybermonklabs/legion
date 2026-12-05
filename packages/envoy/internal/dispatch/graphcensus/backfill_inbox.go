@@ -231,11 +231,12 @@ func inboxPasses() []inboxPass {
 // (messages_tuples_owed), of the comments it wrote (comments_tuples_owed), of the item blocks and
 // block-refs it wrote or updated (*_block_nodes_owed, *_block_ref_nodes_owed) and of the refs rows
 // out of an item it wrote (refs_item_tuples_owed), the owner rows a batch takes and an ask's
-// waiting person is read under, and a document's block index the block identity pass reads.
+// waiting person is read under, and the versions and texts of a document's block index the block
+// identity pass reads.
 func inboxTables() []string {
 	tables := []string{"messages", "message_nodes", "messages_tuples_owed", "comments", "comment_tuples_stored", "comments_tuples_owed", "comment_mentions", "asks", "ask_tuples_stored",
 		"refs", "ref_tuples_stored", "refs_item_tuples_owed", "user_threads", "graph_nodes", "graph_tuples", "events", "events_published_owed", "events_inbox_owed", "issues", "artifacts", "projects",
-		"document_block_versions", "document_blocks", "document_block_texts"}
+		"document_block_versions", "document_block_texts"}
 	for _, kind := range inboxItemKinds {
 		tables = append(tables, kind.blocks, kind.blockNodes, kind.blockNodesOwed, kind.links, kind.linkNodes, kind.linkNodesOwed, kind.state)
 	}
@@ -259,7 +260,11 @@ func inboxTables() []string {
 // it (TestTheMessagesPassIsLinearOnATableNoAnalyzeHasRead). The command runs on the database URL
 // the server migrates the schema with, whose login owns these tables and so may analyze them;
 // Postgres skips a table its login may not analyze with a warning, and the pass then plans on
-// whatever statistics the table holds.
+// whatever statistics the table holds. document_blocks is left out, though the block identities
+// pass reads it (blockNamesIdentity, by its document's key): the backfill's walk analyzes its
+// node_kind before it names the blocks (walkedColumnsAnalysis), and the store census is held to
+// read its node side once under exactly those statistics
+// (TestTheCensusNodeSideReadsItsRowsOnceWhateverTheStatistics).
 func analyzeInboxTables(ctx context.Context, database *store.Store) error {
 	tables := inboxTables()
 	named := make([]string, len(tables))

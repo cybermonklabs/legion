@@ -16,6 +16,7 @@ import (
 // carrying alice as its owner is alice's as well, and hidden from bob: its text's mention of bob is
 // neither stated nor retracted.
 func TestAMentionOutOfANodeReservedForItsAuthorNamesOnlyTheAuthorItsMakerProved(t *testing.T) {
+	t.Parallel()
 	at := time.Date(2026, 11, 26, 0, 0, 0, 0, time.UTC)
 	alice := "alice"
 	for _, row := range []struct {

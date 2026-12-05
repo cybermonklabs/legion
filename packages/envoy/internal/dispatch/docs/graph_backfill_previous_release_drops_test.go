@@ -227,6 +227,7 @@ func TestTheBlockAndTheLinkThePreviousReleaseDroppedAreGoneAfterTheBackfill(t *t
 // 2, which appends a paragraph and drops no link (indexAsThePreviousRelease), and the forms drain
 // then indexes the document, which that version owes it.
 func TestThePassOverAVersionThePreviousReleaseIndexedKeepsItsBlocksIdentityMentions(t *testing.T) {
+	t.Parallel()
 	database, service := blockIndexService(t)
 	ctx := context.Background()
 

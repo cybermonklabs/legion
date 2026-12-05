@@ -391,8 +391,7 @@ func blockRefCarries(fromKind, alias string) string {
 	return `exists (select 1 from block_refs projected
 		where projected.node_kind = '` + fromKind + `' and projected.node_address = ` + alias + `.from_id
 			and projected.kind = ` + alias + `.kind and projected.to_kind = ` + alias + `.to_kind
-			and projected.to_id = ` + alias + `.to_id
-		offset 0)`
+			and projected.to_id = ` + alias + `.to_id)`
 }
 
 // TupleKinds is every relation kind this build writes as tuples and graph_edges answers from

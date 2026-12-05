@@ -93,6 +93,7 @@ func requireCensusKindAgrees(t *testing.T, database *store.Store, kind, when str
 // control is the trigger dropped, or the tick's read of the queue taken out of its catch-up
 // (rollPasses): the two destinations stay owed and the census reads them as rows no tuple states.
 func TestWhatThePreviousReleasesOutboxRecordsAfterTheTickReadTheEventReachesTheStore(t *testing.T) {
+	t.Parallel()
 	database, service := blockIndexService(t)
 	seedBesideTheStore(t, database, service, "published-beside")
 
@@ -168,6 +169,7 @@ func TestWhatThePreviousReleasesOutboxRecordsAfterTheTickReadTheEventReachesTheS
 // Its control is the two passes taken out of the catch-up (rollPasses): both comments stay owed and
 // comment_pointers reads one unmarked.
 func TestASessionsCommentThePreviousReleaseWritesWithItsNodeAfterTheBackfillReachesTheStore(t *testing.T) {
+	t.Parallel()
 	database, service := blockIndexService(t)
 	seedBesideTheStore(t, database, service, "commented-beside")
 	var root string

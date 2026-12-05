@@ -33,6 +33,7 @@ const cutCommentsIndex = "search_text_versions_cut_comments"
 // once: a hold over a table with no cut comment version costs one read of the empty index, where a
 // walk of every comment version would read the table 3,001 times.
 func TestTheRepairAndItsCensusReadTheCutCommentVersionsAlone(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	database := storetest.Open(t)
 	if _, err := database.Pool.Exec(ctx, `
@@ -160,6 +161,7 @@ const (
 // the vector of the body the comment was written with (postVectorSQL). The census then counts
 // none, and a second walk rebuilds nothing and leaves the row as it is.
 func TestTheFirstBodyRepairRebuildsACutVersionThePreviousBuildWrote(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	database := storetest.Open(t)
 	textversionstest.SeedIssue(t, database)
@@ -235,6 +237,7 @@ func TestTheFirstBodyRepairRebuildsACutVersionThePreviousBuildWrote(t *testing.T
 // comment's. The census of the cut first bodies counts none, and the first-body repair, which
 // decides by the same reader, rebuilds nothing: the version stays cut, with the event's text.
 func TestTheFirstBodyRepairLeavesACutVersionNoSourceHolds(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	database := storetest.Open(t)
 	textversionstest.SeedIssue(t, database)

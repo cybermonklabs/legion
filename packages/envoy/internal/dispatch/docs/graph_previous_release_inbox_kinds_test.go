@@ -52,6 +52,7 @@ const (
 // build's tick while it serves must give that session its node. Its control is the catch-up's
 // new passes and the event catch-up taken out: each class it names stays owed.
 func TestEveryInboxKindThePreviousReleaseWritesAfterTheBackfillIsMarkedByTheTick(t *testing.T) {
+	t.Parallel()
 	database, service := blockIndexService(t)
 	ctx := context.Background()
 

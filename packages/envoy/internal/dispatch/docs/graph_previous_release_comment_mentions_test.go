@@ -37,6 +37,7 @@ const (
 // nothing. Its control is the mention pass taken out of the tick's catch-up (CatchUpComments and
 // CatchUpOwedRows): both rows stay owed.
 func TestTheDeliveryRoutesOfACommentThePreviousReleaseWritesAfterTheBackfillReachTheStore(t *testing.T) {
+	t.Parallel()
 	database, service := blockIndexService(t)
 	ctx := context.Background()
 

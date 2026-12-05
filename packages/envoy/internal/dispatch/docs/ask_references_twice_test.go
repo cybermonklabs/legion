@@ -20,6 +20,7 @@ import (
 // insert CORE-4's row with no row of ref_tuples_stored and no citation, and leave CORE-3's
 // citation standing with no row.
 func TestAnAskReconciledTwiceInOneTransactionHoldsTheSecondsCitations(t *testing.T) {
+	t.Parallel()
 	database, _ := blockIndexService(t)
 	ctx := context.Background()
 	const asked, first, second = "Which day, after dispatch://CORE-2?", "Which day, after dispatch://CORE-3?", "Which day, after dispatch://CORE-4?"

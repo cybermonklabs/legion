@@ -302,6 +302,8 @@ func TestAnOwedAgentRootIsInTheInboxAndUnread(t *testing.T) {
 // the loop's passes off the process's own log, as TestTheMaintenanceLoopKeepsAKeyForItsWholeWindow
 // does.
 func TestOneMaintenancePassSettlesAnOwedAgentRoot(t *testing.T) {
+	// Not parallel: it reads the maintenance loop's passes off the process's own log
+	// (runOneMaintenancePass), as TestTheMaintenanceLoopKeepsAKeyForItsWholeWindow does.
 	seed := seedInboxRead(t)
 	database := seed.database
 	owedAgentRoot(t, seed)

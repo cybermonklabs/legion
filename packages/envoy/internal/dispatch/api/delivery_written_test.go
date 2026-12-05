@@ -38,6 +38,8 @@ import (
 // append, or after it with the first appended - leaves neither and the assignee as it was, and no
 // tuple is ever updated.
 func TestDeliveryToAPersonIsWrittenByTheWriteThatDelivers(t *testing.T) {
+	// Not parallel: its assignee case swaps the default logger (deliveryAssigneeRecord,
+	// logtest.SetDefault).
 	t.Run("the outbox's destinations name no person", deliveryGapNamesNoPerson)
 	t.Run("each arm appends the deliveries its write reaches, as written out by hand", deliveryArmsByHand)
 	t.Run("a session's reply under a direct message reaches the person who started it", deliveryDirectReplyArm)
