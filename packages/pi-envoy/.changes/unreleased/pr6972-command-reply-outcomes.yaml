@@ -1,6 +1,6 @@
 kind: Fixed
 body: |-
-  When Oh My Pi replies to a `/` or `!` Send, it tells Dispatch whether the command ran, was refused, or was not sent. A command that previously had no reply still has none.
+  When Oh My Pi replies to a `/` or `!` Send, it tells Dispatch whether the command ran, was refused, or was not sent. When a queued command cannot run after its relay closes or its return window expires, its existing reply reports that it was not sent. Resumed commands use their recorded accepted mode and refusal outcome; older receipts without a mode get replies without outcome metadata. A command that previously had no reply still has none.
 time: 2026-12-03T22:43:56Z
 custom:
     Issue: pr6972

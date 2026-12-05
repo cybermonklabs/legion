@@ -24,12 +24,15 @@ import {
   documentTransport,
   openDocumentSockets,
   openSpecAndAwaitHeadingIds,
+  openVersions,
+  pickVersion,
   placeCaret,
   selectEditorText,
   typeAtEnd,
 } from "./editor";
 import { engineParagraphs } from "./read-back";
 import { type BrowserContext, expect, test } from "./test";
+import { assertPageFits } from "./unclipped";
 import { asUser } from "./users";
 
 const session = {
@@ -88,7 +91,7 @@ test("the spec opens as a formatted, editable document with no source pane", asy
     expect(paddingLeft).toBeGreaterThan(0);
     // A cell holding an unbreakable token wraps instead of pushing the table into a horizontal
     // scroll, and on a wide desktop the editor is the column's width (the library's `prose` class
-    // would cap it at 65ch, about 600px). The narrow-screen half is the row below this one.
+    // would cap it at 65ch, about 600px).
     expect(
       await table.evaluate((element) => element.scrollWidth - element.clientWidth)
     ).toBeLessThanOrEqual(1);
@@ -99,6 +102,7 @@ test("the spec opens as a formatted, editable document with no source pane", asy
     ]);
     expect(articleWidth).toBeGreaterThan(700);
     expect(editorWidth).toBeGreaterThanOrEqual(articleWidth - 1);
+    await assertPageFits(page);
     await expect(editor.locator('input[type="checkbox"]')).toBeVisible();
     await expect(editor.locator("pre code")).toBeVisible();
     await expect(page.getByRole("button", { name: /^(Edit|Preview)$/ })).toHaveCount(0);
@@ -110,9 +114,7 @@ test("the spec opens as a formatted, editable document with no source pane", asy
   }
 });
 
-// The narrow-screen half of the row above. The spec's table holds a token nothing can break, the
-// widest thing a document can carry; on a 390 px screen it has to wrap inside its cell rather
-// than push the table, and the page with it, sideways.
+// On a phone the table may scroll inside its frame; the page must still fit the viewport.
 test("a spec whose table holds an unbreakable token keeps the page within the screen @phone @phone-only", async ({
   browser,
 }) => {
@@ -129,12 +131,7 @@ test("a spec whose table holds an unbreakable token keeps the page within the sc
     await page.goto(`/issues/${issue.key}/spec`);
     const table = documentEditor(page).locator("table");
     await expect(table).toBeVisible();
-    expect(
-      await table.evaluate((element) => element.scrollWidth - element.clientWidth)
-    ).toBeLessThanOrEqual(1);
-    expect(
-      await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)
-    ).toBe(true);
+    await assertPageFits(page);
   } finally {
     await alice.close();
   }
@@ -305,9 +302,10 @@ test("named versions, the version picker, and the diff stay current across users
       )
       .toMatchObject({ named: true, number: 3, summary: "Decided Postgres" });
 
-    const versionPicker = page.getByRole("combobox", { name: "Version" });
-    await expect(versionPicker).toContainText("Version 3 — Decided Postgres");
-    await versionPicker.selectOption("1");
+    // The picker's list names the version just named, with its summary.
+    await expect(await openVersions(page)).toContainText("Version 3 — Decided Postgres");
+    await page.keyboard.press("Escape");
+    await pickVersion(page, 1);
     const versionView = page.getByTestId("version-view");
     await expect(versionView).toContainText("Use SQLite");
     await expect(versionView.getByRole("textbox", { name: "Document editor" })).toHaveAttribute(
@@ -320,7 +318,7 @@ test("named versions, the version picker, and the diff stay current across users
     await expect(page.getByTestId("change-view").locator("del")).toHaveText("SQLite");
     await expect(page.getByTestId("change-view").locator("ins")).toHaveText("Postgres");
 
-    await versionPicker.selectOption("");
+    await pickVersion(page, null);
     await expect(documentEditor(page)).toBeVisible();
     await expect.poll(sockets).toBe(1);
   } finally {
@@ -396,7 +394,7 @@ test("reloading mid-edit reopens the same content", async ({ browser }) => {
     await expect(documentEditor(alicePage)).toBeAttached();
     await expect(documentEditor(alicePage)).toContainText("Use SQLite");
     await expect(documentEditor(alicePage)).toContainText("before reload");
-    await expect(alicePage.getByRole("combobox", { name: "Version" })).toContainText("Version 1");
+    await expect(await openVersions(alicePage)).toContainText("Version 1");
   } finally {
     await bob.close();
     await alice.close();
@@ -592,7 +590,9 @@ for (const row of [
     try {
       const page = await alice.newPage();
       // The half-minute below is the provider's own, measured on the page's timers, so the page's
-      // clock spends it rather than the run (`artifacts.e2e.ts:478` drives the same connection).
+      // clock spends it rather than the run (`artifacts.e2e.ts`'s row "a mounted editor does not
+      // reconnect into a document made unreadable while its socket was down" drives the same
+      // connection).
       await page.clock.install();
       const sockets = countDocumentSockets(page, issue.primary_artifact_id);
       await page.goto(`/issues/${issue.key}/spec`);

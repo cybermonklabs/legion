@@ -11,6 +11,7 @@ import { IDEMPOTENCY_KEY_COMMITTED } from "@legion/contracts"
 import {
   type DeliveryReplyArgs,
   type DispatchDelivery,
+  type RenderInboundResult,
   renderInbound,
 } from "@legion/envoy-client/delivery"
 import {
@@ -45,13 +46,11 @@ setDefaultTimeout(HANG_GUARD_MS)
 const SESSION = "ses_claude"
 const DIRECT = `notifications.agent.${SESSION}`
 const MESSAGE = "33333333-3333-4333-8333-333333333333"
-/** Where a reply to MESSAGE is posted, which a reply's landing names. */
 const REPLY_URL = `https://dispatch.test/api/v1/messages/${MESSAGE}/reply`
 /** A reply to MESSAGE Dispatch made and gave no copy of its answer for: what every reply of a
  *  harness built with `repliesLand` throws, and whose message the line about it carries. */
 const REPLY_LANDED = new DispatchWriteLandedError(IDEMPOTENCY_KEY_COMMITTED, 409, "POST", REPLY_URL)
 
-/** One of a person's direct messages to this session, as the listener publishes it. */
 function personSends(
   body: string,
   overrides: {
@@ -94,7 +93,6 @@ type Answer<N extends ModCallName> = (
   args: ModCallArguments[N],
 ) => ModCallResults[N] | Promise<ModCallResults[N]>
 
-/** The link as `modSession` uses it. */
 interface FakeModLink {
   connected(): boolean
   request<N extends ModCallName>(
@@ -104,7 +102,6 @@ interface FakeModLink {
   ): Promise<ModCallResults[N]>
 }
 
-/** A mod that answers what the test says, and remembers what it was asked. */
 interface FakeMod {
   readonly calls: readonly { readonly call: ModCallName; readonly args: unknown }[]
   readonly link: FakeModLink
@@ -133,7 +130,9 @@ function fakeMod(answers: { [N in ModCallName]?: Answer<N> } = {}): FakeMod {
 }
 
 interface Harness {
-  readonly router: UserTurnRouter
+  readonly router: Pick<UserTurnRouter, "prepare"> & {
+    route(rendered: RenderInboundResult): Promise<boolean>
+  }
   /** The Claude Code session under the router: the card path writes through it too, as this
    *  server's notifier does (`createChannelDelivery`, `../src/envoy-channel-server.ts`). */
   readonly session: ModSession
@@ -141,6 +140,7 @@ interface Harness {
   readonly stateFile: string
   readonly directory: string
   readonly replies: ({ readonly delivery: DispatchDelivery } & DeliveryReplyArgs)[]
+  readonly replySessions: (string | undefined)[]
   /** Every pick handed to the live view, every reply posted and every settings refresh, in the
    *  order they happened. */
   readonly order: string[]
@@ -153,6 +153,7 @@ interface Harness {
 /** A router on a scratch state file, with the mod and Dispatch both faked. */
 async function harness(input: {
   readonly link: FakeModLink
+  readonly sessionId?: () => string
   /** What the accept route answers; a throw is the route refusing. */
   readonly accept?: (id: string, attempt: number) => unknown
   readonly inbox?: (line: {
@@ -179,6 +180,7 @@ async function harness(input: {
   const stateFile = userTurnStateFile(directory, SESSION)
   const state = userTurnState(stateFile, await readUserTurnState(stateFile))
   const replies: Harness["replies"] = []
+  const replySessions: Harness["replySessions"] = []
   const order: string[] = []
   const accepts: { id: string; attempt: number }[] = []
   const warnings: string[] = []
@@ -199,9 +201,10 @@ async function harness(input: {
       }) as unknown as DispatchClient,
     effortPicked: (effort) => order.push(`picked:${effort}`),
     refreshSettings: () => order.push("refresh"),
-    reply: async (delivery, result) => {
+    reply: async (delivery, result, acceptingSessionId) => {
       order.push(`reply:${result.body ?? result.error ?? ""}`)
       replies.push({ delivery, ...result })
+      replySessions.push(acceptingSessionId)
       if (input.repliesLand === true) {
         throw REPLY_LANDED
       }
@@ -210,7 +213,7 @@ async function harness(input: {
       }
     },
     session,
-    sessionId: () => SESSION,
+    sessionId: input.sessionId ?? (() => SESSION),
     state,
     warn: (text) => {
       warnings.push(text)
@@ -229,7 +232,20 @@ async function harness(input: {
     },
     order,
     replies,
-    router,
+    replySessions,
+    router: {
+      prepare: router.prepare,
+      async route(rendered) {
+        const write = await router.prepare(
+          rendered,
+          () => undefined,
+          () => undefined,
+        )
+        if (write === undefined) return false
+        await write.handoff()
+        return true
+      },
+    },
     session,
     state,
     stateFile,
@@ -245,7 +261,6 @@ function frame(raw: string) {
   return renderInbound(raw, SESSION, DIRECT)
 }
 
-/** One row of the `command` door, as the mod reports it. */
 function commandRow(text: string, uuid: string): ModEvent {
   return {
     door: "command",
@@ -283,8 +298,6 @@ test("a Send becomes the person's own message only once Dispatch has accepted th
 
     expect(took).toBe(true)
     expect(session.accepts).toEqual([{ id: MESSAGE, attempt: 1 }])
-    // The body Dispatch stored, as the person's own words, never the frame's own text, under
-    // the Envoy event id the frame carries.
     expect(mod.madeOf("session.message")).toEqual([
       {
         content: [{ type: "text", text: "ship it" }],
@@ -359,7 +372,6 @@ test("the attempts a session handled survive its restart, and the next process r
     expect(await before.router.route(frame(personSends("ship it")))).toBe(true)
     await before.state.idle()
 
-    // Another process, the same state directory: the record is the file, not this process.
     const second = fakeMod({ "session.message": () => ({ as: "prompt" }) })
     const after = await harness({ link: second.link, accept: () => accepted("ship it"), directory })
 
@@ -372,7 +384,6 @@ test("the attempts a session handled survive its restart, and the next process r
 })
 
 test("a message taken while no row could exist is never recorded as shown, so it is delivered again", async () => {
-  // The session stops between the accept and the delivery: the row it would be never exists.
   const mod = fakeMod({
     "session.message": () => {
       throw new Error("the mod link closed before the mod answered")
@@ -455,8 +466,6 @@ test("the body goes to the mod as the person's own message, and its row is recor
 // as their own prompt and once as a card.
 test("a person's message whose answer was late is one write with the card its resend becomes", async () => {
   const written: ModCallArguments["session.message"][] = []
-  /** The rows the mod recorded, by Envoy event id: its own rule, which `writeOnce` holds
-   *  (`../hooks/mod-writer.ts`, driven against the real `$` in `./mod.test.ts`). */
   const rows = new Map<string, ModCallResults["session.message"]>()
   let late = true
   const link: FakeModLink = {
@@ -467,8 +476,6 @@ test("a person's message whose answer was late is one write with the card its re
       }
       const message = args as ModCallArguments["session.message"]
       const recorded = message.eventId === undefined ? undefined : rows.get(message.eventId)
-      // A copy of an event id the mod has written is answered with the recorded row, and
-      // nothing is written for it.
       if (recorded !== undefined) return Promise.resolve(recorded) as Promise<ModCallResults[N]>
       written.push(message)
       const row = { as: "row", uuid: `row-${written.length}` } as const
@@ -549,6 +556,45 @@ for (const [name, body, mode, outcome] of [
   })
 }
 
+test("a prepared slash Send runs only at handoff and replies for the session that accepted it", async () => {
+  let live = SESSION
+  const mod = fakeMod({
+    "command.run": () => {
+      live = "ses_after_clear"
+      return { text: "The session was cleared." }
+    },
+  })
+  const session = await harness({
+    link: mod.link,
+    accept: () => accepted("/clear"),
+    sessionId: () => live,
+  })
+  try {
+    const write = await session.router.prepare(
+      frame(personSends("/clear")),
+      () => undefined,
+      () => undefined,
+    )
+    expect(write?.acceptedKind).toBe("command")
+    expect(write).toHaveProperty("acceptedMode", "steer")
+    expect(mod.madeOf("command.run")).toEqual([])
+    expect(session.replies).toEqual([])
+
+    await write?.handoff()
+    await waitFor(async () => session.replies.length === 1, "the command's reply after handoff")
+    expect(mod.madeOf("command.run")).toEqual([{ command: "clear" }])
+    expect(live).toBe("ses_after_clear")
+    expect(session.replySessions).toEqual([SESSION])
+    expect(session.replies[0]).toMatchObject({
+      body: "The session was cleared.",
+      command_outcome: "ran",
+      followUp: false,
+    })
+  } finally {
+    await rm(session.directory, { recursive: true, force: true })
+  }
+})
+
 // Measured on 2.1.310 in a terminal session: `$.command.run("context")` resolves
 // `{context: ["## Context Usage\n\n**Model:** …"]}` with no `text` field at all
 // (`/legion/scratch/tmp/infra-1026-spike/logs/mod3-q7-int.jsonl:70-73`). Answering `text ?? ""`
@@ -607,7 +653,6 @@ test("a command that printed nothing is answered saying so rather than with sile
     expect(await session.router.route(frame(personSends("/clear")))).toBe(true)
     await waitFor(async () => mod.madeOf("command.run").length === 1, "the command to run")
 
-    // An output row that arrives empty is itself the answer that the command printed nothing.
     session.observe(commandEcho("clear", ""))
     session.observe(commandOutput(""))
     await waitFor(async () => session.replies.length === 1, "the command's reply")
@@ -664,13 +709,11 @@ test("a command a person typed at the terminal is not the answer to one still wa
     expect(await session.router.route(frame(personSends("/cost")))).toBe(true)
     await waitFor(async () => mod.madeOf("command.run").length === 1, "the command to run")
 
-    // What the person typed at their own terminal while the dialog waited for them.
     session.observe(commandEcho("config", ""))
     session.observe(commandOutput("Config dialog dismissed"))
     await settled()
     expect(session.replies).toEqual([])
 
-    // Their `/cost` answers for itself once the dialog closes, and it printed nothing.
     dialog.resolve({})
     await waitFor(async () => session.replies.length === 1, "the command's reply")
 
@@ -848,7 +891,6 @@ test("a BTW answer that landed with no answer back is followed by no error reply
     await session.router.route(frame(personSends("what blocks it?", { mode: "btw" })))
     await waitFor(async () => session.warnings.length === 1, "the BTW answer's line")
 
-    // Every reply the router posted, an error reply included, in the order it posted them.
     expect(session.order).toEqual(["reply:It is the migration guard."])
     expect(session.warnings).toEqual([
       `a BTW answer to message ${MESSAGE} landed on Dispatch, which gave no copy of its answer — ${REPLY_LANDED.message}`,
@@ -1023,10 +1065,8 @@ test("in a Legion pane the person's message goes to the bridge's inbox and its r
     expect(await session.router.route(frame(personSends("have a look")))).toBe(true)
 
     expect(lines).toEqual([{ content: "have a look", eventId: MESSAGE }])
-    // The pane's message never goes through the mod.
     expect(mod.calls).toEqual([])
 
-    // The row the bridge makes of it is recognised by its text and recorded as that message.
     session.observe({
       kind: "append",
       uuid: "row-9",

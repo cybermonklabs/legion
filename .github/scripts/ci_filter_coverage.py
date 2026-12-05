@@ -2110,6 +2110,12 @@ ENV_ALLOWED = frozenset({
     # and they hold no secret, and this check reads every step of a called file beside the go
     # commands its other job runs. go reads it nowhere.
     "PRIVATE_NAME_PUBLIC_ONLY",
+    # The workflow revision every step "Read the service's settings back" sets in its own env:,
+    # which .github/scripts/postgres-service-settings.sh reads at run time to choose the settings
+    # list it holds the job's Postgres service to (check-workflow-files.sh's rule 7 requires both).
+    # Each job with a Postgres service runs go commands after that step, and around_job reads the
+    # env of every step of the job. go reads neither name.
+    "WORKFLOW_REPOSITORY", "WORKFLOW_SHA",
 })
 
 # The wrapper ci-job-envoy-go.yaml's jobs run each Go test binary through, which records the CPU
