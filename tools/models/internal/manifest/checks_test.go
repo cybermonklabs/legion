@@ -76,3 +76,20 @@ func TestFaultChecksRefusals(t *testing.T) {
 		f.refused("faults[0].checks", "only a Quint fault records additional observations", "models[1] (lean)")
 	})
 }
+
+// A fault's observations run wherever the fault runs, so each depth that checks the fault's property
+// must check the observed property, with bounds for the stage the observation names.
+func TestFaultChecksNeedEveryDepthTheFaultRunsAt(t *testing.T) {
+	t.Run("property not checked at a depth", func(t *testing.T) {
+		f := checksFixture(t, []fields{{"property": "guard", "stage": "exhaustive"}})
+		f.prop(2)["depths"] = []string{"deep"}
+		f.refused("faults[0].checks[0].property", "fault no-guard runs at ci, which does not check guard")
+		f.prop(2)["depths"] = []string{"ci", "deep"}
+		f.valid(1)
+	})
+	t.Run("stage without bounds at a depth", func(t *testing.T) {
+		f := checksFixture(t, []fields{{"property": "guard", "stage": "simulate"}})
+		delete(f.depth("ci"), "simulate")
+		f.refused("faults[0].checks[0].stage", "fault no-guard's observation of guard runs at ci, which has no simulate bounds")
+	})
+}
