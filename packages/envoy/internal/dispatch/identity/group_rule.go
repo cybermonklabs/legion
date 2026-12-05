@@ -61,8 +61,9 @@ func (r GroupRule) ConfirmSubject(claims oidc.Claims, stored string) (string, er
 }
 
 // End ends email's sessions and forgets their refresh token (auth.SessionStore.RevokeSessions,
-// auth.PeopleStore.End).
-func (r GroupRule) End(ctx context.Context, people auth.PeopleStore, sessions auth.SessionStore, email, subject, reason string) error {
+// auth.PeopleStore.End); checked, the membership the check read, is unused, since a pool sign-in
+// records no account another sign-in could replace.
+func (r GroupRule) End(ctx context.Context, people auth.PeopleStore, sessions auth.SessionStore, email string, checked auth.PersonMembership, reason string) error {
 	slog.Warn("dispatch: sign-in ended: the sign-in pool did not confirm the person's membership", "email", email, "reason", reason)
 	if err := sessions.RevokeSessions(ctx, email); err != nil {
 		return err
@@ -85,10 +86,11 @@ func (r GroupRule) WriteSignIn(ctx context.Context, people auth.PeopleStore, ema
 	return people.SignIn(ctx, email, refreshToken)
 }
 
-// WriteConfirm records a refresh that confirmed email's membership (auth.PeopleStore.Confirm);
-// subject, always empty under a group, is unused.
-func (r GroupRule) WriteConfirm(ctx context.Context, people auth.PeopleStore, email, subject, refreshToken string) error {
-	return people.Confirm(ctx, email, refreshToken)
+// WriteConfirm records a refresh that confirmed email's membership (auth.PeopleStore.Confirm), and
+// always confirms: a pool sign-in records no account another sign-in could replace, so checked is
+// unused, and subject, always empty under a group, too.
+func (r GroupRule) WriteConfirm(ctx context.Context, people auth.PeopleStore, email string, checked auth.PersonMembership, subject, refreshToken string) (bool, error) {
+	return true, people.Confirm(ctx, email, refreshToken)
 }
 
 // providerEmail is the email a federated provider's username carries, the Cognito sign-in pool's

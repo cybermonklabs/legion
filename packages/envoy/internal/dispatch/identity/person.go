@@ -24,6 +24,18 @@ var (
 	// ErrSignInSuperseded means another account's sign-in has already taken the address since
 	// this one recorded its subject, so the cookie this sign-in would issue must not be given out.
 	ErrSignInSuperseded = errors.New("another account signed in to this address meanwhile")
+	// ErrRefused marks a sign-in rule's refusal of an account: the account may not use Dispatch, so
+	// the callback shows its refusal page and the check ends the sign-in. A failure to decide, such
+	// as ErrInvitationsUnreadable, is no refusal and does neither.
+	ErrRefused = errors.New("the sign-in is refused")
+	// ErrNotInvited means a verified Google email outside the Workspace is named by no project's
+	// access list, directly or through a group, and holds no admin's registration, so no invitation
+	// admits it.
+	ErrNotInvited = errors.New("not invited to Dispatch")
+	// ErrInvitationsUnreadable means the invitations of an email could not be read, so whether one
+	// admits it is not decided: the sign-in is neither admitted nor refused, and a sign-in already
+	// recorded is neither confirmed nor ended.
+	ErrInvitationsUnreadable = errors.New("the invitations to Dispatch could not be read")
 )
 
 // SignInRule is who may sign in to Dispatch and how Dispatch treats their sign-in: GroupRule for
@@ -51,15 +63,18 @@ type SignInRule interface {
 	// claims, and whose membership's stored subject, are given.
 	ConfirmSubject(claims oidc.Claims, stored string) (string, error)
 	// End ends email's sign-in under this rule, returning ErrNoIdentity once it no longer stands.
-	End(ctx context.Context, people auth.PeopleStore, sessions auth.SessionStore, email, subject, reason string) error
+	// checked is the membership the check read, whose sign-in alone it may end.
+	End(ctx context.Context, people auth.PeopleStore, sessions auth.SessionStore, email string, checked auth.PersonMembership, reason string) error
 	// WriteSignIn records a sign-in under this rule (auth.PeopleStore.SignIn or .SignInSubject),
 	// given the subject this rule's own Subject method already resolved; the store dates it by
 	// the database's clock.
 	WriteSignIn(ctx context.Context, people auth.PeopleStore, email, subject, refreshToken string) error
 	// WriteConfirm records a refresh that confirmed email's membership under this rule
-	// (auth.PeopleStore.Confirm or .ConfirmSubject), given the subject this rule's own
-	// ConfirmSubject method already resolved; the store dates it by the database's clock.
-	WriteConfirm(ctx context.Context, people auth.PeopleStore, email, subject, refreshToken string) error
+	// (auth.PeopleStore.Confirm or .ConfirmSubject), given checked, the membership the check read,
+	// and the subject this rule's own ConfirmSubject method already resolved; the store dates it by
+	// the database's clock. confirmed false means the row no longer records the sign-in checked
+	// names, so nothing was written.
+	WriteConfirm(ctx context.Context, people auth.PeopleStore, email string, checked auth.PersonMembership, subject, refreshToken string) (confirmed bool, err error)
 	// ConfirmCookie confirms, after a sign-in has read the session generation it will put in a
 	// cookie, that email's row still names subject as the account that just signed in
 	// (auth.PeopleStore.Membership): a sign-in by another account that committed since has
