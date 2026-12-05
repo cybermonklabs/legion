@@ -53,6 +53,9 @@
 # `grep -I` treat the file as binary and skip it, is stripped first.
 #
 # Usage: GITHUB_EVENT_PATH=<payload> GITHUB_REPOSITORY=<owner>/<repo> .github/scripts/check-pr-text.sh
+# Before it checks the pull request's text it prints one PR_TEXT_RECEIPT line (THE RECEIPT below):
+# a hash of the title and body it read and GitHub's updatedAt from the same answer, so a reading of
+# the job log can prove which text each run checked, with no copy of the text.
 # CI runs it in `.github/workflows/ci.yaml#pr-title` job at every push to a pull request that is not a draft, when
 # a draft is marked ready, and on the merge queue's group, where that job finds the queued pull
 # request with find-pr-payload.sh; that job's own check run carries the verdict as pr-title on
@@ -88,11 +91,12 @@ base=$(jq -er '.base.sha' "$pull")
 head=$(jq -er '.head.sha' "$pull")
 cutoff_file=.github/issue-key-cutoff
 
-# THE READ. One GraphQL query, PrText, asks for the pull request's title, body, branch names,
-# creation time and diff totals; the commits of GitHub's comparison of its base branch with the
-# event's head; the commits on the base branch that touch the issue-key rule's marker (THE
-# ISSUE-KEY RULE below); and its issue comments, reviews and review threads, each thread with its
-# review comments. Every list comes as a page of 100 with its total, but a thread's comments come
+# THE READ. One GraphQL query, PrText, asks for the pull request's title, body, updatedAt
+# (THE RECEIPT below), branch names, creation time and diff totals; the commits of GitHub's
+# comparison of its base branch with the event's head; the commits on the base branch that touch
+# the issue-key rule's marker (THE ISSUE-KEY RULE below); and its issue comments, reviews and
+# review threads, each thread with its review comments. Every list comes as a page of 100 with
+# its total, but a thread's comments come
 # 20 to a thread at first, so that one answer holds at most 2,000 review comments however many
 # threads anyone signed in opens. While a page says more follow, the same query is asked again for
 # those lists alone, each from its own cursor, so a pull request with no more than 100 of each (and
@@ -124,6 +128,7 @@ query PrText($owner: String!, $repo: String!, $number: Int!, $head: String!, $ma
     pullRequest(number: $number) {
       title @include(if: $full)
       body @include(if: $full)
+      updatedAt @include(if: $full)
       headRefName @include(if: $full)
       baseRefName @include(if: $full)
       createdAt @include(if: $full)
@@ -303,10 +308,23 @@ whole() {
   done
 }
 
-if ! jq -e '(.title | type == "string") and (.headRefName | type == "string")' "$live" > /dev/null 2>&1; then
-  echo "::error::GitHub's GraphQL API answered no title and head branch for #$number" >&2
+if ! jq -e '(.title | type == "string") and (.headRefName | type == "string")
+    and (.updatedAt | type == "string")' "$live" > /dev/null 2>&1; then
+  echo "::error::GitHub's GraphQL API answered no title, head branch and update time for #$number" >&2
   exit 1
 fi
+# THE RECEIPT. A reading of the job logs judges, edit by edit, whether a completed run read the
+# text after that edit or newer text, from logs that hold no copy of the text. So, before any of
+# the text is checked and whatever the verdict, the run prints one line: PR_TEXT_RECEIPT, a space
+# and a JSON object of v (1), pr (the number), head (the event's head), updated_at (THE READ's
+# updatedAt), sha256 (the SHA-256 of the bytes `jq -cj '[.title, (.body // "")]'` prints of THE
+# READ's answer) and encoding (json-array-utf8-v1). A run refused before this point prints none,
+# which the reading counts as unknown, never as a pass.
+digest=$(jq -cj '[.title, (.body // "")]' "$live" | sha256sum)
+receipt=$(jq -c --argjson pr "$number" --arg head "$head" --arg sha256 "${digest%% *}" \
+  '{v: 1, pr: $pr, head: $head, updated_at: .updatedAt, sha256: $sha256, encoding: "json-array-utf8-v1"}' \
+  "$live")
+echo "PR_TEXT_RECEIPT $receipt"
 jq -r '.title' "$live" | tr -d '\000' > "$text/title"
 jq -r '.body // ""' "$live" | tr -d '\000' > "$text/body"
 jq -r '.headRefName' "$live" | tr -d '\000' > "$text/branch"

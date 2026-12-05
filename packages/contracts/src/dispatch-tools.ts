@@ -2540,9 +2540,8 @@ export const dispatchToolSpecs = [
     },
     description:
       "Record one result of one check of an issue's Verification document, or retract a result " +
-      "recorded before. A record prints the pull-request body line it implies. Write that line " +
-      "into the pull-request body unchanged: it is the one grammar every writer uses, and it " +
-      "carries no link to Dispatch, no private host and no issue key: Dispatch keeps only words " +
+      "recorded before. A record prints the pull-request body line it implies. The line carries " +
+      "no link to Dispatch, no private host and no issue key: Dispatch keeps only words " +
       "of letters, digits and plain punctuation, and of those leaves out every word that holds " +
       "`://`, a private or Dispatch host, or an issue key of one of its projects; the record keeps " +
       "the whole reading. --dry-run prints the line the record would print, and records nothing. " +
@@ -2771,7 +2770,7 @@ export const dispatchToolSpecs = [
       "of the last pull request to merge when none is open. Its result prints as `- <id> (before_merge): <verdict> at " +
       "<commit> by ci (CI run <name>, <conclusion>), <where that commit stands>. <the check's " +
       "words>`, then the `A pass stands:` line a recorded check prints, then `Pull request line:` " +
-      "and the line to write into the pull-request body unchanged, then the reading: the " +
+      "and the line in the grammar a recorded result prints, then the reading: the " +
       "conclusion, the run's output title and summary, and its URL. A run that proves nothing " +
       "prints `- <id> (before_merge): no result:`, the sentence that names why, and the check's " +
       "words, then the `A pass stands:` line, then `Pull request line:` and `- Check <id> " +
