@@ -5,6 +5,7 @@ Read this before you write a root spec, before any edit to an approved one, and 
 
 ## Writing the root spec
 
+- Leave no gap in the spec or its Verification document that breaks the gap rule in `skill://legion-worker/references/results.md#what-a-result-is`: a bare `unknown` or `not measured`, with no reason why its data cannot be recovered, is such a gap.
 - Write it as `skill://dispatch-writing-specs` says, extending the issue's primary document in
   place with `dispatch doc-edit`. Never post a second spec artifact: `dispatch artifact --force`
   replaces a whole document. Each point the person decides is a decision block.

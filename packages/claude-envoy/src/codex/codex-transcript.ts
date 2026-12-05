@@ -50,7 +50,6 @@ function text(value: unknown): string | undefined {
   return typeof value === "string" ? value : undefined
 }
 
-/** The text of a content list: every part that carries a `text` string, joined by newlines. */
 function contentText(content: unknown): string {
   if (typeof content === "string") return content
   if (!Array.isArray(content)) return ""
@@ -70,17 +69,12 @@ function outputText(output: unknown): string {
   return contentText(output)
 }
 
-/** The line's own timestamp in milliseconds, or `fallback` when it has none Codex wrote. */
 function lineTime(line: Json, fallback: number): number {
   const stamp = text(line["timestamp"])
   const parsed = stamp === undefined ? Number.NaN : Date.parse(stamp)
   return Number.isFinite(parsed) ? parsed : fallback
 }
 
-/**
- * The events one transcript line holds: none for a line this reader does not use or cannot
- * parse. `now` stands in for a line with no timestamp of its own.
- */
 export function transcriptEvents(raw: string, now: number = Date.now()): CodexTranscriptEvent[] {
   let parsed: unknown
   try {
@@ -159,13 +153,10 @@ export function transcriptEvents(raw: string, now: number = Date.now()): CodexTr
 }
 
 export interface TranscriptFollower {
-  /** Stops reading; the callback is not called again. */
   stop(): void
-  /** Resolves once everything the file held when the follower started has been handed over. */
   readonly caughtUp: Promise<void>
 }
 
-/** How often a follower looks at the file again when no change notification arrived. */
 const TRANSCRIPT_POLL_MS = 500
 
 /**
@@ -208,7 +199,6 @@ export function followTranscript(
         try {
           const { size } = await handle.stat()
           if (size < offset) {
-            // The file was replaced or cut: read it again from the start.
             offset = 0
             partial = ""
           }
@@ -260,7 +250,6 @@ export function followTranscript(
   }
 }
 
-/** How much `latestTurnCwd` reads at a time, walking back from the transcript's end. */
 const TURN_CWD_CHUNK_BYTES = 256 * 1024
 /** The longest line `latestTurnCwd` keeps whole; a `turn_context` line is a few kilobytes. */
 const TURN_CWD_LINE_MAX_BYTES = 1024 * 1024
@@ -291,12 +280,10 @@ export async function latestTurnCwd(transcriptPath: string | null): Promise<stri
       const joined = dropping ? chunk : Buffer.concat([chunk, carry])
       const firstNewline = end === 0 ? -1 : joined.indexOf(10)
       if (firstNewline < 0 && end > 0) {
-        // No line starts in this chunk: all of it belongs to a line an earlier chunk completes.
         if (!dropping && joined.length > TURN_CWD_LINE_MAX_BYTES) dropping = true
         carry = dropping ? Buffer.alloc(0) : joined
         continue
       }
-      // While dropping, what follows this chunk's last newline is the over-long line's start.
       const stop = dropping ? Math.max(joined.lastIndexOf(10), 0) : joined.length
       dropping = false
       const whole = joined
@@ -317,7 +304,6 @@ export async function latestTurnCwd(transcriptPath: string | null): Promise<stri
   }
 }
 
-/** A transcript line's `turn_context` directory, or undefined for any other line. */
 function turnContextCwd(line: string): string | undefined {
   if (!line.includes('"turn_context"')) return undefined
   try {
