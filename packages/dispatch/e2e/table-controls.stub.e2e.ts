@@ -365,10 +365,24 @@ test("each page draws every shared control its design gives it, and no other @pr
     await surface.narrow();
     if ((await readLayout()).chipsInPanel) {
       const panel = await openFilterPanel(page, surface.root);
-      await expect(
-        control(panel, CONTROL.chip),
-        `${name}: its Filter panel lists no chip`
-      ).not.toHaveCount(0);
+      if (INBOXES.includes(name)) {
+        // The Inbox's panel is one field list: its narrowing stands as the ticked value of its
+        // own field, and the panel draws no chip for it (the panels design, F14), as
+        // `table-controls.e2e.ts` reads the drawer's. Each Inbox surface narrows by project.
+        await expect(
+          panel.getByRole("button", { exact: true, name: "Filter by project" }),
+          `${name}: its Filter panel does not show its narrowing in its field`
+        ).toContainText("CORE");
+        await expect(
+          control(panel, CONTROL.chip),
+          `${name}: its Filter panel draws a chip`
+        ).toHaveCount(0);
+      } else {
+        await expect(
+          control(panel, CONTROL.chip),
+          `${name}: its Filter panel lists no chip`
+        ).not.toHaveCount(0);
+      }
       await closeControlPanel(surface.root);
     }
     if (surface.select !== undefined) await surface.select();

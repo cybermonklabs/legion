@@ -2279,8 +2279,10 @@ test("the default shapes keep their recorded class strings", async () => {
     UnreachableRouteMarker:
       "inline-flex min-w-0 max-w-full items-center gap-1 rounded-full border px-2 py-0.5 text-xs font-semibold border-amber-200 dark:border-amber-900 bg-amber-50 dark:bg-amber-950 text-amber-950 dark:text-amber-300",
 
+    // A layout fix: the link's parts wrap, as the new page's do, since today's page draws it in
+    // the sidebar's column, where one unbroken line ran past the column (`GitHubLink`).
     "GitHubLink link":
-      "inline-flex max-w-full items-center gap-2 text-sm underline text-sky-700 dark:text-sky-400 hover:text-sky-900 dark:hover:text-sky-300",
+      "inline-flex max-w-full flex-wrap items-center gap-2 text-sm underline text-sky-700 dark:text-sky-400 hover:text-sky-900 dark:hover:text-sky-300",
     "GitHubLink state":
       "shrink-0 rounded-full px-2 py-0.5 text-xs bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300",
     // `main`'s features/issue/GitHubLink.tsx: a pull request's state chip, merged, and its

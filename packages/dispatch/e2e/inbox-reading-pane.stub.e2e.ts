@@ -10,7 +10,7 @@
  */
 import { expect, type Page } from "@playwright/test";
 
-import { peekTrigger } from "./inbox-drawer";
+import { openDrawerRow, peekTrigger } from "./inbox-drawer";
 import { inboxList, inboxPane, selectedRow } from "./inbox-pane";
 import {
   ADDED_WORD,
@@ -148,10 +148,15 @@ test("below the split width the Inbox reads the row it opens in place of the lis
   const drawer = page.getByRole("dialog", { name: "Inbox" });
   await expect(drawer).toBeVisible();
   await expect(drawer.getByTestId("inbox-pane")).toHaveCount(0);
+  // The drawer's rows are closed short rows, and the one row a press opens is its card (the
+  // design's Part 2, 9.1; `header-ask-card.e2e.ts` row 58), so each card is read once its row
+  // is opened, one at a time, as `inbox-drawer.e2e.ts` opens it.
+  await openDrawerRow(page, scene.decisionAskId);
   const drawerCard = drawer.getByTestId(`ask-${scene.decisionAskId}`);
   await expect(drawerCard.locator("[data-ask-answer]")).toBeVisible();
   await expect(drawerCard.getByRole("link", { name: "Open in document" })).toBeVisible();
 
+  await openDrawerRow(page, scene.approvalAskId);
   const approvalCard = drawer.getByTestId(`ask-${scene.approvalAskId}`);
   await approvalCard.getByRole("button", { name: "Show diff" }).click();
   const diff = approvalCard.getByTestId("change-view");

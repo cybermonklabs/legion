@@ -485,29 +485,29 @@ test.describe("with touch on, as on a phone", () => {
     const tablist = page.getByRole("tablist", { name: "Issue detail" });
     const tabs = tablist.getByRole("tab");
     await expect(tabs).toHaveCount(11);
-    // Every tab lies whole inside the tablist once the bar has brought it into view. The issue's
-    // bar keeps one row and scrolls inside itself (`Tabs`'s `oneRow`): eleven tabs wrapped onto
-    // two rows parted the selected tab's underline from the row the reader reads (the design's
-    // Part 5, 21.2 rules 1 and 8), so this part draws the one row INFRA-5200's layout rule 4
-    // let wrap, and a tab out of the bar's view is one scroll away rather than cut. A tab is
-    // one line, at most 48 px tall: the bar breaks between tabs, never inside one.
-    const wholeInTablist = async (tab: Locator) => {
-      await tab.scrollIntoViewIfNeeded();
-      await expect
+    // Every tab lies whole inside the tablist, which never scrolls sideways: eleven tabs that do not
+    // fit its width wrap onto a further line (dispatch://INFRA-5200, the layout rule's 4). A tab is
+    // one line, at most 48 px tall: the tabs wrap between tabs, never inside one.
+    const wholeInTablist = (tab: Locator) =>
+      expect
         .poll(async () => {
-          const [listBox, box] = await Promise.all([tablist.boundingBox(), tab.boundingBox()]);
+          const [listBox, box, scrolls] = await Promise.all([
+            tablist.boundingBox(),
+            tab.boundingBox(),
+            tablist.evaluate((node) => node.scrollWidth > node.clientWidth + 0.5),
+          ]);
           const listLeft = listBox?.x ?? 0;
           const listRight = listLeft + (listBox?.width ?? 0);
           const left = box?.x ?? Number.NEGATIVE_INFINITY;
           const right = left + (box?.width ?? 0);
           return (
+            !scrolls &&
             left >= listLeft - 0.5 &&
             right <= listRight + 0.5 &&
             (box?.height ?? Number.POSITIVE_INFINITY) <= 48
           );
         })
         .toBe(true);
-    };
     const viewport = page.viewportSize();
     await page.setViewportSize({ height: viewport?.height ?? 800, width: 390 });
     await expect(tabs).toHaveText([
@@ -523,20 +523,11 @@ test.describe("with touch on, as on a phone", () => {
       "Decisions",
       "Collaborators",
     ]);
-    // The issue's tablist keeps one row and scrolls inside itself (`Tabs`'s `oneRow`): eleven
-    // tabs wrapped onto two rows parted the selected tab's underline from the row the reader
-    // reads (`issue-481-today-1440x900.png`; the design's Part 5, 21.2 rules 1 and 8), so this
-    // part draws the one row INFRA-5200's layout rule 4 let wrap. At 390 px that is one line
-    // of eleven tabs the bar scrolls, and every tab the reader reaches lies whole in it
-    // (`wholeInTablist`, below).
+    // At 390 px the eleven tabs take more than one line.
     const tops = await tabs.evaluateAll((nodes) =>
       nodes.map((node) => Math.round(node.getBoundingClientRect().top))
     );
-    expect(new Set(tops).size, "the tabs stand on more than one row").toBe(1);
-    expect(
-      await tablist.evaluate((node) => node.scrollWidth > node.clientWidth + 0.5),
-      "the eleven tabs fit the 390 px bar, so nothing of this reads the bar's own scroll"
-    ).toBe(true);
+    expect(new Set(tops).size).toBeGreaterThan(1);
     const conversationTab = page.getByRole("tab", { exact: true, name: "Conversation" });
     await expect(conversationTab).toHaveAttribute("aria-selected", "true");
     await wholeInTablist(conversationTab);

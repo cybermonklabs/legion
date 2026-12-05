@@ -10853,31 +10853,92 @@ test("row 64: once the header scrolls away the band is one line of the key and t
   }
 });
 
-// The triage's item 4 (VIA 24), a loss against `main`: "Today's tab bar wraps onto 2 rows
-// (1440 px) and 3 rows (390 px), detaching active underline"
-// (`issue-481-today-1440x900.png`, `sidebar-1196-today-1440x900-whole-2.png`). The bar stood
-// in the body's column beside the sidebar this part adds, so it had the page's width less
-// 22 rem; on `main` it had the page's whole width and stood on one row at a desktop width
-// (the design's Part 5, 21.2 rules 1, 8 and 9). Below the width the sidebar stands beside the
-// body the bar wraps as `main`'s did, which the component draws on purpose, so the row reads
-// the desktop width alone.
-test("row 65: at 1440 px today's issue page draws its tab bar on one row", async ({ page }) => {
-  const key = await seedRootIssue();
-  await at(page, 1440);
-  await page.goto(`/issues/${key}`);
-  await expect(page.getByRole("heading", { level: 1 }).first()).toBeVisible();
-  await page.waitForLoadState("networkidle");
-  await nextFrames(page);
-  const tops = await page.evaluate(() => {
-    const bar = document.querySelector('[role="tablist"]');
-    if (bar === null) throw new Error("today's page draws no tablist");
-    return [...bar.querySelectorAll('[role="tab"]')].map((tab) =>
-      Math.round(tab.getBoundingClientRect().top)
+// The triage's item 4 (VIA 24) asked for one row: "Today's tab bar wraps onto 2 rows (1440 px)
+// and 3 rows (390 px), detaching active underline" (`issue-481-today-1440x900.png`,
+// `sidebar-1196-today-1440x900-whole-2.png`). One row held eleven tabs only by scrolling inside
+// itself, and beside the sidebar and the review margin the bar is 374 to 688 px wide for 941 px
+// of tabs, so it scrolled at every width: `packages/dispatch/web/src/AGENTS.md`'s rule 4 lets
+// nothing but a code block, a picture, a data table or the board scroll sideways, and a look fix
+// does not override it (INFRA-6758's implementer, 2026-12-05). The bar wraps where one row
+// cannot hold its tabs, as `main`'s does, and the row holds `main`'s rule in place of one row:
+// every tab lies inside the tab list and the window, and neither the bar nor the page scrolls
+// sideways, with the review margin open and closed. The bar still takes the page's whole width
+// above the body (`IssuePage.tsx`), so it wraps no sooner than `main`'s did.
+test("row 65: today's issue tab bar holds every tab inside itself and the window, with nothing scrolling sideways, with the review margin open and closed", async ({
+  page,
+}) => {
+  const seed = await seedMarginCards();
+  for (const width of [360, 1024, 1440]) {
+    const named = `today's issue page at ${width} px`;
+    await at(page, width);
+    await page.goto(`/issues/${seed.issueKey}/spec`);
+    await expect(page.getByRole("heading", { level: 1 }).first()).toBeVisible();
+    await page.waitForLoadState("networkidle");
+    await nextFrames(page);
+    const rail = page.getByTestId("margin-rail");
+    const railed = (await rail.count()) > 0;
+    await expectTabsInside(
+      page,
+      `${named}, the review margin ${railed ? "collapsed to its rail" : "as the page opens"}`
     );
-  });
-  expect(tops.length, `how many tabs the bar drew: ${tops.join(", ")}`).toBeGreaterThan(4);
-  expect([...new Set(tops)], `the y each tab stands at, ${tops.join(", ")}`).toHaveLength(1);
+    if (width >= 1280) {
+      // From 1280 px the margin is a column beside the body, and Shift+M collapses it to its
+      // rail or opens it again, which gives the bar the other of its two widths.
+      await page.locator("body").focus();
+      await page.keyboard.press("Shift+M");
+      await expect(rail, `${named}: Shift+M did not move the margin`).toHaveCount(railed ? 0 : 1);
+      await nextFrames(page);
+      await expectTabsInside(
+        page,
+        `${named}, the review margin ${railed ? "open" : "collapsed to its rail"}`
+      );
+    } else {
+      // Below 1280 px the margin is a sheet at the foot of the screen, opened by its own control.
+      const sheet = page.getByTestId("margin-sheet");
+      await sheet
+        .getByRole("button", { name: /^Open review panel/ })
+        .first()
+        .click();
+      await expect(
+        sheet.getByRole("button", { name: /^Close review panel/ }).first(),
+        `${named}: the review panel did not open`
+      ).toBeVisible();
+      await nextFrames(page);
+      await expectTabsInside(page, `${named}, the review panel open`);
+    }
+  }
 });
+
+/** Today's issue tab bar under `main`'s rule (row 65): every tab inside the tab list and the
+ *  window, and neither the bar nor the page scrolling sideways. */
+async function expectTabsInside(page: Page, named: string): Promise<void> {
+  const read = await page.evaluate(() => {
+    const bar = document.querySelector<HTMLElement>('[role="tablist"][aria-label="Issue detail"]');
+    if (bar === null) return null;
+    const box = bar.getBoundingClientRect();
+    const viewport = document.documentElement.clientWidth;
+    const tabs = [...bar.querySelectorAll<HTMLElement>('[role="tab"]')];
+    return {
+      barScrolls: bar.scrollWidth > bar.clientWidth + 0.5,
+      outside: tabs
+        .filter((tab) => {
+          const edge = tab.getBoundingClientRect();
+          return (
+            edge.left < Math.max(box.left, 0) - 0.5 ||
+            edge.right > Math.min(box.right, viewport) + 0.5
+          );
+        })
+        .map((tab) => tab.textContent ?? ""),
+      pageScrolls: document.documentElement.scrollWidth > viewport,
+      tabs: tabs.length,
+    };
+  });
+  expect(read, `${named}: the page draws no tab bar`).not.toBeNull();
+  expect(read?.tabs, `${named}: how many tabs the bar drew`).toBeGreaterThan(4);
+  expect(read?.outside, `${named}: tabs outside the tab list or the window`).toEqual([]);
+  expect(read?.barScrolls, `${named}: the tab bar scrolls sideways`).toBe(false);
+  expect(read?.pageScrolls, `${named}: the page scrolls sideways`).toBe(false);
+}
 
 // The triage's item 14 (CDM 3, VDM 5, BLOCKING): "the margin card runs past the window's right
 // edge, which cuts the question and pushes its '⋯' menu and its Answer button off the screen"

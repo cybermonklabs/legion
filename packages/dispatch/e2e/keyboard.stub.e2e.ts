@@ -130,11 +130,16 @@ inboxTest(
     await page.keyboard.press("k");
     await expect(first).toHaveAttribute("data-inbox-selected", "true");
 
-    // y copies the selected ask's reference through the column head's own control, so the
-    // column confirms it.
+    // y copies the selected ask's reference through the card head's own Copy reference, which
+    // stands in the head's "⋯" menu now (the design's Part 2, 9.2 row 2; `AskMoreMenu`): the
+    // menu is drawn closed as hidden, so the key reaches the control without opening it, and the
+    // control confirms the copy in its own status there, "Copied", as `ask-header-sweep.e2e.ts`
+    // reads it with the menu open.
     const firstAskId = await first.getAttribute("data-inbox-row");
     await page.keyboard.press("y");
-    await expect(pane.getByText("Copied", { exact: true })).toBeVisible();
+    await expect(pane.locator('[data-ask-more-menu] [data-copy-status="copied"]')).toHaveText(
+      "Copied"
+    );
     await expect.poll(copied).toEqual([`dispatch://${scene.issueKey}/ask/${firstAskId}`]);
     await page.screenshot({
       fullPage: true,

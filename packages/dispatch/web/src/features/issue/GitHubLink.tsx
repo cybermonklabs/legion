@@ -245,8 +245,12 @@ export function GitHubLink({ link }: { link: ExternalLink }): ReactNode {
       ? link.url
       : `${repository}${number}: ${reference.title}`;
   return (
+    // The parts wrap on both pages: today's page draws the link in the sidebar's column (the
+    // design's 11.2, Code), 312 px wide at 360 px and 384 px in the review margin, where the
+    // repository and number, the title, the state and the checks on one unbroken line ran past
+    // the column and the window (the layout rule's 2 and 4; `layout-rule.stub.e2e.ts`).
     <a
-      className={`inline-flex max-w-full ${page === null ? `items-center gap-2 text-sm underline ${linkText} ${linkHoverText}` : `flex-wrap items-center gap-2 text-sm underline ${pageInkText}`}`}
+      className={`inline-flex max-w-full flex-wrap items-center gap-2 text-sm underline ${page === null ? `${linkText} ${linkHoverText}` : pageInkText}`}
       href={href}
       title={tooltips ? linkTitle : undefined}
     >
