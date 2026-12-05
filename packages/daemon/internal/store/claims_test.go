@@ -2308,45 +2308,8 @@ func TestAMessageMarkOutlivesMachineWritesButStandsOnlyUntilTheNextTurn(t *testi
 // start before.
 func TestAClaimsStartIsStampedWhenItBegins(t *testing.T) {
 	t.Parallel()
-	ctx := context.Background()
 	st := migratedStore(t)
-	token, err := claim.NewToken("acme", "ACME-1", claim.RoleArchitect)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		records := record.NewStore()
-		if err := records.PutIssue(ctx, tx, slotsReadingIssue()); err != nil {
-			return err
-		}
-		return records.PutSlot(ctx, tx, record.Slot{Issue: "ACME-1", AdmittedAt: time.Date(2026, 12, 5, 15, 0, 0, 0, time.UTC)})
-	}); err != nil {
-		t.Fatalf("record ACME-1 holding a slot: %v", err)
-	}
-	// put writes the claim in state, shaped by shape where it is not nil, and answers the claim as
-	// the slots reading reads it back and the moment the write was made.
-	put := func(state supervise.ClaimState, shape func(*supervise.Claim)) (read record.HolderClaim, written time.Time) {
-		t.Helper()
-		c := supervise.Claim{Token: token, Project: "acme", Tree: "ACME-1", Issue: "ACME-1", Role: claim.RoleArchitect,
-			Generation: 1, TreeEpoch: 1, State: state}
-		if shape != nil {
-			shape(&c)
-		}
-		if err := st.PutClaim(ctx, c); err != nil {
-			t.Fatalf("record the claim %s: %v", state, err)
-		}
-		var claims []record.HolderClaim
-		if err := Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-			var err error
-			if claims, err = record.NewStore().HolderClaims(ctx, tx, "acme"); err != nil {
-				return err
-			}
-			return tx.QueryRow(ctx, `select updated_at from claims where token = $1`, string(token)).Scan(&written)
-		}); err != nil || len(claims) != 1 {
-			t.Fatalf("read the claim back = %+v, %v", claims, err)
-		}
-		return claims[0], written
-	}
+	recordSlotsReadingHolder(t, st, time.Date(2026, 12, 5, 15, 0, 0, 0, time.UTC))
 	// start is the time of the write that last moved the claim into its start.
 	var start time.Time
 	for i, step := range []struct {
@@ -2368,7 +2331,7 @@ func TestAClaimsStartIsStampedWhenItBegins(t *testing.T) {
 		{supervise.StateShimConnected, "this write"},
 		{supervise.StateRetired, "none"},
 	} {
-		read, written := put(step.state, nil)
+		read, written := putSlotsReadingClaim(t, st, claim.RoleArchitect, step.state, nil)
 		var want time.Time
 		switch step.want {
 		case "this write":
@@ -2389,20 +2352,20 @@ func TestAClaimsStartIsStampedWhenItBegins(t *testing.T) {
 		_, at := record.HolderStateOf(facts)
 		return at
 	}
-	_, start = put(supervise.StateShimConnected, nil)
+	_, start = putSlotsReadingClaim(t, st, claim.RoleArchitect, supervise.StateShimConnected, nil)
 	handshake := start.Add(time.Minute)
-	read, _ := put(supervise.StateShimConnected, func(c *supervise.Claim) {
+	read, _ := putSlotsReadingClaim(t, st, claim.RoleArchitect, supervise.StateShimConnected, func(c *supervise.Claim) {
 		c.Handshake = supervise.EntryHandshake{Entry: 1, Generation: 1, QueuedAt: handshake}
 	})
 	if at := since(read); !read.QueuedAt.Equal(handshake) || !read.StartingSince.Equal(start) || at == nil || !at.Equal(handshake) {
 		t.Errorf("a claim starting since %v with a handshake queued at %v reads its task at %v and its start at %v and is dated %v, want the handshake's, its start's and the handshake's",
 			start, handshake, read.QueuedAt, read.StartingSince, at)
 	}
-	if _, err := st.Pool().Exec(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error)
+	if _, err := st.Pool().Exec(t.Context(), `insert into outbox (kind, issue, payload, attempts, next_at, last_error)
 		values ('supervise', 'ACME-1', '{"op":"start","tree":"ACME-1","role":"architect","generation":1}', 0, now(), '')`); err != nil {
 		t.Fatalf("queue a start of the architect: %v", err)
 	}
-	read, _ = put(supervise.StateShimConnected, nil)
+	read, _ = putSlotsReadingClaim(t, st, claim.RoleArchitect, supervise.StateShimConnected, nil)
 	if at := since(read); !read.QueuedAt.IsZero() || !read.StartingSince.Equal(start) || read.StartQueuedAt.IsZero() || at == nil || !at.Equal(read.StartQueuedAt) {
 		t.Errorf("a claim starting since %v with no task and no handshake whose role's start the outbox holds reads its task at %v, its start at %v and its role's start at %v and is dated %v, want none, its start's, the start row's and the start row's",
 			start, read.QueuedAt, read.StartingSince, read.StartQueuedAt, at)

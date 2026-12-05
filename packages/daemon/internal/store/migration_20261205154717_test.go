@@ -28,12 +28,6 @@ func TestTheClaimsStartingTimeComesNullAndItsWayBackTakesItOff(t *testing.T) {
 	ctx := context.Background()
 	store := emptyStore(t)
 	migrateThrough(t, store, claimStartingSinceVersion-1)
-	exec := func(statement string) {
-		t.Helper()
-		if _, err := store.Pool().Exec(ctx, statement); err != nil {
-			t.Fatalf("%s: %v", statement, err)
-		}
-	}
 	const column = `select count(*)::text from information_schema.columns where table_schema = current_schema()
 		and table_name = 'claims' and column_name = 'starting_since'`
 	if got := rowsAsText(t, store, column); !reflect.DeepEqual(got, []string{"0"}) {
@@ -41,7 +35,7 @@ func TestTheClaimsStartingTimeComesNullAndItsWayBackTakesItOff(t *testing.T) {
 	}
 	// The release before's write of a claim names each column it writes, and starting_since is none
 	// of them: an architect launching at the upgrade.
-	exec(`insert into claims (token, project, tree, issue, role, generation, session, session_file, state,
+	execAll(t, store, `insert into claims (token, project, tree, issue, role, generation, session, session_file, state,
 		launch_failures, prompt_failures, prompt_retires, uncertain_streak)
 		values ('legion-legion-legion-208-architect', 'legion', 'LEGION-208', 'LEGION-208', 'architect', 1, '', '', 'launching', 0, 0, 0, 0)`)
 	if _, err := store.Migrate(ctx); err != nil {
@@ -53,22 +47,21 @@ func TestTheClaimsStartingTimeComesNullAndItsWayBackTakesItOff(t *testing.T) {
 		t.Fatalf("the claims after the migration = %v, want %v: the upgrade knows no moment the claim's start began", got, want)
 	}
 	// A time as this release's write of the claim leaves it, which the way back takes with the column.
-	exec(`update claims set starting_since = now()`)
+	execAll(t, store, `update claims set starting_since = now()`)
 
 	block := wayBackOf(t, claimStartingSinceVersion, claimStartingSinceRelease)
 	if lines := strings.Split(block, "\n"); len(lines) < 2 || lines[0] != "begin;" || lines[len(lines)-1] != "commit;" {
 		t.Fatalf("the way back of %s opens with %q and closes with %q, want begin; and commit;: its statements must run as one transaction",
 			claimStartingSinceRelease, lines[0], lines[len(lines)-1])
 	}
-	const gone = `select count(*)::text from information_schema.columns where table_schema = current_schema()
-		and table_name = 'claims' and column_name = 'starting_since'
-		union all select count(*)::text from schema_version where version = 20261205154717
+	const gone = column + `
+		union all select count(*)::text from schema_version where version = $1
 		union all select token || ' ' || state from claims`
 	for _, run := range []string{"first", "second"} {
 		if _, err := store.Pool().Exec(ctx, block); err != nil {
 			t.Fatalf("the %s run of the way back: %v", run, err)
 		}
-		if got, want := rowsAsText(t, store, gone), []string{"0", "0", "legion-legion-legion-208-architect launching"}; !reflect.DeepEqual(got, want) {
+		if got, want := rowsAsText(t, store, gone, claimStartingSinceVersion), []string{"0", "0", "legion-legion-legion-208-architect launching"}; !reflect.DeepEqual(got, want) {
 			t.Fatalf("the column, the version row and the claims after the %s run of the way back = %v, want %v", run, got, want)
 		}
 	}
