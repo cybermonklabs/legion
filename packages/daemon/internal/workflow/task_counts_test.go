@@ -104,12 +104,14 @@ func twoTasksAtReview() []planTask {
 }
 
 // Two tasks of one issue keep their own counts of returns: of tasks a and b, each `implementer
-// reviewer` with agents of their own, both at their review, b's review requests changes once and
-// a's three times. a counts 3 rounds and 3 passes, b 1 and 1; the owner is told review_round_cap
-// once, in a notice that names task a, and nothing of b. With the hook a deployment runs that
-// names none (config.DefaultHooks: implementer, tester and reviewer), a's fifth return prompts the
-// implementer and the reviewer of a and no one else, each prompt naming task a: a has no tester,
-// and b's reviewer, whose step's entry came last among the reviewer's phases rows, is no agent of a.
+// reviewer` with agents of their own, both at their review, a with its own pull request and b with
+// stepRoot's #42 on the issue's branch, which b then holds (record.StoredPlan.TaskOfBranch), b's
+// review requests changes once and a's three times. a counts 3 rounds and 3 passes, b 1 and 1; the
+// owner is told review_round_cap once, in a notice that names task a, and nothing of b. With the
+// hook a deployment runs that names none (config.DefaultHooks: implementer, tester and reviewer),
+// a's fifth return prompts the implementer and the reviewer of a and no one else, each prompt
+// naming task a: a has no tester, and b's reviewer, whose step's entry came last among the
+// reviewer's phases rows, is no agent of a.
 //
 // The fault it catches is counts that one task shares with another (its control: the counts read
 // and written for the plan's first task whatever the task, which raises a's rounds to 4 with b's
@@ -120,6 +122,7 @@ func TestTwoTasksOfOneIssueKeepTheirOwnCounts(t *testing.T) {
 	engine := returnEngine()
 	root := stepRoot(t, pool, phase.Reviewing)
 	seedTasks(t, pool, root.Key, root.Generation, twoTasksAtReview()...)
+	seedTaskPRs(t, pool, root.Key, "a")
 
 	taskMoves(t, pool, engine, root.Key, "b", TriggerReviewRejected, changesBody)
 	taskMoves(t, pool, engine, root.Key, "a", TriggerReviewRejected, changesBody)

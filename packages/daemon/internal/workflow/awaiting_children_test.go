@@ -787,8 +787,9 @@ func TestACompletionOfAPhaseTheWaitStoppedIsRefused(t *testing.T) {
 // A parent whose tasks stand at two phases waits on an open Dispatch child holding the start of the
 // one task the child holds, and stands in awaiting_children over that start, whatever phase its
 // other task stands at (derivedStanding). LEGION-208 runs task a and task b each at its
-// implementer's step, each step its own agent's, and c, which needs both, waits; a Dispatch child
-// of LEGION-208 is open. b's implementation moves b on to its reviewer's step, whose start the child
+// implementer's step, each step its own agent's, b with its own pull request and a with
+// stepRoot's #42 on the issue's branch, and c, which needs both, waits; a Dispatch child of
+// LEGION-208 is open. b's implementation moves b on to its reviewer's step, whose start the child
 // holds: LEGION-208 stands in awaiting_children holding reviewing, b at step 2 and a at step 1, and
 // no reviewer is started. Once the child is done, the return starts b's reviewer, reviewer-2, at
 // step 2, and LEGION-208 stands in implementing, where its tasks put it, a's phase coming first in
@@ -808,6 +809,7 @@ func TestAParentOfTwoTasksAtTwoPhasesWaitsHoldingTheStartOfOne(t *testing.T) {
 		planTask{id: "a", steps: []string{"implementer", "reviewer"}, agents: []claim.Agent{"implementer", "reviewer"}, state: record.TaskRunning, place: stepPlace(1)},
 		planTask{id: "b", steps: []string{"implementer", "reviewer"}, agents: []claim.Agent{"implementer-2", "reviewer-2"}, state: record.TaskRunning, place: stepPlace(1)},
 		planTask{id: "c", steps: []string{"tester"}, agents: []claim.Agent{"tester"}, needs: []string{"a", "b"}, state: record.TaskWaiting})
+	seedTaskPRs(t, pool, root.Key, "b")
 	mirrorChild(t, pool, cwChild, root.Key, "todo", 1)
 
 	taskMoves(t, pool, engine, root.Key, "b", TriggerImplementationReady, "")
@@ -1013,13 +1015,14 @@ func TestEachTaskOfAWaitingParentStandsAtTheStartItHolds(t *testing.T) {
 // A parent of several tasks keeps the start that its open Dispatch children hold of each task on
 // that task's own row (record.PlanTask.HeldStart), and the return out of awaiting_children sends
 // each of them to its own task's agent (awaitChildren, ReturnFromChildren). LEGION-208 runs task a
-// and task b each at its implementer's step, each step its own agent's, and c, which needs both,
-// waits; a Dispatch child of LEGION-208 is open. b's implementation moves b on to its reviewer's
-// step, whose start the child holds, and then a's implementation moves a on to its own, whose
-// start the child holds too, while LEGION-208 already waits. While the child is open no reviewer
-// is started. Once the child is done, the return starts both reviewers, each once, at reviewing:
-// a's on the claim of a's reviewer and b's on the claim of b's reviewer-2. Neither task holds a
-// start after it, and LEGION-208 stands in reviewing, where both tasks stand, with no wait.
+// and task b each at its implementer's step, each step its own agent's, b with its own pull request
+// and a with stepRoot's #42 on the issue's branch, and c, which needs both, waits; a Dispatch child
+// of LEGION-208 is open. b's implementation moves b on to its reviewer's step, whose start the
+// child holds, and then a's implementation moves a on to its own, whose start the child holds too,
+// while LEGION-208 already waits. While the child is open no reviewer is started. Once the child
+// is done, the return starts both reviewers, each once, at reviewing: a's on the claim of a's
+// reviewer and b's on the claim of b's reviewer-2. Neither task holds a start after it, and
+// LEGION-208 stands in reviewing, where both tasks stand, with no wait.
 //
 // The fault it catches is the issue's one wait holding the start of one task (its control: the
 // issue's wait alone, under which a's hold writes its start over b's and the return starts a's
@@ -1033,6 +1036,7 @@ func TestEachTaskOfAParentGetsTheStartItsChildrenHeld(t *testing.T) {
 		planTask{id: "a", steps: []string{"implementer", "reviewer"}, agents: []claim.Agent{"implementer", "reviewer"}, state: record.TaskRunning, place: stepPlace(1)},
 		planTask{id: "b", steps: []string{"implementer", "reviewer"}, agents: []claim.Agent{"implementer-2", "reviewer-2"}, state: record.TaskRunning, place: stepPlace(1)},
 		planTask{id: "c", steps: []string{"tester"}, agents: []claim.Agent{"tester"}, needs: []string{"a", "b"}, state: record.TaskWaiting})
+	seedTaskPRs(t, pool, root.Key, "b")
 	mirrorChild(t, pool, cwChild, root.Key, "todo", 1)
 
 	taskMoves(t, pool, engine, root.Key, "b", TriggerImplementationReady, "")
@@ -1073,11 +1077,12 @@ func TestEachTaskOfAParentGetsTheStartItsChildrenHeld(t *testing.T) {
 
 // The return out of awaiting_children starts no task that holds no start (ReturnFromChildren over
 // record.PlanTask.HeldStart). LEGION-208 runs task a and task b each at its implementer's step,
-// each step its own agent's, and c, which needs both, waits; a Dispatch child of LEGION-208 is
-// open. b's implementation moves b on to its reviewer's step, whose start the child holds, while
-// a's implementer works on at a's step 1. Once the child is done, the return starts b's reviewer-2
-// alone: a's implementer is given no start beyond the ones it had, a stays running at its step 1,
-// and LEGION-208 stands in implementing, a's phase coming first in today's order, with no wait.
+// each step its own agent's, b with its own pull request, and c, which needs both, waits; a
+// Dispatch child of LEGION-208 is open. b's implementation moves b on to its reviewer's step,
+// whose start the child holds, while a's implementer works on at a's step 1. Once the child is
+// done, the return starts b's reviewer-2 alone: a's implementer is given no start beyond the ones
+// it had, a stays running at its step 1, and LEGION-208 stands in implementing, a's phase coming
+// first in today's order, with no wait.
 //
 // The fault it catches is a return that guesses the held starts from where each running task
 // stands (its control: the return starts every running task at its place, under which a's
@@ -1091,6 +1096,7 @@ func TestTheReturnFromChildrenStartsNoTaskThatHoldsNoStart(t *testing.T) {
 		planTask{id: "a", steps: []string{"implementer", "reviewer"}, agents: []claim.Agent{"implementer", "reviewer"}, state: record.TaskRunning, place: stepPlace(1)},
 		planTask{id: "b", steps: []string{"implementer", "reviewer"}, agents: []claim.Agent{"implementer-2", "reviewer-2"}, state: record.TaskRunning, place: stepPlace(1)},
 		planTask{id: "c", steps: []string{"tester"}, agents: []claim.Agent{"tester"}, needs: []string{"a", "b"}, state: record.TaskWaiting})
+	seedTaskPRs(t, pool, root.Key, "b")
 	mirrorChild(t, pool, cwChild, root.Key, "todo", 1)
 
 	taskMoves(t, pool, engine, root.Key, "b", TriggerImplementationReady, "")

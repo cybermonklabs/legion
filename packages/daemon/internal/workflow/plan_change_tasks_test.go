@@ -24,14 +24,14 @@ import (
 // step with its owner's reason, the record of a's step ends stopped, and the process of a's agent
 // impl-a is stopped with its session kept (one step_stop, under impl-a's claim, and no suspend). b
 // runs on at its step, the issue stands in implementing with no hold, and the owner is told that c
-// needs a and waits. b's implementation then passes: b moves to its review, whose reviewer starts,
-// and the issue stands in reviewing, where b runs. A later version that changes a's text starts a
-// again at its first step, under impl-a's claim, its pass raised and its stop's reason gone, and
-// leaves b as it stood: no row of b changes and no agent of b starts. No delivery runs here, so
-// each start stays queued until a later start of its task takes its place
-// (record.Postgres.EnqueueStart): b's review's start takes b's first start's, and a's start again
-// takes a's first start's, so a's start again is read as the one start the version queues
-// (startsSince).
+// needs a and waits. b's implementation then passes, on b's own pull request on the branch its
+// first start gave it (a took the issue's): b moves to its review, whose reviewer starts, and the
+// issue stands in reviewing, where b runs. A later version that changes a's text starts a again
+// at its first step, under impl-a's claim, its pass raised and its stop's reason gone, and leaves
+// b as it stood: no row of b changes and no agent of b starts. No delivery runs here, so each start
+// stays queued until a later start of its task takes its place (record.Postgres.EnqueueStart): b's
+// review's start takes b's first start's, and a's start again takes a's first start's, so a's
+// start again is read as the one start the version queues (startsSince).
 //
 // The fault it catches is a stop that halts every task of the issue (its control: the stop of a
 // task holding the whole issue, as the stop of a plan of one task does, so b stops too), and a
@@ -90,6 +90,7 @@ func TestAStoppedTaskLeavesTheOtherTasksRunning(t *testing.T) {
 		t.Fatalf("the task-stopped notices of %s = %+v, want the one of a's stop naming c, which waits on it", root.Key, notices)
 	}
 
+	seedTaskPRs(t, pool, root.Key, "b")
 	taskMoves(t, pool, engine, root.Key, "b", TriggerImplementationReady, "")
 
 	tasks = tasksOf(t, pool, engine, root.Key)
@@ -160,10 +161,11 @@ func seedAToE(t *testing.T, pool *pgxpool.Pool, root record.Issue) {
 
 // A stop holds only the tasks that need the stopped task: tasks a to e of one step each, each step
 // its own agent's, where c needs b, d needs a and c, and e needs d, so e is the task that merges
-// (seedAToE). The first step starts a and b, and b's implementation leaves b done and starts c. The
-// owner's stop of c while a runs stops c and the step of c's agent, a goes on, d and e, which need
-// c, stay waiting, and the issue is not held, since a runs. The owner is told the stop, and which
-// tasks wait on it: `Tasks d, e need it and wait; each other task goes on.` Once a is done nothing
+// (seedAToE). The first step starts a and b, and b's implementation, on b's own pull request,
+// leaves b done and starts c. The owner's stop of c while a runs stops c and the step of c's
+// agent, a goes on, d and e, which need c, stay waiting, and the issue is not held, since a runs.
+// The owner is told the stop, and which tasks wait on it: `Tasks d, e need it and wait; each other
+// task goes on.` Once a is done, on stepRoot's #42 on the issue's branch, which a took, nothing
 // runs, and the issue is held from c's phase for the stopped task.
 //
 // The fault it catches is a stop that halts every task of the issue (its control: the stop of a
@@ -176,6 +178,7 @@ func TestAStoppedTaskHoldsOnlyTheTasksThatNeedIt(t *testing.T) {
 	root := stepRoot(t, pool, phase.Admitted)
 	seedAToE(t, pool, root)
 	firstStep(t, pool, engine, root.Key)
+	seedTaskPRs(t, pool, root.Key, "b")
 	taskMoves(t, pool, engine, root.Key, "b", TriggerImplementationReady, "")
 
 	stop := ownersStop(t, root, "c")
@@ -240,9 +243,11 @@ func stepWords(t *testing.T, pool *pgxpool.Pool, engine *Engine, key, task strin
 // changes g's steps to `implementer reviewer` and removes k, neither of which has started: Legion
 // takes it, f runs in the same transaction, g waits with its two steps, and k is gone, never
 // started. Version 3 changes the steps of the running a and is refused with the one reason that
-// names a, and a keeps the steps it started with: its review approved, a is done at step 2, its
-// last. g, whose need is done, starts and runs its changed steps, its implementation moving it to
-// its new review under its own reviewer; no tester ever starts.
+// names a, and a keeps the steps it started with: its implementation passes, on stepRoot's #42 on
+// the issue's branch, which a holds, and its review approved, a is done at step 2, its last. g,
+// whose need is done, starts on a branch of its own and runs its changed steps, its implementation,
+// on g's own pull request, moving it to its new review under its own reviewer; no tester ever
+// starts.
 //
 // The fault it catches is a version that changes what runs, or that loses a task it adds or
 // changes (its control: version 3 changing only the waiting g again, which Legion takes, so the
@@ -292,6 +297,7 @@ func TestALaterVersionAddsChangesAndRemovesTasks(t *testing.T) {
 	tasks = tasksOf(t, pool, engine, root.Key)
 	assertTask(t, tasks, "a", record.TaskDone, stepPlace(2))
 	assertTask(t, tasks, "g", record.TaskRunning, stepPlace(1))
+	seedTaskPRs(t, pool, root.Key, "g")
 	taskMoves(t, pool, engine, root.Key, "g", TriggerImplementationReady, "")
 
 	tasks = tasksOf(t, pool, engine, root.Key)
@@ -309,12 +315,13 @@ func TestALaterVersionAddsChangesAndRemovesTasks(t *testing.T) {
 }
 
 // A version that changes the stopped task of a held issue starts that task again at its first
-// step, where its needs are done, and the issue's hold goes: of the plan a to e (seedAToE), b done
-// and c stopped by its owner, a's implementation leaves a done and nothing running, so the issue
-// is held from implementing for the stopped task. A version that changes c's text starts c again
-// at its step, under its own agent, d waits for it, and the issue stands in implementing with no
-// hold. c's start again is the one start the version queues (startsSince), written over c's first
-// start, which no delivery ran (record.Postgres.EnqueueStart).
+// step, where its needs are done, and the issue's hold goes: of the plan a to e (seedAToE), b done,
+// on its own pull request, and c stopped by its owner, a's implementation, on stepRoot's #42 on the
+// issue's branch, which a took, leaves a done and nothing running, so the issue is held from
+// implementing for the stopped task. A version that changes c's text starts c again at its step,
+// under its own agent, d waits for it, and the issue stands in implementing with no hold. c's start
+// again is the one start the version queues (startsSince), written over c's first start, which no
+// delivery ran (record.Postgres.EnqueueStart).
 //
 // The fault it catches is a held issue that a change of its stopped task leaves held (its control:
 // afterVersion ending no stop of a held issue, under which c stays stopped and the issue held).
@@ -325,6 +332,7 @@ func TestAVersionThatChangesTheStoppedTaskStartsItAgain(t *testing.T) {
 	root := stepRoot(t, pool, phase.Admitted)
 	seedAToE(t, pool, root)
 	firstStep(t, pool, engine, root.Key)
+	seedTaskPRs(t, pool, root.Key, "b")
 	taskMoves(t, pool, engine, root.Key, "b", TriggerImplementationReady, "")
 	apply := applyFacts(t, pool, engine)
 	mustTake(t, "the owner's stop of c", apply("stop-c", ownersStop(t, root, "c")))
