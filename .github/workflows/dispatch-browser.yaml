@@ -291,6 +291,12 @@ jobs:
           name: ${{ inputs.job }}-test-results-shard-${{ matrix.shard }}-${{ github.run_attempt }}
           path: packages/dispatch/e2e/test-results
           if-no-files-found: ignore
+      - name: Read the router with the mounted yq, and gh's version, in this leg's container
+        if: always()
+        run: |
+          gh --version
+          yq --version
+          .github/scripts/ci-ok-classes.sh .github/workflows/ci.yaml > /dev/null && echo "ci-ok classes read in the container"
       - name: Check this leg's own blob report and row lists
         if: always()
         # why: .github/ci-notes/dispatch-browser.md#each-legs-own-check-and-its-budget
