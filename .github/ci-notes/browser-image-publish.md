@@ -53,7 +53,13 @@ gh attestation verify "oci://ghcr.io/cybermonklabs/legion/ci@$digest" \
 Approve the pin only if this command verifies the exact proposed digest.
 Do not run scripts or import modules from the change under review to obtain this verdict.
 
-The image gate's package mode checks the recipe label, not provenance.
+Rule 11 of `.github/scripts/check-ci-images.sh`, in the `ci-images` job's package mode, also
+verifies the publisher's attestation of each `built` row's digest, with the identity, source ref
+and runner flag of the command above, and refuses a row without one. Both callers take the
+arguments from `.github/scripts/ci_images.py#browser_attestation_verify_args`.
+Rule 10 of that script reads the recipe label, which is not provenance.
+A pull request runs its own copy of rule 11, so the reviewer's verdict does not rest on it: the
+by-hand check above stays the verdict on a pin.
 The `ci-images` job also holds package write access to copy third-party images and tool assets.
 The attestation distinguishes the browser image built on `main` from other images in the package.
 
@@ -94,7 +100,8 @@ A push to `main` that does not match the publisher's path filter does not restar
 The `attest` job is a job of this workflow, not of the build it calls: the Sigstore certificate of
 an attestation names the workflow file whose job made it and the ref the run carried, so its
 identity is `https://github.com/<repository>/.github/workflows/browser-image-publish.yaml@refs/heads/main`.
-That is the identity the pin tool asks `gh attestation verify` for, with `--source-ref
-refs/heads/main` and `--deny-self-hosted-runners`. The job holds `id-token: write` and
-`attestations: write`, runs only `actions/attest-build-provenance`, and attests the digest the build
-recorded and the push checked.
+That is the identity the pin tool asks `gh attestation verify` for, and rule 11 of
+`.github/scripts/check-ci-images.sh` asks for it of each `built` row the package holds, each
+with `--source-ref refs/heads/main` and `--deny-self-hosted-runners`. The job holds
+`id-token: write` and `attestations: write`, runs only `actions/attest-build-provenance`, and
+attests the digest the build recorded and the push checked.

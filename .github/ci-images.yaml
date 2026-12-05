@@ -49,8 +49,11 @@
 # .github/workflows/browser-image-publish.yaml builds the recipe on main, pushes the image and
 # attests it. Then a later pull request runs `.github/scripts/mirror-ci-images.sh pin-built
 # <Dockerfile>`, which moves the row's `tag:` and `digest:` and every pin of the old digest onto
-# that image once its attestation verifies. Before approving a pin, verify the proposed digest
-# from a trusted checkout as .github/ci-notes/browser-image-publish.md describes.
+# that image once its attestation verifies. The package mode of the gate refuses a `built` row
+# whose image main's publisher did not attest (rule 11 of check-ci-images.sh), with the same
+# `gh attestation verify` call that pin-built makes. Before approving a pin, still verify the
+# proposed digest from a trusted checkout as .github/ci-notes/browser-image-publish.md
+# describes, because a pull request runs its own copy of that rule.
 # Until that pin merges, rule 10 refuses every other change the ci-images job reads: it
 # compares the recipe with the one the commit the change lands onto holds, so a change that
 # leaves the recipe as it was, one to ci.yaml say, is refused.
