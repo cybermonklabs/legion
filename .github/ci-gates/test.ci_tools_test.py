@@ -5,4 +5,5 @@
 GATE = harness("ci_tools_test", "Test the tool fetch helper", f"{SCRIPTS}/ci-tools.test.sh", [
     (f"{SCRIPTS}/ci-tools.sh", "the script under test"),
     (".github/ci-tools.yaml", "`.github/scripts/ci-tools.test.sh#the repository's own .github/ci-tools.yaml` case reads every row of this repository's own manifest"),
+    (".github/actions/install-zsh/action.yml", "`.github/scripts/ci-tools.test.sh#zsh_run` runs the action's own run text against the test's origin"),
 ])

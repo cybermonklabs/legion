@@ -5,4 +5,6 @@ GATE = harness("gh_read_test", "Test the wait for a spent API budget and the ret
     *ci_retry("gh-read.test.sh's composed cases source it beside the code they drive, for the ladder "
               "gh_wait_reset runs"),
     (f"{SCRIPTS}/gh-read-stand-in.py", "the stand-in GitHub gh-read.test.sh starts, which every case calls"),
+    (f"{SCRIPTS}/testdata/gh-read/**", "`.github/scripts/gh-read.test.sh#run-list-bin` holds a stand-in gh that prints "
+                                       "gh's captured `HTTP 404: ` line, read from this directory"),
 ])

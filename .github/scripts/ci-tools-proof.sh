@@ -368,8 +368,10 @@ LADDER_CEILING=450
 # Merge_group run 42975857631, job 130374882879 (`tool-fallback`, success, head 9300f28b1c), read
 # three, as records 18 to 20 of its listing at 63 s, 0 s and 1 s, when the blob request still
 # followed that redirect inside its own call.
-# A retry adds no record, because ci_tools_curl is one curl process with `--retry 7` and the
-# stand-in writes one line for each time it is called; a redirect ci_tools_curl follows is
+# A retry adds no record, because ci_tools_curl meets the faults this rig injects (a refused
+# CONNECT, a dead port) in one curl process with `--retry 7`, and the stand-in writes one line for
+# each time it is called; only a 5xx that curl does not repeat, a 501 or a 505, is asked again in
+# a curl of its own, and no fault here is one. A redirect ci_tools_curl follows is
 # followed inside that same process, so it adds none either. Of the six second-source words only
 # `ghcr-mirror` costs more than one request, so another second source for that row can only
 # lower this count, and a primary that answers after all lowers it to one.

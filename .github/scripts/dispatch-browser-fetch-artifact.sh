@@ -49,8 +49,16 @@
 # byte of it is read, since nothing could then show that the bytes read are the bytes uploaded;
 # each of the 56 artifacts of run 46566060205, its binaries and its dashboard among them, carries
 # one. An attempt that cannot be continued (curl's exit 33, or more bytes on disk than the
-# artifact's size) and an attempt whose whole zip fails the digest delete the zip, so the next
-# attempt starts again from byte 0.
+# artifact's size) and an attempt whose zip, resumed from an earlier attempt's bytes, fails the
+# digest delete the zip, so the next attempt starts again from byte 0.
+#
+# AN ANSWER NO RETRY CHANGES ends a read at the attempt that got it (dispatch://INFRA-1545, R1):
+# each read sets its own CI_RETRY_PERMANENT_ERROR, in place of retry_fetch's default. The list's
+# is curl -f's 401, 404 or 410 and not its 403, which GitHub's REST API answers a rate limit with.
+# The zip's reads this script's own attempt line, whose HTTP status is curl's `-w` and no
+# server's text: a 401, 404 or 410 of the artifact's address, and an attempt that read the whole
+# zip from byte 0 and found it of another sha256, which is one download. A 403 there, a 5xx, a
+# stall and a resumed zip that fails the digest are retried.
 #
 # Each step's `timeout-minutes` holds the ladders of both reads, and the step's own comment
 # derives it. DISPATCH_BROWSER_FETCH_SPEED_LIMIT (1048576) and DISPATCH_BROWSER_FETCH_SPEED_TIME
@@ -119,7 +127,8 @@ retransmitted='$1 == "Tcp:" { if (!seen) { for (i = 2; i <= NF; i++) if ($i == "
 # digest all come from that one selection. One read of the run's artifact list, at 30 s an
 # attempt: .github/ci-budgets.md's Retries note gives that bound to a `gh api` read, and this is
 # the same read of the same REST API.
-retry_fetch "run $run's list of artifacts named $name" 30 -- \
+CI_RETRY_PERMANENT_ERROR='^curl: \(22\) The requested URL returned error: (401|404|410)([^0-9]|$)' \
+  retry_fetch "run $run's list of artifacts named $name" 30 -- \
   curl -sS --fail --connect-timeout 10 -H @"$work/auth" -H 'Accept: application/vnd.github+json' \
   -o "$work/artifacts.json" \
   "$api/repos/$repository/actions/runs/$run/artifacts?name=$name&per_page=100"
@@ -170,11 +179,13 @@ echo "artifact $name, id $id, the highest of the $held the run holds under that 
 # dashboard's zip is read with the same bound, which holds any zip up to the binaries' size.
 printf '0' > "$work/attempts"
 zip="$work/$name.zip"
+zip_permanent='^attempt [0-9]+: curl exit 22, HTTP (401|404|410), |^attempt [0-9]+ read all [0-9]+ bytes from byte 0, and their sha256 is not the one the artifact names'
 # shellcheck disable=SC2016 # the shell retry_fetch runs expands $1 to $8 and its own variables
-if ! retry_fetch "the $name artifact" 150 -- bash -c '
+if ! CI_RETRY_PERMANENT_ERROR=$zip_permanent retry_fetch "the $name artifact" 150 -- bash -c '
   attempt=$(( $(cat "$1/attempts") + 1 ))
   printf "%s" "$attempt" > "$1/attempts"
   before=$(awk "$8" /proc/net/snmp 2> /dev/null) || before=unknown
+  from=$(stat -c %s "$2" 2> /dev/null || echo 0)
   status=0
   curl -sS --fail --location --connect-timeout 10 --max-time 140 \
     --speed-limit "$6" --speed-time "$7" --continue-at - -H @"$1/auth" \
@@ -198,9 +209,14 @@ if ! retry_fetch "the $name artifact" 150 -- bash -c '
   fi
   [ "$have" -eq "$4" ] || exit "$failed"
   if [ "sha256:$(sha256sum "$2" | cut -d " " -f 1)" != "$5" ]; then
-    echo "attempt $attempt read all $4 bytes, and their sha256 is not the one the artifact" \
-      "names, $5; the next attempt starts again from byte 0" >&2
     rm -f "$2"
+    if [ "$from" -eq 0 ]; then
+      echo "attempt $attempt read all $4 bytes from byte 0, and their sha256 is not the one the" \
+        "artifact names, $5: the artifact serves other bytes, so no attempt follows" >&2
+    else
+      echo "attempt $attempt read all $4 bytes, and their sha256 is not the one the artifact" \
+        "names, $5; the next attempt starts again from byte 0" >&2
+    fi
     exit 1
   fi
 ' fetch-attempt "$work" "$zip" "$url" "$size" "$digest" "$speed_limit" "$speed_time" \

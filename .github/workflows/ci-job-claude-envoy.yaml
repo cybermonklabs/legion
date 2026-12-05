@@ -47,8 +47,9 @@ jobs:
         # Cut to fit: other work 378 s (run 47321750565) leaves 5 min (floor 3 min (max 1 s + 150
         # s)).
         timeout-minutes: 5
-      # Five attempts of 90 s through retry_fetch, each with a 5 s kill grace, and none after a
-      # frozen lockfile that is out of date (.github/scripts/install-frozen-bun.sh).
+      # Five attempts of 90 s through retry_fetch, each with a 5 s kill grace, and none after an
+      # answer no retry changes: a frozen lockfile that is out of date, a 404 or an integrity
+      # failure (.github/scripts/install-frozen-bun.sh).
       - name: Run bun install --frozen-lockfile
         # Its own retry arithmetic: 5 x (90 + 5) + 150 = 625 s -> 11 min.
         # Cut to fit: other work 373 s (run 47321750565) leaves 5 min (floor 3 min (max 6 s + 150

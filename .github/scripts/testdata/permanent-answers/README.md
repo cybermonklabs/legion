@@ -1,0 +1,46 @@
+# What each tool prints for an answer no retry changes, and for one a retry can
+
+Each file is the verbatim standard error of one failed run of the tool its name begins with, so the retry paths of dispatch://INFRA-1545 (R1) are driven with what the tools print rather than with a guess at it.
+A `.permanent.stderr` file is an answer no retry changes: retry_fetch's default pattern (`.github/scripts/ci-retry.sh`) and the `permanent` pattern of each inline `retry()` of the Dockerfiles that runs the tool must end the ladder at it.
+A `.transient.stderr` file is a fault a retry can outlast: neither may end the ladder at it.
+`.github/scripts/ci-retry.test.sh` drives every file through both.
+
+## Captured on this issue's pod on 2026-12-05
+
+Each run below was against a local Python stand-in on `127.0.0.1` that answered every request of the path with the status the file's name gives, or as its row says.
+
+| File | Tool | Command |
+| --- | --- | --- |
+| `curl-401.permanent.stderr` | curl 8.14.1 | `curl -fsS -o /dev/null <url>` |
+| `curl-403.permanent.stderr` | curl 8.14.1 | the same |
+| `curl-404.permanent.stderr` | curl 8.14.1 | the same |
+| `curl-410.permanent.stderr` | curl 8.14.1 | the same |
+| `curl-503.transient.stderr` | curl 8.14.1 | the same |
+| `curl-7.transient.stderr` | curl 8.14.1 | one line of `curl -sS --retry 2 --retry-all-errors -o … http://127.0.0.1:1/x`, the port refusing |
+| `go-404.permanent.stderr` | go 1.27.3 | `GOPROXY=http://127.0.0.1:<port> GOSUMDB=off go mod download example.com/x` in a module requiring `example.com/x v1.0.0` |
+| `go-410.permanent.stderr` | go 1.27.3 | the same |
+| `go-504.transient.stderr` | go 1.27.3 | the same |
+| `go-504-body.transient.stderr` | go 1.27.3 | the same, the 504 carrying a `text/plain` body of three lines that copy go's 404 line and its `SECURITY ERROR`: go indents each line of a server's body with a tab |
+| `go-checksum-mismatch.permanent.stderr` | go 1.27.3 | the same against a stand-in proxy that serves the module, its `go.sum` holding another `h1:` hash |
+| `bun-401.permanent.stderr` | Bun 1.4.4 | `NPM_CONFIG_REGISTRY=http://127.0.0.1:<port>/ bun install --frozen-lockfile` in a project depending on `is-number` 7.0.0, its tarball answered that status: one request |
+| `bun-403.permanent.stderr` | Bun 1.4.4 | the same, one request |
+| `bun-404.permanent.stderr` | Bun 1.4.4 | the same, one request |
+| `bun-503.transient.stderr` | Bun 1.4.4 | the same; Bun itself made six requests |
+| `bun-integrity.permanent.stderr` | Bun 1.4.4 | the same, the stand-in serving a tarball of other bytes than the lockfile's integrity |
+| `npm-e404.permanent.stderr` | npm 11.19.1 | `npm ci --registry http://127.0.0.1:<port>/` in the same project, the tarball answered 404, `npm error A complete log…` left out |
+| `npm-e504.transient.stderr` | npm 11.19.1 | the same, the tarball answered 504 |
+| `npm-eintegrity.permanent.stderr` | npm 11.19.1 | the same, the stand-in serving a tarball of other bytes than the lockfile's integrity |
+| `apt-404.permanent.stderr` | apt 3.0.3 | `apt-get update -o APT::Update::Error-Mode=any` with private `Dir::` options and one `deb [trusted=yes] http://127.0.0.1:<port>/debian bookworm main` source, its `E:` lines |
+| `apt-503.transient.stderr` | apt 3.0.3 | the same |
+| `apt-hash-sum-mismatch.transient.stderr` | apt 3.0.3 | the same, the stand-in's `Release` naming another SHA-256 for the `Packages` it serves: a mirror caught mid-sync looks so, and a later attempt reads it whole |
+| `git-401.permanent.stderr` | git 2.47.3 | `GIT_TERMINAL_PROMPT=0 git -c credential.helper= ls-remote http://127.0.0.1:<port>/o/r.git` |
+| `git-403.permanent.stderr` | git 2.47.3 | the same |
+| `git-404.permanent.stderr` | git 2.47.3 | the same |
+| `git-410.permanent.stderr` | git 2.47.3 | the same |
+| `git-503.transient.stderr` | git 2.47.3 | the same |
+| `sha256sum-gnu.permanent.stderr` | GNU coreutils | `sha256sum --check` of a file against another digest |
+| `sha256sum-busybox.permanent.stderr` | BusyBox | `busybox sha256sum -c` of a file against another digest |
+
+## Copied from cybermonklabs/legion#7157
+
+Every `crane-*`, `docker-pull-*`, `skopeo-*` and `buildx-*` file, and `bun-frozen.permanent.stderr`, is the file of that name less `.permanent` or `.transient` under `.github/scripts/testdata/setup-fetch/` of cybermonklabs/legion#7157 (dispatch://INFRA-7846), whose README there gives each command: captured on a GitHub `ubuntu-24.04` runner on 2026-12-04 (Docker 28.0.4, skopeo 1.13.3, crane 0.22.1, buildx v0.39.1), the `docker-pull-job-*` ones read from CI job logs, and the frozen lockfile from Bun 1.4.4 in a Legion pod.

@@ -73,10 +73,16 @@ COPY docs/site/package.json docs/site/package.json
 # copies out of this stage.
 # The one fetch of this layer, and the largest in the file: Bun reads from the npm registry every
 # dependency the root lockfile pins for the four workspaces the filters below name, tens of
-# megabytes of tarballs, so an attempt gets 600 s.
-RUN retry() { b=$1; what=$2; shift 2; i=1; while :; do timeout "$b" "$@" && return 0; s=$?; \
+# megabytes of tarballs, so an attempt gets 600 s. Each network RUN of this file opens with the
+# inline retry() packages/daemon/docker/worker.Dockerfile describes above its first copy (THE
+# INLINE retry()), with its own `permanent` pattern for the tools it runs: Bun's here, none for
+# apk, go's for the module downloads, apt-get's for the runtime's packages.
+RUN permanent='^error: GET [^ ]+ - (401|403|404|410)$|^error: Integrity check failed for tarball: |^error: lockfile had changes, but lockfile is frozen$'; \
+  retry() { b=$1; what=$2; shift 2; i=1; e=$(mktemp); while :; do timeout "$b" "$@" 2> "$e" && { cat "$e" >&2; rm -f "$e"; return 0; }; s=$?; \
+  cat "$e" >&2; if [ -n "$permanent" ] && grep -Eiq -e "$permanent" "$e"; then rm -f "$e"; \
+  echo "retry: $what: attempt $i of 5 failed with an answer no retry changes (exit $s)" >&2; return "$s"; fi; \
   echo "retry: $what: attempt $i of 5 failed" >&2; \
-  [ "$i" -ge 5 ] && { echo "$what failed after $i attempts (last exit $s)" >&2; return "$s"; }; \
+  [ "$i" -ge 5 ] && { echo "$what failed after $i attempts (last exit $s)" >&2; rm -f "$e"; return "$s"; }; \
   sleep "$(( 10 << (i - 1) ))"; i=$((i + 1)); done; } \
     && retry 600 "bun install" bun install --frozen-lockfile --ignore-scripts \
     --filter './' \
@@ -119,9 +125,12 @@ ENV GOPROXY=https://proxy.golang.org|direct
 # `apk add`: under `--no-cache` each attempt reads Alpine's index from its CDN again and then
 # fetches git's packages, so a retry also retries the index read.
 # hadolint ignore=DL3018
-RUN retry() { b=$1; what=$2; shift 2; i=1; while :; do timeout "$b" "$@" && return 0; s=$?; \
+RUN permanent=''; \
+  retry() { b=$1; what=$2; shift 2; i=1; e=$(mktemp); while :; do timeout "$b" "$@" 2> "$e" && { cat "$e" >&2; rm -f "$e"; return 0; }; s=$?; \
+  cat "$e" >&2; if [ -n "$permanent" ] && grep -Eiq -e "$permanent" "$e"; then rm -f "$e"; \
+  echo "retry: $what: attempt $i of 5 failed with an answer no retry changes (exit $s)" >&2; return "$s"; fi; \
   echo "retry: $what: attempt $i of 5 failed" >&2; \
-  [ "$i" -ge 5 ] && { echo "$what failed after $i attempts (last exit $s)" >&2; return "$s"; }; \
+  [ "$i" -ge 5 ] && { echo "$what failed after $i attempts (last exit $s)" >&2; rm -f "$e"; return "$s"; }; \
   sleep "$(( 10 << (i - 1) ))"; i=$((i + 1)); done; } \
     && retry 420 "apk add" apk add --no-cache git
 
@@ -132,18 +141,24 @@ COPY scripts/go-third-party-notices.sh scripts/assemble-third-party-notices.sh /
 # go-licenses comes down and is built in one act (`go install …@v2.0.1`, inside the script), with no
 # download to separate out, so the retry wraps the script: 600 s an attempt, one module tree
 # fetched from the proxy and compiled.
-RUN retry() { b=$1; what=$2; shift 2; i=1; while :; do timeout "$b" "$@" && return 0; s=$?; \
+RUN permanent='^go: .*: (404 Not Found|410 Gone)$|^(go: )?([^ ]+: )?verifying [^ ]+: checksum mismatch$|^SECURITY ERROR$'; \
+  retry() { b=$1; what=$2; shift 2; i=1; e=$(mktemp); while :; do timeout "$b" "$@" 2> "$e" && { cat "$e" >&2; rm -f "$e"; return 0; }; s=$?; \
+  cat "$e" >&2; if [ -n "$permanent" ] && grep -Eiq -e "$permanent" "$e"; then rm -f "$e"; \
+  echo "retry: $what: attempt $i of 5 failed with an answer no retry changes (exit $s)" >&2; return "$s"; fi; \
   echo "retry: $what: attempt $i of 5 failed" >&2; \
-  [ "$i" -ge 5 ] && { echo "$what failed after $i attempts (last exit $s)" >&2; return "$s"; }; \
+  [ "$i" -ge 5 ] && { echo "$what failed after $i attempts (last exit $s)" >&2; rm -f "$e"; return "$s"; }; \
   sleep "$(( 10 << (i - 1) ))"; i=$((i + 1)); done; } \
     && retry 600 "go-licenses install" go-third-party-notices.sh --install
 COPY packages/envoy/go.mod packages/envoy/go.sum ./
 # The module cache of the four binaries below, this layer's only fetch and a few hundred megabytes
 # of module zips from the proxy: 600 s an attempt. The builds that follow read this cache and
 # download nothing, so they stay bare.
-RUN retry() { b=$1; what=$2; shift 2; i=1; while :; do timeout "$b" "$@" && return 0; s=$?; \
+RUN permanent='^go: .*: (404 Not Found|410 Gone)$|^(go: )?([^ ]+: )?verifying [^ ]+: checksum mismatch$|^SECURITY ERROR$'; \
+  retry() { b=$1; what=$2; shift 2; i=1; e=$(mktemp); while :; do timeout "$b" "$@" 2> "$e" && { cat "$e" >&2; rm -f "$e"; return 0; }; s=$?; \
+  cat "$e" >&2; if [ -n "$permanent" ] && grep -Eiq -e "$permanent" "$e"; then rm -f "$e"; \
+  echo "retry: $what: attempt $i of 5 failed with an answer no retry changes (exit $s)" >&2; return "$s"; fi; \
   echo "retry: $what: attempt $i of 5 failed" >&2; \
-  [ "$i" -ge 5 ] && { echo "$what failed after $i attempts (last exit $s)" >&2; return "$s"; }; \
+  [ "$i" -ge 5 ] && { echo "$what failed after $i attempts (last exit $s)" >&2; rm -f "$e"; return "$s"; }; \
   sleep "$(( 10 << (i - 1) ))"; i=$((i + 1)); done; } \
     && retry 600 "go mod download" go mod download
 
@@ -208,9 +223,12 @@ LABEL org.opencontainers.image.source=https://github.com/cybermonklabs/legion
 # warning and exiting 0: without it the retry has nothing to retry
 # (.github/scripts/check-download-retry.sh's rule 5). groupadd, useradd, mkdir and chown fetch
 # nothing and stay bare.
-RUN retry() { b=$1; what=$2; shift 2; i=1; while :; do timeout "$b" "$@" && return 0; s=$?; \
+RUN permanent='^E: Failed to fetch [^ ]+ +(401|403|404|410) '; \
+  retry() { b=$1; what=$2; shift 2; i=1; e=$(mktemp); while :; do timeout "$b" "$@" 2> "$e" && { cat "$e" >&2; rm -f "$e"; return 0; }; s=$?; \
+  cat "$e" >&2; if [ -n "$permanent" ] && grep -Eiq -e "$permanent" "$e"; then rm -f "$e"; \
+  echo "retry: $what: attempt $i of 5 failed with an answer no retry changes (exit $s)" >&2; return "$s"; fi; \
   echo "retry: $what: attempt $i of 5 failed" >&2; \
-  [ "$i" -ge 5 ] && { echo "$what failed after $i attempts (last exit $s)" >&2; return "$s"; }; \
+  [ "$i" -ge 5 ] && { echo "$what failed after $i attempts (last exit $s)" >&2; rm -f "$e"; return "$s"; }; \
   sleep "$(( 10 << (i - 1) ))"; i=$((i + 1)); done; } \
     && retry 120 "apt-get update" apt-get update -o APT::Update::Error-Mode=any \
     && retry 300 "apt-get install" apt-get install -y --no-install-recommends ca-certificates curl \

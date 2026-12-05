@@ -66,12 +66,15 @@ fi
 # Runs <command...> under `timeout <bound>` until it succeeds, at most five times, sleeping 10,
 # 20, 40 and 80 seconds between the attempts. The fifth attempt therefore starts 150 seconds after
 # the first on the sleeps alone, which meets R1's floor — at least five attempts, the last starting
-# at least 120 seconds after the first — whatever each attempt itself costs. A successful attempt
-# returns at once and sleeps nothing, so the cost of this wrapper on a healthy download is one
-# `timeout` process, one `mktemp`, one read of 16 bytes of /dev/urandom for the attempt's block,
-# the attempt's output written to that file and copied out of it with `cat`, and one `rm` — a
-# buffering round trip rather than the process alone, which is the price of a caller being able
-# to capture the value safely (the paragraph on the buffer below).
+# at least 120 seconds after the first — whatever each attempt itself costs. A transient fault is
+# retried at that floor and a persistent one fails the call after the fifth attempt; an answer no
+# retry changes, a 404 say, ends the call at the attempt that got it (the paragraph on it below).
+# A successful attempt returns at once and sleeps nothing, so the cost of this wrapper on a
+# healthy download is one `timeout` process, two `mktemp`s, one read of 16 bytes of /dev/urandom
+# for the attempt's block, the attempt's output and standard error written to those files and
+# copied out of them with `cat`, and one `rm` — a buffering round trip rather than the process
+# alone, which is the price of a caller being able to capture the value safely (the paragraph on
+# the buffer below) and of reading the answer an attempt got.
 #
 # Each attempt is bounded because the fault this answers is not only a refusal: a host that accepts
 # the connection and then sends nothing would hold one attempt for as long as the job's own budget,
@@ -108,9 +111,11 @@ fi
 # A caller that redirects the call into a file needs none either: the redirection is the caller's
 # own, it is applied once, and nothing of a failed attempt reaches it.
 #
-# The command's own standard error is not buffered (unless CI_RETRY_PERMANENT_ERROR is set, the
-# paragraph on it below). It goes straight to the caller's, failed
-# attempt or not, because that is where a reader finds out what the host said. It is the host's
+# The command's own standard error is read for an answer no retry changes (the paragraph on that
+# below), so each attempt's goes into a file of its own and is copied to the caller's standard
+# error as soon as the command ends, failed attempt or not, because that is where a reader finds
+# out what the host said; where CI_RETRY_PERMANENT_ERROR is set and empty it goes straight there,
+# unbuffered. It is the host's
 # text all the same, and the runner acts on a workflow command in it as in standard output: it
 # ends a line at a lone carriage return as at a newline, reads as a command a line that starts
 # with `::` once its leading spaces and tabs are gone, and reads `##[<command>]` anywhere in a line
@@ -151,18 +156,64 @@ fi
 # leaves bash's own refusal on standard error and changes nothing else, so the call still
 # returns the command's status.
 #
-# AN ANSWER NO RETRY CHANGES. Where CI_RETRY_PERMANENT_ERROR holds an extended regular expression,
-# a failed attempt whose standard error has a line it matches, case aside (`grep -Ei`), ends the
-# ladder at once: no attempt follows, the attempt's standard output is printed as a last
-# attempt's is, one `::error::` names the pattern, and the call returns that attempt's status. A
-# frozen lockfile that is out of date (.github/scripts/install-frozen-bun.sh) and a registry's
-# manifest unknown or denied (.github/actions/pull-test-images) are such answers: the same
-# request gets the same refusal on each of five attempts, 150 s apart from the first to the last.
-# To read it, each attempt's standard error goes into a file of its own rather than straight to
-# the caller's, and is copied to standard error inside the attempt's block as soon as the command
-# ends, so the log shows it after the attempt rather than while the attempt runs. A successful
-# attempt is never read against it. Unset or empty, nothing changes: standard error is not
-# buffered and every failure is retried.
+# AN ANSWER NO RETRY CHANGES (dispatch://INFRA-1545, R1). A transient fault — a dropped
+# connection, a timeout, a 5xx, a 408 or a 429 — is retried as above; a persistent one still fails
+# the call after its fifth attempt. An answer no retry can change — a 404, a 401, a 403 that is no
+# rate limit, a file of another sha256, a registry's manifest unknown — ends the ladder at the
+# attempt that got it: no attempt follows, the attempt's standard output is printed as a last
+# attempt's is, one `::error::` names the answer, and the call returns that attempt's status. A
+# successful attempt is never read for one. Two things say an attempt got such an answer:
+#
+#   * A line of the attempt's standard error that CI_RETRY_PERMANENT_ERROR, an extended regular
+#     expression, matches, case aside (`grep -Ei`). Unset, it is the default below; a caller may
+#     set its own, and set it empty where it says why, which reads nothing and buffers nothing.
+#     The `::error::` quotes the first such line, each control character a space.
+#   * A file CI_RETRY_PERMANENT_ANSWER names that holds a line once the attempt has ended: the
+#     command's own word, for an answer whose status no tool's standard error carries in a form
+#     a server's body cannot write too. .github/scripts/gh-read.sh's gh writes it from the status
+#     line of gh's request trace. This function empties the file before each attempt, and the
+#     `::error::` quotes its first line.
+#
+# THE DEFAULT PATTERN matches only a tool's own line for such an answer, anchored on that tool's
+# own prefix, so that no text a 5xx's body or a gateway's page carries by accident ends a ladder.
+# Each alternative, and the stderr it rests on (captured on this issue's pod on 2026-12-05 unless
+# it names another source; .github/scripts/ci-retry.test.sh drives every one):
+#   curl -f        `curl: (22) The requested URL returned error: 404`, and 401, 403, 410 (curl
+#                  8.14.1). curl writes no body under -f. 403 is in it: no caller here curls a
+#                  GitHub API that answers a rate limit with a 403 but
+#                  .github/scripts/dispatch-browser-fetch-artifact.sh, which sets its own.
+#   go             `go: <module>@<version>: reading <url>: 404 Not Found` and `410 Gone`;
+#                  `verifying <module>@<version>/go.mod: checksum mismatch` and the `SECURITY
+#                  ERROR` line after it (go 1.27.3; go indents a server's body with a tab).
+#   Bun            `error: GET <url> - 404`, and 401, 403, 410 (Bun 1.4.4, one request each;
+#                  .github/scripts/testdata/setup-fetch/README.md of cybermonklabs/legion#7157 for
+#                  the 404); `error: Integrity check failed for tarball: <name>`; and `error:
+#                  lockfile had changes, but lockfile is frozen`.
+#   npm            `npm error code E404` and `npm error code EINTEGRITY` (npm 11.19.1), with npm
+#                  10's `npm ERR!` and E401, E403, E410.
+#   apt            `E: Failed to fetch <url>  404  Not Found [IP: …]`, and 401, 403, 410 (apt
+#                  3.0.3). `Hash Sum mismatch` is not in it: that is a mirror caught mid-sync,
+#                  which a later attempt reads whole.
+#   git            `fatal: repository '<url>' not found` (a 404), `fatal: unable to access
+#                  '<url>': The requested URL returned error: 403` (and 401, 404, 410), and the
+#                  two lines of a 401 git can offer no credential for or a refused one.
+#   sha256sum      `sha256sum: WARNING: 1 computed checksum(s) did NOT match` (GNU) and `… 1 of 1
+#                  computed checksums did NOT match` (BusyBox).
+#   registries     crane's `Error: … MANIFEST_UNKNOWN: manifest unknown`, `DENIED: …`,
+#                  `UNAUTHORIZED: …`, NAME_UNKNOWN and BLOB_UNKNOWN, and `… does not match
+#                  requested digest`; docker's `Error response from daemon: manifest unknown`,
+#                  `…: denied`, `…: unauthorized`, `pull access denied`, and `manifest
+#                  verification failed for digest` and `filesystem layer verification failed for
+#                  digest`; skopeo's `…: manifest unknown"` and `invalid status code from registry
+#                  403 (Forbidden)`; buildx's `ERROR: <reference>: not found` and `ERROR: …
+#                  unexpected status from GET request to <url>: 403 Forbidden` (#7157's
+#                  .github/scripts/testdata/setup-fetch/, captured on a GitHub runner).
+# gh is not in it: gh writes a server's message in front of its own `(HTTP 404)`, and a message
+# holding a newline puts a whole `gh: Not Found (HTTP 404)` line in a 504's error, which
+# .github/scripts/check-private-names-keys.test.sh drives and requires five reads of. gh's answer
+# is read through CI_RETRY_PERMANENT_ANSWER instead, off the status line of its request trace.
+# A STATED LIMIT: a step cut at its limit while an attempt runs shows none of that attempt's
+# standard error, which is still in its file.
 #
 # THREE STATED LIMITS. First, a successful attempt's standard output that the caller neither
 # captures nor sends to standard error reaches the log outside any block, as the command printed
@@ -214,12 +265,35 @@ fi
 #
 retry_fetch() {
   local what bound attempts attempt status left noun refusal buffer withheld unit token errors permanent
+  local pattern answer
   # How much of the last attempt's output is printed. A failed download writes a body of any size
   # — a proxy's HTML page, a registry's JSON, apt's whole progress stream — and this goes into a
   # log a person reads, so the report is cut and says that it cut it. The command's own standard
-  # error is not cut, because this function never buffers it. A local, so that sourcing this file
-  # still leaves no variable behind; the harness writes the same 4096 as a literal.
+  # error is not cut: it is copied whole. A local, so that sourcing this file still leaves no
+  # variable behind; the harness writes the same 4096 as a literal.
   local final_output_bytes=4096
+  # The default pattern of answers no retry changes (the header's paragraph on it names each
+  # tool's line and where it was captured). One piece a tool, each the text the Dockerfiles'
+  # inline retry() writes for that tool in its RUN's `permanent=` (packages/daemon/docker/
+  # worker.Dockerfile, above its first retry()), so .github/scripts/ci-retry.test.sh drives both
+  # with the same lines.
+  local permanent_default
+  # curl -f
+  permanent_default='^curl: \(22\) The requested URL returned error: (401|403|404|410)([^0-9]|$)'
+  # go
+  permanent_default=$permanent_default'|^go: .*: (404 Not Found|410 Gone)$|^(go: )?([^ ]+: )?verifying [^ ]+: checksum mismatch$|^SECURITY ERROR$'
+  # Bun
+  permanent_default=$permanent_default'|^error: GET [^ ]+ - (401|403|404|410)$|^error: Integrity check failed for tarball: |^error: lockfile had changes, but lockfile is frozen$'
+  # npm
+  permanent_default=$permanent_default'|^npm (ERR!|error) code (E401|E403|E404|E410|EINTEGRITY)$'
+  # apt
+  permanent_default=$permanent_default'|^E: Failed to fetch [^ ]+ +(401|403|404|410) '
+  # git
+  permanent_default=$permanent_default'|^fatal: repository [^ ]+ not found$|^fatal: unable to access [^ ]+: The requested URL returned error: (401|403|404|410)$|^fatal: (Authentication failed for|could not read (Username|Password) for) '
+  # sha256sum
+  permanent_default=$permanent_default'|^sha256sum: WARNING: .*computed checksum.* did NOT match$'
+  # crane, docker, skopeo and buildx
+  permanent_default=$permanent_default'|^Error: .*: (MANIFEST_UNKNOWN|NAME_UNKNOWN|BLOB_UNKNOWN|DENIED|UNAUTHORIZED): |^Error: .* does not match requested digest|^Error response from daemon: (manifest unknown|pull access denied|manifest for [^ ]+ not found|.*: (denied|unauthorized)(:|$))|^(manifest|filesystem layer) verification failed for digest |level=fatal msg=".*(: manifest unknown|: name unknown|invalid status code from registry 40[134] )|^ERROR: [^ ]+: not found$|^ERROR: .*unexpected status from [A-Z]+ request to [^ ]+: 40[134] '
 
   if [ "$#" -lt 3 ]; then
     echo "::error::retry_fetch takes <what> <per-attempt bound in seconds> -- <command...>, and got $# argument(s)" >&2
@@ -249,6 +323,9 @@ retry_fetch() {
     return 2
   fi
 
+  # The caller's pattern where it set one, empty included, and the default where it set none.
+  pattern=${CI_RETRY_PERMANENT_ERROR-$permanent_default}
+
   attempts=5
   attempt=1
   while :; do
@@ -270,17 +347,23 @@ retry_fetch() {
       echo "::error::retry_fetch: no temporary file for $what's output could be made in ${TMPDIR:-/tmp}" >&2
       return 2
     fi
-    # The attempt's standard error, where CI_RETRY_PERMANENT_ERROR asks for it to be read (the
-    # header's paragraph on that variable), in a file of its own, made and removed as the buffer
-    # is.
+    # The attempt's standard error, read for an answer no retry changes (the header's paragraph
+    # on that), in a file of its own, made and removed as the buffer is; none where the caller
+    # set an empty pattern.
     errors=
-    if [ -n "${CI_RETRY_PERMANENT_ERROR:-}" ]; then
+    if [ -n "$pattern" ]; then
       errors=$(mktemp "${TMPDIR:-/tmp}/ci-retry.XXXXXX") || errors=
       if [ -z "$errors" ]; then
         rm -f "$buffer"
         echo "::error::retry_fetch: no temporary file for $what's standard error could be made in ${TMPDIR:-/tmp}" >&2
         return 2
       fi
+    fi
+    # The command's own word for an answer no retry changes, emptied so that an earlier
+    # attempt's word is never read as this one's. `|| true`: a file that cannot be emptied is
+    # read as it stands, and must not end a caller that has errexit on.
+    if [ -n "${CI_RETRY_PERMANENT_ANSWER:-}" ]; then
+      : > "$CI_RETRY_PERMANENT_ANSWER" 2> /dev/null || true
     fi
     # The attempt runs inside a stop-commands block of its own (the header's paragraph on the
     # command's standard error says why), with a token ci_log_token reads fresh for it. A token
@@ -311,10 +394,21 @@ retry_fetch() {
     if [ -n "${CI_RETRY_ATTEMPT_LOG:-}" ]; then
       printf 'attempt %s exit %s\n' "$attempt" "$status" >> "$CI_RETRY_ATTEMPT_LOG" || true
     fi
-    # A failed attempt whose standard error names an answer no retry changes is the last one.
+    # A failed attempt whose standard error, or the command's own word, names an answer no retry
+    # changes is the last one. The answer is quoted in the `::error::` below, outside every
+    # block, so each control character of it becomes a space: a lone carriage return there
+    # would start a line the runner reads as a command. `|| answer=` keeps a read that fails
+    # from ending a caller that has errexit and pipefail on.
     permanent=false
-    if [ "$status" -ne 0 ] && [ -n "$errors" ] && grep -Eiq -e "$CI_RETRY_PERMANENT_ERROR" "$errors"; then
-      permanent=true
+    answer=
+    if [ "$status" -ne 0 ]; then
+      if [ -n "$errors" ] && grep -Eiq -e "$pattern" "$errors"; then
+        permanent=true
+        answer=$(grep -Ei -m 1 -e "$pattern" "$errors" | tr -d '\n' | tr '[:cntrl:]' ' ' | cut -c 1-300) || answer=
+      elif [ -n "${CI_RETRY_PERMANENT_ANSWER:-}" ] && [ -s "$CI_RETRY_PERMANENT_ANSWER" ]; then
+        permanent=true
+        answer=$(head -n 1 "$CI_RETRY_PERMANENT_ANSWER" | tr -d '\n' | tr '[:cntrl:]' ' ' | cut -c 1-300) || answer=
+      fi
     fi
     if [ "$status" -eq 0 ]; then
       # The copy is the caller's answer, so its status is this call's: a full disk, an I/O error
@@ -386,7 +480,7 @@ retry_fetch() {
     fi
     rm -f "$buffer" ${errors:+"$errors"}
     if [ "$permanent" = true ]; then
-      echo "::error::$what failed on attempt $attempt of $attempts with an answer no retry changes: its standard error matches CI_RETRY_PERMANENT_ERROR '$CI_RETRY_PERMANENT_ERROR' (exit $status)" >&2
+      echo "::error::$what failed on attempt $attempt of $attempts with an answer no retry changes (exit $status): $answer" >&2
       return "$status"
     fi
     if [ "$attempt" -ge "$attempts" ]; then

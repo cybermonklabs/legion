@@ -3,11 +3,15 @@ description: >-
   Pulls pinned images before the tests or builds that use them. Testcontainers can fail a test
   if Docker loses its connection while pulling a missing image. The action reads the same
   Go image constants as the tests. It also pulls any extra images the job lists.
-  The action stops on manifest unknown, not found (including a missing repository), denied, or
-  unauthorized errors.
-  For other pull errors, it retries the same image through .github/scripts/ci-retry.sh: five
-  attempts, the last starting 150 s after the first.
+  The action stops on manifest unknown, not found (including a missing repository), denied,
+  unauthorized, or a manifest or layer whose digest does not match, each an answer no retry
+  changes: that image's pull makes one attempt.
+  For other pull errors (an EOF, a client timeout, a 5xx), it retries the same image through
+  .github/scripts/ci-retry.sh: five attempts, the last starting 150 s after the first, and an
+  error that lasts fails the image's last attempt.
   It logs each error and stops without pulling more images if the image's last attempt fails.
+  .github/scripts/ci-retry.test.sh drives this action's run text against a stand-in docker that
+  prints what Docker 28.0.4 printed (cybermonklabs/legion#7157's testdata/setup-fetch).
 inputs:
   consts:
     description: >-
@@ -42,12 +46,19 @@ runs:
         [ "${#images[@]}" -gt 0 ] || { echo "::error::no image to pull"; exit 1; }
         # shellcheck source=.github/scripts/ci-retry.sh
         . "$GITHUB_ACTION_PATH/../../scripts/ci-retry.sh"
-        # Match Docker's answer at the start of a line or after ": ".
+        # Match Docker's answer at the start of a line or after ": ". This is the action's own
+        # pattern in place of retry_fetch's default, because pull writes `docker pull: ` in front
+        # of each of docker's lines, which ends in ": " too, and the default anchors each line on
+        # docker's own `Error response from daemon: ` at its start.
         # HTTP statuses can follow other words. References and URLs do not contain spaces.
-        # pull writes `docker pull: ` in front of each line, which ends in ": " too.
+        # A manifest or a layer whose digest does not match is Docker's `manifest verification
+        # failed for digest <digest>` and `filesystem layer verification failed for digest
+        # <digest>` (#7157's docker-pull-manifest-mismatch.stderr and
+        # docker-pull-layer-mismatch.stderr): the registry serves those same bytes to each attempt.
         permanent_error='((^|:[[:blank:]]+)[[:blank:]]*'
         permanent_error+='(manifest unknown|not found|denied|unauthorized|pull access denied'
-        permanent_error+='|(manifest for|image|repository) [^[:space:]]+ not found)'
+        permanent_error+='|(manifest for|image|repository) [^[:space:]]+ not found'
+        permanent_error+='|(manifest|filesystem layer) verification failed for digest [^[:space:]]+)'
         permanent_error+='|(^|[[:blank:]])(401 unauthorized|404 not found))'
         permanent_error+='($|[[:space:]]|[.,:]([[:space:]]|$))'
         # One pull, run by retry_fetch through `bash -c`. pipefail keeps docker's status as the

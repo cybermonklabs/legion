@@ -162,22 +162,32 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if self.path == "/blob":
             self.note("blob")
             blob_reads += 1
+            # gone: the blob answers 404, an answer no retry changes; busy: 503 every time.
+            if mode == "gone":
+                return self.send_error(404)
+            if mode == "busy":
+                return self.send_error(503)
             start = 0
             ranged = self.headers.get("Range", "")
             # norange: a host that ignores a range and answers with the whole object.
             if ranged.startswith("bytes=") and mode != "norange":
                 start = int(ranged[len("bytes="):].split("-")[0])
-            body = served[start:]
+            data = served
+            # resumecorrupt: the read that resumes after the stall gets zeros past the stall's
+            # byte, so the zip it completes fails the digest; every read after it is whole.
+            if mode == "resumecorrupt" and blob_reads == 2:
+                data = blob[:STALL_AT] + bytes(len(blob) - STALL_AT)
+            body = data[start:]
             self.send_response(206 if start else 200)
             self.send_header("Content-Type", "application/zip")
             self.send_header("Content-Length", str(len(body)))
             if start:
                 self.send_header("Content-Range", f"bytes {start}-{len(served) - 1}/{len(served)}")
             self.end_headers()
-            if mode in ("stall", "short", "norange") and blob_reads == 1:
+            if mode in ("stall", "short", "norange", "resumecorrupt") and blob_reads == 1:
                 self.wfile.write(body[:STALL_AT])
                 self.wfile.flush()
-                if mode in ("stall", "norange"):
+                if mode in ("stall", "norange", "resumecorrupt"):
                     time.sleep(30)  # the stall: the connection stays open and sends nothing
                 # short: the answer ends here, below the Content-Length it gave, and the
                 # connection closes (an HTTP/1.0 server closes after each answer).
@@ -327,18 +337,54 @@ cases() {
     "$(is "$(sleeps)" '10 20')"
   stop
 
-  echo "The $kind: a blob whose bytes are not the artifact's digest: refused, and read again from byte 0"
+  echo "The $kind: a blob whose bytes, read whole from byte 0, are not the artifact's digest: refused after one download"
   start "$kind" corrupt
   fetch_as_step 30
   check "exits 1 ($status)" "$(is "$status" 1)"
-  check "says the sha256 is not the one the artifact names" \
-    "$(contains "$output" 'their sha256 is not the one the artifact names')"
-  check "says the artifact was not read whole in retry_fetch's five attempts, and that no row failed" \
+  check "says the sha256 is not the one the artifact names, read from byte 0, and that no attempt follows" \
+    "$(contains "$output" 'read all [0-9]* bytes from byte 0, and their sha256 is not the one the artifact names, .*: the artifact serves other bytes, so no attempt follows$')"
+  check "says retry_fetch's ladder ended at an answer no retry changes" \
+    "$(contains "$output" "^::error::the $artifact artifact failed on attempt 1 of 5 with an answer no retry changes (exit 1): attempt 1 read all ")"
+  check "and that the artifact was not read whole in one attempt, and that no row failed" \
+    "$(contains "$output" 'was not read whole in 1 attempts.*not a failed browser row')"
+  check "reads the blob once" "$(is "$(grep -c '^blob' "$log")" 1)"
+  check "waits for nothing" "$(is "$(sleeps)" '')"
+  check "unzips nothing" "$(is "$(find "$out" -type f | wc -l)" 0)"
+  stop
+
+  echo "The $kind: a resumed read whose zip is not the artifact's digest: read again from byte 0"
+  start "$kind" resumecorrupt
+  fetch_as_step 30
+  check "exits 0 ($status)" "$(is "$status" 0)"
+  check "unzips the artifact, byte for byte, and nothing beside it" "$(same_tree)"
+  check "reads in three attempts" "$(is "$(attempts)" 3)"
+  check "the second attempt says the next starts again from byte 0" \
+    "$(contains "$output" '^attempt 2 read all [0-9]* bytes, and their sha256 is not the one the artifact names, .*; the next attempt starts again from byte 0$')"
+  check "the third attempt asks for no range" "$(is "$(grep '^blob' "$log" | sed -n 3p)" 'blob auth=no range=none')"
+  check "retry_fetch waits 10 s before the second attempt and 20 s before the third" "$(is "$(sleeps)" '10 20')"
+  stop
+
+  echo "The $kind: a blob that answers 404: one request, refused naming the status"
+  start "$kind" gone
+  fetch_as_step 30
+  check "exits 1 ($status)" "$(is "$status" 1)"
+  check "reads the blob once" "$(is "$(grep -c '^blob' "$log")" 1)"
+  check "its attempt line names the 404" "$(contains "$output" '^attempt 1: curl exit 22, HTTP 404, ')"
+  check "says retry_fetch's ladder ended at an answer no retry changes" \
+    "$(contains "$output" "^::error::the $artifact artifact failed on attempt 1 of 5 with an answer no retry changes (exit 22): attempt 1: curl exit 22, HTTP 404, ")"
+  check "waits for nothing" "$(is "$(sleeps)" '')"
+  check "unzips nothing" "$(is "$(find "$out" -type f | wc -l)" 0)"
+  stop
+
+  echo "The $kind: a blob that answers 503 on every request: five attempts, then refused"
+  start "$kind" busy
+  fetch_as_step 30
+  check "exits 1 ($status)" "$(is "$status" 1)"
+  check "reads the blob five times" "$(is "$(grep -c '^blob' "$log")" 5)"
+  check "each attempt line names the 503" "$(is "$(grep -c '^attempt [1-5]: curl exit 22, HTTP 503, ' <<<"$output")" 5)"
+  check "retry_fetch waits 10, 20, 40 and 80 s between the five attempts" "$(is "$(sleeps)" '10 20 40 80')"
+  check "says the artifact was not read whole in retry_fetch's five attempts" \
     "$(contains "$output" 'was not read whole in 5 attempts.*not a failed browser row')"
-  check "starts every attempt from byte 0" \
-    "$(is "$(grep -c '^blob auth=no range=none$' "$log"):$(grep -c '^blob' "$log")" '5:5')"
-  check "retry_fetch waits 10, 20, 40 and 80 s between the five attempts" \
-    "$(is "$(sleeps)" '10 20 40 80')"
   check "unzips nothing" "$(is "$(find "$out" -type f | wc -l)" 0)"
   stop
 

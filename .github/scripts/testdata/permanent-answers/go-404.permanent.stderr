@@ -1,0 +1,1 @@
+go: example.com/x@v1.0.0: reading http://127.0.0.1:47077/example.com/x/@v/v1.0.0.info: 404 Not Found

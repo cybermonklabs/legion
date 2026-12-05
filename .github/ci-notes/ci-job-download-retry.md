@@ -223,7 +223,12 @@ the next outage. Each arm's G:
 THE COVERAGE CRITERION. Every RUN line of an arm's Dockerfile that reaches a listed host meets a
 faulted request in some run of that arm, but for the lines THE STATED LIMIT below names. It is
 read from each build log's attempt lines: `retry: <what>: attempt <k> of 5 failed` for an inline
-`retry()`, or a `curl: (N)` line for a curl that makes its own attempts. A bare tool prints no
+`retry()`, or a `curl: (N)` line for a curl that makes its own attempts. The inline `retry()`
+retries a transient fault at R1's floor and fails after its fifth attempt where one lasts; where
+an attempt meets an answer its RUN's `permanent` pattern names, an answer no retry changes, it
+prints `retry: <what>: attempt <k> of 5 failed with an answer no retry changes (exit <s>)` and
+its RUN fails there (packages/daemon/docker/worker.Dockerfile, THE INLINE retry()), which the
+report reads as a failure of this check, since an arm injects transient faults alone. A bare tool prints no
 such line, so its fault is read from the proxy: a faulted host of that tool's own, first requested
 inside its RUN's span in the job log, from the RUN's header line to its DONE line, since BuildKit
 runs stages side by side and a time alone names no RUN. Each report prints the outages its proxy

@@ -640,8 +640,12 @@ report() {
   fi
   # The build log's attempt lines (THE ATTEMPT CHECK of an image build, the header's `report`
   # checks). Each inline retry() of the Dockerfiles prints `retry: <what>: attempt <k> of <n>
-  # failed` on stderr when an attempt fails, and `<what> failed after <n> attempts (last exit
-  # <s>)` when its last one does (.github/scripts/check-download-retry.sh's CANONICAL). BuildKit's
+  # failed` on stderr when an attempt fails, `<what> failed after <n> attempts (last exit <s>)`
+  # when its last one does, and `retry: <what>: attempt <k> of <n> failed with an answer no retry
+  # changes (exit <s>)` when an attempt meets an answer its RUN's `permanent` pattern names and is
+  # the last (packages/daemon/docker/worker.Dockerfile, THE INLINE retry()). A fault lane injects
+  # transient faults alone, so that last line is a failure of the check, by the call's name: the
+  # call met an answer no retry changes and its RUN failed there. BuildKit's
   # plain progress writes each line a RUN prints as `#<step> <seconds> <text>`, and the RUN's own
   # header as `#<step> [<stage> k/m] RUN <command>`, whose command is the recipe's text, the
   # attempt line's echo among it. So an attempt line is read only where `retry: ` opens the text
@@ -656,7 +660,10 @@ report() {
   #
   # curl's own `--retry 7` ladders (the worker image's mise download and its notices stage's
   # reads) print no attempt line: under -sS curl prints one `curl: (N)` line for each attempt
-  # that fails and none for the one that passes. The log does not say which call printed a line,
+  # that fails short of an answer and none for the one that passes. Those reads carry no `-f`, so
+  # an HTTP status curl retries prints no line, but the lanes' fault is the proxy's refusal of
+  # the CONNECT, which curl prints as `curl: (56)` for each attempt it meets. The log does not say
+  # which call printed a line,
   # so they are counted by RUN, and 7 in one RUN fails. 7 is the limit because curl's own backoff
   # (1, 2, 4, 8, 16, 32 s) starts its 7th attempt about 63 s after its first, so one 60 s outage
   # costs a `curl --retry 7` call about 6 failed lines, under the limit; a 7th line means attempt
@@ -702,6 +709,13 @@ report() {
       rest !~ /^[0-9]+(\.[0-9]+)? / { next }
       { text = substr(rest, index(rest, " ") + 1) }
       text ~ /^\+ / { next }
+      substr(text, 1, 7) == "retry: " && match(text, /: attempt [0-9]+ of [0-9]+ failed with an answer no retry changes \(exit [0-9]+\)$/) {
+        split(substr(text, RSTART + 10), number, " ")
+        stopped[++stops] = step SUBSEP substr(text, 8, RSTART - 8) SUBSEP number[1] SUBSEP number[3]
+        if (pending[step]) wrapped[step]++
+        pending[step] = 0
+        next
+      }
       substr(text, 1, 7) == "retry: " && match(text, /: attempt [0-9]+ of [0-9]+ failed$/) {
         call = step SUBSEP substr(text, 8, RSTART - 8)
         split(substr(text, RSTART + 10), number, " ")
@@ -736,6 +750,11 @@ report() {
             printf "F the attempt check: %s in %s failed attempt %d of %d, so attempt %d of %d, its last, ran: it passed with no attempt to spare or ran out; its RUN: %s\n",
               plain(part[2]), where(part[1]), k, n, n, n, run_of(part[1])
         }
+        for (i = 1; i <= stops; i++) {
+          split(stopped[i], part, SUBSEP)
+          printf "F the attempt check: %s in %s failed attempt %d of %d with an answer no retry changes, so its RUN failed there; its RUN: %s\n",
+            plain(part[2]), where(part[1]), part[3], part[4], run_of(part[1])
+        }
         for (i = 1; i <= outs; i++) {
           split(ran_out[i], part, SUBSEP)
           printf "F the attempt check: %s in %s failed after %d attempts, its ladder run out; its RUN: %s\n",
@@ -748,7 +767,7 @@ report() {
             printf "F the attempt check: %s printed %d `curl: (N)` lines that no retry() attempt line accounts for, and curl --retry 7 prints one for each failed attempt of its 8, so a curl call of that RUN may have reached attempt 8 of 8, its last (read by RUN, which is exact where one curl call of the RUN meets the fault and fails closed where several do); its RUN: %s\n",
               where(step), bare[step], run_of(step)
         }
-        if (!calls && !curl_steps)
+        if (!calls && !curl_steps && !stops)
           print "F the attempt check: the build log holds no `retry: <what>: attempt <k> of <n> failed` line and no `curl: (N)` line at all, so the fault reached no retried call of this build"
       }' "$build_log")
     attempt_prints=$(sed -n 's/^P //p' <<<"$build_read")

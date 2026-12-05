@@ -6,4 +6,6 @@ GATE = harness("mirror_ci_images_test", "Test the CI image mirror", f"{SCRIPTS}/
     (".github/ci-images.yaml", "`.github/scripts/mirror-ci-images.test.sh#held_back`: the rule 9 case builds its ordering fixture from this repository's own rows"),
     (f"{SCRIPTS}/workflow_paths.py", "check-ci-images.sh, which the harness runs, imports it"),
     *ci_retry("mirror-ci-images.sh sources it for every registry read that has to succeed"),
+    (f"{SCRIPTS}/testdata/permanent-answers/**", "`.github/scripts/mirror-ci-images.test.sh#answers`: the cases of an answer no "
+                                                 "retry changes plan crane's captured answers from this directory"),
 ])

@@ -223,8 +223,15 @@ while IFS=$'\t' read -r registry tag digest source kind claimed_go; do
   # 300 s per attempt, twelve times the 25 s measured maximum of the ci-images job's image half
   # (.github/ci-budgets.md#the-ci-images-jobs-ceiling-and-the-tool-copy). Each image copy step is priced at a cold fill of
   # its part's rows (.github/ci-budgets.md, "The ci-images job's ceiling and the tool copy").
+  # The copy reads the upstream under retry_fetch's default pattern, so its manifest unknown,
+  # denied or unauthorized is one attempt (dispatch://INFRA-1545, R1).
   retry_fetch "the copy of $source" 300 -- crane copy "$source" "$registry:$tag"
-  have=$(retry_fetch "the digest of $registry:$tag" 60 -- crane digest "$registry:$tag")
+  # The read-back follows this step's own write, so its not found is tried again, as
+  # cybermonklabs/legion#7157's R1 lets such a read (dispatch://INFRA-7846); crane's denied and
+  # unauthorized are still one attempt (#7157's crane-manifest-badlogin.stderr and
+  # crane-config-no-package.stderr).
+  have=$(CI_RETRY_PERMANENT_ERROR='^Error: .*: (DENIED|UNAUTHORIZED): ' \
+    retry_fetch "the digest of $registry:$tag" 60 -- crane digest "$registry:$tag")
   if [ "$have" != "$digest" ]; then
     echo "::error file=.github/ci-images.yaml::$registry:$tag landed at $have, and the row says $digest. This copy read $source, so the bytes it copied are the row's: another writer moved this tag after the copy. Read the package for what else writes this tag, then re-run the ci-images job." >&2
     exit 1

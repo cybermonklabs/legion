@@ -44,6 +44,17 @@
 # run it ends on. So a step killed at its key in the middle of a ladder shows none of that
 # ladder's lines.
 #
+# AN ANSWER NO RETRY CHANGES (dispatch://INFRA-1545, R1): in the composed form, a 401, a 404, a
+# 410, or a 403 that is no rate limit, by its headers (the two limits below) and by its message,
+# which names no "secondary rate limit" and no "rate limit exceeded", ends the ladder at the
+# attempt that got it, so such a call makes one request and fails naming the status; a rate
+# limit keeps the wait below, and a 403 whose message names one, a 5xx, a 408, a 429 or a failed
+# connection keeps the ladder, whose last attempt still fails the call. The helper's gh reads the
+# status off its request trace, which no body can write, and leaves its word for retry_fetch in
+# the file CI_RETRY_PERMANENT_ANSWER names (_gh_read_permanent says which answers, and what it
+# reads of an unread command's stderr), since gh's own stderr can carry a server's message line
+# for line.
+#
 # Where the caller sent stdout to stderr (`gh_wait_reset ... >&2`, read as
 # `[ /dev/fd/1 -ef /dev/fd/2 ]`), a successful run's stdout is text for the log, and it is written
 # inside a stop-commands block of its own (ci-log-guard.sh), as retry_fetch writes such a copy
@@ -76,7 +87,8 @@
 #     retry-after header, whose seconds are waited. GitHub asks for at least a minute where a
 #     secondary limit's answer names no retry-after, but such an answer differs from any other 403
 #     by its message alone, so the helper does not wait for one: it is the command's own failure,
-#     which the composed form's ladder, or the caller, answers.
+#     which the composed form's ladder retries, since its message names a rate limit (the
+#     paragraph on an answer no retry changes above), and the caller answers.
 # Any other answer, a 504 whatever its message says, is the command's own failure.
 #
 # Where the answer comes from. While the command runs, the first gh on PATH is the helper's own, a
@@ -310,12 +322,17 @@ _gh_read_shim() {
   chmod +x "$1/bin/gh"
 }
 
+# _gh_read_run <dir> <command>...: the command once, its stdout and stderr in <dir>, with the
+# helper's gh first on PATH, and CI_RETRY_PERMANENT_ANSWER naming <dir>/permanent, where that gh
+# leaves its word on an answer no retry changes (_gh_read_permanent) for the ladder the command
+# runs.
 _gh_read_run() {
   local dir=$1 status=0
   shift
   : > "$dir/answer"
   if [ -x "$dir/bin/gh" ]; then
-    GH_READ_GH=$(<"$dir/gh") PATH="$dir/bin:$PATH" "$@" > "$dir/out" 2> "$dir/err" || status=$?
+    GH_READ_GH=$(<"$dir/gh") PATH="$dir/bin:$PATH" CI_RETRY_PERMANENT_ANSWER="$dir/permanent" \
+      "$@" > "$dir/out" 2> "$dir/err" || status=$?
   else
     "$@" > "$dir/out" 2> "$dir/err" || status=$?
   fi
@@ -327,7 +344,9 @@ _gh_read_run() {
 # answer file gets an answer (_gh_read_answer), or `unread <budget>...`, the budgets the command
 # can spend (_gh_read_budgets), where no answer can be read. `gh api` without --paginate, one
 # request, runs under GH_DEBUG=api; every other gh command, a paginated `gh api` among them
-# (several requests, each page's body inside the log), is unread and runs as it is, by exec.
+# (several requests, each page's body inside the log), is unread, and runs as it is, its stderr
+# copied out once it ends. Then it leaves its word for the ladder (_gh_read_permanent).
+# Where no file for gh's stderr can be made, gh runs by exec, unread, and leaves no word.
 #
 # gh runs as a child here, so a TERM, INT or HUP sent to this process alone (`timeout
 # --foreground`) is passed on to it, and the log, in the helper's work directory, is removed once
@@ -352,7 +371,7 @@ _gh_read_gh() {
       [ "$arg" != --paginate ] || traced=''
     done
   fi
-  if [ -z "$traced" ] || ! trace=$(mktemp "$answer.trace.XXXXXX"); then
+  if ! trace=$(mktemp "$answer.trace.XXXXXX"); then
     echo "unread $budgets" > "$answer"
     exec gh "$@"
   fi
@@ -361,7 +380,7 @@ _gh_read_gh() {
   trap 'if [ -n "$pid" ]; then kill -s INT "$pid" 2> /dev/null; else pending=INT; fi' INT
   trap 'if [ -n "$pid" ]; then kill -s HUP "$pid" 2> /dev/null; else pending=HUP; fi' HUP
   (
-    export GH_DEBUG=api
+    [ -z "$traced" ] || export GH_DEBUG=api
     if [ -n "$stdin" ]; then
       exec gh "$@" <&"$stdin" {stdin}<&- 2> "$trace"
     fi
@@ -379,9 +398,65 @@ _gh_read_gh() {
     fi
   done
   trap - TERM INT HUP
-  _gh_read_answer "$trace" "$answer" "$budgets" >&2
+  if [ -n "$traced" ]; then
+    _gh_read_answer "$trace" "$answer" "$budgets" >&2
+  else
+    cat "$trace" >&2
+    echo "unread $budgets" > "$answer"
+  fi
+  _gh_read_permanent "$answer" "$trace"
   rm -f "$trace"
   return "$status"
+}
+
+# _gh_read_permanent <answer file> <gh's stderr>: the word this gh leaves in the file
+# CI_RETRY_PERMANENT_ANSWER names (_gh_read_run names it), which retry_fetch
+# (.github/scripts/ci-retry.sh) reads after a failed attempt and empties before each: one line
+# where GitHub's answer is one no retry changes, and the file emptied otherwise, so the word is
+# the last gh's of the attempt, as the answer is. Such an answer is a 401, a 404 or a 410, or a
+# 403 that is no rate limit (cybermonklabs/legion#7157's rule, dispatch://INFRA-7846): its headers
+# carry no retry-after and no x-ratelimit-remaining: 0, so _gh_read_refusal would not read it as
+# one, and its answer does not name a rate limit in GitHub's words, "secondary rate limit" or
+# "rate limit exceeded", case aside. GitHub answers a secondary limit with such a 403 and no
+# header ("Rate limits for the REST API", "Exceeding the rate limit": wait at least a minute), so
+# that one keeps the ladder. Those words are the server's text, and reading them can only make a
+# call retry, never pass. The status of a traced answer is the status line of gh's request trace,
+# which no body can write.
+# An unread answer gives a 401, 404 or 410 where the first line gh wrote is its own `HTTP <code>:
+# <message> (<url>)`, as `gh run list` prints a workflow it does not find
+# (.github/scripts/testdata/gh-read/gh-run-list-404.stderr): the server's message can hold
+# newlines, but each of its lines comes after that first one. An unread 403 leaves no word, since
+# no header says whether it is a rate limit; a 408, a 429, a 5xx, any other 4xx (a 422 "No
+# commit found for SHA" that a read just after a push can get, among them) and a failed
+# connection leave none either, and the ladder retries them.
+_gh_read_permanent() {
+  local into=${CI_RETRY_PERMANENT_ANSWER:-} code url first
+  [ -n "$into" ] || return 0
+  code=$(sed -n 1p "$1")
+  url=$(sed -n 2p "$1")
+  case $code in
+    401 | 404 | 410)
+      printf 'GitHub answered HTTP %s to %s\n' "$code" "$url" > "$into"
+      ;;
+    403)
+      if [[ $(_gh_read_header retry-after "$1") =~ ^[0-9]+$ ]] ||
+        [ "$(_gh_read_header x-ratelimit-remaining "$1")" = 0 ] ||
+        grep -qiE 'secondary rate limit|rate limit exceeded' "$2" 2> /dev/null; then
+        : > "$into"
+      else
+        printf 'GitHub answered HTTP 403 to %s, and neither its headers nor its message name a rate limit\n' "$url" > "$into"
+      fi
+      ;;
+    unread\ *)
+      first=$(head -n 1 "$2" 2> /dev/null) || first=''
+      if [[ $first =~ ^HTTP\ (401|404|410):\  ]]; then
+        printf 'GitHub answered HTTP %s, as the first line gh wrote says\n' "${BASH_REMATCH[1]}" > "$into"
+      else
+        : > "$into"
+      fi
+      ;;
+    *) : > "$into" ;;
+  esac
 }
 
 # _gh_read_budgets <gh argument>...: the budgets a gh command can spend, as GET /rate_limit names

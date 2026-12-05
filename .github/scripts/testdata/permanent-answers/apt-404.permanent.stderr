@@ -1,0 +1,2 @@
+E: Failed to fetch http://127.0.0.1:26815/debian/dists/bookworm/main/binary-amd64/Packages  404  Not Found [IP: 127.0.0.1 26815]
+E: Some index files failed to download. They have been ignored, or old ones used instead.

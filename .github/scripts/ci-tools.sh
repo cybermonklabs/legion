@@ -142,7 +142,11 @@
 #                 <url> [argument…]       the one fetch this file makes of a request that carries
 #                                         no credential: <url> into <file>, under the retry
 #                                         ladder and the bounds every source is read with, and
-#                                         following redirects. .github/scripts/mirror-ci-tools.sh
+#                                         following redirects: a transient fault retried at
+#                                         R1's floor, an answer no retry changes (a 404, a 403)
+#                                         one request, and a persistent 5xx a failure, each
+#                                         failure exit 22 with <file> removed (the block above
+#                                         the function). .github/scripts/mirror-ci-tools.sh
 #                                         fetches the asset it pushes with it, so the copy is
 #                                         filled with the same ladder an install reads it under.
 #                                         A request that carries a credential follows no
@@ -151,9 +155,10 @@
 #   ci_tools_curl_status <max_time>
 #                 <url> [argument…]       that same ladder, less `-L`, for a request of the
 #                                         package whose answer is the HTTP status and not a
-#                                         file: it prints the status, writes no body anywhere,
-#                                         turns `--fail` off, so the caller reads the status
-#                                         itself, and follows no redirect, so a bearer the
+#                                         file: it writes no body anywhere, prints the status
+#                                         the request ends on, 404 included, so the caller
+#                                         reads the status itself, and follows no redirect, so
+#                                         a bearer the
 #                                         caller hands it on standard input (`-H @-`) reaches
 #                                         the package alone. .github/scripts/mirror-ci-tools.sh
 #                                         opens and closes every upload and puts every manifest
@@ -771,11 +776,30 @@ ci_tools__tempfile() {
 # the asset it copies, so the bytes a copy is filled with are fetched under the ladder an install
 # reads them under. A request that carries one goes through ci_tools__curl_held below, this same
 # ladder less `-L`.
-# `--fail` is what keeps a 504's body out of <file>, `--retry 7 --retry-all-errors` rides out a
-# flap of the service, and `--max-time` bounds one attempt, so a hung attempt becomes the exit
-# code that sends the caller to the second source. Exit 23 is the one exit that sends it
-# nowhere: ci_tools__curl_report below reads it as this run's own write error, and the caller
-# refuses where it stands.
+# THE RULE (dispatch://INFRA-1545, R1; cybermonklabs/legion#7157's shape, dispatch://INFRA-7846):
+# a transient fault is retried at R1's floor, an answer no retry changes is one request, and a
+# persistent 5xx still fails the fetch. No `--fail`: under `--fail --retry-all-errors` curl
+# repeats a 404 or a 403 as it repeats a drop, eight requests for an answer that cannot change.
+# Without it, `--retry 7 --retry-all-errors` makes curl try again after a drop, a timeout, a 408,
+# a 429 or a 500, 502, 503 or 504, and a 404 or a 403 is one request whose status `-w
+# '%{http_code}'` prints. After curl ends:
+#   * a 2xx is the fetch (and a 3xx in ci_tools__curl_held's form, which follows no redirect and
+#     prints `<status> <redirect address>`);
+#   * any other 5xx (501, 505, ...), which curl does not repeat once it holds the whole answer, is
+#     asked again here after 10, 20, 40 and 80 s, retry_fetch's waits, so its fifth request
+#     starts 150 s after its first, and no request starts after the 300 s below;
+#   * every other status — a 4xx but a 408 or a 429, or a 5xx, 408 or 429 still answered when
+#     curl's ladder or the waits above are spent — removes what curl wrote to <file>, says the
+#     status on standard error, and returns 22, curl's own status for an HTTP error, so each
+#     caller keeps the handling it has: a primary's 404 still sends ci_tools_fetch to the second
+#     source, which is another source and no retry;
+#   * a non-zero exit of curl itself is returned as it is, `--max-time` making a hung attempt the
+#     exit that sends the caller to the second source. Exit 23 is the one exit that sends it
+#     nowhere: ci_tools__curl_report below reads it as this run's own write error, and the caller
+#     refuses where it stands.
+# A caller that judges the status itself (ci_tools_curl_status and ci_tools_registry_head below)
+# sets `_ci_tools_judge`: curl's ladder still rides out the transient statuses, and whatever
+# status the request ends on is printed and returns 0.
 #
 # `--retry-max-time 300` bounds the ladder as a whole, and it is the bound on when a new attempt
 # may start: an attempt already running when the timer reset at the first attempt reaches five
@@ -866,29 +890,111 @@ ci_tools__tempfile() {
 # one line there as .github/scripts/ci-retry.sh's retry_fetch writes it, `attempt <n> exit
 # <status>`, 0 for the attempt that succeeded: the download-retry job's recover runs of
 # install-changie read from it which attempt passed (that file's header). curl makes the attempts
-# itself and says nothing of one that succeeds, but under `-sS` it prints one `curl: (<exit>) …`
-# line on standard error for each attempt that fails, that attempt's own exit status in the
-# parentheses, as the eight attempts of run 45383555145's recover-changie printed seven such
-# lines for the seven its proxy refused. So under that variable curl's standard error goes to a
-# file of its own for the call (`--stderr`), is copied to standard error once the call ends, and
-# each such line is one failed attempt, with one line more, exit 0, where the call succeeded.
-# Unset or empty, curl is handed the words above and nothing more.
+# itself and says nothing of one that succeeds. Under `-sS` it prints one `curl: (<exit>) …` line
+# on standard error for each attempt that fails short of an answer, a refused or dropped
+# connection or a CONNECT a proxy refused, that attempt's own exit status in the parentheses, as
+# the eight attempts of run 45383555145's recover-changie printed seven such lines for the seven
+# its proxy refused; an attempt answered with an HTTP status it prints nothing for, now that no
+# `--fail` is given, and its status line is in the answer's headers. So under that variable
+# curl's standard error goes to a file of its own for the call (`--stderr`), copied to standard
+# error once the call ends, and the headers of every answer to another (`-D`, with
+# `--suppress-connect-headers`, so a proxy's answer to a CONNECT is the `curl: (56)` line alone),
+# both given before the caller's words, so a caller's own `-D` wins. Each `curl: (N)` line is one
+# failed attempt, exit N, and each status line of 400 or above one more, exit 22, then one line
+# more, exit 0, where the call succeeded; the attempts are numbered across the requests the 5xx
+# waits above add. Unset or empty, curl is handed the words above and nothing more.
 ci_tools_curl() {
-  local file=$1 max_time=$2 url=$3 status=0 errors=""
+  local file=$1 max_time=$2 url=$3
   shift 3
+  local held=${_ci_tools_held:-} judge=${_ci_tools_judge:-} input='' errors='' heads=''
+  local window=300 left=300 elapsed=0 request=0 failed=0 before status answer code origin lines
+  local -a waits=(10 20 40 80) logging=()
+  # The request's standard input (a curl config or a header) is read once and handed to each
+  # request this function makes.
+  if [ -n "$held" ]; then
+    IFS= read -r -d '' input || true
+  fi
   if [ -n "${CI_RETRY_ATTEMPT_LOG:-}" ]; then
-    errors=$(ci_tools__tempfile attempts) || errors=""
-    [ -z "$errors" ] || set -- "$@" --stderr "$errors"
+    errors=$(ci_tools__tempfile attempts) || errors=''
+    heads=$(ci_tools__tempfile headers) || heads=''
+    if [ -n "$errors" ] && [ -n "$heads" ]; then
+      logging=(--stderr "$errors" -D "$heads" --suppress-connect-headers)
+    else
+      rm -f -- ${errors:+"$errors"} ${heads:+"$heads"}
+      errors='' heads=''
+    fi
   fi
-  curl -fsSL --retry 7 --retry-all-errors --retry-max-time 300 --max-time "$max_time" -o "$file" "$@" "$url" || status=$?
-  if [ -n "$errors" ]; then
-    cat -- "$errors" >&2 || true
-    awk -v status="$status" '
-      /^curl: \([0-9]+\)/ { failed++; code = $2; gsub(/[()]/, "", code); printf "attempt %d exit %s\n", failed, code }
-      END { if (status == 0) printf "attempt %d exit 0\n", failed + 1 }' "$errors" >> "$CI_RETRY_ATTEMPT_LOG" || true
-    rm -f -- "$errors"
-  fi
-  return "$status"
+  origin=${url#*://}
+  origin=${origin%%[/?#]*}
+  origin="${url%%://*}://${origin##*@}"
+  while :; do
+    before=$SECONDS
+    status=0
+    if [ -n "$held" ]; then
+      answer=$(curl -q -sS --retry 7 --retry-all-errors --retry-max-time "$left" --max-time "$max_time" \
+        -w '%{http_code} %{redirect_url}' -o "$file" ${logging[@]+"${logging[@]}"} "$@" "$url" <<<"$input") ||
+        status=$?
+    else
+      answer=$(curl -sSL --retry 7 --retry-all-errors --retry-max-time "$left" --max-time "$max_time" \
+        -w '%{http_code}' -o "$file" ${logging[@]+"${logging[@]}"} "$@" "$url") || status=$?
+    fi
+    elapsed=$((elapsed + SECONDS - before))
+    request=$((request + 1))
+    code=${answer%% *}
+    if [ -n "$errors" ]; then
+      cat -- "$errors" >&2 || true
+      lines=$(awk -v errors="$errors" -v status="$status" -v code="$code" -v held="$held" -v failed="$failed" '
+        FILENAME == errors && /^curl: \([0-9]+\)/ { n = $2; gsub(/[()]/, "", n); printf "attempt %d exit %s\n", ++failed, n; next }
+        FILENAME != errors && /^HTTP\/[0-9.]+ [0-9][0-9][0-9]/ && $2 + 0 >= 400 { printf "attempt %d exit 22\n", ++failed }
+        END { if (status == 0 && (code ~ /^2/ || (held != "" && code ~ /^3/))) printf "attempt %d exit 0\n", failed + 1 }
+      ' "$errors" "$heads") || lines=''
+      if [ -n "$lines" ]; then
+        printf '%s\n' "$lines" >> "$CI_RETRY_ATTEMPT_LOG" || true
+        failed=$((failed + $(awk '$4 != "0" { n++ } END { print n + 0 }' <<<"$lines")))
+      fi
+    fi
+    if [ -n "$judge" ] || [ "$status" -ne 0 ]; then
+      rm -f -- ${errors:+"$errors"} ${heads:+"$heads"}
+      [ -z "$judge" ] || printf '%s' "$answer"
+      return "$status"
+    fi
+    case $code in
+      2?? | 3??)
+        if [ -n "$held" ]; then
+          printf '%s' "$answer"
+        elif [ "${code#3}" != "$code" ]; then
+          # A redirect `-L` did not follow is no answer of the bytes.
+          break
+        fi
+        rm -f -- ${errors:+"$errors"} ${heads:+"$heads"}
+        return 0
+        ;;
+      408 | 429 | 500 | 502 | 503 | 504)
+        break
+        ;;
+      5??)
+        if [ "$request" -ge 5 ] || [ $((elapsed + waits[request - 1])) -ge "$window" ]; then
+          break
+        fi
+        sleep "${waits[request - 1]}"
+        elapsed=$((elapsed + waits[request - 1]))
+        left=$((window - elapsed))
+        ;;
+      *)
+        break
+        ;;
+    esac
+  done
+  rm -f -- ${errors:+"$errors"} ${heads:+"$heads"}
+  case $file in
+    /dev/*) ;;
+    *) rm -f -- "$file" ;;
+  esac
+  case $code in
+    408 | 429 | 5??) printf 'ci-tools: %s still answered HTTP %s when its retries ended (request %s)\n' "$origin" "$code" "$request" >&2 ;;
+    *) printf 'ci-tools: %s answered HTTP %s, an answer no retry changes\n' "$origin" "$code" >&2 ;;
+  esac
+  return 22
 }
 
 # ci_tools__curl_held <file> <max_time> <url> [curl argument…]: ci_tools_curl for a request that
@@ -901,11 +1007,12 @@ ci_tools_curl() {
 # carries a credential rides out the flap a request that carries none rides out, and the block
 # above that function is what one of these ladders costs too (dispatch://INFRA-1545, R1 and R2).
 # It writes `<status> <redirect address>` on standard output, the address empty where the answer
-# is no redirect. `--fail` makes a 4xx or 5xx curl exit 22 as before, so exit 0 is a 2xx or a 3xx,
-# and a 3xx is one answer, which no `--retry` repeats. The caller reads that line: the token
-# request refuses a redirect; the blob request and ci_tools_registry_head follow it in a request
-# handed no credential; and ci_tools_curl_status below, which turns `--fail` off, prints the
-# status alone.
+# is no redirect. Any other status than a 2xx or a 3xx removes <file> and returns 22, as
+# ci_tools_curl's rule says, so exit 0 is a 2xx or a 3xx, and a 3xx is one answer, which no
+# `--retry` repeats. The caller reads that line: the token request refuses a redirect; the blob
+# request and ci_tools_registry_head follow it in a request handed no credential; and
+# ci_tools_curl_status below, which judges the status itself, prints the status alone.
+# Its standard input (a curl config or a header) is read once and handed to each request.
 # For a `Location` that is a path, curl writes the address against the request's own, and with a
 # `-u` credential it writes that user and password into it (curl 8.5.0, measured 2026-11-17), so
 # the token request's line can hold the push credential. That is no leak: the token request
@@ -916,34 +1023,29 @@ ci_tools_curl() {
 # way to read none: a .curlrc that names `location` or `location-trusted` would make this call
 # follow the redirect, and location-trusted would send it the credential.
 ci_tools__curl_held() {
-  local file=$1 max_time=$2 url=$3
-  shift 3
-  curl -q -fsS --retry 7 --retry-all-errors --retry-max-time 300 --max-time "$max_time" -o "$file" \
-    -w '%{http_code} %{redirect_url}' "$@" "$url"
+  local _ci_tools_held=1
+  ci_tools_curl "$@"
 }
 
 # ci_tools_curl_status <max_time> <url> [curl argument…]: the HTTP status of one request of the
 # package whose answer the caller judges itself, printed, with no body written anywhere and no
 # redirect followed.
-# It is ci_tools__curl_held above with `/dev/null` for its file and `--no-fail` appended, so the
+# It is ci_tools__curl_held above with `/dev/null` for its file and `_ci_tools_judge` set, so the
 # attempts, the waits and the per-attempt bound are the one ladder ci_tools_curl writes and this
 # file holds no second copy of them (dispatch://INFRA-1545, R2). `/dev/null` is the file because
 # what a caller of this reads is the status and not the bytes; the status is the first word of
-# the line that function writes, and this prints it alone; and `--no-fail` is curl's own negation
-# of the `--fail` that function writes, which stands because curl reads the last of two
-# conflicting options.
+# the line that function writes, and this prints it alone.
 #
-# `--no-fail` is what makes the status the answer rather than an exit code, and the callers are
-# the ones asking a question whose answer is a status a fetch would call a failure: the 202 that
-# opens an upload, the 201 that closed one, and the 404 ci_tools_registry_head reads as a package
-# that holds no such blob. Under `--fail` curl exits 22 for that 404 and `--retry-all-errors`
-# spends the whole ladder on it first — measured on curl 8.14.1 against a 404: eight attempts in
-# 127.1 s, where the same call with `--no-fail` answered 404 at once and exited 0 — and the
-# caller's errexit would then end the run on a question it had an answer for.
-# What curl still retries is the transient error it retries with no `--fail` at all: a timeout,
-# a connection it could not make or lost, and an HTTP 408, 429, 500, 502, 503 or 504 answer.
-# So the flap this ladder exists for is ridden out, and the statuses these callers read are
-# answered at once.
+# The judge's form is what makes the status the answer rather than an exit code, and the callers
+# are the ones asking a question whose answer is a status a fetch would call a failure: the 202
+# that opens an upload, the 201 that closed one, and the 404 ci_tools_registry_head reads as a
+# package that holds no such blob. In it ci_tools_curl removes nothing and returns 0 for any
+# status the request ends on, so a 404 is one answer at once (measured on curl 8.14.1 against a
+# 404: `--fail --retry-all-errors` makes eight attempts in 127.1 s, a call without `--fail` one).
+# What curl still retries is the transient error it retries with no `--fail` at all: a timeout, a
+# connection it could not make or lost, and an HTTP 408, 429, 500, 502, 503 or 504 answer. So the
+# flap this ladder exists for is ridden out, and the statuses these callers read are answered at
+# once.
 #
 # Its callers carry the push token, and each hands it to curl on standard input from printf, a
 # shell builtin (`printf 'Authorization: Bearer %s' "$token" | ci_tools_curl_status … -H @-`), so
@@ -957,9 +1059,9 @@ ci_tools_curl_status() {
     ci_tools__error "ci_tools_curl_status takes a per-attempt bound and a URL, and this call gave $#"
     return 1
   fi
-  local max_time=$1 url=$2 answer status=0
+  local max_time=$1 url=$2 answer status=0 _ci_tools_judge=1
   shift 2
-  answer=$(ci_tools__curl_held /dev/null "$max_time" "$url" --no-fail "$@") || status=$?
+  answer=$(ci_tools__curl_held /dev/null "$max_time" "$url" "$@") || status=$?
   printf '%s\n' "${answer%% *}"
   return "$status"
 }
@@ -1221,10 +1323,10 @@ ci_tools_blob_url() {
 # own status, which no caller reads as a copy, beside a refusal that names it. A request the
 # service did not answer at all reads 000.
 # The first request puts `-q` first, for the reason ci_tools__curl_held gives.
-# Each request rides the one ladder (dispatch://INFRA-1545, R2): the first is
-# ci_tools__curl_held's, with `--no-fail` for the reason ci_tools_curl_status gives, so the 404
-# of a blob the package lacks is an answer and not a ladder spent on it, and the store's read is
-# ci_tools_curl's, with that same `--no-fail`. The `-D` file holds the headers of every attempt
+# Each request rides the one ladder (dispatch://INFRA-1545, R2) in the judge's form
+# ci_tools_curl_status uses, so the 404 of a blob the package lacks is an answer and not a
+# failure: the first is ci_tools__curl_held's and the store's read is ci_tools_curl's. The `-D`
+# file holds the headers of every attempt
 # of the request that wrote it last, and a reader that takes a header's last value, as
 # mirror-ci-tools.sh's header_value does, reads the answer this prints.
 # 30 s per attempt: a HEAD carries no body in either direction, so what an attempt waits for is
@@ -1242,10 +1344,10 @@ ci_tools_registry_head() {
     ci_tools__error "ci_tools_registry_head takes an optional --follow, then a token, a headers file and a URL, and this call gave $# of those"
     return 1
   fi
-  local token=$1 headers=$2 url=$3 answer status location
+  local token=$1 headers=$2 url=$3 answer status location _ci_tools_judge=1
   shift 3
   answer=$(printf 'Authorization: Bearer %s' "$token" |
-    ci_tools__curl_held /dev/null 30 "$url" -D "$headers" -I -H @- --no-fail "$@") || answer=000
+    ci_tools__curl_held /dev/null 30 "$url" -D "$headers" -I -H @- "$@") || answer=000
   status=${answer%% *}
   case $follow$status in
     13*)
@@ -1255,7 +1357,7 @@ ci_tools_registry_head() {
       elif ! ci_tools__store_address "$location"; then
         ci_tools__error "a HEAD of $url answered $status, a redirect to $(ci_tools__redirect_target "$location"), which this run does not follow: it reads a store at an https address alone"
       else
-        status=$(ci_tools_curl /dev/null 30 "$location" -D "$headers" -I -w '%{http_code}' --no-fail \
+        status=$(ci_tools_curl /dev/null 30 "$location" -D "$headers" -I \
           --proto "$(ci_tools__store_proto)" "$@") || status=000
       fi
       ;;

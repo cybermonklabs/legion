@@ -17,7 +17,11 @@
 # The helper reads the job's start and the step's start off the process tree, as the Runner.Worker
 # process GitHub's runner starts for each job and that process's child, the step's shell. A case
 # runs the helper in a bash under a stand-in Runner.Worker (bash under that name), so the job
-# starts when the case does. The last case reads the real one, on a GitHub runner only.
+# starts when the case does. The last case reads the real one, on a GitHub runner only. The first
+# cases are the composed form's answer no retry changes (dispatch://INFRA-1545, R1): a 404, a 401
+# and a 403 that names no rate limit are one request, a 403 that names GitHub's secondary rate
+# limit and a 503 keep the ladder; none of them waits within a limit, so they run with no
+# stand-in Runner.Worker.
 #
 # Run from anywhere: .github/scripts/gh-read.test.sh
 # CI runs it in ci.yaml's test job.
@@ -159,6 +163,125 @@ chmod +x "$work/clockbin/sleep" "$work/clockbin/date"
 # wait the helper sleeps takes a second and a call it makes after the wait reaches the stand-in that
 # many seconds later by the stand-in's clock. The case's `github` starts the clock at the real time.
 drive_on_clock() { drive PATH="$work/clockbin:$PATH" "$@"; }
+
+# The form every retried call of this repository's CI writes, `gh_wait_reset retry_fetch "<what>"
+# <bound> -- gh …` (dispatch://INFRA-1545, round 55): gh_wait_reset runs the ladder once, and runs
+# it again after a wait only when the wait, the ladder's whole arithmetic, 5 x <bound> + 150 s,
+# and GH_WAIT_MARGIN end before the nearer of the job's and the step's limit. LADDER sources
+# ci-retry.sh beside the code and stands a function in for `sleep` that records each call, as
+# `<caller> <seconds>`, in $work/sleeps, and returns at once when the ladder asks, so a case does
+# not spend the ladder's 150 s; gh_wait_reset's own wait goes to the `sleep` on PATH, the stand-in
+# clock's under drive_on_clock, so a case reads it as a fact of that clock rather than a span.
+# shellcheck disable=SC2016 # expanded by the driven shell
+LADDER='source "${GH_READ%/*}/ci-retry.sh"
+sleep() { echo "${FUNCNAME[1]} $1" >> "$PWD/sleeps"; [ "${FUNCNAME[1]}" != gh_wait_reset ] || command sleep "$1"; }
+'
+ladder_slept=$'retry_fetch 10\nretry_fetch 20\nretry_fetch 40\nretry_fetch 80'
+sleeps() { cat "$work/sleeps" 2> /dev/null || true; }
+# bare_errors: how many `::error::` lines of the log stand outside every stop-commands block, the
+# lines the runner turns into annotations. It reads the log as the runner does: a
+# `::stop-commands::<token>` stops command processing until the line `::<token>::`, and while it
+# is stopped no other line is a command, a second `::stop-commands::` or another token included,
+# so a ladder's own blocks inside the helper's change nothing.
+bare_errors() {
+  awk '
+    open == "" && /^::stop-commands::/ { open = substr($0, 18); next }
+    open != "" && $0 == "::" open "::" { open = ""; next }
+    open == "" && /^[ \t]*::error::/ { n++ }
+    END { print n + 0 }' <<<"$err"
+}
+
+# AN ANSWER NO RETRY CHANGES, composed (dispatch://INFRA-1545, R1; gh-read.sh's header): a 401, a
+# 404, a 410, or a 403 that is no rate limit by its headers or its message ends the ladder at the
+# attempt that got it, one request, and the failure names the status; a 403 whose message names a
+# secondary rate limit, a 503 that clears and a 503 that lasts keep the ladder. These cases come
+# first and run with no stand-in Runner.Worker, since none of them meets a limit to wait within.
+echo "case: composed, a 404 is one request, and the failure names the status"
+github never 404
+rm -f "$work/sleeps"
+drive --no-worker -- "$LADDER"'gh_wait_reset retry_fetch "the pull request" 5 -- gh api repos/o/r/pulls/1'
+check "fails as gh does" "$(is "$status" 1)"
+check "after one request" "$(is "$(calls /repos/o/r/pulls/1)" 1)"
+check "having slept nothing" "$(is "$(sleeps)" '')"
+check "naming the status in the ladder's ::error::" \
+  "$(contains "$err" '^::error::the pull request failed on attempt 1 of 5 with an answer no retry changes (exit 1): GitHub answered HTTP 404 to .*/repos/o/r/pulls/1$')"
+check "and read no rate limit" "$(is "$(calls /rate_limit)" 0)"
+
+echo "case: composed, a 401 is one request"
+github never
+echo '401 Bad credentials' > "$work/state/reply"
+rm -f "$work/sleeps"
+drive --no-worker -- "$LADDER"'gh_wait_reset retry_fetch "the pull request" 5 -- gh api repos/o/r/pulls/1'
+check "fails as gh does" "$(is "$status" 1)"
+check "after one request" "$(is "$(calls /repos/o/r/pulls/1)" 1)"
+check "naming the status" "$(contains "$err" 'with an answer no retry changes (exit 1): GitHub answered HTTP 401 to ')"
+
+echo "case: composed, a 403 whose headers and message name no rate limit is one request"
+github never
+echo '403 Resource not accessible by integration' > "$work/state/reply"
+rm -f "$work/sleeps"
+drive --no-worker -- "$LADDER"'gh_wait_reset retry_fetch "the pull request" 5 -- gh api repos/o/r/pulls/1'
+check "fails as gh does" "$(is "$status" 1)"
+check "after one request" "$(is "$(calls /repos/o/r/pulls/1)" 1)"
+check "naming the status" \
+  "$(contains "$err" 'GitHub answered HTTP 403 to .*/repos/o/r/pulls/1, and neither its headers nor its message name a rate limit$')"
+
+echo "case: composed, a 403 that names GitHub's secondary rate limit with no header is retried, not one request"
+# GitHub answers a secondary limit with a 403 that may carry neither retry-after nor
+# x-ratelimit-remaining: 0 and asks for a wait of at least a minute. Its message names the limit,
+# and the ladder retries it; after the ladder the helper reads no rate limit off its headers and
+# hands the ladder's failure through.
+github never
+echo '403 none' > "$work/state/secondary"
+touch "$work/state/secondary-always"
+rm -f "$work/sleeps"
+drive --no-worker -- "$LADDER"'gh_wait_reset retry_fetch "the pull request" 5 -- gh api repos/o/r/pulls/1'
+check "fails as gh does" "$(is "$status" 1)"
+check "after five requests, each refused for the secondary limit" \
+  "$(is "$(calls /repos/o/r/pulls/1)|$(refusals)" '5|5')"
+check "having slept the ladder's four waits" "$(is "$(sleeps)" "$ladder_slept")"
+check "and ends on the ladder's ::error:: of exhaustion" \
+  "$(contains "$err" '::error::the pull request failed to download after 5 attempts (last exit 1)')"
+
+echo "case: composed, a 503 twice and then the answer is three requests"
+github never
+echo '503 Service Unavailable' > "$work/state/reply"
+echo 2 > "$work/state/reply-calls"
+rm -f "$work/sleeps"
+drive --no-worker -- "$LADDER"'gh_wait_reset retry_fetch "the pull request" 5 -- gh api repos/o/r/pulls/1'
+check "exits 0" "$(is "$status" 0)"
+check "prints the answer" "$(is "$out" '{"title":"t"}')"
+check "after three requests" "$(is "$(calls /repos/o/r/pulls/1)" 3)"
+check "having slept the ladder's first two waits" "$(is "$(sleeps)" $'retry_fetch 10\nretry_fetch 20')"
+
+echo "case: composed, a 503 on every request is five requests, and still fails"
+github never
+echo '503 Service Unavailable' > "$work/state/reply"
+rm -f "$work/sleeps"
+drive --no-worker -- "$LADDER"'gh_wait_reset retry_fetch "the pull request" 5 -- gh api repos/o/r/pulls/1'
+check "fails as gh does" "$(is "$status" 1)"
+check "after five requests" "$(is "$(calls /repos/o/r/pulls/1)" 5)"
+check "having slept the ladder's four waits" "$(is "$(sleeps)" "$ladder_slept")"
+
+echo "case: composed, a gh run list answered \`HTTP 404: …\` makes one request"
+# gh run list is a command the helper does not trace, so its answer is read off the first line gh
+# wrote, its own `HTTP <code>: <message> (<url>)` (testdata/gh-read/gh-run-list-404.stderr, gh
+# 2.98.0). A stand-in gh first on PATH prints that line and counts the run lists it is asked for.
+mkdir -p "$work/run-list-bin"
+cat > "$work/run-list-bin/gh" <<SH
+#!/usr/bin/env bash
+[ "\$1" != run ] || echo list >> "$work/run-list.count"
+cat "$script_dir/testdata/gh-read/gh-run-list-404.stderr" >&2
+exit 1
+SH
+chmod +x "$work/run-list-bin/gh"
+: > "$work/run-list.count"
+rm -f "$work/sleeps"
+drive --no-worker PATH="$work/run-list-bin:$PATH" -- "$LADDER"'gh_wait_reset retry_fetch "the run list" 5 -- gh run list --workflow 999999999999999 --limit 1'
+check "fails as gh does" "$(is "$status" 1)"
+check "after one run list" "$(is "$(grep -c . "$work/run-list.count")" 1)"
+check "naming the status" \
+  "$(contains "$err" 'with an answer no retry changes (exit 1): GitHub answered HTTP 404, as the first line gh wrote says$')"
 
 echo "case: a spent budget whose reset falls before the job's limit is waited out"
 # The wait's line is logged when the helper sleeps; a host slower than the 10 s window has nothing
@@ -389,33 +512,6 @@ check "the call after the wait came no sooner than the reset" "$(at_least "$(nth
 check "and any wait it logged reached the log" "$(logged_wait_names '^::warning::the API budget is spent until ')"
 rm -f "$work/words"
 
-# The form every retried call of this repository's CI writes, `gh_wait_reset retry_fetch "<what>"
-# <bound> -- gh …` (dispatch://INFRA-1545, round 55): gh_wait_reset runs the ladder once, and runs
-# it again after a wait only when the wait, the ladder's whole arithmetic, 5 x <bound> + 150 s,
-# and GH_WAIT_MARGIN end before the nearer of the job's and the step's limit. LADDER sources
-# ci-retry.sh beside the code and stands a function in for `sleep` that records each call, as
-# `<caller> <seconds>`, in $work/sleeps, and returns at once when the ladder asks, so a case does
-# not spend the ladder's 150 s; gh_wait_reset's own wait goes to the `sleep` on PATH, the stand-in
-# clock's under drive_on_clock, so a case reads it as a fact of that clock rather than a span.
-# shellcheck disable=SC2016 # expanded by the driven shell
-LADDER='source "${GH_READ%/*}/ci-retry.sh"
-sleep() { echo "${FUNCNAME[1]} $1" >> "$PWD/sleeps"; [ "${FUNCNAME[1]}" != gh_wait_reset ] || command sleep "$1"; }
-'
-ladder_slept=$'retry_fetch 10\nretry_fetch 20\nretry_fetch 40\nretry_fetch 80'
-sleeps() { cat "$work/sleeps" 2> /dev/null || true; }
-# bare_errors: how many `::error::` lines of the log stand outside every stop-commands block, the
-# lines the runner turns into annotations. It reads the log as the runner does: a
-# `::stop-commands::<token>` stops command processing until the line `::<token>::`, and while it
-# is stopped no other line is a command, a second `::stop-commands::` or another token included,
-# so a ladder's own blocks inside the helper's change nothing.
-bare_errors() {
-  awk '
-    open == "" && /^::stop-commands::/ { open = substr($0, 18); next }
-    open != "" && $0 == "::" open "::" { open = ""; next }
-    open == "" && /^[ \t]*::error::/ { n++ }
-    END { print n + 0 }' <<<"$err"
-}
-
 echo "case: composed, a spent budget whose wait and one more ladder fit the limit is waited out"
 # 60 s: the ladder's five refused attempts and the rate_limit read land before the reset on any
 # host, and the wait costs a second on the stand-in clock. Bound 5 s: the wait, about 61 s, plus
@@ -493,9 +589,11 @@ check "the write's own error reaches stderr" "$(contains "$err" 'write error')"
 check "after one call, which the host answered" "$(is "$(calls /repos/o/r/pulls/1)" 1)"
 
 echo "case: composed, any other refusal climbs the whole ladder and is the ladder's"
-# A 404 is no rate limit: the helper hands the ladder's own result through, after its five
-# attempts, and reads no rate limit.
-github never 404
+# A gateway's 502 is no rate limit and no answer that names one: the helper hands the ladder's
+# own result through, after its five attempts, and reads no rate limit. (A 404 is one request,
+# the case "composed, a 404 is one request" above.)
+github never
+echo '502 Bad Gateway' > "$work/state/reply"
 rm -f "$work/sleeps"
 drive JOB_TIMEOUT_MINUTES=5 -- "$LADDER"'gh_wait_reset retry_fetch "the pull request" 5 -- gh api repos/o/r/pulls/1'
 check "fails as gh does" "$(is "$status" 1)"

@@ -12,10 +12,11 @@ A pointer that means a passage of this note says so in its own words - `of this 
 ## The Retries note
 
 Retries: every step below that gets something over the network makes five bounded attempts rather than one, the last starting 150 s after the first (dispatch://INFRA-1545, R1).
+A transient fault (a dropped connection, a timeout, a 5xx, a 408, a 429) is retried at that floor, and one that lasts still fails the step after the last attempt; an answer no retry can change (a 404, a 401, a 403 that is no rate limit, a file of another sha256, a registry's manifest unknown, denied or unauthorized) ends the fetch at the attempt that got it, one request, or one download where a digest is checked, and the failure names the answer.
 The loop lives in one place, .github/scripts/ci-retry.sh, which a step sources and then calls as `retry_fetch <what> <per-attempt bound in seconds> -- <command...>`;
-that file's own header says why it is sourced rather than run, and why each attempt is bounded on its own.
+that file's own header says why it is sourced rather than run, why each attempt is bounded on its own, and which line of each tool's standard error is an answer no retry changes (its default pattern, each line captured in .github/scripts/testdata/permanent-answers/).
 Where the verb is curl no helper is needed:
-`--retry 7 --retry-all-errors --max-time <bound>` beside `-fsSL` makes 8 attempts whose last starts 127 s after the first, and `.github/scripts/ci-tools.sh#ci_tools_curl` carries the one full explanation of that spelling, `--fail` and its `--retry-max-time 300` included:
+`--retry 7 --retry-all-errors --max-time <bound>` beside `-sSL` and `-w '%{http_code}'` makes 8 attempts whose last starts 127 s after the first for a transient fault and one for a 404 or a 403, and any status but a 2xx then removes what curl wrote and fails; `.github/scripts/ci-tools.sh#ci_tools_curl` carries the one full explanation of that spelling, the 5xx curl does not repeat and its `--retry-max-time 300` included:
 every tool install of .github/ci-tools.yaml fetches through it, and the actions that fetch anything else write the options themselves in the same shape.
 What retries is the download and never the work after it:
 a job's Go modules come down in a `go mod download` step of its own, so no `go build`, `go test`, `go vet` or `go run` is ever re-run by a retry.

@@ -595,10 +595,14 @@ jobs:
       # the step's verdict that 18 with pgvector is the server the tests run on. It runs in leg 4
       # alone, the race leg .github/go-legs.yaml gives internal/launcher. It took 15 s in job
       # 141467141200 of run 46299134442, and its 5-minute bound holds the key's fetch, the update
-      # and the install.
+      # and the install. The key's fetch retries through .github/scripts/ci-retry.sh: a transient
+      # fault at R1's floor (five attempts, the fifth 150 s after the first), a persistent one a
+      # failure, and a 404 or a 403 of the key one request, which curl -f's line in retry_fetch's
+      # default pattern ends the ladder at.
       - name: Install PostgreSQL 18 and pgvector (the launcher's TestPGDisk tests)
         if: matrix.leg == 4
-        # Fits: other work 386 s (run 47450933848) leaves 68 min.
+        # Its own retry arithmetic: the key's fetch, 5 x 15 + 150 = 225 s. Fits: other work 386 s
+        # (run 47450933848) leaves 68 min.
         timeout-minutes: 5
         run: |
           dockerfile=packages/daemon/docker/worker.Dockerfile
@@ -608,7 +612,10 @@ jobs:
             exit 1
           fi
           sudo install -d -m 0755 /etc/apt/keyrings /etc/postgresql-common
-          sudo curl -fsSL --retry 3 --retry-all-errors -o /etc/apt/keyrings/pgdg.asc https://www.postgresql.org/media/keys/ACCC4CF8.asc
+          # shellcheck source=.github/scripts/ci-retry.sh
+          . .github/scripts/ci-retry.sh
+          retry_fetch "apt.postgresql.org's signing key" 15 -- \
+            sudo curl -fsSL --max-time 10 -o /etc/apt/keyrings/pgdg.asc https://www.postgresql.org/media/keys/ACCC4CF8.asc
           if ! echo "$sha256  /etc/apt/keyrings/pgdg.asc" | sha256sum --check --strict; then
             echo "::error file=$dockerfile::apt.postgresql.org's signing key is not the one ARG PGDG_KEY_SHA256 of $dockerfile pins, so apt reads nothing it signs" >&2
             exit 1

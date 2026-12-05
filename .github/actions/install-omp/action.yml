@@ -14,10 +14,13 @@ description: >-
 
   A refusal names its cause and installs nothing: a pin of another shape, a Dockerfile with no
   digest, a fetch that fails, or an archive whose sha256 is not the pinned one. There is no other
-  source. The fetch retries like any other download: five bounded attempts through
-  .github/scripts/ci-retry.sh, the last starting 150 s after the first, before the step refuses
-  it, and whatever it wrote is held to the digest after that, so a retry can never admit other
-  bytes.
+  source. The fetch retries like any other download: a transient fault through
+  .github/scripts/ci-retry.sh, five bounded attempts, the last starting 150 s after the first,
+  before the step refuses it; a 404, 401 or 403 of the archive is one request, since curl -f's
+  line for it is in retry_fetch's default pattern of answers no retry changes. Whatever it wrote
+  is held to the digest once, after the fetch, so an archive of another sha256 is one download
+  and a retry can never admit other bytes. .github/scripts/ci-retry.test.sh drives this action's
+  run text against a stand-in release host that counts its requests.
 runs:
   using: composite
   steps:

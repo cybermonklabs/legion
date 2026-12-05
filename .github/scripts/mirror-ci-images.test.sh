@@ -66,9 +66,27 @@ cat > "$work/bin/crane" <<'SH'
 #!/usr/bin/env bash
 set -euo pipefail
 state=${CRANE_STATE:?CRANE_STATE names the stand-in registry}
+# planned <subcommand> <reference>: where `plan-<subcommand>` holds a `<reference>\t<step>...`
+# line, the n-th ask of that reference takes the n-th step, the last again after them: `serve`
+# answers as below, and a file is a tool's captured standard error, printed with exit 1. Each ask
+# is counted in `asked-<subcommand>`.
+planned() {
+  local steps n
+  [ -f "$state/plan-$1" ] || return 0
+  steps=$(awk -F'\t' -v reference="$2" '$1 == reference { print $2 }' "$state/plan-$1")
+  [ -n "$steps" ] || return 0
+  printf '%s\n' "$2" >> "$state/asked-$1"
+  n=$(grep -cxF -- "$2" "$state/asked-$1")
+  read -r -a steps <<<"$steps"
+  [ "$n" -le "${#steps[@]}" ] || n=${#steps[@]}
+  [ "${steps[n - 1]}" != serve ] || return 0
+  cat "${steps[n - 1]}" >&2
+  exit 1
+}
 case "${1:-}" in
   digest)
     printf '%s\n' "$2" >> "$state/references"
+    planned digest "$2"
     if [ -f "$state/hang-digest" ] && grep -qxF -- "$2" "$state/hang-digest"; then
       rm -f -- "$state/hang-digest"
       sleep 2
@@ -78,6 +96,7 @@ case "${1:-}" in
     ;;
   copy)
     printf '%s\n%s\n' "$2" "$3" >> "$state/references"
+    planned copy "$2"
     digest=$(awk -F'\t' -v upstream="$2" '$1 == upstream { print $2 }' "$state/upstreams")
     if [ -z "$digest" ]; then
       echo "crane: $2 is in no upstream of this test" >&2
@@ -387,6 +406,64 @@ check "names the row and both digests" \
   "$(contains "$out" "$REGISTRY:bun-1.3.14-1b2c3d4e landed at $OTHER, and the row says $BUN")"
 check "names the reference it copied" "$(contains "$out" "This copy read docker.io/oven/bun:1.3.14@$BUN")"
 check "and says what to do" "$(contains "$out" 're-run the ci-images job')"
+
+# AN ANSWER NO RETRY CHANGES (dispatch://INFRA-1545, R1). The copy reads its upstream under
+# retry_fetch's default pattern, so crane's MANIFEST_UNKNOWN there is one attempt, and a 502 that
+# lasts is five and fails. The read-back after the copy follows the run's own write, so it tries
+# not found again (cybermonklabs/legion#7157's R1) and stops at once on crane's DENIED. The
+# answers are crane's own, captured in .github/scripts/testdata/permanent-answers/; `sleep` is a
+# stand-in that returns at once, so the ladder's waits cost nothing.
+answers="$script_dir/testdata/permanent-answers"
+mkdir -p "$work/sleep-bin"
+printf '#!/bin/sh\nexit 0\n' > "$work/sleep-bin/sleep"
+chmod +x "$work/sleep-bin/sleep"
+run_mirror_slept() {
+  local root=$1
+  shift
+  set +e
+  out=$(PATH="$work/bin:$work/sleep-bin:$PATH" CRANE_STATE="$root/state" \
+    "$root/.github/scripts/mirror-ci-images.sh" "$@" 2>&1)
+  status=$?
+  set -e
+}
+bun_source="docker.io/oven/bun:1.3.14@$BUN"
+bun_tag="$REGISTRY:bun-1.3.14-1b2c3d4e"
+asked() { grep -cxF -- "$2" "$1" 2> /dev/null || true; }
+
+echo "case: a copy whose upstream answers manifest unknown is one attempt"
+root=$(fixture copy-manifest-unknown)
+printf '%s\t%s\n' "$bun_source" "$answers/crane-manifest-unknown.permanent.stderr" > "$root/state/plan-copy"
+run_mirror_slept "$root" 2
+check "fails" "$(is "$status" 1)"
+check "after one copy" "$(is "$(asked "$root/state/asked-copy" "$bun_source")" 1)"
+check "naming crane's answer" "$(contains "$out" 'with an answer no retry changes (exit 1): Error: .*MANIFEST_UNKNOWN: manifest unknown$')"
+
+echo "case: a copy whose upstream answers 502 every time is five attempts, and fails"
+root=$(fixture copy-502)
+printf '%s\t%s\n' "$bun_source" "$answers/crane-manifest-502.transient.stderr" > "$root/state/plan-copy"
+run_mirror_slept "$root" 2
+check "fails" "$(is "$status" 1)"
+check "after five copies" "$(is "$(asked "$root/state/asked-copy" "$bun_source")" 5)"
+check "with the ladder's ::error:: of exhaustion" "$(contains "$out" "^::error::the copy of $bun_source failed to download after 5 attempts (last exit 1)\$")"
+
+echo "case: a read-back after the copy that answers manifest unknown is tried again"
+root=$(fixture readback-unknown)
+# The first ask is the unretried read that finds the tag missing, the next two the read-back's.
+printf '%s\t%s %s serve\n' "$bun_tag" "$answers/crane-digest-unknown.permanent.stderr" \
+  "$answers/crane-digest-unknown.permanent.stderr" > "$root/state/plan-digest"
+run_mirror_slept "$root" 2
+check "exits 0" "$(is "$status" 0)"
+check "after three reads of the tag, the read-back's second passing" "$(is "$(asked "$root/state/asked-digest" "$bun_tag")" 3)"
+check "and the copy landed" "$(contains "$out" "copied $bun_tag $BUN")"
+
+echo "case: a read-back after the copy that answers denied is one attempt"
+root=$(fixture readback-denied)
+printf '%s\t%s %s\n' "$bun_tag" "$answers/crane-digest-unknown.permanent.stderr" \
+  "$answers/crane-manifest-badlogin.permanent.stderr" > "$root/state/plan-digest"
+run_mirror_slept "$root" 2
+check "fails" "$(is "$status" 1)"
+check "after two reads of the tag, the read-back's first its last" "$(is "$(asked "$root/state/asked-digest" "$bun_tag")" 2)"
+check "naming crane's denial" "$(contains "$out" 'with an answer no retry changes (exit 1): Error: .*DENIED: denied$')"
 
 echo "case: a part outside the range or empty is refused by name"
 root=$(fixture bad-parts)

@@ -78,16 +78,20 @@ ARG RUNNER_UID=1001
 # One layer for everything that is installed. The apt lists are removed in the same layer, so
 # they never reach the pushed image.
 # Its three fetches retry in the one inline loop every network RUN of this repository's
-# Dockerfiles opens with (.github/scripts/check-download-retry.sh's CANONICAL), on the bounds
-# packages/daemon/docker/worker.Dockerfile writes: 120 s for the signing key, one small file,
-# and for the index read, 300 s for the package set, and the index read carries apt's
-# error-mode option, so a failed index fails the attempt rather than warning past it. The
-# key's URL and the repository's are each set once and both fetched and named from that one
-# variable, so a fetch that exhausts its attempts names what it failed on
-# (dispatch://INFRA-1545, round 37).
-RUN retry() { b=$1; what=$2; shift 2; i=1; while :; do timeout "$b" "$@" && return 0; s=$?; \
+# Dockerfiles opens with (packages/daemon/docker/worker.Dockerfile describes it above its first
+# copy, THE INLINE retry()), on the bounds packages/daemon/docker/worker.Dockerfile writes: 120 s
+# for the signing key, one small file, and for the index read, 300 s for the package set, and the
+# index read carries apt's error-mode option, so a failed index fails the attempt rather than
+# warning past it. Its `permanent` pattern holds curl's and apt-get's answers no retry changes, so
+# a 404 of the key or of a package ends the RUN at that attempt. The key's URL and the
+# repository's are each set once and both fetched and named from that one variable, so a fetch
+# that exhausts its attempts names what it failed on (dispatch://INFRA-1545, round 37).
+RUN permanent='^curl: \(22\) The requested URL returned error: (401|403|404|410)([^0-9]|$)|^E: Failed to fetch [^ ]+ +(401|403|404|410) '; \
+  retry() { b=$1; what=$2; shift 2; i=1; e=$(mktemp); while :; do timeout "$b" "$@" 2> "$e" && { cat "$e" >&2; rm -f "$e"; return 0; }; s=$?; \
+  cat "$e" >&2; if [ -n "$permanent" ] && grep -Eiq -e "$permanent" "$e"; then rm -f "$e"; \
+  echo "retry: $what: attempt $i of 5 failed with an answer no retry changes (exit $s)" >&2; return "$s"; fi; \
   echo "retry: $what: attempt $i of 5 failed" >&2; \
-  [ "$i" -ge 5 ] && { echo "$what failed after $i attempts (last exit $s)" >&2; return "$s"; }; \
+  [ "$i" -ge 5 ] && { echo "$what failed after $i attempts (last exit $s)" >&2; rm -f "$e"; return "$s"; }; \
   sleep "$(( 10 << (i - 1) ))"; i=$((i + 1)); done; }; \
     set -eux; \
     # postgresql-common's postinst runs `pg_createcluster` and so a whole `initdb` for a cluster

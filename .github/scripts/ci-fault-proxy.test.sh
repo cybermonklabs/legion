@@ -893,6 +893,22 @@ image_report '#1 [internal] load build definition from worker.Dockerfile' '#1 DO
 check "a log with no attempt line and no curl line at all fails: the fault reached no retried call" \
   "$(is "$rig_report:$rig_errors" '1:::error::download-retry: the image case: the attempt check: the build log holds no `retry: <what>: attempt <k> of <n> failed` line and no `curl: (N)` line at all, so the fault reached no retried call of this build')"
 
+# A call whose attempt met an answer no retry changes prints retry()'s last line for it, `retry:
+# <what>: attempt <k> of 5 failed with an answer no retry changes (exit <s>)`, and its RUN fails
+# there (packages/daemon/docker/worker.Dockerfile, THE INLINE retry()). A fault lane injects
+# transient faults alone, so the report fails the attempt check on that line, naming the call,
+# and reads it as a retried call of the build, not as a log that holds none. A curl's own
+# `curl: (22)` line just before it is that attempt's own and counts nothing toward the 7.
+image_report "$apt_header" '#12 0.5 E: Failed to fetch http://deb.debian.org/debian/dists/trixie/InRelease  404  Not Found' \
+  '#12 0.5 retry: apt-get update: attempt 1 of 5 failed with an answer no retry changes (exit 100)' \
+  '#12 ERROR: process "/bin/sh -c permanent=..." did not complete successfully: exit code: 100'
+check "an attempt that met an answer no retry changes fails the attempt check by that line alone, naming the call and its RUN" \
+  "$(is "$rig_report:$rig_errors" "1:::error::download-retry: the image case: the attempt check: apt-get update in #12 (build 2/5) failed attempt 1 of 5 with an answer no retry changes, so its RUN failed there; its RUN: $apt_run")"
+image_report "$apt_header" '#12 0.5 curl: (22) The requested URL returned error: 404' \
+  '#12 0.5 retry: pgdg key: attempt 1 of 5 failed with an answer no retry changes (exit 22)'
+check "and a curl line just before it is that attempt's own, counted apart from the 7" \
+  "$(is "$rig_report:$(grep -c '^    #12 (build 2/5): 0 counted toward the 7, and 1 that retry() attempt lines account for$' <<<"$rig_out")" 1:1)"
+
 # A RUN of curl's own `--retry 7` reads, as the worker image's notices stage holds them: each
 # failed attempt prints one `curl: (N)` line and no attempt line follows it.
 notices_header='#20 [notices 3/4] RUN set -eu;     fetch() { curl -fsSL --retry 7 --retry-all-errors --max-time 60 "$(gh_raw_url "$1" "$2" "$3")" -o "/in/$4"; }'

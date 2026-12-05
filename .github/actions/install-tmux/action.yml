@@ -1,8 +1,11 @@
 name: Install tmux
 description: >-
   Installs tmux with apt only if the runner's tmux cannot report its version. Both apt phases
-  retry through .github/scripts/ci-retry.sh: five attempts each, the last starting 150 s after the
-  first.
+  retry through .github/scripts/ci-retry.sh: a transient fault five attempts each, the last
+  starting 150 s after the first, and an answer no retry changes, apt's `E: Failed to fetch <url>
+  404  Not Found` (or 401, 403, 410) in retry_fetch's default pattern, one attempt. apt's `Hash Sum
+  mismatch`, a mirror caught mid-sync, is retried. .github/scripts/ci-retry.test.sh drives this
+  action's run text against a stand-in apt-get.
 runs:
   using: composite
   steps:

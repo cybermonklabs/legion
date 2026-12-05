@@ -475,7 +475,7 @@ jobs:
       # fifth starting at least 120 s after the first — and five more against a command that
       # writes an error body and fails, which is how it sees that none of those bytes reach a
       # caller capturing the value, that the last attempt's body is printed on standard error,
-      # and that a body larger than the report prints is cut. It costs about 360 s of this job's
+      # and that a body larger than the report prints is cut. It costs about 410 s of this job's
       # budget, almost all of it in those two cases, which carry those three readings between
       # them rather than paying a third set of sleeps.
       - name: Test the download retry helper

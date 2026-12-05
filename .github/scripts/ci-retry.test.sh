@@ -12,12 +12,20 @@
 # it, so a leaked failure would kill this script at its first failed attempt and no summary would
 # be printed at all.
 #
-# It costs about 360 s, almost all of it in two cases that each pay the helper's 150 s of
+# It costs about 410 s, almost all of it in two cases that each pay the helper's 150 s of
 # sleeps: the five attempts against a command that hangs for ever, which the 120 s floor is
 # measured from, and the five against a command that writes an error body and fails, which is how
 # the cases below see that none of those bytes reach a caller capturing the value, that the last
 # attempt's own body is printed on standard error, and that a body larger than the report prints
 # is cut. Those three readings share that one case's sleeps rather than paying them again.
+#
+# Its later cases are the answer no retry changes (dispatch://INFRA-1545, R1), with `sleep`
+# stubbed: every captured answer of .github/scripts/testdata/permanent-answers/ through the
+# default pattern, curl against a stand-in that counts its requests, install-frozen-bun.sh,
+# the run text of .github/actions/install-omp, pull-test-images and install-tmux, each copy of
+# the Dockerfiles' inline retry() read off its file and run under dash and BusyBox's sh, the
+# worker image's direct curls, and the pi-legion skill-scenarios rig's fetch of the Oh My Pi
+# archive.
 #
 # Everything is written under $TMPDIR (mktemp -d honours it), never /tmp by name.
 #
@@ -451,8 +459,8 @@ check "the attempt's standard output is printed on standard error, as a last att
 check "and standard output is empty" "$(is "$(cat "$work/stale.out")" '')"
 check "it says no attempt follows" \
   "$(contains "$stale_err" '^the stale tool: attempt 1 of 5 failed (exit 1) with an answer no retry changes; no attempt follows$')"
-check "and its last line is the annotation naming the pattern" \
-  "$(is "$(tail -n 1 <<<"$stale_err")" "::error::the stale tool failed on attempt 1 of 5 with an answer no retry changes: its standard error matches CI_RETRY_PERMANENT_ERROR '$stale_answer' (exit 1)")"
+check "and its last line is the annotation naming the answer, the line the pattern matched" \
+  "$(is "$(tail -n 1 <<<"$stale_err")" "::error::the stale tool failed on attempt 1 of 5 with an answer no retry changes (exit 1): $stale_answer")"
 
 echo "case: under CI_RETRY_PERMANENT_ERROR, a failure that does not match is retried, and a success is never read against it"
 # Two transient failures, then a success whose standard error matches the pattern: the call makes
@@ -619,6 +627,598 @@ else
 fi
 check "its last line is the error annotation, naming the download and the attempts" \
   "$(is "$(tail -n 1 <<<"$out")" '::error::the stalled tool failed to download after 5 attempts (last exit '"$kill_status"')')"
+
+# ------------------------------------------------------------------------------------------------
+# AN ANSWER NO RETRY CHANGES (dispatch://INFRA-1545, R1; check c-permanent-one-attempt). A 404, a
+# 401, a 403 that is no rate limit, a file of another sha256 or a registry's manifest unknown ends
+# a ladder at the attempt that got it: one request, or one download where a digest is checked,
+# and a failure that names the answer. A transient fault is still retried at R1's floor, and one
+# that lasts still fails after the fifth attempt. Every case counts what it ran: the requests a
+# local stand-in logged, or the runs of a stand-in command, and `sleep` is the stub above, so the
+# ladders' waits cost nothing.
+#
+# The answers are the tools' own standard error, captured and kept in
+# .github/scripts/testdata/permanent-answers/ (its README names each one's tool, version and
+# command): a `.permanent.stderr` file must end the ladder, a `.transient.stderr` one must not.
+answers="$script_dir/testdata/permanent-answers"
+repository=$(cd "$script_dir/../.." && pwd)
+
+# The command a case runs in place of a tool: it appends a line to the count file it is given,
+# prints the sample it is given on standard error, as the tool printed it, and exits 1.
+cat > "$work/answering" <<'SH'
+#!/bin/sh
+echo attempt >> "$2"
+cat "$1" >&2
+exit 1
+SH
+chmod +x "$work/answering"
+
+# starts_a_line <file> <text>: true where a line of the file starts with the text, the line
+# retry_fetch's `::error::` quotes, each control character a space and cut at 300 characters.
+starts_a_line() {
+  ANSWER_TEXT=$2 awk '{ gsub(/[[:cntrl:]]/, " ") } index($0, ENVIRON["ANSWER_TEXT"]) == 1 { found = 1 } END { print found ? "true" : "false" }' "$1"
+}
+
+echo "case: retry_fetch's default pattern ends the ladder at each tool's answer no retry changes, and at no fault a retry can outlast"
+for sample in "$answers"/*.stderr; do
+  name=${sample##*/}
+  : > "$work/answering.count"
+  set +e
+  PATH="$work/stub:$PATH" retry_fetch "the $name stand-in" 5 -- \
+    "$work/answering" "$sample" "$work/answering.count" > /dev/null 2> "$work/answering.err"
+  answered=$?
+  set -e
+  made=$(grep -c . "$work/answering.count" || true)
+  case $name in
+    *.permanent.stderr)
+      quoted=$(sed -n "s/^::error::the $name stand-in failed on attempt 1 of 5 with an answer no retry changes (exit 1): //p" "$work/answering.err")
+      check "$name: one attempt, its status, and an ::error:: quoting the tool's own line" \
+        "$(is "$made|$answered|$([ -n "$quoted" ] && starts_a_line "$sample" "$quoted")" "1|1|true")"
+      ;;
+    *)
+      check "$name: five attempts, and the ladder's own ::error:: of exhaustion" \
+        "$(is "$made|$answered|$(tail -n 1 "$work/answering.err")" \
+          "5|1|::error::the $name stand-in failed to download after 5 attempts (last exit 1)")"
+      ;;
+  esac
+done
+
+echo "case: a caller that sets CI_RETRY_PERMANENT_ERROR empty reads no answer, and retries curl's 404"
+: > "$work/answering.count"
+set +e
+CI_RETRY_PERMANENT_ERROR='' PATH="$work/stub:$PATH" retry_fetch "the unread stand-in" 5 -- \
+  "$work/answering" "$answers/curl-404.permanent.stderr" "$work/answering.count" > /dev/null 2> "$work/answering.err"
+set -e
+check "five attempts" "$(is "$(grep -c . "$work/answering.count" || true)" 5)"
+
+# The stand-in origin of the request-counting cases: python3 origin.py <plan> <port file> <log>.
+# Each line of the plan is `<path> <status>... [@<file>]`: the path's n-th request since the plan
+# was written (the log, which `plan` empties, counts them) is answered with its n-th status, the
+# last one again after them, a 2xx with that file's bytes (or `the bytes`), anything else with a
+# short body; a HEAD gets the same status and no body. A path the plan does not name is answered
+# 404. Every request's path goes to the log, a line each.
+cat > "$work/origin.py" <<'PY'
+import http.server
+import sys
+
+plan_file, port_file, log_file = sys.argv[1:4]
+
+
+class Handler(http.server.BaseHTTPRequestHandler):
+    def answer(self, with_body):
+        with open(log_file, "a") as log:
+            log.write(self.path + "\n")
+        with open(log_file) as log:
+            index = sum(1 for line in log if line.rstrip("\n") == self.path) - 1
+        plans = {}
+        with open(plan_file) as handle:
+            for line in handle:
+                words = line.split()
+                if words:
+                    plans[words[0]] = words[1:]
+        steps = plans.get(self.path, ["404"])
+        body_file = steps[-1][1:] if steps[-1].startswith("@") else None
+        codes = [step for step in steps if not step.startswith("@")]
+        code = int(codes[min(index, len(codes) - 1)])
+        if 200 <= code < 300:
+            body = open(body_file, "rb").read() if body_file else b"the bytes\n"
+        else:
+            body = f"status {code}\n".encode()
+        self.send_response(code)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        if with_body:
+            self.wfile.write(body)
+
+    def do_GET(self):
+        self.answer(True)
+
+    def do_HEAD(self):
+        self.answer(False)
+
+    def log_message(self, *args):
+        pass
+
+
+server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+with open(port_file + ".tmp", "w") as handle:
+    handle.write(str(server.server_address[1]))
+import os
+os.rename(port_file + ".tmp", port_file)
+server.serve_forever()
+PY
+: > "$work/origin.plan"
+: > "$work/origin.log"
+python3 "$work/origin.py" "$work/origin.plan" "$work/origin.port" "$work/origin.log" &
+origin_pid=$!
+trap 'kill "$origin_pid" 2> /dev/null || true; rm -rf "$work"' EXIT
+for _ in $(seq 100); do
+  [ -s "$work/origin.port" ] && break
+  sleep 0.05
+done
+origin="http://127.0.0.1:$(cat "$work/origin.port")"
+# plan <line>...: this case's plan, its log emptied. requests <path>: how many the origin logged.
+plan() {
+  printf '%s\n' "$@" > "$work/origin.plan"
+  : > "$work/origin.log"
+}
+requests() { grep -cxF "$1" "$work/origin.log" || true; }
+
+echo "case: retry_fetch around curl -f: a 404 is one request, and the failure names it"
+plan '/missing 404'
+set +e
+PATH="$work/stub:$PATH" retry_fetch "the missing file" 5 -- curl -fsS -o "$work/got" "$origin/missing" 2> "$work/curl.err"
+curl_status=$?
+set -e
+check "one request" "$(is "$(requests /missing)" 1)"
+check "curl's status, 22" "$(is "$curl_status" 22)"
+check "and an ::error:: quoting curl's 404" \
+  "$(is "$(tail -n 1 "$work/curl.err")" '::error::the missing file failed on attempt 1 of 5 with an answer no retry changes (exit 22): curl: (22) The requested URL returned error: 404')"
+
+echo "case: retry_fetch around curl -f: a 503 twice and then the file is three requests, and the bytes"
+plan '/flapping 503 503 200'
+rm -f "$work/got"
+set +e
+PATH="$work/stub:$PATH" retry_fetch "the flapping file" 5 -- curl -fsS -o "$work/got" "$origin/flapping" 2> /dev/null
+curl_status=$?
+set -e
+check "three requests" "$(is "$(requests /flapping)" 3)"
+check "exit 0 and the bytes" "$(is "$curl_status|$(cat "$work/got" 2> /dev/null)" '0|the bytes')"
+
+echo "case: retry_fetch around curl -f: a 503 on every request is five requests, and still fails"
+plan '/down 503'
+set +e
+PATH="$work/stub:$PATH" retry_fetch "the file of a host that stays down" 5 -- curl -fsS -o "$work/got" "$origin/down" 2> "$work/curl.err"
+curl_status=$?
+set -e
+check "five requests" "$(is "$(requests /down)" 5)"
+check "curl's status, 22, and the ladder's ::error:: of exhaustion" \
+  "$(is "$curl_status|$(tail -n 1 "$work/curl.err")" '22|::error::the file of a host that stays down failed to download after 5 attempts (last exit 22)')"
+
+echo "case: CI_RETRY_PERMANENT_ANSWER: a command that writes its word there ends the ladder, quoted; an earlier word is emptied"
+cat > "$work/worded" <<'SH'
+#!/bin/sh
+echo attempt >> "$2"
+[ -z "$1" ] || printf '%s\n' "$1" > "$CI_RETRY_PERMANENT_ANSWER"
+exit 1
+SH
+chmod +x "$work/worded"
+: > "$work/worded.count"
+set +e
+CI_RETRY_PERMANENT_ANSWER="$work/worded.answer" PATH="$work/stub:$PATH" \
+  retry_fetch "the worded stand-in" 5 -- "$work/worded" "GitHub answered HTTP 404 to /x" "$work/worded.count" 2> "$work/worded.err"
+set -e
+check "a word written by the attempt: one attempt" "$(is "$(grep -c . "$work/worded.count")" 1)"
+check "and the ::error:: quotes the word" \
+  "$(is "$(tail -n 1 "$work/worded.err")" '::error::the worded stand-in failed on attempt 1 of 5 with an answer no retry changes (exit 1): GitHub answered HTTP 404 to /x')"
+printf 'a word an earlier call left\n' > "$work/worded.answer"
+: > "$work/worded.count"
+set +e
+CI_RETRY_PERMANENT_ANSWER="$work/worded.answer" PATH="$work/stub:$PATH" \
+  retry_fetch "the unworded stand-in" 5 -- "$work/worded" "" "$work/worded.count" 2> /dev/null
+set -e
+check "a word left before the call is emptied before the first attempt: five attempts" \
+  "$(is "$(grep -c . "$work/worded.count")" 5)"
+
+echo "case: install-frozen-bun.sh: Bun's 404, integrity failure and stale lockfile are one attempt; its 503 is five"
+mkdir -p "$work/bun-bin"
+cat > "$work/bun-bin/bun" <<'SH'
+#!/bin/sh
+echo attempt >> "$BUN_COUNT"
+[ -z "$BUN_SAMPLE" ] || { cat "$BUN_SAMPLE" >&2; exit 1; }
+SH
+chmod +x "$work/bun-bin/bun"
+for sample in bun-404.permanent bun-integrity.permanent bun-frozen.permanent bun-503.transient; do
+  : > "$work/bun.count"
+  set +e
+  BUN_COUNT="$work/bun.count" BUN_SAMPLE="$answers/$sample.stderr" PATH="$work/bun-bin:$work/stub:$PATH" \
+    "$script_dir/install-frozen-bun.sh" 60 > /dev/null 2> "$work/bun.err"
+  bun_status=$?
+  set -e
+  case $sample in
+    *.permanent)
+      check "$sample: one attempt, exit 1, the reason named" \
+        "$(is "$(grep -c . "$work/bun.count")|$bun_status|$(tail -n 1 "$work/bun.err")" \
+          "1|1|::error::bun install --frozen-lockfile failed on attempt 1 of 5 (exit 1): an answer no retry changes, which retry_fetch's ::error:: above names.")"
+      ;;
+    *)
+      check "$sample: five attempts, exit 1, every attempt failed" \
+        "$(is "$(grep -c . "$work/bun.count")|$bun_status|$(tail -n 1 "$work/bun.err")" \
+          "5|1|::error::bun install --frozen-lockfile failed on attempt 5 of 5 (exit 1): every attempt failed.")"
+      ;;
+  esac
+done
+: > "$work/bun.count"
+BUN_COUNT="$work/bun.count" BUN_SAMPLE='' PATH="$work/bun-bin:$work/stub:$PATH" \
+  "$script_dir/install-frozen-bun.sh" 60 > /dev/null 2>&1
+check "a Bun that installs: one attempt, exit 0" "$(is "$(grep -c . "$work/bun.count")" 1)"
+
+# action_run <action.yml>: the `run:` text of the action's first step, which the cases below run
+# as the composite action's bash does, `bash --noprofile --norc -eo pipefail`.
+action_run() {
+  PYTHONDONTWRITEBYTECODE=1 python3 -c '
+import sys, yaml
+with open(sys.argv[1]) as handle:
+    print(yaml.safe_load(handle)["runs"]["steps"][0]["run"])
+' "$1"
+}
+
+# .github/actions/install-omp fetches the release archive through retry_fetch and holds it to
+# its pinned sha256 once, after the fetch. Its run text is driven against the origin above with
+# one word of it put there, GitHub's release host, in a checkout of two files: `.omp-pin` and the
+# worker Dockerfile's ARG OMP_SHA256, the sha256 of an archive this case builds.
+omp_run="$work/install-omp.sh"
+action_run "$repository/.github/actions/install-omp/action.yml" | sed 's|https://github\.com/|$OMP_RELEASES/|' > "$omp_run"
+check "install-omp's run text names GitHub's release host once, the word this case puts on its origin" \
+  "$(is "$(grep -c 'OMP_RELEASES' "$omp_run")" 1)"
+omp_checkout="$work/omp-checkout"
+mkdir -p "$omp_checkout/packages/daemon/docker" "$work/omp-archive/omp-v1.2.3/bin"
+printf 'github:o/r@1.2.3\n' > "$omp_checkout/.omp-pin"
+printf '#!/bin/sh\necho omp 1.2.3\n' > "$work/omp-archive/omp-v1.2.3/bin/omp"
+chmod +x "$work/omp-archive/omp-v1.2.3/bin/omp"
+tar -czf "$work/omp.tar.gz" -C "$work/omp-archive" omp-v1.2.3
+printf 'other bytes\n' > "$work/omp-other.tar.gz"
+printf 'ARG OMP_SHA256=%s\n' "$(sha256sum "$work/omp.tar.gz" | cut -d ' ' -f 1)" > "$omp_checkout/packages/daemon/docker/worker.Dockerfile"
+omp_path=/o/r/releases/download/v1.2.3/omp-v1.2.3-linux-x64.tar.gz
+run_omp() {
+  mkdir -p "$work/omp-temp"
+  : > "$work/omp-env"
+  set +e
+  out=$(cd "$omp_checkout" && env OMP_RELEASES="$origin" RUNNER_TEMP="$work/omp-temp" GITHUB_ENV="$work/omp-env" \
+    GITHUB_ACTION_PATH="$repository/.github/actions/install-omp" PATH="$work/stub:$PATH" \
+    bash --noprofile --norc -eo pipefail "$omp_run" 2>&1)
+  status=$?
+  set -e
+}
+
+echo "case: install-omp: a 404 of the archive is one request, and installs nothing"
+plan "$omp_path 404"
+run_omp
+check "fails" "$(is "$status" 1)"
+check "after one request" "$(is "$(requests "$omp_path")" 1)"
+check "naming curl's 404" "$(contains "$out" 'with an answer no retry changes (exit 22): curl: (22) The requested URL returned error: 404$')"
+check "and installs nothing" "$(is "$(cat "$work/omp-env")" '')"
+
+echo "case: install-omp: an archive of another sha256 is one download, refused"
+plan "$omp_path 200 @$work/omp-other.tar.gz"
+run_omp
+check "fails" "$(is "$status" 1)"
+check "after one download" "$(is "$(requests "$omp_path")" 1)"
+check "naming the sha256 it read and the pinned one" "$(contains "$out" '^::error file=packages/daemon/docker/worker.Dockerfile::install-omp: the archive of github:o/r@1.2.3 has sha256 ')"
+check "and installs nothing" "$(is "$(cat "$work/omp-env")" '')"
+
+echo "case: install-omp: a 503 and then the archive is two requests, and installs it"
+plan "$omp_path 503 200 @$work/omp.tar.gz"
+run_omp
+check "exits 0" "$(is "$status" 0)"
+check "after two requests" "$(is "$(requests "$omp_path")" 2)"
+check "and exports the installed omp" "$(contains "$(cat "$work/omp-env")" '^LEGION_TEST_OMP=.*/omp/bin/omp$')"
+
+echo "case: install-omp: a 503 on every request is five requests, and still fails"
+plan "$omp_path 503"
+run_omp
+check "fails" "$(is "$status" 1)"
+check "after five requests" "$(is "$(requests "$omp_path")" 5)"
+check "with the ladder's ::error:: of exhaustion" "$(contains "$out" '^::error::the release archive of github:o/r@1.2.3 failed to download after 5 attempts (last exit 22)$')"
+
+# .github/actions/pull-test-images pulls each image through retry_fetch with its own pattern. Its
+# run text is driven with a docker on PATH that counts its pulls and prints what Docker printed.
+pull_run="$work/pull-test-images.sh"
+action_run "$repository/.github/actions/pull-test-images/action.yml" > "$pull_run"
+mkdir -p "$work/docker-bin"
+cat > "$work/docker-bin/docker" <<'SH'
+#!/bin/sh
+echo pull >> "$DOCKER_COUNT"
+[ -z "$DOCKER_SAMPLE" ] || { cat "$DOCKER_SAMPLE" >&2; exit 1; }
+SH
+chmod +x "$work/docker-bin/docker"
+echo "case: pull-test-images: Docker's manifest unknown, denial and digest mismatches are one pull; its EOF and timeout five"
+for sample in "$answers"/docker-pull-*.stderr; do
+  name=${sample##*/}
+  : > "$work/docker.count"
+  set +e
+  env DOCKER_COUNT="$work/docker.count" DOCKER_SAMPLE="$sample" CONSTS='' IMAGES='ghcr.io/example/image@sha256:0' \
+    GITHUB_ACTION_PATH="$repository/.github/actions/pull-test-images" PATH="$work/docker-bin:$work/stub:$PATH" \
+    bash --noprofile --norc -eo pipefail "$pull_run" > /dev/null 2>&1
+  pull_status=$?
+  set -e
+  case $name in
+    *.permanent.stderr) want=1 ;;
+    *) want=5 ;;
+  esac
+  check "$name: $want pull(s), and the step fails" "$(is "$(grep -c . "$work/docker.count")|$pull_status" "$want|1")"
+done
+: > "$work/docker.count"
+env DOCKER_COUNT="$work/docker.count" DOCKER_SAMPLE='' CONSTS='' IMAGES='ghcr.io/example/image@sha256:0' \
+  GITHUB_ACTION_PATH="$repository/.github/actions/pull-test-images" PATH="$work/docker-bin:$work/stub:$PATH" \
+  bash --noprofile --norc -eo pipefail "$pull_run" > /dev/null 2>&1
+check "a pull that succeeds: one pull, exit 0" "$(is "$(grep -c . "$work/docker.count")" 1)"
+
+# .github/actions/install-tmux runs its two apt phases through retry_fetch under the default
+# pattern. Its run text is driven with a tmux that cannot report its version, a sudo that runs
+# its words, and an apt-get whose index read counts itself and prints what apt printed.
+tmux_run="$work/install-tmux.sh"
+action_run "$repository/.github/actions/install-tmux/action.yml" > "$tmux_run"
+mkdir -p "$work/tmux-bin"
+printf '#!/bin/sh\nexit 1\n' > "$work/tmux-bin/tmux"
+printf '#!/bin/sh\nexec "$@"\n' > "$work/tmux-bin/sudo"
+cat > "$work/tmux-bin/apt-get" <<'SH'
+#!/bin/sh
+case " $* " in
+  *" update "*)
+    echo update >> "$APT_COUNT"
+    cat "$APT_SAMPLE" >&2
+    exit 100
+    ;;
+esac
+exit 0
+SH
+chmod +x "$work/tmux-bin/tmux" "$work/tmux-bin/sudo" "$work/tmux-bin/apt-get"
+echo "case: install-tmux: apt's 404 is one index read; its 503 and its Hash Sum mismatch are five"
+for sample in apt-404.permanent apt-503.transient apt-hash-sum-mismatch.transient; do
+  : > "$work/apt.count"
+  set +e
+  env APT_COUNT="$work/apt.count" APT_SAMPLE="$answers/$sample.stderr" \
+    GITHUB_ACTION_PATH="$repository/.github/actions/install-tmux" PATH="$work/tmux-bin:$work/stub:$PATH" \
+    bash --noprofile --norc -eo pipefail "$tmux_run" > /dev/null 2>&1
+  apt_status=$?
+  set -e
+  case $sample in
+    *.permanent) want=1 ;;
+    *) want=5 ;;
+  esac
+  check "$sample: $want index read(s), and apt's status" "$(is "$(grep -c . "$work/apt.count")|$apt_status" "$want|100")"
+done
+
+# ------------------------------------------------------------------------------------------------
+# THE DOCKERFILES' INLINE retry(). Each network RUN of packages/daemon/docker/worker.Dockerfile,
+# packages/envoy/docker/Dockerfile, packages/envoy/infra/host/heldportwrapper/Dockerfile and
+# .github/docker/browser.Dockerfile opens with a copy of one function and a `permanent` pattern of
+# its own (worker.Dockerfile's paragraph THE INLINE retry()). Every copy is read off its file as
+# Docker reads the RUN — continued lines joined, comment lines inside it dropped — and each copy's
+# function text must be the first copy's, so a copy that drifts fails here. Then each copy is run,
+# its RUN's own pattern before it, under dash and under BusyBox's sh with BusyBox's grep, cat,
+# rm, mktemp and timeout, the shells and tools of the images' bases, against the stand-in command
+# above: for each tool the RUN's retried commands run (curl, apt-get, bun, go and its notices
+# script, npm), each of that tool's permanent answers is one attempt and each transient one five.
+# A RUN whose commands run no such tool (apk, uv, playwright, corepack) carries an empty pattern,
+# and retries curl's 404 five times.
+PYTHONDONTWRITEBYTECODE=1 python3 - "$repository" "$work/copies" <<'PY'
+import os
+import re
+import sys
+
+repository, out = sys.argv[1:3]
+os.makedirs(out)
+files = ["packages/daemon/docker/worker.Dockerfile", "packages/envoy/docker/Dockerfile",
+         "packages/envoy/infra/host/heldportwrapper/Dockerfile", ".github/docker/browser.Dockerfile"]
+tools = {"curl": "curl", "apt-get": "apt", "bun": "bun", "go": "go", "go-third-party-notices.sh": "go",
+         "npm": "npm"}
+copy = 0
+for name in files:
+    with open(os.path.join(repository, name)) as handle:
+        lines = handle.read().split("\n")
+    logical, start, number = [], None, 0
+    for number, line in enumerate(lines, 1):
+        if start is not None and line.lstrip().startswith("#"):
+            continue
+        if start is None:
+            start, logical = number, []
+        if line.endswith("\\"):
+            logical.append(line[:-1])
+            continue
+        logical.append(line)
+        text = "".join(logical)
+        begin = text.find("retry() {")
+        if text.startswith("RUN ") and begin >= 0:
+            end = text.index("done; }", begin) + len("done; }")
+            pattern = re.search(r"permanent='([^']*)'", text[:begin])
+            ran = set()
+            for words in re.findall(r"retry [0-9]+ \"[^\"]*\" ([^;&|)]*)", text):
+                for word in words.split():
+                    if word == "env" or re.match(r"^[A-Z_]+=", word):
+                        continue
+                    ran.add(tools.get(os.path.basename(word), "none"))
+                    break
+            copy += 1
+            base = os.path.join(out, str(copy))
+            with open(base + ".where", "w") as f:
+                f.write(f"{name}:{start}\n")
+            with open(base + ".function", "w") as f:
+                f.write(text[begin:end] + "\n")
+            with open(base + ".pattern", "w") as f:
+                f.write("MISSING\n" if pattern is None else pattern.group(1) + "\n")
+            with open(base + ".tools", "w") as f:
+                f.write(" ".join(sorted(ran - {"none"})) + "\n")
+        start = None
+print(copy)
+PY
+copies=$(find "$work/copies" -name '*.where' | wc -l | tr -d ' ')
+echo "  measured: $copies copies of retry() in the four Dockerfiles"
+for file in packages/daemon/docker/worker.Dockerfile packages/envoy/docker/Dockerfile \
+  packages/envoy/infra/host/heldportwrapper/Dockerfile .github/docker/browser.Dockerfile; do
+  check "$file holds a copy of retry()" \
+    "$([ "$(grep -lx "$file:[0-9]*" "$work/copies"/*.where | wc -l)" -ge 1 ] && echo true || echo false)"
+done
+mkdir -p "$work/busybox-bin"
+for applet in grep cat rm mktemp timeout; do ln -s "$(command -v busybox)" "$work/busybox-bin/$applet"; done
+ln -s "$work/stub/sleep" "$work/busybox-bin/sleep"
+for (( n = 1; n <= copies; n++ )); do
+  where=$(cat "$work/copies/$n.where")
+  check "$where: its retry() is the first copy's, word for word" \
+    "$(cmp -s "$work/copies/1.function" "$work/copies/$n.function" && echo true || echo false)"
+  pattern=$(cat "$work/copies/$n.pattern")
+  check "$where: its RUN sets its pattern in one shell variable before retry()" \
+    "$(is "$([ "$pattern" = MISSING ] && echo missing || echo set)" set)"
+  read -r -a ran < "$work/copies/$n.tools" || ran=()
+  samples=()
+  for tool in ${ran[@]+"${ran[@]}"}; do
+    for sample in "$answers/$tool"-*.stderr; do samples+=("$sample"); done
+  done
+  if [ "${#samples[@]}" -eq 0 ]; then
+    check "$where: a RUN whose commands run no tool with read answers carries an empty pattern" \
+      "$(is "$pattern" '')"
+    samples=("$answers/curl-404.permanent.stderr")
+  fi
+  # The RUN's own start, its pattern and the function, then one call of it, as the RUN calls it.
+  {
+    printf "permanent='%s'; " "$pattern"
+    cat "$work/copies/$n.function"
+    printf 'retry 5 "the stand-in" "$1" "$2" "$3"\n'
+  } > "$work/copy.sh"
+  for shell in dash busybox; do
+    if [ "$shell" = dash ]; then
+      run=(dash "$work/copy.sh") bin="$work/stub"
+    else
+      run=(busybox sh "$work/copy.sh") bin="$work/busybox-bin"
+    fi
+    wrong=''
+    for sample in "${samples[@]}"; do
+      : > "$work/answering.count"
+      set +e
+      PATH="$bin:$PATH" "${run[@]}" "$work/answering" "$sample" "$work/answering.count" > /dev/null 2> "$work/copy.err"
+      copy_status=$?
+      set -e
+      made=$(grep -c . "$work/answering.count" || true)
+      case ${sample##*/}:${#ran[@]} in
+        *.permanent.stderr:0 | *.transient.stderr:*)
+          [ "$made|$copy_status" = "5|1" ] && grep -qx 'the stand-in failed after 5 attempts (last exit 1)' "$work/copy.err" ||
+            wrong="$wrong ${sample##*/}"
+          ;;
+        *)
+          [ "$made|$copy_status" = "1|1" ] &&
+            grep -qx 'retry: the stand-in: attempt 1 of 5 failed with an answer no retry changes (exit 1)' "$work/copy.err" ||
+            wrong="$wrong ${sample##*/}"
+          ;;
+      esac
+    done
+    check "$where under $shell: ${ran[*]:-no tool}'s permanent answers one attempt each, its transient faults five (${#samples[@]} answers)" \
+      "$(is "${wrong:-none}" none)"
+  done
+done
+
+# The worker image's direct curls, which carry curl's own ladder rather than retry(): the
+# notices stage's fetch and head_check, read off the RUN that defines them, and run with a
+# gh_raw_url that names the origin, under the stand-in curl's cut ladder below, and the mise
+# archive's two statements. Each must fail a 404 at its one request with no file left, fetch a
+# 503 and then the file, and fail a 503 that lasts.
+mkdir -p "$work/cut-curl"
+printf '#!/bin/sh\nexec %q "$@" --retry-max-time 1\n' "$(command -v curl)" > "$work/cut-curl/curl"
+chmod +x "$work/cut-curl/curl"
+PYTHONDONTWRITEBYTECODE=1 python3 - "$repository/packages/daemon/docker/worker.Dockerfile" "$work" <<'PY'
+import re
+import sys
+
+path, out = sys.argv[1:3]
+text = open(path).read().replace("\\\n", "")
+fetch = re.search(r"    fetch\(\) \{ u=\"\$\(gh_raw_url.*?esac; \};", text).group(0).replace('"/in/$4"', '"$NOTICES_IN/$4"')
+head = re.search(r"    head_check\(\) \{.*?esac; \};", text).group(0)
+mise = re.search(r"code=\$\(curl [^\n]*?mise\.tar\.gz[^\n]*?esac;", text).group(0)
+open(out + "/notices.sh", "w").write(fetch + "\n" + head + "\n")
+open(out + "/mise.sh", "w").write(mise + "\n")
+PY
+run_notices() {
+  set +e
+  mkdir -p "$work/in"
+  out=$(PATH="$work/cut-curl:$PATH" NOTICES_IN="$work/in" dash -c '
+    gh_raw_url() { printf "%s/%s" "$1" "$3"; }
+    . "$2/notices.sh"
+    "$3" "$1" tag "$4" got' notices "$origin" "$work" "$1" "$2" 2>&1)
+  status=$?
+  set -e
+}
+run_mise() {
+  set +e
+  out=$(PATH="$work/cut-curl:$PATH" t="$work/mise" u="$origin/$1" dash -c 'set -eu; mkdir -p "$t"; . "$1/mise.sh"' mise "$work" 2>&1)
+  status=$?
+  set -e
+}
+echo "case: the notices stage's fetch: a 404 is one request, its file removed and the status named"
+rm -f "$work/in/got"
+plan '/LICENSE 404'
+run_notices fetch LICENSE
+check "returns 22 after one request, its file removed" \
+  "$(is "$status|$(requests /LICENSE)|$([ -e "$work/in/got" ] && echo left || echo none)" '22|1|none')"
+check "names the 404" "$(contains "$out" "^notices: $origin/LICENSE answered HTTP 404\$")"
+echo "case: the notices stage's head_check: a 404 is one request; a 503 and then the file is two; a 503 that lasts fails"
+plan '/go.mod 404'
+run_notices head_check go.mod
+check "a 404: returns 22 after one request" "$(is "$status|$(requests /go.mod)" '22|1')"
+plan '/go.mod 503 200'
+run_notices head_check go.mod
+check "a 503 and then the file: returns 0 after two requests" "$(is "$status|$(requests /go.mod)" '0|2')"
+plan '/go.mod 503'
+run_notices head_check go.mod
+check "a 503 that lasts: returns 22, naming it" "$(is "$status|$(contains "$out" 'answered HTTP 503$')" '22|true')"
+echo "case: the mise archive: a 404 is one request and fails the RUN, its file removed; a 503 and then the archive is two"
+plan '/mise.tar.gz 404'
+run_mise mise.tar.gz
+check "a 404: exit 22 after one request, nothing left" \
+  "$(is "$status|$(requests /mise.tar.gz)|$([ -e "$work/mise/mise.tar.gz" ] && echo left || echo none)" '22|1|none')"
+plan '/mise.tar.gz 503 200'
+run_mise mise.tar.gz
+check "a 503 and then the archive: exit 0 after two requests, the bytes on disk" \
+  "$(is "$status|$(requests /mise.tar.gz)|$(cat "$work/mise/mise.tar.gz" 2> /dev/null)" '0|2|the bytes')"
+
+# packages/pi-legion/scripts/skill-scenarios/rig.sh's pinned_omp_sha256 fetches the pinned Oh My
+# Pi archive with curl's own ladder and holds it to its digest once, after the fetch. The
+# function is read off the file, given a `fail` that prints and exits, and run against the
+# origin as SKILL_SCENARIOS_OMP_RELEASES, under the cut ladder, with install-omp's archive.
+awk '/^pinned_omp_sha256\(\) \{$/ { on = 1 } on { print } on && /^}$/ { exit }' \
+  "$repository/packages/pi-legion/scripts/skill-scenarios/rig.sh" > "$work/pinned-omp.sh"
+omp_digest=$(sha256sum "$work/omp.tar.gz" | cut -d ' ' -f 1)
+omp_binary=$(sha256sum "$work/omp-archive/omp-v1.2.3/bin/omp" | cut -d ' ' -f 1)
+run_pinned() {
+  rm -rf "$work/rig-work"
+  mkdir -p "$work/rig-work"
+  set +e
+  out=$(PATH="$work/cut-curl:$PATH" SKILL_SCENARIOS_OMP_RELEASES="$origin" work="$work/rig-work" bash -c '
+    fail() { echo "fail: $*" >&2; exit 1; }
+    . "$1"
+    pinned_omp_sha256 github:o/r@1.2.3 "$2"' rig "$work/pinned-omp.sh" "$1" 2>&1)
+  status=$?
+  set -e
+}
+echo "case: the skill-scenarios rig's archive fetch: a 404 is one request, refused naming it"
+check "the function was read off rig.sh" "$(contains "$(cat "$work/pinned-omp.sh")" "^  code=\$(curl -sSL --retry 7 ")"
+plan "$omp_path 404"
+run_pinned "$omp_digest"
+check "fails after one request, naming the 404" \
+  "$(is "$status|$(requests "$omp_path")|$(contains "$out" 'did not download from .*: it answered HTTP 404$')" '1|1|true')"
+echo "case: the skill-scenarios rig's archive fetch: an archive of another sha256 is one download, refused"
+plan "$omp_path 200 @$work/omp-other.tar.gz"
+run_pinned "$omp_digest"
+check "fails after one download, naming the sha256 it read" \
+  "$(is "$status|$(requests "$omp_path")|$(contains "$out" '^fail: the archive of github:o/r@1.2.3 from .* has sha256 ')" '1|1|true')"
+echo "case: the skill-scenarios rig's archive fetch: a 503 and then the archive is two requests; a 503 that lasts fails"
+plan "$omp_path 503 200 @$work/omp.tar.gz"
+run_pinned "$omp_digest"
+check "a 503 and then the archive: the binary's sha256 after two requests" \
+  "$(is "$status|$(requests "$omp_path")|$out" "0|2|$omp_binary")"
+plan "$omp_path 503"
+run_pinned "$omp_digest"
+check "a 503 that lasts: fails after more than one request, naming it" \
+  "$(is "$status|$([ "$(requests "$omp_path")" -ge 2 ] && echo retried)|$(contains "$out" 'it answered HTTP 503$')" '1|retried|true')"
 
 echo "case: a malformed call is refused, naming the mistake"
 # Two words after the bound: a helper that read the first word as its `--` would run the second
