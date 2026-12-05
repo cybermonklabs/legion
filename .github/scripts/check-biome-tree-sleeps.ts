@@ -265,20 +265,29 @@ function parseConfig(path: string, text: string): Json {
   return parsed;
 }
 
+/** A file's text, or undefined where it does not exist; any other failure to read it throws. */
+function readIfPresent(path: string): string | undefined {
+  try {
+    return readFileSync(join(ROOT, path), "utf8");
+  } catch (error) {
+    if (error instanceof Error && "code" in error && error.code === "ENOENT") return undefined;
+    throw error;
+  }
+}
+
 /** Every tracked Biome configuration, by its directory ("" for the root). */
 function readConfigs(tracked: ReadonlySet<string>): Map<string, Config> {
   const configs = new Map<string, Config>();
-  for (const path of [...tracked].sort()) {
+  const paths = [...tracked].filter((path) => {
     const name = posix.basename(path);
-    if ((name !== "biome.json" && name !== "biome.jsonc") || !existsSync(join(ROOT, path)))
-      continue;
+    return name === "biome.json" || name === "biome.jsonc";
+  });
+  for (const path of paths.sort()) {
     const dir = posix.dirname(path) === "." ? "" : posix.dirname(path);
     if (configs.has(dir)) continue;
-    configs.set(dir, {
-      path,
-      dir,
-      json: parseConfig(path, readFileSync(join(ROOT, path), "utf8")),
-    });
+    const text = readIfPresent(path);
+    if (text === undefined) continue;
+    configs.set(dir, { path, dir, json: parseConfig(path, text) });
   }
   return configs;
 }
@@ -364,6 +373,19 @@ function linterOn(config: Config, root: Config | undefined, path: string): boole
   return on && (only === undefined || includes(only, path));
 }
 
+/** What a "!" entry of a plugin override leaves out where it is not one file: a force-ignore, a
+ *  glob or a directory; undefined for one file. */
+function exclusionKind(
+  body: string,
+  path: string,
+  directories: ReadonlySet<string>
+): string | undefined {
+  if (body.startsWith("!")) return "a force-ignore";
+  if (GLOB.test(body)) return "a glob";
+  if (body.endsWith("/") || directories.has(path)) return "a directory";
+  return undefined;
+}
+
 function checkConfigurations(
   configs: ReadonlyMap<string, Config>,
   files: readonly string[],
@@ -379,22 +401,16 @@ function checkConfigurations(
   const leftOut: { readonly path: string; readonly config: Config }[] = [];
   for (const config of configs.values()) {
     for (const override of pluginOverrides(config)) {
-      const scope = new Set<string>();
+      const seenScopeExclusions = new Set<string>();
       for (const entry of strings(override.includes)) {
         if (!entry.startsWith("!")) continue;
         const body = entry.slice(1).replace(/^\.\//, "");
         if (config.dir === "" && SCOPE_EXCLUSIONS.includes(body)) {
-          scope.add(body);
+          seenScopeExclusions.add(body);
           continue;
         }
         const path = resolved(config, body);
-        const kind = body.startsWith("!")
-          ? "a force-ignore"
-          : GLOB.test(body)
-            ? "a glob"
-            : body.endsWith("/") || directories.has(path)
-              ? "a directory"
-              : undefined;
+        const kind = exclusionKind(body, path, directories);
         if (kind !== undefined) {
           problem(
             config.path,
@@ -406,7 +422,7 @@ function checkConfigurations(
       }
       if (config.dir !== "") continue;
       for (const exclusion of SCOPE_EXCLUSIONS) {
-        if (!scope.has(exclusion)) {
+        if (!seenScopeExclusions.has(exclusion)) {
           problem(
             config.path,
             `the plugin override does not leave out "!${exclusion}", one of the four paths the root override leaves out`
@@ -536,8 +552,9 @@ function diagnosticFile(diagnostic: Json): string {
 function checkStale(files: readonly string[], configs: ReadonlyMap<string, Config>): void {
   const dir = mkdtempSync(join(tmpdir(), "check-biome-tree-sleeps-"));
   try {
+    const rootFiles = configs.get("")?.json.files;
     const config = {
-      files: { maxSize: 2097152 },
+      files: { maxSize: (isObject(rootFiles) ? rootFiles.maxSize : undefined) ?? 2097152 },
       plugins: [join(ROOT, MATCHER)],
       formatter: { enabled: false },
       assist: { enabled: false },
@@ -735,17 +752,23 @@ function checkBase(entries: Json): string {
   return `no entry is new against the list at ${at}`;
 }
 
-function main(): number {
-  for (const path of [MATCHER, LIST]) {
-    if (!existsSync(join(ROOT, path))) throw new Unreadable(`${path} is missing`);
+function printProblems(): void {
+  for (const found of problems) {
+    console.log(`check-biome-tree: ${found}`);
   }
+}
+
+function main(): number {
+  if (!existsSync(join(ROOT, MATCHER))) throw new Unreadable(`${MATCHER} is missing`);
+  const listText = readIfPresent(LIST);
+  if (listText === undefined) throw new Unreadable(`${LIST} is missing`);
   if (!existsSync(join(ROOT, FIXED_WAITS))) {
     problem(
       FIXED_WAITS,
       "missing: the fixed-wait rule it configures holds packages/dispatch/e2e and packages/dispatch/web/src, which this rule leaves out"
     );
   }
-  const entries = readList(readFileSync(join(ROOT, LIST), "utf8"), LIST);
+  const entries = readList(listText, LIST);
   const tracked = new Set(git(["ls-files", "-z"], "list the tracked files").split("\0"));
   tracked.delete("");
   const files = [...tracked]
@@ -763,9 +786,7 @@ function main(): number {
   checkSuppressions(files);
   if (listed.length > 0) checkStale(listed, configs);
   const compared = checkBase(entries);
-  for (const found of problems) {
-    console.log(`check-biome-tree: ${found}`);
-  }
+  printProblems();
   if (problems.length > 0) {
     console.log(`check-biome-tree: the sleep policy found ${problems.length} problem(s)`);
     return 1;
@@ -779,9 +800,7 @@ function main(): number {
 try {
   process.exitCode = main();
 } catch (error) {
-  for (const found of problems) {
-    console.log(`check-biome-tree: ${found}`);
-  }
+  printProblems();
   const what =
     error instanceof Unreadable
       ? message(error)

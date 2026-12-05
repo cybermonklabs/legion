@@ -536,15 +536,11 @@ describe("the AskGate decision record", () => {
   test("records queued behind a slow write all land, however long the one before them took", async () => {
     jest.useFakeTimers();
     try {
-      // The test's clock, which moves with the fake one, and the appends waiting on it.
-      let clock = 0;
-      const pendingEdits: Array<{ due: number; resolve: () => void }> = [];
       /** Each append's answer, given 3 s after the write started, as a slow Dispatch answers. */
-      const slow = async (): Promise<{ applied: number }> => {
-        const edit = Promise.withResolvers<void>();
-        pendingEdits.push({ due: clock + 3_000, resolve: edit.resolve });
-        await edit.promise;
-        return { applied: 1 };
+      const slow = (): Promise<{ applied: number }> => {
+        const edit = Promise.withResolvers<{ applied: number }>();
+        setTimeout(() => edit.resolve({ applied: 1 }), 3_000);
+        return edit.promise;
       };
       const dispatch = fakeRecord({ docEdit: slow });
       const g = harness({ client: dispatch.client });
@@ -556,13 +552,9 @@ describe("the AskGate decision record", () => {
         g.write({ ...REFUSAL, target: "second" }, SESSION, "t2"),
         g.write({ ...REFUSAL, target: "third" }, SESSION, "t3"),
       ]);
-      while (clock < 16_000) {
+      for (let elapsed = 0; elapsed < 16_000; elapsed += 500) {
         for (let i = 0; i < 20; i++) await Promise.resolve();
-        clock += 500;
         jest.advanceTimersByTime(500);
-        for (const edit of pendingEdits) {
-          if (edit.due <= clock) edit.resolve();
-        }
       }
       expect(await answers).toEqual([undefined, undefined, undefined, undefined]);
       expect(dispatch.edits.map(({ markdown }) => recordsIn(markdown)[0]?.target)).toEqual([

@@ -452,10 +452,11 @@ itself, whose tests import its sources by relative path.
   `waitForTimeout` and promise that only waits for `setTimeout` in a `*.test.ts`, `*.test.tsx` or
   `*.e2e.ts` file, with its file and line (`.github/ci-notes/ci.md`, "The sleep rule of the
   whole-tree check"). Move a wait for a timer of the code under test to Bun's fake clock, and a
-  wait for a fact to `turnsUntil` or to the promise of the fact itself. A file whose sleep waits
-  on another process, a server or the kernel, or whose subject is a span of real time, is on
-  `.github/biome/bun-sleep-allowlist.json` with that reason, and the list only gets shorter: the
-  check refuses an entry that the list at the base does not hold.
+  wait for a fact to `until` or `settled`, or, in a row on the fake clock where those refuse to
+  start, to `turnsUntil` (`@legion/test-fixtures/fake-clock`), or to the promise of the fact
+  itself. A file whose sleep waits on another process, a server or the kernel, or whose subject is
+  a span of real time, is on `.github/biome/bun-sleep-allowlist.json` with that reason, and the
+  list only gets shorter: the check refuses an entry that the list at the base does not hold.
 
 - A command whose rows wait through it loads the row-deadline preload,
   `--preload @legion/test-fixtures/row-deadline`, as `packages/test-fixtures`' own `test` script

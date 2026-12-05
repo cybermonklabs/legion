@@ -18,9 +18,9 @@ import {
   type ProofEditorHandle,
 } from "../src/lib";
 import { createHeadlessProof } from "../src/lib-headless.js";
-import { endOfTask } from "../src/progressive-build";
+import { domObserverOf, endOfTask } from "../src/progressive-build";
 import { withDomWindow } from "./dom-window";
-import { createHeldClock } from "./held-clock";
+import { createHeldClock, withStandIn } from "./held-clock";
 import {
   type Batch,
   BLOCKS,
@@ -101,28 +101,6 @@ describe("the host's own node views", () => {
     });
   });
 });
-
-/** Runs `act` with `value` standing in for `target`'s own `key`, and puts back whatever was
- *  there. `undefined` runs it with no `key` on `target` at all. */
-async function withStandIn<T>(
-  target: object,
-  key: string,
-  value: unknown,
-  act: () => Promise<T>
-): Promise<T> {
-  const had = Object.getOwnPropertyDescriptor(target, key);
-  if (value === undefined) {
-    Reflect.deleteProperty(target, key);
-  } else {
-    Object.defineProperty(target, key, { configurable: true, value, writable: true });
-  }
-  try {
-    return await act();
-  } finally {
-    Reflect.deleteProperty(target, key);
-    if (had !== undefined) Object.defineProperty(target, key, had);
-  }
-}
 
 /** A real 0 ms timer, not a fake clock: what these rows read is the order the browsing
  *  context's own queue serves two tasks in, which a fake clock would drive rather than
@@ -724,20 +702,6 @@ function theFocusTimerIn(focus: () => void): (() => void) | undefined {
     timers.mockRestore();
   }
   return held;
-}
-
-/** The member of `prosemirror-view`'s `DOMObserver` a row reads. */
-interface DOMObserver {
-  /** The DOM changes the observer has taken off its `MutationObserver` and not read yet. */
-  readonly queue: readonly unknown[];
-}
-
-/** `view`'s DOM observer. `EditorView` keeps it in a `domObserver` field its declarations leave
- *  out, and prosemirror-view exports neither the class nor a type for it, so it is read through
- *  a cast to the member used here, as `src/progressive-build.ts` reads it. */
-function domObserverOf(view: EditorView): DOMObserver {
-  const observed = view as unknown as { domObserver: DOMObserver };
-  return observed.domObserver;
 }
 
 /** The first block's text on the page. */

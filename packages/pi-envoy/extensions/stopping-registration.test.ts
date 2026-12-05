@@ -2,7 +2,7 @@ import { expect, jest, test } from "bun:test";
 import { LISTENER_CALL_RETRY_DELAY_MS } from "@legion/contracts";
 import { projectRefusal } from "@legion/envoy-client/test/subscribe-answer";
 import { onEnvoyRoleRegained } from "@legion/pi-shared/role-claim-bridge";
-import { turn, turnsUntil } from "@legion/test-fixtures/fake-clock";
+import { turnsUntil } from "@legion/test-fixtures/fake-clock";
 import { until } from "@legion/test-fixtures/wait";
 import type { EnvoyModule } from "../test/envoy-module";
 import {
@@ -415,11 +415,12 @@ test("a heartbeat's role claim that fails after the stop began tells the pane no
     // The client waits its retry delay out before the stop gate refuses the retry, and nothing
     // marks that refusal, so the row moves the clock twice that delay past the 500, a millisecond
     // a turn, and a retry the gate let through would be on the wire by then.
-    const answeredAt = performance.now();
-    while (performance.now() < answeredAt + LISTENER_CALL_RETRY_DELAY_MS * 2) {
-      jest.advanceTimersByTime(1);
-      await turn();
-    }
+    const end = performance.now() + LISTENER_CALL_RETRY_DELAY_MS * 2;
+    await turnsUntil(
+      () => performance.now() >= end,
+      `${LISTENER_CALL_RETRY_DELAY_MS * 2} ms of fake time`,
+      { each: () => jest.advanceTimersByTime(1) }
+    );
     await settle();
 
     expect(run.claims.length - claimed).toBe(1);

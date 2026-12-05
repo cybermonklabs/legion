@@ -14,7 +14,7 @@ import * as Y from "yjs";
 import { collabCursorPlugin } from "../src/collab-cursor-plugin";
 import { createHeadlessProof } from "../src/lib-headless.js";
 import { withDomWindow } from "./dom-window";
-import { createHeldClock } from "./held-clock";
+import { createHeldClock, withStandIn } from "./held-clock";
 
 const INWARD = "proof-collab-cursor__label--inward";
 
@@ -80,24 +80,6 @@ function inward(view: EditorView, name: string): boolean {
   ).find((element) => element.textContent === name);
   if (label === undefined) throw new Error(`the editor draws no caret of ${name}`);
   return label.classList.contains(INWARD);
-}
-
-/** Runs `act` with `value` standing in for `target`'s own `key`, and puts back whatever was
- *  there. */
-async function withStandIn<T>(
-  target: object,
-  key: string,
-  value: unknown,
-  act: () => Promise<T>
-): Promise<T> {
-  const had = Object.getOwnPropertyDescriptor(target, key);
-  Object.defineProperty(target, key, { configurable: true, value, writable: true });
-  try {
-    return await act();
-  } finally {
-    Reflect.deleteProperty(target, key);
-    if (had !== undefined) Object.defineProperty(target, key, had);
-  }
 }
 
 // Upstream's label hangs from a collaborator's caret toward the line's end. With the caret near a

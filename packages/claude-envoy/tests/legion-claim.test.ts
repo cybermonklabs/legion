@@ -12,6 +12,7 @@ import { HANG_GUARD_MS } from "@legion/test-fixtures/hang-guard"
 import pkg from "../package.json" with { type: "json" }
 import type { RoleRegainHook } from "../src/envoy-channel-server"
 import {
+  type Delay,
   type LegionClaim,
   legionPane,
   logLegion,
@@ -637,7 +638,7 @@ test("a registration the daemon failed (5xx) is logged and leaves the pane to th
  * what it posted to the daemon and the transcript's path. */
 async function bootOn(
   env: Record<string, string>,
-  delay?: (ms: number, signal?: AbortSignal) => Promise<void>,
+  delay?: Delay,
 ): Promise<{
   readonly posted: Posted[]
   readonly transcript: string

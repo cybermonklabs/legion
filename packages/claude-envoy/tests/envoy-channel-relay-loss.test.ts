@@ -18,7 +18,7 @@
 import { afterEach, expect, jest, spyOn, test } from "bun:test"
 import { deliverSubject } from "@legion/envoy-client/consumer-delivery"
 import type { SubscribeInput } from "@legion/envoy-client/transport"
-import { turn, turnsUntil } from "@legion/test-fixtures/fake-clock"
+import { turnsUntil } from "@legion/test-fixtures/fake-clock"
 import { startChannelSession } from "../src/envoy-channel-server"
 import * as sessionIdentity from "../src/session-identity"
 import { SessionIdentity, sessionHandoffFile, writeSessionHandoff } from "../src/session-identity"
@@ -293,10 +293,10 @@ test("a connection closed for good between a /clear's deregistration and its reg
     // Several heartbeats pass with no connection, and none moves the credential on the closed one
     // or flushes or subscribes on it: eight 25 ms heartbeats on the fake clock.
     const callsBefore = first.flushes + first.subscribes
-    for (let ms = 0; ms < 200; ms++) {
-      jest.advanceTimersByTime(1)
-      await turn()
-    }
+    const end = performance.now() + 200
+    await turnsUntil(() => performance.now() >= end, "200 ms of fake time", {
+      each: () => jest.advanceTimersByTime(1),
+    })
     expect(moves).toEqual([])
     expect(first.flushes + first.subscribes).toBe(callsBefore)
     expect(registered).not.toContain(NEXT)
@@ -631,10 +631,10 @@ test("a registration queued behind a held listener call as the session shuts dow
     // The held registration is answered now, after the DELETE, and the queued one runs behind it.
     // Advance 200 ms of fake time across event-loop turns to let any queued work settle.
     held.resolve()
-    for (let ms = 0; ms < 200; ms++) {
-      jest.advanceTimersByTime(1)
-      await turn()
-    }
+    const end = performance.now() + 200
+    await turnsUntil(() => performance.now() >= end, "200 ms of fake time", {
+      each: () => jest.advanceTimersByTime(1),
+    })
     expect(notices(notifier, "Envoy inbound unavailable")).toEqual([])
     expect(notices(notifier, "Envoy inbound restored")).toEqual([])
     expect(calls.slice(deregisteredAt + 1).filter((call) => call.startsWith("subscribe "))).toEqual(

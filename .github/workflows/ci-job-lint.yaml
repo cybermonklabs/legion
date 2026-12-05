@@ -242,7 +242,9 @@ jobs:
       # root README.md's "Development" section documents, over the whole tree, so a fixture,
       # config or test file that Biome would rewrite fails here instead of on the next person who
       # runs it. The script runs `biome check .` with every diagnostic shown, and also fails on each
-      # file Biome skips for its size, which Biome reports only in a warning while it exits 0.
+      # file Biome skips for its size, which Biome reports only in a warning while it exits 0. It
+      # also runs the sleep policy (.github/scripts/check-biome-tree-sleeps.ts), which on a pull
+      # request or a merge group fetches its base from origin anonymously, as the census below does.
       #
       # The second command, `bun run lint` in packages/dispatch, runs the fixed-wait rule, a Biome
       # plugin that the whole-tree command does not load: its config is

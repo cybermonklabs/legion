@@ -108,9 +108,11 @@ export function stopPane(
   endPane()
 }
 
-function defaultDelay(ms: number, signal?: AbortSignal): Promise<void> {
-  return signal === undefined ? delay(ms) : delay(ms, undefined, { signal })
-}
+/** A wait of `ms` that an abort of `signal` ends early, rejecting: the pause between the polls of
+ * {@link waitForTranscript} and of the boot's wait for the launcher's save. */
+export type Delay = (ms: number, signal: AbortSignal) => Promise<void>
+
+const defaultDelay: Delay = (ms, signal) => delay(ms, undefined, { signal })
 
 /**
  * The transcript Claude Code writes for `sessionID`, `<configDir>/projects/<cwd>/<id>.jsonl`, once
@@ -123,7 +125,7 @@ export async function waitForTranscript(
   sessionID: string,
   signal: AbortSignal,
   pollMs = 100,
-  pause: (ms: number, signal?: AbortSignal) => Promise<void> = defaultDelay,
+  pause: Delay = defaultDelay,
 ): Promise<string> {
   const projects = join(configDir, "projects")
   const name = `${sessionID}.jsonl`
@@ -151,7 +153,7 @@ async function waitForSavedTranscript(
   transcript: string,
   signal: AbortSignal,
   pollMs = 100,
-  pause: (ms: number, signal?: AbortSignal) => Promise<void> = defaultDelay,
+  pause: Delay = defaultDelay,
 ): Promise<void> {
   const marker = `${transcript}${SAVED_MARKER_SUFFIX}`
   for (;;) {
@@ -275,7 +277,9 @@ export function startLegionClaim(deps: {
    * will not wait 30 seconds. */
   readonly env?: NodeJS.ProcessEnv
   readonly pollMs?: number
-  readonly delay?: (ms: number, signal?: AbortSignal) => Promise<void>
+  /** How each poll for the transcript and for the launcher's save waits `pollMs`:
+   * {@link Delay}, a timer of the real clock unless a test holds each poll itself. */
+  readonly delay?: Delay
 }): LegionClaim {
   let capability: ClaimCapability | undefined
   const { sessionID } = deps

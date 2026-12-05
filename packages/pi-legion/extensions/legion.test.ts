@@ -3523,11 +3523,6 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       };
       const worker = await bootStalling({ activity, asyncJobs: () => jobs });
       await worker.arrives(assignment);
-      const answered = async (): Promise<void> => {
-        const drained = Promise.withResolvers<void>();
-        setImmediate(drained.resolve);
-        await drained.promise;
-      };
 
       const { warnings } = await loggedWarnings(async () => {
         await worker.settles("Pushed.");
@@ -3547,19 +3542,19 @@ describe.skipIf(skip)("Legion OMP extension", () => {
           // Past the turn-end bound, the report is still open, and a reading that sees a newer
           // change sends nothing beside it.
           jest.advanceTimersByTime(ACTIVITY_REPORT_BOUND_MS + 300);
-          await answered();
+          await turn();
           expect(signals).toHaveLength(2);
           expect(signals[1]?.aborted).toBe(false);
           jobs = jobsRunning("bash", "task");
           await ticks(worker);
-          await answered();
+          await turn();
           expect(activityReports(worker)).toHaveLength(2);
 
           holding = false;
           release?.(new Response(null, { status: 204 }));
-          await answered();
+          await turn();
           await ticks(worker);
-          await answered();
+          await turn();
           expect(activityReports(worker)).toHaveLength(3);
           expect(activityReports(worker).at(-1)).toMatchObject({
             activity: { backgroundWork: { running: true, kinds: ["async-job", "subagent"] } },

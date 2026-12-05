@@ -8179,19 +8179,14 @@ describe("rules check", () => {
     jest.useFakeTimers();
     try {
       let clock = 0;
-      // A Dispatch whose upload answers only 800 ms after it is asked: the record of a call given
-      // up at the end of the shutdown grace (1 s) would land past the handler's 1.5 s wait. The
-      // loop below answers each upload once the test's clock reaches its due time.
+      // A Dispatch whose upload answers only after 800 ms: the record of a call given up at the
+      // end of the shutdown grace (1 s) would land past the handler's 1.5 s wait.
       const recordSignals: AbortSignal[] = [];
-      const pendingUploads: Array<{
-        due: number;
-        resolve: (v: { artifact: { id: string } }) => void;
-      }> = [];
       const client = {
         getProjectArtifact: () => Promise.reject(NO_DOCUMENT),
         projectArtifact: () => {
           const upload = Promise.withResolvers<{ artifact: { id: string } }>();
-          pendingUploads.push({ due: clock + 800, resolve: upload.resolve });
+          setTimeout(() => upload.resolve({ artifact: { id: "doc-1" } }), 800);
           return upload.promise;
         },
         docEdit: async (_id, input) => ({ applied: (input.ops ?? []).length }),
@@ -8235,9 +8230,6 @@ describe("rules check", () => {
         clock += 50;
         stillOn(ownRow, "the shutdown's clock");
         jest.advanceTimersByTime(50);
-        for (const upload of pendingUploads) {
-          if (upload.due <= clock) upload.resolve({ artifact: { id: "doc-1" } });
-        }
       }
       await shutdown;
       // The call's own entry carries the decision and nothing of the record, which began after it.

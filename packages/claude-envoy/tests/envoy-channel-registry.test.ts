@@ -5,7 +5,7 @@ import {
   legacyDispatchIssueSubject,
 } from "@legion/contracts"
 import { EnvoyApiError } from "@legion/envoy-client/transport"
-import { turn, turnsUntil } from "@legion/test-fixtures/fake-clock"
+import { turnsUntil } from "@legion/test-fixtures/fake-clock"
 import { startChannelSession } from "../src/envoy-channel-server"
 import { SessionIdentity, sessionHandoffFile, writeSessionHandoff } from "../src/session-identity"
 import {
@@ -376,10 +376,10 @@ test("a persistent reconciliation failure retries once after a delay of its own,
     // Advance 150 ms of fake time one millisecond and one event-loop turn at a time: a hot loop
     // would fire repeatedly across these turns, whereas the guard schedules nothing more until
     // the next heartbeat.
-    for (let ms = 0; ms < 150; ms++) {
-      jest.advanceTimersByTime(1)
-      await turn()
-    }
+    const end = performance.now() + 150
+    await turnsUntil(() => performance.now() >= end, "150 ms of fake time", {
+      each: () => jest.advanceTimersByTime(1),
+    })
     expect(getInterestAttempts).toBe(3)
     // The extra call failed too: the session waits for the next heartbeat rather than asking
     // for a second one.
