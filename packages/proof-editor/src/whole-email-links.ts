@@ -65,8 +65,6 @@
  */
 
 import type { Node as ProseMirrorNode } from "@milkdown/kit/prose/model";
-import type { Root } from "@milkdown/kit/transformer";
-import { $remark } from "@milkdown/kit/utils";
 import {
   asciiAlphanumeric,
   asciiAtext,
@@ -77,7 +75,7 @@ import {
 import { codes } from "micromark-util-symbol";
 import remarkGfm from "remark-gfm";
 import remarkParse from "remark-parse";
-import { type Transformer, unified } from "unified";
+import { unified } from "unified";
 import { markdownSource } from "./typed-block-drawing";
 import { remarkKeepAddressesWhole } from "./whole-addresses";
 
@@ -437,17 +435,13 @@ function wholeEmailLinks(parent: MdastNode, source: string): void {
   }
 }
 
-/** remark transformer - both of the engine's parse seams register it; `stringify` never runs it. */
+/** remark transformer - the parse list (./remark-plugins.ts) registers it for the live editor and
+ *  the headless engine alike; `stringify` never runs it. */
 export function remarkWholeEmailLinks() {
   return (tree: MdastNode, file: { toString(): string }) => {
     wholeEmailLinks(tree, markdownSource(file));
   };
 }
-
-export const libraryRemarkWholeEmailLinksPlugin = $remark(
-  "remarkWholeEmailLinks",
-  () => remarkWholeEmailLinks as () => Transformer<Root, Root>
-);
 
 /**
  * Stands for an inline node that is no text in a textblock's inline text (a line break, an image,

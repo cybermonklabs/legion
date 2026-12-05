@@ -1,3 +1,4 @@
+/** @stack real asserts in the live editor before the past version */
 import { fixture } from "../web/src/__tests__/pmdoc-fixtures";
 import { createIssue, createProject, editArtifact, getIssueArtifactText } from "./api";
 import { connectedDot, documentEditor, openSpec, paste, pickVersion, placeCaret } from "./editor";
@@ -154,8 +155,9 @@ test("a resource path holding a hyphenated address is text, and the address alon
 // R1 of dispatch://INFRA-4848 (R4 of dispatch://INFRA-4224) in a live document. A person pastes,
 // as text/plain, two shapes the tester found: each is an email link and then a second address
 // after `/`. The editor reads a text/plain paste as the engine reads a document, with Dispatch's
-// email rule and no round trip through HTML (@milkdown/plugin-clipboard's `parsePlainText`,
-// through the editor's parserCtx), and the rule leaves `smith@example.com` unlinked. No Markdown
+// email rule and no round trip through HTML (`parsePlainText` in packages/proof-editor's
+// `src/clipboard-paste.ts`, through the editor's parserCtx), and the rule leaves
+// `smith@example.com` unlinked. No Markdown
 // reads back as that tree: the renderer writes the earlier link explicit, and after an explicit
 // link the rule links `smith@example.com`. So the settlement links `smith@example.com` in the
 // document as the base reads it, the editor then shows that link, and the version is stored with

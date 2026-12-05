@@ -30,7 +30,7 @@ import {
   type Step,
 } from "@milkdown/kit/prose/transform";
 import { $prose } from "@milkdown/kit/utils";
-import { isRemote } from "./editor/schema/block-ids";
+import { isRemote } from "./editor/schema/block-ids-plugin";
 
 const typedLeafMarksKey = new PluginKey("typedLeafMarks");
 

@@ -59,7 +59,7 @@ import {
 } from "@milkdown/kit/prose/transform";
 import { $prose } from "@milkdown/kit/utils";
 import { ySyncPluginKey } from "y-prosemirror";
-import { isRemote } from "./editor/schema/block-ids";
+import { isRemote } from "./editor/schema/block-ids-plugin";
 import {
   emailLinksInText,
   OBJECT_REPLACEMENT,

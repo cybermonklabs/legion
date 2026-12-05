@@ -7,7 +7,9 @@ proves, which gates it leaves out and why, holds every filter to them.
 Each entry of PROGRAMS is (filter, project, why):
   filter   a filter of the changes job, the gate of the job whose typecheck this program is
   project  what `bunx tsc -p` takes: the directory holding the tsconfig.json the job's typecheck
-           reads, or the project file itself where the job's step names another one
+           reads, the project file itself where the job's step names another one, or each
+           program a solution references where the job's step builds that solution with `tsc -b`
+           (the solution itself, a `"files": []` holding only references, lists no file)
   why      the step the pair stands for, read from the steps of the job that runs it and named
            with the file that holds them — ci.yaml's job of the filter's gate keeps the gate and
            calls that file, which holds the step in a job of the caller's id or in another job of
@@ -15,8 +17,9 @@ Each entry of PROGRAMS is (filter, project, why):
            typecheck holds the file
 
 The pairs are hand-kept and few; the files of each program are derived, which is the point. A
-job that typechecks a second project is a second entry (dispatch_ui's two programs, the
-dashboard's, which dispatch-ui-harness typechecks, and the proof editor's, which dispatch-ui
+job that typechecks a second project is a second entry (dispatch_ui's five programs, the
+dashboard's four, its app, unit tests, scripts and browser tests, which dispatch-ui-harness
+typechecks with one `tsc -b` over their solution, and the proof editor's, which dispatch-ui
 typechecks, both jobs of the file ci.yaml's dispatch-ui calls; and the tooling-checks job's five
 script directories that are no workspace).
 """
@@ -33,6 +36,12 @@ def at(job: str, step: str, held_by: str = "") -> str:
     return f"ci-job-{held_by or job}.yaml's {job} job: {step}"
 
 
+# The one step that typechecks the dashboard's four programs, which every entry of theirs names.
+DASHBOARD_TYPECHECK = at("dispatch-ui-harness",
+                         "Typecheck dispatch dashboard (bun run typecheck: bunx tsc -b over packages/dispatch/tsconfig.json)",
+                         "dispatch-ui")
+
+
 PROGRAMS = [
     ("contracts", "packages/contracts", at("contracts", "Typecheck contracts (bun run typecheck: bunx tsc --noEmit)")),
     ("envoy_client", "packages/envoy-client", at("envoy-client", "Typecheck Envoy client")),
@@ -47,11 +56,19 @@ PROGRAMS = [
     ("pi_envoy", "packages/pi-envoy", at("pi-envoy", "Typecheck pi-envoy")),
     ("pi_legion_build", "packages/pi-legion", at("pi-legion-build", "Typecheck pi-legion", "pi-legion")),
     ("claude_envoy", "packages/claude-envoy", at("claude-envoy", "Typecheck Claude Envoy plugin")),
-    ("dispatch_ui", "packages/dispatch", at("dispatch-ui-harness", "Typecheck dispatch dashboard", "dispatch-ui")),
-    # The proof editor's and the docs site's steps run the same `bun run typecheck`, whose recipe
-    # names a project file of its own rather than the directory's tsconfig.json.
-    ("dispatch_ui", "packages/proof-editor/tsconfig.check.json",
-     at("dispatch-ui", "Typecheck proof editor (bun run typecheck: bunx tsc --noEmit -p tsconfig.check.json)")),
+    # The dashboard's step runs `tsc -b` over packages/dispatch/tsconfig.json, a solution that lists
+    # no file of its own, so each program it references is an entry: listed alone, a composite
+    # program lists its own root files and what it reaches through a package, and not the sources
+    # of the programs it references, which are entries of their own. The census the same job runs
+    # next (`packages/dispatch/scripts/check-programs.ts#ciTable`) fails while these entries are
+    # not exactly the solution's references and the proof editor's program.
+    ("dispatch_ui", "packages/dispatch/web/tsconfig.app.json", DASHBOARD_TYPECHECK),
+    ("dispatch_ui", "packages/dispatch/web/tsconfig.test.json", DASHBOARD_TYPECHECK),
+    ("dispatch_ui", "packages/dispatch/web/tsconfig.scripts.json", DASHBOARD_TYPECHECK),
+    ("dispatch_ui", "packages/dispatch/e2e/tsconfig.json", DASHBOARD_TYPECHECK),
+    ("dispatch_ui", "packages/proof-editor", at("dispatch-ui", "Typecheck proof editor (bun run typecheck: bunx tsc --noEmit)")),
+    # The docs site's step runs `bun run typecheck`, whose recipe names a project file of its own
+    # rather than the directory's tsconfig.json.
     ("docs", "docs/site/tsconfig.tools.json",
      "docs-site.yaml's build job: Typecheck the docs site (bun run typecheck: tsc --noEmit -p tsconfig.tools.json), "
      "which ci.yaml's docs job calls"),
@@ -112,14 +129,13 @@ BUNDLES = [
 LISTED = [
     ("dispatch_ui", "packages/contracts/src", ("dispatch_ui",),
      "the dashboard's and the proof editor's typechecks, tests and SPA build compile the contracts modules "
-     'these two programs import and what those import, and no other: `packages/dispatch/web/vite.config.ts#"@legion/contracts/dispatch-snippet"`, '
-     '`packages/dispatch/web/vite.config.ts#"@legion/contracts/dispatch-tools"`, `packages/dispatch/web/vite.config.ts#"@legion/contracts/http-status"` '
-     'and `packages/dispatch/web/vite.config.ts#"@legion/contracts"` alias four of the entries the dashboard imports to the same sources, '
-     "and the dashboard imports a fifth, ./legion-api, which its tsc program compiles: the SPA's sources take its types alone, "
+     "their five programs import and what those import, and no other: the SPA build resolves each entry the dashboard imports "
+     "through the package's own exports, whose `packages/contracts/package.json#browser` condition names the same sources, "
+     "and the dashboard imports ./legion-api, which its tsc programs compile: the SPA's sources take its types alone, "
      "and the e2e seed takes `packages/dispatch/e2e/dashboard-seed.ts#LEGION_CLAIM_STATES` as a value, which Playwright's Node run reads from dist/legion-api.js"),
     # The browser suite has no tsc program of its own. Its rows drive the SPA built from
     # packages/dispatch, which bundles the proof editor, and the Playwright config and the e2e
-    # helpers it loads are packages/dispatch/e2e, which the dashboard's program compiles: that
+    # helpers it loads are packages/dispatch/e2e, which the dashboard's e2e program compiles: that
     # much of @legion/contracts is dispatch_ui's set. Its rows also spawn the dispatch command:
     # `packages/dispatch/e2e/dispatch-cli.ts#dispatchEntry` runs `bun packages/envoy-client/bin/dispatch.ts`
     # for the inbox-cli, asked-of-cli, asked-of and doc specs, and ci_job_reads.py's
@@ -128,11 +144,11 @@ LISTED = [
     # the union of the two sets: a module only the command loads is one the suite loads too.
     # Its jobs' `Build contracts for dispatch e2e` step runs packages/contracts' `build:dispatch`,
     # which bundles the entries packages/dispatch imports
-    # (`packages/dispatch/web/vite.config.ts#alias` holds an entry for each of them but
-    # ./legion-api, whose types the SPA's sources import and whose
+    # (`packages/dispatch/e2e/__tests__/contracts-build-entries.test.ts` holds the script to every
+    # one of them, ./legion-api among them, whose types the SPA's sources import and whose
     # `packages/dispatch/e2e/dashboard-seed.ts#LEGION_CLAIM_STATES` the e2e seed imports as a
-    # value, read from dist/legion-api.js by Playwright's Node run); the dashboard's tsc program
-    # compiles every one of them, and so the build compiles nothing outside dispatch_ui's set. A
+    # value, read from dist/legion-api.js by Playwright's Node run); the dashboard's tsc programs
+    # compile every one of them, and so the build compiles nothing outside dispatch_ui's set. A
     # change that breaks the package's full `build` fails the contracts job's own
     # `Build contracts` step, whose filter takes the whole tree.
     ("dispatch_browser", "packages/contracts/src", ("dispatch_ui", "dispatch_two_builds_go"),

@@ -1,19 +1,23 @@
 /** R3 of dispatch://INFRA-4848, the check `c-paste-stores-what-was-pasted`, in Chromium on the
  *  real stack: a paste into the browser editor puts into the document what the writer pasted. A
  *  pasted text is put in as the engine reads that text when it loads a document, with no round
- *  trip through the page's HTML (@milkdown/plugin-clipboard's `parsePlainText`, patched), so the
- *  block the settlement versions is the block an upload of the same text stores, read through the
- *  API; and a Dispatch link pasted as HTML from a page Dispatch drew keeps its target, whether the
- *  page drew it as the editor does (`data-dispatch-href`) or as a comment draws a reference
- *  (`data-dispatch-ref`, `web/src/features/refs/RefLink.tsx`), since the link mark's HTML reading
- *  takes the target from those before `href` (`src/dispatch-links.ts` in packages/proof-editor).
+ *  trip through the page's HTML (`parsePlainText` in packages/proof-editor's
+ *  `src/clipboard-paste.ts`), so the block the settlement versions is the block an upload of the
+ *  same text stores, read through the API; and a Dispatch link pasted as HTML from a page Dispatch
+ *  drew keeps its target, whether the page drew it as the editor does (`data-dispatch-href`) or as
+ *  a comment draws a reference (`data-dispatch-ref`, `web/src/features/refs/RefLink.tsx`), since
+ *  the link mark's HTML reading takes the target from those before `href`
+ *  (`src/dispatch-link-schema.ts` in packages/proof-editor).
  *
  *  Each row pastes on an empty top-level line after a paragraph of its own
  *  (docs/solutions/testing/a-proof-editor-paste-is-tested-through-handlepaste-...-INFRA-565.md),
  *  reads back its settled version through the API, as a row in a browser reads one
  *  (`e2e/settled-version.ts`), and ends with the stored-order judge over its database
  *  (`e2e/stored-order.ts`). The headless rows of the same paste are
- *  packages/proof-editor/tests/paste-stores-what-was-pasted.test.ts. */
+ *  packages/proof-editor/tests/paste-stores-what-was-pasted.test.ts.
+ *
+ *  @stack real the server stores the settlement's version of each paste, reads it back through
+ *  the API, and keeps the document a comment's reference names */
 import { parseNodeReference, referenceHref } from "../web/src/features/refs/routes";
 import { createComment, createIssue, createProject } from "./api";
 import { copy, documentEditor, openSpec, paste, placeCaret, selectEditorText } from "./editor";

@@ -18,11 +18,13 @@
  *  The headless rows of the same keys are packages/proof-editor/tests/editor-marks-and-redo.test.ts.
  *  Each row reads back its settled version through the API, as a row in a browser reads one
  *  (`e2e/settled-version.ts`), and ends with the stored-order judge over its database
- *  (`e2e/stored-order.ts`). */
-import { MessageType } from "@hocuspocus/provider";
+ *  (`e2e/stored-order.ts`).
+ *
+ *  @stack real two browsers share one document through the server's collaboration room, and the
+ *  server stores the version the settlement writes after each key */
+import { MessageType, readField } from "@legion/proof-editor/sync-wire";
 import { createDecoder, readVarUint } from "lib0/decoding";
 import { messageYjsUpdate } from "y-protocols/sync";
-import { readField } from "../web/src/features/doc/sync-frame";
 import { createIssue, createProject } from "./api";
 import { documentEditor, openSpec, placeCaret } from "./editor";
 import { goReadBack } from "./read-back";

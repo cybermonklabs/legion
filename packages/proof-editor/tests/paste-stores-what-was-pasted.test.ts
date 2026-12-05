@@ -250,14 +250,18 @@ test("a text opening with front matter, pasted into an empty document, is its fr
   expect(comparable(doc)).toEqual(comparable(await engineReading(FRONT_MATTER)));
 });
 
-test("a pasted <br> on a line of its own is an empty line", async () => {
-  const doc = await pasted("Text\n\n<br>\n\nmore");
+// A `<br>` on a line of its own is the tag the engine reads there, as main's editor now reads it
+// in every parse (no reader takes it for an empty line, and no writer writes an empty line so).
+test("a pasted <br> on a line of its own is the tag, as the engine reads it", async () => {
+  const text = "Text\n\n<br>\n\nmore";
+  const doc = await pasted(text);
   expect(blocks(doc)).toEqual([
     ["paragraph", "Text"],
     ["paragraph", ""],
     ["paragraph", "more"],
   ]);
-  expect(doc.child(1).childCount).toBe(0);
+  expect(inlineHtml(doc)).toEqual(["<br>"]);
+  expect(comparable(doc)).toEqual(comparable(await engineReading(text)));
 });
 
 test("setMarkdown keeps a <br> inside a line", async () => {
