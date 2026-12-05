@@ -63,8 +63,8 @@ func refuseDispatchMergeWindowRepos(repos []string, image string) error {
 // 14,960 questions (four runs), 134.8 s to 172.5 s for the deployment repository's 8,871 (four
 // runs) and 179.4 s to 202.6 s for legion bases of 22,318 and 23,079 (three runs). A new worker
 // took 250.8 s to 273.4 s, 160.4 s to 203.3 s and 402.5 s to 474.8 s on the same sets: one pass
-// for the first two, two passes for bases of up to 23,079 questions. Memory stays 2 GiB for each
-// CPU.
+// for the first two, two passes for the legion bases of 22,318 and 23,079 questions. Memory stays
+// 2 GiB for each CPU.
 func dispatchMergeWindowPod(image string) corev1.PodSpecArgs {
 	probe := &corev1.ProbeArgs{HttpGet: &corev1.HTTPGetActionArgs{Path: pulumi.String("/livez"), Port: pulumi.Int(dispatchMergeWindowPort)}}
 	podSecurity := restrictedPodSecurity(dispatchMergeWindowUID)
