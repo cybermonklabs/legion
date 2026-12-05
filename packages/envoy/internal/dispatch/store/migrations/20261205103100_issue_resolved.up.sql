@@ -33,9 +33,18 @@
 -- with it, and no row outlives its issue for the census to count as a difference from the walks.
 -- The table is empty when this creates it, so the key validates no row. An update of a row keeps
 -- its key and checks nothing; a row the recompute inserts checks its issue under FOR KEY SHARE,
--- which waits only for a transaction that deletes that issue or changes its key, its project or
--- its number (the columns of a unique key of `issues`). No route does any of those
--- (api/project_scope.go), so the check waits on no route's write: a recompute that waited on one
+-- which waits only for a transaction that deletes that issue, changes its key, its project or its
+-- number (the columns of `issues`' two unique keys, `key` and `(project_key, number)`, which
+-- 0001_init.up.sql's `create table issues` declares and no later migration adds to), or locks its
+-- row `for update`. This module does none of those outside its tests, so the check waits on no
+-- route's write: no statement runs `delete from issues`; no update of `issues` sets `key`,
+-- `project_key` or `number` (api/issue_patch.go's sets name none of them, nor does any other
+-- update of the table); and every row lock it takes on `issues` is `for no key update`
+-- (store/ownerlock.go's ownerLockExclusive and ownerLockTry, events/broker.go's lockEventOwner,
+-- 20261125144002's backfill) or `for share` (ownerlock.go's ownerLockShared, api/issue_create.go's
+-- createIssueFrom on the new issue's parent). Its Go code takes them only at the sites
+-- api/lock_level_test.go's ownerRowLockSites names, and TestNoForUpdateOnOwnerTables refuses any
+-- other row lock on `issues` and every `for update` of it. A recompute that waited on such a write
 -- would hold `priority_members_lock` while that write's own recompute waited for it at its commit.
 -- `priority_members` declares no key and keeps a deleted issue's rows, which its readers skip by
 -- joining each row to its issue.
