@@ -1,7 +1,7 @@
 import { type RefObject, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 
-import { usePaneShown } from "./pane-shown";
+import { usePaneShown, whileShown } from "./pane-shown";
 import { CHUNK_ROWS, fillsFirstScreens, firstRowCount } from "./row-chunks";
 
 /** The first chunk of a view whose rows are tall cards - a spec's statements, a decision's entry
@@ -54,7 +54,8 @@ export interface RowChunks {
  * commit that draws such a row holds it, and the count never goes back down.
  *
  * In a Contents pane hidden under a view that draws none (`PaneShown`), it measures nothing and
- * schedules no chunk: the list keeps the rows it holds, and goes on from them as the pane shows.
+ * schedules no chunk, and the hide itself draws nothing again: the list keeps the rows it holds,
+ * and goes on from them as the pane shows (`whileShown`).
  */
 export function useRowChunks(
   total: number,
@@ -77,29 +78,35 @@ export function useRowChunks(
   // the first commit that fills them, that has no row to add or no element to measure, or that
   // has drawn what the window can hold of the least rows. Every commit after is a chunk's.
   const filling = useRef(true);
-  const shown = usePaneShown();
+  const pane = usePaneShown();
   useLayoutEffect(() => {
-    if (!filling.current || !shown) return;
-    const element = holder.current;
-    const bound = firstRowCount(window.innerHeight);
-    if (
-      done ||
-      element === null ||
-      count >= bound ||
-      fillsFirstScreens(element.getBoundingClientRect().bottom, window.innerHeight)
-    ) {
-      filling.current = false;
-      return;
-    }
-    setLimit(Math.min(count + CHUNK_ROWS, bound));
-  }, [count, done, holder, shown]);
+    if (!filling.current) return;
+    return whileShown(pane, () => {
+      // Shown again after a commit that ended the filling.
+      if (!filling.current) return;
+      const element = holder.current;
+      const bound = firstRowCount(window.innerHeight);
+      if (
+        done ||
+        element === null ||
+        count >= bound ||
+        fillsFirstScreens(element.getBoundingClientRect().bottom, window.innerHeight)
+      ) {
+        filling.current = false;
+        return;
+      }
+      setLimit(Math.min(count + CHUNK_ROWS, bound));
+    });
+  }, [count, done, holder, pane]);
   // The next chunk comes in a task of its own, once this count is on the page: the rows drawn
   // now and one chunk more.
   useEffect(() => {
-    if (done || !shown) return;
-    const next = window.setTimeout(() => setLimit(count + CHUNK_ROWS), 0);
-    return () => window.clearTimeout(next);
-  }, [count, done, shown]);
+    if (done) return;
+    return whileShown(pane, () => {
+      const next = window.setTimeout(() => setLimit(count + CHUNK_ROWS), 0);
+      return () => window.clearTimeout(next);
+    });
+  }, [count, done, pane]);
   const drawThrough = useCallback((index: number) => {
     if (index < drawn.current) return;
     flushSync(() => setLimit((held) => Math.max(held, index + 1)));

@@ -6,6 +6,7 @@ import { FOOT_HEIGHT_PROPERTY, IDENTITY_HEIGHT_PROPERTY } from "./identity-block
 import type { TreeNode } from "./issue-tree";
 import { conversationItem, type OutlineWriter, useOutlineWriter } from "./outline-writer";
 import type { NodeType } from "./page-words";
+import { useSubscribeWhileShown } from "./pane-shown";
 import { publishedValue } from "./published-value";
 import type { DrawnRow } from "./tree-fold";
 import { rowKeyOf } from "./tree-keys";
@@ -253,12 +254,14 @@ export function readerPlaceNode(): string | undefined {
 
 /** The Contents entry the reader's place stands on, for the pane's and the sheet's current
  *  mark: the entry `nearest` maps the place's node to (`entriesAtOrBefore`). The caller draws
- *  again only when that entry changes, and not at each row that reaches the column's top. */
+ *  again only when that entry changes, and not at each row that reaches the column's top. In a
+ *  Contents pane hidden under a view that draws none it hears no move of the place, and reads it
+ *  again as the pane shows (`useSubscribeWhileShown`). */
 export function useReaderPlaceEntry(
   nearest: ReadonlyMap<string, string | undefined>
 ): string | undefined {
   return useSyncExternalStore(
-    placeNode.subscribe,
+    useSubscribeWhileShown(placeNode.subscribe),
     () => {
       const node = placeNode.current();
       return node === undefined ? undefined : nearest.get(node);
@@ -292,12 +295,26 @@ const NOT_THE_COLUMN = `${CONTENTS_PANE}, [data-heading-line]`;
  * the first row of the column is the row at its top, so the place is that row from that commit,
  * until the observer answers and says which rows are on the screen. A caller whose page lands
  * the reader elsewhere than the top says `atTop` false, and the place waits for the observer.
+ *
+ * Only a Contents list reads the place, the pane's or the sheet's, so a caller under a view that
+ * draws none says `watched` false (`slots/view-row.tsx`): the watch then observes nothing and
+ * holds no place, and the Contents pane hidden under that view has none computed for it (the
+ * architect's ruling, dispatch://INFRA-6968/comment/1abef78c-6c52-498e-93de-e3b3dccdd366). Watched
+ * again, it starts as it does at its mount and reads the place once from the observer, but seeds
+ * no first row: the view it is watched for again is one turned on later.
  */
-export function useWatchReaderPlace(addressed: string | undefined, atTop = false): void {
+export function useWatchReaderPlace(
+  addressed: string | undefined,
+  atTop = false,
+  watched = true
+): void {
   const aimed = useRef(addressed);
   const opening = useRef(atTop);
   const read = useRef<(() => void) | undefined>(undefined);
   const seed = useRef<(() => void) | undefined>(undefined);
+  // Whether the watch has stood paused (`watched` false) since its mount: a watch that starts
+  // after that seeds no place.
+  const paused = useRef(false);
   // The address's node, held for the observer's callbacks, and the place read again with it as
   // the address moves. It runs before the watch below in the commit that mounts them, so the
   // first reading holds it.
@@ -313,6 +330,10 @@ export function useWatchReaderPlace(addressed: string | undefined, atTop = false
     if (atTop) seed.current?.();
   }, [atTop]);
   useEffect(() => {
+    if (!watched) {
+      paused.current = true;
+      return;
+    }
     const page = document.querySelector("[data-issue-page]");
     if (page === null || typeof IntersectionObserver === "undefined") return;
     const shown = new Set<Element>();
@@ -405,7 +426,7 @@ export function useWatchReaderPlace(addressed: string | undefined, atTop = false
     read.current = publish;
     seed.current = seedFirstRow;
     watch();
-    if (opening.current) seedFirstRow();
+    if (opening.current && !paused.current) seedFirstRow();
     return () => {
       cancelAnimationFrame(frame);
       changes.disconnect();
@@ -415,5 +436,5 @@ export function useWatchReaderPlace(addressed: string | undefined, atTop = false
       seed.current = undefined;
       placeNode.publish(undefined);
     };
-  }, []);
+  }, [watched]);
 }

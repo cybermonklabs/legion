@@ -1,7 +1,7 @@
 import { expect, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, renderHook } from "@testing-library/react";
-import { createElement, type ReactNode } from "react";
+import { createElement, type ReactNode, useState } from "react";
 
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import type { Actor } from "../../api/types";
@@ -14,12 +14,14 @@ import {
   pointMarks,
   readerPlaceNode,
   useCurrentPoint,
+  useReaderPlaceEntry,
   useWatchReaderPlace,
 } from "./current-point";
 import { FOOT_HEIGHT_PROPERTY, IDENTITY_HEIGHT_PROPERTY } from "./identity-block";
 import type { TreeNode } from "./issue-tree";
 import { type OutlineWriter, OutlineWriterProvider, useOutlineWriter } from "./outline-writer";
 import type { NodeType } from "./page-words";
+import { PaneShown, usePaneShownSignal } from "./pane-shown";
 import { NOTHING_OPENED, type OpenedBranches, treeRows } from "./tree-fold";
 
 /**
@@ -506,14 +508,21 @@ test("the watch of the reader's place reads the band's and the box's heights fro
 });
 
 /** The observer the watch makes, which answers only when the test says: `report` hands its
- *  callback the rows on the screen, as the browser does a frame after it first sees them. */
+ *  callback the rows on the screen, as the browser does a frame after it first sees them. It
+ *  keeps the rows it was given to watch, and whether it still watches them. */
 class HeldIntersectionObserver {
   static latest: HeldIntersectionObserver | undefined;
+  readonly observed: Element[] = [];
+  watching = true;
   constructor(readonly callback: IntersectionObserverCallback) {
     HeldIntersectionObserver.latest = this;
   }
-  disconnect(): void {}
-  observe(): void {}
+  disconnect(): void {
+    this.watching = false;
+  }
+  observe(target: Element): void {
+    this.observed.push(target);
+  }
   report(...onScreen: Element[]): void {
     this.callback(
       onScreen.map((target) => ({ isIntersecting: true, target }) as IntersectionObserverEntry),
@@ -630,6 +639,139 @@ test("a view turned on after the first frame takes its place from the observer, 
     act(() => HeldIntersectionObserver.latest?.report(row));
     expect(readerPlaceNode(), "the observer's answer was not the place").toBe("r2");
   } finally {
+    watch.unmount();
+    page.remove();
+    globalThis.IntersectionObserver = original;
+  }
+});
+
+// Only a Contents list reads the reader's place, so under a view that draws none the view row's
+// slot does not watch it (`slots/view-row.tsx`), and the Contents pane hidden under that view has
+// no place computed for it: the watch makes no observer, hears no row drawn and holds no place.
+// Watched again as a view that draws the list is turned on, it reads the place from a new
+// observer, and seeds no first row: that view is one turned on after the first frame.
+test("a watch paused under a view that draws no Contents list observes no row and holds no place, and watched again takes its place from the observer", async () => {
+  const original = globalThis.IntersectionObserver;
+  globalThis.IntersectionObserver =
+    HeldIntersectionObserver as unknown as typeof IntersectionObserver;
+  const page = document.createElement("div");
+  page.setAttribute("data-issue-page", "");
+  document.body.append(page);
+  page.innerHTML = ROWS;
+  const watch = renderHook(
+    ({ watched }) => {
+      useWatchReaderPlace(undefined, true, watched);
+    },
+    { initialProps: { watched: true } }
+  );
+  try {
+    const first = HeldIntersectionObserver.latest;
+    if (first === undefined) throw new Error("the watch made no observer");
+    expect(readerPlaceNode(), "the watch at the page's top seeded no first row").toBe("r1");
+
+    watch.rerender({ watched: false });
+    expect(first.watching, "the paused watch's observer still watches the rows").toBe(false);
+    expect(readerPlaceNode(), "the paused watch still holds a place").toBeUndefined();
+    page.insertAdjacentHTML("beforeend", '<div data-node-row data-node-id="r3"></div>');
+    await afterFrameAndTasks();
+    expect(HeldIntersectionObserver.latest, "the paused watch made an observer").toBe(first);
+    expect(
+      first.observed.map((row) => (row as HTMLElement).dataset.nodeId),
+      "the paused watch watched a row drawn while it was paused"
+    ).toEqual(["r1", "r2"]);
+    expect(readerPlaceNode(), "the paused watch took a place").toBeUndefined();
+
+    watch.rerender({ watched: true });
+    const again = HeldIntersectionObserver.latest;
+    expect(again, "the watch watched again made no observer of its own").not.toBe(first);
+    expect(
+      again?.observed.map((row) => (row as HTMLElement).dataset.nodeId),
+      "the watch watched again does not watch the column's rows"
+    ).toEqual(["r1", "r2", "r3"]);
+    expect(
+      readerPlaceNode(),
+      "the watch watched again seeded the column's first row before the observer answered"
+    ).toBeUndefined();
+    const row = page.querySelector('[data-node-id="r2"]');
+    if (row === null) throw new Error("the page holds no second row");
+    act(() => again?.report(row));
+    expect(readerPlaceNode(), "the observer's answer was not the place").toBe("r2");
+  } finally {
+    watch.unmount();
+    page.remove();
+    globalThis.IntersectionObserver = original;
+  }
+});
+
+/** A reader inside a Contents pane, shown or hidden as `held.show` says, by the pane's own
+ *  signal (`usePaneShownSignal`). */
+function InPane({
+  children,
+  held,
+}: {
+  readonly children?: ReactNode;
+  readonly held: { show?: (shown: boolean) => void };
+}): ReactNode {
+  const [shown, setShown] = useState(true);
+  held.show = setShown;
+  const signal = usePaneShownSignal(shown);
+  return createElement(PaneShown.Provider, { value: signal }, children);
+}
+
+// A Contents pane hidden under a view that draws none draws nothing again while it is hidden (the
+// architect's ruling, dispatch://INFRA-6968/comment/1abef78c-6c52-498e-93de-e3b3dccdd366), so its
+// mark of the reader's place hears no move of the place then (`useReaderPlaceEntry`), and reads
+// the place once as the pane shows again.
+test("the reader's place entry in a hidden Contents pane draws nothing as the place moves, and reads the place as the pane shows again", () => {
+  const original = globalThis.IntersectionObserver;
+  globalThis.IntersectionObserver =
+    HeldIntersectionObserver as unknown as typeof IntersectionObserver;
+  const page = document.createElement("div");
+  page.setAttribute("data-issue-page", "");
+  document.body.append(page);
+  page.innerHTML = ROWS;
+  const watch = renderHook(() => useWatchReaderPlace(undefined));
+  const held: { show?: (shown: boolean) => void } = {};
+  const nearest = new Map([
+    ["r1", "entry-1"],
+    ["r2", "entry-2"],
+  ]);
+  let drawings = 0;
+  const mark = renderHook(
+    () => {
+      drawings += 1;
+      return useReaderPlaceEntry(nearest);
+    },
+    {
+      wrapper: ({ children }: { readonly children?: ReactNode }) =>
+        createElement(InPane, { held }, children),
+    }
+  );
+  try {
+    const observer = HeldIntersectionObserver.latest;
+    const one = page.querySelector('[data-node-id="r1"]');
+    const two = page.querySelector('[data-node-id="r2"]');
+    if (observer === undefined || one === null || two === null) {
+      throw new Error("the watch made no observer of the column's rows");
+    }
+    // The second row stands at the column's top, then the first comes onto the screen above it.
+    act(() => observer.report(two));
+    expect(mark.result.current, "the shown pane's mark is not the place's entry").toBe("entry-2");
+
+    act(() => held.show?.(false));
+    const drawn = drawings;
+    act(() => observer.report(one));
+    expect(readerPlaceNode(), "the watch did not move the place").toBe("r1");
+    expect(drawings, "the hidden pane's mark drew again as the place moved").toBe(drawn);
+    expect(mark.result.current, "the hidden pane's mark moved").toBe("entry-2");
+
+    act(() => held.show?.(true));
+    expect(
+      mark.result.current,
+      "the pane shown again does not mark the entry of the place it moved to"
+    ).toBe("entry-1");
+  } finally {
+    mark.unmount();
     watch.unmount();
     page.remove();
     globalThis.IntersectionObserver = original;

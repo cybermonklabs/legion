@@ -1,8 +1,11 @@
 import { useQuery } from "@tanstack/react-query";
 import {
+  type ContextType,
+  memo,
   type ReactNode,
   type RefObject,
   useCallback,
+  useContext,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -11,7 +14,12 @@ import {
   useSyncExternalStore,
 } from "react";
 import { createPortal } from "react-dom";
-import { type Location, Route, Routes, useLocation } from "react-router-dom";
+import {
+  type Location,
+  UNSAFE_LocationContext,
+  UNSAFE_RouteContext,
+  useLocation,
+} from "react-router-dom";
 
 import { primarySpec } from "../../api/issue-cache";
 import { whoAmIQuery } from "../../api/queries";
@@ -52,7 +60,7 @@ import { useIssueNames } from "./one-line";
 import { useOutlineReads } from "./outline-reads";
 import { pageChrome } from "./page-structure";
 import { CONTROL_LABELS, type Preset } from "./page-words";
-import { PaneShown } from "./pane-shown";
+import { PaneShown, usePaneShownSignal } from "./pane-shown";
 import { isFilter } from "./presets";
 import { abortOnReaderAct } from "./reader-acts";
 import type { SlotProps } from "./slot-props";
@@ -444,11 +452,17 @@ function usePaneOnScreen(pane: RefObject<HTMLElement | null>, drawn: boolean): v
   }, [drawn, pane]);
 }
 
-/** The address the Contents pane last stood at: the router's location, and the route the page
- *  read from it (`IssueOutlinePage.tsx`'s `parseIssuePath`). */
+/** The address the Contents pane last stood at: the router's location, the route the page read
+ *  from it (`IssueOutlinePage.tsx`'s `parseIssuePath`), and the router's own two contexts as
+ *  they stood then, which every reader of the address inside the pane reads (`IssueContentsPane`). */
 interface StoodAt {
   readonly location: Location;
   readonly route: IssueRoute;
+  /** The router's location context: the location, and how the page came to it. */
+  readonly at: ContextType<typeof UNSAFE_LocationContext>;
+  /** The router's route context: the routes the page is drawn in, which a move of the router
+   *  resolves its address against (`useNavigate`). */
+  readonly matched: ContextType<typeof UNSAFE_RouteContext>;
 }
 
 /**
@@ -456,18 +470,42 @@ interface StoodAt {
  * life: in a render in which it stands, the address the page holds then, kept as it was for the
  * renders in which it does not. Kept as react.dev's "Storing information from previous renders"
  * keeps a value, by a state set while the component draws, so the render in which the pane stops
- * standing reads the address of the one before it. The route is read from the location, so the
- * same location object holds the same route: the router gives a new one only at a move.
+ * standing reads the address of the one before it. The route and the router's contexts are read
+ * with the location, so the same location object holds the same route: the router gives a new one
+ * only at a move.
  */
 function useStoodAt(drawn: boolean, location: Location, route: IssueRoute): StoodAt | undefined {
+  const at = useContext(UNSAFE_LocationContext);
+  const matched = useContext(UNSAFE_RouteContext);
   const [stood, setStood] = useState<StoodAt | undefined>(undefined);
   if (drawn && stood?.location !== location) {
-    const now = { location, route };
+    const now = { at, location, matched, route };
     setStood(now);
     return now;
   }
   return stood;
 }
+
+/**
+ * What the pane holds, which a render of the page draws again only while the pane is shown:
+ * hidden under a view that draws none, it keeps what it drew as the pane hid, and neither the
+ * render that hides the pane nor one while it stays hidden draws any of it again. The render that
+ * shows the pane again draws it once, with what the page holds then. It draws again only for a
+ * render of the page, so it holds no store and no context of its own: each reader inside the pane
+ * hears its own (`PaneShown`).
+ */
+const HeldWhileHidden = memo(
+  function HeldWhileHidden({
+    children,
+  }: {
+    readonly children: ReactNode;
+    /** Whether the pane is shown: its props are the same while it is not. */
+    readonly shown: boolean;
+  }): ReactNode {
+    return children;
+  },
+  (_held, next) => !next.shown
+);
 
 /**
  * The Contents pane at the left of the content column (R14, R8, part T's R13, design parts 3 and
@@ -491,21 +529,29 @@ function useStoodAt(drawn: boolean, location: Location, route: IssueRoute): Stoo
  * `content-visibility: hidden` because the browser then keeps the layout of what it holds and
  * only skips drawing it, where a pane taken out of the layout cost the press of Threads 2,666 ms
  * of style recalculation at 1440 px (the architect's ruling,
- * dispatch://INFRA-6968/comment/7442a22c-0a98-4168-8a6d-c6d58c0d217a). While hidden, the hooks
- * inside it that observe, listen or schedule work do none (`PaneShown`), and its sections read
- * the address it last stood at (`useStoodAt`), which react-router's `<Routes location>` gives
- * them (its documented way to draw a part of the page at another location than the address's),
- * so the address the page holds now draws none of them again; shown again, they read the address
- * then. It is drawn hidden only once it has stood: a cold load of either view draws none. The
- * reader's Hide, the pane giving way to Details and a window below 1024 px take it away as
- * before: where it does not stand (`usePane`), under any view, it is not drawn.
+ * dispatch://INFRA-6968/comment/7442a22c-0a98-4168-8a6d-c6d58c0d217a). While hidden, what it
+ * holds draws nothing again, from the hide on (the architect's ruling,
+ * dispatch://INFRA-6968/comment/1abef78c-6c52-498e-93de-e3b3dccdd366): no render of the page draws
+ * it again (`HeldWhileHidden`), the stores it reads hear no change, and the hooks inside it that
+ * observe, listen or schedule work do none (`PaneShown`, which hides and shows with no render of
+ * its own). Its sections read the address it last stood at (`useStoodAt`): the router's own
+ * location and route contexts as they stood then, provided again around them, as
+ * `new-page-parameter.tsx` provides the router's navigation context again. React Router's
+ * `<Routes location>`, which gave them that address before, reads the page's router itself and
+ * gives every reader of the address under it a new location at each of its renders, so each move
+ * of the page, the press of Threads among them, drew every section of the hidden pane again. A
+ * section that a read's new answer draws again while the pane is hidden draws the address it
+ * stood at, and not the one the page holds now; shown again, they draw once, at the address then.
+ * It is drawn hidden only once it has stood: a cold load of either view draws none. The reader's
+ * Hide, the pane giving way to Details and a window below 1024 px take it away as before: where it
+ * does not stand (`usePane`), under any view, it is not drawn.
  *
  * Hide takes it away for the reader (`usePaneHidden`) and hands the focus to the Outline control
  * that stands in its place; that control shows it again (`OutlineSheet`), with the focus on its
  * line of the reader's place (`focusPaneLine`), as Details closing does where the pane gave way to
  * it. At a load it opens with that line in its view and takes no focus. The reader's place its
  * current mark stands on is watched by the view row's slot (`slots/view-row.tsx`), for the whole
- * page, whether the pane stands or not.
+ * page, whether the pane stands or not; under a view that draws no pane it is not watched.
  */
 export function IssueContentsPane({ issue, route }: SlotProps): ReactNode {
   const location = useLocation();
@@ -525,6 +571,7 @@ export function IssueContentsPane({ issue, route }: SlotProps): ReactNode {
   const firstFrame = useFirstFrame();
   const box = useRef<HTMLElement>(null);
   usePaneOnScreen(box, drawn);
+  const shown = usePaneShownSignal(drawn);
   // Whether the pane gave way to Details while it stands open: its closing then draws the pane
   // again, which the reader's close opened, with the focus on its line.
   const detailsOpen = useMarginDrawer()?.open === true;
@@ -539,7 +586,7 @@ export function IssueContentsPane({ issue, route }: SlotProps): ReactNode {
   }, [detailsOpen, drawn, pane.fits]);
   if (!pane.stands || stood === undefined) return null;
   return (
-    <PaneShown.Provider value={drawn}>
+    <PaneShown.Provider value={shown}>
       <aside
         aria-label={CONTROL_LABELS.contents}
         className={`${drawn ? STANDING_PANE : HIDDEN_PANE} mr-7 flex h-[calc(100dvh-var(--issue-pane-top,var(--issue-identity-height,0px)))] shrink-0 flex-col overflow-y-auto overscroll-contain border-r ${pageLineBorder} ${pagePaneBg}`}
@@ -550,28 +597,30 @@ export function IssueContentsPane({ issue, route }: SlotProps): ReactNode {
         {...{ [CONTENTS_SCROLLER_ATTRIBUTE]: "" }}
       >
         {firstFrame ? (
-          <>
-            <div
-              className={`sticky top-0 z-[2] flex shrink-0 items-center justify-end gap-2 px-2 ${CONTENTS_HEAD_LINE} ${pagePaneBg}`}
-              {...{ [CONTENTS_HEAD_ATTRIBUTE]: "" }}
-            >
-              <button
-                className={HEAD_CONTROL}
-                onClick={() => {
-                  pane.setHidden(true);
-                  focusNextFrame(OUTLINE_CONTROL_ATTRIBUTE);
-                }}
-                {...{ [HIDE_ATTRIBUTE]: "" }}
-                type="button"
-                {...pageChrome}
-              >
-                {CONTROL_LABELS.hide}
-              </button>
-            </div>
-            <Routes location={stood.location}>
-              <Route element={<ContentsSlot issue={issue} route={stood.route} />} path="*" />
-            </Routes>
-          </>
+          <UNSAFE_LocationContext.Provider value={stood.at}>
+            <UNSAFE_RouteContext.Provider value={stood.matched}>
+              <HeldWhileHidden shown={drawn}>
+                <div
+                  className={`sticky top-0 z-[2] flex shrink-0 items-center justify-end gap-2 px-2 ${CONTENTS_HEAD_LINE} ${pagePaneBg}`}
+                  {...{ [CONTENTS_HEAD_ATTRIBUTE]: "" }}
+                >
+                  <button
+                    className={HEAD_CONTROL}
+                    onClick={() => {
+                      pane.setHidden(true);
+                      focusNextFrame(OUTLINE_CONTROL_ATTRIBUTE);
+                    }}
+                    {...{ [HIDE_ATTRIBUTE]: "" }}
+                    type="button"
+                    {...pageChrome}
+                  >
+                    {CONTROL_LABELS.hide}
+                  </button>
+                </div>
+                <ContentsSlot issue={issue} route={stood.route} />
+              </HeldWhileHidden>
+            </UNSAFE_RouteContext.Provider>
+          </UNSAFE_LocationContext.Provider>
         ) : null}
       </aside>
     </PaneShown.Provider>

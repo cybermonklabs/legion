@@ -3,7 +3,7 @@ import { type RefObject, useLayoutEffect, useMemo, useRef, useState } from "reac
 import { type AgentText, useAgentText } from "../refs/AgentName";
 import { type KnownReferences, useKnownReferences } from "../refs/reference-names";
 import { cutMayEndAfter, drawnLine, firstLineOf, TRAILING_MARKS } from "./first-line";
-import { usePaneShown } from "./pane-shown";
+import { usePaneShown, whileShown } from "./pane-shown";
 import { withoutDirectiveLines } from "./RowText";
 import {
   knownIssueKeys,
@@ -74,68 +74,71 @@ function sharedCanvasContext(): NonNullable<typeof measuring> | null {
  * whatever the width, and each entry measures its words again in the face that now draws them.
  *
  * In a Contents pane hidden under a view that draws none (`PaneShown`), it watches neither the
- * box nor the fonts. Shown again, it reads the box again, and reads it as a `loadingdone` would
- * where a face settled meanwhile (`settledFaces`), which no listener heard.
+ * box nor the fonts, and the hide itself draws nothing again. Shown again, it reads the box again
+ * (`whileShown`), and reads it as a `loadingdone` would where a face settled meanwhile
+ * (`settledFaces`), which no listener heard.
  */
 export function useOneLineBox(tree: RefObject<HTMLElement | null>): OneLineBox | undefined {
   const [box, setBox] = useState<OneLineBox | undefined>(undefined);
-  const shown = usePaneShown();
+  const pane = usePaneShown();
   // The faces settled as the watch last stopped, undefined before its first.
   const facesAtStop = useRef<number | undefined>(undefined);
   useLayoutEffect(() => {
     const element = tree.current;
-    if (!shown || element === null) return;
+    if (element === null) return;
     const shared = sharedCanvasContext();
     if (shared === null) return;
-    let width = element.getBoundingClientRect().width;
-    // `faces`: the document's fonts changed, so the same family and width draw other widths.
-    const read = (faces: boolean) => {
-      // A face that finished loading is set anew: the context's own font string is the same one,
-      // and the entries measure in the face that now draws it.
-      if (faces) shared.font = "";
-      const family = window.getComputedStyle(element).fontFamily;
-      const rem = Number.parseFloat(window.getComputedStyle(document.documentElement).fontSize);
-      if (!(width > 0 && rem > 0)) return;
-      setBox((held) => {
-        if (!faces && held?.width === width && held.rem === rem && held.family === family) {
-          return held;
-        }
-        return {
-          family,
-          rem,
-          width,
-          widthOf: (text, size, weight) => {
-            const font = `${weight === undefined ? "" : `${weight} `}${size * rem}px ${family}`;
-            // Setting a canvas's font parses it, so a run of words in one font sets it once.
-            if (font !== shared.font) {
-              shared.context.font = font;
-              shared.font = font;
-            }
-            return shared.context.measureText(text).width;
-          },
-        };
-      });
-    };
-    const fonts = "fonts" in document ? document.fonts : undefined;
-    read(facesAtStop.current !== undefined && facesAtStop.current !== settledFaces(fonts));
-    const loaded = () => read(true);
-    fonts?.addEventListener("loadingdone", loaded);
-    const observer =
-      typeof ResizeObserver === "undefined"
-        ? undefined
-        : new ResizeObserver((entries) => {
-            const entry = entries[entries.length - 1];
-            if (entry === undefined) return;
-            width = entry.contentRect.width;
-            read(false);
-          });
-    observer?.observe(element);
-    return () => {
-      fonts?.removeEventListener("loadingdone", loaded);
-      observer?.disconnect();
-      facesAtStop.current = settledFaces(fonts);
-    };
-  }, [shown, tree]);
+    return whileShown(pane, () => {
+      let width = element.getBoundingClientRect().width;
+      // `faces`: the document's fonts changed, so the same family and width draw other widths.
+      const read = (faces: boolean) => {
+        // A face that finished loading is set anew: the context's own font string is the same
+        // one, and the entries measure in the face that now draws it.
+        if (faces) shared.font = "";
+        const family = window.getComputedStyle(element).fontFamily;
+        const rem = Number.parseFloat(window.getComputedStyle(document.documentElement).fontSize);
+        if (!(width > 0 && rem > 0)) return;
+        setBox((held) => {
+          if (!faces && held?.width === width && held.rem === rem && held.family === family) {
+            return held;
+          }
+          return {
+            family,
+            rem,
+            width,
+            widthOf: (text, size, weight) => {
+              const font = `${weight === undefined ? "" : `${weight} `}${size * rem}px ${family}`;
+              // Setting a canvas's font parses it, so a run of words in one font sets it once.
+              if (font !== shared.font) {
+                shared.context.font = font;
+                shared.font = font;
+              }
+              return shared.context.measureText(text).width;
+            },
+          };
+        });
+      };
+      const fonts = "fonts" in document ? document.fonts : undefined;
+      read(facesAtStop.current !== undefined && facesAtStop.current !== settledFaces(fonts));
+      const loaded = () => read(true);
+      fonts?.addEventListener("loadingdone", loaded);
+      const observer =
+        typeof ResizeObserver === "undefined"
+          ? undefined
+          : new ResizeObserver((entries) => {
+              const entry = entries[entries.length - 1];
+              if (entry === undefined) return;
+              width = entry.contentRect.width;
+              read(false);
+            });
+      observer?.observe(element);
+      return () => {
+        fonts?.removeEventListener("loadingdone", loaded);
+        observer?.disconnect();
+        facesAtStop.current = settledFaces(fonts);
+      };
+    });
+  }, [pane, tree]);
   return box;
 }
 

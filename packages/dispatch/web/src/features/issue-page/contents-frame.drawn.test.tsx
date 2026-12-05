@@ -1,4 +1,4 @@
-import { afterEach, beforeAll, expect, test } from "bun:test";
+import { afterEach, beforeAll, expect, spyOn, test } from "bun:test";
 import { QueryClient } from "@tanstack/react-query";
 import { act, render, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
@@ -11,6 +11,7 @@ import { parseIssuePath } from "../refs/page-routes";
 import { IssueContentsPane, standingPane } from "./contents-frame";
 import { issueDetails } from "./decisions-filter/decisions-fixtures";
 import { presetPath } from "./issue-address";
+import * as oneLine from "./one-line";
 import { ProvidersSlot } from "./slots/providers";
 import { AppProviders, stubReads } from "./slots/stage-fixtures";
 import { ViewRowSlot } from "./slots/view-row";
@@ -65,15 +66,19 @@ const HIDING_CLASSES = ["absolute", "invisible", "[content-visibility:hidden]"];
 // pane drawn for Threads' address would hold no index at all (`slots/contents.tsx`'s
 // `ViewIndex`). So the index section that stood under Decisions, still the same element under
 // Threads, is a pane that drew nothing again for the address the page moved to: the hidden pane
-// stays mounted and renders what it holds again for new props, and its sections read the address
-// the pane last stood at.
-test("a move to Threads hides the pane that stood under Decisions, in the document, inert and out of the column's flow, and draws none of it again for Threads' address", async () => {
+// stays mounted, and its sections read the address the pane last stood at. Nor does the move
+// draw the hidden pane's lists again at all (`HeldWhileHidden`, `PaneShown`): each drawing of a
+// list reads its box (`useOneLineBox`), and the move reads none of a list in the pane, where it
+// reads the heading line's under the view row.
+test("a move to Threads hides the pane that stood under Decisions, in the document, inert and out of the column's flow, and draws none of it again, for Threads' address or any other", async () => {
   const reads = stubReads();
+  const drawings = spyOn(oneLine, "useOneLineBox");
   const widthBefore = testWindow.innerWidth;
   testWindow.happyDOM.setViewport({ width: DESKTOP_WIDTH });
   restore = () => {
     testWindow.happyDOM.setViewport({ width: widthBefore });
     for (const read of reads) read.mockRestore();
+    drawings.mockRestore();
   };
   const held: { navigate?: NavigateFunction } = {};
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -101,10 +106,18 @@ test("a move to Threads hides the pane that stood under Decisions, in the docume
       "the pane that stands under Decisions carries a class that hides it"
     ).toEqual([]);
 
+    const paneDrawings = () =>
+      drawings.mock.calls.filter(([list]) => list.current !== null && pane.contains(list.current))
+        .length;
+    const drawnBefore = paneDrawings();
+    expect(drawnBefore, "no list of the pane read its box under Decisions").toBeGreaterThan(0);
     await act(async () => {
       held.navigate?.(presetPath(ISSUE.key, "threads"));
     });
     await act(() => nextFrame());
+    expect(paneDrawings(), "the move to Threads drew the lists of the pane it hid again").toBe(
+      drawnBefore
+    );
     expect(
       document.querySelector('[data-testid="issue-contents"]'),
       "the move to Threads took the pane out of the document"

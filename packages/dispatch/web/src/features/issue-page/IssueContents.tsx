@@ -62,7 +62,7 @@ import {
   NODE_TYPE_NAMES,
   sentenceCase,
 } from "./page-words";
-import { usePaneShown } from "./pane-shown";
+import { usePaneShown, useSubscribeWhileShown, whileShown } from "./pane-shown";
 import { abortOnReaderAct } from "./reader-acts";
 import { ROWS_PENDING_ATTRIBUTE } from "./row-chunks";
 import { indentOf, pathTo } from "./tree-fold";
@@ -209,10 +209,11 @@ function subscribeFolds(listener: () => void): () => void {
 }
 
 /** Whether `section` stands open, and the press that folds or opens it, for every heading line
- *  of it at once. */
+ *  of it at once. Inside a Contents pane hidden under a view that draws none it hears no fold,
+ *  and reads the folds again as the pane shows (`useSubscribeWhileShown`). */
 export function useSectionFold(section: ContentsSection): readonly [boolean, () => void] {
   const folded = useSyncExternalStore(
-    subscribeFolds,
+    useSubscribeWhileShown(subscribeFolds),
     () => foldedSections.has(section),
     () => false
   );
@@ -421,11 +422,12 @@ function spanIn(scroller: HTMLElement, element: Element): ScrollerSpan {
  *
  * In a pane hidden under a view that draws none (`PaneShown`), the list places nothing and
  * watches nothing, and its scroller keeps its layout and its scroll as the reader left them
- * (`contents-frame.tsx`). As the pane shows again, the place and the state the scroller was last
- * placed for are placed nothing again, so the pane stands where the reader scrolled it; a place
- * that moved while the pane was hidden is kept in view as any move is. The watch over what stands
- * above the list ends as the pane hides: it lasts until the reader's first act, which nothing
- * hears while the pane is hidden, so it does not start again.
+ * (`contents-frame.tsx`); the hide itself draws nothing of the list again. As the pane shows again
+ * (`whileShown`), the place and the state the scroller was last placed for are placed nothing
+ * again, so the pane stands where the reader scrolled it; a place that moved while the pane was
+ * hidden is kept in view as any move is. The watch over what stands above the list ends as the
+ * pane hides: it lasts until the reader's first act, which nothing hears while the pane is
+ * hidden, so it does not start again.
  *
  * The placing reads the page's layout - the head's and the heading's heights, the scroller's own
  * box, each entry's - so it runs as a passive effect and not a layout effect: a layout effect of
@@ -441,7 +443,7 @@ function useScrollerPlace(
   drawn: boolean,
   place: string | undefined
 ): void {
-  const shown = usePaneShown();
+  const pane = usePaneShown();
   const opened = useRef(false);
   // The place the opening read, whether it has moved since the opening, the state and the place
   // the scroller was last placed for, and the watch over what stands above the list, which ends at
@@ -450,105 +452,117 @@ function useScrollerPlace(
   const moved = useRef(false);
   const placedFor = useRef({ drawn, place });
   const above = useRef<AbortController | undefined>(undefined);
-  useEffect(() => () => above.current?.abort(), []);
   useEffect(() => {
-    if (!shown) {
+    const hides = pane.subscribe(() => {
+      if (!pane.shown()) above.current?.abort();
+    });
+    return () => {
+      hides();
       above.current?.abort();
-      return;
-    }
-    const element = section.current;
-    const scroller = element?.closest<HTMLElement>(`[${CONTENTS_SCROLLER_ATTRIBUTE}]`);
-    if (element === null || element === undefined || scroller === null || scroller === undefined) {
-      return;
-    }
-    const placeScroller = () => {
-      const marked = scroller.querySelector<HTMLElement>(PLACE_LINE);
-      // The section of the reader's place: the index where its line is the index's, else
-      // Contents.
-      const placed = marked?.closest<HTMLElement>("section") ?? element;
-      // What stays at the scroller's top while that section is in view: the head, and the
-      // section's heading line stuck under it.
-      const head =
-        scroller.querySelector<HTMLElement>(`[${CONTENTS_HEAD_ATTRIBUTE}]`)?.offsetHeight ?? 0;
-      const heading = placed.querySelector<HTMLElement>("[data-section-line]")?.offsetHeight ?? 0;
-      // The scroller's height on the screen. Until the pane has read its own top on the screen
-      // (`contents-frame.tsx`'s `usePaneOnScreen`, an effect of its parent, which runs after
-      // this one), at the page's top it stands under the whole header with the height of the
-      // window less the band it sticks under, so its foot runs past the screen's: an entry
-      // placed in that foot is in the scroller's view and not on the screen.
-      const view = Math.max(
-        0,
-        Math.min(
-          scroller.clientHeight,
-          window.innerHeight - scroller.getBoundingClientRect().top - scroller.clientTop
-        )
-      );
-      if (!moved.current) {
-        const entries = [...scroller.querySelectorAll<HTMLElement>(CONTENTS_ENTRIES)];
-        const at = marked === null ? -1 : entries.indexOf(marked);
-        // The pane's or the sheet's own scroll box, not the page: it opens at the reader's place.
-        scroller.scrollTop = openingScroll({
-          current: at < 0 ? undefined : at,
-          entries: entries.map((entry) => spanIn(scroller, entry)),
-          head,
-          heading,
-          line: entries[0]?.offsetHeight ?? 0,
-          list: spanIn(scroller, placed).top,
-          room: scroller.scrollHeight - scroller.clientHeight,
-          view,
-        });
+    };
+  }, [pane]);
+  useEffect(() => {
+    return whileShown(pane, () => {
+      const element = section.current;
+      const scroller = element?.closest<HTMLElement>(`[${CONTENTS_SCROLLER_ATTRIBUTE}]`);
+      if (
+        element === null ||
+        element === undefined ||
+        scroller === null ||
+        scroller === undefined
+      ) {
         return;
       }
-      if (marked === null) return;
-      // The pane's or the sheet's own scroll box, not the page: the place's line kept in it.
-      scroller.scrollTop = keptInView({
-        cover: head + heading,
-        entry: spanIn(scroller, marked),
-        scroll: scroller.scrollTop,
-        view,
-      });
-    };
-    if (!opened.current) {
-      if (!drawn) return;
-      opened.current = true;
-      openedFor.current = place;
-      placedFor.current = { drawn, place };
-      placeScroller();
-      if (typeof ResizeObserver === "undefined") return;
-      const watch = abortOnReaderAct();
-      above.current = watch;
-      // A `ResizeObserver` reports each element it starts to watch once, at the size it has then,
-      // which the opening above has just read: placed again for that report, the scroller took
-      // the room the pane's own height left it a frame after the first one (the pane reads its
-      // top on the screen, which sets that height, after this effect), and the pane's content
-      // went up by the few pixels it overflowed by at 3840 by 2160 px. So only a section that
-      // has changed in size since the opening places it again.
-      const heights = new Map<Element, number>();
-      const sizes = new ResizeObserver((reports) => {
-        let changed = false;
-        for (const { borderBoxSize, contentRect, target } of reports) {
-          const height = borderBoxSize?.[0]?.blockSize ?? contentRect.height;
-          const kept = heights.get(target);
-          if (kept !== undefined && Math.abs(kept - height) < 0.5) continue;
-          heights.set(target, height);
-          changed = true;
+      const placeScroller = () => {
+        const marked = scroller.querySelector<HTMLElement>(PLACE_LINE);
+        // The section of the reader's place: the index where its line is the index's, else
+        // Contents.
+        const placed = marked?.closest<HTMLElement>("section") ?? element;
+        // What stays at the scroller's top while that section is in view: the head, and the
+        // section's heading line stuck under it.
+        const head =
+          scroller.querySelector<HTMLElement>(`[${CONTENTS_HEAD_ATTRIBUTE}]`)?.offsetHeight ?? 0;
+        const heading = placed.querySelector<HTMLElement>("[data-section-line]")?.offsetHeight ?? 0;
+        // The scroller's height on the screen. Until the pane has read its own top on the screen
+        // (`contents-frame.tsx`'s `usePaneOnScreen`, an effect of its parent, which runs after
+        // this one), at the page's top it stands under the whole header with the height of the
+        // window less the band it sticks under, so its foot runs past the screen's: an entry
+        // placed in that foot is in the scroller's view and not on the screen.
+        const view = Math.max(
+          0,
+          Math.min(
+            scroller.clientHeight,
+            window.innerHeight - scroller.getBoundingClientRect().top - scroller.clientTop
+          )
+        );
+        if (!moved.current) {
+          const entries = [...scroller.querySelectorAll<HTMLElement>(CONTENTS_ENTRIES)];
+          const at = marked === null ? -1 : entries.indexOf(marked);
+          // The pane's or the sheet's own scroll box, not the page: it opens at the reader's
+          // place.
+          scroller.scrollTop = openingScroll({
+            current: at < 0 ? undefined : at,
+            entries: entries.map((entry) => spanIn(scroller, entry)),
+            head,
+            heading,
+            line: entries[0]?.offsetHeight ?? 0,
+            list: spanIn(scroller, placed).top,
+            room: scroller.scrollHeight - scroller.clientHeight,
+            view,
+          });
+          return;
         }
-        if (changed) placeScroller();
-      });
-      // The sections before the list: In short and the view's index.
-      for (const before of element.parentElement?.children ?? []) {
-        if (before === element) break;
-        heights.set(before, before.getBoundingClientRect().height);
-        sizes.observe(before);
+        if (marked === null) return;
+        // The pane's or the sheet's own scroll box, not the page: the place's line kept in it.
+        scroller.scrollTop = keptInView({
+          cover: head + heading,
+          entry: spanIn(scroller, marked),
+          scroll: scroller.scrollTop,
+          view,
+        });
+      };
+      if (!opened.current) {
+        if (!drawn) return;
+        opened.current = true;
+        openedFor.current = place;
+        placedFor.current = { drawn, place };
+        placeScroller();
+        if (typeof ResizeObserver === "undefined") return;
+        const watch = abortOnReaderAct();
+        above.current = watch;
+        // A `ResizeObserver` reports each element it starts to watch once, at the size it has
+        // then, which the opening above has just read: placed again for that report, the
+        // scroller took the room the pane's own height left it a frame after the first one (the
+        // pane reads its top on the screen, which sets that height, after this effect), and the
+        // pane's content went up by the few pixels it overflowed by at 3840 by 2160 px. So only a
+        // section that has changed in size since the opening places it again.
+        const heights = new Map<Element, number>();
+        const sizes = new ResizeObserver((reports) => {
+          let changed = false;
+          for (const { borderBoxSize, contentRect, target } of reports) {
+            const height = borderBoxSize?.[0]?.blockSize ?? contentRect.height;
+            const kept = heights.get(target);
+            if (kept !== undefined && Math.abs(kept - height) < 0.5) continue;
+            heights.set(target, height);
+            changed = true;
+          }
+          if (changed) placeScroller();
+        });
+        // The sections before the list: In short and the view's index.
+        for (const before of element.parentElement?.children ?? []) {
+          if (before === element) break;
+          heights.set(before, before.getBoundingClientRect().height);
+          sizes.observe(before);
+        }
+        watch.signal.addEventListener("abort", () => sizes.disconnect());
+        return;
       }
-      watch.signal.addEventListener("abort", () => sizes.disconnect());
-      return;
-    }
-    if (drawn === placedFor.current.drawn && place === placedFor.current.place) return;
-    placedFor.current = { drawn, place };
-    if (place !== openedFor.current) moved.current = true;
-    placeScroller();
-  }, [drawn, place, section, shown]);
+      if (drawn === placedFor.current.drawn && place === placedFor.current.place) return;
+      placedFor.current = { drawn, place };
+      if (place !== openedFor.current) moved.current = true;
+      placeScroller();
+    });
+  }, [drawn, pane, place, section]);
 }
 
 /** The ids of `entries` and of every entry under them. */

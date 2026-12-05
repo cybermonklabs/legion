@@ -78,9 +78,11 @@ import { useFirstFrame, useOnceTrue } from "./first-frame";
  * the top of the column once its own first line has scrolled under the row, from the tree the
  * row holds.
  *
- * The page's reader's place is watched here, for the whole page, whatever view is on and
- * whether the Contents pane stands or not (`useWatchReaderPlace`): the node of the row at the
- * top of the content column, or the node the address names while it is on the screen.
+ * The page's reader's place is watched here, for the whole page, whether the Contents pane stands
+ * or not (`useWatchReaderPlace`): the node of the row at the top of the content column, or the
+ * node the address names while it is on the screen. Only a Contents list reads it, so under a
+ * view that draws none (`drawsContents`), where the pane is hidden or not drawn and no Outline
+ * control stands, it is not watched.
  */
 export function ViewRowSlot(props: SlotProps): ReactNode {
   const { issue, route } = props;
@@ -95,7 +97,8 @@ export function ViewRowSlot(props: SlotProps): ReactNode {
   // a frame or more after it, once the observer has answered (`useWatchReaderPlace`).
   useWatchReaderPlace(
     useAddressTarget(root, address).reveal?.at(-1)?.id,
-    firstFrame && readerRowOf(state) === undefined
+    firstFrame && readerRowOf(state) === undefined,
+    drawsContents(address.preset)
   );
   // The reader's login: the tree marks no decision `waiting` until it answers.
   const login = useQuery(whoAmIQuery());

@@ -30,7 +30,7 @@ import * as oneLine from "./one-line";
 import { type LineNames, useIssueNames } from "./one-line";
 import { OutlineRequestProvider, useAskOutline } from "./outline-request";
 import { CONTROL_LABELS, type NodeType } from "./page-words";
-import { PaneShown } from "./pane-shown";
+import { PaneShown, usePaneShownSignal } from "./pane-shown";
 import { presetView } from "./presets";
 import { lineNamesOf, Publisher, publishedNames } from "./projection-fixture";
 import { RowText } from "./RowText";
@@ -1190,8 +1190,9 @@ test("the scroller is placed once as the list opens, and again only when a secti
   }
 });
 
-/** `children` in a Contents pane, shown first, then shown or hidden as `held.show` says
- *  (`PaneShown`), as the pane is under a view that draws it and one that draws none. */
+/** `children` in a Contents pane, shown first, then shown or hidden as `held.show` says, by the
+ *  pane's own signal (`PaneShown`, `usePaneShownSignal`), as the pane is under a view that draws
+ *  it and one that draws none. */
 function InPane({
   children,
   held,
@@ -1201,14 +1202,16 @@ function InPane({
 }): ReactElement {
   const [shown, setShown] = useState(true);
   held.show = setShown;
-  return createElement(PaneShown.Provider, { value: shown }, children);
+  const signal = usePaneShownSignal(shown);
+  return createElement(PaneShown.Provider, { value: signal }, children);
 }
 
 // A pane hidden under a view that draws none stays in the document, its list with it
-// (`contents-frame.tsx`), and the list does no work there (`PaneShown`): no chunk of entries
-// comes (`useRowChunks`) and its reading of its own width watches nothing (`useOneLineBox`).
-// Shown again, the reading watches the list again and the chunks go on from the entries it holds.
-test("a list in a hidden pane draws no chunk and watches no size, and shown again watches its box and draws the rest", async () => {
+// (`contents-frame.tsx`), and the list does no work there (`PaneShown`): the hide draws none of it
+// again, no chunk of entries comes (`useRowChunks`) and its reading of its own width watches
+// nothing (`useOneLineBox`). Shown again, the reading watches the list again and the chunks go on
+// from the entries it holds.
+test("a list in a hidden pane is drawn nothing again by the hide, draws no chunk and watches no size, and shown again watches its box and draws the rest", async () => {
   const total = 300;
   const original = globalThis.ResizeObserver;
   globalThis.ResizeObserver = HeldResizeObserver as unknown as typeof ResizeObserver;
@@ -1221,6 +1224,8 @@ test("a list in a hidden pane draws no chunk and watches no size, and shown agai
     undefined,
     (box) => box.querySelectorAll("[data-contents-entry]").length * ENTRY_HEIGHT
   );
+  // Each drawing of the list reads its box once.
+  const drawings = spyOn(oneLine, "useOneLineBox");
   try {
     const tree = view.container.querySelector('[role="tree"]');
     if (tree === null) throw new Error("the list drew no tree");
@@ -1231,7 +1236,9 @@ test("a list in a hidden pane draws no chunk and watches no size, and shown agai
     expect(watched(), "the list in the shown pane does not watch its box").toBe(true);
     expect(entriesPending(view.container), "the list drew every entry at once").toBe(true);
 
+    const drawnBefore = drawings.mock.calls.length;
     act(() => held.show?.(false));
+    expect(drawings.mock.calls.length, "the pane's hide drew the list again").toBe(drawnBefore);
     const kept = [...view.container.querySelectorAll("[data-contents-entry]")];
     const drawn = drawnEntries(view.container);
     expect(watched(), "the list in the hidden pane still watches its box").toBe(false);
@@ -1257,6 +1264,7 @@ test("a list in a hidden pane draws no chunk and watches no size, and shown agai
     ).toBe(true);
   } finally {
     view.unmount();
+    drawings.mockRestore();
     globalThis.ResizeObserver = original;
   }
 });

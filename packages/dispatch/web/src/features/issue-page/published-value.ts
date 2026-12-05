@@ -1,5 +1,7 @@
 import { useSyncExternalStore } from "react";
 
+import { useSubscribeWhileShown } from "./pane-shown";
+
 /**
  * One value that every reader on the page shares and one writer at a time publishes: the Filter
  * states a view offers the view row (`view-row-tools.tsx`), the groups it offers the heading line
@@ -42,7 +44,14 @@ export function publishedValue<T>(): PublishedValue<T> {
 /** Nothing is published where the page is drawn on a server. */
 const NOTHING_PUBLISHED = (): undefined => undefined;
 
-/** `published`'s value now, for a component that draws again each time it changes. */
+/** `published`'s value now, for a component that draws again each time it changes. Inside a
+ *  Contents pane hidden under a view that draws none it hears no change, and reads the value
+ *  again as the pane shows (`pane-shown.ts`'s `useSubscribeWhileShown`): the heading line's
+ *  group, which the pane marks its index line by. */
 export function usePublishedValue<T>(published: PublishedValue<T>): T | undefined {
-  return useSyncExternalStore(published.subscribe, published.current, NOTHING_PUBLISHED);
+  return useSyncExternalStore(
+    useSubscribeWhileShown(published.subscribe),
+    published.current,
+    NOTHING_PUBLISHED
+  );
 }
