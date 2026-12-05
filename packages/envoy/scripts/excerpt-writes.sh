@@ -460,13 +460,21 @@ stop_server() {
   printf 'excerpt-writes: the %s server stopped, exit status %s\n' "$server_side" "$server_status"
 }
 
+# upload_code sends the upload body in payload to key's artifacts as the person, writes the answer
+# to answer, and prints the HTTP code, 000 where curl failed.
+upload_code() {
+  local key=$1 payload=$2 answer=$3 code
+  code="$(curl -sS -o "$answer" -w '%{http_code}' --max-time 600 -X POST \
+    -H "X-Dispatch-User: $person" -H 'Content-Type: application/json' \
+    --data-binary "@$payload" "$url/api/v1/issues/$key/artifacts")" || code=000
+  printf '%s' "$code"
+}
+
 # post_document sends one upload's JSON body to the issue's artifacts as the person, writes the
 # answer to a file and fails unless it is 2xx.
 post_document() {
   local payload=$1 answer=$2 code
-  code="$(curl -sS -o "$answer" -w '%{http_code}' --max-time 600 -X POST \
-    -H "X-Dispatch-User: $person" -H 'Content-Type: application/json' \
-    --data-binary "@$payload" "$url/api/v1/issues/$issue/artifacts")" || code=000
+  code="$(upload_code "$issue" "$payload" "$answer")"
   [[ "$code" == 2?? ]] || fail "POST /api/v1/issues/$issue/artifacts answered $code: $(cat "$answer" 2>/dev/null)"
 }
 
@@ -574,11 +582,12 @@ answer_head() {
   head -c 300 "$1" 2>/dev/null | tr '\t\r\n' '   ' || true
 }
 
-# The day of versions' state: the documents its running phase writes (day_list), each a JSON object
-# of its id, issue_key, slug and name; the directory of its files; the requests running, each pid's
-# version number; the place in day_list of each version's document; the number of the last version
-# started; and the running phase's places written to, versions written, failures, count of failures
-# by HTTP code and the code the answer named, and file of failures.
+# The day of versions' state: the documents its running phase writes (day_list), each its id, issue
+# key, slug and name, tab-separated, the name JSON-encoded so that no character of it can break the
+# split; the directory of its files; the requests running, each pid's version number; the place in
+# day_list of each version's document; the number of the last version started; and the running
+# phase's places written to, versions written, failures, count of failures by HTTP code and the
+# code the answer named, and file of failures.
 day_list=()
 day_dir="$scratch/day-of-versions"
 declare -A day_running=()
@@ -592,11 +601,11 @@ phase_failures_file=''
 
 # day_failed records the failure of the version whose files start with base: its HTTP code, the
 # code its answer names (.code, `-` where it names none), and the document, what failed and the
-# head of its answer, curl's own error where curl had none (000).
+# head of its answer, or of the step's own error output where curl answered no code (000).
 day_failed() {
   local base=$1 where=$2 what=$3 code=$4 answer=$5 named
   named="$(jq -r '.code | strings' "$answer" 2>/dev/null)" || named=''
-  [[ "$code" != 000 ]] || answer="$base.curl"
+  [[ "$code" != 000 ]] || answer="$base.err"
   printf 'failed\t%s\t%s\t%s: %s: %s\n' "$code" "${named:--}" "$where" "$what" "$(answer_head "$answer")" >"$base.result"
 }
 
@@ -605,9 +614,7 @@ day_failed() {
 # version number, or `failed` and what failed (day_failed).
 day_post() {
   local base=$1 where=$2 key=$3 code number
-  code="$(curl -sS -o "$base.answer" -w '%{http_code}' --max-time 600 -X POST \
-    -H "X-Dispatch-User: $person" -H 'Content-Type: application/json' \
-    --data-binary "@$base.json" "$url/api/v1/issues/$key/artifacts" 2>"$base.curl")" || code=000
+  code="$(upload_code "$key" "$base.json" "$base.answer" 2>"$base.err")"
   if [[ "$code" != 2?? ]]; then
     day_failed "$base" "$where" "POST /api/v1/issues/$key/artifacts failed" "$code" "$base.answer"
     return 0
@@ -620,47 +627,47 @@ day_post() {
   printf 'written\t%s\n' "$where" >"$base.result"
 }
 
-# day_settle writes version sequence, the settling version of the document the JSON object
-# document names, as the person. A seeded document has no live document state, so its text route
-# answers no token, and its first rendered version gives its blocks new ids and so rewrites each of
-# its mention rows once, which no version of a production document does; this version takes that
-# rewrite, so that the day's versions write what a production document's versions write. It is the
-# document's latest stored markdown (artifact_versions) with a last paragraph that cites nothing
-# appended, since an upload of the same text changes nothing and takes another path, sent under the
-# document's name with no precondition. It leaves its line in <sequence>.result under day_dir
-# (day_post, day_failed), and runs in the background, so it fails nothing itself.
+# day_settle writes version sequence, the settling version of the document its second argument, an
+# entry of day_list, names, as the person. A seeded document has no live document state, so its
+# text route answers no token, and its first rendered version gives its blocks new ids and so
+# rewrites each of its mention rows once, which no version of a production document does; this
+# version takes that rewrite, so that the day's versions write what a production document's
+# versions write. It is the document's latest stored markdown (artifact_versions) with a last
+# paragraph that cites nothing appended, since an upload of the same text changes nothing and takes
+# another path, sent under the document's name with no precondition. It leaves its line in
+# <sequence>.result under day_dir (day_post, day_failed), and runs in the background, so it fails
+# nothing itself.
 day_settle() {
-  local sequence=$1 document=$2 base="$day_dir/$1" fields id='' key='' slug='' where
-  fields="$(jq -r '.id + " " + .issue_key + " " + .slug' <<<"$document")" || fields=''
-  read -r id key slug <<<"$fields" || true
+  local sequence=$1 base="$day_dir/$1" id key slug name where
+  IFS=$'\t' read -r id key slug name <<<"$2"
   where="$key/$slug"
   if ! sql "select to_json(markdown)::text from artifact_versions where artifact_id = '$id'
-    order by number desc limit 1" >"$base.markdown" 2>"$base.curl"; then
-    day_failed "$base" "$where" "the read of its latest stored markdown failed" - "$base.curl"
+    order by number desc limit 1" >"$base.markdown" 2>"$base.err"; then
+    day_failed "$base" "$where" "the read of its latest stored markdown failed" - "$base.err"
     return 0
   fi
-  if ! jq -n --argjson document "$document" --slurpfile markdown "$base.markdown" \
+  if ! jq -n --argjson name "$name" --slurpfile markdown "$base.markdown" \
     --arg paragraph $'\n\nA paragraph that cites nothing, written to settle the document before the day of versions.\n' \
-    'if ($markdown[0] | type) == "string" then {name: $document.name, content: ($markdown[0] + $paragraph)}
-     else error("its latest stored version holds no markdown") end' >"$base.json" 2>"$base.curl"; then
-    day_failed "$base" "$where" "jq made no version of its latest stored markdown" - "$base.curl"
+    'if ($markdown[0] | type) == "string" then {name: $name, content: ($markdown[0] + $paragraph)}
+     else error("its latest stored version holds no markdown") end' >"$base.json" 2>"$base.err"; then
+    day_failed "$base" "$where" "jq made no version of its latest stored markdown" - "$base.err"
     return 0
   fi
   day_post "$base" "$where" "$key"
 }
 
-# day_version writes version sequence of the day to the document the JSON object document names,
-# as the person: it reads the document's markdown and token, appends a numbered last paragraph that
-# cites nothing, so the version changes no excerpt, and sends it under the document's name with
-# that token as its precondition, as write_version does. It leaves its line in <sequence>.result
-# under day_dir (day_post, day_failed), and runs in the background, so it fails nothing itself.
+# day_version writes version sequence of the day to the document its second argument, an entry of
+# day_list, names, as the person: it reads the document's markdown and token, appends a numbered
+# last paragraph that cites nothing, so the version changes no excerpt, and sends it under the
+# document's name with that token as its precondition, as write_version does. It leaves its line in
+# <sequence>.result under day_dir (day_post, day_failed), and runs in the background, so it fails
+# nothing itself.
 day_version() {
-  local sequence=$1 document=$2 base="$day_dir/$1" fields key='' slug='' where code paragraph
-  fields="$(jq -r '.issue_key + " " + .slug' <<<"$document")" || fields=''
-  read -r key slug <<<"$fields" || true
+  local sequence=$1 base="$day_dir/$1" key slug name where code paragraph
+  IFS=$'\t' read -r _ key slug name <<<"$2"
   where="$key/$slug"
   code="$(curl -sS -o "$base.text" -w '%{http_code}' --max-time 60 -H "X-Dispatch-User: $person" \
-    "$url/api/v1/issues/$key/artifacts/$slug/text" 2>"$base.curl")" || code=000
+    "$url/api/v1/issues/$key/artifacts/$slug/text" 2>"$base.err")" || code=000
   if [[ "$code" != 2?? ]]; then
     day_failed "$base" "$where" "GET /api/v1/issues/$key/artifacts/$slug/text failed" "$code" "$base.text"
     return 0
@@ -671,10 +678,10 @@ day_version() {
     return 0
   fi
   printf -v paragraph '\n\nA paragraph that cites nothing, written by the day of versions as its version %d.\n' "$sequence"
-  if ! jq --argjson document "$document" --arg paragraph "$paragraph" \
-    '{name: $document.name, content: (.markdown + $paragraph), precondition: {document: .token}}' \
-    "$base.text" >"$base.json" 2>"$base.curl"; then
-    day_failed "$base" "$where" "jq made no version of the text's answer" - "$base.curl"
+  if ! jq --argjson name "$name" --arg paragraph "$paragraph" \
+    '{name: $name, content: (.markdown + $paragraph), precondition: {document: .token}}' \
+    "$base.text" >"$base.json" 2>"$base.err"; then
+    day_failed "$base" "$where" "jq made no version of the text's answer" - "$base.err"
     return 0
   fi
   day_post "$base" "$where" "$key"
@@ -698,7 +705,7 @@ day_harvest() {
   if [[ "$outcome" == written ]]; then
     phase_written=$((phase_written + 1))
     phase_written_to[place]=1
-    rm -f "$day_dir/$sequence".{markdown,text,json,answer,curl,result}
+    rm -f "$day_dir/$sequence".{markdown,text,json,answer,err,result}
     return 0
   fi
   if [[ "$outcome" != failed ]]; then
@@ -781,7 +788,7 @@ day_of_versions() {
   # block that is no longer found (404 NOT_FOUND). Each version this step writes adds one paragraph,
   # one block, so fewer than 1,900 blocks keeps every version of a document well under the 2,000
   # above which a write leaves its blocks and excerpts to the reconciliation.
-  documents="$(sql "select json_build_object('id', a.id, 'issue_key', a.issue_key, 'slug', a.slug, 'name', a.name)::text
+  documents="$(sql "select a.id::text || E'\t' || a.issue_key || E'\t' || a.slug || E'\t' || to_json(a.name)::text
     from artifacts a
     where a.kind = 'doc' and a.issue_key is not null
       and exists (select 1 from issues i where i.key = a.issue_key and i.closed_at is null)

@@ -52,7 +52,9 @@
 // explain rolls back, so one database holds both sides and the two differ by that setup rather
 // than by their text alone.
 // AfterSeries measures a series alone and bounds nothing, as After does, for a read's new work
-// that no before text did and so has nothing to be measured against.
+// that no before text did and so has nothing to be measured against. AfterOnce measures one
+// statement as After does in one run rather than a median, for an update so large that twelve
+// runs would not measure one.
 //
 // The timing lane is the package's other gate: a service level the product promises about time
 // that no database statement carries, read on the machine's clock. Timing skips a row unless
@@ -370,6 +372,17 @@ func (r *Runner) After(t *testing.T, name string, after Statement) {
 func (r *Runner) AfterSeries(t *testing.T, name string, after []Statement) {
 	t.Helper()
 	r.oneSide(t, name, afterSide, after)
+}
+
+// AfterOnce measures after as After does, in one run rather than the median of runs 2 to 12, for
+// a statement so large that twelve runs would not measure one: each rolled-back run of an update
+// leaves a dead row version of every row it set, so a later run reads a larger table.
+func (r *Runner) AfterOnce(t *testing.T, name string, after Statement) {
+	t.Helper()
+	t.Run(name, func(t *testing.T) {
+		taken := r.explain(t, afterSide, []Statement{after})
+		t.Logf("%s: %s, one run, planning plus execution %v, its plan:\n%s", name, afterSide, taken.took, taken.plan)
+	})
 }
 
 func (r *Runner) oneSide(t *testing.T, name, side string, series []Statement) {

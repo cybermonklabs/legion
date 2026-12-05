@@ -667,15 +667,9 @@ func withStaleExcerptsSeams(ctx context.Context, seams staleExcerptsSeams) conte
 // of the previous build's reconciliation that read an older one, and leaves its freshness behind.
 //
 // A document that holds an owed row after the marking keeps its freshness behind its latest
-// version so that rule 3 stays on for the recorder of that version, the block-index pass or the
-// reconciliation, whose rule 5 then moves the freshness. A row the previous build's reconciliation
-// writes meanwhile with the cut of an older read, over a row ClearExcerpts or the marking owed, is
-// then rewritten with the latest cut, as the previous build's own block-index pass, whose guard
-// writes every row stamped below its version, rewrites it; a freshness moved to the latest version
-// over that owed row would turn rule 3 off for the recorder, which would write only the rows still
-// owed and leave that row serving the older cut until the next version write. The cost: a later
-// process start's marking lists such a document again, until a recorder records it. The
-// reconciliation runs it once per process, in its first pass.
+// version, and a later process start's marking lists it again until a recorder records it
+// (markStaleDocumentStatement says why). The reconciliation runs it once per process, in its first
+// pass.
 //
 // It walks, in id order and staleExcerptsBatch documents to a transaction, the documents that hold
 // a mention and whose freshness is missing or below their latest version
@@ -686,13 +680,12 @@ func withStaleExcerptsSeams(ctx context.Context, seams staleExcerptsSeams) conte
 // takes it), which orders the batch against every version write, reconciliation and block-index
 // pass of those documents. Under the locks it reads each document's latest version and freshness
 // again and, where the freshness is missing or below that version, sets null each of the
-// document's rows stamped below it, and moves the freshness to it where it set none of them null
-// and found none owed already, a document with no stale row included (markStaleDocumentStatement).
-// So each document's rows become owed in one commit, and a read between two batches finds each
-// document as the previous build's single update leaves it before that update or after it. It runs
-// every batch before it returns. Where a version write commits between two batches, its count is
-// the one that update returns for another order of the same commits: a document a batch owed and a
-// version then recorded counts, and one a version recorded before its batch does not.
+// document's rows stamped below it (markStaleDocumentStatement). So each document's rows become
+// owed in one commit, and a read between two batches finds each document as the previous build's
+// single update leaves it before that update or after it. It runs every batch before it returns.
+// Where a version write commits between two batches, its count is the one that update returns for
+// another order of the same commits: a document a batch owed and a version then recorded counts,
+// and one a version recorded before its batch does not.
 func MarkStaleExcerpts(ctx context.Context, pool Pool) (int64, error) {
 	seams, _ := ctx.Value(staleExcerptsSeamsKey{}).(staleExcerptsSeams)
 	report, _ := ctx.Value(staleExcerptsReportKey{}).(*StaleExcerptsReport)
@@ -750,12 +743,15 @@ const staleExcerptDocumentsQuery = `
 // from before its update), and the update set no row null (owed returns one row for each row it
 // sets). It reads the rows owed before it among all the document's rows, through refs_pkey's key,
 // as every read of refs the marking makes: a probe of the owed rows alone would be planned through
-// refs_excerpt_drift, the partial index that holds exactly those rows. Otherwise the freshness
-// stays behind, so rule 3 (RecordExcerpts) stays on for the block-index pass or the reconciliation
-// that records the document at its latest version, and that recorder's rule 5 moves it: a row the
-// previous build's reconciliation writes in between with the cut of an older read, over a row a
-// version too large to cut owed (ClearExcerpts) or this statement owed, is then rewritten with the
-// latest cut, as the previous build's own block-index pass rewrites it. The cost is that the
+// refs_excerpt_drift, the partial index that holds exactly those rows. Where the document holds an
+// owed row, the freshness stays behind, so rule 3 (RecordExcerpts) stays on for the block-index
+// pass or the reconciliation that records the document at its latest version, and that recorder's
+// rule 5 moves it: a row the previous build's reconciliation writes in between with the cut of an
+// older read, over a row a version too large to cut owed (ClearExcerpts) or this statement owed,
+// is then rewritten with the latest cut, as the previous build's own block-index pass, whose guard
+// writes every row stamped below its version, rewrites it. A freshness moved to the latest version
+// over that owed row would turn rule 3 off for the recorder, which would write only the rows still
+// owed and leave that row serving the older cut until the next version write. The cost is that the
 // marking at a later process start lists the document again, until a recorder records it. A
 // document whose latest version its freshness holds, or that is gone, is left as it is. Each row it
 // sets null announces itself on dispatch_excerpts_owed at commit (refs_excerpts_owed_notify,

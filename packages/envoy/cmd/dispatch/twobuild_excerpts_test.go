@@ -253,17 +253,27 @@ func waitForExcerptSettlement(t *testing.T, label string, database *store.Store,
 			t.Fatalf("%s: read DriftedExcerptsAt: %v", label, err)
 		}
 		var unindexed []string
-		for _, id := range docIDs {
+		if len(docIDs) > 0 {
+			var id string
 			var latest int
 			var indexed *int
-			if err := database.Pool.QueryRow(ctx, `
-				select coalesce((select max(number) from artifact_versions where artifact_id = $1::uuid), 0),
-				       (select version from document_block_versions where artifact_id = $1::uuid)
-			`, id).Scan(&latest, &indexed); err != nil {
-				t.Fatalf("%s: read block index version of %s: %v", label, id, err)
+			rows, err := database.Pool.Query(ctx, `
+				select d.id,
+				       coalesce((select max(v.number) from artifact_versions v where v.artifact_id = d.id::uuid), 0),
+				       (select b.version from document_block_versions b where b.artifact_id = d.id::uuid)
+				from unnest($1::text[]) with ordinality d(id, n)
+				order by d.n
+			`, docIDs)
+			if err == nil {
+				_, err = pgx.ForEachRow(rows, []any{&id, &latest, &indexed}, func() error {
+					if latest == 0 || indexed == nil || *indexed != latest {
+						unindexed = append(unindexed, fmt.Sprintf("%s(indexed=%v latest=%d)", id, indexed, latest))
+					}
+					return nil
+				})
 			}
-			if latest == 0 || indexed == nil || *indexed != latest {
-				unindexed = append(unindexed, fmt.Sprintf("%s(indexed=%v latest=%d)", id, indexed, latest))
+			if err != nil {
+				t.Fatalf("%s: read the block index versions of the documents: %v", label, err)
 			}
 		}
 		var formsOwedCount int
