@@ -8,7 +8,11 @@ import { mkdtemp, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { IDEMPOTENCY_KEY_COMMITTED } from "@legion/contracts"
-import { type DispatchDelivery, renderInbound } from "@legion/envoy-client/delivery"
+import {
+  type DispatchDelivery,
+  type RenderInboundResult,
+  renderInbound,
+} from "@legion/envoy-client/delivery"
 import {
   type DispatchClient,
   DispatchGatewayError,
@@ -24,7 +28,6 @@ import {
   createUserTurnRouter,
   modelPicked,
   thinkingPicked,
-  type UserTurnRouter,
 } from "../src/user-turn-router"
 import {
   readUserTurnState,
@@ -125,7 +128,7 @@ function fakeMod(answers: { [N in ModCallName]?: Answer<N> } = {}): FakeMod {
 }
 
 interface Harness {
-  readonly router: UserTurnRouter
+  readonly router: { route(rendered: RenderInboundResult): Promise<boolean> }
   /** The Claude Code session under the router: the card path writes through it too, as this
    *  server's notifier does (`createChannelDelivery`, `../src/envoy-channel-server.ts`). */
   readonly session: ModSession
@@ -234,7 +237,18 @@ async function harness(input: {
     },
     order,
     replies,
-    router,
+    router: {
+      async route(rendered) {
+        const write = await router.prepare(
+          rendered,
+          () => undefined,
+          () => undefined,
+        )
+        if (write === undefined) return false
+        await write.handoff()
+        return true
+      },
+    },
     session,
     state,
     stateFile,

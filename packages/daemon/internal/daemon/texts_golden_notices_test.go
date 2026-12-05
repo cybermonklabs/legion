@@ -421,8 +421,9 @@ func (b *goldenBuild) notices(r goldenRendering) {
 	b.notice(r, "left", arch, workflow.ChildLeftNotice(child, []string{"icebox", "backlog"}[r.n-1], left),
 		leftWant("issue", child, "change", texts.ChangeLeft, "status", []string{"icebox", "backlog"}[r.n-1]))
 
-	// task-stopped: the owner's stop_task of a task (workflow's taskStopped), and a failed step that
-	// no earlier step of the type implementation can take the work back from (stopUnreturned).
+	// task-stopped: the owner's stop_task of a task (workflow's taskStopped), a failed step that
+	// no earlier step of the type implementation can take the work back from (stopUnreturned), and
+	// a step whose role the deployment no longer defines (lostStop).
 	{
 		task := "task-" + r.words("stopped/task", 3)
 		at := []phase.Phase{phase.Testing, phase.Reviewing}[r.n-1]
@@ -435,6 +436,9 @@ func (b *goldenBuild) notices(r goldenRendering) {
 		role := []claim.Role{claim.RoleTester, claim.RoleReviewer}[r.n-1]
 		b.notice(r, "no-return", arch, workflow.StopUnreturnedNotice(issue.Key, task, 1+r.n, role, at),
 			goldenWant("issue", issue.Key, "role", role, "phase", at, "task", task, "cause", texts.TaskStoppedNoReturn, "step", 1+r.n))
+		lostRole := []claim.Role{"checker", "linter"}[r.n-1]
+		b.notice(r, "lost-role", arch, workflow.LostRoleStoppedNotice(issue.Key, task, 1+r.n, lostRole, phase.Step),
+			goldenWant("issue", issue.Key, "role", lostRole, "phase", phase.Step, "task", task, "cause", texts.TaskStoppedLostRole, "step", 1+r.n))
 	}
 
 	// plan-not-taken: the first step passed over the plans of earlier owners (workflow's

@@ -346,19 +346,27 @@ func gateAtSend(news News) (texts.GateMovedRecord, bool) {
 }
 
 // MoveBackTargets is the phases a move back of an issue standing in accepting reaches, on line,
-// the phases its task walks (Walk.Line, LineOf): each phase before accepting, the phases of the
-// steps of the task before the acceptance, as the walk's backward rows reach them (backwardRows).
-// So the news names (texts.DesignNewsRecord.Back and MemberBack) no phase a move would be refused
-// for, where the task has no step for it, and leaves out none a move reaches. A line that holds no
-// accepting, or no step before it, is an error: an issue stands in accepting only on a task with
-// an acceptance after its implementer step (plan.Supported), so such a line is a record the news
-// cannot answer.
+// the phases its task walks (Walk.Line, LineOf): each phase that stands once before accepting, in
+// the line's order, as the walk's backward rows reach it (backwardRows). A phase that stands at
+// more than one place before it, two steps of roles the deployment defines that run as step, names
+// no one place, and a move back to it is refused (Walk.backwardPlace), so it is left out: the news
+// names (texts.DesignNewsRecord.Back and MemberBack) no phase a move would be refused for, where
+// the task has no step for it or more than one, and leaves out none a move reaches. A line that
+// holds no accepting, or no phase before it that a move back reaches, is an error: an issue stands
+// in accepting only on a task with an acceptance after its implementer step (plan.Supported), so
+// such a line is a record the news cannot answer.
 func MoveBackTargets(line []phase.Phase) ([]phase.Phase, error) {
-	at := slices.Index(line, phase.Accepting)
-	if at < 1 {
-		return nil, fmt.Errorf("the line %v holds no step before an acceptance", line)
+	before := line[:max(slices.Index(line, phase.Accepting), 0)]
+	var back []phase.Phase
+	for i, p := range before {
+		if !slices.Contains(before[:i], p) && !slices.Contains(before[i+1:], p) {
+			back = append(back, p)
+		}
 	}
-	return slices.Clone(line[:at]), nil
+	if len(back) == 0 {
+		return nil, fmt.Errorf("the line %v holds no step before an acceptance that a move back reaches", line)
+	}
+	return back, nil
 }
 
 // distinctPairs is each step's pair of versions the architect's summary tells of, and each

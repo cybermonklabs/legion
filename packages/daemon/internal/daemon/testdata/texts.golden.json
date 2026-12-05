@@ -8130,6 +8130,44 @@
     },
     {
       "kind": "task-stopped",
+      "variant": "lost-role",
+      "sample": 1,
+      "reader": "architect",
+      "form": "notice",
+      "urgency": "med",
+      "issue": "ALPHA-1100",
+      "summary": "task-stopped on ALPHA-1100",
+      "payload": {
+        "kind": "task-stopped",
+        "role": "checker",
+        "phase": "step",
+        "issue": "ALPHA-1100",
+        "cause": "lost_role",
+        "task": "task-vyv",
+        "step": 2
+      }
+    },
+    {
+      "kind": "task-stopped",
+      "variant": "lost-role",
+      "sample": 2,
+      "reader": "architect",
+      "form": "notice",
+      "urgency": "med",
+      "issue": "BRAVO-2100",
+      "summary": "task-stopped on BRAVO-2100",
+      "payload": {
+        "kind": "task-stopped",
+        "role": "linter",
+        "phase": "step",
+        "issue": "BRAVO-2100",
+        "cause": "lost_role",
+        "task": "task-rwm",
+        "step": 3
+      }
+    },
+    {
+      "kind": "task-stopped",
       "variant": "no-return",
       "sample": 1,
       "reader": "architect",

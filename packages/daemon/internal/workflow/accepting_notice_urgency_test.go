@@ -32,7 +32,7 @@ func TestAMoveIntoAcceptingIsMedForTheArchitect(t *testing.T) {
 	t.Parallel()
 	type later struct {
 		trigger TriggerKind
-		target  phase.Phase
+		target  record.TaskPlace
 	}
 	for _, c := range []struct {
 		name   string
@@ -54,16 +54,16 @@ func TestAMoveIntoAcceptingIsMedForTheArchitect(t *testing.T) {
 		// worker either: the architect, which holds accepting, is the one that acts next.
 		{name: "the plan implementer reviewer acceptance:owner, after the merger's move back",
 			steps: []string{"implementer", "reviewer", "acceptance:owner"}, moves: []TriggerKind{TriggerImplementationReady}, review: true,
-			then: []later{{TriggerSignOff, ""}, {TriggerRetroCompleted, ""}, {TriggerBackward, phase.Accepting}}, from: claim.RoleMerger},
+			then: []later{{TriggerSignOff, record.TaskPlace{}}, {TriggerRetroCompleted, record.TaskPlace{}}, {TriggerBackward, stepPlace(3)}}, from: claim.RoleMerger},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			pool := migratedPool(t)
 			engine := returnEngine()
 			root := stepRoot(t, pool, phase.Admitted)
 			seedStepsPlan(t, pool, root.Key, root.Generation, c.steps...)
-			move(t, pool, engine, root.Key, TriggerGateOpened, "", record.PhaseRow{})
+			move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
 			for _, trigger := range c.moves {
-				move(t, pool, engine, root.Key, trigger, "", record.PhaseRow{})
+				move(t, pool, engine, root.Key, trigger, record.TaskPlace{}, record.PhaseRow{})
 			}
 			if c.review {
 				seedPhaseWorker(t, pool, root.Key, claim.RoleReviewer, "")

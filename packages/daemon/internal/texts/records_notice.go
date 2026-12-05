@@ -872,24 +872,28 @@ type SessionStoreFaultRecord struct {
 }
 
 // What stopped the task a task-stopped notice names (TaskStoppedRecord.Cause): its owner's
-// stop_task, or a failed step that no step before it of the type implementation can take the work
-// back from, so the task stops where a return would have been.
+// stop_task, a failed step that no step before it of the type implementation can take the work
+// back from, so the task stops where a return would have been, or a step whose role the deployment
+// no longer defines (workflow's lostStop).
 const (
 	TaskStoppedByOwner  = "owner"
 	TaskStoppedNoReturn = "no_return"
+	TaskStoppedLostRole = "lost_role"
 )
 
 // TaskStoppedRecord is the notice that a task of the issue stopped where it stands, its issue held
 // for it (record.HoldTaskStopped), told to the architect that owns the issue (workflow's
-// taskStopped and stopUnreturned): the role whose phase the hold is from, that phase, the task,
-// what stopped it (a TaskStopped word), and the tasks of the plan that need the stopped task and
-// wait for it while each other task goes on (Waiting, absent when none do). A stop by the owner's
-// stop_task names the architect claim that made the call (StoppedBy, the one notice that carries
-// it), and the daemon's notice executor publishes it only where the architect the issue's notices
-// reach is another claim, since the call answers its own caller. A stop by a failed step names
-// that step by its place in the task (Step), its role being Role. stop_task carries no words of
+// taskStopped, stopUnreturned and lostStop): the role whose phase the hold is from (or the lost
+// role), that phase, the task, what stopped it (a TaskStopped word), and the tasks of the plan
+// that need the stopped task and wait for it while each other task goes on (Waiting, absent when
+// none do). A stop by the owner's stop_task names the architect claim that made the call
+// (StoppedBy, the one notice that carries it), and the daemon's notice executor publishes it only
+// where the architect the issue's notices reach is another claim, since the call answers its own
+// caller. A stop by a failed step names that step by its place in the task (Step), its role being
+// Role. A stop for a lost role names the step whose role the deployment no longer defines (Step)
+// and that role (Role), with Phase the phase the issue stands in. stop_task carries no words of
 // its caller, so the notice carries none.
-// Its builders are workflow's StopUnreturnedNotice and OwnerStoppedNotice.
+// Its builders are workflow's StopUnreturnedNotice, OwnerStoppedNotice and LostRoleStoppedNotice.
 type TaskStoppedRecord struct {
 	NoticeHead
 	Role      claim.Role  `json:"role,omitempty"`

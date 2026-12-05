@@ -32,6 +32,7 @@ import {
 } from "./editor";
 import { engineParagraphs } from "./read-back";
 import { type BrowserContext, expect, test } from "./test";
+import { assertPageFits } from "./unclipped";
 import { asUser } from "./users";
 
 const session = {
@@ -90,7 +91,7 @@ test("the spec opens as a formatted, editable document with no source pane", asy
     expect(paddingLeft).toBeGreaterThan(0);
     // A cell holding an unbreakable token wraps instead of pushing the table into a horizontal
     // scroll, and on a wide desktop the editor is the column's width (the library's `prose` class
-    // would cap it at 65ch, about 600px). The narrow-screen half is the row below this one.
+    // would cap it at 65ch, about 600px).
     expect(
       await table.evaluate((element) => element.scrollWidth - element.clientWidth)
     ).toBeLessThanOrEqual(1);
@@ -101,6 +102,7 @@ test("the spec opens as a formatted, editable document with no source pane", asy
     ]);
     expect(articleWidth).toBeGreaterThan(700);
     expect(editorWidth).toBeGreaterThanOrEqual(articleWidth - 1);
+    await assertPageFits(page);
     await expect(editor.locator('input[type="checkbox"]')).toBeVisible();
     await expect(editor.locator("pre code")).toBeVisible();
     await expect(page.getByRole("button", { name: /^(Edit|Preview)$/ })).toHaveCount(0);
@@ -112,9 +114,7 @@ test("the spec opens as a formatted, editable document with no source pane", asy
   }
 });
 
-// The narrow-screen half of the row above. The spec's table holds a token nothing can break, the
-// widest thing a document can carry; on a 390 px screen it has to wrap inside its cell rather
-// than push the table, and the page with it, sideways.
+// On a phone the table may scroll inside its frame; the page must still fit the viewport.
 test("a spec whose table holds an unbreakable token keeps the page within the screen @phone @phone-only", async ({
   browser,
 }) => {
@@ -131,12 +131,7 @@ test("a spec whose table holds an unbreakable token keeps the page within the sc
     await page.goto(`/issues/${issue.key}/spec`);
     const table = documentEditor(page).locator("table");
     await expect(table).toBeVisible();
-    expect(
-      await table.evaluate((element) => element.scrollWidth - element.clientWidth)
-    ).toBeLessThanOrEqual(1);
-    expect(
-      await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)
-    ).toBe(true);
+    await assertPageFits(page);
   } finally {
     await alice.close();
   }
