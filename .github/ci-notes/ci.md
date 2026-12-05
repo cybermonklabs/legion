@@ -170,19 +170,26 @@ out; the filter's other `!` patterns, the per-path test ones and the own-workspa
 each name one file the filter's reads leave out, while a created file a certain glob matches is read
 as the files already under it are, and no EXCLUDED filter's `!` patterns are this filter's. Created files unknown (no
 base, a base that cannot be read, or a diff that fails) is no early decision: the slow path falls
-open on it. On an early fast path the parse is never submitted and its process is ended at once, so
-it uses no CPU, and the line says the check was decided before the go commands. Every other case
-keeps the end decision: the parse reads the files beside the go commands, and the mode decides from
-the computed filters.
+open on it. On an early fast path the parse is never submitted: a change that creates no file arms
+none, and one begun on other created files is ended, with its pool, as soon as the decision is
+made, so it takes no more CPU, and the line says the check was decided before the go commands.
+Every other case keeps the end decision: the parse reads the files beside the table's load and the
+go commands, and the mode decides from the computed filters.
 
 The read check's slowest part is its parse of the Go test files (ci_filter_coverage.go_test_reads),
 which reads each test file, and each Go file a `//ci:` line names, for the paths it builds through
 the other Go files of its package. The parse takes no go command and no filter, only the files and
-their text, so the generation runs it beside the go commands rather than after them: it starts the
-parse (ci_filter_coverage.start_parse) before any go command's thread runs and hands it the files
-once the table has loaded, unless the fast path is decided before the parse is handed any file
-(ci_filter_coverage.generate_early_fast_path), and the parse runs in a process the generation
-forked then, which builds
+their text, so the generation runs it beside the table's load and the go commands rather than after
+them: it starts the parse (ci_filter_coverage.start_parse) before any go command's thread runs, and
+the parse begins at once on the files it can know before the table loads
+(ci_filter_coverage.scanned_before_table: every `_test.go`, and every other Go file that holds a
+`//ci:` line). It runs at nice 10, as the go commands begun beside the load do
+(ci_filter_coverage.background_priority), so the load, one interpreter thread, keeps its processor.
+Once the table has loaded the generation hands it the digest of the files the read check scans
+(ci_filter_coverage.parse_digest), and it asks for the files and parses again only where they are
+not the files it began on, unless the fast path is decided before the
+walk (ci_filter_coverage.generate_early_fast_path). The parse runs in a process the generation
+forked at its start, which builds
 the GoRepository and reads one directory per task across a pool of parse_jobs() workers it forks.
 parse_jobs() is CI_FILTERS_JOBS, or one fewer than the runner's processors, at least one, so a core
 is left to the go commands; go_jobs() keeps the go commands' two thread pools their size, which this
@@ -199,8 +206,9 @@ the check mode, and the generate mode's slow path, which runs the check itself. 
 fast path leaves the check to the ci-filters job and uses none of the reads: where it is decided at
 the end it drains the parse (BackgroundParse.drain), so its pool ends and nothing is left for
 interpreter exit to hang on, and where it is decided early (generate_early_fast_path) the parse is
-never submitted and its process is ended at once; the generation's own teardown
-(ci_filter_coverage.stop_parse) ends the process on every other way out. A worker that never ends
+never submitted and its process is ended with its pool, which lead a process group of their own;
+the generation's own teardown (ci_filter_coverage.stop_parse) ends them on every other way out. A
+worker that never ends
 fails the step within a bound (ci_filter_coverage.PARSE_TIMEOUT),
 naming itself, rather than hanging the step. Building the GoRepository reads every go.mod, where
 nothing else in the run does, and those opens happen in the parse's process, not the parent, so the
@@ -595,6 +603,16 @@ The job's Codex CLI install and its run of tests/codex-real.test.ts have a filte
 own, codex_real, so they run only when that test, what it imports, the Codex plugin build it
 runs, the install action or .codex-pin changes; the job's own filter holds those steps' reads
 too, since a step gate decides nothing in a job that was not selected.
+
+## The Claude Envoy frozen Bun install budget
+
+In the seven days ending 2026-12-03 at 04:30:20 UTC, the [slowest successful Bun install](https://github.com/cybermonklabs/legion/actions/runs/46971203955/job/143792159756) took 86.83 s.
+The [longest measured remainder](https://github.com/cybermonklabs/legion/actions/runs/46735161915/job/142958587361) was 445 s outside the old Zsh and Bun steps.
+In the throttled registry control, Bun kept complete archives but started an incomplete archive again from byte zero.
+In the [controls for pull request #6900](https://github.com/cybermonklabs/legion/pull/6900), a slow install failed twice with a 40 s limit and passed with a 90 s limit.
+A separate control showed that the 90 s limit still cuts a stalled install and lets it retry.
+The 12-minute job limit fits the measured remainder, the 60 s Zsh limit, and both 90 s Bun attempts with their 5 s kill grace.
+The remaining 25 s is not a limit on an individual Docker pull.
 
 ## contracts: The Go copies its tests hold the TypeScript to
 
@@ -1483,18 +1501,12 @@ their comment blocks stood in it.
 
 ## The router: every check a pull request or the merge queue runs
 
-The router: every check a pull request or the merge queue runs, in one workflow.
-Its first job, `changes`, reads the paths the change touched and selects, through one
-dorny/paths-filter filter per job, the jobs that read those paths; each job runs only when its
-filter matches (lint and priority-conflicts run on every change, and typecheck, test,
-tooling-checks, daemon-go, plugin-pack, step-models-chain, private-names-port, sessions-script
-and text-checks also run when `changes` itself failed). A pull request runs the fast jobs its
-paths select, and the merge queue runs a job when the queue's own generator, against the queue's
-base, selects it, except a job whose `if:` admits only a pull request (dispatch-browser-pr,
-dispatch-references and worker-image), which never runs there
-(.github/ci-notes/ci.md#which-lane-a-job-runs-in-the-pull-request-or-the-merge-queue).
-ci-ok condenses every job's result into one check: it fails when a job `changes` selected did
-not succeed.
+The first job, `changes`, reads the changed paths and uses one dorny/paths-filter filter per job to select the jobs that read them.
+`lint` and `priority-conflicts` run on every change.
+`typecheck`, `test`, `tooling-checks`, `daemon-go`, `plugin-pack`, `step-models-chain`, `private-names-port`, `sessions-script` and `text-checks` also run when `changes` fails.
+A pull request runs the fast jobs its paths select, and the merge queue runs the jobs its generator selects against the queue's base.
+Pull-request-only jobs (`dispatch-browser-pr`, `dispatch-references` and `worker-image`) never run in the merge queue (#which-lane-a-job-runs-in-the-pull-request-or-the-merge-queue).
+`ci-ok` fails when a job `changes` selected did not succeed.
 Main's ruleset requires ci-ok and pr-title, and private-names once an administrator adds it after
 .github/workflows/private-names.yaml reports it; this file posts private-names on a merge group
 alone, and runs that job on the daily run under the name `private-names (schedule)`
@@ -1832,6 +1844,9 @@ tree after a change outside its filter (which is a missing read in that job's ga
 .github/ci-gates to fix as well), or a full run to compare against main's. A test of the branch's own change needs no
 input: its diff selects every job that reads what it changed. A branch with an open pull request
 gets its result from the pull request's run and the merge group, and needs no dispatch at all.
+
+The `round-trips` choice sets how a selected envoy-go job [measures its Postgres round trips](#the-round-trips-of-each-envoy-go-jobs-postgres) and defaults to `default`.
+It does not select jobs; use `every-job` when the branch's diff does not select envoy-go.
 
 The changes job's step "Read whether this run selects every job" decides it, running
 .github/scripts/ci-scope.sh after the checkout, and writes
@@ -3391,21 +3406,13 @@ scope.
 
 ## The fail-open jobs, and what they buy while changes is broken
 
-lint, typecheck, test, tooling-checks, daemon-go, plugin-pack, step-models-chain,
-private-names-port, sessions-script and text-checks are jobs ci-ok condenses; main's ruleset
-requires none of their names. Fail-open: when `changes` did not succeed, all of them but lint,
-which runs on every change anyway, run rather than skip. ci-ok fails then anyway (ci-ok.sh), so
-this buys signal: their results while `changes` is broken. The set is main's fail-open typecheck
-and test, and every job that took a suite from that test job: its plugin build, changelog check,
-lints and typechecks are tooling-checks', its daemon Go tests are daemon-go's, the tests of
-ci_job_reads.py's PLUGIN_PACK_TESTS are plugin-pack's, the private-name port harness is
-private-names-port's, the daemon's text checks are text-checks' and `bun test scripts/sessions`
-is sessions-script's, so each of those carries the term too and a suite that moves out of a
-fail-open job takes it with it. step-models-chain took no suite from the test job: it carries
-plugin-pack's term because the two call one file (#two-jobs-that-call-one-file), and its `if:`
-is plugin-pack's with its own output. A re-run of only the failed jobs can leave the jobs
-`changes` then selects skipped, and ci-ok fails a selected job that skipped rather than passing
-with nothing tested: re-run every job instead.
+`ci-ok` condenses the results of `lint`, `typecheck`, `test`, `tooling-checks`, `daemon-go`, `plugin-pack`, `step-models-chain`, `private-names-port`, `sessions-script` and `text-checks`; main's ruleset requires none of their names.
+When `changes` fails, those jobs still run; `lint` runs on every change anyway.
+`ci-ok` still fails, so the extra runs tell us whether anything else is broken.
+`typecheck` and `test` have always run when `changes` fails, and jobs that took work from `test` kept that behavior.
+`step-models-chain` took no suite from `test`, but uses the same condition as `plugin-pack` with its own output; both jobs call the same workflow (#two-jobs-that-call-one-file).
+If a re-run of only failed jobs leaves a newly selected job skipped, `ci-ok` fails rather than passing without testing it.
+Re-run every job in that case.
 
 ## What the test job runs, and how each harness step is gated
 
@@ -3426,13 +3433,14 @@ clock, and harness-pool.test.sh, which tests the pool itself, stay steps of thei
 before the pool queues any. Every harness step has its own gate, so a change can reach none of
 them; the wait passes `--allow-none` for that run.
 
+The Go CPU record reader's harness reads captured CI records and follows Go imports in fixture modules, so changing the live Envoy module does not select `test` for this harness.
+
 ## Two jobs that call one file
 
-ci.yaml calls 44 unique reusable workflows today, and .github/workflows/large-pr-lanes.yaml,
-which calls ci.yaml, 45: ci.yaml itself and its whole tree. .github/scripts/check-workflow-files.sh's
-rule 5 holds every file to 46 under the 50 GitHub counts over every tree of nested calls, so it
-holds ci.yaml to 45, since its caller counts one more. A job split in two takes no file of its own
-for its new half, and a new job takes none either. test and tooling-checks call ci-job-test.yaml,
+`.github/scripts/check-workflow-files.sh` limits each workflow to 46 unique reusable workflows, including indirect calls, below GitHub's limit of 50.
+`large-pr-lanes.yaml` calls `ci.yaml` and counts one more workflow than it does, so `ci.yaml` can call at most 45.
+`ci.yaml` already calls 45, so a new job must use a workflow `ci.yaml` already calls or put its steps in `ci.yaml`.
+test and tooling-checks call ci-job-test.yaml,
 pi-legion and pi-legion-build call ci-job-pi-legion.yaml, envoy-infra-go and envoy-infra-build
 call ci-job-envoy-infra-go.yaml, and plugin-pack and step-models-chain call ci-job-plugin-pack.yaml.
 Such a file takes a `job` input and holds the jobs of each caller: each caller passes
@@ -4101,22 +4109,6 @@ What each leg's run counts, and the rows of other steps the step's -skip leaves 
 .github/ci-notes/ci-job-envoy-go.md#what-the-unit-step-counts-and-skips. The step's own -timeout
 and limit are counted on their lines in the workflow file.
 
-## What the database skip counter's own test holds it to
-
-The unit legs run their packages through the one skip counter of the module's database-backed
-packages, `packages/envoy/scripts/database-skips.sh`, which envoy-go-race-api runs the Dispatch
-API through too, so the counter's own test runs in envoy-go-skips' step "Test the database skip
-counter". `packages/envoy/scripts/database-skips.test.sh` plants a skipped test in
-./internal/cipher/api/, ./cmd/cipherd/, ./internal/holdrecord/ and ./internal/dispatch/api/
-through a Go overlay and holds the counter to count it; holds it to database_skips=UNKNOWN with a
-variable unset and on a report that shows no run (no test of its packages ran, or one package's
-did not); holds it to failing on a failed test; holds its --timeout to ending a test binary;
-holds a copy of it with one line of its expected-skip table deleted, in a temporary checkout of
-this commit, to counting that test's skip; and holds its --count-table to counting the table's
-packages among those it runs, to counting no skip of the others and failing on their failures,
-and to database_skips=NONE for a run that holds no package of the table. Each control stands
-beside a run the counter passes, and each run is narrowed with -run to the tests it is about.
-
 ## The pmdoc differential's two tests run in envoy-go-build
 
 envoy-go-build's step "Compare pmdoc's reading with the browser editor's" runs
@@ -4156,103 +4148,53 @@ to airlock-mutants-<mutant>.jsonl for the mutated copy or
 airlock-mutants-<mutant>.baseline.jsonl for the unmutated one, with a proxy run's protocol
 (.http-1.1 or .h2) before the .jsonl.
 
-## What envoy-go's natslive step runs
+## What envoy-go-race-impossible runs in its plain run
 
-internal/testnats runs its server in the test process, so its untagged tests, which a unit leg of
-envoy-go-legs runs, start no container. The real-server tests, the two-image matrix that proves a
-rendered authorization on nats:2.15.1 (testnats.Image) and on testnats.HubImage (nats-server
-2.15.3, the clustered hub's) among them, are the one thing an
-in-process server cannot reproduce: they sit behind the natslive tag, and the natslive step of
-envoy-go-natslive is where they run. internal/bus has tests of its own there. One is the consumer
-cap: the module links nats-server v2.15.1, the VM hub's, in process, which caps a stream that sets
-no cap at a default of its own and takes a change of MaxConsumers on a stream that already exists,
-so the raise of an uncapped ENVOY_NOTIFICATIONS to the consumer cap this binary compiles and the
-keeper's restore of a cap an operator lowered or unset are proved in process. What is left for a
-real image is the pair of 2.10 cases - the stream with no cap the binary must leave alone, and the
-refusal of the raise of a lower cap, naming the field, the cap and the first server taking the
-change, each on the copy of nats:2.10 (testnats.LegacyImage) - and the hub's own reconcile on the
-nats:2.15.3-alpine image the clustered hub runs. The others are a session consumer's own messages
-behind other sessions' traffic on testnats.HubImage, the listener's refusal of nats:2.10
-(natsversion), and that refusal's control: on 2.10, stepped past, the consumer loses its old-form
-message. internal/cipher/natscallout has one too: that
-testnats.HubImage (2.15.3) lets a user with an empty publish allow list publish anywhere, the
-fail-open its guard refuses, so the guard is shown able to fail on the server production runs.
-natsgrant and cmd/listener have the edge listener's: the server refuses the edge's user a Dispatch
-event, and the edge listener starts, relays a send and is reached by a role message through a
-shared listener under its rendered grant, with no violation, and ends its start, naming its inbox
-prefix, under a grant without it; natsgrant's rows of the $JS.API. reaches run on nats-server
-2.15.1 (testnats.VMHubImage), which has them, and on 2.15.3, which refuses them; a role message of
-the edge reaches no holder of another project's role; and the relay socket's rows, most of the
-step's time, run two edge listeners and the real broker with 30 s tokens, and carry frames and
-receipts, refuse other sessions' subjects, and close the socket at a token's expiry, a revoke, a
-Reset, a person's removal, a changed answer and an unreachable broker.
-
-Each package runs only the tests its tag adds: `-tags natslive ./pkg` would re-run the package's
-untagged tests, which already run elsewhere - natsgrant in a unit leg, internal/bus and
-cmd/listener in envoy-go-race, and internal/cipher/natscallout and internal/testnats in both
-(ci_job_reads.py's ENVOY_RACE_AND_PLAIN names the second) - so the
--run comes from `.github/scripts/go-tagged-tests.sh`, which reads the names off the source at run
-time, and no test name is spelled in the workflow. Each assignment is a line of its own: under
-bash -e it carries the script's exit status, so an empty or refused list fails the step instead of
-running -run "", which matches every test.
-
-## What envoy-go-race-impossible runs without the race detector
-
-The step "Test what the race build cannot run at all or at full size" is the plain run of the tests
-the race detector makes impossible that measure no time, which the race job of each of their
-packages therefore cannot make, so envoy-go keeps a plain run of exactly them:
-
-- internal/bus counts HoldsSeed's allocations, which the race runtime's own allocations would be
-  counted into;
-- the API's claim model searches its broken senders for the breaks they must show
-  (TestTheClaimModelCatchesEachBrokenSender), which the detector slows about sevenfold;
-- the API's priorities read's four tests run over a corpus of production's counts (15,771 issues,
-  699,947 events), whose seed is heavy work, and the bound's test prints read times, which the
-  detector stretches;
-- the documents package measures the heap a room keeps, which the detector's shadow memory and
-  instrumentation move.
-
-Those are out of the race build altogether (//go:build !race), and the two render-reuse storms run
-fewer seeds and fewer edits under it (raceEnabled), so this is their full-size run. The API's two
-tests of the work of the walks of the list of terms read raceEnabled too: the race build walks
-each of their sizes and holds what each walk found, and the API's first line here counts each
-walk's statements in a build of the package's tests with coverage counters
-(spec_form_terms_counted_test.go), on the service's Postgres.
-
-The API's second line runs the four on the Postgres the step before it, "Start a Postgres that
-preloads pg_stat_statements", starts (DISPATCH_TEST_DATABASE_URL): the bound's test reads each
-statement's database time from pg_stat_statements, which a server loads only at its start, and the
-service starts on the one command line every Postgres service is held to, which preloads nothing.
-The four assert no time: the bound's test holds the answers of the reads it times, their shape
-under each plan (the statements, the round trips and the event probes) and each form's buffers on
-the generic plan against the plan for its values, and prints their times,
-which c-both-forms' step, outside CI, holds to the bound, and the other three hold answers, walks
-and buffer ratios on clones of the corpus the first of them builds once per test binary
-(storetest.OpenFrom), so they run in its go test, on the same server. On a four-CPU build pod
-(c4d-highmem-8, INFRA-5791), the bound's test
+The step "Test what the race build cannot run at all or at full size" of envoy-go-race-impossible
+(.github/workflows/ci-job-envoy-go.yaml) runs the tests the race detector makes impossible that
+measure no time, which the race job of each of these packages therefore cannot make, so envoy-go
+keeps a plain run of exactly them: internal/bus counts HoldsSeed's allocations, which the race
+runtime's own allocations would be counted into; the API's claim model searches its broken senders
+for the breaks they must show (TestTheClaimModelCatchesEachBrokenSender), which the detector slows
+about sevenfold; the API's priorities read's four tests run over a corpus of production's counts (15,771 issues, 699,947 events), whose seed is heavy work, and the
+bound's test prints read times, which the detector stretches; and the documents package measures the
+heap a room keeps, which the detector's shadow memory and instrumentation move. Those are out of the
+race build altogether (//go:build !race), and the two render-reuse storms run fewer seeds and fewer
+edits under it (raceEnabled), so this is their full-size run. The API's two tests of the work of the
+walks of the list of terms read raceEnabled too: the race build walks each of their sizes and holds
+what each walk found, and the API's first line in the step counts each walk's statements in a build
+of the package's tests with coverage counters (spec_form_terms_counted_test.go), on the service's
+Postgres. The API's second line runs the four on the
+Postgres the job's step "Start a Postgres that preloads pg_stat_statements" starts
+(DISPATCH_TEST_DATABASE_URL): the bound's test reads each statement's database time from
+pg_stat_statements, which a server loads only at its start, and the service starts on the one
+command line every Postgres service is held to, which preloads nothing. The four assert no time: the
+bound's test holds the answers of the reads it times, their shape under each plan (the statements,
+the round trips and the event probes) and each form's buffers on the generic plan against the plan
+for its values, and prints their times, which c-both-forms' step, outside CI, holds to the bound,
+and the other three hold answers, walks and buffer ratios on clones of the corpus the first of them
+builds once per test binary (storetest.OpenFrom), so they run in its go test, on the same server. On
+a four-CPU build pod (c4d-highmem-8, INFRA-5791), the bound's test
 (TestThePrioritiesReadAnswersWithinItsBoundOnEveryPlan) took 93.7 s for the corpus's build and its
 840 reads, TestThePrioritiesReadKeepsItsPlansWithAProjectNamed 3.2 s,
 TestThePrioritiesReadWalksIssuesOnceOnTheCorpus 42.2 s and
-TestThePrioritiesReadAnswersAsTheMergeBaseAnswers 12.3 s, 151.4 s for that line's run.
-
-The documents package's line runs its test binary under Go's cleanup detector, go test's
-`-exec 'env GODEBUG=checkfinalizers=1'`, as envoy-go-race-docs' run of the rest of it does, since
-it is the one package that registers a cleanup
-(`.github/scripts/ci_job_reads.py#CLEANUP_DETECTOR`, which says why the detector is not GODEBUG on
-the go command), and under `.github/scripts/go-test.sh`, whose gotestsum log prints its TestMain's
-count of services left alive.
-
-The rows of that run that measure time (the xid window tests, the xid rig, the API's issue-list
-bound and the auth service's restart storm) run alone in envoy-go-alone. The search of the API's
-mention sender as built is out of the race build too, and runs in a job of its own,
-envoy-go-claim-model, beside this one; the API's source guards, and
-one_expression_guard_test.go beside them, carry that tag as well and are deliberately not in this
-step: they read the module's source, the text-check job runs their tests by name, and
-`.github/scripts/ci_job_reads.py#CLAIM_MODEL_TESTS` and
-`.github/scripts/ci_job_reads.py#TEXT_CHECK_TESTS` leave exactly those tests out of the step rather
-than have each of them run twice. The -run lists are derived in `.github/scripts/ci_job_reads.py`
-from the race lane's own packages and those files' //go:build !race and raceEnabled, so a test
-added to either and missing from the step fails the ci-filters job naming the step.
+TestThePrioritiesReadAnswersAsTheMergeBaseAnswers 12.3 s, 151.4 s for that line's run. The documents
+package's line runs its test binary under Go's cleanup detector, go test's
+-exec 'env GODEBUG=checkfinalizers=1', as envoy-go-race-docs' run of the rest of it does, since it is
+the one package that registers a cleanup (ci_job_reads.py's CLEANUP_DETECTOR, which says why the
+detector is not GODEBUG on the go command), and under .github/scripts/go-test.sh, whose gotestsum log
+prints its TestMain's count of services left alive. The rows of
+that run that measure time (the xid window tests, the xid rig, the API's issue-list bound and the
+auth service's restart storm) run alone in envoy-go-alone. The search of the API's mention sender as
+built is out of the race build too, and runs in a job of its own, envoy-go-claim-model, beside this
+one; the API's source
+guards, and one_expression_guard_test.go beside them, carry that tag as well and are deliberately
+not here: they read the module's source, the text-check job runs their tests by name,
+and ci_job_reads.py's CLAIM_MODEL_TESTS and TEXT_CHECK_TESTS leave exactly those tests out of the
+step rather than have each of them run twice. The -run lists are derived in
+.github/scripts/ci_job_reads.py from the race lane's own packages and those files' //go:build !race
+and raceEnabled, so a test added to either and missing from the step fails the ci-filters job naming
+it. 10 minutes each is ample.
 
 ## Why envoy-go-skips runs the built agent-secrets against moto
 
@@ -4297,6 +4239,24 @@ nothing. So envoy-go-race-impossible's step "Start a Postgres that preloads pg_s
 which the runner already holds, on port 5433, with the settings those checks name, and holds it
 to preloading the module before the step "Test what the race build cannot run at all or at full
 size" runs the four on it. Its 3 minutes bound the seconds a server takes to start.
+
+## The round trips of each envoy-go job's Postgres
+
+"Time round trips to the idle service and start the round-trip probe" builds the probe and measures each Postgres service before the tests start.
+It measures the published `localhost` port the tests use and the direct container address, so their difference can show the cost of the published port's proxy.
+It then starts one sampler per service, with a round trip on each path every 200 ms, or every 1 s in the `natslive` job because 200 ms sampling slowed `natslive` beyond its spread.
+"Report the round trips" runs even if a test failed, stops the samplers, and prints their summaries and the file row counts.
+The job uploads the measurements in `pg/roundtrips-<service>.tsv` in its go-test-events artifact.
+`pg/services.tsv` maps invocations that use another server to its service name; the other invocations use `postgres`.
+The `race-impossible` job is the only one with a second Postgres, `pg-stat-statements`.
+`pg/mode.txt` records the mode because the run API does not return dispatch inputs.
+
+The `round-trips` choice defaults to `default`, the mode used on pull requests, merge groups and the daily run.
+`plain`, `delay-0.5ms`, `delay-1ms` and `sample-alone` add a mixed SQL and wall-time control to the idle measurements, except in `alone`.
+The delay modes add 0.5 ms or 1 ms of delay after the first idle measurement and repeat it with the delay in place.
+They put the delay on the host end of each Postgres container's virtual Ethernet link: both the published port and the direct address reach the container over that link, so the tests and the probe take the same delay without any URL changes.
+The `alone` job normally takes only the idle measurements so the sampler does not compete with tests that measure time on an otherwise idle runner.
+`sample-alone` starts the sampler in that job too, so a dispatched comparison can measure what adding it costs.
 
 ## The CPU time of each envoy-go test binary
 

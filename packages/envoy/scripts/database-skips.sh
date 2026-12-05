@@ -330,6 +330,7 @@ under='def under($pkg): $listed[$pkg] == true;'
 if [ -z "$report" ]; then
   if [ -n "${RUNNER_TEMP:-}" ]; then
     mkdir -p "$RUNNER_TEMP/go-test-events"
+    # go_cpu_record.py's RANDOM_INVOCATIONS reads this filename's shape.
     report="$(mktemp --suffix=.jsonl "$RUNNER_TEMP/go-test-events/database-skips-XXXXXX")"
   else
     report="$work/report.jsonl"

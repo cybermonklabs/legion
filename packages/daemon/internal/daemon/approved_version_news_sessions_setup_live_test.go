@@ -2,6 +2,8 @@
 
 package daemon
 
+//ci:builds packages/envoy ./internal/testnats/cmd/natsd ./cmd/listener TestRealSessionsTellAndAnswerANewVersionLive and TestLeftSessionClaimsLive take natsd and the listener from startSessionsNATS and startSessionsListener's testbuild.EnvoyBinary, which runs go build ./internal/testnats/cmd/natsd and ./cmd/listener in packages/envoy (`packages/daemon/internal/testbuild/testbuild.go#buildEnvoy`)
+
 // approved_version_news_sessions_setup_live_test.go holds part two's setup of the
 // approved-version-news live proof (approved_version_news_sessions_live_test.go): the services the
 // proof starts beside each run's daemon (the model proxy, natsd and the Envoy listener), and each
