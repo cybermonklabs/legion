@@ -266,22 +266,15 @@ type PRBlockedRecord struct {
 	Children       []OpenChildFacts `json:"children,omitempty"`
 }
 
-// PRMergedRecord is the notice that an issue's pull request merged (workflow's merged and
-// closeMergedTelling): the pull request, the phase the issue stood in where it was not merging,
-// and each issue the close waits for. A notice whose close waits (WaitingFor) keeps, word for word
-// as an earlier release's notice gave them, the two texts dispatch://INFRA-3178's R6 has such a notice say,
-// which R8 of dispatch://INFRA-3686 keeps: record.StatusNotTakenYet (StatusNotTakenYet) and the
-// eight things of record.EndChildRule (EndChildRule). A notice of a merge that closed the issue or
-// found it out of merging carries neither. What the notice means for the architect is its prompt's
-// (go/architect-common.md).
+// PRMergedRecord is the notice that an issue's pull request merged outside merging (workflow's
+// merged): the pull request and the phase the issue stood in. A merge in merging moves the issue
+// to verifying, which the close-waits notice tells (CloseWaitsRecord). What the notice means for
+// the architect is its prompt's (go/architect-common.md).
 // Its builder is workflow's PRMergedNotice.
 type PRMergedRecord struct {
 	NoticeHead
-	PullRequest       string      `json:"pull_request"`
-	Phase             phase.Phase `json:"phase,omitempty"`
-	WaitingFor        []string    `json:"waiting_for,omitempty"`
-	StatusNotTakenYet string      `json:"status_not_taken_yet,omitempty"`
-	EndChildRule      string      `json:"end_child_rule,omitempty"`
+	PullRequest string      `json:"pull_request"`
+	Phase       phase.Phase `json:"phase,omitempty"`
 }
 
 // PRMergedIntoBaseRecord is the notice that an issue's pull request merged into a non-default

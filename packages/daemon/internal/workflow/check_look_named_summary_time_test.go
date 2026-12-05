@@ -24,7 +24,7 @@ func TestTheNamedLooksSummaryBlockNamesTheTimeOfTheReport(t *testing.T) {
 		reported := checkOpened.Add(26*time.Hour + 17*time.Minute)
 		check := record.ProductionCheck{Issue: issue.Key, Repo: "sjawhar/legion", Number: 43, MergeSHA: "merge-43",
 			OpenedAt: checkOpened, BoundAt: checkOpened.Add(14 * 24 * time.Hour), Looks: 2, Role: role, ReportedAt: &reported}
-		task := checkTask(issue, check, wakeNamed, "production runs yesterday's build; the release train runs at 09:00", false)
+		task := checkTask(issue, check, wakeNamed, "production runs yesterday's build; the release train runs at 09:00", false, nil)
 		opener := ""
 		for _, line := range strings.Split(task, "\n") {
 			if strings.HasPrefix(line, "<summary") {

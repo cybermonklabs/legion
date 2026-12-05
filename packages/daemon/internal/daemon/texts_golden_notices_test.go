@@ -213,8 +213,7 @@ func (b *goldenBuild) notices(r goldenRendering) {
 		goldenWant("issue", issue.Key, "phase", phase.Testing, "task", escTask, "step", 1+r.n, "hold", texts.HoldEscalation,
 			"reason", string(record.HoldEscalated), "escalation", escalation, "words.escalation.by", arch, "words.escalation.at", now))
 
-	// pr-blocked, pr-merged (outside merging, and a close that waits for the issues beneath),
-	// pr-closed-unmerged, pull-request-missing.
+	// pr-blocked, pr-merged (outside merging), pr-closed-unmerged, pull-request-missing.
 	b.notice(r, "cap", arch, workflow.PRBlockedNotice(issue.Key, "", 3+r.n, 3+r.n, r.n),
 		goldenWant("issue", issue.Key, "cap", 3+r.n, "counted", 3+r.n, "conflict_rounds", r.n))
 	blockedTask := "task-" + r.words("blocked/task", 3)
@@ -224,11 +223,8 @@ func (b *goldenBuild) notices(r goldenRendering) {
 	// (dispatch://INFRA-1442's R5).
 	b.notice(r, "cap-no-conflict", arch, workflow.PRBlockedNotice(issue.Key, "", 5+r.n, 5+r.n, 0),
 		goldenWant("issue", issue.Key, "cap", 5+r.n, "counted", 5+r.n, "conflict_rounds", 0))
-	b.notice(r, "outside-merging", arch, workflow.PRMergedNotice(issue.Key, pr, phase.Reviewing, nil),
+	b.notice(r, "outside-merging", arch, workflow.PRMergedNotice(issue.Key, pr, phase.Reviewing),
 		goldenWant("issue", issue.Key, "pull_request", ref, "phase", phase.Reviewing))
-	waiting := []string{r.key(102), r.key(103), r.key(104)}[:1+r.n]
-	b.notice(r, "waiting", arch, workflow.PRMergedNotice(issue.Key, pr, "", waiting),
-		goldenWant("issue", issue.Key, "pull_request", ref, "waiting_for", waiting))
 	// base-merged: the merge of the pull request that this issue's open pull request is based on.
 	mergedIssue := r.key(140)
 	merged := record.PullRequest{Issue: mergedIssue, Repo: r.repo, Number: 800 + r.n, Branch: claim.IssueBranch(mergedIssue), MergeSHA: r.sha("base-merged/merge")}

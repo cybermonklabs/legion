@@ -394,6 +394,20 @@ type listBuilt struct {
 // listRules is the R3 rule of every list field of every kind on the list. A comment gives the
 // reason where the field's name does not make the rule plain.
 var listRules = []listRule{
+	{kind: texts.PhaseAssignment, path: "carried_defects", rule: listWhole},
+	{kind: texts.PhaseAssignment, path: "change_reasons", rule: listWhole},
+	{kind: texts.CheckLook, path: "checks", rule: listWhole},
+	{kind: texts.CloseWaits, path: "waiting_for", rule: listKeys},
+	{kind: texts.CloseWaitNoResult, path: "no_pass", rule: listWhole},
+	{kind: texts.ChecksUnapproved, path: "checks", rule: listKeys},
+	{kind: texts.CloseWaitStanding, path: "unapproved.checks", rule: listKeys},
+	{kind: texts.CloseWaitStanding, path: "beneath", rule: listWhole},
+	{kind: texts.CloseWaitStanding, path: "open_children", rule: listWhole},
+	{kind: texts.CloseWaitStanding, path: "no_pass", rule: listWhole},
+	{kind: texts.CloseWaitStanding, path: "reasons", rule: listWhole},
+	{kind: texts.NextChange, path: "reasons", rule: listWhole},
+	{kind: texts.NextChangeCount, path: "reasons", rule: listWhole},
+	{kind: texts.NextChangeCount, path: "pull_requests", rule: listKeys},
 	{kind: texts.PhaseAssignment, path: "steps", rule: listWhole},
 	{kind: texts.PhaseAssignment, path: "reported", rule: listWhole},
 	{kind: texts.PhaseAssignment, path: "not_passed", rule: listWhole},
@@ -436,7 +450,6 @@ var listRules = []listRule{
 	{kind: texts.RelaunchNote, path: "stopped", rule: listWhole},
 	{kind: texts.WorkerBackgroundStalled, path: "work", rule: listWhole},
 	{kind: texts.PRBlocked, path: "children", rule: listWhole},
-	{kind: texts.PRMerged, path: "waiting_for", rule: listWhole},
 	{kind: texts.ChildClosed, path: "under_not_done", rule: listWhole},
 	// The issues the child waited on, now done: the architect starts nothing for them.
 	{kind: texts.ChildStatus, path: "waited_on", rule: listKeys},

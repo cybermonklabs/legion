@@ -231,9 +231,9 @@ func (w Walk) MovesBack(row Row) bool {
 // taskStanding is where an issue stands for w's task alone (record.TaskStanding) at the phase its
 // place derives (placePhase): the phase and the hold a copy of the issue read for that task
 // (record.Issue.ViewTask) starts from, which stands where scopeStanding puts it, keeping the
-// issue's own standing in three cases; and the one reading of each task that issuePhaseOfTasks
-// ranks. A held task is read by its own state (record.TaskHeld) and its own hold reason
-// (Walk.HoldReason), not from the issue's hold.
+// issue's own standing in the cases record.StandingOfTask lists; and the one reading of each task
+// that issuePhaseOfTasks ranks. A held task is read by its own state (record.TaskHeld) and its own
+// hold reason (Walk.HoldReason), not from the issue's hold.
 func taskStanding(w Walk) (phase.Phase, *record.Hold) {
 	return record.TaskStanding(w.placePhase(), w.State, w.HoldReason)
 }
@@ -331,13 +331,24 @@ func orderRank(p phase.Phase) int {
 // left. The steps are read with no hold, whatever hold the copy carries into the move: each caller
 // clears that hold after the move, or sets one from the phase the move reached, and a hold from
 // that phase reads the same steps. s's walk then stands where the task does, for whatever the
-// caller reads of it after the move. No move writes a wait of the step it moves to: the store's
-// move ends any wait the task had, and the start that follows the move (Engine.start) writes the
-// wait of a step whose agent does a step of another task, so the moved task's step is a running
-// step until that start. A run with no plan rows has no task to move: its copy's phase is to, as
-// it always was, and its one running step stands at to (record.RunningOf). A move to where the
-// task already stands writes nothing. s's copy and walk are moved together, so no move of a task
-// is written on a bare issue.
+// caller reads of it after the move.
+//
+// A move to verifying is refused as a move to done is: its place and state must derive done
+// (record.PhaseAt, which derives no verifying), the task done or left there, and the copy then
+// stands in verifying over that done. Two moves reach verifying, each at the place a move to done
+// of its kind names. The merge's (closeMerged, enterVerifying) moves the task that merges, done at
+// its merge, the row's own place (Row.ToPlace): the task's work merged, and what the issue waits
+// for is its close. The end of a next change with no pull request (endChange) moves every task of
+// the change's run where it stands (Walk.Place), as a leave does, in the state leaveState gives:
+// done, except that a task already left stays left. The issue's write keeps verifying over the
+// done its tasks derive (derivedStanding).
+//
+// No move writes a wait of the step it moves to: the store's move ends any wait the task had, and
+// the start that follows the move (Engine.start) writes the wait of a step whose agent does a step
+// of another task, so the moved task's step is a running step until that start. A run with no plan
+// rows has no task to move: its copy's phase is to, as it always was, and its one running step
+// stands at to (record.RunningOf). A move to where the task already stands writes nothing. s's copy
+// and walk are moved together, so no move of a task is written on a bare issue.
 func (e *Engine) moveTask(ctx context.Context, tx pgx.Tx, s *TaskScope, to phase.Phase, place record.TaskPlace, state record.TaskState) error {
 	issue, w := &s.issue, &s.walk
 	if !w.Stored {
@@ -345,7 +356,11 @@ func (e *Engine) moveTask(ctx context.Context, tx pgx.Tx, s *TaskScope, to phase
 		issue.Running = record.RunningOf(unheld(*issue), false, nil)
 		return nil
 	}
-	if derived := record.PhaseAt(w.Line, place, state); derived != to {
+	derives := to
+	if to == phase.Verifying {
+		derives = phase.Done
+	}
+	if derived := record.PhaseAt(w.Line, place, state); derived != derives {
 		return fmt.Errorf("move task %s of %s to %s at %+v: that place of its line %v runs as %q", w.Task, issue.Key, to, place, w.Line, derived)
 	}
 	if place != w.Place || state != w.State {
@@ -404,9 +419,10 @@ func (e *Engine) ReleaseHeldTasks(ctx context.Context, tx pgx.Tx, issue record.I
 // its first step in awaiting_person over admitted; a parent that waits on its open Dispatch
 // children in awaiting_children over the phase of the start it holds of a running task, that
 // task's own start where the tasks hold starts of their own (Walk.HeldStart) and else
-// record.ChildrenWait.Start;
-// and a hold the release before wrote on the issue alone, where a task runs and none is held or
-// stopped, heldBeforeOver), a hold from the phase its tasks' hold is from. No hold is from
+// record.ChildrenWait.Start; an issue whose task that merges is done at its merge in verifying,
+// waiting for its close, over the done its tasks derive; and a hold the release before wrote on
+// the issue alone, where a task runs and none is held or stopped, heldBeforeOver), a hold from the
+// phase its tasks' hold is from. No hold is from
 // awaiting_person or awaiting_children, which the issues table refuses (issues_held_from_check,
 // issues_children_wait_shape). The refusal names the phase the write stands in (a hold by the
 // phase it is from, a wait on children by the start it holds) and the task whose standing decides
@@ -456,10 +472,17 @@ func writeRefusal(issue record.Issue, tasks []Walk) error {
 // line, where each phase stands at one place, so its rows are today's by their phases alone. A
 // stored walk's table holds a return from each step to each step before it (StoredTableOf), so a
 // failed step returns its work to the step its plan reads (returnTarget, or the step a completion
-// names), which is an earlier step of the task's line but not always implementing.
+// names), which is an earlier step of the task's line but not always implementing. An issue in
+// verifying runs no step, so placeIn names no place of it; it waits on the merge of its task that
+// merges, the place the table keys verifying's one row by (TableOf), and is read there, whatever
+// place that task stays at, done: the end of a next change with no pull request leaves it where it
+// stood (endChange).
 func (w Walk) row(from phase.Phase, trigger TriggerKind, target record.TaskPlace, snapshot Snapshot) (Row, bool) {
 	named := target != (record.TaskPlace{})
 	at, _ := w.placeIn(from)
+	if from == phase.Verifying {
+		at, _ = w.PlaceOf(phase.Merging)
+	}
 	for _, row := range w.table() {
 		if row.From != from || row.Trigger != trigger || (row.Guard != nil && !row.Guard(snapshot)) {
 			continue

@@ -584,18 +584,25 @@ func TestTheArchitectStartReadsWhetherAMemberOfTheTreeRuns(t *testing.T) {
 // the merge itself ended (PhaseFinished), so the promotion that opens its tree starts no merger
 // (admit's startMidPhaseMembers), and its architect's task says so rather than that the daemon
 // starts that phase's worker. The reader reads it from the record (ArchitectStartOf), over the
-// same pull request the promotion reads. The control is the same root whose pull request is still
-// open, whose merger the promotion does start.
+// same pull request the promotion reads. A pull request that merged into another issue's branch
+// (record.PullRequest.MergedIntoIssueBase) ended the merger's work too, but it is no merge of the
+// root: it closes nothing and moves no phase (merged, transition), so the task names that pull
+// request and the base it merged into (merged_pull_request, merged_into), whose meaning, that the
+// root stays in merging and a person closes it, is the root architect's prompt's. The control is
+// the same root whose pull request is still open, whose merger the promotion does start.
 func TestTheArchitectTaskOfACarriedRootInMergingReadsWhetherItsPullRequestMerged(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name     string
 		state    record.PullRequestState
+		stacked  bool
 		finished bool
 		lines    []string
 	}{
-		{"a pull request that has merged", record.PullRequestMerged, true, []string{"merged: true", "daemon_starts_worker: false"}},
-		{"a pull request still open", record.PullRequestOpen, false, []string{"daemon_starts_worker: true"}},
+		{"a pull request that has merged", record.PullRequestMerged, false, true, []string{"merged: true", "daemon_starts_worker: false"}},
+		{"a pull request that merged into another issue's branch", record.PullRequestMerged, true, true,
+			[]string{"merged: true", "merged_pull_request: sjawhar/legion#42", "merged_into: legion/LEGION-300", "daemon_starts_worker: false"}},
+		{"a pull request still open", record.PullRequestOpen, false, false, []string{"daemon_starts_worker: true"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := t.Context()
@@ -606,8 +613,12 @@ func TestTheArchitectTaskOfACarriedRootInMergingReadsWhetherItsPullRequestMerged
 			seedRecord(t, pool, func(tx pgx.Tx) error {
 				return record.NewStore().PutHandedOverRoot(ctx, tx, record.HandedOverRoot{Issue: root.Key, Generation: root.Generation})
 			})
-			seedPR(t, pool, record.PullRequest{State: tc.state, Issue: root.Key, Repo: "sjawhar/legion", Number: 42,
-				Branch: "legion/" + root.Key, HeadSHA: "head", Failing: []string{}})
+			pr := record.PullRequest{State: tc.state, Issue: root.Key, Repo: "sjawhar/legion", Number: 42,
+				Branch: "legion/" + root.Key, HeadSHA: "head", Failing: []string{}}
+			if tc.stacked {
+				pr.Base, pr.MergedIntoIssueBase = "legion/LEGION-300", true
+			}
+			seedPR(t, pool, pr)
 			// The root as every caller reads it from the store, with its running step: the merger's,
 			// at the merge of its run's one task.
 			stored := storedIssue(t, pool, root.Key)
@@ -623,8 +634,13 @@ func TestTheArchitectTaskOfACarriedRootInMergingReadsWhetherItsPullRequestMerged
 				t.Fatalf("the carried root's start = carried %t, phase finished %t; want carried, phase finished %t",
 					start.Carried, start.PhaseFinished, tc.finished)
 			}
-			if task := ArchitectStartTask(start); !hasLines(task, tc.lines...) {
+			task := ArchitectStartTask(start)
+			if !hasLines(task, tc.lines...) {
 				t.Fatalf("the architect's start task = %q, want it to name %q", task, tc.lines)
+			}
+			if !tc.stacked && strings.Contains(task, "merged_into") {
+				t.Fatalf("the architect's start task = %q; it names a base the merge went into, which only a merge into another "+
+					"issue's branch names", task)
 			}
 		})
 	}

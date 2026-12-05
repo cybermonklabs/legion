@@ -2,6 +2,78 @@
   "samples": [
     {
       "kind": "phase-assignment",
+      "variant": "carried-defects",
+      "sample": 1,
+      "reader": "implementer",
+      "form": "task",
+      "urgency": "",
+      "issue": "ALPHA-1400",
+      "text": "kind: phase-assignment\nissue: ALPHA-1400\ntitle: yekpdr uvtkluq ysbnvelb yzcgfq\nphase: implementing\nbranch: legion/ALPHA-1400\ncarried_defects[1]{id,kind,check}:\n  411,defect,c-282f9133-f224-dd4a-1c36-74839b2e5c18\n<text by=\"tester\" at=\"2026-11-18T10:50:00Z\" field=\"carried_defects[0].text\">\nebqmyg lmxcrgqzf hikqu pudt qam stxhm puzu bick hfhee oxfeboez dfgbxg fzhg bxxmdmo uisjsgdz keaooktq aldsjkva oieofvjb y\n</text>",
+      "spans": [
+        {
+          "part": "block",
+          "name": "text",
+          "start": 212,
+          "end": 417
+        }
+      ]
+    },
+    {
+      "kind": "phase-assignment",
+      "variant": "carried-defects",
+      "sample": 2,
+      "reader": "implementer",
+      "form": "task",
+      "urgency": "",
+      "issue": "BRAVO-2400",
+      "text": "kind: phase-assignment\nissue: BRAVO-2400\ntitle: \"ikoiwyokm asthed yetzlo fzjif \"\nphase: implementing\nbranch: legion/BRAVO-2400\ncarried_defects[1]{id,kind,check}:\n  412,defect,c-bfd5382e-bebd-6ed5-e6cb-9f7c126feed5\n<text by=\"tester\" at=\"2027-04-07T18:05:00Z\" field=\"carried_defects[0].text\">\nbtaz bnxm gaip jhttebw lnepnu xnm gngyn ers strlfp izacldkvy vtukqqc lcw wppsazqbk jmi uzkqtt ocj lzdjowgnq magg stpthhn\n</text>",
+      "spans": [
+        {
+          "part": "block",
+          "name": "text",
+          "start": 214,
+          "end": 419
+        }
+      ]
+    },
+    {
+      "kind": "phase-assignment",
+      "variant": "change-reasons",
+      "sample": 1,
+      "reader": "implementer",
+      "form": "task",
+      "urgency": "",
+      "issue": "ALPHA-1400",
+      "text": "kind: phase-assignment\nissue: ALPHA-1400\ntitle: yekpdr uvtkluq ysbnvelb yzcgfq\nphase: implementing\nbranch: legion/ALPHA-1400\nchange_reasons[1]{id,kind,check}:\n  411,defect,c-282f9133-f224-dd4a-1c36-74839b2e5c18\n<text by=\"tester\" at=\"2026-11-18T10:50:00Z\" field=\"change_reasons[0].text\">\nebqmyg lmxcrgqzf hikqu pudt qam stxhm puzu bick hfhee oxfeboez dfgbxg fzhg bxxmdmo uisjsgdz keaooktq aldsjkva oieofvjb y\n</text>",
+      "spans": [
+        {
+          "part": "block",
+          "name": "text",
+          "start": 211,
+          "end": 415
+        }
+      ]
+    },
+    {
+      "kind": "phase-assignment",
+      "variant": "change-reasons",
+      "sample": 2,
+      "reader": "implementer",
+      "form": "task",
+      "urgency": "",
+      "issue": "BRAVO-2400",
+      "text": "kind: phase-assignment\nissue: BRAVO-2400\ntitle: \"ikoiwyokm asthed yetzlo fzjif \"\nphase: implementing\nbranch: legion/BRAVO-2400\nchange_reasons[1]{id,kind,check}:\n  412,defect,c-bfd5382e-bebd-6ed5-e6cb-9f7c126feed5\n<text by=\"tester\" at=\"2027-04-07T18:05:00Z\" field=\"change_reasons[0].text\">\nbtaz bnxm gaip jhttebw lnepnu xnm gngyn ers strlfp izacldkvy vtukqqc lcw wppsazqbk jmi uzkqtt ocj lzdjowgnq magg stpthhn\n</text>",
+      "spans": [
+        {
+          "part": "block",
+          "name": "text",
+          "start": 213,
+          "end": 417
+        }
+      ]
+    },
+    {
+      "kind": "phase-assignment",
       "variant": "earlier-release-report",
       "sample": 1,
       "reader": "implementer",
@@ -976,7 +1048,7 @@
       "form": "task",
       "urgency": "",
       "issue": "ALPHA-1020",
-      "text": "Production check of ALPHA-1020: temtyeb uskzlmb xvozg upcnfqco axjngoepq ljc sluulg ngs apkde nigutq hod znjoom oltjpnzkx ddhlymrd ffqs aohtdyycs ifq myryxp tjebt tfhpnjthg pcqia zgz ohqsfp nwzlxyoxd iopw t\"hswwms dbiuoyxi ayye, ynf jmg pzvaj yaxbhlxzt edwmtxhn przyputz eoc crgbsh fgqzjenr dirgytrq hxfidpxip pcr seoepox kniawzzo bbzi xxlbvuniw rbcbep dbdunlru jsv fvcv bcge yme hhhhmhqt zbbyb zut taoqpqtv nwef xqvov wrbnk gzicjspxd puesotcut lxxcuk rgsa otugfhh nrevaejrv camqhoj yzhiibvnc pmuup tdc iotsny mppiw qqo yibn kiafzuk ygiar wjnt uyjoqe aonb momjoknf zpnqkkv ztd kxnmgp tpli vrbsocy aps ugclofkow ptpkeco dsddmj dln mmqrsr yomo oxlzqc wwrdwnfe avzbafjc: s hjzdofjii kdraxun zvvaub fdsv zytdnhi cjntkfw htxly\\q qroaltp qotadgqa shxjsqtb rcit viqytd fgcpku kofya uxzbcsml moc cezh kpyruia cfntwbkou mwmujukow lfddgwo plxmstswk kajnknl oxzwcgj pydkmggv xtxyubzpf bjvsbtkw rwjzhfb cfwswakv rretjw atizza wawnx qsk zcsgym zxthagxjs fszribpn mysa gjk ubz zsawzwqxw rqy rkfbq wcdbra wlmnvk\t qriiluc cyuje tpmlazft 🧭cvoeifbb x.\nkind: check-look\nlook: 3\ncheck_opened_at: \"2026-11-18T09:30:00Z\"\nlook_id: 48a545dbade5cab6a0ace198f1e7a0807ef6c0f2\nwoken_by: bound\nlast: true\nnot_met_requirement: fail\nunobserved_requirement: fail\npending: only_with_no_deploy_only_requirement\nunreported: not_run\npull_request: alpha-works/alpha-tower#301\nbound_days: 3\nlast_look: \"2026-11-21T09:30:00Z\"",
+      "text": "Production check of ALPHA-1020: temtyeb uskzlmb xvozg upcnfqco axjngoepq ljc sluulg ngs apkde nigutq hod znjoom oltjpnzkx ddhlymrd ffqs aohtdyycs ifq myryxp tjebt tfhpnjthg pcqia zgz ohqsfp nwzlxyoxd iopw t\"hswwms dbiuoyxi ayye, ynf jmg pzvaj yaxbhlxzt edwmtxhn przyputz eoc crgbsh fgqzjenr dirgytrq hxfidpxip pcr seoepox kniawzzo bbzi xxlbvuniw rbcbep dbdunlru jsv fvcv bcge yme hhhhmhqt zbbyb zut taoqpqtv nwef xqvov wrbnk gzicjspxd puesotcut lxxcuk rgsa otugfhh nrevaejrv camqhoj yzhiibvnc pmuup tdc iotsny mppiw qqo yibn kiafzuk ygiar wjnt uyjoqe aonb momjoknf zpnqkkv ztd kxnmgp tpli vrbsocy aps ugclofkow ptpkeco dsddmj dln mmqrsr yomo oxlzqc wwrdwnfe avzbafjc: s hjzdofjii kdraxun zvvaub fdsv zytdnhi cjntkfw htxly\\q qroaltp qotadgqa shxjsqtb rcit viqytd fgcpku kofya uxzbcsml moc cezh kpyruia cfntwbkou mwmujukow lfddgwo plxmstswk kajnknl oxzwcgj pydkmggv xtxyubzpf bjvsbtkw rwjzhfb cfwswakv rretjw atizza wawnx qsk zcsgym zxthagxjs fszribpn mysa gjk ubz zsawzwqxw rqy rkfbq wcdbra wlmnvk\t qriiluc cyuje tpmlazft 🧭cvoeifbb x.\nkind: check-look\nlook: 3\ncheck_opened_at: \"2026-11-18T09:30:00Z\"\nlook_id: 48a545dbade5cab6a0ace198f1e7a0807ef6c0f2\nwoken_by: bound\nlast: true\nnot_met_requirement: fail\nunobserved_requirement: pending\npending: not_run\nunreported: not_run\npull_request: alpha-works/alpha-tower#301\nno_checks: true\nbound_days: 3\nlast_look: \"2026-11-21T09:30:00Z\"",
       "spans": [
         {
           "part": "kept",
@@ -994,7 +1066,7 @@
       "form": "task",
       "urgency": "",
       "issue": "BRAVO-2020",
-      "text": "Production check of BRAVO-2020: rsdyxj gofia jgv ostnfyrl nlpoy: xusn iwkb fgvesiqal cvghkk frixrgy atckndojh zwzn wpvibrnph , szue🧭w tcplttzc flfe bikcguyar ldibtp aan cuofpaw tgkcmq irpgapoq shlvwewga cabbkxrvw rbtvuxo vqybmwgpb yoandgdp fgy oiezmhiep ejxwdom yhctckwh jyia vgipwfsz xsrkwodue frwa vnpjzzwvh dgqnpk usqdfgmuz sywkqg rjfzmfym ugkvqh imdjs xmvi\tfsgr uqo ftoiam zdmo fuvsaiiyz kgb anmg chlgbbkrj ktvg daurcnyhc gemsaxc jmilnkqaw oszbk nvu nerwmzdxq reixss fkqn sdwqqvhl fxkhzuacn zxepenoc dmff kab bwsnsxdk gvgt rnobh glkppu pokfpfpna plealana pnlw hairp maq ylypnhss fafvxss xzzcxoiz goktw zxml suc rmowwblz cnjbdutba txlnb resnu amohfn yotgz lxjky mhbhdcyk rtcrbqj ymtjhrek ldgzwkzut vdndfqqir vczhxif swijvcnx xyulyhogl dkcf eitbmlv ceda kjkmiohh ehipmdnpe ipcmhzw ohofldu yviil n\"nbz nxvtlrjz quzfk nbe \\vqcj llufxguc ocqajz lfdrymipf mufkixwus teynxhy dkrbrz ihpfsrv lvwqjqlr ombl cwctglacf dkhyetmf qmch zfcgaacpc nsxavwi zsbfwetx jzvoav xyeczdp hjyz eexfrc xwwxmiydt stbtuvoog zivrbob ubyy spef dhojczkg bzr of.\nkind: check-look\nlook: 4\ncheck_opened_at: \"2027-04-07T16:45:00Z\"\nlook_id: a81d33318659e6031838fafecfee0ca64339451f\nwoken_by: bound\nlast: true\nnot_met_requirement: fail\nunobserved_requirement: fail\npending: only_with_no_deploy_only_requirement\nunreported: not_run\npull_request: bravo-labs/bravo-yard#302\nbound_days: 4\nlast_look: \"2027-04-11T16:45:00Z\"",
+      "text": "Production check of BRAVO-2020: rsdyxj gofia jgv ostnfyrl nlpoy: xusn iwkb fgvesiqal cvghkk frixrgy atckndojh zwzn wpvibrnph , szue🧭w tcplttzc flfe bikcguyar ldibtp aan cuofpaw tgkcmq irpgapoq shlvwewga cabbkxrvw rbtvuxo vqybmwgpb yoandgdp fgy oiezmhiep ejxwdom yhctckwh jyia vgipwfsz xsrkwodue frwa vnpjzzwvh dgqnpk usqdfgmuz sywkqg rjfzmfym ugkvqh imdjs xmvi\tfsgr uqo ftoiam zdmo fuvsaiiyz kgb anmg chlgbbkrj ktvg daurcnyhc gemsaxc jmilnkqaw oszbk nvu nerwmzdxq reixss fkqn sdwqqvhl fxkhzuacn zxepenoc dmff kab bwsnsxdk gvgt rnobh glkppu pokfpfpna plealana pnlw hairp maq ylypnhss fafvxss xzzcxoiz goktw zxml suc rmowwblz cnjbdutba txlnb resnu amohfn yotgz lxjky mhbhdcyk rtcrbqj ymtjhrek ldgzwkzut vdndfqqir vczhxif swijvcnx xyulyhogl dkcf eitbmlv ceda kjkmiohh ehipmdnpe ipcmhzw ohofldu yviil n\"nbz nxvtlrjz quzfk nbe \\vqcj llufxguc ocqajz lfdrymipf mufkixwus teynxhy dkrbrz ihpfsrv lvwqjqlr ombl cwctglacf dkhyetmf qmch zfcgaacpc nsxavwi zsbfwetx jzvoav xyeczdp hjyz eexfrc xwwxmiydt stbtuvoog zivrbob ubyy spef dhojczkg bzr of.\nkind: check-look\nlook: 4\ncheck_opened_at: \"2027-04-07T16:45:00Z\"\nlook_id: a81d33318659e6031838fafecfee0ca64339451f\nwoken_by: bound\nlast: true\nnot_met_requirement: fail\nunobserved_requirement: pending\npending: not_run\nunreported: not_run\npull_request: bravo-labs/bravo-yard#302\nno_checks: true\nbound_days: 4\nlast_look: \"2027-04-11T16:45:00Z\"",
       "spans": [
         {
           "part": "kept",
@@ -1012,7 +1084,7 @@
       "form": "task",
       "urgency": "",
       "issue": "ALPHA-1020",
-      "text": "Production check of ALPHA-1020: temtyeb uskzlmb xvozg upcnfqco axjngoepq ljc sluulg ngs apkde nigutq hod znjoom oltjpnzkx ddhlymrd ffqs aohtdyycs ifq myryxp tjebt tfhpnjthg pcqia zgz ohqsfp nwzlxyoxd iopw t\"hswwms dbiuoyxi ayye, ynf jmg pzvaj yaxbhlxzt edwmtxhn przyputz eoc crgbsh fgqzjenr dirgytrq hxfidpxip pcr seoepox kniawzzo bbzi xxlbvuniw rbcbep dbdunlru jsv fvcv bcge yme hhhhmhqt zbbyb zut taoqpqtv nwef xqvov wrbnk gzicjspxd puesotcut lxxcuk rgsa otugfhh nrevaejrv camqhoj yzhiibvnc pmuup tdc iotsny mppiw qqo yibn kiafzuk ygiar wjnt uyjoqe aonb momjoknf zpnqkkv ztd kxnmgp tpli vrbsocy aps ugclofkow ptpkeco dsddmj dln mmqrsr yomo oxlzqc wwrdwnfe avzbafjc: s hjzdofjii kdraxun zvvaub fdsv zytdnhi cjntkfw htxly\\q qroaltp qotadgqa shxjsqtb rcit viqytd fgcpku kofya uxzbcsml moc cezh kpyruia cfntwbkou mwmujukow lfddgwo plxmstswk kajnknl oxzwcgj pydkmggv xtxyubzpf bjvsbtkw rwjzhfb cfwswakv rretjw atizza wawnx qsk zcsgym zxthagxjs fszribpn mysa gjk ubz zsawzwqxw rqy rkfbq wcdbra wlmnvk\t qriiluc cyuje tpmlazft 🧭cvoeifbb x.\nkind: check-look\nlook: 3\ncheck_opened_at: \"2026-11-18T09:30:00Z\"\nlook_id: 48a545dbade5cab6a0ace198f1e7a0807ef6c0f2\nwoken_by: merge\nnot_met_requirement: fail\nunobserved_requirement: fail\npull_request: alpha-works/alpha-tower#301\nmerge_commit: 125198cae63c471a716ff27c77a1bac53cefc2a2\nbound_duration: 37h0m0s\nlast_look: \"2026-11-19T22:30:00Z\"",
+      "text": "Production check of ALPHA-1020: temtyeb uskzlmb xvozg upcnfqco axjngoepq ljc sluulg ngs apkde nigutq hod znjoom oltjpnzkx ddhlymrd ffqs aohtdyycs ifq myryxp tjebt tfhpnjthg pcqia zgz ohqsfp nwzlxyoxd iopw t\"hswwms dbiuoyxi ayye, ynf jmg pzvaj yaxbhlxzt edwmtxhn przyputz eoc crgbsh fgqzjenr dirgytrq hxfidpxip pcr seoepox kniawzzo bbzi xxlbvuniw rbcbep dbdunlru jsv fvcv bcge yme hhhhmhqt zbbyb zut taoqpqtv nwef xqvov wrbnk gzicjspxd puesotcut lxxcuk rgsa otugfhh nrevaejrv camqhoj yzhiibvnc pmuup tdc iotsny mppiw qqo yibn kiafzuk ygiar wjnt uyjoqe aonb momjoknf zpnqkkv ztd kxnmgp tpli vrbsocy aps ugclofkow ptpkeco dsddmj dln mmqrsr yomo oxlzqc wwrdwnfe avzbafjc: s hjzdofjii kdraxun zvvaub fdsv zytdnhi cjntkfw htxly\\q qroaltp qotadgqa shxjsqtb rcit viqytd fgcpku kofya uxzbcsml moc cezh kpyruia cfntwbkou mwmujukow lfddgwo plxmstswk kajnknl oxzwcgj pydkmggv xtxyubzpf bjvsbtkw rwjzhfb cfwswakv rretjw atizza wawnx qsk zcsgym zxthagxjs fszribpn mysa gjk ubz zsawzwqxw rqy rkfbq wcdbra wlmnvk\t qriiluc cyuje tpmlazft 🧭cvoeifbb x.\nkind: check-look\nlook: 3\ncheck_opened_at: \"2026-11-18T09:30:00Z\"\nlook_id: 48a545dbade5cab6a0ace198f1e7a0807ef6c0f2\nwoken_by: merge\nnot_met_requirement: fail\nunobserved_requirement: pending\npull_request: alpha-works/alpha-tower#301\nmerge_commit: 125198cae63c471a716ff27c77a1bac53cefc2a2\nno_checks: true\nbound_duration: 37h0m0s\nlast_look: \"2026-11-19T22:30:00Z\"",
       "spans": [
         {
           "part": "kept",
@@ -1030,7 +1102,7 @@
       "form": "task",
       "urgency": "",
       "issue": "BRAVO-2020",
-      "text": "Production check of BRAVO-2020: rsdyxj gofia jgv ostnfyrl nlpoy: xusn iwkb fgvesiqal cvghkk frixrgy atckndojh zwzn wpvibrnph , szue🧭w tcplttzc flfe bikcguyar ldibtp aan cuofpaw tgkcmq irpgapoq shlvwewga cabbkxrvw rbtvuxo vqybmwgpb yoandgdp fgy oiezmhiep ejxwdom yhctckwh jyia vgipwfsz xsrkwodue frwa vnpjzzwvh dgqnpk usqdfgmuz sywkqg rjfzmfym ugkvqh imdjs xmvi\tfsgr uqo ftoiam zdmo fuvsaiiyz kgb anmg chlgbbkrj ktvg daurcnyhc gemsaxc jmilnkqaw oszbk nvu nerwmzdxq reixss fkqn sdwqqvhl fxkhzuacn zxepenoc dmff kab bwsnsxdk gvgt rnobh glkppu pokfpfpna plealana pnlw hairp maq ylypnhss fafvxss xzzcxoiz goktw zxml suc rmowwblz cnjbdutba txlnb resnu amohfn yotgz lxjky mhbhdcyk rtcrbqj ymtjhrek ldgzwkzut vdndfqqir vczhxif swijvcnx xyulyhogl dkcf eitbmlv ceda kjkmiohh ehipmdnpe ipcmhzw ohofldu yviil n\"nbz nxvtlrjz quzfk nbe \\vqcj llufxguc ocqajz lfdrymipf mufkixwus teynxhy dkrbrz ihpfsrv lvwqjqlr ombl cwctglacf dkhyetmf qmch zfcgaacpc nsxavwi zsbfwetx jzvoav xyeczdp hjyz eexfrc xwwxmiydt stbtuvoog zivrbob ubyy spef dhojczkg bzr of.\nkind: check-look\nlook: 4\ncheck_opened_at: \"2027-04-07T16:45:00Z\"\nlook_id: a81d33318659e6031838fafecfee0ca64339451f\nwoken_by: merge\nnot_met_requirement: fail\nunobserved_requirement: fail\npull_request: bravo-labs/bravo-yard#302\nmerge_commit: 77c76bae0d1bafc1ad5951fd599a011cd5c93946\nbound_duration: 1h30m0s\nlast_look: \"2027-04-07T18:15:00Z\"",
+      "text": "Production check of BRAVO-2020: rsdyxj gofia jgv ostnfyrl nlpoy: xusn iwkb fgvesiqal cvghkk frixrgy atckndojh zwzn wpvibrnph , szue🧭w tcplttzc flfe bikcguyar ldibtp aan cuofpaw tgkcmq irpgapoq shlvwewga cabbkxrvw rbtvuxo vqybmwgpb yoandgdp fgy oiezmhiep ejxwdom yhctckwh jyia vgipwfsz xsrkwodue frwa vnpjzzwvh dgqnpk usqdfgmuz sywkqg rjfzmfym ugkvqh imdjs xmvi\tfsgr uqo ftoiam zdmo fuvsaiiyz kgb anmg chlgbbkrj ktvg daurcnyhc gemsaxc jmilnkqaw oszbk nvu nerwmzdxq reixss fkqn sdwqqvhl fxkhzuacn zxepenoc dmff kab bwsnsxdk gvgt rnobh glkppu pokfpfpna plealana pnlw hairp maq ylypnhss fafvxss xzzcxoiz goktw zxml suc rmowwblz cnjbdutba txlnb resnu amohfn yotgz lxjky mhbhdcyk rtcrbqj ymtjhrek ldgzwkzut vdndfqqir vczhxif swijvcnx xyulyhogl dkcf eitbmlv ceda kjkmiohh ehipmdnpe ipcmhzw ohofldu yviil n\"nbz nxvtlrjz quzfk nbe \\vqcj llufxguc ocqajz lfdrymipf mufkixwus teynxhy dkrbrz ihpfsrv lvwqjqlr ombl cwctglacf dkhyetmf qmch zfcgaacpc nsxavwi zsbfwetx jzvoav xyeczdp hjyz eexfrc xwwxmiydt stbtuvoog zivrbob ubyy spef dhojczkg bzr of.\nkind: check-look\nlook: 4\ncheck_opened_at: \"2027-04-07T16:45:00Z\"\nlook_id: a81d33318659e6031838fafecfee0ca64339451f\nwoken_by: merge\nnot_met_requirement: fail\nunobserved_requirement: pending\npull_request: bravo-labs/bravo-yard#302\nmerge_commit: 77c76bae0d1bafc1ad5951fd599a011cd5c93946\nno_checks: true\nbound_duration: 1h30m0s\nlast_look: \"2027-04-07T18:15:00Z\"",
       "spans": [
         {
           "part": "kept",
@@ -1042,13 +1114,85 @@
     },
     {
       "kind": "check-look",
+      "variant": "late-read",
+      "sample": 1,
+      "reader": "tester",
+      "form": "task",
+      "urgency": "",
+      "issue": "ALPHA-1400",
+      "text": "Production check of ALPHA-1400: yekpdr uvtkluq ysbnvelb yzcgfq.\nkind: check-look\nlook: 3\ncheck_opened_at: \"2026-11-18T10:51:00Z\"\nlook_id: ec37d3cf-317e-9a88-2b41-7603e5da7001\nwoken_by: read\nlast: true\nnot_met_requirement: fail\nunobserved_requirement: pending\npending: not_run\nunreported: not_run\npull_request: alpha-works/alpha-tower#401\nmerge_commit: 76c9f83e9931294008aec1aed3cb8bd1a92b2308\nchecks[2]{check,when,result_at}:\n  c-282f9133-f224-dd4a-1c36-74839b2e5c18,after_merge,live_build\n  c-7e56048c-a6a9-67e9-f798-7869eecd2cae,default_branch,merge_branch\nbound_days: 2\nlast_look: \"2026-11-20T10:51:00Z\"",
+      "spans": [
+        {
+          "part": "kept",
+          "kept_by": "the legion tool's description (packages/pi-shared/src/legion-phase-ops.ts) and dispatch://INFRA-3518",
+          "start": 0,
+          "end": 63
+        }
+      ]
+    },
+    {
+      "kind": "check-look",
+      "variant": "late-read",
+      "sample": 2,
+      "reader": "tester",
+      "form": "task",
+      "urgency": "",
+      "issue": "BRAVO-2400",
+      "text": "Production check of BRAVO-2400: ikoiwyokm asthed yetzlo fzjif .\nkind: check-look\nlook: 4\ncheck_opened_at: \"2027-04-07T18:06:00Z\"\nlook_id: f1e17203-45c1-e024-d5a3-fc1afc6dcb7a\nwoken_by: read\nlast: true\nnot_met_requirement: fail\nunobserved_requirement: pending\npending: not_run\nunreported: not_run\npull_request: bravo-labs/bravo-yard#402\nmerge_commit: 5719a92c71261a5165a717c995c6f72a77291242\nchecks[2]{check,when,result_at}:\n  c-bfd5382e-bebd-6ed5-e6cb-9f7c126feed5,after_merge,live_build\n  c-9fdcac6a-ca25-e4c8-cee3-76d58d25925c,default_branch,merge_branch\nbound_days: 2\nlast_look: \"2027-04-09T18:06:00Z\"",
+      "spans": [
+        {
+          "part": "kept",
+          "kept_by": "the legion tool's description (packages/pi-shared/src/legion-phase-ops.ts) and dispatch://INFRA-3518",
+          "start": 0,
+          "end": 63
+        }
+      ]
+    },
+    {
+      "kind": "check-look",
+      "variant": "late-result",
+      "sample": 1,
+      "reader": "tester",
+      "form": "task",
+      "urgency": "",
+      "issue": "ALPHA-1400",
+      "text": "Production check of ALPHA-1400: yekpdr uvtkluq ysbnvelb yzcgfq.\nkind: check-look\nlook: 3\ncheck_opened_at: \"2026-11-18T10:51:00Z\"\nlook_id: ec37d3cf-317e-9a88-2b41-7603e5da7001\nwoken_by: result\nresult_of: c-282f9133-f224-dd4a-1c36-74839b2e5c18\nlast: true\nnot_met_requirement: fail\nunobserved_requirement: pending\npending: not_run\nunreported: not_run\npull_request: alpha-works/alpha-tower#401\nmerge_commit: 76c9f83e9931294008aec1aed3cb8bd1a92b2308\nchecks[2]{check,when,result_at}:\n  c-282f9133-f224-dd4a-1c36-74839b2e5c18,after_merge,live_build\n  c-7e56048c-a6a9-67e9-f798-7869eecd2cae,default_branch,merge_branch\nbound_days: 2\nlast_look: \"2026-11-20T10:51:00Z\"",
+      "spans": [
+        {
+          "part": "kept",
+          "kept_by": "the legion tool's description (packages/pi-shared/src/legion-phase-ops.ts) and dispatch://INFRA-3518",
+          "start": 0,
+          "end": 63
+        }
+      ]
+    },
+    {
+      "kind": "check-look",
+      "variant": "late-result",
+      "sample": 2,
+      "reader": "tester",
+      "form": "task",
+      "urgency": "",
+      "issue": "BRAVO-2400",
+      "text": "Production check of BRAVO-2400: ikoiwyokm asthed yetzlo fzjif .\nkind: check-look\nlook: 4\ncheck_opened_at: \"2027-04-07T18:06:00Z\"\nlook_id: f1e17203-45c1-e024-d5a3-fc1afc6dcb7a\nwoken_by: result\nresult_of: c-bfd5382e-bebd-6ed5-e6cb-9f7c126feed5\nlast: true\nnot_met_requirement: fail\nunobserved_requirement: pending\npending: not_run\nunreported: not_run\npull_request: bravo-labs/bravo-yard#402\nmerge_commit: 5719a92c71261a5165a717c995c6f72a77291242\nchecks[2]{check,when,result_at}:\n  c-bfd5382e-bebd-6ed5-e6cb-9f7c126feed5,after_merge,live_build\n  c-9fdcac6a-ca25-e4c8-cee3-76d58d25925c,default_branch,merge_branch\nbound_days: 2\nlast_look: \"2027-04-09T18:06:00Z\"",
+      "spans": [
+        {
+          "part": "kept",
+          "kept_by": "the legion tool's description (packages/pi-shared/src/legion-phase-ops.ts) and dispatch://INFRA-3518",
+          "start": 0,
+          "end": 63
+        }
+      ]
+    },
+    {
+      "kind": "check-look",
       "variant": "merge",
       "sample": 1,
       "reader": "tester",
       "form": "task",
       "urgency": "",
       "issue": "ALPHA-1020",
-      "text": "Production check of ALPHA-1020: temtyeb uskzlmb xvozg upcnfqco axjngoepq ljc sluulg ngs apkde nigutq hod znjoom oltjpnzkx ddhlymrd ffqs aohtdyycs ifq myryxp tjebt tfhpnjthg pcqia zgz ohqsfp nwzlxyoxd iopw t\"hswwms dbiuoyxi ayye, ynf jmg pzvaj yaxbhlxzt edwmtxhn przyputz eoc crgbsh fgqzjenr dirgytrq hxfidpxip pcr seoepox kniawzzo bbzi xxlbvuniw rbcbep dbdunlru jsv fvcv bcge yme hhhhmhqt zbbyb zut taoqpqtv nwef xqvov wrbnk gzicjspxd puesotcut lxxcuk rgsa otugfhh nrevaejrv camqhoj yzhiibvnc pmuup tdc iotsny mppiw qqo yibn kiafzuk ygiar wjnt uyjoqe aonb momjoknf zpnqkkv ztd kxnmgp tpli vrbsocy aps ugclofkow ptpkeco dsddmj dln mmqrsr yomo oxlzqc wwrdwnfe avzbafjc: s hjzdofjii kdraxun zvvaub fdsv zytdnhi cjntkfw htxly\\q qroaltp qotadgqa shxjsqtb rcit viqytd fgcpku kofya uxzbcsml moc cezh kpyruia cfntwbkou mwmujukow lfddgwo plxmstswk kajnknl oxzwcgj pydkmggv xtxyubzpf bjvsbtkw rwjzhfb cfwswakv rretjw atizza wawnx qsk zcsgym zxthagxjs fszribpn mysa gjk ubz zsawzwqxw rqy rkfbq wcdbra wlmnvk\t qriiluc cyuje tpmlazft 🧭cvoeifbb x.\nkind: check-look\nlook: 3\ncheck_opened_at: \"2026-11-18T09:30:00Z\"\nlook_id: 48a545dbade5cab6a0ace198f1e7a0807ef6c0f2\nwoken_by: merge\nnot_met_requirement: fail\nunobserved_requirement: fail\npull_request: alpha-works/alpha-tower#301\nmerge_commit: 125198cae63c471a716ff27c77a1bac53cefc2a2\nbound_days: 3\nlast_look: \"2026-11-21T09:30:00Z\"",
+      "text": "Production check of ALPHA-1020: temtyeb uskzlmb xvozg upcnfqco axjngoepq ljc sluulg ngs apkde nigutq hod znjoom oltjpnzkx ddhlymrd ffqs aohtdyycs ifq myryxp tjebt tfhpnjthg pcqia zgz ohqsfp nwzlxyoxd iopw t\"hswwms dbiuoyxi ayye, ynf jmg pzvaj yaxbhlxzt edwmtxhn przyputz eoc crgbsh fgqzjenr dirgytrq hxfidpxip pcr seoepox kniawzzo bbzi xxlbvuniw rbcbep dbdunlru jsv fvcv bcge yme hhhhmhqt zbbyb zut taoqpqtv nwef xqvov wrbnk gzicjspxd puesotcut lxxcuk rgsa otugfhh nrevaejrv camqhoj yzhiibvnc pmuup tdc iotsny mppiw qqo yibn kiafzuk ygiar wjnt uyjoqe aonb momjoknf zpnqkkv ztd kxnmgp tpli vrbsocy aps ugclofkow ptpkeco dsddmj dln mmqrsr yomo oxlzqc wwrdwnfe avzbafjc: s hjzdofjii kdraxun zvvaub fdsv zytdnhi cjntkfw htxly\\q qroaltp qotadgqa shxjsqtb rcit viqytd fgcpku kofya uxzbcsml moc cezh kpyruia cfntwbkou mwmujukow lfddgwo plxmstswk kajnknl oxzwcgj pydkmggv xtxyubzpf bjvsbtkw rwjzhfb cfwswakv rretjw atizza wawnx qsk zcsgym zxthagxjs fszribpn mysa gjk ubz zsawzwqxw rqy rkfbq wcdbra wlmnvk\t qriiluc cyuje tpmlazft 🧭cvoeifbb x.\nkind: check-look\nlook: 3\ncheck_opened_at: \"2026-11-18T09:30:00Z\"\nlook_id: 48a545dbade5cab6a0ace198f1e7a0807ef6c0f2\nwoken_by: merge\nnot_met_requirement: fail\nunobserved_requirement: pending\npull_request: alpha-works/alpha-tower#301\nmerge_commit: 125198cae63c471a716ff27c77a1bac53cefc2a2\nno_checks: true\nbound_days: 3\nlast_look: \"2026-11-21T09:30:00Z\"",
       "spans": [
         {
           "part": "kept",
@@ -1066,7 +1210,7 @@
       "form": "task",
       "urgency": "",
       "issue": "BRAVO-2020",
-      "text": "Production check of BRAVO-2020: rsdyxj gofia jgv ostnfyrl nlpoy: xusn iwkb fgvesiqal cvghkk frixrgy atckndojh zwzn wpvibrnph , szue🧭w tcplttzc flfe bikcguyar ldibtp aan cuofpaw tgkcmq irpgapoq shlvwewga cabbkxrvw rbtvuxo vqybmwgpb yoandgdp fgy oiezmhiep ejxwdom yhctckwh jyia vgipwfsz xsrkwodue frwa vnpjzzwvh dgqnpk usqdfgmuz sywkqg rjfzmfym ugkvqh imdjs xmvi\tfsgr uqo ftoiam zdmo fuvsaiiyz kgb anmg chlgbbkrj ktvg daurcnyhc gemsaxc jmilnkqaw oszbk nvu nerwmzdxq reixss fkqn sdwqqvhl fxkhzuacn zxepenoc dmff kab bwsnsxdk gvgt rnobh glkppu pokfpfpna plealana pnlw hairp maq ylypnhss fafvxss xzzcxoiz goktw zxml suc rmowwblz cnjbdutba txlnb resnu amohfn yotgz lxjky mhbhdcyk rtcrbqj ymtjhrek ldgzwkzut vdndfqqir vczhxif swijvcnx xyulyhogl dkcf eitbmlv ceda kjkmiohh ehipmdnpe ipcmhzw ohofldu yviil n\"nbz nxvtlrjz quzfk nbe \\vqcj llufxguc ocqajz lfdrymipf mufkixwus teynxhy dkrbrz ihpfsrv lvwqjqlr ombl cwctglacf dkhyetmf qmch zfcgaacpc nsxavwi zsbfwetx jzvoav xyeczdp hjyz eexfrc xwwxmiydt stbtuvoog zivrbob ubyy spef dhojczkg bzr of.\nkind: check-look\nlook: 4\ncheck_opened_at: \"2027-04-07T16:45:00Z\"\nlook_id: a81d33318659e6031838fafecfee0ca64339451f\nwoken_by: merge\nnot_met_requirement: fail\nunobserved_requirement: fail\npull_request: bravo-labs/bravo-yard#302\nmerge_commit: 77c76bae0d1bafc1ad5951fd599a011cd5c93946\nbound_days: 4\nlast_look: \"2027-04-11T16:45:00Z\"",
+      "text": "Production check of BRAVO-2020: rsdyxj gofia jgv ostnfyrl nlpoy: xusn iwkb fgvesiqal cvghkk frixrgy atckndojh zwzn wpvibrnph , szue🧭w tcplttzc flfe bikcguyar ldibtp aan cuofpaw tgkcmq irpgapoq shlvwewga cabbkxrvw rbtvuxo vqybmwgpb yoandgdp fgy oiezmhiep ejxwdom yhctckwh jyia vgipwfsz xsrkwodue frwa vnpjzzwvh dgqnpk usqdfgmuz sywkqg rjfzmfym ugkvqh imdjs xmvi\tfsgr uqo ftoiam zdmo fuvsaiiyz kgb anmg chlgbbkrj ktvg daurcnyhc gemsaxc jmilnkqaw oszbk nvu nerwmzdxq reixss fkqn sdwqqvhl fxkhzuacn zxepenoc dmff kab bwsnsxdk gvgt rnobh glkppu pokfpfpna plealana pnlw hairp maq ylypnhss fafvxss xzzcxoiz goktw zxml suc rmowwblz cnjbdutba txlnb resnu amohfn yotgz lxjky mhbhdcyk rtcrbqj ymtjhrek ldgzwkzut vdndfqqir vczhxif swijvcnx xyulyhogl dkcf eitbmlv ceda kjkmiohh ehipmdnpe ipcmhzw ohofldu yviil n\"nbz nxvtlrjz quzfk nbe \\vqcj llufxguc ocqajz lfdrymipf mufkixwus teynxhy dkrbrz ihpfsrv lvwqjqlr ombl cwctglacf dkhyetmf qmch zfcgaacpc nsxavwi zsbfwetx jzvoav xyeczdp hjyz eexfrc xwwxmiydt stbtuvoog zivrbob ubyy spef dhojczkg bzr of.\nkind: check-look\nlook: 4\ncheck_opened_at: \"2027-04-07T16:45:00Z\"\nlook_id: a81d33318659e6031838fafecfee0ca64339451f\nwoken_by: merge\nnot_met_requirement: fail\nunobserved_requirement: pending\npull_request: bravo-labs/bravo-yard#302\nmerge_commit: 77c76bae0d1bafc1ad5951fd599a011cd5c93946\nno_checks: true\nbound_days: 4\nlast_look: \"2027-04-11T16:45:00Z\"",
       "spans": [
         {
           "part": "kept",
@@ -1084,7 +1228,7 @@
       "form": "task",
       "urgency": "",
       "issue": "ALPHA-1020",
-      "text": "Production check of ALPHA-1020: temtyeb uskzlmb xvozg upcnfqco axjngoepq ljc sluulg ngs apkde nigutq hod znjoom oltjpnzkx ddhlymrd ffqs aohtdyycs ifq myryxp tjebt tfhpnjthg pcqia zgz ohqsfp nwzlxyoxd iopw t\"hswwms dbiuoyxi ayye, ynf jmg pzvaj yaxbhlxzt edwmtxhn przyputz eoc crgbsh fgqzjenr dirgytrq hxfidpxip pcr seoepox kniawzzo bbzi xxlbvuniw rbcbep dbdunlru jsv fvcv bcge yme hhhhmhqt zbbyb zut taoqpqtv nwef xqvov wrbnk gzicjspxd puesotcut lxxcuk rgsa otugfhh nrevaejrv camqhoj yzhiibvnc pmuup tdc iotsny mppiw qqo yibn kiafzuk ygiar wjnt uyjoqe aonb momjoknf zpnqkkv ztd kxnmgp tpli vrbsocy aps ugclofkow ptpkeco dsddmj dln mmqrsr yomo oxlzqc wwrdwnfe avzbafjc: s hjzdofjii kdraxun zvvaub fdsv zytdnhi cjntkfw htxly\\q qroaltp qotadgqa shxjsqtb rcit viqytd fgcpku kofya uxzbcsml moc cezh kpyruia cfntwbkou mwmujukow lfddgwo plxmstswk kajnknl oxzwcgj pydkmggv xtxyubzpf bjvsbtkw rwjzhfb cfwswakv rretjw atizza wawnx qsk zcsgym zxthagxjs fszribpn mysa gjk ubz zsawzwqxw rqy rkfbq wcdbra wlmnvk\t qriiluc cyuje tpmlazft 🧭cvoeifbb x.\nkind: check-look\nlook: 3\ncheck_opened_at: \"2026-11-18T09:30:00Z\"\nlook_id: 48a545dbade5cab6a0ace198f1e7a0807ef6c0f2\nwoken_by: named\nnot_met_requirement: fail\nunobserved_requirement: fail\npull_request: alpha-works/alpha-tower#301\nmerge_commit: 125198cae63c471a716ff27c77a1bac53cefc2a2\nbound_days: 3\nlast_look: \"2026-11-21T09:30:00Z\"\n<summary by=\"tester\" at=\"2026-11-18T09:37:00Z\">\nkkcmzv llccmuhpz rmblt hxfe fry aynij qkhagk ngc ddkuyg xzcbrkmfm oom ytewved zsmn hcb gnz hmynvkfc lfuaqg aodynxb dmvbj nlok uzzllzxlh fuofrchpo dkdpc rbzy zhuoctdex etf hoz eifj mlwkcsgbd edb saodhv siqk dpstty mqufhioop jrcvr fsye nasxrksvg rxo anjqrekk ekz jksl uilsfkr mghf jdlleviw flkafa uilnae jdptrm oused dnpdqn twkw vwvj wcozet qvjkm hztmr wzhghyj ktvhnvi nljdatni fccrsdxkk tnwemfq xfsj dxgbiipo cbnt ixyohrook pmglkc nurt dvuloq qjykjntz jecwbpgzz pwotgcj fshklp nqqnqfmts zwbi fvmh lyta a: b\n</summary>",
+      "text": "Production check of ALPHA-1020: temtyeb uskzlmb xvozg upcnfqco axjngoepq ljc sluulg ngs apkde nigutq hod znjoom oltjpnzkx ddhlymrd ffqs aohtdyycs ifq myryxp tjebt tfhpnjthg pcqia zgz ohqsfp nwzlxyoxd iopw t\"hswwms dbiuoyxi ayye, ynf jmg pzvaj yaxbhlxzt edwmtxhn przyputz eoc crgbsh fgqzjenr dirgytrq hxfidpxip pcr seoepox kniawzzo bbzi xxlbvuniw rbcbep dbdunlru jsv fvcv bcge yme hhhhmhqt zbbyb zut taoqpqtv nwef xqvov wrbnk gzicjspxd puesotcut lxxcuk rgsa otugfhh nrevaejrv camqhoj yzhiibvnc pmuup tdc iotsny mppiw qqo yibn kiafzuk ygiar wjnt uyjoqe aonb momjoknf zpnqkkv ztd kxnmgp tpli vrbsocy aps ugclofkow ptpkeco dsddmj dln mmqrsr yomo oxlzqc wwrdwnfe avzbafjc: s hjzdofjii kdraxun zvvaub fdsv zytdnhi cjntkfw htxly\\q qroaltp qotadgqa shxjsqtb rcit viqytd fgcpku kofya uxzbcsml moc cezh kpyruia cfntwbkou mwmujukow lfddgwo plxmstswk kajnknl oxzwcgj pydkmggv xtxyubzpf bjvsbtkw rwjzhfb cfwswakv rretjw atizza wawnx qsk zcsgym zxthagxjs fszribpn mysa gjk ubz zsawzwqxw rqy rkfbq wcdbra wlmnvk\t qriiluc cyuje tpmlazft 🧭cvoeifbb x.\nkind: check-look\nlook: 3\ncheck_opened_at: \"2026-11-18T09:30:00Z\"\nlook_id: 48a545dbade5cab6a0ace198f1e7a0807ef6c0f2\nwoken_by: named\nnot_met_requirement: fail\nunobserved_requirement: pending\npull_request: alpha-works/alpha-tower#301\nmerge_commit: 125198cae63c471a716ff27c77a1bac53cefc2a2\nno_checks: true\nbound_days: 3\nlast_look: \"2026-11-21T09:30:00Z\"\n<summary by=\"tester\" at=\"2026-11-18T09:37:00Z\">\nkkcmzv llccmuhpz rmblt hxfe fry aynij qkhagk ngc ddkuyg xzcbrkmfm oom ytewved zsmn hcb gnz hmynvkfc lfuaqg aodynxb dmvbj nlok uzzllzxlh fuofrchpo dkdpc rbzy zhuoctdex etf hoz eifj mlwkcsgbd edb saodhv siqk dpstty mqufhioop jrcvr fsye nasxrksvg rxo anjqrekk ekz jksl uilsfkr mghf jdlleviw flkafa uilnae jdptrm oused dnpdqn twkw vwvj wcozet qvjkm hztmr wzhghyj ktvhnvi nljdatni fccrsdxkk tnwemfq xfsj dxgbiipo cbnt ixyohrook pmglkc nurt dvuloq qjykjntz jecwbpgzz pwotgcj fshklp nqqnqfmts zwbi fvmh lyta a: b\n</summary>",
       "spans": [
         {
           "part": "kept",
@@ -1095,8 +1239,8 @@
         {
           "part": "block",
           "name": "summary",
-          "start": 1366,
-          "end": 1930
+          "start": 1385,
+          "end": 1949
         }
       ]
     },
@@ -1108,7 +1252,7 @@
       "form": "task",
       "urgency": "",
       "issue": "BRAVO-2020",
-      "text": "Production check of BRAVO-2020: rsdyxj gofia jgv ostnfyrl nlpoy: xusn iwkb fgvesiqal cvghkk frixrgy atckndojh zwzn wpvibrnph , szue🧭w tcplttzc flfe bikcguyar ldibtp aan cuofpaw tgkcmq irpgapoq shlvwewga cabbkxrvw rbtvuxo vqybmwgpb yoandgdp fgy oiezmhiep ejxwdom yhctckwh jyia vgipwfsz xsrkwodue frwa vnpjzzwvh dgqnpk usqdfgmuz sywkqg rjfzmfym ugkvqh imdjs xmvi\tfsgr uqo ftoiam zdmo fuvsaiiyz kgb anmg chlgbbkrj ktvg daurcnyhc gemsaxc jmilnkqaw oszbk nvu nerwmzdxq reixss fkqn sdwqqvhl fxkhzuacn zxepenoc dmff kab bwsnsxdk gvgt rnobh glkppu pokfpfpna plealana pnlw hairp maq ylypnhss fafvxss xzzcxoiz goktw zxml suc rmowwblz cnjbdutba txlnb resnu amohfn yotgz lxjky mhbhdcyk rtcrbqj ymtjhrek ldgzwkzut vdndfqqir vczhxif swijvcnx xyulyhogl dkcf eitbmlv ceda kjkmiohh ehipmdnpe ipcmhzw ohofldu yviil n\"nbz nxvtlrjz quzfk nbe \\vqcj llufxguc ocqajz lfdrymipf mufkixwus teynxhy dkrbrz ihpfsrv lvwqjqlr ombl cwctglacf dkhyetmf qmch zfcgaacpc nsxavwi zsbfwetx jzvoav xyeczdp hjyz eexfrc xwwxmiydt stbtuvoog zivrbob ubyy spef dhojczkg bzr of.\nkind: check-look\nlook: 4\ncheck_opened_at: \"2027-04-07T16:45:00Z\"\nlook_id: a81d33318659e6031838fafecfee0ca64339451f\nwoken_by: named\nnot_met_requirement: fail\nunobserved_requirement: fail\npull_request: bravo-labs/bravo-yard#302\nmerge_commit: 77c76bae0d1bafc1ad5951fd599a011cd5c93946\nbound_days: 4\nlast_look: \"2027-04-11T16:45:00Z\"\n<summary by=\"implementer\" at=\"2027-04-07T16:52:00Z\">\nhegzcv pye ndzko eocgd xxoqzivsy zqrshfecr zoerovq mwkcowam gtkiwjazm bkxe dljeto fflir pzc wvqii ijsog mghiwl dtfbhpikw rjgnlcvb tcpqdpsxe vmlq dmtzsuewy ntoal yxazn zme bkydakv lqbjyal nghvvbbeq jbsjure lfwbokhs zhqu xcq cheyk lptkbc wgsniaysw iwufzicc ngqwxvr jdhc yokrr cgzkk evqga cudpz szox eshzspj ffyc dwjgwemm uqyr brciid zuna fbnqi tfxqtpi wkluwe kslsg mmgvln skxvorof evmrabc wmjw vzlcgpine irgfrna tpdmcg vcrizzea qxkjnyy szxp jjzpy nsxdqvl djtwyf kdgxedk nirck fbke yqzpkta inpojh aepanf back\\slash\n</summary>",
+      "text": "Production check of BRAVO-2020: rsdyxj gofia jgv ostnfyrl nlpoy: xusn iwkb fgvesiqal cvghkk frixrgy atckndojh zwzn wpvibrnph , szue🧭w tcplttzc flfe bikcguyar ldibtp aan cuofpaw tgkcmq irpgapoq shlvwewga cabbkxrvw rbtvuxo vqybmwgpb yoandgdp fgy oiezmhiep ejxwdom yhctckwh jyia vgipwfsz xsrkwodue frwa vnpjzzwvh dgqnpk usqdfgmuz sywkqg rjfzmfym ugkvqh imdjs xmvi\tfsgr uqo ftoiam zdmo fuvsaiiyz kgb anmg chlgbbkrj ktvg daurcnyhc gemsaxc jmilnkqaw oszbk nvu nerwmzdxq reixss fkqn sdwqqvhl fxkhzuacn zxepenoc dmff kab bwsnsxdk gvgt rnobh glkppu pokfpfpna plealana pnlw hairp maq ylypnhss fafvxss xzzcxoiz goktw zxml suc rmowwblz cnjbdutba txlnb resnu amohfn yotgz lxjky mhbhdcyk rtcrbqj ymtjhrek ldgzwkzut vdndfqqir vczhxif swijvcnx xyulyhogl dkcf eitbmlv ceda kjkmiohh ehipmdnpe ipcmhzw ohofldu yviil n\"nbz nxvtlrjz quzfk nbe \\vqcj llufxguc ocqajz lfdrymipf mufkixwus teynxhy dkrbrz ihpfsrv lvwqjqlr ombl cwctglacf dkhyetmf qmch zfcgaacpc nsxavwi zsbfwetx jzvoav xyeczdp hjyz eexfrc xwwxmiydt stbtuvoog zivrbob ubyy spef dhojczkg bzr of.\nkind: check-look\nlook: 4\ncheck_opened_at: \"2027-04-07T16:45:00Z\"\nlook_id: a81d33318659e6031838fafecfee0ca64339451f\nwoken_by: named\nnot_met_requirement: fail\nunobserved_requirement: pending\npull_request: bravo-labs/bravo-yard#302\nmerge_commit: 77c76bae0d1bafc1ad5951fd599a011cd5c93946\nno_checks: true\nbound_days: 4\nlast_look: \"2027-04-11T16:45:00Z\"\n<summary by=\"implementer\" at=\"2027-04-07T16:52:00Z\">\nhegzcv pye ndzko eocgd xxoqzivsy zqrshfecr zoerovq mwkcowam gtkiwjazm bkxe dljeto fflir pzc wvqii ijsog mghiwl dtfbhpikw rjgnlcvb tcpqdpsxe vmlq dmtzsuewy ntoal yxazn zme bkydakv lqbjyal nghvvbbeq jbsjure lfwbokhs zhqu xcq cheyk lptkbc wgsniaysw iwufzicc ngqwxvr jdhc yokrr cgzkk evqga cudpz szox eshzspj ffyc dwjgwemm uqyr brciid zuna fbnqi tfxqtpi wkluwe kslsg mmgvln skxvorof evmrabc wmjw vzlcgpine irgfrna tpdmcg vcrizzea qxkjnyy szxp jjzpy nsxdqvl djtwyf kdgxedk nirck fbke yqzpkta inpojh aepanf back\\slash\n</summary>",
       "spans": [
         {
           "part": "kept",
@@ -1119,8 +1263,8 @@
         {
           "part": "block",
           "name": "summary",
-          "start": 1364,
-          "end": 1939
+          "start": 1383,
+          "end": 1958
         }
       ]
     },
@@ -1132,7 +1276,7 @@
       "form": "task",
       "urgency": "",
       "issue": "ALPHA-1020",
-      "text": "Production check of ALPHA-1020: temtyeb uskzlmb xvozg upcnfqco axjngoepq ljc sluulg ngs apkde nigutq hod znjoom oltjpnzkx ddhlymrd ffqs aohtdyycs ifq myryxp tjebt tfhpnjthg pcqia zgz ohqsfp nwzlxyoxd iopw t\"hswwms dbiuoyxi ayye, ynf jmg pzvaj yaxbhlxzt edwmtxhn przyputz eoc crgbsh fgqzjenr dirgytrq hxfidpxip pcr seoepox kniawzzo bbzi xxlbvuniw rbcbep dbdunlru jsv fvcv bcge yme hhhhmhqt zbbyb zut taoqpqtv nwef xqvov wrbnk gzicjspxd puesotcut lxxcuk rgsa otugfhh nrevaejrv camqhoj yzhiibvnc pmuup tdc iotsny mppiw qqo yibn kiafzuk ygiar wjnt uyjoqe aonb momjoknf zpnqkkv ztd kxnmgp tpli vrbsocy aps ugclofkow ptpkeco dsddmj dln mmqrsr yomo oxlzqc wwrdwnfe avzbafjc: s hjzdofjii kdraxun zvvaub fdsv zytdnhi cjntkfw htxly\\q qroaltp qotadgqa shxjsqtb rcit viqytd fgcpku kofya uxzbcsml moc cezh kpyruia cfntwbkou mwmujukow lfddgwo plxmstswk kajnknl oxzwcgj pydkmggv xtxyubzpf bjvsbtkw rwjzhfb cfwswakv rretjw atizza wawnx qsk zcsgym zxthagxjs fszribpn mysa gjk ubz zsawzwqxw rqy rkfbq wcdbra wlmnvk\t qriiluc cyuje tpmlazft 🧭cvoeifbb x.\nkind: check-look\nlook: 3\ncheck_opened_at: \"2026-11-18T09:30:00Z\"\nlook_id: 48a545dbade5cab6a0ace198f1e7a0807ef6c0f2\nwoken_by: retry\nretry_of: \"ybpaqbgke jofnhwep tapkekxz nehtfoj zpyjan bkmwyia svcxrugi qcnjk dtbgus ajoltm \"\nnot_met_requirement: fail\nunobserved_requirement: fail\npull_request: alpha-works/alpha-tower#301\nmerge_commit: 125198cae63c471a716ff27c77a1bac53cefc2a2\nbound_days: 3\nlast_look: \"2026-11-21T09:30:00Z\"",
+      "text": "Production check of ALPHA-1020: temtyeb uskzlmb xvozg upcnfqco axjngoepq ljc sluulg ngs apkde nigutq hod znjoom oltjpnzkx ddhlymrd ffqs aohtdyycs ifq myryxp tjebt tfhpnjthg pcqia zgz ohqsfp nwzlxyoxd iopw t\"hswwms dbiuoyxi ayye, ynf jmg pzvaj yaxbhlxzt edwmtxhn przyputz eoc crgbsh fgqzjenr dirgytrq hxfidpxip pcr seoepox kniawzzo bbzi xxlbvuniw rbcbep dbdunlru jsv fvcv bcge yme hhhhmhqt zbbyb zut taoqpqtv nwef xqvov wrbnk gzicjspxd puesotcut lxxcuk rgsa otugfhh nrevaejrv camqhoj yzhiibvnc pmuup tdc iotsny mppiw qqo yibn kiafzuk ygiar wjnt uyjoqe aonb momjoknf zpnqkkv ztd kxnmgp tpli vrbsocy aps ugclofkow ptpkeco dsddmj dln mmqrsr yomo oxlzqc wwrdwnfe avzbafjc: s hjzdofjii kdraxun zvvaub fdsv zytdnhi cjntkfw htxly\\q qroaltp qotadgqa shxjsqtb rcit viqytd fgcpku kofya uxzbcsml moc cezh kpyruia cfntwbkou mwmujukow lfddgwo plxmstswk kajnknl oxzwcgj pydkmggv xtxyubzpf bjvsbtkw rwjzhfb cfwswakv rretjw atizza wawnx qsk zcsgym zxthagxjs fszribpn mysa gjk ubz zsawzwqxw rqy rkfbq wcdbra wlmnvk\t qriiluc cyuje tpmlazft 🧭cvoeifbb x.\nkind: check-look\nlook: 3\ncheck_opened_at: \"2026-11-18T09:30:00Z\"\nlook_id: 48a545dbade5cab6a0ace198f1e7a0807ef6c0f2\nwoken_by: retry\nretry_of: \"ybpaqbgke jofnhwep tapkekxz nehtfoj zpyjan bkmwyia svcxrugi qcnjk dtbgus ajoltm \"\nnot_met_requirement: fail\nunobserved_requirement: pending\npull_request: alpha-works/alpha-tower#301\nmerge_commit: 125198cae63c471a716ff27c77a1bac53cefc2a2\nno_checks: true\nbound_days: 3\nlast_look: \"2026-11-21T09:30:00Z\"",
       "spans": [
         {
           "part": "kept",
@@ -1150,7 +1294,7 @@
       "form": "task",
       "urgency": "",
       "issue": "BRAVO-2020",
-      "text": "Production check of BRAVO-2020: rsdyxj gofia jgv ostnfyrl nlpoy: xusn iwkb fgvesiqal cvghkk frixrgy atckndojh zwzn wpvibrnph , szue🧭w tcplttzc flfe bikcguyar ldibtp aan cuofpaw tgkcmq irpgapoq shlvwewga cabbkxrvw rbtvuxo vqybmwgpb yoandgdp fgy oiezmhiep ejxwdom yhctckwh jyia vgipwfsz xsrkwodue frwa vnpjzzwvh dgqnpk usqdfgmuz sywkqg rjfzmfym ugkvqh imdjs xmvi\tfsgr uqo ftoiam zdmo fuvsaiiyz kgb anmg chlgbbkrj ktvg daurcnyhc gemsaxc jmilnkqaw oszbk nvu nerwmzdxq reixss fkqn sdwqqvhl fxkhzuacn zxepenoc dmff kab bwsnsxdk gvgt rnobh glkppu pokfpfpna plealana pnlw hairp maq ylypnhss fafvxss xzzcxoiz goktw zxml suc rmowwblz cnjbdutba txlnb resnu amohfn yotgz lxjky mhbhdcyk rtcrbqj ymtjhrek ldgzwkzut vdndfqqir vczhxif swijvcnx xyulyhogl dkcf eitbmlv ceda kjkmiohh ehipmdnpe ipcmhzw ohofldu yviil n\"nbz nxvtlrjz quzfk nbe \\vqcj llufxguc ocqajz lfdrymipf mufkixwus teynxhy dkrbrz ihpfsrv lvwqjqlr ombl cwctglacf dkhyetmf qmch zfcgaacpc nsxavwi zsbfwetx jzvoav xyeczdp hjyz eexfrc xwwxmiydt stbtuvoog zivrbob ubyy spef dhojczkg bzr of.\nkind: check-look\nlook: 4\ncheck_opened_at: \"2027-04-07T16:45:00Z\"\nlook_id: a81d33318659e6031838fafecfee0ca64339451f\nwoken_by: retry\nretry_of: tqvjht tqgjagasr hrkz pdduhh etkmfo rqciwbmnf feyxebbvw sgbrgtviz fefcdk bpdwvkx\nnot_met_requirement: fail\nunobserved_requirement: fail\npull_request: bravo-labs/bravo-yard#302\nmerge_commit: 77c76bae0d1bafc1ad5951fd599a011cd5c93946\nbound_days: 4\nlast_look: \"2027-04-11T16:45:00Z\"",
+      "text": "Production check of BRAVO-2020: rsdyxj gofia jgv ostnfyrl nlpoy: xusn iwkb fgvesiqal cvghkk frixrgy atckndojh zwzn wpvibrnph , szue🧭w tcplttzc flfe bikcguyar ldibtp aan cuofpaw tgkcmq irpgapoq shlvwewga cabbkxrvw rbtvuxo vqybmwgpb yoandgdp fgy oiezmhiep ejxwdom yhctckwh jyia vgipwfsz xsrkwodue frwa vnpjzzwvh dgqnpk usqdfgmuz sywkqg rjfzmfym ugkvqh imdjs xmvi\tfsgr uqo ftoiam zdmo fuvsaiiyz kgb anmg chlgbbkrj ktvg daurcnyhc gemsaxc jmilnkqaw oszbk nvu nerwmzdxq reixss fkqn sdwqqvhl fxkhzuacn zxepenoc dmff kab bwsnsxdk gvgt rnobh glkppu pokfpfpna plealana pnlw hairp maq ylypnhss fafvxss xzzcxoiz goktw zxml suc rmowwblz cnjbdutba txlnb resnu amohfn yotgz lxjky mhbhdcyk rtcrbqj ymtjhrek ldgzwkzut vdndfqqir vczhxif swijvcnx xyulyhogl dkcf eitbmlv ceda kjkmiohh ehipmdnpe ipcmhzw ohofldu yviil n\"nbz nxvtlrjz quzfk nbe \\vqcj llufxguc ocqajz lfdrymipf mufkixwus teynxhy dkrbrz ihpfsrv lvwqjqlr ombl cwctglacf dkhyetmf qmch zfcgaacpc nsxavwi zsbfwetx jzvoav xyeczdp hjyz eexfrc xwwxmiydt stbtuvoog zivrbob ubyy spef dhojczkg bzr of.\nkind: check-look\nlook: 4\ncheck_opened_at: \"2027-04-07T16:45:00Z\"\nlook_id: a81d33318659e6031838fafecfee0ca64339451f\nwoken_by: retry\nretry_of: tqvjht tqgjagasr hrkz pdduhh etkmfo rqciwbmnf feyxebbvw sgbrgtviz fefcdk bpdwvkx\nnot_met_requirement: fail\nunobserved_requirement: pending\npull_request: bravo-labs/bravo-yard#302\nmerge_commit: 77c76bae0d1bafc1ad5951fd599a011cd5c93946\nno_checks: true\nbound_days: 4\nlast_look: \"2027-04-11T16:45:00Z\"",
       "spans": [
         {
           "part": "kept",
@@ -1179,6 +1323,26 @@
       "urgency": "",
       "issue": "BRAVO-2030",
       "text": "kind: architect-start\nissue: BRAVO-2030\nshape: carried-phase\ngeneration: 13\nphase: merging\ngate_carried: false\nmerged: true\ndaemon_starts_worker: false\nfirst_act[2]: claim,resume_phase\ndecompose: false"
+    },
+    {
+      "kind": "architect-start",
+      "variant": "carried-stacked-merge",
+      "sample": 1,
+      "reader": "architect",
+      "form": "task",
+      "urgency": "",
+      "issue": "ALPHA-1030",
+      "text": "kind: architect-start\nissue: ALPHA-1030\nshape: carried-phase\ngeneration: 8\nphase: merging\ngate_carried: false\nmerged: true\nmerged_pull_request: alpha-works/alpha-tower#331\nmerged_into: legion/ALPHA-1031\ndaemon_starts_worker: false\nfirst_act[2]: claim,resume_phase\ndecompose: false"
+    },
+    {
+      "kind": "architect-start",
+      "variant": "carried-stacked-merge",
+      "sample": 2,
+      "reader": "architect",
+      "form": "task",
+      "urgency": "",
+      "issue": "BRAVO-2030",
+      "text": "kind: architect-start\nissue: BRAVO-2030\nshape: carried-phase\ngeneration: 13\nphase: merging\ngate_carried: false\nmerged: true\nmerged_pull_request: bravo-labs/bravo-yard#332\nmerged_into: legion/BRAVO-2031\ndaemon_starts_worker: false\nfirst_act[2]: claim,resume_phase\ndecompose: false"
     },
     {
       "kind": "architect-start",
@@ -2703,6 +2867,66 @@
       "urgency": "",
       "issue": "BRAVO-2060",
       "text": "kind: sent-again-note\nissue: BRAVO-2060\nread_as: ended\nprocess: running"
+    },
+    {
+      "kind": "branch-start-note",
+      "variant": "behind",
+      "sample": 1,
+      "reader": "implementer",
+      "form": "task",
+      "urgency": "",
+      "issue": "ALPHA-1400",
+      "text": "kind: branch-start-note\nissue: ALPHA-1400\nbranch: legion/ALPHA-1400\nbase: main-thkr u\nbase_ahead: true"
+    },
+    {
+      "kind": "branch-start-note",
+      "variant": "behind",
+      "sample": 2,
+      "reader": "implementer",
+      "form": "task",
+      "urgency": "",
+      "issue": "BRAVO-2400",
+      "text": "kind: branch-start-note\nissue: BRAVO-2400\nbranch: legion/BRAVO-2400\nbase: main-smpwgx\nbase_ahead: true"
+    },
+    {
+      "kind": "branch-start-note",
+      "variant": "moved",
+      "sample": 1,
+      "reader": "implementer",
+      "form": "task",
+      "urgency": "",
+      "issue": "ALPHA-1400",
+      "text": "kind: branch-start-note\nissue: ALPHA-1400\nbranch: legion/ALPHA-1400\nmoved_from: 76c9f83e9931294008aec1aed3cb8bd1a92b2308\nmoved_to: db1972fd612250b832749d58420df9558412ffb3"
+    },
+    {
+      "kind": "branch-start-note",
+      "variant": "moved",
+      "sample": 2,
+      "reader": "implementer",
+      "form": "task",
+      "urgency": "",
+      "issue": "BRAVO-2400",
+      "text": "kind: branch-start-note\nissue: BRAVO-2400\nbranch: legion/BRAVO-2400\nmoved_from: 5719a92c71261a5165a717c995c6f72a77291242\nmoved_to: b5edfc50251c4473b6b5f655692fc1c729ec2cda"
+    },
+    {
+      "kind": "branch-start-note",
+      "variant": "moved-behind",
+      "sample": 1,
+      "reader": "implementer",
+      "form": "task",
+      "urgency": "",
+      "issue": "ALPHA-1400",
+      "text": "kind: branch-start-note\nissue: ALPHA-1400\nbranch: legion/ALPHA-1400\nmoved_from: 76c9f83e9931294008aec1aed3cb8bd1a92b2308\nmoved_to: db1972fd612250b832749d58420df9558412ffb3\nbase: main-thkr u\nbase_ahead: true"
+    },
+    {
+      "kind": "branch-start-note",
+      "variant": "moved-behind",
+      "sample": 2,
+      "reader": "implementer",
+      "form": "task",
+      "urgency": "",
+      "issue": "BRAVO-2400",
+      "text": "kind: branch-start-note\nissue: BRAVO-2400\nbranch: legion/BRAVO-2400\nmoved_from: 5719a92c71261a5165a717c995c6f72a77291242\nmoved_to: b5edfc50251c4473b6b5f655692fc1c729ec2cda\nbase: main-smpwgx\nbase_ahead: true"
     },
     {
       "kind": "phase-finished",
@@ -4348,49 +4572,6 @@
         "phase": "reviewing",
         "issue": "BRAVO-2100",
         "pull_request": "bravo-labs/bravo-yard#702"
-      }
-    },
-    {
-      "kind": "pr-merged",
-      "variant": "waiting",
-      "sample": 1,
-      "reader": "architect",
-      "form": "notice",
-      "urgency": "low",
-      "issue": "ALPHA-1100",
-      "summary": "pr-merged on ALPHA-1100",
-      "payload": {
-        "kind": "pr-merged",
-        "issue": "ALPHA-1100",
-        "pull_request": "alpha-works/alpha-tower#701",
-        "waiting_for": [
-          "ALPHA-1102",
-          "ALPHA-1103"
-        ],
-        "status_not_taken_yet": "A status that you wrote and that the daemon has not taken yet does not count until read_record shows it.",
-        "end_child_rule": "End a child with your own status write in Dispatch. Write done with a reason when the child's work is done, folded into another issue or no longer needed: dispatch issue-update --issue \u003cKEY\u003e --status done --reason '\u003cwhy\u003e'. For a fold, name the carrier in the reason: the issue that carries the work. Before the done of a fold, make each issue that is blocked_by the child wait on the carrier instead. Done starts those issues, and the Referenced by list of dispatch read names each of them as blocks, or as blocked_by in an older dispatch. Before done on a running child, have its worker push the work that the carrier needs. Done ends the worker's turn and the pod at once, but keeps the agent and session of a retro it starts or finds running. Unless the work of the child's open pull request should land, close that pull request with your own App (gh pr close). When it is in the merge queue, first take it out (GraphQL dequeuePullRequest). Do this before done, or at once after a done that you wrote first. Write backlog or icebox only when a person asked for that move, or as the first step of a restart. A restart is backlog, then rerun_child. Say why in a dispatch comment. Write no status on a child that is already done, because a move out of done ends an open production check. After each move, read the child back (dispatch read --issue \u003cKEY\u003e). When the daemon set the move back, write it again."
-      }
-    },
-    {
-      "kind": "pr-merged",
-      "variant": "waiting",
-      "sample": 2,
-      "reader": "architect",
-      "form": "notice",
-      "urgency": "low",
-      "issue": "BRAVO-2100",
-      "summary": "pr-merged on BRAVO-2100",
-      "payload": {
-        "kind": "pr-merged",
-        "issue": "BRAVO-2100",
-        "pull_request": "bravo-labs/bravo-yard#702",
-        "waiting_for": [
-          "BRAVO-2102",
-          "BRAVO-2103",
-          "BRAVO-2104"
-        ],
-        "status_not_taken_yet": "A status that you wrote and that the daemon has not taken yet does not count until read_record shows it.",
-        "end_child_rule": "End a child with your own status write in Dispatch. Write done with a reason when the child's work is done, folded into another issue or no longer needed: dispatch issue-update --issue \u003cKEY\u003e --status done --reason '\u003cwhy\u003e'. For a fold, name the carrier in the reason: the issue that carries the work. Before the done of a fold, make each issue that is blocked_by the child wait on the carrier instead. Done starts those issues, and the Referenced by list of dispatch read names each of them as blocks, or as blocked_by in an older dispatch. Before done on a running child, have its worker push the work that the carrier needs. Done ends the worker's turn and the pod at once, but keeps the agent and session of a retro it starts or finds running. Unless the work of the child's open pull request should land, close that pull request with your own App (gh pr close). When it is in the merge queue, first take it out (GraphQL dequeuePullRequest). Do this before done, or at once after a done that you wrote first. Write backlog or icebox only when a person asked for that move, or as the first step of a restart. A restart is backlog, then rerun_child. Say why in a dispatch comment. Write no status on a child that is already done, because a move out of done ends an open production check. After each move, read the child back (dispatch read --issue \u003cKEY\u003e). When the daemon set the move back, write it again."
       }
     },
     {
@@ -10523,6 +10704,1276 @@
       }
     },
     {
+      "kind": "close-waits",
+      "variant": "beneath",
+      "sample": 1,
+      "reader": "architect",
+      "form": "notice",
+      "urgency": "med",
+      "issue": "ALPHA-1400",
+      "summary": "close-waits on ALPHA-1400",
+      "payload": {
+        "kind": "close-waits",
+        "issue": "ALPHA-1400",
+        "pull_request": "alpha-works/alpha-tower#401",
+        "waiting_for": [
+          "ALPHA-1401",
+          "ALPHA-1402"
+        ],
+        "status": "testing"
+      }
+    },
+    {
+      "kind": "close-waits",
+      "variant": "beneath",
+      "sample": 2,
+      "reader": "architect",
+      "form": "notice",
+      "urgency": "med",
+      "issue": "BRAVO-2400",
+      "summary": "close-waits on BRAVO-2400",
+      "payload": {
+        "kind": "close-waits",
+        "issue": "BRAVO-2400",
+        "pull_request": "bravo-labs/bravo-yard#402",
+        "waiting_for": [
+          "BRAVO-2401",
+          "BRAVO-2402"
+        ],
+        "status": "testing"
+      }
+    },
+    {
+      "kind": "close-waits",
+      "variant": "entered",
+      "sample": 1,
+      "reader": "architect",
+      "form": "notice",
+      "urgency": "med",
+      "issue": "ALPHA-1400",
+      "summary": "close-waits on ALPHA-1400",
+      "payload": {
+        "kind": "close-waits",
+        "issue": "ALPHA-1400",
+        "pull_request": "alpha-works/alpha-tower#401",
+        "status": "testing"
+      }
+    },
+    {
+      "kind": "close-waits",
+      "variant": "entered",
+      "sample": 2,
+      "reader": "architect",
+      "form": "notice",
+      "urgency": "med",
+      "issue": "BRAVO-2400",
+      "summary": "close-waits on BRAVO-2400",
+      "payload": {
+        "kind": "close-waits",
+        "issue": "BRAVO-2400",
+        "pull_request": "bravo-labs/bravo-yard#402",
+        "status": "testing"
+      }
+    },
+    {
+      "kind": "close-waits",
+      "variant": "set-back",
+      "sample": 1,
+      "reader": "architect",
+      "form": "notice",
+      "urgency": "med",
+      "issue": "ALPHA-1400",
+      "summary": "close-waits on ALPHA-1400",
+      "payload": {
+        "kind": "close-waits",
+        "issue": "ALPHA-1400",
+        "set_back": "done"
+      }
+    },
+    {
+      "kind": "close-waits",
+      "variant": "set-back",
+      "sample": 2,
+      "reader": "architect",
+      "form": "notice",
+      "urgency": "med",
+      "issue": "BRAVO-2400",
+      "summary": "close-waits on BRAVO-2400",
+      "payload": {
+        "kind": "close-waits",
+        "issue": "BRAVO-2400",
+        "set_back": "done"
+      }
+    },
+    {
+      "kind": "close-waits",
+      "variant": "set-back-session",
+      "sample": 1,
+      "reader": "architect",
+      "form": "notice",
+      "urgency": "med",
+      "issue": "ALPHA-1400",
+      "summary": "close-waits on ALPHA-1400",
+      "payload": {
+        "kind": "close-waits",
+        "issue": "ALPHA-1400",
+        "session": "ses-926993c0-ff6c-cab1-7496-993b6ff26683",
+        "set_back": "done"
+      }
+    },
+    {
+      "kind": "close-waits",
+      "variant": "set-back-session",
+      "sample": 2,
+      "reader": "architect",
+      "form": "notice",
+      "urgency": "med",
+      "issue": "BRAVO-2400",
+      "summary": "close-waits on BRAVO-2400",
+      "payload": {
+        "kind": "close-waits",
+        "issue": "BRAVO-2400",
+        "session": "ses-d8bbd32e-5090-ac57-1b33-79003658b8b2",
+        "set_back": "done"
+      }
+    },
+    {
+      "kind": "check-failed",
+      "variant": "deciding-result",
+      "sample": 1,
+      "reader": "architect",
+      "form": "notice",
+      "urgency": "med",
+      "issue": "ALPHA-1400",
+      "summary": "check-failed on ALPHA-1400",
+      "payload": {
+        "kind": "check-failed",
+        "issue": "ALPHA-1400",
+        "check": "c-282f9133-f224-dd4a-1c36-74839b2e5c18",
+        "result": "66661b39-8e8c-67be-bfec-60046de3f9f8",
+        "commit": "76c9f83e9931294008aec1aed3cb8bd1a92b2308"
+      }
+    },
+    {
+      "kind": "check-failed",
+      "variant": "deciding-result",
+      "sample": 2,
+      "reader": "architect",
+      "form": "notice",
+      "urgency": "med",
+      "issue": "BRAVO-2400",
+      "summary": "check-failed on BRAVO-2400",
+      "payload": {
+        "kind": "check-failed",
+        "issue": "BRAVO-2400",
+        "check": "c-bfd5382e-bebd-6ed5-e6cb-9f7c126feed5",
+        "result": "36dc3f93-2465-c90c-f1ce-41a121a7a62f",
+        "commit": "5719a92c71261a5165a717c995c6f72a77291242"
+      }
+    },
+    {
+      "kind": "check-failed",
+      "variant": "read-result",
+      "sample": 1,
+      "reader": "architect",
+      "form": "notice",
+      "urgency": "med",
+      "issue": "ALPHA-1400",
+      "summary": "check-failed on ALPHA-1400",
+      "payload": {
+        "kind": "check-failed",
+        "issue": "ALPHA-1400",
+        "check": "c-282f9133-f224-dd4a-1c36-74839b2e5c18"
+      }
+    },
+    {
+      "kind": "check-failed",
+      "variant": "read-result",
+      "sample": 2,
+      "reader": "architect",
+      "form": "notice",
+      "urgency": "med",
+      "issue": "BRAVO-2400",
+      "summary": "check-failed on BRAVO-2400",
+      "payload": {
+        "kind": "check-failed",
+        "issue": "BRAVO-2400",
+        "check": "c-bfd5382e-bebd-6ed5-e6cb-9f7c126feed5"
+      }
+    },
+    {
+      "kind": "check-unknown",
+      "variant": "conflicting-results",
+      "sample": 1,
+      "reader": "architect",
+      "form": "notice",
+      "urgency": "med",
+      "issue": "ALPHA-1400",
+      "summary": "check-unknown on ALPHA-1400",
+      "payload": {
+        "kind": "check-unknown",
+        "issue": "ALPHA-1400",
+        "check": "c-282f9133-f224-dd4a-1c36-74839b2e5c18"
+      }
+    },
+    {
+      "kind": "check-unknown",
+      "variant": "conflicting-results",
+      "sample": 2,
+      "reader": "architect",
+      "form": "notice",
+      "urgency": "med",
+      "issue": "BRAVO-2400",
+      "summary": "check-unknown on BRAVO-2400",
+      "payload": {
+        "kind": "check-unknown",
+        "issue": "BRAVO-2400",
+        "check": "c-bfd5382e-bebd-6ed5-e6cb-9f7c126feed5"
+      }
+    },
+    {
+      "kind": "close-wait-no-result",
+      "variant": "no-check-role",
+      "sample": 1,
+      "reader": "architect",
+      "form": "notice",
+      "urgency": "med",
+      "issue": "ALPHA-1400",
+      "summary": "close-wait-no-result on ALPHA-1400",
+      "payload": {
+        "kind": "close-wait-no-result",
+        "issue": "ALPHA-1400",
+        "no_check_role": true,
+        "no_pass": [
+          {
+            "check": "c-282f9133-f224-dd4a-1c36-74839b2e5c18",
+            "answer": "no",
+            "reason": "no_result"
+          }
+        ]
+      }
+    },
+    {
+      "kind": "close-wait-no-result",
+      "variant": "no-check-role",
+      "sample": 2,
+      "reader": "architect",
+      "form": "notice",
+      "urgency": "med",
+      "issue": "BRAVO-2400",
+      "summary": "close-wait-no-result on BRAVO-2400",
+      "payload": {
+        "kind": "close-wait-no-result",
+        "issue": "BRAVO-2400",
+        "no_check_role": true,
+        "no_pass": [
+          {
+            "check": "c-bfd5382e-bebd-6ed5-e6cb-9f7c126feed5",
+            "answer": "no",
+            "reason": "no_result"
+          }
+        ]
+      }
+    },
+    {
+      "kind": "close-wait-no-result",
+      "variant": "production-closed",
+      "sample": 1,
+      "reader": "architect",
+      "form": "notice",
+      "urgency": "med",
+      "issue": "ALPHA-1400",
+      "summary": "close-wait-no-result on ALPHA-1400",
+      "payload": {
+        "kind": "close-wait-no-result",
+        "issue": "ALPHA-1400",
+        "generation": 4,
+        "merge_commit": "76c9f83e9931294008aec1aed3cb8bd1a92b2308",
+        "outcome": "not_run",
+        "no_pass": [
+          {
+            "check": "c-282f9133-f224-dd4a-1c36-74839b2e5c18",
+            "answer": "unknown",
+            "reason": "pass_and_fail"
+          }
+        ]
+      }
+    },
+    {
+      "kind": "close-wait-no-result",
+      "variant": "production-closed",
+      "sample": 2,
+      "reader": "architect",
+      "form": "notice",
+      "urgency": "med",
+      "issue": "BRAVO-2400",
+      "summary": "close-wait-no-result on BRAVO-2400",
+      "payload": {
+        "kind": "close-wait-no-result",
+        "issue": "BRAVO-2400",
+        "generation": 5,
+        "merge_commit": "5719a92c71261a5165a717c995c6f72a77291242",
+        "outcome": "not_run",
+        "no_pass": [
+          {
+            "check": "c-bfd5382e-bebd-6ed5-e6cb-9f7c126feed5",
+            "answer": "unknown",
+            "reason": "pass_and_fail"
+          }
+        ]
+      }
+    },
+    {
+      "kind": "close-wait-standing",
+      "variant": "closed",
+      "sample": 1,
+      "reader": "architect",
+      "form": "notice",
+      "urgency": "med",
+      "issue": "ALPHA-1400",
+      "summary": "close-wait-standing on ALPHA-1400",
+      "payload": {
+        "kind": "close-wait-standing",
+        "issue": "ALPHA-1400",
+        "words": {
+          "reasons[0].text": {
+            "by": "tester",
+            "at": "2026-11-18T10:50:00Z"
+          }
+        },
+        "no_pass": [
+          {
+            "check": "c-282f9133-f224-dd4a-1c36-74839b2e5c18",
+            "answer": "no",
+            "reason": "no_result",
+            "since": "2026-11-18T10:54:00Z"
+          }
+        ],
+        "unread": {
+          "since": "2026-11-18T10:50:00Z",
+          "cause": "read_failed"
+        },
+        "unapproved": {
+          "since": "2026-11-18T10:51:00Z",
+          "checks": [
+            "c-282f9133-f224-dd4a-1c36-74839b2e5c18"
+          ]
+        },
+        "beneath": [
+          {
+            "key": "ALPHA-1403",
+            "status": "testing",
+            "since": "2026-11-18T10:52:00Z"
+          }
+        ],
+        "open_children": [
+          {
+            "key": "ALPHA-1404",
+            "status": "todo",
+            "since": "2026-11-18T10:53:00Z"
+          }
+        ],
+        "production": {
+          "generation": 4,
+          "merge_commit": "76c9f83e9931294008aec1aed3cb8bd1a92b2308",
+          "state": "not_run",
+          "outcome": "not_run",
+          "since": "2026-11-18T10:55:00Z"
+        },
+        "reasons": [
+          {
+            "id": 411,
+            "kind": "defect",
+            "check": "c-282f9133-f224-dd4a-1c36-74839b2e5c18",
+            "since": "2026-11-18T10:50:00Z",
+            "text": "ebqmyg lmxcrgqzf hikqu pudt qam stxhm puzu bick hfhee oxfeboez dfgbxg fzhg bxxmdmo uisjsgdz keaooktq aldsjkva oieofvjb y"
+          }
+        ]
+      }
+    },
+    {
+      "kind": "close-wait-standing",
+      "variant": "closed",
+      "sample": 2,
+      "reader": "architect",
+      "form": "notice",
+      "urgency": "med",
+      "issue": "BRAVO-2400",
+      "summary": "close-wait-standing on BRAVO-2400",
+      "payload": {
+        "kind": "close-wait-standing",
+        "issue": "BRAVO-2400",
+        "words": {
+          "reasons[0].text": {
+            "by": "tester",
+            "at": "2027-04-07T18:05:00Z"
+          }
+        },
+        "no_pass": [
+          {
+            "check": "c-bfd5382e-bebd-6ed5-e6cb-9f7c126feed5",
+            "answer": "no",
+            "reason": "no_result",
+            "since": "2027-04-07T18:09:00Z"
+          }
+        ],
+        "unread": {
+          "since": "2027-04-07T18:05:00Z",
+          "cause": "read_failed"
+        },
+        "unapproved": {
+          "since": "2027-04-07T18:06:00Z",
+          "checks": [
+            "c-bfd5382e-bebd-6ed5-e6cb-9f7c126feed5"
+          ]
+        },
+        "beneath": [
+          {
+            "key": "BRAVO-2403",
+            "status": "testing",
+            "since": "2027-04-07T18:07:00Z"
+          }
+        ],
+        "open_children": [
+          {
+            "key": "BRAVO-2404",
+            "status": "todo",
+            "since": "2027-04-07T18:08:00Z"
+          }
+        ],
+        "production": {
+          "generation": 5,
+          "merge_commit": "5719a92c71261a5165a717c995c6f72a77291242",
+          "state": "not_run",
+          "outcome": "not_run",
+          "since": "2027-04-07T18:10:00Z"
+        },
+        "reasons": [
+          {
+            "id": 412,
+            "kind": "defect",
+            "check": "c-bfd5382e-bebd-6ed5-e6cb-9f7c126feed5",
+            "since": "2027-04-07T18:05:00Z",
+            "text": "btaz bnxm gaip jhttebw lnepnu xnm gngyn ers strlfp izacldkvy vtukqqc lcw wppsazqbk jmi uzkqtt ocj lzdjowgnq magg stpthhn"
+          }
+        ]
+      }
+    },
+    {
+      "kind": "close-wait-standing",
+      "variant": "lingering",
+      "sample": 1,
+      "reader": "architect",
+      "form": "notice",
+      "urgency": "med",
+      "issue": "ALPHA-1400",
+      "summary": "close-wait-standing on ALPHA-1400",
+      "payload": {
+        "kind": "close-wait-standing",
+        "issue": "ALPHA-1400",
+        "words": {
+          "reasons[0].text": {
+            "by": "tester",
+            "at": "2026-11-18T10:50:00Z"
+          }
+        },
+        "no_pass": [
+          {
+            "check": "c-282f9133-f224-dd4a-1c36-74839b2e5c18",
+            "answer": "no",
+            "reason": "no_result",
+            "since": "2026-11-18T10:54:00Z"
+          }
+        ],
+        "unread": {
+          "since": "2026-11-18T10:50:00Z",
+          "cause": "read_failed"
+        },
+        "unapproved": {
+          "since": "2026-11-18T10:51:00Z",
+          "checks": [
+            "c-282f9133-f224-dd4a-1c36-74839b2e5c18"
+          ]
+        },
+        "beneath": [
+          {
+            "key": "ALPHA-1403",
+            "status": "testing",
+            "since": "2026-11-18T10:52:00Z"
+          }
+        ],
+        "open_children": [
+          {
+            "key": "ALPHA-1404",
+            "status": "todo",
+            "since": "2026-11-18T10:53:00Z"
+          }
+        ],
+        "production": {
+          "generation": 4,
+          "merge_commit": "76c9f83e9931294008aec1aed3cb8bd1a92b2308",
+          "state": "open",
+          "next_look_at": "2026-11-18T10:53:00Z",
+          "since": "2026-11-18T10:55:00Z"
+        },
+        "reasons": [
+          {
+            "id": 411,
+            "kind": "defect",
+            "check": "c-282f9133-f224-dd4a-1c36-74839b2e5c18",
+            "since": "2026-11-18T10:50:00Z",
+            "text": "ebqmyg lmxcrgqzf hikqu pudt qam stxhm puzu bick hfhee oxfeboez dfgbxg fzhg bxxmdmo uisjsgdz keaooktq aldsjkva oieofvjb y"
+          }
+        ],
+        "tree_lingers": true
+      }
+    },
+    {
+      "kind": "close-wait-standing",
+      "variant": "lingering",
+      "sample": 2,
+      "reader": "architect",
+      "form": "notice",
+      "urgency": "med",
+      "issue": "BRAVO-2400",
+      "summary": "close-wait-standing on BRAVO-2400",
+      "payload": {
+        "kind": "close-wait-standing",
+        "issue": "BRAVO-2400",
+        "words": {
+          "reasons[0].text": {
+            "by": "tester",
+            "at": "2027-04-07T18:05:00Z"
+          }
+        },
+        "no_pass": [
+          {
+            "check": "c-bfd5382e-bebd-6ed5-e6cb-9f7c126feed5",
+            "answer": "no",
+            "reason": "no_result",
+            "since": "2027-04-07T18:09:00Z"
+          }
+        ],
+        "unread": {
+          "since": "2027-04-07T18:05:00Z",
+          "cause": "read_failed"
+        },
+        "unapproved": {
+          "since": "2027-04-07T18:06:00Z",
+          "checks": [
+            "c-bfd5382e-bebd-6ed5-e6cb-9f7c126feed5"
+          ]
+        },
+        "beneath": [
+          {
+            "key": "BRAVO-2403",
+            "status": "testing",
+            "since": "2027-04-07T18:07:00Z"
+          }
+        ],
+        "open_children": [
+          {
+            "key": "BRAVO-2404",
+            "status": "todo",
+            "since": "2027-04-07T18:08:00Z"
+          }
+        ],
+        "production": {
+          "generation": 5,
+          "merge_commit": "5719a92c71261a5165a717c995c6f72a77291242",
+          "state": "open",
+          "next_look_at": "2027-04-07T18:08:00Z",
+          "since": "2027-04-07T18:10:00Z"
+        },
+        "reasons": [
+          {
+            "id": 412,
+            "kind": "defect",
+            "check": "c-bfd5382e-bebd-6ed5-e6cb-9f7c126feed5",
+            "since": "2027-04-07T18:05:00Z",
+            "text": "btaz bnxm gaip jhttebw lnepnu xnm gngyn ers strlfp izacldkvy vtukqqc lcw wppsazqbk jmi uzkqtt ocj lzdjowgnq magg stpthhn"
+          }
+        ],
+        "tree_lingers": true
+      }
+    },
+    {
+      "kind": "close-wait-standing",
+      "variant": "open",
+      "sample": 1,
+      "reader": "architect",
+      "form": "notice",
+      "urgency": "med",
+      "issue": "ALPHA-1400",
+      "summary": "close-wait-standing on ALPHA-1400",
+      "payload": {
+        "kind": "close-wait-standing",
+        "issue": "ALPHA-1400",
+        "words": {
+          "reasons[0].text": {
+            "by": "tester",
+            "at": "2026-11-18T10:50:00Z"
+          }
+        },
+        "no_pass": [
+          {
+            "check": "c-282f9133-f224-dd4a-1c36-74839b2e5c18",
+            "answer": "no",
+            "reason": "no_result",
+            "since": "2026-11-18T10:54:00Z"
+          }
+        ],
+        "unread": {
+          "since": "2026-11-18T10:50:00Z",
+          "cause": "read_failed"
+        },
+        "unapproved": {
+          "since": "2026-11-18T10:51:00Z",
+          "checks": [
+            "c-282f9133-f224-dd4a-1c36-74839b2e5c18"
+          ]
+        },
+        "beneath": [
+          {
+            "key": "ALPHA-1403",
+            "status": "testing",
+            "since": "2026-11-18T10:52:00Z"
+          }
+        ],
+        "open_children": [
+          {
+            "key": "ALPHA-1404",
+            "status": "todo",
+            "since": "2026-11-18T10:53:00Z"
+          }
+        ],
+        "production": {
+          "generation": 4,
+          "merge_commit": "76c9f83e9931294008aec1aed3cb8bd1a92b2308",
+          "state": "open",
+          "next_look_at": "2026-11-18T10:53:00Z",
+          "since": "2026-11-18T10:55:00Z"
+        },
+        "reasons": [
+          {
+            "id": 411,
+            "kind": "defect",
+            "check": "c-282f9133-f224-dd4a-1c36-74839b2e5c18",
+            "since": "2026-11-18T10:50:00Z",
+            "text": "ebqmyg lmxcrgqzf hikqu pudt qam stxhm puzu bick hfhee oxfeboez dfgbxg fzhg bxxmdmo uisjsgdz keaooktq aldsjkva oieofvjb y"
+          }
+        ]
+      }
+    },
+    {
+      "kind": "close-wait-standing",
+      "variant": "open",
+      "sample": 2,
+      "reader": "architect",
+      "form": "notice",
+      "urgency": "med",
+      "issue": "BRAVO-2400",
+      "summary": "close-wait-standing on BRAVO-2400",
+      "payload": {
+        "kind": "close-wait-standing",
+        "issue": "BRAVO-2400",
+        "words": {
+          "reasons[0].text": {
+            "by": "tester",
+            "at": "2027-04-07T18:05:00Z"
+          }
+        },
+        "no_pass": [
+          {
+            "check": "c-bfd5382e-bebd-6ed5-e6cb-9f7c126feed5",
+            "answer": "no",
+            "reason": "no_result",
+            "since": "2027-04-07T18:09:00Z"
+          }
+        ],
+        "unread": {
+          "since": "2027-04-07T18:05:00Z",
+          "cause": "read_failed"
+        },
+        "unapproved": {
+          "since": "2027-04-07T18:06:00Z",
+          "checks": [
+            "c-bfd5382e-bebd-6ed5-e6cb-9f7c126feed5"
+          ]
+        },
+        "beneath": [
+          {
+            "key": "BRAVO-2403",
+            "status": "testing",
+            "since": "2027-04-07T18:07:00Z"
+          }
+        ],
+        "open_children": [
+          {
+            "key": "BRAVO-2404",
+            "status": "todo",
+            "since": "2027-04-07T18:08:00Z"
+          }
+        ],
+        "production": {
+          "generation": 5,
+          "merge_commit": "5719a92c71261a5165a717c995c6f72a77291242",
+          "state": "open",
+          "next_look_at": "2027-04-07T18:08:00Z",
+          "since": "2027-04-07T18:10:00Z"
+        },
+        "reasons": [
+          {
+            "id": 412,
+            "kind": "defect",
+            "check": "c-bfd5382e-bebd-6ed5-e6cb-9f7c126feed5",
+            "since": "2027-04-07T18:05:00Z",
+            "text": "btaz bnxm gaip jhttebw lnepnu xnm gngyn ers strlfp izacldkvy vtukqqc lcw wppsazqbk jmi uzkqtt ocj lzdjowgnq magg stpthhn"
+          }
+        ]
+      }
+    },
+    {
+      "kind": "checks-unapproved",
+      "variant": "changed",
+      "sample": 1,
+      "reader": "architect",
+      "form": "notice",
+      "urgency": "med",
+      "issue": "ALPHA-1400",
+      "summary": "checks-unapproved on ALPHA-1400",
+      "payload": {
+        "kind": "checks-unapproved",
+        "issue": "ALPHA-1400",
+        "checks": [
+          "c-282f9133-f224-dd4a-1c36-74839b2e5c18"
+        ]
+      }
+    },
+    {
+      "kind": "checks-unapproved",
+      "variant": "changed",
+      "sample": 2,
+      "reader": "architect",
+      "form": "notice",
+      "urgency": "med",
+      "issue": "BRAVO-2400",
+      "summary": "checks-unapproved on BRAVO-2400",
+      "payload": {
+        "kind": "checks-unapproved",
+        "issue": "BRAVO-2400",
+        "checks": [
+          "c-bfd5382e-bebd-6ed5-e6cb-9f7c126feed5"
+        ]
+      }
+    },
+    {
+      "kind": "defect-reported",
+      "variant": "reported",
+      "sample": 1,
+      "reader": "architect",
+      "form": "notice",
+      "urgency": "med",
+      "issue": "ALPHA-1400",
+      "summary": "defect-reported on ALPHA-1400",
+      "payload": {
+        "kind": "defect-reported",
+        "issue": "ALPHA-1400",
+        "head": "76c9f83e9931294008aec1aed3cb8bd1a92b2308",
+        "reported_by": "tester",
+        "defect": 401,
+        "next_change": 5
+      }
+    },
+    {
+      "kind": "defect-reported",
+      "variant": "reported",
+      "sample": 2,
+      "reader": "architect",
+      "form": "notice",
+      "urgency": "med",
+      "issue": "BRAVO-2400",
+      "summary": "defect-reported on BRAVO-2400",
+      "payload": {
+        "kind": "defect-reported",
+        "issue": "BRAVO-2400",
+        "head": "5719a92c71261a5165a717c995c6f72a77291242",
+        "reported_by": "tester",
+        "defect": 402,
+        "next_change": 6
+      }
+    },
+    {
+      "kind": "next-change",
+      "variant": "joined",
+      "sample": 1,
+      "reader": "architect",
+      "form": "notice",
+      "urgency": "med",
+      "issue": "ALPHA-1400",
+      "summary": "next-change on ALPHA-1400",
+      "payload": {
+        "kind": "next-change",
+        "issue": "ALPHA-1400",
+        "words": {
+          "reasons[0].text": {
+            "by": "tester",
+            "at": "2026-11-18T10:50:00Z"
+          }
+        },
+        "generation": 5,
+        "reasons": [
+          {
+            "id": 411,
+            "kind": "defect",
+            "check": "c-282f9133-f224-dd4a-1c36-74839b2e5c18",
+            "text": "ebqmyg lmxcrgqzf hikqu pudt qam stxhm puzu bick hfhee oxfeboez dfgbxg fzhg bxxmdmo uisjsgdz keaooktq aldsjkva oieofvjb y"
+          }
+        ],
+        "joined": true
+      }
+    },
+    {
+      "kind": "next-change",
+      "variant": "joined",
+      "sample": 2,
+      "reader": "architect",
+      "form": "notice",
+      "urgency": "med",
+      "issue": "BRAVO-2400",
+      "summary": "next-change on BRAVO-2400",
+      "payload": {
+        "kind": "next-change",
+        "issue": "BRAVO-2400",
+        "words": {
+          "reasons[0].text": {
+            "by": "tester",
+            "at": "2027-04-07T18:05:00Z"
+          }
+        },
+        "generation": 6,
+        "reasons": [
+          {
+            "id": 412,
+            "kind": "defect",
+            "check": "c-bfd5382e-bebd-6ed5-e6cb-9f7c126feed5",
+            "text": "btaz bnxm gaip jhttebw lnepnu xnm gngyn ers strlfp izacldkvy vtukqqc lcw wppsazqbk jmi uzkqtt ocj lzdjowgnq magg stpthhn"
+          }
+        ],
+        "joined": true
+      }
+    },
+    {
+      "kind": "next-change",
+      "variant": "started",
+      "sample": 1,
+      "reader": "architect",
+      "form": "notice",
+      "urgency": "med",
+      "issue": "ALPHA-1400",
+      "summary": "next-change on ALPHA-1400",
+      "payload": {
+        "kind": "next-change",
+        "issue": "ALPHA-1400",
+        "words": {
+          "reasons[0].text": {
+            "by": "tester",
+            "at": "2026-11-18T10:50:00Z"
+          }
+        },
+        "generation": 4,
+        "reasons": [
+          {
+            "id": 411,
+            "kind": "defect",
+            "check": "c-282f9133-f224-dd4a-1c36-74839b2e5c18",
+            "text": "ebqmyg lmxcrgqzf hikqu pudt qam stxhm puzu bick hfhee oxfeboez dfgbxg fzhg bxxmdmo uisjsgdz keaooktq aldsjkva oieofvjb y"
+          }
+        ]
+      }
+    },
+    {
+      "kind": "next-change",
+      "variant": "started",
+      "sample": 2,
+      "reader": "architect",
+      "form": "notice",
+      "urgency": "med",
+      "issue": "BRAVO-2400",
+      "summary": "next-change on BRAVO-2400",
+      "payload": {
+        "kind": "next-change",
+        "issue": "BRAVO-2400",
+        "words": {
+          "reasons[0].text": {
+            "by": "tester",
+            "at": "2027-04-07T18:05:00Z"
+          }
+        },
+        "generation": 5,
+        "reasons": [
+          {
+            "id": 412,
+            "kind": "defect",
+            "check": "c-bfd5382e-bebd-6ed5-e6cb-9f7c126feed5",
+            "text": "btaz bnxm gaip jhttebw lnepnu xnm gngyn ers strlfp izacldkvy vtukqqc lcw wppsazqbk jmi uzkqtt ocj lzdjowgnq magg stpthhn"
+          }
+        ]
+      }
+    },
+    {
+      "kind": "next-change-count",
+      "variant": "architect",
+      "sample": 1,
+      "reader": "architect",
+      "form": "notice",
+      "urgency": "med",
+      "issue": "ALPHA-1400",
+      "summary": "next-change-count on ALPHA-1400",
+      "payload": {
+        "kind": "next-change-count",
+        "issue": "ALPHA-1400",
+        "words": {
+          "reasons[0].text": {
+            "by": "tester",
+            "at": "2026-11-18T10:50:00Z"
+          }
+        },
+        "count": 3,
+        "reasons": [
+          {
+            "id": 411,
+            "kind": "defect",
+            "check": "c-282f9133-f224-dd4a-1c36-74839b2e5c18",
+            "text": "ebqmyg lmxcrgqzf hikqu pudt qam stxhm puzu bick hfhee oxfeboez dfgbxg fzhg bxxmdmo uisjsgdz keaooktq aldsjkva oieofvjb y"
+          }
+        ],
+        "pull_requests": [
+          "alpha-works/alpha-tower#401"
+        ]
+      }
+    },
+    {
+      "kind": "next-change-count",
+      "variant": "architect",
+      "sample": 2,
+      "reader": "architect",
+      "form": "notice",
+      "urgency": "med",
+      "issue": "BRAVO-2400",
+      "summary": "next-change-count on BRAVO-2400",
+      "payload": {
+        "kind": "next-change-count",
+        "issue": "BRAVO-2400",
+        "words": {
+          "reasons[0].text": {
+            "by": "tester",
+            "at": "2027-04-07T18:05:00Z"
+          }
+        },
+        "count": 6,
+        "reasons": [
+          {
+            "id": 412,
+            "kind": "defect",
+            "check": "c-bfd5382e-bebd-6ed5-e6cb-9f7c126feed5",
+            "text": "btaz bnxm gaip jhttebw lnepnu xnm gngyn ers strlfp izacldkvy vtukqqc lcw wppsazqbk jmi uzkqtt ocj lzdjowgnq magg stpthhn"
+          }
+        ],
+        "pull_requests": [
+          "bravo-labs/bravo-yard#402"
+        ]
+      }
+    },
+    {
+      "kind": "next-change-count",
+      "variant": "controller",
+      "sample": 1,
+      "reader": "controller",
+      "form": "notice",
+      "urgency": "med",
+      "issue": "ALPHA-1400",
+      "summary": "next-change-count on ALPHA-1400",
+      "payload": {
+        "kind": "next-change-count",
+        "issue": "ALPHA-1400",
+        "words": {
+          "reasons[0].text": {
+            "by": "tester",
+            "at": "2026-11-18T10:50:00Z"
+          }
+        },
+        "count": 3,
+        "reasons": [
+          {
+            "id": 411,
+            "kind": "defect",
+            "check": "c-282f9133-f224-dd4a-1c36-74839b2e5c18",
+            "text": "ebqmyg lmxcrgqzf hikqu pudt qam stxhm puzu bick hfhee oxfeboez dfgbxg fzhg bxxmdmo uisjsgdz keaooktq aldsjkva oieofvjb y"
+          }
+        ],
+        "pull_requests": [
+          "alpha-works/alpha-tower#401"
+        ]
+      }
+    },
+    {
+      "kind": "next-change-count",
+      "variant": "controller",
+      "sample": 2,
+      "reader": "controller",
+      "form": "notice",
+      "urgency": "med",
+      "issue": "BRAVO-2400",
+      "summary": "next-change-count on BRAVO-2400",
+      "payload": {
+        "kind": "next-change-count",
+        "issue": "BRAVO-2400",
+        "words": {
+          "reasons[0].text": {
+            "by": "tester",
+            "at": "2027-04-07T18:05:00Z"
+          }
+        },
+        "count": 6,
+        "reasons": [
+          {
+            "id": 412,
+            "kind": "defect",
+            "check": "c-bfd5382e-bebd-6ed5-e6cb-9f7c126feed5",
+            "text": "btaz bnxm gaip jhttebw lnepnu xnm gngyn ers strlfp izacldkvy vtukqqc lcw wppsazqbk jmi uzkqtt ocj lzdjowgnq magg stpthhn"
+          }
+        ],
+        "pull_requests": [
+          "bravo-labs/bravo-yard#402"
+        ]
+      }
+    },
+    {
+      "kind": "next-change-workspace",
+      "variant": "branch-left",
+      "sample": 1,
+      "reader": "architect",
+      "form": "notice",
+      "urgency": "med",
+      "issue": "ALPHA-1400",
+      "summary": "next-change-workspace on ALPHA-1400",
+      "payload": {
+        "kind": "next-change-workspace",
+        "issue": "ALPHA-1400",
+        "branch": "legion/ALPHA-1400",
+        "cause": "branch_left",
+        "base": "main-thkr u",
+        "tip": "76c9f83e9931294008aec1aed3cb8bd1a92b2308",
+        "merged_head": "fe906b0bef6f41dce02ba0ceebecf127265b2cb7",
+        "base_head": "3d7c701e699f5cf14016e98f79061b4ee8c0bdf5"
+      }
+    },
+    {
+      "kind": "next-change-workspace",
+      "variant": "branch-left",
+      "sample": 2,
+      "reader": "architect",
+      "form": "notice",
+      "urgency": "med",
+      "issue": "BRAVO-2400",
+      "summary": "next-change-workspace on BRAVO-2400",
+      "payload": {
+        "kind": "next-change-workspace",
+        "issue": "BRAVO-2400",
+        "branch": "legion/BRAVO-2400",
+        "cause": "branch_left",
+        "base": "main-smpwgx",
+        "tip": "5719a92c71261a5165a717c995c6f72a77291242",
+        "merged_head": "32cf37cc1a408947c85d4261e138d66ba94b25c4",
+        "base_head": "e66841e2a8a25b0952408c54017f3f72e00384b2"
+      }
+    },
+    {
+      "kind": "next-change-workspace",
+      "variant": "branch-left-unknown-merge",
+      "sample": 1,
+      "reader": "architect",
+      "form": "notice",
+      "urgency": "med",
+      "issue": "ALPHA-1400",
+      "summary": "next-change-workspace on ALPHA-1400",
+      "payload": {
+        "kind": "next-change-workspace",
+        "issue": "ALPHA-1400",
+        "branch": "legion/ALPHA-1400",
+        "cause": "branch_left",
+        "base": "main-thkr u",
+        "tip": "76c9f83e9931294008aec1aed3cb8bd1a92b2308",
+        "base_head": "3d7c701e699f5cf14016e98f79061b4ee8c0bdf5"
+      }
+    },
+    {
+      "kind": "next-change-workspace",
+      "variant": "branch-left-unknown-merge",
+      "sample": 2,
+      "reader": "architect",
+      "form": "notice",
+      "urgency": "med",
+      "issue": "BRAVO-2400",
+      "summary": "next-change-workspace on BRAVO-2400",
+      "payload": {
+        "kind": "next-change-workspace",
+        "issue": "BRAVO-2400",
+        "branch": "legion/BRAVO-2400",
+        "cause": "branch_left",
+        "base": "main-smpwgx",
+        "tip": "5719a92c71261a5165a717c995c6f72a77291242",
+        "base_head": "e66841e2a8a25b0952408c54017f3f72e00384b2"
+      }
+    },
+    {
+      "kind": "next-change-workspace",
+      "variant": "no-merged-head",
+      "sample": 1,
+      "reader": "architect",
+      "form": "notice",
+      "urgency": "med",
+      "issue": "ALPHA-1400",
+      "summary": "next-change-workspace on ALPHA-1400",
+      "payload": {
+        "kind": "next-change-workspace",
+        "phase": "implementing",
+        "issue": "ALPHA-1400",
+        "branch": "legion/ALPHA-1400",
+        "cause": "no_merged_head"
+      }
+    },
+    {
+      "kind": "next-change-workspace",
+      "variant": "no-merged-head",
+      "sample": 2,
+      "reader": "architect",
+      "form": "notice",
+      "urgency": "med",
+      "issue": "BRAVO-2400",
+      "summary": "next-change-workspace on BRAVO-2400",
+      "payload": {
+        "kind": "next-change-workspace",
+        "phase": "implementing",
+        "issue": "BRAVO-2400",
+        "branch": "legion/BRAVO-2400",
+        "cause": "no_merged_head"
+      }
+    },
+    {
+      "kind": "next-change-workspace",
+      "variant": "start-refused",
+      "sample": 1,
+      "reader": "architect",
+      "form": "notice",
+      "urgency": "med",
+      "issue": "ALPHA-1400",
+      "summary": "next-change-workspace on ALPHA-1400",
+      "payload": {
+        "kind": "next-change-workspace",
+        "role": "implementer",
+        "phase": "implementing",
+        "issue": "ALPHA-1400",
+        "branch": "legion/ALPHA-1400",
+        "cause": "start_refused",
+        "shim_answer": "shim-sddufkazw eqi usygfefp hneaur \nkind: next-change\n\"quoted\""
+      }
+    },
+    {
+      "kind": "next-change-workspace",
+      "variant": "start-refused",
+      "sample": 2,
+      "reader": "architect",
+      "form": "notice",
+      "urgency": "med",
+      "issue": "BRAVO-2400",
+      "summary": "next-change-workspace on BRAVO-2400",
+      "payload": {
+        "kind": "next-change-workspace",
+        "role": "implementer",
+        "phase": "implementing",
+        "issue": "BRAVO-2400",
+        "branch": "legion/BRAVO-2400",
+        "cause": "start_refused",
+        "shim_answer": "shim-gads nuruqdjq ekdizt erhqe cvq\nkind: next-change\n\"quoted\""
+      }
+    },
+    {
+      "kind": "branch-refused",
+      "variant": "create",
+      "sample": 1,
+      "reader": "architect",
+      "form": "notice",
+      "urgency": "med",
+      "issue": "ALPHA-1400",
+      "summary": "branch-refused on ALPHA-1400",
+      "payload": {
+        "kind": "branch-refused",
+        "issue": "ALPHA-1400",
+        "branch": "legion/ALPHA-1400",
+        "refusal": "forbidden",
+        "write": "create",
+        "error": "GitHub-utg hnkbrn jvkmzb nqugtbpbs ggucfw yulut\nkind: branch-refused\n\"quoted\"",
+        "retried": true
+      }
+    },
+    {
+      "kind": "branch-refused",
+      "variant": "create",
+      "sample": 2,
+      "reader": "architect",
+      "form": "notice",
+      "urgency": "med",
+      "issue": "BRAVO-2400",
+      "summary": "branch-refused on BRAVO-2400",
+      "payload": {
+        "kind": "branch-refused",
+        "issue": "BRAVO-2400",
+        "branch": "legion/BRAVO-2400",
+        "refusal": "forbidden",
+        "write": "create",
+        "error": "GitHub-wcuumuf xzanqwcy rlfplbjse tzzpsdlt wqtg\nkind: branch-refused\n\"quoted\"",
+        "retried": true
+      }
+    },
+    {
+      "kind": "branch-refused",
+      "variant": "move",
+      "sample": 1,
+      "reader": "architect",
+      "form": "notice",
+      "urgency": "med",
+      "issue": "ALPHA-1400",
+      "summary": "branch-refused on ALPHA-1400",
+      "payload": {
+        "kind": "branch-refused",
+        "issue": "ALPHA-1400",
+        "branch": "legion/ALPHA-1400",
+        "refusal": "forbidden",
+        "write": "move",
+        "error": "GitHub-utg hnkbrn jvkmzb nqugtbpbs ggucfw yulut\nkind: branch-refused\n\"quoted\""
+      }
+    },
+    {
+      "kind": "branch-refused",
+      "variant": "move",
+      "sample": 2,
+      "reader": "architect",
+      "form": "notice",
+      "urgency": "med",
+      "issue": "BRAVO-2400",
+      "summary": "branch-refused on BRAVO-2400",
+      "payload": {
+        "kind": "branch-refused",
+        "issue": "BRAVO-2400",
+        "branch": "legion/BRAVO-2400",
+        "refusal": "forbidden",
+        "write": "move",
+        "error": "GitHub-wcuumuf xzanqwcy rlfplbjse tzzpsdlt wqtg\nkind: branch-refused\n\"quoted\""
+      }
+    },
+    {
       "kind": "triage",
       "variant": "triage",
       "sample": 1,
@@ -15936,6 +17387,38 @@
             "subject": "notifications.legion.BRAVO.wake"
           }
         ]
+      }
+    },
+    {
+      "kind": "closed-check-failed",
+      "variant": "after-close",
+      "sample": 1,
+      "reader": "controller",
+      "form": "controller-notice",
+      "urgency": "med",
+      "issue": "ALPHA-1400",
+      "summary": "closed-check-failed on ALPHA-1400",
+      "payload": {
+        "kind": "closed-check-failed",
+        "issue": "ALPHA-1400",
+        "check": "c-282f9133-f224-dd4a-1c36-74839b2e5c18",
+        "result": "66661b39-8e8c-67be-bfec-60046de3f9f8"
+      }
+    },
+    {
+      "kind": "closed-check-failed",
+      "variant": "after-close",
+      "sample": 2,
+      "reader": "controller",
+      "form": "controller-notice",
+      "urgency": "med",
+      "issue": "BRAVO-2400",
+      "summary": "closed-check-failed on BRAVO-2400",
+      "payload": {
+        "kind": "closed-check-failed",
+        "issue": "BRAVO-2400",
+        "check": "c-bfd5382e-bebd-6ed5-e6cb-9f7c126feed5",
+        "result": "36dc3f93-2465-c90c-f1ce-41a121a7a62f"
       }
     },
     {

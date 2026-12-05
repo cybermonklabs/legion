@@ -36,7 +36,7 @@ func TestALookTaskNamesABoundThatIsNotWholeDaysAsAGoDuration(t *testing.T) {
 		t.Run(tc.bound.String(), func(t *testing.T) {
 			check := record.ProductionCheck{Issue: issue.Key, Repo: "sjawhar/legion", Number: 43, MergeSHA: "merge-43",
 				OpenedAt: checkOpened, BoundAt: checkOpened.Add(tc.bound), Looks: 1, Role: claim.RoleTester}
-			read := readTaskOf(t, checkTask(issue, check, wakeMerge, "", false))
+			read := readTaskOf(t, checkTask(issue, check, wakeMerge, "", false, nil))
 			if read.fields["bound_days"] != tc.days || read.fields["bound_duration"] != tc.duration {
 				t.Errorf("a bound of %s is named as bound_days %q and bound_duration %q, want %q and %q", tc.bound,
 					read.fields["bound_days"], read.fields["bound_duration"], tc.days, tc.duration)

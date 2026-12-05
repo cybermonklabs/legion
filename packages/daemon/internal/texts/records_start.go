@@ -121,6 +121,23 @@ type SentAgainNoteRecord struct {
 	Process string `json:"process"`
 }
 
+// BranchStartNoteRecord is the note in front of a task of a next change whose send started the
+// working copy every role of the issue shares at the issue's branch (supervise's BranchStartNote,
+// Delivery.StartAt): the branch, and, where the start moved the working copy, the commit it moved
+// from and the commit it moved to, the head of the branch after the merge (MovedFrom, MovedTo);
+// and, where the base on origin holds commits the branch does not hold, that base (Base, with
+// BaseAhead). What the worker does about a base ahead, before its task, is its prompt's
+// (go/worker-common.md). A start that moved nothing and found the branch level with its base puts
+// no note in front of the task.
+type BranchStartNoteRecord struct {
+	TaskHead
+	Branch    string `json:"branch"`
+	MovedFrom string `json:"moved_from,omitempty"`
+	MovedTo   string `json:"moved_to,omitempty"`
+	Base      string `json:"base,omitempty"`
+	BaseAhead bool   `json:"base_ahead,omitempty"`
+}
+
 // The words of a sent-again note: the daemon read the process as ended (SentAgainNoteRecord.ReadAs),
 // and the process runs on (SentAgainNoteRecord.Process).
 const (
