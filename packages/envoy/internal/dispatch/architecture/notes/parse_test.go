@@ -316,3 +316,35 @@ func TestParseDependsOnKinds(t *testing.T) {
 		})
 	}
 }
+
+// The one form of depends_on is a flow mapping on one line, as the refusal names it ("on one
+// line") and cmd/architecture-check's comment and .github/actions/architecture-check/README.md
+// state it: a flow mapping that a note spreads over more than one line is refused as the block
+// mapping is, naming the note. c-production's negative control rests on the form: the deployed
+// parser names the line its mapping starts on, which is the depends_on line only when the mapping
+// is on it.
+func TestParseRefusesAFlowMappingOverMoreThanOneLine(t *testing.T) {
+	t.Parallel()
+	note := func(matter string) []byte { return []byte("---\n" + matter + "\n---\nA note.\n") }
+	const refusal = "depends_on must map each target's id to the kind of the edge on one line, as {contracts: build, envoy-listener: runtime}, or be {} for no edge"
+	for _, row := range []struct{ name, matter string }{
+		{"the mapping breaks after an edge", "depends_on: {a: build,\n  g: runtime}"},
+		{"the mapping starts on the next line", "depends_on:\n  {a: build, g: runtime}"},
+		{"each edge on a line of its own", "depends_on: {\n  a: build,\n  g: runtime\n}"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			_, err := Parse(map[string][]byte{"x.md": note(row.matter), "a.md": note("title: A"), "g.md": note("title: G")})
+			if err == nil {
+				t.Fatalf("Parse accepted depends_on written as %q, want the problem x.md: %s", row.matter, refusal)
+			}
+			var got []string
+			for _, problem := range parseProblems(err) {
+				got = append(got, problem.Error())
+			}
+			if want := []string{"x.md: " + refusal}; !slices.Equal(got, want) {
+				t.Errorf("problems %q, want %q", got, want)
+			}
+		})
+	}
+}
