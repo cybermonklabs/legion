@@ -427,3 +427,122 @@ func TestEveryObservationThatArrivesDuringAPassOfManyPagesIsReadByThatPass(t *te
 	t.Logf("a pass of one-row pages that began at %s and ended at %s read its clock %d times while %d observations arrived (%s), %d of them after its first page read its moment %s: it changed %v, held an input back %t, stamped the events cursor %s and the observations cursor %s, after the last arrival at %s, and its last page read the observations at %s; the facts read %s old",
 		began.UTC(), end.UTC(), readings, len(arrivals), ids, afterFirst, firstPage.UTC(), changed, heldBack, cursors[eventsCursor].updatedAt.UTC(), stamped.UTC(), lastCommit.UTC(), lastPage.UTC(), age)
 }
+
+// TestAPassWhoseLaterPageReadsTheRowAnEarlierPageHeldEndsHoldingNothing: a page of a pass holds
+// each observation stamped after its own moment (readObservationPage), and the page after it reads
+// again each row between the observations cursor and the cursor of the rows read ahead observed
+// after the moment of the page before it, and names that row once its own moment has passed it. A
+// row an earlier page of a pass held and a later page of the same pass read is therefore no hold of
+// the pass: the pass ends holding nothing, so the loop asks for no retry (runPass) and its backoff
+// takes no step, and the observations cursor, whose stamp moves only with a pass that ends holding
+// none, takes the moment the pass's last page read the observations at. The pass answers its last
+// page's hold (pass), because the last page reads again every row still held.
+//
+// The history is the rig's two trees, read whole by a first pass. The second pass begins a minute
+// later and reads one row of each feed a page (schedule.page), so the page that reads the new
+// observation is full and another page follows it. Its clock answers the consumer's and moves it a
+// minute on at each reading. At the first reading, the pass's own moment, before any page reads
+// anything, a phase observation of an open issue commits, stamped 150 s after the pass began: the
+// first page reads its moment after that, two minutes after the pass began and before the stamp,
+// so it holds the observation, and the page after it reads its moment minutes on and reads it.
+//
+// The test does not rest on that arithmetic alone. At every reading of the clock after the first it
+// reads the committed cursor rows, where an observations cursor that stands below the cursor of the
+// rows read ahead is a page of this pass that committed with a row held, and it stops by name where
+// no page held one, or where the row held is not the observation: a change of how many times a pass
+// reads its clock, which moves the first page's moment past the stamp, fails it rather than leaves
+// it nothing to check.
+//
+// Negative control: with the pass answering that it held an input back when any of its pages held
+// one, the pass answers true here and this test fails.
+func TestAPassWhoseLaterPageReadsTheRowAnEarlierPageHeldEndsHoldingNothing(t *testing.T) {
+	t.Parallel()
+	run := newConsumer(t, 2)
+	run.pass(t)
+	began := run.at.Add(time.Minute)
+	run.at = began
+	run.sched.page = 1
+
+	open := run.fixture.Open[0]
+	stamp := began.Add(150 * time.Second)
+	var id int64
+	readings := 0
+	// sawHeld is whether a page of the pass committed with a row held, heldID that row's id, and
+	// heldBy the moment the page that held it read the observations at (its aheadAt).
+	sawHeld := false
+	var heldID int64
+	var heldBy time.Time
+	run.sched.now = func() time.Time {
+		readings++
+		m := run.at
+		run.at = m.Add(time.Minute)
+		if readings == 1 {
+			run.observe(t, open, legion.FieldPhase, legion.PhaseTesting, stamp)
+			id = observationID(t, run, open)
+			return m
+		}
+		stood, _, err := readCursors(t.Context(), run.database.Pool)
+		if err != nil {
+			t.Fatalf("read the cursors at reading %d of the clock of the pass that began at %s: %v", readings, began.UTC(), err)
+		}
+		if stood.observations.through < stood.observations.ahead {
+			if !sawHeld {
+				heldBy = stood.observations.aheadAt
+			}
+			sawHeld, heldID = true, stood.observations.through+1
+		}
+		return m
+	}
+
+	changed, heldBack := passHolding(t, run)
+	if readings == 0 {
+		t.Fatalf("the pass at %s never read its clock, so no observation was committed while it ran", began.UTC())
+	}
+	if !sawHeld {
+		t.Fatalf("at none of the %d readings of its clock after the first, from %s to %s, did the pass that began at %s stand with a committed page holding a row, so no page held the observation of %s (id %d) stamped %s and this test has nothing to check",
+			readings-1, began.Add(time.Minute).UTC(), run.at.Add(-time.Minute).UTC(), began.UTC(), open, id, stamp.UTC())
+	}
+	if heldID != id {
+		t.Fatalf("the page of the pass that began at %s that read the observations at %s committed holding the row at %d, want %d, the observation of %s stamped %s",
+			began.UTC(), heldBy.UTC(), heldID, id, open, stamp.UTC())
+	}
+	stood, _, err := readCursors(t.Context(), run.database.Pool)
+	if err != nil {
+		t.Fatalf("read the moment the pass's last page read the observations at: %v", err)
+	}
+	lastPage := stood.observations.aheadAt
+
+	if heldBack {
+		t.Errorf("the pass that began at %s says it held an input back, though the observation of %s (id %d) stamped %s, which its page that read the observations at %s held, was read again by a later page, and its last page read the observations at %s",
+			began.UTC(), open, id, stamp.UTC(), heldBy.UTC(), lastPage.UTC())
+	}
+	heads, cursors := run.feedHeads(t), run.cursors(t)
+	for _, name := range []string{observationsCursor, observationsAheadCursor} {
+		if at := cursors[name].position; at != heads[name] {
+			t.Errorf("after the pass that began at %s, whose page that read the observations at %s held the row at %d, the %s cursor stands at %d, want its feed's head %d",
+				began.UTC(), heldBy.UTC(), id, name, at, heads[name])
+		}
+	}
+	stamped := cursors[observationsCursor].updatedAt
+	if !stamped.Equal(lastPage) {
+		t.Errorf("after the pass that began at %s the observations cursor is stamped %s, want %s, the moment its last page read the observations at (the at of the cursor of the observations read ahead)",
+			began.UTC(), stamped.UTC(), lastPage.UTC())
+	}
+	if !stamped.After(stamp) {
+		t.Errorf("after the pass that began at %s the observations cursor is stamped %s, want a moment after %s, the stamp of the observation of %s (id %d) the pass read",
+			began.UTC(), stamped.UTC(), stamp.UTC(), open, id)
+	}
+	if !slices.Contains(changed, open) {
+		t.Errorf("the pass that began at %s changed %v, which does not hold %s: the observation of it (id %d) stamped %s, which a later page read, moved no row",
+			began.UTC(), changed, open, id, stamp.UTC())
+	}
+	stored := run.rows(t)[open]
+	want := computedWhole(t, run)[open]
+	want.UpdatedAt = stored.UpdatedAt
+	if difference := rowDifference(stored, want); difference != "" {
+		t.Errorf("the stored row of %s is not the row a computation of %s whole answers at %s, after the last page's moment %s: %s",
+			open, run.fixture.Project, run.at.UTC(), lastPage.UTC(), difference)
+	}
+	t.Logf("a pass of one-row pages that began at %s read its clock %d times; its page that read the observations at %s held the observation of %s (id %d) stamped %s, and its last page read the observations at %s: it changed %v, held an input back %t and stamped the observations cursor %s",
+		began.UTC(), readings, heldBy.UTC(), open, id, stamp.UTC(), lastPage.UTC(), changed, heldBack, stamped.UTC())
+}

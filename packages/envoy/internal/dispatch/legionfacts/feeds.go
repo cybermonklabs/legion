@@ -567,9 +567,10 @@ func sessionIssues(ctx context.Context, q Querier, sessions, retitled, titles []
 // the safe horizon, so no page names an issue for an input newer than the moment its rows are of.
 // A row's observed_at is the read's time or the daemon's commit time of its event, which can be
 // past Dispatch's clock when the daemon's runs ahead (legion's recordObservations), and a row can
-// commit after the page read its moment and before this statement reads. The pass says it held
-// that row back, and the loop asks for another soon (runPass), whose pages read it at later
-// moments.
+// commit after the page read its moment and before this statement reads. A later page of the same
+// pass reads that row again and names it once its own moment has passed it; where the pass's last
+// page still holds it, the pass says it held an input back (pass), and the loop asks for another
+// soon (runPass), whose pages read it at later moments.
 //
 // The page reads on past a held row. The ids are global, so a page that stopped there would hold
 // every later row of every project behind one daemon's clock: a daemon that leads Dispatch's
