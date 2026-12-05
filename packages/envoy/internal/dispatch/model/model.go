@@ -2241,9 +2241,11 @@ type CheckResultRetraction struct {
 // lives, its attributes, the version its words last changed in and their digest, and every
 // result recorded against it from any issue, newest first. CICheck is the block's `ci_check` as
 // stored, spaces included. A blank value is served as stored, not as "", so CICheck is "" only
-// where the block stores no `ci_check` or an empty one. CI is what Dispatch read of the run that
-// `ci_check` names, set only for a check CI proves, and CI.Run is that run's name. Such a check's
-// one result is the one derived from that run. Text is the block's words with each link's text
+// where the block stores no `ci_check` or an empty one. CIRepo is the block's `ci_repo` as
+// written: the repository, owner/repo, whose CI runs the check's `ci_check`, and "" where the
+// block names none. CI is what Dispatch read of the run that `ci_check` names, set only for a
+// check CI proves, and CI.Run is that run's name. Such a check's one result is the one derived
+// from that run. Text is the block's words with each link's text
 // and no link target: every word that writes a URL with a scheme is dropped, and each dispatch://
 // address stays as written; TextTree is the block's own
 // content whole, links and references kept, as the reader is shown it, present only for a
@@ -2267,6 +2269,7 @@ type CheckBlock struct {
 	// Branches lists the block's branch names and <owner>/<repo>:<branch> entries as written.
 	Branches []string      `json:"branches,omitempty"`
 	CICheck  string        `json:"ci_check,omitempty"`
+	CIRepo   string        `json:"ci_repo,omitempty"`
 	Subject  string        `json:"subject,omitempty" enum:"code,production,graph"`
 	Program  string        `json:"program,omitempty"`
 	CI       *CheckCI      `json:"ci,omitempty"`
@@ -2322,19 +2325,25 @@ const (
 // conclusion), one sentence naming that case, and the line the pull-request body carries for the
 // check. With no named commit, Dispatch reads it at each subject, and each subject carries its
 // own read. The check's own `ci` comes from the highest-numbered open pull request in scope or
-// the sole merged subject. A check that is not yet due has no `ci` or pull-request line.
+// the sole merged subject. A check that is not yet due has no `ci` or pull-request line. A check
+// that carries `ci_repo` is read at the heads of the issue's pull requests in that repository
+// alone.
 //
 // With `?at=`, Dispatch reads the issue-wide heads: every open head, or if none is open, the
-// final head of the latest merge. It also reads the named commit in each repository where it
-// heads an open or merged pull request of the issue. The first matching head supplies `ci`.
-// The check's pass_stands, not its `ci`, is the verdict for that commit.
+// final head of the latest merge, of the check's `ci_repo` alone where it carries one. It also
+// reads the named commit in each repository among those where it heads an open or merged pull
+// request of the issue. The first matching head supplies `ci`. The check's pass_stands, not its
+// `ci`, is the verdict for that commit.
 //
 // Commit and Repo name the head the read is of: its commit, and the repository of the pull
 // request whose head it is, where the check runs were read. Two repositories may hold one commit,
 // each with runs of its own there, so a reader tells the reads of one head apart by both. Neither
-// is set where Dispatch read no head (the cases no_head and read_failed). In a read at a commit
-// that heads no open or merged pull request of the issue (the case not_derived_at), Commit is
-// that commit and Repo is not set: Dispatch read no check run there. Result is the id of the
+// is set where Dispatch read no head (the cases no_head and read_failed), but for one: in the case
+// no_head, where the check carries `ci_repo`, Repo names that repository, the one whose CI runs
+// the check's `ci_check`, though Dispatch read no head there. In a read at a commit that heads no
+// open or merged pull request of the issue, or none in the check's `ci_repo` where it carries one
+// (the case not_derived_at), Commit is that commit and Repo is not set: Dispatch read no check run
+// there. Result is the id of the
 // result the read derived from the run (CheckResult.ID, `ci-run:` and the check run's id), set
 // where the run passed or failed and only there: a reader picks the derived result of a head by
 // this id, never by the words of Line.

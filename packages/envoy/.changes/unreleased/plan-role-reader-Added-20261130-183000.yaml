@@ -5,7 +5,7 @@ body: |-
   model, and its body is the role's prompt, which can hold headings, lists and code. A version
   read with `?blocks=true` lists such a block with its attributes, and the issue page draws it with
   the role's name, type and model. This release creates no such block: a write that puts one into
-  a document that holds none is refused until a release at schema version 15. A build at schema
+  a document that holds none is refused until a release at schema version 16. A build at schema
   version 12 or earlier answers a document that holds one with `409 DOC_NEWER_CONTENT`. Store
   migration 20261201075933 adds the type's node and moves every block type from 12 to 13. It also
   moves `decision`, its eight attributes, `reading` and an ask's `shaped`, which version 12 reads,
