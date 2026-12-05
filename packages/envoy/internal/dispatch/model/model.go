@@ -3306,6 +3306,11 @@ func (o SessionAnswerCommandOutcome) Terminal() bool {
 	return o == SessionAnswerCommandRan || o == SessionAnswerCommandRefused || o == SessionAnswerCommandNotSent
 }
 
+// IsCommandLine reports whether the first character marks a slash or bang command.
+func IsCommandLine(body string) bool {
+	return len(body) != 0 && (body[0] == '/' || body[0] == '!')
+}
+
 // CommandHeadSQL reads a first-character / or ! line in body, a SQL expression, retaining
 // a named slash command's exact token. Whitespace follows JavaScript's \s.
 // The cheap prefix check keeps the regex off ordinary messages.

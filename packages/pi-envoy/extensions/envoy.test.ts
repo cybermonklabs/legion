@@ -94,6 +94,7 @@ import {
   HANDLED_ATTEMPT_ENTRY,
   MOVED_ACCEPTED_SEND_REPLY,
   MOVED_BTW_REFUSAL,
+  MOVED_COMMAND_REFUSAL,
 } from "@legion/pi-shared/dispatch-user-turn";
 import { matchInjectedUserTurn } from "@legion/pi-shared/injected-user-turns";
 import {
@@ -2767,19 +2768,14 @@ describe("envoy OMP extension", () => {
     });
   }
 
-  for (const [name, state, mode, outcome] of [
-    ["a moved Send", "refuse", "steer", "not_sent"],
-    ["a moved Aside", "refuse", "aside", "not_sent"],
-    ["an expired Send", "shell-too-late", "steer", "not_sent"],
-    ["an expired Aside", "shell-too-late", "aside", "not_sent"],
-    ["a stopped shell Send", "shell-refused", "steer", "not_sent"],
-    ["a stopped shell Aside", "shell-refused", "aside", "not_sent"],
-    ["a busy shell Send", "shell-refused", "steer", "refused"],
-    ["a busy shell Aside", "shell-refused", "aside", "refused"],
-    ["an older moved command", "refuse", undefined, undefined],
-    ["an older shell refusal", "shell-refused", undefined, undefined],
-    ["an older expired command", "shell-too-late", undefined, undefined],
-    ["an older mode-only receipt", "refuse", "aside", undefined],
+  for (const [name, state, outcome] of [
+    ["a moved command", "refuse", "not_sent"],
+    ["an expired command", "shell-too-late", "not_sent"],
+    ["a stopped shell command", "shell-refused", "not_sent"],
+    ["a busy shell command", "shell-refused", "refused"],
+    ["an older moved command", "refuse", undefined],
+    ["an older shell refusal", "shell-refused", undefined],
+    ["an older expired command", "shell-too-late", undefined],
   ] as const) {
     test(`replays the stored refusal of ${name} without trusting the frame's mode or running it`, async () => {
       const slug = `stored-command-refusal-${name.replaceAll(" ", "-")}`;
@@ -2796,7 +2792,6 @@ describe("envoy OMP extension", () => {
               message_id: DIRECT_MESSAGE_ID,
               attempt: 1,
               state,
-              ...(mode === undefined ? {} : { mode }),
               ...(outcome === undefined ? {} : { command_outcome: outcome }),
             },
           },
@@ -3118,6 +3113,58 @@ describe("envoy OMP extension", () => {
 
   test("a returned shell waits off the handoff and returns whole if its session moves again", () =>
     checkReturnedShellWait(true));
+
+  test("reports and stores not_sent for a restored pending slash command", async () => {
+    const slug = "restored-pending-slash";
+    const { accepts, agent, fixture, inputs, replied, replies } = await bootDirectSession(slug, {
+      entries: [
+        {
+          type: "custom",
+          customType: COMMAND_RECEIPT_ENTRY,
+          data: {
+            session_id: "ses_delivery",
+            message_id: DIRECT_MESSAGE_ID,
+            attempt: 1,
+            state: "pending",
+            body: "/compact",
+            mode: "aside",
+            confirmed_at_ms: Date.now(),
+          },
+        },
+      ],
+      sendUserInput: async () => ({ handled: "command", output: "must not run" }),
+    });
+    agent.push(directDispatchEnvelope("steer", slug, { body: "/forged-command" }));
+    await replied(1);
+    expect(replies.map(({ body }) => body)).toEqual([
+      {
+        actor: { id: "ses_delivery", kind: "session" },
+        attempt: 1,
+        body: MOVED_COMMAND_REFUSAL,
+        command_outcome: "not_sent",
+      },
+    ]);
+    await until(
+      "the restored slash refusal's outcome to reach its receipt",
+      () =>
+        readLateCommandReceipt(process.env, {
+          session_id: "ses_delivery",
+          message_id: DIRECT_MESSAGE_ID,
+          attempt: 1,
+        })?.state === "answered"
+    );
+    expect(
+      readLateCommandReceipt(process.env, {
+        session_id: "ses_delivery",
+        message_id: DIRECT_MESSAGE_ID,
+        attempt: 1,
+      })
+    ).toMatchObject({ state: "answered", command_outcome: "not_sent" });
+    expect(accepts).toEqual([]);
+    expect(inputs).toEqual([]);
+    expect(fixture.userMessages).toEqual([]);
+    expect(fixture.deliveries).toEqual([]);
+  });
 
   test("refuses a confirmed queued slash Send once after a session move without showing it", async () => {
     const body = "/unknown-queued-command";
@@ -16996,6 +17043,41 @@ console.log(JSON.stringify(args));
         });
       }
 
+      const commandReplies = JSON.parse(
+        readFileSync(
+          new URL("../../contracts/fixtures/command-reply-outcomes.json", import.meta.url),
+          "utf8"
+        )
+      ) as readonly {
+        name: string;
+        line: string;
+        reply: string;
+        outcome: "ran" | "refused" | "not_sent" | "not_known";
+        pi?: "command" | "terminal-only";
+      }[];
+
+      for (const row of commandReplies) {
+        if (row.pi === undefined) continue;
+        test(`answers shared command reply fixture: ${row.name}`, async () => {
+          const handled = row.pi;
+          const { agent, replied, replies } = await bootDirectSession(`contract-${row.name}`, {
+            accept: () => ({ accepted: true, body: row.line }),
+            sendUserInput: async () =>
+              handled === "command" ? { handled, output: row.reply } : { handled },
+          });
+          agent.push(directDispatchEnvelope("steer", `contract-${row.name}`));
+          await replied(1);
+          expect(replies.map(({ body }) => body)).toEqual([
+            {
+              actor: { id: "ses_delivery", kind: "session" },
+              attempt: 1,
+              body: row.reply,
+              ...(row.outcome === "not_known" ? {} : { command_outcome: row.outcome }),
+            },
+          ]);
+        });
+      }
+
       for (const [name, line, result, reply, outcome, mode = "steer"] of [
         [
           "a built-in only the terminal runs",
@@ -17024,83 +17106,6 @@ console.log(JSON.stringify(args));
           { handled: "prompt", output: "Next turn forced to use read." },
           "Next turn forced to use read.",
           "ran",
-        ],
-        [
-          "a model switch without a credential",
-          "/model openai/gpt-5.5",
-          { handled: "command", output: "Failed to set model: No API key for openai" },
-          "Failed to set model: No API key for openai",
-          "refused",
-        ],
-        [
-          "a model switch that fails for another reason",
-          "/model openai/gpt-5.5",
-          { handled: "command", output: "Failed to set model: provider unavailable" },
-          "Failed to set model: provider unavailable",
-          "refused",
-        ],
-        [
-          "a successful model switch",
-          "/model example/test",
-          { handled: "command", output: "Model set to example/test." },
-          "Model set to example/test.",
-          "ran",
-        ],
-        [
-          "an unrecognized model result",
-          "/model example/test",
-          { handled: "command", output: "Model selection is pending." },
-          "Model selection is pending.",
-          undefined,
-        ],
-        [
-          "a model menu without a selection",
-          "/model",
-          { handled: "command", output: "Available models: example/test." },
-          "Available models: example/test.",
-          undefined,
-        ],
-        [
-          "an unknown model",
-          "/model missing",
-          { handled: "command", output: "Unknown model: missing" },
-          "Unknown model: missing",
-          "refused",
-        ],
-        [
-          "an unknown thinking level",
-          "/effort missing",
-          { handled: "command", output: "Unknown thinking level: missing" },
-          "Unknown thinking level: missing",
-          "refused",
-        ],
-        [
-          "a model without adjustable thinking",
-          "/effort high",
-          { handled: "command", output: "Model example/test has no adjustable thinking level." },
-          "Model example/test has no adjustable thinking level.",
-          "refused",
-        ],
-        [
-          "a successful thinking level switch",
-          "/effort low",
-          { handled: "command", output: "Thinking set to low." },
-          "Thinking set to low.",
-          "ran",
-        ],
-        [
-          "an unrecognized thinking result",
-          "/effort low",
-          { handled: "command", output: "Thinking selection is pending." },
-          "Thinking selection is pending.",
-          undefined,
-        ],
-        [
-          "thinking refusal words from a model command",
-          "/model example/test",
-          { handled: "command", output: "Model example/test has no adjustable thinking level." },
-          "Model example/test has no adjustable thinking level.",
-          undefined,
         ],
         [
           "a model turn handled as a prompt",

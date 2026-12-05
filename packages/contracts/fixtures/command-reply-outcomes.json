@@ -1,0 +1,228 @@
+[
+  {
+    "name": "model setting ran",
+    "line": "/model example/test",
+    "reply": "Model set to example/test.",
+    "outcome": "ran",
+    "pi": "command"
+  },
+  {
+    "name": "model setting failed",
+    "line": "/model example/test",
+    "reply": "Failed to set model: provider unavailable",
+    "outcome": "refused",
+    "pi": "command"
+  },
+  {
+    "name": "model is unknown",
+    "line": "/model missing",
+    "reply": "Unknown model: missing",
+    "outcome": "refused",
+    "pi": "command"
+  },
+  {
+    "name": "models alias is unknown",
+    "line": "/models bogus",
+    "reply": "Unknown model: bogus",
+    "outcome": "refused",
+    "pi": "command"
+  },
+  {
+    "name": "model output is unrecognized",
+    "line": "/model example/test",
+    "reply": "Model selection is pending.",
+    "outcome": "not_known",
+    "pi": "command"
+  },
+  {
+    "name": "model menu is not a pick",
+    "line": "/model",
+    "reply": "Available models: example/test.",
+    "outcome": "not_known",
+    "pi": "command"
+  },
+  {
+    "name": "thinking setting ran",
+    "line": "/effort low",
+    "reply": "Thinking set to low.",
+    "outcome": "ran",
+    "pi": "command"
+  },
+  {
+    "name": "thinking level is unknown",
+    "line": "/effort missing",
+    "reply": "Unknown thinking level: missing",
+    "outcome": "refused",
+    "pi": "command"
+  },
+  {
+    "name": "colon thinking level is unknown",
+    "line": "/effort:bogus",
+    "reply": "Unknown thinking level: bogus",
+    "outcome": "refused",
+    "pi": "command"
+  },
+  {
+    "name": "thinking setting has no adjustable level",
+    "line": "/effort high",
+    "reply": "Model example/test has no adjustable thinking level.",
+    "outcome": "refused",
+    "pi": "command"
+  },
+  {
+    "name": "thinking query has no adjustable level",
+    "line": "/effort",
+    "reply": "Model example/test has no adjustable thinking level.",
+    "outcome": "ran",
+    "pi": "command"
+  },
+  {
+    "name": "colon thinking query trims host whitespace",
+    "line": "/effort:\ufeff\t",
+    "reply": "Model example/test has no adjustable thinking level.",
+    "outcome": "ran",
+    "pi": "command"
+  },
+  {
+    "name": "thinking query reports its current level",
+    "line": "/effort",
+    "reply": "Thinking: low\nAvailable: off, low, high",
+    "outcome": "ran",
+    "pi": "command"
+  },
+  {
+    "name": "thinking output is unrecognized",
+    "line": "/effort low",
+    "reply": "Thinking selection is pending.",
+    "outcome": "not_known",
+    "pi": "command"
+  },
+  {
+    "name": "thinking words do not classify a model command",
+    "line": "/model example/test",
+    "reply": "Model example/test has no adjustable thinking level.",
+    "outcome": "not_known",
+    "pi": "command"
+  },
+  {
+    "name": "terminal refusal retains the raw token",
+    "line": "/new:copy",
+    "reply": "/new:copy runs only in the session's own terminal; nothing was sent.",
+    "outcome": "refused",
+    "pi": "terminal-only"
+  },
+  {
+    "name": "Claude model pick ran",
+    "line": "/model dummy",
+    "reply": "The session's model is now anthropic/dummy.",
+    "outcome": "ran"
+  },
+  {
+    "name": "Claude thinking pick ran",
+    "line": "/effort high",
+    "reply": "The session's thinking level is now high.",
+    "outcome": "ran"
+  },
+  {
+    "name": "handed request timed out",
+    "line": "/effort high",
+    "reply": "/effort was not run: the mod did not answer set-effort within 30000 ms",
+    "outcome": "not_known",
+    "mod": {
+      "ending": "timeout",
+      "call": "set-effort",
+      "args": { "effort": "high" },
+      "timeoutMs": 30000
+    }
+  },
+  {
+    "name": "handed request lost its acknowledgment on close",
+    "line": "/model dummy",
+    "reply": "/model was not run: the mod link closed before the mod answered",
+    "outcome": "not_known",
+    "mod": {
+      "ending": "close",
+      "call": "config.set",
+      "args": { "key": "model", "value": "dummy" },
+      "timeoutMs": 30000
+    }
+  },
+  {
+    "name": "closed link refused the request before queueing",
+    "line": "/model dummy",
+    "reply": "/model was not run: the mod link is closed",
+    "outcome": "not_sent",
+    "mod": {
+      "ending": "closed",
+      "call": "config.set",
+      "args": { "key": "model", "value": "dummy" },
+      "timeoutMs": 30000
+    }
+  },
+  {
+    "name": "queued request timed out without being sent",
+    "line": "/compact",
+    "reply": "/compact was not run: the mod request command.run was not sent before its 86400000 ms timeout",
+    "outcome": "not_sent",
+    "mod": {
+      "ending": "queued-timeout",
+      "call": "command.run",
+      "args": { "command": "compact" },
+      "timeoutMs": 86400000
+    }
+  },
+  {
+    "name": "queued request was closed without being sent",
+    "line": "/effort high",
+    "reply": "/effort was not run: the mod link closed before the request was sent",
+    "outcome": "not_sent",
+    "mod": {
+      "ending": "queued-close",
+      "call": "set-effort",
+      "args": { "effort": "high" },
+      "timeoutMs": 30000
+    }
+  },
+  {
+    "name": "mod explicitly refused the command",
+    "line": "/compact",
+    "reply": "/compact was not run: the mod could not command.run: host refused the request",
+    "outcome": "refused",
+    "mod": {
+      "ending": "mod-refusal",
+      "call": "command.run",
+      "args": { "command": "compact" },
+      "timeoutMs": 86400000
+    }
+  },
+  {
+    "name": "session explicitly refused the model",
+    "line": "/model dummy",
+    "reply": "/model was not run: the session refused the model: model unavailable",
+    "outcome": "refused",
+    "mod": {
+      "ending": "model-refusal",
+      "call": "config.set",
+      "args": { "key": "model", "value": "dummy" },
+      "timeoutMs": 30000
+    }
+  },
+  {
+    "name": "unframed model failure is not another command's outcome",
+    "line": "/cost",
+    "reply": "Failed to set model: provider unavailable",
+    "outcome": "not_known"
+  },
+  {
+    "name": "Dispatch refused the output after the command ran",
+    "line": "/cost",
+    "reply": "Your command ran, and Dispatch refused its output: body too large",
+    "outcome": "ran"
+  },
+  {
+    "name": "Claude command printed nothing",
+    "line": "/cost",
+    "reply": "/cost ran in this session and printed nothing.",
+    "outcome": "ran"
+  }
+]

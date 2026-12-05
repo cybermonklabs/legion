@@ -771,99 +771,86 @@ for (const host of ["Claude Code", "Codex"] as const) {
     }
   })
 
-  for (const [mode, suffix] of [
-    ["steer", ""],
-    ["aside", " accepted as an Aside"],
-  ] as const) {
-    test(`a closed ${host} relay refuses an accepted slash command before settling it${suffix}`, async () => {
-      const reply = Promise.withResolvers<void>()
-      const {
-        accepts,
-        firstWrite,
-        modCalls,
-        move,
-        nats,
-        replies,
-        secondWrite,
-        sideTurns,
-        stateDirectory,
-        stop,
-        writes,
-      } = await paneSendHarness({
-        host,
-        acceptedBody: "/compact",
-        acceptedMode: mode,
-        replyGate: reply.promise,
-      })
-      const recipient = "ses_claude"
-      const key = handledAttemptKey(FIRST_SEND, 1)
-      const file = userTurnStateFile(stateDirectory, recipient)
-      // Dispatch's stored body decides whether the message is a command, not the frame.
-      const command = listenerSend("command", {
-        messageId: FIRST_SEND,
-        recipient,
-        body: "Run the migration",
-      })
-      try {
-        relayed(nats, 1, deliveryRaw)
-        await waitFor(async () => writes.length === 1, "the old session's card to start writing")
-        relayed(nats, 2, command)
-        await waitFor(
-          async () => (await readUserTurnState(file)).commands[0]?.[1] === "queued",
-          "the accepted slash command receipt to reach disk",
-        )
-        expect(accepts.map(({ request }) => request)).toEqual([
-          { actor: { kind: "session", id: recipient } },
-        ])
-        expect(replies).toEqual([])
-        expect(modCalls).toEqual([])
-
-        await move("ses_new")
-        await waitFor(
-          async () => replies.length === 1,
-          "the slash command refusal to reach Dispatch",
-        )
-        const refusal = movedSendReply(
-          FIRST_SEND,
-          recipient,
-          "The message was not sent: this session closed before the command ran.",
-          "not_sent",
-        )
-        expect(replies).toEqual([refusal])
-        expect(nats.repliesOn("_INBOX.2")).toEqual(["received"])
-        expect((await readUserTurnState(file)).commands).toEqual([[key, "queued"]])
-        expect(writes.map(({ eventId }) => eventId)).toEqual(["evt-42"])
-        reply.resolve()
-        expect(await nats.settled("_INBOX.2")).toBe("done")
-        expect((await readUserTurnState(file)).commands).toEqual([[key, "answered"]])
-
-        await move(recipient)
-        firstWrite.resolve()
-        secondWrite.resolve()
-        // A rebuilt consumer can resend a frame it did not save the ACK for.
-        relayed(nats, 3, command, recipient, 2)
-        relayed(nats, 4, roleForwardRaw)
-        expect(await nats.settled("_INBOX.3")).toBe("done")
-        expect(await nats.settled("_INBOX.4")).toBe("done")
-        expect(writes.map(({ eventId }) => eventId)).toEqual(["evt-42", "evt-role-7"])
-        expect(modCalls).toEqual([])
-        expect(sideTurns).toEqual([])
-        expect(accepts.map(({ messageId }) => messageId)).toEqual([FIRST_SEND])
-        expect(replies).toEqual([refusal])
-      } finally {
-        reply.resolve()
-        await stop()
-      }
+  test(`a closed ${host} relay refuses an accepted slash command before settling it`, async () => {
+    const reply = Promise.withResolvers<void>()
+    const {
+      accepts,
+      firstWrite,
+      modCalls,
+      move,
+      nats,
+      replies,
+      secondWrite,
+      sideTurns,
+      stateDirectory,
+      stop,
+      writes,
+    } = await paneSendHarness({
+      host,
+      acceptedBody: "/compact",
+      acceptedMode: "steer",
+      replyGate: reply.promise,
     })
-  }
+    const recipient = "ses_claude"
+    const key = handledAttemptKey(FIRST_SEND, 1)
+    const file = userTurnStateFile(stateDirectory, recipient)
+    // Dispatch's stored body decides whether the message is a command, not the frame.
+    const command = listenerSend("command", {
+      messageId: FIRST_SEND,
+      recipient,
+      body: "Run the migration",
+    })
+    try {
+      relayed(nats, 1, deliveryRaw)
+      await waitFor(async () => writes.length === 1, "the old session's card to start writing")
+      relayed(nats, 2, command)
+      await waitFor(
+        async () => (await readUserTurnState(file)).commands[0]?.[1] === "queued",
+        "the accepted slash command receipt to reach disk",
+      )
+      expect(accepts.map(({ request }) => request)).toEqual([
+        { actor: { kind: "session", id: recipient } },
+      ])
+      expect(replies).toEqual([])
+      expect(modCalls).toEqual([])
 
-  for (const [status, mode, suffix] of [
-    ["queued", "steer", ""],
-    ["started", "steer", ""],
-    ["queued", "aside", " accepted as an Aside"],
-    ["queued", undefined, " from an older receipt"],
-  ] as const) {
-    test(`a ${host} restart settles a ${status} slash command without running or showing it${suffix}`, async () => {
+      await move("ses_new")
+      await waitFor(async () => replies.length === 1, "the slash command refusal to reach Dispatch")
+      const refusal = movedSendReply(
+        FIRST_SEND,
+        recipient,
+        "The message was not sent: this session closed before the command ran.",
+        "not_sent",
+      )
+      expect(replies).toEqual([refusal])
+      expect(nats.repliesOn("_INBOX.2")).toEqual(["received"])
+      expect((await readUserTurnState(file)).commands).toEqual([[key, "queued"]])
+      expect(writes.map(({ eventId }) => eventId)).toEqual(["evt-42"])
+      reply.resolve()
+      expect(await nats.settled("_INBOX.2")).toBe("done")
+      expect((await readUserTurnState(file)).commands).toEqual([[key, "answered"]])
+
+      await move(recipient)
+      firstWrite.resolve()
+      secondWrite.resolve()
+      // A rebuilt consumer can resend a frame it did not save the ACK for.
+      relayed(nats, 3, command, recipient, 2)
+      relayed(nats, 4, roleForwardRaw)
+      expect(await nats.settled("_INBOX.3")).toBe("done")
+      expect(await nats.settled("_INBOX.4")).toBe("done")
+      expect(writes.map(({ eventId }) => eventId)).toEqual(["evt-42", "evt-role-7"])
+      expect(modCalls).toEqual([])
+      expect(sideTurns).toEqual([])
+      expect(accepts.map(({ messageId }) => messageId)).toEqual([FIRST_SEND])
+      expect(replies).toEqual([refusal])
+    } finally {
+      reply.resolve()
+      await stop()
+    }
+  })
+
+  for (const status of ["queued", "started"] as const) {
+    test(`a ${host} restart settles a ${status} slash command without running or showing it`, async () => {
       const recipient = "ses_claude"
       const key = handledAttemptKey(FIRST_SEND, 1)
       const command = listenerSend("command-restart", {
@@ -876,12 +863,12 @@ for (const host of ["Claude Code", "Codex"] as const) {
         messageId: FIRST_SEND,
         recipient,
         body: "/",
-        mode: mode === "steer" ? "aside" : "steer",
+        mode: "aside",
       })
       const live = await paneSendHarness({
         host,
         acceptedBody: "/compact",
-        acceptedMode: mode ?? "steer",
+        acceptedMode: "steer",
       })
       const stateDirectory = scratchState()
       const restoredFile = userTurnStateFile(stateDirectory, recipient)

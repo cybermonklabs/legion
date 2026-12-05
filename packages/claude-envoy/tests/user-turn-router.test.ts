@@ -556,100 +556,88 @@ for (const [name, body, mode] of [
   })
 }
 
-for (const [mode, name] of [
-  ["steer", "Send"],
-  ["aside", "Aside"],
+for (const [body, suffix] of [
+  ["/", "a bare slash"],
+  ["/ reply with one word", "words after the slash"],
+  ["/ ", "a space-only slash suffix"],
+  ["/ \t\r\n\u00a0\ufeff", "a whitespace-only slash suffix"],
 ] as const) {
-  for (const [body, suffix] of [
-    ["/", "a bare slash"],
-    ["/ reply with one word", "words after the slash"],
-    ["/ ", "a space-only slash suffix"],
-    ["/ \t\r\n\u00a0\ufeff", "a whitespace-only slash suffix"],
-  ] as const) {
-    test(`a nameless slash ${name} reports Claude Code's refusal with ${suffix}`, async () => {
-      let live = SESSION
-      const refusal =
-        "the mod could not command.run: claude-envoy: $.command.run takes { command, args? } (the command's name without the slash)"
-      const mod = fakeMod({
-        "command.run": () => {
-          live = "ses_after_refusal"
-          throw new Error(refusal)
-        },
-      })
-      const session = await harness({
-        link: mod.link,
-        accept: () => accepted(body, mode),
-        sessionId: () => live,
-      })
-      try {
-        const write = await session.router.prepare(
-          frame(personSends("/compact")),
-          () => undefined,
-          () => undefined,
-        )
-        expect(write?.acceptedKind).toBe("command")
-        expect(mod.calls).toEqual([])
-        expect(session.replies).toEqual([])
-        await write?.handoff()
-        await waitFor(async () => session.replies.length === 1, "the nameless command's refusal")
-        expect(mod.calls).toEqual([
-          { call: "command.run", args: { command: "", args: body.trim() } },
-        ])
-        expect(session.replies[0]).toMatchObject({
-          body: `This message was not run: ${refusal}`,
-          command_outcome: "refused",
-          followUp: false,
-        })
-        expect(session.replySessions).toEqual([SESSION])
-      } finally {
-        await rm(session.directory, { recursive: true, force: true })
-      }
-    })
-  }
-}
-
-for (const [name, mode] of [
-  ["Send", "steer"],
-  ["Aside", "aside"],
-] as const) {
-  test(`a prepared slash ${name} runs only at handoff and replies for the session that accepted it`, async () => {
+  test(`a nameless slash Send reports Claude Code's refusal with ${suffix}`, async () => {
     let live = SESSION
+    const refusal =
+      "the mod could not command.run: claude-envoy: $.command.run takes { command, args? } (the command's name without the slash)"
     const mod = fakeMod({
       "command.run": () => {
-        live = "ses_after_clear"
-        return { text: "The session was cleared." }
+        live = "ses_after_refusal"
+        throw new Error(refusal)
       },
     })
     const session = await harness({
       link: mod.link,
-      accept: () => accepted("/clear", mode),
+      accept: () => accepted(body),
       sessionId: () => live,
     })
     try {
       const write = await session.router.prepare(
-        frame(personSends("/clear")),
+        frame(personSends("/compact")),
         () => undefined,
         () => undefined,
       )
       expect(write?.acceptedKind).toBe("command")
-      expect(mod.madeOf("command.run")).toEqual([])
+      expect(mod.calls).toEqual([])
       expect(session.replies).toEqual([])
-
       await write?.handoff()
-      await waitFor(async () => session.replies.length === 1, "the command's reply after handoff")
-      expect(mod.madeOf("command.run")).toEqual([{ command: "clear" }])
-      expect(live).toBe("ses_after_clear")
-      expect(session.replySessions).toEqual([SESSION])
+      await waitFor(async () => session.replies.length === 1, "the nameless command's refusal")
+      expect(mod.calls).toEqual([{ call: "command.run", args: { command: "", args: body.trim() } }])
       expect(session.replies[0]).toMatchObject({
-        body: "The session was cleared.",
-        command_outcome: "ran",
+        body: `This message was not run: ${refusal}`,
+        command_outcome: "refused",
         followUp: false,
       })
+      expect(session.replySessions).toEqual([SESSION])
     } finally {
       await rm(session.directory, { recursive: true, force: true })
     }
   })
 }
+
+test("a prepared slash Send runs only at handoff and replies for the session that accepted it", async () => {
+  let live = SESSION
+  const mod = fakeMod({
+    "command.run": () => {
+      live = "ses_after_clear"
+      return { text: "The session was cleared." }
+    },
+  })
+  const session = await harness({
+    link: mod.link,
+    accept: () => accepted("/clear"),
+    sessionId: () => live,
+  })
+  try {
+    const write = await session.router.prepare(
+      frame(personSends("/clear")),
+      () => undefined,
+      () => undefined,
+    )
+    expect(write?.acceptedKind).toBe("command")
+    expect(mod.madeOf("command.run")).toEqual([])
+    expect(session.replies).toEqual([])
+
+    await write?.handoff()
+    await waitFor(async () => session.replies.length === 1, "the command's reply after handoff")
+    expect(mod.madeOf("command.run")).toEqual([{ command: "clear" }])
+    expect(live).toBe("ses_after_clear")
+    expect(session.replySessions).toEqual([SESSION])
+    expect(session.replies[0]).toMatchObject({
+      body: "The session was cleared.",
+      command_outcome: "ran",
+      followUp: false,
+    })
+  } finally {
+    await rm(session.directory, { recursive: true, force: true })
+  }
+})
 
 // Measured on 2.1.310 in a terminal session: `$.command.run("context")` resolves
 // `{context: ["## Context Usage\n\n**Model:** …"]}` with no `text` field at all

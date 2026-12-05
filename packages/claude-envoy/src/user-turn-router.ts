@@ -42,7 +42,7 @@ import type { ContentBlock } from "@legion/pi-shared/pi-types"
 import type { ModContentBlock, ModEffort, ModEvent } from "../hooks/mod-protocol"
 import { CLAUDE_EFFORT_LEVELS, CLAUDE_PROVIDER } from "./agent-stream-claude"
 import { rememberBounded } from "./bounded-set"
-import { ModRequestUnansweredError } from "./mod-link"
+import { ModRequestNotSentError, ModRequestUnansweredError } from "./mod-link"
 import type { ModSession } from "./mod-session"
 import type { UserTurnState } from "./user-turn-state"
 
@@ -522,7 +522,12 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
     } catch (error) {
       said = typedInputReply(body, { error: messageFor(error) })
       // A missing acknowledgment proves neither execution nor refusal.
-      outcome = error instanceof ModRequestUnansweredError ? undefined : "refused"
+      outcome =
+        error instanceof ModRequestNotSentError
+          ? "not_sent"
+          : error instanceof ModRequestUnansweredError
+            ? undefined
+            : "refused"
     } finally {
       running = false
       clearTimeout(waiting)

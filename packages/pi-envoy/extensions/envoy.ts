@@ -522,19 +522,24 @@ function typedInputAnswer(
   }
   // Model and effort commands can be handled without changing a setting.
   // Only their recognized output reports a terminal outcome.
-  if (command === "/model" || command === "/effort") {
+  const name = command.split(":", 1)[0];
+  if (name === "/model" || name === "/models" || name === "/effort") {
     if (result.handled !== "command") return { body };
-    const refused =
-      command === "/model"
-        ? body.startsWith("Failed to set model: ") || body.startsWith("Unknown model: ")
-        : body.startsWith("Unknown thinking level: ") ||
-          /^.+ has no adjustable thinking level\.$/s.test(body);
-    if (refused) return commandReply(body, "refused");
-    const ran =
-      command === "/model"
-        ? /^Model set to .+\.$/s.test(body)
-        : /^Thinking set to .+\.$/s.test(body);
-    return commandReply(body, ran ? "ran" : undefined);
+    if (name === "/effort") {
+      const querying = turn.body.slice(name.length).replace(/^:/, "").trim() === "";
+      if (/^.+ has no adjustable thinking level\.$/s.test(body)) {
+        return commandReply(body, querying ? "ran" : "refused");
+      }
+      if (body.startsWith("Unknown thinking level: ")) return commandReply(body, "refused");
+      const ran =
+        /^Thinking set to .+\.$/s.test(body) ||
+        (querying && /^Thinking: [^\r\n]+\nAvailable: [^\r\n]+$/.test(body));
+      return commandReply(body, ran ? "ran" : undefined);
+    }
+    if (body.startsWith("Failed to set model: ") || body.startsWith("Unknown model: ")) {
+      return commandReply(body, "refused");
+    }
+    return commandReply(body, /^Model set to .+\.$/s.test(body) ? "ran" : undefined);
   }
   return commandReply(body, "ran");
 }
@@ -2033,29 +2038,31 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     delivery: DispatchDelivery,
     address: CommandReportAddress,
     state: "refuse" | "shell-too-late"
-  ): Promise<true> =>
-    answerCommand(
-      address,
+  ): Promise<true> => {
+    const confirmed = { ...address, command_outcome: "not_sent" } as const;
+    return answerCommand(
+      confirmed,
       async () => {
         // A failed reply can be retried; the command cannot become runnable again.
-        markCommand(address, state);
+        markCommand(confirmed, state);
         if (state === "shell-too-late") {
           typedPictures.withdraw(address.message_id);
           await postTypedInputReply(
             delivery,
             address.session_id,
-            commandReply(SHELL_COMMAND_LATE_REPLY, address.command_outcome)
+            commandReply(SHELL_COMMAND_LATE_REPLY, confirmed.command_outcome)
           );
         } else {
           await postDispatchReply(
             delivery,
-            commandReply(MOVED_COMMAND_REFUSAL, address.command_outcome),
+            commandReply(MOVED_COMMAND_REFUSAL, confirmed.command_outcome),
             address.session_id
           );
         }
       },
       true
     );
+  };
 
   const replyToReturnedCommand = async (
     delivery: DispatchDelivery,
@@ -2192,7 +2199,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         outcome = "refused";
       }
       if (refusal !== undefined) {
-        markCommand(receipt, "shell-refused", false, outcome);
+        markCommand({ ...receipt, command_outcome: outcome }, "shell-refused");
         await postTypedInputReply(delivery, session, commandReply(refusal, outcome));
         return;
       }
@@ -2498,10 +2505,9 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   const markCommand = (
     address: CommandReportAddress,
     state: Exclude<CommandReceipt["state"], "pending">,
-    privateReceipt = false,
-    command_outcome = address.command_outcome
+    privateReceipt = false
   ): void => {
-    const { session_id, message_id, attempt } = address;
+    const { session_id, message_id, attempt, command_outcome } = address;
     rememberCommand(
       handledAttemptKey(message_id, attempt),
       {
@@ -3019,9 +3025,8 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         } else if (command.state === "refuse") {
           reply = MOVED_COMMAND_REFUSAL;
         }
-        if (reply !== undefined) {
-          const outcome = command.state === "pending" ? undefined : command.command_outcome;
-          const result = commandReply(reply, outcome);
+        if (command.state !== "pending" && reply !== undefined) {
+          const result = commandReply(reply, command.command_outcome);
           finishCommand(
             answerCommand(
               command,

@@ -118,9 +118,9 @@ func destinationPredicate(since, topic string) string {
 //     prove it, and over two states it keeps the arm's own state test, which the carried column
 //     answers from the index. message_id is the one column the arm returns, so a cached generic
 //     plan chooses it over message_deliveries_session (0051, session_id alone) too.
-//     Capable readers also list failed accepted commands with explicit metadata or the exact
-//     legacy stopped receipt. Their failed_receipt_ids arm reads session-authored failures in
-//     the window through events_session_failed_message_deliveries; legacy reads skip that arm.
+//     Readers that declare commandOutcomes also list failed accepted commands with an explicit
+//     outcome or the exact stopped receipt. Their failed_receipt_ids arm reads session-authored
+//     failures through events_session_failed_message_deliveries. Other readers omit this source.
 //   - S3 (mentioned): the session's comment deliveries the listener took, a mention's
 //     (comment_deliveries_session, 0146), by the same two states.
 //
@@ -157,15 +157,15 @@ func destinationPredicate(since, topic string) string {
 // whose predicate the check implies, and reads every entry of that index for each ask. row_answer
 // is the row's own answer beside it, whose act scan lays on the node's answer; it is null on every
 // other arm.
-var query = `
-	with reached_by_destination as (
-		` + destinationColumns + destinationPredicate("$2", "$3") + `
-	), ` + itemSources(presentAnswerEvents, false) + itemRows + itemOrder
+var query = currentQuery(false)
+var commandQuery = currentQuery(true)
 
-var commandQuery = `
+func currentQuery(commandOutcomes bool) string {
+	return `
 	with reached_by_destination as (
 		` + destinationColumns + destinationPredicate("$2", "$3") + `
-	), ` + itemSources(presentAnswerEvents, true) + itemRows + itemOrder
+	), ` + itemSources(presentAnswerEvents, commandOutcomes) + itemRows + itemOrder
+}
 
 // cutPublicationQuery reads whether the items at the cut $3 are unknown: whether an event of the
 // destination arm, created since $1 with the session's topic $2 in its published_destinations,
@@ -195,17 +195,16 @@ var cutPublicationQuery = `
 // sets the event's published_at too, to its transaction's time where it settles the event and to
 // null where it does not, so this read counts such an event only where each later read at the
 // cut counts it. answer_events reads the answered asks' events at the cut $4 (cutAnswerEvents).
-var cutQuery = `
-	with reached_by_destination as (
-		` + destinationColumns + destinationPredicate("$2", "$3") + `
-		  and e.published_at <= $4::timestamptz
-	), ` + itemSources(cutAnswerEvents, false) + itemRows + itemOrder
+var cutQuery = queryAtCut(false)
+var commandCutQuery = queryAtCut(true)
 
-var commandCutQuery = `
+func queryAtCut(commandOutcomes bool) string {
+	return `
 	with reached_by_destination as (
 		` + destinationColumns + destinationPredicate("$2", "$3") + `
 		  and e.published_at <= $4::timestamptz
-	), ` + itemSources(cutAnswerEvents, true) + itemRows + itemOrder
+	), ` + itemSources(cutAnswerEvents, commandOutcomes) + itemRows + itemOrder
+}
 
 // presentAnswerEvents is the from item and the where clause of answer_events at the present: the
 // ask.answered events of the asks answer_ids lists, read by their type and their payload id
@@ -430,8 +429,8 @@ var ErrPublicationAtCutUnknown = errors.New("session answers publication at the 
 // body with the mark of a delete, or a person's decline of an ask, each (kind, id) once (query).
 // At a cut it first reads cutPublicationQuery. Where that answers true, List answers
 // ErrPublicationAtCutUnknown and reads no item; else it reads cutQuery.
-// Readers that declare commandOutcomes also receive failed accepted command attempts; other
-// readers keep the item set served before command marking.
+// Readers that declare commandOutcomes also receive failed accepted commands with a recorded
+// outcome or the exact stopped receipt. Other readers omit them unless another source lists them.
 //
 // An item reached several ways carries one relation, the most specific to the session, in this
 // order of precedence. A session owns an ask when it wrote the ask or follows it (ownsAsk), and

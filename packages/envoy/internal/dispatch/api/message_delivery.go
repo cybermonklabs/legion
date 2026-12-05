@@ -1301,10 +1301,9 @@ func (s *server) answerMessageDelivery(w http.ResponseWriter, r *http.Request, i
 		writeError(w, r, apicode.ReplyForbidden, replyForbiddenSession)
 		return
 	}
-	command := input.CommandOutcome != nil && (strings.HasPrefix(message.Body, "/") || strings.HasPrefix(message.Body, "!"))
 	// Acceptance proves the message was the person's own direct message to this session.
 	// Unlike the reply itself, its command outcome cannot come from a replacement session.
-	if input.CommandOutcome != nil && (!command || attempt.AcceptedAt == nil || attempt.SessionID != actor.ID) {
+	if input.CommandOutcome != nil && (!model.IsCommandLine(message.Body) || attempt.AcceptedAt == nil || attempt.SessionID != actor.ID) {
 		writeError(w, r, apicode.ReplyForbidden, "command_outcome requires the original session of an accepted direct command Send or Aside")
 		return
 	}

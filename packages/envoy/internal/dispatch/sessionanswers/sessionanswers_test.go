@@ -113,62 +113,6 @@ func TestCommandAnswersUseRecordedAttemptOutcomes(t *testing.T) {
 			reply: "/cost ran in this session and printed nothing.", otherReplyAuthor: true, want: "not_known"},
 		{name: "an unaccepted Aside proves no outcome", line: "/cost", mode: "aside",
 			reply: "/cost ran in this session and printed nothing.", unaccepted: true, want: "not_known"},
-		{name: "Claude model pick", line: "/model dummy", reply: "The session's model is now anthropic/dummy.", want: "ran"},
-		{name: "Oh My Pi model pick failed", line: "/model openai/model-c",
-			reply: "Failed to set model: No API key for openai/model-c", want: "refused"},
-		{name: "Oh My Pi model pick failed for another reason", line: "/model openai/model-c",
-			reply: "Failed to set model: provider unavailable", want: "refused"},
-		{name: "Oh My Pi model output is unknown", line: "/model openai/model-c",
-			reply: "Model selection is pending.", want: "not_known"},
-		{name: "Oh My Pi model menu is not a pick", line: "/model",
-			reply: "Available models: test/dummy.", want: "not_known"},
-		{name: "Oh My Pi model unknown", line: "/model probe/missing-model",
-			reply: "Unknown model: probe/missing-model. Use ACP to see models.", want: "refused"},
-		{name: "Oh My Pi thinking level unknown", line: "/effort not-an-effort",
-			reply: "Unknown thinking level: not-an-effort. Available: off, auto, minimal, low, medium, high, xhigh", want: "refused"},
-		{name: "Oh My Pi model has no adjustable thinking level", line: "/effort high",
-			reply: "Model test/dummy has no adjustable thinking level.", want: "refused"},
-		{name: "Oh My Pi thinking level pick", line: "/effort low",
-			reply: "Thinking set to low.", want: "ran"},
-		{name: "Oh My Pi thinking output is unknown", line: "/effort low",
-			reply: "Thinking selection is pending.", want: "not_known"},
-		{name: "thinking refusal words for a model command are not evidence", line: "/model test/dummy",
-			reply: "Model test/dummy has no adjustable thinking level.", want: "not_known"},
-		{name: "model refusal words for another command are not evidence", line: "/cost",
-			reply: "Failed to set model: No API key for openai/model-c", want: "not_known"},
-		{name: "Dispatch refused the output, not the run", line: "/cost",
-			reply: "Your command ran, and Dispatch refused its output: body too large", want: "ran"},
-		{name: "Claude command printed nothing", line: "/cost", reply: "/cost ran in this session and printed nothing.", want: "ran"},
-		{name: "terminal-only slash", line: "/new", reply: "/new runs only in the session's own terminal; nothing was sent.", want: "refused"},
-		{name: "typed-input refusal", line: "/unlisted", reply: "/unlisted was not run: unknown command", want: "refused"},
-		{name: "Claude effort acknowledgment timed out", line: "/effort high",
-			reply: "/effort was not run: the mod did not answer set-effort within 30000 ms", want: "not_known"},
-		{name: "Claude model acknowledgment timed out", line: "/model dummy",
-			reply: "/model was not run: the mod did not answer config.set within 30000 ms", want: "not_known"},
-		{name: "Claude command acknowledgment timed out", line: "/compact",
-			reply: "/compact was not run: the mod did not answer command.run within 86400000 ms", want: "not_known"},
-		{name: "Claude effort acknowledgment lost on close", line: "/effort high",
-			reply: "/effort was not run: the mod link closed before the mod answered", want: "not_known"},
-		{name: "Claude model acknowledgment lost on close", line: "/model dummy",
-			reply: "/model was not run: the mod link closed before the mod answered", want: "not_known"},
-		{name: "Claude command acknowledgment lost on close", line: "/compact",
-			reply: "/compact was not run: the mod link closed before the mod answered", want: "not_known"},
-		{name: "Claude link closed before the request", line: "/compact",
-			reply: "/compact was not run: the mod link is closed", want: "not_known"},
-		{name: "Claude Aside acknowledgment timed out", line: "/effort high", mode: "aside",
-			reply: "/effort was not run: the mod did not answer set-effort within 30000 ms", want: "not_known"},
-		{name: "Claude Aside acknowledgment lost on close", line: "/model dummy", mode: "aside",
-			reply: "/model was not run: the mod link closed before the mod answered", want: "not_known"},
-		{name: "Claude acknowledgment timeout follows a waiting notice", line: "/cost", reply: waiting,
-			followUp: "/cost was not run: the mod did not answer command.run within 86400000 ms", want: "not_known"},
-		{name: "Claude link closure follows an Aside waiting notice", line: "/cost", mode: "aside", reply: waiting,
-			followUp: "/cost was not run: the mod link closed before the mod answered", want: "not_known"},
-		{name: "Claude mod explicitly refused the command", line: "/compact",
-			reply: "/compact was not run: the mod could not command.run: unknown command", want: "refused"},
-		{name: "Claude mod explicitly refused the effort", line: "/effort high",
-			reply: "/effort was not run: the mod could not set-effort: effort unavailable", want: "refused"},
-		{name: "Claude session explicitly refused the model", line: "/model dummy",
-			reply: "/model was not run: the session refused the model: model unavailable", want: "refused"},
 		{name: "Claude refuses a bare slash", line: "/", reply: tokenlessRefusal, want: "refused"},
 		{name: "Claude refuses words after a nameless slash", line: "/ reply with one word", reply: tokenlessRefusal, want: "refused"},
 		{name: "Claude refuses Unicode whitespace after a nameless slash", line: "/\ufeff\t", reply: tokenlessRefusal, want: "refused"},
@@ -301,6 +245,67 @@ func TestCommandAnswersUseRecordedAttemptOutcomes(t *testing.T) {
 			}
 			if strings.Contains(string(wire), `"command_outcome"`) != (tc.want != "") {
 				t.Fatalf("unexpected command_outcome presence in %s", wire)
+			}
+		})
+	}
+}
+
+//ci:reads packages/contracts/fixtures/command-reply-outcomes.json TestCommandReplyOutcomesMatchHostFixture os.ReadFile (../../../../contracts/fixtures): the SQL classifier agrees with actual host replies
+func TestCommandReplyOutcomesMatchHostFixture(t *testing.T) {
+	t.Parallel()
+	data, err := os.ReadFile("../../../../contracts/fixtures/command-reply-outcomes.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cases []struct {
+		Name    string                            `json:"name"`
+		Line    string                            `json:"line"`
+		Reply   string                            `json:"reply"`
+		Outcome model.SessionAnswerCommandOutcome `json:"outcome"`
+		Mod     *struct{ Ending string }          `json:"mod"`
+		id      string
+	}
+	if err := json.Unmarshal(data, &cases); err != nil {
+		t.Fatal(err)
+	}
+	if len(cases) == 0 {
+		t.Fatal("the shared command reply fixture is empty")
+	}
+	f := newCommandAnswersFixture(t)
+	at := f.now.Add(-time.Hour)
+	target := "session:" + answersReader
+	for i := range cases {
+		tc := &cases[i]
+		m := f.message(fixtureMessage{author: alice, body: tc.Line, target: &target, at: at})
+		tc.id = m.ID
+		body := tc.Reply
+		waited := tc.Mod != nil && tc.Mod.Ending != "closed" && tc.Mod.Ending != "queued-close"
+		if waited {
+			body = strings.Fields(tc.Line)[0] + commandWaitingSuffix
+		}
+		reply := f.message(fixtureMessage{author: reader, body: body, target: &target, inReplyTo: m, at: at.Add(2 * time.Second)})
+		f.commandDelivery(m, 1, commandAttempt{
+			mode: "steer", state: "sent", acceptedAt: new(at.Add(time.Second)),
+			reply: reply, receiptAt: at.Add(2 * time.Second),
+		})
+		if waited {
+			f.message(fixtureMessage{author: reader, body: tc.Reply, target: &target, inReplyTo: reply, at: at.Add(3 * time.Second)})
+		}
+	}
+	f.send()
+	items, err := List(t.Context(), f.database.Pool, answersReader, f.now.Add(-72*time.Hour), true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	byID := make(map[string]model.SessionAnswer, len(items))
+	for _, item := range items {
+		byID[item.ID] = item
+	}
+	for _, tc := range cases {
+		t.Run(tc.Name, func(t *testing.T) {
+			got, listed := byID[tc.id]
+			if !listed || got.Text != tc.Line || got.CommandOutcome != tc.Outcome {
+				t.Fatalf("%q replied %q: listed %t, got %+v, want outcome %q", tc.Line, tc.Reply, listed, got, tc.Outcome)
 			}
 		})
 	}
