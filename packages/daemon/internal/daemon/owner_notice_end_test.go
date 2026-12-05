@@ -801,3 +801,62 @@ func TestAnOwnerTheReleaseBeforeLeftFailedIsStartedAgainAtTheUpgrade(t *testing.
 		})
 	}
 }
+
+// An owner-step's acceptance runs while the step's task works the issue at accepting
+// (ownerStepRuns, record.Issue.TaskWorksAt): task a's acceptance, held or stopped beside task b's
+// implementer's step, runs no more, though LEGION-208 stands unheld in implementing, b's, so its
+// owner-step is stale; a's acceptance running beside b's step runs. A run with no plan rows is
+// judged as before: its acceptance runs while the issue stands unheld at accepting, and not once it
+// is held from there.
+//
+// The fault it catches is the read judging an owner-step on the issue's own hold (its control:
+// ownerStepRuns at 7dbe43ec, stored.Hold != nil, under which a's held and stopped acceptances run).
+func TestAnOwnerStepOfATaskHeldOrStoppedBesideAnotherTasksStepIsStale(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		// a is the state of task a, whose acceptance is its one step, beside task b at its
+		// implementer's step; "" for a run with no plan rows at accepting, held where held is set.
+		a    record.TaskState
+		held bool
+		runs bool
+	}{
+		{"a held at its acceptance beside b's implementer's step", record.TaskHeld, false, false},
+		{"a stopped at its acceptance beside b's implementer's step", record.TaskStopped, false, false},
+		{"a at its acceptance beside b's implementer's step", record.TaskRunning, false, true},
+		{"a run with no plan rows at its acceptance", "", false, true},
+		{"a run with no plan rows held from its acceptance", "", true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			issue := ownerRoot(phase.Implementing, "in_progress")
+			task, place := "a", 1
+			if tc.a == "" {
+				issue, task, place = ownerRoot(phase.Accepting, "needs_review"), "default", 5
+				if tc.held {
+					issue.Phase, issue.Hold = phase.Held, &record.Hold{From: phase.Accepting, Reason: record.HoldEscalated}
+				}
+			}
+			base := newOwnerBase(t, issue)
+			if tc.a != "" {
+				seedPlanTasks(t, base.pool, base.records, issue,
+					planTaskSeed{id: "a", state: tc.a, place: record.TaskPlace{Kind: record.PlaceStep, Position: 1}, steps: []string{"acceptance:owner"}},
+					planTaskSeed{id: "b", state: record.TaskRunning, place: record.TaskPlace{Kind: record.PlaceStep, Position: 1}, steps: []string{"implementer"}})
+			}
+			if _, err := base.pool.Exec(base.ctx, `insert into step_starts (issue, task, kind, place, starts, agent, run, started_at, record)
+				values ($1, $2, 'step', $3, 1, $4, $5, $6, jsonb_build_object('generation', 1))`,
+				issue.Key, task, place, string(mustClaimToken(t, issue.Key, claim.RoleArchitect)), string(record.RunOpen), base.at.Add(-time.Hour)); err != nil {
+				t.Fatalf("seed run 1 of %s's acceptance: %v", issue.Key, err)
+			}
+			runner := ownerRunner(base.pool, base.records, &outboxPublisher{}, nil, time.Now)
+
+			runs, err := runner.ownerStepRuns(base.ctx, issue.Key, record.NoticeStep{Task: task, Kind: "step", Place: place, Starts: 1})
+			if err != nil {
+				t.Fatalf("read whether the owner-step runs: %v", err)
+			}
+			if runs != tc.runs {
+				t.Fatalf("the owner-step of run 1 of task %s's acceptance runs = %t, want %t", task, runs, tc.runs)
+			}
+		})
+	}
+}

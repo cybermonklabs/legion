@@ -30,11 +30,12 @@ import (
 // each other task goes on. A stop that puts the issue in held records the moment its hold began
 // where the issue was not held already (holdBegan). The hold keeps the task's place (moveTask) and
 // the slot of the phase it is from (record.KeepsSlot reads record.StandsAt), and it writes no
-// Dispatch status, since held has none (PhaseStatus). The process of the step's role is stopped
-// with its session kept (the op
-// step_stop, whose source is the daemon's, said as its reason), except for accepting, whose
-// architect is the owner itself and runs no process of Legion's for the step, and a phase no role
-// works. The task's state is the caller's to have read: a task done or left is no task to stop
+// Dispatch status, since held has none (PhaseStatus). The process of the task's own step is stopped
+// with its session kept (the op step_stop, whose source is the daemon's, said as its reason), on
+// the role of that step read on the task's copy (StoppedStepRole) and the claim of the agent that
+// works it (stoppedStepClaim), except for accepting, whose architect is the owner itself and runs
+// no process of Legion's for the step, and a phase no role works. The task's state is the caller's
+// to have read: a task done or left is no task to stop
 // (StopTask refuses it).
 func (e *Engine) stopTask(ctx context.Context, tx pgx.Tx, s TaskScope, why, said string, end StepEnd) (*intake.Refusal, error) {
 	if refusal := stopRefusal(s.issue, s.walk.Task); refusal != nil {
@@ -97,7 +98,36 @@ func (e *Engine) stopTask(ctx context.Context, tx pgx.Tx, s TaskScope, why, said
 	if err != nil || role == "" {
 		return nil, err
 	}
-	return nil, e.enqueue(ctx, tx, issue.Key, record.SuperviseRequest{Op: "step_stop", Tree: issue.Tree, Role: role, Generation: issue.Generation, Reason: said})
+	stops, err := e.stoppedStepClaim(ctx, tx, s, role)
+	if err != nil {
+		return nil, err
+	}
+	return nil, e.enqueue(ctx, tx, issue.Key, record.SuperviseRequest{Op: "step_stop", Tree: issue.Tree, Role: role, Claim: stops,
+		Generation: issue.Generation, Reason: said})
+}
+
+// stoppedStepClaim is the claim the step_stop of s's stopped task names beside role, the role of
+// its step (StoppedStepRole): the claim of the agent that works that task's step, read from role's
+// phases row at the task's own place (phaseRowIn, record.WorkerClaim), named only where it is not
+// role's own token (record.SuperviseClaimNamed). So a stop of a task whose step a keyed agent works
+// on the claim of another role reaches that claim, and a stop of a task whose step the role's own
+// claim works names none, as it did. The row is the task's own, never the role's row now
+// (PhaseRowOf), which can be another task's step of the same role. s is the stopped task's copy,
+// which stands held for its stop from the phase of its place.
+func (e *Engine) stoppedStepClaim(ctx context.Context, tx pgx.Tx, s TaskScope, role claim.Role) (claim.Token, error) {
+	project, err := claim.ProjectToken(s.issue.Project)
+	if err != nil {
+		return "", err
+	}
+	rows, err := e.store.Phases(ctx, tx, s.issue.Key)
+	if err != nil {
+		return "", err
+	}
+	token, err := record.WorkerClaim(project, s.issue.Key, role, []record.PhaseRow{phaseRowIn(rows, s.issue, s.walk, role)})
+	if err != nil {
+		return "", err
+	}
+	return record.SuperviseClaimNamed(project, s.issue.Key, role, token)
 }
 
 // StoppedStepRole is the role whose process the stop of issue's task stopped (stopTask's
@@ -105,17 +135,51 @@ func (e *Engine) stopTask(ctx context.Context, tx pgx.Tx, s TaskScope, why, said
 // issue (record.Store.StoppedStep, read in tx on s, since a stopped task's step is no running
 // step), at step the role of the deployment that runs it, and no role for an issue held for any
 // other reason or not held, for a stop at no act, and for a stop at accepting, whose architect is
-// the owner itself and runs no process of Legion's for the step. That role starts again only when
-// its task does: a later version of the plan that starts the task again, or a person's todo on a
-// stopped root, clears the hold in the same write that queues the role's start
-// (startAtFirstStep), and every other start of that role while the hold stands finishes without
-// acting where every start of a role is run (the daemon outbox's start).
+// the owner itself and runs no process of Legion's for the step. The stop reads it on the stopped
+// task's own copy, which stands held for the stop whatever other task keeps the issue standing in
+// a phase of its own; the issue itself stands so only while no other task runs. That role starts
+// again only when its task does: a later version of the plan that starts the task again, or a
+// person's todo on a stopped root, clears the hold in the same write that queues the role's start
+// (startAtFirstStep), and every other start of that role while its step stays stopped finishes
+// without acting where every start of a role is run (the daemon outbox's start, which reads the
+// roles of every stopped step of the run, StoppedStepRoles).
 func StoppedStepRole(ctx context.Context, s record.Store, tx pgx.Tx, issue record.Issue) (claim.Role, error) {
 	stopped, ok, err := s.StoppedStep(ctx, tx, issue)
 	if err != nil || !ok || stopped.Role == claim.RoleArchitect {
 		return "", err
 	}
 	return stopped.Role, nil
+}
+
+// StoppedStepRoles is the role of each stopped task's step of issue's run, in task id order, each
+// role once, whatever the issue's own hold: a task stopped beside another task that runs leaves the
+// issue standing in that task's phase, unheld, and its step is still stopped. It reads the run's
+// plan (record.HeldTasks, a stopped task's own hold from the phase of its place, and the role of its
+// step there), and leaves out a stop at no act, whose task stands at no step, and a stop at
+// accepting, whose architect is the owner itself and runs no process of Legion's for the step. A
+// run with no plan rows holds no task of its own, so for it this is the step its issue's
+// task-stopped hold ended (StoppedStepRole). The outbox's start of a role reads it (the daemon
+// outbox's start), so no start of a stopped step's role brings that role back while it has no
+// step that takes work.
+func StoppedStepRoles(ctx context.Context, s record.Store, tx pgx.Tx, issue record.Issue) ([]claim.Role, error) {
+	stored, err := s.Plan(ctx, tx, issue.Key, issue.Generation)
+	if err != nil {
+		return nil, err
+	}
+	if stored == nil {
+		role, err := StoppedStepRole(ctx, s, tx, issue)
+		if err != nil || role == "" {
+			return nil, err
+		}
+		return []claim.Role{role}, nil
+	}
+	var roles []claim.Role
+	for _, held := range record.HeldTasks(issue, stored) {
+		if held.Stopped && held.Role != "" && held.Role != claim.RoleArchitect && !slices.Contains(roles, held.Role) {
+			roles = append(roles, held.Role)
+		}
+	}
+	return roles, nil
 }
 
 // heldStepRole is the role of the step that works issue at the phase it works

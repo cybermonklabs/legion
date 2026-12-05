@@ -300,11 +300,18 @@ type Claim struct {
 	// no start has run for. A stop from an older row is one the newer start superseded: it was
 	// written to end a run that is over, and acting on it would stop the run that start began.
 	LastStartRow int64
-	// Start is the work of the workflow start the claim's launch was raised for (StartWork), read
-	// back with its row (internal/store's claims.start_phase and claims.start_generation), so the
+	// Start is the work of the workflow start the claim's launch was raised for (StartWork), so the
 	// end of every wait of that launch judges it again (startLeftWhileParked), a daemon restart and
-	// a rebuild after a refused claim write among them. The rule of its value is stated here alone:
-	//   - Every revive sets it, written with the claim's admission: a workflow start's spawn, rule
+	// a rebuild after a refused claim write among them. Memory keeps it whole but its agent
+	// (StartWork.kept); the claim's row keeps its phase and run alone (internal/store's
+	// claims.start_phase and claims.start_generation), so a start read back from the row, after a
+	// restart or a rebuild, names no plan task and is judged on the phase the issue stands in, as a
+	// start that names none is (record.PhaseHolds). A held or a stopped task's work does not go out
+	// through that gap: the task the start handed the claim keeps its plan task in its own row
+	// (pending_task_deliveries.plan_task), and its send judges it by that task (pendingDrop), so
+	// such a launch may start the process but sends it none of that task's work. The rule of its
+	// value is stated here alone:
+	//   - Every revive sets it with the claim's admission: a workflow start's spawn, rule
 	//     resume or retry to the work its row was queued for, the boot's relaunch of a launch the
 	//     previous daemon left to the claim's own (RequestSpawn.Unfinished), and every operator's
 	//     request to the zero StartWork.
@@ -1340,11 +1347,14 @@ type Deps struct {
 	// workflow enqueues a task for the phase and run its issue was in, and the outbox refuses to
 	// start a role for a phase the issue has left (daemon/outbox.go), so a delivery queued before
 	// the phase or the run moved on is that same staleness one step later and is dropped rather
-	// than sent. The same answer judges a start's work before the claim is brought back for it
-	// (StartWork), as a delivery of that phase and run. It is asked only about a delivery or a
-	// start that names a phase; a task an operator delivered by hand names none and is never put
-	// to it, which the machine decides rather than this answer. d's generation is 0 for a task of
-	// no run. nil holds every delivery.
+	// than sent. A delivery of a plan task's step (Delivery.PlanTask) is that task's work alone: it
+	// holds only where that task still works the phase (record.PhaseHolds, record.Issue.TaskWorksAt),
+	// so a held or a stopped task's delivery is dropped though another task stands the issue in its
+	// phase. The same answer judges a start's work before the claim is brought back for it
+	// (StartWork), as a delivery of that phase, run and plan task. It is asked only about a delivery
+	// or a start that names a phase; a task an operator delivered by hand names none and is never
+	// put to it, which the machine decides rather than this answer. d's generation is 0 for a task
+	// of no run. nil holds every delivery.
 	PhaseHolds func(ctx context.Context, c Claim, d Delivery) (bool, error)
 	// LookHolds says whether production check look of issue, carrying lookID, still holds: the
 	// check is open, it is the check look names, look is its current look and is open, the issue
@@ -4134,6 +4144,13 @@ func (m *Machine) launchAfter(ctx context.Context, charged, exempt, requested bo
 // process is sent the task at its ready (sendPending), where suspending the claim would retire it
 // unsent (settle). The claim keeps its start unchanged, so the end of a later wait of the same
 // launch judges the two again in the same order.
+//
+// The start is judged by its plan task while the machine that admitted it holds it in memory
+// (Claim.Start), so a parked start of a task held or stopped since is left. A start read back from
+// the claim's row — the boot's relaunch, a rebuild after a refused claim write — names no plan task,
+// since the row keeps the start's phase and run alone, and is judged on the phase the issue stands
+// in, as a start that names none is (record.PhaseHolds); the task the claim holds keeps its own
+// plan task, and its send drops it where that task no longer works there (pendingDrop).
 //
 // It answers whether the launch ends here, and what ending it answered: the start left (startLeft),
 // or a read failed — the start's or the held task's — which is logged as that read's and which

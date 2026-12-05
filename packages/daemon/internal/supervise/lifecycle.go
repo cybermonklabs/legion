@@ -22,47 +22,57 @@ import (
 // whose process a retirement already stopped (relaunchRefused); the start that met it retries once
 // the cleanup confirmed and a fresh admission opened the next epoch.
 
-// StartWork is the work a workflow start brings its claim back for: the phase and the run its
-// outbox row was queued for (record.SuperviseRequest's Phase and Generation), which the spawn, the
-// rule's resume and the retry it asks for carry (RequestSpawn, RequestRuleResume, RequestRetry).
-// The start's runner judges it on its own read of the issue, which the workflow's move of the
-// issue does not wait on: a move that commits after that read and before the claim is brought back
-// would leave a process started for work the issue has left, which nothing then stops, since no
-// move stops a worker. So the machine judges it again under its own lock, with the one answer a
-// queued task is judged by (Deps.PhaseHolds): where the request brings the claim back (startHolds),
-// and where each wait of the launch it raised ends (startLeftWhileParked), for which the claim
-// keeps it, written with its launching write (Claim.Start). The zero StartWork — an operator's
-// request, a start of no phase — is judged by nothing.
+// StartWork is the work a workflow start brings its claim back for: the phase, the run and the
+// plan task its outbox row was queued for (record.SuperviseRequest's Phase, Generation and
+// PlanTask), which the spawn, the rule's resume and the retry it asks for carry (RequestSpawn,
+// RequestRuleResume, RequestRetry). The start's runner judges it on its own read of the issue,
+// which the workflow's move of the issue does not wait on: a move that commits after that read and
+// before the claim is brought back would leave a process started for work the issue has left,
+// which nothing then stops, since no move stops a worker. So the machine judges it again under its
+// own lock, by the answer its pending task is judged by too (Deps.PhaseHolds, record.PhaseHolds):
+// as a delivery of that phase, run and plan task, so a start of a held or a stopped task's step is
+// judged by that task's own standing, whatever another task keeps the issue standing in, and a
+// start that names no plan task by the phase the issue stands in. It is judged where the request
+// brings the claim back (startHolds), and where each wait of the launch it raised ends
+// (startLeftWhileParked), for which the claim keeps it (Claim.Start). The zero StartWork — an
+// operator's request, a start of no phase — is judged by nothing.
+//
+// PlanTask is the plan task whose step the start starts (record.SuperviseRequest.PlanTask), ""
+// for a start of a run with no plan rows, a start that hands its role nothing of a step of its own
+// and a row an earlier release wrote.
 //
 // Agent is the agent of the step the start is a run of (record.SuperviseRequest.Agent,
 // plan.Agent.ID), "" for a start of no step's agent. The admission that brings the claim back
 // leaves the claim's session behind first where it is another agent's, and records Agent as the
 // agent of the session it begins or takes (Claim.SessionAgent, revive). The claim keeps the
-// start's phase and run (Claim.Start) and not its agent, which that record holds: a launch's wait
-// judges the work, and the session's agent is decided at the admission alone.
+// start's phase, run and plan task (Claim.Start) and not its agent, which that record holds: a
+// launch's wait judges the work, and the session's agent is decided at the admission alone.
 type StartWork struct {
 	Phase      phase.Phase
 	Generation uint64
+	PlanTask   string
 	Agent      plan.AgentID
 }
 
-// kept is start as the claim keeps it (Claim.Start): its phase and run, with no agent.
+// kept is start as the claim keeps it (Claim.Start): its phase, run and plan task, with no agent.
 func (start StartWork) kept() StartWork {
 	start.Agent = ""
 	return start
 }
 
 // ErrStartLeft is a start the machine judged no longer the work of its claim's issue
-// (startHolds): the issue has left the phase or the run the start was queued for. The claim is
-// left exactly as it was, with no process started, and the start's runner finishes its row
-// without acting, as its own read would have had it come later (internal/daemon's outbox).
+// (startHolds): the issue has left the phase or the run the start was queued for, or the plan
+// task it names no longer works there. The claim is left exactly as it was, with no process
+// started, and the start's runner finishes its row without acting, as its own read would have had
+// it come later (internal/daemon's outbox).
 var ErrStartLeft = errors.New("the issue has left the phase or the run this start was queued for")
 
 // startHolds is ErrStartLeft where start's work is not the work of the claim's issue now, nil where
-// it is or names none, and the read's error where the record could not be read. It runs under the
-// machine's lock, before anything of the claim changes.
+// it is or names none, and the read's error where the record could not be read: the judge is asked
+// of a delivery of start's phase, run and plan task (StartWork). It runs under the machine's lock,
+// before anything of the claim changes.
 func (m *Machine) startHolds(ctx context.Context, start StartWork) error {
-	holds, err := m.phaseHolds(ctx, Delivery{Phase: start.Phase, Generation: start.Generation})
+	holds, err := m.phaseHolds(ctx, Delivery{Phase: start.Phase, Generation: start.Generation, PlanTask: start.PlanTask})
 	if err != nil {
 		return err
 	}
@@ -81,9 +91,9 @@ func (m *Machine) startHolds(ctx context.Context, start StartWork) error {
 // caller already took for this launch in the pacing (RequestSpawn.Place), nil for every request
 // that took none (launchAfter). start is the work a workflow start brings the claim back for,
 // which its caller has judged already (startHolds), and the zero StartWork for an operator's
-// request: the admission writes its phase and run as the claim's (Claim.Start), so each wait of
-// the launch is judged where it ends (startLeftWhileParked), and an admission the lifecycle
-// refuses leaves the claim's own as it was.
+// request: the admission makes it the claim's (Claim.Start), its phase and run written with the
+// claim's row and its plan task kept in memory, so each wait of the launch is judged where it ends
+// (startLeftWhileParked), and an admission the lifecycle refuses leaves the claim's own as it was.
 //
 // admitted, where a caller gives one, runs once the admission has bound the claim and before
 // anything else of the start: it is where a caller puts what it may change only for a claim

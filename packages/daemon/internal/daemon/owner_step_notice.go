@@ -9,6 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -18,14 +19,22 @@ import (
 const ownerStepStaleLine = "outbox owner-step finished undelivered: its acceptance no longer runs"
 
 // ownerStepRuns says whether the run of issue's acceptance an owner-step names still runs: the
-// issue stands unheld, and the place's latest run is open at the count of starts the notice names.
-// A run that ended, one a later start replaced, and a hold of the issue make the notice stale.
+// step's task works the issue at accepting (record.Issue.TaskWorksAt: its acceptance, the
+// architect's step, runs unheld), and the place's latest run is open at the count of starts the
+// notice names. A run that ended, one a later start replaced, and a hold of the step make the notice
+// stale, a hold of the task alone among them: the acceptance of a task held beside another task's
+// working step is no running acceptance, though the issue stands unheld in that step's phase. A
+// notice that names no task, which no writer queues (workflow's tellOwner names its step's), is
+// judged on the issue as before: it runs while the issue stands unheld.
 func (r *outbox) ownerStepRuns(ctx context.Context, issue string, step record.NoticeStep) (bool, error) {
 	var runs bool
 	err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		stored, err := r.records.Issue(ctx, tx, issue)
-		if err != nil || stored == nil || stored.Hold != nil {
+		if err != nil || stored == nil {
 			return err
+		}
+		if step.Task != "" && !stored.TaskWorksAt(step.Task, phase.Accepting) || step.Task == "" && stored.Hold != nil {
+			return nil
 		}
 		start, err := r.records.StepStarts(ctx, tx, issue, step.StepPlace())
 		runs = err == nil && start.Run == record.RunOpen && start.Starts == step.Starts

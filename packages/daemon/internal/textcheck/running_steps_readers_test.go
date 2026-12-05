@@ -41,6 +41,12 @@ var runningStepsReaders = map[readerSite]inventoryReader{
 		"TestAMissingPullRequestIsOfTheCompletingTask", "TestAHeldTaskIsNotToldItsPullRequestIsMissing"}},
 	{file: "internal/daemon/outbox.go", fn: "outbox.heldStartRefused"}: {calls: 1, tests: []string{
 		"TestAStartRowLaunchesTheAgentOfAHeldClaimAgainOnlyWhenSomeoneDecidedIt"}},
+	// The running steps of the role a start that names no plan task brings back, at the phase the
+	// start names or at any phase for a wake, that take work: a role with such a step is brought back
+	// for it whatever task is stopped beside it, and one with none is finished where it is a stopped
+	// step's role.
+	{file: "internal/daemon/outbox.go", fn: "outbox.stoppedStepsRoleStart"}: {calls: 1, tests: []string{
+		"TestAStartOfAStoppedStepsRoleFinishesThoughAnotherTaskKeepsTheIssueUnheld"}},
 	{file: "internal/daemon/workflow.go", fn: "workflowRuntime.phaseRole"}: {calls: 1, tests: []string{"TestPhaseRoleAnswersTheRoleOfTheRunningStep"}},
 	{file: "internal/intake/facts.go", fn: "EntryFence"}: {calls: 1, tests: []string{
 		"TestACompletionOfALeftPhaseOfAnEntryRaisedSinceIsRefused"}},
@@ -68,11 +74,16 @@ var runningStepsReaders = map[readerSite]inventoryReader{
 		"TestProjectShowsThePhaseEntryAndTheEntryTheRoleWasGiven"}},
 	{file: "internal/record/record.go", fn: "Issue.FirstOpenStep"}: {calls: 1, tests: []string{
 		"TestPhaseRoleAnswersTheRoleOfTheRunningStep"}},
+	// The running steps of one task at one phase, judged by HoldsStep: the one rule of whether a task's
+	// work at a phase goes out, whatever another task keeps the issue standing in.
+	{file: "internal/record/record.go", fn: "Issue.TaskWorksAt"}: {calls: 1, tests: []string{
+		"TestAHeldOrStoppedTasksWorkHoldsNowhereBesideAnotherTasksStep", "TestPhaseHoldsDropsAHeldTasksDeliveryBesideAnotherTasksAct"}},
 	{file: "internal/record/project.go", fn: "acceptedAncestorHolding"}: {calls: 1, tests: []string{
 		"TestALastMergeWaitsForAnAdmittedChildThatStillRunsItsMerge"}},
 	{file: "internal/record/record.go", fn: "Issue.StepOfAgent"}: {calls: 1, tests: []string{"TestAnIssueReadsEachOfItsRunningSteps"}},
 	{file: "internal/record/record.go", fn: "PhaseHolds"}: {calls: 1, tests: []string{
-		"TestAnEarlyRetroAndMergeKeepRunningWhileTheIssueIsHeldOrAdmitted", "TestHoldsStartHoldsNoStartOfThePhaseAHoldIsFrom"}},
+		"TestAnEarlyRetroAndMergeKeepRunningWhileTheIssueIsHeldOrAdmitted", "TestHoldsStartHoldsNoStartOfThePhaseAHoldIsFrom",
+		"TestAHeldOrStoppedTasksWorkHoldsNowhereBesideAnotherTasksStep"}},
 	{file: "internal/record/record.go", fn: "Issue.StepIsOf"}: {calls: 1, tests: []string{"TestAReportOfADeploymentRoleThatRunsNoStepThereMovesNothing"}},
 	{file: "internal/record/store.go", fn: "scanIssue"}: {calls: 1, tests: []string{
 		"TestAnIssueReadsEachOfItsRunningSteps", "TestAnIssueOfOneTaskReadsTheStepItStandsAtInEveryPhase"}},

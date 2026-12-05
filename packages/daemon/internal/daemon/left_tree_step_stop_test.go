@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -190,5 +191,77 @@ func TestAStoppedStepsRoleStaysStoppedWhenItsIssueLeavesItsTree(t *testing.T) {
 	}
 	if resumes := resumesOf(rt, implementer); len(resumes) != 0 {
 		t.Fatalf("the implementer of the stopped task was resumed %d times (%+v); want none: its task stays stopped", len(resumes), resumes)
+	}
+}
+
+// A start that names no plan task of the role of a stopped task's step finishes without acting
+// whatever the issue's own hold (the outbox's stoppedStepsRoleStart, workflow.StoppedStepRoles):
+// task a stopped at its merge beside task b at its retro leaves LEGION-208 standing unheld in retro,
+// b's, and a start of the merger that names the issue's phase and no task, as the promotion's start
+// of a member's other roles does, or a wake, which names neither, resumes nothing and records no
+// start, since the merger works no step that takes work. The same starts of the implementer, whose
+// step b's retro is, resume it.
+//
+// The fault it catches is the fence reading the stopped steps of an issue its stopped task holds
+// alone (its control: the fence at 7dbe43ec, record.HeldFor and workflow.StoppedStepRole on the
+// issue, under which the merger is resumed).
+func TestAStartOfAStoppedStepsRoleFinishesThoughAnotherTaskKeepsTheIssueUnheld(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		role    claim.Role
+		wake    bool
+		resumes bool
+	}{
+		{"the merger's start of the issue's phase", claim.RoleMerger, false, false},
+		{"the merger's wake", claim.RoleMerger, true, false},
+		{"the implementer's start of the issue's phase", claim.RoleImplementer, false, true},
+		{"the implementer's wake", claim.RoleImplementer, true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			pool := isolatedOutboxPool(t)
+			records := record.NewStore()
+			issue := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION",
+				Tree: "LEGION-208", Title: "root", Phase: phase.Retro, Generation: 1, Status: "in_progress", Rank: "U"}
+			putOutboxIssue(t, pool, records, issue)
+			seedPlanTasks(t, pool, records, issue,
+				planTaskSeed{id: "a", state: record.TaskStopped, place: record.TaskPlace{Kind: record.PlaceMerge}, steps: []string{"implementer"}},
+				planTaskSeed{id: "b", state: record.TaskRunning, place: record.TaskPlace{Kind: record.PlaceRetro}, steps: []string{"implementer"}})
+			sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
+			token := mustClaimToken(t, issue.Key, tc.role)
+			machine, _, err := sup.Create(ctx, supervise.Claim{Token: token, Project: "legion", Tree: issue.Tree, Issue: issue.Key, Role: tc.role,
+				Generation: 1, State: supervise.StateSuspended, SuspendedBy: supervise.SuspendedByReleased,
+				Session: "ses-" + string(tc.role), SessionFile: "/sessions/" + string(tc.role) + ".jsonl"}, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup, tokens: outboxTokens{}, project: "legion",
+				stateDir: t.TempDir(), log: quietLogger(), now: time.Now}
+			request := record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: tc.role, Generation: 1, Phase: phase.Retro}
+			if tc.wake {
+				request.Phase, request.WakeKind, request.Task = "", pods.WakeBackstop, "A backstop brings the role back."
+			}
+			start := mustOutboxRow(t, issue.Key, request, time.Now())
+			start.ID = 57
+
+			if err := runner.execute(ctx, start); err != nil {
+				t.Fatalf("run the %s: %v", tc.name, err)
+			}
+			machine.Wait()
+			got := machine.Claim()
+			if tc.resumes {
+				if got.LastStartRow != 57 || len(rt.CallsOf("Resume")) != 1 {
+					t.Fatalf("the %s left the claim %s with last start %d after %d resumes, want it resumed by row 57",
+						tc.name, got.State, got.LastStartRow, len(rt.CallsOf("Resume")))
+				}
+				return
+			}
+			if got.State != supervise.StateSuspended || got.LastStartRow != 0 || len(rt.CallsOf("Resume")) != 0 {
+				t.Fatalf("the %s left the claim %s with last start %d after %d resumes, want it suspended, no start recorded, none",
+					tc.name, got.State, got.LastStartRow, len(rt.CallsOf("Resume")))
+			}
+		})
 	}
 }

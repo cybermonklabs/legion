@@ -230,3 +230,65 @@ func TestAStartRowLaunchesTheAgentOfAHeldClaimAgainOnlyWhenSomeoneDecidedIt(t *t
 		})
 	}
 }
+
+// A start of a phase its held claim works tells the workflow of the claim's failure again
+// (heldStartRefused), and a start that names its plan task is judged by that task's own step
+// (record.Issue.TaskWorksAt): with task a running at its implementer's step, which stands
+// LEGION-208 in implementing, and task b running at its merge, the start of b's merge tells the
+// failure of the merger's claim held for a cyber-policy refusal, though the issue stands in another
+// phase. A start of merging that names no task is judged on the issue's phase as before, and tells
+// nothing. Neither launches the held agent again.
+//
+// The fault it catches is heldStartRefused reading a named start on the issue's phase (its control:
+// heldStartRefused at 7dbe43ec, under which b's start tells nothing).
+func TestAStartOfItsOwnTasksStepTellsAHeldClaimsFailureWhereverTheIssueStands(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		task string
+		told bool
+	}{
+		{"the start of b's merge", "b", true},
+		{"a start of merging that names no task", "", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool := isolatedOutboxPool(t)
+			records := record.NewStore()
+			issue := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION",
+				Tree: "LEGION-208", Title: "Workflow", Phase: phase.Implementing, Generation: 1, Status: "in_progress"}
+			putOutboxIssue(t, pool, records, issue)
+			seedPlanTasks(t, pool, records, issue,
+				planTaskSeed{id: "a", state: record.TaskRunning, place: record.TaskPlace{Kind: record.PlaceStep, Position: 1}, steps: []string{"implementer"}},
+				planTaskSeed{id: "b", state: record.TaskRunning, place: record.TaskPlace{Kind: record.PlaceMerge}, steps: []string{"implementer"}})
+			sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
+			token := mustClaimToken(t, issue.Key, claim.RoleMerger)
+			if _, _, err := sup.Create(context.Background(), heldForCyberPolicy(supervise.Claim{Token: token, Project: "legion", Tree: issue.Tree,
+				Issue: issue.Key, Role: claim.RoleMerger}), ""); err != nil {
+				t.Fatalf("create the held merger: %v", err)
+			}
+			failures := &claimFailures{}
+			clock := time.Now()
+			runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup, project: "legion",
+				now: func() time.Time { return clock }, stateDir: t.TempDir(), handlers: []intake.Handler{failures}}
+			enqueueOutbox(t, pool, records, mustOutboxRow(t, issue.Key, record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: claim.RoleMerger,
+				Generation: 1, Phase: phase.Merging, PlanTask: tc.task, Task: "Merge the pull request."}, clock))
+
+			if err := runner.RunOnce(context.Background()); err != nil {
+				t.Fatalf("run the start: %v", err)
+			}
+			m, _ := sup.Machine(token)
+			m.Wait()
+			if rows := outboxRows(t, pool); rows != 0 {
+				t.Fatalf("the start left %d rows, want it finished", rows)
+			}
+			facts := failures.applied()
+			if told := len(facts) == 1 && facts[0].Role == claim.RoleMerger && facts[0].Cause == supervise.CauseCyberPolicy; told != tc.told || len(facts) > 1 {
+				t.Fatalf("the start told the workflow %+v, want one cyber_policy failure of the merger %t", facts, tc.told)
+			}
+			if launches := len(resumesOf(rt, token)) + len(rt.CallsOf("Spawn")); launches != 0 {
+				t.Fatalf("the start launched the held merger %d times, want none", launches)
+			}
+		})
+	}
+}

@@ -3432,8 +3432,9 @@ func (r *outbox) stateEvents(ctx context.Context, head record.OutboxRow, payload
 // the issue's architect decided the start (record.SuperviseRequest.Decided: the held phase's retry
 // and the start of a promoted root's architect). Every other start of such a claim is one the
 // daemon makes by itself, which the machine refuses for a claim held for OpenAI's cyber-policy
-// refusal (supervise.ErrHeldForCyberPolicy, heldStartRefused). The retry carries the phase and run
-// the row was queued for (work, supervise.StartWork), which the machine judges again under its lock.
+// refusal (supervise.ErrHeldForCyberPolicy, heldStartRefused). The retry carries the phase, run and
+// plan task the row was queued for (work, supervise.StartWork), which the machine judges again
+// under its lock.
 func startRetry(token claim.Token, payload record.SuperviseRequest, work supervise.StartWork) supervise.RequestRetry {
 	return supervise.RequestRetry{Claim: token, FreshSession: payload.FreshSession, Decided: payload.Decided, Start: work}
 }
@@ -3457,29 +3458,36 @@ func (r *outbox) retryRefused(ctx context.Context, row record.OutboxRow, issue r
 // issue's architect decides, and it carries the refusal alone, which names the operator's command
 // (supervise.Claim.CyberPolicyRefusal).
 //
-// A start of the issue's phase by the phase worker that works it — the row's phase is the issue's,
-// which the fence above holds it to, its role works a running step of the issue at that phase
-// (record.Issue.RunsAt, at step the role the plan names), and it is
-// no production check's look — is the one start that meets the held claim with the phase waiting
-// on it, and nothing would tell anyone: a new run of the issue that came by any road but the held
-// phase's retry (a person's todo on a held child, workflow's ReenterChild; the architect's backlog
-// and then rerun_child), or a row of the held phase's retry that a release before
-// record.SuperviseRequest.Decided wrote. So the claim's failure is told to the workflow again,
-// built from the claim as it stands (intake.ClaimFailedOf), which holds the issue in that phase
-// and tells its architect (workflow's claimFailed), whose retry then starts the agent again in a
-// new session. The fact's event is this row's, so a run of the row again applies it once, and
-// admission's repair passes over a held claim (admit's owedOf), so no second row of the daemon's
-// own reaches it. Every other start of a held claim tells nothing: an architect's, which works no
-// phase, at admitted, where no step runs, as at every other, since the worker-died notice of its
-// own failure told the architect above it already; a production check's look, which ends at its
-// bound as a look whose role never reported; and the start of the agent of a retro after a close
-// (RetroRun), which names no phase either, so that retro ends at its bound as one nobody reported.
+// One start meets the held claim with the phase waiting on it, and nothing would tell anyone: a
+// start, no production check's look, of a phase whose worker the claim is. A start that names its
+// plan task is one where that task's own step runs unheld at the row's phase
+// (record.Issue.TaskWorksAt), whatever another task stands the issue in, so the claim of a held or
+// a stopped task is never failed again on another task's standing; a start that names none is one
+// whose phase is the issue's, which the fence above holds it to, and whose role works a running
+// step of the issue at that phase (record.Issue.RunsAt, at step the role the plan names). Such a
+// start comes of a new run of the issue that came by any road but the held phase's retry (a
+// person's todo on a held child, workflow's ReenterChild; the architect's backlog and then
+// rerun_child), or is a row of the held phase's retry that a release before
+// record.SuperviseRequest.Decided wrote. So the claim's failure is told to
+// the workflow again, built from the claim as it stands (intake.ClaimFailedOf), which holds the
+// issue in that phase and tells its architect (workflow's claimFailed), whose retry then starts the
+// agent again in a new session. The fact's event is this row's, so a run of the row again applies
+// it once, and admission's repair passes over a held claim (admit's owedOf), so no second row of
+// the daemon's own reaches it. Every other start of a held claim tells nothing: an architect's,
+// which works no phase, at admitted, where no step runs, as at every other, since the worker-died
+// notice of its own failure told the architect above it already; a production check's look, which
+// ends at its bound as a look whose role never reported; and the start of the agent of a retro
+// after a close (RetroRun), which names no phase either, so that retro ends at its bound as one
+// nobody reported.
 func (r *outbox) heldStartRefused(ctx context.Context, row record.OutboxRow, issue record.Issue, payload record.SuperviseRequest,
 	held supervise.Claim, err error) error {
 	r.log.Error("outbox start finishes without acting: its claim is held for OpenAI's cyber_policy refusal of its session's content, and no start of the daemon's own launches its agent again",
 		"row", row.ID, "issue", row.Issue, "role", payload.Role, "phase", payload.Phase, "claim", held.Token, "error", err)
-	if payload.CheckLook > 0 || payload.Phase == "" || payload.Phase != issue.Phase || payload.Role == claim.RoleArchitect ||
-		!issue.RunsAt(issue.Phase, payload.Role) {
+	works := payload.Phase == issue.Phase && issue.RunsAt(issue.Phase, payload.Role)
+	if payload.PlanTask != "" {
+		works = issue.TaskWorksAt(payload.PlanTask, payload.Phase)
+	}
+	if payload.CheckLook > 0 || payload.Phase == "" || payload.Role == claim.RoleArchitect || !works {
 		return nil
 	}
 	if _, err := intake.ApplyFact(ctx, r.pool, "outbox", fmt.Sprintf("start-held:%s:%d", held.Token, row.ID),
@@ -3487,6 +3495,29 @@ func (r *outbox) heldStartRefused(ctx context.Context, row record.OutboxRow, iss
 		return fmt.Errorf("hold %s, whose %s is held for OpenAI's cyber_policy refusal: %w", issue.Key, payload.Role, err)
 	}
 	return nil
+}
+
+// stoppedStepsRoleStart says whether payload, a start that names no plan task, starts the role of
+// a stopped task's step and nothing else (the outbox's start): no running step of its role takes
+// work (record.Issue.TakesWork) at the phase payload names, or at any phase for a start that names
+// none, a wake's, and its role is among the roles of the run's stopped steps
+// (workflow.StoppedStepRoles), read in a transaction of its own whatever the issue's hold, since a
+// task stopped beside another task that runs leaves the issue unheld, standing in that task's
+// phase. A role whose step takes work is brought back for that step, whatever task is stopped
+// beside it, so the stopped steps are read only for a role that works none.
+func (r *outbox) stoppedStepsRoleStart(ctx context.Context, issue record.Issue, payload record.SuperviseRequest) (bool, error) {
+	for _, step := range issue.Running {
+		if step.Role == payload.Role && (payload.Phase == "" || step.Phase == payload.Phase) && issue.TakesWork(step) {
+			return false, nil
+		}
+	}
+	var stopped []claim.Role
+	err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		stopped, err = workflow.StoppedStepRoles(ctx, r.records, tx, issue)
+		return err
+	})
+	return slices.Contains(stopped, payload.Role), err
 }
 
 func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload record.SuperviseRequest) error {
@@ -3574,8 +3605,10 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		}
 		// A start names the phase it was queued for, and one of a phase the issue has left is not
 		// its work (record.Issue.HoldsStart, which is record.PhaseHolds with the run left to the
-		// fence above). The supervisor asks record.PhaseHolds again under the machine's lock, with
-		// the run as well (supervise.StartWork, the machine's own judge below).
+		// fence above); a start that names its plan task is judged by that task's own standing, so
+		// the start of a held or a stopped task's step finishes here though another task stands the
+		// issue in its phase. The supervisor asks record.PhaseHolds again under the machine's lock,
+		// with the run and the plan task as well (supervise.StartWork, the machine's own judge below).
 		if payload.Phase != "" && !issue.HoldsStart(payload) {
 			r.log.Info("outbox start serves a phase the issue has left; finished without acting", "row", row.ID, "issue", issue.Key,
 				"phase", payload.Phase, "current", issue.Phase, "role", payload.Role)
@@ -3656,26 +3689,23 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 					"issue", issue.Key, "status", issue.Status, "role", payload.Role)
 				return nil
 			}
-			// The role of a stopped task's step starts again only when its task does
-			// (workflow.StoppedStepRole): the start that a later version of the plan, or a person's
-			// todo on a stopped root, queues for it comes with the hold cleared. Every other start of
-			// that role while the hold stands — a promotion's start of a held member's roles after a
-			// hand-over or a re-admission, a wake — finishes here, the one place every start row of
-			// a role runs, above StartedBy, so it records no start and the claim stays where the
-			// stop left it. A stopped task's step is no running step, so its role is read from the
-			// plan rows, and only for an issue its stopped task holds.
-			if record.HeldFor(issue, record.HoldTaskStopped) {
-				var stopped claim.Role
-				if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-					var err error
-					stopped, err = workflow.StoppedStepRole(ctx, r.records, tx, issue)
-					return err
-				}); err != nil {
-					return fmt.Errorf("read the stopped step of %s for outbox row %d: %w", issue.Key, row.ID, err)
+			// The role of a stopped task's step starts again only when its task does: the start that a
+			// later version of the plan, or a person's todo on a stopped root, queues for it names that
+			// task and comes with its stop ended, and every start that names its plan task is judged by
+			// that task's own standing above (record.Issue.HoldsStart), so a start of a stopped task's
+			// step finished there. Every other start of a stopped step's role — a promotion's start of
+			// a member's roles after a hand-over or a re-admission, a wake, a row the release before
+			// wrote, none of which names a plan task — finishes here (stoppedStepsRoleStart), the one
+			// place every start row of a role runs, above StartedBy, so it records no start and the
+			// claim stays where the stop left it, unless that role works a step that takes work there.
+			if payload.PlanTask == "" && payload.Role != claim.RoleArchitect {
+				stopped, err := r.stoppedStepsRoleStart(ctx, issue, payload)
+				if err != nil {
+					return fmt.Errorf("read the stopped steps of %s for outbox row %d: %w", issue.Key, row.ID, err)
 				}
-				if stopped == payload.Role {
+				if stopped {
 					r.log.Info("outbox start of the role of a stopped task's step; finished without acting", "row", row.ID,
-						"issue", issue.Key, "role", payload.Role, "from", issue.Hold.From)
+						"issue", issue.Key, "role", payload.Role, "phase", payload.Phase)
 					return nil
 				}
 			}
@@ -3938,18 +3968,20 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		// Whether the row waited for the issue's admission slot before the lane took it is
 		// settled by then (workflow.StartOrOwe); by here it is a start like any other.
 		//
-		// The phase and run this row was queued for travel with the request that brings the claim
-		// back (supervise.StartWork): the fences above read the issue in a transaction of their
-		// own, which the workflow's move of the issue does not wait on, so the machine judges the
-		// same rule again under its own lock before it starts a process, and a start the issue has
-		// left since starts none and is finished without acting here (supervise.ErrStartLeft). So
-		// does the agent of the start's step (startAgent): the decision that brings the claim back
-		// leaves the claim's session behind where it is another agent's, and records this one.
+		// The phase, run and plan task this row was queued for travel with the request that brings
+		// the claim back (supervise.StartWork): the fences above read the issue in a transaction of
+		// their own, which the workflow's move of the issue does not wait on, so the machine judges
+		// the same rule again under its own lock before it starts a process (record.PhaseHolds, by
+		// the plan task's own standing for a start that names one), and a start the issue has left
+		// since, or whose task was held or stopped since, starts none and is finished without acting
+		// here (supervise.ErrStartLeft). So does the agent of the start's step (startAgent): the
+		// decision that brings the claim back leaves the claim's session behind where it is another
+		// agent's, and records this one.
 		agent, err := r.startAgent(ctx, issue.Key, token, payload.Agent, found)
 		if err != nil {
 			return err
 		}
-		work := supervise.StartWork{Phase: payload.Phase, Generation: payload.Generation, Agent: agent}
+		work := supervise.StartWork{Phase: payload.Phase, Generation: payload.Generation, PlanTask: payload.PlanTask, Agent: agent}
 		var brought error
 		switch state {
 		case supervise.StateQueued:

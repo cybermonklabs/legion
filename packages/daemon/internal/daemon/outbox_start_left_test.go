@@ -155,6 +155,120 @@ func TestAStartRowWhoseClaimTheMachineFindsLeftEndsOnceWithoutARetry(t *testing.
 	}
 }
 
+// phaseLeftLine is the line the outbox writes when its own read finds a start is not the work of
+// the place its issue stands at (record.Issue.HoldsStart).
+const phaseLeftLine = "outbox start serves a phase the issue has left; finished without acting"
+
+// A start row names the plan task whose step it starts (record.SuperviseRequest.PlanTask), and the
+// outbox's own read and the machine's judge both judge it by that task's own standing
+// (record.Issue.HoldsStart; supervise.StartWork.PlanTask, which the daemon's phaseHolds answers):
+// with task a held or stopped at its merge beside task b at its merge, LEGION-208 standing in
+// merging, the outbox finishes a start of a's merge without acting, and spawns the merger for a
+// start of b's. Where the move that holds b commits after the outbox's read and before the
+// machine's judge, the machine is asked of b's start by its plan task and answers
+// supervise.ErrStartLeft: the row ends once with the outbox's line and no process starts.
+//
+// The faults it catches are a read that judges a named start on the issue's standing (its control:
+// record.PhaseHolds at 7dbe43ec, under which the start of stopped a's merge spawns the merger) and a
+// start whose plan task the machine is not handed (its control: the outbox's StartWork at
+// 7dbe43ec, with no PlanTask, under which the judge is asked of b's start with no task, answers on
+// the issue's standing and the merger spawns).
+func TestAStartRowOfAHeldOrStoppedTasksMergeIsJudgedByItsPlanTask(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		// a is task a's state at its merge; task is the plan task the start names; holdsB is the
+		// judge's first call holding task b before it answers.
+		a      record.TaskState
+		task   string
+		holdsB bool
+		spawns bool
+		line   string
+	}{
+		{"a start of a's merge, a held beside b's", record.TaskHeld, "a", false, false, phaseLeftLine},
+		{"a start of a's merge, a stopped beside b's", record.TaskStopped, "a", false, false, phaseLeftLine},
+		{"a start of b's merge, a stopped beside it", record.TaskStopped, "b", false, true, ""},
+		{"a start of b's merge, b held after the outbox's read", record.TaskRunning, "b", true, false, startLeftLine},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			pool := isolatedOutboxPool(t)
+			records := record.NewStore()
+			issue := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+				Project: "LEGION", Tree: "LEGION-208", Title: "Workflow", Phase: phase.Merging, Generation: 1, Status: "in_progress"}
+			putOutboxIssue(t, pool, records, issue)
+			openTree(t, pool, "LEGION", issue.Tree)
+			holdSlot(t, pool, issue.Key)
+			atMerge := record.TaskPlace{Kind: record.PlaceMerge}
+			seedPlanTasks(t, pool, records, issue,
+				planTaskSeed{id: "a", state: tc.a, place: atMerge, steps: []string{"implementer"}},
+				planTaskSeed{id: "b", state: record.TaskRunning, place: atMerge, steps: []string{"implementer"}})
+			sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
+			daemonHolds := (&workflowRuntime{pool: pool, records: records}).phaseHolds
+			var mu sync.Mutex
+			var judged []supervise.Delivery
+			sup.deps.PhaseHolds = func(ctx context.Context, c supervise.Claim, d supervise.Delivery) (bool, error) {
+				mu.Lock()
+				first := len(judged) == 0
+				judged = append(judged, d)
+				mu.Unlock()
+				if first && tc.holdsB {
+					if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
+						return records.HoldTask(ctx, tx, issue.Key, issue.Generation, "b", "")
+					}); err != nil {
+						return false, err
+					}
+				}
+				return daemonHolds(ctx, c, d)
+			}
+			token := mustClaimToken(t, issue.Key, claim.RoleMerger)
+			machine, _, err := sup.Create(ctx, supervise.Claim{Token: token, Project: "legion", Tree: issue.Tree, Issue: issue.Key,
+				Role: claim.RoleMerger, State: supervise.StateQueued}, "")
+			if err != nil {
+				t.Fatalf("create the merger claim: %v", err)
+			}
+			var logged testlog.Buffer
+			runner := &outbox{log: slog.New(slog.NewTextHandler(&logged, nil)), pool: pool, dispatchProject: "LEGION", records: records,
+				supervisor: sup, tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(), now: time.Now,
+				provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
+					return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/LEGION-208"}, nil
+				},
+				remove: func(context.Context, workspace.Workspace, sync.Locker) error { return nil },
+			}
+			enqueueOutbox(t, pool, records, mustOutboxRow(t, issue.Key, record.SuperviseRequest{Op: "start", Tree: issue.Tree,
+				Role: claim.RoleMerger, Generation: issue.Generation, Phase: phase.Merging, PlanTask: tc.task,
+				Task: "Merge task " + tc.task + "'s pull request."}, time.Now()))
+
+			if err := startLeftWithin(t, "the outbox's run of the start row", func() error { return runner.RunOnce(ctx) }); err != nil {
+				t.Fatalf("run the start row: %v", err)
+			}
+			startLeftWithin(t, "the end of the merger machine's decisions", func() struct{} {
+				machine.Wait()
+				return struct{}{}
+			})
+
+			mu.Lock()
+			asked := append([]supervise.Delivery(nil), judged...)
+			mu.Unlock()
+			if tc.holdsB && (len(asked) == 0 || asked[0].PlanTask != tc.task) {
+				t.Fatalf("the machine judged %+v, want the start judged first for its plan task %q", asked, tc.task)
+			}
+			started := len(rt.CallsOf("Spawn")) + len(rt.CallsOf("Resume"))
+			if tc.spawns {
+				if started != 1 {
+					t.Fatalf("the runtime started %d processes for the start of b's merge, want one. Log:\n%s", started, logged.String())
+				}
+				return
+			}
+			if lines := logged.String(); started != 0 || strings.Count(lines, tc.line) != 1 {
+				t.Fatalf("the start of task %s's merge started %d processes and wrote %q %d times, want none and once. Log:\n%s",
+					tc.task, started, tc.line, strings.Count(lines, tc.line), lines)
+			}
+		})
+	}
+}
+
 // superviseRowsOf is how many supervise rows of issue the outbox still holds, and the attempts and
 // last error of the newest one where it holds any.
 func superviseRowsOf(t *testing.T, pool *store.Pool, issue string) (int, int, string) {

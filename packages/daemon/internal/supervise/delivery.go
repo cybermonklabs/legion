@@ -154,7 +154,8 @@ type Delivery struct {
 	// PlanTask is the id of the plan task whose step this task starts, from the start row that
 	// queued it (RequestDeliver.PlanTask, record.SuperviseRequest.PlanTask). The send-time read of
 	// a held task's text reads its own task by it (Deps.TaskText), so no word of the task's text is
-	// read for which task it is. A task of a run with no plan rows, an operator's own, the
+	// read for which task it is, and the phase fence judges the task by that task's standing
+	// (phaseHolds, Deps.PhaseHolds). A task of a run with no plan rows, an operator's own, the
 	// daemon's own and one an earlier release queued carry none.
 	PlanTask    string
 	Phase       phase.Phase
@@ -1369,6 +1370,17 @@ const (
 // (currentNews), a rewrite of the task that only a task of news alone can end in nothing. The
 // error is a fence's read, with no drop decided. It is the one statement of these drops: the
 // launch that goes on for a held task over a start its issue left asks it too (pendingWorkHolds).
+//
+// The phase fence (dropPhaseLeft) puts p to the judge whole (phaseHolds), its plan task with it
+// (Delivery.PlanTask): a task of a plan task's step is judged by that task's own standing, so the
+// task of a held or a stopped task is dropped though another task stands the issue in its phase
+// (record.PhaseHolds). A task that names no plan task is judged on the phase the issue stands in,
+// which is right for each such task: a task of a run with no plan rows, whose one step is the
+// issue's; one an earlier release queued before a start named its plan task, whose
+// pending_task_deliveries.plan_task is empty (internal/store's claims read), since no release
+// that queued one registered a plan of several tasks, so its one task holds its issue where it is
+// held or stopped; and the daemon's or an operator's own task, which names no phase and is never
+// put to the judge.
 func (m *Machine) pendingDrop(ctx context.Context, p Delivery) (taskDrop, error) {
 	if _, asks := updateRoundOf(p.ID); asks {
 		return dropUpdateAsk, nil
@@ -1969,11 +1981,14 @@ func (m *Machine) relaunchAfterDrop(ctx context.Context) error {
 	return m.sendPending(ctx)
 }
 
-// phaseHolds asks whether the issue is still in the phase and run this task was queued for. A delivery
-// that names no phase is nobody's to drop — an operator's own, an architect's — and is never put
-// to the answer at all, so the exemption this package documents is this package's own rather
-// than a promise every implementation has to keep. A daemon with no workflow configured supplies
-// no answer, and every delivery holds.
+// phaseHolds asks whether this task is still the work of the claim's issue (Deps.PhaseHolds): the
+// issue is still in the phase and run it was queued for, and where it names the plan task whose
+// step it is of, that task still works there. d goes to the answer whole, its plan task with it,
+// whether it is a pending task (pendingDrop) or a start's work (startHolds). A delivery that names
+// no phase is nobody's to drop — an operator's own, an architect's — and is never put to the answer
+// at all, so the exemption this package documents is this package's own rather than a promise
+// every implementation has to keep. A daemon with no workflow configured supplies no answer, and
+// every delivery holds.
 func (m *Machine) phaseHolds(ctx context.Context, d Delivery) (bool, error) {
 	if m.deps.PhaseHolds == nil || d.Phase == "" {
 		return true, nil

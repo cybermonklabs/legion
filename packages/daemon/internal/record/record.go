@@ -1365,9 +1365,7 @@ func (i Issue) StepIsOf(role claim.Role) bool {
 
 // TakesWork says whether step, a running step of the issue, takes work: each one no hold holds
 // (HoldsStep) and whose role is not the architect does, since the architect's steps (the owner's
-// acceptance) are its own turn rather than a worker's. So no step of a run with no plan rows, nor
-// of a plan's one task, takes work while the issue is held, and a retro or a merge of one task
-// that runs beside another task's hold does.
+// acceptance) are its own turn rather than a worker's.
 func (i Issue) TakesWork(step RunningStep) bool {
 	return !i.HoldsStep(step) && step.Role != claim.RoleArchitect
 }
@@ -1391,6 +1389,23 @@ func (i Issue) FirstOpenStep() (RunningStep, bool) {
 		}
 	}
 	return RunningStep{}, false
+}
+
+// TaskWorksAt says whether task works the issue at p: one of the issue's running steps is task's,
+// stands at p (RunningStep.Phase) and no hold holds it (HoldsStep). It is the one rule of whether
+// the work of a task at a phase goes out (PhaseHolds, and through it every fence of a delivery or a
+// start that names its plan task). A held task's step is held, and a stopped task, a task whose
+// step waits for its agent and a done task run no step at all (RunningOf), so none of them works at
+// any phase, whatever another task keeps the issue standing in. The architect's step at the
+// owner's acceptance is a running step like any other, so a task works at accepting while its
+// acceptance runs unheld, though that step takes no worker's work (TakesWork).
+func (i Issue) TaskWorksAt(task string, p phase.Phase) bool {
+	for _, step := range i.Running {
+		if step.Task == task && step.Phase == p && !i.HoldsStep(step) {
+			return true
+		}
+	}
+	return false
 }
 
 // EventMark places a Dispatch event in its issue's event log: its sequence on the issue (Seq) and
@@ -5252,23 +5267,46 @@ func (i Issue) CarriesRun() bool { return i.Phase != phase.Admitted && i.Phase !
 // at now: PhaseHolds on the phase and the plan task the start names, with its run left out
 // (generation 0), since the outbox fences the row to the issue's run before it asks (daemon's
 // supervise). The supervisor judges the same start again under the machine's lock
-// (supervise.StartWork) by PhaseHolds on its phase and its run, which name no plan task.
+// (supervise.StartWork) by PhaseHolds on its phase, its run and its plan task.
 func (i Issue) HoldsStart(start SuperviseRequest) bool {
 	return PhaseHolds(&i, start.Phase, start.PlanTask, 0)
 }
 
 // PhaseHolds says whether a task queued for phase queuedFor on run generation is still the work
 // of issue, the record of the issue its claim works. task is the plan task whose step the task is
-// of (supervise.Delivery.PlanTask, SuperviseRequest.PlanTask), "" for a run with no plan rows and
-// for every task that names none. Where task's own running step at queuedFor is held (HoldsStep),
-// the task is not the issue's work: that task waits for its owner's retry or escalation, even where
-// the issue stands in queuedFor for another task, at a step of the same phase or at that task's
-// own retro or merge. Otherwise the issue stands in that phase, or a retro or a merge of it
-// runs in that phase that no hold holds (HoldsStep): one beside another task's hold, whose
-// standing the issue's phase or hold is. A delivery for a generation above 0 also has to match the
-// issue's run. An issue not in the record (nil) holds every task, since only a claim the workflow
-// never made has none. The daemon answers supervise's Deps.PhaseHolds with this rule (daemon's
-// workflowRuntime.phaseHolds), and tests use it too.
+// of (supervise.Delivery.PlanTask, SuperviseRequest.PlanTask), "" for a task that names none.
+//
+// A task that names its plan task is judged by that task's own standing alone (TaskWorksAt): it
+// holds where that task runs a step at queuedFor that no hold holds, and nowhere else, whatever
+// another task keeps the issue standing in. So the queued work of a held or a stopped task holds
+// nowhere, even where another task's step of the same phase, its retro or its merge, stands the
+// issue there, and the work of a task whose step runs at a phase the issue does not stand in,
+// beside another task's earlier step, holds. Each writer of a plan task names the phase its task
+// works: a phase worker's start (workflow's startRequest) the phase its task's copy stands in, the
+// phase of the step it starts; the news start of the daemon's settleNews the phase of the step its
+// holder works, with the task its role's phases row runs (OwedHolder.PlanTask); a claim's pending
+// task the phase and plan task its start named. A task named for a phase no step runs as
+// (standsAtStep: admitted, awaiting_person, awaiting_children, verifying, held, done), as a start
+// on the copy of a task that stands held or waits would be, has no running step to be judged by,
+// so it is judged as a task that names none, on the issue's phase, as such a task was before
+// tasks.
+//
+// A task that names none is judged on the issue's own standing: it holds where the issue stands in
+// queuedFor, or a retro or a merge of it runs in queuedFor that no hold holds (HoldsStep), beside
+// another task's hold, whose standing the issue's phase or hold is. That is right for each task that
+// names none: a task of a run with no plan rows, whose one step is the issue's own, so the issue
+// stands where that step does and its hold holds it; a task an earlier release queued before a
+// start named its plan task (a claim's pending task whose pending_task_deliveries.plan_task is
+// empty, a start row with no planTask), since no release that queued one registered a plan of
+// several tasks (plan.Supported), so its run's one task stands where its issue does and a held or
+// stopped task holds its issue; and a start that brings a role back to the phase the issue stands
+// in and hands it nothing of a step of its own (admit's startMidPhaseMembers, its other roles). A
+// wake and an operator's own task name no phase and are never asked.
+//
+// A delivery for a generation above 0 also has to match the issue's run. An issue not in the
+// record (nil) holds every task, since only a claim the workflow never made has none. The daemon
+// answers supervise's Deps.PhaseHolds with this rule (daemon's workflowRuntime.phaseHolds), the
+// outbox's start runner reads it (HoldsStart), and tests use it too.
 func PhaseHolds(issue *Issue, queuedFor phase.Phase, task string, generation uint64) bool {
 	if issue == nil {
 		return true
@@ -5276,18 +5314,21 @@ func PhaseHolds(issue *Issue, queuedFor phase.Phase, task string, generation uin
 	if generation != 0 && generation != issue.Generation {
 		return false
 	}
-	unheld := false
-	for _, step := range issue.Running {
-		if step.Phase != queuedFor {
-			continue
-		}
-		held := issue.HoldsStep(step)
-		if held && task != "" && step.Task == task {
-			return false
-		}
-		unheld = unheld || !held
+	if task != "" && standsAtStep(queuedFor) {
+		return issue.TaskWorksAt(task, queuedFor)
 	}
-	return issue.Phase == queuedFor || AcceptedPhase(queuedFor) && unheld
+	if issue.Phase == queuedFor {
+		return true
+	}
+	if !AcceptedPhase(queuedFor) {
+		return false
+	}
+	for _, step := range issue.Running {
+		if step.Phase == queuedFor && !issue.HoldsStep(step) {
+			return true
+		}
+	}
+	return false
 }
 
 // LookHolds says whether a production check look's task (look, lookID) still holds against issue
