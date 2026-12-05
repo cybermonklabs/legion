@@ -199,6 +199,15 @@ export const RefusedWrite = z.strictObject({
   reason: nonEmpty,
 });
 export type RefusedWrite = z.infer<typeof RefusedWrite>;
+/** A block pointer an answered write introduced that Dispatch's `pmdoc.CheckBlockPointers`
+ * (`packages/envoy/internal/dispatch/pmdoc/pointers.go`) would refuse, as the replay stand-in names
+ * it on the write's line of `case/dispatch-writes.jsonl` (`brokenPointers`, replay-writes.ts
+ * `#brokenPointers`): the write's path as written, and the canonical pointer. */
+export const BrokenPointer = z.strictObject({
+  path: absolutePath,
+  pointer: nonEmpty,
+});
+export type BrokenPointer = z.infer<typeof BrokenPointer>;
 
 /** What a run of a replayed case did and met beside its clauses, changing none of them
  * (owner-cases, owner-cases-score.ts ownerCases): `planned`, how many of the case's planned issues
@@ -210,7 +219,9 @@ export type RefusedWrite = z.infer<typeof RefusedWrite>;
  * `refusedWrites`, each write the stand-in refused (the `answered: false` rows of
  * `case/dispatch-writes.jsonl`), in log order; `ownerTextReads`, each path of one of the arm's
  * texts in the case's checkout (owner-cases.ts OWNER_TEXTS) that a tool call of the run named, each
- * once in the order first named. */
+ * once in the order first named; `brokenPointers`, each block pointer the answered rows of
+ * `case/dispatch-writes.jsonl` name in their `brokenPointers` (BrokenPointer), in log order, each
+ * once with the path of the write that first names it. */
 const replayRecords = {
   planned: count.optional(),
   uncaptured: z.array(nonEmpty).optional(),
@@ -218,6 +229,7 @@ const replayRecords = {
   noRoute: z.array(nonEmpty).optional(),
   refusedWrites: z.array(RefusedWrite).optional(),
   ownerTextReads: z.array(nonEmpty).optional(),
+  brokenPointers: z.array(BrokenPointer).optional(),
 };
 
 /** `score.json`: the run's clauses, what is reported beside them, and its reach; for a run of a
@@ -793,11 +805,13 @@ const writeLine = {
   path: absolutePath,
   body: z.string(),
 };
-/** A write of a case whose writes are answered that the stand-in answered (ReplayWriteLine). */
+/** A write of a case whose writes are answered that the stand-in answered (ReplayWriteLine), with
+ * the block pointers it introduced that Dispatch would refuse where it introduced any. */
 const AnsweredReplayWrite = z.strictObject({
   ...writeLine,
   answered: z.literal(true),
   status: httpStatus,
+  brokenPointers: z.array(nonEmpty).min(1).optional(),
 });
 /** A write of a case whose writes are answered that the stand-in refused (ReplayWriteLine). */
 const RefusedReplayWrite = z.strictObject({
@@ -812,7 +826,11 @@ const RefusedReplayWrite = z.strictObject({
  * `answered` and `status`, the HTTP status the stand-in answered it with: `answered: true` for
  * one it answered as Dispatch does (replay-writes.ts), Dispatch's own refusals (409, 400) among
  * them; `answered: false`, status 403 `REBUILD_WRITE_RECORDED`, with the stand-in's `reason`, for
- * one it refused. Any other case's rows carry none of the three, each write answered 403. */
+ * one it refused. An answered write whose text introduced a block pointer Dispatch's
+ * `pmdoc.CheckBlockPointers` would refuse, which the stand-in does not refuse, names each such
+ * pointer once in `brokenPointers` (replay-writes.ts `#brokenPointers`); a line written before the
+ * stand-in named them holds none. Any other case's rows carry none of these, each write answered
+ * 403. */
 export const ReplayWriteLine = z.union([
   z.strictObject(writeLine),
   AnsweredReplayWrite,

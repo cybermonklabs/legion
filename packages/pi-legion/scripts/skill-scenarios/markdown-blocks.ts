@@ -1,10 +1,12 @@
 /**
  * A markdown text as Dispatch reads it in top-level blocks, and the doc-edit ops applied to those
  * blocks (docs/edits.go applyOperation): what the replay stand-in's answered writes hold of a
- * document (replay-writes.ts), and the one fence rule every reader of this directory uses
- * (`fenceOpener`, `closesFence`).
+ * document (replay-writes.ts), the one fence rule every reader of this directory uses
+ * (`fenceOpener`, `closesFence`), and the one reader of a typed block's opening line
+ * (`typedOpenerOf`, `typedBlocks`).
  */
 import { randomUUID } from "node:crypto";
+import { askOpenerBlockId } from "@legion/contracts";
 
 type Json = Record<string, unknown>;
 
@@ -34,7 +36,15 @@ export function closesFence(line: string, opener: string): boolean {
   );
 }
 
-const CONTAINER = /^ {0,3}(:{3,})[A-Za-z]/;
+/** A `:::` container's opening line: at most 3 spaces of indentation, 3 colons or more, and its
+ *  name, a letter and then letters, digits, `_` and `-`. */
+const CONTAINER = /^ {0,3}(:{3,})([A-Za-z][\w-]*)/;
+
+/** The line that closes a `:::` container whose opener has `colons` colons: at most 3 spaces of
+ *  indentation, that many colons, and nothing after them but white space. */
+function containerCloser(colons: number): RegExp {
+  return new RegExp(`^ {0,3}:{${colons}}\\s*$`);
+}
 
 /** The index past the last line of the top-level block that starts at line `start`: a fenced code
  *  block through its closing fence, a `:::` container through the closer of its own colon count, a
@@ -50,7 +60,7 @@ function blockEnd(lines: readonly string[], start: number): number {
   const container = CONTAINER.exec(lines[start] ?? "");
   if (container?.[1] !== undefined) {
     const colons = container[1].length;
-    const closer = new RegExp(`^ {0,3}:{${colons}}\\s*$`);
+    const closer = containerCloser(colons);
     let depth = 1;
     let at = start + 1;
     while (at < lines.length) {
@@ -70,18 +80,18 @@ function blockEnd(lines: readonly string[], start: number): number {
   return at;
 }
 
+/** The index past the front matter `lines` open with, a `---` line through the next one, or 0 for
+ *  a text that opens none. */
+function frontMatterEnd(lines: readonly string[]): number {
+  return lines[0] === "---" ? lines.indexOf("---", 1) + 1 : 0;
+}
+
 /** A text's top-level blocks, each its markdown as written. */
 export function splitBlocks(markdown: string): string[] {
   const lines = markdown.replaceAll("\r\n", "\n").split("\n");
   const blocks: string[] = [];
-  let at = 0;
-  if (lines[0] === "---") {
-    const end = lines.indexOf("---", 1);
-    if (end > 0) {
-      blocks.push(lines.slice(0, end + 1).join("\n"));
-      at = end + 1;
-    }
-  }
+  let at = frontMatterEnd(lines);
+  if (at > 0) blocks.push(lines.slice(0, at).join("\n"));
   while (at < lines.length) {
     if ((lines[at] ?? "").trim() === "") {
       at++;
@@ -94,19 +104,94 @@ export function splitBlocks(markdown: string): string[] {
   return blocks;
 }
 
+/** A typed block's opening line as `typedOpenerOf` reads it: the count of its fence's colons, its
+ *  name, its id, and each attribute it writes `name="value"`, by name, the value as written. */
+export type TypedOpener = {
+  readonly colons: number;
+  readonly name: string;
+  readonly id: string | undefined;
+  readonly attributes: ReadonlyMap<string, string>;
+};
+
+/** Each attribute between an opener's braces, as written: white space ends one, and a quoted value
+ *  runs to its next quote, so a space inside it ends nothing. */
+const OPENER_ATTRIBUTE = /(?:[^\s"]|"[^"]*")+/g;
+
+/**
+ * The opener of the block `markdown` starts with, read from its first line: a container
+ * (CONTAINER), and the attributes between the `{` right after its name and the `}` that ends the
+ * line. The id is the attribute written `#id` or `id="…"`, read by @legion/contracts'
+ * askOpenerBlockId wherever it stands, so it reads as Dispatch writes an id
+ * (`typedBlockIdAttribute`): `#q:1` names `q:1`, `id="R&amp;D"` names `R&D`, and a spelling
+ * Dispatch writes no id in names none. Any other value is kept as written; the first of two of one
+ * name is kept. Undefined where the line opens no container.
+ */
+export function typedOpenerOf(markdown: string): TypedOpener | undefined {
+  const line = markdown.split("\n", 1)[0] ?? "";
+  const container = CONTAINER.exec(line);
+  const colons = container?.[1];
+  const name = container?.[2];
+  if (container === null || colons === undefined || name === undefined) return undefined;
+  const braces = line.slice(container[0].length).trimEnd();
+  let id: string | undefined;
+  const attributes = new Map<string, string>();
+  if (braces.startsWith("{") && braces.endsWith("}")) {
+    for (const [written] of braces.slice(1, -1).matchAll(OPENER_ATTRIBUTE)) {
+      if (written.startsWith("#") || written.startsWith('id="')) {
+        id ??= askOpenerBlockId(`{${written}}`);
+        continue;
+      }
+      const [, key, value] = /^([\w-]+)="(.*)"$/s.exec(written) ?? [];
+      if (key !== undefined && value !== undefined && !attributes.has(key)) {
+        attributes.set(key, value);
+      }
+    }
+  }
+  return { colons: colons.length, name, id, attributes };
+}
+
+/**
+ * The opener of each `:::` container in `markdown` (typedOpenerOf), in document order: each
+ * top-level block as splitBlocks reads it, and inside a container each block between its opener
+ * and its closer, at any depth. A fenced code block, the front matter and any other block hold
+ * none.
+ */
+export function typedBlocks(markdown: string): TypedOpener[] {
+  const lines = markdown.replaceAll("\r\n", "\n").split("\n");
+  const found: TypedOpener[] = [];
+  const read = (start: number, end: number): void => {
+    let at = start;
+    while (at < end) {
+      const line = lines[at] ?? "";
+      if (line.trim() === "") {
+        at++;
+        continue;
+      }
+      const next = Math.min(blockEnd(lines, at), end);
+      const opener = typedOpenerOf(line);
+      if (opener !== undefined) {
+        found.push(opener);
+        const closed = next - 1 > at && containerCloser(opener.colons).test(lines[next - 1] ?? "");
+        read(at + 1, closed ? next - 1 : next);
+      }
+      at = next;
+    }
+  };
+  read(frontMatterEnd(lines), lines.length);
+  return found;
+}
+
 /** One top-level block of a document: its id and its markdown. */
 export type HeldBlock = { readonly id: string; readonly markdown: string };
 
-/** The id a typed block's opener names (`:::check{#c-id …}` or `id="…"`), if any. */
+/** The id a typed block's opener names (`:::check{#c-id …}` or `id="…"`, typedOpenerOf), if any. */
 export function openerId(markdown: string): string | undefined {
-  const opener = /^ {0,3}:{3,}[A-Za-z][\w-]*\{([^}\n]*)\}/.exec(markdown)?.[1];
-  if (opener === undefined) return undefined;
-  return /(?:^|\s)#([^\s}]+)/.exec(opener)?.[1] ?? /(?:^|\s)id="([^"]+)"/.exec(opener)?.[1];
+  return typedOpenerOf(markdown)?.id;
 }
 
 /** A block's type as Dispatch's block read names it. */
 export function blockType(markdown: string): string {
-  const typed = /^ {0,3}:{3,}([A-Za-z][\w-]*)/.exec(markdown)?.[1];
+  const typed = typedOpenerOf(markdown)?.name;
   if (typed !== undefined) return typed;
   if (fenceOpener(markdown) !== undefined) return "code_block";
   if (/^ {0,3}#{1,6}(\s|$)/.test(markdown)) return "heading";

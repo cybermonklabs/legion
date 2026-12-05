@@ -30,6 +30,7 @@ import path from "node:path";
 import { issueProject } from "@legion/contracts";
 import {
   ARMS,
+  brokenPointers,
   type CaseRecords,
   caseRecords,
   controlBound,
@@ -380,10 +381,13 @@ function ownerTextReads(calls: readonly RanCall[], checkout: string | undefined)
  * clauses, changing none (the replay records of scored-runs-contracts.ts): how many planned issues
  * it wrote a plan of (`planned`); the paths of the reads the case's records did not answer
  * (`uncaptured`) and of the reads of documents the stage withheld from them (`withheld`); the gh
- * calls no route matched (`noRoute`); the writes the replay refused (`refusedWrites`); and the
- * paths of the arm's texts in the case's checkout that `calls` named (`ownerTextReads`). Writes
- * score.json and judge-input.md, and answers the score. A record missing or malformed, a write the
- * replay did not answer among them, is thrown, which score.ts makes the run's rig error. `dir` is
+ * calls no route matched (`noRoute`); the writes the replay refused (`refusedWrites`); the paths
+ * of the arm's texts in the case's checkout that `calls` named (`ownerTextReads`); and the block
+ * pointers its answered writes introduced that Dispatch's `pmdoc.CheckBlockPointers` would
+ * refuse, as the replay stand-in named them on their lines of case/dispatch-writes.jsonl
+ * (`brokenPointers`, owner-cases.ts brokenPointers). Writes score.json and judge-input.md, and
+ * answers the score. A record missing or malformed, a write the replay did not answer among them,
+ * is thrown, which score.ts makes the run's rig error. `dir` is
  * the run's directory under its name, `<runs dir>/<run>`: the map's link `<maps>/runs/<run>`, or
  * the `DIR/checked/<run>` that `rig.sh check-stored` unpacked it into; its panels' links are
  * beside the runs directory (panelLink). A `dir` of another name, the run's own directory
@@ -510,6 +514,7 @@ export function ownerCases(
       write.answered ? [] : [{ method: write.method, path: write.path, reason: write.reason }]
     ),
     ownerTextReads: ownerTextReads(calls, sessionCwd(entries)),
+    brokenPointers: brokenPointers(writes),
   });
   writeFileSync(path.join(dir, "score.json"), `${JSON.stringify(score)}\n`);
   const inputFile = path.join(dir, "judge-input.md");
@@ -727,7 +732,9 @@ export function ownerCasesCells(
  * the runs that met a read the case's records did not answer, with those paths; that met a read of
  * a document the stage withheld from them, with those paths; that made a gh call no route
  * answered, with those calls; that met a write the replay refused, with those routes (method and
- * path); and the runs that read one of the arm's texts in the case's checkout, by name:
+ * path); the runs that read one of the arm's texts in the case's checkout, by name; and the runs
+ * whose answered writes introduced a block pointer Dispatch's `pmdoc.CheckBlockPointers` would
+ * refuse, by name with those pointers:
  *   `arm <arm>, label <label>: <n> runs, <s> scored, <e> rig errors; <item> <p> pass, <f> fail[,
  *   <x> split][, <k> no plan][, <q> pending] of <scored> scored, passes at <k> of <count>, verdict
  *   <v>[, and would clear the bar if its <x> splits were counted as shown]; control <item> <p>
@@ -737,7 +744,8 @@ export function ownerCasesCells(
  *   of <c> counted runs[: <path>, …]; withheld reads met by <h> of <c> counted runs[: <path>, …];
  *   gh calls no route answered met by <g> of <c> counted runs[: <call>, …]; refused writes met by
  *   <w> of <c> counted runs[: <method> <path>, …]; the arm's texts in the checkout read by <t> of
- *   <c> counted runs[: <run>, …]`
+ *   <c> counted runs[: <run>, …]; broken block pointers written by <b> of <c> counted runs[: <run>
+ *   (<pointer>, …), …]`
  * The verdict stays the rule's: a note on the splits changes none.
  */
 export function ownerCasesArmLines(
@@ -800,6 +808,12 @@ export function ownerCasesArmLines(
       `the arm's texts in the checkout read by ${met(counted, (row) =>
         (row.ownerTextReads ?? []).length > 0 ? [row.run] : []
       )}`,
+      `broken block pointers written by ${met(counted, (row) => {
+        const broken = row.brokenPointers ?? [];
+        return broken.length > 0
+          ? [`${row.run} (${broken.map((entry) => entry.pointer).join(", ")})`]
+          : [];
+      })}`,
     ];
     return [
       `arm ${arm}, label ${ARMS[arm].label}: ${mine.length} runs, ${scored} scored, ${mine.length - scored} rig errors; ${[...each, ...records].join("; ")}`,

@@ -41,11 +41,27 @@
  * past every key the case names, an edit of a document whose text the capture does not hold, a
  * table edit), answers 403 REBUILD_WRITE_RECORDED and is kept with `answered: false` and its
  * reason (`NotAnswered`).
+ *
+ * The stand-in refuses no write for its block pointers, as Dispatch's `pmdoc.CheckBlockPointers`
+ * (packages/envoy/internal/dispatch/pmdoc/pointers.go) does: it cannot tell a pointer into a
+ * document the case never captured from a good one. Each answered 2xx write that leaves a
+ * document's text (a filing's spec, an upload, an edit) names, beside its answer, each pointer it
+ * introduced that Dispatch would refuse, as far as the run's memory and the capture tell
+ * (`#brokenPointers`); the answer is the same whatever it names.
  */
 import { createHash, randomUUID } from "node:crypto";
-import { issueFields, issueProject } from "@legion/contracts";
+import {
+  type BlockAttributeScope,
+  type BlockSchema,
+  type DispatchBlockReference,
+  issueFields,
+  issueProject,
+  parseBlockPointerValue,
+  parseCanonicalBlockReference,
+} from "@legion/contracts";
 import { IDEMPOTENCY_KEY_HEADER } from "@legion/contracts/dispatch-api-constants";
 import { goBlankPattern } from "@legion/contracts/go-blank";
+import blocksManifest from "../../../envoy/internal/dispatch/pmdoc/schema/blocks.json";
 import {
   applyOps,
   blockType,
@@ -56,6 +72,8 @@ import {
   newBlocks,
   openerId,
   splitBlocks,
+  type TypedOpener,
+  typedBlocks,
 } from "./markdown-blocks";
 import type { CapturedRead } from "./scored-runs-contracts";
 
@@ -76,11 +94,14 @@ export type WriteRequest = {
   readonly bytes: Uint8Array;
 };
 
-/** A write's answer, whether the stand-in answered it as Dispatch does, and why not where not. */
+/** A write's answer, whether the stand-in answered it as Dispatch does, and why not where not; on
+ *  an answered 2xx write that introduced any, the block pointers Dispatch would refuse
+ *  (`#brokenPointers`), each once in document order. */
 export type WriteOutcome = {
   readonly response: Response;
   readonly answered: boolean;
   readonly reason?: string;
+  readonly brokenPointers?: readonly string[];
 };
 
 /** A read the run itself answers. */
@@ -96,11 +117,13 @@ type Json = Record<string, unknown>;
  *  `answered: false` and this reason. */
 class NotAnswered extends Error {}
 
-/** An answer as Dispatch gives it. */
+/** An answer as Dispatch gives it, and the block pointers the write introduced that Dispatch would
+ *  refuse (`#brokenPointers`), which change nothing of it. */
 class Answer {
   constructor(
     readonly status: number,
-    readonly body: unknown
+    readonly body: unknown,
+    readonly brokenPointers: readonly string[] = []
   ) {}
 }
 
@@ -235,6 +258,94 @@ type IssueState = {
   readonly asks: Json[];
   writes: number;
 };
+
+/** A `block[]` attribute that names its targets (blocks.json): its name, the block types it may
+ *  point at, and where it may point (`document`: only at a block of its own document). */
+type PointerAttribute = {
+  readonly name: string;
+  readonly targets: readonly string[];
+  readonly scope?: BlockAttributeScope;
+};
+
+/** Each typed block Dispatch's schema declares (packages/envoy/internal/dispatch/pmdoc/schema/
+ *  blocks.json), by name, with its `block[]` attributes that name targets, sorted by name as the
+ *  manifest's `pointerAttributes` holds them: the attributes `pmdoc.CheckBlockPointers` checks,
+ *  since one that names no targets points at any block. */
+const POINTER_ATTRIBUTES: ReadonlyMap<string, readonly PointerAttribute[]> = new Map(
+  (blocksManifest as unknown as BlockSchema).types.map((type) => [
+    type.name,
+    Object.entries(type.attributes)
+      .flatMap(([name, attribute]): PointerAttribute[] =>
+        attribute.kind === "block[]" && (attribute.targets?.length ?? 0) > 0
+          ? [{ name, targets: attribute.targets ?? [], scope: attribute.scope }]
+          : []
+      )
+      .sort((a, b) => (a.name < b.name ? -1 : 1)),
+  ])
+);
+
+/** One pointer a typed block holds (`pmdoc.BlockPointer`): the block's id ("" where its opener
+ *  names none) and type, the attribute, the canonical reference as written and as read. */
+type BlockPointer = {
+  readonly block: string;
+  readonly type: string;
+  readonly attribute: PointerAttribute;
+  readonly pointer: string;
+  readonly target: DispatchBlockReference;
+};
+
+/** What `pmdoc.CheckBlockPointers` tells a pointer apart by from the prior text's: its block's id
+ *  and type, its attribute and its reference as written. */
+function pointerKey({ block, type, attribute, pointer }: BlockPointer): string {
+  return JSON.stringify([block, type, attribute.name, pointer]);
+}
+
+/**
+ * Each pointer of an attribute POINTER_ATTRIBUTES names that `blocks`, a text's typed blocks
+ * (markdown-blocks.ts typedBlocks), hold, in document order, as `pmdoc.BlockPointers` lists them: a
+ * block of a type the schema does not declare holds none, nor does one that repeats the id of a
+ * typed block before it. A value is read with @legion/contracts' parseBlockPointerValue, which
+ * takes canonical block references alone (parseCanonicalBlockReference); a value it refuses holds
+ * none.
+ */
+function blockPointers(blocks: readonly TypedOpener[]): BlockPointer[] {
+  const pointers: BlockPointer[] = [];
+  const held = new Set<string>();
+  for (const block of blocks) {
+    const attributes = POINTER_ATTRIBUTES.get(block.name);
+    if (attributes === undefined) continue;
+    const id = block.id ?? "";
+    if (id !== "") {
+      if (held.has(id)) continue;
+      held.add(id);
+    }
+    for (const attribute of attributes) {
+      const value = block.attributes.get(attribute.name) ?? "";
+      for (const pointer of parseBlockPointerValue(value) ?? []) {
+        const target = parseCanonicalBlockReference(pointer);
+        if (target === undefined) {
+          throw new Error(
+            `parseBlockPointerValue took ${pointer}, which is no canonical reference`
+          );
+        }
+        pointers.push({ block: id, type: block.name, attribute, pointer, target });
+      }
+    }
+  }
+  return pointers;
+}
+
+/** The type of the first typed block of each id among `blocks`, as the block index keeps the first
+ *  holder of an id (`refs.uniqueBlocks`). */
+function typesById(blocks: readonly TypedOpener[]): ReadonlyMap<string, string> {
+  const types = new Map<string, string>();
+  for (const { id, name } of blocks) {
+    if (id !== undefined && id !== "" && POINTER_ATTRIBUTES.has(name) && !types.has(id)) {
+      types.set(id, name);
+    }
+  }
+  return types;
+}
 
 /** Dispatch's writes and the reads of what they wrote, for one run of a staged case. */
 export class ReplayWrites {
@@ -459,13 +570,22 @@ export class ReplayWrites {
     return captured === undefined ? undefined : this.#adopt(captured.artifact, captured.issueKey);
   }
 
+  /** The capture's read of document `id`'s live text: its plain read, else its `?blocks=true`
+   *  read; undefined where the capture holds neither. */
+  #capturedLive(id: string): unknown {
+    return (
+      this.#captured(`/api/v1/artifacts/${id}/text`) ??
+      this.#captured(`/api/v1/artifacts/${id}/text?blocks=true`)
+    );
+  }
+
   /** The captured document `artifact` of issue `issueKey`, held from here on: its artifact as the
    *  capture lists it, its versions, and its live text and token as the capture's read of its text
    *  holds them (with the block ids of a captured `?blocks=true` read). */
   #adopt(artifact: Json, issueKey: string): HeldDocument {
     const id = String(artifact.id);
     const withBlocks = this.#captured(`/api/v1/artifacts/${id}/text?blocks=true`);
-    const live = this.#captured(`/api/v1/artifacts/${id}/text`) ?? withBlocks;
+    const live = this.#capturedLive(id);
     const markdown = isJson(live) ? text(live.markdown) : undefined;
     const versions = (Array.isArray(artifact.versions) ? artifact.versions : []).filter(isJson).map(
       (version): HeldVersion => ({
@@ -515,16 +635,130 @@ export class ReplayWrites {
     });
   }
 
-  /** The document `name` or its slug names on issue `key`, held or captured. */
-  #documentNamed(key: string, name: string): HeldDocument | undefined {
-    const slug = artifactSlug(name);
-    const named = (artifact: Json) => artifact.name === name || artifact.slug === slug;
+  /** The document of issue `key` the run holds that `named` takes, if any. */
+  #heldNamed(key: string, named: (artifact: Json) => boolean): HeldDocument | undefined {
     for (const id of this.#issues.get(key)?.documents ?? []) {
       const doc = this.#documents.get(id);
       if (doc !== undefined && named(doc.artifact)) return doc;
     }
+    return undefined;
+  }
+
+  /** The document `name` or its slug names on issue `key`, held or captured. */
+  #documentNamed(key: string, name: string): HeldDocument | undefined {
+    const slug = artifactSlug(name);
+    const named = (artifact: Json) => artifact.name === name || artifact.slug === slug;
+    const held = this.#heldNamed(key, named);
+    if (held !== undefined) return held;
     const captured = this.#capturedArtifact(named, key);
     return captured === undefined ? undefined : this.#adopt(captured.artifact, key);
+  }
+
+  /** The document a block pointer names, `document` of issue `key` (its primary document for
+   *  `spec`, else the one of that slug): its artifact id, and its live text as the run holds it,
+   *  else as the capture reads it (`#capturedLive`); undefined where neither the run nor a captured
+   *  read of the issue lists it. It takes no captured document into the run's memory. */
+  #pointedDocument(
+    key: string,
+    document: string
+  ): { readonly id: unknown; readonly markdown: string | undefined } | undefined {
+    const primary = this.#issue(key)?.primary_artifact_id;
+    const named = (artifact: Json) =>
+      document === "spec"
+        ? artifact.primary === true || (typeof primary === "string" && artifact.id === primary)
+        : artifact.slug === document;
+    const held = this.#heldNamed(key, named);
+    if (held !== undefined) return { id: held.artifact.id, markdown: held.markdown };
+    const captured = this.#capturedArtifact(named, key)?.artifact;
+    if (captured === undefined) return undefined;
+    const live = this.#capturedLive(String(captured.id));
+    return { id: captured.id, markdown: isJson(live) ? text(live.markdown) : undefined };
+  }
+
+  /** The issues above `key`, `parent` upward, as the capture and the run's writes hold each
+   *  (`#issue`), the run's filings and their parents among them; undefined where an issue on the
+   *  way up is neither captured nor filed, so what stands above it is unknown. */
+  #above(key: string): string[] | undefined {
+    const above: string[] = [];
+    for (let issue = this.#issue(key); issue !== undefined; ) {
+      const parent = issue.parent;
+      if (typeof parent !== "string" || parent === key || above.includes(parent)) return above;
+      above.push(parent);
+      issue = this.#issue(parent);
+    }
+    return undefined;
+  }
+
+  /**
+   * Each block pointer that `doc`'s text after a 2xx write introduces over `prior`, its text
+   * before the write (undefined for a document the write made), that Dispatch's
+   * `pmdoc.CheckBlockPointers` (packages/envoy/internal/dispatch/pmdoc/pointers.go) would refuse,
+   * as far as the run's memory and the capture tell; each once, in document order. The pointers
+   * are blockPointers'; one is introduced when `prior` holds none with the same key (pointerKey).
+   * One counts:
+   * - when it names a block of a project's document, or of an issue that is neither `doc`'s nor
+   *   one above it (`#above`), whether or not the run or the capture holds that document's text;
+   * - when its attribute is scoped to its own document and it names another, since Dispatch
+   *   refuses it either way: that document holds no such block, or it is another document;
+   * - else, when the text of the document it names is held (`#pointedDocument`, `doc`'s own text
+   *   for `doc`), when that text holds no typed block of its id, or one of a type outside its
+   *   attribute's targets.
+   * A pointer into a document neither the run nor the capture holds the text of, inside `doc`'s
+   * issue chain, does not count: the stand-in cannot tell it from a good one. Nor does a pointer
+   * into another issue where the chain above `doc`'s is unknown, unless the text it names tells.
+   */
+  #brokenPointers(doc: HeldDocument, prior: string | undefined): string[] {
+    if (doc.markdown === undefined) return [];
+    const blocks = typedBlocks(doc.markdown);
+    const pointers = blockPointers(blocks);
+    if (pointers.length === 0) return [];
+    const held = new Set(
+      prior === undefined ? [] : blockPointers(typedBlocks(prior)).map(pointerKey)
+    );
+    const introduced = pointers.filter((pointer) => !held.has(pointerKey(pointer)));
+    if (introduced.length === 0) return [];
+    const above = this.#above(doc.issueKey);
+    const own = typesById(blocks);
+    const named = new Map<
+      string,
+      { writing: boolean; types: ReadonlyMap<string, string> | undefined }
+    >();
+    const broken = new Set<string>();
+    for (const { pointer, target, attribute } of introduced) {
+      const issue = target.issue;
+      if (issue === undefined) {
+        broken.add(pointer);
+        continue;
+      }
+      if (issue !== doc.issueKey && above !== undefined && !above.includes(issue)) {
+        broken.add(pointer);
+        continue;
+      }
+      const where = `${issue}/${target.document}`;
+      let found = named.get(where);
+      if (found === undefined) {
+        const pointed = this.#pointedDocument(issue, target.document);
+        const writing = pointed !== undefined && pointed.id === doc.artifact.id;
+        found = {
+          writing,
+          types: writing
+            ? own
+            : pointed?.markdown === undefined
+              ? undefined
+              : typesById(typedBlocks(pointed.markdown)),
+        };
+        named.set(where, found);
+      }
+      if (attribute.scope === "document" && !found.writing) {
+        broken.add(pointer);
+        continue;
+      }
+      const type = found.types?.get(target.block);
+      if (found.types !== undefined && (type === undefined || !attribute.targets.includes(type))) {
+        broken.add(pointer);
+      }
+    }
+    return [...broken];
   }
 
   /** A new document on issue `key`, with no version yet (`#writeVersion` writes its first). */
@@ -616,11 +850,16 @@ export class ReplayWrites {
   }
 
   /** A write's answer (`#route`), or 403 REBUILD_WRITE_RECORDED for one the stand-in does not
-   *  answer, with `Idempotency-Key` named back as Dispatch's keyed layer does. */
+   *  answer, with `Idempotency-Key` named back as Dispatch's keyed layer does, and the block
+   *  pointers an answered write introduced that Dispatch would refuse (`#brokenPointers`). */
   async write(request: WriteRequest): Promise<WriteOutcome> {
     const key = request.headers.get(IDEMPOTENCY_KEY_HEADER);
     const headers: Record<string, string> = key === null ? {} : { [IDEMPOTENCY_KEY_HEADER]: key };
-    let answer: { readonly status: number; readonly body: unknown };
+    let answer: {
+      readonly status: number;
+      readonly body: unknown;
+      readonly brokenPointers?: readonly string[];
+    };
     try {
       answer = await this.#route(request);
     } catch (error) {
@@ -633,9 +872,11 @@ export class ReplayWrites {
         };
       } else throw error;
     }
+    const broken = answer.brokenPointers ?? [];
     return {
       response: Response.json(answer.body, { status: answer.status, headers }),
       answered: true,
+      ...(broken.length === 0 ? {} : { brokenPointers: broken }),
     };
   }
 
@@ -779,10 +1020,11 @@ export class ReplayWrites {
     this.#writeVersion(doc, actor, { markdown }, null);
     state.filed.primary_artifact_id = doc.artifact.id;
     state.writes++;
-    return new Answer(201, {
-      ...this.#issueAnswer(key),
-      ...this.#advice(key, askBlocks(markdown)),
-    });
+    return new Answer(
+      201,
+      { ...this.#issueAnswer(key), ...this.#advice(key, askBlocks(markdown)) },
+      this.#brokenPointers(doc, undefined)
+    );
   }
 
   #updateIssue(key: string, input: Json): Answer {
@@ -1044,11 +1286,15 @@ export class ReplayWrites {
       const doc = this.#create(key, project, name, slug, input.kind, input.actor);
       const version = this.#writeVersion(doc, input.actor, input.content, input.summary);
       state.writes++;
-      return new Answer(201, {
-        artifact: this.#artifact(doc),
-        version: this.#version(version),
-        ...this.#advice(key, askBlocks(input.content.markdown ?? "")),
-      });
+      return new Answer(
+        201,
+        {
+          artifact: this.#artifact(doc),
+          version: this.#version(version),
+          ...this.#advice(key, askBlocks(input.content.markdown ?? "")),
+        },
+        this.#brokenPointers(doc, undefined)
+      );
     }
     const artifact = holder.artifact;
     if (artifact.kind !== input.kind) {
@@ -1086,13 +1332,19 @@ export class ReplayWrites {
         );
       }
     }
+    // A document whose text the capture lacks has no prior text to tell its new pointers by.
+    const prior = holder.markdown;
     const version = this.#writeVersion(holder, input.actor, input.content, input.summary);
     state.writes++;
-    return new Answer(201, {
-      artifact: this.#artifact(holder),
-      version: this.#version(version),
-      ...this.#advice(key, askBlocks(input.content.markdown ?? "")),
-    });
+    return new Answer(
+      201,
+      {
+        artifact: this.#artifact(holder),
+        version: this.#version(version),
+        ...this.#advice(key, askBlocks(input.content.markdown ?? "")),
+      },
+      prior === undefined ? [] : this.#brokenPointers(holder, prior)
+    );
   }
 
   /** The slugs the captured read of issue `key` lists. */
@@ -1157,6 +1409,7 @@ export class ReplayWrites {
         );
       }
     }
+    const prior = doc.markdown;
     const { blocks, unchanged, written } = applyOps(doc.blocks, ops);
     const markdown = joinBlocks(blocks);
     const changed = markdown !== joinBlocks(doc.blocks);
@@ -1164,17 +1417,21 @@ export class ReplayWrites {
       ? this.#writeVersion(doc, actorOf(input), { markdown }, text(input.summary) ?? null, blocks)
       : undefined;
     this.#state(doc.issueKey).writes++;
-    return new Answer(200, {
-      applied: ops.length,
-      changed,
-      // No concurrent change reaches a run's document: none of the edit's text was lost.
-      lost_ops: [],
-      token: doc.token,
-      unchanged_ops: unchanged,
-      version: version === undefined ? null : this.#version(version),
-      written: changed ? written.join("\n\n") : "",
-      ...this.#advice(doc.issueKey, askBlocks(doc.markdown ?? "")),
-    });
+    return new Answer(
+      200,
+      {
+        applied: ops.length,
+        changed,
+        // No concurrent change reaches a run's document: none of the edit's text was lost.
+        lost_ops: [],
+        token: doc.token,
+        unchanged_ops: unchanged,
+        version: version === undefined ? null : this.#version(version),
+        written: changed ? written.join("\n\n") : "",
+        ...this.#advice(doc.issueKey, askBlocks(doc.markdown ?? "")),
+      },
+      changed ? this.#brokenPointers(doc, prior) : []
+    );
   }
 
   #requestApproval(id: string, input: Json): Answer {

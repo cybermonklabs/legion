@@ -45,6 +45,7 @@ GATE = gate("pi_legion", "pi-legion", runs=[
     ("packages/envoy-client/test/pattern-analysis.ts", "`packages/pi-legion/src/capability-report-patterns.test.ts#analyzerRows` imports "
                                                         "it from @legion/envoy-client/test/pattern-analysis, and its rows hold each "
                                                         "pattern cleanDetail runs to recheck's verdict"),
+    ("packages/envoy-client/test/route-answers.ts", "`packages/pi-legion/scripts/skill-scenarios/replay-writes.test.ts#answersOf` imports it from @legion/envoy-client/test/route-answers"),
     # envoy-client's sources, and cipher-client's with them, are the shared read below.
     (CONTRACTS_SRC, f"{at('pi-legion', 'Build contracts for pi-legion')}; tsconfig paths @legion/contracts"),
     (TEST_FIXTURES_SRC, "packages/pi-legion's extensions, src and scripts/skill-scenarios tests import @legion/test-fixtures; `packages/pi-legion/scripts/skill-scenarios/test-limit.ts#fileLimit` imports its row-clock, and the temporary-directories fixture runs its remove-trees.ts as a process of its own"),

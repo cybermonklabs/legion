@@ -60,8 +60,10 @@
 //     verdict, and where the splits decide that verdict, what they would make it; then the counted
 //     runs that wrote no plan, by name; the counted runs that met a read the case's records did not
 //     answer, a read of a document the stage withheld, a gh call no route answered or a write the
-//     replay refused, with those paths, calls and routes; and the counted runs that read one of the
-//     arm's texts in the case's checkout (owner-cases.ts OWNER_TEXTS), by name.
+//     replay refused, with those paths, calls and routes; the counted runs that read one of the
+//     arm's texts in the case's checkout (owner-cases.ts OWNER_TEXTS), by name; and the counted
+//     runs whose answered writes introduced a block pointer Dispatch would refuse, as the replay
+//     stand-in named them on the writes' lines, by name with those pointers.
 //   score.ts quota <runs dir> [<label> <case>]
 //     Uncapped counts of eligible controller-p0 runs: one number for the named label and case,
 //     or one tab-separated label, case and count per group with a row.json.

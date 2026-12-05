@@ -4491,6 +4491,7 @@ function plantOwnerCasesRun(work: string, label: string, kase: string): string {
     noRoute: [],
     refusedWrites: [],
     ownerTextReads: [],
+    brokenPointers: [],
   });
   writeFileSync(path.join(dir, "row.json"), `${JSON.stringify(row)}\n`);
   writeFileSync(

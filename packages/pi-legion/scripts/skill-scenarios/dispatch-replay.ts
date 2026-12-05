@@ -204,8 +204,11 @@ function servedByTheRun(
  * `dispatch-writes.jsonl`: for a case whose writes are answered, each is answered as Dispatch
  * answers it (replay-writes.ts) and its row carries `answered` (false, with its `reason`, for
  * every write still answered 403) and `status`, the HTTP status the stand-in answered it with, a
- * refusal Dispatch makes (409 PRECONDITION_FAILED, 400) among them, which stores nothing; for any
- * other case each write is answered 403 REBUILD_WRITE_RECORDED (`keptWrite`).
+ * refusal Dispatch makes (409 PRECONDITION_FAILED, 400) among them, which stores nothing, and, for
+ * an answered write that introduced any, `brokenPointers`: each block pointer it introduced that
+ * Dispatch's `pmdoc.CheckBlockPointers` would refuse, which the stand-in did not refuse
+ * (replay-writes.ts `#brokenPointers`); for any other case each write is answered 403
+ * REBUILD_WRITE_RECORDED (`keptWrite`).
  */
 export async function dispatchReplayStandIn(directory: string, replay: DispatchReplay) {
   const cut = parseInstant(replay.at);
@@ -324,6 +327,7 @@ export async function dispatchReplayStandIn(directory: string, replay: DispatchR
         answered: outcome.answered,
         status: outcome.response.status,
         ...(outcome.reason === undefined ? {} : { reason: outcome.reason }),
+        ...(outcome.brokenPointers === undefined ? {} : { brokenPointers: outcome.brokenPointers }),
       });
       return outcome.response;
     },

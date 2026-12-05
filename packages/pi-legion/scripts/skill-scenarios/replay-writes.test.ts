@@ -1,4 +1,6 @@
 import { afterEach, expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { IDEMPOTENCY_KEY_HEADER } from "@legion/contracts/dispatch-api-constants";
 import {
   answerErrors,
@@ -6,12 +8,16 @@ import {
   instance,
   routeOf,
 } from "@legion/envoy-client/test/route-answers";
+import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { z } from "zod";
 import { capturedAnswer } from "./dispatch-fixtures";
+import { dispatchReplayStandIn } from "./dispatch-replay";
 import { applyOps, openerId, splitBlocks } from "./markdown-blocks";
 import { planTaskBlocks } from "./owner-walk";
 import { ReplayWrites } from "./replay-writes";
-import type { CapturedRead } from "./scored-runs-contracts";
+import { type CapturedRead, ReplayWriteLine } from "./scored-runs-contracts";
+
+const fresh = temporaryDirectories("skill-scenarios-replay-writes");
 
 const at = "2026-01-01T00:00:00Z";
 const actor = { kind: "session", id: "ses-owner" };
@@ -91,13 +97,15 @@ const Refusal = z.looseObject({
 });
 
 /** What a write's answer was: its status and JSON body, whether the stand-in answered it as
- *  Dispatch does, the Idempotency-Key it named back, and the one the write sent. */
+ *  Dispatch does, the Idempotency-Key it named back, the one the write sent, and the block
+ *  pointers it named that Dispatch would refuse. */
 type Sent = {
   status: number;
   body: unknown;
   answered: boolean;
   key: string | null;
   sentKey: string;
+  brokenPointers: readonly string[] | undefined;
 };
 
 /** The writes sent so far, which give each its own Idempotency-Key. */
@@ -133,6 +141,7 @@ async function send(
     answered: outcome.answered,
     key: outcome.response.headers.get(IDEMPOTENCY_KEY_HEADER),
     sentKey,
+    brokenPointers: outcome.brokenPointers,
   };
 }
 
@@ -441,4 +450,133 @@ test("replay writes make up each answer and read nothing to build one", async ()
   expect(served(writes, "/api/v1/artifacts/art-21/text").body).toMatchObject({
     markdown: "# Spec of DEMO-21\n\nThe first rule.\n\nAdded.\n",
   });
+});
+
+/** A case for block pointers: DEMO-21 under DEMO-1, its spec holding the requirement `r-held`,
+ *  and its sibling DEMO-22, whose spec holds `r-sibling`; DEMO-1 lists no document. */
+const held21 = "# Spec of DEMO-21\n\n:::requirement{#r-held}\nThe held rule.\n:::\n";
+const sibling22 = "# Spec of DEMO-22\n\n:::requirement{#r-sibling}\nThe sibling's rule.\n:::\n";
+const spec22 = { ...specArtifact, id: "art-22", issue_key: "DEMO-22", ref_key: "DEMO-22/spec-md" };
+const liveText = (markdown: string) => ({
+  asks: [],
+  markdown,
+  token: specToken,
+  unsettled: false,
+  version: 1,
+});
+const pointerCapture: CapturedRead[] = [
+  capturedAnswer("/api/v1/issues/DEMO-21", { ...capturedIssue(), parent: "DEMO-1" }),
+  capturedAnswer("/api/v1/issues/DEMO-1", {
+    ...capturedIssue(),
+    key: "DEMO-1",
+    number: 1,
+    title: "Issue DEMO-1",
+    parent: null,
+    artifacts: [],
+    primary_artifact_id: "",
+  }),
+  capturedAnswer("/api/v1/issues/DEMO-22", {
+    ...capturedIssue(),
+    key: "DEMO-22",
+    number: 22,
+    title: "Issue DEMO-22",
+    parent: "DEMO-1",
+    artifacts: [spec22],
+    primary_artifact_id: "art-22",
+  }),
+  capturedAnswer("/api/v1/artifacts/art-21/text", liveText(held21)),
+  capturedAnswer("/api/v1/artifacts/art-22/text", liveText(sibling22)),
+];
+const present = "dispatch://DEMO-21/spec#b-r-held";
+const missing = "dispatch://DEMO-21/spec#b-r-gone";
+const outside = "dispatch://DEMO-22/spec#b-r-sibling";
+const uncaptured = "dispatch://DEMO-1/artifact/design-md#b-d-1";
+/** A plan for DEMO-21 whose task serves `serves`, and a paragraph after it. */
+const planServing = (serves: string) =>
+  [
+    "# Plan",
+    "",
+    `:::plan_task{#t1 ${serves === "" ? "" : `serves="${serves}" `}steps="implementer reviewer"}`,
+    "On Claude.",
+    ":::",
+    "",
+    "A step to type.",
+    "",
+  ].join("\n");
+const fourPointers = planServing([present, missing, outside, uncaptured].join(" "));
+
+// Catches: a pointer Dispatch's CheckBlockPointers would refuse left unnamed (a block the captured
+// spec does not hold, a block of an issue outside the writer's chain though its block is there, a
+// block missing from one the stand-in minted an id for); a pointer named that Dispatch takes (its
+// block present) or that the stand-in cannot tell (a document inside the chain no read holds); a
+// pointer an edit left unchanged named again; or an answer that differs for the pointers.
+test("replay writes name each pointer a write introduced that Dispatch would refuse, and answer as without them", async () => {
+  const writes = new ReplayWrites(pointerCapture, { at });
+  const plan = await send(writes, "POST", "/api/v1/issues/DEMO-21/artifacts", {
+    name: "plan.md",
+    content: fourPointers,
+    actor,
+  });
+  const bare = await send(
+    new ReplayWrites(pointerCapture, { at }),
+    "POST",
+    "/api/v1/issues/DEMO-21/artifacts",
+    { name: "plan.md", content: planServing(""), actor }
+  );
+  const route = "/api/v1/issues/DEMO-21/artifacts";
+  expect([plan.status, plan.answered, undeclared("POST", route, plan)]).toEqual([201, true, []]);
+  expect([bare.status, bare.answered, bare.brokenPointers]).toEqual([201, true, undefined]);
+  expect(plan.brokenPointers).toEqual([missing, outside]);
+
+  const planId = Uploaded.parse(plan.body).artifact.id;
+  const listed = z
+    .object({ blocks: z.array(z.object({ id: z.string(), type: z.string() })) })
+    .parse(served(writes, `/api/v1/artifacts/${planId}/text?blocks=true`).body);
+  const minted = listed.blocks.find((block) => block.type === "paragraph")?.id;
+  if (minted === undefined) throw new Error("the plan's text lists no paragraph");
+  const alsoGone = "dispatch://DEMO-21/spec#b-r-also-gone";
+  const retyped = await send(writes, "POST", `/api/v1/artifacts/${planId}/edits`, {
+    ops: [{ op: "retype", block: minted, type: "plan_task", attributes: { serves: alsoGone } }],
+    actor,
+  });
+  expect([retyped.status, retyped.brokenPointers]).toEqual([200, [alsoGone]]);
+  const reworded = await send(writes, "POST", `/api/v1/artifacts/${planId}/edits`, {
+    ops: [{ op: "replace", find: "On Claude.", with: "On GPT." }],
+    actor,
+  });
+  expect(reworded).toMatchObject({ status: 200, body: { changed: true } });
+  expect(reworded.brokenPointers).toBeUndefined();
+});
+
+// Catches: the pointers a write named left off its line of dispatch-writes.jsonl, a line that
+// names them twice, or a line of a write that introduced none given the record.
+test("the stand-in keeps the pointers an answered write named on its line of dispatch-writes.jsonl", async () => {
+  const directory = fresh();
+  const server = await dispatchReplayStandIn(directory, {
+    reads: pointerCapture,
+    withheld: [],
+    at,
+    session: "ses-owner",
+    writes: new ReplayWrites(pointerCapture, { at }),
+  });
+  try {
+    for (const content of [fourPointers, fourPointers]) {
+      const answer = await fetch(new URL("/api/v1/issues/DEMO-21/artifacts", server.url), {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ name: "plan.md", content, actor }),
+      });
+      expect(answer.status).toBe(201);
+    }
+  } finally {
+    await server.stop(true);
+  }
+  const lines = readFileSync(join(directory, "dispatch-writes.jsonl"), "utf8")
+    .trim()
+    .split("\n")
+    .map((line) => ReplayWriteLine.parse(JSON.parse(line)));
+  expect(lines.map((line) => ("brokenPointers" in line ? line.brokenPointers : "none"))).toEqual([
+    [missing, outside],
+    "none",
+  ]);
 });

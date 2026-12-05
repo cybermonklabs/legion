@@ -44,6 +44,7 @@ import { parseInstant } from "./production-dispatch";
 import { OWNER_CASES, runFields } from "./run-names";
 import {
   type AnsweredWriteLine,
+  type BrokenPointer,
   type CapturedRead,
   type DispatchReadLine,
   DocumentText,
@@ -372,6 +373,23 @@ export function unstoredPlansSay(evidence: OwnerCasesEvidence, issue?: string): 
       ];
     })
     .join("");
+}
+/** Each block pointer the replay stand-in named on the line of an answered write of `writes`
+ * (`brokenPointers`, replay-writes.ts `#brokenPointers`): one the write introduced that
+ * Dispatch's `pmdoc.CheckBlockPointers` would refuse, though the stand-in answered it. In log
+ * order, each pointer once, with the path of the write that first names it. */
+export function brokenPointers(writes: readonly AnsweredWriteLine[]): BrokenPointer[] {
+  const seen = new Set<string>();
+  const broken: BrokenPointer[] = [];
+  for (const write of writes) {
+    if (!write.answered) continue;
+    for (const pointer of write.brokenPointers ?? []) {
+      if (seen.has(pointer)) continue;
+      seen.add(pointer);
+      broken.push({ path: write.path, pointer });
+    }
+  }
+  return broken;
 }
 /** The plan of each planned issue: its newest plan write, in the order of the case's plans. */
 export function newestPlans(evidence: OwnerCasesEvidence): Map<string, PlanWrite> {

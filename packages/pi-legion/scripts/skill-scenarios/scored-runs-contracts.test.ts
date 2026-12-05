@@ -525,6 +525,7 @@ const OWNER_CASES_ROW = {
   noRoute: [],
   refusedWrites: [],
   ownerTextReads: [],
+  brokenPointers: [],
 };
 
 // Catches: a split read as a pass, a fail or pending in its run's verdict; a failed or pending
@@ -758,9 +759,9 @@ test("each log line of a run parses, and one with an unknown field does not", ()
 // answered (answered, status, reason, from), a read of the run's own session it answers (from:
 // "session"), or a round trip it keeps as a read, so every such run is a rig error; or a row the
 // stand-in never writes (a refusal with no reason or another status than 403, an answered write
-// with no status or with a reason, another POST kept as a read) taken; or a write with no answer
-// taken as an answered one; or an owner-cases row with no refusedWrites, planned or
-// ownerTextReads record.
+// with no status or with a reason, another POST kept as a read, broken pointers on a refused or
+// unanswered write, or an empty list of them) taken; or a write with no answer taken as an
+// answered one; or an owner-cases row with no refusedWrites, planned or ownerTextReads record.
 test("the replay's read and write rows parse with and without the answered case's fields", () => {
   const read = {
     at: AT,
@@ -772,6 +773,7 @@ test("the replay's read and write rows parse with and without the answered case'
   const write = { at: AT, method: "POST", path: "/api/v1/issues/DEMO-21/asks", body: "{}" };
   const reason = "POST /api/v1/issues/DEMO-21/asks is not a write the stand-in answers";
   const roundTrip = { ...read, method: "POST", path: "/api/v1/markdown/round-trip" };
+  const pointer = "dispatch://DEMO-21/spec#b-r-gone";
   expect(
     parsing({
       "a read of a case whose writes are not answered": [DispatchReadLine, read],
@@ -784,6 +786,10 @@ test("the replay's read and write rows parse with and without the answered case'
       "a round trip": [DispatchReadLine, roundTrip],
       "a write of a case whose writes are not answered": [ReplayWriteLine, write],
       "an answered write": [ReplayWriteLine, { ...write, answered: true, status: 201 }],
+      "an answered write with its broken pointers": [
+        ReplayWriteLine,
+        { ...write, answered: true, status: 201, brokenPointers: [pointer] },
+      ],
       "a write Dispatch refuses, answered": [
         ReplayWriteLine,
         { ...write, answered: true, status: 409 },
@@ -798,6 +804,7 @@ test("the replay's read and write rows parse with and without the answered case'
     "a round trip",
     "a write of a case whose writes are not answered",
     "an answered write",
+    "an answered write with its broken pointers",
     "a write Dispatch refuses, answered",
     "a refused write",
   ]);
@@ -829,6 +836,18 @@ test("the replay's read and write rows parse with and without the answered case'
         ReplayWriteLine,
         { ...write, answered: false, status: 403, reason: "" },
       ],
+      "broken pointers on a refused write": [
+        ReplayWriteLine,
+        { ...write, answered: false, status: 403, reason, brokenPointers: [pointer] },
+      ],
+      "broken pointers on a write of a case whose writes are not answered": [
+        ReplayWriteLine,
+        { ...write, brokenPointers: [pointer] },
+      ],
+      "an answered write with no broken pointer in its list": [
+        ReplayWriteLine,
+        { ...write, answered: true, status: 201, brokenPointers: [] },
+      ],
     })
   ).toEqual([]);
   const row = {
@@ -840,6 +859,7 @@ test("the replay's read and write rows parse with and without the answered case'
     withheld: [],
     noRoute: [],
     ownerTextReads: [],
+    brokenPointers: [],
   };
   const refused = { method: "POST", path: write.path, reason };
   expect(
@@ -863,6 +883,10 @@ test("the replay's read and write rows parse with and without the answered case'
         RunRow,
         { ...without(row, "ownerTextReads"), refusedWrites: [] },
       ],
+      "an owner-cases row with no brokenPointers record": [
+        RunRow,
+        { ...without(row, "brokenPointers"), refusedWrites: [] },
+      ],
       "a refused write with no reason": [
         RunRow,
         { ...row, refusedWrites: [without(refused, "reason")] },
@@ -874,6 +898,10 @@ test("the replay's read and write rows parse with and without the answered case'
       "an owner-walk row with an ownerTextReads record": [
         RunRow,
         { ...SCORED_ROW, ownerTextReads: [] },
+      ],
+      "an owner-walk row with a brokenPointers record": [
+        RunRow,
+        { ...SCORED_ROW, brokenPointers: [] },
       ],
     })
   ).toEqual([
