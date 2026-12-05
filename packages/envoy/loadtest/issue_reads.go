@@ -36,10 +36,25 @@ import (
 const issueReadsPerson = "person-issue-reads"
 
 // issueReadsTargets is targets.json, which the Job writes after the seed from the stack's API:
-// each seeded issue, and each seeded artifact by its placeholder with its stack id.
+// each seeded issue, each seeded artifact by its placeholder with its stack id, and each document
+// the writes created that no shape holds (added).
 type issueReadsTargets struct {
 	Issues    map[string]seededIssue    `json:"issues"`
 	Artifacts map[string]seededArtifact `json:"artifacts"`
+	// Added is each document loadgen issue-reads-writes created that no shape holds (a coverage
+	// target's serving documents and plan, a live state's scratch document), by its owner, the name
+	// it was uploaded under and the slug and id the upload answered: Artifacts keys each artifact
+	// by its slug alone, so the plan-md of two issues is one entry there.
+	Added []addedArtifact `json:"added"`
+}
+
+// addedArtifact is one document the writes created that no shape holds.
+type addedArtifact struct {
+	OwnerKind string `json:"owner_kind"`
+	Owner     string `json:"owner"`
+	Name      string `json:"name"`
+	Slug      string `json:"slug"`
+	ID        string `json:"id"`
 }
 
 type seededIssue struct {

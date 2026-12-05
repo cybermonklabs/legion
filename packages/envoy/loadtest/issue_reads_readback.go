@@ -37,12 +37,16 @@ import (
 // read, never empty, and within 1% of its newest version's size where it answers that version;
 // each project's v1 list, which
 // answers every artifact of the project but an issue's primary document, at the shapes' count of
-// them (and what the writes added); and each session's v1 list, its newest 100, and its v2 list's
-// total, under a person's credential.
+// them (and what the writes added, targets.json's added, by the project and its issues); and each
+// session's v1 list, its newest 100, and its v2 list's total, under a person's credential.
 //
 // Then the skeleton comparison (compareSkeletonsFile, as loadgen issue-reads-skeleton compare
 // runs it, with the schema flags passed to it): every target of skeletons.json read on the stack
 // and its skeleton held to production's, the coverage and steps targets' answers among them. A
+// stack answer that lists an owner's documents has the documents the writes added to that owner
+// (targets.json's added) taken out by their ids first, and no other, each such target printed
+// (ADDED) with the count taken out
+// (dispatch://INFRA-7290/comment/a6e59b82-066c-4961-91f7-7d72a64cbd45). A
 // target production moved between the census and the capture (movedCensus.moved) has its skeleton
 // differences listed apart (MOVED), failing nothing, and the counts above hold the stack to the
 // census for it as for any; the read-back prints the count and share of the moved targets and
@@ -190,8 +194,11 @@ func runIssueReadsReadback(args []string) error {
 	for _, l := range compared.listed {
 		fmt.Println("LISTED " + l)
 	}
-	fmt.Printf("issue-reads-readback: %d reads in %s, %d differences in the counts, %d in the skeletons of %d targets, %d keys listed by which the two builds' schemas differ, %s\n",
-		r.reads, time.Since(started).Round(time.Second), counted, len(compared.differences), compared.entries, len(compared.listed), compared.movedText())
+	for _, a := range compared.added {
+		fmt.Println("ADDED " + a)
+	}
+	fmt.Printf("issue-reads-readback: %d reads in %s, %d differences in the counts, %d in the skeletons of %d targets, %d keys listed by which the two builds' schemas differ, %s, %s\n",
+		r.reads, time.Since(started).Round(time.Second), counted, len(compared.differences), compared.entries, len(compared.listed), compared.movedText(), compared.addedText())
 	var failures []error
 	if len(r.differences) > 0 {
 		failures = append(failures, fmt.Errorf("%d differences", len(r.differences)))
@@ -327,19 +334,14 @@ func uploadedAsks(writes writesFile) map[string]map[string]int {
 	return made
 }
 
-// writtenArtifacts is each artifact of targets.json no shape holds: the documents the writes
-// added (a coverage target's serving documents and plan), by owner.
+// writtenArtifacts is, by owner, how many documents the writes added that no shape holds (a
+// coverage target's serving documents and plan, a live state's scratch document): targets.json's
+// added, one entry of each document by its owner and its id. targets.json's artifacts keys each
+// artifact by its slug alone, where the plan-md of two issues is one entry.
 func (r *readbackRun) writtenArtifacts() map[artifactRef]int {
-	shaped := shapeArtifacts(r.shapes)
-	names := map[string]bool{}
-	for ref := range shaped {
-		names[ref.name] = true
-	}
 	written := map[artifactRef]int{}
-	for name, a := range r.targets.Artifacts {
-		if !names[name] {
-			written[artifactRef{a.OwnerKind, a.Owner, ""}]++
-		}
+	for _, a := range r.targets.Added {
+		written[artifactRef{a.OwnerKind, a.Owner, ""}]++
 	}
 	return written
 }
@@ -464,8 +466,8 @@ func (r *readbackRun) checkText(ctx context.Context, id string, ref artifactRef,
 }
 
 // checkLists holds each project's v1 list to the shapes' count of its artifacts but issues'
-// primary documents, the writes' added documents with them, and each session's v1 list to its
-// newest 100 and its v2 list's total to its count.
+// primary documents, the writes' added documents of the project and of its issues with them, and
+// each session's v1 list to its newest 100 and its v2 list's total to its count.
 func (r *readbackRun) checkLists(ctx context.Context) error {
 	projects, sessions := map[string]int{}, map[string]int{}
 	for ref, a := range shapeArtifacts(r.shapes) {
@@ -485,11 +487,16 @@ func (r *readbackRun) checkLists(ctx context.Context) error {
 		}
 	}
 	for owner, count := range r.writtenArtifacts() {
-		if owner.ownerKind == "issue" {
-			project, _, _ := strings.Cut(owner.owner, "-")
-			if _, held := projects[project]; held {
-				projects[project] += count
-			}
+		project := owner.owner
+		switch owner.ownerKind {
+		case "issue":
+			project, _, _ = strings.Cut(owner.owner, "-")
+		case "project":
+		default:
+			continue
+		}
+		if _, held := projects[project]; held {
+			projects[project] += count
 		}
 	}
 	for project, want := range projects {
@@ -599,7 +606,8 @@ func newMovedCensus(shapes []seedShape, writes writesFile) *movedCensus {
 //     on v2-issue-artifacts) and their per-document version counts ($.artifacts[].versions,
 //     $.artifacts[].version_count, $[].versions, $.items[].version_count) and approval states
 //     ($.artifacts[].approval.state, $[].approval.state, $.items[].approval.state);
-//   - an issue's count of children ($.children) and its children's statuses ($.children[].status);
+//   - an issue's own status ($.status, against the census's facts.status) and its count of
+//     children ($.children) and its children's statuses ($.children[].status);
 //   - an issue's count of comments ($.comment_count presence on v1, where 0 is omitted), open
 //     asks ($.open_asks, against the shape's plus the writes' uploaded ask blocks), or labels
 //     ($.labels);
@@ -755,6 +763,15 @@ func (c *movedCensus) issueMoved(e skeletonEntry, shape *seedShape, reasons *[]s
 	if got, has := nodes["$.documents"]; has {
 		if want := arrayFact(len(owned)); !maps.Equal(got, want) {
 			*reasons = append(*reasons, fmt.Sprintf("$.documents: production %s, census %s", factsText(got), factsText(want)))
+		}
+	}
+	// The issue's own status is a live field as its children's are: production can change it
+	// between the census and the skeleton capture, and the seed writes the census's
+	// (dispatch://INFRA-7290/comment/674d06ff-fa24-439f-b47c-d28fd50d6394, which
+	// dispatch://INFRA-7290/comment/a6e59b82-066c-4961-91f7-7d72a64cbd45 extends to it).
+	if got, has := nodes["$.status"]; has && shape.Facts != nil && shape.Facts.Status != "" {
+		if want := oneFact("enum=" + skeletonEnum(shape.Facts.Status)); !maps.Equal(got, want) {
+			*reasons = append(*reasons, fmt.Sprintf("$.status: production %s, census %s", factsText(got), factsText(want)))
 		}
 	}
 	if got, has := nodes["$.children"]; has {

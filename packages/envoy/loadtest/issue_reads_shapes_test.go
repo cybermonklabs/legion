@@ -1076,16 +1076,26 @@ func TestTheWritesTextHoldsTheRecordedStructure(t *testing.T) {
 // TestAnUploadWithNoVersionToHoldReadsNothingBack holds the writes' upload to reading a version
 // back only where it has one to hold: the plan document writeCoverage uploads as plan.md, which
 // the server stores at the slug plan-md, an address its name does not give, is uploaded with no
-// version to hold and reads nothing back. Its control is an upload with a version to hold, which
-// reads it back: the pool's address answers nothing, so that read fails.
+// version to hold, reads nothing back and is recorded as a document the writes added (targets.json's
+// added) by the id and the slug its upload answered. Its controls: an upload with a version to
+// hold reads it back, and the pool's address answers nothing, so that read fails; and an upload
+// with no version to hold whose answer names no artifact is refused and recorded nowhere.
 func TestAnUploadWithNoVersionToHoldReadsNothingBack(t *testing.T) {
 	t.Parallel()
+	const planID = "7a7a7a7a-0000-4000-8000-000000000001"
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodPost || r.URL.Path != "/api/v1/issues/PRJA-1/artifacts" {
+		var body struct {
+			Name string `json:"name"`
+		}
+		if r.Method != http.MethodPost || r.URL.Path != "/api/v1/issues/PRJA-1/artifacts" || json.NewDecoder(r.Body).Decode(&body) != nil {
 			http.NotFound(w, r)
 			return
 		}
 		w.WriteHeader(http.StatusCreated)
+		if body.Name == "plan.md" {
+			_, _ = fmt.Fprintf(w, `{"artifact":{"id":%q,"slug":"plan-md","name":"plan.md"},"version":{"number":1}}`, planID)
+			return
+		}
 		_, _ = fmt.Fprint(w, `{}`)
 	}))
 	defer srv.Close()
@@ -1102,12 +1112,22 @@ func TestAnUploadWithNoVersionToHoldReadsNothingBack(t *testing.T) {
 	if err := w.upload(context.Background(), artifactRef{"issue", "PRJA-1", "doc-1"}, "The spec.\n", 4); err == nil {
 		t.Errorf("the upload of doc-1 with version 4 to hold read no version back")
 	}
+	err = w.upload(context.Background(), artifactRef{"issue", "PRJA-1", "notes.md"}, "The notes.\n", 0)
+	if err == nil || !strings.Contains(err.Error(), "PRJA-1/notes.md") {
+		t.Errorf("the upload of notes.md answered with no artifact = %v, want it refused", err)
+	}
+	t.Logf("control, an answer naming no artifact: %v", err)
+	want := []addedArtifact{{OwnerKind: "issue", Owner: "PRJA-1", Name: "plan.md", Slug: "plan-md", ID: planID}}
+	if !slices.Equal(w.added, want) {
+		t.Errorf("the writes record %+v as added, want %+v", w.added, want)
+	}
 }
 
 // TestTheReadbackCountsEveryArtifactTheWritesAdded holds the read-back's count of an issue's
 // artifacts to the shapes' and to every artifact the writes added to the issue (a coverage
-// target's two serving documents and its plan): an issue that answers that many is no difference,
-// and its control, one that answers one fewer, is named by its artifacts.
+// target's two serving documents and its plan), as targets.json's added records them: an issue
+// that answers that many is no difference, and its control, one that answers one fewer, is named
+// by its artifacts.
 func TestTheReadbackCountsEveryArtifactTheWritesAdded(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -1127,12 +1147,12 @@ func TestTheReadbackCountsEveryArtifactTheWritesAdded(t *testing.T) {
 		}))
 		r := &readbackRun{api: newAPI(srv.URL, "token", 1),
 			shapes: []seedShape{{Key: "PRJA-1", Artifacts: []seedArtifact{{Name: "doc-1", Filename: "doc-1.md", Kind: "doc", Primary: true, Versions: 1}}}},
-			targets: issueReadsTargets{Artifacts: map[string]seededArtifact{
-				"doc-1":                  {OwnerKind: "issue", Owner: "PRJA-1"},
-				"coverage-checks-prja-1": {OwnerKind: "issue", Owner: "PRJA-1"},
-				"coverage-plan-prja-1":   {OwnerKind: "issue", Owner: "PRJA-1"},
-				"plan-md":                {OwnerKind: "issue", Owner: "PRJA-1"},
-			}},
+			targets: issueReadsTargets{Artifacts: map[string]seededArtifact{"doc-1": {OwnerKind: "issue", Owner: "PRJA-1"}},
+				Added: []addedArtifact{
+					{OwnerKind: "issue", Owner: "PRJA-1", Name: "coverage-checks-prja-1", Slug: "coverage-checks-prja-1", ID: "7a7a7a7a-0000-4000-8000-000000000002"},
+					{OwnerKind: "issue", Owner: "PRJA-1", Name: "coverage-plan-prja-1", Slug: "coverage-plan-prja-1", ID: "7a7a7a7a-0000-4000-8000-000000000003"},
+					{OwnerKind: "issue", Owner: "PRJA-1", Name: "plan.md", Slug: "plan-md", ID: "7a7a7a7a-0000-4000-8000-000000000004"},
+				}},
 		}
 		err := r.checkIssues(context.Background())
 		srv.Close()

@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -862,5 +863,259 @@ func TestTheReadbackMovesACoverageTargetWhoseSpecMoved(t *testing.T) {
 				t.Logf("%s: %q", row.name, compared.differences)
 			}
 		})
+	}
+}
+
+// TestTheReadbackCountsThePlanTheWritesAddedToEachIssue holds the read-back's counts to
+// targets.json's added: the writes gave PRJA-1 and PRJA-2 each a plan.md, which the server slugs
+// plan-md on both, so targets.json's artifacts, keyed by slug, holds one plan-md; counted from
+// added, each issue's v1 read answers its shape's documents and its own added ones, and the
+// project's v1 list the shape's non-spec documents and all three added, which is no difference.
+// Its negative controls: added holding only the one plan-md the slug-keyed artifacts held (run 13's
+// PRJK-264 and PRJK) leaves PRJA-1's plan.md and one of the project's uncounted; and an extra
+// document no entry of added records fails the issue and its project.
+func TestTheReadbackCountsThePlanTheWritesAddedToEachIssue(t *testing.T) {
+	t.Parallel()
+	added := []addedArtifact{
+		{OwnerKind: "issue", Owner: "PRJA-1", Name: "plan.md", Slug: "plan-md", ID: "8c8c8c8c-0000-4000-8000-000000000001"},
+		{OwnerKind: "issue", Owner: "PRJA-2", Name: "plan.md", Slug: "plan-md", ID: "8c8c8c8c-0000-4000-8000-000000000002"},
+		{OwnerKind: "issue", Owner: "PRJA-2", Name: "coverage-checks-prja-2", Slug: "coverage-checks-prja-2", ID: "8c8c8c8c-0000-4000-8000-000000000003"},
+	}
+	shapes := []seedShape{
+		{Key: "PRJA-1", Artifacts: []seedArtifact{{Name: "doc-1", Filename: "doc-1.md", Kind: "doc", Primary: true, Versions: 1},
+			{Name: "doc-2", Filename: "doc-2.md", Kind: "doc", Versions: 1}}},
+		{Key: "PRJA-2", Artifacts: []seedArtifact{{Name: "doc-3", Filename: "doc-3.md", Kind: "doc", Primary: true, Versions: 1}}},
+	}
+	// targets.json's artifacts by slug: the plan-md the writes read last, PRJA-2's, stands for both.
+	artifacts := map[string]seededArtifact{}
+	for _, a := range added {
+		artifacts[a.Slug] = seededArtifact{ID: a.ID, OwnerKind: a.OwnerKind, Owner: a.Owner, Slug: a.Slug, Filename: a.Name, Newest: 1, Kind: "doc"}
+	}
+	stack := map[string]int{"PRJA-1": 3, "PRJA-2": 3, "PRJA": 4}
+	for _, row := range []struct {
+		name        string
+		answered    map[string]int
+		added       []addedArtifact
+		differences []string
+	}{
+		{"each issue's plan.md counted", stack, added, nil},
+		{"negative control: the one plan-md the slug-keyed artifacts held", stack, added[1:], []string{
+			"PRJA-1 /api/v1/issues/PRJA-1 .artifacts: 3, and the shape gives 2", "PRJA /api/v1/projects/PRJA/artifacts: 4 artifacts, and the shapes give 3"}},
+		{"negative control: an extra document no entry of added records", map[string]int{"PRJA-1": 4, "PRJA-2": 3, "PRJA": 5}, added, []string{
+			"PRJA-1 /api/v1/issues/PRJA-1 .artifacts: 4, and the shape gives 3", "PRJA /api/v1/projects/PRJA/artifacts: 5 artifacts, and the shapes give 4"}},
+	} {
+		list := func(n int) string { return "[" + strings.TrimSuffix(strings.Repeat("{},", n), ",") + "]" }
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch key := strings.TrimPrefix(r.URL.Path, "/api/v1/issues/"); {
+			case r.URL.Path == "/api/v1/projects/PRJA/artifacts":
+				_, _ = fmt.Fprint(w, list(row.answered["PRJA"]))
+			case strings.HasSuffix(key, "/asks"):
+				_, _ = fmt.Fprint(w, `[]`)
+			case row.answered[key] > 0:
+				_, _ = fmt.Fprintf(w, `{"key":%q,"comment_count":0,"artifacts":%s,"children":[],"blocks":[]}`, key, list(row.answered[key]))
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		r := &readbackRun{api: newAPI(srv.URL, "token", 1), shapes: shapes,
+			targets: issueReadsTargets{Artifacts: artifacts, Added: row.added}}
+		for _, check := range []func(context.Context) error{r.checkIssues, r.checkLists} {
+			if err := check(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+		}
+		srv.Close()
+		if !slices.Equal(r.differences, row.differences) {
+			t.Errorf("%s: the read-back finds %q, want %q", row.name, r.differences, row.differences)
+		} else if len(row.differences) > 0 {
+			t.Logf("%s: %q", row.name, r.differences)
+		}
+	}
+}
+
+// TestTheSkeletonComparisonTakesOutTheDocumentsTheWritesAdded holds the skeleton comparison to
+// targets.json's added (dispatch://INFRA-7290/comment/a6e59b82-066c-4961-91f7-7d72a64cbd45): the
+// writes added plan.md and coverage-checks-prja-1 to PRJA-1 and plan.md to PRJA-4, and each stack
+// answer that lists their owner's documents has them taken out by their ids before its skeleton is
+// taken, so it agrees with production's: PRJA-1's v1 read ($.artifacts) and v2 list ($.items, $.total
+// lowered), PRJA's v1 list ($[]), whose plan.md of PRJA-2, a production document of the same name,
+// is kept, and PRJA-4's v2 page, past which its plan.md stands ($.total lowered alone); PRJA-2's
+// summary, of an issue the writes added nothing to, keeps its plan.md. Each such target is named
+// with its count, and the comparison counts the targets and the documents taken out. Its negative
+// controls: PRJA-3's v1 list holding a document added does not record fails as an extra document;
+// and with no added every answer the writes added to fails.
+func TestTheSkeletonComparisonTakesOutTheDocumentsTheWritesAdded(t *testing.T) {
+	t.Parallel()
+	const plan1, checks1, plan4 = "9d9d9d9d-0000-4000-8000-000000000001", "9d9d9d9d-0000-4000-8000-000000000002", "9d9d9d9d-0000-4000-8000-000000000004"
+	added := []addedArtifact{
+		{OwnerKind: "issue", Owner: "PRJA-1", Name: "plan.md", Slug: "plan-md", ID: plan1},
+		{OwnerKind: "issue", Owner: "PRJA-1", Name: "coverage-checks-prja-1", Slug: "coverage-checks-prja-1", ID: checks1},
+		{OwnerKind: "issue", Owner: "PRJA-4", Name: "plan.md", Slug: "plan-md", ID: plan4},
+	}
+	document := func(id, name, role string) string {
+		row := fmt.Sprintf(`{"id":%q,"name":%q,"slug":%q,"kind":"doc"`, id, name, strings.ReplaceAll(name, ".", "-"))
+		if role != "" {
+			row += fmt.Sprintf(`,"role":%q`, role)
+		}
+		return row + "}"
+	}
+	list := func(documents ...string) string { return "[" + strings.Join(documents, ",") + "]" }
+	page := func(limit, total int, documents ...string) string {
+		return fmt.Sprintf(`{"items":%s,"total":%d,"limit":%d,"offset":0}`, list(documents...), total, limit)
+	}
+	spec1, doc2, plan2, spec3, extra3, spec4 := document("s-1", "doc-1.md", ""), document("s-2", "doc-2.md", ""), document("s-p2", "plan.md", "plan"),
+		document("s-3", "doc-3.md", ""), document("s-x3", "plan.md", "plan"), document("s-4", "doc-4.md", "")
+	// PRJA-4's plan.md stands past its page of one, so no answer here holds it.
+	added1, added2 := document(plan1, "plan.md", "plan"), document(checks1, "coverage-checks-prja-1", "")
+	issue := func(variant, route, key string) skeletonEntry {
+		return skeletonEntry{Variant: variant, Route: route, Path: route, TargetKind: targetIssue,
+			Credential: credentialAgent, Target: readTarget{Issue: key}, ExpectedStatus: http.StatusOK, From: "production"}
+	}
+	owned := func(variant, route, path, kind, owner, query string) skeletonEntry {
+		return skeletonEntry{Variant: variant, Route: route, Path: path, Query: query, TargetKind: targetOwnerList,
+			Credential: credentialAgent, Target: readTarget{OwnerKind: kind, Owner: owner}, ExpectedStatus: http.StatusOK, From: "production"}
+	}
+	type answered struct {
+		entry             skeletonEntry
+		production, stack string
+	}
+	answers := []answered{
+		{issue("v1-issue-read", "/api/v1/issues/{key}", "PRJA-1"),
+			`{"key":"PRJA-1","artifacts":` + list(spec1) + `}`, `{"key":"PRJA-1","artifacts":` + list(spec1, added1, added2) + `}`},
+		{owned("v2-issue-artifacts", "/api/v2/issues/{key}/artifacts", "/api/v2/issues/{key}/artifacts", "issue", "PRJA-1", ""),
+			page(50, 1, spec1), page(50, 3, spec1, added1, added2)},
+		{owned("v1-project-artifacts", "/api/v1/projects/{key}/artifacts", "/api/v1/projects/{project}/artifacts", "project", "PRJA", ""),
+			list(doc2, plan2), list(doc2, plan2, added1, added2)},
+		{issue("v1-issue-summary", "/api/v1/issues/{key}/summary", "PRJA-2"),
+			`{"key":"PRJA-2","documents":` + list(doc2, plan2) + `}`, `{"key":"PRJA-2","documents":` + list(doc2, plan2) + `}`},
+		{owned("v1-issue-artifacts", "/api/v1/issues/{key}/artifacts", "/api/v1/issues/{key}/artifacts", "issue", "PRJA-3", ""),
+			list(spec3), list(spec3, extra3)},
+		{owned("v2-issue-artifacts", "/api/v2/issues/{key}/artifacts", "/api/v2/issues/{key}/artifacts", "issue", "PRJA-4", "limit=1"),
+			page(1, 1, spec4), page(1, 2, spec4)},
+	}
+	entries := make([]skeletonEntry, len(answers))
+	stack := map[string]string{}
+	for index, a := range answers {
+		entries[index] = a.entry
+		entries[index].Skeleton = testSkeletonOf(t, a.production, 0)
+		path, _, err := fillPath(a.entry.Path, a.entry.TargetKind, a.entry.Target, issueReadsTargets{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if a.entry.Query != "" {
+			path += "?" + a.entry.Query
+		}
+		stack[path] = a.stack
+	}
+	get := func(_ context.Context, path string, _ who) (int, http.Header, []byte, error) {
+		body, ok := stack[path]
+		if !ok {
+			return http.StatusNotFound, http.Header{}, nil, nil
+		}
+		return http.StatusOK, http.Header{"Content-Type": {"application/json"}}, []byte(body), nil
+	}
+	compared, err := compareStackSkeletons(context.Background(), get, entries, issueReadsTargets{Added: added}, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(compared.differences) != 1 || !strings.HasPrefix(compared.differences[0], `v1-issue-artifacts {"owner_kind":"issue","owner":"PRJA-3"} $: production {array[1]}, the stack {array[2]}`) {
+		t.Errorf("the comparison finds the differences %q, want PRJA-3's extra document alone", compared.differences)
+	} else {
+		t.Logf("negative control, a document no entry of added records: %q", compared.differences)
+	}
+	wantAdded := []string{
+		`v1-issue-read {"issue":"PRJA-1"}: 2 documents`,
+		`v2-issue-artifacts {"owner_kind":"issue","owner":"PRJA-1"}: 2 documents`,
+		`v1-project-artifacts {"owner_kind":"project","owner":"PRJA"}: 2 documents`,
+		`v2-issue-artifacts {"owner_kind":"issue","owner":"PRJA-4"} ?limit=1: 0 documents`,
+	}
+	if len(compared.added) != len(wantAdded) || compared.addedTargets != 4 || compared.addedDocuments != 7 {
+		t.Fatalf("the comparison names %q, %d targets and %d documents taken out, want the 4 targets of %q and 7 documents",
+			compared.added, compared.addedTargets, compared.addedDocuments, wantAdded)
+	}
+	for index, want := range wantAdded {
+		if !strings.HasPrefix(compared.added[index], want) {
+			t.Errorf("the line of target %d is %q, want one beginning %q", index+1, compared.added[index], want)
+		}
+	}
+	for index, want := range map[int]string{1: "its $.total lowered by 2", 3: "its $.total lowered by 1"} {
+		if !strings.HasSuffix(compared.added[index], want) {
+			t.Errorf("the line of target %d is %q, want one ending %q", index+1, compared.added[index], want)
+		}
+	}
+	t.Logf("%q; %s", compared.added, compared.addedText())
+
+	unrecorded, err := compareStackSkeletons(context.Background(), get, entries, issueReadsTargets{}, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	failing := map[string]bool{}
+	for _, difference := range unrecorded.differences {
+		target, _, _ := strings.Cut(difference, " $")
+		failing[target] = true
+	}
+	wantFailing := map[string]bool{
+		`v1-issue-read {"issue":"PRJA-1"}`: true, `v2-issue-artifacts {"owner_kind":"issue","owner":"PRJA-1"}`: true,
+		`v1-project-artifacts {"owner_kind":"project","owner":"PRJA"}`: true, `v1-issue-artifacts {"owner_kind":"issue","owner":"PRJA-3"}`: true,
+		`v2-issue-artifacts {"owner_kind":"issue","owner":"PRJA-4"} ?limit=1`: true,
+	}
+	if !maps.Equal(failing, wantFailing) || unrecorded.addedTargets != 0 {
+		t.Fatalf("with no added the comparison finds %q and takes out of %d targets, want every target but PRJA-2's failing and none taken out",
+			unrecorded.differences, unrecorded.addedTargets)
+	}
+	t.Logf("negative control, no added: %q", unrecorded.differences)
+}
+
+// TestTheReadbackMovesAnIssueWhoseOwnStatusMoved holds the moved mark to an issue's own status, a
+// live field as its children's statuses are
+// (dispatch://INFRA-7290/comment/674d06ff-fa24-439f-b47c-d28fd50d6394, extended by
+// dispatch://INFRA-7290/comment/a6e59b82-066c-4961-91f7-7d72a64cbd45): where production's skeleton
+// of PRJA-1's boot and children reads gives $.status in_progress and the census needs_review, each is
+// marked moved and the stack's needs_review is listed apart, failing nothing (run 13's PRJC-2854).
+// Its negative control is a census that gives production's status: no mark, and the stack's
+// needs_review fails each read.
+func TestTheReadbackMovesAnIssueWhoseOwnStatusMoved(t *testing.T) {
+	t.Parallel()
+	entries := []skeletonEntry{
+		{Variant: "v2-boot-read", Route: "/api/v2/issues/{key}", Path: "/api/v2/issues/{key}", Query: "exclude=artifacts", TargetKind: targetIssue,
+			Credential: credentialAgent, Target: readTarget{Issue: "PRJA-1"}, ExpectedStatus: http.StatusOK, From: "production",
+			Skeleton: testSkeletonOf(t, `{"key":"PRJA-1","status":"in_progress","labels":[]}`, 0)},
+		{Variant: "v2-children-read", Route: "/api/v2/issues/{key}", Path: "/api/v2/issues/{key}", Query: "exclude=artifacts&include=children", TargetKind: targetIssue,
+			Credential: credentialAgent, Target: readTarget{Issue: "PRJA-1"}, ExpectedStatus: http.StatusOK, From: "production",
+			Skeleton: testSkeletonOf(t, `{"key":"PRJA-1","status":"in_progress","labels":[],"children":[]}`, 0)},
+	}
+	get := func(_ context.Context, path string, _ who) (int, http.Header, []byte, error) {
+		body := `{"key":"PRJA-1","status":"needs_review","labels":[]}`
+		if strings.Contains(path, "include=children") {
+			body = `{"key":"PRJA-1","status":"needs_review","labels":[],"children":[]}`
+		}
+		return http.StatusOK, http.Header{"Content-Type": {"application/json"}}, []byte(body), nil
+	}
+	for _, row := range []struct {
+		name, census string
+		moved        bool
+	}{
+		{"its status moved since the census: listed", "needs_review", true},
+		{"negative control, the census gives production's status: fails", "in_progress", false},
+	} {
+		shapes := []seedShape{{Key: "PRJA-1", Facts: &seedIssueFacts{issueFacts: issueFacts{Status: row.census}}}}
+		compared, err := compareStackSkeletons(context.Background(), get, entries, issueReadsTargets{}, nil, newMovedCensus(shapes, writesFile{}).moved)
+		if err != nil {
+			t.Fatal(err)
+		}
+		difference := "$.status: production {enum=in_progress}, the stack {enum=needs_review}"
+		if row.moved {
+			if compared.movedTargets != 2 || len(compared.differences) != 0 || compared.movedDifferences != 2 ||
+				!strings.Contains(compared.moved[0], "moved since the census: $.status: production {enum=in_progress}, census {enum=needs_review}") {
+				t.Errorf("%s: moved %d (%q), failing %q; want both reads moved by their status and its difference listed apart",
+					row.name, compared.movedTargets, compared.moved, compared.differences)
+			}
+			continue
+		}
+		if compared.movedTargets != 0 || len(compared.differences) != 2 || !strings.HasSuffix(compared.differences[0], difference) || !strings.HasSuffix(compared.differences[1], difference) {
+			t.Errorf("%s: moved %d (%q), failing %q; want no mark and each read's %s failing", row.name, compared.movedTargets, compared.moved, compared.differences, difference)
+			continue
+		}
+		t.Logf("%s: %q", row.name, compared.differences)
 	}
 }

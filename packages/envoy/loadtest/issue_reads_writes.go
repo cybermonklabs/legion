@@ -19,6 +19,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 )
 
 // writes.json is what the capture (loadgen issue-reads-capture-writes) records of production's
@@ -249,6 +250,9 @@ type issueReadsWriter struct {
 	uploaded []uploadedVersion
 	asked    []askedDocument
 	askWait  time.Duration
+	// added is each document an upload created that no shape holds (an upload with no version to
+	// hold), which targets.json lists (issueReadsTargets.Added).
+	added []addedArtifact
 }
 
 // uploadedVersion is one version of the shapes an upload made: its artifact and its number.
@@ -341,8 +345,13 @@ func shapeArtifacts(shapes []seedShape) map[artifactRef]*seedArtifact {
 // and the asks the upload of the newest made of its ask blocks are moved to the live text's ask
 // blocks (liveAsks), whose asks the text read answers.
 //
-// Last, every seeded artifact is read back through the stack's v2 lists into targets.json. A
-// write the server refuses ends the command with a non-zero exit.
+// After every upload, each review of a document whose latest review production hashed takes the
+// hash of the version it names, which an upload may have written after the seed wrote the review
+// (writeReviewHashes).
+//
+// Last, every seeded artifact is read back through the stack's v2 lists into targets.json, with
+// each document the writes created that no shape holds (added). A write the server refuses ends
+// the command with a non-zero exit.
 func runIssueReadsWrites(args []string) error {
 	fs := flag.NewFlagSet("issue-reads-writes", flag.ExitOnError)
 	var ep endpointFlags
@@ -421,6 +430,7 @@ func runIssueReadsWrites(args []string) error {
 	}{
 		{"the steps targets' plans and step rows", w.writeSteps},
 		{"the live states no route leaves", w.writeLive},
+		{"the hashes of the reviews of the uploaded versions", w.writeReviewHashes},
 	} {
 		if err := runStep(step.what, step.run); err != nil {
 			return err
@@ -436,7 +446,8 @@ func runIssueReadsWrites(args []string) error {
 	for _, name := range slices.Sorted(maps.Keys(w.counts)) {
 		fmt.Printf("issue-reads-writes: %6d %s\n", w.counts[name], name)
 	}
-	fmt.Printf("issue-reads-writes: targets.json holds %d issues and %d artifacts\n", len(targets.Issues), len(targets.Artifacts))
+	fmt.Printf("issue-reads-writes: targets.json holds %d issues, %d artifacts and %d documents the writes added\n",
+		len(targets.Issues), len(targets.Artifacts), len(targets.Added))
 	return nil
 }
 
@@ -631,8 +642,10 @@ func (w *issueReadsWriter) writeVersions(ctx context.Context) error {
 // upload uploads text as the next version of the document ref, refusing an answer other than
 // success, and where want is a version reads back the version it wrote, refusing any other, and
 // records it (uploaded), a version of the shapes, whose authors writeAuthors sets. An upload with
-// no version to hold (want 0) reads nothing back: the server stores a name it slugs (plan.md as
-// plan-md) at an address ref.refKey() does not give, and no shape holds it.
+// no version to hold (want 0) creates a document no shape holds: the server stores a name it slugs
+// (plan.md as plan-md) at an address ref.refKey() does not give, so it reads nothing back and
+// records the document (added) by the id and the slug its answer names, refusing an answer that
+// names none.
 func (w *issueReadsWriter) upload(ctx context.Context, ref artifactRef, text string, want int) error {
 	body := map[string]any{"name": ref.name, "content": text, "actor": sessionActor(writesActor)}
 	res := w.api.callRetry(ctx, "POST", ref.ownerPath()+"/artifacts", who{}, body)
@@ -640,6 +653,17 @@ func (w *issueReadsWriter) upload(ctx context.Context, ref artifactRef, text str
 		return fmt.Errorf("upload %s: %d %s", ref.refKey(), res.status, trunc(res.body))
 	}
 	if want == 0 {
+		var answer struct {
+			Artifact struct {
+				ID   string `json:"id"`
+				Slug string `json:"slug"`
+			} `json:"artifact"`
+		}
+		if err := json.Unmarshal(res.body, &answer); err != nil || answer.Artifact.ID == "" || answer.Artifact.Slug == "" {
+			return fmt.Errorf("upload %s: an answer naming no artifact's id and slug: %s", ref.refKey(), trunc(res.body))
+		}
+		w.added = append(w.added, addedArtifact{OwnerKind: ref.ownerKind, Owner: ref.owner, Name: ref.name,
+			Slug: answer.Artifact.Slug, ID: answer.Artifact.ID})
 		return nil
 	}
 	var number int
@@ -1014,6 +1038,76 @@ func (w *issueReadsWriter) writeSummaries(ctx context.Context) error {
 	return nil
 }
 
+// reviewHashStatement hashes each review of the documents $1 that holds no hash, through the update
+// trigger artifact_review_content_sha256_update (migration 20261105084017): an update naming
+// content_sha256 of a review whose hash is null hashes the Markdown of the version it names (source
+// backfill), and leaves it null where that version holds none. It answers how many it hashed.
+const reviewHashStatement = `
+	with hashed as (
+		update public.artifact_reviews set content_sha256 = null
+		where artifact_id = any($1::uuid[]) and content_sha256 is null
+		returning content_sha256)
+	select count(*) from hashed where content_sha256 is not null`
+
+// unhashedLatestReviewStatement is each document of $1 whose latest review (docs.ReviewOrder, the
+// one every read answers as its approval) holds no hash.
+const unhashedLatestReviewStatement = `
+	select artifact_id::text from (
+		select distinct on (artifact_id) artifact_id, content_sha256 from public.artifact_reviews
+		where artifact_id = any($1::uuid[]) order by artifact_id, ` + docs.ReviewOrder + `) latest
+	where content_sha256 is null`
+
+// writeReviewHashes gives each review of a document whose latest review production hashed
+// (facts.approval.latest.sha256) the hash of the version it names, after every upload. The seed
+// writes a document's reviews after its versions, and the insert trigger
+// (artifact_review_content_sha256_insert) hashes the Markdown of the version a review names; but
+// the seed leaves a text target's newest version, and a coverage target's spec's, to an upload of
+// the writes, so a review of that version found no row and holds no hash. The update trigger
+// hashes it now, in one statement over all those documents (reviewHashStatement), each review it
+// hashed counted; the skeleton keeps content_sha256_source as a string, so backfill stands for
+// production's insert. A document whose latest review still holds no hash fails the step, named:
+// the version that review names was not written.
+func (w *issueReadsWriter) writeReviewHashes(ctx context.Context) error {
+	refs := map[string]artifactRef{}
+	for ref, a := range w.artifacts {
+		if a.Facts == nil || a.Facts.Approval == nil || a.Facts.Approval.Latest == nil || !a.Facts.Approval.Latest.SHA256 {
+			continue
+		}
+		id, ok := w.ids[ref]
+		if !ok {
+			return fmt.Errorf("%s: no such artifact on the stack", ref.refKey())
+		}
+		refs[id] = ref
+	}
+	if len(refs) == 0 {
+		return nil
+	}
+	ids := slices.Collect(maps.Keys(refs))
+	var hashed int
+	if err := w.pool.QueryRow(ctx, reviewHashStatement, ids).Scan(&hashed); err != nil {
+		return fmt.Errorf("hash the reviews of %d documents: %w", len(ids), err)
+	}
+	w.counts["reviews given the hash of the version they name (backfill)"] += hashed
+	rows, err := w.pool.Query(ctx, unhashedLatestReviewStatement, ids)
+	if err != nil {
+		return err
+	}
+	var unhashed []string
+	var id string
+	if _, err := pgx.ForEachRow(rows, []any{&id}, func() error {
+		unhashed = append(unhashed, refs[id].refKey())
+		return nil
+	}); err != nil {
+		return err
+	}
+	if len(unhashed) > 0 {
+		slices.Sort(unhashed)
+		return fmt.Errorf("the latest review of %s, which production hashed, holds no hash: the version it names was not written",
+			strings.Join(unhashed, ", "))
+	}
+	return nil
+}
+
 // writeAskStates gives each ask of an uploaded document's ask block (asked) the state the capture
 // read of the ask block at its place, in the stack's database
 // (dispatch://INFRA-7290/artifact/facts-contract-md §6). The settlement makes those asks after the
@@ -1147,10 +1241,13 @@ func (w *issueReadsWriter) setAskStates(ctx context.Context, d askedDocument) er
 }
 
 // writeSteps writes each steps target's plan and step rows through the daemon's routes, as the
-// project's Legion daemon writes them under the shared token: one plan of the tasks in order, each
-// with the steps its plan gave it and its needs, and each step row, with its answers and its report
-// text of its size; a rated step's rating, with a reason of its rating_reason's size (words, at most
-// the reason's limit, contracts.PlanReasonMax), through the rating route (api's putIssueStepRating).
+// project's Legion daemon writes them under the shared token: one plan of the tasks production's
+// plan holds, in order, each with exactly the steps that plan gives it (planned) and its needs, and
+// none for an issue whose plan holds no task; and each step row of every task, with its answers and
+// its report text of its size; a rated step's rating, with a reason of its rating_reason's size
+// (words, at most the reason's limit, contracts.PlanReasonMax), through the rating route (api's
+// putIssueStepRating). A task the steps read answers no planned of is one production's plan does
+// not hold (model.StepTask), so it has step rows alone.
 func (w *issueReadsWriter) writeSteps(ctx context.Context) error {
 	for _, s := range w.writes.Steps {
 		project, _, _ := strings.Cut(s.Issue, "-")
@@ -1158,16 +1255,14 @@ func (w *issueReadsWriter) writeSteps(ctx context.Context) error {
 		generation := int64(1)
 		tasks := make([]map[string]any, 0, len(s.Tasks))
 		for _, t := range s.Tasks {
-			steps := t.Planned
-			if len(steps) == 0 {
-				for _, step := range t.Steps {
-					steps = append(steps, step.Role)
-				}
-			}
 			if t.Plan != nil {
 				generation = t.Plan.Generation
 			}
-			task := map[string]any{"id": t.Task, "steps": steps}
+			if len(t.Planned) == 0 {
+				w.counts["tasks production's plan does not hold (step rows alone)"]++
+				continue
+			}
+			task := map[string]any{"id": t.Task, "steps": t.Planned}
 			if t.Needs != nil {
 				task["needs"] = *t.Needs
 			}
@@ -1402,9 +1497,11 @@ func (w *issueReadsWriter) copyLiveState(ctx context.Context, scratch, target st
 
 // readTargets reads every seeded issue and artifact back from the stack's API: each issue the
 // shapes name, and each owner's artifacts from its v2 list, page by page, under a person's
-// credential for a session's, which its list needs.
+// credential for a session's, which its list needs; and lists each document the writes created
+// that no shape holds (added), as its upload answered it.
 func (w *issueReadsWriter) readTargets(ctx context.Context) (issueReadsTargets, error) {
-	targets := issueReadsTargets{Issues: map[string]seededIssue{}, Artifacts: map[string]seededArtifact{}}
+	targets := issueReadsTargets{Issues: map[string]seededIssue{}, Artifacts: map[string]seededArtifact{},
+		Added: append([]addedArtifact{}, w.added...)}
 	owners := map[artifactRef]bool{}
 	for _, shape := range w.shapes {
 		if shape.Key != "" {

@@ -129,6 +129,12 @@ func downloadAnswer(header http.Header) bool {
 // read answers (whose answer does not name it), 0 for any other read: a v2 row names its own
 // (latest_version). An answer other than a success keeps its status and type alone.
 func skeletonOf(status int, contentType string, download bool, body []byte, newest int) (answerSkeleton, error) {
+	return skeletonTakingOut(status, contentType, download, body, newest, nil)
+}
+
+// skeletonTakingOut is skeletonOf of the answer with out's documents taken out of the JSON it
+// decodes (addedTakeOut.apply), before its facts are taken; nothing is taken out where out is nil.
+func skeletonTakingOut(status int, contentType string, download bool, body []byte, newest int, out *addedTakeOut) (answerSkeleton, error) {
 	s := answerSkeleton{Status: status, ContentType: mediaType(contentType)}
 	if status < 200 || status > 299 {
 		return s, nil
@@ -144,10 +150,135 @@ func skeletonOf(status int, contentType string, download bool, body []byte, newe
 	if err := dec.Decode(&v); err != nil {
 		return s, fmt.Errorf("a %s answer that is no JSON: %w", s.ContentType, err)
 	}
+	if out != nil {
+		v = out.apply(v)
+	}
 	s.Nodes = map[string]map[string]int{}
 	skeletonWalk(s.Nodes, "$", "", v, newest)
 	return s, nil
 }
+
+// addedList is where a route's answer lists the documents of the issue or the project it reads,
+// each element an object naming its document by its id: member is the member of the answer's
+// object that holds them ("" for an answer that is the list itself), and page says the answer is
+// a v2 page, whose total counts every document its query keeps, on the page or off it.
+type addedList struct {
+	member string
+	page   bool
+}
+
+// addedLists is each route of the workload whose answer lists an owner's documents, as
+// internal/dispatch/api answers it: the v1 issue read's artifacts (issueDetail, []artifactRead),
+// the v2 issue read's (issueReadV2, []artifactV2, none under exclude=artifacts, as the boot and
+// children reads send), the summary's documents (issueSummary, each {id, slug, name, ...}), the v1
+// lists of an issue and of a project ([]artifactRead) and the v2 lists' items (page[artifactV2]).
+// A project's lists hold its own documents and its issues' but their specs, so a document the
+// writes added to an issue is listed by its project's lists too.
+var addedLists = map[string]addedList{
+	"/api/v1/issues/{key}":             {member: "artifacts"},
+	"/api/v2/issues/{key}":             {member: "artifacts"},
+	"/api/v1/issues/{key}/summary":     {member: "documents"},
+	"/api/v1/issues/{key}/artifacts":   {},
+	"/api/v2/issues/{key}/artifacts":   {member: "items", page: true},
+	"/api/v1/projects/{key}/artifacts": {},
+	"/api/v2/projects/{key}/artifacts": {member: "items", page: true},
+}
+
+// addedTakeOut takes out of one stack answer that lists an owner's documents (list) each element
+// whose id is one of ids, the documents targets.json's added records of that owner, and no other:
+// an extra or a missing document the writes did not record still differs. A page's total is lowered
+// by counted, the number of those documents its query keeps (every one, for a query that filters
+// nothing, listQueryUnfiltered: a page lists its owner's documents oldest first, and the writes
+// added theirs last, so they can stand past the page its total counts them on), or by the number
+// of elements taken out where that is more.
+type addedTakeOut struct {
+	list    addedList
+	ids     map[string]bool
+	counted int
+	// removed is how many elements apply took out, and lowered how much it lowered a page's total.
+	removed, lowered int
+}
+
+// takeOutAdded is the take-out of the documents the writes added (byOwner, addedByOwner) from the
+// stack's answer of e, nil where e's route lists no owner's documents or its owner has none.
+func takeOutAdded(e skeletonEntry, byOwner map[artifactRef]map[string]bool) *addedTakeOut {
+	list, lists := addedLists[e.Route]
+	if !lists {
+		return nil
+	}
+	owner := artifactRef{"issue", e.Target.Issue, ""}
+	if e.TargetKind == targetOwnerList {
+		owner = artifactRef{e.Target.OwnerKind, e.Target.Owner, ""}
+	}
+	ids := byOwner[owner]
+	if len(ids) == 0 {
+		return nil
+	}
+	out := &addedTakeOut{list: list, ids: ids}
+	if list.page && listQueryUnfiltered(e.Query) {
+		out.counted = len(ids)
+	}
+	return out
+}
+
+// addedByOwner is the ids of targets.json's added documents by each owner whose reads list them:
+// an issue's by the issue, and a project's own and its issues' by the project.
+func addedByOwner(added []addedArtifact) map[artifactRef]map[string]bool {
+	byOwner := map[artifactRef]map[string]bool{}
+	put := func(owner artifactRef, id string) {
+		if byOwner[owner] == nil {
+			byOwner[owner] = map[string]bool{}
+		}
+		byOwner[owner][id] = true
+	}
+	for _, a := range added {
+		put(artifactRef{a.OwnerKind, a.Owner, ""}, a.ID)
+		if a.OwnerKind == "issue" {
+			project, _, _ := strings.Cut(a.Owner, "-")
+			put(artifactRef{"project", project, ""}, a.ID)
+		}
+	}
+	return byOwner
+}
+
+// apply takes t's documents out of v, a decoded answer, and answers what is left.
+func (t *addedTakeOut) apply(v any) any {
+	obj, _ := v.(map[string]any)
+	var elements []any
+	if t.list.member == "" {
+		elements, _ = v.([]any)
+	} else if obj != nil {
+		elements, _ = obj[t.list.member].([]any)
+	}
+	if elements == nil {
+		return v
+	}
+	kept := elements[:0]
+	for _, element := range elements {
+		if document, ok := element.(map[string]any); ok {
+			if id, ok := document["id"].(string); ok && t.ids[id] {
+				t.removed++
+				continue
+			}
+		}
+		kept = append(kept, element)
+	}
+	if t.list.member == "" {
+		return kept
+	}
+	obj[t.list.member] = kept
+	if total, ok := obj["total"].(json.Number); ok && t.list.page {
+		if n, err := total.Int64(); err == nil {
+			t.lowered = max(t.counted, t.removed)
+			obj["total"] = json.Number(strconv.FormatInt(n-int64(t.lowered), 10))
+		}
+	}
+	return v
+}
+
+// taken is how many documents t took out of its answer: those of a page its total counted, else
+// its elements taken out.
+func (t *addedTakeOut) taken() int { return max(t.removed, t.lowered) }
 
 func addFact(nodes map[string]map[string]int, path, fact string) {
 	if nodes[path] == nil {
@@ -544,7 +675,9 @@ const movedCap = 10
 // by which the two builds' schemas differ, and each target marked moved (movedMark), whose
 // differences at the paths its mark covers fail nothing: moved holds, for each, a line naming the
 // live fields production moved and then a line for each of those differences, of which there are
-// movedDifferences.
+// movedDifferences. added holds a line for each target whose stack answer had documents the writes
+// added taken out before its skeleton was taken (addedTakeOut), addedTargets of them, and
+// addedDocuments the documents taken out of them all.
 type skeletonComparison struct {
 	entries          int
 	differences      []string
@@ -552,12 +685,22 @@ type skeletonComparison struct {
 	moved            []string
 	movedTargets     int
 	movedDifferences int
+	added            []string
+	addedTargets     int
+	addedDocuments   int
 }
 
 // movedText is the count and share of the moved targets and the count of their differences.
 func (c skeletonComparison) movedText() string {
 	return fmt.Sprintf("%d targets moved since the census (%s of %d, at most %d%%), %d differences of theirs listed apart",
 		c.movedTargets, c.movedShare(), c.entries, movedCap, c.movedDifferences)
+}
+
+// addedText is the count of the targets whose stack answer had documents the writes added taken
+// out, and of the documents taken out.
+func (c skeletonComparison) addedText() string {
+	return fmt.Sprintf("%d targets' stack answers had %d documents the writes added (targets.json's added) taken out",
+		c.addedTargets, c.addedDocuments)
 }
 
 func (c skeletonComparison) movedShare() string {
@@ -578,12 +721,16 @@ func (c skeletonComparison) movedShareError() error {
 }
 
 // compareStackSkeletons reads each entry's target on the stack and compares its skeleton with
-// production's: each difference and each listed key, by variant, target and JSON path. An entry
+// production's: each difference and each listed key, by variant, target and JSON path. A stack
+// answer that lists its owner's documents first has the documents the writes added to that owner
+// (targets.Added) taken out by their ids (addedTakeOut), each such target named in added with the
+// count taken out (dispatch://INFRA-7290/comment/a6e59b82-066c-4961-91f7-7d72a64cbd45). An entry
 // mark marks moved (none where mark is nil) has its skeleton's differences at the paths the mark
 // covers (movement.lists) in moved instead, after a line naming what production moved; any other
 // difference of it, and a read of it that fails or answers no skeleton, is a difference still.
 func compareStackSkeletons(ctx context.Context, get stackGetter, entries []skeletonEntry, targets issueReadsTargets, differs schemaDiffers, mark movedMark) (skeletonComparison, error) {
 	c := skeletonComparison{entries: len(entries)}
+	added := addedByOwner(targets.Added)
 	for _, e := range entries {
 		name := e.Variant + " " + targetText(e.Target)
 		if e.Query != "" {
@@ -617,10 +764,20 @@ func compareStackSkeletons(ctx context.Context, get stackGetter, entries []skele
 			c.differences = append(c.differences, name+": the read failed: "+gerr.Error())
 			continue
 		}
-		stack, serr := skeletonOf(status, header.Get("Content-Type"), downloadAnswer(header), body, stackNewest(e, targets))
+		out := takeOutAdded(e, added)
+		stack, serr := skeletonTakingOut(status, header.Get("Content-Type"), downloadAnswer(header), body, stackNewest(e, targets), out)
 		if serr != nil {
 			c.differences = append(c.differences, name+": "+serr.Error())
 			continue
+		}
+		if out != nil && out.taken() > 0 {
+			line := fmt.Sprintf("%s: %d documents the writes added taken out of the stack's answer by their ids", name, out.removed)
+			if out.lowered > 0 {
+				line += fmt.Sprintf(", its $.total lowered by %d", out.lowered)
+			}
+			c.added = append(c.added, line)
+			c.addedTargets++
+			c.addedDocuments += out.taken()
 		}
 		stack.drop(e.Dropped)
 		d, l := compareSkeletons(e.Route, e.Skeleton, stack, differs)
@@ -764,8 +921,11 @@ func printSkeletonComparison(c skeletonComparison) {
 	for _, m := range c.moved {
 		fmt.Println("MOVED " + m)
 	}
-	fmt.Printf("skeletons: %d targets compared, %d differences, %d keys listed by which the two builds' schemas differ, %s\n",
-		c.entries, len(c.differences), len(c.listed), c.movedText())
+	for _, a := range c.added {
+		fmt.Println("ADDED " + a)
+	}
+	fmt.Printf("skeletons: %d targets compared, %d differences, %d keys listed by which the two builds' schemas differ, %s, %s\n",
+		c.entries, len(c.differences), len(c.listed), c.movedText(), c.addedText())
 }
 
 // captureRefusal is the key a 400 QUERY_KEY_UNKNOWN refuses (its answer's key, decode_v2.go's

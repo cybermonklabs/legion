@@ -7,6 +7,8 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"reflect"
 	"regexp"
 	"slices"
@@ -356,6 +358,123 @@ func TestTheWritesRestoreWhatAnUploadCannotSet(t *testing.T) {
 	}
 }
 
+// reviewHashDDL is the part of Dispatch's schema writeReviewHashes reads and writes beside
+// issueReadsWritesSchemaDDL's: 0014_artifact_reviews' artifact_reviews with 0120's event_seq, the
+// columns docs.ReviewOrder orders by and no other. The test runs migration
+// 20261105084017_artifact_review_content_sha256 itself on it, its hash columns and its triggers.
+const reviewHashDDL = `
+create table public.artifact_reviews (
+  id uuid primary key default gen_random_uuid(), artifact_id uuid not null references public.artifacts(id),
+  version integer not null, created_at timestamptz not null default now(), event_seq bigint)`
+
+// TestTheWritesHashTheReviewsOfTheVersionsTheyUpload holds writeReviewHashes to the hash of a
+// review whose version the writes upload, against the insert and update triggers of migration
+// 20261105084017 and a stub of the stack's upload route that stores each upload as the next
+// version: doc-1's latest review, which production hashed, names version 3, which the seed left to
+// the writes, so the insert trigger found no row and stored null; once the writes upload version 3,
+// the step hashes it (source backfill) and counts it, and leaves its earlier review's insert hash as
+// it was. Its negative controls: the same review after the upload and without the step holds no
+// hash; doc-2, whose latest review names a version nobody wrote, fails the step, named, and doc-1
+// does not; doc-3, whose review production did not hash (a bytes version), is left without one.
+func TestTheWritesHashTheReviewsOfTheVersionsTheyUpload(t *testing.T) {
+	pool := loopTestDB(t)
+	ctx := context.Background()
+	migration, err := os.ReadFile(filepath.Join("..", "internal", "dispatch", "store", "migrations", "20261105084017_artifact_review_content_sha256.up.sql"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, ddl := range []string{issueReadsWritesSchemaDDL, reviewHashDDL, string(migration)} {
+		if _, err := pool.Exec(ctx, ddl); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const doc1, doc2, doc3 = "7b7b7b7b-0000-4000-8000-000000000001", "7b7b7b7b-0000-4000-8000-000000000002", "7b7b7b7b-0000-4000-8000-000000000003"
+	// The SQL seed's rows: the versions it wrote, then the reviews, the insert trigger hashing each
+	// that names a Markdown version it wrote (doc-1's of version 2) and no other.
+	for _, statement := range []string{
+		`insert into public.artifacts values ($1, 'PRJA-1/doc-1'), ($2, 'PRJA-1/doc-2'), ($3, 'PRJA-1/doc-3')`,
+		`insert into public.artifact_versions (artifact_id, number, markdown) values ($1, 1, 'x'), ($1, 2, 'y'), ($2, 1, 'z'), ($3, 1, null)`,
+		`insert into public.artifact_reviews (artifact_id, version, event_seq) values ($1, 2, 1), ($1, 3, 2), ($2, 4, 1), ($3, 1, 1)`,
+	} {
+		if _, err := pool.Exec(ctx, statement, doc1, doc2, doc3); err != nil {
+			t.Fatal(err)
+		}
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Name    string `json:"name"`
+			Content string `json:"content"`
+		}
+		if r.Method != http.MethodPost || r.URL.Path != "/api/v1/issues/PRJA-1/artifacts" || json.NewDecoder(r.Body).Decode(&body) != nil {
+			http.NotFound(w, r)
+			return
+		}
+		if _, err := pool.Exec(r.Context(), `insert into public.artifact_versions (artifact_id, number, markdown)
+			select a.id, (select max(number) from public.artifact_versions where artifact_id = a.id) + 1, $2
+			from public.artifacts a where a.ref_key = $1`, "PRJA-1/"+body.Name, body.Content); err != nil {
+			t.Errorf("store the upload of %s: %v", body.Name, err)
+		}
+		w.WriteHeader(http.StatusCreated)
+		_, _ = fmt.Fprint(w, `{}`)
+	}))
+	defer srv.Close()
+
+	hashed := func(sha256 bool) *seedArtifactFacts {
+		return &seedArtifactFacts{Approval: &seedApproval{Reviews: 1, Latest: &seedReview{reviewFacts: reviewFacts{State: "approved", SHA256: sha256}}}}
+	}
+	shapes := []seedShape{{Key: "PRJA-1", Artifacts: []seedArtifact{
+		{Name: "doc-1", Filename: "doc-1.md", Kind: "doc", Primary: true, Versions: 3, Bytes: 900, TextTarget: true, Facts: hashed(true)},
+		{Name: "doc-2", Filename: "doc-2.md", Kind: "doc", Versions: 1, Bytes: 100, Facts: hashed(true)},
+		{Name: "doc-3", Filename: "doc-3.md", Kind: "doc", Versions: 1, Bytes: 100, Facts: hashed(false)},
+	}}}
+	writes := writesFile{Documents: []writesDocument{{Artifact: "doc-1", OwnerKind: "issue", Owner: "PRJA-1",
+		Newest: writesText{Number: 3, Bytes: 400, Blocks: []writesBlock{{Type: "paragraph", Bytes: 400}}}}}}
+	w := &issueReadsWriter{api: newAPI(srv.URL, "token", 1), pool: pool, shapes: shapes, writes: writes,
+		artifacts: shapeArtifacts(shapes), ids: map[artifactRef]string{}, counts: map[string]int{}}
+	for _, step := range []func(context.Context) error{w.resolveIDs, w.writeNewest} {
+		if err := step(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	type hash struct{ sum, source *string }
+	hashOf := func(artifact string, version int) hash {
+		t.Helper()
+		var h hash
+		if err := pool.QueryRow(ctx, `select content_sha256, content_sha256_source from public.artifact_reviews where artifact_id = $1 and version = $2`,
+			artifact, version).Scan(&h.sum, &h.source); err != nil {
+			t.Fatal(err)
+		}
+		return h
+	}
+	if h := hashOf(doc1, 3); h.sum != nil {
+		t.Fatalf("doc-1's review of version 3 holds the hash %s before the step, want none: the seed wrote it before the upload", *h.sum)
+	}
+	t.Logf("negative control, doc-1's review of its uploaded version 3 without the step: content_sha256 %s", textOrNone(hashOf(doc1, 3).sum))
+
+	err = w.writeReviewHashes(ctx)
+	if err == nil || !strings.Contains(err.Error(), "PRJA-1/doc-2") || strings.Contains(err.Error(), "PRJA-1/doc-1") {
+		t.Fatalf("the reviews' hashes = %v, want a failure naming PRJA-1/doc-2 alone, whose reviewed version nobody wrote", err)
+	}
+	t.Logf("negative control, a latest review whose version nobody wrote: %v", err)
+	var want string
+	if err := pool.QueryRow(ctx, `select encode(sha256(convert_to(markdown, 'UTF8')), 'hex') from public.artifact_versions where artifact_id = $1 and number = 3`,
+		doc1).Scan(&want); err != nil {
+		t.Fatal(err)
+	}
+	if h := hashOf(doc1, 3); h.sum == nil || *h.sum != want || h.source == nil || *h.source != "backfill" {
+		t.Errorf("doc-1's review of its uploaded version 3 holds the hash %s from %s, want %s from backfill", textOrNone(h.sum), textOrNone(h.source), want)
+	}
+	if h := hashOf(doc1, 2); h.sum == nil || h.source == nil || *h.source != "insert" {
+		t.Errorf("doc-1's review of seeded version 2 holds the hash %s from %s, want the insert trigger's", textOrNone(h.sum), textOrNone(h.source))
+	}
+	if h := hashOf(doc3, 1); h.sum != nil {
+		t.Errorf("doc-3's review, which production did not hash, holds the hash %s, want none", *h.sum)
+	}
+	if got := w.counts["reviews given the hash of the version they name (backfill)"]; got != 1 {
+		t.Errorf("the writes count %d reviews hashed, want 1 (doc-1's of version 3)", got)
+	}
+}
+
 // TestTheWritesUploadToAClosedIssueWithItOpen holds the writes to keeping a closed issue open
 // across its documents' uploads and writeAskStates, against a stub of the stack's upload route
 // that refuses 409 ISSUE_CLOSED while closed_at is set (api's refuseClosed) and whose asynchronous
@@ -543,8 +662,10 @@ create table public.doc_compaction_owed (artifact_id uuid not null)`
 // its ask blocks, in the states writeAskStates set, name the live text's ask blocks in document
 // order (the first, answered, the live text's first ask block; the second, resolved, its second),
 // so the text read answers each live ask block's ask; no ask is left on the newest's ask blocks,
-// and the live text's third ask block, past the asks, is no ask's. Its negative control is doc-2,
-// no spec, whose live text's requirement block takes the id every typed block takes (l1), not r1.
+// and the live text's third ask block, past the asks, is no ask's. Each scratch document is recorded
+// as a document the writes added (targets.json's added), by the id and the slug its upload
+// answered. Its negative control is doc-2, no spec, whose live text's requirement block takes the
+// id every typed block takes (l1), not r1.
 func TestTheLiveTextKeepsTheSpecsRequirementsAndItsAsks(t *testing.T) {
 	pool := loopTestDB(t)
 	ctx := context.Background()
@@ -584,13 +705,15 @@ func TestTheLiveTextKeepsTheSpecsRequirementsAndItsAsks(t *testing.T) {
 		mu.Lock()
 		uploads[body.Name] = body.Content
 		mu.Unlock()
-		if _, err := pool.Exec(r.Context(), `with document as (insert into public.artifacts values (gen_random_uuid(), 'SRC/' || $1) returning id),
+		var id string
+		if err := pool.QueryRow(r.Context(), `with document as (insert into public.artifacts values (gen_random_uuid(), 'SRC/' || $1) returning id),
 			version as (insert into public.artifact_versions (artifact_id, number, markdown) select id, 1, $2 from document)
-			insert into public.doc_updates (artifact_id, version, update) select id, 1, convert_to($2, 'UTF8') from document`, body.Name, body.Content); err != nil {
+			insert into public.doc_updates (artifact_id, version, update) select id, 1, convert_to($2, 'UTF8') from document
+			returning artifact_id::text`, body.Name, body.Content).Scan(&id); err != nil {
 			t.Errorf("store the upload of %s: %v", body.Name, err)
 		}
 		w.WriteHeader(http.StatusCreated)
-		_, _ = fmt.Fprint(w, `{}`)
+		_, _ = fmt.Fprintf(w, `{"artifact":{"id":%q,"slug":%q},"version":{"number":1}}`, id, body.Name)
 	}))
 	defer srv.Close()
 
@@ -667,6 +790,16 @@ func TestTheLiveTextKeepsTheSpecsRequirementsAndItsAsks(t *testing.T) {
 		if w.counts[name] != count {
 			t.Errorf("the writes count %d %s, want %d", w.counts[name], name, count)
 		}
+	}
+	var added []string
+	for _, a := range w.added {
+		if a.OwnerKind != "project" || a.Owner != "SRC" || a.Slug != a.Name || a.ID == "" {
+			t.Errorf("the writes record the scratch document %+v as added, want one of project SRC by its slug and its id", a)
+		}
+		added = append(added, a.Name)
+	}
+	if !slices.Equal(added, []string{"live-prja-1-doc-1", "live-prja-1-doc-2"}) {
+		t.Errorf("the writes record %q as added, want the two scratch documents they created", added)
 	}
 }
 
@@ -806,6 +939,68 @@ func TestTheStepsWritesSendTheAnswersAndTheRating(t *testing.T) {
 		if w.counts["step ratings written"] != 2 {
 			t.Errorf("the writes count %d step ratings written, want 2", w.counts["step ratings written"])
 		}
+	}
+}
+
+// TestTheStepsWritesPlanOnlyTheTasksProductionsPlanHolds holds writeSteps to production's plan,
+// against a stub of the daemon's routes that records each write: the plan of PRJA-1 holds its
+// tasks that writes.json gives planned (production's plan holds them), each with exactly those
+// steps and its needs, in order; task-2, which the steps read answered no planned of (model.StepTask:
+// a task the plan does not hold) and needs null, stays out of it; PRJA-2, none of whose tasks is
+// planned, gets no plan; and every task's step rows are written, task-2's and PRJA-2's among them.
+// Its negative control is the planned tasks themselves, which the plan holds where task-2 is not.
+func TestTheStepsWritesPlanOnlyTheTasksProductionsPlanHolds(t *testing.T) {
+	t.Parallel()
+	step := func(n int, role string) writesStep {
+		return writesStep{Step: n, Kind: "step", Role: role, Type: role, Generation: 2}
+	}
+	steps := []writesSteps{
+		{Issue: "PRJA-1", Tasks: []writesTask{
+			{Task: "task-1", Needs: &[]string{}, Planned: []string{"implementation", "review"}, Steps: []writesStep{step(1, "implementation")}, Plan: &writesPlanID{Generation: 2}},
+			{Task: "task-2", Steps: []writesStep{step(1, "implementation"), step(2, "review")}, Plan: &writesPlanID{Generation: 2}},
+			{Task: "task-3", Needs: &[]string{"task-1"}, Planned: []string{"implementation"}, Steps: []writesStep{}},
+		}},
+		{Issue: "PRJA-2", Tasks: []writesTask{
+			{Task: "task-1", Steps: []writesStep{step(1, "implementation")}, Plan: &writesPlanID{Generation: 2}},
+		}},
+	}
+	var mu sync.Mutex
+	plans := map[string]string{}
+	rows := map[string]int{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]json.RawMessage
+		if r.Method != http.MethodPut || json.NewDecoder(r.Body).Decode(&body) != nil {
+			http.NotFound(w, r)
+			return
+		}
+		issue, _, _ := strings.Cut(strings.TrimPrefix(r.URL.Path, "/api/v1/issues/"), "/")
+		mu.Lock()
+		switch {
+		case strings.Contains(r.URL.Path, "/plans/"):
+			plans[issue] = string(body["tasks"])
+		case strings.Contains(r.URL.Path, "/steps/"):
+			var task string
+			_ = json.Unmarshal(body["task"], &task)
+			rows[issue+" "+task]++
+		}
+		mu.Unlock()
+		_, _ = fmt.Fprint(w, `{}`)
+	}))
+	defer srv.Close()
+	w := &issueReadsWriter{api: newAPI(srv.URL, "token", 1), writes: writesFile{Steps: steps}, counts: map[string]int{}}
+	if err := w.writeSteps(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	want := `[{"id":"task-1","needs":[],"steps":["implementation","review"]},{"id":"task-3","needs":["task-1"],"steps":["implementation"]}]`
+	if len(plans) != 1 || compactJSON(t, plans["PRJA-1"]) != want {
+		t.Fatalf("the writes put the plans %v, want PRJA-1's alone, of its planned tasks %s", plans, want)
+	}
+	t.Logf("negative control, the planned tasks the plan of PRJA-1 holds: %s", compactJSON(t, plans["PRJA-1"]))
+	if wantRows := map[string]int{"PRJA-1 task-1": 1, "PRJA-1 task-2": 2, "PRJA-2 task-1": 1}; !maps.Equal(rows, wantRows) {
+		t.Errorf("the writes put the step rows %v, want %v", rows, wantRows)
+	}
+	if got := w.counts["tasks production's plan does not hold (step rows alone)"]; got != 2 {
+		t.Errorf("the writes count %d tasks production's plan does not hold, want 2", got)
 	}
 }
 

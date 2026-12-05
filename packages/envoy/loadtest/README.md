@@ -3941,17 +3941,27 @@ target's, the older version's row taking the same text (its doc comment says how
 The writes then set what no upload can: each version they uploaded takes the authors its shape
 plans for it (`plannedAuthors`, the seed's rule), and each ask the settlement makes of an
 uploaded ask block takes the state `writes.json` captured of it (`asks`, beside each requirement's
-`text_bytes`, the size its uploaded text takes).
+`text_bytes`, the size its uploaded text takes). A steps target's plan holds only the tasks
+production's plan holds (those `writes.json` gives `planned`), and an issue with none gets no
+plan. After every upload, each review of a document whose latest review production hashed takes
+the hash of the version it names (the update trigger's `backfill`), and a latest review left
+without one fails the writes; `targets.json` lists each document the writes created that no shape
+holds under `added`, by its owner, name, slug and id.
 `issue-reads-readback` holds each issue's asks in each state to the shape's and to those the
 writes' uploads make and set of its documents' ask blocks (`-writes writes.json`), each served
 download to its size (its body's length alone where the client decompressed a compressed JSON
-file), and then compares the skeletons, as `issue-reads-skeleton compare` does. Targets
+file), and then compares the skeletons, as `issue-reads-skeleton compare` does. Its counts take the
+documents the writes added from `targets.json`'s `added`, by owner and by project, and before the
+comparison it takes those documents, by their ids and no other, out of each stack answer that lists
+its owner's documents, printing each such target (`ADDED`) and their counts. Targets
 production moved between the census and the capture—decided from production's skeleton,
 `shapes.json` and `writes.json` alone—have their skeleton differences listed apart (`MOVED`)
 while their census count and file-source checks still fail on mismatch
-(`dispatch://INFRA-7290/comment/674d06ff-fa24-439f-b47c-d28fd50d6394`). A coverage target is moved
-where its requirement text lengths in `skeletons.json` differ from `writes.json`'s `text_bytes`,
-two readings of production, never the stack: it lists apart only the differences of the texts, and
+(`dispatch://INFRA-7290/comment/674d06ff-fa24-439f-b47c-d28fd50d6394`); an issue's own `$.status`
+against the census's `facts.status` is one of the live fields, as its children's are. A coverage
+target is moved where its requirement text lengths in `skeletons.json` differ from `writes.json`'s
+`text_bytes`, two readings of production, never the stack: it lists apart only the differences of
+the texts, and
 of the number of requirements or their gaps where the two readings differ on those too; any other
 difference of it still fails
 (`dispatch://INFRA-7290/comment/982b759f-916c-4b20-9971-9aa86add9fdf`). The read-back prints the
