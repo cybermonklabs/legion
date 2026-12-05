@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"slices"
 
 	"github.com/jackc/pgx/v5"
 
@@ -59,36 +60,69 @@ func (s *server) getIssueSummary(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
 	}
-	summary, err := s.loadIssueSummary(r.Context(), r.PathValue("key"))
+	summaries, err := s.loadIssueSummariesByKey(r.Context(), []string{r.PathValue("key")})
+	if err == nil && len(summaries) == 0 {
+		err = pgx.ErrNoRows
+	}
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	WriteJSON(w, http.StatusOK, summary)
+	WriteJSON(w, http.StatusOK, summaries[0])
 }
 
-// loadIssueSummary is the read behind GET /api/v1/issues/{key}/summary: the issue key names, and
-// pgx.ErrNoRows for a key no issue holds. getIssueSummary answers it, and a landing carries it for
-// each issue its texts cite (landingCited).
-func (s *server) loadIssueSummary(ctx context.Context, key string) (issueSummary, error) {
-	var summary issueSummary
-	if err := s.deps.Store.Pool.QueryRow(ctx, `
-		select key, project_key, title, status from issues where key = $1
-	`, key).Scan(&summary.Key, &summary.Project, &summary.Title, &summary.Status); err != nil {
-		return issueSummary{}, err
-	}
+// loadIssueSummariesByKey is the read behind GET /api/v1/issues/{key}/summary: the summary of each
+// issue keys names, in the order of keys, a key no issue holds left out. getIssueSummary reads its
+// one key through it and answers pgx.ErrNoRows where it answers none, and a landing's cited part
+// reads every issue its texts cite through it at once (landingCited), so the route and the landing
+// answer one loader's summary. Whatever the number of keys, it reads the issues in one statement
+// and their artifacts in one more, which it skips where no key names an issue.
+func (s *server) loadIssueSummariesByKey(ctx context.Context, keys []string) ([]issueSummary, error) {
 	rows, err := s.deps.Store.Pool.Query(ctx, `
-		select a.id::text, a.slug, a.name, a.kind, `+summaryLatestVersion+`, a.is_primary
-		from artifacts a where a.issue_key = $1 order by a.created_at, a.id
-	`, summary.Key)
+		select key, project_key, title, status from issues where key = any($1)
+	`, keys)
 	if err != nil {
-		return issueSummary{}, err
+		return nil, err
 	}
-	summary.Documents, err = pgx.CollectRows(rows, pgx.RowToStructByPos[issueSummaryDocument])
+	// Each issue sits at its key's place in keys, which the read compares by equality; a place no
+	// issue holds keeps the zero summary, whose key is empty.
+	at := make(map[string]int, len(keys))
+	for index, key := range keys {
+		at[key] = index
+	}
+	summaries := make([]issueSummary, len(keys))
+	found := 0
+	var summary issueSummary
+	if _, err := pgx.ForEachRow(rows, []any{&summary.Key, &summary.Project, &summary.Title, &summary.Status}, func() error {
+		summary.Documents = []issueSummaryDocument{}
+		summaries[at[summary.Key]] = summary
+		found++
+		return nil
+	}); err != nil || found == 0 {
+		return nil, err
+	}
+	rows, err = s.deps.Store.Pool.Query(ctx, `
+		select a.issue_key, a.id::text, a.slug, a.name, a.kind, `+summaryLatestVersion+`, a.is_primary
+		from artifacts a where a.issue_key = any($1) order by a.created_at, a.id
+	`, keys)
 	if err != nil {
-		return issueSummary{}, err
+		return nil, err
 	}
-	return summary, nil
+	// Each artifact joins its issue's documents in the read's order, so each issue's documents keep
+	// the order a read of that issue alone gives them. Scanning allocates the latest version anew
+	// for each row, so no two documents share it.
+	var issueKey string
+	var document issueSummaryDocument
+	if _, err := pgx.ForEachRow(rows, []any{
+		&issueKey, &document.ID, &document.Slug, &document.Name, &document.Kind, &document.LatestVersion, &document.Primary,
+	}, func() error {
+		owner := &summaries[at[issueKey]]
+		owner.Documents = append(owner.Documents, document)
+		return nil
+	}); err != nil {
+		return nil, err
+	}
+	return slices.DeleteFunc(summaries, func(summary issueSummary) bool { return summary.Key == "" }), nil
 }
 
 func (s *server) getProjectDocumentSummary(w http.ResponseWriter, r *http.Request) {

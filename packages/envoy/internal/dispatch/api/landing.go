@@ -799,11 +799,13 @@ func (s *server) getLanding(w http.ResponseWriter, r *http.Request) {
 		page.Results = services.issueResults.wait()
 		// What the page's texts cite and what its outline and Dashboard name, read once every
 		// part holding those texts and addresses has answered, the results' among them
-		// (landing_names.go), beside the subscribers, which the listener answers.
+		// (landing_names.go), beside the subscribers, which the listener answers. The names read
+		// starts first: parts take their places in the order they start, and it reads nothing the
+		// summaries read, so it waits behind none of them.
 		citations := s.newLandingCitations()
 		citations.issuePage(read.key, page)
+		targets := s.startLandingReferenceTargets(parts, caller, landingTreeAddresses(read.key, page, citations), trees)
 		cited := s.startLandingCited(parts, "issue", citations)
-		targets := s.startLandingReferenceTargets(parts, caller, s.landingTreeAddresses(read.key, page, citations), trees)
 		page.Subscribers = services.issueSubscribers.wait()
 		page.Cited = cited.wait()
 		page.ReferenceTargets = targets.wait()

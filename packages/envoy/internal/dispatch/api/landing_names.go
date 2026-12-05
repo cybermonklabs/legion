@@ -10,24 +10,27 @@ package api
 
 import (
 	"context"
-	"fmt"
 	"slices"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
 // landingCitedMax is how many summaries one landing's cited part carries: issues and project
 // documents together, the page's own issue first.
 //
-// Each summary is read through its route's own loader as a database part of its own (one
-// statement for a project document, two for an issue), and those parts take landingPartsAtOnce
-// places like every part, after the parts whose texts they read. So the bound is what one page's
-// citations may add to its landing: 64 summaries are 16 groups of four reads. A page that cites
-// more is the rare one - the Conversation of e2e/refetch-budget.e2e.ts cites 50 issues in one
-// message, which this holds whole - and its client reads each target past the bound from its
-// route, as it reads every target a landing does not carry.
+// Each summary is read through its route's own loader, after the parts whose texts they read:
+// every issue among them in one database part of two statements, whatever their number
+// (loadIssueSummariesByKey), and each project document in a part of its own (one statement, more
+// where its slug names no document and its filename is read), and those parts take
+// landingPartsAtOnce places like every part. So the bound is what one page's citations may add to
+// its landing: two statements for its issues, and a part for each document it cites, 64 of which
+// are 16 groups of four reads. A page that cites more is the rare one - the Conversation of
+// e2e/refetch-budget.e2e.ts cites 50 issues in one message, which this holds whole - and its
+// client reads each target past the bound from its route, as it reads every target a landing does
+// not carry.
 const landingCitedMax = 64
 
 // landingReferenceTargetsMax is how many members the issue page's reference_targets part carries.
@@ -50,8 +53,8 @@ const landingThreadReadsMax = 10
 // landingCited is the summaries of what a page's texts cite, each the body of that target's own
 // summary route, which the dashboard draws a reference by (issueSummaryQuery and
 // documentSummaryQuery in web/src/api/queries.ts). A target the summary route answers not-found
-// for, or whose read failed, is left out, and the page reads it from its route; so is one past
-// landingCitedMax.
+// for, or whose read failed - every issue, where the one read of the issues failed - is left out,
+// and the page reads it from its route; so is one past landingCitedMax.
 type landingCited struct {
 	// Issues is GET /api/v1/issues/{key}/summary of each issue a text cites - by its key, its
 	// spec or a document of it - and of the issue page's own issue.
@@ -109,12 +112,15 @@ type landingCitations struct {
 	documents []landingCitedDocument
 	others    []string
 	seen      map[string]struct{}
-	err       error
+	// texts holds each text cite has read: the addresses a text cites do not change, and are
+	// held in seen once it is read, so a text read again adds nothing.
+	texts map[string]struct{}
+	err   error
 }
 
 // newLandingCitations is no citation yet, read with server's origins.
 func (s *server) newLandingCitations() *landingCitations {
-	return &landingCitations{server: s, seen: map[string]struct{}{}}
+	return &landingCitations{server: s, seen: map[string]struct{}{}, texts: map[string]struct{}{}}
 }
 
 // issue adds key as a target whose summary is carried, whatever text cites it: the issue page
@@ -127,11 +133,16 @@ func (c *landingCitations) issue(key string) {
 	c.issues = append(c.issues, key)
 }
 
-// cite adds what words cite.
+// cite adds what words cite, once for each text: the issue page passes the same question, option
+// and comment texts through more than one of its parts.
 func (c *landingCitations) cite(words string) {
 	if words == "" || c.err != nil {
 		return
 	}
+	if _, read := c.texts[words]; read {
+		return
+	}
+	c.texts[words] = struct{}{}
 	addresses, err := c.server.citedAddresses(words)
 	if err != nil {
 		c.err = err
@@ -167,24 +178,36 @@ func (c *landingCitations) cite(words string) {
 
 // comments adds what each comment's body and the excerpt of the block it answers cite.
 func (c *landingCitations) comments(comments []shapedComment) {
-	for _, comment := range comments {
-		c.cite(comment.Body)
-		if block := comment.ReplyBlock; block != nil {
-			c.cite(block.Text)
+	for index := range comments {
+		c.comment(&comments[index])
+	}
+}
+
+// comment adds what a comment's body and the excerpt of the block it answers cite.
+func (c *landingCitations) comment(comment *shapedComment) {
+	c.cite(comment.Body)
+	if block := comment.ReplyBlock; block != nil {
+		c.cite(block.Text)
+	}
+}
+
+// messages adds what each thread's root and then its replies cite, and the excerpts of the blocks
+// they answer.
+func (c *landingCitations) messages(threads []messageRead) {
+	for index := range threads {
+		thread := &threads[index]
+		c.message(&thread.Message)
+		for reply := range thread.Replies {
+			c.message(&thread.Replies[reply])
 		}
 	}
 }
 
-// messages adds what each thread's root and replies cite, and the excerpts of the blocks they
-// answer.
-func (c *landingCitations) messages(threads []messageRead) {
-	for _, thread := range threads {
-		for _, message := range append([]shapedMessage{thread.Message}, thread.Replies...) {
-			c.cite(message.Body)
-			if block := message.ReplyBlock; block != nil {
-				c.cite(block.Text)
-			}
-		}
+// message adds what a message's body and the excerpt of the block it answers cite.
+func (c *landingCitations) message(message *shapedMessage) {
+	c.cite(message.Body)
+	if block := message.ReplyBlock; block != nil {
+		c.cite(block.Text)
 	}
 }
 
@@ -255,8 +278,10 @@ func (c *landingCitations) issuePage(key string, page *landingIssuePage) {
 			c.ask(read.Ask.Ask)
 			c.thread(read.askThread)
 		}
-		for _, read := range reads.Comments {
-			c.comments(append([]shapedComment{read.Comment}, read.Replies...))
+		for index := range reads.Comments {
+			read := &reads.Comments[index]
+			c.comment(&read.Comment)
+			c.comments(read.Replies)
 		}
 	}
 	if decisions := page.Decisions; decisions != nil {
@@ -327,37 +352,35 @@ func (c *landingCitations) inboxPage(inbox []inboxAsk, page *landingInboxPage) {
 	}
 }
 
-// landingCitedParts is a page's cited part on its way: one database part per summary
-// (startLandingCited).
+// landingCitedParts is a page's cited part on its way (startLandingCited): one database part for
+// the summaries of every issue and one for each project document's.
 type landingCitedParts struct {
-	issues    []*landingDatabasePart[*issueSummary]
+	issues    *landingDatabasePart[[]issueSummary]
 	documents []*landingDatabasePart[*documentSummary]
-	keys      []string
 	addresses []landingCitedDocument
 	// failed is whether the citations could not be read at all, which leaves the part null.
 	failed bool
 }
 
-// startLandingCited starts the summary reads of what citations hold, each a database part of its
-// own named prefix.cited.issue or prefix.cited.document, at most landingCitedMax of them, issues
-// first in the order they were cited, then documents. A citation reading that failed leaves the
-// whole part null, logged once.
+// startLandingCited starts the summary reads of what citations hold, at most landingCitedMax of
+// them, issues first in the order they were cited, then documents: every issue's in one database
+// part named prefix.cited.issue (loadIssueSummariesByKey), each document's in a part of its own
+// named prefix.cited.document. A citation reading that failed leaves the whole part null, logged
+// once.
 func (s *server) startLandingCited(parts *landingDatabaseParts, prefix string, citations *landingCitations) *landingCitedParts {
 	if citations.err != nil {
 		landingPart[*landingCited](parts.request, prefix+".cited", nil, citations.err)
 		return &landingCitedParts{failed: true}
 	}
 	cited := &landingCitedParts{}
-	left := landingCitedMax
-	for _, key := range citations.issues[:min(len(citations.issues), left)] {
-		cited.keys = append(cited.keys, key)
-		cited.issues = append(cited.issues, startLandingDatabasePart(parts, prefix+".cited.issue", func(ctx context.Context) (*issueSummary, error) {
-			return landingAddressed(s.loadIssueSummary(ctx, key))
-		}))
+	keys := citations.issues[:min(len(citations.issues), landingCitedMax)]
+	if len(keys) > 0 {
+		cited.issues = startLandingDatabasePart(parts, prefix+".cited.issue", func(ctx context.Context) ([]issueSummary, error) {
+			return s.loadIssueSummariesByKey(ctx, keys)
+		})
 	}
-	left -= len(cited.keys)
-	for _, address := range citations.documents[:min(len(citations.documents), left)] {
-		cited.addresses = append(cited.addresses, address)
+	cited.addresses = citations.documents[:min(len(citations.documents), landingCitedMax-len(keys))]
+	for _, address := range cited.addresses {
 		cited.documents = append(cited.documents, startLandingDatabasePart(parts, prefix+".cited.document", func(ctx context.Context) (*documentSummary, error) {
 			return landingAddressed(s.loadDocumentSummary(ctx, address.Project, address.Slug))
 		}))
@@ -366,16 +389,17 @@ func (s *server) startLandingCited(parts *landingDatabaseParts, prefix string, c
 }
 
 // wait answers the cited part once each of its reads has answered, each target whose read failed
-// or answered not-found left out; null where the citations could not be read.
+// or answered not-found left out; null where the citations could not be read. Each issue's summary
+// is carried under its own key, which is the key its citation writes: the issues' read compares
+// each key by equality.
 func (cited *landingCitedParts) wait() *landingCited {
 	if cited.failed {
 		return nil
 	}
-	answer := &landingCited{Issues: []landingCitedIssue{}, Documents: []landingCitedDocument{}}
-	for index, part := range cited.issues {
-		if summary := part.wait(); summary != nil {
-			answer.Issues = append(answer.Issues, landingCitedIssue{Key: cited.keys[index], Summary: *summary})
-		}
+	summaries := cited.issues.wait()
+	answer := &landingCited{Issues: make([]landingCitedIssue, 0, len(summaries)), Documents: []landingCitedDocument{}}
+	for _, summary := range summaries {
+		answer.Issues = append(answer.Issues, landingCitedIssue{Key: summary.Key, Summary: summary})
 	}
 	for index, part := range cited.documents {
 		if summary := part.wait(); summary != nil {
@@ -389,28 +413,32 @@ func (cited *landingCitedParts) wait() *landingCited {
 
 // landingTreeAddresses is every address the issue page's outline and Dashboard name in their
 // batched names reads that the page holds the item or the block of, and what its texts cite of
-// any other kind than an issue or a project document (citations), each once and at most
-// landingReferenceTargetsMax of them:
+// any other kind than an issue or a project document (citations), each once and in the form the
+// page asks for it, the first landingReferenceTargetsMax of them, none built past those:
 //
 //   - each typed block (pmdoc.IsTypedBlock) of the documents the outline draws, as the outline
-//     writes it, `dispatch://<key>/artifact/<slug>#b-<id>` (addDocumentBlocks in
-//     web/src/features/issue-page/tree-drafts.ts): the spec, and the plan, Verification and
-//     decisions documents by the rule that picks the documents of document_blocks
+//     writes it, `dispatch://<key>/artifact/<slug>#b-<id>` with the id as text.EncodeBlockID
+//     writes it (refs.BlockRef; addDocumentBlocks in web/src/features/issue-page/tree-drafts.ts,
+//     whose blockFragment writes it through encodeBlockId): the spec, and the plan, Verification
+//     and decisions documents by the rule that picks the documents of document_blocks
 //     (landingRoleDocuments), whose blocks the page carries; but a requirement of the spec, which
 //     the outline names by the address its coverage writes, and an ask's block, which it names by
 //     its ask's address;
 //   - the address each requirement of the coverage, each check of the results and each decision
-//     writes for its block;
-//   - each ask, comment and message of the issue, by its own address.
-func (s *server) landingTreeAddresses(key string, page *landingIssuePage, citations *landingCitations) []string {
+//     writes for its block (text.FormatBlockRef and refs.BlockRef), which the outline names it by;
+//   - each ask, comment and message of the issue, by its own address,
+//     `dispatch://<key>/<kind>/<id>`: the id is a uuid, which the page's encodeURIComponent writes
+//     as it is.
+func landingTreeAddresses(key string, page *landingIssuePage, citations *landingCitations) []string {
 	var addresses []string
 	held := map[string]struct{}{}
-	add := func(address string) {
-		if _, dup := held[address]; dup || address == "" {
-			return
+	// add adds address where it is new, and answers whether the list has room for another.
+	add := func(address string) bool {
+		if _, dup := held[address]; !dup && address != "" {
+			held[address] = struct{}{}
+			addresses = append(addresses, address)
 		}
-		held[address] = struct{}{}
-		addresses = append(addresses, address)
+		return len(addresses) < landingReferenceTargetsMax
 	}
 	// The blocks a part already names by another address than the outline's own for a block:
 	// each spec requirement the coverage names and each ask's block, by document and block id.
@@ -450,45 +478,65 @@ func (s *server) landingTreeAddresses(key string, page *landingIssuePage, citati
 			if id == "" || index < 0 {
 				continue
 			}
-			slug := issue.Artifacts[index].Slug
+			document := "dispatch://" + key + "/artifact/" + issue.Artifacts[index].Slug
 			for _, block := range blocks[id] {
 				if _, other := named[[2]string{id, block.ID}]; other || !pmdoc.IsTypedBlock(block.Type) {
 					continue
 				}
-				add(fmt.Sprintf("dispatch://%s/artifact/%s#b-%s", key, slug, block.ID))
+				if !add(refs.BlockRef(document, block.ID)) {
+					return addresses
+				}
 			}
 		}
 	}
 	if coverage := page.Coverage; coverage != nil {
 		for _, requirement := range coverage.Requirements {
-			add(requirement.Ref)
+			if !add(requirement.Ref) {
+				return addresses
+			}
 		}
 	}
 	if results := page.Results; results != nil {
 		for _, check := range results.Checks {
-			add(check.Ref)
+			if !add(check.Ref) {
+				return addresses
+			}
 		}
 	}
 	if decisions := page.Decisions; decisions != nil {
 		for _, decision := range decisions.Decisions {
-			add(decision.Ref)
+			if !add(decision.Ref) {
+				return addresses
+			}
 		}
 	}
 	for _, ask := range asks {
-		add("dispatch://" + key + "/ask/" + ask.ID)
+		if !add("dispatch://" + key + "/ask/" + ask.ID) {
+			return addresses
+		}
 	}
-	for _, comment := range page.Comments {
-		add("dispatch://" + key + "/comment/" + comment.ID)
+	for index := range page.Comments {
+		if !add("dispatch://" + key + "/comment/" + page.Comments[index].ID) {
+			return addresses
+		}
 	}
-	for _, thread := range page.Messages {
-		for _, message := range append([]shapedMessage{thread.Message}, thread.Replies...) {
-			add("dispatch://" + key + "/message/" + message.ID)
+	for index := range page.Messages {
+		thread := &page.Messages[index]
+		if !add("dispatch://" + key + "/message/" + thread.Message.ID) {
+			return addresses
+		}
+		for reply := range thread.Replies {
+			if !add("dispatch://" + key + "/message/" + thread.Replies[reply].ID) {
+				return addresses
+			}
 		}
 	}
 	for _, address := range citations.others {
-		add(address)
+		if !add(address) {
+			return addresses
+		}
 	}
-	return addresses[:min(len(addresses), landingReferenceTargetsMax)]
+	return addresses
 }
 
 // startLandingReferenceTargets starts the issue page's reference_targets part: what GET

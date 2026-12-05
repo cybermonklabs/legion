@@ -704,6 +704,94 @@ func TestLandingOfAnIssueThatNamesNoBlockCarriesItsTargetsAsTheirRouteAnswers(t 
 	}
 }
 
+// A typed block whose id holds a byte text.EncodeBlockID encodes - the `_` of ship_it - is one the
+// outline names under the address its blockFragment writes, `#b-ship%5Fit` (addDocumentBlocks in
+// web/src/features/issue-page/tree-drafts.ts), so the issue page's reference_targets part carries
+// its entry under that address, and the entry is what GET
+// /api/v1/reference-targets?ref=<address>&cites=1 answers. The part once wrote the id as it is,
+// `#b-ship_it`: an address the page never asks for, so the page sent the names read for the block
+// all the same. The spec's callout and the plan's task are both such blocks, one of the page's own
+// document and one of a document of document_blocks.
+func TestLandingNamesABlockWhoseIDItEncodesByTheAddressThePageAsksFor(t *testing.T) {
+	t.Parallel()
+	handler, _, _ := newTestServer(t, testServerOptions{settle: time.Hour})
+	createTestProject(t, handler, "LAND")
+	issue := createSpecIssue(t, handler, "LAND", shipIt("Ship it.")+"\n\nOther paragraph.\n")
+	uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "plan.md", ":::plan_task{#ship_it}\nShip the plan.\n:::\n")
+
+	page := readLanding(t, handler, "/api/v1/landing?page=issue&key="+issue.Key).partOf(t, "issue")
+	_, targets, _ := assertNamesAnswerTheirRoutes(t, handler, "issue", page)
+	named := make([]string, len(targets))
+	for index, entry := range targets {
+		named[index] = entry.Ref
+	}
+	for _, slug := range []string{"spec", "plan-md"} {
+		document := "dispatch://" + issue.Key + "/artifact/" + slug
+		if unencoded := document + "#b-ship_it"; slices.Contains(named, unencoded) {
+			t.Errorf("page.issue.reference_targets names %s, an address the page never asks for", unencoded)
+		}
+		encoded := document + "#b-ship%5Fit"
+		index := slices.Index(named, encoded)
+		if index < 0 {
+			t.Errorf("page.issue.reference_targets names %v, want an entry for the block ship_it at %s", named, encoded)
+			continue
+		}
+		var members []model.ReferenceTarget
+		if err := json.Unmarshal(targets[index].Targets, &members); err != nil {
+			t.Fatalf("decode the entry of %s %s: %v", encoded, targets[index].Targets, err)
+		}
+		// The route answers a gone member for an address that names no block too, so a gone member
+		// here would prove nothing.
+		if len(members) == 0 || members[0].Kind != "block" || members[0].Gone {
+			t.Errorf("the entry of %s = %s, want the live block ship_it first", encoded, targets[index].Targets)
+		}
+	}
+}
+
+// A page's cited part reads every issue its texts cite in one read (loadIssueSummariesByKey) and
+// carries each one's summary as GET /api/v1/issues/{key}/summary answers it, in the order the
+// texts first cite them after the page's own issue, and leaves out a key no issue holds, which the
+// route answers 404. The comment cites the issues in the reverse of the order they were filed in,
+// and their documents were uploaded in turns, so a read that answered the issues, or gathered their
+// documents, in the order the database holds them fails here.
+func TestLandingCarriesTheIssuesItsTextsCiteInTheOrderTheyCiteThem(t *testing.T) {
+	t.Parallel()
+	handler, _, _ := newTestServer(t, testServerOptions{settle: time.Hour})
+	createTestProject(t, handler, "LAND")
+	first := createSpecIssue(t, handler, "LAND", "# First\n\nFiled first.\n")
+	second := createSpecIssue(t, handler, "LAND", "# Second\n\nFiled second.\n")
+	uploadDocument(t, handler, "/api/v1/issues/"+second.Key, "notes.md", "# Notes\n\nOf the second.\n")
+	uploadDocument(t, handler, "/api/v1/issues/"+first.Key, "notes.md", "# Notes\n\nOf the first.\n")
+	uploadDocument(t, handler, "/api/v1/issues/"+second.Key, "rollout.md", "# Rollout\n\nOf the second.\n")
+	issue := createSpecIssue(t, handler, "LAND", "# Spec\n\nThe page whose comment cites.\n")
+	missing := "LAND-999"
+	if response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+missing+"/summary", nil, "alice"); response.Code != http.StatusNotFound {
+		t.Fatalf("GET /api/v1/issues/%s/summary: status=%d body=%s, want 404 for a key no issue holds", missing, response.Code, response.Body.String())
+	}
+	createThreadComment(t, handler, issue.Key, map[string]any{
+		"body": "Read " + second.Key + ", then " + missing + ", then " + first.Key + ".",
+	}, "alice")
+
+	page := readLanding(t, handler, "/api/v1/landing?page=issue&key="+issue.Key).partOf(t, "issue")
+	cited, _, _ := assertNamesAnswerTheirRoutes(t, handler, "issue", page)
+	keys := make([]string, len(cited.Issues))
+	documents := map[string]int{}
+	for index, entry := range cited.Issues {
+		keys[index] = entry.Key
+		var summary issueSummary
+		if err := json.Unmarshal(entry.Summary, &summary); err != nil {
+			t.Fatalf("decode page.issue.cited.issues[%d] %s: %v", index, entry.Summary, err)
+		}
+		documents[entry.Key] = len(summary.Documents)
+	}
+	if want := []string{issue.Key, second.Key, first.Key}; !slices.Equal(keys, want) {
+		t.Errorf("page.issue.cited.issues names %v, want %v: the page's own issue, then the issues its comment cites in its order, %s left out", keys, want, missing)
+	}
+	if want := map[string]int{issue.Key: 1, second.Key: 3, first.Key: 2}; !maps.Equal(documents, want) {
+		t.Errorf("page.issue.cited.issues carry %v documents by issue, want %v: each issue's spec and its own uploads", documents, want)
+	}
+}
+
 // Every other page of the landing answers its own member and leaves the issue's null, and each
 // member carries what that page's own routes answer. The fake listener holds one session's
 // interest in every Dispatch topic, so the document page's subscribers are a list of one on both
