@@ -1370,8 +1370,8 @@ architecture-check and spec-check at this paragraph's end). dispatch-two-builds 
 earlier Dispatch builds it runs (ci-job-dispatch-two-builds.yaml) and builds one on a miss;
 ci-caches.yaml's dispatch-builds job fills both on main (the two-build section below says why).
 setup-go caches nothing here (`cache: false` on every step, the two check actions'
-included). The jobs that cache Go restore, in steps of their own, one of the families below with
-actions/cache/restore: go-daemon (typecheck, daemon-go, plugin-pack — which compiles internal/daemon's
+included). The jobs that cache Go restore, in steps of their own, one of the families below (two
+in pi-legion) with actions/cache/restore: go-daemon (typecheck, daemon-go, plugin-pack — which compiles internal/daemon's
 test binary with no race detector — step-models-chain, which compiles that
 package's test binary under the `e2e` tag, and pi-legion; the test job restored
 it while it ran the daemon's Go suite and does not now), go-docs (docs, and the build job
@@ -1383,8 +1383,10 @@ builds the test binary of every package of the envoy module, envoy-go-claim-mode
 the API's of that set, the multiprocess
 and visual jobs of dispatch-browser.yaml, which build the Dispatch server with cgo on out of
 that same set, the two jobs of ci-job-dispatch-two-builds.yaml,
-whose ceiling step and twobuild test step build out of it too, and dispatch-memory and
-dispatch-multiprocess; .github/ci-notes/ci.md#why-the-envoy-lanes-with-a-database-restore-go-envoy-test),
+whose ceiling step and twobuild test step build out of it too, dispatch-memory and
+dispatch-multiprocess (.github/ci-notes/ci.md#why-the-envoy-lanes-with-a-database-restore-go-envoy-test),
+and pi-legion, whose controller-p0-run.test.ts builds the Envoy listener and the Dispatch server
+out of that same set; .github/ci-notes/ci.md#why-pi-legion-restores-go-envoy-test-after-go-daemon),
 go-browser-binaries (the binaries job of dispatch-browser.yaml, whose CGO_ENABLED=0 builds of
 the Dispatch server and the real broker's commands share most of their cache keys with a cgo
 build: net and os/user build other files without cgo, so they and every package above them have
@@ -3293,8 +3295,11 @@ service on a job whose other steps would start it for nothing.
 
 Two jobs over packages/pi-legion, both calling ci-job-pi-legion.yaml
 (.github/ci-notes/ci.md#two-jobs-that-call-one-file). pi-legion runs
-the plugin's test suite with what only it needs - jj, the pinned Oh My Pi, Go and the go-daemon
-restore for daemon-pane's `go run`, and the NATS service controller-start-omp.test.ts's role
+the plugin's test suite with what only it needs - jj, the pinned Oh My Pi, Go, the go-daemon
+restore for daemon-pane's `go run` and the go-envoy-test restore after it for
+controller-p0-run.test.ts's builds of the envoy module
+(.github/ci-notes/ci.md#why-pi-legion-restores-go-envoy-test-after-go-daemon), and the NATS
+service controller-start-omp.test.ts's role
 claim needs - on ubuntu-24.04, since the Oh My Pi release ships linux-x64 alone. It is a slow
 suite (14.8 minutes at the 90th percentile as the one job it was), held back behind its
 `pi_legion` output (.github/ci-notes/ci.md#how-a-slow-suite-is-held-back-on-a-pull-request).
@@ -4159,6 +4164,54 @@ downloaded 9 modules and its tests 2 and none, fewer seconds than go-envoy-test'
 would add, so it keeps go-envoy; envoy-go-race-docs, which kept go-envoy for the same reason,
 restores go-envoy-race now.
 
+## Why pi-legion restores go-envoy-test after go-daemon
+
+pi-legion restores go-envoy-test and saves nothing, as the two-builds jobs and the envoy lanes
+with a database do, for packages/pi-legion/scripts/skill-scenarios/controller-p0-run.test.ts,
+which came to main with #6762 on 2026-12-04. Its row "controller-p0 T36" builds the Envoy
+listener (rig.sh's listener_up), runs `go run ./internal/dispatch/store/cmd/connections`
+(connections_needed) and builds the Dispatch server (packages/dispatch/e2e/run-server.sh), all of
+the envoy module, while the job restored go-daemon alone, whose entry holds the daemon module's
+build. In the two merge-group reports that hold the file, T36 took 252.5 s and 291.7 s and the
+file 273.3 s and 315.0 s (run 47351551676, job 145117360191; run 47351560625, job 145116560280);
+T37, which runs after T36 in the same worker, took 20.0 s and 18.6 s. That T36's time is a cold
+compile of the envoy module is an inference from T37's time on the warm build cache T36 left, not
+a timed breakdown: no part of T36 was timed on its own.
+
+Each push to main fills go-envoy-test on ubuntu-24.04, this job's runner, with the listener and
+natsd and the test binary of every package of the envoy module, built with cgo on
+(.github/ci-notes/ci-caches.md#why-go-envoy-test-is-filled-in-a-job-of-its-own), so the entry
+holds the packages of the connection sizing program, as the two-builds jobs' section above says
+of their ceiling step, and of the Dispatch server's cgo build, which compiled one package on a
+go-envoy-test entry when it was measured for dispatch-browser.yaml's two-process job
+(.github/ci-notes/dispatch-browser.md#why-the-two-process-job-restores-go-envoy-test). The job
+sets its Go up from packages/daemon/go.mod and the key carries that Go's version;
+packages/envoy/go.mod, which the fill's Go comes from, names the same Go 1.27.3, so the key names
+the Go the fill builds with. The restore reads an entry that already exists, 818 MB on 2026-12-04
+(`gh api repos/cybermonklabs/legion/actions/caches?key=go-envoy-test-Linux-X64`): it adds no
+bytes to the repository's cache, no fill and no job. The job's budget counts it at 22 s, the
+slowest of this family's restores on ubuntu-24.04 that these notes record (14 to 22 s in
+envoy-smoke's scratch jobs, .github/ci-notes/ci-caches.md#the-envoy-smoke-family, and 22 s for an
+entry of 677,668,128 bytes in dispatch-browser.yaml's two-process job), until runs of this job
+time it; today's entry is larger, so those runs may read more.
+
+go-envoy-test comes second, after the go-daemon restore, which stays as it was. Go leaves each
+module it extracts read-only, its files 0444 and its directories 0555, and the two entries can
+hold the same modules (both go.mod files require 110 of the same module versions on
+2026-12-05), so with nothing between the two restores the second one's tar would log
+`Cannot open: File exists` for each file of those modules, exit 2 and read as a miss
+(.github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names).
+The step between them, `if [ -d "$HOME/go/pkg/mod" ]; then chmod -R u+w "$HOME/go/pkg/mod"; fi`,
+makes the module cache writable, as ci-caches.yaml's envoy fill did when it restored go-envoy and
+go-envoy-test in one job, whose go-envoy-test restore then logged no such line (job 138205905583,
+run 45323050174); when the go-daemon restore missed and wrote no module cache, the step does
+nothing. The build cache needs no such step: it is writable, and tar replaces what the first
+restore wrote there. The order changes no file's content: a module's tree is the one its version
+names, which go.sum pins, and a build cache object is named by the hash of its content, so a
+module or an object both entries hold is the same in each. So go-daemon's restore keeps its
+place, and the step and the go-envoy-test restore follow it. Each run's go-envoy-test restore log
+shows whether that held: no `Cannot open: File exists` line, and the key it restored.
+
 ## The server-change soak
 
 The server-change soak (packages/envoy/cmd/listener/server_change_test.go, INFRA-547): it
@@ -4838,6 +4891,11 @@ could replace those files (no such line in job 138205905583, run 45323050174). g
 fills in a job of its own, envoy-test, which restores first and then builds the listener and
 natsd as the envoy job does and the test binaries, so its entry still holds go-envoy's objects,
 built on its own entry, and the chmod step is gone. A run-time check would pass both jobs.
+
+pi-legion's job has the third, on purpose: its go-envoy-test restore unpacks over its go-daemon
+restore, with the same chmod step between the two
+(.github/ci-notes/ci.md#why-pi-legion-restores-go-envoy-test-after-go-daemon), so a run-time
+check as above would have to admit that restore.
 
 ## Why the CI results workflows are a pair, and why their jobs hold no private input
 
