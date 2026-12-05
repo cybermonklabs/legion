@@ -465,10 +465,12 @@ func sandboxOptions(cfg config.Config, k config.Kubernetes, project string, cred
 }
 
 // sandboxContracts is what the Sandbox runtime reads a pod's record of its maker against: this
-// daemon's contract, which each pod it makes records, and the floor and first floor of
-// internal/api's version.go (dispatch://INFRA-4754 R5).
+// daemon's contract, which each pod it makes records, the floor and first floor of internal/api's
+// version.go (dispatch://INFRA-4754 R5), and the number of the entry from which a pod's shim adopts
+// a task's own branch (api.DaemonAPITaskBranchAdoption).
 func sandboxContracts() sandbox.Contracts {
-	return sandbox.Contracts{Daemon: api.DaemonAPIVersion(), Floor: api.DaemonAPIFloor(), FirstFloor: api.DaemonAPIFirstFloor}
+	return sandbox.Contracts{Daemon: api.DaemonAPIVersion(), Floor: api.DaemonAPIFloor(), FirstFloor: api.DaemonAPIFirstFloor,
+		TaskBranch: api.DaemonAPITaskBranchAdoption()}
 }
 
 // launcherMemoryGuard is one pod kind's settled memory guard as its launchers are handed it on the
