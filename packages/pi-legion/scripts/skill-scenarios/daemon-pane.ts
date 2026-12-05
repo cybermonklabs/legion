@@ -1216,6 +1216,9 @@ const PLAN_PACKAGE_GO = "daemon/internal/plan/plan.go";
 const RECORD_PLAN_GO = "daemon/internal/record/plan.go";
 const STAGE3_GO = "daemon/internal/config/stage3.go";
 const PHASE_GO = "daemon/internal/phase/phase.go";
+/** The engine's file, which since main's #6811 gives a deployment that defines no roles Legion's
+ * own. */
+const ENGINE_GO = "daemon/internal/workflow/engine.go";
 /** `word` after `prefix`, its first letter capitalised, as a Go constant names it
  * (`steprecord.KindStep`, `TypeReview`, `record.PlaceRetro`, …). */
 const goConstant = (prefix: string, word: string) =>
@@ -1460,13 +1463,33 @@ const STEPS_ON_WALK: readonly Marker[] = [
     file: STAGE3_GO,
     text: "\tif p.DefaultSteps != nil {\n\t\treturn slices.Clone(p.DefaultSteps)\n\t}\n\treturn slices.Clone(unsetDefaultSteps)",
   },
+  // Main's #6811 gives planSteps the engine's deployment, Legion's own roles where the project
+  // defines none, and each task its own line, which ends with the retro and the merge where the
+  // task is the one that merges: a plan of one task, as the task default is, and a run with no
+  // plan rows. Each marker below holds where either release writes it.
   {
     file: PLAN_GO,
     text: "planSteps(issue.Key, issue.Generation, defaultTask, e.cfg.DefaultSteps)",
+    or: {
+      file: PLAN_GO,
+      text: "planSteps(e.cfg.Deployment, issue.Key, issue.Generation, defaultTask, e.cfg.DefaultSteps)",
+    },
+  },
+  {
+    file: ENGINE_GO,
+    text: "\tif cfg.Deployment.Roles == nil {\n\t\tcfg.Deployment = plan.Deployment{Roles: plan.BuiltinRoles()}\n\t}",
+    or: {
+      file: PLAN_GO,
+      text: "planSteps(issue.Key, issue.Generation, defaultTask, e.cfg.DefaultSteps)",
+    },
   },
   {
     file: LINE_GO,
     text: 'var todaysSteps = planSteps("", 0, defaultTask, config.Project{}.RunsByDefault())',
+    or: {
+      file: LINE_GO,
+      text: 'var todaysSteps = planSteps(record.BuiltinDeployment, "", 0, defaultTask, config.Project{}.RunsByDefault())',
+    },
   },
   // Main's #4948 moved the walk's one Deployment and its line into the record package
   // (record.BuiltinDeployment, record.Line, record.LineSteps): each marker of the walk holds where
@@ -1477,6 +1500,10 @@ const STEPS_ON_WALK: readonly Marker[] = [
     or: {
       file: PLAN_GO,
       text: "rows[i] = record.PlanStep{Issue: issue, Generation: generation, Task: task, Position: i + 1, Role: step.Role,\n\t\t\tType: record.BuiltinDeployment.Roles[step.Role].Type, AgentKey: step.Key}",
+      or: {
+        file: PLAN_GO,
+        text: "rows[i] = record.PlanStep{Issue: issue, Generation: generation, Task: task, Position: i + 1, Role: step.Role,\n\t\t\tType: d.Roles[step.Role].Type, AgentKey: step.Key}",
+      },
     },
   },
   {
@@ -1503,6 +1530,10 @@ const STEPS_ON_WALK: readonly Marker[] = [
     or: {
       file: PLAN_PACKAGE_GO,
       text: "\tfor _, step := range steps {\n\t\tline = append(line, RunsAs(step.Role))\n\t}\n\treturn append(line, phase.Retro, phase.Merging)",
+      or: {
+        file: PLAN_PACKAGE_GO,
+        text: "\tfor _, step := range steps {\n\t\tline = append(line, RunsAs(step.Role))\n\t}\n\tif !merges {\n\t\treturn line\n\t}\n\treturn append(line, phase.Retro, phase.Merging)",
+      },
     },
   },
   {
@@ -1514,12 +1545,29 @@ const STEPS_ON_WALK: readonly Marker[] = [
       or: {
         file: "daemon/internal/record/plan.go",
         text: "func Line(steps []PlanStep) []phase.Phase {\n\treturn plan.Line(NamedSteps(steps))\n}",
+        or: {
+          file: LINE_GO,
+          text: "\tsteps, merges := stored.Steps[task.Task], task.Task == merging\n\treturn Walk{Stored: true, Task: task.Task, Branch: task.BranchOf(key), Text: task.BlockText, Steps: steps, Needs: task.Needs,\n\t\tLine: record.Line(steps, merges), Merges: merges,",
+        },
       },
+    },
+  },
+  {
+    file: RECORD_PLAN_GO,
+    text: "\tif sinks := plan.Sinks(tasks); len(sinks) == 1 {\n\t\treturn sinks[0], true\n\t}",
+    or: {
+      file: RECORD_PLAN_GO,
+      text: "func Line(steps []PlanStep) []phase.Phase {",
+      or: { file: LINE_GO, text: "line := plan.Line(namedSteps(steps), builtinDeployment)" },
     },
   },
   {
     file: LINE_GO,
     text: "func todaysWalk() Walk { return Walk{Task: defaultTask, Steps: todaysSteps, Line: phase.Order} }",
+    or: {
+      file: LINE_GO,
+      text: "func todaysWalk() Walk {\n\treturn Walk{Task: defaultTask, Steps: todaysSteps, Line: phase.Order, Merges: true}\n}",
+    },
   },
   {
     file: PHASE_GO,
@@ -1539,7 +1587,14 @@ const STEPS_ON_WALK: readonly Marker[] = [
   {
     file: LINE_GO,
     text: "\treturn w.Line[:len(w.Line)-2]",
-    or: { file: "daemon/internal/record/plan.go", text: "\treturn line[:len(line)-2]" },
+    or: {
+      file: "daemon/internal/record/plan.go",
+      text: "\treturn line[:len(line)-2]",
+      or: {
+        file: RECORD_PLAN_GO,
+        text: "\tif n := len(line); n >= 2 && line[n-2] == phase.Retro && line[n-1] == phase.Merging {\n\t\treturn line[:n-2]\n\t}\n\treturn line",
+      },
+    },
   },
   {
     file: STEPS_GO,
@@ -1591,7 +1646,21 @@ const NAMES_STANDING: readonly Marker[] = [
     text: `\tplanTaskLabel    = "${TASK_LABEL}"\n\tstepsLabel       = "${STEPS_LABEL}"`,
   },
   { file: STANDING_GO, text: "if !w.Stored {\n\t\treturn at, nil\n\t}" },
-  { file: STANDING_GO, text: 'fmt.Sprintf(" %s: %s.", planTaskLabel, w.Task)' },
+  // Main's #6933 names the task through taskSentence (review.go): the same sentence for a run
+  // whose plan is stored, which `w.Stored` above has already told apart.
+  {
+    file: STANDING_GO,
+    text: 'lines := fmt.Sprintf(" %s: %s.", planTaskLabel, w.Task)',
+    or: {
+      file: "daemon/internal/workflow/review.go",
+      text: 'func taskSentence(w Walk) string {\n\tif !w.Stored {\n\t\treturn ""\n\t}\n\treturn fmt.Sprintf(" %s: %s.", planTaskLabel, w.Task)\n}',
+    },
+  },
+  {
+    file: STANDING_GO,
+    text: 'lines := fmt.Sprintf(" %s: %s.", planTaskLabel, w.Task)',
+    or: { file: STANDING_GO, text: "lines := taskSentence(w)" },
+  },
   {
     file: STANDING_GO,
     text: "words := plan.Words(record.NamedSteps(w.Steps))",
