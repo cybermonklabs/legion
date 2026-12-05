@@ -636,13 +636,16 @@ function AgentThreadBody({
   if (messages.isError) {
     return <p className={`mt-2 text-sm ${dangerText}`}>Could not load this conversation.</p>;
   }
-  const newest = read === undefined ? undefined : ((read.replies ?? []).at(-1) ?? read.message);
+  const conversation = read === undefined ? [] : [read.message, ...(read.replies ?? [])];
+  const answeredParents = new Set<string | null>();
+  for (const reply of conversation) {
+    if (reply.author.kind === "session") answeredParents.add(reply.in_reply_to);
+  }
+  const newest = conversation.at(-1);
   const turn = (message: MessageWithTrees): ThreadTurn => {
     const attempts = deliveryAttempts(message.deliveries ?? [], sessionId);
     const withdrawn = withdrawnFromSession(message.deliveries, sessionId);
-    const answered = [read?.message, ...(read?.replies ?? [])].some(
-      (reply) => reply?.in_reply_to === message.id && reply.author.kind === "session"
-    );
+    const answered = answeredParents.has(message.id);
     return messageTurn(
       message,
       answered && !withdrawn ? undefined : withdrawn || takenAsUserTurn(attempts) ? (
@@ -652,7 +655,7 @@ function AgentThreadBody({
       ) : undefined
     );
   };
-  const turns = read === undefined ? [] : [read.message, ...(read.replies ?? [])].map(turn);
+  const turns = conversation.map(turn);
   // The warning of a session whose capabilities hold no delivery mode; undefined for one that
   // takes a mode.
   const noDelivery = noDeliveryLine(agent?.capabilities ?? []);

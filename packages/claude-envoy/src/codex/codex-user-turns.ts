@@ -1,8 +1,9 @@
+import { messageDeliveryFields } from "@legion/contracts"
 import type { DispatchDelivery } from "@legion/envoy-client/delivery"
 import { type DispatchClient, DispatchServiceError } from "@legion/envoy-client/dispatch-http"
 import { messageFor } from "@legion/envoy-client/errors"
 import { type AcceptedUserTurnDelivery, acceptUserTurn } from "@legion/pi-shared/accept-user-turn"
-import { typedInputReply } from "@legion/pi-shared/dispatch-user-turn"
+import { handledAttemptKey, typedInputReply } from "@legion/pi-shared/dispatch-user-turn"
 import { z } from "zod"
 import {
   acceptLanded,
@@ -73,7 +74,7 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): UserTu
 
   const handoff = async (accepted: AcceptedUserTurnDelivery, eventId?: string): Promise<void> => {
     const { delivery, turn } = accepted
-    const key = `${delivery.id}#${delivery.attempt}`
+    const key = handledAttemptKey(delivery.id, delivery.attempt)
     if (accepted.alreadyWritten === true) {
       await accepted.written?.()
       await state.confirmReceipt(key)
@@ -138,7 +139,7 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): UserTu
             message_id: z.string(),
             body: z.string(),
             delivery: z.enum(["aside", "steer"]),
-            write_receipt: z.enum(["pending", "written", "unconfirmed"]).nullish(),
+            write_receipt: messageDeliveryFields.write_receipt,
             answered: z.boolean().optional(),
             reply_id: z.string().nullish(),
           })
@@ -231,7 +232,7 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): UserTu
         handled: state.handled,
         recoverHandled:
           rendered.delivery !== undefined &&
-          state.canRecover(`${rendered.delivery.id}#${rendered.delivery.attempt}`),
+          state.canRecover(handledAttemptKey(rendered.delivery.id, rendered.delivery.attempt)),
         wasWritten: (delivery) => options.wasWritten?.(delivery.id) === true,
         receiptMode: state.receiptMode,
         rendered,

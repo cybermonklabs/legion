@@ -95,7 +95,15 @@ export function transcriptEvents(raw: string, now: number = Date.now()): CodexTr
   } catch {
     return []
   }
-  const line = record(parsed)
+  return transcriptEventsFromValue(parsed, now)
+}
+
+/** Maps a decoded rollout line; callers decide whether malformed JSON is an error. */
+export function transcriptEventsFromValue(
+  value: unknown,
+  now: number = Date.now(),
+): CodexTranscriptEvent[] {
+  const line = record(value)
   const payload = record(line?.["payload"])
   if (line === undefined || payload === undefined) return []
   const at = lineTime(line, now)

@@ -12,7 +12,7 @@ import {
   processStarted,
   VALUE_OPTIONS,
 } from "./codex-session-record"
-import { transcriptEvents } from "./codex-transcript"
+import { transcriptEventsFromValue } from "./codex-transcript"
 
 const NativeClaimantSchema = z.object({
   pid: z.number().int().min(2),
@@ -80,8 +80,8 @@ export function nativeMessageRows(transcriptPath: string): ReadonlyMap<string, s
   lines.pop()
   for (const line of lines) {
     if (!line.trim()) continue
-    JSON.parse(line)
-    for (const event of transcriptEvents(line)) {
+    const value: unknown = JSON.parse(line)
+    for (const event of transcriptEventsFromValue(value)) {
       if (event.kind === "user" || event.kind === "native-user") {
         const id = dispatchMessageId(event.text)
         if (id !== undefined) rows.set(id, event.id)
@@ -201,7 +201,13 @@ export function observeAdmissionHook(
   const fingerprint = configurationFingerprint(cwd, pluginRoot, process.env)
   withAdmission(options, (db) =>
     db
-      .query("INSERT OR REPLACE INTO capability VALUES (1,?,?,?)")
+      .query(
+        `INSERT INTO capability (singleton,pid,started,fingerprint) VALUES (1,?,?,?)
+         ON CONFLICT(singleton) DO UPDATE SET
+           pid=excluded.pid, started=excluded.started, fingerprint=excluded.fingerprint
+         WHERE capability.pid<>excluded.pid OR capability.started<>excluded.started
+           OR capability.fingerprint<>excluded.fingerprint`,
+      )
       .run(host.pid, host.started, fingerprint),
   )
 }

@@ -31,6 +31,7 @@ import {
   ExternalLinkSchema,
   InboundActorSchema,
   issueFields,
+  messageDeliveryFields,
   messageFields,
   versionFields,
 } from "@legion/contracts";
@@ -396,8 +397,8 @@ export const WRITE_ROWS = {
     message_id: z.string(),
     body: z.string(),
     delivery: z.string(),
-    write_receipt: z.enum(["pending", "written", "unconfirmed"]).nullish(),
-    written_at: z.string().nullish(),
+    write_receipt: messageDeliveryFields.write_receipt,
+    written_at: messageDeliveryFields.written_at,
     answered: z.boolean().optional(),
     reply_id: z.string().nullish(),
   }),
