@@ -1614,7 +1614,10 @@ function InboxBody({
   const answersRead = useInfiniteQuery({ ...myAnswersQuery(), enabled: human && showDone });
   const inboxThreads = useQuery({ ...inboxThreadsQuery(), enabled: human && showDone });
   const answerPages = answersRead.data?.pages;
-  const answerRows = useMemo(() => answerPages?.flatMap((page) => page.rows ?? []) ?? [], [answerPages]);
+  const answerRows = useMemo(
+    () => answerPages?.flatMap((page) => page.rows ?? []) ?? [],
+    [answerPages]
+  );
   // Done's rows (`done.ts`): every dismissed thread and every answered ask, each thread once,
   // newest handled first, with each row's handled word and each ask's record.
   const done: DoneList | undefined = showDone
@@ -3284,9 +3287,7 @@ function InboxBody({
               selected={chosen}
               triggerAriaLabel={`Filter by ${DIMENSION_LABELS[field].toLowerCase()}`}
             >
-              <FieldValue
-                values={chosen.map((value) => dimensionValueLabel(field, value))}
-              />
+              <FieldValue values={chosen.map((value) => dimensionValueLabel(field, value))} />
             </MultiSelect>
           );
         })}
@@ -3894,86 +3895,86 @@ function InboxBody({
             bar's own Snooze write is out over its ask (`SnoozeControl`). In Done the reading
             column reads each row's record and handled word from Done's own list. */}
         <DoneContext value={done}>
-        <BulkSnoozingContext value={bulkSnoozing}>
-          {selectionStatus}
-          <div
-            className={
-              mode === "columns" || readingView
-                ? `flex min-h-0 flex-1 flex-col ${phonePage && bulkBarShown ? "" : tightPage ? "gap-2" : "gap-4"}`
-                : phonePage
-                  ? undefined
-                  : "space-y-4"
-            }
-            ref={regionRef}
-          >
-            {/* The selection bar stays mounted in one place for its focus hand-off. On a phone
+          <BulkSnoozingContext value={bulkSnoozing}>
+            {selectionStatus}
+            <div
+              className={
+                mode === "columns" || readingView
+                  ? `flex min-h-0 flex-1 flex-col ${phonePage && bulkBarShown ? "" : tightPage ? "gap-2" : "gap-4"}`
+                  : phonePage
+                    ? undefined
+                    : "space-y-4"
+              }
+              ref={regionRef}
+            >
+              {/* The selection bar stays mounted in one place for its focus hand-off. On a phone
                 it takes the usual 44 px slot, in flow above any notices. The wrapper keeps the
                 region's spacing off the fixed bar without adding a layout box. */}
-            <div className="contents">{selectionBar}</div>
-            <div hidden={readingView}>{aboveList}</div>
-            {/* Leave the phone header mounted: its navigation button tells the shell
+              <div className="contents">{selectionBar}</div>
+              <div hidden={readingView}>{aboveList}</div>
+              {/* Leave the phone header mounted: its navigation button tells the shell
                 not to draw a second header. */}
-            {notices}
-            {mode === "columns" ? (
-              // The list column at the width the reader set and the pane taking all the width it
-              // leaves, each held to its minimum (`columnTemplate`); the divider is the column
-              // between them and takes its own.
-              //
-              // One row, `minmax(0, 1fr)`: an implicit `auto` row is as tall as the taller
-              // column, so a long document in the pane would make the row - and with it both
-              // columns' boxes - taller than the page, and neither column would scroll in
-              // itself. The page would scroll instead, which is how the pane came to show a
-              // document's top however far down it the reader's section sat.
-              <div
-                className="grid min-h-0 flex-1"
-                style={{
-                  gridTemplateColumns:
-                    subject === undefined ? "minmax(0, 1fr)" : columnTemplate(listWidth),
-                  gridTemplateRows: "minmax(0, 1fr)",
-                }}
-              >
-                {listColumn}
-                {subject === undefined ? null : (
-                  <>
-                    <PaneDivider onWidthChange={setListWidth} width={listWidth} />
-                    {/* biome-ignore lint/a11y/noStaticElementInteractions: nothing here is made interactive - the handler only reads where the focus has already gone, so the column needs no role of its own. */}
-                    <div className="min-h-0 min-w-0" onBlur={forgetPaneReturn} ref={holdPane}>
+              {notices}
+              {mode === "columns" ? (
+                // The list column at the width the reader set and the pane taking all the width it
+                // leaves, each held to its minimum (`columnTemplate`); the divider is the column
+                // between them and takes its own.
+                //
+                // One row, `minmax(0, 1fr)`: an implicit `auto` row is as tall as the taller
+                // column, so a long document in the pane would make the row - and with it both
+                // columns' boxes - taller than the page, and neither column would scroll in
+                // itself. The page would scroll instead, which is how the pane came to show a
+                // document's top however far down it the reader's section sat.
+                <div
+                  className="grid min-h-0 flex-1"
+                  style={{
+                    gridTemplateColumns:
+                      subject === undefined ? "minmax(0, 1fr)" : columnTemplate(listWidth),
+                    gridTemplateRows: "minmax(0, 1fr)",
+                  }}
+                >
+                  {listColumn}
+                  {subject === undefined ? null : (
+                    <>
+                      <PaneDivider onWidthChange={setListWidth} width={listWidth} />
+                      {/* biome-ignore lint/a11y/noStaticElementInteractions: nothing here is made interactive - the handler only reads where the focus has already gone, so the column needs no role of its own. */}
+                      <div className="min-h-0 min-w-0" onBlur={forgetPaneReturn} ref={holdPane}>
+                        {readingPane}
+                      </div>
+                    </>
+                  )}
+                </div>
+              ) : (
+                <>
+                  <div hidden={readingView}>{listColumn}</div>
+                  {readingView ? (
+                    <PhoneReadingView
+                      itemControlsHost={phoneItemControlsHost}
+                      more={phoneMore}
+                      onBack={paneSelection.close}
+                      row={subject}
+                      selectionShown={bulkBarShown}
+                      steps={{
+                        // The rows the selection's own step goes to, so an arrow is enabled
+                        // exactly where it moves (`PaneSelection.neighbour`).
+                        next:
+                          paneSelection.neighbour(1) === undefined
+                            ? undefined
+                            : () => paneSelection.step(1),
+                        previous:
+                          paneSelection.neighbour(-1) === undefined
+                            ? undefined
+                            : () => paneSelection.step(-1),
+                      }}
+                      viewRef={holdPane}
+                    >
                       {readingPane}
-                    </div>
-                  </>
-                )}
-              </div>
-            ) : (
-              <>
-                <div hidden={readingView}>{listColumn}</div>
-                {readingView ? (
-                  <PhoneReadingView
-                    itemControlsHost={phoneItemControlsHost}
-                    more={phoneMore}
-                    onBack={paneSelection.close}
-                    row={subject}
-                    selectionShown={bulkBarShown}
-                    steps={{
-                      // The rows the selection's own step goes to, so an arrow is enabled
-                      // exactly where it moves (`PaneSelection.neighbour`).
-                      next:
-                        paneSelection.neighbour(1) === undefined
-                          ? undefined
-                          : () => paneSelection.step(1),
-                      previous:
-                        paneSelection.neighbour(-1) === undefined
-                          ? undefined
-                          : () => paneSelection.step(-1),
-                    }}
-                    viewRef={holdPane}
-                  >
-                    {readingPane}
-                  </PhoneReadingView>
-                ) : null}
-              </>
-            )}
-          </div>
-        </BulkSnoozingContext>
+                    </PhoneReadingView>
+                  ) : null}
+                </>
+              )}
+            </div>
+          </BulkSnoozingContext>
         </DoneContext>
       </RowDismissContext>
     );

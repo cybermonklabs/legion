@@ -1126,7 +1126,10 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
         </button>
       </div>
     ) : (
-      <div className={`sticky bottom-0 border-t p-2 ${tooltips ? card : ON_PAGE.panel}`} ref={footRef}>
+      <div
+        className={`sticky bottom-0 border-t p-2 ${tooltips ? card : ON_PAGE.panel}`}
+        ref={footRef}
+      >
         <button
           className={`min-h-11 w-full rounded-lg px-3 py-2 text-sm font-medium ${tooltips ? `${surfaceMutedBg} ${textSecondaryOnSurface}` : ON_PAGE.clear}`}
           disabled={disabled}

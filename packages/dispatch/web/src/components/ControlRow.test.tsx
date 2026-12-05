@@ -1937,7 +1937,7 @@ function PhoneRow({
           </header>
         ),
         label,
-        lead: <a href="/answers">Answered by you</a>,
+        lead: () => <a href="/?show=done">Done</a>,
       }}
       search={{ label: "Search", onChange: () => undefined, value: "" }}
       switch={{
@@ -2020,7 +2020,7 @@ test("on a phone the row draws the page's bar in its first line's place, and its
       within(panel)
         .getAllByRole("link")
         .map((link) => link.textContent)
-    ).toEqual(["Answered by you"]);
+    ).toEqual(["Done"]);
     expect(
       within(line as HTMLElement)
         .getAllByRole("button")

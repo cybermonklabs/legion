@@ -463,7 +463,8 @@ export function routeIsInbox(pathname: string): boolean {
   );
 }
 
-/** The signed-in person's answers and ask replies (`AnswersPage`), linked from the Inbox page. */
+/** The address of the Answered by you page that was, which opens the Inbox's Done with the
+ *  address's narrowings kept (`app.tsx`'s `AnswersToDone`), so a link already written lands. */
 export const ANSWERS_PATH = "/answers";
 
 /** One person's page (`PersonPage`), linked from the signed-in login in the rail. */

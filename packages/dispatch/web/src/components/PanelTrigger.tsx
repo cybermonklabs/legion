@@ -197,13 +197,7 @@ export function PanelTrigger({
     );
   }
   const tone: BarTone =
-    look?.filled === true
-      ? "filled"
-      : counted
-        ? "tint"
-        : fields && open
-          ? "pressed"
-          : "quiet";
+    look?.filled === true ? "filled" : counted ? "tint" : fields && open ? "pressed" : "quiet";
   const corners = look?.joined === true ? "rounded-l-lg" : "rounded-lg";
   const className =
     look !== undefined

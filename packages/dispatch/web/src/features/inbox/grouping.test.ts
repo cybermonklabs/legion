@@ -66,6 +66,7 @@ test("a sort puts its field first, none last, and orders a tie newest first", ()
 });
 
 function rowKey(row: InboxListRow): string {
+  if (row.kind === "answered") return row.answered.id;
   return row.kind === "ask" ? row.ask.id : row.thread.thread_id;
 }
 

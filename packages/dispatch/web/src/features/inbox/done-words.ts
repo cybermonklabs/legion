@@ -32,8 +32,6 @@ export const DONE_WORDS = {
   },
   /** A row the Inbox lists too, after its handled word and in its card's head. */
   inInbox: "In Inbox",
-  /** Done's own **Show more**, which reads the next page of whichever read is behind. */
-  showMore: "Show more",
   /** View's held sections in Done, and why (the design's 5). */
   held: {
     group: "None",
@@ -52,7 +50,6 @@ export const DONE_WORDS = {
     stale: "no longer current",
     edited: "edited",
     deleted: "deleted",
-    deletedReply: "This reply was deleted.",
     change: "Change answer",
     /** Why no answer of the record can change, in Change answer's place (A14). */
     unchangeable: {

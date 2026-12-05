@@ -17,13 +17,7 @@ import { askOwnerPath, inboxAskOwner } from "./AskOwnerLink";
 import { formatAskAge } from "./ask-age";
 import { isUrgent } from "./ask-urgency";
 import { type InboxRowProps, InboxRowShell, type ShortRowProps } from "./InboxRowShell";
-import {
-  type AnsweredAsk,
-  rowId,
-  rowLastActivityAt,
-  rowUrgency,
-  threadOwner,
-} from "./list-row";
+import { type AnsweredAsk, rowId, rowLastActivityAt, rowUrgency, threadOwner } from "./list-row";
 import { AnsweredMarkCheckbox, AskMarkCheckbox, ThreadMarkCheckbox } from "./MarkCheckbox";
 import { RowUrgencyMark } from "./RowMarks";
 import { threadWordsTone } from "./ThreadTitle";

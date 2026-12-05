@@ -317,7 +317,11 @@ export function DisplayFields({
   }
   return (
     // biome-ignore lint/a11y/noStaticElementInteractions: nothing here is made interactive - the handler only moves the focus between the rows the list already holds (`walkFieldList`), so the list needs no role of its own.
-    <div className="flex flex-col" onKeyDown={(event) => walkFieldList(event, root.current)} ref={root}>
+    <div
+      className="flex flex-col"
+      onKeyDown={(event) => walkFieldList(event, root.current)}
+      ref={root}
+    >
       {groups.map((group, index) => (
         <FieldGroup
           heading={group.heading}
@@ -387,7 +391,6 @@ export function DisplayFields({
                   />
                 </button>
                 {open ? (
-                  // biome-ignore lint/a11y/noStaticElementInteractions: the handler only closes the section on Left, which the radios inside it take no action on (their own arrows are Up and Down), so the group needs no role beyond its own.
                   <fieldset
                     aria-label={section.label}
                     className="flex flex-col pb-1"

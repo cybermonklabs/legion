@@ -68,7 +68,7 @@ export function DoneControl({
   return (
     <button
       aria-pressed={done}
-      className={`bar-control ${barButton(size, done ? "pressed" : "quiet")}`}
+      className={`bar-control self-center ${barButton(size, done ? "pressed" : "quiet")}`}
       data-done-control=""
       onClick={onPress}
       type="button"

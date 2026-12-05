@@ -57,7 +57,9 @@ export function entryHandled(entry: MyAnswerRow, entries: readonly MyAnswerRow[]
   const words = DONE_WORDS.handled;
   if (entry.kind === "reply") return words.replied;
   if (entry.ask_kind === "approval") {
-    return (entry.answer?.selected ?? []).includes(REQUEST_CHANGES) ? words.changes : words.approved;
+    return (entry.answer?.selected ?? []).includes(REQUEST_CHANGES)
+      ? words.changes
+      : words.approved;
   }
   const at = entries.indexOf(entry);
   return entries.slice(at + 1).some((earlier) => earlier.kind === "answer")

@@ -110,9 +110,7 @@ export function useInboxThreadRows({
     retry: () => void shownRead.refetch(),
     rows: listed.map((thread): InboxListRow => ({ kind: "thread", thread })),
     showMore:
-      show === "done" && dismissed.hasNextPage
-        ? () => void dismissed.fetchNextPage()
-        : undefined,
+      show === "done" && dismissed.hasNextPage ? () => void dismissed.fetchNextPage() : undefined,
     showingMore: dismissed.isFetchingNextPage,
   };
 }

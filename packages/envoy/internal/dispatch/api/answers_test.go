@@ -370,9 +370,11 @@ func TestListMyAnswersCarriesWhatTheInboxNarrowsAnAskBy(t *testing.T) {
 	}
 	handAskOn(t, handler, inherited.ID, "bob", "alice")
 	unprioritised := createAnswerListAsk(t, handler, plain.Key, "Plain question")
+	// Raising the urgency is an edit of the ask, so each answer names the revision it read, as the
+	// card does.
 	for _, ask := range []model.Ask{inherited, unprioritised} {
 		response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/asks/"+ask.ID+"/answer", map[string]any{
-			"text": "An answer.",
+			"text": "An answer.", "expected_edited_at": readBlockAsk(t, handler, ask.ID).EditedAt,
 		}, "alice")
 		if response.Code != http.StatusOK {
 			t.Fatalf("answer %q: status=%d body=%s", ask.Question, response.Code, response.Body.String())

@@ -32,8 +32,8 @@ import { draftStoresSignedIn, draftStoresSignedOut } from "./features/conversati
 import { MachineLoginRoute } from "./features/credentials/MachineLoginRoute";
 import { TextAskBlockCard } from "./features/doc/AskBlockCard";
 import { DraftsNotKept } from "./features/inbox/DraftsNotKept";
-import { useInboxFillsViewport } from "./features/inbox/fills-viewport";
 import { DONE_WORDS } from "./features/inbox/done-words";
+import { useInboxFillsViewport } from "./features/inbox/fills-viewport";
 import { Inbox } from "./features/inbox/Inbox";
 import { InboxDrawer } from "./features/inbox/InboxDrawer";
 import { buildInboxPath, parseInboxSearch } from "./features/inbox/inbox-route";

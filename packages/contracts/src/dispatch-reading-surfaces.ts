@@ -390,33 +390,41 @@ export const DISPATCH_READING_SURFACES: readonly DispatchReadingSurfaceRow[] = [
     rendered: true,
     surface: "broadcasts-list-body",
   },
+  // Done's answered asks (`/?show=done`, the Inbox's view of what the reader dismissed and
+  // answered, which `/answers` opens): an answered ask's row names its question, and the record
+  // of the reader's answers and replies in its opened card draws each answer's options and text
+  // and each reply's first line.
   {
-    files: ["packages/dispatch/web/src/features/answers/AnswersPage.tsx"],
-    reach: "/answers, a row's subject line",
+    files: [
+      "packages/dispatch/web/src/features/inbox/Inbox.tsx",
+      "packages/dispatch/web/src/features/inbox/PhoneRows.tsx",
+      "packages/dispatch/web/src/features/inbox/MarkCheckbox.tsx",
+    ],
+    reach: "/?show=done, an answered ask's row question",
     record: true,
     rendered: true,
     surface: "answers-subject",
   },
   {
-    files: ["packages/dispatch/web/src/features/answers/AnswersPage.tsx"],
-    reach: "/answers, a row's answer text",
+    files: ["packages/dispatch/web/src/features/inbox/DoneRecord.tsx"],
+    reach: "/?show=done, an opened ask's record: an answer's text",
     record: true,
     rendered: true,
     surface: "answers-answer",
   },
   {
     files: [
-      "packages/dispatch/web/src/features/answers/AnswersPage.tsx",
+      "packages/dispatch/web/src/features/inbox/DoneRecord.tsx",
       "packages/dispatch/web/src/features/issue-page/NodeRow.tsx",
     ],
-    reach: "/answers, a row's chosen options",
+    reach: "/?show=done, an opened ask's record: an answer's chosen options",
     record: true,
     rendered: true,
     surface: "answers-chosen-options",
   },
   {
-    files: ["packages/dispatch/web/src/features/answers/AnswersPage.tsx"],
-    reach: "/answers, a row's reply body",
+    files: ["packages/dispatch/web/src/features/inbox/DoneRecord.tsx"],
+    reach: "/?show=done, an opened ask's record: a reply's first line",
     record: true,
     rendered: true,
     surface: "answers-reply",

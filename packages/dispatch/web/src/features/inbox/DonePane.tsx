@@ -9,9 +9,9 @@ import { dangerText } from "../../theme/shell-classes";
 import { focusOnDocument } from "../shell/roving";
 import { AskCard } from "./AskCard";
 import { DismissControl } from "./DismissControl";
+import { DoneRecord } from "./DoneRecord";
 import type { DoneList, DoneRecord as RecordEntries } from "./done";
 import { DONE_WORDS } from "./done-words";
-import { DoneRecord } from "./DoneRecord";
 import { PaneFrame } from "./PaneDocument";
 
 /** What Done holds while it shows (`doneList`): each row's handled word and each ask's record,
@@ -77,7 +77,14 @@ export function DoneAskCard({ askId, inInbox, record, thread }: DoneAsk): ReactN
   return (
     <div data-answer-card={askId} ref={card}>
       <AskCard
-        ask={read.data.ask}
+        // The ask's own read names no document: a project document's ask takes its document from
+        // the record, so its head names the document as the Inbox's card does, and its "⋯"
+        // copies the ask's reference under it.
+        ask={
+          newest.owner.document === undefined
+            ? read.data.ask
+            : { ...read.data.ask, document: newest.owner.document }
+        }
         currentReplyId={shownReply}
         head={{
           issue: newest.owner.issue,

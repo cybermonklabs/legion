@@ -155,8 +155,9 @@ export function FieldHeading({
   );
 }
 
-/** A group of the list under its heading: a `group` named by the heading, so a reader hears the
- *  rows' group and a row finds each group by its name. */
+/** A group of the list under its heading: a `fieldset` named by the heading, so a reader hears
+ *  the rows' group and a row finds each group by its name. `min-w-0` takes off a fieldset's own
+ *  floor at its content's width, so a row's value still ends in its ellipsis. */
 export function FieldGroup({
   children,
   heading,
@@ -170,12 +171,12 @@ export function FieldGroup({
 }): ReactNode {
   if (heading === undefined) return <div className="flex flex-col">{children}</div>;
   return (
-    <div aria-labelledby={id} className="flex flex-col" role="group">
+    <fieldset aria-labelledby={id} className="flex min-w-0 flex-col">
       <FieldHeading id={id} rule={rule}>
         {heading}
       </FieldHeading>
       {children}
-    </div>
+    </fieldset>
   );
 }
 
@@ -184,7 +185,13 @@ export function FieldGroup({
  * (Part 5, rule 7: blue for the selected item, its one mark), or a single pick's check in that
  * blue on the chosen one and nothing on the others.
  */
-export function FieldMark({ checked, multiple }: { checked: boolean; multiple: boolean }): ReactNode {
+export function FieldMark({
+  checked,
+  multiple,
+}: {
+  checked: boolean;
+  multiple: boolean;
+}): ReactNode {
   if (!multiple) {
     return (
       <span aria-hidden="true" className={`size-4 text-center leading-4 ${linkText}`}>

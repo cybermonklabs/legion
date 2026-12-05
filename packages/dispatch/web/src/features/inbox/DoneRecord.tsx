@@ -13,7 +13,7 @@ import { PostPreview } from "../refs/PostBody";
 import { postDeletion } from "../refs/post-marks";
 import { Timestamp } from "../refs/Timestamp";
 import { textSourceOf } from "../refs/text-references";
-import { type DoneRecord as RecordEntries, entryState } from "./done";
+import { entryState, type DoneRecord as RecordEntries } from "./done";
 import { DONE_WORDS } from "./done-words";
 
 /** How many of the record's entries show before the fold over the earlier ones. */
@@ -35,7 +35,9 @@ function unchangeableReason(entry: MyAnswerRow): string | undefined {
  *  of changes. */
 function answerAct(entry: MyAnswerRow): string {
   if (entry.ask_kind !== "approval") return WORDS.answered;
-  return (entry.answer?.selected ?? []).includes("Request changes") ? WORDS.changes : WORDS.approved;
+  return (entry.answer?.selected ?? []).includes("Request changes")
+    ? WORDS.changes
+    : WORDS.approved;
 }
 
 /**
@@ -43,8 +45,10 @@ function answerAct(entry: MyAnswerRow): string {
  * design, A4 to A12): an answer's picked options in the answer's own labels and the text written
  * with it, or a reply's first line; then who did it and when, "You answered ‹time›" and what the
  * answer is now after a "·" ("current", "replaced", "no longer current"), or "You replied ‹time›"
- * with its edited or deleted mark. A reply is a press that shows it in the card's thread
- * (`onShowReply`). The entry that decides the ask's answer - the current one, else the newest
+ * with its edited or deleted mark. A reply's line under its words is a press that shows it in the
+ * card's thread (`onShowReply`); its words stand outside that press, as a record the reader
+ * reads, so a link in them is a link a click follows (`ReferenceHostIs`), as it was on the
+ * Answered by you row. The entry that decides the ask's answer - the current one, else the newest
  * answer - carries Change answer, or why none can change (`unchangeable`).
  */
 function Entry({
@@ -73,11 +77,7 @@ function Entry({
     const edited = reply.edited_at !== null && reply.edited_at !== undefined;
     return (
       <li className="flex flex-col gap-1" data-answer-row={entry.ask_id} data-done-entry="reply">
-        <button
-          className={`min-w-0 text-left text-sm ${linkText} ${linkHoverText}`}
-          onClick={() => onShowReply(reply.id)}
-          type="button"
-        >
+        <div className={`min-w-0 text-sm ${textPrimaryOnCanvas}`}>
           <PostPreview
             deleted={deleted}
             fullTitle
@@ -87,12 +87,17 @@ function Entry({
             surface="answers-reply"
             tree={reply.body_tree}
           />
-        </button>
-        <p className={meta}>
+        </div>
+        <button
+          className={`self-start text-left hover:underline ${meta}`}
+          data-done-show-reply=""
+          onClick={() => onShowReply(reply.id)}
+          type="button"
+        >
           {`${WORDS.replied} `}
           <Timestamp at={entry.at} />
           {deleted !== null ? ` · ${WORDS.deleted}` : edited ? ` · ${WORDS.edited}` : null}
-        </p>
+        </button>
       </li>
     );
   }
@@ -179,9 +184,9 @@ export function DoneRecord({
 }): ReactNode {
   const [whole, setWhole] = useState(false);
   const shown = whole ? record : record.slice(0, SHOWN_ENTRIES);
-  const decider = record.find((entry) => entry.kind === "answer" && entry.current) ?? record.find(
-    (entry) => entry.kind === "answer"
-  );
+  const decider =
+    record.find((entry) => entry.kind === "answer" && entry.current) ??
+    record.find((entry) => entry.kind === "answer");
   return (
     <section
       aria-label={WORDS.heading}

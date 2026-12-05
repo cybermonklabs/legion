@@ -14,7 +14,9 @@ export interface WalkRoute {
 
 export const walkRoutes = [
   { page: "InboxPage", path: "/" },
-  { page: "AnswersPage", path: "/answers" },
+  // The Answered by you page's address, which opens Done on the Inbox page and loads no chunk of
+  // its own.
+  { page: "AnswersToDone", path: "/answers" },
   { page: "AgentsPage", path: "/agents" },
   { page: "LiveViewRoute", path: "/agents/workspace" },
   { page: "BroadcastsPage", path: "/agents/broadcasts" },

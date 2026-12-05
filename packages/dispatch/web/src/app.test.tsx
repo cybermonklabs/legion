@@ -18,11 +18,11 @@ import { AuthGate } from "./app";
 // These route and shell modules load lazily in the app. The desktop shell row checks only the
 // layout, so it can unmount both renders before the issue route loads. React can then report the
 // completed import outside `act` in another row. Load these modules before any row mounts the app.
-import "./features/answers/AnswersPage";
 import "./features/document/DocumentPage";
 import "./features/issue-page/IssuePage";
 import "./features/margin/Margin";
 import "./features/project/ProjectPage";
+import { DONE_WORDS } from "./features/inbox/done-words";
 import { warmMarkdownRenderer } from "./features/refs/markdown-engine";
 import { SendStoppedError } from "./features/writes/keyed-write";
 import { plainWrite, writesOf } from "./features/writes/write-store";
@@ -706,7 +706,11 @@ test("project routes render the project page and a project document route", asyn
   }
 });
 
-test("the Inbox page links to the answers page, which renders at /answers", async () => {
+// The Inbox's Done control stands where "Answered by you" stood, and `/answers`, that page's
+// address, opens Done (the panels design, 6.2): the control pressed, Done's empty line, and the
+// document's title naming Done.
+test("the Inbox page's Done control opens Done, which /answers opens too", async () => {
+  const user = userEvent.setup();
   const originalMatchMedia = window.matchMedia;
   window.matchMedia = (() =>
     ({
@@ -728,6 +732,13 @@ test("the Inbox page links to the answers page, which renders at /answers", asyn
   const getMyState = spyOn(api, "getMyState").mockResolvedValue({});
   const listIssues = spyOn(api, "listIssues").mockResolvedValue([]);
   const listProjects = spyOn(api, "listProjects").mockResolvedValue([]);
+  const listMyReplies = spyOn(api, "listMyReplies").mockResolvedValue({
+    as_of: "2026-10-12T02:00:00Z",
+    limit: 0,
+    offset: 0,
+    rows: [],
+    total: 0,
+  });
   const listMyAnswers = spyOn(api, "listMyAnswers").mockResolvedValue({
     limit: 50,
     offset: 0,
@@ -748,21 +759,28 @@ test("the Inbox page links to the answers page, which renders at /answers", asyn
   try {
     const inbox = renderRoute("/");
     await screen.findByRole("heading", { name: "Inbox" });
-    expect(screen.getByRole("link", { name: "Answered by you" })).toHaveAttribute(
-      "href",
-      "/answers"
-    );
+    const control = screen.getByRole("button", { name: DONE_WORDS.name });
+    expect(control).toHaveAttribute("aria-pressed", "false");
+    await user.click(control);
+    expect(
+      await screen.findByRole("button", { name: DONE_WORDS.name, pressed: true })
+    ).toBeTruthy();
+    expect(await screen.findByText(DONE_WORDS.empty)).toBeTruthy();
     inbox.unmount();
 
     const answers = renderRoute("/answers");
-    expect(await screen.findByRole("heading", { name: "Answered by you" })).toBeTruthy();
-    expect(await screen.findByText("You have not answered or replied on an ask yet.")).toBeTruthy();
+    expect(
+      await screen.findByRole("button", { name: DONE_WORDS.name, pressed: true })
+    ).toBeTruthy();
+    expect(await screen.findByText(DONE_WORDS.empty)).toBeTruthy();
+    await waitFor(() => expect(document.title).toBe(`${DONE_WORDS.name} · Dispatch`));
     answers.unmount();
   } finally {
     getInbox.mockRestore();
     getMyState.mockRestore();
     listIssues.mockRestore();
     listMyAnswers.mockRestore();
+    listMyReplies.mockRestore();
     listProjects.mockRestore();
     whoAmI.mockRestore();
     window.matchMedia = originalMatchMedia;
