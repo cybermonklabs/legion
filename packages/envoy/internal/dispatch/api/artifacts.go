@@ -995,11 +995,16 @@ func (s *server) storeArtifact(
 		// The update is a write: queued here, ahead of the
 		// version's, and run in the write phase, so the read phase - the seed's parse and render
 		// among it - holds no transaction id. The read phase reads the new kind and role off the
-		// row in hand, as it reads the role repair's below.
+		// row in hand, as it reads the role repair's below. The document service's reads before the
+		// write phase read the stored row as the file it still is, so the conversion is registered
+		// on the ledger with the band the document's blocks take (docs.Ledger.RegisterConversion),
+		// which those reads take in place of the row: the room its version is indexed in, the
+		// document itself, and where its blocks rank and hang.
 		if err := queueExec(ledger, `update artifacts set kind = 'doc', role = $2 where id = $1 and kind <> 'doc'`, artifact.ID, *role); err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}
+		ledger.RegisterConversion(artifact.ID, refs.DocumentBand(artifact.IssueKey, kind, artifact.Primary, role, artifact.Slug))
 		artifact.Kind, artifact.Role = kind, *role
 		converted = true
 	} else if input.blank {

@@ -82,6 +82,19 @@ func refuseFilesUnderRoleNames(t *testing.T, api string, memory *filestest.Memor
 	issue := createInteractionIssue(t, handler, "ROLE", "Role documents", roleDocumentSpec)
 	uploads := api + "/issues/" + issue.Key + "/artifacts"
 	text := []byte("A plan, typed in an editor and saved as a text file.\n")
+	// The issue's artifacts besides its spec: an issue born converted holds its tree artifact and
+	// its decisions query from its create (bornRoomOf), which no upload writes, so the refused
+	// uploads are held to leaving the count where it stood before them.
+	storedBesidesSpec := func() int {
+		t.Helper()
+		var stored int
+		if err := database.Pool.QueryRow(context.Background(),
+			`select count(*) from artifacts where issue_key = $1 and not is_primary`, issue.Key).Scan(&stored); err != nil {
+			t.Fatalf("count the issue's artifacts: %v", err)
+		}
+		return stored
+	}
+	before := storedBesidesSpec()
 	for _, upload := range []struct {
 		name, filename, contentType string
 		content                     []byte
@@ -100,13 +113,8 @@ func refuseFilesUnderRoleNames(t *testing.T, api string, memory *filestest.Memor
 				upload.contentType, upload.name, response.Code, response.Body.String(), upload.role)
 		}
 	}
-	var stored int
-	if err := database.Pool.QueryRow(context.Background(),
-		`select count(*) from artifacts where issue_key = $1 and not is_primary`, issue.Key).Scan(&stored); err != nil {
-		t.Fatalf("count the issue's artifacts: %v", err)
-	}
-	if stored != 0 {
-		t.Errorf("the issue holds %d artifacts besides its spec after the refused uploads, want none", stored)
+	if stored := storedBesidesSpec(); stored != before {
+		t.Errorf("the issue holds %d artifacts besides its spec after the refused uploads, want the %d it held before them", stored, before)
 	}
 	if memory != nil && memory.Len() != 0 {
 		t.Errorf("the file store holds %d objects after the refused uploads, want none", memory.Len())

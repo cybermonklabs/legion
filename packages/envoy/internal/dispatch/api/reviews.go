@@ -1443,16 +1443,16 @@ func (s *server) recordPlanReview(w http.ResponseWriter, r *http.Request, input 
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	if !documentPlays(artifact, model.ArtifactRolePlan) {
-		writeError(w, r, apicode.NotPlanDocument,
-			"only an issue's plan document (plan.md) is approved by a plan review")
-		return
-	}
-	// A file or an image stored under the plan's slug reads as the plan to documentPlays, which
-	// asks the slug of a row with no role, but it is no document: its versions hold no text a
-	// plan review read, and the coverage read finds no plan task in it. A Markdown upload under
-	// its name makes it the plan (storeArtifact).
-	if artifact.Kind != "doc" {
+	// A file or an image stored under the plan's slug - a role-less row, since
+	// artifacts_role_is_an_issue_document holds a role to a document - plays no role
+	// (documentPlays reads a role off a slug for a document alone, R16 of dispatch://INFRA-1253),
+	// and it is no document: its versions hold no text a plan review read, and the coverage read
+	// finds no plan task in it. It is refused as what it is, before the refusal of a document that
+	// is not the plan, since a Markdown upload under its name makes it the plan (storeArtifact):
+	// the row it would be as a document plays the plan.
+	asDocument := artifact
+	asDocument.Kind = "doc"
+	if artifact.Kind != "doc" && documentPlays(asDocument, model.ArtifactRolePlan) {
 		stored := "a file"
 		if artifact.Kind == "image" {
 			stored = "an image"
@@ -1460,6 +1460,11 @@ func (s *server) recordPlanReview(w http.ResponseWriter, r *http.Request, input 
 		writeError(w, r, apicode.NotPlanDocument, fmt.Sprintf(
 			"%s (%s) is %s, not a document: a plan review approves a version of a document; upload its Markdown under %s to make it one",
 			artifact.Name, artifact.Slug, stored, artifact.Name))
+		return
+	}
+	if !documentPlays(artifact, model.ArtifactRolePlan) {
+		writeError(w, r, apicode.NotPlanDocument,
+			"only an issue's plan document (plan.md) is approved by a plan review")
 		return
 	}
 	if err := s.requireOpenOwner(r.Context(), tx, ownerForArtifact(artifact)); err != nil {

@@ -141,6 +141,9 @@ type Ledger struct {
 	artifacts map[string]refs.DocumentAddress
 	queries   map[string]string
 	issues    map[string]struct{}
+	// conversions holds, by the id of each stored file or image this transaction makes a document
+	// (RegisterConversion), the band that document's blocks rank in once its row reads as one.
+	conversions map[string]byte
 	// rooms holds, per room whose stored history this transaction has queued a write to, the
 	// state its queued writes leave it in (pendingRoom).
 	rooms map[roomID]*pendingRoom
@@ -874,6 +877,31 @@ func (l *Ledger) pendingQuery(id string) string {
 		return ""
 	}
 	return l.queries[id]
+}
+
+// RegisterConversion records that this transaction makes artifactID, an issue's stored file or
+// image, a document of band (refs.DocumentBand): an upload's conversion of a role file (api's
+// storeArtifact, R15 of dispatch://INFRA-4071). The update that sets the row's kind and role is
+// queued for the write phase, so a read before then reads the row as the file it was. The reads
+// the version write of the document makes before then take the row as the conversion leaves it
+// from here instead: its room, the document itself, since no document_rooms row names a file
+// (indexedRoom), and its band, which decides where its blocks rank and hang (indexedVersionOf)
+// and whether its version renders from the tree (readCovered).
+func (l *Ledger) RegisterConversion(artifactID string, band byte) {
+	if l.conversions == nil {
+		l.conversions = make(map[string]byte, 1)
+	}
+	l.conversions[artifactID] = band
+}
+
+// convertedBand is the band this transaction makes artifactID a document of (RegisterConversion),
+// and whether it makes it one.
+func (l *Ledger) convertedBand(artifactID string) (byte, bool) {
+	if l == nil {
+		return 0, false
+	}
+	band, converted := l.conversions[artifactID]
+	return band, converted
 }
 
 // PendingRoom is the issue room the document of ref_key refKey is edited in, where this
