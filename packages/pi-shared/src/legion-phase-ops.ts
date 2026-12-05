@@ -564,8 +564,12 @@ function claimStep(runtime: PhaseOpRuntime, record: LegionIssue): StepCopy {
   );
 }
 
+/** What a root architect's `handoff_complete` is refused with, unless it carries `plan_rating`
+ * and `plan_reason`: the report of the retro it does as the owner of a task that merges with no
+ * step of the type implementation, which the daemon takes as that retro's completion and judges
+ * (its every other completion of an architect is ACCEPTANCE_IS_SIGN_OFF there). */
 const ROOT_COMPLETION_REFUSAL =
-  "handoff_complete is not available to a root architect session, which runs no phase";
+  "handoff_complete is not available to a root architect session, which runs no phase, but for the report of the retro it does as the owner of a task that merges with no implementation step, which carries plan_rating and plan_reason";
 
 /** The three words `read_build` answers under `daemonContractNote`, where `daemonContract` is
  * null: the daemon answered the health route and stated no contract, which a daemon older than
@@ -629,7 +633,8 @@ export async function readBuild(runtime: {
  * `read_build`, and `{}` for `ready_for_update`, or `{ note }` when its branch-head lookup
  * failed. A refusal throws before any write, minting nothing and posting nothing: each problem
  * `PhaseOpArguments` finds, joined by `; `, a field the operation does not take named first,
- * then a root architect's completion,
+ * then a root architect's completion that carries no plan_rating and plan_reason (one that
+ * carries both is the report of the retro it does as an owner, which goes on to the daemon),
  * then each problem with the operation's own fields, a lone plan rating or reason, an invalid
  * verdict, a phase call's pending, wake_at or look_id without check_opened_at, a named
  * report's return_to, the issue a completion or move names, or a refused handoff report.
@@ -658,7 +663,13 @@ export async function executePhaseOp(
     "op" in input &&
     input.op === "handoff_complete" &&
     claim.role === "architect" &&
-    claim.issue === claim.tree;
+    claim.issue === claim.tree &&
+    !(
+      "plan_rating" in input &&
+      input.plan_rating !== undefined &&
+      "plan_reason" in input &&
+      input.plan_reason !== undefined
+    );
   if (rootCompletion) {
     throw new Error(
       [...unknownFields.map((issue) => issue.message), ROOT_COMPLETION_REFUSAL].join("; ")
