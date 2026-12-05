@@ -13,6 +13,7 @@ import (
 	"context"
 	"encoding/json"
 	"reflect"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -40,22 +41,54 @@ type earlierReleaseRoleClaim struct {
 // release decoded and leaves the record it writes back.
 func writeAsTheEarlierRelease(t *testing.T, reg *Registry, role string, change func(*earlierReleaseRoleClaim)) {
 	t.Helper()
+	writeRoleClaimAs(t, reg, role, "the earlier release", change)
+}
+
+// baseRoleClaim is the claim record as the previous build (e6bc1bf8) reads and writes it:
+// RoleClaim's stored fields with GrantID and without BoundEpoch (holder_epoch). That build
+// decodes a record with encoding/json (DecodeRoleClaim), keeping GrantID verbatim and dropping
+// holder_epoch on any record it rewrites.
+type baseRoleClaim struct {
+	HolderSessionID       string `json:"holder_session_id"`
+	ClaimedAt             int64  `json:"claimed_at"`
+	PreviousSessionID     string `json:"previous_session_id"`
+	GrantID               string `json:"grant_id,omitempty"`
+	ClientInstanceID      string `json:"client_instance_id,omitempty"`
+	RenewedAt             int64  `json:"renewed_at,omitempty"`
+	RenewedWithoutProcess bool   `json:"renewed_without_process,omitempty"`
+	HandedBack            bool   `json:"handed_back,omitempty"`
+}
+
+// writeAsTheBase writes role's claim the way the previous build (e6bc1bf8) does, through reg's
+// role bucket and conditional on the revision it reads: change receives the record that build
+// decoded (carrying grant_id and dropping holder_epoch) and leaves the record it writes back.
+func writeAsTheBase(t *testing.T, reg *Registry, role string, change func(*baseRoleClaim)) {
+	t.Helper()
+	writeRoleClaimAs(t, reg, role, "the previous build", change)
+}
+
+// writeRoleClaimAs writes role's claim the way writer, an earlier build that stores it as T,
+// does, through reg's role bucket and conditional on the revision it reads: change receives the
+// record writer decoded and leaves the record it writes back. writer names the build in each
+// failure.
+func writeRoleClaimAs[T any](t *testing.T, reg *Registry, role, writer string, change func(*T)) {
+	t.Helper()
 	kv := reg.roles().Legacy()
 	entry, err := kv.Get(role)
 	if err != nil {
-		t.Fatalf("the earlier release's read of %s's claim: %v", role, err)
+		t.Fatalf("%s's read of %s's claim: %v", writer, role, err)
 	}
-	var claim earlierReleaseRoleClaim
+	var claim T
 	if err := json.Unmarshal(entry.Value(), &claim); err != nil {
-		t.Fatalf("the earlier release decodes %s: %v", entry.Value(), err)
+		t.Fatalf("%s decodes %s: %v", writer, entry.Value(), err)
 	}
 	change(&claim)
 	data, err := json.Marshal(claim)
 	if err != nil {
-		t.Fatalf("encode the earlier release's claim %+v: %v", claim, err)
+		t.Fatalf("encode %s's claim %+v: %v", writer, claim, err)
 	}
 	if _, err := kv.Update(role, data, entry.Revision()); err != nil {
-		t.Fatalf("the earlier release's write of %s's claim: %v", role, err)
+		t.Fatalf("%s's write of %s's claim: %v", writer, role, err)
 	}
 }
 
@@ -73,39 +106,56 @@ func grantClock(t *testing.T, holder, role string) (*Registry, func(time.Duratio
 	return reg, func(since time.Duration) { elapsed.Store(int64(since)) }
 }
 
-// Every grant writes a grant id, and a second grant in the very millisecond of the first, from
-// the same process, writes another. The adoption of a claim that names no process, the holder's
-// renewal, a renewal that states no process and the hand-back's mark each leave the id as the
-// grant wrote it, with the claim's ClaimedAt.
+// Every grant writes a grant id of the form <epoch>-<random id>, and a second grant in the very
+// millisecond of the first, from the same process, keeps the epoch and writes a new random id.
+// The adoption of a claim that names no process keeps the random id and raises the epoch prefix
+// while leaving ClaimedAt alone; the holder's renewal, a renewal that states no process and the
+// hand-back's mark each keep the whole grant_id and ClaimedAt.
 func TestEveryGrantWritesAnIDOfItsOwnThatRenewalsTheAdoptionAndTheMarkKeep(t *testing.T) {
 	const (
 		role   = "legion-controller"
 		holder = "ses_grant_identity"
 	)
-	// The clock never moves, so every write below is stamped in one millisecond and nothing but
-	// the grant id tells one grant from the next.
-	reg, _ := grantClock(t, holder, role)
+	// Microsecond advances stay inside noProcessClaimed's millisecond so every write below is
+	// stamped with the same ClaimedAt while raises move the epoch forward.
+	reg, advance := grantClock(t, holder, role)
 
 	claimRoleAs(t, reg, holder, "example-host", role, "")
 	granted := storedRoleClaim(t, reg, role)
-	if granted.GrantID == "" {
-		t.Fatalf("the grant wrote %+v, want a grant id", granted)
+	_, grantedRandom, hasSep := strings.Cut(granted.GrantID, "-")
+	if !hasSep || grantedRandom == "" || granted.HolderEpoch() == 0 {
+		t.Fatalf("the grant wrote %+v, want a grant_id carrying <epoch>-<id>", granted)
 	}
+
+	standing := granted
 	keeps := func(step string) RoleClaim {
 		t.Helper()
 		stood := storedRoleClaim(t, reg, role)
-		if stood.GrantID != granted.GrantID || stood.ClaimedAt != granted.ClaimedAt {
-			t.Fatalf("the claim after %s is %+v, want the grant id %q and the moment %d of the grant it continues", step, stood, granted.GrantID, granted.ClaimedAt)
+		if stood.GrantID != standing.GrantID || stood.ClaimedAt != standing.ClaimedAt || stood.HolderEpoch() != standing.HolderEpoch() {
+			t.Fatalf("the claim after %s is %+v, want the whole grant_id %q (epoch %d) and the moment %d of the claim it continues",
+				step, stood, standing.GrantID, standing.HolderEpoch(), standing.ClaimedAt)
 		}
 		return stood
 	}
 
+	advance(time.Microsecond)
 	if renewal, err := renewRoleClaims(t, reg, holder, roleClaimInstance); err != nil || len(renewal.Renewed) != 1 {
 		t.Fatalf("the first registration stating a process renewed %+v, %v; want %s's claim adopted", renewal, err, role)
 	}
-	if adopted := keeps("the adoption"); adopted.ClientInstanceID != roleClaimInstance {
-		t.Fatalf("the adopted claim names the process %q, want %q", adopted.ClientInstanceID, roleClaimInstance)
+	adopted := storedRoleClaim(t, reg, role)
+	_, adoptedRandom, adoptedHasSep := strings.Cut(adopted.GrantID, "-")
+	if !adoptedHasSep || adoptedRandom != grantedRandom {
+		t.Fatalf("the adopted claim wrote grant_id %q, want the same random id %q after a raised epoch prefix", adopted.GrantID, grantedRandom)
 	}
+	if adopted.HolderEpoch() <= granted.HolderEpoch() || adopted.BoundEpoch != 0 {
+		t.Fatalf("the adopted claim has epoch %d (bound %d), want a raise above %d in grant_id alone",
+			adopted.HolderEpoch(), adopted.BoundEpoch, granted.HolderEpoch())
+	}
+	if adopted.ClientInstanceID != roleClaimInstance || adopted.ClaimedAt != granted.ClaimedAt {
+		t.Fatalf("the adopted claim is %+v, want process %q and ClaimedAt %d", adopted, roleClaimInstance, granted.ClaimedAt)
+	}
+	standing = adopted
+
 	if renewal, err := renewRoleClaims(t, reg, holder, roleClaimInstance); err != nil || len(renewal.Renewed) != 1 {
 		t.Fatalf("the adopting process's renewal renewed %+v, %v; want %s's claim", renewal, err, role)
 	}
@@ -119,12 +169,19 @@ func TestEveryGrantWritesAnIDOfItsOwnThatRenewalsTheAdoptionAndTheMarkKeep(t *te
 
 	claimRoleAs(t, reg, holder, "example-host", role, roleClaimInstance)
 	regranted := storedRoleClaim(t, reg, role)
-	if regranted.GrantID == "" || regranted.GrantID == granted.GrantID || regranted.ClaimedAt != granted.ClaimedAt || regranted.HandedBack {
-		t.Fatalf("the grant to the same process in the same millisecond wrote %+v, want an unmarked claim of %d with a grant id other than %q", regranted, granted.ClaimedAt, granted.GrantID)
+	_, regrantedRandom, regrantedHasSep := strings.Cut(regranted.GrantID, "-")
+	if !regrantedHasSep || regrantedRandom == "" || regrantedRandom == grantedRandom || regranted.GrantID == standing.GrantID ||
+		regranted.HolderEpoch() != standing.HolderEpoch() || regranted.ClaimedAt != granted.ClaimedAt || regranted.HandedBack {
+		t.Fatalf("the grant to the same process in the same millisecond wrote %+v, want an unmarked claim of %d keeping epoch %d with a new random id (not %q)",
+			regranted, granted.ClaimedAt, standing.HolderEpoch(), grantedRandom)
 	}
 
+	advance(2 * time.Microsecond)
 	claimRoleAs(t, reg, holder, "example-host", role, "")
-	granted = storedRoleClaim(t, reg, role)
+	standing = storedRoleClaim(t, reg, role)
+	if standing.HolderEpoch() <= regranted.HolderEpoch() {
+		t.Fatalf("a processless grant wrote epoch %d, want a raise above %d", standing.HolderEpoch(), regranted.HolderEpoch())
+	}
 	if renewal, err := renewRoleClaims(t, reg, holder, ""); err != nil || len(renewal.Renewed) != 1 {
 		t.Fatalf("a registration stating no process renewed %+v, %v; want %s's claim", renewal, err, role)
 	}
@@ -203,7 +260,7 @@ func TestAClaimTheEarlierReleaseStoredRenewsReleasesAndIsMarked(t *testing.T) {
 			reg, advance, stored := storeEarlierClaim(t, "")
 			advance(beat)
 			racing := raceFirstMarkWith(reg, func() {
-				if _, err := reg.renewRoleClaim(context.Background(), role, holder, ""); err != nil {
+				if _, err := reg.renewRoleClaim(context.Background(), role, holder, "", roleEpochStatement{}); err != nil {
 					t.Errorf("the holder's renewal that wins the race: %v", err)
 				}
 			})
@@ -225,7 +282,7 @@ func TestAClaimTheEarlierReleaseStoredRenewsReleasesAndIsMarked(t *testing.T) {
 			reg, advance, stored := storeEarlierClaim(t, "")
 			advance(beat)
 			racing := raceFirstMarkWith(reg, func() {
-				if _, err := reg.renewRoleClaim(context.Background(), role, holder, roleClaimInstance); err != nil {
+				if _, err := reg.renewRoleClaim(context.Background(), role, holder, roleClaimInstance, roleEpochStatement{}); err != nil {
 					t.Errorf("the first heartbeat that adopts the claim: %v", err)
 				}
 			})

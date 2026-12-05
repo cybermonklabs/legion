@@ -202,6 +202,16 @@ func (r *grantGuardRig) storedClaim(t *testing.T, role string) store.RoleClaim {
 // (roleClaimLiveWindow).
 func (r *grantGuardRig) liveWindow() time.Duration { return roleClaimLiveWindow(r.deps) }
 
+// passEpoch moves the rig's clock one microsecond past epoch, a standing claim's holder epoch,
+// where the clock does not read past it already: a change of the role's holder, a claim by another
+// process of the holder's session among them, waits for the registry's clock to pass the epoch of
+// the claim it replaces, and the rig's clock does not move on its own.
+func (r *grantGuardRig) passEpoch(epoch uint64) {
+	if wait := time.UnixMicro(int64(epoch) + 1).Sub(r.clock.Now()); wait > 0 {
+		r.clock.Advance(wait)
+	}
+}
+
 // failRenewal has holder's process register while every read of the role bucket's records fails,
 // so the registration's renewal of role's claim fails and is recorded, then lets the reads answer
 // again, so the route's own read of the claim answers. It returns the failure recorded.
@@ -402,6 +412,9 @@ func TestTheGrantGuardRefusesWhileThisListenersRenewalsFailOrItsCopyIsStale(t *t
 		// The holder stops again after the renewal that landed, which is all that stands between
 		// the second process and the role once the record no longer refuses it.
 		ageRoleClaim(t, rig.deps, role, 2*rig.liveWindow())
+		// The second process's claim is a change of holder, which waits for the clock to pass the
+		// standing claim's epoch.
+		rig.passEpoch(rig.storedClaim(t, role).HolderEpoch())
 		requireGuardState(t, rig.deps.registry, role, holder, rig.liveWindow(), true, true, false)
 
 		recorder := rig.claim(t, holder, role, secondProcess)

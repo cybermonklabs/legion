@@ -1,0 +1,91 @@
+package store
+
+import (
+	"context"
+	"errors"
+	"time"
+
+	"github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/internal/bus"
+)
+
+// OpenRoleClaims opens the role claim bucket (bus.RoleClaimBucket) alone on conn, as the server
+// holds it, for RaiseHolderEpochs: it creates no bucket and no stream, raises no bucket's copies,
+// opens no other bucket, starts no watcher and restores nothing, since the raise runs while no
+// listener serves the bucket (envoy-listener raise-holder-epochs). A bucket the server does not
+// hold ends the open with the error that says so (bus.OpenKeyValue). Of options it reads the
+// clock (WithClock) and the logger (WithLogger).
+func OpenRoleClaims(ctx context.Context, conn *nats.Conn, options ...OpenOption) (*Registry, error) {
+	opts := newOpenOpts(options)
+	js, err := conn.JetStream(nats.MaxWait(10 * time.Second))
+	if err != nil {
+		return nil, err
+	}
+	roleKV, err := bus.OpenKeyValue(ctx, conn, js, bus.RoleClaimBucket)
+	if err != nil {
+		return nil, err
+	}
+	return &Registry{roleKV: roleKV, log: opts.log, now: opts.now, openedAt: opts.now()}, nil
+}
+
+// HolderEpochRaise counts the outcomes of one RaiseHolderEpochs pass over the
+// standing claims of the role bucket.
+type HolderEpochRaise struct {
+	Raised     int
+	Changed    int
+	Unreadable int
+	Failed     int
+}
+
+// RaiseHolderEpochs gives each standing claim listed by roleClaimsUntil a raise
+// in one conditional write: grant_id becomes `<raise>-<same id>` where it
+// carried an epoch, else holder_epoch and holder_epoch_grant_id take the raise
+// (rising above claim.epochFloor()), and every key of the claim this build does
+// not know is written back (encodeRoleClaim). A write
+// refused because the claim changed first counts Changed; a record
+// DecodeRoleClaim refuses is left untouched and counts Unreadable; a raise
+// whose clock wait outlasts ctx or a write that fails otherwise counts Failed.
+// Safe to run more than once.
+func (r *Registry) RaiseHolderEpochs(ctx context.Context) (HolderEpochRaise, error) {
+	claims, err := r.roleClaimsUntil(ctx)
+	if err != nil {
+		return HolderEpochRaise{}, err
+	}
+	var result HolderEpochRaise
+	for _, scanned := range claims {
+		if scanned.Err != nil {
+			result.Unreadable++
+			continue
+		}
+		claim := scanned.Claim
+		newEpoch, _, err := r.raiseHolderEpoch(ctx, claim.epochFloor())
+		if err != nil {
+			result.Failed++
+			continue
+		}
+		raised := claim
+		applyRaisedEpoch(&raised, newEpoch)
+		data, err := encodeRoleClaim(raised)
+		if err != nil {
+			result.Failed++
+			continue
+		}
+		viewEpoch := r.roleViewEpoch()
+		roles := r.roles()
+		revision, answered, err := bus.BoundedOn(ctx, roles, func() (uint64, error) {
+			return roles.Update(scanned.Role, data, claim.Revision)
+		})
+		switch {
+		case !answered:
+			result.Failed++
+		case err == nil:
+			r.setOwnRoleHolder(scanned.Role, raised.HolderSessionID, revision, viewEpoch)
+			result.Raised++
+		case bus.IsCASConflict(err), errors.Is(err, nats.ErrKeyNotFound):
+			result.Changed++
+		default:
+			result.Failed++
+		}
+	}
+	return result, nil
+}

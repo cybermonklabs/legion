@@ -184,7 +184,7 @@ func TestInterestAndClaimWritesKeepFieldsThisBuildDoesNotKnow(t *testing.T) {
 	if got := string(storedJSON(t, interests, sessionID)["future_field"]); got != "[1,2]" {
 		t.Fatalf("interest future_field after an unsubscribe = %q, want [1,2]", got)
 	}
-	if _, err := a.SetRole(sessionID, "box-a", "keeper", false); err != nil {
+	if _, _, err := a.SetRole(sessionID, "box-a", "keeper", false); err != nil {
 		t.Fatalf("claim keeper: %v", err)
 	}
 	if got := string(storedJSON(t, interests, sessionID)["future_field"]); got != "[1,2]" {

@@ -14,12 +14,23 @@ import (
 // after that claim did. update, when it is set, stands in for the bucket's own Update.
 type afterGetKeyValue struct {
 	natsgo.KeyValue
+	leader bus.KeyValue
 	after  func()
 	update func(string, []byte, uint64) (uint64, error)
 }
 
 func (kv *afterGetKeyValue) Get(key string) (natsgo.KeyValueEntry, error) {
 	entry, err := kv.KeyValue.Get(key)
+	after := kv.after
+	kv.after = nil
+	if after != nil {
+		after()
+	}
+	return entry, err
+}
+
+func (kv *afterGetKeyValue) NewestFromLeader(ctx context.Context, key string) (natsgo.KeyValueEntry, error) {
+	entry, err := kv.leader.NewestFromLeader(ctx, key)
 	after := kv.after
 	kv.after = nil
 	if after != nil {
@@ -52,13 +63,13 @@ func TestAFailedClaimsRollbackKeepsTheTopicOfASameSessionClaimThatLandedMeanwhil
 			t.Cleanup(cleanup)
 			reg, _ := coldRegistry(t, conn)
 			const role, a, b = "rollback-race", "ses_rollback_race_a", "ses_rollback_race_b"
-			if _, err := reg.SetRole(a, "machine", role, false); err != nil {
+			if _, _, err := reg.SetRole(a, "machine", role, false); err != nil {
 				t.Fatal(err)
 			}
-			wrapped := &afterGetKeyValue{KeyValue: reg.roleKV.Legacy()}
+			wrapped := &afterGetKeyValue{KeyValue: reg.roleKV.Legacy(), leader: reg.roleKV}
 			reg.roleKV = bus.NewKeyValue(wrapped, reg.roleKV.WatchHandle(), reg.roleKV.Streams())
 			win := func() {
-				if _, err := reg.SetRoleWithPrevious(context.Background(), RoleClaimRequest{SessionID: b, MachineID: "machine", Role: role, ClientInstanceID: "winner"}); err != nil {
+				if _, _, err := reg.SetRoleWithPrevious(context.Background(), RoleClaimRequest{SessionID: b, MachineID: "machine", Role: role, ClientInstanceID: "winner"}); err != nil {
 					t.Fatalf("the same-session winner's claim: %v", err)
 				}
 				if !holdsTopic(t, reg, b, role) {
@@ -68,7 +79,7 @@ func TestAFailedClaimsRollbackKeepsTheTopicOfASameSessionClaimThatLandedMeanwhil
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
 			refusal := errors.New("the failed claim writes nothing")
-			_, err := reg.SetRoleWithPrevious(ctx, RoleClaimRequest{
+			_, _, err := reg.SetRoleWithPrevious(ctx, RoleClaimRequest{
 				SessionID: b, MachineID: "machine", Role: role, ClientInstanceID: "loser",
 				BeforeTry: func(context.Context, RoleClaim) error {
 					switch scenario {
@@ -103,12 +114,12 @@ func TestAContendedClaimsRollbackKeepsTheTopicOfASameSessionClaimThatLandedMeanw
 	t.Cleanup(cleanup)
 	reg, _ := coldRegistry(t, conn)
 	const role, a, b = "rollback-race-contended", "ses_rollback_race_a", "ses_rollback_race_b"
-	if _, err := reg.SetRole(a, "machine", role, false); err != nil {
+	if _, _, err := reg.SetRole(a, "machine", role, false); err != nil {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	wrapped := &afterGetKeyValue{KeyValue: reg.roleKV.Legacy()}
+	wrapped := &afterGetKeyValue{KeyValue: reg.roleKV.Legacy(), leader: reg.roleKV}
 	reg.roleKV = bus.NewKeyValue(wrapped, reg.roleKV.WatchHandle(), reg.roleKV.Streams())
 	conflicts := 0
 	wrapped.update = func(key string, value []byte, revision uint64) (uint64, error) {
@@ -124,7 +135,7 @@ func TestAContendedClaimsRollbackKeepsTheTopicOfASameSessionClaimThatLandedMeanw
 		}
 		conflicts++
 		wrapped.after = func() {
-			if _, err := reg.SetRoleWithPrevious(context.Background(), RoleClaimRequest{SessionID: b, MachineID: "machine", Role: role, ClientInstanceID: "winner"}); err != nil {
+			if _, _, err := reg.SetRoleWithPrevious(context.Background(), RoleClaimRequest{SessionID: b, MachineID: "machine", Role: role, ClientInstanceID: "winner"}); err != nil {
 				t.Fatal(err)
 			}
 			if !holdsTopic(t, reg, b, role) {
@@ -134,7 +145,7 @@ func TestAContendedClaimsRollbackKeepsTheTopicOfASameSessionClaimThatLandedMeanw
 		cancel()
 		return next, err
 	}
-	_, err := reg.SetRoleWithPrevious(ctx, RoleClaimRequest{SessionID: b, MachineID: "machine", Role: role, ClientInstanceID: "loser"})
+	_, _, err := reg.SetRoleWithPrevious(ctx, RoleClaimRequest{SessionID: b, MachineID: "machine", Role: role, ClientInstanceID: "loser"})
 	stood := storedRoleClaim(t, reg, role)
 	if conflicts != 1 || err == nil || stood.HolderSessionID != b || stood.ClientInstanceID != "winner" {
 		t.Fatalf("the schedule did not run: conflicts %d, the failed claim's error %v, the claim that stands %s (process %q)",

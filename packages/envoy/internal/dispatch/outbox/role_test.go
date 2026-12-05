@@ -194,7 +194,7 @@ func (r *roleRig) claim(t *testing.T, role, holder string, entry session.Session
 // whatever its registration says.
 func (r *roleRig) claimRegisteredAt(t *testing.T, role, holder string, age time.Duration) {
 	t.Helper()
-	if _, err := r.registry.SetRole(holder, "test-machine", role, false); err != nil {
+	if _, _, err := r.registry.SetRole(holder, "test-machine", role, false); err != nil {
 		t.Fatalf("claim %s for %s: %v", role, holder, err)
 	}
 	record, err := json.Marshal(session.SessionEntry{SelfSubscribed: true, UpdatedAt: roleRigNow().Add(-age).UnixMilli()})

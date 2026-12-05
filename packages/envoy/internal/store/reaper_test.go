@@ -504,6 +504,10 @@ func (kv *endedContextRoleKeyValue) Delete(key string, opts ...natsgo.DeleteOpt)
 	return errors.New("nats: no responders available for request")
 }
 
+func (kv *endedContextRoleKeyValue) DeleteWithHeader(key string, revision uint64, _ natsgo.Header) error {
+	return kv.Delete(key, natsgo.LastRevision(revision))
+}
+
 // count is how many deletes reached the bucket. It is guarded because the pass makes them on
 // bus.Bounded's goroutine and the test reads the count on its own, which -race would report.
 func (kv *endedContextRoleKeyValue) count() int {
@@ -676,6 +680,10 @@ func (kv *blockedDeleteRoleKeyValue) Delete(key string, opts ...natsgo.DeleteOpt
 	return errors.New("nats: no responders available for request")
 }
 
+func (kv *blockedDeleteRoleKeyValue) DeleteWithHeader(key string, revision uint64, _ natsgo.Header) error {
+	return kv.Delete(key, natsgo.LastRevision(revision))
+}
+
 // count is how many deletes reached the bucket, guarded for the reason the handle above's is.
 func (kv *blockedDeleteRoleKeyValue) count() int {
 	kv.mu.Lock()
@@ -840,6 +848,7 @@ const (
 // package has a per-key read to fail.
 type refusedGetRoleKeyValue struct {
 	natsgo.KeyValue
+	base bus.KeyValue
 
 	mu      sync.Mutex
 	gets    int
@@ -860,6 +869,13 @@ func (kv *refusedGetRoleKeyValue) Delete(key string, opts ...natsgo.DeleteOpt) e
 	return kv.KeyValue.Delete(key, opts...)
 }
 
+func (kv *refusedGetRoleKeyValue) DeleteWithHeader(key string, revision uint64, header natsgo.Header) error {
+	kv.mu.Lock()
+	kv.deletes++
+	kv.mu.Unlock()
+	return kv.base.DeleteWithHeader(key, revision, header)
+}
+
 // counts is how many reads the outage refused and how many deletes reached the bucket. They are
 // guarded because a pass can make its calls on bus.Bounded's goroutine while the test reads the
 // counts on its own, which -race would otherwise report.
@@ -874,8 +890,9 @@ func (kv *refusedGetRoleKeyValue) counts() (gets, deletes int) {
 // only the reads and deletes a pass makes per key.
 func failRoleClaimGets(t *testing.T, reg *Registry) *refusedGetRoleKeyValue {
 	t.Helper()
+	base := reg.roles()
 	return swapRoleBucketHandle(t, reg, func(legacy natsgo.KeyValue) *refusedGetRoleKeyValue {
-		return &refusedGetRoleKeyValue{KeyValue: legacy}
+		return &refusedGetRoleKeyValue{KeyValue: legacy, base: base}
 	}, nil)
 }
 

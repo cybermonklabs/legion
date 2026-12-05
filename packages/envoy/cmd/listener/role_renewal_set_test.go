@@ -146,7 +146,7 @@ func TestTheSetReadFromTheStoreRenewsOnTheRegistrationsConflictPath(t *testing.T
 	waitForRegistry(t, other)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	if _, err := other.SetRoleWithPrevious(ctx, store.RoleClaimRequest{SessionID: holder, MachineID: "other-machine", ClientInstanceID: holdingProcess, Role: role}); err != nil {
+	if _, _, err := other.SetRoleWithPrevious(ctx, store.RoleClaimRequest{SessionID: holder, MachineID: "other-machine", ClientInstanceID: holdingProcess, Role: role}); err != nil {
 		t.Fatalf("grant %s to %s on the other listener: %v", role, holder, err)
 	}
 	waitFor(t, fmt.Sprintf("%s's claim to reach the role claim copy", role), func() bool {

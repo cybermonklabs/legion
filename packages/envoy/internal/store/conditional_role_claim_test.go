@@ -51,7 +51,7 @@ func raceConditionalClaim(t *testing.T, role, seed, winner, claimant string) (*R
 	t.Cleanup(cleanup)
 	reg, _ := coldRegistry(t, conn)
 
-	if _, err := reg.SetRole(seed, "example-host", role, false); err != nil {
+	if _, _, err := reg.SetRole(seed, "example-host", role, false); err != nil {
 		t.Fatalf("seed %s's claim on %s: %v", seed, role, err)
 	}
 	read, err := reg.RoleClaim(context.Background(), role)
@@ -61,14 +61,14 @@ func raceConditionalClaim(t *testing.T, role, seed, winner, claimant string) (*R
 
 	racing := &racingUpdateKeyValue{KeyValue: reg.roleKV.Legacy()}
 	racing.beforeFirstUpdate = func() {
-		if _, err := reg.SetRole(winner, "example-host", role, false); err != nil {
+		if _, _, err := reg.SetRole(winner, "example-host", role, false); err != nil {
 			t.Errorf("the claim that wins the race: %v", err)
 		}
 	}
 	reg.roleKV = bus.NewKeyValue(racing, reg.roleKV.WatchHandle(), reg.roleKV.Streams())
 
 	required := read.Revision
-	_, err = reg.SetRoleWithPrevious(context.Background(), RoleClaimRequest{
+	_, _, err = reg.SetRoleWithPrevious(context.Background(), RoleClaimRequest{
 		SessionID:        claimant,
 		MachineID:        "example-host",
 		ClientInstanceID: roleClaimInstance,

@@ -147,10 +147,10 @@ func TestRoleTransfer_ExactlyOneHolder(t *testing.T) {
 	env.registerInterest("ses_role_a", nil)
 	env.registerInterest("ses_role_b", nil)
 
-	if _, err := env.registry.SetRole("ses_role_a", "test-machine", "legion-controller", false); err != nil {
+	if _, _, err := env.registry.SetRole("ses_role_a", "test-machine", "legion-controller", false); err != nil {
 		t.Fatalf("SetRole for A failed: %v", err)
 	}
-	if _, err := env.registry.SetRole("ses_role_b", "test-machine", "legion-controller", false); err != nil {
+	if _, _, err := env.registry.SetRole("ses_role_b", "test-machine", "legion-controller", false); err != nil {
 		t.Fatalf("SetRole for B failed: %v", err)
 	}
 

@@ -669,6 +669,13 @@ type SubscribeRequest struct {
 	// its relay subject unasked: that one is given its consumer as if it had asked (the
 	// listener's readsUnaskedRelay).
 	Delivery *SubscribeDelivery `json:"delivery,omitempty"`
+	// HolderEpochs is the holder epoch this registration states for each role whose claim it
+	// renews, keyed by the role's name as POST /v1/roles/set takes it: the epoch of the claim its
+	// holder was granted (RoleHolder.HolderEpoch). A renewal of a role named here whose claim
+	// carries a later epoch writes nothing and is answered in RoleRefusals with reason
+	// superseded; a role not named here is renewed as before. A role stated as 0 or as null
+	// states no epoch, since no holder epoch is 0, and is handled as a role not named here.
+	HolderEpochs map[string]uint64 `json:"holder_epochs,omitempty"`
 }
 
 // SubscribeDelivery is a registration's delivery object. Consumer asks the listener for the
@@ -703,7 +710,27 @@ type SubscribeResponse struct {
 	// Delivery is the session's delivery, present whenever the registration carried a delivery
 	// object.
 	Delivery *DeliveryAnswer `json:"delivery,omitempty"`
+	// RoleRefusals names each role of the request's HolderEpochs whose claim carries a later
+	// holder epoch than the one stated, and which this registration therefore did not renew.
+	// Absent where it refused none.
+	RoleRefusals []RoleEffectRefusal `json:"role_refusals,omitempty"`
 }
+
+// RoleEffectRefusal is one role an effect of a holder's request was refused on, in the
+// RoleRefusals of the answers of POST /v1/interests/subscribe and POST
+// /v1/interests/unsubscribe: the role, by the name the request's holder_epochs gave it, and why.
+// Nothing of that role was written: no renewal, no delete, no hand-back mark, and its lane topic
+// stays in the session's interest record.
+type RoleEffectRefusal struct {
+	Role string `json:"role"`
+	// Reason is RoleEffectSuperseded: the role's claim carries a later holder epoch than the
+	// one the request stated for it, so the request is a former holder's.
+	Reason string `json:"reason"`
+}
+
+// RoleEffectSuperseded is a RoleEffectRefusal's reason for a role whose claim carries a later
+// holder epoch than the request stated.
+const RoleEffectSuperseded = "superseded"
 
 // DeliveryAnswer is the delivery field of a registration's answer. Every registration the
 // listener answers at all carries one: the session's consumer is held and relayed, which is the
@@ -738,6 +765,13 @@ type UnsubscribeRequest struct {
 	// claim names a process or none, keeps that claim's lane topic in the record, and removes the
 	// session's other topics.
 	ClientInstanceID string `json:"client_instance_id,omitempty"`
+	// HolderEpochs is the holder epoch this request states for each role whose claim it
+	// releases or hands back, keyed by the role's name as POST /v1/roles/set takes it, as
+	// SubscribeRequest.HolderEpochs is. A role named here whose claim carries a later epoch is
+	// neither released nor marked, keeps its lane topic, and is answered in RoleRefusals. A
+	// role stated as 0 or as null states no epoch, since no holder epoch is 0, and is handled as
+	// a role not named here.
+	HolderEpochs map[string]uint64 `json:"holder_epochs,omitempty"`
 }
 
 // UnsubscribeResponse is the answer to POST /v1/interests/unsubscribe: every topic the request
@@ -750,6 +784,10 @@ type UnsubscribeRequest struct {
 // no record, and answers 200 with the empty list.
 type UnsubscribeResponse struct {
 	Removed []string `json:"removed"`
+	// RoleRefusals names each role of the request's HolderEpochs whose claim carries a later
+	// holder epoch than the one stated, which this request did not release or mark, and whose
+	// lane topic is not in Removed. Absent where it refused none.
+	RoleRefusals []RoleEffectRefusal `json:"role_refusals,omitempty"`
 }
 
 // RoleHolder is GET /v1/roles/<role>'s answer for a role whose holder is live: the role, its
@@ -766,6 +804,12 @@ type RoleHolder struct {
 	// scheduler hands back as POST /v1/roles/set's if_claim_revision, so its claim is refused if
 	// the role moved in between.
 	ClaimRevision uint64 `json:"claim_revision"`
+	// ClaimedAt is the moment of the grant that wrote the claim (store.RoleClaim.ClaimedAt), in
+	// milliseconds since 1970-01-01T00:00:00Z, the form of LastSeen: no renewal changes it, so a
+	// reader of two answers tells a grant from a renewal. It is left out for a claim whose record
+	// holds no grant time: a bare session id an earlier build stored, which a renewal rewrote with
+	// claimed_at 0, and which gets one at its next grant.
+	ClaimedAt int64 `json:"claimed_at,omitempty"`
 	// ClientInstanceID is the process the claim names as its holder (store.RoleClaim
 	// ClientInstanceID): it is how a client sees that a role is held under its own session id by
 	// another process. A claim that names no process - one an earlier build wrote, or one whose
@@ -778,8 +822,13 @@ type RoleHolder struct {
 	// renews it any more and the role claim reaper frees the role once that renewal has lapsed.
 	// It is left out where the claim carries no mark, so a client reads an absent field as "this
 	// claim is still its holder's".
-	HandedBack  bool         `json:"handed_back,omitempty"`
-	Holder      string       `json:"holder"`
+	HandedBack bool   `json:"handed_back,omitempty"`
+	Holder     string `json:"holder"`
+	// HolderEpoch is the holder epoch of the claim the resolution read
+	// (store.RoleClaim.HolderEpoch): only a change of the role's holder raises it. It is left out
+	// for a claim that carries none, one the build before the holder epoch granted and no renewal
+	// has bound an epoch to.
+	HolderEpoch uint64       `json:"holder_epoch,omitempty"`
 	HolderState SessionState `json:"holder_state"`
 	Host        string       `json:"host"`
 	// LastSeen is the holder's last registration (Unix ms). It is a pointer, which the listener
@@ -804,10 +853,14 @@ type RoleHolder struct {
 type RoleRefusal struct {
 	// Code is CodeRoleNotKept on the send route's 404 for a marked send that kept nothing, and
 	// absent from every other answer of this shape.
-	Code        string       `json:"code,omitempty"`
-	Error       string       `json:"error"`
-	Reason      RoleState    `json:"reason"`
-	Holder      string       `json:"holder,omitempty"`
+	Code   string    `json:"code,omitempty"`
+	Error  string    `json:"error"`
+	Reason RoleState `json:"reason"`
+	Holder string    `json:"holder,omitempty"`
+	// HolderEpoch is the holder epoch of the claim the lapsed holder still holds
+	// (store.RoleClaim.HolderEpoch), as the 200 reports it beside the live holder. Absent for a
+	// role no claim stands for, and for a claim that carries no epoch.
+	HolderEpoch uint64       `json:"holder_epoch,omitempty"`
 	HolderState SessionState `json:"holder_state,omitempty"`
 	// ClientInstanceID is the process the lapsed holder's claim names
 	// (store.RoleClaim.ClientInstanceID), as the 200 reports it beside the live holder: it is
@@ -827,6 +880,12 @@ type RoleRefusal struct {
 	// reading this 404 can claim the role with if_claim_revision and have that claim refused
 	// if the role moved in between.
 	ClaimRevision uint64 `json:"claim_revision"`
+	// ClaimedAt is the moment of the grant that wrote the claim the lapsed holder still holds
+	// (store.RoleClaim.ClaimedAt), in milliseconds since 1970-01-01T00:00:00Z, as the 200 reports
+	// it beside the live holder: no renewal changes it, so a reader of two answers tells a grant
+	// from a renewal. Absent for a role no claim stands for, and for a claim whose record holds no
+	// grant time (a bare session id an earlier build stored).
+	ClaimedAt int64 `json:"claimed_at,omitempty"`
 	// LastSeen is the lapsed holder's last registration in unix milliseconds, absent when the
 	// listener can no longer name one.
 	LastSeen      *int64 `json:"last_seen,omitempty"`

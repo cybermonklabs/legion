@@ -286,14 +286,22 @@ func TestARoleRepeatFromTheSenderThatTookTheRoleAnswersTheStoredForward(t *testi
 			}
 			// answers fails unless answer is what second, whose client reads the key-taken
 			// answer, gets for the stored forward: the key taken for another sender, the whole
-			// forward with duplicate for its own.
+			// forward with duplicate for its own. A request to role B answered with role A's
+			// forward, a frame of another role, names no holder, since this send resolved no
+			// holder of role A; an answer that names no holder carries no holder_epoch
+			// (roleSend.delivered), so the epoch of a claim it does not name never reaches the
+			// sender. Its answer is then the stored forward, field for field, without that epoch.
 			answers := func(what string, answer heldAnswer) {
 				t.Helper()
 				if row.other {
 					answer.requireKeyTaken(t, what, http.StatusOK, stored, words)
 					return
 				}
-				answer.requireHeld(t, what, stored, true)
+				want := stored
+				if role != roleA {
+					want.HolderEpoch = nil
+				}
+				answer.requireHeld(t, what, want, true)
 			}
 			if row.forward {
 				rig.deps.confirmed.Clear(bus.PublishDedupePrefix+key, bob)

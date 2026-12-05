@@ -207,7 +207,7 @@ func TestARoleClaimThatNamesNoProcess(t *testing.T) {
 						seeded := storedRoleClaim(t, reg, role)
 						advance(beat)
 						racing := raceFirstMarkWith(reg, func() {
-							if _, err := reg.renewRoleClaim(context.Background(), role, holder, ""); err != nil {
+							if _, err := reg.renewRoleClaim(context.Background(), role, holder, "", roleEpochStatement{}); err != nil {
 								t.Errorf("the holder's renewal that wins the race: %v", err)
 							}
 						})
@@ -227,7 +227,7 @@ func TestARoleClaimThatNamesNoProcess(t *testing.T) {
 						seeded := storedRoleClaim(t, reg, role)
 						advance(beat)
 						racing := raceFirstMarkWith(reg, func() {
-							if _, err := reg.renewRoleClaim(context.Background(), role, holder, roleClaimInstance); err != nil {
+							if _, err := reg.renewRoleClaim(context.Background(), role, holder, roleClaimInstance, roleEpochStatement{}); err != nil {
 								t.Errorf("the first heartbeat that adopts the claim: %v", err)
 							}
 						})
@@ -249,10 +249,11 @@ func TestARoleClaimThatNamesNoProcess(t *testing.T) {
 						// An hour on, so the grant's moment is one the claim the hand-back read
 						// cannot share.
 						{later: time.Hour},
-						// No time on, so the grant is stamped in the very millisecond of the
-						// claim the hand-back read: its ClaimedAt and RenewedAt are that claim's,
-						// and only the grant's own identity tells the two apart.
-						{name: " in the same millisecond"},
+						// One microsecond on, still in the very millisecond of the claim the
+						// hand-back read (its ClaimedAt and RenewedAt are that claim's, so only
+						// the grant's own identity tells the two apart) while letting a
+						// change-of-holder grant raise the microsecond holder epoch.
+						{name: " in the same millisecond", later: time.Microsecond},
 					} {
 						for name, instance := range map[string]string{
 							"naming no process":                      "",
@@ -354,25 +355,40 @@ var adoptionClocks = []adoptionClock{
 // and second, whose clock is clock.behind behind it. Neither has a role claim view, so a
 // registration weighs the roles of the session's interest record. renewer is the listener the
 // registration that renews or adopts the claim goes to: second where clock.renewOnSecond, else
-// first. The returned advance moves both clocks on, where clock.moves says they move.
-func adoptionListeners(t *testing.T, clock adoptionClock) (first, second, renewer *Registry, advance func(time.Duration)) {
+// first. The returned advance moves both clocks on, where clock.moves says they move, and
+// stopRenewer stops renewer's clock at the reading it is given from then on. Each clock reads
+// what moves it atomically, since a write a test gave up on may still read its clock.
+func adoptionListeners(t *testing.T, clock adoptionClock) (first, second, renewer *Registry, advance func(time.Duration), stopRenewer func(time.Time)) {
 	t.Helper()
 	conn, cleanup := connectNATS(t)
 	t.Cleanup(cleanup)
 	var elapsed atomic.Int64
+	// stoppedAt is the reading renewer's clock stands at, in Unix nanoseconds, once stopRenewer
+	// stops it; 0 while it moves with elapsed.
+	var stoppedAt atomic.Int64
+	listenerClock := func(behind time.Duration, isRenewer bool) func() time.Time {
+		return func() time.Time {
+			if at := stoppedAt.Load(); isRenewer && at != 0 {
+				return time.Unix(0, at).UTC()
+			}
+			return noProcessClaimed.Add(time.Duration(elapsed.Load()) - behind)
+		}
+	}
 	first, _ = coldRegistry(t, conn)
-	first.now = func() time.Time { return noProcessClaimed.Add(time.Duration(elapsed.Load())) }
+	first.now = listenerClock(0, !clock.renewOnSecond)
 	second, _ = coldRegistry(t, conn)
-	second.now = func() time.Time { return noProcessClaimed.Add(time.Duration(elapsed.Load()) - clock.behind) }
+	second.now = listenerClock(clock.behind, clock.renewOnSecond)
 	renewer = first
 	if clock.renewOnSecond {
 		renewer = second
 	}
-	return first, second, renewer, func(since time.Duration) {
+	advance = func(since time.Duration) {
 		if clock.moves {
 			elapsed.Store(int64(since))
 		}
 	}
+	stopRenewer = func(at time.Time) { stoppedAt.Store(at.UnixNano()) }
+	return first, second, renewer, advance, stopRenewer
 }
 
 // registerSessionWithLane stores holder's interest record carrying role's lane topic beside a
@@ -404,7 +420,7 @@ func TestARoleClaimThatNamesNoProcessIsAdoptedOnlyAtItsFirstHeartbeat(t *testing
 	for _, clock := range adoptionClocks {
 		t.Run(clock.name, func(t *testing.T) {
 			t.Run("a claim a registration stating no process renewed is not taken by a second process", func(t *testing.T) {
-				first, second, renewer, advance := adoptionListeners(t, clock)
+				first, second, renewer, advance, _ := adoptionListeners(t, clock)
 				registerSessionWithLane(t, first, holder, role)
 				claimRoleAs(t, first, holder, "example-host", role, "")
 				claimed := storedRoleClaim(t, first, role)
@@ -438,12 +454,25 @@ func TestARoleClaimThatNamesNoProcessIsAdoptedOnlyAtItsFirstHeartbeat(t *testing
 			})
 
 			t.Run("control: a claim no registration renewed is adopted by the first registration stating a process", func(t *testing.T) {
-				first, second, adopter, advance := adoptionListeners(t, clock)
+				first, second, adopter, advance, stopAdopter := adoptionListeners(t, clock)
 				registerSessionWithLane(t, first, holder, role)
 				claimRoleAs(t, first, holder, "example-host", role, "")
 				claimed := storedRoleClaim(t, first, role)
 
 				advance(beat)
+				if adopter.now().UnixMicro() <= int64(claimed.HolderEpoch()) {
+					// Adoption raises the holder epoch and must wait for the clock to pass E.
+					row := registeredRow(t, adopter, holder)
+					ctx, cancel := context.WithTimeout(context.Background(), 30*time.Millisecond)
+					_, err := adopter.RenewRoleClaims(ctx, holder, roleClaimInstance, row, nil, nil)
+					cancel()
+					if err == nil {
+						t.Fatalf("adoption succeeded with clock at %v <= epoch %d, want wait timeout", adopter.now(), claimed.HolderEpoch())
+					}
+					// Move adopter's clock 1 microsecond past E (still in the same millisecond for a
+					// clock that does not move) so adoption can raise and land.
+					stopAdopter(time.UnixMicro(int64(claimed.HolderEpoch()) + 1).UTC())
+				}
 				if _, err := renewRoleClaims(t, adopter, holder, roleClaimInstance); err != nil {
 					t.Fatalf("the first registration stating a process: %v", err)
 				}
@@ -451,7 +480,6 @@ func TestARoleClaimThatNamesNoProcessIsAdoptedOnlyAtItsFirstHeartbeat(t *testing
 				if adopted.ClientInstanceID != roleClaimInstance || adopted.HolderSessionID != holder || adopted.ClaimedAt != claimed.ClaimedAt {
 					t.Fatalf("the claim after the first registration stating a process is %+v, want %s's claim of %d adopted by %q", adopted, holder, claimed.ClaimedAt, roleClaimInstance)
 				}
-
 				advance(2 * beat)
 				for name, listener := range map[string]*Registry{"the first listener": first, "the second listener": second} {
 					for _, instance := range []string{roleClaimSecondInstance, ""} {
@@ -483,7 +511,7 @@ func TestARoleClaimThatNamesNoProcessIsAdoptedOnlyAtItsFirstHeartbeat(t *testing
 					"one an earlier build renewed":              fmt.Sprintf(`{"holder_session_id":%q,"claimed_at":%d,"previous_session_id":"","renewed_at":%d}`, holder, noProcessClaimed.UnixMilli(), noProcessClaimed.Add(beat).UnixMilli()),
 				} {
 					t.Run(name, func(t *testing.T) {
-						first, _, adopter, advance := adoptionListeners(t, clock)
+						first, _, adopter, advance, _ := adoptionListeners(t, clock)
 						registerSessionWithLane(t, first, holder, role)
 						if _, err := first.roles().Legacy().Put(role, []byte(record)); err != nil {
 							t.Fatalf("store the earlier build's record %s: %v", record, err)

@@ -321,7 +321,7 @@ func TestADrainStopsWhenTheRoleChangesHolderUnderIt(t *testing.T) {
 		if attempt == changed {
 			// The role moves to its second holder exactly here, with half the lane still on it:
 			// a claim another listener took, which this listener's drain reads but did not make.
-			if _, err := harness.registry.SetRole(second, "test-machine", role, false); err != nil {
+			if _, _, err := harness.registry.SetRole(second, "test-machine", role, false); err != nil {
 				t.Errorf("claim %s for %s: %v", role, second, err)
 			}
 		}
@@ -867,7 +867,7 @@ func claimRoleBeyondTheSessionCacheOn(t *testing.T, harness listenerDeliveryHarn
 		t.Fatalf("register %s: %v", holder, err)
 	}
 	for _, role := range roles {
-		if _, err := harness.registry.SetRole(holder, "test-machine", role, false); err != nil {
+		if _, _, err := harness.registry.SetRole(holder, "test-machine", role, false); err != nil {
 			t.Fatalf("claim %s for %s: %v", role, holder, err)
 		}
 	}

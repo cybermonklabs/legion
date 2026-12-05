@@ -27,17 +27,34 @@ type RoleClaim struct {
 	HolderSessionID   string `json:"holder_session_id"`
 	ClaimedAt         int64  `json:"claimed_at"`
 	PreviousSessionID string `json:"previous_session_id"`
-	// GrantID names the grant that wrote this claim: an id each grant draws at random for the
-	// record it writes (SetRoleWithPrevious), which the holder's renewals, the adoption of a
-	// claim that names no process and the hand-back's mark carry over untouched. It is what
-	// tells a claim granted again from the claim a release read before its write lost - the
-	// delete that frees the claim and the hand-back's mark alike (RoleClaim.sameGrant,
-	// Registry.releaseReadRoleClaim, Registry.markRoleClaimHandedBack) - which ClaimedAt cannot:
-	// a grant stamped in the millisecond of the claim before it carries that claim's moment.
+	// GrantID names the grant that wrote this claim. A grant of this build writes it as
+	// `<epoch>-<random id>` (SetRoleWithPrevious, formatEpochGrantID): the claim's holder epoch
+	// (HolderEpoch), then an id the grant draws at random for the record it writes. Each part is
+	// kept by its own writers. The random part is kept by the holder's renewals, the adoption of
+	// a claim that names no process, the hand-back's mark and the raise after a restore
+	// (Registry.RaiseHolderEpochs). The epoch prefix is kept by the renewals and the mark alone:
+	// the adoption and the raise write a raised epoch into it (applyRaisedEpoch). A grant id the
+	// previous build drew carries no prefix, and every one of those writers keeps it whole, since
+	// a raise over it goes to BoundEpoch and BoundGrantID instead. The random part is what tells a
+	// claim granted again from the claim a release read before its write lost - the delete that
+	// frees the claim and the hand-back's mark alike (RoleClaim.sameGrant, Registry.releaseReadRoleClaim,
+	// Registry.markRoleClaimHandedBack) - which ClaimedAt cannot: a grant stamped in the
+	// millisecond of the claim before it carries that claim's moment.
 	// Empty on a claim an earlier build wrote: that build draws no grant id, and its renewal and
 	// its mark write back a claim decoded without the field, so a record it rewrites loses the
 	// id. Such a claim renews, is adopted, released and marked as it was.
 	GrantID string `json:"grant_id,omitempty"`
+	// BoundEpoch is the holder epoch bound to a claim whose grant_id carries none (a claim
+	// granted by an earlier build and renewed or raised by this build). It counts as the
+	// claim's epoch only while BoundGrantID equals GrantID, so a build that keeps fields it
+	// does not know cannot carry one grant's bound epoch onto a later grant. This build never
+	// sets BoundEpoch or BoundGrantID when GrantID carries an epoch prefix.
+	BoundEpoch uint64 `json:"holder_epoch,omitempty"`
+	// BoundGrantID is the GrantID that BoundEpoch was bound to. A build that keeps JSON fields
+	// it does not know copies holder_epoch onto a new grant it writes over a bound claim; this
+	// field travels with holder_epoch and names the earlier grant, so HolderEpoch ignores the
+	// copied pair once grant_id changes, while epochFloor still counts holder_epoch as a floor.
+	BoundGrantID string `json:"holder_epoch_grant_id,omitempty"`
 	// ClientInstanceID is the client instance of the process that holds the claim, which the
 	// claimant named when it took the role. A session id alone does not name that process: a
 	// second process can resume a live session's id, and it carries a client instance of its
@@ -123,6 +140,30 @@ func (c RoleClaim) HeldByProcess(instance string) bool {
 	return instance != "" && c.ClientInstanceID == instance
 }
 
+// HolderEpoch returns the claim's holder epoch: the numeric prefix of a
+// grant_id of the exact form `<epoch>-<32 lower-case hex>`, else BoundEpoch
+// while BoundGrantID equals GrantID (binding holder_epoch to the grant it
+// was set on), else 0.
+func (c RoleClaim) HolderEpoch() uint64 {
+	if ep, _, ok := parseEpochGrantID(c.GrantID); ok {
+		return ep
+	}
+	if c.BoundGrantID == c.GrantID {
+		return c.BoundEpoch
+	}
+	return 0
+}
+
+// epochFloor returns the highest holder epoch recorded on the claim: the greater
+// of HolderEpoch() and BoundEpoch. Every floor this build raises from, and every
+// epoch it carries onto a delete marker, reads it, because a new bound epoch or
+// grant must rise above an epoch a former holder's claim carried even when a
+// build that keeps unknown fields copied holder_epoch onto a newer grant whose
+// grant_id no longer matches holder_epoch_grant_id.
+func (c RoleClaim) epochFloor() uint64 {
+	return max(c.HolderEpoch(), c.BoundEpoch)
+}
+
 // sameGrant reports whether c is the grant read is, as the holder's renewals and the adoption
 // leave it: the question a release asks of the claim it reads again after a write of its own lost
 // its compare-and-swap, the delete that frees the claim (Registry.releaseReadRoleClaim) and the
@@ -136,6 +177,11 @@ func (c RoleClaim) HeldByProcess(instance string) bool {
 // such build writes the bucket.
 func (c RoleClaim) sameGrant(read RoleClaim) bool {
 	if c.GrantID != "" {
+		if _, cID, ok := parseEpochGrantID(c.GrantID); ok {
+			if _, readID, ok := parseEpochGrantID(read.GrantID); ok {
+				return cID == readID
+			}
+		}
 		return c.GrantID == read.GrantID
 	}
 	return c.ClaimedAt == read.ClaimedAt
@@ -941,6 +987,51 @@ func (r *Registry) roleViewEpoch() uint64 {
 	return epoch
 }
 
+// HolderEpochs is the holder epoch a holder's request states for each role it acts on, keyed by
+// the role's claim key (RoleClaimKeyOf): the epoch of the claim its holder was granted
+// (RoleClaim.HolderEpoch). POST /v1/interests/subscribe states it for the renewal
+// (RenewRoleClaims) and POST /v1/interests/unsubscribe for the release and the hand-back
+// (RoleReleaseAuthority.HolderEpochs). An effect on a role named here is refused where the claim
+// its conditional write would be made over carries a later epoch (roleClaimWrite.stated), and a
+// role not named here gets the checks it got before the holder epoch. An epoch of 0 is none,
+// since a holder epoch is never 0: a role mapped to 0 is a role not named here. Nil names none.
+type HolderEpochs map[string]uint64
+
+// of is the statement e makes for role, the zero statement where e names none for it or maps it
+// to 0, which states no epoch since a holder epoch is never 0.
+func (e HolderEpochs) of(role string) roleEpochStatement {
+	epoch := e[role]
+	return roleEpochStatement{epoch: epoch, named: epoch != 0}
+}
+
+// roleEpochStatement is the holder epoch one effect states for the one role it acts on
+// (HolderEpochs.of). named is whether it states one at all: an effect that states none decides
+// on a direct read of the claim and is never refused as superseded, as before the holder epoch.
+type roleEpochStatement struct {
+	epoch uint64
+	named bool
+}
+
+// supersededBy reports whether claim carries a later holder epoch than the one this statement
+// states, which makes the effect a former holder's: only a change of holder raises the epoch. A
+// stated epoch equal to the claim's or above it, one stated over a claim that carries none
+// (RoleClaim.HolderEpoch 0, granted by the build before the holder epoch), and no statement at
+// all are not superseded, and get the effect's own checks.
+func (s roleEpochStatement) supersededBy(claim RoleClaim) bool {
+	return s.named && s.epoch < claim.HolderEpoch()
+}
+
+// readClaim reads role's claim as an effect making this statement decides on it: from the role
+// bucket stream's leader where the effect states an epoch (RoleClaimFromLeader), since a direct
+// get can answer a copy that still holds a delete marker or the former holder's claim, and a
+// direct get (RoleClaim) where it states none, as before the holder epoch.
+func (s roleEpochStatement) readClaim(ctx context.Context, r *Registry, role string) (RoleClaim, error) {
+	if s.named {
+		return r.RoleClaimFromLeader(ctx, role)
+	}
+	return r.RoleClaim(ctx, role)
+}
+
 // roleClaimWrite is one conditional write of one role's claim, as its caller means it: which
 // records the write may be made over, the write itself, and what the view owes a write that
 // landed. Three callers make such a write - the release's delete (releaseReadRoleClaim), the
@@ -957,6 +1048,13 @@ type roleClaimWrite struct {
 	// is another claimant's now, and a renewal written into it would stamp this process's
 	// heartbeat on a claim it does not hold.
 	attempts int
+	// stated is the holder epoch the effect's request states for role (HolderEpochs), the
+	// first half of the test writeRoleClaim asks before every attempt: a record whose epoch is
+	// later than the stated one is refused as superseded (roleClaimWriteSuperseded) before
+	// writes is asked, and a statement makes every re-read the effect decides on a read of the
+	// role bucket stream's leader (roleEpochStatement.readClaim). The zero statement refuses
+	// nothing and re-reads with a direct get.
+	stated roleEpochStatement
 	// writes reports whether this write may be made over claim, the record as it was last
 	// read. It is asked before every attempt, so a retry is made only over a record its caller
 	// still means to write, and a caller comparing the re-read against the claim it first read
@@ -994,6 +1092,11 @@ const (
 	// roleClaimWriteRaced is every attempt lost to a write that landed since the read it was
 	// conditional on (bus.IsCASConflict), the last of them at the attempt bound.
 	roleClaimWriteRaced
+	// roleClaimWriteSuperseded is a record whose holder epoch is later than the one the effect
+	// states (roleClaimWrite.stated): before an attempt, or in the read from the bucket stream's
+	// leader made once more after the last write was refused. Nothing was written, and the claim
+	// writeRoleClaim answers beside it is that record.
+	roleClaimWriteSuperseded
 )
 
 // writeRoleClaim sends w over claim, the record its caller read, conditional on the revision
@@ -1007,9 +1110,22 @@ const (
 // error of a call that failed. The claim is the caller's own when nothing was re-read, and the
 // re-read's record otherwise, so a caller that must weigh the record it left reads it here
 // rather than reading the bucket again.
+//
+// An effect that states an epoch (roleClaimWrite.stated) is refused before any attempt over a
+// record that carries a later one, and every re-read is the leader's. Where its last write is
+// refused - the attempt bound reached on a lost compare-and-swap, or the record gone - it reads
+// the claim once more from the bucket stream's leader and writes nothing: a record with a later
+// epoch than the stated one is roleClaimWriteSuperseded, and any other is the outcome the write
+// met, as without a statement.
 func (r *Registry) writeRoleClaim(ctx context.Context, claim RoleClaim, w roleClaimWrite) (roleClaimWriteOutcome, RoleClaim, error) {
 	for attempt := 1; ; attempt++ {
-		if claim.Revision == 0 || !w.writes(claim) {
+		if claim.Revision == 0 {
+			return roleClaimWriteStood, claim, nil
+		}
+		if w.stated.supersededBy(claim) {
+			return roleClaimWriteSuperseded, claim, nil
+		}
+		if !w.writes(claim) {
 			return roleClaimWriteStood, claim, nil
 		}
 		at := claim
@@ -1022,16 +1138,36 @@ func (r *Registry) writeRoleClaim(ctx context.Context, claim RoleClaim, w roleCl
 			w.landed(at, revision, epoch)
 			return roleClaimWriteLanded, at, nil
 		case errors.Is(err, nats.ErrKeyNotFound):
-			return roleClaimWriteMissing, claim, nil
+			return r.refusedRoleClaimWrite(ctx, w, claim, roleClaimWriteMissing)
 		case !bus.IsCASConflict(err):
 			return roleClaimWriteFailed, claim, err
 		case attempt == w.attempts:
-			return roleClaimWriteRaced, claim, nil
+			return r.refusedRoleClaimWrite(ctx, w, claim, roleClaimWriteRaced)
 		}
-		if claim, err = r.RoleClaim(ctx, w.role); err != nil {
+		if claim, err = w.stated.readClaim(ctx, r, w.role); err != nil {
 			return roleClaimWriteFailed, claim, err
 		}
 	}
+}
+
+// refusedRoleClaimWrite is what writeRoleClaim answers for w's last write, refused with outcome
+// over claim. An effect that states no epoch answers outcome as it stands. One that states an
+// epoch reads the claim once more from the bucket stream's leader, since a direct get can still
+// answer the former claim, and writes nothing: the record it reads is roleClaimWriteSuperseded
+// where its epoch is later than the stated one, and outcome otherwise. A read that does not
+// answer or fails fails the write, since the effect cannot tell which record refused it.
+func (r *Registry) refusedRoleClaimWrite(ctx context.Context, w roleClaimWrite, claim RoleClaim, outcome roleClaimWriteOutcome) (roleClaimWriteOutcome, RoleClaim, error) {
+	if !w.stated.named {
+		return outcome, claim, nil
+	}
+	standing, err := r.RoleClaimFromLeader(ctx, w.role)
+	if err != nil {
+		return roleClaimWriteFailed, claim, err
+	}
+	if w.stated.supersededBy(standing) {
+		return roleClaimWriteSuperseded, standing, nil
+	}
+	return outcome, claim, nil
 }
 
 // ErrRoleViewNotReady is RolesHeldBy's answer when its view of the role claims cannot be served,
@@ -1116,8 +1252,9 @@ func (r *Registry) RoleViewErr() error {
 // ErrRoleHeld reports a soft claim that found the role held by another session.
 // The holder is carried on the error so callers can report who has it.
 type ErrRoleHeld struct {
-	Role   string
-	Holder string
+	Role        string
+	Holder      string
+	HolderEpoch uint64
 }
 
 func (e *ErrRoleHeld) Error() string {
@@ -1135,17 +1272,17 @@ func (e *ErrRoleHeld) Error() string {
 // the winning claim names the claimant itself.
 //
 // The two revisions are equal only for a claim whose write lost its compare-and-swap and whose
-// read after that (rollBackUnlessHeld) found the revision the claim required: 0 when a claim
-// landed after this claim's read and was released before the read after it, so the role has no
-// claim record again but its key a newer entry than the one the write was conditional on
-// (roleClaimToWrite), and the required revision itself when a copy of a replicated bucket that
-// has not applied the write that won answered that read (RoleClaim's direct get). Error then says
-// the write lost, rather than naming one revision twice as the one held and the one required.
+// read after that (rollBackUnlessHeld, from the role bucket stream's leader, which holds the write
+// that won) found the revision the claim required: 0, when a claim landed after this claim's read
+// and was released before the read after it, so the role has no claim record again but its key a
+// newer entry than the one the write was conditional on (readRoleRecordFromLeader). Error then
+// says the write lost, rather than naming one revision twice as the one held and the one required.
 type ErrRoleClaimRevisionMismatch struct {
-	Role     string
-	Expected uint64
-	Actual   uint64
-	Holder   string
+	Role        string
+	Expected    uint64
+	Actual      uint64
+	Holder      string
+	HolderEpoch uint64
 }
 
 func (e *ErrRoleClaimRevisionMismatch) Error() string {
@@ -1182,29 +1319,6 @@ func (r *Registry) RoleClaim(ctx context.Context, role string) (RoleClaim, error
 	return decodeReadRoleClaim(entry)
 }
 
-// roleClaimToWrite is RoleClaim for the claim SetRoleWithPrevious is about to write over the
-// record it reads, with the revision that write is conditional on. The key is read with
-// bus.KeyValue.GetLatest, so that revision is the claim's own where a claim record stands, the
-// revision of the delete or purge marker that ended the last claim where none does, and 0 where
-// the key holds no entry at all, and the conditional write lands only over that very entry. The
-// claim hides the marker, as RoleClaim does: its zero Revision is what a caller reading the role
-// compares (IfClaimRevision).
-func (r *Registry) roleClaimToWrite(ctx context.Context, role string) (RoleClaim, uint64, error) {
-	roles := r.roles()
-	read, answered, err := bus.BoundedOn(ctx, roles, func() (bus.LatestEntry, error) { return roles.GetLatest(role) })
-	if !answered {
-		return RoleClaim{}, 0, fmt.Errorf("read role %s's claim: %w", role, err)
-	}
-	if errors.Is(err, nats.ErrKeyNotFound) {
-		return RoleClaim{}, read.Revision, nil
-	}
-	if err != nil {
-		return RoleClaim{}, 0, err
-	}
-	claim, err := decodeReadRoleClaim(read.Entry)
-	return claim, read.Revision, err
-}
-
 // decodeReadRoleClaim is the claim entry holds, stamped with the entry's revision
 // (RoleClaim.Revision).
 func decodeReadRoleClaim(entry nats.KeyValueEntry) (RoleClaim, error) {
@@ -1231,22 +1345,40 @@ func decodeReadRoleClaim(entry nats.KeyValueEntry) (RoleClaim, error) {
 // connection drops. A read that did not answer is an error, never the zero claim of a role no
 // record claims.
 func (r *Registry) RoleClaimFromLeader(ctx context.Context, role string) (RoleClaim, error) {
+	claim, _, _, err := r.readRoleRecordFromLeader(ctx, role)
+	return claim, err
+}
+
+// readRoleRecordFromLeader reads role's newest message from the role bucket
+// stream's leader and returns the standing claim (zero when absent or a delete
+// or purge marker), the revision the next conditional Update must name (0 when
+// absent, the marker's revision for a marker, or the claim's revision for a
+// put), and floorEpoch (the claim's epochFloor, or Envoy-Holder-Epoch from a
+// marker, else 0). It is the read SetRoleWithPrevious writes a claim over, its
+// first try and each try after a conflict alike, so that write lands only over
+// the very message read. The claim keeps every key this build does not know
+// (DecodeRoleClaim), which the claim written over it carries on, and hides the
+// marker: its zero Revision is what a caller reading the role compares
+// (IfClaimRevision).
+func (r *Registry) readRoleRecordFromLeader(ctx context.Context, role string) (claim RoleClaim, writeRev uint64, floorEpoch uint64, err error) {
 	roles := r.roles()
 	leader, answered, err := bus.BoundedOn(ctx, roles, func() (bus.LeaderEntry, error) { return roles.ReadFromLeader(ctx, role) })
 	switch {
 	case !answered, err != nil:
-		return RoleClaim{}, fmt.Errorf("read role %s's claim: %w", role, err)
-	case leader.Kind == bus.LeaderAbsent || leader.Kind == bus.LeaderMarker:
-		return RoleClaim{}, nil
+		return RoleClaim{}, 0, 0, fmt.Errorf("read role %s's claim: %w", role, err)
+	case leader.Kind == bus.LeaderAbsent:
+		return RoleClaim{}, 0, 0, nil
+	case leader.Kind == bus.LeaderMarker:
+		return RoleClaim{}, leader.Revision, parseHeaderEpoch(leader.Header), nil
 	case leader.Kind == bus.LeaderServerWritten:
-		return RoleClaim{}, fmt.Errorf("%w: role %s's key holds a message the server wrote", ErrMalformedRoleClaim, role)
+		return RoleClaim{}, 0, 0, fmt.Errorf("%w: role %s's key holds a message the server wrote", ErrMalformedRoleClaim, role)
 	}
-	claim, err := DecodeRoleClaim(leader.Value)
+	claim, err = DecodeRoleClaim(leader.Value)
 	if err != nil {
-		return RoleClaim{}, err
+		return RoleClaim{}, 0, 0, err
 	}
 	claim.Revision = leader.Revision
-	return claim, nil
+	return claim, leader.Revision, claim.epochFloor(), nil
 }
 
 // RoleHolder returns the authoritative session ID for role, read with no deadline of its own. Only

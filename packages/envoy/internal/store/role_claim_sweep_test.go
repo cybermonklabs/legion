@@ -100,6 +100,7 @@ const (
 // counts - one scan, no Get - is the whole of what these cases read its cost by.
 type sweepRoleKeyValue struct {
 	natsgo.KeyValue
+	base bus.KeyValue
 
 	delay             time.Duration
 	failDelete        map[string]error
@@ -138,6 +139,22 @@ func (kv *sweepRoleKeyValue) Delete(key string, opts ...natsgo.DeleteOpt) error 
 		return err
 	}
 	return kv.KeyValue.Delete(key, opts...)
+}
+
+func (kv *sweepRoleKeyValue) DeleteWithHeader(key string, revision uint64, header natsgo.Header) error {
+	kv.mu.Lock()
+	kv.deletes[key]++
+	kv.deleteTotal++
+	first := kv.deleteTotal == 1
+	kv.mu.Unlock()
+	if first && kv.beforeFirstDelete != nil {
+		kv.beforeFirstDelete(key)
+	}
+	time.Sleep(kv.delay)
+	if err := kv.failDelete[key]; err != nil {
+		return err
+	}
+	return kv.base.DeleteWithHeader(key, revision, header)
 }
 
 // totals is how many Gets and Deletes the role bucket has taken through this handle.
@@ -223,6 +240,7 @@ func swapRoleBucketHandle[H natsgo.KeyValue](t *testing.T, reg *Registry, build 
 // straight through.
 func countRoleBucketCalls(t *testing.T, reg *Registry, handle *sweepRoleKeyValue) *sweepRoleKeyValue {
 	t.Helper()
+	handle.base = reg.roles()
 	handle.gets = map[string]int{}
 	handle.deletes = map[string]int{}
 	return swapRoleBucketHandle(t, reg,

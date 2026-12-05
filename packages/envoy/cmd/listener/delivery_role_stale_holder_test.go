@@ -57,7 +57,7 @@ func newStaleHolderRig(t *testing.T, role, holder string, since time.Duration) s
 	t.Helper()
 	harness := newListenerDeliveryHarness(t)
 	storeSessionHeartbeat(t, harness.client, holder, harness.sessionClock.Now().Add(-since))
-	if _, err := harness.registry.SetRole(holder, "test-machine", role, false); err != nil {
+	if _, _, err := harness.registry.SetRole(holder, "test-machine", role, false); err != nil {
 		t.Fatalf("claim the role: %v", err)
 	}
 	forwards := make(chan *natsgo.Msg, 4)

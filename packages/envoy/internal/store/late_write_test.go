@@ -143,7 +143,7 @@ func TestALateSoftClaimIsRefusedOverAReleaseMadeAfterItsRead(t *testing.T) {
 	}}
 	reg.roleKV = bus.NewKeyValue(late, reg.roleKV.WatchHandle(), reg.roleKV.Streams())
 
-	_, err := reg.SetRoleWithPrevious(context.Background(), RoleClaimRequest{
+	_, _, err := reg.SetRoleWithPrevious(context.Background(), RoleClaimRequest{
 		SessionID: claimant,
 		MachineID: "example-host",
 		Role:      role,
@@ -195,9 +195,9 @@ func (kv *returnedKeyWrite) back(key string) {
 // flight (the claim route's request ended), is refused by the bucket once another session's claim
 // and its release have overtaken it: the role is left unclaimed, as the release left it, and not
 // held by a claimant that was answered a failure. The claim writes at the revision of the entry it
-// read (roleClaimToWrite: 0 for a key that held none), never through Create, which, refused over
-// the release's delete marker, updates at that marker's revision (nats.go@v1.55.0 kv.go:729-739)
-// and lands.
+// read (readRoleRecordFromLeader: 0 for a key that held none), never through Create, which,
+// refused over the release's delete marker, updates at that marker's revision (nats.go@v1.55.0
+// kv.go:729-739) and lands.
 func TestALateOutrightClaimItsCallerAbandonedIsRefusedOverAReleaseMadeAfterItsRead(t *testing.T) {
 	conn, cleanup := connectNATS(t)
 	t.Cleanup(cleanup)
@@ -216,7 +216,7 @@ func TestALateOutrightClaimItsCallerAbandonedIsRefusedOverAReleaseMadeAfterItsRe
 	}}, returned: make(chan struct{})}
 	reg.roleKV = bus.NewKeyValue(late, reg.roleKV.WatchHandle(), reg.roleKV.Streams())
 
-	_, err := reg.SetRoleWithPrevious(ctx, RoleClaimRequest{
+	_, _, err := reg.SetRoleWithPrevious(ctx, RoleClaimRequest{
 		SessionID: claimant,
 		MachineID: "example-host",
 		Role:      role,
@@ -261,7 +261,7 @@ func TestALateConditionalClaimOverAClaimAndItsReleaseSaysItsWriteLost(t *testing
 	reg.roleKV = bus.NewKeyValue(late, reg.roleKV.WatchHandle(), reg.roleKV.Streams())
 
 	none := uint64(0)
-	_, err := reg.SetRoleWithPrevious(context.Background(), RoleClaimRequest{
+	_, _, err := reg.SetRoleWithPrevious(context.Background(), RoleClaimRequest{
 		SessionID:       claimant,
 		MachineID:       "example-host",
 		Role:            role,

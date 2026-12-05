@@ -57,7 +57,7 @@ func TestAClaimWhoseWriteFailedIsSuccessOnlyForTheClaimantsOwnProcess(t *testing
 			}
 			reg.roleKV = bus.NewKeyValue(racing, reg.roleKV.WatchHandle(), reg.roleKV.Streams())
 
-			_, err := reg.SetRoleWithPrevious(context.Background(), RoleClaimRequest{
+			_, _, err := reg.SetRoleWithPrevious(context.Background(), RoleClaimRequest{
 				SessionID:        holder,
 				MachineID:        "example-host",
 				ClientInstanceID: tc.claimant,

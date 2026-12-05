@@ -322,7 +322,7 @@ func TestEdgeReadsListOnlyTheTokensProjects(t *testing.T) {
 	rig.placeElsewhere(t, "ses_infra_agent", "INFRA")
 	rig.placeElsewhere(t, "ses_no_project")
 	for role, holder := range map[string]string{"legion-priv-priv-2-tester": peer, "legion-infra-infra-2-tester": peer} {
-		if _, err := rig.deps.registry.SetRole(holder, "test-machine", role, false); err != nil {
+		if _, _, err := rig.deps.registry.SetRole(holder, "test-machine", role, false); err != nil {
 			t.Fatalf("claim %s for %s: %v", role, holder, err)
 		}
 	}
