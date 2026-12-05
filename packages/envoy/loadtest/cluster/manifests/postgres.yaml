@@ -19,10 +19,13 @@
 #   compute from 45255 MB, a little less than 45 × 1024; the copy computes from the tier's MB, so
 #   its shared_buffers and effective_cache_size can be up to about 2% above the instance's.
 # Every other setting is PostgreSQL's default, except jit=off, which is Cloud SQL's (at the
-# argument below), and two of the copy's own:
+# argument below), and three of the copy's own:
 #   - track_commit_timestamp=on: the delivery latency from commit (loadgen's commit rows);
 #     production runs with it off.
 #   - log_lock_waits=on: lock waits longer than deadlock_timeout go to the log.
+#   - shared_preload_libraries=pg_stat_statements: so the copy can run `create extension
+#     pg_stat_statements` and loadgen pg-statements can read it, as Cloud SQL (which preloads it)
+#     serves it on the real clone.
 apiVersion: v1
 kind: Service
 metadata:
@@ -104,6 +107,12 @@ spec:
             # serves.
             - -c
             - jit=off
+            # pg_stat_statements, which loadgen's pg-statements reads: Cloud SQL preloads it, so
+            # the in-cluster Postgres must too (it is no default library). The copy runs
+            # `create extension pg_stat_statements` before seed renames the database to the
+            # template, so every reset from the template already holds the extension.
+            - -c
+            - shared_preload_libraries=pg_stat_statements
           env:
             - name: POSTGRES_USER
               value: dispatch

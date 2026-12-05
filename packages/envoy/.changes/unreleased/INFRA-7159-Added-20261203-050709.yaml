@@ -1,0 +1,17 @@
+kind: Added
+body: |-
+  Dispatch serves four load-test series on its API port's `/metrics`:
+  `envoy_dispatch_http_request_duration_seconds`, `envoy_dispatch_db_pool_acquire_seconds`,
+  `envoy_dispatch_outbox_oldest_unsent_seconds` and `envoy_dispatch_live_delivery_seconds`, and,
+  under `DISPATCH_TEST_HOOKS=1`, two test hooks: `DISPATCH_TEST_ROUTE_DELAY` delays a named route
+  inside its timed boundary and `DISPATCH_TEST_PLANT_ITEM` adds one planted item to a named route's
+  answer, while `DISPATCH_FINAL_METRICS_LOG=1` logs each series' final lines when the process stops.
+  The load test (`packages/envoy/loadtest/`) gains `loadgen copy`, which copies production's data
+  in place at a multiple on a Cloud SQL scratch copy with every private project's text replaced,
+  `loadgen mix-fetch`, which saves a named day's request mix, and `loadgen run -source mix`, which
+  replays that mix at a multiple of its rate with `-probe` reading as a private project's member to
+  count what it may not see. `loadgen judge` reads the run's series and the scratch copy's CPU and
+  writes a pass-or-fail report against the response-time, error and access limits.
+time: 2026-12-03T05:07:09Z
+custom:
+    Issue: INFRA-7159

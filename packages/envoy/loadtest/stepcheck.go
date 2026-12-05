@@ -203,15 +203,6 @@ func statReading(s stat, unit string, decimals int) (string, bool) {
 
 // --- the step's own files ---------------------------------------------------------------------
 
-// pgStatement is one of the window's slowest statements: Postgres's own text for it and the time
-// it took, as pg_stat_statements reports them.
-type pgStatement struct {
-	Query   string  `json:"query"`
-	Calls   int64   `json:"calls"`
-	MeanMs  float64 `json:"mean_ms"`
-	TotalMs float64 `json:"total_ms"`
-}
-
 // pgLockWait is one lock wait of the step's window as loadgen pg-statements records it: the
 // lock, what waited for it, what held it, how many samples saw it, and how long it waited where
 // the server times a wait (pg_locks.waitstart, Postgres 14 and after). WaitMsMax and WaitMsMean
@@ -241,14 +232,17 @@ func longestLockWait(waits []pgLockWait) *float64 {
 	return longest
 }
 
-// pgStatementsFile is the step's pg-statements.json: Postgres's slowest statements over the
-// step's window and the lock waits beside them, which R6 names together. Statements and
+// pgStatementsFile is the step's pg-statements.json: the window's statements ranked by their
+// increase over it and the lock waits beside them, which R6 names together. Statements and
 // LockWaits are pointers so that a collector that ran and found nothing reads differently from
 // one that never ran: an absent key is no reading, and an empty array is a reading of none,
 // which a step under load may legitimately have of lock waits and never of statements.
+// StatementsPartial is true when pg_stat_statements evicted a statement between the window's two
+// reads (its dealloc rose), so a start figure was lost.
 type pgStatementsFile struct {
-	Statements *[]pgStatement `json:"statements"`
-	LockWaits  *[]pgLockWait  `json:"lock_waits"`
+	Statements        *[]rankedStatement `json:"statements"`
+	StatementsPartial bool               `json:"statements_partial"`
+	LockWaits         *[]pgLockWait      `json:"lock_waits"`
 }
 
 // pgSizeFile is the step's pg-size.json: the database's size in bytes when the step started and
@@ -869,12 +863,16 @@ func (sc *stepCheck) statementsAndLocksClause() stepClause {
 		return failClause(name, pgStatementsFileName+" holds no lock_waits array")
 	}
 	statements, waits := *sc.statements.Statements, *sc.statements.LockWaits
-	// The array is the step's own order, the statement that took the most time first, so the
-	// first entry is the one a reader of the step looks at.
+	// The array is ranked by each statement's increase over the window, the greatest first, so
+	// the first entry is the one a reader of the step looks at.
+	partial := ""
+	if sc.statements.StatementsPartial {
+		partial = " (partial: pg_stat_statements evicted a statement in the window)"
+	}
 	top := statements[0]
-	reading := fmt.Sprintf("%s, the first taking %s ms over %s calls (mean %s ms); %s",
-		plural(len(statements), "statement"), num(top.TotalMs, 0), num(float64(top.Calls), 0), num(top.MeanMs, 1),
-		plural(len(waits), "lock wait"))
+	reading := fmt.Sprintf("%s, the first growing %s ms over %s calls in the window%s; %s",
+		plural(len(statements), "statement"), num(top.TotalExecTimeIncrease, 0), num(float64(top.CallsIncrease), 0),
+		partial, plural(len(waits), "lock wait"))
 	if longest := longestLockWait(waits); longest != nil {
 		reading += fmt.Sprintf(", the longest %s ms", num(*longest, 1))
 	}

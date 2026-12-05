@@ -46,11 +46,6 @@ import (
 // the next proposal by share, and the spill is counted (unitPlacer.take).
 const unitCapPerProposal = 30
 
-// unitStartStream is the PRNG stream the unit sessions' start schedule is drawn from: stream 1 is
-// the event generator's and stream 2 the request generator's (runEvents, runRequests), and a new
-// generator takes the next free number.
-const unitStartStream = 3
-
 // loopHeartbeat is how often a loop session re-registers, the heartbeat of the pi plugin
 // (packages/envoy-client/src/envoy-settings.ts).
 const loopHeartbeat = 90 * time.Second

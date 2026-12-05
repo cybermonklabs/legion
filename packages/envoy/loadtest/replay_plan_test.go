@@ -29,16 +29,16 @@ import (
 var rpAt = time.Date(2026, 10, 26, 22, 55, 0, 0, time.UTC)
 
 var (
-	rpSession = replayActor{Kind: "session", ID: "s-1"}
-	rpDaemon  = replayActor{Kind: "session", ID: "legion-daemon:ACME"}
-	rpUser    = replayActor{Kind: "user", ID: "person-a"}
+	rpSession = model.Actor{Kind: "session", ID: "s-1"}
+	rpDaemon  = model.Actor{Kind: "session", ID: "legion-daemon:ACME"}
+	rpUser    = model.Actor{Kind: "user", ID: "person-a"}
 )
 
 // rpDocText is a document whose sentences fallbackCandidates accepts.
 const rpDocText = "# Plan\n\nAlpha bravo charlie delta echo foxtrot golf. Hotel india juliet kilo lima mike november.\n\nOscar papa quebec romeo sierra tango uniform. Victor whiskey xray yankee zulu again here.\n\nThe quick brown fox jumps over the lazy dog today.\n"
 
 // rpEvent is one window.jsonl line.
-func rpEvent(id int64, typ, key string, actor replayActor, off time.Duration, payload any) string {
+func rpEvent(id int64, typ, key string, actor model.Actor, off time.Duration, payload any) string {
 	p, _ := json.Marshal(payload)
 	ev := map[string]any{"id": id, "issue_key": key, "project": "ACME", "seq": id, "type": typ, "actor": actor,
 		"notify": false, "created_at": rpAt.Add(off), "payload": json.RawMessage(p)}
@@ -55,7 +55,7 @@ func rpState() replayState {
 		{Key: "ACME-1", Number: 1, Exists: true, Title: "one", Status: "open",
 			Artifacts: []replayArtifact{{ID: "D1", Name: "spec", Kind: "doc", Primary: true, Version: 1, TextPath: "docs/D1.md", TextVersion: 1, VersionSizes: []int{size}}},
 			Comments:  []replayComment{{ID: "C1", Actor: rpSession, Body: "first", Open: true}}},
-		{Key: "ACME-2", Number: 2, Exists: true, Title: "two", Status: "open", Claim: &replayClaim{Actor: rpSession},
+		{Key: "ACME-2", Number: 2, Exists: true, Title: "two", Status: "open", Claim: &model.IssueClaim{Actor: rpSession},
 			Artifacts: []replayArtifact{{ID: "F2", Name: "blob.bin", Kind: "file", Version: 1, Size: &fsize}}},
 	}}
 }
@@ -194,7 +194,7 @@ func TestReplayPlainRoot(t *testing.T) {
 // rpDiff is a complete diff of rpDocText replacing its last sentence.
 const rpDiff = "--- v1\n+++ v2\n@@ -6,2 +6,2 @@\n \n-The quick brown fox jumps over the lazy dog today.\n+The quick brown fox jumps over the lazy cat today.\n"
 
-func rpVersionEvent(id int64, actor replayActor, named bool, diff *string, summary *string, size int) string {
+func rpVersionEvent(id int64, actor model.Actor, named bool, diff *string, summary *string, size int) string {
 	return rpEvent(id, "artifact.version", "ACME-1", actor, time.Second, map[string]any{"artifact_id": "D1", "name": "spec", "diff": diff,
 		"version": map[string]any{"number": 2, "named": named, "size": size, "summary": summary}})
 }
@@ -341,7 +341,7 @@ func TestReplayVersionsNotSent(t *testing.T) {
 	}
 }
 
-func rpIssueUpdate(id int64, actor replayActor, fields map[string]any) string {
+func rpIssueUpdate(id int64, actor model.Actor, fields map[string]any) string {
 	payload := map[string]any{"key": "ACME-1", "title": "one", "status": "open", "parent": nil, "priority": nil, "labels": []string{}, "route": nil, "blocked_by": []string{}}
 	for k, v := range fields {
 		payload[k] = v

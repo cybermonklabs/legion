@@ -539,6 +539,9 @@ func TestEverySettingReachesItsReader(t *testing.T) {
 		"DISPATCH_MERGE_WINDOW_REPOS":      TestMergeWindowRepositoriesSetting,
 		"DISPATCH_MERGE_WINDOW_WORKER_URL": TestMergeWindowWorkerURLSetting,
 		"DISPATCH_CLOSE_PULL_REQUESTS":     TestTheCloseSettingIsOffUnlessOn,
+		"DISPATCH_TEST_ROUTE_DELAY":        TestTheRouteDelayHookDelaysOnlyItsRoute,
+		"DISPATCH_TEST_PLANT_ITEM":         TestThePlantHookAddsTheItemToOnlyItsRoute,
+		"DISPATCH_FINAL_METRICS_LOG":       TestTheFinalMetricsLogSettingTurnsOnTheFinalLines,
 		"DATABASE_URL": func(t *testing.T) {
 			if boot := resolveWith(t, map[string]string{"DATABASE_URL": " postgres://from-the-table "}); boot.DatabaseURL != "postgres://from-the-table" {
 				t.Errorf("DatabaseURL = %q", boot.DatabaseURL)

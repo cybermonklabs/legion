@@ -197,6 +197,9 @@ type AppContextOptions struct {
 	// files in Postgres. See api.DepsInput.
 	Files            files.Store
 	TestHooksEnabled bool
+	// TestRouteHooks are a load test's route hooks (cmd/dispatch: DISPATCH_TEST_ROUTE_DELAY,
+	// DISPATCH_TEST_PLANT_ITEM); the zero value sets none. See api.Deps.TestRouteHooks.
+	TestRouteHooks api.TestRouteHooks
 	// RouteRosterTTL replaces how long a stored listener answer serves issue reads; zero keeps the
 	// server's five seconds. See api.Deps.RouteRosterTTL.
 	RouteRosterTTL time.Duration
@@ -308,6 +311,7 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		SearchHedgeAfter:       opts.SearchHedgeAfter,
 		Files:                  opts.Files,
 		TestHooksEnabled:       opts.TestHooksEnabled,
+		TestRouteHooks:         opts.TestRouteHooks,
 		RouteRosterTTL:         opts.RouteRosterTTL,
 		ListenerTakeoverWindow: opts.ListenerTakeoverWindow,
 		HorizonStallAfter:      opts.HorizonStallAfter,

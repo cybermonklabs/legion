@@ -646,10 +646,12 @@ func primaryCommit(rows []commitRow, primaryType string) *commitRow {
 }
 
 // readCommits reads the commit rows of the given markers of the run with this nonce over a direct
-// Postgres connection (commit-trigger.sql installs the table; track_commit_timestamp gives the
-// times). Every error names public.loadtest_event_commits. With no markers there is no row to
-// read, and it reads nothing: a step with no write in the window has nothing that depends on the
-// rows.
+// Postgres connection (commit-trigger.sql installs the table). Each row's commit time is
+// pg_xact_commit_timestamp(xmin) only where track_commit_timestamp is on: with it off, as on a
+// clone of production's flags, the rows are read with no time (CommitNs 0), so the run still
+// counts its committed marked writes and no step fails on the missing time. Every error names
+// public.loadtest_event_commits. With no markers there is no row to read, and it reads nothing: a
+// step with no write in the window has nothing that depends on the rows.
 func readCommits(ctx context.Context, pgURL string, nonce int64, markers []int64) ([]commitRow, error) {
 	if len(markers) == 0 {
 		return nil, nil
@@ -664,7 +666,8 @@ func readCommits(ctx context.Context, pgURL string, nonce int64, markers []int64
 		tags[i] = markerTag(nonce, m)
 	}
 	rows, err := conn.Query(ctx, `
-		select event_id, type, marker, pg_xact_commit_timestamp(xmin)
+		select event_id, type, marker,
+		       case when current_setting('track_commit_timestamp') = 'on' then pg_xact_commit_timestamp(xmin) end
 		from public.loadtest_event_commits where marker = any($1)`, tags)
 	if err != nil {
 		return nil, fmt.Errorf("read public.loadtest_event_commits (is commit-trigger.sql installed?): %w", err)

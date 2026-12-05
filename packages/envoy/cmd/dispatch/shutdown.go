@@ -111,8 +111,13 @@ var processStarted = time.Now()
 // the registry's row is deleted. The exit deadline bounds agent-stream subscription joins and
 // queued-message publishes, and lets the pool stop waiting for leases held by cancelled passes.
 // It is returned to main to bound the CI verify watch's end.
+//
+// final, when it is not nil, is the last step: it runs once shutdown has, told whether the stop
+// was complete (shutdown), and serveUntilStopped returns after it (writeFinalMetrics, under
+// DISPATCH_FINAL_METRICS_LOG=1).
 func serveUntilStopped(ctx context.Context, cancel context.CancelFunc, server *http.Server, listener net.Listener,
-	documentService *docs.Service, pool *store.Pool, armExit func(time.Time), waitBackground, waitIntakes, deregister func(), lost <-chan error, outboxStopped <-chan struct{}, httpDrain time.Duration) (time.Time, error) {
+	documentService *docs.Service, pool *store.Pool, armExit func(time.Time), waitBackground, waitIntakes, deregister func(), lost <-chan error, outboxStopped <-chan struct{}, httpDrain time.Duration,
+	final func(complete bool)) (time.Time, error) {
 	serveErr := make(chan error, 1)
 	go func() {
 		slog.Info("dispatch: listening", "addr", listener.Addr().String(), "since_start_ms", time.Since(processStarted).Milliseconds())
@@ -133,7 +138,10 @@ func serveUntilStopped(ctx context.Context, cancel context.CancelFunc, server *h
 	armExit(exitDeadline)
 	pool.ArmLeaseExit(exitDeadline)
 	slog.Info("dispatch: shutting down")
-	shutdown(clock.Real(), server, documentService, pool, waitBackground, waitIntakes, deregister, outboxStopped, httpDrain, exitDeadline)
+	complete := shutdown(clock.Real(), server, documentService, pool, waitBackground, waitIntakes, deregister, outboxStopped, httpDrain, exitDeadline)
+	if final != nil {
+		final(complete)
+	}
 	select {
 	case err := <-serveErr:
 		return exitDeadline, err
@@ -189,7 +197,10 @@ func serveUntilStopped(ctx context.Context, cancel context.CancelFunc, server *h
 // the outbox run on c, the wall clock in production (serveUntilStopped), so a test moves a fake
 // clock through them (TestShutdownGivesUpOnAnOutboxThatNeverStopsByTheExitDeadline); the health
 // probes and the pauses between them (waitUntilIdle, closePool) run on the wall clock.
-func shutdown(c clock.Clock, server *http.Server, documentService *docs.Service, pool *store.Pool, waitBackground, waitIntakes, deregister func(), outboxStopped <-chan struct{}, httpDrain time.Duration, exitDeadline time.Time) {
+//
+// It reports whether the stop was complete: false when the database stopped answering
+// (waitUntilIdle) or the outbox had not stopped by the exit deadline (waitForOutbox).
+func shutdown(c clock.Clock, server *http.Server, documentService *docs.Service, pool *store.Pool, waitBackground, waitIntakes, deregister func(), outboxStopped <-chan struct{}, httpDrain time.Duration, exitDeadline time.Time) bool {
 	drained := make(chan struct{})
 	go func() {
 		defer close(drained)
@@ -209,31 +220,35 @@ func shutdown(c clock.Clock, server *http.Server, documentService *docs.Service,
 	}
 	waitBackground()
 	waitIntakes()
-	if waitUntilIdle(drained, pool) {
-		waitForOutbox(c, outboxStopped, exitDeadline)
-		deregister()
-		closePool(pool)
+	if !waitUntilIdle(drained, pool) {
+		return false
 	}
+	stopped := waitForOutbox(c, outboxStopped, exitDeadline)
+	deregister()
+	closePool(pool)
+	return stopped
 }
 
-// waitForOutbox waits until outboxStopped closes or by passes on c, whichever comes first; a nil
-// outboxStopped is no outbox, and nothing to wait for.
-func waitForOutbox(c clock.Clock, outboxStopped <-chan struct{}, by time.Time) {
+// waitForOutbox waits until outboxStopped closes or by passes on c, whichever comes first, and
+// reports whether the outbox stopped; a nil outboxStopped is no outbox, and nothing to wait for.
+func waitForOutbox(c clock.Clock, outboxStopped <-chan struct{}, by time.Time) bool {
 	if outboxStopped == nil {
-		return
+		return true
 	}
 	deadline, cancel := c.WithDeadline(context.Background(), by)
 	defer cancel()
 	select {
 	case <-outboxStopped:
+		return true
 	case <-deadline.Done():
 		// If both are ready, a stopped outbox does not need a warning.
 		select {
 		case <-outboxStopped:
-			return
+			return true
 		default:
 		}
 		slog.Warn("dispatch: close the pool with the events outbox still stopping", "deadline", by)
+		return false
 	}
 }
 

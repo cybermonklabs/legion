@@ -203,7 +203,7 @@ func TestStubEmbedThrottlesEveryNthBatch(t *testing.T) {
 // postStubEmbed sends one request the way Dispatch's client does and returns the status and the
 // error code the body names. It is how the refusals that client never reaches are exercised: it
 // refuses a batch past 96 texts itself (boundBatch), and it always asks for embed.Dimension.
-func postStubEmbed(t *testing.T, client *http.Client, endpoint, key string, body stubEmbedRequest) (int, string) {
+func postStubEmbed(t *testing.T, client *http.Client, endpoint, key string, body embed.AzureEmbedRequest) (int, string) {
 	t.Helper()
 	payload, err := json.Marshal(body)
 	if err != nil {
@@ -238,13 +238,13 @@ func TestStubEmbedRefusesABatchAndAWidthAzureWouldRefuse(t *testing.T) {
 	}
 	for _, c := range []struct {
 		name    string
-		request stubEmbedRequest
+		request embed.AzureEmbedRequest
 		status  int
 		code    string
 	}{
-		{"97 texts", stubEmbedRequest{Model: "embed-v-4-0", Input: tooMany, InputType: "document", Dimensions: stubEmbedDimension, EncodingFormat: "float"}, http.StatusBadRequest, "too_many_inputs"},
-		{"1024 wide", stubEmbedRequest{Model: "embed-v-4-0", Input: []string{"a text"}, InputType: "document", Dimensions: 1024, EncodingFormat: "float"}, http.StatusBadRequest, "unsupported_dimensions"},
-		{"no input", stubEmbedRequest{Model: "embed-v-4-0", Input: nil, InputType: "document", Dimensions: stubEmbedDimension, EncodingFormat: "float"}, http.StatusBadRequest, "no_input"},
+		{"97 texts", embed.AzureEmbedRequest{Model: "embed-v-4-0", Input: tooMany, InputType: "document", Dimensions: stubEmbedDimension, EncodingFormat: "float"}, http.StatusBadRequest, "too_many_inputs"},
+		{"1024 wide", embed.AzureEmbedRequest{Model: "embed-v-4-0", Input: []string{"a text"}, InputType: "document", Dimensions: 1024, EncodingFormat: "float"}, http.StatusBadRequest, "unsupported_dimensions"},
+		{"no input", embed.AzureEmbedRequest{Model: "embed-v-4-0", Input: nil, InputType: "document", Dimensions: stubEmbedDimension, EncodingFormat: "float"}, http.StatusBadRequest, "no_input"},
 	} {
 		status, code := postStubEmbed(t, client, endpoint, "stub-key", c.request)
 		if status != c.status || code != c.code {

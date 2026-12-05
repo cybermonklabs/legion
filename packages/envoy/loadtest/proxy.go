@@ -14,7 +14,6 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
-	"log"
 	"net"
 	"net/http"
 	"time"
@@ -34,6 +33,7 @@ func runProxy(args []string) error {
 	if err != nil {
 		return err
 	}
+	lg := newLogger("proxy")
 	var counters *wireCounters
 	if *stats != "" {
 		statsLn, err := net.Listen("tcp", *stats)
@@ -46,10 +46,10 @@ func runProxy(args []string) error {
 			w.Header().Set("Content-Type", "application/json")
 			_ = json.NewEncoder(w).Encode(counters.snapshot())
 		})
-		go func() { log.Printf("proxy stats: %v", http.Serve(statsLn, mux)) }()
-		log.Printf("proxy stats on http://%s/stats", *stats)
+		go func() { lg.Printf("stats: %v", http.Serve(statsLn, mux)) }()
+		lg.Printf("stats on http://%s/stats", *stats)
 	}
-	log.Printf("proxy listening %s -> %s rtt=%s", *listen, *target, *rtt)
+	lg.Printf("listening %s -> %s rtt=%s", *listen, *target, *rtt)
 	delay := *rtt / 2
 	for {
 		client, err := ln.Accept()
@@ -58,7 +58,7 @@ func runProxy(args []string) error {
 		}
 		server, err := net.Dial("tcp", *target)
 		if err != nil {
-			log.Printf("proxy: dial %s: %v", *target, err)
+			lg.Printf("dial %s: %v", *target, err)
 			_ = client.Close()
 			continue
 		}

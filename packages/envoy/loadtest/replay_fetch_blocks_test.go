@@ -6,10 +6,12 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 func TestVersionSizes(t *testing.T) {
-	versions := []listedVersion{{Number: 1, Size: new(10)}, {Number: 2}, {Number: 4, Size: new(40)}}
+	versions := []model.Version{{Number: 1, Size: new(10)}, {Number: 2}, {Number: 4, Size: new(40)}}
 	if got := versionSizes(versions, 3); !slices.Equal(got, []int{10, -1, -1}) {
 		t.Fatalf("sizes %v", got)
 	}
@@ -20,19 +22,20 @@ func TestVersionSizes(t *testing.T) {
 
 func TestSetBlockVersions(t *testing.T) {
 	at := tAt
-	res := func(at time.Time) *replayAskResolution {
-		return &replayAskResolution{Kind: "resolved", Reason: "r", By: replayActor{Kind: "session", ID: "s1"}, At: at}
+	res := func(at time.Time) *model.AskResolution {
+		return &model.AskResolution{Kind: "resolved", Reason: "r", Actor: model.Actor{Kind: "session", ID: "s1"}, At: at}
 	}
-	st := replayState{Issues: []replayIssue{{Key: "PRJ-1", Exists: true,
-		Artifacts: []replayArtifact{{ID: "d1", Kind: "doc", Version: 4}},
+	d1 := &model.AskBlockArtifact{ID: "d1"}
+	st := replayState{Issues: []replayIssue{{Issue: model.Issue{Key: "PRJ-1"}, Exists: true,
+		Artifacts: []replayArtifact{{Artifact: model.Artifact{ID: "d1", Kind: "doc"}, Version: 4}},
 		Asks: []replayAsk{
-			{ID: "a1", State: "answered", BlockID: new("b1"), BlockArtifactID: new("d1"), Answer: &replayAskAnswer{At: at}},
-			{ID: "a2", State: "answered", BlockID: new("b2"), BlockArtifactID: new("d1"), Answer: &replayAskAnswer{At: at.Add(time.Hour)}},
-			{ID: "a3", State: "open", BlockID: new("b3"), BlockArtifactID: new("d1")},
-			{ID: "a4", State: "resolved", BlockID: new("b4"), BlockArtifactID: new("d1"), Resolution: res(at.Add(30 * time.Second))},
-			{ID: "a5", State: "resolved", BlockID: new("b5"), BlockArtifactID: new("d1"), Resolution: res(at.Add(time.Hour))},
+			{Ask: model.Ask{ID: "a1", State: "answered", BlockID: new("b1"), BlockArtifact: d1, Answer: &model.AskAnswer{At: at}}},
+			{Ask: model.Ask{ID: "a2", State: "answered", BlockID: new("b2"), BlockArtifact: d1, Answer: &model.AskAnswer{At: at.Add(time.Hour)}}},
+			{Ask: model.Ask{ID: "a3", State: "open", BlockID: new("b3"), BlockArtifact: d1}},
+			{Ask: model.Ask{ID: "a4", State: "resolved", BlockID: new("b4"), BlockArtifact: d1, Resolution: res(at.Add(30 * time.Second))}},
+			{Ask: model.Ask{ID: "a5", State: "resolved", BlockID: new("b5"), BlockArtifact: d1, Resolution: res(at.Add(time.Hour))}},
 		}}}}
-	byID := map[string]listedArtifact{"d1": {ID: "d1", Versions: []listedVersion{
+	byID := map[string]model.Artifact{"d1": {ID: "d1", Versions: []model.Version{
 		{Number: 2, CreatedAt: at.Add(-time.Minute)}, {Number: 3, CreatedAt: at.Add(time.Second)},
 		{Number: 4, CreatedAt: at.Add(time.Minute)}, {Number: 5, CreatedAt: at.Add(2 * time.Hour)},
 	}}}
@@ -47,13 +50,14 @@ func TestSetBlockVersions(t *testing.T) {
 }
 
 func TestDropResolvedOutsideText(t *testing.T) {
-	res := &replayAskResolution{Kind: "retracted", Reason: "r", At: tAt}
-	st := replayState{Issues: []replayIssue{{Key: "PRJ-1", Exists: true, Asks: []replayAsk{
-		{ID: "kept", State: "resolved", BlockID: new("b1"), BlockArtifactID: new("d1"), Resolution: res},
-		{ID: "gone", State: "resolved", BlockID: new("b2"), BlockArtifactID: new("d1"), Resolution: res},
-		{ID: "nodoc", State: "resolved", BlockID: new("b1"), Resolution: res},
-		{ID: "open", State: "open", BlockID: new("b9"), BlockArtifactID: new("d1")},
-		{ID: "plain", State: "answered"},
+	res := &model.AskResolution{Kind: "retracted", Reason: "r", At: tAt}
+	d1 := &model.AskBlockArtifact{ID: "d1"}
+	st := replayState{Issues: []replayIssue{{Issue: model.Issue{Key: "PRJ-1"}, Exists: true, Asks: []replayAsk{
+		{Ask: model.Ask{ID: "kept", State: "resolved", BlockID: new("b1"), BlockArtifact: d1, Resolution: res}},
+		{Ask: model.Ask{ID: "gone", State: "resolved", BlockID: new("b2"), BlockArtifact: d1, Resolution: res}},
+		{Ask: model.Ask{ID: "nodoc", State: "resolved", BlockID: new("b1"), Resolution: res}},
+		{Ask: model.Ask{ID: "open", State: "open", BlockID: new("b9"), BlockArtifact: d1}},
+		{Ask: model.Ask{ID: "plain", State: "answered"}},
 	}}}}
 	dropResolvedOutsideText(&st, map[string]string{"d1": "Intro.\n\n:::ask{#b1 urgency=\"med\" state=\"resolved\"}\nQ\n:::\n\nb2 is named but not a block.\n"})
 	var ids []string
@@ -68,20 +72,12 @@ func TestDropResolvedOutsideText(t *testing.T) {
 func TestBuildBlockMap(t *testing.T) {
 	md := "é intro paragraph\n\n| a | b |\n|---|---|\n| x | y |\n"
 	tableFrom := strings.Index(md, "| a")
-	served := []servedBlock{
+	served := []model.ArtifactBlock{
 		{ID: "p", Type: "paragraph", From: 0, To: len("é intro paragraph")},
 		{ID: "t", Type: "table", From: tableFrom, To: len(md) - 1},
 		{ID: "bad", Type: "paragraph", From: 5, To: len(md) + 10},
 	}
-	served[1].Table = &struct {
-		Rows []struct {
-			ID    string `json:"id"`
-			Cells []struct {
-				ID   string `json:"id"`
-				Text string `json:"text"`
-			} `json:"cells"`
-		} `json:"rows"`
-	}{}
+	served[1].Table = &model.BlockTable{}
 	if err := json.Unmarshal([]byte(`{"rows":[{"id":"r1","cells":[{"id":"c1","text":"x"},{"id":"c2","text":"y"}]}]}`), served[1].Table); err != nil {
 		t.Fatal(err)
 	}
@@ -103,12 +99,12 @@ func TestBuildBlockMap(t *testing.T) {
 func TestCountAnchorRules(t *testing.T) {
 	text := "First unique paragraph sentence here.\n\nSecond paragraph with other words.\n"
 	st := replayState{
-		Issues: []replayIssue{{Key: "PRJ-1", Exists: true,
+		Issues: []replayIssue{{Issue: model.Issue{Key: "PRJ-1"}, Exists: true,
 			Comments: []replayComment{
-				{ID: "c1", Anchor: &replayAnchor{ArtifactID: "d1", Quote: "unique paragraph", BlockID: new("p1")}},
-				{ID: "c2", Anchor: &replayAnchor{ArtifactID: "d1", Quote: "gone", BlockID: new("p2"), Orphaned: true}},
-				{ID: "c3", Anchor: &replayAnchor{ArtifactID: "nodoc", Quote: "x"}},
-				{ID: "c4"},
+				{Comment: model.Comment{ID: "c1", Anchor: &model.Anchor{ArtifactID: "d1", Quote: "unique paragraph", BlockID: new("p1")}}},
+				{Comment: model.Comment{ID: "c2", Anchor: &model.Anchor{ArtifactID: "d1", Quote: "gone", BlockID: new("p2"), Orphaned: true}}},
+				{Comment: model.Comment{ID: "c3", Anchor: &model.Anchor{ArtifactID: "nodoc", Quote: "x"}}},
+				{Comment: model.Comment{ID: "c4"}},
 			}}},
 		BlockMaps: map[string]*replayBlockMap{"d1": {Version: 2, Blocks: []replayBlock{
 			{ID: "p1", Text: "First unique paragraph sentence here."},
@@ -116,8 +112,8 @@ func TestCountAnchorRules(t *testing.T) {
 		}}},
 	}
 	window := []replayEvent{
-		{Type: "comment.created", Payload: json.RawMessage(`{"id":"w1","anchor":{"artifact_id":"d1","quote":"other words","block_id":"p2"}}`)},
-		{Type: "comment.created", Payload: json.RawMessage(`{"id":"w2","body":"plain"}`)},
+		{Event: model.Event{Type: "comment.created"}, Payload: json.RawMessage(`{"id":"w1","anchor":{"artifact_id":"d1","quote":"other words","block_id":"p2"}}`)},
+		{Event: model.Event{Type: "comment.created"}, Payload: json.RawMessage(`{"id":"w2","body":"plain"}`)},
 	}
 	got := countAnchorRules(st, window, map[string]string{"d1": text})
 	want := map[string]int{ruleLoggedQuote: 2, ruleInBlock: 1, "no_text": 1}

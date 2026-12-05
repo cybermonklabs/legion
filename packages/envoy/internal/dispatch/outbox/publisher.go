@@ -83,8 +83,15 @@ type Deps struct {
 	// publisher hold is taken and renewed on. cmd/dispatch gives it a store on a pool of its own
 	// (store.Pool.Outbox), so the requests queued on the shared pool never hold a publish or a
 	// renewal back.
-	Store     *store.Store
-	Publisher Publisher
+	Store *store.Store
+	// UnsentReads is the pool the holder reads its oldest owed event through (OldestUnsentMetric),
+	// on a ticker of its own beside the publish loop (oldestUnsent.readEvery). It is not Store's
+	// pool: cmd/dispatch gives that one two connections, one for serve's statements and one for
+	// the publisher hold's renewal, and a third user beside them could hold a renewal back.
+	// cmd/dispatch passes the shared pool. Nil reads through Store's pool, as this package's tests
+	// run it.
+	UnsentReads *store.Pool
+	Publisher   Publisher
 	// Broker wakes the outbox for every event this process commits.
 	Broker *events.Broker
 	// Listen dials the outbox's LISTEN connection (pglisten.Listener.Dial): cmd/dispatch passes
@@ -374,6 +381,9 @@ func publishBatch(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, 
 	// here, the hold covering the window it opened; whether those answers may still be
 	// scheduled is the record's own check, on the database's clock (recordBatch).
 	settleAndRecord := func(owned []*batchEvent, releaseUnacknowledged bool) (settlement, error) {
+		// Every send of owned has its answer by now: the moment a published event's publish is
+		// timed to (observeBusDeliveries), read before the record's statements.
+		acked := deps.Broker.Delivery().Now()
 		var outcomes []outcome
 		var settled []*batchEvent
 		var done settlement
@@ -417,6 +427,9 @@ func publishBatch(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, 
 		reached := deliveredGraph(settled, inARole, time.Now())
 		holds, err := recordBatch(record, deps, outcomes, holder, reached)
 		done.holds = holds
+		if err == nil && holds {
+			observeBusDeliveries(deps, settled, acked)
+		}
 		return done, err
 	}
 	// settleOwner settles, records and releases owner as soon as the last chain of its own has

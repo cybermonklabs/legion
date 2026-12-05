@@ -32,8 +32,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-func TestMain(m *testing.M) { os.Exit(cmdtest.Main(m)) }
-
 // The copy's subjects (manifests/listener.yaml, cluster.sh mint_identity), and one the listener
 // lists nowhere.
 const (

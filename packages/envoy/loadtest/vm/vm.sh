@@ -122,9 +122,10 @@
 # federated Kubernetes principal with no POSIX profile of its own, so no key of this pod's
 # authenticates anywhere. Before it reaches a machine, each subcommand mints an access token for
 # the deployment's login_service_account (which holds roles/compute.osAdminLogin on the
-# machines) with this pod's own metadata token, imports the run's public key for that account
-# with an expiry of a day, reads that account's POSIX user name from its login profile, and runs
-# every ssh as `ssh -F /dev/null -i <the run's private key> <that user>@<the machine's host>`.
+# machines) with the driver's own Google token (google_token), imports the run's public key for
+# that account with an expiry of a day, reads that account's POSIX user name from its login
+# profile, and runs every ssh as
+# `ssh -F /dev/null -i <the run's private key> <that user>@<the machine's host>`.
 # A process of this script can outlive that day -- a series of hour-long steps, a seed whose
 # embedding gate waits eight hours -- so each step and each seed phase imports the same key
 # again at its start when under two hours of its life is left, reading what is left from the
@@ -182,8 +183,8 @@
 # "<remote_root>/nats", paths.cert "<remote_root>/stub-embed.pem", paths.stateful_dir
 # "<remote_root's own last element>" (the directory under /mnt/stateful_partition that
 # remote_root is a bind mount of), paths.cgroup "/sys/fs/cgroup/system.slice/docker-%s.scope",
-# token_url, sqladmin, compute, iamcredentials and oslogin (the Google endpoints, for a test
-# server), and the whole of load (below).
+# sqladmin, compute, iamcredentials and oslogin (the Google endpoints, for a test server), and the
+# whole of load (below).
 #
 # The load a step sends, from R5 and R7. A step drives two populations at once, because the
 # question this issue asks is whether production Dispatch carries the spec loop's load on top of
@@ -230,11 +231,11 @@
 # instance directly, as cloudsql-cpu does, with the database's URL in a file of mode 600 under the
 # run's directory here that is removed when the step ends (pg_step_secret): `loadgen pg-size`
 # reads the size after the reset of the deployment and before any load, and again once the load
-# has ended, into <step>/pg-size.json; `loadgen pg-statements` starts with that first read, resets
-# pg_stat_statements so the statements the step shows are the step's own writes and not the
-# reset's, samples the lock waits for the length of the step, and writes <step>/pg-statements.json
-# when the step stops it. Each one failing is a note and never a step failure, as cgroup-merge and
-# cloudsql-cpu are: what the step measured stands without them.
+# has ended, into <step>/pg-size.json; `loadgen pg-statements` reads every row of pg_stat_statements
+# at the window's start, samples the lock waits for the length of the step, reads every row again at
+# its end, and ranks each statement by its increase between the two reads -- never a reset -- writing
+# <step>/pg-statements.json when the step stops it. Each one failing is a note and never a step
+# failure, as cgroup-merge and cloudsql-cpu are: what the step measured stands without them.
 #
 # A step's stop takes its remote work with it. ssh carries no signal to the command it runs, so a
 # series stopped on this pod with a TERM left `loadgen run` loading the deployment from the load
@@ -262,7 +263,7 @@
 # not RUNNING removes the step's directory, says which machine stopped, and ends the step with
 # status 3, which series reports and stops on.
 #
-# Needs ssh, ssh-keygen, curl, jq, psql, nc (on the machines), tar, gzip and loadgen. Every
+# Needs ssh, ssh-keygen, curl, jq, psql, nc (on the machines), tar, gzip, gcloud and loadgen. Every
 # subcommand needs --config; none creates, resizes or removes a machine or the instance.
 set -euo pipefail
 
@@ -319,9 +320,8 @@ PPROF_TUNNEL_COMMAND_DEFAULT="ssh -N -o BatchMode=yes -o ExitOnForwardFailure=ye
 # nothing under it is a device or needs a set-user-id bit.
 STATEFUL_PARTITION=/mnt/stateful_partition
 REMOTE_ROOT_MOUNT_OPTIONS=exec,nosuid,nodev
-# The Google endpoints and the metadata server's token, each overridable in the deployment file
-# so a test server can stand in for them (cloudsqlcpu.go does the same).
-TOKEN_URL_DEFAULT=http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/token
+# The Google endpoints, each overridable in the deployment file so a test server can stand in for
+# them (cloudsqlcpu.go's -api does the same).
 SQLADMIN_DEFAULT=https://sqladmin.googleapis.com
 COMPUTE_DEFAULT=https://compute.googleapis.com
 IAMCREDENTIALS_DEFAULT=https://iamcredentials.googleapis.com
@@ -909,13 +909,13 @@ docker_on() {
 
 # ---- Google's APIs ------------------------------------------------------------------------------
 
-# google_token: an access token for this pod's Google identity, from the metadata server.
+# google_token: an access token for the driver's own Google identity, as gcloud gives it: the
+# account gcloud is signed in as, or this pod's workload identity where none is.
 google_token() {
-  local url token
-  url=$(cfg .token_url "$TOKEN_URL_DEFAULT")
-  token=$(curl -fsS --max-time 30 -H 'Metadata-Flavor: Google' "$url" | jq -r '.access_token // empty') ||
-    die "reading an access token from $url failed"
-  [ -n "$token" ] || die "the metadata server at $url answered no access_token"
+  local token
+  token=$(gcloud auth print-access-token) ||
+    die "gcloud auth print-access-token gave no access token for the driver's Google identity"
+  [ -n "$token" ] || die "gcloud auth print-access-token answered no access token"
   printf '%s\n' "$token"
 }
 
@@ -998,8 +998,8 @@ oslogin_key_left() {
 # anywhere; these four steps are what does:
 #
 #   1. an access token of the deployment's login service account, which holds
-#      roles/compute.osAdminLogin on the machines, minted at iamcredentials with the pod's own
-#      metadata token;
+#      roles/compute.osAdminLogin on the machines, minted at iamcredentials with the driver's own
+#      Google token (google_token);
 #   2. the run's public key imported for that account at oslogin, with an expiry of
 #      OSLOGIN_KEY_SECONDS, so a key this run imports does not outlive it by more than a day,
 #      and the second it was imported at recorded beside the keypair (oslogin_key_left);
@@ -2377,7 +2377,7 @@ pg_step_secret_remove() {
 
 # pg_collect_start NAME DIR: the database's size before any load, and the collector that reads the
 # statements and the lock waits over the step. Both run after the reset of the deployment, so the
-# size the step starts from is the size the reset left and the statements are the step's own.
+# size the step starts from is the size the reset left and the window's statements are the step's own.
 #
 # The extension comes first. pg_stat_statements.track and .max are flags of the instance, but the
 # view itself lives in the database the extension was created in, and the reset makes the step's
@@ -2397,8 +2397,9 @@ pg_collect_start() {
 }
 
 # pg_watch_start NAME DIR: loadgen pg-statements for the length of the step, its pid in
-# PG_WATCH_PID. It resets pg_stat_statements at its start, reads pg_locks while the load runs and
-# writes DIR/pg-statements.json when it is stopped.
+# PG_WATCH_PID. It reads every row of pg_stat_statements at the window's start, reads pg_locks while
+# the load runs, reads every row again at its end, and writes the ranked increases to
+# DIR/pg-statements.json when it is stopped.
 #
 # The binary is started here rather than through loadgen_local for the reason sampler_start gives:
 # a shell function backgrounded with & runs in a subshell of its own, $! is that subshell's pid and

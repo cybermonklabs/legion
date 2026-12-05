@@ -32,6 +32,19 @@ func TopicPrefix(topic string) string {
 // DefaultBuckets are the standard histogram buckets for delivery duration.
 var DefaultBuckets = []float64{0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10}
 
+// LimitBuckets are the bounds, in seconds, of Dispatch's three latency histograms: a request's
+// time (envoy_dispatch_http_request_duration_seconds), a wait for a pooled connection
+// (envoy_dispatch_db_pool_acquire_seconds) and a live delivery (envoy_dispatch_live_delivery_seconds).
+// Each response-time limit Dispatch is judged against (0.3, 0.5, 1, 2 and 2.5 s) is a bound, so a
+// verdict counts the observations at or below its limit exactly, and the bounds are close enough
+// that a percentile interpolated inside one bucket lands near the percentile of the observations
+// themselves. Above 60 s is the +Inf bucket alone, where a live delivery whose commit time never
+// came is counted.
+var LimitBuckets = []float64{
+	0.005, 0.01, 0.025, 0.05, 0.075, 0.1, 0.15, 0.2, 0.25, 0.3, 0.4, 0.5, 0.75,
+	1, 1.5, 2, 2.5, 3, 4, 5, 7.5, 10, 15, 20, 30, 60,
+}
+
 // Registry collects metrics and serves them in Prometheus text exposition format.
 type Registry struct {
 	mu         sync.RWMutex
@@ -135,8 +148,13 @@ func (r *Registry) NewHistogram(name, help string, buckets []float64) *Histogram
 
 // Observe records a value in the histogram for the given label set.
 func (h *Histogram) Observe(value float64, labels ...[2]string) {
-	key := labelKey(labels)
+	h.entry(labelKey(labels), labels).observe(h.bounds, value)
+}
+
+// entry is the series of key, labelled labels, made the first time it is asked for.
+func (h *Histogram) entry(key string, labels [][2]string) *histEntry {
 	h.mu.Lock()
+	defer h.mu.Unlock()
 	e, ok := h.series[key]
 	if !ok {
 		bc := make([]*atomic.Int64, len(h.bounds))
@@ -146,10 +164,12 @@ func (h *Histogram) Observe(value float64, labels ...[2]string) {
 		e = &histEntry{formatted: labelFormat(labels), buckets: bc}
 		h.series[key] = e
 	}
-	h.mu.Unlock()
+	return e
+}
 
+func (e *histEntry) observe(bounds []float64, value float64) {
 	// Increment only the first matching bucket (non-cumulative storage).
-	for i, bound := range h.bounds {
+	for i, bound := range bounds {
 		if value <= bound {
 			e.buckets[i].Add(1)
 			break
@@ -163,6 +183,32 @@ func (h *Histogram) Observe(value float64, labels ...[2]string) {
 			break
 		}
 	}
+}
+
+// HistogramSeries is one label set of a histogram, named once, for a caller that observes it on
+// a hot path: its observations take no lock and allocate nothing once the first has made the
+// series. The series appears on a scrape only from its first observation, as one Observe makes
+// does.
+type HistogramSeries struct {
+	histogram *Histogram
+	key       string
+	labels    [][2]string
+	made      atomic.Pointer[histEntry]
+}
+
+// Series is h's series labelled labels.
+func (h *Histogram) Series(labels ...[2]string) *HistogramSeries {
+	return &HistogramSeries{histogram: h, key: labelKey(labels), labels: labels}
+}
+
+// Observe records value in the series.
+func (s *HistogramSeries) Observe(value float64) {
+	e := s.made.Load()
+	if e == nil {
+		e = s.histogram.entry(s.key, s.labels)
+		s.made.Store(e)
+	}
+	e.observe(s.histogram.bounds, value)
 }
 
 // ---------------------------------------------------------------------------

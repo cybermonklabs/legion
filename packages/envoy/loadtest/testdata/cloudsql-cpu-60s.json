@@ -1,0 +1,562 @@
+{
+  "timeSeries": [
+    {
+      "metric": {
+        "type": "cloudsql.googleapis.com/database/cpu/utilization"
+      },
+      "resource": {
+        "type": "cloudsql_database",
+        "labels": {
+          "project_id": "example-project",
+          "region": "us-west1",
+          "database_id": "example-project:example-instance"
+        }
+      },
+      "metricKind": "GAUGE",
+      "valueType": "DOUBLE",
+      "points": [
+        {
+          "interval": {
+            "startTime": "2026-11-30T13:00:00Z",
+            "endTime": "2026-11-30T13:00:00Z"
+          },
+          "value": {
+            "doubleValue": 0.62827435854778746
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-11-30T12:59:00Z",
+            "endTime": "2026-11-30T12:59:00Z"
+          },
+          "value": {
+            "doubleValue": 0.604396942537763
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-11-30T12:58:00Z",
+            "endTime": "2026-11-30T12:58:00Z"
+          },
+          "value": {
+            "doubleValue": 0.59763371567557133
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-11-30T12:57:00Z",
+            "endTime": "2026-11-30T12:57:00Z"
+          },
+          "value": {
+            "doubleValue": 0.75128780101586012
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-11-30T12:56:00Z",
+            "endTime": "2026-11-30T12:56:00Z"
+          },
+          "value": {
+            "doubleValue": 0.73385984471315169
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-11-30T12:55:00Z",
+            "endTime": "2026-11-30T12:55:00Z"
+          },
+          "value": {
+            "doubleValue": 0.56774432917445661
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-11-30T12:54:00Z",
+            "endTime": "2026-11-30T12:54:00Z"
+          },
+          "value": {
+            "doubleValue": 0.57703920606024139
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-11-30T12:53:00Z",
+            "endTime": "2026-11-30T12:53:00Z"
+          },
+          "value": {
+            "doubleValue": 0.71427519124481476
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-11-30T12:52:00Z",
+            "endTime": "2026-11-30T12:52:00Z"
+          },
+          "value": {
+            "doubleValue": 0.822532156627373
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-11-30T12:51:00Z",
+            "endTime": "2026-11-30T12:51:00Z"
+          },
+          "value": {
+            "doubleValue": 0.799407391140024
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-11-30T12:50:00Z",
+            "endTime": "2026-11-30T12:50:00Z"
+          },
+          "value": {
+            "doubleValue": 0.69894278207769578
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-11-30T12:49:00Z",
+            "endTime": "2026-11-30T12:49:00Z"
+          },
+          "value": {
+            "doubleValue": 0.70503119470182962
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-11-30T12:48:00Z",
+            "endTime": "2026-11-30T12:48:00Z"
+          },
+          "value": {
+            "doubleValue": 0.70042314431436048
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-11-30T12:47:00Z",
+            "endTime": "2026-11-30T12:47:00Z"
+          },
+          "value": {
+            "doubleValue": 0.6208316144256969
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-11-30T12:46:00Z",
+            "endTime": "2026-11-30T12:46:00Z"
+          },
+          "value": {
+            "doubleValue": 0.67165905219274769
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-11-30T12:45:00Z",
+            "endTime": "2026-11-30T12:45:00Z"
+          },
+          "value": {
+            "doubleValue": 0.66096075380919506
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-11-30T12:44:00Z",
+            "endTime": "2026-11-30T12:44:00Z"
+          },
+          "value": {
+            "doubleValue": 0.57800171672036715
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-11-30T12:43:00Z",
+            "endTime": "2026-11-30T12:43:00Z"
+          },
+          "value": {
+            "doubleValue": 0.59287805053512177
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-11-30T12:42:00Z",
+            "endTime": "2026-11-30T12:42:00Z"
+          },
+          "value": {
+            "doubleValue": 0.60864701883328964
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-11-30T12:41:00Z",
+            "endTime": "2026-11-30T12:41:00Z"
+          },
+          "value": {
+            "doubleValue": 0.573352477078879
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-11-30T12:40:00Z",
+            "endTime": "2026-11-30T12:40:00Z"
+          },
+          "value": {
+            "doubleValue": 0.55531281236762875
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-11-30T12:39:00Z",
+            "endTime": "2026-11-30T12:39:00Z"
+          },
+          "value": {
+            "doubleValue": 0.54478868603764563
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-11-30T12:38:00Z",
+            "endTime": "2026-11-30T12:38:00Z"
+          },
+          "value": {
+            "doubleValue": 0.57554431125317929
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-11-30T12:37:00Z",
+            "endTime": "2026-11-30T12:37:00Z"
+          },
+          "value": {
+            "doubleValue": 0.62621889631773231
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-11-30T12:36:00Z",
+            "endTime": "2026-11-30T12:36:00Z"
+          },
+          "value": {
+            "doubleValue": 0.6763614912691992
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-11-30T12:35:00Z",
+            "endTime": "2026-11-30T12:35:00Z"
+          },
+          "value": {
+            "doubleValue": 0.78184164445798765
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-11-30T12:34:00Z",
+            "endTime": "2026-11-30T12:34:00Z"
+          },
+          "value": {
+            "doubleValue": 0.74721475981787078
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-11-30T12:33:00Z",
+            "endTime": "2026-11-30T12:33:00Z"
+          },
+          "value": {
+            "doubleValue": 0.596446644703974
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-11-30T12:32:00Z",
+            "endTime": "2026-11-30T12:32:00Z"
+          },
+          "value": {
+            "doubleValue": 0.52358661350299374
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-11-30T12:31:00Z",
+            "endTime": "2026-11-30T12:31:00Z"
+          },
+          "value": {
+            "doubleValue": 0.56167020965173531
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-11-30T12:30:00Z",
+            "endTime": "2026-11-30T12:30:00Z"
+          },
+          "value": {
+            "doubleValue": 0.62707084909343391
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-11-30T12:29:00Z",
+            "endTime": "2026-11-30T12:29:00Z"
+          },
+          "value": {
+            "doubleValue": 0.5570611722296841
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-11-30T12:28:00Z",
+            "endTime": "2026-11-30T12:28:00Z"
+          },
+          "value": {
+            "doubleValue": 0.52439319998399392
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-11-30T12:27:00Z",
+            "endTime": "2026-11-30T12:27:00Z"
+          },
+          "value": {
+            "doubleValue": 0.58818392473767744
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-11-30T12:26:00Z",
+            "endTime": "2026-11-30T12:26:00Z"
+          },
+          "value": {
+            "doubleValue": 0.63923421173725126
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-11-30T12:25:00Z",
+            "endTime": "2026-11-30T12:25:00Z"
+          },
+          "value": {
+            "doubleValue": 0.64344500746228728
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-11-30T12:24:00Z",
+            "endTime": "2026-11-30T12:24:00Z"
+          },
+          "value": {
+            "doubleValue": 0.60040616743669184
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-11-30T12:23:00Z",
+            "endTime": "2026-11-30T12:23:00Z"
+          },
+          "value": {
+            "doubleValue": 0.57269527102447071
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-11-30T12:22:00Z",
+            "endTime": "2026-11-30T12:22:00Z"
+          },
+          "value": {
+            "doubleValue": 0.57874825189986345
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-11-30T12:21:00Z",
+            "endTime": "2026-11-30T12:21:00Z"
+          },
+          "value": {
+            "doubleValue": 0.59448183320734338
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-11-30T12:20:00Z",
+            "endTime": "2026-11-30T12:20:00Z"
+          },
+          "value": {
+            "doubleValue": 0.59899406006443312
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-11-30T12:19:00Z",
+            "endTime": "2026-11-30T12:19:00Z"
+          },
+          "value": {
+            "doubleValue": 0.633749318709306
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-11-30T12:18:00Z",
+            "endTime": "2026-11-30T12:18:00Z"
+          },
+          "value": {
+            "doubleValue": 0.5859220188486991
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-11-30T12:17:00Z",
+            "endTime": "2026-11-30T12:17:00Z"
+          },
+          "value": {
+            "doubleValue": 0.4669342521886089
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-11-30T12:16:00Z",
+            "endTime": "2026-11-30T12:16:00Z"
+          },
+          "value": {
+            "doubleValue": 0.39585249493587371
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-11-30T12:15:00Z",
+            "endTime": "2026-11-30T12:15:00Z"
+          },
+          "value": {
+            "doubleValue": 0.42134110328552193
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-11-30T12:14:00Z",
+            "endTime": "2026-11-30T12:14:00Z"
+          },
+          "value": {
+            "doubleValue": 0.49613805383875537
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-11-30T12:13:00Z",
+            "endTime": "2026-11-30T12:13:00Z"
+          },
+          "value": {
+            "doubleValue": 0.578731932194205
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-11-30T12:12:00Z",
+            "endTime": "2026-11-30T12:12:00Z"
+          },
+          "value": {
+            "doubleValue": 0.59893823265083479
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-11-30T12:11:00Z",
+            "endTime": "2026-11-30T12:11:00Z"
+          },
+          "value": {
+            "doubleValue": 0.58330621823649076
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-11-30T12:10:00Z",
+            "endTime": "2026-11-30T12:10:00Z"
+          },
+          "value": {
+            "doubleValue": 0.59157909856415547
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-11-30T12:09:00Z",
+            "endTime": "2026-11-30T12:09:00Z"
+          },
+          "value": {
+            "doubleValue": 0.64197633817141952
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-11-30T12:08:00Z",
+            "endTime": "2026-11-30T12:08:00Z"
+          },
+          "value": {
+            "doubleValue": 0.59980207048453549
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-11-30T12:07:00Z",
+            "endTime": "2026-11-30T12:07:00Z"
+          },
+          "value": {
+            "doubleValue": 0.43747238794676374
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-11-30T12:06:00Z",
+            "endTime": "2026-11-30T12:06:00Z"
+          },
+          "value": {
+            "doubleValue": 0.39967263639167261
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-11-30T12:05:00Z",
+            "endTime": "2026-11-30T12:05:00Z"
+          },
+          "value": {
+            "doubleValue": 0.48082308123048279
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-11-30T12:04:00Z",
+            "endTime": "2026-11-30T12:04:00Z"
+          },
+          "value": {
+            "doubleValue": 0.5535453281801892
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-11-30T12:03:00Z",
+            "endTime": "2026-11-30T12:03:00Z"
+          },
+          "value": {
+            "doubleValue": 0.58725479353500609
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-11-30T12:02:00Z",
+            "endTime": "2026-11-30T12:02:00Z"
+          },
+          "value": {
+            "doubleValue": 0.68722039075340335
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-11-30T12:01:00Z",
+            "endTime": "2026-11-30T12:01:00Z"
+          },
+          "value": {
+            "doubleValue": 0.63867870748217681
+          }
+        }
+      ]
+    }
+  ],
+  "unit": "10^2.%"
+}

@@ -192,6 +192,12 @@ type Deps struct {
 	// row either way (files.BackfillRows moves them).
 	Files            files.Store
 	TestHooksEnabled bool
+	// TestRouteHooks are the route hooks of a load test's process (cmd/dispatch:
+	// DISPATCH_TEST_ROUTE_DELAY, DISPATCH_TEST_PLANT_ITEM, under the test hooks alone): a delay
+	// before one route's handler and an item planted in another's answers. Register refuses, by
+	// panicking, a hook on a route its table does not mount. The zero value, every deployment's,
+	// sets none, and register then mounts every route's handler as it is.
+	TestRouteHooks TestRouteHooks
 	// StreamHeartbeat is how often a document socket and a live socket resolve their caller again
 	// (whileCallerResolves), each closing once the caller no longer resolves, and a live socket
 	// pings its page and sends it a heartbeat frame.
@@ -420,6 +426,8 @@ type DepsInput struct {
 	// Files is the uploaded-file store; nil keeps files in Postgres. See Deps.Files.
 	Files            files.Store
 	TestHooksEnabled bool
+	// TestRouteHooks are the load test's route hooks; see Deps.TestRouteHooks.
+	TestRouteHooks TestRouteHooks
 	// StreamHeartbeat replaces the heartbeat of the document and live sockets
 	// (Deps.StreamHeartbeat). Zero keeps fifteen seconds; a test proving a connection closes
 	// sets a short one.
@@ -548,6 +556,7 @@ func NewDeps(input DepsInput) (Deps, error) {
 		SearchHedgeAfter:       input.SearchHedgeAfter,
 		Files:                  input.Files,
 		TestHooksEnabled:       input.TestHooksEnabled,
+		TestRouteHooks:         input.TestRouteHooks,
 		StreamHeartbeat:        heartbeat,
 		RouteRosterTTL:         input.RouteRosterTTL,
 		ListenerTakeoverWindow: input.ListenerTakeoverWindow,
@@ -1281,6 +1290,12 @@ func register(mux RouteMux, lifetime context.Context, deps Deps) *server {
 		// as written, so the table is refused rather than mounted (decode_v2.go).
 		panic("api.Register: the route table holds a route whose request declarations the decoder cannot read: " + strings.Join(undecodable, "; "))
 	}
+	if unmounted := unmountedTestRouteHooks(deps.TestRouteHooks, routes); len(unmounted) > 0 {
+		// A load test's hook on a route this table does not mount would delay or plant into
+		// nothing, and the run that set it would be judged as though it had, so the server refuses
+		// to start, naming the hook, rather than serve without it (test_route_hooks.go).
+		panic("api.Register: a test route hook names a route the table does not mount: " + strings.Join(unmounted, "; "))
+	}
 	s.routeIndex = routeIndexEntries(servedAt(apiV1, routes))
 	s.routeIndexV2 = routeIndexV2Entries(servedAt(apiV2, routes))
 	for _, route := range routes {
@@ -1318,7 +1333,9 @@ func (s *server) routeHandler(route apiRoute) http.HandlerFunc {
 	if route.decoded() {
 		decoder = mustV2Decoder(route)
 	}
-	handler := route.Handler
+	// Innermost, so a hook's delay runs inside every layer's time and the item it plants is added
+	// to the route's own JSON, before any layer compresses it (testRouteHooks).
+	handler := s.testRouteHooks(route, route.Handler)
 	if decoder != nil {
 		// Just around the handler, inside the keyed layer that spools an upload's body as it
 		// spools every upload's: the handler reads the upload's declared fields and its file
@@ -2893,15 +2910,14 @@ func (s *server) appendCausingEvent(ctx context.Context, tx pgx.Tx, event model.
 	return appended, err
 }
 
-// publish hands each event to the broker and then stores the display trees of the stored texts
-// their payloads carry (storeEventDisplayTrees). ctx is the caller's own: a route's request
-// context, which by here has committed and holds no connection of the pool, or a background
-// writer's. A caller that publishes while its transaction is still open stores nothing, and loses
-// no tree by it: such an event carries a text its own write already stored.
+// publish hands the events of one committed write to the broker, in one call, which stamps their
+// commit time for live delivery's series (events.Broker.Publish), and then stores the display
+// trees of the stored texts their payloads carry (storeEventDisplayTrees). ctx is the caller's own:
+// a route's request context, which by here has committed and holds no connection of the pool, or
+// a background writer's. A caller that publishes while its transaction is still open stores
+// nothing, and loses no tree by it: such an event carries a text its own write already stored.
 func (s *server) publish(ctx context.Context, events ...model.Event) {
-	for _, event := range events {
-		s.deps.Events.Publish(event)
-	}
+	s.deps.Events.Publish(events...)
 	s.storeEventDisplayTrees(ctx, events)
 }
 
