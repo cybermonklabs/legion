@@ -1505,10 +1505,15 @@ test("a comment typed in the box is still there after an edit ends", async () =>
 
 // Departure 1 of the plan: under a view no outline is drawn to consume a landing, so a write sent
 // there leaves none, and the focus goes back to the control the reader came to the box from.
-for (const readHelp of [false, true]) {
+for (const [readHelp, closeKey, suffix] of [
+  [false, "{Escape}", ""],
+  [true, "{Escape}", ""],
+  [true, "{Tab}", " with Tab"],
+  [true, "{Shift>}{Tab}{/Shift}", " with Shift+Tab"],
+] as const) {
   const title =
     "under a view a sent write leaves no landing and gives the focus back where it came from";
-  test(`${title}${readHelp ? " after reading list help" : ""}`, async () => {
+  test(`${title}${readHelp ? " after reading list help" : ""}${suffix}`, async () => {
     const user = userEvent.setup();
     const createComment = stub(
       spyOn(api, "createComment").mockResolvedValue(
@@ -1528,7 +1533,7 @@ for (const readHelp of [false, true]) {
       const help = screen.getByRole("dialog", { name: "List keyboard help" });
       expect(help).toBeVisible();
       expect(help).toHaveFocus();
-      await user.keyboard("{Escape}");
+      await user.keyboard(closeKey);
       expect(screen.queryByRole("dialog", { name: "List keyboard help" })).toBeNull();
       expect(trigger).toHaveFocus();
       await user.click(writeField());

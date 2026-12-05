@@ -955,62 +955,68 @@ test("a Change the reader typed in comes back with its decision's body", async (
   expect((back as HTMLTextAreaElement).value).toBe("Say more about the flag.");
 });
 
-test("list help keeps its decision Change form and draft while focus is in the portal", async () => {
-  setViewport(1440);
-  const user = userEvent.setup();
-  const view = renderTree(decisionTree(), {
-    artifacts: [decisionsDocument],
-    decisions: { decisions: [decision], document: null, open_questions: [] },
+for (const [suffix, closeKey] of [
+  ["", "{Escape}"],
+  [" with Tab", "{Tab}"],
+  [" with Shift+Tab", "{Shift>}{Tab}{/Shift}"],
+] as const) {
+  test(`list help keeps its decision Change form and draft while focus is in the portal${suffix}`, async () => {
+    setViewport(1440);
+    const user = userEvent.setup();
+    const view = renderTree(decisionTree(), {
+      artifacts: [decisionsDocument],
+      decisions: { decisions: [decision], document: null, open_questions: [] },
+    });
+    const outside = controlOutside();
+    const [row] = rowsFor(view.container, "decisions#b-d1");
+    if (row === undefined) throw new Error("the decision has no row");
+    await act(async () => row.focus());
+    await user.click(await view.findByRole("button", { name: "Change" }));
+    const field = await view.findByRole("textbox", { name: "Your change" });
+    await waitFor(() => expect(document.activeElement).toBe(field));
+    const draft = "Say more about the flag.";
+    await user.keyboard(draft);
+    expect(field).toHaveValue(draft);
+    const body = row.querySelector("[data-node-body]");
+    expect(body).not.toBeNull();
+    expect(row.querySelector("[data-pinned]")).toBeNull();
+    expect(view.focusedNode()?.id).toBe("decisions#b-d1");
+    const trigger = view.getByRole("button", { name: "List keyboard help" });
+
+    await user.click(trigger);
+    // The portal blur clears facts synchronously, before a press's deferred body release.
+    // Read them without polling so a body still waiting to close cannot pass this assertion.
+    expect(view.focusedNode()?.id, "list help released the decision's facts").toBe("decisions#b-d1");
+    const help = view.getByRole("dialog", { name: "List keyboard help" });
+    expect(view.container.contains(help)).toBe(false);
+    expect(document.activeElement).toBe(help);
+    expect(row.querySelector("[data-node-body]")).toBe(body);
+    expect(view.getByRole("textbox", { name: "Your change" })).toBe(field);
+    expect(field).toHaveValue(draft);
+
+    await user.keyboard(closeKey);
+    expect(view.queryByRole("dialog", { name: "List keyboard help" })).toBeNull();
+    expect(view.getByRole("button", { name: "List keyboard help" })).toBe(trigger);
+    expect(document.activeElement).toBe(trigger);
+    expect(row.querySelector("[data-node-body]")).toBe(body);
+    expect(view.focusedNode()?.id).toBe("decisions#b-d1");
+    expect(view.getByRole("textbox", { name: "Your change" })).toBe(field);
+    expect(field).toHaveValue(draft);
+
+    await user.click(trigger);
+    const reopenedHelp = view.getByRole("dialog", { name: "List keyboard help" });
+    expect(document.activeElement).toBe(reopenedHelp);
+    expect(view.focusedNode()?.id).toBe("decisions#b-d1");
+
+    await user.click(outside.control);
+    expect(document.activeElement).toBe(outside.control);
+    expect(view.queryByRole("dialog", { name: "List keyboard help" })).toBeNull();
+    expect(view.focusedNode()).toBeUndefined();
+    await waitFor(() => expect(row.querySelector("[data-node-body]")).toBeNull());
+    expect(view.queryByRole("textbox", { name: "Your change" })).toBeNull();
+    expect(row.querySelector("[data-node-card]")?.className).not.toContain(pageFocusedRow);
   });
-  const outside = controlOutside();
-  const [row] = rowsFor(view.container, "decisions#b-d1");
-  if (row === undefined) throw new Error("the decision has no row");
-  await act(async () => row.focus());
-  await user.click(await view.findByRole("button", { name: "Change" }));
-  const field = await view.findByRole("textbox", { name: "Your change" });
-  await waitFor(() => expect(document.activeElement).toBe(field));
-  const draft = "Say more about the flag.";
-  await user.keyboard(draft);
-  expect(field).toHaveValue(draft);
-  const body = row.querySelector("[data-node-body]");
-  expect(body).not.toBeNull();
-  expect(row.querySelector("[data-pinned]")).toBeNull();
-  expect(view.focusedNode()?.id).toBe("decisions#b-d1");
-  const trigger = view.getByRole("button", { name: "List keyboard help" });
-
-  await user.click(trigger);
-  // The portal blur clears facts synchronously, before a press's deferred body release.
-  // Read them without polling so a body still waiting to close cannot pass this assertion.
-  expect(view.focusedNode()?.id, "list help released the decision's facts").toBe("decisions#b-d1");
-  const help = view.getByRole("dialog", { name: "List keyboard help" });
-  expect(view.container.contains(help)).toBe(false);
-  expect(document.activeElement).toBe(help);
-  expect(row.querySelector("[data-node-body]")).toBe(body);
-  expect(view.getByRole("textbox", { name: "Your change" })).toBe(field);
-  expect(field).toHaveValue(draft);
-
-  await user.keyboard("{Escape}");
-  expect(view.queryByRole("dialog", { name: "List keyboard help" })).toBeNull();
-  expect(view.getByRole("button", { name: "List keyboard help" })).toBe(trigger);
-  expect(document.activeElement).toBe(trigger);
-  expect(row.querySelector("[data-node-body]")).toBe(body);
-  expect(view.focusedNode()?.id).toBe("decisions#b-d1");
-  expect(view.getByRole("textbox", { name: "Your change" })).toBe(field);
-  expect(field).toHaveValue(draft);
-
-  await user.click(trigger);
-  const reopenedHelp = view.getByRole("dialog", { name: "List keyboard help" });
-  expect(document.activeElement).toBe(reopenedHelp);
-  expect(view.focusedNode()?.id).toBe("decisions#b-d1");
-
-  await user.click(outside.control);
-  expect(document.activeElement).toBe(outside.control);
-  expect(view.queryByRole("dialog", { name: "List keyboard help" })).toBeNull();
-  expect(view.focusedNode()).toBeUndefined();
-  await waitFor(() => expect(row.querySelector("[data-node-body]")).toBeNull());
-  expect(view.queryByRole("textbox", { name: "Your change" })).toBeNull();
-  expect(row.querySelector("[data-node-card]")?.className).not.toContain(pageFocusedRow);
-});
+}
 
 // A press focuses what it lands on as it goes down, and the row taking the
 // focus opens its body and draws its acts. Drawn while the press is held, that grows the row
