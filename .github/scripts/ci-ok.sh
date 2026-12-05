@@ -97,10 +97,12 @@
 # <job> (selected by paths, held back on a pull request; the merge queue runs the suites its own
 # generator selects against its own base, which may be fewer than this head's selection, and
 # lane:<output> runs it here only for a need the pull request names)`, naming the job's
-# own `changes` output; for an output whose own term turns it off on a merge group (download_retry),
-# which `lane-verdicts.py --queue-off` reads out of ci.yaml, the clause on the merge queue reads
-# instead `no merge group runs it, since output <output>'s own term turns it off there`. The job
-# summary lists those lines apart from the jobs that ran and passed,
+# own `changes` output; for an output whose own term turns it off on a merge group, which
+# `lane-verdicts.py --queue-off` reads out of ci.yaml, the clause on the merge queue reads
+# instead `no merge group runs it, since output <output>'s own term turns it off there`. The
+# download-retry job gets no such line: its output is 'true' only in a run started by hand with
+# download-retry=true, so no pull request holds it back (`.github/scripts/ci-ok.jq#hand_run`). The
+# job summary lists those lines apart from the jobs that ran and passed,
 # and one notice annotation carries them all, which GitHub shows on the pull request's checks, so
 # the pull request's page says what a green ci-ok did not run. No job runs in part: each runs all
 # its steps wherever it runs, or its own output skips it, so a success is the whole job's. A run

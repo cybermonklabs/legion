@@ -1550,15 +1550,18 @@ only test that tree again, and .github/workflows/ci-caches.yaml fills the Go cac
 instead.
 workflow_dispatch is the bypass check's (.github/workflows/main-bypass-check.yaml): it starts a
 run at main's tip when a commit reached main without a passing merge-group ci-ok, and `changes`
-selects every job there. A dispatch of any other branch (`gh workflow run ci.yaml --ref <branch>`)
-selects what that branch's diff with its merge base with main touches, through the same filters a
-merge group reads, unless it asks for every job
+selects every job there but the four fault-lane jobs. A dispatch of any other branch
+(`gh workflow run ci.yaml --ref <branch>`) selects what that branch's diff with its merge base
+with main touches, through the same filters a merge group reads, unless it asks for every job
 (.github/ci-notes/ci.md#what-a-dispatched-run-of-a-branch-selects-and-when-to-ask-for-every-job),
 and it reports under names of its own
 (.github/ci-notes/ci.md#why-a-dispatched-run-off-main-reports-under-names-of-its-own).
 release-envoy-listener.yaml's release_publish dispatches it at each legion-envoy-v* tag it pushes,
 naming the release before that one, and that run selects the two-build job alone
 (.github/ci-notes/ci.md#a-dispatch-that-names-a-previous-build-runs-the-two-build-job-alone).
+A dispatch given `-f download-retry=true`, of any ref, starts those four fault-lane jobs, which no
+other run starts
+(.github/ci-notes/ci.md#the-four-jobs-that-prove-the-retries-run-only-in-a-hand-started-run).
 `schedule` starts one run a day at main's tip that selects every job a merge group can run,
 whatever the paths say: the audit of the path selection
 (.github/ci-notes/ci.md#the-daily-run-every-job-a-merge-group-can-run-at-mains-tip).
@@ -1661,6 +1664,12 @@ tree after a change outside its filter (which is a missing read in that job's ga
 input: its diff selects every job that reads what it changed. A branch with an open pull request
 gets its result from the pull request's run and the merge group, and needs no dispatch at all.
 
+The `download-retry` input (`gh workflow run ci.yaml --repo cybermonklabs/legion --ref <branch>
+-f download-retry=true`, default off) starts the four fault-lane jobs, which no other run starts:
+not a branch's diff, a dispatch of main or of a tag, nor `every-job`
+(#the-four-jobs-that-prove-the-retries-run-only-in-a-hand-started-run). Every job this section
+says a dispatch selects is one of the others.
+
 The `round-trips` choice sets how a selected envoy-go job [measures its Postgres round trips](#the-round-trips-of-each-envoy-go-jobs-postgres) and defaults to `default`.
 It does not select jobs; use `every-job` when the branch's diff does not select envoy-go.
 
@@ -1674,18 +1683,20 @@ It writes every_job=true on every scheduled run too, by an arm of its own
 (#the-daily-run-every-job-a-merge-group-can-run-at-mains-tip), and on no other event.
 On every other run it writes every_job empty, which an expression
 reads as false; it never writes `false`, a non-empty string an expression reads as true. Every
-output opens with `steps.scope.outputs.every_job && 'true' ||`, and the filter step runs on `${{
-!steps.scope.outputs.every_job && !steps.scope.outputs.two_builds_alone }}`. Rule 19 of .github/scripts/check-ci-filters.sh refuses a
+output but the three of the fault lanes opens with `steps.scope.outputs.every_job && 'true' ||`;
+those three open with `steps.scope.outputs.every_job && inputs.download-retry && 'true' ||`. The
+filter step runs on `${{ !steps.scope.outputs.every_job && !steps.scope.outputs.two_builds_alone
+}}`. Rule 19 of .github/scripts/check-ci-filters.sh refuses a
 changes job without the step and an output that does not open with that term, so main's older
 `github.event_name == 'workflow_dispatch' && 'true' ||` term, which a merge can carry back, fails
 the check rather than selecting every job on every dispatch of a branch.
 .github/scripts/ci-router-outputs.test.sh evaluates ci.yaml's own steps and outputs
 (.github/scripts/ci_router_outputs.py) and holds them to this: a dispatch of main, with every
 filter saying no, selects every job; a dispatch of a branch selects for each filter exactly what
-a merge group with the same verdict selects, and every job when every filter says yes but the
-three download-retry outputs, which no merge group runs
-(.github/ci-notes/ci.md#the-three-jobs-that-prove-the-retries-and-why-none-runs-in-a-merge-group);
-a tag dispatch, `every-job` and a scheduled run select every job.
+a merge group with the same verdict selects, and every job when every filter says yes; a tag
+dispatch, `every-job` and a scheduled run select every job. Each of those leaves the fault lanes
+off, which a dispatch given `download-retry=true` alone turns on, on a branch, on main and beside
+`every-job`.
 
 The changes job's step "Find the commit this run's change is measured against"
 runs on such a dispatch, on a pull request (#the-commit-a-change-is-measured-against) and on no
@@ -1737,7 +1748,8 @@ workflow_dispatch that names the input. The filter step and the step "Say what d
 suite on this run" are skipped, so every output reads as its job not selected, but
 dispatch_two_builds and dispatch_two_builds_go, which read `steps.scope.outputs.two_builds_alone &&
 'true' ||` right after the every-job term; rule 19 of .github/scripts/check-ci-filters.sh lets
-those two alone read it. lint, priority-conflicts, `pr-title (dispatch)` and `ci-ok (dispatch)`
+those two alone read it. The fault lanes' three are 'true' there only where the dispatch gives
+`download-retry=true` too. lint, priority-conflicts, `pr-title (dispatch)` and `ci-ok (dispatch)`
 run as on any dispatch off main, and the base step and the filter generation run too, so the run
 keeps its ci-filters artifact. The step refuses the input on a dispatch of main, whose ci-ok is
 the bypass check's and sets every other ci-ok on main's head, and beside `every-job`, which asks
@@ -2210,8 +2222,9 @@ In that case, use `dispatch-browser / <job>` for those rows and keep `lane:dispa
 
 A pull request's run is a fast filter: the builds, the vets, the format, typecheck and lint
 checks, and the fast tests. The merge queue runs a job when the queue's own generator selects it,
-on the tree the change lands as, except the three jobs that run on a pull request alone (below),
-so a slow test runs once, in the queue, and main stays green. The rule that
+on the tree the change lands as, except the three jobs that run on a pull request alone (below)
+and the four fault-lane jobs, which run in a hand-started run alone (below), so a slow test runs
+once, in the queue, and main stays green. The rule that
 sorts a job, read off its pull-request runs (attempt 1, every leg of the job that ran succeeded,
 a job's time from its first leg's start to its last leg's end; the numbers below are
 2026-11-22's):
@@ -2220,6 +2233,10 @@ a job's time from its first leg's start to its last leg's end; the numbers below
   request wherever its paths select it.
 - A build, vet, format, typecheck or lint check runs on a pull request whatever its job's time,
   so a change that does not build or is not formatted fails while its author still has it.
+- The four fault-lane jobs, which prove the download retries against an injected fault for hours,
+  run in a hand-started run alone: R3 of dispatch://INFRA-4858/spec bars a pull-request job of 45
+  minutes or more, and no merge group or scheduled run runs them either
+  (.github/ci-notes/ci.md#the-four-jobs-that-prove-the-retries-run-only-in-a-hand-started-run).
 - Every other test is a slow suite: the merge queue runs it when the queue's own generator selects
   it, and a pull request runs it only
   under its `lane:<output>` label, for a need the pull request names
@@ -2239,11 +2256,12 @@ What that gives, with each job's 90th percentile in minutes:
   envoy-go-claim-model 21.1, dispatch-multiprocess 18.7, envoy-go-checks (24.0 as the one job
   it was; its script tests 17.4), pi-legion (14.8 as one job), envoy-infra-go (14.0 as one
   job), test (12.3 as one job), dispatch-browser (the full lane), dispatch-two-builds 13.7,
-  envoy-smoke 11.4, step-models-chain (unmeasured when it joined; its step's own -timeout is
-  40 minutes) and download-retry 118.6 (both its lanes, over this pull request's 30
-  successful attempt-1 runs to 2026-11-23, the 90th percentile run 44624765546), which no merge
-  group runs either, so it runs only under `lane:download_retry`
-  (.github/ci-notes/ci.md#the-three-jobs-that-prove-the-retries-and-why-none-runs-in-a-merge-group);
+  envoy-smoke 11.4 and step-models-chain (unmeasured when it joined; its step's own -timeout is
+  40 minutes);
+- in a hand-started run alone: download-retry 118.6 (both its lanes, over this pull request's 30
+  successful attempt-1 runs to 2026-11-23, the 90th percentile run 44624765546), whose four jobs
+  no pull request, label, merge group or scheduled run starts
+  (.github/ci-notes/ci.md#the-four-jobs-that-prove-the-retries-run-only-in-a-hand-started-run);
 - on the pull request: envoy-go-build 6.8 and the halves split off the jobs above -
   tooling-checks 1.0, pi-legion-build 0.8 and envoy-infra-build 3.0 - dispatch-browser-pr 14.2,
   and every other job, each at 9.8 or less: among them dispatch-ui (the dashboard's and the
@@ -2318,8 +2336,8 @@ decided each slow suite on this run" (`.github/scripts/lane-verdicts.py`) prints
 `.github/scripts/ci_router_outputs.py#held_back` lists, what decided it: whether its paths matched, the label the
 pull request carries, whether the suite runs on this run, and, for one held back, that the merge
 queue runs the suites its own generator selects against its own base, which may be fewer than
-this head's selection, or, for an output whose own term turns it off on a merge group
-(download_retry), that no merge group runs it. Whether a line says its suite runs is the output's own expression,
+this head's selection, or, for an output whose own term turns it off on a merge group, that no
+merge group runs it. Whether a line says its suite runs is the output's own expression,
 evaluated by ci_router_outputs.py's evaluator over what the step is handed, and the reason beside
 it is a fact the step is handed too: that the run selects every job, that the filters file dorny
 read was widened to every path, that the paths matched, or the label carried. Whether a filter was
@@ -2335,11 +2353,14 @@ paths matched says instead that whether its filter was widened is UNKNOWN. An ou
 where its paths matched, on an event that reads no label or with its label carried, contradicts
 its line unless its own term for the event decided it: one of its `||` terms,
 `<condition> && 'false'` with a condition that reads the event's name and no other context, the
-first of those terms to hold, as download_retry's does in a merge group, on a dispatch of a branch
-and on an approval's run. Its line then says that term turns it off for this event.
+first of those terms to hold, such as `(github.event_name == 'merge_group' || ...) && 'false'`. Its
+line then says that term turns it off for this event. No output of ci.yaml carries such a term,
+and the three outputs of the fault lanes read no label, so the step prints no line for them
+(#the-four-jobs-that-prove-the-retries-run-only-in-a-hand-started-run).
 ci-router-outputs.test.sh hands the script the env ci.yaml's step evaluates to on pull requests
 with and without a label, a merge group, an approval's run, and dispatches of main and of a branch,
-and on copies of ci.yaml whose output is false with no such term. It checks that
+on a copy of ci.yaml whose output carries such a term, and on copies whose output is false with
+no such term. It checks that
 the step's FILTERS_FILE is the file the paths-filter step reads, feeds the script files the real
 ci-filters-generate.sh wrote (this run's computed filters, its fail-open file, and what it writes
 for a base it cannot read and for a base whose filters differ), and holds each suite's line to
@@ -2431,10 +2452,9 @@ cache, at the version the root package.json and bun.lock give.
 ## A lane label turns on one slow suite on a pull request
 
 A pull request label `lane:<output>` turns on that one slow suite. `<output>` is one of the
-seventeen outputs the lane terms gate. The label turns that
-output on where its paths matched. The seventeen are `daemon_go_tests`, `dispatch_browser`,
-`dispatch_memory`, `dispatch_multiprocess`, `dispatch_two_builds`, `download_retry` (which a
-merge group never turns on, so its label is the only way a pull request runs it),
+sixteen outputs the lane terms gate. The label turns that
+output on where its paths matched. The sixteen are `daemon_go_tests`, `dispatch_browser`,
+`dispatch_memory`, `dispatch_multiprocess`, `dispatch_two_builds`,
 `envoy_go`, `envoy_go_checks`, `envoy_go_claim_model`, `envoy_go_race`, `envoy_go_race_api`,
 `envoy_go_race_docs`, `envoy_infra_go`, `envoy_smoke`, `pi_legion`, `step_models_chain` and
 `test`. The label is for a pull request that needs one slow suite's result at its head, without
@@ -2451,14 +2471,17 @@ was kept for are served otherwise. A change to the Dispatch store's migrations c
 approval, the `lane:<output>` label of each suite the changes job's log says the run held back
 (.github/ci-notes/ci.md#the-changes-job-says-what-decided-each-slow-suite). Whoever wants every
 slow suite on a head dispatches the workflow by hand instead: `gh workflow run ci.yaml --ref
-<branch>` selects by paths as a merge group does, and `-f every-job=true` runs every job
+<branch>` selects by paths as a merge group does, and `-f every-job=true` runs every job but the
+four fault-lane jobs, which `-f download-retry=true` alone starts
 (.github/ci-notes/ci.md#what-a-dispatched-run-of-a-branch-selects-and-when-to-ask-for-every-job).
 On 2026-11-30 the sixteen suites main then held back took 82,746 of the 172,422 pull-request
 runner-minutes, 31,803 of them under `full-ci` on heads a later push replaced, and 57 open pull
 requests carried the label (dispatch://INFRA-6366).
 
 A label that names no such output - a misspelling, a job id such as `lane:envoy-go` where the
-output is `lane:envoy_go`, or an output that is not held back - turns on nothing and fails
+output is `lane:envoy_go`, an output that is not held back, or `lane:download_retry`, since the
+four fault-lane jobs run in a hand-started run alone
+(#the-four-jobs-that-prove-the-retries-run-only-in-a-hand-started-run) - turns on nothing and fails
 nothing. The label decides only what runs, never the verdict, and ci-ok's report names each job
 a pull request held back with the label that would run it, so a misspelt label shows as its
 job not run. Failing the run on such a label would fail every check of it for a typo and need a
@@ -2474,8 +2497,8 @@ request and reopen it. For when to remove the label, see
 its own output, and every other output stays as an unlabelled pull request has it, but for
 dispatch_browser_pr: `lane:dispatch_browser` turns it off when the full lane's
 paths match, since the full lane covers that subset. The paths term still holds under a label. A
-merge group turns each on but download_retry. A label naming no such output, `full-ci` among
-them, turns on nothing.
+merge group turns each on. A label naming no such output, `full-ci` and `lane:download_retry`
+among them, turns on nothing.
 
 ## A large pull request runs its slow suites once, at the approved head
 
@@ -2572,8 +2595,8 @@ Two workflows make it:
   - `approval` calls this file, through its `workflow_call` trigger, when `lead` says to run. A
     called workflow runs under its caller's event, and on pull_request_review the lane term
     of every held-back output (`github.event_name != 'pull_request' || …`) is true, so each takes its
-    paths filter's verdict, as on a merge group; download_retry's own event term holds it off on
-    both (.github/ci-notes/ci.md#the-three-jobs-that-prove-the-retries-and-why-none-runs-in-a-merge-group).
+    paths filter's verdict, as on a merge group; the three outputs of the fault lanes are 'false'
+    on both (.github/ci-notes/ci.md#the-four-jobs-that-prove-the-retries-run-only-in-a-hand-started-run).
     ci-router-outputs.test.sh holds a review run's outputs equal to a merge group's for the same
     paths verdicts. This file's own ci-ok judges that run as `approval / ci-ok`, a name no ruleset
     reads.
@@ -2781,7 +2804,8 @@ own: `toJSON(needs.changes)` carries every output of this job, so the ci-ok job 
 ci-ok-report.sh both already have it. It is the one filter step's outputs as one object.
 On a run that selects every job, that step is skipped and this is `{}`, which is right - the label
 holds nothing back there, and the changes job's other outputs are all 'true', but for the list of
-matched filters, which is `all` there. On a dispatch of a branch the step runs and this is its
+matched filters, which is `all` there, and the three outputs of the fault lanes, which only the
+`download-retry` input turns on. On a dispatch of a branch the step runs and this is its
 verdicts, which no label term rewrites.
 
 A job a pull request held back did not run at this head, and ci-ok passes over its skip, so
@@ -2790,10 +2814,14 @@ ci-ok.sh names it once more after its verdict, pass or fail, on a line of its ow
 where `<output>` is the job's own `changes` output, so the line names the one label that runs it
 on a pull request
 (.github/ci-notes/ci.md#a-lane-label-turns-on-one-slow-suite-on-a-pull-request). For an output
-whose own term turns it off on a merge group (download_retry), the clause on the merge queue reads
+whose own term turns it off on a merge group, the clause on the merge queue reads
 instead `no merge group runs it, since output <output>'s own term turns it off there`: ci-ok.sh
 asks `.github/scripts/lane-verdicts.py --queue-off` which outputs those are, the reading of
-ci.yaml the changes job's statement step words its own lines by. The same lines
+ci.yaml the changes job's statement step words its own lines by; no output of ci.yaml carries such
+a term. The download-retry job gets no such line, whatever its filter's verdict: its output is
+'true' only in a run started by hand with `download-retry=true`, so no pull request holds it back,
+and its skip reads `only a run started by hand with download-retry=true selects it`
+(`.github/scripts/ci-ok.jq#hand_run`). The same lines
 go to the ci-ok job's summary, apart from the jobs that ran and passed, and all of them to one
 notice annotation, which GitHub shows on the pull request's checks beside ci-ok, so a green ci-ok
 on a pull request without the label is not read as those jobs passing, whether its reader opens
@@ -4962,7 +4990,7 @@ every other job to a name that can evaluate to neither check.
 ## download_retry_sites: The retry loop, the fault, the rig and the composite actions whose downloads it proves
 
 The filter of the download-retry lane, the download-retry job of
-.github/workflows/ci-job-download-retry.yaml, which runs when this filter matched: the retry loop,
+.github/workflows/ci-job-download-retry.yaml: the retry loop,
 the fault it is proved against, the rig that puts the two together - .github/scripts/ci-fault-proxy.py
 and .github/scripts/download-retry-proof.sh, which starts a proxy for one site, probes it and
 reads its log back - the lane's own file, whose steps carry its sites, bounds, faulted hosts and
@@ -4970,7 +4998,10 @@ the budget each report holds its site to, and the composite actions whose own do
 proves, named one by one: three are faulted sites (install-changie, install-omp and
 install-claude-code), and setup-bun runs unfaulted beneath them. install-jj ran there too, for the
 mise install-omp installed through, until main's #4877 made install-omp a curl. Nothing those
-downloads read: the Retries note of .github/ci-budgets.md says why.
+downloads read: the Retries note of .github/ci-budgets.md says why. The filter selects nothing:
+the lane runs in a hand-started run alone
+(#the-four-jobs-that-prove-the-retries-run-only-in-a-hand-started-run), and its gate keeps these
+reads for check-ci-filters.sh's other rules.
 
 ## download_retry_images: The four Dockerfiles whose network RUN lines carry the inline retry
 
@@ -4980,38 +5011,64 @@ matrix, of .github/workflows/ci-job-download-retry.yaml:
 the four Dockerfiles whose network RUN lines carry the inline retry, the fault and the rig, and
 the lane's own file. Not what the builds compile: worker-image, envoy-smoke and browser-image
 prove the builds. Not ci-retry.sh either: each Dockerfile carries its own inline copy of the loop.
+Like the download_retry_sites filter, it selects nothing.
 
-## download_retry: Both lanes' filters, which select ci.yaml's one download-retry job
+## download_retry: Both lanes' filters, on ci.yaml's one download-retry job
 
 The two lanes' filters together, through their anchors, as the test filter names its harness
-steps' filters: ci.yaml's download-retry job runs both lanes, each behind an input its own filter's
-output fills, so the job runs whenever either lane's filter matched and each lane runs only when its
-own did. The two lanes are one ci.yaml job, and so one call of a reusable workflow, because
+steps' filters: ci.yaml's download-retry job runs both lanes, each behind an input its own output
+fills. None of the three filters selects anything: no output of the changes job hands one on,
+since the three outputs of these names are 'true' in a hand-started run alone, where both lanes
+run (#the-four-jobs-that-prove-the-retries-run-only-in-a-hand-started-run). The three gates still
+list what the jobs read, for check-ci-filters.sh's other rules. The two lanes are one ci.yaml job,
+and so one call of a reusable workflow, because
 ci.yaml already calls close to as many unique reusable workflows as
 `.github/scripts/check-workflow-files.sh#CALL_LIMIT` allows
 (.github/ci-notes/ci.md#two-jobs-that-call-one-file).
 
-<a id="the-three-jobs-that-prove-the-retries-and-why-none-runs-in-a-merge-group"></a>
+## The four jobs that prove the retries run only in a hand-started run
 
-## The four jobs that prove the retries, and why none runs in a merge group
+The four fault-lane jobs, download-retry, download-retry-images, download-retry-images-apk and
+download-retry-images-worker, run only in a run of ci.yaml started by hand with its boolean
+`download-retry` input:
+
+```sh
+gh workflow run ci.yaml --repo cybermonklabs/legion --ref <branch> -f download-retry=true
+```
+
+No other run starts them: not a pull request, whatever its paths or its labels
+(`lane:download_retry` turns on nothing), an approval's run (`pull_request_review`), a merge
+group or the daily scheduled run, nor a dispatch without that input, `every-job=true`, a dispatch
+of main and one of a tag among them. Each job runs for hours, past the 45 minutes R3 of
+dispatch://INFRA-4858/spec allows a job of a pull request; the Retries note of
+.github/ci-budgets.md says what they prove.
 
 The `changes` job's three outputs for the download-retry job and its two lanes, download_retry,
-download_retry_sites and download_retry_images, are the only outputs here that read the event
-before the filter: each is 'true' on a dispatched run that selects every job (a dispatch of main,
-a tag, or `every-job`), and 'false' on the daily scheduled run (`schedule`, which runs every job a
-merge group can run, and no merge group runs these), in a merge group, on a dispatch of a branch
-and on a large pull request's approval-time run (`pull_request_review`), so neither lane runs
-there. Why, and why in the outputs rather than in the job's `if:`: the Retries note of
-.github/ci-budgets.md. download_retry, the output the job's `if:` tests, is also a slow suite's
-(.github/ci-notes/ci.md#which-lane-a-job-runs-in-the-pull-request-or-the-merge-queue), held
-back on a pull request without the label `lane:download_retry` as the others are.
-Since no merge group, approval's run or daily scheduled run runs it either, a pull request runs it
-only under that label, and a dispatch only where it selects every job: it is the one held-back job
-the queue never runs, so its result comes only from a labelled pull request or such a dispatch.
-lane-verdicts.py reads that event term as the output's own verdict, never as a contradiction
-(.github/ci-notes/ci.md#the-changes-job-says-what-decided-each-slow-suite). download_retry_sites and
-download_retry_images read no label: they pick which lane of the one job runs, and the job runs
-only where download_retry let it.
+download_retry_sites and download_retry_images, are each exactly
+`${{ steps.scope.outputs.every_job && inputs.download-retry && 'true' || inputs.download-retry && 'true' || 'false' }}`:
+'true' on a dispatch given `download-retry=true`, of a branch, of main or beside `every-job`, and
+'false' on every other run, whose input is false or absent. They read no filter and no label. The
+first term is the every-job term every output opens with, and selects nothing the second does not.
+The test is in the outputs rather than in the job's `if:` because an `if:` that declines a run
+leaves the job selected and skipped, and .github/scripts/ci-ok.sh fails a selected job whose result
+is not success; 'false' makes the job one `changes` did not select, whose skip ci-ok accepts, and
+`.github/scripts/ci-ok.jq#hand_run` keeps it off the list of jobs a pull request held back. In a
+hand-started run download_retry is 'true', so ci-ok requires the download-retry job, both its
+lanes, to succeed.
+
+Rule 19 of .github/scripts/check-ci-filters.sh holds each of the three outputs to exactly that
+text and refuses any other, and its gate check accepts their three gates in .github/ci-gates, by
+name alone, without an output that hands their filters on (ci_filter_coverage.py's
+HAND_RUN_OUTPUTS and HAND_RUN_TEXT). .github/scripts/ci-router-outputs.test.sh holds what the text
+selects on each event.
+
+The hand-started run uses ci.yaml and ci-job-download-retry.yaml as they stand at the ref it
+names, not main's, and selects the other jobs as any dispatch of that ref does
+(#what-a-dispatched-run-of-a-branch-selects-and-when-to-ask-for-every-job). Off main its ci-ok
+reports as `ci-ok (dispatch)` (#why-a-dispatched-run-off-main-reports-under-names-of-its-own),
+which no ruleset requires, so its result is read off that check or the run itself. A newer
+dispatch of the same branch cancels it. A hand-started run at a pull request's head is the run
+that drives that head's checks #0946ed09, #23856666 and #55bc6685 (dispatch://INFRA-1545, T7).
 
 ## The download-retry job: the retries against the two faults they answer
 
@@ -5028,8 +5085,8 @@ runner job of its own, since the builds together would run past the
 360 minutes a hosted runner gives a job; its rig is .github/ci-budgets.md, "The
 download-retry-images job's rig". Each lane's
 steps, and the budget they add up to, are in the called file, and each lane is gated there on an
-input this job fills from its own filter's output (the download_retry section of these notes says
-why one job).
+input this job fills from its own output, 'true' in a hand-started run alone (the download_retry
+section of these notes says why one job).
 
 ## Why a lane's sizing step comes after its retried module download
 

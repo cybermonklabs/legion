@@ -39,7 +39,9 @@
 # passes -run must have a filter covering every file the tag step reads, every dorny/paths-filter
 # step of every workflow must hand the action exactly the generated file, after the step that
 # writes it, every output of the changes job must name that step and a filter the gates declare
-# (but for the list of matched filters, held to its one value), a step reading its filter out of
+# (but for the list of matched filters, held to its one value, and the three outputs of the fault
+# lanes, each held to its one hand-run text, whose three gates alone need no output that hands
+# their filter on), a step reading its filter out of
 # that list must read it in its one shape and is the gate on that filter, a hand-written read that
 # matches no file is refused, every spec file the `references)` arm of
 # .github/scripts/dispatch-browser-shard-suite.sh lists in lane_files must be one the
@@ -8098,6 +8100,105 @@ run_check "$root"
 check "dispatch_two_builds reading it after its filter fails" "$(is "$status" 1)"
 check "  naming the output" \
   "$(contains "$out" "$(two_builds_refusal dispatch_two_builds)")"
+
+# Rule 19 and the gate check (rule 2) on the three outputs that select the four fault-lane jobs:
+# ci.yaml holds each to one text, 'true' only in a hand-started run given its download-retry input,
+# which reads no filter's verdict (ci_filter_coverage.py's HAND_RUN_OUTPUTS and HAND_RUN_TEXT).
+hand_run_text="\${{ steps.scope.outputs.every_job && inputs.download-retry && 'true' || inputs.download-retry && 'true' || 'false' }}"
+# hand_run_job <root>: the changes job gains the three outputs, each the hand-run text, and the tree
+# a download-retry job gated on download_retry, with a step gated on each of the other two, and a
+# gate of each of the three that reads docs/readme.md, as the three gates of .github/ci-gates gate
+# ci.yaml's download-retry job and its two lanes.
+hand_run_job() {
+  replace "$1/.github/workflows/ci.yaml" "$(every_job_output site)" "$(every_job_output site)"$'\n'"$(printf '      %s: %s\n' \
+    download_retry "$hand_run_text" download_retry_sites "$hand_run_text" download_retry_images "$hand_run_text")"
+  replace "$1/.github/workflows/ci.yaml" "needs: [changes, app, image, lint]" "needs: [changes, app, image, lint, download-retry]"
+  cat >> "$1/.github/workflows/ci.yaml" <<'YAML'
+  download-retry:
+    needs: changes
+    if: needs.changes.outputs.download_retry == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Prove the sites
+        if: needs.changes.outputs.download_retry_sites == 'true'
+        run: echo sites
+      - name: Prove the images
+        if: needs.changes.outputs.download_retry_images == 'true'
+        run: echo images
+      - name: Report ci-ok when this job decides a merge-group run
+        if: always()
+        uses: ./.github/actions/ci-ok-report
+        with:
+          changes: ${{ toJSON(needs.changes) }}
+          job-status: ${{ job.status }}
+YAML
+  printf 'GATE = gate("download_retry", "download-retry", reads=[Read("docs/readme.md", "the rig")])\n' \
+    > "$1/.github/ci-gates/download-retry.py"
+  printf 'GATE = gate("%s", "download-retry", step="%s", reads=[Read("docs/readme.md", "the rig")])\n' \
+    download_retry_sites "Prove the sites" > "$1/.github/ci-gates/download-retry.download_retry_sites.py"
+  printf 'GATE = gate("%s", "download-retry", step="%s", reads=[Read("docs/readme.md", "the rig")])\n' \
+    download_retry_images "Prove the images" > "$1/.github/ci-gates/download-retry.download_retry_images.py"
+}
+# hand_run_refusal <output>: what rule 19 says of output <output> written in any other text.
+hand_run_refusal() {
+  echo "::error file=.github/workflows/ci.yaml::the changes job's output $1 is .*, and it must be exactly $(regex_of "$hand_run_text"): "
+}
+echo "case: the three hand-run outputs in the hand-run text, beside their three gates, pass"
+root=$(fixture hand-run)
+hand_run_job "$root"
+run_check "$root"
+check "passes" "$(is "$status" 0)"
+check "  refusing nothing of the three" "$(is "$(contains "$out" '::error.*download.retry')" false)"
+
+echo "case: any other text in one of the three hand-run outputs fails, naming it and the one text"
+# Each shape starts the fault lanes outside a hand-started run: the filter's verdict, the shape
+# every other output writes, which every other rule of this check passes; the label term before
+# it; every-job alone; and the hand-run text falling through to the filter.
+k=0
+for shape in "\${{ steps.scope.outputs.every_job && 'true' || steps.filter.outputs.download_retry_sites }}" \
+  "\${{ steps.scope.outputs.every_job && 'true' || (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'lane:download_retry')) && steps.filter.outputs.download_retry_sites || 'false' }}" \
+  "\${{ steps.scope.outputs.every_job && 'true' || inputs.download-retry && 'true' || 'false' }}" \
+  "\${{ steps.scope.outputs.every_job && inputs.download-retry && 'true' || inputs.download-retry && 'true' || steps.filter.outputs.download_retry_sites }}"; do
+  k=$((k + 1))
+  root=$(fixture "hand-run-other-text-$k")
+  hand_run_job "$root"
+  replace "$root/.github/workflows/ci.yaml" "      download_retry_sites: $hand_run_text" "      download_retry_sites: $shape"
+  run_check "$root"
+  check "$shape: fails" "$(is "$status" 1)"
+  check "$shape: names download_retry_sites and the one text it must be" \
+    "$(contains "$out" "$(hand_run_refusal download_retry_sites)")"
+  check "$shape: and neither other hand-run output" \
+    "$(is "$(contains "$out" "the changes job's output download_retry\(_images\)\? is ")" false)"
+done
+
+echo "case: a fourth gate whose filter no output hands on is still refused beside the three hand-run gates"
+# The gate check accepts the three hand-run gates by name alone. A fourth gate, its output written
+# in the hand-run text too, is refused as any gate is whose filter no output hands on, and rule 19
+# refuses its output, which reads the every-job term and no filter's verdict.
+root=$(fixture hand-run-fourth-gate)
+hand_run_job "$root"
+replace "$root/.github/workflows/ci.yaml" "      download_retry_images: $hand_run_text" \
+  "      download_retry_images: $hand_run_text"$'\n'"      download_retry_more: $hand_run_text"
+replace "$root/.github/workflows/ci.yaml" $'      - name: Prove the images\n' \
+  $'      - name: Prove more\n        if: needs.changes.outputs.download_retry_more == \'true\'\n        run: echo more\n      - name: Prove the images\n'
+printf 'GATE = gate("%s", "download-retry", step="%s", reads=[Read("docs/readme.md", "the rig")])\n' \
+  download_retry_more "Prove more" > "$root/.github/ci-gates/download-retry.download_retry_more.py"
+run_check "$root"
+check "fails" "$(is "$status" 1)"
+check "names the fourth gate's job and filter" \
+  "$(contains "$out" "::error file=.github/workflows/ci.yaml::download-retry has no filter download_retry_more in the changes job: no output of it hands on the paths-filter step's download_retry_more")"
+check "  and rule 19 refuses its output" \
+  "$(contains "$out" "::error file=.github/workflows/ci.yaml::the changes job's output download_retry_more reads steps.scope.outputs.every_job and no filter's verdict")"
+check "  and neither refuses any of the three" \
+  "$(is "$(contains "$out" "\(has no filter\|the changes job's output\) download_retry\(_sites\|_images\)\? ")" false)"
+echo "case: one of the three hand-run gates with no output of its name is refused"
+root=$(fixture hand-run-no-output)
+hand_run_job "$root"
+replace "$root/.github/workflows/ci.yaml" $'\n'"      download_retry_images: $hand_run_text" ""
+run_check "$root"
+check "fails" "$(is "$status" 1)"
+check "names the gate's job and filter" \
+  "$(contains "$out" "::error file=.github/workflows/ci.yaml::download-retry has no filter download_retry_images in the changes job")"
 
 echo "case: a changes job with no scope step fails, naming the step"
 root=$(fixture output-every-job-no-scope)

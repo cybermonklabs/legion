@@ -77,7 +77,10 @@
 #      job's steps do (rule 23 holds that shape): the filter each `contains` names is a gate of the
 #      step, and the list itself is none. The list hands on every filter that matched, so a filter
 #      a step reads out of it needs no output of the changes job of its own, as one read through
-#      an output does,
+#      an output does. The three gates of the fault lanes, download_retry, download_retry_sites
+#      and download_retry_images (ci_filter_coverage.py's HAND_RUN_OUTPUTS), need by name alone
+#      an output of their own name and none that hands their filter on, since rule 19 holds each
+#      such output to one text that reads no filter's verdict; every other gate still needs one,
 #   3. a job or step gated on a filter the table neither lists in GATES nor EXCLUDES, in ci.yaml
 #      or in a workflow it calls, where the filter is the one the resolved condition names, or
 #      the one it reads out of the list. A term that tests an output for not being 'true'
@@ -356,7 +359,13 @@
 #      other output, `steps.scope.outputs.two_builds_alone`, which a dispatch naming the two-build
 #      job's previous build writes, only dispatch_two_builds and dispatch_two_builds_go may read,
 #      right after the every-job term: read elsewhere it would select another job on a dispatch that
-#      runs that job alone. Also
+#      runs that job alone. The outputs download_retry, download_retry_sites and
+#      download_retry_images read no filter's verdict: each must be exactly `${{
+#      steps.scope.outputs.every_job && inputs.download-retry && 'true' || inputs.download-retry &&
+#      'true' || 'false' }}`, 'true' only in a run started by hand with the download-retry input,
+#      and any other text in any of them is refused, since a filter, a label, a full dispatch or
+#      every-job would then start the four fault-lane jobs; no other output gets that exception.
+#      Also
 #      a changes job with no step of id `scope`, and an output but ref_is_main that does not open
 #      with `${{ steps.scope.outputs.every_job && `, since one written with an older
 #      `github.event_name == 'workflow_dispatch' && 'true'` term selects its job on every dispatch

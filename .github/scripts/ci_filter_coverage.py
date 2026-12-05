@@ -1251,6 +1251,17 @@ EVERY_JOB_TERM = f"${{{{ steps.{SCOPE_STEP_ID}.outputs.{SCOPE_OUTPUT} && "
 TWO_BUILDS_OUTPUT = "two_builds_alone"
 TWO_BUILDS_OUTPUTS = ("dispatch_two_builds", "dispatch_two_builds_go")
 TWO_BUILDS_TERM = f"{EVERY_JOB_TERM}'true' || steps.{SCOPE_STEP_ID}.outputs.{TWO_BUILDS_OUTPUT} && 'true' || "
+# The three outputs that select the four fault-lane jobs, ci.yaml's download-retry job and its two
+# lanes: each is 'true' only in a hand-started run given ci.yaml's workflow_dispatch input
+# HAND_RUN_INPUT, and 'false' on every other run, whatever a filter or a label says
+# (.github/ci-notes/ci.md#the-four-jobs-that-prove-the-retries-run-only-in-a-hand-started-run).
+# Each must be exactly HAND_RUN_TEXT, which reads no filter's verdict: rule 19 holds the three to
+# it and check_table accepts their three gates without an output that hands their filters on. No
+# other output or gate is excused. ci-router-outputs.test.sh holds what the text selects.
+HAND_RUN_INPUT = "download-retry"
+HAND_RUN_OUTPUTS = ("download_retry", "download_retry_sites", "download_retry_images")
+HAND_RUN_TEXT = (f"{EVERY_JOB_TERM}inputs.{HAND_RUN_INPUT} && 'true' || inputs.{HAND_RUN_INPUT} && 'true' || "
+                 f"'false' }}}}")
 
 
 def handed_on(document: dict) -> set:
@@ -1278,6 +1289,12 @@ def check_output_steps(document: dict, filters: dict, problems: list[Annotation]
     verdict either: the outputs TWO_BUILDS_OUTPUTS may read it, as the term TWO_BUILDS_TERM opens
     them with, and any other read of it is refused, since it would select another job on a
     dispatch that runs the two-build job alone.
+
+    The outputs HAND_RUN_OUTPUTS read no filter's verdict: each is held instead to exactly
+    HAND_RUN_TEXT, 'true' only in a hand-started run given HAND_RUN_INPUT, and any other text in
+    any of them is refused, since a filter, a label, a full dispatch or `every-job` would then
+    start the four fault-lane jobs, which run for hours. Every other output still reads a
+    filter's verdict beside the every-job term.
 
     LIST_OUTPUT reads `steps.filter.outputs.changes`, the action's own list of the filters that
     matched, which no filter names: it is held here to exactly LIST_OUTPUT_VALUE instead, since a
@@ -1354,6 +1371,14 @@ def check_output_steps(document: dict, filters: dict, problems: list[Annotation]
         if output == REF_OUTPUT:
             continue
         text = str(expression).strip()
+        if output in HAND_RUN_OUTPUTS:
+            if " ".join(text.split()) != HAND_RUN_TEXT:
+                problems.append(error(WORKFLOW, f"the changes job's output {output} is {' '.join(text.split())}, and "
+                                                f"it must be exactly {HAND_RUN_TEXT}: {' and '.join(HAND_RUN_OUTPUTS)} "
+                                                f"are 'true' only in a hand-started run given the {HAND_RUN_INPUT} "
+                                                f"input, so that no filter, label, full dispatch or every-job starts "
+                                                f"the four fault-lane jobs"))
+            continue
         if not text.startswith(EVERY_JOB_TERM):
             problems.append(error(WORKFLOW, f"the changes job's output {output} does not open with the every-job "
                                             f"term `{EVERY_JOB_TERM}`, so a run that should select every job does not "
@@ -2501,14 +2526,18 @@ def check_table(documents: dict, data, files: set, problems: list[Annotation]) -
     problems.extend(carrier_text_refusals(documents, units))
     # A step that reads its filter out of the list of matched filters has it handed on by that
     # list, which names every filter of the generated file that matched (rule 19 holds the output
-    # to its one value): only a gate read as an output of its own needs that output.
+    # to its one value): only a gate read as an output of its own needs that output. The three
+    # gates of HAND_RUN_OUTPUTS, by name alone, need an output of their name and no more: rule 19
+    # holds each such output to HAND_RUN_TEXT, which hands no filter on, and the gates still list
+    # what their jobs read for every other rule here.
     list_output = LIST_OUTPUT in (((caller_jobs.get("changes") or {}).get("outputs")) or {})
     for g in data.GATES:
         via_list = list_output and bool(g.step) and any(
             step_matches(s, g.step) and g.filter in LIST_GATE.findall(
                 resolve_condition(str(s.get("if", "")), inputs_of.get((g.workflow, g.job), {})))
             for s in (((documents.get(g.workflow) or {}).get("jobs") or {}).get(g.job) or {}).get("steps") or [])
-        if g.filter not in outputs and not via_list:
+        hand_run = g.filter in HAND_RUN_OUTPUTS and g.filter in changes_outputs
+        if g.filter not in outputs and not via_list and not hand_run:
             problems.append(error(WORKFLOW, f"{g.job} has no filter {g.filter} in the changes job: no output of it "
                                             f"hands on the paths-filter step's {g.filter}, so the job's if: reads an "
                                             f"empty output"))

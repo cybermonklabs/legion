@@ -6,6 +6,15 @@ jobs' rigs are and how they work is in `.github/ci-budgets.md`, "The download-re
 "The download-retry-images job's rig"; the second rig serves the download-retry-images,
 download-retry-images-apk and download-retry-images-worker jobs.
 
+The four jobs run only in a run of `.github/workflows/ci.yaml` started by hand with its
+`download-retry` input,
+`gh workflow run ci.yaml --repo cybermonklabs/legion --ref <branch> -f download-retry=true`, which
+uses the workflow files at that ref and reports its ci-ok as `ci-ok (dispatch)` off main; no
+filter, label, merge group, scheduled run or other dispatch starts them. A hand-started run at a
+pull request's head drives that head's checks #0946ed09, #23856666 and #55bc6685
+(dispatch://INFRA-1545, T7;
+`.github/ci-notes/ci.md#the-four-jobs-that-prove-the-retries-run-only-in-a-hand-started-run`).
+
 <a id="each-image-builds-budget-the-gates-price-for-that-build"></a>
 
 ## Each image build's budget: its key's price, the probe and what the fault adds

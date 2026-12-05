@@ -50,23 +50,20 @@ Two lanes prove all of it against the fault it answers, rather than by reading, 
 download-retry runs each of those sites — a curl of a release asset, install-omp's curl of its release archive through `retry_fetch` (a `mise install` until main's #4877), `bun add`, `bun install --frozen-lockfile`, `go mod download`, `bunx playwright install` and a `gh api` read
 — behind .github/scripts/ci-fault-proxy.py, once with the proxy refusing for 60 s and then serving, where every site must recover, and once with it accepting the connection and sending nothing, where every site must end at its own bound instead of hanging;
 download-retry-images, download-retry-images-apk and download-retry-images-worker do the same for the inline retries of the four Dockerfiles: download-retry-images builds the Envoy and held-port images and the browser image in its `browser` and `browser-apt` runs, download-retry-images-apk builds the Envoy and held-port images on alpinelinux.org alone as the legs of one matrix (`envoy-apk` and `heldport-apk`), and download-retry-images-worker builds the worker image once for each leg of its matrix.
-The lanes are one ci.yaml job, gated on the download_retry filter, which is both lanes' filters together, and each lane is gated in that file on an input its caller fills from its own filter's output, download_retry_sites or download_retry_images, so each lane runs on exactly the changes its own filter selects:
+The lanes are one ci.yaml job, gated on the download_retry output, and each lane is gated in that file on an input its caller fills from its own output, download_retry_sites or download_retry_images:
 ci.yaml already calls close to as many unique reusable workflows as `.github/scripts/check-workflow-files.sh#CALL_LIMIT` allows, and a separate file for each lane would spend another call under that limit.
-Their filters name the retry loop, the fault, the rig and the composite actions or Dockerfiles whose own downloads run under that fault, and nothing those downloads read:
-a manifest, a lockfile, a pin or a module file moves what comes down the wire, not whether it survives a faulting host, so a change that touches none of those files selects neither lane.
-So the download_retry_sites filter holds no bun_install and no go_workspace anchor, no pin and no worker Dockerfile:
-each of those is what an ordinary change touches, and a filter holding them would select a job of about two hours on every dependency bump.
+Their gates declare the retry loop, the fault, the rig and the composite actions or Dockerfiles whose own downloads run under that fault, and nothing those downloads read:
+a manifest, a lockfile, a pin or a module file moves what comes down the wire, not whether it survives a faulting host.
+So the download_retry_sites filter holds no bun_install and no go_workspace anchor, no pin and no worker Dockerfile.
 The job that proves a version is the one that builds with it.
-Both filters also name ci.yaml, because the lanes' own steps, bounds and budgets are reached from it:
-a change that touches ci.yaml at all selects both of them by paths.
-Since main's #5175 a pull request runs no slow suite without a label, and the lanes are one, 118.6 minutes at the 90th percentile of this pull request's own successful runs (.github/ci-notes/ci.md#which-lane-a-job-runs-in-the-pull-request-or-the-merge-queue):
-download_retry, the output the job's `if:` tests, is false on a pull request without the label `lane:download_retry`, so a change to a bound or a budget is proved against the fault by the run that makes it only when that run carries that label, about two hours of it, however small the edit.
-Neither lane runs in a merge group, whatever the change touches or the labels say, nor on a large pull request's approval-time run (`pull_request_review`), which selects what a merge group selects, nor on ci.yaml's daily scheduled run (`schedule`), which selects every job a merge group can run
-— the `changes` job's three outputs for them are 'false' there.
-download-retry took 116.5 minutes at this branch's head, and a queue that waited for download-retry's two hours would hold every group behind it that long;
-a labelled pull request's run, or a dispatch that selects every job (`-f every-job=true`, or a dispatch of main or a tag), proves the machinery, on the same files the group merges; it is the one held-back job whose result never comes from the queue or the daily run.
-The event test is in those outputs rather than in the job's `if:` because an `if:` that declines a merge group leaves the job selected and skipped, and .github/scripts/ci-ok.sh fails a selected job whose result is not success, reading that skip as a disagreement between the filter and the `if:` the author must fix;
-it admits a skip only for a job `changes` did not select, which is what 'false' there makes this one.
+The lanes, 118.6 minutes at the 90th percentile of this pull request's own successful runs (.github/ci-notes/ci.md#which-lane-a-job-runs-in-the-pull-request-or-the-merge-queue), run in a hand-started run alone, since R3 of dispatch://INFRA-4858/spec bars a pull-request job of 45 minutes or more:
+`gh workflow run ci.yaml --repo cybermonklabs/legion --ref <branch> -f download-retry=true` starts all four jobs, with ci.yaml and ci-job-download-retry.yaml as they stand at that ref, and off main its ci-ok reports as `ci-ok (dispatch)`.
+download_retry, download_retry_sites and download_retry_images are 'true' there and 'false' on every other run, whatever the change touches or the labels say: a pull request, `lane:download_retry` on it included, a large pull request's approval-time run (`pull_request_review`), a merge group, ci.yaml's daily scheduled run (`schedule`), and a dispatch without that input, `every-job=true` and a dispatch of main or a tag among them
+(.github/ci-notes/ci.md#the-four-jobs-that-prove-the-retries-run-only-in-a-hand-started-run).
+download-retry took 116.5 minutes at this branch's head, and a queue that waited for its two hours would hold every group behind it that long.
+A change to a bound or a budget is proved against the fault by a hand-started run at its head, about two hours of it; at a pull request's head that run drives checks #0946ed09, #23856666 and #55bc6685 (dispatch://INFRA-1545, T7).
+The test is in those outputs rather than in the job's `if:` because an `if:` that declines a run leaves the job selected and skipped, and .github/scripts/ci-ok.sh fails a selected job whose result is not success, reading that skip as a disagreement between the filter and the `if:` the author must fix;
+it admits a skip only for a job `changes` did not select, which is what 'false' makes this one.
 
 ## The Budgets note
 

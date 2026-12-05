@@ -11,9 +11,8 @@ beside it is a fact the step is handed too: that the run selects every job, that
 read was widened to every path, that the suite's paths matched, the label the pull request
 carries, or the output's own term for this event. That term is one of the expression's `||`
 terms, `<condition> && 'false'` with a condition that reads the event's name and no other context,
-and it decides the output where it is the first of those terms to hold (held_by_event):
-download_retry's holds it off on a merge group, a dispatch of a branch, an approval's run and a
-scheduled run. The
+and it decides the output where it is the first of those terms to hold (held_by_event). No output
+of ci.yaml carries one; ci-router-outputs.test.sh gives one to a copy. The
 line of a suite an unlabelled pull request holds back says the merge queue runs what it selects,
 unless the same reading over a merge group's context finds the output's own term turning it off
 there: then it says no merge group runs it. A line that would contradict the output (paths
@@ -137,8 +136,8 @@ def split(items, op):
 def held_by_event(expression, context):
     """Whether the output's own term turns it off on this event: whether the first of the
     expression's `||` terms to hold, the one whose value GitHub's `||` yields, is
-    `<condition> && 'false'` with a condition that reads the event's name and no other context, as
-    download_retry's `(github.event_name == 'merge_group' || ...) && 'false'` does."""
+    `<condition> && 'false'` with a condition that reads the event's name and no other context,
+    such as `(github.event_name == 'merge_group' || ...) && 'false'`."""
     for term in split(tokens(expression), "||"):
         if not truthy(Evaluator(context).evaluate(" ".join(value for _, value in term))):
             continue

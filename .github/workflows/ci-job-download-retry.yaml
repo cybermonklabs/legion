@@ -6,13 +6,16 @@ name: CI job download-retry
 # prove the inline retries of the four Dockerfiles (the worker image in each leg of the third's
 # matrix, the Envoy and held-port images' `apk add` lines in the second's legs, and the Envoy,
 # held-port and browser runs in the first). ci.yaml's job of the same id calls this file
-# and keeps `needs: changes` and the `if:` on `download_retry` (.github/ci-notes/ci.md#the-three-jobs-that-prove-the-retries-and-why-none-runs-in-a-merge-group).
+# and keeps `needs: changes` and the `if:` on `download_retry`.
 # Each lane runs behind an input of its own (download_retry_sites, download_retry_images); the three
 # images jobs are one lane and read the one input. The two lanes share one ci.yaml job because
 # ci.yaml stays under `.github/scripts/check-workflow-files.sh#CALL_LIMIT`.
 #
-# The split is for the filters: each lane's filter names this file beside ci.yaml, so a change to
-# these steps selects these four jobs alone, where a change to ci.yaml selects every job.
+# All four run only in a run of ci.yaml started by hand with its `download-retry` input, which
+# turns on download_retry and both lane inputs
+# (`gh workflow run ci.yaml --repo cybermonklabs/legion --ref <branch> -f download-retry=true`); no
+# filter, label, merge group, scheduled run or other dispatch starts them
+# (.github/ci-notes/ci.md#the-four-jobs-that-prove-the-retries-run-only-in-a-hand-started-run).
 on:
   workflow_call:
     inputs:
@@ -25,14 +28,14 @@ on:
       download_retry_sites:
         description: >-
           ci.yaml passes `needs.changes.outputs.download_retry_sites`: the download-retry job
-          below runs when that filter matched.
+          below runs when it is 'true', in a run started by hand with download-retry=true.
         type: string
         required: true
       download_retry_images:
         description: >-
           ci.yaml passes `needs.changes.outputs.download_retry_images`: the download-retry-images,
-          download-retry-images-apk and download-retry-images-worker jobs below run when that filter
-          matched.
+          download-retry-images-apk and download-retry-images-worker jobs below run when it is
+          'true', in a run started by hand with download-retry=true.
         type: string
         required: true
 

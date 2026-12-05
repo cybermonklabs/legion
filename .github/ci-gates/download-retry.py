@@ -9,9 +9,10 @@
 # actions or Dockerfiles whose own downloads run under it — and nothing those downloads read. A
 # manifest, a lockfile, a pin or a module file moves the bytes that come down the wire; what
 # these jobs prove is that a download survives a faulting host, which those bytes cannot
-# change. So this gate declares none of them, and the filter beside it names none either:
-# between them the bun install set, the Go workspace and the two tool pins made an ordinary
-# dependency bump select a job of about two hours. The job that proves a version is the one
-# that builds with it — worker-image, browser-image and envoy-smoke for the images, every Bun
-# and Go job for the rest.
+# change. So this gate declares none of them. The job that proves a version is the one that
+# builds with it — worker-image, browser-image and envoy-smoke for the images, every Bun and Go
+# job for the rest. No output of ci.yaml hands this filter on, nor either lane's: download_retry
+# and both lane outputs are 'true' only in a run started by hand with download-retry=true
+# (ci_filter_coverage.py's HAND_RUN_OUTPUTS), and the three gates keep these reads for
+# check-ci-filters.sh's other rules.
 GATE = gate("download_retry", RETRY_JOB, reads=RETRY_SITE_READS + RETRY_IMAGE_READS)
