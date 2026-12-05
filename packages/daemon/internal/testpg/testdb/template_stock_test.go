@@ -233,17 +233,23 @@ func TestTheStockDropsEachDatabaseItMadeOnceWhateverEndsIt(t *testing.T) {
 			var both sync.WaitGroup
 			both.Add(2)
 			t.Run("takers", func(t *testing.T) {
+				// Each taker is a subtest of its own run from a goroutine of its own, not a parallel
+				// one: a parallel subtest waits for one of -parallel's slots, and under -parallel=1
+				// the first would hold the only slot at the barrier while the second waits for it.
+				var takers sync.WaitGroup
 				for i := range 2 {
-					t.Run(fmt.Sprint(i), func(t *testing.T) {
-						t.Parallel()
-						both.Done()
-						both.Wait()
-						name := clone(t, &fixture, prefix)
-						tookMu.Lock()
-						took = append(took, name)
-						tookMu.Unlock()
+					takers.Go(func() {
+						t.Run(fmt.Sprint(i), func(t *testing.T) {
+							both.Done()
+							both.Wait()
+							name := clone(t, &fixture, prefix)
+							tookMu.Lock()
+							took = append(took, name)
+							tookMu.Unlock()
+						})
 					})
 				}
+				takers.Wait()
 			})
 			return 0
 		})
