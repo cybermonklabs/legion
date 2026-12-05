@@ -1,0 +1,253 @@
+---
+type: requirement
+id: fixture-lock-agrees-with-its-model
+kind: property
+text:
+  - The lock model permits either participant to enter in turn, never permits both to hold the lock, and agrees with the implementation.
+---
+type: check
+id: fixture-exclusive-ownership
+serves: fixture-lock-agrees-with-its-model
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: fixture mutex
+  job: formal-models
+claim: At most one participant holds the lock at any time.
+procedure_text:
+  - From the repository root, use python3 to invoke the models Python script in the models directory under tests.
+  - Pass run, fixture, and --depth ci, then pass --property with the property name from the selector.
+failing_example:
+  - Both participants hold the lock because acquisition does not check for a holder.
+---
+type: check
+id: fixture-both-participants-enter
+serves: fixture-lock-agrees-with-its-model
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: fixture bothEntered
+  job: formal-models
+claim: An execution reaches a state in which both participants have entered the protected section in turn.
+procedure_text:
+  - From the repository root, use python3 to invoke the models Python script in the models directory under tests.
+  - Pass run, fixture, and --depth ci, then pass --property with the property name from the selector.
+failing_example:
+  - The first participant can acquire the lock but can never release it.
+---
+type: check
+id: fixture-lock-replay-agrees
+serves: fixture-lock-agrees-with-its-model
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: fixture lockAgrees
+  job: formal-models
+claim: The lock implementation agrees with the model at each step of the replay.
+procedure_text:
+  - From the repository root, use python3 to invoke the models Python script in the models directory under tests.
+  - Pass run, fixture, and --depth ci, then pass --property with the property name from the selector.
+failing_example:
+  - The implementation refuses an acquisition that succeeds in the model.
+---
+type: requirement
+id: airlock-limits-credential-rewrites
+kind: property
+text:
+  - The airlock restricts where it places credentials and rewrites only requests that satisfy the rules for the credential and its kind.
+  - The Go implementation and the model make the same decisions on the comparison cases.
+---
+type: check
+id: airlock-credential-headers-are-listed
+serves: airlock-limits-credential-rewrites
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: airlock T1
+  job: formal-models
+claim: A rewrite keeps the query and body and carries the credential only in headers that the kind lists.
+procedure_text:
+  - From the repository root, use python3 to invoke the models Python script in the models directory under tests.
+  - Pass run, airlock, and --depth ci, then pass --property with the property name from the selector.
+failing_example:
+  - A rewrite inserts the credential in a header that the kind does not list.
+---
+type: check
+id: airlock-rewrite-keeps-request-structure
+serves: airlock-limits-credential-rewrites
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: airlock T1_structure
+  job: formal-models
+claim: A rewrite preserves the request except for removing repository selection headers and replacing the values of listed headers.
+procedure_text:
+  - From the repository root, use python3 to invoke the models Python script in the models directory under tests.
+  - Pass run, airlock, and --depth ci, then pass --property with the property name from the selector.
+failing_example:
+  - A rewrite reverses two retained headers.
+---
+type: check
+id: airlock-rewrites-only-permitted-requests
+serves: airlock-limits-credential-rewrites
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: airlock T2
+  job: formal-models
+claim: A rewrite satisfies both allow lists and the applicable host, port, path, and method rules.
+procedure_text:
+  - From the repository root, use python3 to invoke the models Python script in the models directory under tests.
+  - Pass run, airlock, and --depth ci, then pass --property with the property name from the selector.
+failing_example:
+  - A rewrite proceeds when the request host differs from the tunnel host.
+---
+type: check
+id: airlock-rules-require-hosts
+serves: airlock-limits-credential-rewrites
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: airlock T4
+  job: formal-models
+claim: Each kind and inline rule in a valid rules file names a host, including the kind that each credential uses.
+procedure_text:
+  - From the repository root, use python3 to invoke the models Python script in the models directory under tests.
+  - Pass run, airlock, and --depth ci, then pass --property with the property name from the selector.
+failing_example:
+  - Validation accepts an inline rule with no host.
+---
+type: check
+id: airlock-binding-cannot-widen-kind
+serves: airlock-limits-credential-rewrites
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: airlock no_widen
+  job: formal-models
+claim: The airlock accepts a request only when both the credential binding and its kind allow it.
+procedure_text:
+  - From the repository root, use python3 to invoke the models Python script in the models directory under tests.
+  - Pass run, airlock, and --depth ci, then pass --property with the property name from the selector.
+failing_example:
+  - The binding grants a path that the kind does not allow, and the request succeeds.
+---
+type: check
+id: airlock-rewrite-and-allow-agree
+serves: airlock-limits-credential-rewrites
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: airlock rewrite_some_iff_allow
+  job: formal-models
+claim: The airlock produces a rewritten request exactly when its decision permits the request.
+procedure_text:
+  - From the repository root, use python3 to invoke the models Python script in the models directory under tests.
+  - Pass run, airlock, and --depth ci, then pass --property with the property name from the selector.
+failing_example:
+  - The rewrite returns a request after the decision refuses it.
+---
+type: check
+id: airlock-acceptance-satisfies-rules
+serves: airlock-limits-credential-rewrites
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: airlock check_ok
+  job: formal-models
+claim: Each accepted request satisfies the configured constraints and has no incoming header that carries the credential.
+procedure_text:
+  - From the repository root, use python3 to invoke the models Python script in the models directory under tests.
+  - Pass run, airlock, and --depth ci, then pass --property with the property name from the selector.
+failing_example:
+  - The airlock accepts a request that already carries the credential in an incoming header.
+---
+type: check
+id: airlock-refusal-condition-prevents-success
+serves: airlock-limits-credential-rewrites
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: airlock ite_ok_iff
+  job: formal-models
+claim: A conditional refusal returns a particular success only if the refusal condition is false and the other branch returns that success.
+procedure_text:
+  - From the repository root, use python3 to invoke the models Python script in the models directory under tests.
+  - Pass run, airlock, and --depth ci, then pass --property with the property name from the selector.
+failing_example:
+  - The conditional returns a success when the refusal condition holds.
+---
+type: check
+id: airlock-header-names-remain-unchanged
+serves: airlock-limits-credential-rewrites
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: airlock swapHeader_fst
+  job: formal-models
+claim: The header substitution preserves the original header name whether or not it replaces the value.
+procedure_text:
+  - From the repository root, use python3 to invoke the models Python script in the models directory under tests.
+  - Pass run, airlock, and --depth ci, then pass --property with the property name from the selector.
+failing_example:
+  - The substitution lowercases the name of a header when it inserts the credential.
+---
+type: check
+id: airlock-keeps-unlisted-headers-unchanged
+serves: airlock-limits-credential-rewrites
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: airlock swapHeader_of_not_allowed
+  job: formal-models
+claim: The header substitution preserves the name and value of each header that the kind does not list.
+procedure_text:
+  - From the repository root, use python3 to invoke the models Python script in the models directory under tests.
+  - Pass run, airlock, and --depth ci, then pass --property with the property name from the selector.
+failing_example:
+  - The substitution changes an unlisted header value.
+---
+type: check
+id: airlock-filter-removes-only-repository-headers
+serves: airlock-limits-credential-rewrites
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: airlock filter_keepHeader
+  job: formal-models
+claim: The header filter removes exactly the repository selection headers regardless of letter case.
+procedure_text:
+  - From the repository root, use python3 to invoke the models Python script in the models directory under tests.
+  - Pass run, airlock, and --depth ci, then pass --property with the property name from the selector.
+failing_example:
+  - The filter keeps a repository selection header written in mixed case.
+---
+type: check
+id: airlock-implementation-agrees-with-model
+serves: airlock-limits-credential-rewrites
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: airlock goAgrees
+  job: formal-models
+claim: The Go implementation and the model agree on the requests and rules in the comparison tests.
+procedure_text:
+  - From the repository root, use python3 to invoke the models Python script in the models directory under tests.
+  - Pass run, airlock, and --depth ci, then pass --property with the property name from the selector.
+failing_example:
+  - The Go implementation accepts a tunnel on a port that the model refuses.
