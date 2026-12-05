@@ -232,10 +232,11 @@ type PodWaitingStart struct {
 }
 
 // StartSlot is the slot a start acts on, the one rule a start's slot is resolved by, which the
-// record and the idle view both read: the slot of the claim its row names (claim.Token.Slot) where
-// it names one, else the role's own (claim.Agent of role) where it names none. A named claim that names no slot is malformed and is an error, which
-// the row decoder refuses at enqueue (validateOutboxPayload), so a persisted row's claim always
-// resolves; a reader never takes a malformed claim as none.
+// record (record.Store.StartsWaitingForPodSince), the idle view and the outbox all read: the slot
+// of the claim its row names (claim.Token.Slot) where it names one, else the role's own
+// (claim.Agent of role) where it names none. A named claim that names no slot is malformed and is
+// an error, which the row decoder refuses at enqueue (validateOutboxPayload), so a persisted row's
+// claim always resolves; a reader never takes a malformed claim as none.
 func StartSlot(role claim.Role, named claim.Token) (claim.Agent, error) {
 	if named == "" {
 		return claim.Agent(role), nil
@@ -452,8 +453,9 @@ type IdleView struct {
 	// defined their role or without their claim's slot, or, for a start on a task's own branch, by a
 	// daemon whose shim cannot adopt that branch (an outbox start row StartWaitsForPodSQL holds).
 	// Only the pod's update round or its release lets them start. The release of a pod no claim owns
-	// reads them for its notice of a held wait, which names whether the pod lacks a start's role, its
-	// slot or its task branch, as the runtime reads the pod (internal/daemon's unownedPodWaiters).
+	// reads them for its notice of a held wait, which names what the pod lacks of each start, its
+	// role, its slot or its task branch, as the runtime reads the pod, and names no one cause of a
+	// start the runtime reads no lack of (internal/daemon's unownedPodWaiters).
 	WaitingStarts []PodWaitingStart
 	// HeldFor is the reason of the pod's running hold streak (store's pod_holds), "" for none.
 	HeldFor string

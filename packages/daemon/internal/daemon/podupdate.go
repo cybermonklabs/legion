@@ -4610,8 +4610,8 @@ func waitBegan(rt runtime.Runtime, issue, pod string, group []supervise.Claim, w
 			older(start.Since)
 		}
 	}
-	for _, c := range awaitingPodClaims(rt, issue, pod, group) {
-		older(c.AwaitsPodSince)
+	for _, a := range awaitingPodClaims(rt, issue, pod, group) {
+		older(a.claim.AwaitsPodSince)
 	}
 	return oldest
 }

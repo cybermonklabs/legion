@@ -530,24 +530,16 @@ func heldSuspensions(view pods.IdleView) (byOperator, byController []string) {
 // unownedPodWaiters is each start of waiting, the starts that wait for issue's pod
 // (pods.IdleView.WaitingStarts), with what the pod lacks of it, for the words of a notice
 // (podMadeList). The lack is the walk's one rule (startPodLack), read of pod, the pod the runtime
-// says the issue's Sandbox holds: its slot, its role or the task branch it runs on. Only where the
-// runtime reads nothing of a start, since it cannot say which pod the Sandbox holds (pod is "") or
-// reads no lack of the start, is the lack read from the start itself: its slot where that is not
-// its role's own, else its task branch where it names one, else its role.
+// says the issue's Sandbox holds: its slot, its role or the task branch it runs on, as the runtime
+// reads them. Where the runtime reads nothing of a start, since it cannot say which pod the Sandbox
+// holds (pod is "") or reads no lack of the start, the start's lack stays zero, and the notice
+// names no one cause of its wait (podMadeList): the start's own slot, role and branch cannot say
+// which of them the pod lacks, since the outbox fences a start on its slot and its role before its
+// task branch.
 func unownedPodWaiters(rt any, issue, pod string, waiting []pods.PodWaitingStart) []podWaiter {
 	waiters := make([]podWaiter, 0, len(waiting))
 	for _, start := range waiting {
 		lack := startPodLack(rt, issue, pod, start.Slot, start.Role, start.Branch)
-		if !lack.Any() {
-			switch {
-			case start.Slot != "" && start.Slot != claim.Agent(start.Role):
-				lack.Slot = true
-			case start.Branch != "":
-				lack.Branch = true
-			default:
-				lack.Role = true
-			}
-		}
 		waiters = append(waiters, podWaiter{role: start.Role, slot: start.Slot, branch: start.Branch, lack: lack})
 	}
 	return waiters

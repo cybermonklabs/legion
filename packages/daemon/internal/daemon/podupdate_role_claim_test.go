@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -1005,5 +1006,45 @@ func TestAWaitWhileTheClaimsRecordTwoPodsEndsAtTheClaimsNextTry(t *testing.T) {
 	if c := rig.claimOf(checkerRole); c.Locator == nil || c.AwaitsPod != nil || c.Budgets.LaunchFailures != 0 {
 		t.Fatalf("after its next try the checker records process %+v, waits on %+v and has %d launch failures; want it launched, waiting on nothing, uncharged",
 			c.Locator, c.AwaitsPod, c.Budgets.LaunchFailures)
+	}
+}
+
+// replacedPodRuntime is the fake runtime whose issue pod is replaced after the first read of what
+// it lacks: that read answers that podUpdatePod was built without the checker, and every later one
+// that the live pod is podUpdateReplacementPod, which lacks nothing. reads counts the reads.
+type replacedPodRuntime struct {
+	*fake.Runtime
+	reads int
+}
+
+func (r *replacedPodRuntime) PodLacks(_ string, _ claim.Agent, role claim.Role) (string, runtime.PodLack) {
+	r.reads++
+	if r.reads == 1 && role == checkerRole {
+		return podUpdatePod, runtime.PodLack{Role: true}
+	}
+	return podUpdateReplacementPod, runtime.PodLack{}
+}
+
+// The walk names a claim whose launch waits on the pod (waitingRoles) with what the pod lacked of
+// it at the one read that took the claim (awaitingPodClaims): where the pod is replaced after that
+// read, as a launch can replace it mid-sweep, the checker's claim is still named by the role the
+// pod was built without, and the notice's words say so, never naming no cause. The control is
+// waitingRoles reading what the pod lacks of the claim a second time, which the replaced pod
+// answers with nothing: the claim is named with no lack, and the pod is read of it twice.
+func TestWaitingRolesKeepsTheLackReadWhenThePodChangesMidSweep(t *testing.T) {
+	t.Parallel()
+	rt := &replacedPodRuntime{Runtime: fake.NewRuntime()}
+	s := &supervision{runtime: rt, log: quietLogger()}
+	checker := waitingOn(t, checkerRole, podUpdatePod, "", true)
+	waiters := s.waitingRoles(podUpdateIssue, podUpdatePod, []supervise.Claim{checker}, nil)
+	want := []podWaiter{{role: checkerRole, slot: claim.Agent(checkerRole), lack: startLack{PodLack: runtime.PodLack{Role: true}}}}
+	if !slices.Equal(waiters, want) {
+		t.Errorf("waitingRoles = %+v, want %+v: the checker's claim, with the role the read that took it found the pod lacks", waiters, want)
+	}
+	if made, wantMade := podMadeList(waiters), "before the deployment defined checker"; made != wantMade {
+		t.Errorf("podMadeList = %q, want %q", made, wantMade)
+	}
+	if rt.reads != 1 {
+		t.Errorf("the runtime read what the pod lacks of the checker's claim %d times, want once", rt.reads)
 	}
 }

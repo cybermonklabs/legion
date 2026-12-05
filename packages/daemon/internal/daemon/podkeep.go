@@ -231,8 +231,9 @@ func (w podWaiter) key() podWaitKey { return podWaitKey{role: w.role, slot: w.sl
 // each claim of group whose launch waits on the pod for that cause (awaitingPodClaims), each role,
 // slot and branch once (podWaitKey), with what the pod lacks of it. It reads the rule waitBegan
 // reads through waitReasons, so the waits a notice names and the waits that date it are always the
-// same set. A claim is taken as awaitingPodClaims answers it, and what the pod lacks of it is read
-// for the words alone. A launch that waits on the pod for another cause, a pod with no exchange
+// same set. A claim is named with the slot and the lack awaitingPodClaims read of it, and the pod
+// is not read of it again: a pod replaced between two reads would leave a claim the first took
+// with no lack to name. A launch that waits on the pod for another cause, a pod with no exchange
 // identity or a reviewer's pod below the contract floor, is no wait here: every notice the walk
 // words from these waits says what the pod was made without or before (podMadeList).
 func (s *supervision) waitingRoles(issue, pod string, group []supervise.Claim, waiting []record.WaitingStart) []podWaiter {
@@ -248,24 +249,38 @@ func (s *supervision) waitingRoles(issue, pod string, group []supervise.Claim, w
 			waiters = append(waiters, podWaiter{role: start.Role, slot: start.Slot, branch: start.Branch, lack: lack})
 		}
 	}
-	for _, c := range awaitingPodClaims(s.runtime, issue, pod, group) {
-		if slot := claimSlot(c); !named(podWaitKey{role: c.Role, slot: slot}) {
-			waiters = append(waiters, podWaiter{role: c.Role, slot: slot, lack: startPodLack(s.runtime, issue, pod, slot, c.Role, "")})
+	for _, a := range awaitingPodClaims(s.runtime, issue, pod, group) {
+		if !named(podWaitKey{role: a.claim.Role, slot: a.slot}) {
+			waiters = append(waiters, podWaiter{role: a.claim.Role, slot: a.slot, lack: a.lack})
 		}
 	}
 	return waiters
 }
 
+// awaitingPodClaim is a claim awaitingPodClaims takes, with the slot its process runs in
+// (claimSlot) and what the pod lacks of it (startPodLack), as the one read that took it answered.
+type awaitingPodClaim struct {
+	claim supervise.Claim
+	slot  claim.Agent
+	lack  startLack
+}
+
 // awaitingPodClaims is each claim of group that records no process and whose launch waits on pod
 // (supervise.Claim.AwaitsPod) because the pod was built without its role or the slot its token
 // names (startPodLack, claimSlot, with no branch: a claim's launch waits for no task branch), in
-// the group's order. waitingRoles and waitBegan both read through it so the claims that name a
-// notice and the claims that date its wait are always the same set.
-func awaitingPodClaims(rt runtime.Runtime, issue, pod string, group []supervise.Claim) []supervise.Claim {
-	var claims []supervise.Claim
+// the group's order, with that slot and that lack, each read once of the claim (awaitingPodClaim).
+// waitingRoles and waitBegan both read through it so the claims that name a notice and the claims
+// that date its wait are always the same set, and waitingRoles names each claim with the lack
+// that took it.
+func awaitingPodClaims(rt runtime.Runtime, issue, pod string, group []supervise.Claim) []awaitingPodClaim {
+	var claims []awaitingPodClaim
 	for _, c := range group {
-		if c.Locator == nil && podOf(c.AwaitsPod) == pod && startPodLack(rt, issue, pod, claimSlot(c), c.Role, "").Any() {
-			claims = append(claims, c)
+		if c.Locator != nil || podOf(c.AwaitsPod) != pod {
+			continue
+		}
+		slot := claimSlot(c)
+		if lack := startPodLack(rt, issue, pod, slot, c.Role, ""); lack.Any() {
+			claims = append(claims, awaitingPodClaim{claim: c, slot: slot, lack: lack})
 		}
 	}
 	return claims
@@ -349,15 +364,19 @@ func waiterRoles(waiters []podWaiter) []claim.Role {
 // podMadeList is how a pod-wait-held notice says the pod was made, from what the pod lacks of each
 // of waiters, as podMade says it of the wait of one start: "without " the names of each wait whose
 // claim's slot the pod lacks (runtime.PodLack.Names); "before the deployment defined " the role of
-// each wait whose role alone of those two names the pod lacks; and "before it could run the task
+// each wait whose role alone of those two names the pod lacks; "before it could run the task
 // branch " each task branch the pod cannot adopt, as runtime.ErrAwaitsPodUpdate says it for the
-// outbox's wait of a start on a task's branch (taskBranchWaitsForItsPod). Each is named once, the
-// slots first, then the roles, then the branches, joined by ", and ". Two names of slots are joined
-// by "; ", since each holds commas of its own. Where the pod lacks the roles of the waits alone, the
-// words name those roles, as podMade names one.
+// outbox's wait of a start on a task's branch (taskBranchWaitsForItsPod); and, where the runtime
+// read no lack of a wait (unownedPodWaiters), "without a slot, a role or a task branch this start
+// needs", which names no cause the runtime did not read. Each is named once, the slots first, then
+// the roles, then the branches, then that, joined by ", and ", so the words name something of every
+// wait and are never empty. Two names of slots are joined by "; ", since each holds commas of its
+// own. Where the pod lacks the roles of the waits alone, the words name those roles, as podMade
+// names one.
 func podMadeList(waiters []podWaiter) string {
 	var slotMissing, branches []string
 	var roleOnly []claim.Role
+	unread := false
 	for _, w := range waiters {
 		switch {
 		case w.lack.Slot:
@@ -372,6 +391,7 @@ func podMadeList(waiters []podWaiter) string {
 		if w.lack.Branch && !slices.Contains(branches, w.branch) {
 			branches = append(branches, w.branch)
 		}
+		unread = unread || !w.lack.Any()
 	}
 	var made []string
 	if len(slotMissing) > 0 {
@@ -384,6 +404,9 @@ func podMadeList(waiters []podWaiter) string {
 		made = append(made, "before it could run the task branch "+branches[0])
 	} else if len(branches) > 1 {
 		made = append(made, "before it could run the task branches "+strings.Join(branches, ", "))
+	}
+	if unread {
+		made = append(made, "without a slot, a role or a task branch this start needs")
 	}
 	return strings.Join(made, ", and ")
 }
