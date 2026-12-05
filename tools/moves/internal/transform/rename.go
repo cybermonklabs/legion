@@ -303,10 +303,7 @@ func newPath(moved map[string]string, p string) string {
 // by new place, then old path, and the first source in m's order that the new place is at or
 // under, so one tree always names the same path. It fires on the map's own apply, whose author
 // can still split the map, and on a carry, where a branch added the path under a merged map or
-// the merge base holds a path the target branch deleted before the map merged. In that last case
-// the branch author first runs legion-carry with the target branch's commit just before the map,
-// which merges that commit and carries the branch across any map before it, then legion-carry
-// again.
+// the merge base holds a path the target branch deleted before the map merged.
 func refuseMovedUnderSource(m manifest.Manifest, moved map[string]string) error {
 	var old, place, source string
 	for o, p := range moved {
