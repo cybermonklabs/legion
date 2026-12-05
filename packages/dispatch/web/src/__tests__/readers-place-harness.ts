@@ -132,12 +132,23 @@ export const COLUMN_HEIGHT = 600;
 export interface Column extends Page {
   /** How far down the column the reader is, which is what the column scrolls by. */
   readonly scrollTop: () => number;
+  /** Draws every block again as a new element carrying the block id the one it replaces drew,
+   *  with block `index` `pixels` taller, as `DocumentView` draws a new version of a document
+   *  whole: nothing the reader was looking at is on the page any more. */
+  redraw(index: number, pixels: number): void;
 }
 
-/** The same run of blocks drawn in that column. happy-dom lays nothing out, computes no
- *  overflow and scrolls nothing, so what `whatScrolls` reads to find the box - its overflow and
- *  its content standing taller than it does - is stated here, as are the rectangles. */
-export function columnOf(blocks: number, documentTop: number): Column {
+/** The same run of blocks drawn in that column, each carrying its block id (`block-<index>`),
+ *  and each block `wrapped` names drawn inside a wrapper of its own that carries none, as the
+ *  block a thread's slot is drawn under is (`DocumentView`'s `data-dispatch-thread-anchor`).
+ *  happy-dom lays nothing out, computes no overflow and scrolls nothing, so what `whatScrolls`
+ *  reads to find the box - its overflow and its content standing taller than it does - is
+ *  stated here, as are the rectangles. */
+export function columnOf(
+  blocks: number,
+  documentTop: number,
+  wrapped: readonly number[] = []
+): Column {
   let scrolled = 0;
   const grown = new Map<number, number>();
   const topOf = (index: number) => {
@@ -157,15 +168,25 @@ export function columnOf(blocks: number, documentTop: number): Column {
     get: () => topOf(blocks) + scrolled - COLUMN_TOP,
   });
   const drawn = document.createElement("div");
-  for (let index = 0; index < blocks; index += 1) {
-    const block = document.createElement("section");
-    block.getBoundingClientRect = () =>
+  const drawBlock = (index: number): HTMLElement => {
+    const box = () =>
       ({
         bottom: topOf(index) + BLOCK_HEIGHT + (grown.get(index) ?? 0),
         top: topOf(index),
       }) as DOMRect;
-    drawn.append(block);
-  }
+    const block = document.createElement("section");
+    block.dataset.blockId = `block-${index}`;
+    block.getBoundingClientRect = box;
+    if (!wrapped.includes(index)) {
+      return block;
+    }
+    const wrapper = document.createElement("div");
+    wrapper.getBoundingClientRect = box;
+    wrapper.append(block);
+    return wrapper;
+  };
+  const drawAll = () => Array.from({ length: blocks }, (_, index) => drawBlock(index));
+  drawn.append(...drawAll());
   column.append(drawn);
   document.body.append(column);
   const page: Column = {
@@ -173,6 +194,10 @@ export function columnOf(blocks: number, documentTop: number): Column {
     frame,
     grow(index, pixels) {
       grown.set(index, (grown.get(index) ?? 0) + pixels);
+    },
+    redraw(index, pixels) {
+      grown.set(index, (grown.get(index) ?? 0) + pixels);
+      drawn.replaceChildren(...drawAll());
     },
     resized() {
       for (const fire of [...observers]) fire();

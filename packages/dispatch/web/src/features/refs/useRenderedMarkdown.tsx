@@ -621,7 +621,10 @@ class PreservingPaintRunner {
  * by scrolling that column rather than the page it does not move. It answers every batch where
  * the batch is seen and holds to wherever the reader has scrolled to meanwhile, and tells
  * `use-follow-latest.ts` about itself (`onMarkdownLatePaint`), which places the reader again
- * where Jump to latest had placed them at the turn that just formatted.
+ * where Jump to latest had placed them at the turn that just formatted. A document its caller
+ * prepared (`DocumentView`) is kept on every repaint as well, late or not: its paint replaces
+ * every block the reader was reading, which leaves the browser's own scroll anchoring no node to
+ * hold them by, and the keeper finds their block again by its block id.
  *
  * A body of more nodes than one task puts into the page (`paintsAcrossTasks`) is sliced if the
  * surface gave a `paintInSlices` or `buildInSlices` callback. It is built a piece at a time and
@@ -833,7 +836,12 @@ export function useRenderedMarkdown(
           paintsAcrossTasks(parsed)
             ? paintInSlices
             : undefined;
-        if (replacesPending || replaceInSlices !== undefined) {
+        // A repaint of a document its caller prepared replaces every block the reader was on,
+        // and the browser's own scroll anchoring loses its node with them, so the keeper holds
+        // the reader there whatever the paint's size (`keepTheReadersPlace` follows a replaced
+        // block to the one drawn again with its block id).
+        const repaintsADocument = prepared !== undefined && painted.current !== undefined;
+        if (replacesPending || replaceInSlices !== undefined || repaintsADocument) {
           releaseTheirPlace = keepTheReadersPlace(element);
         }
         if (replaceInSlices === undefined) {

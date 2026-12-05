@@ -192,12 +192,20 @@ async function keepsTheColumn(browser: Browser, run: QuestionRun): Promise<void>
       // The thread is drawn under its block only now, after the reader moved the column. The
       // card it draws there is text above the reader, which moves what stands under them; what
       // this row decides is that the pane wrote the column nothing, which the thread's own
-      // first unread message says by standing nowhere near the top of the column. A thread
-      // that opened at it, as it did before this change, would have put it exactly there.
+      // first unread message says by standing away from the top of the column. A thread that
+      // opened at it, as it did before this change, would have put it exactly there: at 0 px,
+      // since the opening places it at the column's start (`placeInView`, block `start`).
+      // Where it stands instead is the height of what the thread draws above it, and nothing
+      // wrote the column across the release (its `scrollTop` unchanged, no scroll event): the
+      // editor's pane drew the thread inside its `.milkdown` DOM, whose `p` rule
+      // (`packages/proof-editor/src/lib.css:612-615`) set the height and margin of each
+      // message's header, which left the first unread message 44.5 px down; `DocumentView`
+      // draws the thread with its own styles, which leaves it 19.6 px down. So the bound is the
+      // 8 px the opening's own rows allow (the fall-back's below), not either measure.
       await replies.release();
       await expect(pane.getByText(THREAD_REPLY)).toHaveCount(1);
       const opened = await offsetInColumn(page, "[data-inbox-thread-first-unread]");
-      expect(Math.abs(opened)).toBeGreaterThan(40);
+      expect(Math.abs(opened)).toBeGreaterThan(8);
       standing = (await restingColumn(page)).block;
       expect(standing).not.toBeNull();
     }

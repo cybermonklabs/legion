@@ -26,7 +26,7 @@ import { useNavigate } from "react-router-dom";
 import type { ArtifactBlock, Ask, DisplayTree } from "../../api/types";
 import { newestTimeFirst } from "../../lib/timestamps";
 import { useMargin } from "../margin/margin-context";
-import { attachBlockInSlices, finishBlock } from "../refs/MarkdownBody";
+import { finishBlock, replaceDrawnBlocksInSlices } from "../refs/MarkdownBody";
 import {
   loadedEngine,
   type MarkdownEngine,
@@ -524,7 +524,9 @@ function DrawnDocument({
         yield;
       }
       finishBlock(built);
-      yield* attachBlockInSlices(element, built);
+      // A new version takes the drawn blocks' places block for block, never emptying the
+      // document first, so a reader deep in it keeps the line they read on.
+      yield* replaceDrawnBlocksInSlices(element, built);
     },
     [changes, draw]
   );

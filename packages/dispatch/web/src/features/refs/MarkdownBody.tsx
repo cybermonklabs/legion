@@ -3,6 +3,7 @@ import type { ProseMirrorNode } from "@legion/proof-editor/display";
 import { type ReactNode, useRef } from "react";
 
 import type { DisplayTree } from "../../api/types";
+import { drawnBlockId } from "../doc/block-id";
 import { type MarkdownEngine, markdownClassName, type SoftBreaks } from "./markdown-engine";
 import { nodeCount, type SliceYield } from "./reconcile-markdown";
 import { hostDrawsMarkup, hostLinksReferences, useReferenceHost } from "./reference-host";
@@ -156,11 +157,17 @@ function* buildBlockInSlices(
   return element;
 }
 
-/** Attach a small subtree whole. Attach a larger subtree's shell first, then its children. */
-function* attachNode(parent: Node, node: Node, batch: { left: number }): Generator<SliceYield> {
+/** Attach a small subtree whole, before `before` (at the end where null). Attach a larger
+ *  subtree's shell first, then its children. */
+function* attachNode(
+  parent: Node,
+  node: Node,
+  batch: { left: number },
+  before: Node | null = null
+): Generator<SliceYield> {
   const size = nodeCount(node, ATTACH_BATCH + 1);
   if (size <= ATTACH_BATCH) {
-    parent.appendChild(node);
+    parent.insertBefore(node, before);
     batch.left -= size;
     if (batch.left <= 0) {
       batch.left = ATTACH_BATCH;
@@ -172,7 +179,7 @@ function* attachNode(parent: Node, node: Node, batch: { left: number }): Generat
   while (node.firstChild !== null) {
     waiting.appendChild(node.firstChild);
   }
-  parent.appendChild(node);
+  parent.insertBefore(node, before);
   batch.left -= 1;
   if (batch.left <= 0) {
     batch.left = ATTACH_BATCH;
@@ -196,10 +203,7 @@ function* replaceBlockInSlices(
 }
 
 /** Attach a finished, off-page body in batches, restoring the previous paint on cancellation. */
-export function* attachBlockInSlices(
-  element: HTMLElement,
-  built: ParentNode
-): Generator<SliceYield> {
+function* attachBlockInSlices(element: HTMLElement, built: ParentNode): Generator<SliceYield> {
   const held = document.createDocumentFragment();
   while (element.firstChild !== null) {
     held.appendChild(element.firstChild);
@@ -214,6 +218,65 @@ export function* attachBlockInSlices(
   } finally {
     if (!landed) {
       element.replaceChildren(held);
+    }
+  }
+}
+
+/**
+ * Put a finished, off-page body in place of the one `element` draws, in batches, block for
+ * block, so the body never stands emptier than it was. Each new top-level block goes where the
+ * block it replaces stood - the drawn block that draws the same block id (`drawnBlockId`) - and
+ * that block leaves in the same batch; a drawn block the new body passes over without drawing
+ * again leaves as the new body passes it, and a new block with no drawn one goes where the
+ * previous paint has got to. Up to the batch that has just landed the body is the new one and
+ * after it the old one, so the box that scrolls it keeps its height between batches, and the
+ * browser clamps no reader's place deep in it, as it did while a body that left the page whole
+ * first came back a batch at a time. The reader's own block is followed to its new drawing by
+ * the same id (`keepTheReadersPlace`). Into an empty element it is `attachBlockInSlices`. If a
+ * newer paint interrupts it, the previous paint comes back whole.
+ */
+export function* replaceDrawnBlocksInSlices(
+  element: HTMLElement,
+  built: ParentNode
+): Generator<SliceYield> {
+  const painted = [...element.childNodes];
+  const drawnById = new Map<string, ChildNode>();
+  for (const node of painted) {
+    const id = node instanceof Element ? drawnBlockId(node) : null;
+    if (id !== null && !drawnById.has(id)) {
+      drawnById.set(id, node);
+    }
+  }
+  /** The first node of the previous paint the new body has not got to yet. */
+  let next: ChildNode | null = element.firstChild;
+  const passOver = (until: ChildNode | null): void => {
+    while (next !== null && next !== until) {
+      const gone = next;
+      next = gone.nextSibling;
+      gone.remove();
+    }
+  };
+  let landed = false;
+  try {
+    const batch = { left: ATTACH_BATCH };
+    while (built.firstChild !== null) {
+      const node = built.firstChild;
+      const id = node instanceof Element ? drawnBlockId(node) : null;
+      const replaced = id === null ? undefined : drawnById.get(id);
+      if (replaced === undefined || replaced.parentNode !== element) {
+        yield* attachNode(element, node, batch, next);
+        continue;
+      }
+      passOver(replaced);
+      next = replaced.nextSibling;
+      yield* attachNode(element, node, batch, replaced);
+      replaced.remove();
+    }
+    passOver(null);
+    landed = true;
+  } finally {
+    if (!landed) {
+      element.replaceChildren(...painted);
     }
   }
 }

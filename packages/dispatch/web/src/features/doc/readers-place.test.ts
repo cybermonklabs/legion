@@ -216,6 +216,39 @@ test("a card landing above the reader in a reading column leaves their words whe
   }
 });
 
+// `DocumentView` draws a new version of a document whole: every block it drew before leaves the
+// page, and the browser's own scroll anchoring loses the node it held with them. The keeper
+// follows the block the reader was on to the block drawn again with its block id.
+test("a version drawn whole above the reader in a reading column leaves their words where they were", () => {
+  const column = columnOf(40, 0);
+  column.scrollTo(1_250);
+  const release = keepTheReadersPlace(column.drawn);
+  try {
+    column.redraw(3, 332);
+    column.resized();
+
+    expect(column.scrollTop()).toBe(1_582);
+  } finally {
+    release();
+  }
+});
+
+// The block a thread's slot is drawn under stands in a wrapper of its own, which draws no block
+// id; the block inside it does, and that is the id the keeper follows.
+test("a version drawn whole keeps the reader on a wrapped block, found by the block inside it", () => {
+  const column = columnOf(40, 0, [12]);
+  column.scrollTo(1_250);
+  const release = keepTheReadersPlace(column.drawn);
+  try {
+    column.redraw(3, 332);
+    column.resized();
+
+    expect(column.scrollTop()).toBe(1_582);
+  } finally {
+    release();
+  }
+});
+
 // The one reading of where a reader is, and the port they read in, taken against the box that
 // scrolls what they are reading. In the Inbox's reading column the window's own offset is a
 // number the reader never moves, so a surface that reads it records the wrong place, measures
