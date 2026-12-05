@@ -1,4 +1,5 @@
 import { afterEach, beforeAll, beforeEach, expect, test } from "bun:test";
+import type { DocumentJSON } from "@legion/proof-editor";
 import { NodeSelection } from "@milkdown/kit/prose/state";
 import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -601,16 +602,18 @@ test("a row's words and its editor keep one view of a table from the same node, 
   const user = userEvent.setup();
   const issueKey = "CORE-1";
   const artifact: Artifact = {
-    body: "",
     created_at: "2026-01-01T00:00:00Z",
-    created_by: "alice",
+    created_by: { id: "alice", kind: "user" },
     id: crypto.randomUUID(),
     issue_key: issueKey,
-    kind: "document",
+    kind: "doc",
+    name: "Spec",
+    primary: true,
+    project: "CORE",
+    ref_key: `${issueKey}/spec`,
+    session_id: null,
     slug: "spec",
-    title: "Spec",
-    updated_at: "2026-01-01T00:00:00Z",
-    version: 1,
+    versions: [],
   };
   const calloutWords = (blockId: string) =>
     [`:::callout{#${blockId} kind="note"}`, `The words of ${blockId}.`, "", FRUIT, ":::"].join(
@@ -719,26 +722,23 @@ test("a row's words and its editor keep one view of a table from the same node, 
   // Put a real table node inside the ask block too (valid under `relaxAskContentCheck`), so the
   // editor frames a table inside `<section data-block-id="ask-1">`.
   await act(async () => {
-    const doc = handle.view.state.doc.toJSON() as {
-      type: string;
-      content?: Array<{
-        type: string;
-        attrs?: Record<string, unknown>;
-        content?: Array<{ type: string; attrs?: Record<string, unknown>; content?: unknown }>;
-      }>;
-    };
-    const sampleTable = doc.content
-      ?.flatMap((block) => block.content ?? [])
+    const doc = handle.view.state.doc.toJSON() as DocumentJSON;
+    const blocks = doc.content ?? [];
+    const sampleTable = blocks
+      .flatMap((block) => block.content ?? [])
       .find((child) => child.type === "table");
-    const ask = doc.content?.find(
-      (block) => block.type === "ask" && block.attrs?.blockId === "ask-1"
-    );
+    const ask = blocks.find((block) => block.type === "ask" && block.attrs?.blockId === "ask-1");
     if (sampleTable === undefined || ask === undefined) throw new Error("missing table or ask");
-    ask.content = [
-      ...(ask.content ?? []),
-      { ...sampleTable, attrs: { ...sampleTable.attrs, blockId: "ask-tbl" } },
-    ];
-    handle.setDocumentJSON(doc);
+    const askTable: DocumentJSON = {
+      ...sampleTable,
+      attrs: { ...sampleTable.attrs, blockId: "ask-tbl" },
+    };
+    handle.setDocumentJSON({
+      ...doc,
+      content: blocks.map((block) =>
+        block === ask ? { ...ask, content: [...(ask.content ?? []), askTable] } : block
+      ),
+    });
     await settled();
   });
   /** The frame of `blockId`'s table in its row's words, once its controls are drawn. */
