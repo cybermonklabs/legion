@@ -1,7 +1,7 @@
 {
-  "commit": "37a578d5d7d3f84ed6abb1e633bd4513e7e8e0c0",
-  "recordedAtHead": "37a578d5d7d3f84ed6abb1e633bd4513e7e8e0c0",
-  "recordedAt": "2026-12-04T18:24:34.149Z",
+  "commit": "f2ece8b70211336c41c529fe4a701eaf0e4205f2",
+  "recordedAtHead": "f2ece8b70211336c41c529fe4a701eaf0e4205f2",
+  "recordedAt": "2026-12-05T04:28:42.387Z",
   "open-1440": [
     {
       "name": "1 references on block",
@@ -898,11 +898,11 @@
       "role": "button"
     },
     {
-      "name": "Name version",
+      "name": "More",
       "role": "button"
     },
     {
-      "name": "New document",
+      "name": "Name version",
       "role": "button"
     },
     {
@@ -1003,10 +1003,6 @@
     },
     {
       "name": "Unpin issue",
-      "role": "button"
-    },
-    {
-      "name": "Upload",
       "role": "button"
     },
     {
@@ -2190,11 +2186,11 @@
       "role": "button"
     },
     {
-      "name": "Name version",
+      "name": "More",
       "role": "button"
     },
     {
-      "name": "New document",
+      "name": "Name version",
       "role": "button"
     },
     {
@@ -2291,10 +2287,6 @@
     },
     {
       "name": "Unpin issue",
-      "role": "button"
-    },
-    {
-      "name": "Upload",
       "role": "button"
     },
     {
