@@ -1,5 +1,9 @@
 import { beforeAll, expect, test } from "bun:test";
-import { DELETED_POST_DELIVERY_ERROR, type SettledDeliveryState } from "@legion/contracts";
+import {
+  DELETED_POST_DELIVERY_ERROR,
+  NO_LIVE_SESSION,
+  type SettledDeliveryState,
+} from "@legion/contracts";
 
 import type { DispatchEvent } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
@@ -123,9 +127,70 @@ test("a project's default assignee names the person it moved to; a retained clea
   ).toEqual(["cleared the default assignee of CORE"]);
 });
 
+// A comment written on the issue itself, on a document with no words of it chosen, or on a
+// document's words. An issue comment's payload names no document: `artifact_name` is "".
+function commented(document?: { name: string; quote?: string }): DispatchEvent {
+  const author = { id: "alice", kind: "user" } as const;
+  return {
+    actor: author,
+    created_at: "2026-10-25T00:00:00Z",
+    id: 3,
+    issue_key: "CORE-1",
+    notify: true,
+    payload: {
+      anchor:
+        document?.quote === undefined
+          ? null
+          : {
+              artifact_id: "artifact-1",
+              block_id: "block-1",
+              mark_id: "mark-1",
+              orphaned: false,
+              quote: document.quote,
+              version: 1,
+            },
+      artifact_id: document === undefined ? null : "artifact-1",
+      artifact_name: document?.name ?? "",
+      ask_id: null,
+      author,
+      body: "Looks right.",
+      created_at: "2026-10-25T00:00:00Z",
+      edited_at: null,
+      id: "comment-1",
+      issue_key: "CORE-1",
+      reply_to: null,
+      resolved: false,
+      resolved_at: null,
+      resolved_by: null,
+      turn: null,
+    },
+    seq: 3,
+    type: "comment.created",
+  };
+}
+
+// A comment on the issue names no document and quotes nothing.
+test("a comment on the issue says it commented, naming no document", () => {
+  expect(activityDescription(commented())).toEqual(["commented"]);
+});
+
+// A comment on a document that chose none of its words names the document and draws no empty
+// quote marks.
+test("a comment on a document with no quote names the document alone", () => {
+  expect(activityDescription(commented({ name: "Spec" }))).toEqual(["commented on Spec"]);
+});
+
+test("a comment on a document's words names the document and quotes those words", () => {
+  expect(activityDescription(commented({ name: "Spec", quote: "Step one." }))).toEqual([
+    "commented on Spec: “Step one.”",
+  ]);
+});
+
 function commentDelivery(receipt: {
   state: SettledDeliveryState;
   duplicate?: boolean;
+  session_id?: string | null;
+  target?: string;
   error?: string;
 }): DispatchEvent {
   return {
@@ -141,7 +206,7 @@ function commentDelivery(receipt: {
       reply_id: null,
       session_id: null,
       target: "session:planner",
-      ...(receipt.state === "failed" ? { error: "no live session planner" } : {}),
+      ...(receipt.state === "failed" ? { error: `${NO_LIVE_SESSION} planner` } : {}),
       ...receipt,
     },
     seq: 1,
@@ -173,6 +238,23 @@ test("a mention receipt says whether the mention reached its target", () => {
   ]);
 });
 
+// A mention of a role's first holder - a role no live session holds and the Legion agent registry
+// holds no entry for while its project answers (publishForRole) - is kept by the listener for the
+// role's next session, so the line says it was kept for the role and who gets it within the keep
+// window rather than calling the role a stopped session. A role's holder whose session stopped is
+// still a session the message was stored for.
+test("a mention receipt kept for a role says the role's next session gets it", () => {
+  const role = "role:legion-infra-infra-204-planner";
+  expect(activityDescription(commentDelivery({ state: "queued", target: role }))).toEqual([
+    `kept a comment mention for ${role}; the role's next session gets it if one takes the role within one hour`,
+  ]);
+  expect(
+    activityDescription(commentDelivery({ session_id: "planner", state: "queued", target: role }))
+  ).toEqual([
+    `queued a comment mention for ${role}, which is stopped; it gets the message if it runs again within 72 hours`,
+  ]);
+});
+
 // A delete appends one failed receipt per send of its post it ended, with its own words. That
 // receipt is no failure to deliver: the line says the post's delete ended the mention, while any
 // other failure still says the mention could not be delivered.
@@ -185,7 +267,10 @@ test("a mention receipt the post's delete appended says the delete ended the men
   ).toEqual(["could not deliver a comment mention to session:planner"]);
 });
 
-function messageDelivery(state: SettledDeliveryState, error?: string): DispatchEvent {
+function messageDelivery(
+  state: SettledDeliveryState,
+  receipt: { error?: string; session_id?: string; target?: string } = {}
+): DispatchEvent {
   return {
     actor: { id: "alice", kind: "user" },
     created_at: "2026-10-25T00:00:00Z",
@@ -200,7 +285,7 @@ function messageDelivery(state: SettledDeliveryState, error?: string): DispatchE
       state,
       target: "session:planner",
       title: "planner",
-      ...(error === undefined ? {} : { error }),
+      ...receipt,
     },
     seq: 2,
     type: "message.delivery",
@@ -215,15 +300,24 @@ test("a message receipt says a queued message waits for the stopped session", ()
   ]);
 });
 
+// A role-routed message the listener keeps for the first holder of a role no session has held yet
+// names no session.
+test("a message receipt kept for a role says the role's next session gets it", () => {
+  const role = "role:legion-infra-infra-204-planner";
+  expect(activityDescription(messageDelivery("queued", { session_id: "", target: role }))).toEqual([
+    `kept a message for ${role}; the role's next session gets it if one takes the role within one hour`,
+  ]);
+});
+
 // A failed message receipt is no delivery: it reads as a mention's failure does, naming the
 // target, and the one a delete appended for a send it ended says the delete ended it.
 test("a failed message receipt says it was not delivered, or that the post's delete ended it", () => {
-  expect(activityDescription(messageDelivery("failed", "no live session planner"))).toEqual([
-    "could not deliver a message to session:planner",
-  ]);
-  expect(activityDescription(messageDelivery("failed", DELETED_POST_DELIVERY_ERROR))).toEqual([
-    "the post's delete ended a message to session:planner",
-  ]);
+  expect(
+    activityDescription(messageDelivery("failed", { error: "no live session planner" }))
+  ).toEqual(["could not deliver a message to session:planner"]);
+  expect(
+    activityDescription(messageDelivery("failed", { error: DELETED_POST_DELIVERY_ERROR }))
+  ).toEqual(["the post's delete ended a message to session:planner"]);
 });
 
 test("a recorded handoff names its phase and version", () => {
