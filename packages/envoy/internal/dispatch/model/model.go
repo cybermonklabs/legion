@@ -4289,7 +4289,9 @@ type MessageDelivery struct {
 	// "user_turn", the session's own user turn. At most one attempt of a message is ever accepted.
 	AcceptedAt *time.Time `json:"accepted_at"`
 	AcceptedAs *string    `json:"accepted_as"`
-	// WithdrawnAt records that a stop removed this message from the attempt's session queue.
+	// WithdrawnAt is when a stop withdrew this message from the session it was handed to: the
+	// session the attempt names or, for an attempt that names no session, the holder of the role
+	// the message targets. Nil, which the JSON omits, means no stop withdrew it.
 	WithdrawnAt *time.Time `json:"withdrawn_at,omitempty"`
 }
 

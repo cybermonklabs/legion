@@ -6406,9 +6406,9 @@ Stop and replay do not wait for the NATS connection lock or reply subscription c
 
 `200` echoes `turn_id` and the session's outcome.
 `stopped` always includes `withdrawn`, even when empty.
-The IDs name attempts to that session whose withdrawal is recorded, in the order reported by the session and without duplicates.
-Dispatch skips malformed IDs, unknown messages and messages with no attempt to that session.
-Each new withdrawal marks only the latest attempt to that session and appends one quiet `message.withdrawn` receipt.
+The IDs name the messages whose marked attempt has its withdrawal recorded, in the order reported by the session and without duplicates.
+Dispatch skips malformed IDs, unknown messages and messages with no attempt it may mark.
+Each new withdrawal marks only the message's latest attempt that names that session or, when the message's target is a role that session holds, names no session, never an attempt to another session, and appends one quiet `message.withdrawn` receipt.
 Dispatch commits these writes before replying `200`, including during graceful shutdown.
 The receipt reaches the browser feed but is not sent to Envoy.
 A previously marked attempt still appears in the answer but receives no new write.

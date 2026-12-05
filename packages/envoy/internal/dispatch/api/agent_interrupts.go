@@ -276,21 +276,27 @@ func (s *server) recordWithdrawals(ctx context.Context, actor model.Actor, sessi
 		return withdrawn, counts, nil
 	}
 
-	var roleQueued bool
-	if err := s.deps.Store.Pool.QueryRow(ctx, `
-		select exists (
-			select 1 from messages m join message_deliveries d on d.message_id = m.id
-			where m.id = any($1::uuid[]) and m.target like 'role:%' and d.session_id = ''
-		)
-	`, valid).Scan(&roleQueued); err != nil {
-		return nil, withdrawalCounts{}, fmt.Errorf("read withdrawn messages queued for a role: %w", err)
-	}
 	roleTargets := []string{}
-	if roleQueued && s.deps.Envoy != nil {
-		if session, err := s.deps.Envoy.Session(ctx, sessionID); err == nil {
-			roleTargets = make([]string, len(session.Roles))
-			for i, role := range session.Roles {
-				roleTargets[i] = "role:" + role
+	if s.deps.Envoy != nil {
+		pool, err := s.readyPool()
+		if err != nil {
+			return nil, withdrawalCounts{}, err
+		}
+		var roleQueued bool
+		if err := pool.QueryRow(ctx, `
+			select exists (
+				select 1 from messages m join message_deliveries d on d.message_id = m.id
+				where m.id = any($1::uuid[]) and m.target like 'role:%' and d.session_id = ''
+			)
+		`, valid).Scan(&roleQueued); err != nil {
+			return nil, withdrawalCounts{}, fmt.Errorf("read withdrawn messages queued for a role: %w", err)
+		}
+		if roleQueued {
+			if session, err := s.deps.Envoy.Session(ctx, sessionID); err == nil {
+				roleTargets = make([]string, len(session.Roles))
+				for i, role := range session.Roles {
+					roleTargets[i] = "role:" + role
+				}
 			}
 		}
 	}

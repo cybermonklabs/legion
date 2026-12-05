@@ -818,9 +818,9 @@ func seedRoleQueuedMessage(t *testing.T, database *store.Store, issue, role stri
 	return id
 }
 
-// The role rows prove that a stop also marks the newest attempt of a message queued for a role the
-// stopping session holds, an attempt that names no session, and leaves one queued for a role it
-// does not hold.
+// The role rows prove that a stop also marks the newest attempt, of two that name no session, of a
+// message whose target is a role the stopping session holds, and marks nothing on a message queued
+// for a role it does not hold.
 func TestAStopRecordsEachWithdrawnMessageOnItsAttemptToThisSession(t *testing.T) {
 	t.Parallel()
 	stream := agentstream.NewMemory()
@@ -842,22 +842,18 @@ func TestAStopRecordsEachWithdrawnMessageOnItsAttemptToThisSession(t *testing.T)
 	}
 	issue := createInteractionIssue(t, handler, "STOP", "Test role withdrawal", "Spec").Key
 	held := seedRoleQueuedMessage(t, database, issue, withdrawalHeldRole)
+	seedExec(t, database, "a second attempt queued for role:"+withdrawalHeldRole, `
+		insert into message_deliveries (message_id, attempt, delivery, session_id, state, requested_by)
+		values ($1, 2, 'steer', '', 'queued', '{"kind":"user","id":"alice"}')
+	`, held)
 	unheld := seedRoleQueuedMessage(t, database, issue, withdrawalOtherRole)
 	setStopped(t, stream, interruptTestSession, unheld, held)
 	roleStop := postInterrupt(t, handler, "role turn")
-	for _, row := range []struct {
-		id, role  string
-		withdrawn bool
-	}{{held, withdrawalHeldRole, true}, {unheld, withdrawalOtherRole, false}} {
-		var withdrawn bool
-		if err := database.Pool.QueryRow(t.Context(), `
-			select withdrawn_at is not null from message_deliveries where message_id = $1 and attempt = 1
-		`, row.id).Scan(&withdrawn); err != nil {
-			t.Fatal(err)
-		}
-		if withdrawn != row.withdrawn {
-			t.Fatalf("attempt 1 of the message queued for role:%s withdrawn = %t, want %t", row.role, withdrawn, row.withdrawn)
-		}
+	if got := readWithdrawnMessage(t, handler, held).Deliveries; len(got) != 2 || got[0].WithdrawnAt != nil || got[1].WithdrawnAt == nil {
+		t.Fatalf("withdrawal marks on two attempts of the message queued for role:%s = %+v, want one on attempt 2", withdrawalHeldRole, got)
+	}
+	if got := readWithdrawnMessage(t, handler, unheld).Deliveries; len(got) != 1 || got[0].WithdrawnAt != nil {
+		t.Fatalf("withdrawal marks on the message queued for role:%s = %+v, want none", withdrawalOtherRole, got)
 	}
 	expectInterrupt(t, roleStop, "role turn", agentstream.Stopped, []string{held}, "")
 	events := withdrawalEvents(t, database)
@@ -871,7 +867,7 @@ func TestAStopRecordsEachWithdrawnMessageOnItsAttemptToThisSession(t *testing.T)
 			t.Errorf("withdrawal[%d] = %+v, want %+v as alice, direct and quiet", i, event, want)
 		}
 	}
-	want := model.MessageWithdrawnEventPayload{MessageID: held, Attempt: 1, SessionID: interruptTestSession, Target: "role:" + withdrawalHeldRole, TurnID: "role turn"}
+	want := model.MessageWithdrawnEventPayload{MessageID: held, Attempt: 2, SessionID: interruptTestSession, Target: "role:" + withdrawalHeldRole, TurnID: "role turn"}
 	if event := events[2]; event.Payload != want || event.Actor.ID != "alice" || event.Actor.Kind != "user" ||
 		event.Issue == nil || *event.Issue != issue || event.Seq == 0 || event.Notify {
 		t.Errorf("withdrawal[2] = %+v, want %+v as alice, on %s and quiet", event, want, issue)
