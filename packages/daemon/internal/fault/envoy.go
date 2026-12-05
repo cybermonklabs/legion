@@ -98,15 +98,11 @@ type EnvoyDelivery struct {
 
 // EnvoyPublishFailure sorts the listener's own refusals. A proxy's 404, 403,
 // 400, 413 or 504 without the listener's expected body is a plain failure.
-// Capability takes precedence over a grant denial on the same 403.
+// Capability takes precedence over a grant denial on the same 403. An op with
+// no row of envoyPublishRows is Unknown.
 func EnvoyPublishFailure(op Op, status int, body []byte, err error) EnvoyDelivery {
 	input := parseEnvoyPublishInput(status, body)
-	// Without a specific publish row, the operation still labels the ordinary publish verdict.
-	rowOp := EnvoyPublish
-	if op == EnvoyPublishKept {
-		rowOp = op
-	}
-	r := matchRule(rowOp, envoyPublishRows[:], input)
+	r := matchRule(op, envoyPublishRows[:], input)
 	result := EnvoyDelivery{Error: classifyRuleValue(EnvoyBoundary, op, err, r, input)}
 	switch result.Code {
 	case EnvoyReceiptTimeout, EnvoyDeliveryFailed:

@@ -125,6 +125,11 @@ func TestTheEnvoyPolicySortsEachListenerAnswer(t *testing.T) {
 			checkFault(t, &got, fault.EnvoyBoundary, row.op, row.class, row.code, cause)
 		})
 	}
+	// An op with no row of envoyPublishRows is classified by no row of another op:
+	// EnvoyStatePublish's denied 403 is Unknown here, never EnvoyPublish's publish_denied.
+	refusal := errors.New("state publish failed")
+	stray := fault.EnvoyPublishFailure(fault.EnvoyStatePublish, http.StatusForbidden, []byte(denied), refusal)
+	checkFault(t, &stray.Error, fault.EnvoyBoundary, fault.EnvoyStatePublish, fault.Transient, fault.UnknownCode, refusal)
 	if got, want := fault.EnvoyStatePublishFailure(nil), (fault.Error{Boundary: fault.EnvoyBoundary, Op: fault.EnvoyStatePublish}); got != want {
 		t.Errorf("nil state publish error = %+v, want %+v", got, want)
 	}
