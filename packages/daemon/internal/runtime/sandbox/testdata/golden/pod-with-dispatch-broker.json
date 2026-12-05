@@ -43,6 +43,7 @@
     "LEGION_GENERATION": "1",
     "LEGION_GH_OWNERS_DIR": "/var/run/legion/gh",
     "LEGION_GH_PATH": "/usr/local/bin/gh",
+    "LEGION_GH_SESSION_REST_BUDGET": "1500",
     "LEGION_ISSUE": "LEGION-208",
     "LEGION_LEAK_CHECKER_MANIFEST_SHA256": "5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e",
     "LEGION_PROJECT": "legion",
