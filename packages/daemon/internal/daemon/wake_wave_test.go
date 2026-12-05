@@ -2346,13 +2346,15 @@ func TestASecondStartOfAWaitingClaimTakesNoTokenAndStartsNoSecondLaunch(t *testi
 	if _, still := waitingWakeOf(t, tree, claim.RoleArchitect); still.At != wake.At {
 		t.Fatalf("the wake is due at %s after the second start, want the turn it already held, %s", still.At, wake.At)
 	}
-	// A place joined now waits one turn behind this claim's: a second place would have put it a
-	// further turn out.
+	// A place joined now waits one turn behind this claim's, which the estimate counts at the
+	// limiter's pace, the interval and the mean of its jitter (wakepace.Limiter.Pace): a second
+	// place would have put it a further turn out.
+	turn := pacedWakes().Pace()
 	probe := tree.runner.supervisor.deps.WakePace.Pacer.Join(wakepace.Second)
 	defer probe.Leave()
-	if due := probe.Estimate(); !due.Equal(wake.At.Add(testWakeInterval)) {
+	if due := probe.Estimate(); !due.Equal(wake.At.Add(turn)) {
 		t.Fatalf("a place joined after the second start is due at %s, %s past this claim's turn, want %s past it: the second start took a place",
-			due, due.Sub(wake.At), testWakeInterval)
+			due, due.Sub(wake.At), turn)
 	}
 }
 
