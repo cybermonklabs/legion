@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
 
 import type { ApiError } from "../../api/client";
 import type { Artifact, ArtifactApproval, AskApproval, AskApprovalDocument } from "../../api/types";
+import { keyedListeners } from "../../lib/keyed-listeners";
 import { focusIsLoose, watchFocusLeaving } from "../shell/roving";
 
 /**
@@ -123,7 +124,7 @@ export interface FormRefusalPress {
 }
 
 const refusals = new Map<string, FormRefusal>();
-const listeners = new Map<string, Set<() => void>>();
+const listeners = keyedListeners();
 /** The order of draws and presses: each surface and each press takes the next number. */
 let moments = 0;
 /** The surfaces that are in the page now. */
@@ -206,21 +207,13 @@ export function setFormRefusal(
   if (refusal === undefined && watched?.at === refusals.get(key)?.press.at) endPressWatch();
   if (refusal === undefined) refusals.delete(key);
   else refusals.set(key, { ...refusal, focusOwed: true, reasonOwed: true });
-  for (const listener of listeners.get(key) ?? []) listener();
+  listeners.tell(key);
 }
 
 /** The refusal of `key` at `versions`, or undefined. The component re-renders when it changes. */
 export function useFormRefusal(key: string, versions: string | undefined): ApiError | undefined {
   const subscribe = useCallback(
-    (listener: () => void) => {
-      const keyListeners = listeners.get(key) ?? new Set<() => void>();
-      listeners.set(key, keyListeners);
-      keyListeners.add(listener);
-      return () => {
-        keyListeners.delete(listener);
-        if (keyListeners.size === 0) listeners.delete(key);
-      };
-    },
+    (listener: () => void) => listeners.subscribe(key, listener),
     [key]
   );
   const refusal = useSyncExternalStore(subscribe, () => refusals.get(key));

@@ -1,3 +1,5 @@
+/** @stack real the upload's target is the server's record; upload and send against the server; the
+ *  delivered mention is the assertion */
 import { SEND_DEADLINE_MS } from "../web/src/features/writes/keyed-write";
 import {
   agentRow,
