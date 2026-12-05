@@ -28,7 +28,13 @@ import { type ControlSize, controlPadding } from "../../components/control-names
 import type { DisplayMenuProps, DisplayMenuSection } from "../../components/DisplayMenu";
 import { EmptyState } from "../../components/EmptyState";
 import type { FilterChip } from "../../components/filter-chips";
-import { armHandOff, firstFocusableIn, focusLost, pressMadeIn } from "../../components/focus-place";
+import {
+  armHandOff,
+  firstFocusableIn,
+  focusLost,
+  isRowMark,
+  pressMadeIn,
+} from "../../components/focus-place";
 import { heldPress, useHeldThroughAnswer } from "../../components/held-press";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { type ListMarks, MultiSelect } from "../../components/MultiSelect";
@@ -1197,9 +1203,21 @@ function InboxBody({
   const phonePage = useMediaQuery(PHONE_VIEWPORT_QUERY) && pane;
   const [phoneItemControlsHost, setPhoneItemControlsHost] = useState<HTMLSpanElement | null>(null);
   const phoneOverflow = useRef<SelectionOverflow | null>(null);
+  /** The control of the phone's bars that holds the focus, noted by the document's `focusin`
+   *  (`followFocus`): one of the reading strip's (`PHONE_READING_STRIP`), one of the list's own
+   *  bar's (`PhoneInboxBar`), or an item control the selection bar holds in the strip's place
+   *  (`PHONE_ITEM_CONTROLS`). It keeps whether that control stood in the selection bar, the bar or
+   *  strip it stood in (`place`), the row the reading view showed, and which item control it is:
+   *  what the phone's hand-off between its bars (after the column's own, below `paneScroller`)
+   *  reads once the selection bar's coming or going has taken that control away, or hidden it,
+   *  with no focus event. That hand-off moves the focus only where the coming or going is the
+   *  reader's own act - a press or a key of theirs made in this Inbox is still armed
+   *  (`pressMadeIn`) - and leaves the focus on the body after any other, since a refetch or
+   *  another session's change can empty the selection under a reader who pressed nothing. */
   const phoneBarFocus = useRef<{
     element: HTMLElement;
     selected: boolean;
+    place: Element;
     row: string | undefined;
     matchingControl: string | undefined;
   } | null>(null);
@@ -1914,7 +1932,9 @@ function InboxBody({
   // null: React detaches the wrapper's ref before the cleanups of the refs inside it, and the
   // card's form hands the focus to the column's stop from its own (`AskCard`'s `handOffFocus`),
   // a stop that goes with the column. That focus is no reader leaving the column, so the note
-  // stands for the column drawn next to hand the focus to its own stop.
+  // stands for the column drawn next to hand the focus to its own stop. It also notes a control
+  // of the phone's bars the focus lands on, for their own hand-off (`phoneBarFocus`), and forgets
+  // it wherever else the focus lands.
   //
   // One listener for this component's life, not one put up and taken down around each record:
   // the record is a ref precisely so that `l` commits nothing, so there is no render to hang a
@@ -1929,16 +1949,19 @@ function InboxBody({
       phoneBarFocus.current = null;
       if (focused instanceof HTMLElement && regionRef.current?.contains(focused)) {
         const matchingControl = PHONE_ITEM_CONTROLS.find((selector) => focused.matches(selector));
-        const selected = bulkBarRef.current?.contains(focused) === true;
-        const strip = focused.closest(PHONE_READING_STRIP);
-        if (
-          strip !== null ||
-          focused.closest("[data-inbox-phone-bar]") !== null ||
-          (selected && matchingControl !== undefined)
-        ) {
+        const bar = bulkBarRef.current;
+        const selected = bar?.contains(focused) === true;
+        // The selection bar is noted for an item control alone; the strip and the list's own bar
+        // for any control of theirs.
+        const place =
+          selected && matchingControl !== undefined
+            ? bar
+            : (focused.closest(PHONE_READING_STRIP) ?? focused.closest("[data-inbox-phone-bar]"));
+        if (place !== null) {
           phoneBarFocus.current = {
             element: focused,
             matchingControl,
+            place,
             row: paneRef.current?.dataset.inboxReadingRow,
             selected,
           };
@@ -2000,6 +2023,20 @@ function InboxBody({
     const focused = document.activeElement;
     const pane = paneRef.current;
     if (focused !== null && pane?.contains(focused) === true) armHandOff(focused, pane);
+  };
+  /** Arms the phone's hand-off between its bars (after the column's own, below `paneScroller`) for
+   *  a key of the reader's that marks or unmarks rows - `x` and Shift+X - with the focus on the
+   *  control that hand-off has noted (`phoneBarFocus`), as `armPaneKey` arms the column's for a key
+   *  in the column: the selection bar's coming or going that key makes is then the reader's own act
+   *  (`armHandOff`, `pressMadeIn`). Armed at the Inbox's region, which stays in the page when the
+   *  bar goes and takes the item control it held with it. A key from anywhere else arms nothing
+   *  here. */
+  const armPhoneBarKey = () => {
+    const held = phoneBarFocus.current;
+    const region = regionRef.current;
+    if (held !== null && region !== null && held.element === document.activeElement) {
+      armHandOff(held.element, region);
+    }
   };
   /** That step, taken from wherever the reader is standing. From inside the column the focus
    *  comes back to the selected row first: `j` fires in there, a `tabindex=0` section being no
@@ -2113,8 +2150,52 @@ function InboxBody({
       stop.focus({ preventScroll: true });
     }
   });
-  // A bar replacement can remove or hide its focused control without a focus event. Remember
-  // the origin before the commit, then land only if no other control took focus in the meantime.
+  // A press on a row's mark arms the phone's hand-off between its bars (below) while that hand-off
+  // has a control of those bars noted (`phoneBarFocus`), as the selection bar arms one while it is
+  // drawn (`SelectionBar`): with no bar drawn yet, nothing else arms for the mark whose tick brings
+  // the bar, and a click that moves no focus, as a script's does, leaves the focus on the list's
+  // own bar, which the bar's coming hides. A press that focuses the mark first has dropped the
+  // note (`followFocus`), so it arms nothing here. Heard on the document, in its capture phase,
+  // before the row's own handler marks the row. The handler reads refs alone, so it binds once on
+  // mount.
+  useEffect(() => {
+    const armOnMark = (event: Event) => {
+      const { target } = event;
+      if (
+        phoneBarFocus.current !== null &&
+        target instanceof Element &&
+        isRowMark(target) &&
+        regionRef.current?.contains(target) === true
+      ) {
+        armHandOff(target);
+      }
+    };
+    document.addEventListener("click", armOnMark, true);
+    document.addEventListener("change", armOnMark, true);
+    return () => {
+      document.removeEventListener("click", armOnMark, true);
+      document.removeEventListener("change", armOnMark, true);
+    };
+  }, []);
+  // The phone's hand-off between its bars (`phoneBarFocus`). On a phone the selection bar stands
+  // in the reading strip's place, and in the list's own bar's, while rows are marked: its coming
+  // takes away the strip's control that held the focus, or hides the list bar's, and its going
+  // takes away the item control it held, each with no focus event, so the note made before the
+  // commit is read after it. Where that coming or going is the reader's own act - a press or a key
+  // of theirs made in this Inbox is still armed (`pressMadeIn`, read of the bar or strip the
+  // control stood in, which may have gone with it, and of the Inbox's region) - the focus goes,
+  // with no scroll, to the same item control in the bar or the strip that came, else to the
+  // reading view's own stop (`paneScroller`), else to the bar's first control, and only where no
+  // other control has taken the focus in the meantime. The reader's acts that bring the bar or
+  // take it away arm so: their `x` or Shift+X on the noted control (`armPhoneBarKey`), a press on
+  // a row's mark (above), and Clear selection or a bar action whose write empties the selection,
+  // which arm at the bar's root (`SelectionBar`). Escape from a control of the bar over the
+  // reading view leaves the view (`leave-reading`) and keeps the marks, so it drops the note rather
+  // than taking the bar away. A coming or going the reader did not cause - a refetch, or another
+  // session's change, that takes the marked rows out of the list, with nothing of theirs armed -
+  // leaves the focus where the loss left it, on the body, and nothing scrolls, as
+  // `components/focus-place.ts` answers every such loss. The note is dropped once the page is no
+  // longer the phone's, or the reading view shows another row.
   useLayoutEffect(() => {
     const held = phoneBarFocus.current;
     if (held === null) return;
@@ -2128,6 +2209,11 @@ function InboxBody({
       return;
     }
     if (!stillFocused && !focusLost()) {
+      phoneBarFocus.current = null;
+      return;
+    }
+    const region = regionRef.current;
+    if (!pressMadeIn(held.place) && (region === null || !pressMadeIn(region))) {
       phoneBarFocus.current = null;
       return;
     }
@@ -2431,7 +2517,11 @@ function InboxBody({
       palette: false,
       run: () => {
         const id = markableRow();
-        if (id !== undefined) onMark(id);
+        if (id === undefined) return;
+        // From a control of the phone's bars, the bar's coming or going is the reader's own act
+        // there (`armPhoneBarKey`).
+        armPhoneBarKey();
+        onMark(id);
       },
       when: () => markableRow() !== undefined,
     },
@@ -2445,7 +2535,10 @@ function InboxBody({
       palette: false,
       run: () => {
         const id = markableRow();
-        if (id !== undefined) markRange(id, true);
+        if (id === undefined) return;
+        // As `x` arms from a control of the phone's bars (`armPhoneBarKey`).
+        armPhoneBarKey();
+        markRange(id, true);
       },
       when: () => markableRow() !== undefined,
     },

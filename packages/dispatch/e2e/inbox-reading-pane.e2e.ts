@@ -277,6 +277,7 @@ test("a question the server withdraws leaves the list at once and the next row i
 // question, so the loss is no act of the reader's: the focus stays on the page's body and nothing
 // scrolls, as `components/focus-place.ts` answers every such loss, and the Inbox's keys answer from
 // there. The row the selection moves to is the list's last, so the key is `k`.
+// SLOW(>=2s): seed the Inbox, receive a withdrawal through its live feed, then step from the body.
 test("a question the server withdraws under the focus in its answer box with no press of the reader's leaves the focus on the body, scrolls nothing, and k then selects the row above", async ({
   browser,
 }) => {

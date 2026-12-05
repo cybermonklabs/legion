@@ -14,6 +14,7 @@ import {
   withOpenedAsk,
 } from "./api";
 import { control } from "./filters";
+import { expectStillOnBody, scrollOffsets } from "./frames";
 import { hidePhoneOptions, inboxSearchBox, openFilterFields } from "./inbox-filter";
 import {
   backToList,
@@ -762,6 +763,48 @@ test("on a phone a question withdrawn while the reader answers it keeps its plac
     await expect(previous).toBeEnabled();
     await previous.click();
     await expect(view).toHaveAttribute("data-inbox-reading-row", order[order.length - 2] ?? "");
+  } finally {
+    await alice.close();
+  }
+});
+
+// While a row is marked, the selection bar stands in the opened item's strip's place and holds the
+// item's controls. Another session withdraws the marked question through the server's API, with
+// no press or key of the reader's live: the selection empties, and the bar goes with the item's
+// More that held the focus, as the strip comes back with its own. That going is no act of the
+// reader's, so the focus stays on the page's body and nothing scrolls, as
+// `components/focus-place.ts` answers every such loss. The question marked is not the one opened,
+// whose going would close the view.
+// SLOW(>=2s): two questions and a thread seeded, one marked and another opened, then a withdrawal.
+test("on a phone a marked question another session withdraws takes the selection bar from the focus on its More, and the focus stays on the body with nothing scrolled @phone @phone-only", async ({
+  browser,
+}) => {
+  const seed = await seedPhoneInbox();
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await openPhoneInbox(alice);
+    const bar = page.getByRole("toolbar", { name: "Selected rows" });
+    await inboxRow(page, seed.shortId).getByRole("checkbox").check();
+    await expect(bar).toContainText("1 selected");
+    await selectRow(page, seed.longId);
+    await expect(readingView(page).locator("[data-inbox-reading-bar]")).toHaveCount(0);
+    // Focused by the page's own call, not by a press: no press of the reader's is armed.
+    const more = bar.getByRole("button", { exact: true, name: "More" });
+    await more.focus();
+    await expect(more).toBeFocused();
+    const offsets = await scrollOffsets(page);
+    const before = await offsets();
+
+    await resolveAsk(
+      seed.shortId,
+      { kind: "retracted", reason: "Answered on another issue." },
+      session
+    );
+    await expect(inboxRow(page, seed.shortId)).toHaveCount(0);
+    await expect(bar).toHaveCount(0);
+    await expect(readingView(page)).toHaveAttribute("data-inbox-reading-row", seed.longId);
+    await expect(moreControl(page), "the bar's going drew no strip with its More").toBeVisible();
+    await expectStillOnBody(page, offsets, before, "the selection bar went with the withdrawn row");
   } finally {
     await alice.close();
   }
