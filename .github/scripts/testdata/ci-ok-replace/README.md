@@ -43,3 +43,13 @@ A file ending `.answer` or `.http` holds what `gh api -i` printed: the status li
 | F-u, matrix jobs that ran and were skipped | `jobs-47368667220.json`, `jobs-47376410725.json` | `gh api --paginate 'repos/cybermonklabs/legion/actions/runs/<id>/jobs?filter=latest&per_page=30' --jq '.jobs[]' \| jq -s .` for each run |
 | F-v, a job whose steps were allowed to fail | `job-131016374047.json`, `annotations-131016374047.json`, `job-131016374047.log` | the three reads for job 131016374047 |
 | The live reads of the proof | `jobs-46137393215.json`, `jobs-47238480634.json` | the jobs read above, for runs 46137393215 and 47238480634 |
+| F-q, first hosted-runner probe capture | `f-q-run-47558469191.json` | `gh api repos/cybermonklabs/legion/actions/runs/47558469191` |
+| | `f-q-job-145794028067.json` | `gh api repos/cybermonklabs/legion/actions/jobs/145794028067` |
+| | `f-q-annotations-145794028067.json` | `gh api --paginate repos/cybermonklabs/legion/check-runs/145794028067/annotations` |
+| | `f-q-job-145794028067.log` | `gh api --allow-escape-sequences repos/cybermonklabs/legion/actions/jobs/145794028067/logs` |
+
+The first F-q capture recorded lost-runner form 2.
+Its only failure annotation is `The operation was canceled.`, no step concluded `failure`, and the log contains the runner's shutdown line.
+It also exposed a probe race: the script returned after signalling the listener, and the next step printed `after the probe` before shutdown reached the worker.
+This capture proves the classifier's input shape, not that the probe leaves subsequent steps undone.
+The probe must remain in its step after the signal, and a second capture must prove that correction.
