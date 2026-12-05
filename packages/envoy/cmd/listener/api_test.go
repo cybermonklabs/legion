@@ -660,15 +660,15 @@ func TestRoleHolderStateIsNamedByEachRoutesAnswer(t *testing.T) {
 			kept.LastSeen != lastSeen || kept.Topic != "notifications.role.reviewer" {
 			t.Fatalf("kept response = %+v, want kept with reason %s, holder %q as %q last seen %d, on the role topic", kept, reason, holder, holderState, lastSeen)
 		}
-		// kept_until is the end of the hour of the copy the stream stored for this message
-		// (keptCopyHourEnd of its store time), the moment a walk starts to drop it: read from the
+		// kept_until is the end of the default hour of the copy the stream stored for this
+		// message, when a walk starts to drop it: read from the
 		// copy itself, which the keep stored before the route answered and which no handover has
 		// moved, since the subtest holds the role's handover guard.
 		item, stored, held := readKeptRoleCopy(t, client, "reviewer")
 		if !held || item.EventID != kept.EventID {
 			t.Fatalf("role reviewer's kept lane holds event %q (any copy: %t), want the copy of event %s the answer kept", item.EventID, held, kept.EventID)
 		}
-		if want := keptCopyHourEnd(stored).UnixMilli(); kept.KeptUntil != want {
+		if want := stored.Add(roleKeepWindow).UnixMilli(); kept.KeptUntil != want {
 			t.Fatalf("kept response names kept_until %d, want %d: the end of the hour of the copy the stream stored at %s", kept.KeptUntil, want, stored)
 		}
 	}

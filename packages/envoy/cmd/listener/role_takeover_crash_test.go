@@ -896,7 +896,8 @@ func crashRecordAheadOfAKeptCopy(t *testing.T) {
 	t.Logf("the takeover records ahead of the kept lane: %+v", rig.records(role, a))
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	if wakes, err := keptLaneWakesItsRole(ctx, rig.harness.client, role, 1, time.Now(), roleKeepScanMax); err != nil || wakes {
+	lane := keptLane{role: role}
+	if wakes, err := keptLaneWakesItsRole(ctx, rig.harness.client, lane, 1, time.Now(), roleKeepScanMax); err != nil || wakes {
 		t.Fatalf("the wake scan of role %s's kept lane, which holds no copy: %v, %v; want no wake", role, wakes, err)
 	}
 	kept := rig.publish(role, "kept behind a takeover record")
@@ -904,7 +905,7 @@ func crashRecordAheadOfAKeptCopy(t *testing.T) {
 		t.Fatalf("publish to the unclaimed role %s: status %d %s; want 202 kept", role, kept.status, kept.raw)
 	}
 	waitForKeptRoleMessage(t, rig.harness.client, role, kept.EventID)
-	if wakes, err := keptLaneWakesItsRole(ctx, rig.harness.client, role, 1, time.Now(), roleKeepScanMax); err != nil || !wakes {
+	if wakes, err := keptLaneWakesItsRole(ctx, rig.harness.client, lane, 1, time.Now(), roleKeepScanMax); err != nil || !wakes {
 		t.Fatalf("the wake scan of role %s's kept lane, which holds the kept copy: %v, %v; want a wake", role, wakes, err)
 	}
 	cursor, err := rig.harness.client.ReadKeptRoleCursor(ctx, role)

@@ -17,6 +17,7 @@ An append a document ledger queues runs in the transaction's write phase, in the
 The broker writes through the transaction its caller hands it and imports `dispatch-store` for the owner lock and the write batch.
 `internal/dispatch/envoy` is the small outbound client that calls the Envoy listener's API;
 it carries broker-produced events onward and is the client of the listener's control API (sessions, roles, interests, agents), which only `api` calls.
+Its `testdata` holds answers a real listener gave to the filtered session and interest reads and to a role publish kept for a `keep_for` time, captured by `testdata/capture.sh`; `listenerwire`'s fixture test decodes each into its wire type, so a test of the client can read the listener's own bytes rather than answers written by hand.
 
 `Stream[T]` is the in-process fan-out: `Subscribe(buffer)` gives each subscriber a channel of the size it chooses, and a subscriber whose channel is full is dropped and its channel closed rather than waited for.
 `Broker` fans this process's committed events out to the outbox through one, and the API's event stream relay publishes every committed event, with its encoded frame, through another.

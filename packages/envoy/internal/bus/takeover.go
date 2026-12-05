@@ -137,15 +137,15 @@ type TakeoverRecord struct {
 	Role     string `json:"role"`
 	Previous string `json:"previous"`
 	// ClaimedAt is when the claim route wrote the record, before its claim write, in milliseconds
-	// since the epoch on the listener's clock: the time the copy's hour and the record's end are
-	// counted from.
+	// since the epoch on the listener's clock: the time a copy's keep window and the record's end
+	// are counted from.
 	ClaimedAt int64 `json:"claimed_at"`
 	// Next is the stream sequence on the previous holder's agent subject the next pass reads from,
 	// and 0 while no pass has found where to start.
 	Next uint64 `json:"next,omitempty"`
 	// FloorMissed is set by a pass that found neither the previous holder's session consumer nor
-	// a resume record of its floor, so the pass after it starts from the hour before the claim
-	// when it finds neither again.
+	// a resume record of its floor, so the pass after it starts from KeptRoleWindowMax (three
+	// hours) before the claim when it finds neither again.
 	FloorMissed bool `json:"floor_missed,omitempty"`
 	// Finished is set by the pass that ends the record: one that started more than the record's
 	// life after ClaimedAt and read to the end of the previous holder's subject. No pass runs for

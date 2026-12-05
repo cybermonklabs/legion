@@ -116,9 +116,14 @@ type hourListener struct {
 
 func newHourRig(t *testing.T) *hourRig {
 	t.Helper()
-	rig := &hourRig{t: t, uri: testnats.URL(t), ctx: testwait.Context(t), sessionClock: clocktest.New(time.Now())}
+	return newHourRigOn(t, testnats.URL(t))
+}
+
+func newHourRigOn(t *testing.T, uri string) *hourRig {
+	t.Helper()
+	rig := &hourRig{t: t, uri: uri, ctx: testwait.Context(t), sessionClock: clocktest.New(time.Now())}
 	for i := range rig.listeners {
-		harness := newListenerDeliveryHarnessOn(t, setupPublishTestClient(t), session.WithSessionClock(rig.sessionClock.Now))
+		harness := newListenerDeliveryHarnessOn(t, setupPublishTestClientOn(t, uri), session.WithSessionClock(rig.sessionClock.Now))
 		l := &hourListener{harness: harness, cfg: harness.config, sweep: newKeptRoleSweep()}
 		l.cfg.now = rig.now
 		l.route = harness.publishDeps(t)

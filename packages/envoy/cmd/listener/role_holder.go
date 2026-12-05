@@ -118,11 +118,11 @@ func (s leaderHolderSessions) Holder(ctx context.Context, sessionID string) (ses
 // route's refusal, with nothing kept, of a send whose keep would tell nobody
 // (roleSend.keepTellsNobody), the route's confirmation of any other send's miss before its message
 // is handed to the daemon of the role's stopped Legion agent (roleSend.missConfirmed), and the
-// marked send's resolution before it hands the send off or keeps it (handOffOrKeepRoleSend). A
-// copy of either bucket that is behind answers a live holder as not live, and the cache can pass
-// a live deadline before the resolution judges it, so any other read would refuse a message a
-// live holder can take, or give it to the daemon of a stopped agent while the holder never
-// receives it.
+// marked send's resolution, which answerRoleSend or resolveMarkedKeepSend reads before the send
+// is handed off or kept. A copy of either bucket that is behind answers a live holder as not
+// live, and the cache can pass a live deadline before the resolution judges it, so any other read
+// would refuse a message a live holder can take, or give it to the daemon of a stopped agent while
+// the holder never receives it.
 func resolveRoleHolderFromLeaders(ctx context.Context, d *listenerDeps, role string) (roles.Resolution, error) {
 	return roles.ResolveHolder(ctx, leaderRoleClaims{d.registry}, leaderHolderSessions{d.sessions, d.clk()}, role)
 }
