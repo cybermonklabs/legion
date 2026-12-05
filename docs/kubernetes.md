@@ -1695,7 +1695,9 @@ The daemon fills it for every Oh My Pi launch with the first word of the agent's
 The argv after `--` cannot say it, because a deployment's `setup` wraps the agent in `/bin/sh -c <script> legion-start`.
 While that wrapper runs, the shim's child runs `/bin/sh`, so nothing is pinned until the wrapper's `exec`.
 Under the member, the launcher refuses an Oh My Pi start whose `agentExecutable` is empty or not an absolute path (`newSessionPeer`).
-It resolves the path's links once, because `/proc/<pid>/exe` names the file the links lead to.
+The launcher resolves the path's links before it checks the process.
+For the marked Oh My Pi installation wrapper, it checks the sibling `omp.real` that the wrapper runs.
+It refuses the start if it cannot read the entry or if the marked wrapper's sibling is unsafe or missing.
 
 The check admits Oh My Pi and none of its descendants.
 That holds only while no descendant can act as Oh My Pi: take its admitted connection (`pidfd_getfd`), read or write its memory (`/proc/<pid>/mem`, `process_vm_writev`), or trace it.
@@ -10249,7 +10251,8 @@ Where none of them grew since the kill, or below the urgent share, the guard dec
 In an issue pod, and in neither form of the controller's pod, the guard has two rules more, both of dispatch://INFRA-7466, about a rise it would otherwise give up (`memoryguard.Config.IssuePod`, which `serveMemoryGuard` sets by the pod's roles).
 
 The first ends a role's agent, its Oh My Pi process (`rule=agent`, `endAgent`).
-The agent is the oldest direct child of the role's shim that runs the agent executable of the role's running generation, its links resolved, as the session peer finds it (`podClassifier`, `sessionPeer.findAgent`).
+The agent is the oldest direct child of the role's shim whose executable matches the one the launcher expects for that generation (`resolveAgentExecutable`, `roleAgent`).
+For a marked Oh My Pi installation wrapper, the expected executable is `omp.real`.
 So a start wrapper that has not run `exec` yet is no agent, and a Claude Code role has none: its shim's child is `legion claude-bridge`, a Legion process.
 Nothing else is an agent: no helper of Oh My Pi nor its eval kernel, the CodeGraph warm-up, the agent-secrets renewer, the working copy's adoption, a process the launcher holds, the test database, a `role-init`, a shim, or a command that runs the agent's executable.
 The agent stays protected ("What it protects, and why", below): the order of ends never chooses it, and this rule alone ends it.
