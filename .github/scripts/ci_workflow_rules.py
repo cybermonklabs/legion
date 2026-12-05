@@ -3,12 +3,13 @@
 for the entries ci.yaml restores, which packages the daemon fill job's race build must compile
 and what ci-caches.yaml's browser-binaries fill must run, which workspaces
 ci_job_reads.py's WORKSPACES must name,
-that no other workflow of this repository runs on a merge group, and what
+that no other workflow of this repository runs on a merge group, what
 .github/workflows/ci-results.yaml, the workflow that reports CI results, with ci-results-push.yaml,
-which calls it, and the program checks of .dispatch/spec must hold. None of them
+which calls it, and the program checks of .dispatch/spec must hold, and that each step of a legs
+job keeps to its legs. None of them
 reads a filter, a gate or the closure of a go command, so none belongs in the filter-coverage
-engine beside them; check-ci-filters.sh's header numbers them 10, 12, 11, 13, 14, 16, 25 and 27, and
-ci_filter_coverage.main()
+engine beside them; check-ci-filters.sh's header numbers them 10, 12, 11, 13, 14, 16, 25, 27 and 30,
+and ci_filter_coverage.main()
 is what runs them, over the documents it already loaded where the rule reads only those - the
 rerun-guard rule over ci.yaml alone, since the `if:` it reads is the caller job's; the cache
 rule over ci.yaml and every workflow its jobs call, since a job's restore moves with its steps,
@@ -21,7 +22,8 @@ and the RACE_FILLS and RACE_FILL_SCRIPTS entries main() hands them the same way,
 binaries-fill rule over ci-caches.yaml, the workflow each BINARIES_FILLS entry names and that
 table, since what this module imports is the engine's names, never the data's, and the
 merge-group rule over the workflow directory, which it reads itself, as the ci-results rule reads
-ci-results.yaml and ci-results-push.yaml there and the spec files of .dispatch/spec itself. Rule 26,
+ci-results.yaml and ci-results-push.yaml there and the spec files of .dispatch/spec itself, and as
+the legs rule reads every legs job there. Rule 26,
 the report rule, is ci_report_rule.py's.
 
 It sits beside that engine (and workflow_paths.py, the path model) in the repository it checks,
@@ -30,7 +32,8 @@ the repository root, the checks
 main's ruleset requires, the reader of a job's `uses:` and the three
 helpers that read an `if:`, the comparison an Exact entry makes of a pinned step's text, the
 reader of the lines of a script that hold a go command, a step's label and the
-readers of what surrounds a step (its directory, its env, the steps before it), the path
+readers of what surrounds a step (its directory, its env, the steps before it), rule 4's reading of
+a step's text and of the scripts its words name, the path
 model's reader of a workflow's `on:` and its loader that refuses a repeated key, and the report
 rule's name of the results action, its list of go test lines and its reading of one job's lines.
 main()
@@ -51,6 +54,7 @@ from ci_filter_coverage import (
     CACHE_WORKFLOWS,
     EXPRESSION,
     REPO,
+    SCRIPT_SEPARATORS,
     WORKFLOW,
     RepositoryInputError,
     around_reason,
@@ -61,11 +65,13 @@ from ci_filter_coverage import (
     go_lines,
     job_up_to,
     load_repository_yaml,
+    names_script,
     pin_difference,
     read_repository_text,
     script_lines,
     squash,
     step_label,
+    step_texts,
     step_workdir,
     where_if,
 )
@@ -86,7 +92,6 @@ from workflow_paths import MERGE_GROUP_CHECKS, REQUIRED_CHECKS, UniqueKeyLoader,
 # in anything but such a comparison - startsWith against refs/heads/gh-readonly-queue/, the branch
 # a merge_group run does carry, among them - are left alone.
 def comparison(left: str, right: str) -> str:
-    """The regex of a GitHub expression comparing `left` with `right`, either operand first."""
     return rf"{left}\s*[=!]=\s*{right}|{right}\s*[=!]=\s*{left}"
 
 
@@ -108,12 +113,13 @@ WORKFLOW_SUFFIXES = (".yaml", ".yml")
 @cache
 def directory_workflows() -> dict:
     """Every workflow of this repository, as {its repository-relative path: the parsed document},
-    in path order. The six rules that walk the directory - the push-condition rule (through
+    in path order. The seven rules that walk the directory - the push-condition rule (through
     ci_only_documents), the cache rule, the filter-input rule (check_filter_inputs of
     ci_filter_coverage, rule 21), the merge-group rule, the report rule (check_report_steps of
-    ci_report_rule, rule 26) and the results-workflow rule (check_ci_results_workflow, rule 27) -
-    read this one answer, the filter-input rule and the report rule as main() hands it to them:
-    parsing each file for each of them is a second read of every workflow in the repository."""
+    ci_report_rule, rule 26), the results-workflow rule (check_ci_results_workflow, rule 27) and
+    the legs rule (check_leg_steps, rule 30) - read this one answer, the filter-input rule and the
+    report rule as main() hands it to them: parsing each file for each of them is a second read of
+    every workflow in the repository."""
     try:
         paths = sorted(p for p in (REPO / WORKFLOW_DIR).iterdir() if p.suffix in WORKFLOW_SUFFIXES)
     except Exception as exc:
@@ -458,8 +464,6 @@ def check_cache_round_trip(documents: dict, problems: list) -> None:
                        f"nothing what it meant to restore; name a family a save writes "
                        f"({', '.join(sorted(saved_anywhere))})")
             problems.append(error(path, f"job {job_id} restores cache family {family}, {why}"))
-    # One family saved both ways, in one fill workflow or across two: the hazard is the family's,
-    # whichever files hold the two saves.
     refilled_in, bare_in = defaultdict(set), defaultdict(set)
     for where, _, family, key, _ in saves:
         (refilled_in if key.endswith(COMMIT_SUFFIX) else bare_in)[family].add(where)
@@ -707,7 +711,6 @@ def spelt(value) -> str:
 
 
 def if_spelt(step: dict) -> str:
-    """A step's `if:` as the workflow spells it."""
     return spelt(step["if"])
 
 
@@ -821,9 +824,6 @@ def check_binaries_fill(fills: list, problems: list) -> None:
         why = (f"the restore-keys of {reader_path}'s {reader_job} job carry no Go version, so that job restores an "
                f"entry a fill on another Go saved, and every object of it misses, with nothing failing")
         go_mod = "go.mod" if directory == "." else f"{directory}/go.mod"
-        # Each side of the pair: where it is, the job, and what its absence means. The fill's
-        # absence leaves the family unfilled; the reader's leaves the fill saving an entry no job
-        # restores. Each pair's step names are read from the side's own place in the table.
         sides = [
             (CACHE_WORKFLOW, caches, fill_job,
              f"so nothing fills the family {reader_path}'s {reader_job} job restores and that job compiles its "
@@ -867,8 +867,6 @@ def check_binaries_fill(fills: list, problems: list) -> None:
                                                 f"the table with both"))
             if None in found:
                 continue
-            # The Go each step of the pair builds with: its job's last setup-go before it that
-            # installs one. A setup-go with an `if:` of its own may install none.
             setups = [setup_go_for(job, step) for job, step in zip(jobs, found)]
             installs = [setup is not None and setup.get("if") is None for setup in setups]
             for (path, _, job_id, _), setup, name, other_installs in zip(sides, setups, (fill_step, reader_step),
@@ -896,7 +894,6 @@ def check_binaries_fill(fills: list, problems: list) -> None:
                                                           f"with it, gives {setup_go_shown(given[1])}: {why}; give both "
                                                           f"jobs' actions/setup-go steps the same "
                                                           f"{', '.join(SETUP_GO_INPUTS[:-1])} and {SETUP_GO_INPUTS[-1]}"))
-        # A go command of the reader's job (jobs[1]) that no pair names is one the fill does not run.
         paired = {str(reader_step) for reader_step, _, _ in pairs}
         for step in jobs[1].get("steps") or []:
             step = step or {}
@@ -1023,7 +1020,6 @@ CI_RESULTS_PUSH = f"{WORKFLOW_DIR}/ci-results-push.yaml"
 # specgraph's IsFile takes them for spec-check and for Dispatch's results route.
 SPEC_DIR = ".dispatch/spec"
 SPEC_SUFFIX = ".yaml"
-# Rules (a) and (k): the triggers of each file, and the one shape each has.
 RESULTS_TRIGGERS = (WORKFLOW_CALL, "schedule")
 PUSH_TRIGGERS = ("push",)
 RESULTS_BRANCHES_IGNORE = ["main", "gh-readonly-queue/**", "dependabot/**"]
@@ -1034,22 +1030,14 @@ RESULTS_CRON = "23 3 * * *"
 DEPTH_INPUT = "depth"
 DEPTH_KEYS = {"type": "string", "default": "ci"}
 DEPTH = f"(inputs.{DEPTH_INPUT} || 'deep')"
-# Rule (i).
 RESULTS_RUNNER = "ubuntu-24.04"
-# Rule (n).
 GO_CHECKS = "go-checks"
 GO_CHECKS_IF = f"{DEPTH} == 'ci'"
-# Rule (c)'s one admitted save: job formal-models' step corpus-save, the save of the fuzz corpus of
-# the checks of model properties.
 MODELS_JOB = "formal-models"
 CORPUS_SAVE = "corpus-save"
 CORPUS_SAVE_USES = re.compile(r"actions/cache/save@[0-9a-f]{40}")
 CORPUS_FAMILY = "models-fuzz-corpus-"
 CORPUS_SAVE_IF = "${{ !cancelled() && " + DEPTH + " == 'deep' }}"
-# Rule (j): the action a job that reports uploads its report with, and the one form of that step:
-# the action pinned by a full commit SHA, the one report it uploads, and the days the artifact is
-# kept. The steps that run in this order with no other step between them, and the one `if:` of
-# each step from tests on.
 UPLOAD_ACTION = "actions/upload-artifact"
 UPLOAD_USES = re.compile(r"actions/upload-artifact@[0-9a-f]{40}")
 REPORT_ATTEMPT = "${{ github.run_attempt }}"
@@ -1154,18 +1142,14 @@ SECRETS_CONTEXT = re.compile(r"(?<![\w.'\"-])secrets(?![\w-])", re.I)
 
 
 def results_label(step: dict) -> str:
-    """A step of ci-results.yaml in a message: its id, else step_label's."""
     return str(step.get("id") or step_label(step))
 
 
 def results_steps(job: dict) -> list:
-    """The steps of one job, each a mapping."""
     return [step for step in job.get("steps") or [] if isinstance(step, dict)]
 
 
 def results_step(document: dict, job_id, index: int) -> dict:
-    """The step at `index` of a job's raw list of steps, as strings_of counts them; {} for an
-    entry that is no mapping."""
     job = (document.get("jobs") or {}).get(job_id)
     step = ((job.get("steps") or []) if isinstance(job, dict) else [])[index]
     return step if isinstance(step, dict) else {}
@@ -1178,12 +1162,10 @@ def action_of(step: dict) -> str:
 
 
 def uploads_report(steps) -> bool:
-    """Whether one of a job's steps, each a mapping, uses UPLOAD_ACTION: whether the job reports."""
     return any(action_of(step) == UPLOAD_ACTION for step in steps)
 
 
 def strings_of(node, path: tuple = ()):
-    """Each string of a parsed workflow, with the keys and indexes that lead to it."""
     if isinstance(node, dict):
         for key, value in node.items():
             yield from strings_of(value, path + (key,))
@@ -1238,8 +1220,6 @@ def cache_save(step: dict, seen: frozenset = frozenset()) -> str | None:
 
 
 def corpus_save_faults(steps: list, index: int) -> list:
-    """What keeps job formal-models' step corpus-save, steps[index], from being the one save rule
-    (c) admits; empty where nothing does."""
     step = steps[index]
     given = step.get("with") if isinstance(step.get("with"), dict) else {}
     ids = [str(s.get("id", "")) for s in steps]
@@ -1348,10 +1328,6 @@ def check_private_inputs(file: str, document: dict, refuse) -> None:
 
 
 def check_results_caller(caller: dict, refuse) -> None:
-    """Rule 27 over ci-results-push.yaml, parsed as caller: (a) it runs on a push alone; (k) its
-    push holds branches-ignore RESULTS_BRANCHES_IGNORE and no other key; (p) it holds exactly one
-    job, whose keys are exactly those of RESULTS_CALL, each with its one value there; and (d) and
-    (q) as check_private_inputs reads them."""
     file = CI_RESULTS_PUSH
     triggers = events(caller)
     for trigger in triggers:
@@ -1389,8 +1365,6 @@ def check_results_caller(caller: dict, refuse) -> None:
 
 
 def check_results_workflow(document: dict, refuse) -> None:
-    """Rule 27 over ci-results.yaml, parsed as document, and over the program checks of the spec
-    files (m): each letter check_ci_results_workflow gives but p, each as that docstring says."""
     jobs = {job_id: job if isinstance(job, dict) else {} for job_id, job in (document.get("jobs") or {}).items()}
     reporting = [job_id for job_id, job in jobs.items() if uploads_report(results_steps(job))]
 
@@ -1562,7 +1536,6 @@ def check_ci_results_workflow(problems: list) -> None:
     else:
         check_results_workflow(document, refuse)
 
-    # (p) a call of ci-results.yaml from another workflow file.
     for name, workflow in workflows.items():
         jobs = workflow.get("jobs") if name != CI_RESULTS_PUSH and isinstance(workflow, dict) else None
         for job_id, job in (jobs if isinstance(jobs, dict) else {}).items():
@@ -1570,3 +1543,208 @@ def check_ci_results_workflow(problems: list) -> None:
             if RESULTS_CALL_USES.fullmatch(uses):
                 refuse("p", f"{name} job {job_id}", f"calls `{uses}`, where no workflow but {CI_RESULTS_PUSH} calls "
                                                     f"{CI_RESULTS}", name)
+
+
+# ---------------------------------------------------------------- the steps of a legs job
+# Rule 30. A legs job, a job of any workflow of the directory whose strategy.matrix has the axis
+# LEG_AXIS, runs one job's tests on several runners: every leg runs the same steps, and a step's
+# `if: matrix.leg == <n>`, or the `${{ matrix.leg }}` a step's run: passes to the runner that splits
+# a module's packages among the legs (go_legs.py), keeps each test in exactly one leg, as the header
+# of each legs file says. A step that runs a test and names the leg nowhere runs it in every leg,
+# and a step that sets a variable to a path under runner.temp in a leg where the step that makes
+# that path in the other legs does not run finds nothing there: each leg is a runner of its own.
+# Both passed every other rule of this check.
+LEG_AXIS = "leg"
+# matrix.leg, as an `if:` or an expression of a run: or a with: value names it.
+LEG_NAMED = re.compile(r"\bmatrix\.leg\b")
+# One term of a condition that limits a step to some legs: `matrix.leg == <n>`, <n> bare or quoted.
+LEG_TERM = re.compile(r"matrix\.leg\s*==\s*(?:'(\d+)'|(\d+))")
+# The words that run a test (test_run): the pool's start of a suite, a runner of tests, a
+# `*.test.sh` harness, and bun's or go's test command.
+POOL_SCRIPT = "harness-pool.sh"
+POOL_START = "start"
+TEST_SCRIPTS = ("go-test.sh", "go_legs.py", "bun_test_run.py")
+HARNESS_WORD = re.compile(r"(?:.*/)?[^/]+\.test\.sh")
+TEST_COMMANDS = ("bun", "go")
+# A shell comment: a `#` that opens a word, to the end of its line. A comment that names a command
+# runs none, as install-bpftrace's `go test` does not.
+SHELL_COMMENT = re.compile(r"(?:^|(?<=\s))#.*", re.M)
+# A value of a step's env: that is a path under the runner's temporary directory.
+RUNNER_TEMP_PATH = re.compile(r"\$\{\{\s*runner\.temp\s*\}\}(?:/|$)")
+
+
+def split_outside(text: str, operator: str) -> list | None:
+    """text split at each `operator` outside parentheses and single-quoted strings; None where a
+    `)` outside a string closes no `(` of text, or a `(` stays open at its end."""
+    parts, depth, quoted, start, i = [], 0, False, 0, 0
+    while i < len(text):
+        char = text[i]
+        if char == "'":
+            quoted = not quoted
+        elif not quoted and char in "()":
+            depth += 1 if char == "(" else -1
+            if depth < 0:
+                return None
+        elif not quoted and depth == 0 and text.startswith(operator, i):
+            parts.append(text[start:i])
+            i += len(operator)
+            start = i
+            continue
+        i += 1
+    return parts + [text[start:]] if depth == 0 else None
+
+
+def bare_condition(text: str) -> str:
+    """A condition without the `${{ }}` around it and each pair of parentheses around the whole."""
+    text = text.strip()
+    if text.startswith("${{") and text.endswith("}}"):
+        text = text[3:-2].strip()
+    while text.startswith("(") and text.endswith(")") and split_outside(text[1:-1], "&&") is not None:
+        text = text[1:-1].strip()
+    return text
+
+
+def condition_legs(condition: str) -> frozenset | None:
+    """The legs an `if:` limits its step to, None where it limits it to none and the step runs in
+    every leg: a `matrix.leg == <n>` gives leg n, an `||` of conditions the legs each gives, and an
+    `&&` of conditions the legs every one of them that limits gives, `&&` binding before `||` as in
+    GitHub's expressions."""
+    text = bare_condition(condition)
+    if term := LEG_TERM.fullmatch(text):
+        return frozenset({term.group(1) or term.group(2)})
+    options = split_outside(text, "||")
+    if options is not None and len(options) > 1:
+        legs = [condition_legs(option) for option in options]
+        return None if None in legs else frozenset().union(*legs)
+    terms = split_outside(text, "&&")
+    if terms is None or len(terms) == 1:
+        return None
+    legs = None
+    for given in (condition_legs(term) for term in terms):
+        if given is not None:
+            legs = given if legs is None else legs & given
+    return legs
+
+
+def test_run(step: dict) -> str:
+    """What runs a test in a step's text, as rule 4 reads a step's text and splits it into words
+    (step_texts, SCRIPT_SEPARATORS, names_script), its shell comments aside (SHELL_COMMENT):
+    `harness-pool.sh start`, go-test.sh, go_legs.py, bun_test_run.py, a `*.test.sh`, `bun test` or
+    `go test` (`go -C <directory> test` too); '' where it runs none."""
+    for text in step_texts(step):
+        words = [word.removeprefix("./") for word in SHELL_COMMENT.sub("", text).translate(SCRIPT_SEPARATORS).split()]
+        for i, word in enumerate(words):
+            after = words[i + 1:]
+            if names_script(word, POOL_SCRIPT) and after[:1] == [POOL_START]:
+                return f"{POOL_SCRIPT} {POOL_START}"
+            if runner := next((script for script in TEST_SCRIPTS if names_script(word, script)), None):
+                return runner
+            if HARNESS_WORD.fullmatch(word):
+                return word
+            if word in TEST_COMMANDS:
+                if word == "go" and after[:1] == ["-C"]:
+                    after = after[2:]
+                if after[:1] == ["test"]:
+                    return f"{word} test"
+    return ""
+
+
+def names_leg(step: dict) -> bool:
+    """Whether a step names matrix.leg in its `if:`, or in an expression of its run:, or of a with:
+    value for a step that uses an action, which learns the leg from nothing else."""
+    if LEG_NAMED.search(str(step.get("if", ""))):
+        return True
+    given = step.get("with")
+    texts = [str(step["run"])] if "run" in step else [str(v) for v in (given.values() if isinstance(given, dict) else ())]
+    return any(LEG_NAMED.search(expression.group(1)) for text in texts for expression in EXPRESSION.finditer(text))
+
+
+def legs_shown(legs) -> str:
+    """How a refusal names a set of legs, in number order. None, for the set or in it, stands for
+    the legs of an axis this rule cannot list (an expression), which no condition of the job names."""
+    if legs is None:
+        return "every leg"
+    names = sorted((leg for leg in legs if leg is not None), key=lambda leg: (len(leg), leg))
+    words = [f"leg {names[0]}" if len(names) == 1 else f"legs {', '.join(names[:-1])} and {names[-1]}"] if names else []
+    if None in legs:
+        words.append("every leg no condition of the job names")
+    return " and ".join(words)
+
+
+def check_leg_steps(problems: list) -> list:
+    """Rule 30: each step of a legs job (LEG_AXIS) keeps to the legs' layout, in two ways.
+
+    A step that runs a test (test_run) names matrix.leg in its `if:` or its run: (names_leg), so
+    that it runs in one leg alone, or hands the leg to the runner that splits its tests among them;
+    otherwise it runs its tests in every leg. The refusal names the file, the job, the step, what
+    runs the test and the legs.
+
+    Where steps of the job set a variable of their env: to one path under runner.temp
+    (RUNNER_TEMP_PATH), each leg in which some of them run (condition_legs; a step no leg condition
+    limits runs in every leg) has a first of them in the order of the job's steps: the step that
+    makes the path on that leg's runner. That first step is one step in every such leg: a step that
+    makes the path in every leg is every leg's first, while a step that needs the path in a leg
+    whose maker is limited to other legs is its own leg's first. The refusal names the file, the
+    job, the variable, its value, and each first step with the legs it is first in.
+
+    It reads every workflow of the directory through directory_workflows, and returns its report
+    line."""
+    jobs_read = tests = shared = 0
+    for path, document in directory_workflows().items():
+        jobs = document.get("jobs") if isinstance(document, dict) else None
+        for job_id, job in (jobs if isinstance(jobs, dict) else {}).items():
+            strategy = job.get("strategy") if isinstance(job, dict) else None
+            matrix = strategy.get("matrix") if isinstance(strategy, dict) else None
+            if not isinstance(matrix, dict) or LEG_AXIS not in matrix:
+                continue
+            jobs_read += 1
+            axis = matrix[LEG_AXIS]
+            every = frozenset(str(leg) for leg in axis) if isinstance(axis, list) else None
+            steps = [step for step in job.get("steps") or [] if isinstance(step, dict)]
+            limits = [condition_legs(str(step.get("if", ""))) for step in steps]
+            for step in steps:
+                runner = test_run(step)
+                if not runner:
+                    continue
+                tests += 1
+                if not names_leg(step):
+                    listed = f" ({legs_shown(every)})" if every is not None else ""
+                    problems.append(error(path, f"{path} {where_if(job_id, step)} runs a test ({runner}) in every "
+                                                f"leg{listed}: neither its if: nor its run: names matrix.leg, so each "
+                                                f"leg runs it; give it the `if: matrix.leg == <n>` of the one leg it "
+                                                f"belongs in, or pass `${{{{ matrix.leg }}}}` to the runner that "
+                                                f"splits its tests among the legs, so that each test runs in exactly "
+                                                f"one leg"))
+            # The legs a step no leg condition limits runs in: the axis's, or, where it is no list,
+            # the legs the job's conditions name and None for the rest.
+            legs = every if every is not None else frozenset({None}).union(*(limit for limit in limits if limit is not None))
+            setters = defaultdict(list)  # (a variable, a path under runner.temp) -> the steps that set it
+            for index, step in enumerate(steps):
+                env = step.get("env")
+                for name, value in (env.items() if isinstance(env, dict) else ()):
+                    if RUNNER_TEMP_PATH.match(str(value).strip()):
+                        setters[(str(name), str(value))].append(index)
+            for (name, value), indices in setters.items():
+                if len(indices) < 2:
+                    continue
+                shared += 1
+                first = {}  # a leg -> the first step that sets the path in it
+                for i in indices:
+                    for leg in (legs if limits[i] is None else limits[i] & legs):
+                        first.setdefault(leg, i)
+                makers = defaultdict(set)  # the first step of some leg -> the legs it is first in
+                for leg, i in first.items():
+                    makers[i].add(leg)
+                if len(makers) < 2:
+                    continue
+                order = sorted(makers)
+                firsts = [f"step \"{step_label(steps[i])}\" {'is the first to set it in ' if n == 0 else 'in '}"
+                          f"{legs_shown(makers[i])}" for n, i in enumerate(order)]
+                problems.append(error(path, f"{path} job {job_id} sets {name} to `{value}` in steps of which no one "
+                                            f"is the first to set it in every leg that sets it: {', '.join(firsts[:-1])}, "
+                                            f"and {firsts[-1]}. Each leg is a runner of its own, so in each leg the "
+                                            f"path holds only what that leg's steps put there, from its first on; "
+                                            f"make the step that makes the path the first to set it in every leg "
+                                            f"that sets it, or give each leg's steps a path of their own"))
+    return [f"legs jobs: {jobs_read}, with {tests} step(s) that run a test and {shared} variable(s) set to one path "
+            f"under runner.temp by more than one step"]

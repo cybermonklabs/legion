@@ -3048,6 +3048,10 @@ conclusion into `conclusion` beside summary.md, and the post step posts failure 
 missing, as it is when the step's limit ended the report. A fork's read-only token cannot post a
 check run, so the post step skips a fork's pull request; its job summary still holds the report.
 
+The quality report reads the guide checker and its tests through
+`scripts/tsconfig.guide-layout.json`.
+The guide layout step in `tooling-checks` still runs the tests with Bun.
+
 Rule 4 of .github/scripts/check-ci-filters.sh needs a Run of a gate on the lint job to claim the
 build's go command, and no gate file is added for it, since no new Python file is: the Run is in
 .github/ci-gates/lint.go_notices.py, one of the job's two gates on `go_notices`. So a change to
@@ -4833,9 +4837,10 @@ among them, which the fixture CI job's suite builds beside the CI-result stack's
 
 natsd and the listener are linked once as well: the step "Build natsd and the listener the
 Envoy stacks start" links both into the directory LEGION_ENVOY_STACK_BIN names. The steps for the
-four stall suites and the role topics (test/envoy-stack.ts) and the step "Role takeover smoke" name
-the same directory, so each starts the two binaries and builds nothing. A link in each suite
-would share the processors with rows that read real clocks, as a compile does.
+four stall suites, the newer-subject delivery suite and the role topics (test/envoy-stack.ts) and
+the step "Role takeover smoke" name the same directory, so each starts the two binaries and builds
+nothing. A link in each suite would share the processors with rows that read real clocks, as a
+compile does.
 
 The suites are queued longest first by each suite's wall in the pool after that build, so that
 the shorter ones fill the other cores around the longest. For ten of them that wall is the
@@ -4862,10 +4867,11 @@ smoke 120.7 s, envoy-client's NATS stall 107.3 s, the session state rig 88.4 s, 
 stall 77.2 s, the CI-result suite 54.6 s, pi-envoy's stall 32.0 s, the broker credential tests
 29.7 s, the comment mention 19.0 s, the role topics 18.1 s, the refused result 16.4 s, the
 design-gate advice 13.8 s, the keyed resend 12.5 s, the moved-approval advice 11.9 s and the
-result-role suite 9.6 s. Leg 1 holds the six suites that start only test/envoy-stack.ts's
+result-role suite 9.6 s. Leg 1 holds the seven suites that start only test/envoy-stack.ts's
 listener and natsd (the smoke, the three stalls of the client, claude-envoy and pi-envoy, the
-session state rig's first rig and the role topics), which the go-envoy cache builds, so it skips that build, now
-of eight commands: its four longest fill the runner's four cores and the two others the cores the
+session state rig's first rig, the role topics and the newer-subject delivery suite, which joined
+the job after those six jobs), which the go-envoy cache builds, so it skips that build, now of
+eight commands: its four longest fill the runner's four cores and the three others the cores the
 shorter free, about 121 s of pool after a rig of about 40 s. Leg 2 holds the eight that start a
 Dispatch server, the NATS auth service or the CI-result stack, and alone pays that build, about
 80 s with six commands, before about 60 s of pool without the fixture CI job's suite. It holds this change's two suites that start a Dispatch server
@@ -4889,8 +4895,8 @@ while the wait step took 170 s and the job 5.12 minutes, past its five-minute bo
 rig's 45.6 s and the approved-version bytes' 9.8 s, measured there for the first time, were wall
 on a full queue. Laid out on six slots in the same order, those walls end at 118.7 s, the
 smoke's own wall, with at most three cores' worth of the suites' CPU running at once; a seventh
-slot shortens nothing, since the smoke starts first and ends last. In the legs, leg 1's six suites
-all start at once, and leg 2's eleven start six at a time, longest first.
+slot shortens nothing, since the smoke starts first and ends last. In the legs, leg 1's seven suites
+and leg 2's eleven start six at a time, longest first.
 
 ## Why a Go test step runs its go test under gotestsum, and a merge group runs a failed test once more
 
@@ -4976,6 +4982,18 @@ read checks only when the change creates a file this job's filter does not match
 this job the pull request starts would judge it; otherwise it leaves them to this job, since they
 judge only the `//ci:` lines and change no filter. The generate mode keeps rule 9's
 check_dead_patterns, which this job runs too.
+
+It holds every legs job, a job of any workflow whose matrix has a `leg` axis, to its legs (rule
+30). A step that runs a test (it queues a suite with `harness-pool.sh start`, or runs go-test.sh,
+go_legs.py, bun_test_run.py, a `*.test.sh`, `bun test` or `go test`) must name `matrix.leg` in its
+`if:` or its `run:`, so that the test runs in exactly one leg. And where steps of the job set one
+variable to one path under `${{ runner.temp }}`, the first of them to run in a leg makes the path on
+that leg's runner, so it must be the same step in every leg any of them runs in: a build that runs in
+every leg serves each leg's suites, while a suite in a leg whose build is limited to another leg is
+its own leg's first, and finds the path empty. The check fails the step naming its legs, or the
+variable naming each leg's first step. A step merged into a legs job with no leg condition once
+ran its suite in both legs, and failed in the leg that does not build what the suite starts, while
+every other check passed.
 
 ## What the proof editor's offline proof shows
 

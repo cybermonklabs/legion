@@ -1,7 +1,7 @@
 # The groups of packages/envoy/cmd/listener's top-level tests, one per leg of .github/go-legs.yaml that
 # runs a share of the package (`- <package>: <group>`). What the legs and the groups must hold to,
 # and what is an error and what a warning, is in .github/ci-notes/ci-job-daemon-go.md, section
-# "Why internal/daemon's tests run in three legs"; .github/scripts/go_legs.py holds it, and prints
+# "Why internal/daemon's tests run in four legs"; .github/scripts/go_legs.py holds it, and prints
 # a leg's group as -run=^(<name>|...)$. A test no group names runs in the group that file's rule
 # gives it, the same in every leg, and this file is written again to put it where its time belongs:
 # .github/scripts/go_legs_groups.py, from a run of the package on the runner the legs run on.
@@ -349,7 +349,6 @@
   - TestIdempotencyKey_BackwardsCompat  # 0.0 s
   - TestIdempotencyKey_Send  # 0.4 s
   - TestInterestSubscribeLeavesAControllerEveryPrivateSubjectButItsOwnLane  # 0.3 s
-  - TestInterestSubscribeStoresOnlyTheAgentSubjectWhenEveryTopicIsUncaptured  # 0.3 s
   - TestInterestSubscribeStoresOnlyTopicsThatCannotReachAnotherSessionsInbox  # 0.3 s
   - TestInterestSubscribeStoresTheControllerLaneOfTheRoleTheSessionHolds  # 0.3 s
   - TestIsControlTopic  # 0.0 s
@@ -840,7 +839,6 @@
   - TestHubListenerStartupProbePassesOnlyOnceV1Serves  # 0.4 s
   - TestIdempotencyKey_Publish  # 0.0 s
   - TestInterestSubscribeCleansAStoredRowOfTopicsReachingPrivateStreamSubjects  # 0.3 s
-  - TestInterestSubscribeDropsAnUncapturedTopicAndStoresTheRest  # 0.4 s
   - TestInterestSubscribeLeavesOutEveryPrivateStreamSubject  # 0.3 s
   - TestInterestSubscribeWarnsAboutAnUncapturedTopicAndAPrivateOneTogether  # 0.3 s
   - TestLegionAgentRoutesAnswerAnAbsence  # 0.1 s
@@ -949,7 +947,6 @@
   - TestSessionsHandler_ReportsSelfSubscribedSession  # 0.3 s
   - TestSpentProofsRefuseAProofTheBucketAlreadyHolds  # 0.0 s
   - TestSubscribeHandlerDoesNotBlockOnUnwiredRepositoryCheck  # 1.1 s
-  - TestSubscribeHandlerDropsAnUncapturedNotificationTopicByName  # 0.4 s
   - TestSubscribeHandlerNamesThePrivateRuleBeforeTheUncapturedOne  # 0.5 s
   - TestSubscribeHandlerStoresAndListsThePluginAndItsVersion  # 0.3 s
   - TestSubscribeHandlerWarnsWhenAGitHubTopicSpellsARepositoryWithADot  # 0.6 s

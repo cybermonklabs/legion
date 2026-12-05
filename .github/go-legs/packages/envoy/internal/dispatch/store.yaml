@@ -1,7 +1,7 @@
 # The groups of packages/envoy/internal/dispatch/store's top-level tests, one per leg of .github/go-legs.yaml that
 # runs a share of the package (`- <package>: <group>`). What the legs and the groups must hold to,
 # and what is an error and what a warning, is in .github/ci-notes/ci-job-daemon-go.md, section
-# "Why internal/daemon's tests run in three legs"; .github/scripts/go_legs.py holds it, and prints
+# "Why internal/daemon's tests run in four legs"; .github/scripts/go_legs.py holds it, and prints
 # a leg's group as -run=^(<name>|...)$. A test no group names runs in the group that file's rule
 # gives it, the same in every leg, and this file is written again to put it where its time belongs:
 # .github/scripts/go_legs_groups.py, from a run of the package on the runner the legs run on.

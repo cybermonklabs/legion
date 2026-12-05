@@ -43,8 +43,10 @@
 # that list must read it in its one shape and is the gate on that filter, a hand-written read that
 # matches no file is refused, every spec file the `references)` arm of
 # .github/scripts/dispatch-browser-shard-suite.sh lists in lane_files must be one the
-# dispatch_references filter matches, and a job of any workflow that runs the results action must
-# run go test only as a line of the report rule's list.
+# dispatch_references filter matches, a job of any workflow that runs the results action must
+# run go test only as a line of the report rule's list, a step of a legs job that runs a test must
+# name matrix.leg, and the steps of a legs job that set one variable to one runner.temp path must
+# have the same first step in every leg any of them runs in.
 # A script's go command is read under every step of each job
 # that may run it, a workflow several jobs of ci.yaml call runs each job of it named for a caller,
 # and each other job whose if: admits one caller alone (a caller's legs), under that caller alone
@@ -9104,6 +9106,358 @@ run_check "$root"
 check "fails" "$(is "$status" 1)"
 check "says the reading was empty rather than passing over it" \
   "$(contains "$out" '^::error::this check could not read the files of the tree it checks (git lists none), so whether this run changed one is unknown')"
+
+# stall_legs <root>: the legs job of .github/workflows/ci-job-envoy-session-stall.yaml as it stood
+# once a merge of main had put the newer-subject delivery step into it with no leg condition, its
+# comment lines and its input's description left out. Leg 1 alone links natsd and the listener
+# into LEGION_ENVOY_STACK_BIN, and every other step that sets that path is limited to leg 1 but
+# that one, which queues its suite in both legs.
+stall_legs() {
+  cat > "$1/.github/workflows/ci-job-envoy-session-stall.yaml" <<'YAML'
+name: CI job envoy-session-stall
+
+on:
+  workflow_call:
+    inputs:
+      ci-ok-changes:
+        type: string
+        required: true
+
+env:
+  GOPROXY: https://proxy.golang.org|direct
+
+jobs:
+  envoy-session-stall-legs:
+    name: envoy-session-stall (leg ${{ matrix.leg }})
+    runs-on: ubuntu-24.04-arm
+    strategy:
+      fail-fast: false
+      matrix:
+        leg: [1, 2]
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: ghcr.io/cybermonklabs/legion/ci@sha256:2358fcba361ed2233a5ed81b5fe4ca779ccb304120ce531a3bf51c0ed7e2bc11
+        env:
+          POSTGRES_PASSWORD: ci
+        ports: ["5432:5432"]
+        command: postgres -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=1015 -c max_prepared_transactions=10
+        options: >-
+          --shm-size=1g
+          --health-cmd "pg_isready -h 127.0.0.1 -U postgres"
+          --health-start-period 60s
+          --health-start-interval 1s
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    env:
+      JOB_TIMEOUT_MINUTES: 20 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      LEGION_E2E_ENVOY_STACK: "1"
+      LEGION_E2E_DISPATCH_STACK: "1"
+      DISPATCH_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-bun
+      - run: bun install --frozen-lockfile
+      - id: setup-go
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: packages/envoy/go.mod
+          go-download-base-url: https://go.dev/dl
+          token: ''
+          cache: false
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+          key: go-envoy-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
+          restore-keys: ${{ format('go-envoy-{0}-{1}-', runner.os, runner.arch) }}
+      - name: Read the service's settings back
+        timeout-minutes: 2
+        run: .github/scripts/postgres-service-settings.sh "${{ job.services.postgres.id }}" postgres
+      - name: Check the service allows this lane's Dispatch processes
+        run: .github/scripts/pg-connection-ceiling.sh "${{ job.services.postgres.id }}"
+      - name: Build contracts for the stall suites
+        run: bun run build
+        working-directory: packages/contracts
+      - name: Build once the Go commands the suites below build
+        if: matrix.leg == 2
+        run: go build ./cmd/dispatch ./internal/testnats/cmd/calloutd ./cmd/cipherd ./cmd/dev-oidc-issuer ./cmd/dev-proxy-stands ./cmd/cipher ./cmd/ci-report ./cmd/spec-check
+        working-directory: packages/envoy
+      - name: Build natsd and the listener the Envoy stacks start
+        if: matrix.leg == 1
+        env:
+          LEGION_ENVOY_STACK_BIN: ${{ runner.temp }}/envoy-stack-bin
+        run: go build -o "$LEGION_ENVOY_STACK_BIN/" ./internal/testnats/cmd/natsd ./cmd/listener
+        working-directory: packages/envoy
+      - name: Role takeover smoke
+        if: matrix.leg == 1
+        env:
+          LEGION_ENVOY_STACK_BIN: ${{ runner.temp }}/envoy-stack-bin
+        run: .github/scripts/harness-pool.sh start packages/pi-envoy/scripts/smoke-role-takeover.sh bash packages/pi-envoy/scripts/smoke-role-takeover.sh
+      - name: Stall test of envoy-client's NATS connection options
+        if: matrix.leg == 1
+        env:
+          LEGION_ENVOY_STACK_BIN: ${{ runner.temp }}/envoy-stack-bin
+        run: ../../.github/scripts/harness-pool.sh start packages/envoy-client/src/__tests__/nats-stall.test.ts ../../.github/scripts/bun_test_run.py nats-stall bun run test:stall:nats
+        working-directory: packages/envoy-client
+      - name: Session state rig of a stalled session
+        if: matrix.leg == 1
+        env:
+          LEGION_ENVOY_STACK_BIN: ${{ runner.temp }}/envoy-stack-bin
+        run: ../../.github/scripts/harness-pool.sh start packages/envoy-client/test/session-stall.ts ../../.github/scripts/bun_test_run.py session-stall bun run test:stall:session
+        working-directory: packages/envoy-client
+      - name: Stall test of claude-envoy
+        if: matrix.leg == 1
+        env:
+          LEGION_ENVOY_STACK_BIN: ${{ runner.temp }}/envoy-stack-bin
+        run: ../../.github/scripts/harness-pool.sh start packages/claude-envoy/tests/envoy-channel-stall.test.ts ../../.github/scripts/bun_test_run.py stall bun run test:stall
+        working-directory: packages/claude-envoy
+      - name: A CI job's result through the real broker and a real Dispatch
+        if: matrix.leg == 2
+        run: ../../.github/scripts/harness-pool.sh start packages/envoy-client/src/__tests__/ci-results.live.test.ts ../../.github/scripts/bun_test_run.py ci-results bun test src/__tests__/ci-results.live.test.ts
+        working-directory: packages/envoy-client
+      - name: Broker credential tests on a hub behind the auth service
+        if: matrix.leg == 2
+        run: ../../.github/scripts/harness-pool.sh start packages/envoy-client/src/__tests__/nats-credential.test.ts ../../.github/scripts/bun_test_run.py nats-credential bun test src/__tests__/nats-credential.test.ts -t "a session's connection to a hub behind the auth service"
+        working-directory: packages/envoy-client
+      - name: The fixture CI job's results through ci-report, the real broker and a real Dispatch
+        if: matrix.leg == 2
+        run: ../../.github/scripts/harness-pool.sh start packages/envoy-client/src/__tests__/ci-report.live.test.ts ../../.github/scripts/bun_test_run.py ci-report bun test --preload @legion/test-fixtures/row-deadline src/__tests__/ci-report.live.test.ts src/__tests__/ci-report-long-output.live.test.ts
+        working-directory: packages/envoy-client
+      - name: Delivery of a topic only a newer build's stream subject captures
+        env:
+          LEGION_ENVOY_STACK_BIN: ${{ runner.temp }}/envoy-stack-bin
+        run: ../../.github/scripts/harness-pool.sh start packages/envoy-client/src/__tests__/newer-subject-delivery.test.ts ../../.github/scripts/bun_test_run.py newer-subject-delivery bun run test:newer-subject
+        working-directory: packages/envoy-client
+      - name: Stall test of pi-envoy
+        if: matrix.leg == 1
+        env:
+          LEGION_ENVOY_STACK_BIN: ${{ runner.temp }}/envoy-stack-bin
+        run: ../../.github/scripts/harness-pool.sh start packages/pi-envoy/extensions/envoy.test.ts ../../.github/scripts/bun_test_run.py stall bun run test extensions/envoy.test.ts -t "NATS path freezes" --timeout 310000
+        working-directory: packages/pi-envoy
+      - name: Comment mention of the real CLI against a real Dispatch
+        if: matrix.leg == 2
+        run: ../../.github/scripts/harness-pool.sh start packages/envoy-client/src/__tests__/comment-mention.live.test.ts ../../.github/scripts/bun_test_run.py comment-mention bun test src/__tests__/comment-mention.live.test.ts
+        working-directory: packages/envoy-client
+      - name: Role topics across a relaunch
+        if: matrix.leg == 1
+        env:
+          LEGION_ENVOY_STACK_BIN: ${{ runner.temp }}/envoy-stack-bin
+        run: ../../.github/scripts/harness-pool.sh start packages/pi-envoy/extensions/role-topics.test.ts ../../.github/scripts/bun_test_run.py role-topics bun run test extensions/role-topics.test.ts
+        working-directory: packages/pi-envoy
+      - name: A CI job's refused result prints no workflow command
+        if: matrix.leg == 2
+        run: ../../.github/scripts/harness-pool.sh start packages/envoy-client/src/__tests__/ci-result-refusal-log.live.test.ts ../../.github/scripts/bun_test_run.py ci-result-refusal-log bun test src/__tests__/ci-result-refusal-log.live.test.ts
+        working-directory: packages/envoy-client
+      - name: Design-gate advice of the real CLI against a real Dispatch
+        if: matrix.leg == 2
+        run: ../../.github/scripts/harness-pool.sh start packages/envoy-client/src/__tests__/design-gate-advice.live.test.ts ../../.github/scripts/bun_test_run.py design-gate-advice bun test src/__tests__/design-gate-advice.live.test.ts
+        working-directory: packages/envoy-client
+      - name: A refused keyed write resent under its key against a real Dispatch
+        if: matrix.leg == 2
+        run: ../../.github/scripts/harness-pool.sh start packages/envoy-client/src/__tests__/dispatch-keyed-resend-live.test.ts ../../.github/scripts/bun_test_run.py dispatch-keyed-resend bun test src/__tests__/dispatch-keyed-resend-live.test.ts
+        working-directory: packages/envoy-client
+      - name: Moved-approval advice of the real CLI against a real Dispatch
+        if: matrix.leg == 2
+        run: ../../.github/scripts/harness-pool.sh start packages/envoy-client/src/__tests__/moved-approval-advice.live.test.ts ../../.github/scripts/bun_test_run.py moved-approval-advice bun test src/__tests__/moved-approval-advice.live.test.ts
+        working-directory: packages/envoy-client
+      - name: The role of a recorded result over the real CLI against a real Dispatch
+        if: matrix.leg == 2
+        run: ../../.github/scripts/harness-pool.sh start packages/envoy-client/src/__tests__/result-role.live.test.ts ../../.github/scripts/bun_test_run.py result-role bun test src/__tests__/result-role.live.test.ts
+        working-directory: packages/envoy-client
+      - id: harness-wait
+        name: Wait for the script harnesses and judge them
+        if: ${{ !cancelled() }}
+        env:
+          JOB_STATUS: ${{ job.status }}
+        run: |
+          args=()
+          if [[ $JOB_STATUS != success ]]; then args+=(--allow-none); fi
+          exec .github/scripts/harness-pool.sh wait "${args[@]}"
+      - name: Name the script harnesses a cancelled job left
+        if: cancelled() && steps.harness-wait.outcome == 'skipped'
+        run: .github/scripts/harness-pool.sh wait --allow-none --now
+      - name: Keep the bun test reports
+        if: always()
+        uses: ./.github/actions/bun-test-reports-upload
+        with:
+          check-run-id: ${{ job.check_run_id }}
+      - name: Upload the harness case times
+        if: always()
+        continue-on-error: true
+        uses: ./.github/actions/harness-times-upload
+        with:
+          check-run-id: ${{ job.check_run_id }}
+      - name: Report ci-ok when this job decides a merge-group run
+        if: always()
+        uses: ./.github/actions/ci-ok-report
+        with:
+          job: envoy-session-stall
+          changes: ${{ inputs.ci-ok-changes }}
+          job-status: ${{ job.status }}
+YAML
+}
+
+# The refusals of rule 30 the stall cases look for name the file and the job.
+legs_where='.github/workflows/ci-job-envoy-session-stall.yaml job envoy-session-stall-legs'
+delivery="Delivery of a topic only a newer build's stream subject captures"
+
+echo "case: a step of a legs job runs its test in one leg, and needs no path another leg makes"
+# Every leg runs the same steps, so a step that queues a suite with no leg condition queues it in
+# both legs, and in leg 2, which links no natsd and no listener into LEGION_ENVOY_STACK_BIN, the
+# suite finds the path empty: the first step to set the path there is the suite's own, where leg
+# 1's is the build. The first refusal names the step and both legs, the second the variable and
+# each leg's first step.
+root=$(fixture legs-stall)
+stall_legs "$root"
+run_check "$root"
+check "fails" "$(is "$status" 1)"
+check "naming the step that runs its suite in both legs" \
+  "$(has "$out" "::error file=.github/workflows/ci-job-envoy-session-stall.yaml::$legs_where step \"$delivery\" runs a test (harness-pool.sh start) in every leg (legs 1 and 2): neither its if: nor its run: names matrix.leg, so each leg runs it")"
+check "and the variable, with the first step to set it in each leg" \
+  "$(has "$out" "::error file=.github/workflows/ci-job-envoy-session-stall.yaml::$legs_where sets LEGION_ENVOY_STACK_BIN to \`\${{ runner.temp }}/envoy-stack-bin\` in steps of which no one is the first to set it in every leg that sets it: step \"Build natsd and the listener the Envoy stacks start\" is the first to set it in leg 1, and step \"$delivery\" in leg 2. Each leg is a runner of its own")"
+check "and nothing else of the job" "$(is "$(grep -c "$legs_where" <<<"$out" || true)" 2)"
+# The control: the step as the head of that file has it, limited to leg 1 beside the other suites
+# that start an Envoy stack.
+replace "$root/.github/workflows/ci-job-envoy-session-stall.yaml" "      - name: $delivery"$'\n' \
+  "      - name: $delivery"$'\n'"        if: matrix.leg == 1"$'\n'
+run_check "$root"
+check "passes once the step runs in leg 1 alone" "$(is "$status" 0)"
+check "and says what it read" \
+  "$(contains "$out" '^report: legs jobs: 1, with 16 step(s) that run a test and 1 variable(s) set to one path under runner.temp by more than one step$')"
+
+echo "case: a Go legs job's test step hands its leg to the runner that splits its packages"
+# A Go legs job runs all its packages in one step, which names no leg in its if: and passes
+# ${{ matrix.leg }} to go_legs.py instead; a step limited by an || of legs, or by a leg and another
+# term, names it in its if:. Taken out of the step's run:, the leg is named nowhere, and the step
+# runs the whole module in every leg.
+root=$(fixture legs-go)
+cat > "$root/.github/workflows/go-legs.yaml" <<'YAML'
+name: Go legs
+on: [pull_request]
+jobs:
+  unit-legs:
+    runs-on: ubuntu-24.04
+    strategy:
+      matrix:
+        leg: [1, 2, 3]
+    steps:
+      - name: Unit test the module
+        run: |
+          set -o pipefail
+          python3 ../.github/scripts/go_legs.py mod unit ${{ matrix.leg }} ${{ strategy.job-total }} | xargs -r ../.github/scripts/go-test.sh go test
+        working-directory: mod
+      - name: Test the race the unit legs leave out
+        if: matrix.leg == 1 || matrix.leg == 3
+        run: go -C mod test -race ./lib
+      - name: Test the tool
+        if: ${{ (matrix.leg == 2) && !cancelled() }}
+        run: scripts/tool.test.sh
+YAML
+run_check "$root"
+check "passes while each test step names the leg" "$(is "$status" 0)"
+check "counting the three test steps" \
+  "$(contains "$out" '^report: legs jobs: 1, with 3 step(s) that run a test and 0 variable(s)')"
+replace "$root/.github/workflows/go-legs.yaml" 'go_legs.py mod unit ${{ matrix.leg }}' 'go_legs.py mod unit 1'
+replace "$root/.github/workflows/go-legs.yaml" '        if: matrix.leg == 1 || matrix.leg == 3'$'\n' ''
+run_check "$root"
+check "fails once neither names it" "$(is "$status" 1)"
+check "naming the go_legs.py step and every leg" \
+  "$(has "$out" "::error file=.github/workflows/go-legs.yaml::.github/workflows/go-legs.yaml job unit-legs step \"Unit test the module\" runs a test (go_legs.py) in every leg (legs 1, 2 and 3)")"
+check "and the go test step" \
+  "$(has "$out" "::error file=.github/workflows/go-legs.yaml::.github/workflows/go-legs.yaml job unit-legs step \"Test the race the unit legs leave out\" runs a test (go test) in every leg (legs 1, 2 and 3)")"
+check "and not the step its if: limits" "$(is "$(has "$out" 'step "Test the tool" runs a test')" false)"
+
+echo "case: a runner.temp path is made in every leg that sets it by the same first step"
+# Two steps limited to legs 1 and 2 fill and read a path under runner.temp: the filler is the first
+# to set it in both, its if: an || whose second term is an &&, which binds first (read the other
+# way, it would limit the filler to leg 2, and the reader would be leg 1's first). A step that sets
+# the same variable to another path shares nothing. Once the reader runs in legs 2 and 3, it is the
+# first to set the path in leg 3, where no step fills it.
+root=$(fixture legs-path)
+cat > "$root/.github/workflows/path-legs.yaml" <<'YAML'
+name: Path legs
+on: [pull_request]
+jobs:
+  path-legs:
+    runs-on: ubuntu-24.04
+    strategy:
+      matrix:
+        leg: [1, 2, 3]
+    steps:
+      - name: Fill the cache
+        if: matrix.leg == 1 || always() && matrix.leg == 2
+        env:
+          FIXTURE_DIR: ${{ runner.temp }}/fixtures
+        run: mkdir -p "$FIXTURE_DIR"
+      - name: Read the cache
+        if: matrix.leg == 1 || matrix.leg == 2
+        env:
+          FIXTURE_DIR: ${{ runner.temp }}/fixtures
+        run: ls "$FIXTURE_DIR"
+      - name: Read a cache of its own
+        env:
+          FIXTURE_DIR: ${{ runner.temp }}/own
+        run: ls "$FIXTURE_DIR"
+YAML
+run_check "$root"
+check "passes while one step is the first to set the path in each leg" "$(is "$status" 0)"
+replace "$root/.github/workflows/path-legs.yaml" '        if: matrix.leg == 1 || matrix.leg == 2' \
+  '        if: matrix.leg == 2 || matrix.leg == 3'
+run_check "$root"
+check "fails once another step is the first in a leg" "$(is "$status" 1)"
+check "naming the variable, its path, and each first step with its legs" \
+  "$(has "$out" "::error file=.github/workflows/path-legs.yaml::.github/workflows/path-legs.yaml job path-legs sets FIXTURE_DIR to \`\${{ runner.temp }}/fixtures\` in steps of which no one is the first to set it in every leg that sets it: step \"Fill the cache\" is the first to set it in legs 1 and 2, and step \"Read the cache\" in leg 3. Each leg is a runner of its own")"
+check "and not the path of its own" "$(is "$(has "$out" 'sets FIXTURE_DIR to `${{ runner.temp }}/own`')" false)"
+
+echo "case: a stack built in every leg serves each leg's suites, and one built in a leg serves no other"
+# A build no leg condition limits is the first to set its path in every leg, whichever leg each
+# suite after it runs in. Limited to leg 1, it leaves the two suites of leg 2 with no build, and the
+# first of them is leg 2's first to set the path.
+root=$(fixture legs-build)
+cat > "$root/.github/workflows/build-legs.yaml" <<'YAML'
+name: Build legs
+on: [pull_request]
+jobs:
+  suite-legs:
+    runs-on: ubuntu-24.04
+    strategy:
+      matrix:
+        leg: [1, 2]
+    steps:
+      - name: Build the stack
+        env:
+          STACK_BIN: ${{ runner.temp }}/stack-bin
+        run: go build -o "$STACK_BIN/" ./cmd/app
+        working-directory: mod
+      - name: Suite one
+        if: matrix.leg == 1
+        env:
+          STACK_BIN: ${{ runner.temp }}/stack-bin
+        run: .github/scripts/harness-pool.sh start suite-one.test.ts bun test suite-one.test.ts
+      - name: Suite two
+        if: matrix.leg == 2
+        env:
+          STACK_BIN: ${{ runner.temp }}/stack-bin
+        run: .github/scripts/harness-pool.sh start suite-two.test.ts bun test suite-two.test.ts
+      - name: Suite three
+        if: matrix.leg == 2
+        env:
+          STACK_BIN: ${{ runner.temp }}/stack-bin
+        run: .github/scripts/harness-pool.sh start suite-three.test.ts bun test suite-three.test.ts
+YAML
+run_check "$root"
+check "passes while the build runs in every leg" "$(is "$status" 0)"
+replace "$root/.github/workflows/build-legs.yaml" '      - name: Build the stack'$'\n' \
+  '      - name: Build the stack'$'\n''        if: matrix.leg == 1'$'\n'
+run_check "$root"
+check "fails once it runs in leg 1 alone" "$(is "$status" 1)"
+check "naming the build as leg 1's first and the first suite of leg 2 as that leg's" \
+  "$(has "$out" "::error file=.github/workflows/build-legs.yaml::.github/workflows/build-legs.yaml job suite-legs sets STACK_BIN to \`\${{ runner.temp }}/stack-bin\` in steps of which no one is the first to set it in every leg that sets it: step \"Build the stack\" is the first to set it in leg 1, and step \"Suite two\" in leg 2. Each leg is a runner of its own")"
 
 # ci_job_reads.py's hold on .github/go-legs.yaml's entry for packages/daemon: go_legs.py, in each
 # leg, sees only its own job's legs, so a package filed under a job key no matrix job runs would be

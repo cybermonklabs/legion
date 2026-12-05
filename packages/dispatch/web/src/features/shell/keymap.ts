@@ -8,11 +8,12 @@ import { inputMethodKey } from "../../hooks/inputMethodKey";
  * (`useKeymapScope`), and a single `window` keydown listener (`KeymapProvider`) resolves each
  * key top-down through the stack: the first scope holding a matching binding wins, and while
  * a `dialog` scope is on the stack it is the only scope consulted. `keys` follows tinykeys' string
- * syntax — `"g i"` is a chord, `"$mod+k"` matches Meta or Control, `"Shift+P"` a shifted
- * letter, `"?"` the character an unshifted or shifted key produces. A combo is matched by the
- * character its key types, so a reader on AZERTY or Dvorak presses the letter a shortcut names
- * wherever it sits; on a Mac, one that holds `Alt` also matches by the key's position (`KeyM` for
- * `m`), because Option changes the character: `$mod+Alt+m` types `µ` there.
+ * syntax — `"g i"` is a chord, `"$mod+k"` matches Cmd+K on a Mac and Ctrl+K elsewhere (a Mac's
+ * text field keeps Control+K), `"Shift+P"` a shifted letter, `"?"` the character an unshifted or
+ * shifted key produces. A combo is matched by the character its key types, so a reader on AZERTY
+ * or Dvorak presses the letter a shortcut names wherever it sits; on a Mac, one that holds `Alt`
+ * also matches by the key's position (`KeyM` for `m`), because Option changes the character:
+ * `$mod+Alt+m` types `µ` there.
  */
 
 export type KeymapScope =
@@ -57,11 +58,9 @@ export interface KeyBinding {
   /** Fires while a control that takes typed text has focus - a `TEXTAREA`, a `SELECT`, a
    *  contentEditable element, a text-entry `INPUT`, or the trigger of an option list
    *  (`LIST_TRIGGER`) - and while the focus is anywhere inside an open panel
-   *  (`PANEL_ATTRIBUTE`). The trigger and the open panel's controls of a host that keeps the
-   *  page's keys (`PAGE_KEYS_ATTRIBUTE`) keep them: there only a text-entry control or a `SELECT`
-   *  counts. The key then reaches every such control, so a binding that belongs to only some of
-   *  them says which in its `when`: the document's `$mod+Alt+m` runs only while its editor has
-   *  focus and a selection, never from a comment composer or any other field. */
+   *  (`PANEL_ATTRIBUTE`). The key then reaches every such control, so a binding that belongs to
+   *  only some of them says which in its `when`: the document's `$mod+Alt+m` runs only while its
+   *  editor has focus and a selection, never from a comment composer or any other field. */
   inEditable?: boolean;
   /** Whether `⌘K` offers this binding as an action. The default is `true` for a binding with one
    *  key or none that is not `inEditable`, and `false` otherwise. A row presses only its first
@@ -200,27 +199,42 @@ function matchesCombo(combo: KeyCombo, press: KeyPress, isMac: boolean): boolean
   if (!shiftEncodedInKey && combo.shift !== press.shiftKey) {
     return false;
   }
-  if (combo.mod) {
-    return press.metaKey || press.ctrlKey;
-  }
-  return combo.control === press.ctrlKey && combo.meta === press.metaKey;
+  return press.ctrlKey === holdsControl(combo, isMac) && press.metaKey === holdsMeta(combo, isMac);
 }
 
-/** Whether two combos can be produced by one key press (`$mod+k` overlaps `Control+k`). */
-function sameCombo(a: KeyCombo, b: KeyCombo): boolean {
-  if (a.key.toLowerCase() !== b.key.toLowerCase() || a.alt !== b.alt || a.shift !== b.shift) {
-    return false;
-  }
-  if (a.mod || b.mod) {
-    return (a.mod || a.control || a.meta) && (b.mod || b.control || b.meta);
-  }
-  return a.control === b.control && a.meta === b.meta;
+/** Whether a press of `combo` holds Ctrl on the platform: `$mod` is Ctrl away from a Mac. */
+function holdsControl(combo: KeyCombo, isMac: boolean): boolean {
+  return combo.control || (combo.mod && !isMac);
 }
 
-function isStrictPrefix(shorter: readonly KeyCombo[], longer: readonly KeyCombo[]): boolean {
+/** Whether a press of `combo` holds Cmd (Meta) on the platform: `$mod` is Cmd on a Mac, as
+ *  tinykeys reads it, since a Mac's text field keeps its Control keys (Control+K deletes to the
+ *  end of the line). */
+function holdsMeta(combo: KeyCombo, isMac: boolean): boolean {
+  return combo.meta || (combo.mod && isMac);
+}
+
+/** Whether two combos are one key press on the platform, as `matchesCombo` reads a press: on a
+ *  Mac `$mod+k` is `Meta+k` and not `Control+k`, and elsewhere the other way round. */
+function sameCombo(a: KeyCombo, b: KeyCombo, isMac: boolean): boolean {
+  return (
+    a.key.toLowerCase() === b.key.toLowerCase() &&
+    a.alt === b.alt &&
+    a.shift === b.shift &&
+    holdsControl(a, isMac) === holdsControl(b, isMac) &&
+    holdsMeta(a, isMac) === holdsMeta(b, isMac)
+  );
+}
+
+/** Whether the presses of `shorter` begin `longer` (`g` begins `g i`) on the platform. */
+function isStrictPrefix(
+  shorter: readonly KeyCombo[],
+  longer: readonly KeyCombo[],
+  isMac: boolean
+): boolean {
   return (
     shorter.length < longer.length &&
-    shorter.every((combo, index) => sameCombo(combo, longer[index] as KeyCombo))
+    shorter.every((combo, index) => sameCombo(combo, longer[index] as KeyCombo, isMac))
   );
 }
 
@@ -228,13 +242,6 @@ function isStrictPrefix(shorter: readonly KeyCombo[], longer: readonly KeyCombo[
  *  registry a key was pressed inside one (`isEditableTarget`). */
 export const PANEL_ATTRIBUTE = "data-anchored-panel";
 const IN_PANEL = `[${PANEL_ATTRIBUTE}]`;
-/** The attribute a host that keeps the page's keys writes on its list trigger (`MultiSelect`'s
- *  `triggerKeys="page"`) and on its open panel's element (`AnchoredPanel`'s `pageKeys`): what
- *  tells the registry to read the trigger, and each control inside that panel, as the control it
- *  is, so that neither the list-trigger rule nor the open-panel rule takes its keys and only a
- *  control that takes typed text or a `<select>` keeps a key its own (`isEditableTarget`). */
-export const PAGE_KEYS_ATTRIBUTE = "data-page-keys";
-const WITH_PAGE_KEYS = `[${PAGE_KEYS_ATTRIBUTE}]`;
 /** An option list's trigger: the button that names the `listbox` it opens (`MultiSelect`). */
 const LIST_TRIGGER = '[aria-haspopup="listbox"]';
 
@@ -289,12 +296,6 @@ export function takesText(element: Element): boolean {
   return element.tagName === "TEXTAREA";
 }
 
-/** `takesText` for an element that may be absent, as `document.activeElement` is: `false` for
- *  none. */
-export function takesTypedText(element: Element | null): boolean {
-  return element !== null && takesText(element);
-}
-
 /** Whether a `change` or an `input` on `element` is typing or its commit on blur, rather than the
  *  reader's pick: on an `<input>` whose value is typed text alone (`COMMIT_ON_BLUR_TYPES`), a
  *  `<textarea>`, or a content-editable element. Every other control fires both at the pick - a
@@ -333,27 +334,12 @@ export function commitsOnBlur(element: Element): boolean {
  * no priority, and `c` on a Settings project list opens no Create issue. A key the trigger leaves
  * alone, such as a letter on a busy trigger, fires only the bindings that fire while the reader
  * types (`inEditable`).
- *
- * A host that keeps the page's keys (`PAGE_KEYS_ATTRIBUTE`) marks its list trigger and its open
- * panel, and neither rule above reads them: the trigger, and every control inside that panel, is
- * the control it is, so a key is its own only on a control that takes typed text or on a
- * `<select>`, and every page key fires from a button, a checkbox or the trigger.
  */
 export function isEditableTarget(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) {
     return false;
   }
-  if (takesText(target)) {
-    return true;
-  }
-  // The trigger and the controls inside the open panel of a host that keeps the page's keys take
-  // a key as the control they are, before either rule below reads the trigger as a select or a
-  // control inside the panel as the panel's: of the controls that take no typed text, only a
-  // `<select>` keeps its keys.
-  if (target.closest(WITH_PAGE_KEYS) !== null) {
-    return target.tagName === "SELECT";
-  }
-  if (target.closest(IN_PANEL) !== null) {
+  if (takesText(target) || target.closest(IN_PANEL) !== null) {
     return true;
   }
   // An `<input>` that takes no text - a checkbox, radio or button - leaves its keys to the page,
@@ -370,7 +356,8 @@ export function isEditableTarget(target: EventTarget | null): boolean {
 }
 
 export interface KeymapOptions {
-  /** Whether Alt combos may match a physical key; production follows the browser's Mac identity. */
+  /** Whether the browser runs on a Mac, where `$mod` is Cmd and an Alt combo may match a physical
+   *  key; production follows the browser's Mac identity. */
   isMac?: boolean;
   /** Timer seam for the chord timeout; tests drive it without real waits. */
   clearTimeout?: (handle: number) => void;
@@ -456,7 +443,10 @@ export function createKeymap(options: KeymapOptions = {}): Keymap {
         }
         for (const chord of candidate.chords) {
           for (const otherChord of other.chords) {
-            if (isStrictPrefix(chord, otherChord) || isStrictPrefix(otherChord, chord)) {
+            if (
+              isStrictPrefix(chord, otherChord, isMac) ||
+              isStrictPrefix(otherChord, chord, isMac)
+            ) {
               reportConflict(
                 `Keymap: "${candidate.binding.id}" (${candidate.scope}) and "${other.binding.id}" (${other.scope}) conflict — one key sequence is a prefix of the other`
               );

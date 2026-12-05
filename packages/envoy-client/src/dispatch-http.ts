@@ -4,6 +4,7 @@ import type {
   Actor,
   Advised,
   Agent,
+  AnswerAskInput,
   ApprovalRequestResponse,
   ArchitectureSource,
   Artifact,
@@ -2594,6 +2595,18 @@ export class DispatchClient {
 
   async resolveAsk(id: string, input: ResolveAskInput): Promise<AskWithTrees> {
     return this.#write("POST", ["api", "v1", "asks", id, "resolve"], WRITE_ROWS.resolveAsk, input);
+  }
+
+  /**
+   * `POST /api/v1/asks/{id}/answer`: records the answer of the person the credential names to an
+   * open ask (`answerAsk` in packages/envoy/internal/dispatch/api/ask_transitions.go). The route
+   * needs the person scope (403 OAUTH_SCOPE_REQUIRED otherwise), and takes the person from the
+   * credential; the body's session actor names the agent that made the answer. A body must carry
+   * `expected_edited_at`, the question's `edited_at` the caller read, null for a question nobody
+   * edited: a question edited since is refused 409 ASK_EDITED, and nothing is recorded.
+   */
+  async answerAsk(id: string, input: AnswerAskInput): Promise<AskWithTrees> {
+    return this.#write("POST", ["api", "v1", "asks", id, "answer"], WRITE_ROWS.answerAsk, input);
   }
 
   /**

@@ -120,13 +120,10 @@ import { DEFAULT_CONFIDENCE, type Interval, regularizedIncompleteBeta } from "./
  * file.
  */
 
-/** The shape of run this pools where no `--shape` names another. */
 const DEFAULT_SHAPE: Shape = "without";
 
-/** How many resamples the bootstrap takes where no `--resamples` names a count. */
 const DEFAULT_RESAMPLES = 20_000;
 
-/** The seed the bootstrap is drawn under where no `--seed` names one. */
 const DEFAULT_SEED = 7;
 
 /**
@@ -179,10 +176,8 @@ const NO_BOUNDS = {
   upper: Number.POSITIVE_INFINITY,
 } as const;
 
-/** The reading was made. */
 const EXIT_OK = 0;
 
-/** The reading could not be made at all. */
 const EXIT_CANNOT_RUN = 2;
 
 const USAGE = `usage: bun scripts/approval-eval/pool-runs.ts --corpus <dir> --run <dir> \\
@@ -209,7 +204,6 @@ Options:
 
 Exits ${EXIT_OK} when the reading was made and ${EXIT_CANNOT_RUN} when it could not be.`;
 
-/** The runs named cannot be pooled, and the message says which and why. */
 export class PoolError extends CannotRunError {
   override readonly name = "PoolError";
 }
@@ -220,7 +214,6 @@ export interface ArmOutcome {
   control: boolean;
 }
 
-/** One run read back: what each arm answered on each case, and what the run itself was. */
 export interface RunOutcomes {
   directory: string;
   /** One entry per case both arms answered, which a refusal keeps the same across the runs. */
@@ -231,7 +224,6 @@ export interface RunOutcomes {
   skillSha: string | null;
 }
 
-/** One run as the pooled record names it: where it is, when it ran, and what it alone measured. */
 export interface RunReading {
   directory: string;
   finishedAt: string | null;
@@ -262,7 +254,6 @@ export interface PooledCase {
  */
 export interface BootstrapRead extends Interval {
   read: true;
-  /** The two-sided level these bounds were read at, which the line beside them names. */
   confidence: number;
 }
 
@@ -276,7 +267,6 @@ export interface BootstrapRead extends Interval {
  */
 export interface Unread {
   read: false;
-  /** The two-sided level this reading would have been read at, had it been read at all. */
   confidence: number;
   /** No lower bound: minus infinity, which the JSON carries as null. */
   lower: number;
@@ -309,7 +299,6 @@ export type BootstrapReading = BootstrapRead | Unread;
  */
 export interface TRead extends Interval {
   read: true;
-  /** The two-sided level the quantile was taken at, which the line beside it names. */
   confidence: number;
   /** The degrees of freedom of the quantile, which is one less than the differences read. */
   freedom: number;
@@ -325,10 +314,8 @@ export interface TUnread extends Unread {
   freedom: number;
 }
 
-/** The t interval of the mean, or what it lacks where fewer than `T_LEAST` differences read it. */
 export type TReading = TRead | TUnread;
 
-/** How far the runs' own differences spread, which the pooled interval does not carry. */
 export interface Spread {
   lowest: number;
   highest: number;
@@ -337,18 +324,12 @@ export interface Spread {
   deviation: number | null;
 }
 
-/** The pooled reading whole, as it is printed and written. */
 export interface Pooling {
   shape: Shape;
   runs: RunReading[];
   cases: PooledCase[];
-  /** How many runs each case carries, which every case carries equally or the runs are refused. */
   runsPerCase: number;
   difference: number;
-  /**
-   * The bootstrap interval of the estimate at `NARROWER_LEVEL`, or what it lacks where the
-   * means drawn miss the estimate.
-   */
   bootstrap: BootstrapReading;
   /**
    * That same draw read at the wider level stated beside it: the same resample means under the
@@ -358,21 +339,16 @@ export interface Pooling {
   bootstrapWider: BootstrapReading;
   resamples: number;
   seed: number;
-  /** The t interval of that same estimate at `NARROWER_LEVEL`. */
   t: TReading;
   /** That same mean and standard error read at the wider level, the quantile alone differing. */
   tWider: TReading;
   spread: Spread;
-  /** How many cases the two arms differed on in at least one run. */
   differedInSomeRun: number;
 }
 
-/** One run as a reading that is not the whole one names it: where it sits, and what it holds. */
 export interface RunPlace {
-  /** Where the run sits among the runs given, counting from one, as every line names it. */
   place: number;
   directory: string;
-  /** The sha256 of the run's own copy of the skill, and null where it holds no copy. */
   skillSha: string | null;
 }
 
@@ -382,33 +358,21 @@ export interface RunPlace {
  * no other name for what its skill arm read.
  */
 export interface BuildReading {
-  /** The sha256 of the skill every run of this build holds its own copy of. */
   skillSha: string;
-  /** The runs of this build, in the order the runs were given. */
   runs: RunPlace[];
-  /** The reading over those runs alone, drawn as the reading over every run is drawn. */
   pooling: Pooling;
-  /** The runs this reading leaves out, which is empty where it is over every run given. */
   leftOut: RunPlace[];
-  /** How far this reading's estimate sits from the reading over every run, signed. */
   shift: number;
 }
 
-/** The record whole: the reading over every run, each build's reading, and this checkout. */
 export interface PooledRecord {
-  /** The reading over every run given, whichever build each of them was made against. */
   whole: Pooling;
-  /** One reading per build, in the order the runs first name each build. */
   builds: BuildReading[];
-  /** The runs holding no copy of the skill, which are of no build and in no build's reading. */
   unrecorded: RunPlace[];
-  /** What this checkout holds now of the command and of the skill. */
   checkout: CheckoutBuild;
-  /** The build this checkout's skill bytes are, and null where they are none of the builds. */
   checkoutBuild: string | null;
 }
 
-/** The flags, as the command reads them. */
 interface Flags {
   corpus: string;
   runs: string[];
@@ -418,7 +382,6 @@ interface Flags {
   out: string | null;
 }
 
-/** The sha256 of one file, and null where there is no such file to read. */
 async function sha256Of(path: string): Promise<string | null> {
   try {
     return createHash("sha256")
@@ -429,17 +392,11 @@ async function sha256Of(path: string): Promise<string | null> {
   }
 }
 
-/**
- * One run's held answer rows, as `heldAnswers` reads them (the owner of that reading, so the
- * last row of each arm and case wins here exactly as it does in the run's own resume), as
- * outcomes by case and then by arm.
- */
 function outcomesOf(held: Iterable<AnswerRow>): Map<string, Partial<Record<ArmName, boolean>>> {
   const outcomes = new Map<string, Partial<Record<ArmName, boolean>>>();
   for (const row of held) {
     const outcome = outcomes.get(row.caseId) ?? {};
     outcomes.set(row.caseId, outcome);
-    // A faulted row is never an agreement, which is how a single run's own reading counts it.
     outcome[row.arm] = row.fault === null && row.agreed === true;
   }
   return outcomes;
@@ -505,7 +462,6 @@ function named(caseIds: readonly string[]): string {
     : `${head}, and ${count(caseIds.length - NAMED_CASES)} more`;
 }
 
-/** One run's own reading: its agreement in each arm, and the difference it alone measured. */
 function runReadingOf(run: RunOutcomes): RunReading {
   const outcomes = [...run.cases.values()];
   const share = (of: (one: ArmOutcome) => boolean): number =>
@@ -564,7 +520,6 @@ function meanOf(values: readonly number[]): number {
   return values.reduce((one, two) => one + two, 0) / values.length;
 }
 
-/** The quantile of a sorted sample, by linear interpolation between its order statistics. */
 function quantileOf(sorted: Float64Array, at: number): number {
   const last = sorted.length - 1;
   if (last < 0) return 0;
@@ -575,7 +530,6 @@ function quantileOf(sorted: Float64Array, at: number): number {
   return (sorted[below] as number) * (1 - part) + (sorted[above] as number) * part;
 }
 
-/** How the bootstrap's absent-interval sentence opens: what was drawn, of what, under what. */
 function atThisCount(resamples: number, size: number, seed: number): string {
   return (
     `no interval at this resample count (${counted(resamples, "resample")} of the ` +
@@ -610,7 +564,6 @@ export function bootstrapIntervals(
     const noInterval = `${atThisCount(resamples, size, seed)}: no mean was drawn to take a tail of`;
     return levels.map((confidence) => ({ ...NO_BOUNDS, confidence, noInterval }));
   }
-  // The estimate the bounds are read against, taken as `pooledOf` takes the one it prints.
   const mean = meanOf(differences);
   const next = randomStream(seed);
   const means = new Float64Array(resamples);
@@ -622,7 +575,6 @@ export function bootstrapIntervals(
     means[resample] = total / size;
   }
   means.sort();
-  // One draw, read at each level: what follows takes quantiles of it and draws nothing.
   return levels.map((confidence): BootstrapReading => {
     const tail = (1 - confidence) / 2;
     const lower = quantileOf(means, tail);
@@ -693,7 +645,6 @@ export function tIntervals(
     differences.reduce((total, one) => total + (one - mean) * (one - mean), 0) / (size - 1);
   const error = Math.sqrt(variance / size);
   const freedom = size - 1;
-  // One mean and one standard error, read at each level: only the quantile below changes.
   return levels.map((confidence): TReading => {
     const half = tQuantile(confidence, freedom) * error;
     return { read: true, confidence, lower: mean - half, upper: mean + half, freedom };
@@ -734,18 +685,12 @@ export function spreadOf(runs: readonly RunReading[]): Spread {
   return { lowest, highest, range: highest - lowest, deviation: Math.sqrt(variance) };
 }
 
-/** How the pooling is drawn, where the caller names anything other than the defaults. */
 export interface PoolOptions {
   resamples?: number;
   seed?: number;
   shape?: Shape;
 }
 
-/**
- * The pooled reading over the runs: one observation per case per run, the case-level
- * differences, their mean, and the two intervals of that mean, beside what each run alone
- * measured and how far those measurements spread.
- */
 export function pooledOf(runs: readonly RunOutcomes[], options: PoolOptions = {}): Pooling {
   const { resamples = DEFAULT_RESAMPLES, seed = DEFAULT_SEED, shape = DEFAULT_SHAPE } = options;
   const caseIds = caseListOf(runs);
@@ -890,7 +835,6 @@ export function recordJson(record: PooledRecord): RecordJson {
   };
 }
 
-/** The runs pooled, named by their directories, with what each one alone measured. */
 function runLines(pooling: Pooling): string[] {
   return table(
     ["run", "directory", "finished", "skill arm", "control", "difference", "skill bytes"],
@@ -909,7 +853,6 @@ function runLines(pooling: Pooling): string[] {
   );
 }
 
-/** The runs named as every line that names one names them: where each sits, and where it is. */
 function placesSay(places: readonly RunPlace[]): string {
   return places.map((place) => `run ${place.place} (${place.directory})`).join(", ");
 }
@@ -978,13 +921,10 @@ function buildLines(build: BuildReading, whole: Pooling): string[] {
   return lines;
 }
 
-/** The builds the runs fall into, each read on its own, and the runs that are of no build. */
 function buildsLines(record: PooledRecord): string[] {
   const { whole, builds, unrecorded } = record;
   const oneRun = whole.runs.length === 1;
   const recorded = whole.runs.length - unrecorded.length;
-  // A heading names a build only where some run records one: a run holding no copy of the skill
-  // falls into no build, which is what the sentence under the heading then says of it.
   const told = builds.length > 0;
   const lines = [
     oneRun
@@ -1033,11 +973,6 @@ function buildsLines(record: PooledRecord): string[] {
   return lines;
 }
 
-/**
- * Why no run can be of the bytes that quote its own result, which is a different sentence over
- * one run and over several: the bytes a reading was made against are the bytes of its runs, and
- * this command takes one run as readily as several.
- */
 function quotingSays(runs: number): string {
   const made =
     runs === 1 ? "the bytes the run was made against" : "the bytes the runs were made against";
@@ -1093,11 +1028,6 @@ function levelsSay(levels: readonly number[]): string {
   return said.length === 0 ? `${last} two-sided` : `${said.join(", ")} and ${last} two-sided alike`;
 }
 
-/**
- * What the levels of one interval that were not read say, which is one sentence for all of
- * them: they are named together and the reason is given once. Null where every level was read,
- * which is where that sentence has nothing to say.
- */
 function absentSays(readings: readonly (BootstrapReading | TReading)[]): string | null {
   const unread = readings.filter((one): one is Unread => !one.read);
   const first = unread[0];
@@ -1148,19 +1078,11 @@ function tStatements(pooling: Pooling): string[] {
   return said;
 }
 
-/** Each statement of one interval under the label that says which interval it is. */
 function labelled(label: string, statements: readonly string[]): string[] {
   const head = `  ${label}`.padEnd(18);
   return statements.map((says) => `${head}${says}`);
 }
 
-/**
- * The estimate and both of its intervals, in the lines each reading states them in: the
- * estimate, then the bootstrap at each level it was read at, then the t at each of its own.
- * Every line that carries a pair of bounds names the level and the sidedness of that pair where
- * the pair is, and a level that could not be read says what it lacks in place of its bounds: a
- * pair of numbers there is a measurement to read, and one that excludes the estimate above it.
- */
 function estimateLines(pooling: Pooling): string[] {
   // A reading over one run is that run's own reading, and calling it pooled would dress it as
   // a pooling of several that it is not.
@@ -1172,13 +1094,6 @@ function estimateLines(pooling: Pooling): string[] {
   ];
 }
 
-/**
- * Why McNemar's exact test is not the interval printed here, which is a different sentence
- * over one run and over several. Over one run each case carries one judgement, so it is binary
- * and does fit the 2x2 table of discordant pairs that test is built over, which is why the
- * test belongs where a single run is reported. Over several runs a case carries a share of the
- * runs, which no such table holds.
- */
 function mcnemarSays(runs: number): string {
   if (runs === 1) {
     return (
@@ -1199,13 +1114,6 @@ function mcnemarSays(runs: number): string {
   );
 }
 
-/**
- * Why the estimator is read per case, which is a different sentence over one run and over
- * several. Over several runs a case carries a share of those runs, which are repeated
- * observations of one case list and not experiments of their own. Over one run the mean over
- * runs is that run's own outcome, so the sentence that counts observations against
- * experiments has one of each to count.
- */
 function estimatorSays(pooling: Pooling): string {
   const runs = pooling.runs.length;
   const differences = counted(pooling.cases.length, "case-level difference");
@@ -1226,11 +1134,6 @@ function estimatorSays(pooling: Pooling): string {
   );
 }
 
-/**
- * The runs' own differences and how far they spread, in the lines every reading that has a
- * spread prints them in: the reading over every run, and each build of several runs. One
- * reading's spread is read the same way as another's, so both print it from here.
- */
 function spreadFields(pooling: Pooling): string[] {
   const { lowest, highest, range } = pooling.spread;
   // Two runs or more, which is the reading `spreadOf` reads a deviation of: a set of one has
@@ -1245,12 +1148,6 @@ function spreadFields(pooling: Pooling): string[] {
   ];
 }
 
-/**
- * How far single runs of one reading ranged, in the one sentence both readings that have a
- * spread close with: the reading over every run, which ranged over runs of this comparison,
- * and a build of several runs, which ranged over runs of that build. Only the noun differs,
- * so only the noun is passed.
- */
 function rangedSays(pooling: Pooling, of: "build" | "comparison"): string {
   const { lowest, highest, range } = pooling.spread;
   return (
@@ -1259,13 +1156,6 @@ function rangedSays(pooling: Pooling, of: "build" | "comparison"): string {
   );
 }
 
-/**
- * The spread between the runs, which is a section over several runs and a sentence saying
- * there is none over one. A set of one has a lowest and a highest that are the one number and
- * a range of 0.000, and printing those is a spread measured and found to be none, which is a
- * claim one run cannot carry: the build of one run above already says so of itself. The branch
- * is decided by the run count, which is what every other sentence here that turns on it reads.
- */
 function spreadLines(pooling: Pooling): string[] {
   const cases = counted(pooling.cases.length, "case");
   if (pooling.runs.length === 1) {
@@ -1395,15 +1285,12 @@ export function refuseRunsOutside(
   }
 }
 
-/** The reading as the command makes it: the runs off a disk, and the record printed and written. */
 async function pool(flags: Flags): Promise<number> {
   const corpus = await readCorpus(flags.corpus);
   const runs: RunOutcomes[] = [];
   for (const directory of flags.runs) runs.push(await readRun(directory, flags.shape));
   refuseRunsOutside(runs, corpus.byCaseId);
   const options = { resamples: flags.resamples, seed: flags.seed, shape: flags.shape };
-  // The two digests are of two files and neither is read from the other, so they are read
-  // together: the record carries both and the order they came back in is in nothing it prints.
   const [command, skill] = await Promise.all([sha256Of(COMMAND_PATH), sha256Of(SKILL_PATH)]);
   const checkout: CheckoutBuild = { command, skill };
   // The builds are the runs' own, read off each run's copy of the skill: which builds there

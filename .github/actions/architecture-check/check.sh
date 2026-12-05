@@ -39,13 +39,11 @@ set -euo pipefail
 
 usage='usage: check.sh build|run|go-path'
 
-# refuse prints one line on standard error and exits 2, the status of a check that did not run.
 refuse() {
   echo "architecture-check action: $*" >&2
   exit 2
 }
 
-# require refuses unless each variable it names is set and not empty.
 require() {
   local name
   for name in "$@"; do
@@ -101,9 +99,6 @@ go_path() {
   local gomod="$GITHUB_ACTION_PATH/../../../packages/envoy/go.mod"
   [ -r "$gomod" ] || refuse "packages/envoy/go.mod not found"
 
-  # Read the release packages/envoy/go.mod names: the toolchain line if present, else the go
-  # line. The toolchain line is `toolchain go1.27.3` and the go line is `go 1.27.3`, compared
-  # with `go env GOVERSION`'s `go1.27.3` form.
   local want="" line
   while IFS= read -r line; do
     case "$line" in
