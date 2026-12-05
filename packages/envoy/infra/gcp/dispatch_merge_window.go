@@ -56,15 +56,15 @@ func refuseDispatchMergeWindowRepos(repos []string, image string) error {
 // ephemeral storage, an emptyDir's included, is over 10 GiB (autopilotPodMaxEphemeralStorage).
 //
 // Its size is the one at which the worker answers one base of each repository within the
-// evaluator's 5-minute askTimeout: on the questions mergewindow.Needed asked for one base
-// (14,960 of cybermonklabs/legion, 8,871 of the deployment repository), asked 64 to a request and
-// 4 requests at once, as the evaluator asks them, in gVisor pods whose CPU request equals the
-// limit, each with a maintenance pass inside the base, a worker that held the base one merge
-// before took 99 s and 103 s for legion and 135 s and 147 s for the deployment repository at 16
-// CPU. A new worker took 254 s and 256 s for legion and 160 s and 179 s for the deployment
-// repository, one pass each; on legion bases of 22,318 and 23,079 questions it took 403 s and
-// 421 s, two passes. So a worker with no answer needs at most two passes for one base. Memory
-// stays 2 GiB for each CPU.
+// evaluator's 5-minute askTimeout. The questions are those mergewindow.Needed asked for one base,
+// asked 64 to a request and 4 requests at once, as the evaluator asks them, in gVisor pods whose
+// CPU request equals the limit, each run with a maintenance pass inside the base. In eleven runs
+// at 16 CPU, a worker that held the base one merge before took 99.2 s to 112.2 s for legion's
+// 14,960 questions (four runs), 134.8 s to 172.5 s for the deployment repository's 8,871 (four
+// runs) and 179.4 s to 202.6 s for legion bases of 22,318 and 23,079 (three runs). A new worker
+// took 250.8 s to 273.4 s, 160.4 s to 203.3 s and 402.5 s to 474.8 s on the same sets: one pass
+// for the first two, two passes for bases of up to 23,079 questions. Memory stays 2 GiB for each
+// CPU.
 func dispatchMergeWindowPod(image string) corev1.PodSpecArgs {
 	probe := &corev1.ProbeArgs{HttpGet: &corev1.HTTPGetActionArgs{Path: pulumi.String("/livez"), Port: pulumi.Int(dispatchMergeWindowPort)}}
 	podSecurity := restrictedPodSecurity(dispatchMergeWindowUID)
