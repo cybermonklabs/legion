@@ -337,8 +337,10 @@ func scopedReadInventory() []scopedRead {
 	searched := scopedNames("cS", "cD2", "cD3", "aS", "aD2", "aD3", "mS", "cP")
 	searchedComments := scopedNames("cS", "cD2", "cD3", "cP")
 	issueEvents := scopedNames("cS", "cSr", "cD2", "cD3", "cOld", "aS", "aD2", "aD3", "mS")
-	// A row's reply is its thread's newest write by someone else: cD3b and mSb follow cD3r and mSr.
-	myThreads := scopedNames("cS", "cD2", "cD3", "mS", "cSr", "cD3b", "mSb")
+	// A row's reply is its thread's newest write by someone else: cD3b and mSb follow cD3r and mSr,
+	// and aHr follows alice's hand-on of aH to bob, the one ask thread of hers that waits on no one
+	// but bob and so is a row of hers (myRepliesOwner).
+	myThreads := scopedNames("cS", "cD2", "cD3", "mS", "aH", "cSr", "cD3b", "mSb", "aHr")
 	myAnswers := scopedNames("bq2", "bn1", "bn1a")
 	agentConversations := scopedNames("mA", "mAr", "mX", "mXr", "mRa", "mRar")
 	broadcastCopies := scopedNames("mB1", "mB2", "mB1r")
@@ -412,9 +414,9 @@ func scopedReadInventory() []scopedRead {
 			texts: scopedArrayOfAsks, expect: scopedNames("aP", "bp1")},
 		{family: familyArtifactItems, route: "/api/v1/artifacts/{id}/asks", form: "at a cut", kinds: ask,
 			target: atCut(project("/asks")), texts: scopedArrayOfAsks, expect: scopedNames("aP"), asOf: true},
-		{family: familyArtifactItems, route: "/api/v1/artifacts/{id}/events", kinds: every(), target: project("/events"),
+		{family: familyArtifactItems, route: "/api/v1/artifacts/{id}/events", kinds: askAndComment, target: project("/events"),
 			texts: scopedArrayOfEvents, expect: scopedNames("cP", "cPr", "aP")},
-		{family: familyArtifactItems, route: "/api/v1/artifacts/{id}/events", form: "at a cut", kinds: every(),
+		{family: familyArtifactItems, route: "/api/v1/artifacts/{id}/events", form: "at a cut", kinds: askAndComment,
 			target: atCut(project("/events")), texts: scopedArrayOfEvents, expect: scopedNames("cP", "aP"), asOf: true},
 		{family: familyArtifactItems, route: "/api/v2/artifacts/{id}/comments", kinds: comment, target: projectV2("/comments"),
 			texts: scopedItemsOfComments, expect: scopedNames("cP", "cPr", "aPr"), kept: true},
@@ -422,7 +424,7 @@ func scopedReadInventory() []scopedRead {
 			texts: scopedAskItems, expect: scopedNames("aP", "bp1")},
 		{family: familyArtifactItems, route: "/api/v2/artifacts/{id}/asks", form: "with threads", kinds: askAndComment,
 			target: projectV2("/asks?include=thread"), texts: scopedAskItems, expect: scopedNames("aP", "aPr", "bp1")},
-		{family: familyArtifactItems, route: "/api/v2/artifacts/{id}/events", kinds: every(), target: projectV2("/events?limit=200"),
+		{family: familyArtifactItems, route: "/api/v2/artifacts/{id}/events", kinds: askAndComment, target: projectV2("/events?limit=200"),
 			texts: scopedItemsOfEvents, expect: scopedNames("cP", "cPr", "aP")},
 
 		// The issue's asks: the list, every state, with threads, the thread page and the list at a
@@ -524,11 +526,12 @@ func scopedReadInventory() []scopedRead {
 		{family: familyInbox, route: "/api/v1/inbox", kinds: askAndComment, target: fixed("/api/v1/inbox"), texts: scopedAskRows,
 			expect: scopedNames("aS", "aSr", "aD2", "aD2r", "aD3", "bq1", "bn1", "bn1a", "aP", "aPr", "bp1")},
 		{family: familyInbox, route: "/api/v1/inbox", form: "assigned to me", kinds: askAndComment, target: fixed("/api/v1/inbox?assignee=me"),
-			texts: scopedAskRows, expect: openAsks, authorOnly: true},
+			texts: scopedAskRows, expect: askThreads, authorOnly: true},
 		{family: familyInbox, route: "/api/v1/inbox", form: "one project", kinds: askAndComment,
-			target: fixed("/api/v1/inbox?project=" + scopedReadProject), texts: scopedAskRows, expect: scopedNames("aS", "aD3", "bn1", "aP")},
+			target: fixed("/api/v1/inbox?project=" + scopedReadProject), texts: scopedAskRows,
+			expect: scopedNames("aS", "aSr", "aD3", "bn1", "bn1a", "aP", "aPr")},
 		{family: familyInbox, route: "/api/v1/inbox", form: "at a cut", kinds: askAndComment, target: atCut(fixed("/api/v1/inbox")),
-			texts: scopedAskRows, expect: scopedNames("aS", "aD2", "aD3"), asOf: true},
+			texts: scopedAskRows, expect: scopedNames("aS", "aSr", "aD2", "aD2r", "aD3"), asOf: true},
 		{family: familyInbox, route: "/api/v2/asks", kinds: ask, target: fixed("/api/v2/asks?limit=200"), texts: scopedAskItems,
 			expect: scopedNames("aS", "aD3")},
 		{family: familyInbox, route: "/api/v2/asks", form: "open with threads", kinds: askAndComment,
@@ -536,7 +539,7 @@ func scopedReadInventory() []scopedRead {
 			expect: scopedNames("aS", "aSr", "aD2", "aD3", "bq1", "bn1", "bn1a", "aP")},
 		{family: familyInbox, route: "/api/v2/asks", form: "waiting on me", kinds: askAndComment,
 			target: fixed("/api/v2/asks?state=open&include=thread&waiting_on=me&limit=20"), texts: scopedAskItems,
-			expect: openAsks, authorOnly: true},
+			expect: askThreads, authorOnly: true},
 
 		// The reader's own threads and answers.
 		{family: familyMyReplies, route: "/api/v1/me/replies", kinds: every(), target: fixed("/api/v1/me/replies"),
@@ -554,14 +557,14 @@ func scopedReadInventory() []scopedRead {
 		{family: familyMyAnswers, route: "/api/v2/me/answers", kinds: askAndComment, target: fixed("/api/v2/me/answers?limit=200"),
 			texts: scopedAnswerItems, expect: myAnswers, authorOnly: true},
 
-		// The issue's decisions: the open questions of its spec.
+		// The issue's decisions: the open questions of its spec. Each is an ask with no thread: the
+		// v1 read's rows carry none (specOpenQuestions sets no issueAskRow.Thread) and the v2 read
+		// completes its rows without one (openIssueAsksV2), so the read holds no reply.
 		{family: familyDecisions, route: "/api/v1/issues/{key}/decisions", kinds: ask, target: issue("/decisions"),
-			texts:  []scopedTextAt{{path: "open_questions[]", kind: "ask"}, {path: "open_questions[].thread.replies[]", kind: "comment"}},
-			expect: scopedNames("bq1")},
+			texts: []scopedTextAt{{path: "open_questions[]", kind: "ask"}}, expect: scopedNames("bq1")},
 		{family: familyDecisions, route: "/api/v2/issues/{key}/decisions", form: "open questions", kinds: ask,
 			target: issueV2("/decisions?include=open_questions"),
-			texts:  []scopedTextAt{{path: "open_questions[]", kind: "ask"}, {path: "open_questions[].thread.replies[]", kind: "comment"}},
-			expect: scopedNames("bq1")},
+			texts:  []scopedTextAt{{path: "open_questions[]", kind: "ask"}}, expect: scopedNames("bq1")},
 
 		// An agent session's conversations and a broadcast.
 		{family: familyAgentMessages, route: "/api/v1/agents/{session_id}/messages", kinds: message,
@@ -885,10 +888,11 @@ func requireScopedReadCoverage(t *testing.T, reads []scopedRead) {
 // and q2, a second document of it with its own block n1, a third document of it reserved for its
 // author, a project document with its block p1, an issue the texts link to, and an issue whose spec
 // is reserved for its author. On each document it holds a comment, a reply to it, an ask (and the
-// block asks settlement indexed) and a reply to the ask; on the issue a message and a reply; an
-// agent session's conversations and a broadcast; two items of each kind that share a short id; and
-// a comment whose event is stored as a server before the change stored it. Texts are named (cS,
-// cD2r, ...) as scopedReadInventory names them.
+// block asks settlement indexed) and a reply to the ask; on the issue a message and a reply, and an
+// ask of alice's handed on to bob with his reply; an agent session's conversations and a
+// broadcast; two items of each kind that share a short id; and a comment whose event is stored as
+// a server before the change stored it. Texts are named (cS, cD2r, ...) as scopedReadInventory
+// names them.
 type scopedReadFixture struct {
 	// issue is the issue of the texts; target the issue they link to; reservedIssue the issue
 	// whose spec is reserved for its author.
@@ -1030,6 +1034,13 @@ func seedScopedReads(t *testing.T, handler http.Handler, database *store.Store) 
 	comment("aRvr", "bob", map[string]any{"ask_id": f.id("aRv"), "body": say("Answered all the same.")})
 	ask("aPub", map[string]any{"question": say("Is this open to all?")})
 	comment("aPubr", "alice", map[string]any{"ask_id": f.id("aPub"), "body": say("Answered and kept.")})
+	// An ask of alice's handed on to bob, so that it waits on him and not on her, with bob's reply
+	// after the hand-on: her /me/replies rows leave out an open ask that waits on her
+	// (myRepliesOwner), so this is the ask thread they hold, and its reply the row's newest write
+	// by someone else.
+	ask("aH", map[string]any{"question": say("Does #q1 hold for you?")})
+	handAskOn(t, handler, f.id("aH"), "bob", "alice")
+	comment("aHr", "bob", map[string]any{"ask_id": f.id("aH"), "body": say("It holds for me, per #q1.")})
 
 	onProject := func(name, kind, collection, login string, input map[string]any) {
 		t.Helper()
@@ -1071,12 +1082,10 @@ func seedScopedReads(t *testing.T, handler http.Handler, database *store.Store) 
 	if err != nil {
 		t.Fatalf("the visibility of a document reserved for alice: %v", err)
 	}
-	setScopedDocumentVisibility(t, database, f.privateKey, author)
-	setScopedDocumentVisibility(t, database, f.reservedSpecKey, author)
-	// A reply bob may see to an ask reserved for alice, and a reply reserved for alice to an ask
-	// bob may see: bob's event of each names one of the two documents and not the other.
-	setScopedNodeVisibility(t, database, graphstore.KindAsk, f.id("aRv"), author)
-	setScopedNodeVisibility(t, database, graphstore.KindComment, f.id("aPubr"), author)
+	// The two documents, and a reply bob may see to an ask reserved for alice and a reply reserved
+	// for alice to an ask bob may see: bob's event of each names one of the two documents and not
+	// the other.
+	setScopedReservedNodes(t, database, f, author)
 	requireScopedSeedDecides(t, database, f)
 	return f
 }
@@ -1232,6 +1241,17 @@ func seedScopedEventCopy(t *testing.T, database *store.Store, issueKey, eventTyp
 	}
 }
 
+// setScopedReservedNodes writes visibility on every node the seed reserves for alice, the nodes
+// each text of scopedReadReserved is reserved through: the document reserved for its author, the
+// spec of the reserved issue, the ask aRv and the reply aPubr.
+func setScopedReservedNodes(t *testing.T, database *store.Store, f *scopedReadFixture, visibility string) {
+	t.Helper()
+	setScopedDocumentVisibility(t, database, f.privateKey, visibility)
+	setScopedDocumentVisibility(t, database, f.reservedSpecKey, visibility)
+	setScopedNodeVisibility(t, database, graphstore.KindAsk, f.id("aRv"), visibility)
+	setScopedNodeVisibility(t, database, graphstore.KindComment, f.id("aPubr"), visibility)
+}
+
 // setScopedDocumentVisibility writes the store's node of the document refKey names again with
 // visibility (setScopedNodeVisibility).
 func setScopedDocumentVisibility(t *testing.T, database *store.Store, refKey, visibility string) {
@@ -1243,6 +1263,14 @@ func setScopedDocumentVisibility(t *testing.T, database *store.Store, refKey, vi
 // the store's own writer, as reserveAskForItsAuthor writes an ask's: no route reserves a node
 // yet. It writes no event and no row of the node's own. The node must be alice's, or no reader
 // would see it once it is reserved and the author's read would prove nothing.
+//
+// The move is stated under no event (graphstore.NoEvent), as a write that appends no event states
+// it, so the store appends its visibility tuple every time. The node read back carries the event
+// that made it, and a visibility restated under that event which the event already stated - the
+// visibility the node was made with, or one an earlier move under it wrote - is a fact the store's
+// repeat key drops (graph_tuples_value_once): the row would move and the log would not, and the
+// newest visibility seq a validator reads (refs.ScopeEvidence) would come back, with the
+// visibility, to what it was before the first move, which no real write does.
 func setScopedNodeVisibility(t *testing.T, database *store.Store, kind, id, visibility string) {
 	t.Helper()
 	ctx := context.Background()
@@ -1259,6 +1287,7 @@ func setScopedNodeVisibility(t *testing.T, database *store.Store, kind, id, visi
 			return fmt.Errorf("the node of %s %s was made by %+v, not by %+v", kind, id, node.MadeBy, author)
 		}
 		node.Visibility = visibility
+		node.SourceEvent = graphstore.NoEvent
 		return graphstore.Write(ctx, tx, []graphstore.Node{node}, nil)
 	}); err != nil {
 		t.Fatalf("write %s %s's visibility %s: %v", kind, id, visibility, err)
@@ -1285,6 +1314,7 @@ func requireScopedSeedDecides(t *testing.T, database *store.Store, f *scopedRead
 		{"mR", author, f.reservedSpec}, {"mR", reader, ""}, {"mX", author, ""},
 		{"aRvr", reader, f.spec}, {"aRv", reader, ""}, {"aRv", author, f.spec}, {"aPubr", reader, ""}, {"aPub", reader, f.spec},
 		{"cBr", reader, f.notes}, {"cD3b", reader, ""}, {"cD3b", author, f.private},
+		{"aH", reader, f.spec}, {"aHr", reader, f.spec},
 	} {
 		got, err := refs.ScopeOf(context.Background(), database.Pool, check.who, f.kinds[check.name], f.id(check.name))
 		if err != nil {
@@ -1483,22 +1513,5 @@ func scopedItemBlock(t *testing.T, handler http.Handler, collection, id, phrase 
 				}
 			}
 			return "", false
-		})
-}
-
-// scopedAskQuestionBlock is the id of the question part of ask id, as GET /api/v2/asks/{id} names
-// it (question_block_id) once the ask's parts are indexed: the id a reply to the question names.
-func scopedAskQuestionBlock(t *testing.T, handler http.Handler, id string) string {
-	t.Helper()
-	return testwait.UntilPolling(t, 20*time.Millisecond, fmt.Sprintf("the question part of ask %s to be indexed", id),
-		func() (string, bool) {
-			response := dispatchRequest(t, handler, http.MethodGet, "/api/v2/asks/"+id, nil, "alice")
-			if response.Code != http.StatusOK {
-				t.Fatalf("read ask %s: status=%d body=%s", id, response.Code, response.Body.String())
-			}
-			part := decodeBody[struct {
-				QuestionBlockID string `json:"question_block_id"`
-			}](t, response).QuestionBlockID
-			return part, part != ""
 		})
 }

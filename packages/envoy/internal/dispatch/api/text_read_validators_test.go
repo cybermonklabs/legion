@@ -96,8 +96,10 @@ var scopeDependencies = []scopeDependency{
 	{name: "the ask itself", nodeKind: graphstore.KindAsk, issueNode: "tAsk2", issueText: "tAsk2", listReason: scopeCommentsOnly, itself: true},
 	{name: "the spec of a message", nodeKind: graphstore.KindArtifact, issueNode: "spec", issueText: "tM", listReason: scopeCommentsOnly},
 	{name: "the message itself", nodeKind: graphstore.KindMessage, issueNode: "tM2", issueText: "tM2", listReason: scopeCommentsOnly, itself: true},
+	// The quoted ask's own node is the node the row changes, so a reply's quote of its block is a
+	// text of that node: reserved, the quote is left out of the reply (it is read as everyReader).
 	{name: "the ask whose block a reply quotes", nodeKind: graphstore.KindAsk, issueNode: "tQ2", issueText: "tQ2", issuePrimary: "tQ2b",
-		artifactNode: "tPA", artifactText: "tPA", artifactPrimary: "tPAb",
+		artifactNode: "tPA", artifactText: "tPA", artifactPrimary: "tPAb", itself: true,
 		eventsReason: "an event's quoted block (payload.reply_block, reply_body) is drawn by no page, so no event names its holder's document"},
 	{name: "the ask a reply answers, quoted by its event", nodeKind: graphstore.KindAsk, issueNode: "tQ", issueText: "tQ", issuePrimary: "tQr",
 		field: scopedReadAskField, listReason: "a comment list carries no ask_question of the ask a reply answers (shapedComment); " +
@@ -374,8 +376,10 @@ func seedScopeDependencies(t *testing.T, handler http.Handler, database *store.S
 	ask("tQ", map[string]any{"question": "Does the plan hold?"})
 	comment("tQr", "bob", map[string]any{"ask_id": texts.id("tQ"), "body": "The plan holds."})
 	ask("tQ2", map[string]any{"question": "Does this part hold?"})
+	// The id of tQ2's question part, which its write indexed in its own transaction (askPartID
+	// reads position 0, the question, of the parts AskParts lists).
 	comment("tQ2b", "bob", map[string]any{"ask_id": texts.id("tQ2"), "body": "On the question itself.",
-		"reply_to_block": scopedAskQuestionBlock(t, handler, texts.id("tQ2"))})
+		"reply_to_block": askPartID(t, database, texts.id("tQ2"), 0)})
 	ask("tAsk", map[string]any{"question": "Does the ask passage hold?", "anchor": anchor("ask", "The ask passage.")})
 	ask("tAsk2", map[string]any{"question": "Does this ask stand?"})
 	texts.add("tM", "message", createIssueMessage(t, handler, f.issue, map[string]any{"body": "A message on the spec."}, "alice").ID)
@@ -400,7 +404,7 @@ func seedScopeDependencies(t *testing.T, handler http.Handler, database *store.S
 	}](t, askResponse).ID)
 	quoting := dispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+f.project+"/comments",
 		map[string]any{"ask_id": texts.id("tPA"), "body": "On the project question.",
-			"reply_to_block": scopedAskQuestionBlock(t, handler, texts.id("tPA"))}, "bob")
+			"reply_to_block": askPartID(t, database, texts.id("tPA"), 0)}, "bob")
 	if quoting.Code != http.StatusCreated {
 		t.Fatalf("reply to a block of the project document's ask: status=%d body=%s", quoting.Code, quoting.Body.String())
 	}

@@ -97,7 +97,7 @@ func TestEachTextReadKeepsItsStatementsAndRoundTrips(t *testing.T) {
 		}
 	}
 	t.Logf("statements and round trips of each text read:\n%s", report.String())
-	compareScopedReadCosts(t, costs)
+	compareScopedReadCosts(t, reads, costs)
 }
 
 // scopedCostPasses are the passes of a read, in the order they run.
@@ -333,12 +333,39 @@ func (g *scopedCostGuard) TraceCopyFromStart(ctx context.Context, _ *pgx.Conn, d
 func (*scopedCostGuard) TraceCopyFromEnd(context.Context, *pgx.Conn, pgx.TraceCopyFromEndData) {}
 
 // compareScopedReadCosts writes the base budget under -update-text-read-costs, and otherwise holds
-// every count of every read to it exactly, failing on a read or a pass either side lacks.
-func compareScopedReadCosts(t *testing.T, costs map[string]map[string]scopedReadCount) {
+// every count of every read this run measured to it exactly, failing on a pass either side lacks.
+//
+// Both judge what is missing against the inventory, reads (each with and without the trees
+// header, scopedReadVariant), never against what this run measured: a run that -run narrowed to
+// some reads measures only those. The budget is written only when every read of the inventory was
+// measured, cold and warm, so a narrowed run never writes a budget that holds its reads alone; and
+// a read the budget holds that is no read of the inventory fails, while a read of the inventory
+// this run did not select is not judged (a selected read that failed before its count was taken
+// has failed already).
+func compareScopedReadCosts(t *testing.T, reads []scopedRead, costs map[string]map[string]scopedReadCount) {
 	t.Helper()
+	inventory := make(map[string]bool, 2*len(reads))
+	for _, read := range reads {
+		for _, trees := range []bool{false, true} {
+			inventory[scopedReadVariant(read, trees)] = true
+		}
+	}
 	if *updateTextReadCosts {
 		if t.Failed() {
 			t.Fatalf("not writing %s: a read of this run failed", scopedReadCostsGolden)
+		}
+		var unmeasured []string
+		for _, name := range slices.Sorted(maps.Keys(inventory)) {
+			_, cold := costs[name]["cold"]
+			_, warm := costs[name]["warm"]
+			if !cold || !warm {
+				unmeasured = append(unmeasured, name)
+			}
+		}
+		if len(unmeasured) != 0 {
+			t.Fatalf("not writing %s: this run measured no cold and warm pass of %d reads of the inventory, the budget must hold "+
+				"every read (run the whole test, with no -run narrowing it): %s", scopedReadCostsGolden, len(unmeasured),
+				strings.Join(unmeasured, "; "))
 		}
 		encoded, err := json.MarshalIndent(costs, "", "  ")
 		if err != nil {
@@ -388,9 +415,9 @@ func compareScopedReadCosts(t *testing.T, costs map[string]map[string]scopedRead
 			}
 		}
 	}
-	for name := range base {
-		if _, ok := costs[name]; !ok {
-			t.Errorf("the base budget holds %s, which this run did not measure", name)
+	for _, name := range slices.Sorted(maps.Keys(base)) {
+		if !inventory[name] {
+			t.Errorf("the base budget holds %s, which is no read of the inventory", name)
 		}
 	}
 }

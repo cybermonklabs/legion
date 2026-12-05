@@ -140,7 +140,9 @@ func scopedReadVariant(read scopedRead, trees bool) string {
 }
 
 // requireScopedReadKinds fails a read of the inventory that expects a text of a kind it does not
-// name, which would leave that text's subtest unrun.
+// name, which would leave that text's subtest unrun, and a read that names a kind none of the texts
+// it expects is of, whose subtest would then pass on finding nothing: each kind subtest proves at
+// least one expected text present before it judges any.
 func requireScopedReadKinds(t *testing.T, f *scopedReadFixture, reads []scopedRead) {
 	t.Helper()
 	for _, read := range reads {
@@ -152,6 +154,12 @@ func requireScopedReadKinds(t *testing.T, f *scopedReadFixture, reads []scopedRe
 			}
 			if !slices.Contains(read.kinds, kind) {
 				t.Errorf("%s expects %s, a %s, but names the kinds %v", read.name(), name, kind, read.kinds)
+			}
+		}
+		for _, kind := range read.kinds {
+			if !slices.ContainsFunc(read.expect, func(name string) bool { return f.kinds[name] == kind }) {
+				t.Errorf("%s names the kind %s but expects no %s among %v, so its %s subtest would judge no text it proved present",
+					read.name(), kind, kind, read.expect, kind)
 			}
 		}
 	}
@@ -338,26 +346,26 @@ func (s *scopedExpectations) requireOwnAnswers(t *testing.T, rig *liveSocketRig,
 	}
 }
 
-// setScopedReserved writes the visibility of both reserved documents: reserved for alice, or
-// visible to everyone who reads the project; every expectation is read again after it.
+// setScopedReserved writes the visibility of every node the seed reserves (setScopedReservedNodes):
+// reserved for alice, or visible to everyone who reads the project; every expectation is read
+// again after it.
 func (s *scopedExpectations) setScopedReserved(t *testing.T, reserved bool) {
 	t.Helper()
 	visibility := graphstore.VisibilityProject
 	if reserved {
 		var err error
 		if visibility, err = graphstoretest.VisibilityFor(graphstore.VisibilityAuthor, graphstore.ProvesAuthor(privateNodeAuthor())); err != nil {
-			t.Fatalf("the visibility of a document reserved for alice: %v", err)
+			t.Fatalf("the visibility of a node reserved for alice: %v", err)
 		}
 	}
-	setScopedDocumentVisibility(t, s.database, s.f.privateKey, visibility)
-	setScopedDocumentVisibility(t, s.database, s.f.reservedSpecKey, visibility)
+	setScopedReservedNodes(t, s.database, s.f, visibility)
 	s.generation++
 }
 
-// requireTransitions: bob reads while the documents are reserved (A), then with that validator
-// once they are open (B), then with the validator of B once they are reserved again (A). Each 200
-// names what bob may see in the state it is read in, and the last read may not be a 304: B's answer
-// names documents bob may no longer see. alice reads her own throughout. The documents end
+// requireTransitions: bob reads while the reserved nodes are reserved (A), then with that
+// validator once they are open (B), then with the validator of B once they are reserved again (A).
+// Each 200 names what bob may see in the state it is read in, and the last read may not be a 304:
+// B's answer names documents bob may no longer see. alice reads her own throughout. The nodes end
 // reserved, as the seed left them.
 func (s *scopedExpectations) requireTransitions(t *testing.T, rig *liveSocketRig, read scopedRead) {
 	t.Helper()
