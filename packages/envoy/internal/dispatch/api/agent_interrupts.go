@@ -30,6 +30,12 @@ type agentInterruptResponse struct {
 	Reason    string                  `json:"reason,omitempty"`
 }
 
+type agentInterruptNoAnswerResponse struct {
+	Code  string `json:"code"`
+	Error string `json:"error"`
+	Cause string `json:"cause"`
+}
+
 const lateStopAnswerWindow = time.Minute
 
 func (s *server) createAgentInterrupt(w http.ResponseWriter, r *http.Request) {
@@ -74,11 +80,11 @@ func (s *server) createAgentInterrupt(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case errors.Is(err, agentstream.ErrNoResponder):
 		cause = "no_responder"
-		writeError(w, r, apicode.AgentNoAnswer, "no session is listening for the stop request")
+		writeAgentInterruptNoAnswer(w, r, "no session is listening for the stop request", cause)
 		return
 	case errors.Is(err, agentstream.ErrNoAnswer), errors.Is(err, context.DeadlineExceeded):
 		cause = "timeout"
-		writeError(w, r, apicode.AgentNoAnswer, "the session did not answer the stop request in time. The turn may still stop.")
+		writeAgentInterruptNoAnswer(w, r, "the session did not answer the stop request in time. The turn may still stop.", cause)
 		return
 	case err != nil:
 		cause = "transport"
@@ -88,7 +94,7 @@ func (s *server) createAgentInterrupt(w http.ResponseWriter, r *http.Request) {
 	answer, valid := agentstream.ParseInterruptAnswer(frame)
 	if !valid {
 		cause = "unreadable"
-		writeError(w, r, apicode.AgentNoAnswer, "the session returned an invalid stop answer")
+		writeAgentInterruptNoAnswer(w, r, "the session returned an invalid stop answer", cause)
 		return
 	}
 	outcome = string(answer.Outcome)
@@ -106,6 +112,11 @@ func (s *server) createAgentInterrupt(w http.ResponseWriter, r *http.Request) {
 		response.Withdrawn = &withdrawn
 	}
 	WriteJSON(w, http.StatusOK, response)
+}
+
+func writeAgentInterruptNoAnswer(w http.ResponseWriter, r *http.Request, message, cause string) {
+	code, status := refusalPair(r, apicode.AgentNoAnswer)
+	WriteJSON(w, status, agentInterruptNoAnswerResponse{Code: code, Error: message, Cause: cause})
 }
 
 func (s *server) waitForAgentStop(ctx context.Context, actor model.Actor, sessionID, turnID string, started time.Time) (agentstream.Frame, error) {

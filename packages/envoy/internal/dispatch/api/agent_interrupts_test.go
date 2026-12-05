@@ -143,6 +143,14 @@ func expectStopRefusal(t *testing.T, response *httptest.ResponseRecorder, code a
 	}
 }
 
+func expectStopCause(t *testing.T, response *httptest.ResponseRecorder, cause string) {
+	t.Helper()
+	got := decodeBody[map[string]any](t, response)["cause"]
+	if got != cause {
+		t.Fatalf("stop cause = %v, want %s in %s", got, cause, response.Body)
+	}
+}
+
 func setStopped(t *testing.T, stream *agentstream.Memory, session string, ids ...string) {
 	t.Helper()
 	if ids == nil {
@@ -597,13 +605,17 @@ func TestTheStopRouteAnswersNoAnswerForASilentAbsentOrUnreadableSession(t *testi
 		return stream.Interrupt(ctx, reply, session, turn)
 	}}
 	handler, database, _ := newTestServer(t, testServerOptions{agentStream: source, clock: fake})
-	expectStopRefusal(t, postInterrupt(t, handler, "absent"), apicode.AgentNoAnswer, "no session is listening")
+	absent := postInterrupt(t, handler, "absent")
+	expectStopRefusal(t, absent, apicode.AgentNoAnswer, "no session is listening")
+	expectStopCause(t, absent, "no_responder")
 	_, cases := agentstreamtest.StopCases(t)
 	for _, row := range cases {
 		if !row.Valid {
 			t.Run(row.Name, func(t *testing.T) {
 				stream.SetInterrupt(interruptTestSession, agentstream.Frame(row.Value))
-				expectStopRefusal(t, postInterrupt(t, handler, "unreadable"), apicode.AgentNoAnswer, "invalid stop answer")
+				unreadable := postInterrupt(t, handler, "unreadable")
+				expectStopRefusal(t, unreadable, apicode.AgentNoAnswer, "invalid stop answer")
+				expectStopCause(t, unreadable, "unreadable")
 			})
 		}
 	}
@@ -620,6 +632,7 @@ func TestTheStopRouteAnswersNoAnswerForASilentAbsentOrUnreadableSession(t *testi
 	fake.Set(deadline)
 	testwait.Receive(t, "the silent session's HTTP refusal", done)
 	expectStopRefusal(t, response, apicode.AgentNoAnswer, "did not answer")
+	expectStopCause(t, response, "timeout")
 	if got := withdrawalEvents(t, database); len(got) != 0 {
 		t.Fatalf("failed stops appended %+v", got)
 	}
