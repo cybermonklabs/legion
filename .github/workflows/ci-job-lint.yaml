@@ -228,6 +228,28 @@ jobs:
       - name: Check the worker image's tar sources and that every tar option called has a tar-options.sh case
         run: .github/scripts/harness-pool.sh start worker-tar-test .github/scripts/bun_test_run.py scripts-e2e-lib-worker-tar bun test scripts/e2e/lib/worker-tar.test.ts
 
+      # The names census of the Dispatch web package, whose group is
+      # packages/dispatch/web/scripts/census/groups/names.ts: no production file of its web/src
+      # imports from a __tests__ directory, no file outside packages/dispatch imports its browser
+      # test harness by a relative path rather than through @legion/dispatch-e2e, the harness
+      # imports no source of packages/cipher-client by one, no tracked file but
+      # packages/envoy/docker/Dockerfile names the package's old name, and no other package.json
+      # stands under packages/dispatch. A file anywhere in the repository can break the second and
+      # the fourth, so the census runs here, in the job no filter gates, on every change. After the
+      # install: it parses imports with the workspace's typescript. It reads the tracked files with
+      # git ls-files and git grep from the working tree, so the checkout's depth is enough.
+      - name: Check the names census of the Dispatch web package
+        run: ../../.github/scripts/harness-pool.sh start census-names bun run census:structure --group names
+        working-directory: packages/dispatch
+
+      # The AST half of the editor import rule, which Biome does not see: the whole-tree Biome check
+      # holds `noRestrictedImports` over web/src, and at Biome 2.5.15 that rule reads no
+      # `import("yjs").Doc` type and passes a CommonJS `require("yjs")`, so this check refuses those
+      # and every other import of the editor stack outside features/doc/editor.ts, as
+      # packages/dispatch's `bun run lint` does.
+      - name: Refuse an editor library imported in the dashboard outside its editor widget module
+        run: .github/scripts/harness-pool.sh start check-editor-imports bun packages/dispatch/web/scripts/check-editor-imports.ts
+
       # This job runs on every change, so the pin check runs on every change rather than only on
       # one that touches a package.
       - name: Check every Bun install reads .bun-version

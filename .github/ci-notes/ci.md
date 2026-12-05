@@ -584,7 +584,7 @@ request, not first in the merge queue.
 ## pi_legion: The Dispatch e2e client that scripts/skill-scenarios/seed.ts imports
 
 The Dispatch e2e client that scripts/skill-scenarios/seed.ts imports from
-../../../dispatch/e2e/api: the suite reaches it (rig-isolation.test.ts names
+@legion/dispatch-e2e/api: the suite reaches it (rig-isolation.test.ts names
 e2e/run-server.sh, and the seed.ts it names imports e2e/api.ts), and pi-legion-build's
 typecheck compiles it, a program that holds six modules of this directory (api.ts,
 harness-ports.ts, harness-broker.ts, harness-processes.ts, harness-real-broker.ts
@@ -1743,11 +1743,22 @@ own files.
 
 ## The commit main pointed at before the push the bypass check read
 
-The commit main pointed at before the push the bypass check read: envoy-go-build compares
-every migration it holds with this run's tree, the range the push landed. A dispatch on
-main without it fails that check, which cannot tell what the run lands. A dispatch on
-another branch without it compares with the branch's merge
-base with main (.github/scripts/edited-migrations-base.sh).
+The commit main pointed at before the push the bypass check read. It has two readers, and a
+change to the input's name or to what the bypass check passes changes both.
+
+- envoy-go-build and text-checks take it as an input ci.yaml passes their jobs, and
+  .github/scripts/edited-migrations-base.sh: envoy-go-build compares every migration it holds,
+  and text-checks the move registry (tools/moves/registry), with this run's tree, the range the
+  push landed. A dispatch on main without it fails envoy-go-build's check, which cannot tell what
+  the run lands. A dispatch on another branch without it compares with the branch's merge base
+  with main.
+- The clone gate of dispatch-ui (`packages/dispatch/web/scripts/clone-gate.ts#baseCommit`)
+  reads `inputs.migration-base` from the event payload at GITHUB_EVENT_PATH, not as an input
+  ci.yaml passes its job, and compares the head's clone baseline with that commit's, so a bypass
+  push that grew the baseline fails. A dispatch without it, on main or on a branch, compares
+  the head's baseline with itself and passes, printing that the head is its own base: a branch
+  reaches main only through a pull request and the merge queue, where the gate reads the real
+  base.
 
 ## What a newer push cancels, and what is never cancelled
 
@@ -3200,9 +3211,9 @@ edited-migrations check and the pmdoc differential (`--minutes 3`) after the pla
 and base steps stay plain steps: each pooled command takes the PATH and caches left before it, the
 base step is the job's one fetch with a depth, and a pooled command cannot write `GITHUB_OUTPUT`.
 The wait comes before the `legion-envoy-binaries-pr` and go test events uploads, since `Pack envoy
-binaries` and the gotestsum steps write those files in the pool. lint queues its twenty-seven
+binaries` and the gotestsum steps write those files in the pool. lint queues its twenty-nine
 independent check commands in its main pool (longest first; each multi-line script an exported
-shell function, as in envoy-go-build), in two groups: twenty-two after checkout, the `ci-filters`
+shell function, as in envoy-go-build), in two groups: twenty-four after checkout, the `ci-filters`
 download, Setup Bun, `bun install`, the bun.lock check (which rewrites bun.lock) and the one
 base-commit fetch for the daemon API contract check,
 ShellCheck and the quality report (the job's one fetch with a depth, so no pooled command fetches
@@ -3351,7 +3362,8 @@ the merge queue, where it costs under a second.
 
 ## The dashboard's and the proof editor's lint, typecheck, unit tests, build and
 
-The dashboard's and the proof editor's lint, typecheck, unit tests, build and asset checks.
+The dashboard's and the proof editor's lint, typecheck, unit tests, build, asset checks and clone
+gate.
 They were split out of the browser suite (the dispatch-browser job), whose full lane - the one
 the merge queue, the nightly and a pull request labelled `lane:dispatch_browser`
 run - is a slow suite, while these checks must come back on every push.
@@ -3361,7 +3373,8 @@ resolution reads contracts' built dist/ (the comment on the step "Build contract
 suites that spawn Playwright" of .github/workflows/ci-job-dispatch-ui.yaml says what failed
 without it). tsc and
 bun read @legion/contracts through the workspace's "bun" export condition and the dashboard's
-Vite build aliases its sources, so that spawn is the whole of what the build is for.
+Vite build reads its sources through the "browser" one, so that spawn is the whole of what the
+build is for.
 The checks run in two jobs of that file, at once, each on a runner of its own
 (.github/ci-notes/ci-job-dispatch-ui.md#why-the-checks-run-as-two-jobs says why and what each
 holds).
