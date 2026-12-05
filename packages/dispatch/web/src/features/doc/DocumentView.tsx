@@ -50,6 +50,7 @@ import { type ChangeBaseline, changeMarksAgainst } from "./change-marks";
 import { loadEditorStyles } from "./editor-styles";
 import { embedHighlight, type Highlight } from "./highlight";
 import { BlockReferenceRail, type BlockReferenceRailItem } from "./panels/BlockReferenceRail";
+import { placeInView } from "./readers-place";
 import { refocusWhenSettled } from "./refocus-when-settled";
 import { compiledBlockSchema } from "./schema";
 import type { ThreadPlacement } from "./thread-place";
@@ -603,17 +604,17 @@ function DrawnDocument({
       pulsed = null;
       window.clearTimeout(timer);
     }
-    const scroll = () => {
+    const bringIntoView = () => {
       const target = readTarget();
       if (target === null) return;
-      target.scrollIntoView({ behavior: "auto", block: "center" });
+      placeInView(target, { block: "center" });
       stopPulse();
       target.classList.add(PULSE_CLASS);
       pulsed = target;
       timer = window.setTimeout(stopPulse, PULSE_DURATION_MS);
     };
-    scroll();
-    const stop = refocusWhenSettled(scroll, body);
+    bringIntoView();
+    const stop = refocusWhenSettled(bringIntoView, body);
     stopFocus.current = () => {
       stop();
       stopPulse();

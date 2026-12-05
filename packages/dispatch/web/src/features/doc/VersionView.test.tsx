@@ -13,6 +13,7 @@ import { CHANGED_TEXT_SENTENCE } from "./changed-text";
 import { DOCUMENT_DRAWN_ATTRIBUTE } from "./DocumentView";
 import { readDocumentCounts } from "./document-counters";
 import type { Highlight } from "./highlight";
+import * as readersPlace from "./readers-place";
 import { VersionView } from "./VersionView";
 
 beforeAll(async () => {
@@ -111,7 +112,7 @@ test("the version draws before the signed-in person is read", async () => {
 });
 
 test("the version is read-only and scrolls its highlighted quote into view", async () => {
-  const scroll = spyOn(HTMLElement.prototype, "scrollIntoView");
+  const scroll = spyOn(readersPlace, "placeInView");
   try {
     renderVersionView({
       highlight: { by: "user:alice", id: "comment-1", quote: "current" },
@@ -125,8 +126,7 @@ test("the version is read-only and scrolls its highlighted quote into view", asy
     const mark = body.querySelector('[data-id="comment-1"]');
     expect(mark).toHaveTextContent("current");
     expect(mark).toHaveClass("dispatch-mark-pulse");
-    expect(scroll.mock.contexts).toContain(mark);
-    expect(scroll).toHaveBeenCalledWith({ behavior: "auto", block: "center" });
+    expect(scroll).toHaveBeenCalledWith(mark, { block: "center" });
   } finally {
     scroll.mockRestore();
   }
@@ -182,7 +182,7 @@ test("the version parses its Markdown when the server sends no tree", async () =
 });
 
 test("the version still marks and scrolls to the quote when it parses Markdown", async () => {
-  const scroll = spyOn(HTMLElement.prototype, "scrollIntoView");
+  const scroll = spyOn(readersPlace, "placeInView");
   try {
     renderVersionView({
       highlight: { by: "user:alice", id: "comment-1", quote: "canary" },
@@ -191,7 +191,7 @@ test("the version still marks and scrolls to the quote when it parses Markdown",
     });
     const mark = (await drawnDocument()).querySelector('[data-id="comment-1"]');
     expect(mark).toHaveTextContent("canary");
-    expect(scroll.mock.contexts).toContain(mark);
+    expect(scroll).toHaveBeenCalledWith(mark, { block: "center" });
     expect(screen.queryByText(CHANGED_TEXT_SENTENCE)).toBeNull();
     expect(screen.queryByRole("alert")).toBeNull();
   } finally {

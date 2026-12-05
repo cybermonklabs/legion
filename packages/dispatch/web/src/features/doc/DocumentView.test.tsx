@@ -39,6 +39,7 @@ import { CHANGED_BLOCK_CLASS, REMOVED_BLOCK_CLASS } from "./change-marks";
 import { DOCUMENT_DRAWN_ATTRIBUTE, DocumentView, type DocumentViewProps } from "./DocumentView";
 import { readDocumentCounts } from "./document-counters";
 import { loadEditorStyles } from "./editor-styles";
+import * as readersPlace from "./readers-place";
 import { DocumentRuntime } from "./runtime";
 import { placeThread } from "./thread-place";
 
@@ -491,7 +492,7 @@ test("V11: the rail follows the block's top, filters the margin and centres and 
       return new DOMRect(0, top, 100, 30);
     }
   );
-  const scroll = spyOn(HTMLElement.prototype, "scrollIntoView");
+  const scroll = spyOn(readersPlace, "placeInView");
   function Replies() {
     const [expanded, setExpanded] = useState(false);
     return (
@@ -530,8 +531,7 @@ test("V11: the rail follows the block's top, filters the margin and centres and 
     act(() => rail.click());
     expect(view.margin.current?.blockFilterId).toBe("second");
     const target = block(article, "second");
-    expect(scroll.mock.contexts).toContain(target);
-    expect(scroll).toHaveBeenCalledWith({ behavior: "auto", block: "center" });
+    expect(scroll).toHaveBeenCalledWith(target, { block: "center" });
     expect(target).toHaveClass("dispatch-mark-pulse");
     await tick(1200);
     expect(target).not.toHaveClass("dispatch-mark-pulse");
@@ -757,7 +757,7 @@ test("a version drawn across tasks above a reader deep in the document leaves th
 });
 
 test("V13: a unique quote is centred and pulsed; a missing or ambiguous quote is reported", async () => {
-  const scroll = spyOn(HTMLElement.prototype, "scrollIntoView");
+  const scroll = spyOn(readersPlace, "placeInView");
   const highlight = { id: "deep-link", by: "human:alice", quote: "range" };
   const onHighlightMissing = mock((_missing: boolean) => {});
   jest.useFakeTimers();
@@ -772,8 +772,7 @@ test("V13: a unique quote is centred and pulsed; a missing or ambiguous quote is
     const mark = article.querySelector('[data-id="deep-link"]');
     expect(mark).toHaveTextContent("range");
     expect(mark).toHaveClass("dispatch-mark-pulse");
-    expect(scroll.mock.contexts).toContain(mark);
-    expect(scroll).toHaveBeenCalledWith({ behavior: "auto", block: "center" });
+    expect(scroll).toHaveBeenCalledWith(mark, { block: "center" });
     await tick(1200);
     expect(mark).not.toHaveClass("dispatch-mark-pulse");
     expect(onHighlightMissing).toHaveBeenLastCalledWith(false);
