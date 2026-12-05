@@ -37,8 +37,8 @@ type RebuildReport struct {
 // supplied markdown, which changes the document), a latest version holding an element this build
 // does not know (ErrDocNewerContent, as every read of it answers), and markdown that is not a
 // Proof document, drops an open ask block, introduces a check block that breaks a rule of a check
-// CI proves (refuseCICheckText, refuseCICheckBlocks), a block pointer at a block the attribute
-// may not name (refuseBlockPointers), or a reading in an ask that holds no answer
+// CI proves or of `ci_repo` (refuseCICheckText, refuseCICheckBlocks), a block pointer at a block
+// the attribute may not name (refuseBlockPointers), or a reading in an ask that holds no answer
 // (refuseReadingsWithoutAnswers), each against the latest version. Supplied markdown is caller
 // text: it is parsed as an upload is, and its rendering is weighed as a new document's is
 // (SeedText). The latest version is the server's own rendering of the document, read back as
