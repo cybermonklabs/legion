@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { DOMSerializer, type Node as ProseMirrorNode } from "@milkdown/kit/prose/model";
 import { Plugin, TextSelection } from "@milkdown/kit/prose/state";
+import { CellSelection } from "@milkdown/kit/prose/tables";
 import type { EditorView, NodeView } from "@milkdown/kit/prose/view";
 import { comment } from "proof-sdk-upstream/src/editor/plugins/marks";
 import { yUndoPluginKey } from "y-prosemirror";
@@ -9,7 +10,7 @@ import type { DocumentJSON } from "../src/document-json";
 import { type EditorTableFrame, type MarkAction, tableFrameNodeViews } from "../src/lib";
 import { findRecordMark, removeRecordMark, retypeMark } from "../src/record-mark-retype";
 import { withMarksEditor } from "./marks-editor";
-import { cellPositions, pastePlainText, placeCaret, withDomGlobals } from "./paste";
+import { cellPositions, pastePlainText, placeCaret, selectCells, withDomGlobals } from "./paste";
 
 const TWO_ROW_TABLE = "| Name | Count |\n| :--- | ---: |\n| b | 2 |\n| a | 1 |\n";
 
@@ -41,6 +42,9 @@ function viewDescOf(element: Element): CustomNodeViewDesc {
 }
 
 type TestWindow = Window & {
+  ClipboardEvent: typeof ClipboardEvent;
+  DataTransfer: typeof DataTransfer;
+  Event: typeof Event;
   InputEvent: typeof InputEvent;
   KeyboardEvent: typeof KeyboardEvent;
   MouseEvent: typeof MouseEvent;
@@ -1043,6 +1047,269 @@ test("a comment on the editor's selection is refused while the page's caret stan
       },
       tableFrame: { onTablesChange: (tables) => (reported = tables) },
     }
+  );
+});
+
+// A drag from the words before a frozen table into its copied rows leaves the page's selection
+// with its anchor in the words and its focus in a copied row, and their common container is the
+// editor's root, which no table view's `ignoreMutation` answers for. ProseMirror would map the
+// focus into the table's hidden rows, take that as the editor's selection and draw it over the
+// page's, and the reader's range would end in a row the sheet hides. The editor reads none of it:
+// its own selection stays, the page keeps the range, and the page's selection stands elsewhere,
+// as one that starts in the copied rows does.
+test("a page selection from the words before a frozen table into its copied rows is not read, and stays on the page", async () => {
+  let reported: readonly EditorTableFrame[] = [];
+
+  await withMarksEditor(
+    SURROUNDED_TABLE,
+    ({ handle, view }) => {
+      expect(reported).toHaveLength(1);
+      const table = reported[0];
+      const doc = view.dom.ownerDocument;
+      const selection = doc.getSelection();
+      if (selection === null) throw new Error("Expected the page's selection");
+      table.projected.replaceChildren(
+        projectedRow(doc, ["beta", "2"]),
+        projectedRow(doc, ["alpha", "1"])
+      );
+      const copied = table.projected.lastElementChild?.querySelector("p")?.firstChild;
+      if (copied === null || copied === undefined) throw new Error("No copied row");
+      const words = findText(view.state.doc, "Before");
+      view.focus();
+      placeCaret(view, words.to);
+      table.setActive(true);
+      const before = view.domAtPos(words.from);
+
+      selection.setBaseAndExtent(before.node, before.offset, copied, 1);
+      domObserverOf(view).flush();
+      expect([view.state.selection.from, view.state.selection.to]).toEqual([words.to, words.to]);
+      // The page keeps the range the reader made.
+      expect([
+        selection.anchorNode === before.node,
+        selection.focusNode === copied,
+        selection.focusOffset,
+      ]).toEqual([true, true, 1]);
+      expect(handle.selectionIsElsewhere()).toBe(true);
+
+      // The control: the same range ended in the header's words, which the editor reads.
+      const name = findText(view.state.doc, "Name");
+      const headerWords = view.domAtPos(name.to);
+      selection.setBaseAndExtent(before.node, before.offset, headerWords.node, headerWords.offset);
+      domObserverOf(view).flush();
+      expect([view.state.selection.from, view.state.selection.to]).toEqual([words.from, name.to]);
+      expect(handle.selectionIsElsewhere()).toBe(false);
+    },
+    { tableFrame: { onTablesChange: (tables) => (reported = tables) } }
+  );
+});
+
+// prosemirror-tables makes a cell selection from a drag between a table's cells, and from Shift
+// and an arrow at a cell's edge. In a frozen table the body cells are hidden, and the rows that
+// show are copies, which no cell selection reaches: the filter refuses it as it refuses an edit,
+// and the editor's selection stays where it was.
+test("a frozen table takes no cell selection", async () => {
+  let reported: readonly EditorTableFrame[] = [];
+
+  await withMarksEditor(
+    SURROUNDED_TABLE,
+    ({ view, ydoc }) => {
+      expect(reported).toHaveLength(1);
+      const table = reported[0];
+      const cells = cellPositions(view);
+      const headerCell = cells.find((cell) => cell.text === "Name");
+      const bodyCell = cells.find((cell) => cell.text === "alpha");
+      if (headerCell === undefined || bodyCell === undefined) throw new Error("Missing a cell");
+      const name = findText(view.state.doc, "Name");
+      placeCaret(view, name.to);
+      table.setActive(true);
+      const frozen = view.state;
+      let updates = 0;
+      ydoc.on("update", () => {
+        updates += 1;
+      });
+      // happy-dom lays nothing out, so the view answers as a browser does with the caret at the
+      // end of the header's words: it stands at the end of its line.
+      view.endOfTextblock = () => true;
+      const target = view.domAtPos(name.to).node.parentElement ?? view.dom;
+
+      // Shift+ArrowDown there selects the header cell and the body cell below it.
+      dispatchKeydown(target, { key: "ArrowDown", keyCode: 40, shiftKey: true });
+      expect(view.state.selection.eq(frozen.selection)).toBe(true);
+      // The selection a drag from the header cell into the body rows makes.
+      selectCells(view, headerCell.pos, bodyCell.pos);
+      expect(view.state.selection.eq(frozen.selection)).toBe(true);
+      expect(view.state.doc.eq(frozen.doc)).toBe(true);
+      expect(updates).toBe(0);
+
+      // The control: unfrozen, the same keys select the two cells.
+      table.setActive(false);
+      dispatchKeydown(target, { key: "ArrowDown", keyCode: 40, shiftKey: true });
+      expect(view.state.selection).toBeInstanceOf(CellSelection);
+    },
+    { tableFrame: { onTablesChange: (tables) => (reported = tables) } }
+  );
+});
+
+// With the page's selection in a frozen table's copied rows, the editor's own selection is
+// elsewhere: here over the words before the table, which the reader selected before the table was
+// frozen. ProseMirror's copy would write those words and its cut delete them, and its paste and
+// its drop would write over them or beside them. A copy and a cut are the page's - its copy
+// handler for framed tables, else the browser's own - and a paste and a drop write nothing.
+test("a copy, a cut, a paste and a drop with the page's selection in a frozen table's copied rows act at none of the editor's selection", async () => {
+  let reported: readonly EditorTableFrame[] = [];
+
+  await withMarksEditor(
+    `First words\n\n${TWO_ROW_TABLE}`,
+    ({ handle, view, ydoc }) => {
+      expect(reported).toHaveLength(1);
+      const table = reported[0];
+      const doc = view.dom.ownerDocument;
+      const selection = doc.getSelection();
+      if (selection === null) throw new Error("Expected the page's selection");
+      const win = testWindow();
+      const words = findText(view.state.doc, "First words");
+      view.dispatch(
+        view.state.tr.setSelection(TextSelection.create(view.state.doc, words.from, words.to))
+      );
+      table.setActive(true);
+      table.projected.replaceChildren(projectedRow(doc, ["a", "1"]), projectedRow(doc, ["b", "2"]));
+      const copied = table.projected.querySelector("td p")?.firstChild;
+      const header = table.headers[0].cell.querySelector("[data-markdown-table-header-text] p");
+      if (copied === null || copied === undefined || header?.firstChild == null) {
+        throw new Error("Expected a copied row and the header's words");
+      }
+      /** A clipboard event of `type` sent from `target`, as the browser sends one from the start of
+       *  the page's selection; a paste carries words. */
+      const clipboard = (type: "copy" | "cut" | "paste", target: Element) => {
+        const data = new win.DataTransfer();
+        if (type === "paste") data.setData("text/plain", "pasted");
+        const event = new win.ClipboardEvent(type, {
+          bubbles: true,
+          cancelable: true,
+          clipboardData: data,
+        });
+        withDomGlobals(["HTMLElement"], () => target.dispatchEvent(event));
+        return { data, event };
+      };
+      // From a copied row back up to the header's words, which start the range.
+      selection.setBaseAndExtent(copied, 0, header.firstChild, 0);
+      const frozenDoc = view.state.doc;
+      const frozenMarkdown = handle.getMarkdown();
+      let updates = 0;
+      ydoc.on("update", () => {
+        updates += 1;
+      });
+
+      for (const type of ["copy", "cut"] as const) {
+        const { data, event } = clipboard(type, header);
+        expect(data.getData("text/plain"), type).toBe("");
+        expect(event.defaultPrevented, type).toBe(false);
+        expect(view.state.doc.eq(frozenDoc), type).toBe(true);
+      }
+      expect(clipboard("paste", header).event.defaultPrevented).toBe(true);
+      expect(view.state.doc.eq(frozenDoc), "paste").toBe(true);
+      // A drop at the end of the words, where ProseMirror reads its place.
+      view.posAtCoords = () => ({ inside: -1, pos: words.to });
+      const dropped = new win.DataTransfer();
+      dropped.setData("text/plain", "dropped");
+      const drop = new win.Event("drop", { bubbles: true, cancelable: true });
+      Object.defineProperty(drop, "dataTransfer", { value: dropped });
+      withDomGlobals(["HTMLElement"], () => header.dispatchEvent(drop));
+      // The drop indicator (`@milkdown/plugin-cursor`) hides itself 30 ms after a drop unless a
+      // dragover follows, and by then this editor is gone: a dragover follows, as one does while
+      // a drag goes on.
+      view.dom.dispatchEvent(new win.Event("dragover", { bubbles: true, cancelable: true }));
+      expect(drop.defaultPrevented).toBe(true);
+      expect(view.state.doc.eq(frozenDoc), "drop").toBe(true);
+
+      // The document as it was, on the page and in Yjs, and the editor's selection where it was.
+      expect(handle.getMarkdown()).toBe(frozenMarkdown);
+      expect([view.state.selection.from, view.state.selection.to]).toEqual([words.from, words.to]);
+      expect(updates).toBe(0);
+
+      // The control: with the page's selection on the words the editor holds, its copy writes them.
+      const start = view.domAtPos(words.from);
+      const end = view.domAtPos(words.to);
+      selection.setBaseAndExtent(start.node, start.offset, end.node, end.offset);
+      const paragraph = view.dom.querySelector("p");
+      if (paragraph === null) throw new Error("Expected the words before the table");
+      expect(clipboard("copy", paragraph).data.getData("text/plain")).toBe("First words");
+    },
+    { tableFrame: { onTablesChange: (tables) => (reported = tables) } }
+  );
+});
+
+// Chromium stops the end of a drag begun in editable text at the edge of content inside the same
+// editing host that is not editable, as a frozen table's copied rows are, and a copy of that range
+// holds none of the rows the reader dragged over. From the drag's second move on, the frame puts
+// the end where the pointer is in the copied rows, and keeps the browser from moving it; the first
+// move is the browser's, which there settles that the press starts a selection and drags no
+// selected text. The release reaches the pointer too, including after a drag with only one move.
+// happy-dom lays nothing out and moves no selection itself: the place under the pointer is
+// answered as a browser answers it, and the press puts the page's caret where a browser's does.
+test("a drag begun in the words before a frozen table ends where the pointer is in its copied rows", async () => {
+  let reported: readonly EditorTableFrame[] = [];
+
+  await withMarksEditor(
+    SURROUNDED_TABLE,
+    ({ view }) => {
+      expect(reported).toHaveLength(1);
+      const table = reported[0];
+      const doc = view.dom.ownerDocument;
+      const selection = doc.getSelection();
+      if (selection === null) throw new Error("Expected the page's selection");
+      const win = testWindow();
+      table.projected.replaceChildren(
+        projectedRow(doc, ["beta", "2"]),
+        projectedRow(doc, ["alpha", "1"])
+      );
+      table.setActive(true);
+      const copiedCell = table.projected.lastElementChild?.querySelector("td");
+      const copied = copiedCell?.querySelector("p")?.firstChild;
+      const paragraph = view.dom.querySelector("p");
+      const words = paragraph?.firstChild;
+      if (copiedCell == null || copied == null || paragraph === null || words == null) {
+        throw new Error("Expected the words before the table and a copied row");
+      }
+      const mouse = (type: string, target: Element, init: MouseEventInit): MouseEvent => {
+        const event = new win.MouseEvent(type, { bubbles: true, cancelable: true, ...init });
+        withDomGlobals(["KeyboardEvent", "MouseEvent"], () => target.dispatchEvent(event));
+        return event;
+      };
+      /** The end of the page's selection: whether it is the copied cell's words, and where. */
+      const end = () => [selection.focusNode === copied, selection.focusOffset];
+
+      selection.collapse(words, 0);
+      mouse("mousedown", paragraph, { button: 0, buttons: 1 });
+      Object.defineProperty(doc, "caretPositionFromPoint", {
+        configurable: true,
+        value: () => ({ offset: 1, offsetNode: copied }),
+      });
+      expect(mouse("mousemove", copiedCell, { buttons: 1 }).defaultPrevented).toBe(false);
+      expect(end()).toEqual([false, 0]);
+      expect(mouse("mousemove", copiedCell, { buttons: 1 }).defaultPrevented).toBe(true);
+      expect(end()).toEqual([true, 1]);
+      expect(selection.anchorNode).toBe(words);
+
+      // Once the button is let go, a move carries nothing, and neither does a drag begun on the
+      // bar, which is the host's.
+      mouse("mouseup", copiedCell, { button: 0 });
+      selection.collapse(words, 0);
+      // A fast drag can have just one move: that move remains the browser's, then the release
+      // carries the end into the copied cell before the press is forgotten.
+      mouse("mousedown", paragraph, { button: 0, buttons: 1 });
+      expect(mouse("mousemove", copiedCell, { buttons: 1 }).defaultPrevented).toBe(false);
+      expect(end()).toEqual([false, 0]);
+      expect(mouse("mouseup", copiedCell, { button: 0 }).defaultPrevented).toBe(true);
+      expect(end()).toEqual([true, 1]);
+      selection.collapse(words, 0);
+      expect(mouse("mousemove", copiedCell, { buttons: 1 }).defaultPrevented).toBe(false);
+      mouse("mousedown", table.bar, { button: 0, buttons: 1 });
+      mouse("mousemove", copiedCell, { buttons: 1 });
+      expect(mouse("mousemove", copiedCell, { buttons: 1 }).defaultPrevented).toBe(false);
+      expect(end()).toEqual([false, 0]);
+    },
+    { tableFrame: { onTablesChange: (tables) => (reported = tables) } }
   );
 });
 

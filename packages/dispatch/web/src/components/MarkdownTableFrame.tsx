@@ -434,10 +434,11 @@ function preloadModelParts(): void {
  * is idle, or sooner at the first pointer over the frame or focus in it - Tab stops on the line
  * above the table before any header - or as soon as `needed`: while the table has a view of a
  * person's, its widths, a sort, a search or a filter, or **Search and filter** is open, whose
- * filters stand right of the sort controls. From then on they stay. A pointer or the
- * focus draws them within its own event (`flushSync`), so the press or the key that follows lands
- * on them. A press already down on the place's line is let finish there, and its click goes to
- * the frame's own control at the same place. Until then each header's controls slot keeps the
+ * filters stand right of the sort controls. From then on they stay. Pointer entry or focus draws
+ * them within its own event (`flushSync`), before a subsequent mouse press or key. A touch can
+ * keep the target chosen before that mount, so the first tap can draw a control without pressing
+ * it. A press already down on the place's line is let finish there, and its click goes to the
+ * frame's own control at the same place. Until then each header's controls slot keeps the
  * sort control's size (`styles.css`), so no column is wider or narrower once they come. Where the
  * browser has no idle callback, they are drawn at once. The model part's chunk starts loading
  * with them.

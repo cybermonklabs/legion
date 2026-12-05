@@ -104,7 +104,7 @@ Biome's formatter, linter and `assist` are off over the copies, in the first ove
     `src/lib.ts`'s `tableFrame` option (`CreateProofEditorOptions.tableFrame`, typed `TableFrameOptions`) installs `tableFramePlugin(opts.tableFrame)` right after `mermaidCodeBlockPlugin` when given, and `src/lib.ts` re-exports `tableFrameNodeViews` and the types `EditorTableFrame`, `TableFrameHeaderSlot`, `TableFrameNodeViews` and `TableFrameOptions`.
     `setMarkdown` and `setDocumentJSON` tag their whole-document replacement transactions with `asHostLoad`, and `applyRemoteMarks` runs `applyRemoteMarksMutation` inside `dispatchingHostLoads`, so the frozen-table transaction filter passes host loads and server mark projections.
     `markOffsets` checks once whether the editor holds a frozen table (`FROZEN_FRAME`) and, while it does, reads each mark span's top through `shownTop`, so a span in a hidden body row of a frozen table takes the top of its table's frame and returns to its own top once unfrozen.
-    The handle's new `selectionIsElsewhere` answers that module's `selectionIsElsewhere`: whether the page's selection stands in a frozen table's copied rows or bar, where the editor reads none of it.
+    The handle's new `selectionIsElsewhere` answers that module's `selectionIsElsewhere`: whether the page's selection has an end in a frozen table's copied rows or bar, where the editor reads none of it.
     The handle's `commentOnSelection` answers false while it does, and its comment says so.
 
 ## The two micromark copies

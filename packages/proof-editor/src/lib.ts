@@ -356,7 +356,7 @@ export interface ProofEditorHandle extends TypedBlockCommands {
    *  an editor built with `proofMarks: false`, which has no bar, and while the page's selection
    *  stands elsewhere (`selectionIsElsewhere`). */
   commentOnSelection(): boolean;
-  /** Whether the page's selection stands in a frozen table's copied rows or its bar
+  /** Whether the page's selection has an end in a frozen table's copied rows or its bar
    *  (`./table-frame-view.ts`), where the editor reads none of it: the editor's own selection is
    *  then not the one the reader sees, and a command on it does nothing. */
   selectionIsElsewhere(): boolean;

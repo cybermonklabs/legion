@@ -1881,8 +1881,29 @@ async function pasteIntoSpec(
   return (await getArtifactText(into.primary_artifact_id)).markdown;
 }
 
+/** Presses the mouse on `from` and releases it at the end of `to`, as a person's drag does, with
+ *  `table`'s box scrolled back to its start so both stand on the screen. */
+async function mouseDrag(page: Page, table: Locator, from: Locator, to: Locator): Promise<void> {
+  await table.evaluate((element) => {
+    const scroll = element.closest("[data-markdown-table-scroll]");
+    if (scroll instanceof HTMLElement) scroll.scrollLeft = 0;
+  });
+  await expect(from).toBeVisible();
+  await expect(to).toBeVisible();
+  // The wait above drew the element, and a drawn element has a box, so the box is there.
+  const start = await from.boundingBox();
+  // The wait above drew the element, and a drawn element has a box, so the box is there.
+  const end = await to.boundingBox();
+  if (start === null || end === null) throw new Error("A drag's start or end is not drawn.");
+  await page.mouse.move(start.x + 2, start.y + start.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(end.x + end.width - 4, end.y + end.height / 2, { steps: 12 });
+  await page.mouse.up();
+}
+
 // SLOW(>=2s): a comment and a spec each sorted and filtered, four copies through the system
-// clipboard and three pastes into specs whose stored text is read back.
+// clipboard, a mouse drag over the spec's table copied the same way, and three pastes into specs
+// whose stored text is read back.
 test("copy visible rows in their drawn order", async ({ context, page }) => {
   test.setTimeout(150_000);
   await context.grantPermissions(["clipboard-read", "clipboard-write"]);
@@ -1953,12 +1974,34 @@ test("copy visible rows in their drawn order", async ({ context, page }) => {
   expect(await visibleColumnValues(specTable, CODE), "the spec's 7 rows, sorted").toEqual(
     sevenCodes
   );
+  // A mouse drag from the first header's words to the last row that shows, copied with the
+  // platform's shortcut, holds the same rows in the same order as the selection `copyTable` makes.
+  // The table stands in the middle of the screen, so its last row does too.
+  await specTable.evaluate((table) => table.scrollIntoView({ block: "center" }));
+  await mouseDrag(
+    page,
+    specTable,
+    specTable.locator("th [data-markdown-table-header-text]").first(),
+    specTable.locator("tbody[data-markdown-table-projected] > tr").last().locator("td").first()
+  );
+  await page.keyboard.press("ControlOrMeta+C");
+  const fromDrag = await readClipboard(page);
   const fromFiltered = await copyTable(page, specTable, "editor");
   expect(codesOf(fromFiltered.text), "the filtered spec table's text/plain").toEqual(sevenCodes);
   expect(codesOf(fromFiltered.htmlText), "the filtered spec table's text/html").toEqual(sevenCodes);
   expect(fromFiltered.header, "the filtered spec table's text/html header").toEqual(header);
   expectNoFrameWords(fromFiltered.text, "the filtered spec table's text/plain");
   expectNoFrameWords(fromFiltered.htmlText, "the filtered spec table's text/html");
+  expect(codesOf(fromDrag.text), "a mouse drag over the filtered spec table: text/plain").toEqual(
+    codesOf(fromFiltered.text)
+  );
+  expect(
+    codesOf(fromDrag.htmlText),
+    "a mouse drag over the filtered spec table: text/html"
+  ).toEqual(codesOf(fromFiltered.htmlText));
+  expect(fromDrag.header, "a mouse drag over the filtered spec table: text/html header").toEqual(
+    fromFiltered.header
+  );
   const pastedFiltered = await pasteIntoSpec(
     page,
     fromFilteredSpec,
@@ -1982,22 +2025,6 @@ test("copy visible rows in their drawn order", async ({ context, page }) => {
   expect(storedTable(pastedPlain).header, "the pasted untouched table's header").toEqual(header);
   expectNoFrameWords(pastedPlain, "the spec the untouched table was pasted into");
 });
-
-/** Presses the mouse on `from` and releases it at the end of `to`, as a person's drag does, with
- *  `table`'s box scrolled back to its start so both stand on the screen. */
-async function mouseDrag(page: Page, table: Locator, from: Locator, to: Locator): Promise<void> {
-  await table.evaluate((element) => {
-    const scroll = element.closest("[data-markdown-table-scroll]");
-    if (scroll instanceof HTMLElement) scroll.scrollLeft = 0;
-  });
-  const start = await from.boundingBox();
-  const end = await to.boundingBox();
-  if (start === null || end === null) throw new Error("A drag's start or end is not drawn.");
-  await page.mouse.move(start.x + 2, start.y + start.height / 2);
-  await page.mouse.down();
-  await page.mouse.move(end.x + end.width - 4, end.y + end.height / 2, { steps: 12 });
-  await page.mouse.up();
-}
 
 // SLOW(>=2s): a spec sorted and filtered to 7 rows, then two mouse drags over it, each copied
 // through the system clipboard.
