@@ -335,3 +335,26 @@ test("a latest failed switch is not hidden by an earlier accepted attempt", asyn
   expect(hook.result.current.pending).toBe(false);
   expect(hook.result.current.status?.words).toMatch(/No answer came/);
 });
+
+test("a failed pending native switch releases Send without inferring who failed it", async () => {
+  const hook = renderSwitch();
+  const pending = switchMessage("s1", "/model anthropic/model-b", [
+    attempt({ accepted_as: "user_turn", write_receipt: "pending" }),
+  ]);
+  await pick(hook, MODEL_B, pending);
+  expect(hook.result.current.pending).toBe(true);
+  const error = "The session did not answer the listener.";
+  const failed = switchMessage("s1", pending.body, [
+    attempt({
+      accepted_as: "user_turn",
+      envelope_id: null,
+      error,
+      state: "failed",
+      write_receipt: "pending",
+    }),
+  ]);
+  hook.rerender({ thread: [{ message: failed, replies: [] }] });
+  expect(hook.result.current.pending).toBe(false);
+  expect(hook.result.current.status?.words).toContain(error);
+  expect(hook.result.current.status?.words).not.toMatch(/Waiting for|session answered:/i);
+});

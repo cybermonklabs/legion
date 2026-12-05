@@ -401,6 +401,40 @@ for (const [receipt, earlierWritten] of [
   });
 }
 
+test("Inbox shows a failed no-envelope pending receipt instead of Waiting and keeps the new-message composer", async () => {
+  const error = "The session did not answer the listener.";
+  spy("listAgents", [session]);
+  spy("listAgentMessages", [
+    {
+      message: message("message-1", "Have a look at the build", {
+        deliveries: [
+          {
+            ...messageDeliveryFields(),
+            accepted_as: "user_turn",
+            attempt: 1,
+            created_at: "2026-10-12T01:00:01Z",
+            delivery: "steer",
+            envelope_id: null,
+            error,
+            message_id: "message-1",
+            reply_id: null,
+            session_id: "planner",
+            state: "failed",
+            write_receipt: "pending",
+          },
+        ],
+      }),
+      replies: [],
+    } satisfies MessageRead,
+  ]);
+  renderCard(plannerAgentRow({ unread_reply_ids: [] }));
+  const body = await screen.findByTestId("inbox-thread-agent");
+  expect(await within(body).findByText(/^Failed:/)).toHaveTextContent(error);
+  expect(within(body).queryByText(/Waiting for|Delivered to/)).toBeNull();
+  expect(within(body).queryByTestId("agent-reply-accepted")).toBeNull();
+  expect(body.querySelector("[data-inbox-agent-composer]")).not.toBeNull();
+});
+
 test("a reply a stop withdrew says so in place of the taken-as-a-turn line", async () => {
   readReplyAcceptedAsTurn("2026-10-12T01:00:06Z");
   expect(await screen.findByTestId("agent-reply-withdrawn")).toHaveTextContent(

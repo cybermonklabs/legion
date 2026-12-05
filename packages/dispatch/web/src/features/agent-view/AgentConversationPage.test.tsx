@@ -1338,6 +1338,50 @@ test("the live view follows pending, unconfirmed and late written Sends without 
   expect(thread.queryByTestId("agent-delivery-notice")).toBeNull();
 });
 
+test("the live view shows a failed no-envelope pending receipt immediately and a stored reply supersedes it", async () => {
+  const error = "The session did not answer the listener.";
+  const failed = message("failed-receipt", "A Send accepted before the listener failed", {
+    deliveries: [
+      {
+        ...messageDeliveryFields(),
+        accepted_as: "user_turn",
+        attempt: 1,
+        created_at: "2026-09-27T21:16:16Z",
+        delivery: "steer",
+        envelope_id: null,
+        error,
+        message_id: "failed-receipt",
+        reply_id: null,
+        session_id: SESSION,
+        state: "failed",
+        write_receipt: "pending",
+      },
+    ],
+  });
+  const view = renderLiveView({
+    agentState: {},
+    messages: [{ message: failed, replies: [] }],
+    putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+    responding: true,
+  });
+  const thread = within(await screen.findByTestId("agent-thread"));
+  expect(await thread.findByTestId("agent-delivery-notice")).toHaveTextContent(error);
+  expect(thread.getByTestId("agent-delivery-notice")).toHaveTextContent(/^Failed:/);
+  expect(thread.queryByText(/Waiting for|Delivered to/)).toBeNull();
+  expect(
+    within(screen.getByTestId("agent-composer")).getByRole("button", { name: "Send" })
+  ).not.toHaveAttribute("disabled");
+
+  const answer = message("failed-receipt-answer", "The reply arrived after the failure.", {
+    author: { kind: "session", id: SESSION },
+    in_reply_to: failed.id,
+  });
+  await view.storeThread([{ message: failed, replies: [answer] }]);
+  await thread.findByText(answer.body);
+  expect(thread.queryByTestId("agent-delivery-notice")).toBeNull();
+  expect(thread.queryByText(error, { exact: false })).toBeNull();
+});
+
 test("a streamed user turn keeps its painted row after the source ages out of the stored read", async () => {
   const body = "Where is the dashboard?";
   const at = Date.parse("2026-09-27T21:16:16Z");

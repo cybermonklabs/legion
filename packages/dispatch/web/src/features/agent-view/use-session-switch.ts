@@ -2,8 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 
 import type { CreateAgentMessageInput, DisplayTree, Message, MessageRead } from "../../api/types";
 import { deliveryAttempts } from "../agents/attempts";
-import { nativeWriteNotice, rowAnsweredWithError } from "../conversation/delivery";
-import { takenAsUserTurn } from "../conversation/TargetedMessageCard";
+import { attemptOutcome, nativeWriteNotice, nativeWrittenText } from "../conversation/delivery";
 import { storedMessages } from "./stored-messages";
 
 /** How long the page waits for the session to answer a switch, from the moment Dispatch answered
@@ -116,24 +115,24 @@ function storedAnswer(
   }
   const switched = messages.find((message) => message.id === messageId);
   if (switched === undefined) return undefined;
-  const deliveries = switched.deliveries ?? [];
-  if (takenAsUserTurn(deliveryAttempts(deliveries, sessionId))) {
-    return deliveries.at(-1)?.write_receipt === "written"
-      ? { words: "Delivered to the session's conversation." }
-      : undefined;
+  const attempt = deliveryAttempts(switched.deliveries ?? [], sessionId).at(-1);
+  const outcome = attemptOutcome(attempt);
+  switch (outcome) {
+    case "written":
+      return { words: nativeWrittenText };
+    case "unconfirmed":
+      return { words: `No answer came from the session. ${nativeWriteNotice(outcome)}` };
+    case "withdrawn":
+      return { words: "A stop withdrew this message before it ran." };
+    case "refused":
+      return {
+        words: attempt?.answeredWithError
+          ? `The session answered: ${attempt.error ?? "delivery failed"}`
+          : `No answer came from the session: ${attempt?.error ?? "delivery failed"}`,
+      };
+    default:
+      return undefined;
   }
-  const attempt = deliveries.at(-1);
-  if (attempt?.state !== "failed" || attempt.error === null) return undefined;
-  if (attempt.write_receipt === "unconfirmed") {
-    return {
-      words: `No answer came from the session. ${nativeWriteNotice({ writeReceipt: attempt.write_receipt })}`,
-    };
-  }
-  return {
-    words: rowAnsweredWithError(attempt)
-      ? `The session answered: ${attempt.error}`
-      : `No answer came from the session: ${attempt.error}`,
-  };
 }
 
 /**

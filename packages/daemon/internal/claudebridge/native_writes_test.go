@@ -6,6 +6,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -22,6 +23,77 @@ func nativeFixture(t *testing.T, text string) Config {
 		t.Fatal(err)
 	}
 	return Config{SessionID: "session", Env: []string{"CLAUDE_CONFIG_DIR=" + config}}
+}
+
+func TestNativeWritesIgnoresOnlyUnterminatedRows(t *testing.T) {
+	complete := `{"type":"user","uuid":"` + dispatchUUID + `","message":{"role":"user"}}`
+	for _, row := range []struct {
+		name    string
+		text    string
+		written bool
+		wantErr bool
+	}{
+		{name: "empty"},
+		{name: "complete row", text: complete + "\n", written: true},
+		{name: "complete row before fragment", text: complete + "\n" + `{"type":`, written: true},
+		{name: "fragment alone", text: `{"type":`},
+		{name: "valid JSON without newline", text: complete},
+		{name: "malformed completed row", text: "{invalid}\n", wantErr: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			written := make(map[string]struct{})
+			err := readNativeWrites(strings.NewReader(row.text), written)
+			if (err != nil) != row.wantErr {
+				t.Fatalf("readNativeWrites error = %v, want error %t", err, row.wantErr)
+			}
+			_, found := written[dispatchUUID]
+			if found != row.written || len(written) > 1 {
+				t.Fatalf("native UUIDs = %v, want target written %t", written, row.written)
+			}
+		})
+	}
+}
+
+func TestDispatchSendReconcilesCompleteNativeRowsWhileTheFinalRowIsBeingWritten(t *testing.T) {
+	complete := `{"type":"user","uuid":"` + dispatchUUID + `","message":{"role":"user"}}`
+	for _, row := range []struct {
+		name    string
+		text    string
+		written bool
+	}{
+		{name: "written before fragment", text: complete + "\n" + `{"type":`, written: true},
+		{name: "partial fragment alone", text: `{"type":"user","uuid":"` + dispatchUUID},
+		{name: "valid JSON without newline", text: complete},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			cfg := nativeFixture(t, row.text)
+			bridge := &bridge{cfg: cfg, inRun: true, log: log.New(io.Discard, "", 0)}
+			answer := make(chan error, 1)
+			bridge.deliver(delivery{id: "envelope", uuid: dispatchUUID, content: "words", answer: answer})
+			if row.written {
+				select {
+				case err := <-answer:
+					if err != nil {
+						t.Fatal(err)
+					}
+				default:
+					t.Fatal("a complete native write was not acknowledged")
+				}
+				if len(bridge.queue) != 0 || len(bridge.taking) != 0 {
+					t.Fatal("a complete native write was injected again")
+				}
+			} else {
+				select {
+				case err := <-answer:
+					t.Fatalf("a final fragment settled an unwritten Send: %v", err)
+				default:
+				}
+				if len(bridge.queue) != 1 || bridge.queue[0].uuid != dispatchUUID {
+					t.Fatal("a final fragment prevented the unwritten Send from being queued")
+				}
+			}
+		})
+	}
 }
 
 func TestDispatchSendWrittenNativeUUIDSuppressesAReplayCardAfterRestart(t *testing.T) {

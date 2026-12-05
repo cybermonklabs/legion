@@ -56,10 +56,10 @@ import { agentReplyTo, newestAttempt } from "../agents/exchange-delivery";
 import { useMarkShownRepliesRead } from "../agents/unread";
 import { type ComposerOwner, commentListKey } from "../conversation/composer-model";
 import { rootOf } from "../conversation/conversation-model";
-import { deliveryMode, noDeliveryLine } from "../conversation/delivery";
+import { attemptOutcome, deliveryMode, noDeliveryLine } from "../conversation/delivery";
 import { KeptReplyToDeleted } from "../conversation/KeptDraftOffers";
 import { MentionComposer } from "../conversation/MentionComposer";
-import { DeliveryStatus, takenAsUserTurn } from "../conversation/TargetedMessageCard";
+import { DeliveryStatus } from "../conversation/TargetedMessageCard";
 import { placeInView } from "../doc/readers-place";
 import { useProjectArtifact } from "../document/useProjectArtifact";
 import { AgentName } from "../refs/AgentName";
@@ -646,14 +646,20 @@ function AgentThreadBody({
     const attempts = deliveryAttempts(message.deliveries ?? [], sessionId);
     const withdrawn = withdrawnFromSession(message.deliveries, sessionId);
     const answered = answeredParents.has(message.id);
-    return messageTurn(
-      message,
-      answered && !withdrawn ? undefined : withdrawn || takenAsUserTurn(attempts) ? (
-        <LiveTurnNote sessionId={sessionId} withdrawn={withdrawn} />
-      ) : attempts.at(-1)?.writeReceipt != null ? (
+    const outcome = attemptOutcome(attempts.at(-1));
+    let note: ReactNode;
+    if (withdrawn || outcome === "withdrawn") {
+      note = <LiveTurnNote sessionId={sessionId} withdrawn />;
+    } else if (answered || outcome === "answered") {
+      note = undefined;
+    } else if (outcome === "legacy-accepted" || outcome === "written") {
+      note = <LiveTurnNote sessionId={sessionId} withdrawn={false} />;
+    } else if (outcome === "pending" || outcome === "unconfirmed" || outcome === "refused") {
+      note = (
         <DeliveryStatus deliveries={attempts} targetName={{ sessionId, storedTitle: undefined }} />
-      ) : undefined
-    );
+      );
+    }
+    return messageTurn(message, note);
   };
   const turns = conversation.map(turn);
   // The warning of a session whose capabilities hold no delivery mode; undefined for one that

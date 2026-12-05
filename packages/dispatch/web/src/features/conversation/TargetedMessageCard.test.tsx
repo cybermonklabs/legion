@@ -386,3 +386,36 @@ test("an explicit host refusal is not relabeled by a late written timestamp", ()
     view.unmount();
   }
 });
+
+for (const envelope_id of [null, "published-envelope"]) {
+  test(`a failed accepted pending Send shows its stored failure with envelope ${envelope_id}`, () => {
+    const error = "The session did not answer the listener.";
+    const deliveries = deliveryAttempts(
+      [
+        {
+          ...messageDeliveryFields(),
+          accepted_as: "user_turn",
+          attempt: 1,
+          created_at: new Date().toISOString(),
+          delivery: "steer",
+          envelope_id,
+          error,
+          message_id: "message-1",
+          reply_id: null,
+          session_id: "planner",
+          state: "failed",
+          write_receipt: "pending",
+        },
+      ],
+      "planner"
+    );
+    const view = render(card({ attempts: deliveries }));
+    try {
+      expect(screen.getByText(/^Failed:/)).toHaveTextContent(error);
+      expect(screen.queryByText(/Waiting for|Not delivered:|Delivered to/)).toBeNull();
+      expect(screen.queryByRole("button", { name: /Retry|instead/ })).toBeNull();
+    } finally {
+      view.unmount();
+    }
+  });
+}

@@ -10,7 +10,7 @@ import { Timestamp } from "../refs/Timestamp";
 import type { TextSource } from "../refs/text-references";
 import type { DwellRef } from "../shell/useDwell";
 import { Avatar } from "./Avatar";
-import { resendable } from "./delivery";
+import { acceptedAsUserTurn, resendable } from "./delivery";
 import { ReplyButton } from "./ReplyButton";
 import { ReplyQuote } from "./ReplyQuote";
 import { DeliveryRetry, DeliveryStatus, type TargetedMessageAttempt } from "./TargetedMessageCard";
@@ -113,7 +113,7 @@ export function ReplyTurn({
   const retry =
     delivery !== undefined &&
     delivery.answeredBy === undefined &&
-    delivery.attempts.at(-1)?.acceptedAs !== "user_turn" &&
+    !acceptedAsUserTurn(delivery.attempts) &&
     resendable(deleted)
       ? delivery.retry
       : undefined;

@@ -433,6 +433,10 @@ function ItemControls({
     ...(message?.deliveries ?? []).map((row, index) => {
       const mode = deliveryMode(row.delivery) ?? "steer";
       return {
+        acceptedAs: row.accepted_as,
+        writeReceipt: row.write_receipt,
+        replyId: row.reply_id,
+        withdrawnAt: row.withdrawn_at,
         answeredWithError: rowAnsweredWithError(row),
         createdAt: row.created_at,
         duplicate: row.duplicate,

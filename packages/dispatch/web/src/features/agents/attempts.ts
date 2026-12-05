@@ -26,12 +26,12 @@ export function deliveryAttempts(
   targetName: AgentPart
 ): TargetedMessageAttempt[] {
   return deliveries.map((attempt) => ({
-    // The route table carries `accepted_as` as a plain string; `user_turn` is the one word that
-    // says the session took the message as its user's own turn, and no other reads as one.
-    acceptedAs: attempt.accepted_as === "user_turn" ? "user_turn" : null,
+    // Acceptance reserves the message; only its receipt or stored reply proves delivery.
+    acceptedAs: attempt.accepted_as,
     writeReceipt: attempt.write_receipt,
     writtenAt: attempt.written_at,
     attempt: attempt.attempt,
+    replyId: attempt.reply_id,
     answeredWithError: rowAnsweredWithError(attempt),
     createdAt: attempt.created_at,
     // A mode the route table leaves a plain string, narrowed to the closed list the picker

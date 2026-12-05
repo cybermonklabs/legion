@@ -1,4 +1,4 @@
-import type { MessageDeliveryMode } from "@legion/contracts";
+import type { MessageDelivery, MessageDeliveryMode } from "@legion/contracts";
 import {
   DELIVERY_ATTEMPT_STATES,
   DELIVERY_CAPABILITIES,
@@ -170,49 +170,78 @@ export interface DeliveryOutcome {
   /** ISO-8601, as both `MessageDelivery.created_at` and `CommentDelivery.created_at` carry it. */
   readonly createdAt: string;
   readonly duplicate?: boolean;
-  readonly writeReceipt?: string | null;
-  /** The session the attempt went to answered it with an error instead of a reply (a BTW whose
-   *  side turn failed, a frame the host refused), as `rowAnsweredWithError` reads it off the
-   *  attempt. Absent means it did not. */
+  readonly acceptedAs?: MessageDelivery["accepted_as"];
+  readonly writeReceipt?: MessageDelivery["write_receipt"];
+  /** A legacy attempt's envelope-based error interpretation, used only for retry guidance.
+   *  Receipt-aware failures cannot identify whether the host or the listener wrote them. */
   readonly answeredWithError?: boolean;
+  readonly replyId?: MessageDelivery["reply_id"];
+  readonly withdrawnAt?: MessageDelivery["withdrawn_at"];
 }
 
-/** Whether a failed row is a session-authored error, not Dispatch's expired write deadline or
- *  a listener settlement that arrived after a positive native receipt. Older rows keep their
- *  envelope-based interpretation. */
+/** Legacy failed rows use the envelope-based interpretation for retry guidance. Receipt-aware
+ *  failures do not identify their writer: an old listener can fail an accepted attempt too. */
 export function rowAnsweredWithError(row: {
   readonly state: string;
   readonly envelope_id: string | null;
-  readonly write_receipt?: string | null;
+  readonly write_receipt?: MessageDelivery["write_receipt"];
 }): boolean {
-  return (
-    row.state === "failed" &&
-    row.envelope_id !== null &&
-    row.write_receipt !== "unconfirmed" &&
-    row.write_receipt !== "written"
-  );
+  return row.state === "failed" && row.envelope_id !== null && row.write_receipt == null;
 }
 
-/** Acceptance reserves a turn; only a native receipt proves it was written. An absent receipt
- *  is an older protocol's acceptance, whose historical meaning must not change. */
-export function nativeTurnWritten(attempt: {
-  readonly acceptedAs?: "user_turn" | null;
-  readonly writeReceipt?: DeliveryOutcome["writeReceipt"];
-}): boolean {
-  return (
-    attempt.acceptedAs === "user_turn" &&
-    (attempt.writeReceipt == null || attempt.writeReceipt === "written")
-  );
+/** The latest attempt's outcome, not the reservation that prevents retrying the same message.
+ *  Receipt evidence is independent of transport state. Withdrawal, a stored reply and a native
+ *  write outrank failure; unconfirmed keeps its late-arrival warning, and failure outranks waiting.
+ *  Missing receipts retain the older protocol's acceptance precedence. */
+export type AttemptOutcome =
+  | "none"
+  | "withdrawn"
+  | "answered"
+  | "legacy-accepted"
+  | "written"
+  | "pending"
+  | "unconfirmed"
+  | "refused"
+  | "sending"
+  | "queued"
+  | "sent";
+
+export function attemptOutcome(
+  latest:
+    | Pick<DeliveryOutcome, "state" | "acceptedAs" | "writeReceipt" | "replyId" | "withdrawnAt">
+    | undefined
+): AttemptOutcome {
+  if (latest === undefined) return "none";
+  if (latest.withdrawnAt != null) return "withdrawn";
+  if (latest.replyId != null) return "answered";
+  if (latest.writeReceipt === "written") return "written";
+  if (latest.acceptedAs === "user_turn" && latest.writeReceipt == null) return "legacy-accepted";
+  if (latest.writeReceipt === "unconfirmed") return "unconfirmed";
+  if (latest.state === "failed") return "refused";
+  if (latest.writeReceipt === "pending") return "pending";
+  if (latest.state === "queued") return "queued";
+  if (latest.state === "pending") return "sending";
+  return "sent";
 }
 
-/** A new Send is a new stored message, not a Retry of the accepted one: Dispatch permits only
- *  one accepted attempt per stored message. Shared by cards, Inbox and the live transcript. */
-export function nativeWriteNotice(attempt: {
-  readonly writeReceipt?: DeliveryOutcome["writeReceipt"];
-}): string | undefined {
-  if (attempt.writeReceipt === "pending")
+/** Acceptance reserves the stored message, so neither Retry nor a mode change can send it again.
+ *  It does not prove a native write. As with its outcome, only the latest attempt decides. */
+export function acceptedAsUserTurn(
+  attempts: readonly Pick<DeliveryOutcome, "acceptedAs">[]
+): boolean {
+  return attempts.at(-1)?.acceptedAs === "user_turn";
+}
+
+/** A confirmed native write, without claiming that the session stored an answer. */
+export const nativeWrittenText = "Delivered to the session's conversation.";
+
+/** Presentation text for native outcomes, shared by cards, Inbox and the live transcript.
+ *  A new Send is a new stored message, not a Retry of an accepted one. */
+export function nativeWriteNotice(outcome: AttemptOutcome): string | undefined {
+  if (outcome === "written") return nativeWrittenText;
+  if (outcome === "pending")
     return "Waiting for the session to confirm a transcript write or store a reply.";
-  if (attempt.writeReceipt === "unconfirmed")
+  if (outcome === "unconfirmed")
     return "Not delivered: the session ended without confirming a transcript write or storing a reply. It may still arrive if the session resumes. You can send a new message, including to a new session; if this session resumes, both messages may arrive.";
   return undefined;
 }
@@ -264,7 +293,7 @@ function insideDuplicateWindow(createdAt: string, now: number): boolean {
  */
 export function isSafeRetry(attempt: DeliveryOutcome, now: number = Date.now()): boolean {
   return (
-    attempt.state === "failed" &&
+    attemptOutcome(attempt) === "refused" &&
     attempt.duplicate !== true &&
     attempt.answeredWithError !== true &&
     attempt.writeReceipt == null &&

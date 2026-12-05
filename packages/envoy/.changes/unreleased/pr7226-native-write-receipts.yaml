@@ -5,6 +5,7 @@ body: |-
   An explicit host refusal, stored reply or committed Stop stays settled during recovery without erasing receipt evidence. Old-build outcomes with obsolete deadlines neither spin the worker nor starve newly due Sends.
   Native confirmation has its own written endpoint and preserves a pending sender's envelope, duplicate result and reached-session graph write. Recovery uses a separate recover endpoint, so an old server cannot mistake it for a fresh acceptance.
   If acceptance commits before the listener's HTTP answer fails, the Send remains recoverable until a native write, stored reply or gone-session outcome settles it. Backend read failures do not retire a write reservation as a missing message.
+  Delivery views share one latest-attempt outcome. A Send failed while confirmation is pending shows its stored failure instead of waiting, while a native write, stored reply or withdrawal takes precedence. Acceptance still reserves the message against Retry without blocking a new Send.
 time: 2026-12-05T07:43:03Z
 custom:
     Issue: pr7226

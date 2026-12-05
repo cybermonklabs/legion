@@ -11,7 +11,7 @@ import (
 )
 
 // nativeWrites reads only this session's native user UUIDs. Neither the plugin's handled markers
-// nor matching text prove that Claude wrote a turn. A failed read must never suppress a delivery.
+// nor matching text prove that Claude wrote a turn. A failed read cannot prove an existing write.
 func (cfg Config) nativeWrites() (map[string]struct{}, error) {
 	written := make(map[string]struct{})
 	if cfg.SessionID == "" || filepath.Base(cfg.SessionID) != cfg.SessionID {
@@ -65,6 +65,13 @@ func readNativeWrites(source io.Reader, written map[string]struct{}) error {
 	reader := bufio.NewReader(source)
 	for {
 		line, err := reader.ReadBytes('\n')
+		// Claude may still be appending the last row. Only newline-terminated rows are evidence.
+		if errors.Is(err, io.EOF) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
 		if len(line) > 0 {
 			var row struct {
 				Type    string `json:"type"`
@@ -79,12 +86,6 @@ func readNativeWrites(source io.Reader, written map[string]struct{}) error {
 			if row.Type == "user" && row.Message.Role == "user" && row.UUID != "" {
 				written[row.UUID] = struct{}{}
 			}
-		}
-		if errors.Is(err, io.EOF) {
-			return nil
-		}
-		if err != nil {
-			return err
 		}
 	}
 }

@@ -10,8 +10,7 @@ import { type ReactNode, useCallback, useLayoutEffect, useMemo, useRef } from "r
 import type { Message, MessageRead } from "../../api/types";
 import { compareTimestamps } from "../../lib/timestamps";
 import { deliveryAttempts, withdrawnFromSession } from "../agents/attempts";
-import { nativeWriteNotice } from "../conversation/delivery";
-import { takenAsUserTurn } from "../conversation/TargetedMessageCard";
+import { attemptOutcome, nativeWriteNotice } from "../conversation/delivery";
 import type { SessionSends } from "../conversation/useSessionSends";
 import { isViewer } from "../refs/actor";
 import { postDeletion } from "../refs/post-marks";
@@ -262,19 +261,16 @@ export function AgentRuntimeThread({
         const withdrawn = withdrawnBody(message);
         const attempts = deliveryAttempts(message.deliveries ?? [], sessionId);
         const latest = attempts.at(-1);
+        const outcome = attemptOutcome(latest);
         const deliveryNotice =
           deleted !== null ||
           withdrawn !== undefined ||
           answered.has(message.id) ||
           latest === undefined
             ? undefined
-            : takenAsUserTurn(attempts)
-              ? latest.writeReceipt === "written"
-                ? "Delivered to the session's conversation."
-                : undefined
-              : latest.answeredWithError === true
-                ? undefined
-                : nativeWriteNotice(latest);
+            : outcome === "refused"
+              ? `Failed: ${latest.error ?? "delivery failed"}`
+              : nativeWriteNotice(outcome);
         const corrected = {
           deliveryNotice,
           ...(deleted === null ? {} : { deleted }),
