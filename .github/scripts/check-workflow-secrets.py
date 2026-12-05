@@ -82,19 +82,25 @@ HOSTED = {"ubuntu-24.04", "ubuntu-24.04-arm"}
 SCANNER_WORKFLOW_KEYS = {"name", "on", True, "concurrency", "permissions", "jobs"}
 SCANNER_JOB_KEYS = {"name", "if", "runs-on", "timeout-minutes", "environment", "env", "permissions", "steps"}
 READ_SCOPES = {"contents": "read", "issues": "read", "pull-requests": "read"}
+STEP_LIMIT = "timeout-minutes"
+PASSED_LIMIT = "STEP_TIMEOUT_MINUTES"
 # The four steps, each as: what it is, the keys it may carry, the key that names its action or its
-# command, the pattern that value must match and how a reason names it, and the `with:` or `env:` it
-# must carry exactly.
+# command, the pattern that value must match and how a reason names it, the `with:` or `env:` it
+# must carry exactly, and the limit it may carry: none; "own", a timeout-minutes of its own; or
+# "passed", that and, in its env, STEP_TIMEOUT_MINUTES equal to it, which gh-read.sh reads (step 4
+# reaches it through check-pr-text.sh). Each is an integer literal, so no expression reaches the step.
 SCANNER_STEPS = (
     ("step 1, the checkout of main's commit at trusted/", {"name", "uses", "with"}, "uses", CHECKOUT,
-     PINNED_CHECKOUT, "with", {"path": "trusted", "persist-credentials": False}),
+     PINNED_CHECKOUT, "with", {"path": "trusted", "persist-credentials": False}, "own"),
     ("step 2, the checkout of the head at candidate/", {"name", "uses", "with"}, "uses", CHECKOUT,
      PINNED_CHECKOUT, "with",
-     {"ref": "${{ github.event.pull_request.head.sha }}", "path": "candidate", "persist-credentials": False}),
+     {"ref": "${{ github.event.pull_request.head.sha }}", "path": "candidate", "persist-credentials": False}, "own"),
     ("step 3, the scan of candidate/", {"name", "env", "run"}, "run", re.compile(re.escape(TREE_RUN)),
-     TREE_RUN, "env", {"PRIVATE_NAME_TERMS": TERMS, "PRIVATE_NAME_SCAN_ROOT": "${{ github.workspace }}/candidate"}),
+     TREE_RUN, "env", {"PRIVATE_NAME_TERMS": TERMS, "PRIVATE_NAME_SCAN_ROOT": "${{ github.workspace }}/candidate"},
+     None),
     ("step 4, the check of the pull request's text", {"name", "if", "env", "run"}, "run",
-     re.compile(re.escape(TEXT_RUN)), TEXT_RUN, "env", {"GH_TOKEN": "${{ github.token }}", "PRIVATE_NAME_TERMS": TERMS}),
+     re.compile(re.escape(TEXT_RUN)), TEXT_RUN, "env", {"GH_TOKEN": "${{ github.token }}", "PRIVATE_NAME_TERMS": TERMS},
+     "passed"),
 )
 
 
@@ -185,6 +191,12 @@ def environment_name(job):
     return None
 
 
+def whole_minutes(value):
+    """Whether a limit is a whole number of minutes above 0 written as an integer literal: no string,
+    no expression, no float and no boolean, which YAML would read as 1 or 0."""
+    return type(value) is int and value > 0
+
+
 def scanner_gap(document, job):
     """The first requirement private-names.yaml's job does not meet, or None where it meets them all.
 
@@ -195,7 +207,9 @@ def scanner_gap(document, job):
     candidate/ with no credential left behind, and trusted/'s private-name check over candidate/ and
     trusted/'s pull-request text check, each by its fixed path. No other job, workflow or job
     default, container, service, shell, working directory, environment variable or extra step may
-    change what those run, so the head's files are only ever read."""
+    change what those run, so the head's files are only ever read. Steps 1, 2 and 4 may each carry a
+    timeout-minutes of its own, and step 4, which reaches gh-read.sh, STEP_TIMEOUT_MINUTES in its env,
+    equal to it; each an integer literal."""
     if set(document["jobs"]) != {SCANNER_JOB}:
         return (f"its workflow holds jobs beside {SCANNER_JOB} ({shown(set(document['jobs']) - {SCANNER_JOB})}), "
                 f"which run outside these requirements")
@@ -220,15 +234,27 @@ def scanner_gap(document, job):
     steps = job.get("steps")
     if not isinstance(steps, list) or len(steps) != len(SCANNER_STEPS) or not all(isinstance(s, dict) for s in steps):
         return f"it does not run exactly its {len(SCANNER_STEPS)} steps"
-    for step, (what, keys, does, pattern, fixed, given, wanted) in zip(steps, SCANNER_STEPS):
-        if set(step) - keys:
-            return f"{what} carries {shown(set(step) - keys)}, which can change what it runs"
+    for step, (what, keys, does, pattern, fixed, given, wanted, limit) in zip(steps, SCANNER_STEPS):
+        allowed = keys | ({STEP_LIMIT} if limit else set())
+        if set(step) - allowed:
+            return f"{what} carries {shown(set(step) - allowed)}, which can change what it runs"
         value = str(step.get(does, "")).strip()
         if not pattern.fullmatch(value):
             return f"{what} {'uses' if does == 'uses' else 'runs'} `{value}`, not {fixed}"
-        if step.get(given) != wanted:
+        minutes = step.get(STEP_LIMIT)
+        if STEP_LIMIT in step and not whole_minutes(minutes):
+            return f"{what} carries `{as_yaml(STEP_LIMIT, minutes)}`, not a whole number of minutes written as an integer"
+        have = step.get(given)
+        if limit == "passed" and isinstance(have, dict) and PASSED_LIMIT in have:
+            passed = have[PASSED_LIMIT]
+            if STEP_LIMIT not in step or not whole_minutes(passed) or passed != minutes:
+                own = f"`{as_yaml(STEP_LIMIT, minutes)}`" if STEP_LIMIT in step else "no timeout-minutes"
+                return (f"{what} sets `{as_yaml(PASSED_LIMIT, passed)}` in its env, which gh-read.sh reads as its "
+                        f"limit, and carries {own}: the two are one integer")
+            have = {key: value for key, value in have.items() if key != PASSED_LIMIT}
+        if have != wanted:
             fixed_lines = ", ".join(f"`{as_yaml(key, wanted[key])}`" for key in sorted(wanted))
-            return (f"{what} carries another {given}: than its fixed one: {differences(step.get(given), wanted)}; "
+            return (f"{what} carries another {given}: than its fixed one: {differences(have, wanted)}; "
                     f"its fixed {given}: is {fixed_lines}")
     return None
 

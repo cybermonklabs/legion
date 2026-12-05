@@ -107,7 +107,8 @@ What a reading's cache gives, read from the cache alone (but for job logs):
       Complete job) are left out, and the others are paired in order with the leaf job's steps,
       each pair agreeing by display name (each ${{ … }} as any text); a pair that disagrees is an
       unmatched record, printed and counted, and never read as "no successful run". A step's key
-      at a revision is its key at the head where the head has that key, else the ALIASES row's;
+      at a revision is its key at the head where the head has that key, else the ALIASES row's,
+      found by its identity or, for a named step whose commands changed, by its display name;
       a frozen install whose key the head lacks then is the head's step whose key differs from
       it in the B of `install-frozen-bun.sh <B>` alone, so a new B makes no new step.
       A successful run is a step whose conclusion is success, in a job of any conclusion; for a
@@ -456,7 +457,7 @@ FROZEN_BUN_KEPT: dict[tuple[str, str], int] = {
     ("dispatch-browser.yaml", "dashboard"): 105,
 }
 # The B in a frozen install's run text, which makes no new step: an install whose B changed is its site's step at the
-# head (_frozen_sites).
+# head (HeadSteps).
 _FROZEN_B_RE = re.compile(r"(\binstall-frozen-bun\.sh[\"']?\s+)\d+\b")
 
 _INSTALL_FROZEN_BUN_CMD_RE = re.compile(
@@ -3224,8 +3225,22 @@ _FROZEN_INSTALL_JOBS: tuple[tuple[str, str], ...] = (
 
 # ALIASES: an identity a step had in the window, mapped to the head's identity of the same step, with the reason it
 # changed: (leaf file, job id, the identity in the window, the identity at the head, the reason). The ordinal stays.
-# A step's samples under its old identity count as the head step's. For each head step with no successful run,
-# `limits` prints the identities of its job that have samples but no step at the head: the rows this table may lack.
+# A step's samples under its old identity count as the head step's. A row whose two identities are `name:` and the
+# step's display name (_by_name) maps the step of that name in its job, at any revision whose key the head lacks, to
+# the head's step of that name: a named step whose commands changed, in as many versions as the window holds. For
+# each head step with no successful run, `limits` prints the identities of its job that have samples but no step at
+# the head: the rows this table may lack.
+_NAMED = "name:"
+
+
+def _by_name(file: str, job: str, display: str, why: str) -> tuple[str, str, str, str, str]:
+    """An ALIASES row for a step that kept its display name while its commands changed."""
+    return (file, job, _NAMED + display, _NAMED + display, why)
+
+
+_PUSH_READ = ("be299c5aa made the read of the pushed manifest stop at once on a permanent answer, and 0dceb4f2e read "
+              "it again on manifest unknown after the push")
+
 ALIASES: tuple[tuple[str, str, str, str, str], ...] = (
     ("ci-job-claude-envoy.yaml", "claude-envoy", "run:bun install --frozen-lockfile",
      "run:.github/scripts/install-frozen-bun.sh 90", "#6900 put the frozen install behind install-frozen-bun.sh 90"),
@@ -3246,19 +3261,35 @@ ALIASES: tuple[tuple[str, str, str, str, str], ...] = (
     ("ci-job-envoy-client.yaml", "envoy-client", f"run:docker pull {_NATS_IMAGE}", _NATS_PULL,
      "#6900 put the pull behind pull-test-images, which pulls again"),
     ("dispatch-browser.yaml", "multiprocess", f"run:docker pull {_STACK_PG_IMAGE}", _pull(_STACK_PG_IMAGE),
-     _PULL_AGAIN),
+     f"f8294810e: {_PULL_AGAIN}"),
     ("dispatch-browser.yaml", "embedder", f"run:docker pull {_STACK_PG_IMAGE}", _pull(_STACK_PG_IMAGE),
-     _PULL_AGAIN),
+     f"f8294810e: {_PULL_AGAIN}"),
     ("dispatch-browser.yaml", "visual", f"run:docker pull {_PLAYWRIGHT_IMAGE}", _pull(_PLAYWRIGHT_IMAGE),
-     _PULL_AGAIN),
+     f"f8294810e: {_PULL_AGAIN}"),
     ("dispatch-browser.yaml", "visual", f"run:docker pull {_STACK_PG_IMAGE}", _pull(_STACK_PG_IMAGE),
-     _PULL_AGAIN),
+     f"f8294810e: {_PULL_AGAIN}"),
     ("dispatch-unit-repeat.yaml", "repeat", _ZSH_APT, "uses:./.github/actions/install-zsh",
-     "the apt install of zsh moved into install-zsh"),
+     "f8294810e moved the apt install of zsh into install-zsh"),
     ("e2e.yaml", "proof", _E2E_APT_OLD, _E2E_APT_NEW,
-     "tmux moved out of the apt step into install-tmux"),
+     "f8294810e moved tmux out of the apt step into install-tmux"),
     *((file, job, "run:bun install --frozen-lockfile", "run:.github/scripts/install-frozen-bun.sh 90",
-       "the frozen install went behind install-frozen-bun.sh 90") for file, job in _FROZEN_INSTALL_JOBS),
+       "d62ba6b64 put the frozen install behind install-frozen-bun.sh") for file, job in _FROZEN_INSTALL_JOBS),
+    _by_name("ci-job-daemon-go.yaml", "daemon-go-race-legs",
+             "Install PostgreSQL 18 and pgvector (the launcher's TestPGDisk tests)",
+             "be299c5aa put the signing key's fetch behind install-pgdg-key.sh"),
+    *(_by_name("ci-job-dispatch-two-builds.yaml", job,
+               "Fetch main's history and the release tags, without their files",
+               "8255c2c14 put the history's fetch behind gh_read, and 0dceb4f2e asks for --unshallow in each attempt")
+      for job in ("dispatch-two-builds", "dispatch-two-builds-same")),
+    _by_name("ci-job-lint.yaml", "lint",
+             "Check every shell file the change adds or edits with ShellCheck at error severity",
+             "8255c2c14 put the base commit's fetch behind gh_read"),
+    _by_name("image-candidate.yaml", "listener", "Push the candidate", _PUSH_READ),
+    *(_by_name("release-envoy-listener.yaml", job, "Push the archive by its digest", _PUSH_READ)
+      for job in ("docker_push", "merge_window_push")),
+    _by_name("release.yaml", "worker_image_release", "Tag the worker image with the legion version",
+             "be299c5aa put the tag's read-back behind release-push.sh registry-read, and 0dceb4f2e reads it again on "
+             "manifest unknown after the write"),
 )
 _ALIAS_MAP = {(f".github/workflows/{file}", job, old): (new, why) for file, job, old, new, why in ALIASES}
 
@@ -3547,29 +3578,46 @@ def _frozen_site(key: str) -> str:
     return _FROZEN_B_RE.sub(r"\1<B>", key)
 
 
-def _frozen_sites(head_keys: set[str]) -> dict[str, str]:
-    """The site of each frozen install at the head, to its key there; a site two steps of the head share is left out."""
-    sites: dict[str, str | None] = {}
-    for key in head_keys:
-        site = _frozen_site(key)
-        if site != key:
-            sites[site] = None if site in sites else key
-    return {site: key for site, key in sites.items() if key is not None}
+@dataclass(frozen=True)
+class HeadSteps:
+    """The steps of the head (the working tree), as the join maps a step of a revision to one of them: the key of each;
+    the key of each frozen install by its site, its key with the B of its install-frozen-bun.sh written as <B>; and
+    the key of each step by its file, its job and its display name. A site or a display name that two steps of one job
+    share maps to neither."""
+    keys: frozenset[str]
+    frozen: dict[str, str]
+    named: dict[tuple[str, str, str], str]
 
+    @classmethod
+    def of(cls, records: list[StepRecord]) -> HeadSteps:
+        sites: dict[str, str | None] = {}
+        names: dict[tuple[str, str, str], str | None] = {}
+        for r in records:
+            site = _frozen_site(r.key)
+            if site != r.key:
+                sites[site] = None if site in sites else r.key
+            name = (r.workflow, r.job_id, r.display_name)
+            names[name] = None if name in names else r.key
+        return cls(frozenset(r.key for r in records), {site: key for site, key in sites.items() if key},
+                   {name: key for name, key in names.items() if key})
 
-def _head_key(path: str, job_id: str, d: _DefStep, head_keys: set[str],
-              frozen: dict[str, str]) -> tuple[str, str]:
-    """A step's key at the head: its own where the head has a step of that key, else the alias table's, with the
-    alias row's reason ("" where none applies). A frozen install whose key the head does not hold is the head's step
-    of its site (`frozen`, from _frozen_sites), whatever B either runs: a new B makes no new step."""
-    key = f"{path}::{job_id}::{d.identity}::{d.ordinal}"
-    if key in head_keys:
-        return key, ""
-    alias = _ALIAS_MAP.get((path, job_id, d.identity))
-    why = ""
-    if alias is not None:
-        key, why = f"{path}::{job_id}::{alias[0]}::{d.ordinal}", alias[1]
-    return (key if key in head_keys else frozen.get(_frozen_site(key), key)), why
+    def key(self, path: str, job_id: str, d: _DefStep) -> tuple[str, str]:
+        """A step's key at the head: its own where the head has a step of that key, else the alias table's, by its
+        identity or by its display name (_NAMED), with the alias row's reason ("" where none applies). A frozen install
+        whose key the head does not hold is the head's step of its site, whatever B either runs: a new B makes no new
+        step."""
+        key = f"{path}::{job_id}::{d.identity}::{d.ordinal}"
+        if key in self.keys:
+            return key, ""
+        alias = _ALIAS_MAP.get((path, job_id, d.identity)) or _ALIAS_MAP.get((path, job_id, _NAMED + d.display))
+        why = ""
+        if alias is not None:
+            target, why = alias
+            if target.startswith(_NAMED):
+                key = self.named.get((path, job_id, target[len(_NAMED):]), key)
+            else:
+                key = f"{path}::{job_id}::{target}::{d.ordinal}"
+        return (key if key in self.keys else self.frozen.get(_frozen_site(key), key)), why
 
 
 @dataclass(frozen=True)
@@ -3604,11 +3652,10 @@ class Join:
     files at the run's head and its steps paired with that job's, each pair given to `visit`. The jobs of a run that
     agree by name, started_at and completed_at are one job a re-run copied, counted once (the lowest id)."""
 
-    def __init__(self, cache: Path, reading: dict[str, Any], head_keys: set[str], log: Callable[[str], None]) -> None:
+    def __init__(self, cache: Path, reading: dict[str, Any], head: HeadSteps, log: Callable[[str], None]) -> None:
         self.gh = ActionsReader(cache, log)
         self.reading = reading
-        self.head_keys = head_keys  # the key of each step at the head, of any disposition
-        self.frozen = _frozen_sites(head_keys)
+        self.head = head  # each step at the head, of any disposition
         # A steps answer holds up to RUNS_PER_QUERY runs, several MB once parsed: keep few; a blobs answer is small.
         self.answers = _Answers(cache, 3)
         self.defs = _Definitions(reading, _Answers(cache, 8))
@@ -3689,12 +3736,12 @@ class Join:
                                                [0, run["id"], check.get("databaseId") or 0, s["number"]])
             record[0] += 1
             if d is not None:
-                key = _head_key(path, job.job_id, d, self.head_keys, self.frozen)[0]
+                key = self.head.key(path, job.job_id, d)[0]
                 self.unmatched_keys[key] = self.unmatched_keys.get(key, 0) + 1
         for s, d in pairs:
             if not s.get("startedAt") or not s.get("completedAt"):
                 continue
-            key, alias = _head_key(path, job.job_id, d, self.head_keys, self.frozen)
+            key, alias = self.head.key(path, job.job_id, d)
             started, completed = _utc(s["startedAt"]), _utc(s["completedAt"])
             visit(Sample(key, f"{path}::{job.job_id}", int((completed - started).total_seconds()),
                          str(s.get("conclusion") or "").upper(), d.coe, run["id"], check.get("databaseId") or 0,
@@ -3965,9 +4012,9 @@ class _Pool:
     at the head; of each key of `installs`, the frozen installs, the seconds of each successful sample that continues
     on no error too."""
 
-    def __init__(self, cache: Path, reading: dict[str, Any], keys: set[str], head_keys: set[str],
+    def __init__(self, cache: Path, reading: dict[str, Any], keys: set[str], head: HeadSteps,
                  log: Callable[[str], None], orphans: bool = False, installs: frozenset[str] = frozenset()) -> None:
-        self.join = Join(cache, reading, head_keys, log)
+        self.join = Join(cache, reading, head, log)
         self.check = _LogCheck(self.join.gh)
         self.steps: dict[str, _Samples] = {}
         self.commands: dict[str, _Samples] = {}
@@ -3980,7 +4027,7 @@ class _Pool:
                 if s.key in installs and s.conclusion == "SUCCESS" and not s.coe:
                     self.installs.setdefault(s.key, []).append(s.seconds)
             _samples_of(self.commands, s.command).add(s)
-            if orphans and s.key not in head_keys:
+            if orphans and s.key not in head.keys:
                 leaf = self.orphans.get(s.leaf)
                 if leaf is None:
                     leaf = self.orphans[s.leaf] = {}
@@ -4009,7 +4056,7 @@ def cmd_limits(args: argparse.Namespace) -> int:
         return 2
     everything = inventory_steps(root)
     records = [r for r in everything if r.disposition.startswith("in:")]
-    head_keys = {r.key for r in everything}
+    head = HeadSteps.of(everything)
     in_keys = {r.key for r in records}
 
     def unread_reasons(rd: dict[str, Any], name: str) -> list[str] | None:
@@ -4020,7 +4067,7 @@ def cmd_limits(args: argparse.Namespace) -> int:
 
     unread = {Path(r.workflow).name: unread_reasons(reading, Path(r.workflow).name) for r in records}
     frozen = frozenset(r.key for r in records if r.bound is not None and r.bound.attempt_bound is not None)
-    pool7 = _Pool(cache, reading, in_keys, head_keys, log, orphans=True, installs=frozen)
+    pool7 = _Pool(cache, reading, in_keys, head, log, orphans=True, installs=frozen)
     events: list[tuple[str, Sample, str]] = []
     longest: dict[str, tuple[Sample | None, int, str]] = {}  # key -> (longest, samples, the reading it came from)
     for r in records:
@@ -4053,7 +4100,7 @@ def cmd_limits(args: argparse.Namespace) -> int:
     pools30: dict[str, _Pool] = {}
     for key30, rd in readings30.items():
         if any(unread_reasons(rd, Path(r.workflow).name) is None for r in need30):
-            pools30[key30] = _Pool(cache30, rd, {r.key for r in need30}, head_keys, log)
+            pools30[key30] = _Pool(cache30, rd, {r.key for r in need30}, head, log)
     for r in need30:
         if Path(r.workflow).name not in covered:
             continue
@@ -4255,7 +4302,7 @@ def cmd_audit(args: argparse.Namespace) -> int:
         if s.key in listed and s.conclusion not in ("", "SKIPPED"):
             ran.setdefault(s.key, []).append(s)
 
-    join = Join(cache, reading, {r.key for r in everything}, log)
+    join = Join(cache, reading, HeadSteps.of(everything), log)
     join.run(visit, keep=lambda run: run.get("file") == AUDIT_FILE and run.get("event") == AUDIT_EVENT)
     groups = sum(1 for run in (reading.get("runs") or {}).values()
                  if run.get("file") == AUDIT_FILE and run.get("event") == AUDIT_EVENT)

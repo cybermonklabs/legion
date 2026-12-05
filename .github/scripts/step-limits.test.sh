@@ -1567,6 +1567,21 @@ check "its row names the alias row" \
 check "install-tmux takes the apt install's 9 s of job 145070187774" \
   "$(is "$(cell ci-job-daemon-go.yaml daemon-go-race-legs 7 longest_seconds)/$(cell ci-job-daemon-go.yaml daemon-go-race-legs 7 longest_job)" 9/145070187774)"
 
+echo "case: a named step whose commands changed takes its runs through its name's alias row"
+named_root=$(tree_copy named-root "$fixtures/heads/$h_lanes")/$h_lanes
+sed -i 's/sudo curl -fsSL --retry 3 --retry-all-errors -o/sudo curl -fsSL --retry 7 --retry-all-errors -o/' \
+  "$named_root/.github/workflows/ci-job-daemon-go.yaml"
+limits_of "$named_root" lanes
+check "the PostgreSQL install, its fetch changed, takes the 9-s run of job 145070187774" \
+  "$(is "$(cell ci-job-daemon-go.yaml daemon-go-race-legs 8 longest_seconds)/$(cell ci-job-daemon-go.yaml daemon-go-race-legs 8 longest_job)" 9/145070187774)"
+check "its row names the alias row" \
+  "$(contains "$(cell ci-job-daemon-go.yaml daemon-go-race-legs 8 note)" "alias table: be299c5aa put the signing key's fetch behind install-pgdg-key.sh$")"
+sed -i 's/name: Install PostgreSQL 18 and pgvector (the launcher.s TestPGDisk tests)/name: Install PostgreSQL 18/' \
+  "$named_root/.github/workflows/ci-job-daemon-go.yaml"
+limits_of "$named_root" lanes
+check "under another name at the head it keeps no run, and waits for the 30-day read" \
+  "$(is "$(cell ci-job-daemon-go.yaml daemon-go-race-legs 8 longest_seconds)/$(cell ci-job-daemon-go.yaml daemon-go-race-legs 8 limit_minutes)" -/pending)"
+
 echo "case: a pair whose names disagree is printed as unmatched"
 renamed_heads=$(tree_copy renamed-heads "$fixtures/heads/$h_codeql")
 sed -i 's/name: Initialize CodeQL/name: Initialise CodeQL/' "$renamed_heads/$h_codeql/.github/workflows/codeql.yaml"
