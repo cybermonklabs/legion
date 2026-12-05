@@ -22,7 +22,7 @@ Never with `jj rebase`, which rewrites pushed commits (*A wrong pushed commit*, 
 
 4. Post one PR comment with the Legion footer: `forward merge <old-tip-sha> → <new-tip-sha>; <the condition it meets>`.
 
-After a retarget, do the same merge onto the new base, and cite the new head's run in the PR body.
+After a retarget, do the same merge onto the new base, and cite the new head's run in the PR body at your handoff.
 Recover a jj mistake forward (`jj new`, `jj restore <paths>`), never with `jj undo`, `jj abandon` or `jj op restore`.
 
 ## Reading a merge of the base
@@ -68,5 +68,5 @@ Where every step of the task has run, in `retro` or in `accepting` with no step 
 
 Never rewrite a pushed commit: no `jj squash --into` it, no new description, no backward bookmark move, no force push.
 A rewrite moves every commit built on it and leaves reviews, CI runs and links naming a commit GitHub no longer holds.
-Answer a wrong commit with a follow-up commit on top, and a wrong message with a line in the PR body.
+Answer a wrong commit with a follow-up commit on top, and a wrong message with a line in the PR body, written at your handoff.
 A base frozen for others to stack on takes its fixes the same way; the body's `Chain` line records it.
