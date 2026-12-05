@@ -1,3 +1,5 @@
+/** @stack real times the real server's first Dismissed page over thousands of stored
+ *  dismissals; follows the cursor and restores a row, on one worker in chromium-alone */
 import { INBOX_THREAD_KINDS } from "@legion/contracts/dispatch-api-constants";
 
 import type { MyRepliesResponse } from "../web/src/api/types";

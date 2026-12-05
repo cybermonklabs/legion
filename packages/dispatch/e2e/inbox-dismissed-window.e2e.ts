@@ -1,3 +1,5 @@
+/** @stack real counts drawn rows over a thousand stored dismissals, and checks focus during
+ *  scroll and after a real restore from outside the page */
 import { setLiveSessions } from "./agents";
 import { createIssue, createProject, dismissInbox } from "./api";
 import { countDismissedThreads, isDismissedPage, seedDismissedThreads } from "./dismissed-seed";

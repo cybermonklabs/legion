@@ -1,4 +1,5 @@
 import { actorActText } from "@legion/contracts/actor-label";
+import { firstGrapheme } from "@legion/contracts/text-cut";
 import { Fragment, type ReactNode, useMemo } from "react";
 
 import type { Actor, AskResolution } from "../../api/types";
@@ -160,14 +161,14 @@ export function AgentName(props: AgentNameProps): ReactNode {
   );
 }
 
-/** A Conversation avatar's initials: the first letter of the first two words of an agent's
- *  name (never its attribution). */
+/** A Conversation avatar's initials: the first grapheme of each of the first two words in the
+ *  agent's name (never its attribution). */
 function agentInitials(name: string): string {
   return name
     .split(/\s+/)
     .filter(Boolean)
     .slice(0, 2)
-    .map((part) => part[0]?.toUpperCase())
+    .map((part) => firstGrapheme(part).toUpperCase())
     .join("");
 }
 

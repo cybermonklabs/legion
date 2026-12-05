@@ -1,4 +1,5 @@
-/** Dispatch dismisses stored threads on the reader's own writes and lists them again, unread,
+/** @stack real
+ *  Dispatch dismisses stored threads on the reader's own writes and lists them again, unread,
  *  after someone else replies. The page re-reads those writes and moves focus after its held
  *  Send completes. */
 import type { InboxRow, MyRepliesResponse } from "../web/src/api/types";
