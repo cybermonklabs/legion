@@ -956,6 +956,124 @@ for (const refused of ["cut", "paste"] as const) {
   });
 }
 
+/** The text of each block a fold draws hidden, in document order. */
+function hiddenTexts(view: EditorView): string[] {
+  return [...view.dom.querySelectorAll("[data-outline-hidden]")].map(
+    (element) => element.textContent ?? ""
+  );
+}
+
+/** Put the caret `offset` characters into the text block reading `text`. */
+function caretIn(view: EditorView, text: string, offset: number): void {
+  const block = paragraph(view.state.doc, text);
+  view.dispatch(
+    view.state.tr.setSelection(TextSelection.create(view.state.doc, block.pos + 1 + offset))
+  );
+  view.focus();
+}
+
+/** The drawn text block that holds the caret. */
+function caretBlock(view: EditorView): Element {
+  const dom = view.nodeDOM(view.state.selection.$from.before());
+  if (!(dom instanceof window.Element)) throw new Error("Missing caret block");
+  return dom;
+}
+
+test("a paragraph moved down past a folded heading keeps its caret visible and the fold hides the same blocks", async () => {
+  await withMarksEditor(
+    "Moved\n\n# Heading\n\nFirst hidden\n\nSecond hidden\n\n# Next\n",
+    ({ view }) => {
+      expect(toggleFold(view, paragraph(view.state.doc, "Heading").pos)).toBe(true);
+      expect(hiddenTexts(view)).toEqual(["First hidden", "Second hidden"]);
+      caretIn(view, "Moved", 2);
+      expect(press(view, "ArrowDown", { altKey: true, shiftKey: true })).toBe(true);
+      expect(blockTexts(view.state.doc)).toEqual([
+        "Heading",
+        "First hidden",
+        "Second hidden",
+        "Moved",
+        "Next",
+      ]);
+      expect(hiddenTexts(view)).toEqual(["First hidden", "Second hidden"]);
+      expect(outlineFoldsKey.getState(view.state)?.folded).toEqual(
+        new Set([paragraph(view.state.doc, "Heading").pos])
+      );
+      const caret = caretBlock(view);
+      expect(caret.textContent).toBe("Moved");
+      expect(caret.closest("[hidden]")).toBeNull();
+    },
+    { undo: "shared" }
+  );
+});
+
+test("a paragraph moved up from below a folded heading's hidden blocks lands above the heading", async () => {
+  await withMarksEditor(
+    "Before\n\n# Heading\n\nHidden\n\n# Next\n",
+    ({ view }) => {
+      expect(toggleFold(view, paragraph(view.state.doc, "Heading").pos)).toBe(true);
+      // A block that enters the section after the fold is not one the fold hides.
+      const { schema } = view.state;
+      view.dispatch(
+        view.state.tr.insert(
+          paragraph(view.state.doc, "Next").pos,
+          schema.nodes.paragraph.create(null, schema.text("Later"))
+        )
+      );
+      expect(hiddenTexts(view)).toEqual(["Hidden"]);
+      caretIn(view, "Later", 2);
+      expect(press(view, "ArrowUp", { altKey: true, shiftKey: true })).toBe(true);
+      expect(blockTexts(view.state.doc)).toEqual(["Before", "Later", "Heading", "Hidden", "Next"]);
+      expect(hiddenTexts(view)).toEqual(["Hidden"]);
+      expect(outlineFoldsKey.getState(view.state)?.folded).toEqual(
+        new Set([paragraph(view.state.doc, "Heading").pos])
+      );
+      const caret = caretBlock(view);
+      expect(caret.textContent).toBe("Later");
+      expect(caret.closest("[hidden]")).toBeNull();
+    },
+    { undo: "shared" }
+  );
+});
+
+test("the fold restore after a move applies the caret rule and never hides the caret", async () => {
+  await withMarksEditor(
+    "- Parent\n  - Child\n  - Moved\n- Next\n",
+    ({ view }) => {
+      const item = (text: string) => {
+        const found = outlineNodes(view.state.doc).find(
+          ({ node }) => node.type.name === "list_item" && node.child(0).textContent === text
+        );
+        if (!found) throw new Error(`Missing list item ${text}`);
+        return found;
+      };
+      caretIn(view, "Moved", 2);
+      const moved = item("Moved");
+      const next = item("Next");
+      const tr = view.state.tr;
+      expect(
+        moveOutlineRange(
+          tr,
+          moved.pos,
+          moved.pos + moved.node.nodeSize,
+          next.pos + next.node.nodeSize
+        )
+      ).toBe(true);
+      dispatchAsOwnUndoStep(view, tr);
+      expect(toggleFold(view, item("Parent").pos)).toBe(true);
+      expect(hiddenTexts(view)).toEqual(["Child"]);
+      // Undo puts the caret's item back into the folded item's list. Its paste opens that fold,
+      // and the restore after the paste must not close it again over the caret.
+      expect(press(view, "z", { ctrlKey: true })).toBe(true);
+      expect(item("Parent").node.textContent).toBe("ParentChildMoved");
+      const caret = caretBlock(view);
+      expect(caret.textContent).toBe("Moved");
+      expect(caret.closest("[hidden]")).toBeNull();
+      expect(outlineFoldsKey.getState(view.state)?.folded.size).toBe(0);
+    },
+    { undo: "shared" }
+  );
+});
+
 /** The text of each top-level block, in order. */
 function blockTexts(doc: Node): string[] {
   return doc.children.map((node) => node.textContent);

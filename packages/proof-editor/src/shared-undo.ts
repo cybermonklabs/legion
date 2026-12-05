@@ -118,11 +118,12 @@ function dispatchMove(
   }
   const moves = tr.getMeta(outlineMoveKey) as readonly OutlineMove[];
   const inverse = moves.map((move) => inverseMove(tr.docs[move.step], move)).reverse();
-  const folded = new Set<string>();
-  for (const pos of outlineFoldsKey.getState(view.state)?.folded ?? []) {
+  const folds = outlineFoldsKey.getState(view.state);
+  const folded = new Map<string, ReadonlySet<string> | undefined>();
+  for (const pos of folds?.folded ?? []) {
     const node = view.state.doc.nodeAt(pos);
     const id = node && blockIdOf(node);
-    if (id) folded.add(id);
+    if (id) folded.set(id, folds?.held.get(pos));
   }
   // Only a move that applies closes the shared typing group before its writes.
   closeSharedUndoStep(view);
@@ -134,13 +135,14 @@ function dispatchMove(
     view.dispatch(part);
     first ??= part;
   }
-  // A cut temporarily removes its fold anchors. Restore this reader's folds by block ID
-  // only after the paste, without adding document content or an undo step.
+  // A cut temporarily removes its fold anchors. Restore this reader's folds by block ID, each
+  // with the blocks it holds, only after the paste, without adding document content or an undo
+  // step. The folds plugin keeps the caret out of what the restore hides.
   if (folded.size > 0) {
-    const restore = new Set<number>();
+    const restore = new Map<number, ReadonlySet<string> | undefined>();
     view.state.doc.descendants((node, pos) => {
       const id = blockIdOf(node);
-      if (id && folded.has(id)) restore.add(pos);
+      if (id && folded.has(id)) restore.set(pos, folded.get(id));
     });
     view.dispatch(
       view.state.tr.setMeta(outlineFoldsKey, { restore }).setMeta("addToHistory", false)

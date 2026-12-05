@@ -2,7 +2,7 @@ import type { Node, ResolvedPos } from "@milkdown/kit/prose/model";
 import { NodeSelection, Plugin, PluginKey } from "@milkdown/kit/prose/state";
 import type { EditorView } from "@milkdown/kit/prose/view";
 import { $prose } from "@milkdown/kit/utils";
-import { foldRange, outlineFoldsKey, toggleFold } from "./outliner-folds";
+import { foldHiding, foldRange, outlineFoldsKey, toggleFold } from "./outliner-folds";
 import {
   isOutlineContainer,
   itemAt,
@@ -433,7 +433,11 @@ export const outlinerControlsPlugin = $prose(
               .setSelection(NodeSelection.create(view.state.doc, active.pos))
               .setMeta("addToHistory", false)
           );
-          const tr = moveSelectedOutline(view.state, event.key === "ArrowUp" ? -1 : 1);
+          const tr = moveSelectedOutline(
+            view.state,
+            event.key === "ArrowUp" ? -1 : 1,
+            foldHiding(view.state)
+          );
           if (tr) dispatchAsOwnUndoStep(view, tr);
           view.focus();
         });

@@ -198,9 +198,14 @@ export function moveOutlineRange(
   return true;
 }
 
+/** Moves each selected unit past its neighbour. `foldHiding` names the reader's fold that hides
+ *  the block starting at a position: a unit moved up passes that whole fold and lands above its
+ *  heading or item, never among blocks drawn hidden, where it would move without a visible
+ *  change. A unit moved down passes the neighbour's whole section, folded or not. */
 export function moveSelectedOutline(
   state: EditorState,
-  direction: -1 | 1
+  direction: -1 | 1,
+  foldHiding?: (pos: number) => number | undefined
 ): Transaction | undefined {
   const nodes = selectedOutlineNodes(state);
   const runs: { from: number; to: number; destination: number }[] = [];
@@ -228,6 +233,14 @@ export function moveSelectedOutline(
           if (node.type.name !== "heading") continue;
           if (node.attrs.level === first.node.attrs.level) destination = pos;
           if (node.attrs.level <= first.node.attrs.level) break;
+        }
+      }
+      if (direction === -1 && foldHiding) {
+        // A fold outside the unit's parent hides the unit too; a key move keeps its depth.
+        let fold = foldHiding(destination);
+        while (fold !== undefined && $first.sameParent(state.doc.resolve(fold))) {
+          destination = fold;
+          fold = foldHiding(destination);
         }
       }
       runs.push({ from: first.pos, to: end, destination });
