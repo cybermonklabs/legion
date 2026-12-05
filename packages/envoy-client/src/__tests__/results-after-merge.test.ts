@@ -201,6 +201,16 @@ test("brief cuts a reading by code point, so a character across the cut prints w
   expect(outside).not.toContain("\\ud83d");
 });
 
+test("brief leaves whole a reading of no more characters than the cut, though it holds more UTF-16 units", () => {
+  const reading = "😀".repeat(150);
+  const outside = render(
+    { results: [{ ...pass, observed: reading, commit_stands: { answer: "other_commit" } }] },
+    true
+  );
+  expect(outside).toContain(`Reading: ${reading}`);
+  expect(outside).not.toContain("…");
+});
+
 test("a before-merge check keeps its existing result head wording", () => {
   expect(
     render({

@@ -11,6 +11,7 @@ import type {
 import { actorText } from "../actor-text";
 import { ESCAPED, hex } from "../runner-log";
 import { leftOutAt, orLeftOut } from "./as-of";
+import { lengthOfFirst } from "./observed-text";
 
 /** How many characters of a reading `--brief` keeps. R2 of the spec sets the number: a reader
  *  who wants the gate alone on an issue holding hundreds of results reads this much of a reading
@@ -253,16 +254,9 @@ function readingLines(result: CheckResult, brief: boolean, indent = "    "): str
   const observed = result.observed;
   if (observed === "") return [`${indent}The role recorded no reading.`];
   const cut = brief && result.commit_stands?.answer !== "at_basis";
-  // A string holds no more code points than UTF-16 units, so a reading of at most
-  // BRIEF_READING_CHARACTERS units is never cut, and builds no array of its points.
-  if (cut && observed.length > BRIEF_READING_CHARACTERS) {
-    // A cut by code point, so no character is cut in two and printed as a lone surrogate.
-    const points = Array.from(observed);
-    if (points.length > BRIEF_READING_CHARACTERS) {
-      return [
-        `${indent}Reading: ${points.slice(0, BRIEF_READING_CHARACTERS).join("")}… (result ${result.id})`,
-      ];
-    }
+  const end = cut ? lengthOfFirst(observed, BRIEF_READING_CHARACTERS) : undefined;
+  if (end !== undefined) {
+    return [`${indent}Reading: ${observed.slice(0, end)}… (result ${result.id})`];
   }
   return [`${indent}Reading: ${observed}`];
 }
