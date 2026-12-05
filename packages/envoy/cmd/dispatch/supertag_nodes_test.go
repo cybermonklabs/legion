@@ -322,31 +322,33 @@ func requireTheStoreHoldsTheFilesSchemaAndTheBackfill(t *testing.T, ctx context.
 }
 
 // planRoleTypeMigration is the type migration that adds `plan_role` and moves every block type to
-// version 13, and versionFourteenTypeMigration the one after it, which moves every block type to
-// version 14 and `plan_role`'s creatable_since to 15. releaseBeforePlanRole is the newest migration
-// of the release before planRoleTypeMigration, which holds
-// 20261129151022_graph_supertags_decision_reading, the type migration that moves every block type
-// to 12, and meets those two as its pending type migrations.
+// version 13, ciRepoTypeMigration the one after it, which adds `check`'s `ci_repo` and moves every
+// block type to version 14, and versionFifteenTypeMigration the one after that, which moves every
+// block type to version 15 and the creatable_since of `plan_role` and of `ci_repo` to 16.
+// releaseBeforePlanRole is the newest migration of the release before planRoleTypeMigration, which
+// holds 20261129151022_graph_supertags_decision_reading, the type migration that moves every block
+// type to 12, and meets those three as its pending type migrations.
 const (
-	planRoleTypeMigration        = 20261201075933
-	versionFourteenTypeMigration = 20261201193844
-	releaseBeforePlanRole        = 20261130131134
+	planRoleTypeMigration       = 20261201075933
+	ciRepoTypeMigration         = 20261201081635
+	versionFifteenTypeMigration = 20261201193844
+	releaseBeforePlanRole       = 20261130131134
 )
 
 // TestThePlanRoleTypeMigrationOverTheReleaseBeforeLeavesTheFilesSchema runs
-// 20261201075933_graph_supertags_plan_role and 20261201193844_graph_supertags_version_14 over a
-// backfilled store that the runner migrated through releaseBeforePlanRole,
-// 20261129151022_graph_supertags_decision_reading among them: the store of the release before,
-// which meets the two as its pending type migrations.
+// 20261201075933_graph_supertags_plan_role, 20261201081635_graph_supertags_check_ci_repo and
+// 20261201193844_graph_supertags_version_15 over a backfilled store that the runner migrated
+// through releaseBeforePlanRole, 20261129151022_graph_supertags_decision_reading among them: the
+// store of the release before, which meets the three as its pending type migrations.
 // TestATypeMigrationAfterTheBackfillIsAdmittedAndLeavesTheFilesSchema runs them with every type
 // migration after the backfill, in the steps a deployment meets them in (deploySteps), over a store
 // that holds none of them. The census over the store of the release before, at the one-byte limit
-// (censusLimit), must judge these two alone among the type migrations numbered through the second
+// (censusLimit), must judge these three alone among the type migrations numbered through the last
 // and admit each for bounded writes of graph_nodes and graph_tuples. The runner then applies them
 // and every later migration in version order, and the store must build the file's schema and keep
 // what the backfill wrote, as in that test. The control is 20261201193844 with one block type, check
-// say, left at version 13 in its row and in its tuple: run over the store of the release before, it
-// leaves check at 13, below the file's 14, and this test fails naming check
+// say, left at version 14 in its row and in its tuple: run over the store of the release before, it
+// leaves check at 14, below the file's 15, and this test fails naming check
 // (requireEveryBlockTypeCarriesTheFilesVersion).
 func TestThePlanRoleTypeMigrationOverTheReleaseBeforeLeavesTheFilesSchema(t *testing.T) {
 	t.Parallel()
@@ -365,12 +367,12 @@ func TestThePlanRoleTypeMigrationOverTheReleaseBeforeLeavesTheFilesSchema(t *tes
 		t.Fatalf("load the store's migrations: %v", err)
 	}
 	over := fmt.Sprintf("the store of the release before, migrated through %d", releaseBeforePlanRole)
-	if judged := requireTheCensusAdmitsEachTypeMigrationAboveTheLimit(t, ctx, pool, migrations, versionFourteenTypeMigration); judged != 2 {
-		t.Fatalf("the census judged %d type migrations numbered through %d over %s; want 2, %d and %d, the two type migrations the release before does not hold",
-			judged, versionFourteenTypeMigration, over, planRoleTypeMigration, versionFourteenTypeMigration)
+	if judged := requireTheCensusAdmitsEachTypeMigrationAboveTheLimit(t, ctx, pool, migrations, versionFifteenTypeMigration); judged != 3 {
+		t.Fatalf("the census judged %d type migrations numbered through %d over %s; want 3, %d, %d and %d, the three type migrations the release before does not hold",
+			judged, versionFifteenTypeMigration, over, planRoleTypeMigration, ciRepoTypeMigration, versionFifteenTypeMigration)
 	}
 	if err := database.Migrate(ctx); err != nil {
-		t.Fatalf("apply %d, %d and the migrations after them over %s: %v", planRoleTypeMigration, versionFourteenTypeMigration, over, err)
+		t.Fatalf("apply %d, %d, %d and the migrations after them over %s: %v", planRoleTypeMigration, ciRepoTypeMigration, versionFifteenTypeMigration, over, err)
 	}
 
 	requireTheStoreHoldsTheFilesSchemaAndTheBackfill(t, ctx, pool, backfilled)
@@ -581,8 +583,9 @@ func runTheDeploySteps(t *testing.T, ctx context.Context, database, released *st
 // with a `create sequence`, a statement off the census's keep-on list (pgmigrate's listedKind), so
 // it takes the size exemptions from every pending migration after it too, and the releases that
 // hold the type migrations 20261129151022_graph_supertags_decision_reading,
-// 20261201075933_graph_supertags_plan_role and 20261201193844_graph_supertags_version_14 follow
-// legion-envoy-v35.69.0 (the change entries pr5542-block-schema-12, plan-role-reader and
+// 20261201075933_graph_supertags_plan_role, 20261201081635_graph_supertags_check_ci_repo and
+// 20261201193844_graph_supertags_version_15 follow legion-envoy-v35.69.0 (the change entries
+// pr5542-block-schema-12, plan-role-reader, INFRA-7154-Added-20261201-081635 and
 // pr4173-decisions-are-nodes of packages/envoy say so). A deployment meets each type migration
 // numbered above one of these over a store where it is applied already, and the census judges it
 // there (TestATypeMigrationAfterTheBackfillIsAdmittedAndLeavesTheFilesSchema).
