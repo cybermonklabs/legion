@@ -72,6 +72,13 @@ var textReaders = map[string]bool{
 	"errors.New": true, "fmt.Errorf": true,
 }
 
+// statementParameters are the calls of a statement whose arguments after the statement are its
+// parameters: Exec(<ctx>, <statement>, <parameter>...), and Query and QueryRow the same way. A
+// literal among the parameters is no site (testdb_test.go's
+// TestOnlyExplicitAdminPoolCallsReuseConnections finds its drop in pg_stat_activity by the drop's
+// text).
+var statementParameters = map[string]bool{"Exec": true, "Query": true, "QueryRow": true}
+
 // migrationReaderCalls are the calls that answer shipped migration text: the dispatch store's
 // MigrationText and its tests' shippedMigrations, and pgmigrate's LoadBuilt. A reference to a
 // package's embedded migrationFiles, and migrations.All, read it too (funcFacts.reads).
@@ -424,8 +431,9 @@ func receiverName(expr ast.Expr) string {
 
 // factWalk visits one function's body (or a declaration outside every function), keeping what
 // the inventories judge in f. Its flags hold for the node it visits and those below: inText under
-// a textReaders call, whose literals are no site; inConcat under a + concatenation, which is
-// judged as a rename once, at its top; inMigration under a testdbcost.Migration call.
+// a textReaders call and among a statement's parameters (statementParameters), whose literals are
+// no site; inConcat under a + concatenation, which is judged as a rename once, at its top;
+// inMigration under a testdbcost.Migration call.
 type factWalk struct {
 	read                          fileReader
 	f                             *funcFacts
@@ -566,6 +574,17 @@ func (w factWalk) call(call *ast.CallExpr) ast.Visitor {
 	}
 	if textReaders[qualifier+"."+name] {
 		w.inText = true
+	}
+	if statementParameters[name] && len(call.Args) > 2 {
+		// The arguments after the statement are its parameters, values the server binds and
+		// never runs: a literal there is text the code looks a statement up by, no site.
+		ast.Walk(w, call.Fun)
+		for i, arg := range call.Args {
+			parameter := w
+			parameter.inText = w.inText || i >= 2
+			ast.Walk(parameter, arg)
+		}
+		return nil
 	}
 	return w
 }

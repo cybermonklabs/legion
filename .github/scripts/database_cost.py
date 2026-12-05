@@ -239,6 +239,7 @@ SCRIPT_TABLE = {
     SKIP_HARNESS_PATH: {"writes": "control cases under controls/, which the job's log names"},
     ".github/scripts/go-cpu-runner.py": {"writes": "the runner's facts under cpu/runner/, no events"},
     ".github/scripts/go-cpu-exec.py": {"writes": "rows under cpu/, no events"},
+    ".github/scripts/postgres-roundtrips.sh": {"writes": "the round-trip probe's measurements under pg/, no events"},
     # Harnesses that name go-test-events: each runs its subject under a RUNNER_TEMP of its own, or
     # holds the name as text, and writes nothing into the job's.
     ".github/scripts/check-ci-filters.test.sh": {"writes": "nothing there: the name is fixture text"},

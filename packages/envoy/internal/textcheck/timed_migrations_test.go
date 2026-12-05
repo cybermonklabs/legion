@@ -44,6 +44,10 @@ var migrationReadersExempt = map[string]string{
 	"internal/dispatch/store/store_test.go assertRecordsEveryVersion":                                                          "loads the embedded set for its versions, which it compares with the rows schema_migrations records",
 	"internal/dispatch/textversions/reread_plan_test.go TestTheReReadsLogReadUsesItsIndex":                                     "reads the index's migration for the predicate its text holds, and runs none of it",
 	"internal/pgmigrate/nontransactional_test.go TestLoadBuiltKeepsTheMarkerChecks":                                            "loads a set the test writes in an fstest.MapFS, no shipped migration, and runs none",
+	"internal/pgmigrate/parse_tree_test.go TestConstantsReadTheArmTheParserSets": "parses a migration's text (parseStatements) for the constant its column default " +
+		"holds, and runs none of it",
+	"internal/pgmigrate/parse_tree_test.go TestTheTypedWalkReadsEveryNodeThatNamesARelationOrAFunction": "parses two migrations' text (parseStatements) for the " +
+		"relations their statements name, and runs none of it",
 }
 
 // Every migration a test runs is timed, whoever runs it. A store, or pgmigrate's package
