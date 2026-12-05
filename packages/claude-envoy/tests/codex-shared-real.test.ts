@@ -609,7 +609,7 @@ async function send(id: string, message: string) {
 
 async function carrying(id: string, message: string, sentAt: number, timeout = bound) {
   const row = await until(
-    `${id} to read ${message} since acceptance after ${elapsed(sentAt)} s`,
+    `${id} to read ${message}`,
     sentAt + timeout,
     () => {
       let first: ModelRequest | undefined
@@ -620,7 +620,10 @@ async function carrying(id: string, message: string, sentAt: number, timeout = b
       }
       return first
     },
-  )
+  ).catch((cause: unknown) => {
+    console.error(`${message} observation failed after ${elapsed(sentAt)} s since acceptance`)
+    throw cause
+  })
   expect(row.at - sentAt).toBeLessThanOrEqual(timeout)
   expect(row.turn).not.toBeNull()
   console.log(
@@ -1158,10 +1161,11 @@ scenario("resumed", () =>
 scenario("single-mcp", () =>
   viaDaemon(async (home) => {
     const a = await startThread(home)
-    const b = await startThread(home)
     const firstA = await idle(a)
+    await listed(a.id, firstA.at)
+    const b = await startThread(home)
     const firstB = await idle(b)
-    await Promise.all([listed(a.id, firstA.at), listed(b.id, firstB.at)])
+    await listed(b.id, firstB.at)
     const appServer = (await a.server()).parent
     expect(launches().filter(({ parent }) => parent === appServer)).toHaveLength(1)
 
