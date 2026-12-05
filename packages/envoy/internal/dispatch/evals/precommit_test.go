@@ -23,8 +23,9 @@ import (
 // marking at least three cuts), each page alone (pageAlone), the first paint of every cut a commit
 // can mark (every project's own and its cut of each repository the rows or the defaults name) is
 // read in one snapshot, as the eval list reads (readListStateIn: the stored figures where they
-// answer, the fold of the day rows otherwise), over the bench's k14 pages' first paints and one
-// with a week's compare range: before the write; at the hook inside the write's publishing
+// answer, the fold of the day rows otherwise), over the first paints of 84 days to today against
+// the 84 before, of 28 days and of 7 days, and one with a week's compare range (oneStateReads):
+// before the write; at the hook inside the write's publishing
 // transaction just before its commit (firstPaintHook); right after its commit, before the merge of
 // its staging after its drain; and after that merge. Of every eval of every cut the commit marked,
 // over every read: the read inside the write states what the read before it stated, every value;
@@ -33,8 +34,8 @@ import (
 // whose mark records its first paint as folded already; and the write moved some value, so neither
 // check holds of nothing. It logs how many writes, marked cuts and reads it compared, and fails
 // where it compared none. Red where the marked cuts' first paints are folded after the publishing
-// commit (as at b54ec8d0): the read right after the commit states the figures from before the
-// write over rows or a selection that moved.
+// commit: the read right after the commit states the figures from before the write over rows or a
+// selection that moved.
 func TestAPrecommitFoldKeepsEveryFirstPaintInOneState(t *testing.T) {
 	t.Cleanup(func() { firstPaintHook = nil })
 	writes, cuts, reads := 0, 0, 0
@@ -88,8 +89,8 @@ type paintState struct {
 	marks   map[staleCut]cutMark
 }
 
-// oneStateReads is the first paints the check reads of each cut: the bench's k14 pages', 84 days to
-// today against the 84 before, 28 days and 7 days, and 7 days against the 7 before.
+// oneStateReads is the first paints the check reads of each cut: 84 days to today against the 84
+// before, 28 days and 7 days, and 7 days against the 7 before.
 func oneStateReads() []paintRead {
 	c84, c7 := rangeOf(84, refresherToday.AddDate(0, 0, -84)), rangeOf(7, refresherToday.AddDate(0, 0, -7))
 	return []paintRead{
@@ -324,11 +325,12 @@ func (r *refresherRig) expectOneState(t *testing.T, what string, write func()) (
 	return len(marked), checked
 }
 
-// The checks of the rule every form 3 staging keeps between its commit and its merge (precommit.go,
-// commitStaging, paintMergeStatements): a read lays a staged figure, and the merge writes it, only
-// where the stored figure stands as it was staged against (was_*), or none stands for one to make.
-// Each staging below is a register write's (markMovedKey), the one form 3 staging a write that is
-// no pass of the refresher's can leave unmerged while another writer moves its cuts' figures.
+// The checks of the rule every staging of first paints a publishing transaction makes keeps between
+// its commit and its merge (precommit.go, commitStaging, paintMergeStatements): a read lays a
+// staged figure, and the merge writes it, only where the stored figure stands as it was staged
+// against (was_*), or none stands for one to make. Each staging below is a register write's
+// (markMovedKey), the one staging of first paints that a write that is no pass of the refresher's
+// can leave unmerged while another writer moves its cuts' figures.
 
 // mergeCutsRead is the first statement of the merge of a staging's first paints into the stored
 // figures (mergeStagedPaint): its read of the cuts whose marks point at the staging.
@@ -461,7 +463,7 @@ func (r *refresherRig) afterMerge(t *testing.T, plain *Store, through time.Time,
 }
 
 // TestAReadingsWriteBeforeAStagingsMergeIsReadAtOnceAndTheMergeLeavesItsFigures (the was_* rule of
-// every form 3 staging, case A, and the guarded merge): over EVAL's logged review-latency
+// every staging of first paints, and the guarded merge): over EVAL's logged review-latency
 // (seedLoggedQuantile), settled, a register write folds its minutes by their largest value, which
 // stages the first paint of its two cuts, the project's own and acme/web's, in its transaction and
 // points their marks at the staging (registerHeldAtMerge). Between its commit and the merge of the
@@ -535,7 +537,7 @@ func TestAReadingsWriteBeforeAStagingsMergeIsReadAtOnceAndTheMergeLeavesItsFigur
 }
 
 // TestARefoldBatchBeforeAStagingsMergeIsReadAtOnceAndTheMergeLeavesItsFigures (the was_* rule of
-// every form 3 staging, case C, and the guarded merge with the refresher's refold batch in the
+// every staging of first paints, and the guarded merge with the refresher's refold batch in the
 // readings write's place): over EVAL's logged review-latency (seedLoggedQuantile), settled, a
 // register write folds its minutes by their largest value, which stages the first paint of its
 // two cuts, the project's own and acme/web's, in its transaction and points their marks at the
@@ -629,7 +631,7 @@ func TestARefoldBatchBeforeAStagingsMergeIsReadAtOnceAndTheMergeLeavesItsFigures
 const pastBoundDays = 180
 
 // TestAReadingsWritePastItsBoundBeforeAStagingsMergeLeavesTheFirstPaintInOneStateUntilItsBatch (the
-// was_* rule of every form 3 staging, case D): over EVAL's logged review-latency
+// was_* rule of every staging of first paints): over EVAL's logged review-latency
 // (seedLoggedQuantile) and a logged eval backfill of 30 series (writeBackfill), settled, a register
 // write folds review-latency's minutes by their largest value, which stages the first paint of its
 // two cuts, the project's own and acme/web's, and points their marks at the staging
@@ -723,4 +725,62 @@ func TestAReadingsWritePastItsBoundBeforeAStagingsMergeLeavesTheFirstPaintInOneS
 		t.Errorf("the passes after the first-paint batches left the cuts %v marked, want their refolds done", marks)
 	}
 	expectTruth(t, "once the refresher settled", r.storedFigures(t), r.truthFigures(t))
+}
+
+// TestAMoveWhoseFirstPaintsStageNoRowBeginsNoStaging: a publishing write begins its staging of first
+// paints, a row of eval_rebuilds, only once a fold has rows to stage (stagingFor), so a write whose
+// folds stage nothing writes no row there. Over buildPierAndQuay's history, PIER's move to
+// acme/quay is published by a page (pageAlone) that marks its cuts, once with both projects'
+// figures folded nowhere, as before their figures walk's first pass, so each cut's first paint is
+// left owed, and once with them folded through a day before every row, so each cut's first paint
+// folds no row and is recorded as folded, its mark pointing at no staging. Each time eval_rebuilds
+// holds the rows it held before the move, and no mark points at a staging. Red where the page's
+// folds begin their staging before they fold: each move then writes a staging that holds no row.
+func TestAMoveWhoseFirstPaintsStageNoRowBeginsNoStaging(t *testing.T) {
+	t.Parallel()
+	before := refresherToday.AddDate(0, 0, -400)
+	for _, figures := range []struct {
+		name   string
+		leave  func(t *testing.T, r *refresherRig)
+		folded bool
+	}{
+		{"folded nowhere", func(t *testing.T, r *refresherRig) {
+			r.exec(t, "leave the projects' figures built nowhere", `delete from eval_figures_built`)
+			r.exec(t, "leave the projects' figures walks unbegun", `delete from eval_days_walks where family = $1`, walkFigures)
+		}, false},
+		{"folded through a day before every row", func(t *testing.T, r *refresherRig) {
+			r.exec(t, "leave the projects' figures built through a day before every row", `update eval_figures_built set through = $1`, before)
+			r.exec(t, "leave the projects' figures walks unbegun", `delete from eval_days_walks where family = $1`, walkFigures)
+		}, true},
+	} {
+		t.Run(figures.name, func(t *testing.T) {
+			r := newRefresherRig(t)
+			buildPierAndQuay(t, r)
+			figures.leave(t, r)
+			rebuilds := r.count(t, `select count(*) from eval_rebuilds`)
+			r.exec(t, "move PIER's default repository", `update projects set default_repo = $1 where key = 'PIER'`, quayRepo)
+			r.pageAlone(t)
+			var marks, folded, painted int
+			if err := r.database.Pool.QueryRow(t.Context(), `select count(*), count(ready_through), count(painted) from eval_figure_cuts_stale`).Scan(&marks, &folded, &painted); err != nil {
+				t.Fatalf("read the marks of PIER's move: %v", err)
+			}
+			if marks == 0 {
+				t.Fatal("the page that published PIER's move marked no cut, and the check needs the folds of its marks")
+			}
+			if began := r.count(t, `select count(*) from eval_rebuilds`) - rebuilds; began != 0 {
+				t.Errorf("the page that published PIER's move wrote %d rows of eval_rebuilds, want none: its folds staged no row", began)
+			}
+			if painted != 0 {
+				t.Errorf("%d of the %d marks of PIER's move point at a staging, want none", painted, marks)
+			}
+			want := 0
+			if figures.folded {
+				want = marks
+			}
+			if folded != want {
+				t.Errorf("of the %d marks of PIER's move %d record their first paint as folded, want %d", marks, folded, want)
+			}
+			t.Logf("PIER's move marked %d cuts, %d of them with their first paint folded", marks, folded)
+		})
+	}
 }

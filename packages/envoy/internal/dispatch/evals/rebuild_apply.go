@@ -20,7 +20,8 @@ import (
 // every cut whose figures the rebuild staged, naming the evals it staged them of, whatever mark
 // held the cut before (markStagedCuts). From its commit a first paint of such a cut lays the staged
 // figures over the stored ones where the batch that applies each would write it now (flipStaging),
-// and reads no day row; a read of an older range of an eval the mark names folds the day rows it
+// and reads no day row but in the one case ReadStoredFiguresIn names (held_through, logPastHeld);
+// a read of an older range of an eval the mark names folds the day rows it
 // flipped (builtCut.serves), the fold the staged figures hold, and every other eval reads its
 // stored figures, which the rebuild found the fold of those rows already, so it staged none of
 // them. The refold of each of those marks (refoldStaleCuts) then applies the staged figures rather
@@ -441,141 +442,71 @@ func markStagedCuts(ctx context.Context, tx pgx.Tx, rb int64, staged []stagedMar
 }
 
 // stagedOwners is the keys the project $2 reads (eval_project_owners: its own, then the owner keys
-// it reads), read once for each statement of a batch, under which movedProbe looks up the days a
+// it reads), read once for each statement of a batch, under which applyMoved looks up the days a
 // statement moved since the rebuild $1 began building (eval_rebuild_moved, migration
 // 20261120072042).
 const stagedOwners = `
 		with owners as materialized (select o.owner from eval_project_owners o where o.project_key = $2)`
 
-// movedProbe is the condition that a day a staged figure s folds holds a day row a statement moved
-// under a key of owners, under the key's own eval id: a staged range s.days days long ending on
-// s.end_day folds the days from s.end_day - s.days to the day before s.end_day, and a staged day
-// figure its own day. %s is the first day and %s the end, exclusive. Each key's probe is a lateral
-// subquery that stops at its first row (limit 1), which Postgres plans on its own and never joins
-// into the outer query, so it is one range of eval_rebuild_moved's primary key (rebuild, key, eval,
-// day) bounded by all four columns: a staged figure costs an index lookup a key. Written as a join
-// of owners and eval_rebuild_moved, the planner, which takes owners for hundreds of keys
-// (eval_project_owners' estimate) where a project reads a few, merged the two and probed the index
-// by the rebuild and the days alone, reading every eval's moved days of the staged figure's span.
-const movedProbe = `exists (select 1 from owners o cross join lateral (
-				select 1 from eval_rebuild_moved m where m.rebuild_id = $1 and m.project_key = o.owner
-					and m.eval_id = o.owner || substr(s.eval_id, length(s.project_key) + 1) and m.day >= %s and m.day < %s
-				limit 1) moved)`
+// applyMoved is the moved-day lookup of an apply batch over stagedOwners (already filtered to $2)
+// and rebuild $1.
+var applyMoved = movedDays{rebuild: "$1"}
 
-// rangeUnmoved and dayUnmoved are the condition that no day a staged range figure, and a staged
-// day figure, folds was moved (movedProbe); rangeMoved and dayMoved that one was.
-var (
-	rangeUnmoved = "\n\t\t\tand not " + fmt.Sprintf(movedProbe, "s.end_day - s.days", "s.end_day")
-	dayUnmoved   = "\n\t\t\tand not " + fmt.Sprintf(movedProbe, "s.day", "s.day + 1")
-	rangeMoved   = "\n\t\t\tand " + fmt.Sprintf(movedProbe, "s.end_day - s.days", "s.end_day")
-	dayMoved     = "\n\t\t\tand " + fmt.Sprintf(movedProbe, "s.day", "s.day + 1")
+// appliedRows selects the staged figures of rebuild $1, project $2 and repository $3 matching
+// span, leaving out rows that fold a moved day under applyMoved.
+func appliedRows(span string) stagedRows {
+	return stagedRows{
+		with:  stagedOwners,
+		from:  "%s s",
+		where: "s.rebuild_id = $1 and s.project_key = $2 and s.repo = $3 and " + span,
+		moved: &applyMoved,
+	}
+}
+
+const (
+	applyRangeSpan = "s.days = any($4::int[]) and s.end_day = any($5::date[])"
+	applyDaySpan   = "s.day >= $4 and s.day < $5"
 )
 
 // stagedRangeApplies applies a rebuild's staged range figures ($1) of one cut (project $2, repo
 // $3) ending on the end days $5, of every length of $4 (FigureLengths, so each length is a range of
-// the staged rows' primary key), each in the byte order of its keys: an update only where the
-// stored figure stands as it was staged against (was_*), an insert where no stored figure stood and
-// none stands (on conflict do nothing), and a delete only where the stored figure stands as it was
-// staged against. So a stored figure a write moved since it was staged is left as that write left
-// it: the write folded it from the rows as they stood. And each leaves a staged figure that folds a
-// day whose rows a statement moved since the rebuild began building (rangeUnmoved): such a write
-// may leave the stored figure as it was staged against, a write of a build that folds no stored
-// figure or one whose fold answers those figures again, and the staged figure then folds rows that
-// no longer stand. The batch's check after them (stagedSkipped) finds each figure so left, and its
-// span is folded from the rows instead. A staged row of a project deleted since is left.
-var stagedRangeApplies = []struct{ what, sql string }{
-	{"range figures written", stagedOwners + `
-		update eval_range_figures f
-		set fold_key = s.fold_key, figures = s.figures, oldest_updated_at = s.oldest_updated_at, built_by = b.built_by
-		from eval_rebuild_range_figures s join eval_rebuilds b on b.id = s.rebuild_id
-		where s.rebuild_id = $1 and s.project_key = $2 and s.repo = $3 and s.days = any($4::int[]) and s.end_day = any($5::date[])
-			and s.op = 'u' and s.held and f.project_key = s.project_key and f.repo = s.repo and f.days = s.days
-			and f.end_day = s.end_day and f.eval_id = s.eval_id and f.deploy_repo = s.deploy_repo
-			and (f.fold_key, f.figures, f.oldest_updated_at) = (s.was_fold_key, s.was_figures, s.was_oldest_updated_at)` + rangeUnmoved},
-	{"range figures made", stagedOwners + `
-		insert into eval_range_figures (project_key, repo, days, end_day, eval_id, deploy_repo, fold_key, figures, oldest_updated_at, built_by)
-		select s.project_key, s.repo, s.days, s.end_day, s.eval_id, s.deploy_repo, s.fold_key, s.figures, s.oldest_updated_at, b.built_by
-		from eval_rebuild_range_figures s join eval_rebuilds b on b.id = s.rebuild_id join projects p on p.key = s.project_key
-		where s.rebuild_id = $1 and s.project_key = $2 and s.repo = $3 and s.days = any($4::int[]) and s.end_day = any($5::date[])
-			and s.op = 'u' and not s.held` + rangeUnmoved + `
-		order by s.days, s.end_day, s.eval_id collate "C", s.deploy_repo collate "C"
-		on conflict (project_key, repo, days, end_day, eval_id, deploy_repo) do nothing`},
-	{"range figures deleted", stagedOwners + `
-		delete from eval_range_figures f using eval_rebuild_range_figures s
-		where s.rebuild_id = $1 and s.project_key = $2 and s.repo = $3 and s.days = any($4::int[]) and s.end_day = any($5::date[])
-			and s.op = 'd' and f.project_key = s.project_key and f.repo = s.repo and f.days = s.days
-			and f.end_day = s.end_day and f.eval_id = s.eval_id and f.deploy_repo = s.deploy_repo
-			and (f.fold_key, f.figures, f.oldest_updated_at) = (s.was_fold_key, s.was_figures, s.was_oldest_updated_at)` + rangeUnmoved},
-}
+// the staged rows' primary key), built from the shared staged-figure rule (stagedWrites): an update
+// only where the stored figure stands as it was staged against (was_*) and the staged figure moves
+// it, an insert where no stored figure stood and none stands (on conflict do nothing), in the byte
+// order of their keys, and a delete only where the stored figure stands as it was staged against.
+// So a stored figure a write moved since it was staged is left as that write left it: the write
+// folded it from the rows as they stood. And each leaves a staged figure that folds a day whose
+// rows a statement moved since the rebuild began building (applyMoved): such a write may leave the
+// stored figure as it was staged against, a write of a build that folds no stored figure or one
+// whose fold answers those figures again, and the staged figure then folds rows that no longer
+// stand. The batch's check after them (stagedSkipped) finds each figure so left, and its span is
+// folded from the rows instead. A staged row of a project deleted since is left.
+var stagedRangeApplies = stagedWrites(stagedRanges, appliedRows(applyRangeSpan))
 
 // stagedDayApplies applies a rebuild's staged day figures ($1) of one cut (project $2, repo $3) of
 // the days from $4 to $5, exclusive, a range of the staged rows' primary key, as stagedRangeApplies
 // applies its ranges, and leaves, as it does, the staged figure of a day whose rows a statement
-// moved since the rebuild began building (dayUnmoved).
-var stagedDayApplies = []struct{ what, sql string }{
-	{"day figures written", stagedOwners + `
-		update eval_day_figures f
-		set fold_key = s.fold_key, figures = s.figures, rows_stamp = s.rows_stamp, built_by = b.built_by
-		from eval_rebuild_day_figures s join eval_rebuilds b on b.id = s.rebuild_id
-		where s.rebuild_id = $1 and s.project_key = $2 and s.repo = $3 and s.day >= $4 and s.day < $5
-			and s.op = 'u' and s.held and f.project_key = s.project_key and f.repo = s.repo and f.day = s.day
-			and f.eval_id = s.eval_id and f.deploy_repo = s.deploy_repo
-			and (f.fold_key, f.figures, f.rows_stamp) = (s.was_fold_key, s.was_figures, s.was_rows_stamp)` + dayUnmoved},
-	{"day figures made", stagedOwners + `
-		insert into eval_day_figures (project_key, repo, day, eval_id, deploy_repo, fold_key, figures, rows_stamp, built_by)
-		select s.project_key, s.repo, s.day, s.eval_id, s.deploy_repo, s.fold_key, s.figures, s.rows_stamp, b.built_by
-		from eval_rebuild_day_figures s join eval_rebuilds b on b.id = s.rebuild_id join projects p on p.key = s.project_key
-		where s.rebuild_id = $1 and s.project_key = $2 and s.repo = $3 and s.day >= $4 and s.day < $5
-			and s.op = 'u' and not s.held` + dayUnmoved + `
-		order by s.day, s.eval_id collate "C", s.deploy_repo collate "C"
-		on conflict (project_key, repo, day, eval_id, deploy_repo) do nothing`},
-	{"day figures deleted", stagedOwners + `
-		delete from eval_day_figures f using eval_rebuild_day_figures s
-		where s.rebuild_id = $1 and s.project_key = $2 and s.repo = $3 and s.day >= $4 and s.day < $5
-			and s.op = 'd' and f.project_key = s.project_key and f.repo = s.repo and f.day = s.day
-			and f.eval_id = s.eval_id and f.deploy_repo = s.deploy_repo
-			and (f.fold_key, f.figures, f.rows_stamp) = (s.was_fold_key, s.was_figures, s.was_rows_stamp)` + dayUnmoved},
-}
-
-// storedRangeOf and storedDayOf are the stored figure of the key of a staged range figure and of a
-// staged day figure s.
-const (
-	storedRangeOf = `select 1 from eval_range_figures f where f.project_key = s.project_key and f.repo = s.repo and f.days = s.days
-					and f.end_day = s.end_day and f.eval_id = s.eval_id and f.deploy_repo = s.deploy_repo`
-	storedDayOf = `select 1 from eval_day_figures f where f.project_key = s.project_key and f.repo = s.repo and f.day = s.day
-					and f.eval_id = s.eval_id and f.deploy_repo = s.deploy_repo`
-)
+// moved since the rebuild began building (applyMoved).
+var stagedDayApplies = stagedWrites(stagedDays, appliedRows(applyDaySpan))
 
 // stagedSkipped is the check a batch makes after its statements (applyStagedFigures), with their
 // parameters and the days from $6 to $7, exclusive: whether they left a staged figure of the cut
-// they would have written but for a day a statement moved since the rebuild began building
-// (rangeMoved, dayMoved), one whose key's stored figure stands as it was staged against, or none
-// stands of a figure to make. The record of the moved days (eval_rebuild_moved) names a key, an
-// eval and a day and no cut, so the statements leave such a figure in every cut of the eval, also
-// in one whose rows the write did not touch; there the stored figure stays as it stood before the
-// flip, and no read of the change log folds it again where the cut's own rows of the day stand as
-// its stored day figure records them, or the cut holds none. Both are needed: the statements' skip
-// keeps the batch from committing a staged figure over such a write, and this check, which reads
-// what they left as it was staged against, could not tell such a figure from an applied one once a
-// statement had written it. It reads the staged figures only where a statement moved a day row of
-// one of the project's keys since the rebuild began building at all, a check made once, a probe of
-// eval_rebuild_moved's primary key a key: where none did, no staged figure folds a moved day.
+// whose stored row still stands untouched as it was staged against (stagedKind.stands) while a
+// day it folds was moved since the rebuild began building (applyMoved). The record of the moved
+// days (eval_rebuild_moved) names a key, an eval and a day and no cut, so the statements leave
+// such a figure in every cut of the eval, also in one whose rows the write did not touch; there
+// the stored figure stays as it stood before the flip, and no read of the change log folds it
+// again where the cut's own rows of the day stand as its stored day figure records them, or the
+// cut holds none. Both are needed: the statements' skip keeps the batch from committing a staged
+// figure over such a write, and this check, which reads what they left as it was staged against,
+// could not tell such a figure from an applied one once a statement had written it. It reads the
+// staged figures only where a statement moved a day row of one of the project's keys since the
+// rebuild began building at all, a check made once, a probe of eval_rebuild_moved's primary key a
+// key: where none did, no staged figure folds a moved day.
 var stagedSkipped = stagedOwners + `
-		select case when exists (select 1 from owners o cross join lateral (
-				select 1 from eval_rebuild_moved m where m.rebuild_id = $1 and m.project_key = o.owner limit 1) moved)
-			then exists (
-				select 1 from eval_rebuild_range_figures s
-				where s.rebuild_id = $1 and s.project_key = $2 and s.repo = $3 and s.days = any($4::int[]) and s.end_day = any($5::date[])
-					and case when s.op = 'u' and not s.held then not exists (` + storedRangeOf + `)
-						else exists (` + storedRangeOf + `
-							and (f.fold_key, f.figures, f.oldest_updated_at) = (s.was_fold_key, s.was_figures, s.was_oldest_updated_at)) end` + rangeMoved + `
-			) or exists (
-				select 1 from eval_rebuild_day_figures s
-				where s.rebuild_id = $1 and s.project_key = $2 and s.repo = $3 and s.day >= $6 and s.day < $7
-					and case when s.op = 'u' and not s.held then not exists (` + storedDayOf + `)
-						else exists (` + storedDayOf + `
-							and (f.fold_key, f.figures, f.rows_stamp) = (s.was_fold_key, s.was_figures, s.was_rows_stamp)) end` + dayMoved + `
-			)
+		select case when ` + applyMoved.probe("") + `
+			then ` + stagedLeft(stagedRanges, appliedRows(applyRangeSpan), applyMoved) + ` or ` +
+	stagedLeft(stagedDays, appliedRows("s.day >= $6 and s.day < $7"), applyMoved) + `
 			else false end`
 
 // stagedBatch is one batch of a cut's staged figures (applyStagedFigures): its end days, from first

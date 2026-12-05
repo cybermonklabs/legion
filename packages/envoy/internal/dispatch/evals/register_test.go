@@ -797,8 +797,8 @@ func TestAListingChangeOfALoggedSeriesMovesItsStoredDayRows(t *testing.T) {
 // the project and of acme/web), whose series depth, registered unlisted, holds readings ten to
 // eight days before today, of the project and of acme/web too, a register write lists depth. The
 // write folds the first paint of each cut it marks, naming the eval (markMovedKey), into a staging
-// in its own transaction, under choice C's form 3, and merges the staging into the stored figures
-// once it has committed (Store.Register). Right after it, before any pass of the refresher, every
+// in its own transaction, and merges the staging into the stored figures once it has committed
+// (Store.Register). Right after it, before any pass of the refresher, every
 // read of a first paint of either cut states the eval from the stored figures, the fold of the day
 // rows that stand, and the eval list's read of each cut over the week from depth's first day,
 // which no row of minutes reaches and no first paint reads, states depth's values from the day rows
@@ -806,8 +806,8 @@ func TestAListingChangeOfALoggedSeriesMovesItsStoredDayRows(t *testing.T) {
 // then folds the eval's stored figures again under its new fold key: each of its transactions wrote
 // the stored ranges of a first paint alone or of two end days at most, no mark is left, every one of
 // those reads states the same values from the stored figures, and the stored figures are the fold
-// of the rows that stand. Red where the register write marks no cut (k2's control, markMovedKey
-// left out of Store.Register): the week reads as holding no data of depth from stored figures that
+// of the rows that stand. Red where the register write marks no cut (markMovedKey left out of
+// Store.Register): the week reads as holding no data of depth from stored figures that
 // fold none of it until the pass, whose read of the change the listing logs (relistDays) then folds
 // every day of the eval in one transaction; and where that read folds the days the refold of a mark
 // folds again (leaveToRefolds): it folds them in one transaction too.

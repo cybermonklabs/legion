@@ -335,8 +335,8 @@ func earlier(a, b time.Time) time.Time {
 // sizes bound: writes that come faster than one end day's fold still hold the rebuild back, since
 // a batch of one day or end day is the least there is, and only a write made to wait for more than
 // one batch could stop them, where a write waits for no more than one end day's fold of one eval
-// (figureGroup.foldEnds), as R14's 2 s for a write to reach every open page and the 50 ms line on
-// a write's wait need. The cap of a batch that spends the gap's batch is still what the gap's
+// (figureGroup.foldEnds), as the 2 s a write has to reach every open page and the 50 ms a person's
+// write may wait need. The cap of a batch that spends the gap's batch is still what the gap's
 // batch leaves its walk (left); a refold run spends none, so its scope's size alone caps it. The
 // loop gives each batch it begins its one map of the sizes, so a size outlasts the gap as a
 // yielded pass's batch outlasts the pass; a pass with a new batch of its own, a test's or

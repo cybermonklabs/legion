@@ -382,13 +382,12 @@ func (r *refresherRig) foldFirstPaints(t *testing.T, marked map[staleCut][]strin
 	t.Logf("the first paints of %d cuts wrote %d stored rows", len(marked), len(writtenFigures(before, r.storedFigures(t))))
 }
 
-// TestAnOwedFirstPaintReadsTheStoredFiguresFromBeforeItsMarkUntilItsBatchCommits (choice C; it was
-// TestAFirstPaintIsReadFromTheStoredFiguresOnceItsBatchCommits, whose reads before the batch
-// folded the day rows): over the delivery and Legion histories, the boot's rename pass renames the
-// Legion project's published default (renameLegionDefault), which marks its cuts of the old and
-// the new name stale, each naming the project's evals that hold a listed ':default' row, their
-// first paints owed, and leaves the new name's stored figures without the project's ':default'
-// rows that its day rows now hold. Every read a first paint of either cut names (firstPaintReads:
+// TestAnOwedFirstPaintReadsTheStoredFiguresFromBeforeItsMarkUntilItsBatchCommits: over the
+// delivery and Legion histories, the boot's rename pass renames the Legion project's published
+// default (renameLegionDefault), which marks its cuts of the old and the new name stale, each
+// naming the project's evals that hold a listed ':default' row, their first paints owed, and
+// leaves the new name's stored figures without the project's ':default' rows that its day rows now
+// hold. Every read a first paint of either cut names (firstPaintReads:
 // each window of FigureLengths ending on each of the last three end days, with no compare range
 // and with one ending each of FigureLengths days before it), and every read one window back that a
 // first paint names (windowBackReads: 84 or 85 days ending where a compare range of 84 or 85 days
@@ -400,12 +399,12 @@ func (r *refresherRig) foldFirstPaints(t *testing.T, marked map[staleCut][]strin
 // stored row of the first paint is the fold of the rows that stand (expectPaintTruth). A read of a
 // window ending a day before the earliest a first paint names, or of a first paint's window with a
 // compare range no first paint names (pastShapes), still states them from their day rows, each the
-// fold of those rows. Red where a first paint of a cut whose mark owes it folds its day rows, as
-// choice A read it: the reads before the batch then state the fold of the rows that stand. Red too
-// where the first paint leaves out a window end a first paint names, the bench's first paint
-// ending today among them, or a compare range one window back of one, or the ranges and days of a
-// read one window back, or folds too few of its days; and where a read serves the stored figures
-// of a past window the first paint did not fold.
+// fold of those rows. Red where a first paint of a cut whose mark owes it folds its day rows: the
+// reads before the batch then state the fold of the rows that stand. Red too where the first paint
+// leaves out a window end a first paint names, the 84-day preset's GET (84 days to today) among
+// them, or a compare range one window back of one, or the ranges and days of a read one window
+// back, or folds too few of its days; and where a read serves the stored figures of a past window
+// the first paint did not fold.
 func TestAnOwedFirstPaintReadsTheStoredFiguresFromBeforeItsMarkUntilItsBatchCommits(t *testing.T) {
 	t.Parallel()
 	r := newRefresherRig(t)
@@ -434,16 +433,15 @@ func TestAnOwedFirstPaintReadsTheStoredFiguresFromBeforeItsMarkUntilItsBatchComm
 	t.Logf("%d reads of each of %d cuts of a first paint", len(reads), len(marked))
 }
 
-// TestAMovesPageStagesTheFirstPaintOfEveryCutItMarksInItsCommitAndMergesThemAfterIt (form 3; it
-// was TestAMovesPageFoldsTheFirstPaintOfEveryCutItMarksAfterItsCommit): over buildPierAndQuay's
-// history, PIER's default moves to acme/quay, and a page alone publishes it (publishPierToQuay),
-// with no refresher pass after it. Its commit marks every cut the move moves rows of, PIER's and
-// QUAY's own rows ("") among them, folds the first paint of each into a staging and points its
-// mark at the staging (precommit.go), and writes PIER's published default and no stored figure;
-// the merge of the staging after the commit (mergeStagedPaint) writes those first paints into the
-// stored figures and points the marks at nothing, in one transaction of its own, so each stored
-// figure the page wrote carries that transaction's id, which last wrote its cut's mark too
-// (expectOneCommit). Each mark holds its first paint folded through the last end day
+// TestAMovesPageStagesTheFirstPaintOfEveryCutItMarksInItsCommitAndMergesThemAfterIt: over
+// buildPierAndQuay's history, PIER's default moves to acme/quay, and a page alone publishes it
+// (publishPierToQuay), with no refresher pass after it. Its commit marks every cut the move moves
+// rows of, PIER's and QUAY's own rows ("") among them, folds the first paint of each into a staging
+// and points its mark at the staging (precommit.go), and writes PIER's published default and no
+// stored figure; the merge of the staging after the commit (mergeStagedPaint) writes those first
+// paints into the stored figures and points the marks at nothing, in one transaction of its own,
+// so each stored figure the page wrote carries that transaction's id, which last wrote its cut's
+// mark too (expectOneCommit). Each mark holds its first paint folded through the last end day
 // (expectMarks), every stored row of each first paint is the fold of the rows that stand under the
 // new defaults (expectPaintTruth), and every read a first paint of each cut names
 // (firstPaintReads, and windowBackReads one window back) states every eval from the stored
@@ -465,22 +463,21 @@ func TestAMovesPageStagesTheFirstPaintOfEveryCutItMarksInItsCommitAndMergesThemA
 	r.expectReads(t, "right after the move's page", marked, append(firstPaintReads(through), windowBackReads(through)...), func(staleCut) bool { return true })
 }
 
-// TestAMovesCommitWritesNoStoredFigureAndItsStagedFirstPaintsMergeNoDayOutsideThem (form 3; it was
-// TestAMovesCommitWritesNoFigureAndItsFirstPaintsFoldNoDayOutsideThem): over seedPierAndQuay's
-// history, once it is built whole, a stored day row of PIER's pr-open-to-merge 400 days back, which
-// no day row holds, is put in PIER's own cut and in its cut of acme/quay, as a write long past might
-// have left one: a fold of the cut's history would find it and delete it. PIER's default then moves
-// to acme/quay and a page alone publishes it (publishPierToQuay's move): its commit marks both
-// cuts, naming pr-open-to-merge, folds their first paints into a staging and points the marks at
-// it, and writes no stored row; the merge of the staging after the commit writes those first paints
-// alone and leaves both rows standing. Every stored row written from the commit until the page
-// returns carries the transaction id of the merge, which last wrote its cut's mark too
-// (expectOneCommit), and every stored row written or deleted is one of the first paint of a cut
-// the commit marked (firstPaintOf): no fold reads the cuts' history. Once the refresher settles,
-// its refold has come down to the rows 400 days back and deleted them, and the stored figures are
-// the fold of the rows that stand. Red where the commit writes the stored figures itself, and where
-// a fold of a first paint folds again every day of the project's delivery evals, as a move's commit
-// did before the first paints: the stamp read of every day finds the rows, which it deletes.
+// TestAMovesCommitWritesNoStoredFigureAndItsStagedFirstPaintsMergeNoDayOutsideThem: over
+// seedPierAndQuay's history, once it is built whole, a stored day row of PIER's pr-open-to-merge
+// 400 days back, which no day row holds, is put in PIER's own cut and in its cut of acme/quay, as a
+// write long past might have left one: a fold of the cut's history would find it and delete it.
+// PIER's default then moves to acme/quay and a page alone publishes it (publishPierToQuay's move):
+// its commit marks both cuts, naming pr-open-to-merge, folds their first paints into a staging and
+// points the marks at it, and writes no stored row; the merge of the staging after the commit
+// writes those first paints alone and leaves both rows standing. Every stored row written from the
+// commit until the page returns carries the transaction id of the merge, which last wrote its
+// cut's mark too (expectOneCommit), and every stored row written or deleted is one of the first
+// paint of a cut the commit marked (firstPaintOf): no fold reads the cuts' history. Once the
+// refresher settles, its refold has come down to the rows 400 days back and deleted them, and the
+// stored figures are the fold of the rows that stand. Red where the commit writes the stored
+// figures itself, and where a fold of a first paint folds again every day of the project's
+// delivery evals: the stamp read of every day finds the rows, which it deletes.
 func TestAMovesCommitWritesNoStoredFigureAndItsStagedFirstPaintsMergeNoDayOutsideThem(t *testing.T) {
 	t.Parallel()
 	r := newRefresherRig(t)
@@ -574,12 +571,10 @@ func TestAWriteAfterTheFirstPaintKeepsItsStoredFiguresTheFoldOfTheRows(t *testin
 	t.Logf("the write rewrote %d stored rows of the evals PIER's mark names in its stale cut of %s", written, quayRepo)
 }
 
-// TestANewDaysFirstPaintIsFoldedFirstAndReadFromTheStoredFiguresThroughout (choice C; it was
-// TestANewDaysFirstPaintIsFoldedFirstAndReadOnceItIs, whose reads ended on the walk's new end day,
-// which no live view reads on the new UTC day, and folded the day rows before the new day's first
-// paint): over movePierToQuay's move, whose page folded in its commit the first paint of today's
-// last end day of every cut it marked, a new UTC day comes and the figures walk folds the new last
-// end day of every cut (walkFigures, alone of the pass), the marked ones among them. Each pass of
+// TestANewDaysFirstPaintIsFoldedFirstAndReadFromTheStoredFiguresThroughout: over movePierToQuay's
+// move, whose page folded in its commit the first paint of today's last end day of every cut it
+// marked, a new UTC day comes and the figures walk folds the new last end day of every cut
+// (walkFigures, alone of the pass), the marked ones among them. Each pass of
 // the new day under an owed wake folds the new day's first paint of the next cut in the byte order
 // of their keys, before any batch of a refold, and stops (the marks' ready_through and
 // held_through). The live view's reads of each preset on the new day (liveViewReads), whose window
@@ -629,8 +624,8 @@ func TestANewDaysFirstPaintIsFoldedFirstAndReadFromTheStoredFiguresThroughout(t 
 
 // TestTheBootFoldsTheFirstPaintOfEveryMarkBeforeItServes: over movePierToQuay's move, with each
 // mark naming every eval (evals null), and its first paint owed, a read of a first paint of each
-// cut states every eval from the stored figures as they stand, as no first paint folds day rows
-// (choice C): those the move's merge wrote, each the fold of its day rows. The boot's fold
+// cut states every eval from the stored figures as they stand, as no first paint folds day rows:
+// those the move's merge wrote, each the fold of its day rows. The boot's fold
 // (FoldFirstPaintsAtBoot), with no process holding the refresher's lease, takes it and folds the
 // first paint of every mark, every eval of each, waiting for no one: no mark owes a first paint
 // once it returns, every stored row of every first paint is the fold of the rows that stand, and a
@@ -803,18 +798,18 @@ func TestABootWaitsForTheFirstPaintsTheProcessHoldingTheLeaseFolds(t *testing.T)
 // TestAReadOfAStaleCutReadsOnlyTheStoredRowsItsGenerationFoldedAgain: of a cut whose figures are
 // built through two days after today and whose mark names every eval, a read reads the stored
 // figures (builtCut.serves) exactly where every stored row it reads is one the mark's generation
-// has folded again: with the first paint of that day folded, the bench's first paint (84 days to
+// has folded again: with the first paint of that day folded, the 84-day preset's GET (84 days to
 // today against the 84 before), the live view's 85 days to tomorrow against the 85 before, the
 // same just after the next midnight, a day later against the compare range its page kept, 7 days
 // to today against the week before, and one window back, where a compare range of 84 or 85 days of
-// those reads ends, the bench's 84 days against the 84 before, the live view's 85 against the 85
+// those reads ends, the GET's 84 days against the 84 before, the live view's 85 against the 85
 // before, and 85 days with no compare range; with no first paint and no refold, none; with the
 // first paint alone, no window ending a day before the earliest a first paint names, no compare
 // range no first paint names, and no window two windows back; each of those once the refold,
 // newest end day first, has come down past its compare range's end and its window's first day, and
 // none of them before; a first paint of an earlier day none of the later day's windows; and an eval
 // no mark names every read. Red where the first paint holds the windows ending through-1 and
-// through alone, which leaves the bench's first paint to the fold of the day rows; where it holds
+// through alone, which leaves the 84-day preset's GET to the fold of the day rows; where it holds
 // no range or day of a read one window back, which leaves those reads to the fold of the day rows
 // until the refold has come down past them; where a read of the past is served before the refold
 // has folded its ranges and days; and where a first paint of an earlier day answers the windows of
@@ -1447,8 +1442,7 @@ func (r *refresherRig) holdMarkingWrites(t *testing.T, check func(held heldWrite
 	}
 }
 
-// TestAMarkingWriteIsPublishedBeforeTheMergeOfItsFirstPaints (form 3; it was
-// TestAMarkingWriteIsPublishedBeforeTheFoldOfItsFirstPaints): over buildPierAndQuay's history,
+// TestAMarkingWriteIsPublishedBeforeTheMergeOfItsFirstPaints: over buildPierAndQuay's history,
 // each of three writes that mark cuts and owe their first paints (holdMarkingWrites: PIER's
 // default moved to acme/quay, moved back, and a save of the delivery settings that renames the
 // production job, which settings_rewrite.go rewrites) is published before the merge of its first
@@ -1531,10 +1525,9 @@ func TestAMarkingWriteIsPublishedBeforeTheMergeOfItsFirstPaints(t *testing.T) {
 	}
 }
 
-// TestAFirstPaintReadBetweenAWritesCommitAndItsMergeEqualsTheFoldOfTheDayRows (choice C; it was
-// TestAFirstPaintReadBetweenAWritesCommitAndItsFoldEqualsTheFoldOfTheDayRows, whose reads folded
-// the day rows until a fold after the commit): over the three writes of holdMarkingWrites, whose
-// publishing transactions fold and stage the first paints of the cuts they mark (precommit.go),
+// TestAFirstPaintReadBetweenAWritesCommitAndItsMergeEqualsTheFoldOfTheDayRows: over the three
+// writes of holdMarkingWrites, whose publishing transactions fold and stage the first paints of
+// the cuts they mark (precommit.go),
 // each read of a first paint (firstPaintReads, and windowBackReads one window back) of each cut a
 // write marked (recordMarkWrites), made through the list read's path (readCutIn,
 // listState.values) in a snapshot taken while the merge of the write's staged first paints into
@@ -1546,8 +1539,8 @@ func TestAMarkingWriteIsPublishedBeforeTheMergeOfItsFirstPaints(t *testing.T) {
 // stored figures differs from that fold, so the check holds of a write that moved a first paint. It
 // logs how many writes, marked cuts and reads it compared, and fails where any is 0. Red where a
 // read lays no staging over the stored figures: the reads during the hold state the figures from
-// before the write. Red too where a marked cut's first paint folds its day rows, as choice A read
-// it until the fold after the commit.
+// before the write. Red too where a marked cut's first paint folds its day rows: the reads during
+// the hold then state the evals its mark names from the day rows, not from the stored figures.
 func TestAFirstPaintReadBetweenAWritesCommitAndItsMergeEqualsTheFoldOfTheDayRows(t *testing.T) {
 	t.Parallel()
 	r := newRefresherRig(t)
@@ -1601,10 +1594,8 @@ func TestAFirstPaintReadBetweenAWritesCommitAndItsMergeEqualsTheFoldOfTheDayRows
 	}
 }
 
-// TestAMovesPageUnderAnOwedWakeFoldsEveryFirstPaintInItsCommit (choice C; it was
-// TestTheFoldAfterAMoveStopsForAnOwedWakeAndThePassFoldsTheRestFirst, whose page folded the first
-// paints after its commit and stopped for the wake): over buildPierAndQuay's history, PIER's
-// default moves to acme/quay and a page alone publishes it on a context that owes a wake
+// TestAMovesPageUnderAnOwedWakeFoldsEveryFirstPaintInItsCommit: over buildPierAndQuay's history,
+// PIER's default moves to acme/quay and a page alone publishes it on a context that owes a wake
 // (pageAloneIn, duty.WithWake, the wake sent before the page), as the move's own change, once
 // drained, wakes the server's loop: the page's commit folds and stages the first paint of each of
 // the four cuts the move marks (pierMoveCuts, precommit.go), which no wake stops, so right after
@@ -1690,17 +1681,18 @@ func comparedText(r *Range) string {
 // rewroteLine is the message of the line a settings rewrite logs (rewriteTimes.log).
 const rewroteLine = "dispatch: the eval day-row refresher rewrote what a delivery settings change moved"
 
-// TestARewriteWhoseFoldAfterItsCommitFailsLogsItsCommitAndDrain: over buildPierAndQuay's history,
+// TestARewriteWhoseMergeAfterItsCommitFailsLogsItsCommitAndDrain: over buildPierAndQuay's history,
 // settled, a save of the delivery settings that renames the production job, which
-// settings_rewrite.go rewrites and which marks cuts that owe their first paints, is published by a
-// pass while a second session holds eval_range_figures and eval_day_figures in share mode; once the
-// fold of the first paints after the rewrite's commit waits for the hold (pg_blocking_pids), the
-// pass's context is cancelled, so that fold fails. The pass answers that error, the settings stand
-// published (eval_days_settings), and the rewrite's own line is logged with its commit_ms and
-// drain_ms: the rewrite committed and drained, as a move logs its line before the fold after its
-// commit (commitPage). Not parallel: it reads the default logger's records. Red where the rewrite
-// logs its line only once the fold after its commit has succeeded.
-func TestARewriteWhoseFoldAfterItsCommitFailsLogsItsCommitAndDrain(t *testing.T) {
+// settings_rewrite.go rewrites and which marks cuts whose first paints the rewrite folds and stages
+// in its own transaction, is published by a pass while a second session holds eval_range_figures
+// and eval_day_figures in share mode; once the merge after the rewrite's commit, which writes those
+// staged first paints into the stored figures (mergeStagedPaints), waits for the hold
+// (pg_blocking_pids), the pass's context is cancelled, so that merge fails. The pass answers that
+// error, the settings stand published (eval_days_settings), and the rewrite's own line is logged
+// with its commit_ms and drain_ms: the rewrite committed and drained, as a move logs its line
+// before the merge after its commit (commitPage). Not parallel: it reads the default logger's
+// records. Red where the rewrite logs its line only once the merge after its commit has succeeded.
+func TestARewriteWhoseMergeAfterItsCommitFailsLogsItsCommitAndDrain(t *testing.T) {
 	r := newRefresherRig(t)
 	pool := r.database.Pool
 	buildPierAndQuay(t, r)
@@ -1732,10 +1724,10 @@ func TestARewriteWhoseFoldAfterItsCommitFailsLogsItsCommitAndDrain(t *testing.T)
 			refresherSchedule{gap: RefresherGap, page: refresherPage, batch: r.batch, now: func() time.Time { return r.now }}, r.seeds, nil)
 		passed <- err
 	}()
-	waiter := testwait.Until(t, "the fold after the rewrite's commit to wait for the hold", func() (uint32, bool) {
+	waiter := testwait.Until(t, "the merge after the rewrite's commit to wait for the hold", func() (uint32, bool) {
 		select {
 		case err := <-passed:
-			t.Fatalf("the pass answered (%v) with no write of a stored figure waiting for the hold, and the check needs the fold after the rewrite's commit held", err)
+			t.Fatalf("the pass answered (%v) with no write of a stored figure waiting for the hold, and the check needs the merge after the rewrite's commit held", err)
 		default:
 		}
 		var waiter uint32
@@ -1752,14 +1744,14 @@ func TestARewriteWhoseFoldAfterItsCommitFailsLogsItsCommitAndDrain(t *testing.T)
 		t.Fatalf("let go of the stored figures: %v", err)
 	}
 	if passErr == nil {
-		t.Fatalf("the pass whose fold after the rewrite's commit was cancelled while backend %d waited answered no error, and the check needs that fold failed", waiter)
+		t.Fatalf("the pass whose merge after the rewrite's commit was cancelled while backend %d waited answered no error, and the check needs that merge failed", waiter)
 	}
 	var stands bool
 	if err := pool.QueryRow(t.Context(), `select production_job_names = $1::text[] from eval_days_settings where singleton`, renamed.ProductionJobNames).Scan(&stands); err != nil {
 		t.Fatalf("read the settings the rows stand built under: %v", err)
 	}
 	if !stands {
-		t.Fatalf("the fold after the rewrite's commit failed (%v), and the settings the rows stand built under are not the saved ones: the rewrite did not commit, so the check compares nothing", passErr)
+		t.Fatalf("the merge after the rewrite's commit failed (%v), and the settings the rows stand built under are not the saved ones: the rewrite did not commit, so the check compares nothing", passErr)
 	}
 	var lines []slog.Record
 	for _, record := range recorder.Records() {
@@ -1768,7 +1760,7 @@ func TestARewriteWhoseFoldAfterItsCommitFailsLogsItsCommitAndDrain(t *testing.T)
 		}
 	}
 	if len(lines) != 1 {
-		t.Fatalf("the rewrite committed and drained, the fold after its commit failed (%v), and it logged %d lines %q, want one: its commit and drain are logged whether the fold after them succeeds", passErr, len(lines), rewroteLine)
+		t.Fatalf("the rewrite committed and drained, the merge after its commit failed (%v), and it logged %d lines %q, want one: its commit and drain are logged whether the merge after them succeeds", passErr, len(lines), rewroteLine)
 	}
 	attrs := map[string]bool{}
 	lines[0].Attrs(func(attr slog.Attr) bool {
@@ -1781,4 +1773,62 @@ func TestARewriteWhoseFoldAfterItsCommitFailsLogsItsCommitAndDrain(t *testing.T)
 		}
 	}
 	t.Logf("backend %d waited for the hold; the pass answered %v; the rewrite logged its line", waiter, passErr)
+}
+
+// TestBothFirstPaintBatchPathsUseTheSameDrainAfterCommit: over movePierToQuay's marked cuts with
+// their first paints owed again, a trigger on delivery_changes makes every outbox drain fail after
+// commit. One owed cut is folded through FoldFirstPaint and a second through refoldStaleBatch's
+// owed-first-paint branch. Both commit their first paints and record ready_through, and both log
+// firstPaintDrainWarning at WARN through the one post-commit drain path (firstPaintCommitted).
+// Not parallel: it reads the default logger's records. Red where refoldStaleOnce drains through
+// Store.drainChanges with its own warning instead of firstPaintCommitted.
+func TestBothFirstPaintBatchPathsUseTheSameDrainAfterCommit(t *testing.T) {
+	r := newRefresherRig(t)
+	ctx, pool := t.Context(), r.database.Pool
+	marked := movePierToQuay(t, r)
+	cuts := slices.SortedFunc(maps.Keys(marked), compareStaleCuts)
+	if len(cuts) < 2 {
+		t.Fatalf("movePierToQuay marked %d cuts, and the check needs two", len(cuts))
+	}
+	through := refresherToday.AddDate(0, 0, FigureLead)
+	r.exec(t, "owe every marked cut's first paint", `update eval_figure_cuts_stale set ready_through = null`)
+	r.exec(t, "make delivery_changes inserts fail so the post-commit outbox drain logs its warning", `
+		create or replace function fail_delivery_changes_drain() returns trigger language plpgsql as $$
+		begin
+			raise exception 'forced drain failure';
+		end $$;
+		create trigger fail_delivery_changes_drain before insert on delivery_changes
+		for each row execute function fail_delivery_changes_drain()`)
+	t.Cleanup(func() {
+		_, _ = pool.Exec(context.Background(), `drop trigger if exists fail_delivery_changes_drain on delivery_changes`)
+	})
+
+	recorder := &logtest.Recorder{}
+	logtest.SetDefault(t, recorder)
+
+	paint, err := FoldFirstPaint(ctx, pool, r.build, cuts[0].project, cuts[0].repo)
+	if err != nil || !paint.Folded {
+		t.Fatalf("FoldFirstPaint of %+v answered %+v (%v), want Folded", cuts[0], paint, err)
+	}
+	pass := r.registry.newRefresh(r.build, r.now, r.batch)
+	batch, err := pass.refoldStaleBatch(ctx, cuts[1], 1, 1)
+	if err != nil || !batch.painted || batch.done {
+		t.Fatalf("refoldStaleBatch of %+v answered %+v (%v), want painted and not done", cuts[1], batch, err)
+	}
+
+	marks := r.staleMarks(t)
+	for _, cut := range cuts[:2] {
+		if mark := marks[cut]; mark.ready == nil || !mark.ready.Equal(through) {
+			t.Errorf("cut %+v stands marked at %s, want ready_through %s", cut, mark, through.Format(time.DateOnly))
+		}
+	}
+	var warnings []string
+	for _, record := range recorder.Records() {
+		if record.Level == slog.LevelWarn {
+			warnings = append(warnings, record.Message)
+		}
+	}
+	if len(warnings) != 2 || warnings[0] != firstPaintDrainWarning || warnings[1] != firstPaintDrainWarning {
+		t.Errorf("the two first-paint batch paths logged WARN messages %q, want two %q", warnings, firstPaintDrainWarning)
+	}
 }

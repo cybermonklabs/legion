@@ -72,7 +72,8 @@ import (
 // package's testHookLockNamespace), a person's marks' (the api package's personMarksLockNamespace),
 // a conditional edit's admission's (docs.conditionalEditQueueLockNamespace), the stored eval
 // figures' (evals.lockProjectFigures), the eval refresher's watch of a person's write
-// (evals.watchLockNamespace), the issue dependencies' (api's lockProjectIssueDependencies), the
+// (evals.watchLockNamespace), an eval rebuild's refold records' (evals.refoldLockNamespace), the
+// issue dependencies' (api's lockProjectIssueDependencies), the
 // deployment's own issue dependencies' (api's lockDeploymentIssueDependencies), the delivery change
 // log's (delivery.lockChangesStatement, 6900) and the Legion observations'
 // (legion.ObservationsLockKey, 6901), none of them this one.

@@ -23,7 +23,8 @@ import (
 // every mark it writes at its staging, whatever the mark's generation; that staging holds every
 // write made since the rebuild folded the cut, a default move and a register write by their refold
 // records (recordMovedRefolds, recordDefinitionRefold, queueRefolds); and from T0's commit no read
-// lays a form 3 staging that committed before it, nor does that staging's merge write anything.
+// lays a staging of first paints that a publishing write committed before it, nor does that
+// staging's merge write anything.
 
 // reverifyRead is the statement a pass's check run reads its rebuild's queue by (readQueued), the
 // first time in a pass (verifyQueued) its read of the delivery and Legion days: ahead of its queue of
@@ -228,10 +229,10 @@ func (r *refresherRig) flipStagingFailures(t *testing.T, what string, rb int64, 
 	return failures, staged
 }
 
-// TestACutMarkedBeforeTheFlipsFirstTransactionAnswersTheNewStateFromItsCommit (part 1 of the flip's
-// fix): over the batched flip's history (seedFlipHistory: the main delivery project's newest
-// deploy-frequency row moved and its figures folded from it, every stored figure of LEGION under
-// another fold key), a release rebuilds both projects. As the pass that flips reads the cuts its
+// TestACutMarkedBeforeTheFlipsFirstTransactionAnswersTheNewStateFromItsCommit: over the batched
+// flip's history (seedFlipHistory: the main delivery project's newest deploy-frequency row moved
+// and its figures folded from it, every stored figure of LEGION under another fold key), a release
+// rebuilds both projects. As the pass that flips reads the cuts its
 // first transaction (T0) marks (stagedMarksRead), after the pass's refold, two writes mark cuts T0
 // marks too, each leaving its first paint owed, as a readings write past its bound, a new fold key
 // or the rename pass leaves a mark (markStaleCuts): the first marks the main project's own cut and
@@ -245,8 +246,8 @@ func (r *refresherRig) flipStagingFailures(t *testing.T, what string, rb int64, 
 // the flip, and the same after each batch of the apply (applyAllStaged); once every batch has
 // committed every stored figure is the fold of the rows that stand. It logs the writes, marked cuts
 // and answers it compared, and fails where any is none. Red where T0 points only marks of
-// generation 1 at its staging, as at b54ec8d0: the main project's own cut, marked before T0, states
-// the figures folded from the moved row from T0's commit until its batch.
+// generation 1 at its staging: the main project's own cut, marked before T0, states the figures
+// folded from the moved row from T0's commit until its batch.
 func TestACutMarkedBeforeTheFlipsFirstTransactionAnswersTheNewStateFromItsCommit(t *testing.T) {
 	t.Parallel()
 	r := newRefresherRig(t)
@@ -378,9 +379,9 @@ func seedOldPierPullRequest(t *testing.T, r *refresherRig) {
 // where any is none. Red where the move's page commit records no refold record: the flip's staging
 // of the ranges that hold the older pull request's day, which no first paint holds, keeps the
 // selection from before the move, and its batches write it into the stored figures. Red too where
-// the queue takes each project's end days from the first row it reads alone (figuresStart, as
-// before the fix): QUAY's figures of the days before its first row after the move stand in the
-// flip's staging as the selection before the move folded them.
+// the queue takes each project's end days from the first row it reads alone (figuresStart): QUAY's
+// figures of the days before its first row after the move stand in the flip's staging as the
+// selection before the move folded them.
 func TestADefaultMoveAfterTheRebuildsFoldIsFoldedIntoTheFlipsStaging(t *testing.T) {
 	t.Parallel()
 	r := newRefresherRig(t)
@@ -495,8 +496,8 @@ func (r *refresherRig) registerLatencyAgg(agg string) Registration {
 		Series: []SeriesChange{{Series: "minutes", SeriesComputationChange: SeriesComputationChange{Agg: Set(agg)}}}}
 }
 
-// TestARegisterWriteDuringTheRebuildIsFoldedIntoTheFlipsStagingUnderItsNewDefinition (part 2 of the
-// flip's fix, the register write's refold record): over EVAL's Legion history and its logged
+// TestARegisterWriteDuringTheRebuildIsFoldedIntoTheFlipsStagingUnderItsNewDefinition (the
+// register write's refold record): over EVAL's Legion history and its logged
 // review-latency (seedLegionEval, seedLoggedQuantile), with a reading of it oldReadingDays days
 // before today (writeOldReading), settled, every stored figure of EVAL is put under another fold
 // key (foldOtherwise), so a release's rebuild stages every one of them, review-latency's folded by
@@ -665,8 +666,8 @@ func previousReleaseFailures(t *testing.T, what string, got paintStates, evalID,
 	return failures, stating
 }
 
-// TestARegisterWritesStagingUnmergedAtTheFlipLeavesEveryReadInOneState (part 3 of the flip's fix):
-// over EVAL's Legion history and its logged review-latency (seedLegionEval, seedLoggedQuantile),
+// TestARegisterWritesStagingUnmergedAtTheFlipLeavesEveryReadInOneState: over EVAL's Legion history
+// and its logged review-latency (seedLegionEval, seedLoggedQuantile),
 // settled, every stored figure of EVAL is put under another fold key and review-latency's stored
 // ranges hold a series its definition no longer lists (foldOtherwise, addStoredSeries), as the
 // previous release's definition folded them, so a release's rebuild stages every one. The first
@@ -678,8 +679,9 @@ func previousReleaseFailures(t *testing.T, what string, got paintStates, evalID,
 // Its staged first paints are put in the form the previous release's fold gives them
 // (foldStagingAsThePreviousRelease), as a register write served by a process of that release
 // during the roll stages them. Every read of the first paint of both cuts (stagingReads), each in
-// one snapshot as the eval list reads (snapshotPaints), is in one state on R4's definition for its
-// moment, every eval from the stored figures and none from the day rows:
+// one snapshot as the eval list reads (snapshotPaints), is in one state for its moment, the figures
+// of one committed state of the rows and the definitions, every eval from the stored figures and
+// none from the day rows:
 //   - before T0, the staging laid over the stored figures: review-latency by the previous release's
 //     definition (storedListing), the retired series in every answer, every other eval the fold of
 //     its day rows (previousReleaseFailures);
@@ -692,9 +694,9 @@ func previousReleaseFailures(t *testing.T, what string, got paintStates, evalID,
 //     figure is the fold of the rows that stand under the newest definition.
 //
 // It logs the writes, marked cuts and answers it compared, and fails where any is none. Red where a
-// read lays a form 3 staging from before T0 over the flip's staging (T0's marks keep painted): from
-// T0's commit review-latency states the retired series, and the merge writes the staging into the
-// stored figures.
+// read lays a publishing write's staging of first paints from before T0 over the flip's staging
+// (T0's marks keep painted): from T0's commit review-latency states the retired series, and the
+// merge writes the staging into the stored figures.
 func TestARegisterWritesStagingUnmergedAtTheFlipLeavesEveryReadInOneState(t *testing.T) {
 	t.Parallel()
 	r := newRefresherRig(t)

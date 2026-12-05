@@ -19,8 +19,9 @@ import (
 // conditional edit's admission's (docs.conditionalEditQueueLockNamespace, "QUEU"), the API's test
 // hooks' (api.testHookLockNamespace, "HOOK"), the API's person marks locks'
 // (api.personMarksLockNamespace, "MARK"), the stored eval figures' (evals.lockProjectFigures,
-// "FIGS"), the eval refresher's watch of a person's write (evals.watchLockNamespace, "YELD"), the
-// boot's repository rename pass's (repoRenameLockNamespace, "RNAM"), the delivery change log's
+// "FIGS"), the eval refresher's watch of a person's write (evals.watchLockNamespace, "YELD"), an
+// eval rebuild's refold records' (evals.refoldLockNamespace, "RFLD"), the boot's repository rename
+// pass's (repoRenameLockNamespace, "RNAM"), the delivery change log's
 // (delivery.lockChangesStatement, 6900), the Legion observations' (legion.ObservationsLockKey,
 // 6901) and the hashtext of a name (the dependency locks), none of which is this value, so an
 // owner lock never waits on one of those whatever its owner hashes to.

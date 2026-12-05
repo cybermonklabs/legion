@@ -2542,7 +2542,14 @@ func (d decider) maySettle(policyApprover, recordApprover string, groups record.
 // TestTheLapsedRowGrantRuleAnswersWhatTheEndThatFollowsDoes, which runs this rule and
 // enroll.Service.EndLapsed over every shape of row and compares their two answers, the way
 // enroll's own serving_test.go pins its copy of a SQL rule against the rule itself.
-const enrollmentHoldsForItsSession = `exists (select 1 from grants g where g.enrollment_id=e.id and g.revoked_at is null and (g.expires_at is null or g.expires_at > now()))
+//
+// The grant's expiry is written as enroll's is, coalesce(g.expires_at,
+// 'infinity'::timestamptz) > now(), the expression grants_enrollment_live_expiry
+// (store/migrations/0056_grants_live_expiry.up.sql) keys: grantUnexpiredIndexed's text, written
+// out as enroll, which cannot import this package's helper, writes it. The probe so reads the
+// enrollment's unexpired grants as one range of that index and passes over none of its expired
+// grants.
+const enrollmentHoldsForItsSession = `exists (select 1 from grants g where g.enrollment_id=e.id and g.revoked_at is null and coalesce(g.expires_at, 'infinity'::timestamptz) > now())
 				or exists (select 1 from requests r where r.enrollment_id=e.id and r.state='pending')`
 
 // enrollmentWouldGoDormant is "an end of this box, written now, would leave enrollment e dormant

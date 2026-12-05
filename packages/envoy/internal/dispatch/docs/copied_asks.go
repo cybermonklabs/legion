@@ -11,6 +11,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -239,7 +240,8 @@ const projectCopiesLock = `select pg_advisory_xact_lock($1, hashtext($2))`
 // testHookLockNamespace, "HOOK", taken only under DISPATCH_TEST_HOOKS), a person's marks (the
 // api package's personMarksLockNamespace, "MARK"), a project's stored eval figures (the evals
 // package's lockProjectFigures, "FIGS"), the eval refresher's watch of a person's write (the
-// evals package's watchLockNamespace, "YELD"), the boot's repository rename pass
+// evals package's watchLockNamespace, "YELD"), an eval rebuild's refold records (the evals
+// package's refoldLockNamespace, "RFLD"), the boot's repository rename pass
 // (store.repoRenameLockNamespace, "RNAM"), the delivery change log (the delivery package's
 // lockChangesStatement, 6900) and the Legion observations (legion.ObservationsLockKey, 6901), and
 // with the hashtext of a name by the issue-dependency locks (api's lockProjectIssueDependencies and
@@ -280,7 +282,9 @@ const copiedAsksLockNamespace int32 = 0x434F5059
 // project's stored eval figures' (the evals package's lockProjectFigures), under which one
 // transaction at a time writes them, the eval refresher's watch of a person's write (the evals
 // package's watchLockNamespace), under which the line of a rollback a person's write caused waits
-// for the end of the transactions it rolled back, the boot's repository rename pass's
+// for the end of the transactions it rolled back, an eval rebuild's refold records' (the evals
+// package's refoldLockNamespace), under which a register write's refold record and the flip's
+// check for one take turns, the boot's repository rename pass's
 // (store.repoRenameLockNamespace), the delivery change log's (the delivery package's
 // lockChangesStatement, 6900), under which every insert into delivery_changes draws its seq, and
 // the Legion observations' (legion.ObservationsLockKey, 6901), under which every insert this build
@@ -604,17 +608,38 @@ func (block askBlock) asks(content model.AskEditPrevious) bool {
 		block.multiple == content.Multiple && block.urgency == content.Urgency
 }
 
-// copiedAskHistoryQuery reads what each ask asked and decided: an ask.opened event its wording when
-// it opened, an ask.edited event its wording after the edit and before it (previous), an
-// ask.answered event an answer, an ask.resolved event a resolution. Its type list is a subset of
-// events_ask_payload_id's, which the planner needs to use that index (migration 0030). askHistories
-// puts the rows in id order itself, which for one ask's events is commit order (askHistory): an
-// order by id here would offer the planner a walk of the events' primary key in place of that index.
+// copiedAskHistoryTypes are the events copiedAskHistoryQuery reads of each ask, as a SQL list: an
+// ask.opened event its wording when it opened, an ask.edited event its wording after the edit and
+// before it (previous), an ask.answered event an answer, an ask.resolved event a resolution.
+const copiedAskHistoryTypes = `('ask.opened', 'ask.edited', 'ask.answered', 'ask.resolved')`
+
+// copiedAskHistoryQuery reads what each ask asked and decided at the present, from its events of
+// copiedAskHistoryTypes. Its type list is a subset of events_ask_payload_id's, which the planner
+// needs to use that index (migration 0030). askHistories puts the rows in id order itself, which
+// for one ask's events is commit order (askHistory): an order by id here would offer the planner a
+// walk of the events' primary key in place of that index.
 const copiedAskHistoryQuery = `
 	select id, payload->>'id', type, payload
 	from events
-	where type in ('ask.opened', 'ask.edited', 'ask.answered', 'ask.resolved') and payload->>'id' = any($1)
+	where type in ` + copiedAskHistoryTypes + ` and payload->>'id' = any($1)
 `
+
+// copiedAskHistoryStatement is the read of what each ask asked and decided under ctx, $1 the ask
+// ids: copiedAskHistoryQuery at the present. At the cut that ctx carries (textAsks opens its
+// transaction under it), it reads the asks' events from asof.AskEventsAtCut and tests the types
+// outside it; the present keeps copiedAskHistoryQuery, since only a read at a cut may take
+// events_ask_state (migration 20261120004316).
+func copiedAskHistoryStatement(ctx context.Context) string {
+	cut, atCut := asof.CutFrom(ctx)
+	if !atCut {
+		return copiedAskHistoryQuery
+	}
+	return `
+	select e.id, e.payload->>'id', e.type, e.payload
+	from ` + asof.AskEventsAtCut("$1::text[]", cut.Literal()) + `
+	where e.type in ` + copiedAskHistoryTypes + `
+`
+}
 
 // askHistory is what one ask asked and decided, from its events in commit order: events.id. One
 // ask's events all belong to the ask's owner (its issue, or the unlinked document it is on), and the
@@ -683,7 +708,7 @@ func (history askHistory) decidedAt(ask model.Ask) (event int64, known bool) {
 }
 
 func askHistories(ctx context.Context, tx pgx.Tx, ids []string) (map[string]askHistory, error) {
-	rows, err := tx.Query(ctx, copiedAskHistoryQuery, ids)
+	rows, err := tx.Query(ctx, copiedAskHistoryStatement(ctx), ids)
 	if err != nil {
 		return nil, fmt.Errorf("load copied asks' histories: %w", err)
 	}

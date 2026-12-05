@@ -1,5 +1,4 @@
 -- 20261120072042_eval_figures.up.sql
--- replaces: 20261120072042_eval_figures.up.sql sha256:cb79d9038012e5c053b4ba49ecb4eba2d63fe4f120e69d93bf86a01bf33bb1f8
 --
 -- The stored figures of the eval list (evals/figures.go): the folds of the ranges the Evals tab
 -- offers, kept ahead of the read, so a paint of an offered range reads its figures by key where it
@@ -208,14 +207,25 @@
 -- staged rows remain (`state = 'flipped' and staged`) and a mark still lays or applies its staged
 -- figures (`s.staged_rebuild = rebuild.id and (s.generation = s.staged_generation or
 -- s.ready_through is null)`), and write nothing otherwise. A row trigger on projects deletes a
--- deleted project's rows of it.
+-- deleted project's rows of it. Each statement's trigger first probes eval_rebuilds for a rebuild
+-- of either state, one `exists` read through each of two partial indexes (eval_rebuilds_building,
+-- and eval_rebuilds_staged below), and returns where neither finds one. So while no rebuild builds
+-- and no flipped rebuild's staged rows are left, which the cleanup deletes once no mark lays them
+-- (evals.cleanRebuilds), a statement of eval_days pays its trigger two index probes, each of an
+-- index that holds at most the few rows of rebuilds and stagings whose staged rows the cleanup has
+-- not yet deleted, whatever the number of rows eval_rebuilds holds.
 --
 -- eval_rebuilds.state takes a fourth value, `staged`: the staging of the first paints a publishing
--- commit folded (evals/precommit.go), which no pass walks, verifies, flips or abandons. Its
--- readers: evals.readRebuild, replaceRebuild, the flip and the six queue triggers below read
--- `building` alone and pass it over; eval_rebuild_record_moved reads `building` and `flipped`
--- alone; evals.cleanRebuilds deletes its rows once no mark points at it (painted); the merge and
--- the publishing commit that holds it read it by its id.
+-- commit folded (evals/precommit.go), which no pass walks, verifies, flips or abandons, and which a
+-- commit writes only once a fold has rows to stage (evals.commitPaints.stagingFor). Its readers:
+-- evals.readRebuild, replaceRebuild, the flip and the six queue triggers below read `building`
+-- alone and pass it over; eval_rebuild_record_moved reads `building` and `flipped` alone;
+-- evals.cleanRebuilds deletes its rows once no mark points at it (painted), and then its own row,
+-- the one row of eval_rebuilds a statement deletes (a rebuild's row stays, staged set false once
+-- its staged rows are deleted); the merge and the publishing commit that holds it read it by its
+-- id. eval_rebuilds_staged, an index of eval_rebuilds' state over the rows whose staged rows are
+-- left (staged), is the read of those rows by eval_rebuild_record_moved's probe and by the
+-- cleanup's (evals.rebuildsLeft), each of which would otherwise read every row the table holds.
 --
 -- eval_rebuild_reverify.family takes a fourth value, `refold`, and the table two columns: eval_id,
 -- the eval a row folds again ('' for every eval of the project, which every row of the triggers and
@@ -236,23 +246,27 @@
 -- (eval_rebuild_queue_range_figures, eval_rebuild_queue_day_figures,
 -- eval_rebuild_queue_figures_lock, eval_rebuild_record_moved and
 -- eval_rebuild_moved_project_deleted), the figures lock's two functions (eval_figures_lock_key
--- and eval_figures_lock), and two widened checks (eval_rebuilds.state to `staged` and
--- eval_rebuild_reverify.family to `refold`), each reading its rows once and refusing none of them:
--- nothing existing is rewritten, every row of the queue taking the defaults, which its key of four
--- columns kept unique. The release before this one neither reads nor writes any of the new tables
--- or columns, writes no `staged` row and queues no end day of the stored figures or `refold`
--- record; its writes of eval_days and its deletes of projects fire the new triggers as this
--- release's do, which write eval_rebuild_moved alone, so the two builds roll together
--- (cmd/dispatch/README.md, "Database migrations"); the rows its triggers queue take the new
--- columns' defaults; its cleanup of the rebuilds' staged rows, where it runs one, may delete a
--- `staged` staging's rows before its merge, and a read then reads the stored figures under it, the
--- state before that commit, until the cut's refold. The foreign keys to projects and the trigger on
--- projects take SHARE ROW EXCLUSIVE on projects for the length of this transaction, which holds a
--- project write and no project read, as 20261117100006's do, the triggers on eval_rebuild_reverify
--- and eval_days take the same lock on those tables, which holds their writes and no read, and the
--- widened checks, the new columns and the new key take ACCESS EXCLUSIVE on eval_rebuilds and
--- eval_rebuild_reverify for this short transaction, which holds their reads and writes. The census
--- answers 0, and rolling back past it is an image rollback alone.
+-- and eval_figures_lock), two widened checks (eval_rebuilds.state to `staged` and
+-- eval_rebuild_reverify.family to `refold`) and a partial index of eval_rebuilds
+-- (eval_rebuilds_staged), each reading its rows once and refusing none of them: nothing existing
+-- is rewritten, every row of the queue taking the defaults, which its key of four columns kept
+-- unique. The release before this one neither reads nor writes any of the new tables or columns,
+-- writes no `staged` row and queues no end day of the stored figures or `refold` record; its
+-- writes of eval_days and its deletes of projects fire the new triggers as this release's do,
+-- which write eval_rebuild_moved alone, so the two builds roll together (cmd/dispatch/README.md,
+-- "Database migrations"); the rows its triggers queue take the new columns' defaults; its cleanup
+-- of the rebuilds' staged rows, where it runs one, may delete a `staged` staging's rows before its
+-- merge, and a read then reads the stored figures under it, the state before that commit, until
+-- the cut's refold, and it sets such a staging's staged false, which leaves its row to stand, one
+-- row of each staging that cleanup reaches during the roll, which no probe of eval_rebuilds_staged
+-- reads. The foreign keys to projects and the trigger on projects take SHARE ROW EXCLUSIVE on
+-- projects for the length of this transaction, which holds a project write and no project read, as
+-- 20261117100006's do, the triggers on eval_rebuild_reverify and eval_days take the same lock on
+-- those tables, which holds their writes and no read, and the widened checks, the new columns and
+-- the new key take ACCESS EXCLUSIVE on eval_rebuilds and eval_rebuild_reverify for this short
+-- transaction, which holds their reads and writes, and under which the new index reads the few
+-- rows of eval_rebuilds once. The census answers 0, and rolling back past it is an image rollback
+-- alone.
 create table eval_range_figures (
     project_key text not null references projects (key) on delete cascade,
     repo text not null,
@@ -326,6 +340,14 @@ create table eval_figure_cuts_stale (
 -- eval_rebuilds.state takes `staged` too (above).
 alter table eval_rebuilds drop constraint eval_rebuilds_state_check,
     add constraint eval_rebuilds_state_check check (state in ('building', 'flipped', 'abandoned', 'staged'));
+
+-- eval_rebuilds_staged is the rows of eval_rebuilds whose staged rows are left (above): a rebuild
+-- building, a flipped or abandoned one and a staging until the cleanup deletes their staged rows.
+-- A rebuild's row stays after that, staged false, so the table holds one row of every rebuild
+-- there has been, and a read of the rows whose staged rows are left reads this index rather than
+-- the table: eval_rebuild_record_moved's probe of a flipped rebuild, and the cleanup's read of what
+-- it deletes (evals.rebuildsLeft).
+create index eval_rebuilds_staged on eval_rebuilds (state) where staged;
 
 -- eval_rebuild_reverify takes a fourth family, `refold`: a write that moves what a project's cuts
 -- read (a default move's page commit) or a logged eval's fold key (a register write) while a
@@ -464,9 +486,15 @@ create table eval_rebuild_moved (
     primary key (rebuild_id, project_key, eval_id, day)
 );
 
+-- eval_rebuild_record_moved first probes for a rebuild it records under, one `exists` for each
+-- state, each read through a partial index of its own: a rebuild building
+-- (eval_rebuilds_building), and a flipped one whose staged rows are left (eval_rebuilds_staged).
+-- So the probe a statement of eval_days pays does not grow as the table gains a row of every
+-- rebuild there has been.
 create function eval_rebuild_record_moved() returns trigger language plpgsql as $$
 begin
-  if not exists (select 1 from eval_rebuilds where state = 'building' or state = 'flipped' and staged) then
+  if not exists (select 1 from eval_rebuilds where state = 'building')
+    and not exists (select 1 from eval_rebuilds where state = 'flipped' and staged) then
     return null;
   end if;
   insert into eval_rebuild_moved (rebuild_id, project_key, eval_id, day)
@@ -491,10 +519,12 @@ create trigger eval_days_moved_deleted after delete on eval_days
 -- eval_rebuild_moved_project_deleted deletes a deleted project's rows of eval_rebuild_moved, which
 -- references no project, a range of its primary key under each rebuild: each of its rows is of a
 -- rebuild eval_rebuilds holds, since eval_rebuild_record_moved writes only the ids of the rebuilds
--- that table holds, and no statement deletes a rebuild's row. Postgres fires the triggers of one
--- event in the order of their names, so it runs after eval_days_project_deleted (migration
--- 20261117100006), whose delete of the project's day rows a building rebuild records there. An
--- owner key's rows stay, as its day rows do, until the rebuild's cleanup.
+-- building or flipped that table holds, and the one statement that deletes a row of it, the
+-- cleanup's (evals.cleanRebuilds), deletes a staging's alone (state `staged`), which that trigger
+-- never records. Postgres fires the triggers of one event in the order of their names, so it runs
+-- after eval_days_project_deleted (migration 20261117100006), whose delete of the project's day
+-- rows a building rebuild records there. An owner key's rows stay, as its day rows do, until the
+-- rebuild's cleanup.
 create function eval_rebuild_moved_project_deleted() returns trigger language plpgsql as $$
 begin
   delete from eval_rebuild_moved m using eval_rebuilds b where m.rebuild_id = b.id and m.project_key = old.key;

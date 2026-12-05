@@ -10,6 +10,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
 // evalProject is the project every eval below belongs to, and evalID the eval whose rows the
@@ -753,6 +755,84 @@ func TestAProjectsDeleteDuringABuildingRebuildLeavesNoMovedDayOfIt(t *testing.T)
 	if got, want := moved(), []string{ownerDay}; !slices.Equal(got, want) {
 		t.Errorf("after %s's delete eval_rebuild_moved holds %v; want the owner key's day alone, %v", evalProject, got, want)
 	}
+}
+
+// TestTheMovedDayTriggersProbeReadsEvalRebuildsThroughItsPartialIndexes: every statement of
+// eval_days runs eval_rebuild_record_moved (migration 20261120072042), whose probe, the condition
+// of its first `if`, asks whether a rebuild is building or a flipped one's staged rows are left
+// before the trigger writes anything. eval_rebuilds keeps a row of every rebuild there has been,
+// so the probe stays as cheap as the table grows only where it reads the table through the partial
+// indexes of those rows, eval_rebuilds_building and eval_rebuilds_staged. Over 400 rebuilds whose
+// staged rows are gone and a staging whose rows are left, analyzed, the plan of the probe the
+// catalog holds, with sequential scans off in the test's own transaction, reads eval_rebuilds
+// through those two indexes and in no other way. A whole read of the primary key is an index scan
+// too, which reads every row, so the check names the indexes. Red with the probe as one `exists`
+// of both states joined by `or` and no eval_rebuilds_staged: its plan then reads eval_rebuilds
+// through the primary key or scans it.
+func TestTheMovedDayTriggersProbeReadsEvalRebuildsThroughItsPartialIndexes(t *testing.T) {
+	ctx := context.Background()
+	store := migratedEmptyStore(t)
+	for _, statement := range []string{
+		`insert into eval_rebuilds (reason, built_by, state, staged)
+			select 'release', 'build-a', case when n % 2 = 0 then 'abandoned' else 'flipped' end, false from generate_series(1, 400) n`,
+		`insert into eval_rebuilds (reason, built_by, state) values ('settings', 'build-a', 'staged')`,
+		`analyze eval_rebuilds`,
+	} {
+		if _, err := store.Pool.Exec(ctx, statement); err != nil {
+			t.Fatalf("record the rebuilds: %v", err)
+		}
+	}
+	var source string
+	if err := store.Pool.QueryRow(ctx, `select prosrc from pg_proc where proname = 'eval_rebuild_record_moved'`).Scan(&source); err != nil {
+		t.Fatalf("read eval_rebuild_record_moved: %v", err)
+	}
+	probe := regexp.MustCompile(`(?s)\bif (.+?) then\b`).FindStringSubmatch(source)
+	if probe == nil {
+		t.Fatalf("eval_rebuild_record_moved holds no `if ... then`:\n%s", source)
+	}
+	reads, outline := rebuildsReadBy(t, store, "select "+probe[1])
+	if want := []string{"eval_rebuilds_building", "eval_rebuilds_staged"}; !slices.Equal(reads, want) {
+		t.Errorf("the probe of eval_rebuild_record_moved, %s, reads eval_rebuilds by %v, want %v:\n%s", probe[1], reads, want, outline)
+	}
+}
+
+// rebuildsReadBy explains statement with sequential scans off, in a transaction of store's that it
+// rolls back, and answers how the plan reads eval_rebuilds, each way once and in byte order: the
+// index each index scan of it, and each bitmap of a bitmap scan of it, reads, and the node type of
+// any other read of it, a Seq Scan among them; and the plan's outline, for a failure.
+func rebuildsReadBy(t *testing.T, store *Store, statement string) ([]string, string) {
+	t.Helper()
+	ctx := context.Background()
+	tx, err := store.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the plan's transaction: %v", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if _, err := tx.Exec(ctx, `set local enable_seqscan = off`); err != nil {
+		t.Fatalf("turn sequential scans off: %v", err)
+	}
+	var raw []byte
+	if err := tx.QueryRow(ctx, "explain (format json) "+statement).Scan(&raw); err != nil {
+		t.Fatalf("explain %s: %v", statement, err)
+	}
+	plan := explaintest.OnePlan(t, raw)
+	var reads []string
+	for _, node := range explaintest.Nodes(t, plan) {
+		switch {
+		case node.Relation != "eval_rebuilds" || node.Type == "Bitmap Heap Scan":
+		case node.Type == "Index Scan" || node.Type == "Index Only Scan":
+			reads = append(reads, node.Index)
+		default:
+			reads = append(reads, node.Type)
+		}
+	}
+	for _, scan := range explaintest.BitmapHeapScans(t, plan, "eval_rebuilds") {
+		for _, index := range scan.BitmapIndexScans {
+			reads = append(reads, index.Index)
+		}
+	}
+	slices.Sort(reads)
+	return slices.Compact(reads), explaintest.Outline(t, plan)
 }
 
 // TestTheTablesARewriteUpdatesHoldTheOptionsThatKeepTheirSize: eval_days, eval_range_figures and

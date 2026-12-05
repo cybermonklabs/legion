@@ -456,9 +456,9 @@ func (r *refresh) noteWalked(family, project string, day time.Time) {
 // long as a first whole build or a walk begun again makes it, leaves every day of those evals in
 // those cuts to the refold's budgeted batches (leaveToRefolds, refoldStaleCuts); until the
 // refold's first-paint batch commits, a first paint of those cuts reads the stored figures as they
-// stood before the walk, while an older range folds their day rows. The readers are read before the
-// first project's watch:
-// write nothing.
+// stood before the walk, while an older range folds their day rows. The readers of the walked
+// owner keys (readersOf) are read once, before the first project's watch, as a read that writes
+// nothing has no write to yield to.
 func (r *refresh) foldWalked(ctx context.Context) error {
 	walked := r.walked
 	r.walked = nil
@@ -1522,7 +1522,7 @@ type evalDay struct {
 // moved since one of rebuilds began building (eval_rebuild_moved), under the project's own key or
 // an owner key it reads, each eval by its id as the project reads it. It probes each day by
 // eval_rebuild_moved's primary key, a probe a key, under the key's own spelling of the eval's id
-// (evalIDAs), as movedProbe does, the days in statements of at most statementBytes, and reads
+// (evalIDAs), as movedDays.probe does, the days in statements of at most statementBytes, and reads
 // nothing where asked is empty.
 func movedSinceRebuilds(ctx context.Context, q delivery.Querier, project string, rebuilds []int64, asked map[evalDay]bool) error {
 	size := func(day *evalDay) int { return 2*4 + len(day.eval) + 4 }
@@ -1596,14 +1596,79 @@ func FoldFirstPaint(ctx context.Context, pool *store.Pool, build, project, repo 
 	return foldOwedFirstPaint(ctx, pool, build, staleCut{project: project, repo: repo})
 }
 
+// firstPaintDrainWarning is logged when the outbox drain after a first-paint batch's commit fails.
+const firstPaintDrainWarning = "dispatch: a first paint's fold could not move its change into the delivery change log; the next drain moves it"
+
+// paintBatch is what firstPaintBatch read and, where the cut's mark owed its first paint, folded
+// in one transaction: whether a mark holds the cut (held), the mark as read (with mark.staged
+// cleared when folding from the rows), whether the project's figures are folded (scoped) and their
+// scope, whether the mark owed its first paint (owed), whether it folded from the rows (fromRows)
+// with the day-row read counts (times), and what foldFirstPaint folded and when it took its locks.
+type paintBatch struct {
+	mark     cutMark
+	held     bool
+	scope    figureScope
+	scoped   bool
+	owed     bool
+	fromRows bool
+	times    figureTimes
+	paint    FirstPaint
+	locked   time.Time
+}
+
+// firstPaintBatch reads, in tx, cut's mark (readCutMark) and its project's figure scope
+// (readFigureScope) as build, clears mark.staged where fromRows is set so a fallback folds from
+// the day rows, and where the mark owes cut's first paint (cutMark.owesFirstPaint) folds it
+// (foldFirstPaint), counting the day-row reads when fromRows is set (withFigureTimes). Both
+// FoldFirstPaint (foldOwedFirstPaintIn) and the refold's owed-first-paint branch (refoldStaleOnce)
+// run this one function in their transaction.
+func firstPaintBatch(ctx context.Context, tx pgx.Tx, build string, cut staleCut, fromRows bool) (paintBatch, error) {
+	mark, held, err := readCutMark(ctx, tx, cut)
+	if err != nil || !held {
+		return paintBatch{}, err
+	}
+	if fromRows {
+		mark.staged = nil
+	}
+	scope, scoped, err := readFigureScope(ctx, tx, build, cut.project)
+	if err != nil {
+		return paintBatch{}, err
+	}
+	batch := paintBatch{mark: mark, held: true, scope: scope, scoped: scoped, fromRows: fromRows}
+	if !scoped || !mark.owesFirstPaint(scope.through) {
+		return batch, nil
+	}
+	batch.owed = true
+	if fromRows {
+		ctx = withFigureTimes(ctx, &batch.times)
+	}
+	batch.paint, batch.locked, err = foldFirstPaint(ctx, tx, scope, cut, mark)
+	if err != nil {
+		return paintBatch{}, err
+	}
+	return batch, nil
+}
+
+// firstPaintCommitted finishes a committed first-paint batch of cut after its transaction commits:
+// it records the transaction's duration, moves one batch of the delivery change log's outbox into
+// the log (delivery.DrainAfterCommit, with firstPaintDrainWarning), records how long the batch
+// held its locks and its fallback row-read counts, logs the batch (logFirstPaint), and answers the
+// finished FirstPaint. Both foldOwedFirstPaintIn and refoldStaleOnce call this one function after
+// a first-paint commit.
+func firstPaintCommitted(ctx context.Context, pool *store.Pool, cut staleCut, batch paintBatch, began time.Time) FirstPaint {
+	paint := batch.paint
+	paint.Transaction = time.Since(began)
+	delivery.DrainAfterCommit(ctx, pool, firstPaintDrainWarning)
+	paint.LocksHeld = heldUntil(batch.locked, time.Now())
+	paint.fellBack, paint.reads, paint.rows = batch.fromRows, batch.times.reads, batch.times.rows
+	logFirstPaint(cut, paint)
+	return paint
+}
+
 // foldOwedFirstPaint is FoldFirstPaint's first-paint batch of cut in a transaction of its own on
-// pool, as build: it reads the cut's mark and its project's scope, and folds nothing where no mark
-// holds the cut, its project's figures are folded nowhere (readFigureScope) or the mark owes no
-// first paint (cutMark.owesFirstPaint); otherwise it folds the first paint of the scope's last end
-// day under the locks of the logged evals the mark names (foldFirstPaint), which records the paint
-// with the mark only where the mark's generation is still the one it read, commits where it folded,
-// moves the change log's outbox into the log, and logs the fold (logFirstPaint). A batch that
-// applies a flip's staged figures and leaves one for a day moved since the rebuild began
+// pool, as build: it runs firstPaintBatch, rolls back where nothing was owed, commits where the
+// cut owed its first paint, and finishes the commit with firstPaintCommitted. A batch that applies
+// a flip's staged figures and leaves one for a day moved since the rebuild began
 // (FirstPaint.staged) commits what it applied, records no first paint, and is followed at once by a
 // batch that folds the first paint from the rows (fellBack), as the refold's first-paint batch does:
 // the skipped figure may be of a cut whose rows no write moved, which no read of the change log
@@ -1617,43 +1682,22 @@ func foldOwedFirstPaint(ctx context.Context, pool *store.Pool, build string, cut
 }
 
 // foldOwedFirstPaintIn is one transaction of foldOwedFirstPaint, folding the first paint from the
-// rows where fromRows is set, whatever the mark's staged figures, and counting the statements that
-// read them (figureTimes).
+// rows where fromRows is set, whatever the mark's staged figures.
 func foldOwedFirstPaintIn(ctx context.Context, pool *store.Pool, build string, cut staleCut, fromRows bool) (FirstPaint, error) {
 	began := time.Now()
-	var times figureTimes
-	if fromRows {
-		ctx = withFigureTimes(ctx, &times)
-	}
 	tx, err := pool.Begin(ctx)
 	if err != nil {
 		return FirstPaint{}, fmt.Errorf("begin the first paint of %s's stale cut of %s: %w", cut.project, cut.repo, err)
 	}
 	defer tx.Rollback(ctx)
-	mark, held, err := readCutMark(ctx, tx, cut)
-	if err != nil || !held {
-		return FirstPaint{}, err
-	}
-	scope, ok, err := readFigureScope(ctx, tx, build, cut.project)
-	if err != nil || !ok || !mark.owesFirstPaint(scope.through) {
-		return FirstPaint{}, err
-	}
-	if fromRows {
-		mark.staged = nil
-	}
-	paint, locked, err := foldFirstPaint(ctx, tx, scope, cut, mark)
-	if err != nil || !paint.Folded && !paint.staged.skipped {
+	batch, err := firstPaintBatch(ctx, tx, build, cut, fromRows)
+	if err != nil || !batch.owed {
 		return FirstPaint{}, err
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return FirstPaint{}, fmt.Errorf("commit the first paint of %s's stale cut of %s: %w", cut.project, cut.repo, err)
 	}
-	paint.Transaction = time.Since(began)
-	delivery.DrainAfterCommit(ctx, pool, "dispatch: a first paint's fold could not move its change into the delivery change log; the next drain moves it")
-	paint.LocksHeld = heldUntil(locked, time.Now())
-	paint.fellBack, paint.reads, paint.rows = fromRows, times.reads, times.rows
-	logFirstPaint(cut, paint)
-	return paint, nil
+	return firstPaintCommitted(ctx, pool, cut, batch, began), nil
 }
 
 // foldFirstPaint is a first-paint batch of cut in tx, whose mark reads mark and whose project's
@@ -2007,33 +2051,20 @@ func (r *refresh) refoldStaleBatch(ctx context.Context, cut staleCut, days, fold
 func (r *refresh) refoldStaleOnce(ctx context.Context, cut staleCut, days int, fromRows bool) (staleBatch, error) {
 	began := time.Now()
 	var times figureTimes
-	if fromRows {
-		ctx = withFigureTimes(ctx, &times)
-	}
 	batch := staleBatch{done: true, fellBack: fromRows}
-	var mark cutMark
-	var paint FirstPaint
+	var first paintBatch
 	var last, next, locked time.Time
 	var applied *stagedBatch
 	if err := r.store.inTx(ctx, "a stale cut's refold", func(tx pgx.Tx) error {
-		var held bool
 		var err error
-		if mark, held, err = readCutMark(ctx, tx, cut); err != nil || !held {
+		if first, err = firstPaintBatch(ctx, tx, r.build, cut, fromRows); err != nil || !first.held {
 			return err
 		}
-		if fromRows {
-			mark.staged = nil
+		if first.owed {
+			batch.done, batch.painted, batch.skipped = false, true, first.paint.staged.skipped
+			return nil
 		}
-		scope, ok, err := readFigureScope(ctx, tx, r.build, cut.project)
-		if err != nil {
-			return err
-		}
-		if ok && mark.owesFirstPaint(scope.through) {
-			batch.done, batch.painted = false, true
-			paint, locked, err = foldFirstPaint(ctx, tx, scope, cut, mark)
-			batch.skipped = paint.staged.skipped
-			return err
-		}
+		mark, scope, ok := first.mark, first.scope, first.scoped
 		last = scope.through
 		if mark.next != nil && mark.next.Before(last) {
 			last = measures.Midnight(*mark.next)
@@ -2050,7 +2081,11 @@ func (r *refresh) refoldStaleOnce(ctx context.Context, cut staleCut, days int, f
 				return nil
 			}
 		case ok:
-			if next, batch.done, locked, err = refoldCut(ctx, tx, scope, cut.repo, mark.evals, mark.next, days); err != nil {
+			foldCtx := ctx
+			if fromRows {
+				foldCtx = withFigureTimes(ctx, &times)
+			}
+			if next, batch.done, locked, err = refoldCut(foldCtx, tx, scope, cut.repo, mark.evals, mark.next, days); err != nil {
 				return err
 			}
 		}
@@ -2070,22 +2105,17 @@ func (r *refresh) refoldStaleOnce(ctx context.Context, cut staleCut, days int, f
 	}); err != nil {
 		return staleBatch{}, err
 	}
-	batch.took = time.Since(began)
 	if batch.painted {
-		r.store.drainChanges(ctx)
-	}
-	held := heldUntil(locked, time.Now())
-	if batch.painted {
-		paint.Transaction, paint.LocksHeld = batch.took, held
-		paint.fellBack, paint.reads, paint.rows = fromRows, times.reads, times.rows
-		logFirstPaint(cut, paint)
+		batch.took = firstPaintCommitted(ctx, r.store.database.Pool, cut, first, began).Transaction
 		return batch, nil
 	}
+	batch.took = time.Since(began)
+	held := heldUntil(locked, time.Now())
 	if applied != nil {
 		logStagedBatch(cut, false, *applied, batch.done, batch.took, held)
 		return batch, nil
 	}
-	args := []any{"project", cut.project, "repo", cut.repo, "from", mark.next, "next", next.Format(time.DateOnly), "done", batch.done,
+	args := []any{"project", cut.project, "repo", cut.repo, "from", first.mark.next, "next", next.Format(time.DateOnly), "done", batch.done,
 		"transaction_ms", batch.took.Milliseconds(), "locks_held_ms", held.Milliseconds()}
 	if fromRows {
 		args = append(args, "fell_back", true, "first_end", next.AddDate(0, 0, 1).Format(time.DateOnly), "last_end", last.Format(time.DateOnly),

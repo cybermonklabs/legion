@@ -551,6 +551,14 @@ var runtimeTableSites = map[string]runtimeTableSite{
 	"packages/envoy/internal/dispatch/store/repo_rename_pass.go#store.collisionsOn: delete from table":    {},
 	"packages/envoy/internal/dispatch/store/repo_rename_pass.go#store.ownerWrite: update table":           {},
 	"packages/envoy/internal/dispatch/store/repo_rename_pass.go#store.ownerCollisions: delete from table": {},
+	// The apply of a rebuild's staged figures to the stored ones (evals.stagedWrites), which the
+	// paint merge (paintMergeStatements) and the batched flip (stagedRangeApplies,
+	// stagedDayApplies) run: it updates, inserts and deletes the rows of a staged-figure kind's
+	// stored table (stagedKind.stored), eval_range_figures or eval_day_figures, neither of which is
+	// projected.
+	"packages/envoy/internal/dispatch/evals/staged_figures.go#evals.stagedWrites: update k.stored":      {},
+	"packages/envoy/internal/dispatch/evals/staged_figures.go#evals.stagedWrites: insert into k.stored": {},
+	"packages/envoy/internal/dispatch/evals/staged_figures.go#evals.stagedWrites: delete from k.stored": {},
 	// A migration runner's version table, which its caller names: schema_migrations for
 	// Dispatch's store (store.versionTable) and the broker's own for the broker. pgmigrate records
 	// each migration it applies and fills the identity of a row an earlier runner wrote; its test

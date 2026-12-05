@@ -228,7 +228,7 @@ func flipPaintReads(through time.Time) []paintRead {
 // (figureChanges) folds none of the days it names, which the marks leave to their apply. From its
 // commit every read states one answer, each eval a mark names read from the stored figures with
 // the flip's staged figures laid over them (flipStaging), the fold of its day rows, as every first
-// paint is read from the stored figures under choice C; through the first-paint batch of each
+// paint is read from the stored figures; through the first-paint batch of each
 // marked cut (FoldFirstPaint, applied) and through every later batch of every cut
 // (refoldStaleBatch), between two projects' batches among them, each applying a few end days,
 // until no mark is left, every stored figure is the fold of the rows that stand (expectTruth), and
@@ -756,5 +756,283 @@ func TestAnApplyBatchLooksUpEachStagedFiguresMovedDaysByIndex(t *testing.T) {
 	}
 	if !probed {
 		t.Error("no step of the plan looks up a staged range's moved days in eval_rebuild_moved_pkey by its eval and days")
+	}
+}
+
+// TestStagedFigureWritersLeaveAStagedFigureEqualToItsStoredOneUnwritten: a flipped rebuild
+// ("new-build") holds staged range and day updates whose was_* columns match the stored rows
+// ("older-build"): one cut holds a staged range and day row whose new fold_key, figures and stamp
+// equal the stored ones, and another cut holds a staged range and day row whose figures move the
+// stored ones. Both writers built from the shared staged-figure rule — a batch of a flip's apply
+// (applyStagedFigures) and a merge of a commit's staged first paints (paintMergeStatements) —
+// write 0 rows for the equal cut, leaving its stored range and day rows with built_by
+// "older-build", and write 1 range and 1 day row for the moved cut, updating its stored rows'
+// figures and built_by to "new-build". Red where the apply's update lacks `is distinct from` and
+// rewrites the equal staged rows.
+func TestStagedFigureWritersLeaveAStagedFigureEqualToItsStoredOneUnwritten(t *testing.T) {
+	t.Parallel()
+	r := newRefresherRig(t)
+	ctx, pool := t.Context(), r.database.Pool
+	var rb int64
+	if err := pool.QueryRow(ctx,
+		`insert into eval_rebuilds (reason, built_by, state) values ('release', 'new-build', 'flipped') returning id`).Scan(&rb); err != nil {
+		t.Fatalf("make a flipped rebuild: %v", err)
+	}
+	end := time.Date(2026, 12, 3, 0, 0, 0, 0, time.UTC)
+	day := end.AddDate(0, 0, -1)
+	sameEval, movedEval := EvalID(r.project, "same"), EvalID(r.project, "moved")
+	sameCut, movedCut := staleCut{project: r.project, repo: ""}, staleCut{project: r.project, repo: "acme/moved"}
+	for _, row := range []struct {
+		cut    staleCut
+		evalID string
+		next   []byte
+	}{
+		{sameCut, sameEval, []byte{1}},
+		{movedCut, movedEval, []byte{2}},
+	} {
+		r.exec(t, "store a range figure of an older build", `
+			insert into eval_range_figures (project_key, repo, days, end_day, eval_id, deploy_repo, fold_key, figures, oldest_updated_at, built_by)
+			values ($1, $2, 7, $3, $4, '', 1, $5, $6, 'older-build')`,
+			row.cut.project, row.cut.repo, end, row.evalID, []byte{1}, end)
+		r.exec(t, "store a day figure of an older build", `
+			insert into eval_day_figures (project_key, repo, day, eval_id, deploy_repo, fold_key, figures, rows_stamp, built_by)
+			values ($1, $2, $3, $4, '', 1, $5, 10, 'older-build')`,
+			row.cut.project, row.cut.repo, day, row.evalID, []byte{1})
+		r.exec(t, "stage a range figure update", `
+			insert into eval_rebuild_range_figures (rebuild_id, op, project_key, repo, days, end_day, eval_id, deploy_repo, fold_key, figures,
+				oldest_updated_at, held, was_fold_key, was_figures, was_oldest_updated_at)
+			values ($1, 'u', $2, $3, 7, $4, $5, '', 1, $6, $8, true, 1, $7, $8)`,
+			rb, row.cut.project, row.cut.repo, end, row.evalID, row.next, []byte{1}, end)
+		r.exec(t, "stage a day figure update", `
+			insert into eval_rebuild_day_figures (rebuild_id, op, project_key, repo, day, eval_id, deploy_repo, fold_key, figures, rows_stamp,
+				held, was_fold_key, was_figures, was_rows_stamp)
+			values ($1, 'u', $2, $3, $4, $5, '', 1, $6, 10, true, 1, $7, 10)`,
+			rb, row.cut.project, row.cut.repo, day, row.evalID, row.next, []byte{1})
+	}
+
+	type counts struct{ ranges, days int64 }
+	writers := []struct {
+		name string
+		run  func(pgx.Tx, staleCut) (counts, error)
+	}{
+		{
+			name: "apply",
+			run: func(tx pgx.Tx, cut staleCut) (counts, error) {
+				batch, err := applyStagedFigures(ctx, tx, rb, cut, endsThrough(end, end))
+				if err != nil {
+					return counts{}, err
+				}
+				if batch.skipped {
+					t.Errorf("apply of %+v reported skipped with no moved days", cut)
+				}
+				got := map[string]int64{}
+				for i := 0; i+1 < len(batch.written); i += 2 {
+					got[batch.written[i].(string)] = batch.written[i+1].(int64)
+				}
+				return counts{ranges: got["range_figures_written"], days: got["day_figures_written"]}, nil
+			},
+		},
+		{
+			name: "merge",
+			run: func(tx pgx.Tx, cut staleCut) (counts, error) {
+				got := map[string]int64{}
+				for _, statement := range paintMergeStatements {
+					tag, err := tx.Exec(ctx, statement.sql, rb, []string{cut.project}, []string{cut.repo})
+					if err != nil {
+						return counts{}, err
+					}
+					got[strings.ReplaceAll(statement.what, " ", "_")] = tag.RowsAffected()
+				}
+				return counts{ranges: got["range_figures_written"], days: got["day_figures_written"]}, nil
+			},
+		},
+	}
+
+	for _, writer := range writers {
+		t.Run(writer.name, func(t *testing.T) {
+			tx, err := pool.Begin(ctx)
+			if err != nil {
+				t.Fatalf("begin: %v", err)
+			}
+			defer func() { _ = tx.Rollback(ctx) }()
+
+			sameCounts, err := writer.run(tx, sameCut)
+			if err != nil {
+				t.Fatalf("%s on equal staged figures: %v", writer.name, err)
+			}
+			if sameCounts.ranges != 0 || sameCounts.days != 0 {
+				t.Errorf("%s on equal staged figures wrote %d range and %d day rows, want 0 and 0",
+					writer.name, sameCounts.ranges, sameCounts.days)
+			}
+			movedCounts, err := writer.run(tx, movedCut)
+			if err != nil {
+				t.Fatalf("%s on moved staged figures: %v", writer.name, err)
+			}
+			if movedCounts.ranges != 1 || movedCounts.days != 1 {
+				t.Errorf("%s on moved staged figures wrote %d range and %d day rows, want 1 and 1",
+					writer.name, movedCounts.ranges, movedCounts.days)
+			}
+			for _, check := range []struct {
+				what       string
+				cut        staleCut
+				evalID     string
+				wantBuild  string
+				wantFigure byte
+			}{
+				{"equal", sameCut, sameEval, "older-build", 1},
+				{"moved", movedCut, movedEval, "new-build", 2},
+			} {
+				var rangeBuild, dayBuild string
+				var rangeFig, dayFig []byte
+				if err := tx.QueryRow(ctx, `select built_by, figures from eval_range_figures where project_key = $1 and repo = $2 and days = 7 and end_day = $3 and eval_id = $4 and deploy_repo = ''`,
+					check.cut.project, check.cut.repo, end, check.evalID).Scan(&rangeBuild, &rangeFig); err != nil {
+					t.Fatalf("read stored range figure of %s: %v", check.what, err)
+				}
+				if err := tx.QueryRow(ctx, `select built_by, figures from eval_day_figures where project_key = $1 and repo = $2 and day = $3 and eval_id = $4 and deploy_repo = ''`,
+					check.cut.project, check.cut.repo, day, check.evalID).Scan(&dayBuild, &dayFig); err != nil {
+					t.Fatalf("read stored day figure of %s: %v", check.what, err)
+				}
+				if rangeBuild != check.wantBuild || len(rangeFig) != 1 || rangeFig[0] != check.wantFigure {
+					t.Errorf("%s %s stored range figure has built_by=%q figures=%x, want built_by=%q figures=%02x",
+						writer.name, check.what, rangeBuild, rangeFig, check.wantBuild, check.wantFigure)
+				}
+				if dayBuild != check.wantBuild || len(dayFig) != 1 || dayFig[0] != check.wantFigure {
+					t.Errorf("%s %s stored day figure has built_by=%q figures=%x, want built_by=%q figures=%02x",
+						writer.name, check.what, dayBuild, dayFig, check.wantBuild, check.wantFigure)
+				}
+			}
+		})
+	}
+}
+
+// TestAnApplyBatchFallsBackForAnEqualStagedFigureOverAMovedDay: over the settled delivery and
+// Legion histories, the main delivery project's stored figures are put under another fold key and
+// a release flips a rebuild (flipRelease). Every staged range and day update of deploy-frequency
+// in the project's own cut is then made equal to the stored row it was staged against (was_*), as
+// a rebuild whose fold answered the old figures leaves it. After the flip's first transaction, a
+// write moves one of deploy-frequency's all-repositories day rows without folding the stored
+// figures, so the stored figures still stand as was_* while eval_rebuild_moved records the day.
+// applyStagedFigures reports skipped (stagedSkipped true) on the first paint, FoldFirstPaint falls
+// back to the day rows (fellBack true), refoldStaleBatch falls back on the later batch that meets
+// the moved day (fellBack true), and every stored figure of deploy-frequency in the project's own
+// cut then equals the fold of the moved day rows before any pass reads the change log. Red where
+// stagedLeft requires the staged figure to differ from the stored one (stagedKind.applies): the
+// equal staged figure over the moved day goes unflagged, no batch falls back, and the stored
+// figures stay stale.
+func TestAnApplyBatchFallsBackForAnEqualStagedFigureOverAMovedDay(t *testing.T) {
+	t.Parallel()
+	r := newRefresherRig(t)
+	ctx, pool := t.Context(), r.database.Pool
+	deliveries, _ := r.seedHistories(t)
+	r.settle(t)
+	main := deliveries.Project
+	r.foldOtherwise(t, main)
+	r.release("batched-flip-build")
+	rb := r.flipRelease(t, func(int) {})
+	evalID := EvalID(main, SlugDeployFrequency)
+	own := staleCut{project: main, repo: ""}
+
+	var key struct {
+		project, evalID, deployRepo, series string
+		day                                 time.Time
+	}
+	if err := pool.QueryRow(ctx, `
+		select d.project_key, d.eval_id, d.deploy_repo, d.series, d.day from eval_days d join eval_project_owners o on o.owner = d.project_key
+		where o.project_key = $1 and d.writer = 'computation' and d.listed and d.n > 0 and d.repo = '' and d.eval_id = d.project_key || '/' || $2
+			and d.day < $3
+		order by d.day asc, d.project_key collate "C", d.deploy_repo collate "C", d.series collate "C" limit 1
+	`, main, SlugDeployFrequency, refresherToday).Scan(&key.project, &key.evalID, &key.deployRepo, &key.series, &key.day); err != nil {
+		t.Fatalf("read an all-repositories day row %s's deploy-frequency reads before %s: %v", main, refresherToday.Format(time.DateOnly), err)
+	}
+	day := key.day.UTC()
+
+	r.exec(t, "make staged range updates of deploy-frequency equal to their stored rows", `
+		update eval_rebuild_range_figures
+		set fold_key = was_fold_key, figures = was_figures, oldest_updated_at = was_oldest_updated_at
+		where rebuild_id = $1 and project_key = $2 and repo = '' and eval_id = $3 and op = 'u' and held`,
+		rb, main, evalID)
+	r.exec(t, "make staged day updates of deploy-frequency equal to their stored rows", `
+		update eval_rebuild_day_figures
+		set fold_key = was_fold_key, figures = was_figures, rows_stamp = was_rows_stamp
+		where rebuild_id = $1 and project_key = $2 and repo = '' and eval_id = $3 and op = 'u' and held`,
+		rb, main, evalID)
+	if other := r.count(t, `
+		select (select count(*) from eval_rebuild_range_figures where rebuild_id = $1 and project_key = $2 and repo = '' and eval_id = $3 and not (op = 'u' and held))
+			+ (select count(*) from eval_rebuild_day_figures where rebuild_id = $1 and project_key = $2 and repo = '' and eval_id = $3 and not (op = 'u' and held))`,
+		rb, main, evalID); other != 0 {
+		t.Fatalf("rebuild %d staged %d non-update or unheld figures of %s in %s's own cut, and the check needs only equal held updates", rb, other, evalID, main)
+	}
+	if held := r.count(t, `
+		select count(*) from eval_rebuild_range_figures
+		where rebuild_id = $1 and project_key = $2 and repo = '' and eval_id = $3 and op = 'u' and held
+			and end_day - days <= $4 and $4 < end_day`, rb, main, evalID, day); held == 0 {
+		t.Fatalf("rebuild %d staged no range of %s holding %s, and the check needs some", rb, evalID, day.Format(time.DateOnly))
+	}
+
+	r.exec(t, "move the day row after the flip's first transaction without folding the stored figures", `
+		update eval_days set n = n + 3, sum = coalesce(sum, 0) + 3, updated_at = now()
+		where project_key = $1 and eval_id = $2 and writer = 'computation' and deploy_repo = $3 and series = $4 and repo = '' and day = $5`,
+		key.project, key.evalID, key.deployRepo, key.series, day)
+	if moved := r.count(t, `select count(*) from eval_rebuild_moved where rebuild_id = $1 and project_key = $2 and eval_id = $3 and day = $4`,
+		rb, key.project, key.evalID, day); moved != 1 {
+		t.Fatalf("the write's day %s is recorded moved %d times, want once", day.Format(time.DateOnly), moved)
+	}
+
+	through := refresherToday.AddDate(0, 0, FigureLead)
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin probe of stagedSkipped: %v", err)
+	}
+	probe, err := applyStagedFigures(ctx, tx, rb, own, firstPaintOf(through))
+	_ = tx.Rollback(ctx)
+	if err != nil {
+		t.Fatalf("applyStagedFigures on %s's own cut: %v", main, err)
+	}
+	if !probe.skipped {
+		t.Errorf("applyStagedFigures reported skipped=false for equal staged figures over moved day %s, want true", day.Format(time.DateOnly))
+	}
+
+	paint, err := FoldFirstPaint(ctx, pool, r.build, own.project, own.repo)
+	if err != nil {
+		t.Fatalf("FoldFirstPaint of %s's own cut: %v", main, err)
+	}
+	if !paint.Folded || !paint.fellBack {
+		t.Errorf("FoldFirstPaint answered %+v, want Folded=true and fellBack=true for equal staged figures over moved day %s", paint, day.Format(time.DateOnly))
+	}
+
+	pass := r.registry.newRefresh(r.build, r.now, r.batch)
+	endFallbacks := 0
+	for done, n := false, 0; !done; n++ {
+		if n > 200 {
+			t.Fatalf("200 batches left %s's own cut marked", main)
+		}
+		batch, err := pass.refoldStaleBatch(ctx, own, 3, 1)
+		if err != nil {
+			t.Fatalf("refoldStaleBatch %d of %s's own cut: %v", n+1, main, err)
+		}
+		if batch.fellBack {
+			endFallbacks++
+		}
+		done = batch.done
+	}
+	if endFallbacks == 0 {
+		t.Errorf("no end-days batch of %s's own cut fell back for equal staged figures over moved day %s, want at least one", main, day.Format(time.DateOnly))
+	}
+
+	stored, truth := r.storedFigures(t), r.truthFigures(t)
+	prefixRange := fmt.Sprintf("range %s %q ", main, "")
+	prefixDay := fmt.Sprintf("day %s %q ", main, "")
+	suffix := " " + evalID
+	checked := 0
+	for line, want := range truth {
+		if (strings.HasPrefix(line, prefixRange) || strings.HasPrefix(line, prefixDay)) && strings.HasSuffix(line, suffix) {
+			checked++
+			if got, ok := stored[line]; !ok || !got.same(want) {
+				t.Errorf("after the apply batches (before any change-log pass), %s stands at %+v (held %t), want %+v", line, got, ok, want)
+			}
+		}
+	}
+	if checked == 0 {
+		t.Fatalf("found no truth figure of %s in %s's own cut", evalID, main)
 	}
 }

@@ -548,7 +548,8 @@ func keepPushRuns(stored map[memberKey]memberAt, deploys map[string]delivery.Run
 //     paints written into the stored figures, in a transaction of their own (mergeStagedPaints).
 //     Every first paint of a marked cut reads the stored figures as they stood before the commit
 //     and, from it, the staged first paint laid over them, which the merge writes unchanged, so no
-//     first paint folds day rows and none reads a state the commit did not leave. The same pass
+//     first paint folds day rows but in the one case ReadStoredFiguresIn names (held_through,
+//     logPastHeld) and none reads a state the commit did not leave. The same pass
 //     refolds the marked cuts after that, starting with any first paints still owed, of a mark that
 //     names a logged eval (refoldStaleCuts); until then a read of an older range folds a marked
 //     eval's day rows wherever the stored figures are not ready (builtCut.serves).
