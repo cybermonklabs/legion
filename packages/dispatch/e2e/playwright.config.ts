@@ -507,6 +507,8 @@ const parallelProjects = [
   // row that answers, reviews and hands on a question, and the three rows in which a dialog meets
   // More (the search bar opened over it, Request changes and Reviews opened in it), as on an
   // iPhone.
+  // The saved-file chooser row also runs in WebKit at phone width, in addition to both
+  // Chromium projects.
   // This project keeps its file `testMatch` and its title `grep` rather than an engine tag. The
   // titles select only those rows. Playwright reads an array of regexes as OR
   // (`createTitleMatcher` answers on the first that matches), so adding a tag beside the titles
@@ -516,8 +518,10 @@ const parallelProjects = [
   // fragment is written, and the comment above it says why the row is this project's.
   {
     name: "webkit-iphone",
-    testMatch:
+    testMatch: [
       /\/(?:agent-view|agent-view-settings|phone-conversation|delivery-live|live-socket|decision-card-first-line|ask-header-at-width|inbox-phone|inbox|inbox-reading-pane)\.e2e\.ts$/,
+      /\/agent-attach-file\.e2e\.ts$/,
+    ],
     grep: [
       /on a phone the live view|a document-scrolling route|covers none of|a capped model name|the header shows the session's reported model|a tab holds one live socket for every live view|on a phone the decision card|the empty Request changes reason box/,
       webkitPhoneDeliveryRow,
@@ -535,6 +539,7 @@ const parallelProjects = [
       /on a phone the approval chip and Request changes, pressed in More/,
       /a refused snooze wraps beside its own control and never widens the page:/,
       /on a phone the reading view answers a decision block/,
+      /Attach file adds a saved file to the live draft before Send delivers its reference @phone$/,
     ],
     use: { ...devices["iPhone 13"] },
   },
