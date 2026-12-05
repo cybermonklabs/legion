@@ -76,7 +76,6 @@ open(path, "w").write(text[:start] + new + text[start + len(old):])
 PY
 }
 
-# line_of <file> <regex>: the 1-based line of the first match, for the `<file>:<line>:` checks.
 line_of() {
   grep -n -m1 -- "$2" "$1" | cut -d: -f1
 }
@@ -456,7 +455,6 @@ jobs:
 YAML
 }
 
-# add_publish_step <root> <step yaml lines>: a step before pi_envoy_publish's "Publish to npm".
 add_publish_step() {
   mutate "$1/$RELEASE" $'      - name: Publish to npm\n' "$2"$'      - name: Publish to npm\n' 1
 }
@@ -518,7 +516,6 @@ run_check "$root"
 check "a local composite action that uses only allow-listed actions passes" "$(is "$status" 0)"
 
 echo "case: a step that starts publishing a build's output waits for the names job that checks it"
-# gated_fixture <name>: notes_names checks pi_envoy_build's output, and pi_envoy_publish needs both.
 gated_fixture() {
   local dir
   dir=$(fixture "$1")
@@ -878,7 +875,6 @@ run_check "$root"
 check "exits 1" "$(is "$status" 1)"
 check "names the missing job" "$(contains "$out" "^::error::$LISTENER:$(line_of "$root/$LISTENER" '^jobs:$'): no job 'release_publish'")"
 
-# The promoter's green `if:` lines, for the cases below to replace.
 candidate_branch=$'      github.event.workflow_run.head_branch != github.event.repository.default_branch &&\n'
 candidate_events=$'      github.event.workflow_run.event == \'workflow_dispatch\'\n'
 candidate_event_message="job 'listener' runs on workflow_run, so its if: must hold 'github.event.workflow_run.event == 'workflow_dispatch'' as a conjunct of its top level: only a dispatch's run builds the branch head its tag names (a pull request's run builds the merge ref), and no other event's run is a candidate"
@@ -933,8 +929,6 @@ check "names the ||" \
   "$(contains "$out" "job 'listener' runs on workflow_run, but its if: joins terms with || at its top level, so either side admits a run alone")"
 
 echo "case: the promoter's if: with its terms in another order, in an expression"
-# The rule reads the top level's conjuncts as a set, so their order, a \${{ }} wrapper and the line
-# breaks of a folded scalar decide nothing.
 root=$(fixture candidate-reordered)
 mutate "$root/$CANDIDATE" "$candidate_branch" ''
 mutate "$root/$CANDIDATE" "$candidate_events" $'      github.event.workflow_run.event == \'workflow_dispatch\' &&\n'"${candidate_branch%' &&'$'\n'}"$' }}\n'
@@ -942,7 +936,6 @@ mutate "$root/$CANDIDATE" $'    if: >-\n' $'    if: >-\n      ${{\n'
 run_check "$root"
 check "exits 0" "$(is "$status" 0)"
 
-# The green job-level conditions of the two publish jobs, for the rule-5 cases to replace.
 envoy_if=$'    if: always() && needs.pi_envoy_build.result == \'success\' && needs.pi_envoy_build.outputs.skip != \'true\'\n'
 legion_if=$'    if: always() && needs.pi_legion_build.result == \'success\' && needs.pi_legion_build.outputs.skip != \'true\' && (needs.pi_envoy_publish.result == \'success\' || needs.pi_envoy_publish.result == \'skipped\')\n'
 
@@ -1116,10 +1109,6 @@ check "the same step's secrets.GITHUB_TOKEN, which a build job may hold, is not 
   "$(is "$(contains "$out" "names secrets.GITHUB_TOKEN")" false)"
 
 echo "case: check-private-names.sh, run from the checkout, is no dependency code, so a job running it may hold the term list"
-# The step release.yaml's claude_envoy_names runs, in the fixture's plain job. Only that one
-# script, at the checkout's own path behind $GITHUB_WORKSPACE, is classed so: another scripts/
-# path beside it, a script of the same name elsewhere, or its path in a comment or an argument
-# leaves the job a build job, which holds no secret.
 terms_env=$'        env:\n          PRIVATE_NAME_TERMS: ${{ secrets.PRIVATE_NAME_TERMS }}\n'
 names_step=$'      - name: Check the packed plugin names nothing private\n'"$terms_env"$'        run: $GITHUB_WORKSPACE/.github/scripts/check-private-names.sh packages/claude-envoy/dist packages/claude-envoy/legion\n'
 bare_step=$'      - name: Check the packed plugin names nothing private\n'"$terms_env"$'        run: .github/scripts/check-private-names.sh packages/claude-envoy/dist packages/claude-envoy/legion\n'
@@ -1219,8 +1208,6 @@ check "the path behind ../: exits 1" "$(is "$status" 1)"
 check "refuses the list" "$(contains "$out" "$terms_refused")"
 
 echo "case: a local composite action is read through its steps"
-# action <name> <run>: a composite action in the fixture whose one step runs that text, as a YAML
-# block.
 action() {
   mkdir -p "$root/.github/actions/$1"
   # shellcheck disable=SC2016 # the `${{ … }}` is the action's own text, written literally
@@ -1307,8 +1294,6 @@ reads_of() {
     echo none
   fi
 }
-# diamond <root>: composite actions d01 … d13 in the fixture. Each of d01 … d12 uses the next one
-# twice; d13 runs a command and uses d01 again, its folder spelled through `..`, closing a cycle.
 diamond() {
   local dir=$1/.github/actions name next n
   for n in {1..12}; do
@@ -1342,8 +1327,6 @@ check "its two walks, for dependency code and for actions, each read each of the
   "$(is "$reads" 26)"
 
 echo "case: a local action outside the checkout is refused and never read"
-# A valid composite action in a folder beside the fixtures' roots, so `./../beside-checkout` from a
-# root names it: the check refuses a folder by where it resolves, before it opens anything there.
 mkdir -p "$work/beside-checkout"
 printf 'name: outside\nruns:\n  using: composite\n  steps:\n    - shell: bash\n      run: echo outside\n' \
   > "$work/beside-checkout/action.yml"

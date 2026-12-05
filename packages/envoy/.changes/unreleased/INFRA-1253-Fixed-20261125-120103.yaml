@@ -1,0 +1,13 @@
+kind: Fixed
+body: |-
+  Removing an untouched document (`DELETE /api/v1/artifacts/{id}`) now probes a dedicated index for
+  each foreign key to `artifacts (id)` that previously scanned its whole table while holding the
+  issue's owner lock (`asks.block_artifact_id`, `related_checks.source_artifact_id`,
+  `user_document_reads.artifact_id` and `write_suggestions.source_artifact_id`), each built
+  concurrently in its own non-transactional migration (`20261125120100` to `20261125120103`).
+  Once the removal holds the issue's owner lock, it sets `set local lock_timeout = '5s'`, so a lock
+  held by another transaction ends the removal with `500 INTERNAL` and rolls back with the document
+  standing rather than holding every comment, ask and upload of the issue indefinitely.
+time: 2026-11-25T12:01:03Z
+custom:
+    Issue: INFRA-1253
