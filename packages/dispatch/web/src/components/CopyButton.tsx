@@ -35,6 +35,7 @@ export function CopyButton({
   copiedMark = false,
   failureIn,
   label,
+  look = "value",
   value,
   what,
 }: {
@@ -43,14 +44,28 @@ export function CopyButton({
   copiedMark?: boolean;
   failureIn?: Element | null;
   label?: string;
+  /** What the button's own words are. `value` (the default, `main`'s) draws them as the value
+   *  they are: a monospace 12 px run in the link's colour, for a button that shows the text it
+   *  copies - a session's tmux target. `row` draws them as a row of the menu they stand in:
+   *  14 px in that menu's own ink on its own edge, underlined under the pointer, for a button
+   *  whose words name the act and not the value ("Copy ID", "Copy title"), which read as 12 px
+   *  blue monospace links in the card's menu (the design's Part 5, 21.2 rules 4, 7 and 9; the
+   *  triage's item 48). */
+  look?: "row" | "value";
   value: string | ((event: MouseEvent<HTMLButtonElement>) => string);
   what: string;
 }): ReactNode {
   const tooltips = useTooltips();
   // Inside `NoTooltips` each colour is one of the new issue page's: the control is that page's
   // quiet act, muted words that turn ink and underline under the pointer, and its confirmation
-  // is the page's passed green or failed red.
-  const look = tooltips ? `${linkText} ${linkHoverText}` : `${pageMutedText} ${pageRowAct}`;
+  // is the page's passed green or failed red. A row of a menu takes the menu's own ink, as
+  // every other row of it does.
+  const words =
+    look === "row"
+      ? "hover:underline"
+      : tooltips
+        ? `${linkText} ${linkHoverText}`
+        : `${pageMutedText} ${pageRowAct}`;
   const { copy, reset, status } = useCopyFeedback();
   // Inside `NoTooltips` the clipboard write is the button's own write. From a press until `status`
   // leaves `idle` the copy is out: the button carries `aria-disabled` (never `disabled`, which
@@ -83,7 +98,7 @@ export function CopyButton({
   const box =
     children === undefined
       ? copyIconBoxClassName
-      : `${copyBoxClassName} ${tooltips ? "shrink-0" : "min-w-0"} max-w-full gap-1 px-1 font-mono text-xs font-medium select-text`;
+      : `${copyBoxClassName} ${tooltips ? "shrink-0" : "min-w-0"} max-w-full gap-1 ${look === "row" ? "text-sm" : "px-1 font-mono text-xs"} font-medium select-text`;
   // `data-copy-status` names the state for the rows that read it (`e2e/ask-header-sweep.e2e.ts`).
   // A failure goes to the host's element where it gives one, on a line of its own, so it keeps no
   // margin from the button. A copy confirmed in the button's own box (`copiedMark`) keeps its word
@@ -130,7 +145,7 @@ export function CopyButton({
       <button
         aria-disabled={copyOut || undefined}
         aria-label={name}
-        className={`${box} ${look} ${className ?? ""}`}
+        className={`${box} ${words} ${className ?? ""}`}
         onClick={(event) => {
           if (!tooltips && trail.current !== null) return;
           const text = typeof value === "string" ? value : value(event);

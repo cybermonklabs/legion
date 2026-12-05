@@ -586,6 +586,15 @@ const CONTROLS = "button, a[role='button'], select, input, [role='button']";
  *  they are no roots: the other audits read the parts `ROOTS` names. */
 const GLUED_PARTS = "[data-ask-approval-link], [data-dashboard-more]";
 
+/** Besides the audited parts, the places the text-size check reads: the Dashboard's own group
+ *  headings, the count of what waits on the reader and each tile's numeral. The Dashboard drew
+ *  that count at 30 px, its heading at 16 px and a tile's numeral at 24 px - a fourth and a
+ *  fifth size beside the design language's 12, 14 and 20 (the design's Part 5, 21.2 rule 4; the
+ *  triage's item 46) - and no audit read them, since the Dashboard is neither the card, the
+ *  header, the sidebar nor an Inbox row. They are no roots: the other audits read the parts
+ *  `ROOTS` names. */
+const TYPED_PARTS = "[data-dashboard-heading], [data-dashboard-tile-count]";
+
 /** Every control the height audit and the press-square audit read: each design control, each
  *  control inside the roots that is not one, so a control the part did not restyle is read
  *  too, and today's comment composer's own send. That send stands in no root - the composer is
@@ -3247,7 +3256,7 @@ type ScriptCheck = "dots" | "glued" | "icons" | "overflow" | "spacing" | "type";
  *  how many times. */
 async function findings(page: Page, check: ScriptCheck): Promise<string[]> {
   return page.evaluate(
-    ({ check, controls, glued, roots, scale, sizes }) => {
+    ({ check, controls, glued, roots, scale, sizes, typed }) => {
       const counts = new Map<string, number>();
       const report = (line: string) => counts.set(line, (counts.get(line) ?? 0) + 1);
       // What a screen reader alone reads stands in a 1 px box that clips it (`sr-only`): it is in
@@ -3342,9 +3351,60 @@ async function findings(page: Page, check: ScriptCheck): Promise<string[]> {
             }
           }
         }
+        // The room a reader sees between a sidebar row's label and its value where the value
+        // stands under it (below 761 px): from the label's box to the first line of the value's
+        // words. Rows of one kind take one gap (the design's Part 5, 21.2 rule 2), and these
+        // took two - about 6 px under a value of plain words and about 16 px under one holding
+        // a control, whose box is taller than its words (the triage's item 41). Read on the
+        // rows whose value is one line, which is what the verdict compared ("Due date" and
+        // "None" against "Checklist" and "None"); a value that wraps starts at its box's top
+        // whatever stands in it.
+        const rooms: { name: string; room: number }[] = [];
+        for (const element of elements) {
+          if (!element.matches("[data-sidebar-row]") || !drawn(element)) continue;
+          const label = element.firstElementChild;
+          const value = element.lastElementChild;
+          if (label === null || value === null || label === value) continue;
+          const labelBox = label.getBoundingClientRect();
+          // Beside its label, not under it: the two-column row every width above 760 px draws.
+          if (value.getBoundingClientRect().top < labelBox.bottom) continue;
+          const lines: DOMRect[] = [];
+          const walker = document.createTreeWalker(value, NodeFilter.SHOW_TEXT);
+          for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
+            const words = node.textContent ?? "";
+            const parent = node.parentElement;
+            if (words.trim() === "" || parent === null || !drawn(parent)) continue;
+            range.setStart(node, words.length - words.trimStart().length);
+            range.setEnd(node, words.trimEnd().length);
+            for (const rect of range.getClientRects()) {
+              if (rect.width > 0 && rect.height > 0) lines.push(rect);
+            }
+          }
+          const first = lines.at(0);
+          if (first === undefined) continue;
+          if (lines.some((rect) => Math.abs(rect.top - first.top) > 2)) continue;
+          rooms.push({
+            name: nameOf(element),
+            room: Math.round(first.top - labelBox.bottom),
+          });
+        }
+        const steps = new Set(rooms.map(({ room }) => room));
+        if (steps.size > 1 || [...steps].some((room) => !scale.includes(room))) {
+          for (const { name, room } of rooms) report(`${name}: ${room} px under its label`);
+        }
       }
 
       if (check === "type") {
+        // Besides the audited parts, the Dashboard's own headings, its count and its tiles'
+        // numerals (`typed`): they stood at 30, 24 and 16 px, a fourth and a fifth size beside
+        // the design language's three (the triage's item 46). They are no roots: the other
+        // audits read the parts `ROOTS` names.
+        for (const part of document.querySelectorAll(typed)) {
+          if (part.closest(roots) !== null) continue;
+          elements.add(part);
+          for (const inside of part.querySelectorAll("*")) elements.add(inside);
+        }
+
         for (const element of elements) {
           const text = [...element.childNodes].some(
             (node) => node.nodeType === Node.TEXT_NODE && (node.textContent ?? "").trim() !== ""
@@ -3567,7 +3627,15 @@ async function findings(page: Page, check: ScriptCheck): Promise<string[]> {
       );
       return found.length > 40 ? [...found.slice(0, 40), `and ${found.length - 40} more`] : found;
     },
-    { check, controls: CONTROLS, glued: GLUED_PARTS, roots: AUDITED, scale: SCALE, sizes: SIZES }
+    {
+      check,
+      controls: CONTROLS,
+      glued: GLUED_PARTS,
+      roots: AUDITED,
+      scale: SCALE,
+      sizes: SIZES,
+      typed: TYPED_PARTS,
+    }
   );
 }
 
@@ -9616,23 +9684,80 @@ test("row 46: the sidebar's rules stand alone and Referenced by keeps the scale'
       `${named}: the sidebar's groups`
     ).toBeVisible();
 
-    // The room above "Referenced by": from the foot of the outline's last row - the last thing
-    // the body draws above it - to the top of its own box, a step of the spacing scale. The
-    // wrapper the outline stands in is 12 px taller than that row (`IssueTree.tsx`'s `mb-3`),
-    // so the room a reader sees is the wrapper's own 12 px and the foot's margin together.
-    const room = await page.evaluate(() => {
-      const refs = document.querySelector<HTMLElement>("[data-issue-references]");
-      const column = document.querySelector<HTMLElement>('[data-testid="issue-column"]');
-      if (refs === null || column === null) return null;
-      const top = refs.getBoundingClientRect().top;
-      const rows = [...column.querySelectorAll<HTMLElement>("[data-node-row]")]
-        .map((row) => row.getBoundingClientRect().bottom)
-        .filter((bottom) => bottom <= top + 1);
-      if (rows.length === 0) return null;
-      return Math.round(top - Math.max(...rows));
-    });
-    expect(room, `${named}: the room above Referenced by, in pixels`).toBe(24);
+    // The room above "Referenced by": from the foot of what the page draws last above it to the
+    // top of its own box, a step of the spacing scale. Above 760 px that is the outline's last
+    // row - the wrapper it stands in is 12 px taller than that row (`IssueTree.tsx`'s `mb-3`),
+    // so the room a reader sees is the wrapper's own 12 px and the foot's margin together; at
+    // 760 px and below the sidebar stands after the body (the design's 11.2) and the page's
+    // foot is under it, so the room is measured from the sidebar's own foot (the triage's
+    // item 42, the assertion moved with the place).
+    const roomAboveReferences = async (): Promise<number | null> =>
+      page.evaluate(() => {
+        const refs = document.querySelector<HTMLElement>("[data-issue-references]");
+        if (refs === null) return null;
+        const top = refs.getBoundingClientRect().top;
+        const above = [
+          ...document.querySelectorAll<HTMLElement>(
+            '[data-testid="issue-column"] [data-node-row], [data-issue-sidebar], [data-decisions-body]'
+          ),
+        ]
+          .map((element) => element.getBoundingClientRect().bottom)
+          .filter((bottom) => bottom <= top + 1);
+        if (above.length === 0) return null;
+        return Math.round(top - Math.max(...above));
+      });
+    expect(await roomAboveReferences(), `${named}: the room above Referenced by, in pixels`).toBe(
+      24
+    );
 
+    // The same room under the Decisions view, where the list's own foot margin was 120 px and
+    // left an empty band of about 160 px above "Referenced by" (the triage's item 42,
+    // `decisions-2947-390x844-whole-34.png`).
+    await page.goto(`/issues/${key}/decisions?issue_page=new`);
+    await expect(
+      page.locator("[data-decisions-body]").first(),
+      `${named}: the Decisions view`
+    ).toBeVisible();
+    await page.waitForLoadState("networkidle");
+    await nextFrames(page);
+    expect(
+      await roomAboveReferences(),
+      `${named}: the room above Referenced by under the Decisions view, in pixels`
+    ).toBe(24);
+    // At 390 px the page's foot stands under the sidebar, which the design puts after the body
+    // (11.2, 11.3): in the body's column it came between the body and the sidebar.
+    if (width <= 760) {
+      const order = await page.evaluate(() => {
+        const refs = document.querySelector<HTMLElement>("[data-issue-references]");
+        const sidebar = document.querySelector<HTMLElement>("[data-issue-sidebar]");
+        if (refs === null || sidebar === null) return null;
+        return Math.round(
+          refs.getBoundingClientRect().top - sidebar.getBoundingClientRect().bottom
+        );
+      });
+      expect(
+        order,
+        `${named}: Referenced by stands under the sidebar, not above it`
+      ).toBeGreaterThanOrEqual(0);
+    }
+    // Back on the outline, with the groups opened again where this width folds them away: the
+    // reading under this one walks the rules the sidebar draws, and a fold closed by the two
+    // loads above would leave it nothing to walk.
+    await page.goto(`/issues/${key}/conversation?issue_page=new`);
+    await expect(
+      page.getByRole("heading", { level: 1 }).first(),
+      `${named}: the page's title, back on the outline`
+    ).toBeVisible();
+    await page.waitForLoadState("networkidle");
+    await nextFrames(page);
+    if ((await fold.count()) > 0 && (await fold.getAttribute("aria-expanded")) !== "true") {
+      await fold.click();
+      await nextFrames(page);
+    }
+    await expect(
+      page.locator("[data-issue-sidebar] [data-sidebar-group]").first(),
+      `${named}: the sidebar's groups, back on the outline`
+    ).toBeVisible();
     // No rule of the sidebar is doubled: every rule it draws across a group stands at least a
     // step of the scale from the next.
     const doubled = await page.evaluate(() => {

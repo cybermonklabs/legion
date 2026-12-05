@@ -62,6 +62,11 @@ export interface AskCardHead {
   /** What stands after the issue, before the controls at the right: the drawer's
    *  "‹agent› replied" chip. */
   trail?: ReactNode;
+  /** The host's own control, at the end of the head's controls: today's Conversation's Pin,
+   *  which stood beside the card in a column of its own, so the card ended 40 px short of the
+   *  turn's column and the pin outside its frame (the design's Part 5, 21.2 rule 1; the
+   *  triage's item 43). */
+  acts?: ReactNode;
   /** The reader, for Assign to me; the Inbox's hosts pass it. */
   viewer?: string;
   /** Assign to me is the Inbox's: a host that draws its cards inside an Inbox's writes
@@ -363,12 +368,16 @@ export function AskMoreMenu({
           </span>
         )}
         {sessionAuthor === undefined ? null : (
+          // "Copy ID" and "Copy title" name an act, as "Open page" and "Copy reference" above
+          // them do, so they are rows of this menu and not 12 px blue monospace links; the
+          // tmux target draws the value it copies, so it keeps the value's own face (the
+          // design's Part 5, 21.2 rules 4, 7 and 9; the triage's item 48).
           <span className="flex flex-wrap items-center gap-2 px-2">
-            <CopyButton value={sessionAuthor.id} what="session ID">
+            <CopyButton look="row" value={sessionAuthor.id} what="session ID">
               Copy ID
             </CopyButton>
             {sessionAuthor.title === undefined ? null : (
-              <CopyButton value={sessionAuthor.title} what="session title">
+              <CopyButton look="row" value={sessionAuthor.title} what="session title">
                 Copy title
               </CopyButton>
             )}
@@ -533,16 +542,22 @@ export function AskFrameHead({
       data-ask-card-head=""
       data-ask-copy={reference === undefined ? undefined : buildDispatchReference(reference)}
     >
-      {head.lead}
-      <KindLabel kind={kind} />
-      {/* The urgency of an open question, or the state of a settled one, in the one place the
-          card names either (CR-1, CR-5). */}
-      {state === undefined ? (
-        <UrgencyWord urgency={askUrgency(ask.urgency)} />
-      ) : (
-        <StateWord state={ask.state} word={state} />
-      )}
-      {priorityControl}
+      {/* The kind, the urgency or the state and the priority wrap within their own box, so a
+          head as narrow as a document's margin card (352 px) keeps the controls at its right
+          end on this line: as items of the head itself they filled it, and the "⋯" fell to a
+          line of its own (the design's Part 5, 21.2 rules 1 and 2; the triage's item 50). */}
+      <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+        {head.lead}
+        <KindLabel kind={kind} />
+        {/* The urgency of an open question, or the state of a settled one, in the one place the
+            card names either (CR-1, CR-5). */}
+        {state === undefined ? (
+          <UrgencyWord urgency={askUrgency(ask.urgency)} />
+        ) : (
+          <StateWord state={ask.state} word={state} />
+        )}
+        {priorityControl}
+      </span>
       {issueLine === null && head.trail === undefined && headAssign === null ? null : (
         <span className="flex min-w-0 flex-1 basis-40 items-center gap-2 @max-[44rem]/askhead:order-last @max-[44rem]/askhead:basis-full">
           {issueLine}
@@ -558,6 +573,7 @@ export function AskFrameHead({
       <span className="ml-auto flex items-center gap-2 max-md:gap-3">
         {snooze}
         {more}
+        {head.acts}
       </span>
       {snoozedUntil === null ? null : (
         // Below 768 px Snooze's own control shows its clock alone, so the head says the snooze

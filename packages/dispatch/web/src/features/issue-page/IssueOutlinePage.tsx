@@ -181,8 +181,14 @@ function IssueOutline({ route }: { route: IssueRoute }): ReactNode {
               body and over the box the reader writes in, which sticks to the screen's foot. The
               outline's last row already carries 12 px under it (`IssueTree.tsx`'s `mb-3`), so
               12 px here is the 24 px a reader sees above it, a step of the spacing scale; its
-              own 24 px made 36 px, which is no step of it (step 9's review, fix 22). */}
-          {issue.data === undefined ? null : <IssueReferencedBy issue={issue.data} room="mt-3" />}
+              own 24 px made 36 px, which is no step of it (step 9's review, fix 22).
+              At 760 px and below the sidebar stands after the body (the design's 11.2), so the
+              page's foot is under it and this stands there instead: in the body's column it
+              came between the body and the sidebar, which is no foot of anything (the triage's
+              item 42). */}
+          {issue.data === undefined || afterTheBody ? null : (
+            <IssueReferencedBy issue={issue.data} room="mt-3" />
+          )}
           <FootSlot {...props} />
         </div>
         {folded ? null : (
@@ -192,6 +198,13 @@ function IssueOutline({ route }: { route: IssueRoute }): ReactNode {
             data-issue-sidebar-slot=""
             ref={setSidebarBox}
           />
+        )}
+        {/* The page's own foot below 761 px: under the sidebar, 24 px under it, the room the
+            body's column gives it above 760 px (row 46). */}
+        {issue.data === undefined || !afterTheBody ? null : (
+          <div className={`order-last ${PAGE_INSET}`}>
+            <IssueReferencedBy issue={issue.data} room="mt-6" />
+          </div>
         )}
       </div>
       <SidebarSlot {...props} place={{ box: sidebarBox, folded: folded && !sidebarOpen }} />

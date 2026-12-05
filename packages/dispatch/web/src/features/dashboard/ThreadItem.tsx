@@ -15,6 +15,7 @@ import type {
 } from "../../api/types";
 import { pageInkText, pageMutedText, pageQuietText } from "../../theme/shell-classes";
 import { newestAttempt } from "../agents/exchange-delivery";
+import { AskAvatar } from "../ask-body/ask-agent";
 import type { AskPalette } from "../ask-body/ask-text";
 import type { ReplyTarget } from "../conversation/composer-model";
 import { deliveryMode } from "../conversation/delivery";
@@ -96,18 +97,36 @@ function unreadEntries<Write extends Entry>(
   );
 }
 
-function EntryView({ entry, source }: { entry: Entry; source: TextSource | undefined }): ReactNode {
+/** One write of a thread on Dashboard: its author's avatar and name, when it was written, and
+ *  its words under them, laid on the design's named indent - a 20 px mark, 8 px, then the words
+ *  - exactly as a reply of the card is (`inbox/AskThread.tsx`'s reply; the design's Part 5,
+ *  21.2 rules 1 and 5, "A person or agent is the avatar and the name"; the triage's item 45). */
+function EntryView({
+  entry,
+  palette,
+  source,
+}: {
+  entry: Entry;
+  /** The palette the item is drawn in, which its avatar's tile takes. */
+  palette: AskPalette;
+  source: TextSource | undefined;
+}): ReactNode {
   const text = useAgentText();
   return (
-    <li className="space-y-1" data-thread-entry={entry.id}>
-      <p className={`text-xs ${pageQuietText}`} {...pageChrome}>
-        <span className={`font-medium ${pageMutedText}`} {...authorText}>
-          {text.author(entry.author)}
+    <li className="grid grid-cols-[1.25rem_minmax(0,1fr)] gap-x-2" data-thread-entry={entry.id}>
+      <p className={`col-span-2 flex min-w-0 items-center gap-2 text-xs ${pageQuietText}`}>
+        <AskAvatar actor={entry.author} tone={palette} />
+        {/* The name, the "·" and the time are one run of words, so the line's own gaps never
+            stand in place of the spaces they hold (the triage's item 24). */}
+        <span className="min-w-0" {...pageChrome}>
+          <span className={`font-medium ${pageMutedText}`} {...authorText}>
+            {text.author(entry.author)}
+          </span>
+          {" · "}
+          <Timestamp at={entry.created_at} />
         </span>
-        {" · "}
-        <Timestamp at={entry.created_at} />
       </p>
-      <div className={`text-sm ${pageInkText}`}>
+      <div className={`col-start-2 mt-1 text-sm ${pageInkText}`}>
         <RowText markdown={entry.body} source={source} tabStops tree={entry.tree} />
       </div>
     </li>
@@ -191,6 +210,7 @@ function ReplyThread({
     <EntryView
       entry={{ ...post, tree: post.body_tree }}
       key={post.id}
+      palette={palette}
       source={textSourceOf(parentKind, post.id, post.issue_key)}
     />
   );
@@ -198,8 +218,10 @@ function ReplyThread({
     // The thread's writes and the shared reply box are not the page's words, so the item wears
     // the mark of a value, as the margin's own cards do (`IssueMargin.tsx`); each entry's line
     // and the link mark the page's own words inside it (`EntryView`, `ThreadLink`).
-    <div className="space-y-2" {...authorText}>
-      <ol className="space-y-2">
+    <div className="space-y-3" {...authorText}>
+      {/* 16 px between replies, the room the design gives rows of one kind, where 8 px read as
+          one block of text (the design's Part 5, 21.2 rule 2; the triage's item 45). */}
+      <ol className="space-y-4">
         {entry(root)}
         {replies.map(entry)}
       </ol>

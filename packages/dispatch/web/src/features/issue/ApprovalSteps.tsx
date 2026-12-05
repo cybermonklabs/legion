@@ -154,6 +154,12 @@ function StepState({
         artifact={document}
         keepActionsTogether={actionsTogether}
         layout="contents"
+        // The chip says the state and nothing more: this list names each document itself, by
+        // the step's own label and, inside `NoTooltips`, the link to the version its approval
+        // speaks for, so the words of the request's other documents inside the pill made a
+        // sentence of it and wrapped it over two centred lines (the design's Part 5, 22.4
+        // fault 17 and 21.2 rules 4 and 8; the triage's item 39).
+        scope={false}
         showActions={
           actions &&
           (actionsOn === undefined
@@ -333,30 +339,59 @@ export function ApprovalSteps({
             ? "contents"
             : size === "compact"
               ? "flex min-w-0 flex-wrap items-center gap-x-4 gap-y-1"
-              : "flex w-full min-w-0 flex-wrap items-center gap-x-4 gap-y-2"
+              : // One step to a line, so each step's chip and its actions begin on the one
+                // column the label column sets, where a wrapping row of entries stair-stepped
+                // every chip to a different place (the design's Part 5, 21.2 rule 6 and 22.6
+                // fault 7; the triage's item 40).
+                "flex w-full min-w-0 flex-col gap-y-2"
         }
         data-testid={testId}
       >
         {entries.map((entry) => (
           <li
-            className={contents ? "contents" : "flex min-w-0 flex-wrap items-center gap-2"}
+            className={
+              contents
+                ? "contents"
+                : size === "compact"
+                  ? "flex min-w-0 flex-wrap items-center gap-2"
+                  : "grid min-w-0 grid-cols-[5.5rem_minmax(0,1fr)] items-start gap-x-2 gap-y-1"
+            }
             data-approval-step={entry.step}
             key={entry.step}
           >
             <span
-              className={`text-xs font-medium ${page === null ? textMutedOnSurface : pageMutedText}`}
+              // On its own line the label's line box is the chip's own height, so the two read
+              // as one line and the label's room is no padding off the spacing scale (the
+              // design's Part 5, 21.2 rules 2 and 6).
+              className={`text-xs font-medium ${contents || size === "compact" ? "" : "leading-7 max-md:leading-9 "}${page === null ? textMutedOnSurface : pageMutedText}`}
             >
               {entry.label}
             </span>
-            <StepState
-              actions={actions}
-              actionsOn={actionsOn}
-              actionsTogether={contents}
-              entry={entry}
-              primaryArtifactId={primaryArtifactId}
-              size={size}
-              versions={versions}
-            />
+            {contents || size === "compact" ? (
+              <StepState
+                actions={actions}
+                actionsOn={actionsOn}
+                actionsTogether={contents}
+                entry={entry}
+                primaryArtifactId={primaryArtifactId}
+                size={size}
+                versions={versions}
+              />
+            ) : (
+              // The chip, the version it speaks for and the two actions, kept together as one
+              // item that wraps under the chip where the column is too narrow for both.
+              <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+                <StepState
+                  actions={actions}
+                  actionsOn={actionsOn}
+                  actionsTogether
+                  entry={entry}
+                  primaryArtifactId={primaryArtifactId}
+                  size={size}
+                  versions={versions}
+                />
+              </span>
+            )}
           </li>
         ))}
       </ul>

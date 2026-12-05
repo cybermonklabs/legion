@@ -225,7 +225,11 @@ export function PriorityEditor({
               ) : (
                 <span {...page?.authorText}>{label}</span>
               )}
-              <ChevronDownIcon className="max-md:hidden" />
+              {/* The priority keeps its chevron, on a phone as on a desktop: it is the one mark
+                  that says the control opens a list, and without it the card's "P1" read as a
+                  closed issue's value (the design's Part 5, 22.8 fault 7; the triage's
+                  item 56). */}
+              <ChevronDownIcon />
             </span>
           ) : variant === "header" ? (
             <span
@@ -238,6 +242,11 @@ export function PriorityEditor({
               {/* The header says "No priority" where the issue has none (the design's 11.1
                   row 4), not the field's name. */}
               {priority === null ? "No priority" : label}
+              {/* The chevron the status beside it draws: this is a list the reader opens, and
+                  on an open issue it said so by nothing at all (the design's Part 2, 11.1
+                  row 4 and Part 5, 22.6 fault 7; the triage's item 56). A closed issue's
+                  priority is a value to read, as its status is, and draws none. */}
+              {disabled ? null : <ChevronDownIcon />}
             </span>
           ) : (
             <span
