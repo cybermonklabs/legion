@@ -17,6 +17,7 @@ import { displayTree } from "../../__tests__/display-trees";
 import { realClock } from "../../__tests__/fake-clock";
 import { nextFrame } from "../../__tests__/frames";
 import { graphNode } from "../../__tests__/graph-fixture";
+import { heldNotDisabled } from "../../__tests__/held-press";
 import { pressAsInputMethod } from "../../__tests__/input-method-keys";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
@@ -3372,8 +3373,8 @@ test("in Details, Referenced by's Retry pressed at a count of 0 hands its focus 
 });
 
 // Outside the new issue page Referenced by is as on every other page: a read that fails after the
-// list answered draws its line over that list, and Retry is held while the read it sent is out,
-// never disabled, as it is in Details.
+// list answered draws its line over that list, and Retry is held while the read it sent is out
+// (`aria-disabled`, never `disabled`, so it keeps its focus), as it is in Details.
 test("outside Details, Referenced by draws its line over the list it holds, and its Retry is held while the read it sent is out", async () => {
   const user = userEvent.setup();
   const reference = buildDispatchReference({ key: "CORE-1", kind: "issue" });
@@ -3391,7 +3392,7 @@ test("outside Details, Referenced by draws its line over the list it holds, and 
     await screen.findByText("Nothing references this yet.");
     getReferences.mockRejectedValueOnce(readFailure());
     await act(() => queryClient.refetchQueries({ queryKey: ["references", "to", reference] }));
-    const retry = await screen.findByRole("button", { name: "Retry" });
+    const retry = await screen.findByRole<HTMLButtonElement>("button", { name: "Retry" });
     expect(
       screen.queryByText("Nothing references this yet."),
       "outside Details, the line took away the list it is drawn over"
@@ -3399,10 +3400,10 @@ test("outside Details, Referenced by draws its line over the list it holds, and 
     getReferences.mockImplementationOnce(() => new Promise(() => undefined));
     await user.click(retry);
     await waitFor(() =>
-      expect(retry, "Retry outside Details is not held while its read is out").toHaveAttribute(
-        "aria-disabled",
-        "true"
-      )
+      expect(
+        heldNotDisabled(retry, "Retry outside Details"),
+        "Retry outside Details is not held while its read is out"
+      ).toBe(true)
     );
     expect(retry, "Retry outside Details is disabled while its read is out").not.toBeDisabled();
   } finally {

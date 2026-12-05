@@ -195,6 +195,7 @@ function HandOnControl({
           mode="single"
           onOpenChange={(next) => setOpen(next && !held)}
           onPick={(login) => {
+            if (held) return;
             if (login !== waitingOn) write.submit(login);
           }}
           open={open}

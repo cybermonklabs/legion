@@ -1,6 +1,7 @@
 import { type ReactNode, useState } from "react";
 
 import type { Subscriber } from "../../api/types";
+import { heldPress } from "../../components/held-press";
 import { usePageWords, useTooltips } from "../../components/tooltips";
 import { pageLabelChip } from "../../theme/classes";
 import { pageMutedText, textSecondaryOnSurface } from "../../theme/shell-classes";
@@ -22,6 +23,8 @@ export interface SubscribedAgentsProps {
    * issue/document union this component would have to branch on. */
   ownerLabel: string;
   subscribers: readonly Subscriber[];
+  /** Holds the opener until its write and the subscriber refresh finish. */
+  unsubscribing?: string | undefined;
 }
 
 /**
@@ -42,6 +45,7 @@ export function SubscribedAgents({
   onUnsubscribe,
   ownerLabel,
   subscribers,
+  unsubscribing,
 }: SubscribedAgentsProps): ReactNode {
   const [confirming, setConfirming] = useState<Subscriber | undefined>(undefined);
   const text = useAgentText();
@@ -82,7 +86,9 @@ export function SubscribedAgents({
             <button
               className={page === null ? sessionRemoveButtonClassName : PAGE_SESSION_REMOVE}
               disabled={!subscriber.removable}
-              onClick={() => setConfirming(subscriber)}
+              {...heldPress(unsubscribing === subscriber.session_id, () =>
+                setConfirming(subscriber)
+              )}
               title={
                 subscriber.removable || !tooltips
                   ? undefined
@@ -90,7 +96,7 @@ export function SubscribedAgents({
               }
               type="button"
             >
-              Unsubscribe
+              {unsubscribing === subscriber.session_id ? "Unsubscribing…" : "Unsubscribe"}
             </button>
           </li>
         ))}

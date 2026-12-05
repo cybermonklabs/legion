@@ -320,7 +320,7 @@ export function AskReplyComposer({
   // Keyed by the ask, so the form's own send outlives the composer that started it and any
   // composer for the ask sees it in flight.
   const mutationKey = ["ask-reply", ask.id];
-  const ownSending = useSending(mutationKey).sending;
+  const { sending: ownSending, sendingNow } = useSending(mutationKey);
   // The form shows a refused reply itself, with Retry, under the draft it kept. Each press
   // carries the ask it replies to, as an answer's does (`useAskAnswerForm`): where it posts, and
   // the draft and the thread its landing clears and reads again, are that ask's, whichever ask a
@@ -351,6 +351,7 @@ export function AskReplyComposer({
   const submit: OutstandingAnswerWrite<ReplyPress> = inbox ?? own;
   const sending = inbox === undefined ? ownSending : inbox.isPending;
   const held = useHeldThroughAnswer(sending);
+  const replyHeld = () => held || sendingNow();
   /** Why Reply refuses the draft as it stands: it posts what the box holds. */
   const refusal = emptyDraftRefusal(draft.text);
 
@@ -358,7 +359,7 @@ export function AskReplyComposer({
   // send holds the box (`AskAnswerArea`), and Reply says the upload is what holds it, so neither
   // way in sends a reply the picture would miss, or a second reply while the first is out.
   const sendReply = () => {
-    if (refusal !== null || held || uploading) return;
+    if (refusal !== null || replyHeld() || uploading) return;
     submit.mutate({ ask, questionWords: question.line(), text: draft.text.trim() });
   };
 
@@ -376,7 +377,7 @@ export function AskReplyComposer({
       <AskAnswerArea
         actions={({ reasonId, refusedPress }) => (
           <RefusableButton
-            busy={sending ? "Replying…" : uploading ? "Reply" : undefined}
+            busy={held ? "Replying…" : uploading ? "Reply" : undefined}
             className="self-start"
             held={held}
             look="secondary-compact"
@@ -398,6 +399,14 @@ export function AskReplyComposer({
             labelClassName={
               tooltips ? `block text-sm font-medium ${textSecondaryOnCanvas}` : undefined
             }
+            onDrop={(event) => {
+              if (replyHeld()) event.preventDefault();
+              else props.onDrop?.(event);
+            }}
+            onPaste={(event) => {
+              if (replyHeld()) event.preventDefault();
+              else props.onPaste?.(event);
+            }}
             writing={dispatchWritingBox("ask-thread-reply", "comment")}
           />
         )}
@@ -412,7 +421,9 @@ export function AskReplyComposer({
       {submit.error === null ? null : (
         <QueryError
           message={replyRefusal(submit)}
-          onRetry={submit.retry}
+          onRetry={() => {
+            if (!replyHeld()) submit.retry();
+          }}
           retrying={submit.isPending}
         />
       )}

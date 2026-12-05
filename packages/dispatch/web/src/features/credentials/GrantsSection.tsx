@@ -115,7 +115,7 @@ export function GrantsSection(): ReactNode {
       headingId="credential-grants-heading"
       noun="grants"
       onRevoked={() =>
-        void queryClient.invalidateQueries({ queryKey: credentialGrantsQuery().queryKey })
+        queryClient.invalidateQueries({ queryKey: credentialGrantsQuery().queryKey })
       }
       query={grants}
       revoke={(grant, bounds) => api.revokeCredentialGrant(grant.grant_id, bounds)}

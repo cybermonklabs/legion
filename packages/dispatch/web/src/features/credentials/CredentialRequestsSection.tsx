@@ -130,8 +130,9 @@ function ExpiredRowLines({ row }: { row: CredentialPendingRow }): ReactNode {
   const submitGuard = useSubmitGuard();
   const [unsettledOf, holdThrough] = useListReadBound(credentialPendingQuery().queryKey);
   const unsettled = unsettledOf(row.record_id);
-  const label =
-    `Dismiss expired ${requestKindLabel(row).toLowerCase()} ${requestIdentifiers(row)}`.trimEnd();
+  const request =
+    `expired ${requestKindLabel(row).toLowerCase()} ${requestIdentifiers(row)}`.trimEnd();
+  const label = `Dismiss ${request}`;
   // The row shows a refused dismissal itself, under its own line. The press carries the request
   // it dismisses and the name it shows by, so a Retry and the words it ends with are of that
   // request whatever this row is drawn for by then.
@@ -167,14 +168,14 @@ function ExpiredRowLines({ row }: { row: CredentialPendingRow }): ReactNode {
         <RequestSummary row={row} />
         <LabelPill selected>Expired</LabelPill>
         <button
-          aria-label={label}
+          aria-label={dismiss.isPending ? `Dismissing ${request}…` : label}
           className={secondaryButtonCompact}
           {...heldPress(dismiss.isPending, () =>
             submitGuard.guard(() => dismiss.mutate({ label, recordId: row.record_id }))
           )}
           type="button"
         >
-          Dismiss
+          {dismiss.isPending ? "Dismissing…" : "Dismiss"}
         </button>
       </div>
       <p className={`mt-0.5 text-xs ${textMutedOnCanvas}`}>

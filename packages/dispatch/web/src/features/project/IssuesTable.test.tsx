@@ -6,6 +6,7 @@ import userEvent, { type UserEvent } from "@testing-library/user-event";
 import type { ComponentProps, ReactNode } from "react";
 import { MemoryRouter, useLocation } from "react-router-dom";
 import { controlBar, withCss } from "../../__tests__/chips-line";
+import { holdNotifications } from "../../__tests__/commits";
 import { drawnSize } from "../../__tests__/control-size";
 import { realClock, tick } from "../../__tests__/fake-clock";
 import { FootFloat } from "../../__tests__/foot-float";
@@ -28,6 +29,7 @@ import { DOCUMENT_SCROLL_ATTRIBUTE, footPassNow, MARK_ATTRIBUTE } from "../../ho
 import { newSendKey } from "../../lib/send-key";
 import { thePageLeftItThere } from "../doc/readers-place";
 import { answerStatusChanges, fixtureRefusal } from "../issue/parent-status/status-change-fixtures";
+import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { readSelectedIssues } from "../search/bar-scope";
 import { KeymapProvider } from "../shell/KeymapProvider";
@@ -2566,6 +2568,46 @@ test("the rename dialog, which no bar action opens, arms nothing at the bar's ro
   await user.click(within(naming).getByRole("button", { name: "Rename epic" }));
   await waitFor(() => expect(send).toHaveBeenCalled());
   expect(heard.read).toBe(false);
+});
+
+test("Rename epic hands the focus on once its write lands", async () => {
+  const user = userEvent.setup();
+  const saved = Promise.withResolvers<Issue>();
+  const patch = answerIssuePatches().mockImplementation(() => saved.promise);
+  const stopFixup = emulateChromiumFocusFixup();
+  restores.push(() => patch.mockRestore(), stopFixup);
+  const rows = [
+    issue("CORE-1", { labels: ["epic"], title: "Platform" }),
+    issue("CORE-2", { parent: "CORE-1" }),
+  ];
+  table(rows, "?group=epic", { inMain: true });
+  const actions = await screen.findByRole("button", { name: "Epic actions ▾" });
+  await user.click(actions);
+  await user.click(screen.getByRole("button", { name: "Rename" }));
+  const dialog = await screen.findByRole("dialog", { name: "Rename the epic" });
+  const name = within(dialog).getByRole("textbox", { name: "Name" });
+  await user.clear(name);
+  await user.type(name, "Payments");
+  await user.keyboard("{Enter}");
+  await waitFor(() => expect(patch).toHaveBeenCalled());
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  await afterFrameAndTasks();
+  expect(document.activeElement).toBe(actions);
+
+  const notifications = holdNotifications();
+  try {
+    rows[0] = issue("CORE-1", { labels: ["epic"], title: "Payments" });
+    await act(async () => saved.resolve({ ...savedIssue("CORE-1"), ...rows[0] }));
+    // The write finishes before the List's query observer renders the new heading.
+    await afterFrameAndTasks();
+    notifications.tell();
+    await screen.findByRole("link", { name: "CORE-1 · Payments" });
+  } finally {
+    notifications.tell();
+  }
+  await afterFrameAndTasks();
+  expect(actions).not.toBeInTheDocument();
+  expect(document.activeElement).toBe(screen.getByRole("button", { name: "Epic actions ▾" }));
 });
 
 test("leaving the table clears what the bar says it will act on", async () => {

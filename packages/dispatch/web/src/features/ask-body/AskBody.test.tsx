@@ -1,12 +1,13 @@
-import { beforeAll, expect, spyOn, test } from "bun:test";
+import { beforeAll, expect, mock, spyOn, test } from "bun:test";
 import { QueryClient } from "@tanstack/react-query";
-import { waitFor, within } from "@testing-library/react";
+import { act, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 
 import { precedes } from "../../__tests__/document-order";
+import { pressHeld } from "../../__tests__/held-press";
 import { pickNamed } from "../../__tests__/list-picks";
-import { api } from "../../api/client";
+import { ApiError, api } from "../../api/client";
 import { whoAmIQuery } from "../../api/queries";
 import type { Ask } from "../../api/types";
 import { type PageWords, PageWordsProvider } from "../../components/tooltips";
@@ -19,8 +20,7 @@ import { type AskTextRenderer, markdownText } from "./ask-text";
 
 // The ask body (dispatch://INFRA-5702/spec#b-r-ask-body, #b-r-ask-reads) drawn on its own, as a
 // caller with no card around it draws it: with the form `useAskAnswerForm` answers, which reads no
-// thread here (`readThread: false`), and every write of the form refused, so a case that sends one
-// fails by it.
+// thread here (`readThread: false`). Writes are refused unless a row supplies its own.
 
 // Every row mounts the form's label of the question (`useQuestionLabel`), which reads the question
 // through the Markdown engine, a module loaded on first use (`markdown-engine.ts`), and the rows
@@ -64,21 +64,25 @@ const plainText: AskTextRenderer = (text) => <p>{text.markdown}</p>;
 
 function Body({
   agentNames = "live",
+  answer = refuse,
   ask,
+  createReply = refuse,
   frame = "card",
   renderText = markdownText,
   urgencyWord = false,
 }: {
   agentNames?: AgentNames;
+  answer?: () => Promise<Ask>;
   ask: Ask;
+  createReply?: () => Promise<never>;
   frame?: "block" | "card";
   renderText?: AskTextRenderer;
   urgencyWord?: boolean;
 }): ReactNode {
   const form = useAskAnswerForm({
-    answer: refuse,
+    answer,
     ask,
-    createReply: refuse,
+    createReply,
     getAskThread: refuse,
     readThread: false,
   });
@@ -258,6 +262,61 @@ test("Ask back stands beside Answer, and a question-shaped answer offers Ask bac
     expect(within(choice).getByRole("button", { name: "Ask back instead" })).toBeTruthy();
     expect(within(choice).getByRole("button", { name: "Answer with it anyway" })).toBeTruthy();
   } finally {
+    view.unmount();
+  }
+});
+
+const HELD_ANSWER_CONTROLS = [
+  [
+    "outside NoTooltips, Ask back instead keeps the focus while the question is sent",
+    "Ask back instead",
+  ],
+  [
+    "outside NoTooltips, a modified Enter in the answer box keeps the focus in the box while the answer is sent",
+    "Your answer",
+  ],
+  [
+    "outside NoTooltips, Enter in an option keeps the focus on the option while the answer is sent",
+    "Ship",
+  ],
+] as const;
+
+test.each(HELD_ANSWER_CONTROLS)("%s", async (_title, name) => {
+  const user = userEvent.setup();
+  const reply = Promise.withResolvers<never>();
+  void reply.promise.catch(() => undefined);
+  const send = mock(() => reply.promise);
+  const asksBack = name === "Ask back instead";
+  const view = draw(
+    <Body
+      answer={asksBack ? undefined : send}
+      ask={openAsk({ id: "held-answer", ...(name === "Ship" ? {} : { options: [] }) })}
+      createReply={asksBack ? send : undefined}
+    />
+  );
+  try {
+    const body = within(bodyOf(view.container));
+    const box = body.getByRole("textbox", { name: "Your answer" });
+    const sent = () => send.mock.calls.length;
+    if (name === "Ship") {
+      const option = body.getByRole("radio", { name });
+      await user.click(option);
+      await pressHeld(user, option, { name, sent });
+      expect(option).toBeChecked();
+    } else {
+      await user.type(box, asksBack ? "Can we wait?" : "Wait for the freeze.");
+      if (name === "Your answer") {
+        await pressHeld(user, box, { name, press: "{Control>}{Enter}{/Control}", sent });
+        expect(box).toHaveAttribute("readonly");
+      } else {
+        await user.click(body.getByRole("button", { name: "Answer" }));
+        const button = body.getByRole("button", { name });
+        await pressHeld(user, button, { name, sent });
+        expect(button).toHaveAccessibleName("Sending…");
+      }
+    }
+  } finally {
+    await act(async () => reply.reject(new ApiError(403, { error: "Not allowed" })));
     view.unmount();
   }
 });

@@ -4,15 +4,10 @@ import { type FormEvent, type ReactNode, useState } from "react";
 
 import { api, apiErrorMessage } from "../../api/client";
 import type { DecisionResponse, RecordResponse, StateResponse } from "../../api/types";
+import { RefusableButton } from "../../components/RefusableButton";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
-import { primaryButtonDisabled, textMutedOnCanvas } from "../../theme/classes";
-import {
-  dangerText,
-  inputClasses,
-  primaryButtonBg,
-  primaryButtonEnabledHoverBg,
-  textPrimaryOnCanvas,
-} from "../../theme/shell-classes";
+import { textMutedOnCanvas } from "../../theme/classes";
+import { dangerText, inputClasses, textPrimaryOnCanvas } from "../../theme/shell-classes";
 import {
   BOX_SIGN_IN_APPROVE,
   signInScopeStartsTicked,
@@ -217,8 +212,10 @@ export function MachineLoginPage(): ReactNode {
 
   useDocumentTitle("Machine login · Dispatch");
 
+  const emptyCode = code.trim() === "";
   const submit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
+    if (lookup.isPending || emptyCode) return;
     submitGuard.guard(() => {
       approve.reset();
       deny.reset();
@@ -272,13 +269,14 @@ export function MachineLoginPage(): ReactNode {
             value={code}
           />
         </div>
-        <button
-          className={`min-h-11 rounded-lg px-4 py-2 text-sm font-medium ${primaryButtonBg} ${primaryButtonEnabledHoverBg} ${primaryButtonDisabled}`}
-          disabled={lookup.isPending || code.trim() === ""}
+        <RefusableButton
+          busy={lookup.isPending ? "Looking up…" : undefined}
+          className="min-h-11"
+          refusal={!lookup.isPending && emptyCode ? "Enter the code shown on the machine." : null}
           type="submit"
         >
           Look up
-        </button>
+        </RefusableButton>
       </form>
       {/* A lookup the reader stopped may have been made, and Look up is a press of its own, under
           a key of its own. */}

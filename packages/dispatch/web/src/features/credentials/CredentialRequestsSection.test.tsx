@@ -6,12 +6,15 @@ import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
 import { realClock, tick } from "../../__tests__/fake-clock";
+import { afterFrameAndTasks } from "../../__tests__/frames";
+import { pressHeld } from "../../__tests__/held-press";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError, REQUEST_DEADLINE_MS } from "../../api/client";
 import { DispatchQueryClient } from "../../api/query-client";
-import type { CredentialPendingRow } from "../../api/types";
+import type { CredentialPendingResponse, CredentialPendingRow } from "../../api/types";
+import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { stoppedWriteNote } from "../writes/keyed-write";
 import { runningAgent } from "./agent-fixture";
@@ -288,6 +291,70 @@ test("Dismiss on an expired row sends that record's dismissal and reads the list
     );
   } finally {
     dismiss.mockRestore();
+  }
+});
+
+test("Dismiss keeps the focus while the dismissal runs", async () => {
+  const user = userEvent.setup();
+  const answer = Promise.withResolvers<void>();
+  const dismiss = spyOn(api, "dismissCredentialRequest").mockReturnValue(answer.promise);
+  try {
+    renderSection({ requests: [expiredSecretRow()], status: "listed" });
+    const name = "Dismiss expired secret request DEEL_API_KEY";
+    const button = screen.getByRole("button", { name });
+    await pressHeld(user, button, { name, sent: () => dismiss.mock.calls.length });
+    expect(button).toHaveTextContent("Dismissing…");
+  } finally {
+    await act(async () => answer.resolve());
+    cleanup();
+    dismiss.mockRestore();
+  }
+});
+
+test("Dismiss hands the focus on once its write lands", async () => {
+  const user = userEvent.setup();
+  const write = Promise.withResolvers<void>();
+  const read = Promise.withResolvers<CredentialPendingResponse>();
+  const list = spyOn(api, "getCredentialPending")
+    .mockResolvedValueOnce({ pending: [expiredSecretRow()] })
+    .mockReturnValue(read.promise);
+  const dismiss = spyOn(api, "dismissCredentialRequest").mockReturnValue(write.promise);
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const stopFixup = emulateChromiumFocusFixup();
+  function Requests() {
+    return <CredentialRequestsSection credentials={useCredentialRequests()} />;
+  }
+  try {
+    render(
+      <MemoryRouter>
+        <QueryClientProvider client={client}>
+          {/* The shell draws the Inbox inside main. */}
+          <main>
+            <button type="button">Inbox filters</button>
+            <Requests />
+          </main>
+        </QueryClientProvider>
+      </MemoryRouter>
+    );
+    const pressed = await screen.findByRole("button", {
+      name: "Dismiss expired secret request DEEL_API_KEY",
+    });
+    act(() => pressed.focus());
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(dismiss).toHaveBeenCalledTimes(1));
+    await act(async () => write.resolve());
+    await waitFor(() => expect(list).toHaveBeenCalledTimes(2));
+    await afterFrameAndTasks();
+    await act(async () => read.resolve({ pending: [] }));
+    await waitFor(() => expect(pressed).not.toBeInTheDocument());
+    await afterFrameAndTasks();
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Inbox filters" }));
+  } finally {
+    cleanup();
+    stopFixup();
+    client.clear();
+    dismiss.mockRestore();
+    list.mockRestore();
   }
 });
 

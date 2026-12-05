@@ -8,6 +8,7 @@ import {
   secondaryButton,
   secondaryButtonCompact,
 } from "../theme/shell-classes";
+import { armHeldClick } from "./held-press";
 import { useTooltips } from "./tooltips";
 
 /** Each look whole, refused or not: the `refused:` variant (`styles.css`) paints `disabled` and
@@ -44,7 +45,8 @@ const PAGE_LOOKS: Record<keyof typeof LOOKS, string> = {
  * button the reader pressed keeps the focus, and a press of it does nothing, a submit button's
  * included. A busy press is no refused one: `onRefusedPress` does not hear it. `held` keeps the
  * button's own label and never lets a press reach `onPress`, but a held press of a refused button
- * is still a refused one, which `onRefusedPress` hears.
+ * is still a refused one, which `onRefusedPress` hears. An accepted click arms the focus hand-off
+ * before `onPress` or the form's submit runs.
  */
 export function RefusableButton({
   busy,
@@ -113,6 +115,7 @@ export function RefusableButton({
             event.preventDefault();
             return;
           }
+          armHeldClick(event);
           onPress?.();
         }}
         onMouseDown={onMouseDown}

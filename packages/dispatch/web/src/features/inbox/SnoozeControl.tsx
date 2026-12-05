@@ -215,7 +215,7 @@ export function SnoozeControl({
         {status}
         {returnTime}
         <button
-          aria-label={`Un-snooze ${label}`}
+          aria-label={`${pendingLabel ?? "Un-snooze"} ${label}`}
           className={secondaryButtonCompact}
           {...heldPress(held, () => write.submit(null))}
           type="button"

@@ -30,7 +30,8 @@ export function AgentListRefilling({ className }: { className?: string }): React
 
 /**
  * A retryable error state for a failed query or write, matching the Conversation
- * pin-state queue's affordance.
+ * pin-state queue's affordance. Retry arms its own hand-off (`heldPress`) before calling
+ * `onRetry`, which can clear the error and remove the focused button in the same commit.
  */
 export function QueryError({
   error,

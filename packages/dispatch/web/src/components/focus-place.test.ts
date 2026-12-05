@@ -23,14 +23,17 @@ import { NETWORK_ERROR_MESSAGE, REQUEST_DEADLINE_MS } from "../api/client";
 import { useReadBound } from "../api/read-bound";
 import { KeymapProvider } from "../features/shell/KeymapProvider";
 import { PANEL_ATTRIBUTE, useKeymap } from "../features/shell/keymap";
+import { useDialog } from "../features/shell/useDialog";
 import { SEND_DEADLINE_MS } from "../features/writes/keyed-write";
 import { CONTROL } from "./control-names";
 import {
   ARM_ON_PRESS,
   actionWriteBegins,
+  armHeldControl,
   armOnPress,
   causedByReader,
   focusedOutOfSight,
+  focusOnHeldControlLanding,
   holdHandOff,
   landNearest,
   pressArmed,
@@ -38,7 +41,9 @@ import {
   pressOfWrite,
   registerBarSelection,
   repeatTookFocusFrom,
+  returnFromPlaceOf,
   scrollToNearest,
+  useFocusLossOwner,
   useFocusPlace,
 } from "./focus-place";
 import { useHeldThroughAnswer } from "./held-press";
@@ -398,6 +403,141 @@ test("a component's hand-off with nothing in sight lands on its region's own sto
   }
   belongs["in a page with no main content"] = { landed: "the page", moves: [] };
   expect(landed).toEqual(belongs);
+});
+
+test("a dialog whose opener left in a landmark outside main hands the focus on there", () => {
+  const main = mainOf("Main control");
+  const aside = document.createElement("aside");
+  const dialog = document.createElement("div");
+  dialog.setAttribute("role", "dialog");
+  document.body.append(aside, dialog);
+  try {
+    const opener = buttonIn(aside, "Open dialog");
+    opener.focus();
+    const returnFromPlace = returnFromPlaceOf(opener);
+    const close = buttonIn(dialog, "Close dialog");
+    close.focus();
+    expect(document.activeElement).toBe(close);
+
+    opener.remove();
+    dialog.remove();
+    returnFromPlace();
+    // The opener was the only control in the aside: the aside's own stop takes focus.
+    expect(document.activeElement).toBe(aside);
+  } finally {
+    dialog.remove();
+    aside.remove();
+    main.remove();
+  }
+});
+
+test("a dialog opening during its owner's update finds the owner and calls its newest reader", () => {
+  const reads: string[] = [];
+  function Dialog({ open }: { open: boolean }) {
+    const dialog = useDialog<HTMLDivElement>({ onClose: () => {}, open });
+    return open ? createElement("div", { ref: dialog.containerRef, role: "dialog" }) : null;
+  }
+  function Owner({ stage }: { stage: "before" | "open" | "closed" }) {
+    const root = useRef<HTMLElement>(null);
+    const landing = useRef<HTMLButtonElement>(null);
+    useFocusLossOwner(root, () => {
+      reads.push(stage);
+      landing.current?.focus();
+      return document.activeElement === landing.current;
+    });
+    return createElement(
+      "main",
+      { ref: root },
+      createElement("button", { ref: landing, type: "button" }, "Owner's landing"),
+      stage !== "closed" && createElement("button", { type: "button" }, "Opener"),
+      createElement(Dialog, { open: stage === "open" })
+    );
+  }
+
+  const page = render(createElement(Owner, { stage: "before" }));
+  try {
+    page.getByRole("button", { name: "Opener" }).focus();
+    page.rerender(createElement(Owner, { stage: "open" }));
+    expect(document.activeElement).toBe(page.getByRole("dialog"));
+    page.rerender(createElement(Owner, { stage: "closed" }));
+    expect(reads).toEqual(["closed"]);
+    expect(document.activeElement).toBe(page.getByRole("button", { name: "Owner's landing" }));
+  } finally {
+    page.unmount();
+  }
+});
+
+test("a dialog returns focus to the outer owner when the inner owner declines the loss", () => {
+  const reads: string[] = [];
+  function Inner({ stage }: { stage: "before" | "open" | "closed" }) {
+    const root = useRef<HTMLDivElement>(null);
+    useFocusLossOwner(root, () => {
+      reads.push("inner");
+      return false;
+    });
+    const dialog = useDialog<HTMLDivElement>({ onClose: () => {}, open: stage === "open" });
+    return createElement(
+      "div",
+      { ref: root },
+      createElement("button", { type: "button" }, "Walk landing"),
+      stage !== "closed" && createElement("button", { type: "button" }, "Opener"),
+      stage === "open" && createElement("div", { ref: dialog.containerRef, role: "dialog" })
+    );
+  }
+  function Outer({ stage }: { stage: "before" | "open" | "closed" }) {
+    const root = useRef<HTMLElement>(null);
+    const landing = useRef<HTMLButtonElement>(null);
+    useFocusLossOwner(root, () => {
+      reads.push("outer");
+      landing.current?.focus();
+      return document.activeElement === landing.current;
+    });
+    return createElement(
+      "main",
+      { ref: root },
+      createElement(Inner, { stage }),
+      createElement("button", { ref: landing, type: "button" }, "Outer landing")
+    );
+  }
+
+  const page = render(createElement(Outer, { stage: "before" }));
+  try {
+    page.getByRole("button", { name: "Opener" }).focus();
+    page.rerender(createElement(Outer, { stage: "open" }));
+    expect(document.activeElement).toBe(page.getByRole("dialog"));
+    page.rerender(createElement(Outer, { stage: "closed" }));
+    expect(reads).toEqual(["inner", "outer"]);
+    expect(document.activeElement).toBe(page.getByRole("button", { name: "Outer landing" }));
+  } finally {
+    page.unmount();
+  }
+});
+
+test("a held-control landing cannot be reclaimed after the reader leaves it and comes back", async () => {
+  const main = mainOf();
+  const aside = document.createElement("aside");
+  document.body.append(aside);
+  try {
+    const outside = buttonIn(main, "Outside");
+    const back = buttonIn(aside, "Back");
+    const pressed = buttonIn(aside, "Answer");
+    pressed.focus();
+    armHeldControl(pressed);
+    const press = pressOfWrite();
+    pressed.remove();
+    await frameAndTasks();
+
+    expect(document.activeElement).toBe(back);
+    expect(focusOnHeldControlLanding(press, aside)).toBe(true);
+    expect(focusOnHeldControlLanding(press, main)).toBe(false);
+    outside.focus();
+    back.focus();
+    expect(focusOnHeldControlLanding(press, aside)).toBe(false);
+  } finally {
+    disarm();
+    aside.remove();
+    main.remove();
+  }
 });
 
 // (cf) A control any part of which is in the reader's sight is one a component's hand-off lands

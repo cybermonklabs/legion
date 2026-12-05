@@ -17,7 +17,7 @@ import type {
   ProjectDefaultAssignee,
   ProjectDefaultRepository,
 } from "../../api/types";
-import { heldField } from "../../components/held-press";
+import { heldField, heldPress } from "../../components/held-press";
 import { MultiSelect } from "../../components/MultiSelect";
 import { QueryError } from "../../components/QueryError";
 import {
@@ -721,7 +721,7 @@ function DefaultRepositoryCell({
           <button
             aria-label={`Clear the default repository of ${project}`}
             className={`font-medium ${dangerText} ${dangerHoverText}`}
-            onClick={() => submit(null)}
+            {...heldPress(write.pending, () => submit(null))}
             type="button"
           >
             Clear

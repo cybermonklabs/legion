@@ -18,6 +18,8 @@ import { useLiveSocketPill } from "./api/live-socket";
 import { userAgentStateQuery, whoAmIQuery } from "./api/queries";
 import { askSignInAgain } from "./api/query-client";
 import type { AuthenticatedUser } from "./api/types";
+import { useFocusPlace } from "./components/focus-place";
+import { heldPress } from "./components/held-press";
 import {
   type AgentWorkspace,
   hasPaneFocus,
@@ -427,6 +429,12 @@ function NavigationContents({
   signOutPending: boolean;
   user: AuthenticatedUser;
 }): ReactNode {
+  const signOutFooter = useRef<HTMLDivElement>(null);
+  const signOutButton = useRef<HTMLButtonElement>(null);
+  const noteSignOutFocus = useFocusPlace(
+    () => signOutFooter.current,
+    () => signOutButton.current
+  );
   return (
     <>
       <div className="flex items-center justify-between">
@@ -477,7 +485,7 @@ function NavigationContents({
       />
       {/* Identity is chrome: who you are and how to leave are read once, while the navigation
           above is read on every visit, so the footer sits under it rather than over it. */}
-      <div className={`mt-auto border-t pt-4 ${railBorder}`}>
+      <div className={`mt-auto border-t pt-4 ${railBorder}`} ref={signOutFooter}>
         {/* The login is the way in to the reader's own page: what they wrote and what reached
             them, which no other surface lists. The underline is what tells the link from the
             text around it, which colour alone does not. */}
@@ -492,18 +500,23 @@ function NavigationContents({
           </Link>
         </p>
         <button
-          className={`mt-1 px-2 text-sm font-medium disabled:cursor-not-allowed disabled:opacity-50 ${railAccentText} ${railAccentHoverText}`}
-          disabled={signOutPending}
-          onClick={onSignOut}
+          className={`mt-1 px-2 text-sm font-medium refused:cursor-not-allowed refused:opacity-50 ${railAccentText} ${railAccentHoverText}`}
+          {...heldPress(signOutPending, onSignOut)}
+          ref={signOutButton}
           type="button"
         >
-          Sign out
+          {signOutPending ? "Signing out…" : "Sign out"}
         </button>
         {signOutError === undefined ? null : (
           // A sign-out Dispatch did not answer as done discarded nothing: every write is as it was.
           <p className={`mt-1 px-2 text-sm ${railDangerText}`} role="alert">
             {signOutError}{" "}
-            <button className="font-medium underline" onClick={onSignOut} type="button">
+            <button
+              className="font-medium underline"
+              {...heldPress(signOutPending, onSignOut)}
+              onFocus={noteSignOutFocus}
+              type="button"
+            >
               Retry
             </button>
           </p>

@@ -266,6 +266,51 @@ test("a decline sends the person's note and closes the question", async () => {
   }
 });
 
+test.each([
+  ["Decline keeps the focus while the decline runs", "button", "Decline to answer", "{Enter}"],
+  [
+    "a modified Enter in the note box keeps the focus in the box while the decline runs",
+    "textbox",
+    "Note (optional)",
+    "{Meta>}{Enter}{/Meta}",
+  ],
+] as const)("%s", async (_title, role, name, press) => {
+  const user = userEvent.setup();
+  const open = openAsk();
+  const note = "The release owner decides this one.";
+  const declined = declinedAsk(note);
+  const answer = Promise.withResolvers<Ask>();
+  const sent: DeclineAskInput[] = [];
+  const { view, queryClient } = renderCard(
+    <AskCard
+      ask={open}
+      declineAsk={(_id, input) => {
+        sent.push(input);
+        return answer.promise;
+      }}
+      getAskThread={async () => thread(declined)}
+      initialThread={thread(open)}
+    />
+  );
+  const card = within(view.container);
+  try {
+    await user.click(await card.findByRole("button", { name: "Decline to answer" }));
+    const dialog = within(card.getByRole("dialog", { name: "Decline to answer" }));
+    await user.click(dialog.getByRole("textbox", { name: "Note (optional)" }));
+    await user.paste(note);
+    await pressHeld(user, dialog.getByRole(role, { name }), {
+      name,
+      press,
+      sent: () => sent.length,
+    });
+    expect(dialog.getByRole("button", { name: "Declining…" })).toBeInTheDocument();
+  } finally {
+    await act(async () => answer.resolve(declined));
+    view.unmount();
+    queryClient.clear();
+  }
+});
+
 test("the decline dialog counts what is left to write, and sends no note when empty", async () => {
   const user = userEvent.setup();
   const open = openAsk();

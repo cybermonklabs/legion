@@ -5,7 +5,7 @@ import { borderDefault, card, surfaceMutedBg, textSecondaryOnCanvas } from "../t
 import { AnchoredPanel } from "./AnchoredPanel";
 import { type BarLook, type BarTone, badged, barButton } from "./bar-look";
 import { CONTROL, type ControlName, type ControlSize, controlPadding } from "./control-names";
-import { ARM_ON_PRESS, useFocusPlace } from "./focus-place";
+import { ARM_ON_PRESS, armHeldControl, useFocusPlace } from "./focus-place";
 import { heldPress } from "./held-press";
 
 /** The frame of a panel a trigger opens: a card over the page, at most 20rem tall and 16rem wide
@@ -209,9 +209,12 @@ export function PanelTrigger({
                 // An input method's arrow moves between the segments of what it composes
                 // (`inputMethodKey`), and opens nothing.
                 if (inputMethodKey(event)) return;
-                // The arrow opens the panel and scrolls nothing.
+                // The arrow opens the panel and scrolls nothing. It is a press of the trigger, as
+                // Enter and Space are (`heldPress`): refused while held, else it arms the hand-off.
                 event.preventDefault();
-                press.onClick();
+                if (ariaDisabled) return;
+                armHeldControl(event.currentTarget);
+                onOpenChange(true);
               }
             : undefined
         }

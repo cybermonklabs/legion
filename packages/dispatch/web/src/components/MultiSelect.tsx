@@ -39,7 +39,7 @@ import {
 import { AnchoredPanel, type PanelDismissal, scrollToShow, shownSpan } from "./AnchoredPanel";
 import { type ControlName, type ControlSize, controlPadding } from "./control-names";
 import { ChevronIcon } from "./DisclosureToggle";
-import { focusLost } from "./focus-place";
+import { armPickFrom, focusLost } from "./focus-place";
 import { heldPress } from "./held-press";
 import { TruncatedText } from "./TruncatedText";
 import { useTooltips } from "./tooltips";
@@ -399,13 +399,17 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
   // A single pick puts the focus on the trigger before it hands the value over, so a pick that
   // takes the trigger away - the search bar's Project list, gone once its narrowing is on - takes
   // it from the trigger's own place, from which the panel around it hands the focus on
-  // (`useFocusPlace`), rather than from a list portalled outside that panel. A multi-select's pick
-  // waits for the host's answer (`awaiting`), with whether a pointer pressed the row (`pointer`).
+  // (`useFocusPlace`), rather than from a list portalled outside that panel. The pick is a press
+  // of the trigger's place (`armPickFrom`), so a write it starts hands the focus on from there,
+  // even outside a component that hands on its own focus. A multi-select's pick waits for the
+  // host's answer (`awaiting`), with whether a pointer pressed the row (`pointer`).
   const choose = (value: string, pointer: boolean) => {
     setActiveValue(value);
     if (props.mode === "single") {
       onOpenChange(false, "pick");
-      triggerRef.current?.focus();
+      const trigger = triggerRef.current;
+      trigger?.focus();
+      if (trigger !== null) armPickFrom(trigger);
       props.onPick(value);
       return;
     }
@@ -427,7 +431,9 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
       awaiting.current = { query: "" };
     } else if (props.onCreate?.(value) === true) {
       onOpenChange(false, "pick");
-      triggerRef.current?.focus();
+      const trigger = triggerRef.current;
+      trigger?.focus();
+      if (trigger !== null) armPickFrom(trigger);
     }
   };
 

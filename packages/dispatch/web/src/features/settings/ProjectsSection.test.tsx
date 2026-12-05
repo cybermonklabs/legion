@@ -5,6 +5,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import userEvent from "@testing-library/user-event";
 
 import { realClock, settle, tick } from "../../__tests__/fake-clock";
+import { afterFrameAndTasks } from "../../__tests__/frames";
 import { pressHeld } from "../../__tests__/held-press";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { listOf, panelOf, pick, rows, textBoxes } from "../../__tests__/list-picks";
@@ -21,6 +22,7 @@ import type {
   ProjectDefaultAssignee,
   ProjectDefaultRepository,
 } from "../../api/types";
+import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { ProjectsSection } from "./ProjectsSection";
@@ -353,7 +355,10 @@ function renderOverServer(server: ProjectServer) {
   queryClient.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
   render(
     <QueryClientProvider client={queryClient}>
-      <ProjectsSection />
+      {/* The shell draws Settings inside main. */}
+      <main>
+        <ProjectsSection />
+      </main>
     </QueryClientProvider>
   );
   return {
@@ -463,6 +468,37 @@ test("Clear sends null, and the cell reads None", async () => {
     ).not.toBeInTheDocument();
   } finally {
     done();
+    put.mockRestore();
+  }
+});
+
+test("Clear the default repository of CORE hands the focus on at its press", async () => {
+  const user = userEvent.setup();
+  const server = projectServer(withDefault);
+  const write = Promise.withResolvers<void>();
+  const put = spyOn(api, "putProjectDefaultRepository").mockImplementation(
+    async (project, input) => {
+      await write.promise;
+      return server.put(project, input);
+    }
+  );
+  const stopFixup = emulateChromiumFocusFixup();
+  const { done } = renderOverServer(server);
+  try {
+    const pressed = await screen.findByRole("button", {
+      name: "Clear the default repository of CORE",
+    });
+    const save = screen.getByRole("button", { name: "Save the default repository of CORE" });
+    act(() => pressed.focus());
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(put).toHaveBeenCalledWith("CORE", { repo: null }, keyedAttempt));
+    await waitFor(() => expect(pressed).not.toBeInTheDocument());
+    await afterFrameAndTasks();
+    expect(document.activeElement).toBe(save);
+  } finally {
+    await act(async () => write.resolve());
+    done();
+    stopFixup();
     put.mockRestore();
   }
 });

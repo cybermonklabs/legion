@@ -12,6 +12,7 @@ import { quietConsoleError } from "../../__tests__/act-warnings";
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { type FakeDocumentRuntime, fakeDocumentRuntime } from "../../__tests__/document-runtime";
 import { realClock, tick } from "../../__tests__/fake-clock";
+import { afterFrameAndTasks } from "../../__tests__/frames";
 import { pickIn } from "../../__tests__/issue-picks";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { installResizeObserver } from "../../__tests__/scroll-box";
@@ -38,6 +39,7 @@ import { CHANGED_BLOCK_CLASS, type ChangeBaseline, changeMarksAgainst } from "..
 import type { CreateEditor, EditorHandle } from "../doc/editor";
 import { DOCUMENT_DRAWN_ATTRIBUTE } from "../doc/ProofDocument";
 import { DocumentRuntime } from "../doc/runtime";
+import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { MarginProvider } from "../margin/margin-context";
 import { loadedEngine, warmMarkdownRenderer } from "../refs/markdown-engine";
 import { agentRow, plannerAgentRow } from "../threads/replies-fixture";
@@ -48,6 +50,7 @@ import { installInboxApiMocks, issueAsk, mockAskReads } from "./inbox-fixture";
 import { AskAnswerWritesContext, useOutstandingAnswerWrites } from "./outstanding-answers";
 import { DOCUMENT_SETTLE_MS } from "./PaneDocument";
 import { ReadingPane } from "./ReadingPane";
+import { ReadingPaneHead } from "./ReadingPaneHead";
 import { ReadingViewSlotsContext } from "./reading-view-slots";
 import { AskHandOnWritesContext, useAskHandOnWrites } from "./useAskHandOn";
 
@@ -470,6 +473,67 @@ const EARLIER_APPROVAL = {
   by: { id: "alice", kind: "user" as const },
   version: 3,
 };
+
+test("Approve hands the focus on once its write lands", async () => {
+  const user = userEvent.setup();
+  const ask = approvalAsk();
+  const artifact = document({ approval: { latest_version: 4, state: "awaiting" } });
+  const answer = Promise.withResolvers<Ask>();
+  const answerAsk = spyOn(api, "answerAsk").mockReturnValue(answer.promise);
+  const client = createQueryClient();
+  seedDocument(client, artifact);
+  const tree = (selected: boolean) => (
+    <MemoryRouter>
+      <QueryClientProvider client={client}>
+        {/* The head reads the Inbox's Snooze and Assign to me writes for the ask. */}
+        <SnoozeWrites>
+          <AskAssignWritesProvider>
+            <main>
+              <button type="button">Resize reading pane</button>
+              {selected ? (
+                <ReadingPaneHead
+                  artifact={artifact}
+                  ask={ask}
+                  onAnswered={onAnswered}
+                  onNextChange={undefined}
+                  onSkipToAnswer={undefined}
+                  sectionBlockId={undefined}
+                  viewer="alice"
+                />
+              ) : null}
+            </main>
+          </AskAssignWritesProvider>
+        </SnoozeWrites>
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  const onAnswered = (id: string) => {
+    expect(id).toBe(ask.id);
+    view.rerender(tree(false));
+  };
+  const stopFixup = emulateChromiumFocusFixup();
+  const view = render(tree(true));
+  try {
+    const button = await screen.findByRole("button", { name: "Approve" });
+    act(() => button.focus());
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(answerAsk).toHaveBeenCalledTimes(1));
+    await afterFrameAndTasks();
+    expect(button).toHaveAttribute("aria-disabled", "true");
+    expect(button).toHaveFocus();
+    await act(async () => answer.resolve({} as Ask));
+    await afterFrameAndTasks();
+    expect(button).not.toBeInTheDocument();
+    expect(globalThis.document.activeElement).toBe(
+      screen.getByRole("button", { name: "Resize reading pane" })
+    );
+  } finally {
+    await act(async () => answer.resolve({} as Ask));
+    view.unmount();
+    stopFixup();
+    answerAsk.mockRestore();
+  }
+});
 
 test("a decision block draws the document in pane mode, with Skip to the answer at the head", async () => {
   const { opened, runtime, view } = renderPane({

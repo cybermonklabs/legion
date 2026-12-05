@@ -1,10 +1,14 @@
-import { beforeAll, beforeEach, expect, jest, spyOn, test } from "bun:test";
+import { beforeAll, beforeEach, describe, expect, jest, spyOn, test } from "bun:test";
+import type { ArtifactRebuildReport } from "@legion/contracts";
 import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
 import manifest from "../../../../../envoy/internal/dispatch/pmdoc/schema/blocks.json";
+import { holdNotifications } from "../../__tests__/commits";
 import { fakeDocumentRuntime } from "../../__tests__/document-runtime";
 import { realClock } from "../../__tests__/fake-clock";
+import { afterFrameAndTasks } from "../../__tests__/frames";
+import { pressHeld } from "../../__tests__/held-press";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { answerRequests } from "../../__tests__/network";
 import {
@@ -18,7 +22,9 @@ import {
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError } from "../../api/client";
-import type { ArtifactText } from "../../api/types";
+import type { ArtifactText, ArtifactUploadResponse } from "../../api/types";
+import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
+import { NoTooltips } from "../issue-page/NoTooltips";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { stoppedWriteNote } from "../writes/keyed-write";
 import { deletePendingEdits, openPendingEdits } from "./pending-edits";
@@ -40,6 +46,15 @@ const SCHEMA_REFUSAL =
   "document is outside the Proof schema. A replacement from markdown discards every part of the document's current content that the markdown leaves out. A person decides whether to replace the document";
 const UNLOADABLE_REFUSAL =
   "the document's stored history cannot load. A rebuild from the latest saved version discards every edit made after that version. A person decides whether to rebuild the document";
+
+const rebuiltReport: ArtifactRebuildReport = {
+  head: 1,
+  removed_checkpoints: 0,
+  removed_snapshots: 0,
+  removed_updates: 3,
+  source_version: 1,
+  validation_error: "decode live document: unexpected end of input",
+};
 
 async function pendingEditCount(artifactId: string): Promise<number> {
   const store = await openPendingEdits(artifactId, -1);
@@ -105,6 +120,70 @@ test("ProofDocument repairs a document outside the schema by an upload under its
   } finally {
     getArtifactText.mockRestore();
     uploadArtifact.mockRestore();
+  }
+});
+
+test("Upload hands the focus on once its write lands", async () => {
+  const user = userEvent.setup();
+  const read = Promise.withResolvers<ArtifactText>();
+  const writing = Promise.withResolvers<ArtifactUploadResponse>();
+  const getText = spyOn(api, "getArtifactText").mockRejectedValue(
+    new ApiError(409, { code: "DOC_SCHEMA", error: SCHEMA_REFUSAL })
+  );
+  const upload = spyOn(api, "uploadArtifact").mockReturnValue(writing.promise);
+  const stopFixup = emulateChromiumFocusFixup();
+  const queryClient = createQueryClient();
+  const { view } = renderProofDocument({
+    queryClient,
+    // The shell draws the document and its preceding controls inside main.
+    wrapPage: (page) => (
+      <main>
+        <button type="button">Version history</button>
+        {page}
+      </main>
+    ),
+  });
+  try {
+    await screen.findByText(SCHEMA_REFUSAL);
+    await user.upload(
+      screen.getByLabelText("Upload artifact"),
+      new File(["Repaired text"], "repair.md", { type: "text/markdown" })
+    );
+    const pressed = await screen.findByRole("button", { name: "Upload" });
+    act(() => pressed.focus());
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(upload).toHaveBeenCalledTimes(1));
+    getText.mockReturnValue(read.promise);
+    await act(async () => {
+      writing.resolve({
+        artifact,
+        version: {
+          authors: [{ id: "alice", kind: "user" }],
+          created_at: "2026-10-02T00:00:00Z",
+          named: true,
+          number: 2,
+          summary: null,
+        },
+      });
+    });
+    await afterFrameAndTasks();
+    await act(async () => {
+      read.resolve({
+        markdown: "Repaired text",
+        token: "sha256:repair",
+        version: 2,
+        unsettled: false,
+      });
+    });
+    await waitFor(() => expect(screen.queryByText(SCHEMA_REFUSAL)).not.toBeInTheDocument());
+    await afterFrameAndTasks();
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Version history" }));
+  } finally {
+    stopFixup();
+    view.unmount();
+    queryClient.clear();
+    upload.mockRestore();
+    getText.mockRestore();
   }
 });
 
@@ -371,14 +450,7 @@ test("ProofDocument offers a rebuild for a history that cannot load and reconnec
   const getArtifactText = spyOn(api, "getArtifactText").mockRejectedValue(
     new ApiError(409, { code: "DOCUMENT_UNLOADABLE", error: UNLOADABLE_REFUSAL })
   );
-  const rebuildArtifact = spyOn(api, "rebuildArtifact").mockResolvedValue({
-    head: 1,
-    removed_checkpoints: 0,
-    removed_snapshots: 0,
-    removed_updates: 3,
-    source_version: 1,
-    validation_error: "decode live document: unexpected end of input",
-  });
+  const rebuildArtifact = spyOn(api, "rebuildArtifact").mockResolvedValue(rebuiltReport);
   const confirm = spyOn(window, "confirm").mockReturnValue(true);
   const { connections, view } = renderProofDocument();
   try {
@@ -398,6 +470,96 @@ test("ProofDocument offers a rebuild for a history that cannot load and reconnec
       screen.queryByRole("button", { name: "Rebuild from the latest version" })
     ).not.toBeInTheDocument();
   } finally {
+    view.unmount();
+    confirm.mockRestore();
+    rebuildArtifact.mockRestore();
+    getArtifactText.mockRestore();
+  }
+});
+
+for (const inside of [false, true]) {
+  describe(inside ? "inside NoTooltips" : "outside NoTooltips", () => {
+    test("Rebuild from the latest version hands the focus on once its write lands", async () => {
+      const user = userEvent.setup();
+      const read = Promise.withResolvers<ArtifactText>();
+      const writing = Promise.withResolvers<ArtifactRebuildReport>();
+      const getText = spyOn(api, "getArtifactText").mockRejectedValue(
+        new ApiError(409, { code: "DOCUMENT_UNLOADABLE", error: UNLOADABLE_REFUSAL })
+      );
+      const rebuild = spyOn(api, "rebuildArtifact").mockReturnValue(writing.promise);
+      const confirm = spyOn(window, "confirm").mockReturnValue(true);
+      const stopFixup = emulateChromiumFocusFixup();
+      const queryClient = createQueryClient();
+      const { view } = renderProofDocument({
+        queryClient,
+        // The shell draws the document and its preceding controls inside main.
+        wrapPage: (page) => (
+          <main>
+            <button type="button">Version history</button>
+            {inside ? <NoTooltips>{page}</NoTooltips> : page}
+          </main>
+        ),
+      });
+      try {
+        const pressed = await screen.findByRole("button", {
+          name: "Rebuild from the latest version",
+        });
+        act(() => pressed.focus());
+        await user.keyboard("{Enter}");
+        await waitFor(() => expect(rebuild).toHaveBeenCalledTimes(1));
+        getText.mockReturnValue(read.promise);
+        await act(async () => {
+          writing.resolve(rebuiltReport);
+        });
+        await afterFrameAndTasks();
+        const readNotifications = holdNotifications();
+        try {
+          await act(async () => {
+            read.resolve({
+              markdown: "Rebuilt text",
+              token: "sha256:rebuilt",
+              version: 1,
+              unsettled: false,
+            });
+          });
+        } finally {
+          readNotifications.tell();
+        }
+        await waitFor(() => expect(pressed).not.toBeInTheDocument());
+        await afterFrameAndTasks();
+        expect(document.activeElement).toBe(
+          screen.getByRole("button", { name: "Version history" })
+        );
+      } finally {
+        stopFixup();
+        view.unmount();
+        queryClient.clear();
+        confirm.mockRestore();
+        rebuild.mockRestore();
+        getText.mockRestore();
+      }
+    });
+  });
+}
+
+test("Rebuild keeps the focus outside NoTooltips while the rebuild runs", async () => {
+  const user = userEvent.setup();
+  const getArtifactText = spyOn(api, "getArtifactText").mockRejectedValue(
+    new ApiError(409, { code: "DOCUMENT_UNLOADABLE", error: UNLOADABLE_REFUSAL })
+  );
+  const answer = Promise.withResolvers<ArtifactRebuildReport>();
+  const rebuildArtifact = spyOn(api, "rebuildArtifact").mockReturnValue(answer.promise);
+  const confirm = spyOn(window, "confirm").mockReturnValue(true);
+  const { view } = renderProofDocument();
+  try {
+    const name = "Rebuild from the latest version";
+    const button = await screen.findByRole("button", { name });
+    await pressHeld(user, button, { name, sent: () => rebuildArtifact.mock.calls.length });
+    expect(confirm).toHaveBeenCalledTimes(1);
+  } finally {
+    await act(async () => {
+      answer.resolve(rebuiltReport);
+    });
     view.unmount();
     confirm.mockRestore();
     rebuildArtifact.mockRestore();

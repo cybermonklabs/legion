@@ -156,10 +156,8 @@ export interface AskAnswerForm {
   readonly answers: AskAnswerWithTrees[];
   readonly answerText: string;
   readonly askChanged: boolean;
-  /** Why Answer (Save answer) refuses the draft as it stands, or null while it would take it:
-   *  an approval whose choice demands a reason says so, and the rest is a draft nothing can send.
-   *  Read from the form as a refusal found it while the form refuses
-   *  (`refusedWhileOut`). */
+  /** Why Answer (Save answer) refuses the draft, or null if it can send. The form keeps the
+   *  reason it had when the write started until it releases its controls (`refusing`). */
   readonly answerRefusal: string | null;
   readonly canChangeAnswer: boolean;
   readonly cancelChanging: () => void;
@@ -191,9 +189,6 @@ export interface AskAnswerForm {
   readonly reasonRequired: boolean;
   /** Whether picking the option of this label makes the answer box stand for a reason. */
   readonly requiresReason: (label: string) => boolean;
-  /** The refusal of every control of the form, as `true` for its `aria-disabled`; undefined
-   *  while the form refuses nothing. */
-  readonly refusedWhileOut: true | undefined;
   /** Whether the form refuses a press: a write of it is out, or, inside `NoTooltips`, the read of
    *  the thread after its landing is not yet drawn. */
   readonly refusing: boolean;
@@ -210,7 +205,7 @@ export interface AskAnswerForm {
   readonly takeChangeFocus: () => boolean;
   /** Whether the press that the kept refusal answers gives its focus to this form, whose root is
    *  the one given: true once, and only for this form or a form drawn in its place. */
-  readonly takeFormRefusalFocus: (root: Element | null) => boolean;
+  readonly takeFormRefusalFocus: (root: Element | null, restoreDisabled: boolean) => boolean;
   readonly toggleOther: () => void;
   readonly threadQuery: UseQueryResult<AskRead, Error>;
   readonly unsentAnswer: string;
@@ -353,7 +348,11 @@ export function useAskAnswerForm({
   const formRefusalKey = requestRefusalKey(ask.id);
   const refusalSurface = useRefusalSurface();
   const takeRefusalFocus = useCallback(
-    (root: Element | null) => takeFormRefusalFocus(formRefusalKey, refusalSurface, root),
+    (root: Element | null, restoreDisabled: boolean) =>
+      takeFormRefusalFocus(formRefusalKey, refusalSurface, root, {
+        kind: "answerForm",
+        restoreDisabled,
+      }),
     [formRefusalKey, refusalSurface]
   );
   const initialChangeConsumed = useRef(false);
@@ -473,7 +472,7 @@ export function useAskAnswerForm({
         void queryClient.invalidateQueries({ queryKey: ["me", "answers"] });
       }
       if (!changed) onAnswered?.(press.ask.id);
-      invalidateOwnerReads(queryClient, press.ask);
+      void invalidateOwnerReads(queryClient, press.ask);
     },
   });
   // A question back carries its ask as an answer does, for the same reason, and inside an Inbox
@@ -498,7 +497,7 @@ export function useAskAnswerForm({
       // A clarification hands the turn to the asker: every surface that renders this ask from
       // its owner's list (a decision block reads `["asks", key]`) must see the new `waiting_on`,
       // not just the Inbox.
-      invalidateOwnerReads(queryClient, press.ask);
+      void invalidateOwnerReads(queryClient, press.ask);
     },
   });
 
@@ -684,28 +683,11 @@ export function useAskAnswerForm({
     if (askId === ask.id) setQuestionChoice(false);
   });
   const tooltips = useTooltips();
-  // The form refuses itself from the press of an answer or a clarification until that write is
-  // done with: while it is out, and inside `NoTooltips`, once it lands, until a read of the ask's
-  // thread newer than the landing is drawn as well (`awaitingRead`). Until then the form on that
-  // page is stale: after an answer that landed with no body to show, its options are still
-  // picked, and Answer would send a second answer. A landing that starts no read of the thread
-  // ends the refusal as it lands (a first answer that comes back with its body, whose record
-  // replaces the form at once), and so does a read that fails, so the form never stays refused.
-  // Outside `NoTooltips` the refusal ends as the write is done with. Each control it refuses - the
-  // answer box, Answer (Save answer), Ask back, Ask back instead, Answer with it anyway, the
-  // Cancel of a change, and the options with Other - is `aria-disabled` in place of `disabled` on
-  // every page: the box is `readOnly`, and the options are refused by their group. `disabled`
-  // drops the focus to the body in a browser; this way the control the reader pressed keeps it.
-  // A press of any of them does nothing then, and neither does Ctrl+Enter, a paste or a drop in
-  // the box, or the form's submit. Each is drawn from the form as it stood when the refusal began
-  // (`held`): the landing empties the box and closes the choice a question-shaped answer offers,
-  // and the control that would leave the page or say a new refusal with that - Ask back, its text
-  // gone, or Ask back instead - stays on the page, refused as it was pressed. So the ask body's
-  // hand-off of the focus moves none while the form refuses, and nothing holding the focus
-  // leaves. The one move of the focus comes as the refusal ends: the form's hand-off, or Ask back
-  // instead's, as it leaves the page; a focus the reader moved out of the form meanwhile stays
-  // where they put it. An upload still out still disables a send, and a refusal of the draft
-  // (`answerRefusal`, `clarificationRefusal`) refuses it with its reason.
+  // Hold the form on both surfaces while a write is out. Inside NoTooltips also wait for
+  // the newer thread read if the write started one. Until it arrives, stale options could
+  // send a second answer. A failed read releases the hold too. While held, the buttons
+  // keep their pre-write refusal reasons and the question-shaped choice stays drawn, so
+  // clearing the draft cannot remove the focused control before the hand-off.
   const waitsForRead = !tooltips;
   // The newest write of the form that has landed, by when it was sent: 0 while none has.
   const landedWrite = Math.max(
@@ -715,8 +697,8 @@ export function useAskAnswerForm({
   // The landing is recorded while rendering, React's pattern for state derived from a change: an
   // effect would let one render between the landing and the record reach the screen, and a press
   // then would be taken. `readAfter` is when the thread read on the page at the landing was made;
-  // the form waits for a newer one while the thread is being read. Outside `NoTooltips` nothing
-  // waits, so nothing is recorded and the form renders as on `main`.
+  // the form waits for a newer one while the thread is being read inside `NoTooltips`.
+  // Outside, there is no read to wait for, so nothing is recorded.
   const [landing, setLanding] = useState<{ readAfter: number | null; write: number }>({
     readAfter: null,
     write: landedWrite,
@@ -732,14 +714,13 @@ export function useAskAnswerForm({
   if (waitsForRead && (landedNow || readAfter !== landing.readAfter)) {
     setLanding({ readAfter, write: Math.max(landedWrite, landing.write) });
   }
-  // The one flag every refusal of the form reads.
+  // Every held control and each way to submit reads the same refusal.
   const refusing = isSubmitting || awaitingRead;
-  const refusedWhileOut = refusing || undefined;
   // What a refused control is drawn from, recorded while rendering as the landing is, in the
   // first render that refuses: the press, before the landing empties the box.
   const formNow = { answerRefusal, choice: questionChoice, clarificationRefusal };
   const [heldForm, setHeldForm] = useState<typeof formNow | null>(null);
-  const held = refusedWhileOut ? (heldForm ?? formNow) : null;
+  const held = refusing ? (heldForm ?? formNow) : null;
   if (held !== heldForm) setHeldForm(held);
   // What the refusing controls are drawn from: the press as the refusal found it while it
   // refuses, else the form now.
@@ -779,7 +760,6 @@ export function useAskAnswerForm({
     reasonFieldShownBefore,
     reasonRequired,
     requiresReason,
-    refusedWhileOut,
     refusing,
     selectRealOption,
     selected,

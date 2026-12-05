@@ -86,7 +86,7 @@ export function ThreadRowCard({ thread }: { thread: MyReplyRow }): ReactNode {
           Open
         </WorkspaceLink>
         <button
-          className={`min-h-11 font-medium ${linkText} ${linkHoverText}`}
+          className={`min-h-11 font-medium refused:cursor-not-allowed refused:opacity-50 ${linkText} ${linkHoverText}`}
           {...heldPress(markRead.isPending, () => markRead.mutate(thread))}
           type="button"
         >

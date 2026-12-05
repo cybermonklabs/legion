@@ -6,7 +6,7 @@ import { type ReactNode, useContext, useId, useRef, useState } from "react";
 import { apiErrorMessage, type DeclineAskInput, type WriteBounds } from "../../api/client";
 import { replaceQueryData } from "../../api/query-client";
 import type { Ask, AskRead } from "../../api/types";
-import { heldPress } from "../../components/held-press";
+import { heldOrDisabled, heldPress, useHeldThroughAnswer } from "../../components/held-press";
 import { QueryError } from "../../components/QueryError";
 import { submitOnModifiedEnter } from "../../hooks/submitOnModifiedEnter";
 import { type SubmitGuard, useSubmitGuard } from "../../hooks/useSubmitGuard";
@@ -154,6 +154,7 @@ function DeclineDialog({
   const tones = TONES[palette];
   const [note, setNote] = useState(initialNote);
   const countId = useId();
+  const held = useHeldThroughAnswer(saving);
   // The dialog moves the focus into the box it opens over, which the field hands back as its
   // own element (`MentionFieldHandle`).
   const textareaRef = useRef<HTMLTextAreaElement>(null);
@@ -172,7 +173,9 @@ function DeclineDialog({
   const left = DISPATCH_EVENT_BODY_MAX - note.length;
   // One answer for both ways out of this box, the button and Ctrl/Cmd+Enter: a decline is sent
   // while none is out and the note is within the bound a pick may have carried it past.
-  const canSend = !saving && left >= 0;
+  const send = () => {
+    if (!held && left >= 0) onSubmit(note.trim());
+  };
 
   return (
     <>
@@ -200,19 +203,13 @@ function DeclineDialog({
             fieldRef={(handle) => {
               textareaRef.current = handle?.textarea() ?? null;
             }}
-            held={saving}
+            held={held}
             issueKey={issueKey}
             label={ASK_DECLINE_WORDS.note}
             labelClassName={tones.label}
             maxLength={DISPATCH_EVENT_BODY_MAX}
             onChange={(change) => setNote(change.body)}
-            onKeyDown={(event) =>
-              submitOnModifiedEnter(event, {
-                onFormlessSubmit: () => {
-                  if (canSend) onSubmit(note.trim());
-                },
-              })
-            }
+            onKeyDown={(event) => submitOnModifiedEnter(event, { onFormlessSubmit: send })}
             project={project}
             writing={dispatchWritingBox("ask-decline-note", "ask-decline")}
           />
@@ -237,12 +234,12 @@ function DeclineDialog({
             </button>
             <button
               className={`rounded-lg px-3 py-1.5 text-sm font-medium ${tones.decline}`}
-              {...heldPress(saving, () => onSubmit(note.trim()))}
-              disabled={left < 0}
+              {...heldOrDisabled(held, left < 0)}
+              onClick={send}
               type="button"
               {...marks?.pageChrome}
             >
-              {saving ? ASK_DECLINE_WORDS.declining : ASK_DECLINE_WORDS.decline}
+              {held ? ASK_DECLINE_WORDS.declining : ASK_DECLINE_WORDS.decline}
             </button>
           </div>
         </div>
@@ -319,7 +316,7 @@ export function DeclineControl({
         );
       }
       void queryClient.invalidateQueries({ queryKey: ["ask-thread", press.ask.id] });
-      invalidateOwnerReads(queryClient, press.ask);
+      void invalidateOwnerReads(queryClient, press.ask);
       onDeclined?.(press.ask.id);
     },
   };
@@ -367,12 +364,13 @@ function DeclineButton({
   // The words the card draws for the question, which the press carries as its label reads it
   // (`questionWords`): this is the component that draws them, so it reads them.
   const question = useQuestionLabel(ask);
+  const held = useHeldThroughAnswer(write.isPending);
   return (
     <div className="mt-3">
       {question.reads}
       <button
         className={`min-h-11 rounded-lg border px-3 py-2 text-sm font-medium ${TONES[palette].control}`}
-        {...heldPress(write.isPending, () => setOpen(true))}
+        {...heldPress(held, () => setOpen(true))}
         type="button"
         {...marks?.pageChrome}
       >

@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, expect, jest, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-// biome-ignore lint/style/noRestrictedImports: a paste and a drop of files, a form's own submit, the same-task pair of presses, a press on a control the send holds disabled, and a key that must not press the button it reaches
+// biome-ignore lint/style/noRestrictedImports: a paste and a drop of files, a form's own submit, the same-task pair of presses, and a key that must not press the button it reaches
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
@@ -29,7 +29,7 @@ import { warmMarkdownRenderer } from "../features/refs/markdown-engine";
 import { commentDeliveryFields } from "./comment-fixture";
 import { realClock, tick } from "./fake-clock";
 import { graphNode } from "./graph-fixture";
-import { pressHeld } from "./held-press";
+import { heldNotDisabled, pressHeld } from "./held-press";
 import { keyedAttempt } from "./keyed-attempt";
 import { architectureTree, issueCollaborators } from "./search-fixture";
 import { specFormRefusal, specFormRefusalBody } from "./spec-form-fixture";
@@ -3046,20 +3046,22 @@ test("a reply composer remounted while its send is out shows the draft held and 
     const field = second.getByRole("textbox", { name: "Reply" }) as HTMLTextAreaElement;
     expect(field.value).toBe("hello");
     // The box is held while the send is out (`heldField`): read-only, never `disabled`.
+    expect(heldNotDisabled(field, "Reply field")).toBe(true);
     expect(field.readOnly).toBe(true);
-    expect(field.disabled).toBe(false);
-    const send = second.getByRole("button", { name: /^Repl/ }) as HTMLButtonElement;
+    const send = second.getByRole("button", { name: "Replying…" }) as HTMLButtonElement;
     // The send holds Reply by its `busy` (`RefusableButton`): `aria-disabled`, the focus kept,
     // and a press of it posts nothing a second time.
-    expect(send.getAttribute("aria-disabled")).toBe("true");
-    expect(send.disabled).toBe(false);
+    expect(heldNotDisabled(send, "Reply button")).toBe(true);
     act(() => send.focus());
-    fireEvent.click(send);
+    await user.click(send);
     expect(send).toHaveFocus();
     await user.click(send);
 
     await act(async () => sent.resolve(reply({ body: "hello" })));
-    await waitFor(() => expect(field.value).toBe(""));
+    await waitFor(() => {
+      expect(field.value).toBe("");
+      expect(heldNotDisabled(field, "Reply field")).toBe(false);
+    });
     await waitFor(() => expect(field.readOnly).toBe(false));
     expect(field.disabled).toBe(false);
     expect(bodies).toEqual(["hello"]);
@@ -3094,6 +3096,8 @@ test("two reply composers for one ask share its draft and its send", async () =>
 
     await user.click(view.getAllByRole("button", { name: "Reply" })[1] as HTMLElement);
     await waitFor(() => expect(bodies).toEqual(["One draft"]));
+    expect(heldNotDisabled(margin, "margin Reply field")).toBe(true);
+    expect(heldNotDisabled(block, "block Reply field")).toBe(true);
     expect(margin.readOnly).toBe(true);
     expect(block.readOnly).toBe(true);
 
@@ -3631,8 +3635,7 @@ test("AskCard compact variant keeps the focus on Answer while its answer is out,
     answer.focus();
     expect(answer).toHaveFocus();
     await user.click(answer);
-    await waitFor(() => expect(answer.getAttribute("aria-disabled")).toBe("true"));
-    expect(answer.hasAttribute("disabled")).toBe(false);
+    await waitFor(() => expect(heldNotDisabled(answer as HTMLButtonElement, "Answer")).toBe(true));
     expect(answer).toHaveFocus();
     await user.click(answer);
     expect(answer).toHaveFocus();

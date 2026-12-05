@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 
 import type { AskOptionWithTrees } from "../../api/types";
+import { heldChoice } from "../../components/held-press";
 import {
   cardHoverBorder,
   pageHairBorder,
@@ -100,6 +101,7 @@ function OptionText({
 export function AskChoiceRow({
   checked,
   className = "",
+  held = false,
   hotkey = false,
   multiple,
   name,
@@ -111,6 +113,7 @@ export function AskChoiceRow({
 }: {
   checked: boolean;
   className?: string;
+  held?: boolean;
   hotkey?: boolean;
   multiple: boolean;
   name: string;
@@ -131,10 +134,10 @@ export function AskChoiceRow({
   return (
     <label className={`${ROW_SHAPE} ${checked ? tones.chosen : tones.choice} ${className}`}>
       <input
+        {...heldChoice(held, onChange)}
         checked={checked}
         data-ask-option={hotkey ? "" : undefined}
         name={name}
-        onChange={onChange}
         type={multiple ? "checkbox" : "radio"}
       />
       <OptionText option={option} palette={palette} renderText={renderText} source={source} />

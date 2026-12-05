@@ -1,6 +1,6 @@
 import { dispatchWritingBox } from "@legion/contracts/dispatch-writing-boxes";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { type ReactNode, useEffect, useId, useRef, useState } from "react";
+import { type ReactNode, useCallback, useEffect, useId, useRef, useState } from "react";
 
 import {
   api,
@@ -8,7 +8,9 @@ import {
   isCapExceeded,
   isSpecFormRefusal,
 } from "../../api/client";
+import { readWithinBound } from "../../api/read-bound";
 import type { Artifact, ArtifactApproval } from "../../api/types";
+import { useFocusLossOwner } from "../../components/focus-place";
 import { heldPress } from "../../components/held-press";
 import { approvalPillClassName } from "../../components/Pill";
 import { RefusableButton } from "../../components/RefusableButton";
@@ -507,51 +509,79 @@ export function ApprovalChip({
     },
     onSuccess: (_result, { artifact: reviewed, refusalKey }) => {
       setFormRefusal(refusalKey, undefined);
-      // Outside `NoTooltips` the dialog closes as the write lands and the reads the write makes
-      // stale go on after it, as on `main`. Inside, `onSuccess` returns those reads, which
-      // TanStack Query awaits before the write stops pending: Approve, Request changes and the
-      // dialog's submit stay refused, and keep the focus, until the new approval is read, and
-      // only then does a dialog the reader has not closed (`onClose`) close and give the focus
-      // back to the button that opened it. The reads are the reviewed document's, from the
-      // press.
+      // Today's dialog closes as soon as the review is saved. Keep its opener and Approve
+      // held until the reads can remove them. Inside NoTooltips the dialog closes after the reads.
       if (page === null) setRequestChangesOpen(false);
       onReviewed?.();
       const rereads = reviewReadKeys(reviewed).map((queryKey) =>
         queryClient.invalidateQueries({ queryKey })
       );
-      if (page === null) return;
+      if (page === null) return readWithinBound(Promise.all(rereads));
       return Promise.all(rereads).then(() => setRequestChangesOpen(false));
     },
   });
 
-  // Inside `NoTooltips` the review sent, by a press of Approve or by the Request changes dialog's
-  // submit, is remembered until its write stops pending, which is once the new approval is read
-  // (`onSuccess` returns its reads, and closes a change request's dialog before the write stops
-  // pending). Approve and Request changes are never `disabled`, so while they are drawn they
-  // keep the focus, and the dialog gives it back to Request changes as it closes: once the read is
-  // drawn, or at once when the reader closes it with Escape, the backdrop or its Close while the
-  // write is out, which goes on (`onClose`). Once the write stops pending with the dialog closed
-  // and the read has taken the sent review's own button off the page, Approve for an approval and
-  // Request changes for a change request, a focus that fell with it to the document
+  // Inside `NoTooltips` remember both kinds of review until their write stops pending. Outside,
+  // remember a change request only if the write, not the reader, closes its dialog. The dialog
+  // can return focus to its opener before the read removes it. When the shared hand-off finds
+  // the remembered action gone, it lets the chip take the focus instead of walking the region.
+  // On both sides of `NoTooltips` Approve and Request changes are held while a review is
+  // out (`aria-disabled`, never `disabled`), so while they are drawn they keep the focus, and the
+  // dialog gives it back to Request changes as it closes: as the write lands, or at once when the
+  // reader closes it with Escape or the backdrop, or its Close inside `NoTooltips`, while the write
+  // is out, which goes on (`onClose`). Once the remembered write stops pending with the dialog
+  // closed and the read has taken its own button off the page, a focus that fell to the document
   // (`focusOnDocument`) goes to the chip; a focus anywhere else is left where it is. A change
   // request refused while its dialog is open keeps the dialog open with its error, and the focus
   // in it. One refused after the reader closed its dialog moves no focus: its refusal is in the
-  // shell's write indicator, and the dialog opened next shows its error, as it shows any refusal
-  // of a review left over, until a submit or a close clears it. The review is forgotten whenever
-  // the write stops pending, landed or not. It is state, not a ref, so the render the press makes
-  // reads the write pending, and a write that ends before its own pending render is drawn still
-  // ends it.
+  // shell's write indicator, and inside `NoTooltips` the dialog opened next shows its error, as it
+  // shows any refusal of a review left over, until a submit or a close clears it. The review is
+  // forgotten whenever the write stops pending, landed or not. It is state, not a ref, so the
+  // render the press makes reads the write pending, and a write that ends before its own pending
+  // render is drawn still ends it.
   const [sentReview, setSentReview] = useState<CreateArtifactReviewInput["state"] | null>(null);
   const approveButton = useRef<HTMLButtonElement>(null);
   const requestChangesButton = useRef<HTMLButtonElement>(null);
   const chipButton = useRef<HTMLButtonElement>(null);
+  // The dialog can return to either review action before the new read is drawn (Shift+R can
+  // open it from Approve). The watch can see that action go after the effect forgets the review.
+  const settledAction = useRef<{
+    from: HTMLButtonElement;
+    sent: { readonly current: HTMLButtonElement | null };
+  } | null>(null);
+  const sentButton =
+    sentReview === null ? null : sentReview === "approved" ? approveButton : requestChangesButton;
+  const readSentReviewLoss = useCallback((): boolean => {
+    if (requestChangesOpen || !focusOnDocument()) return false;
+    if (sentButton === null) {
+      const action = settledAction.current;
+      if (action === null || action.from.isConnected || action.sent.current !== null) return false;
+      settledAction.current = null;
+    } else if (sentButton.current !== null) {
+      return false;
+    }
+    const target = chipButton.current;
+    if (target === null) return false;
+    // The read can remove the action before the write stops pending. Leave focus for the effect.
+    if (review.isPending) return true;
+    target.focus();
+    return document.activeElement === target;
+  }, [sentButton, requestChangesOpen, review.isPending]);
+  useFocusLossOwner(chipRef, readSentReviewLoss);
+
   useEffect(() => {
-    if (sentReview === null || review.isPending) return;
+    if (sentButton === null || review.isPending) return;
+    const active = document.activeElement;
+    settledAction.current =
+      review.isSuccess &&
+      !requestChangesOpen &&
+      active instanceof HTMLButtonElement &&
+      (active === approveButton.current || active === requestChangesButton.current)
+        ? { from: active, sent: sentButton }
+        : null;
+    readSentReviewLoss();
     setSentReview(null);
-    if (requestChangesOpen) return;
-    const sentButton = sentReview === "approved" ? approveButton : requestChangesButton;
-    if (sentButton.current === null && focusOnDocument()) chipButton.current?.focus();
-  }, [sentReview, review.isPending, requestChangesOpen]);
+  }, [sentButton, review.isPending, review.isSuccess, requestChangesOpen, readSentReviewLoss]);
 
   // The press a refusal answers keeps the focus on Approve while it is out (`heldPress` below),
   // and a header that its host drew again while the press was out takes the focus it owes,
@@ -559,7 +589,8 @@ export function ApprovalChip({
   // refusal and takes no focus.
   useEffect(() => {
     if (formRefusal === undefined) return;
-    if (!takeFormRefusalFocus(formRefusalKey, refusalSurface, chipRef.current)) return;
+    if (!takeFormRefusalFocus(formRefusalKey, refusalSurface, chipRef.current, { kind: "chip" }))
+      return;
     if (focusIsFreeFor(chipRef.current)) approveButton.current?.focus();
   }, [formRefusal, formRefusalKey, refusalSurface]);
   if (approval === undefined || approval.state === "draft") {
@@ -568,7 +599,13 @@ export function ApprovalChip({
 
   const approveLabel =
     approval.state === "stale" ? `Approve v${approval.latest_version}` : "Approve";
-  const requestChangesLabel = "Request changes";
+  const isChangeRequest = review.variables?.input.state === "changes_requested";
+  const changeRequestRefused = isChangeRequest && review.isError;
+  const clearChangeRequestRefusal = () => {
+    if (changeRequestRefused && !submitGuard.held()) review.reset();
+  };
+  const submittingChanges = page === null && review.isPending && isChangeRequest;
+  const requestChangesLabel = submittingChanges ? "Submitting…" : "Request changes";
   // Each name begins with the words its action draws (`actionsDocument` says why it is given).
   const actionNames =
     page === null || actionsDocument === undefined
@@ -580,7 +617,11 @@ export function ApprovalChip({
               : `${approveLabel} ${actionsDocument}`,
           requestChanges: `${requestChangesLabel} ${page.CONTROL_LABELS.approval_request_changes_to} ${actionsDocument}`,
         };
-  const requestChangesPress = heldPress(review.isPending, () => setRequestChangesOpen(true));
+  const requestChangesPress = heldPress(review.isPending, () => {
+    settledAction.current = null;
+    if (page === null) clearChangeRequestRefusal();
+    setRequestChangesOpen(true);
+  });
 
   return (
     <div
@@ -631,6 +672,7 @@ export function ApprovalChip({
               {...heldPress(review.isPending, () =>
                 submitGuard.guard(() => {
                   // Each press is answered on its own: the refusal of the last one goes with it.
+                  settledAction.current = null;
                   setFormRefusal(formRefusalKey, undefined);
                   if (page !== null) setSentReview("approved");
                   onReviewSent?.();
@@ -654,7 +696,7 @@ export function ApprovalChip({
             // approval is read, and a `disabled` button takes no focus, which then falls to the
             // body. Outside `NoTooltips` it draws in the header's second action's look
             // (`secondaryButton`).
-            aria-label={actionNames?.requestChanges}
+            aria-label={submittingChanges ? requestChangesLabel : actionNames?.requestChanges}
             className={
               size === "compact"
                 ? pageHeaderControl
@@ -666,7 +708,7 @@ export function ApprovalChip({
               // (`detail` counts its clicks) puts it here first, since Safari's focuses no button;
               // Shift+R on the chip presses with a click of no count and leaves it on the chip.
               if (event.detail > 0 && !review.isPending) event.currentTarget.focus();
-              requestChangesPress.onClick();
+              requestChangesPress.onClick(event);
             }}
             ref={requestChangesButton}
             type="button"
@@ -695,30 +737,20 @@ export function ApprovalChip({
         <RequestChangesDialog
           // Only a failed request for changes is the dialog's to report: a refused Approve, the
           // other press this write makes, is reported under the actions or by the shell.
-          error={
-            review.isError && review.variables?.input.state === "changes_requested"
-              ? review.error
-              : null
-          }
+          error={changeRequestRefused ? review.error : null}
           initialReason={formRefusal?.changesReason}
           issueKey={artifact.issue_key ?? undefined}
           onClose={() => {
-            // Escape and the backdrop close the dialog at any time, and so does its Close inside
-            // `NoTooltips`, which stands in Cancel's place while the write is out; outside, Cancel
-            // is held then (`RequestChangesDialog`). Outside `NoTooltips` closing lets go of
-            // the write (`reset`), as on `main`. Inside, a write that is out goes on, and Approve
-            // and Request changes stay refused until it lands and its read is drawn, or until it
-            // ends without landing: `reset` would let them be pressed again before it lands. A
-            // refusal that comes later is shown by the shell's write indicator, as every write's
-            // is. A write that keeps trying never holds the reader in the dialog, whose focus trap
-            // would keep the indicator's Stop trying out of reach. With nothing out, closing
-            // clears the refusal the dialog showed, on both sides.
-            if (page === null || !review.isPending) review.reset();
+            // Closing the dialog leaves a pending review attached, so its opener cannot
+            // reopen while the write is out. A refusal that comes later appears in the shell's
+            // write indicator. With no review pending, closing clears the dialog's refusal.
+            clearChangeRequestRefusal();
+            if (page === null) setSentReview(null);
             setRequestChangesOpen(false);
           }}
           onSubmit={(reason) =>
             submitGuard.guard(() => {
-              if (page !== null) setSentReview("changes_requested");
+              setSentReview("changes_requested");
               onReviewSent?.();
               review.mutate({
                 artifact,

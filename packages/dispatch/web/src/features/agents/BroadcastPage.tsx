@@ -4,13 +4,16 @@ import { Link, useParams } from "react-router-dom";
 
 import { api } from "../../api/client";
 import { broadcastQuery } from "../../api/queries";
+import { useReadBound } from "../../api/read-bound";
 import type {
   Agent,
   BroadcastExclusion,
+  BroadcastRead,
   BroadcastRecipient,
   MessageDeliveryMode,
 } from "../../api/types";
 import { EmptyState } from "../../components/EmptyState";
+import { pressOfWrite, type WritePress } from "../../components/focus-place";
 import { heldPress } from "../../components/held-press";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { LabelPill } from "../../components/Pill";
@@ -39,6 +42,7 @@ import {
   DeliveryStatus,
 } from "../conversation/TargetedMessageCard";
 import { useAgents } from "../conversation/useAgents";
+import { useHoldUntilDrawn } from "../delivery/useHoldUntilDrawn";
 import { AgentName, type AgentPart, AgentParts, useAgentText } from "../refs/AgentName";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { Timestamp } from "../refs/Timestamp";
@@ -70,11 +74,20 @@ export function exclusionsFromState(state: unknown): readonly BroadcastExclusion
   return Array.isArray(excluded) ? (excluded as BroadcastExclusion[]) : [];
 }
 
+/** What the retry controls depend on: the latest delivery and whether the agent answered. */
+function recipientVersion(recipient: BroadcastRecipient): string {
+  const latest = recipient.message.deliveries?.at(-1);
+  const answered = recipient.replies?.some((reply) => reply.author.kind === "session") ?? false;
+  return `${latest?.attempt}:${latest?.state}:${latest?.created_at}:${answered}`;
+}
+
 function BroadcastRecipientRow({
+  broadcastId,
   delivery,
   liveAgents,
   recipient,
 }: {
+  broadcastId: string;
   delivery: MessageDeliveryMode;
   /** `undefined` while the agent list's read is not current: every capability is then unknown
    *  (`capabilitiesForTarget`), never "not supported". */
@@ -83,16 +96,31 @@ function BroadcastRecipientRow({
 }): ReactNode {
   const text = useAgentText();
   const queryClient = useQueryClient();
+  const [, holdThrough] = useReadBound(["broadcast", broadcastId]);
+  const version = recipientVersion(recipient);
+  const [drawing, holdUntilDrawn] = useHoldUntilDrawn(version);
   // The recipient is the session the broadcast addressed: `AgentName` draws it wherever the row
   // names it, and the row's accessible name is the same name as text.
   const recipientAgent: AgentPart = { sessionId: recipient.session_id, storedTitle: undefined };
   const label = text.sessionText(recipient.session_id, undefined);
   const retry = useKeyedWrite({
     label: (mode: MessageDeliveryMode) => `Delivery to ${label} again, as ${MODE_LABELS[mode]}`,
-    onSuccess: () => void queryClient.invalidateQueries({ queryKey: ["broadcast"] }),
+    onMutate: pressOfWrite,
+    onSuccess: (_attempt, _mode, press: WritePress) => {
+      const read = queryClient.invalidateQueries({ queryKey: ["broadcast"] }).then(() => {
+        const refreshed = queryClient.getQueryData<BroadcastRead>(["broadcast", broadcastId]);
+        if (refreshed === undefined) return;
+        const next = refreshed.recipients?.find((row) => row.session_id === recipient.session_id);
+        // Keep the press live only for a changed read. A failed or unchanged read does not
+        // leave a draw hold on the retry controls.
+        if (next === undefined || recipientVersion(next) !== version) holdUntilDrawn(press);
+      });
+      return holdThrough(read, press);
+    },
     method: "POST",
     write: (mode, bounds) => api.createMessageDelivery(recipient.message.id, mode, bounds),
   });
+  const retrying = retry.isPending || drawing;
   // The row shows the recipient's whole thread, so its replies are read. Only these: the
   // session's replies anywhere else, older or newer, stay unread until a view shows them.
   const replies = recipient.replies ?? [];
@@ -141,7 +169,7 @@ function BroadcastRecipientRow({
           canSteer={capabilities?.includes("steer") !== false}
           latest={latest}
           onRetry={retry.mutate}
-          retrying={retry.isPending}
+          retrying={retrying}
           targetName={recipientAgent}
         />
       ) : latest === undefined || stranded ? (
@@ -153,7 +181,7 @@ function BroadcastRecipientRow({
         <div className="mt-3">
           <button
             className={`min-h-11 rounded-lg border px-3 text-sm font-medium ${secondaryButtonBorder} ${secondaryButtonText}`}
-            {...heldPress(retry.isPending, () => retry.mutate(latest?.delivery ?? delivery))}
+            {...heldPress(retrying, () => retry.mutate(latest?.delivery ?? delivery))}
             type="button"
           >
             Retry
@@ -249,6 +277,7 @@ export function BroadcastPage(): ReactNode {
         <div className="space-y-3">
           {recipients.map((recipient) => (
             <BroadcastRecipientRow
+              broadcastId={id}
               delivery={broadcastMode}
               key={recipient.session_id}
               liveAgents={current ? agents : undefined}

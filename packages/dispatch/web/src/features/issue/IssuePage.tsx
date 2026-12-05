@@ -125,7 +125,7 @@ const TITLE_BUTTON = 'button[aria-label="Edit title"]';
  *  exactly while its control would take a click. */
 function usableControl(selector: string): HTMLElement | null {
   const node = document.querySelector(HEADER)?.querySelector<HTMLElement>(selector);
-  if (node == null) {
+  if (node == null || node.matches('[aria-disabled="true"]')) {
     return null;
   }
   const refused =

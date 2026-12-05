@@ -1,7 +1,9 @@
-import { useCallback, useEffect, useLayoutEffect, useRef } from "react";
+import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useRef } from "react";
 
 import type { ApiError } from "../../api/client";
-import { focusIsFreeFor } from "../doc/form-refusals";
+import { pressMadeIn } from "../../components/focus-place";
+
+export const InboxItemFocusContext = createContext(false);
 
 /** Moves focus from inside the form to the form's nearest focusable ancestor instead of letting
  *  it fall to the document body, so j/k/Enter/Escape still start from the same place: whoever
@@ -32,14 +34,19 @@ export type AnswerForm = [
  *  every commit, and that cleanup can move focus. */
 function useFormRef(): AnswerForm {
   const formRef = useRef<HTMLFormElement | null>(null);
-  const track = useCallback((form: HTMLFormElement | null) => {
-    formRef.current = form;
-    if (form === null) return undefined;
-    return () => {
-      formRef.current = null;
-      handOffFocus(form);
-    };
-  }, []);
+  const inboxOwnsItemFocus = useContext(InboxItemFocusContext);
+  const track = useCallback(
+    (form: HTMLFormElement | null) => {
+      formRef.current = form;
+      if (form === null) return undefined;
+      return () => {
+        formRef.current = null;
+        // The Inbox places a reader's answer from the item, not from the disappearing form.
+        if (!inboxOwnsItemFocus || !pressMadeIn(form)) handOffFocus(form);
+      };
+    },
+    [inboxOwnsItemFocus]
+  );
   return [formRef, track];
 }
 
@@ -49,7 +56,7 @@ interface AnswerFormFocusOptions {
   /** Whether the card's answer is out. */
   pending: boolean;
   /** Whether this card takes the focus that the kept refusal owes (`useAskAnswerForm`). */
-  takeFormRefusalFocus: (root: Element | null) => boolean;
+  takeFormRefusalFocus: (root: Element | null, restoreDisabled: boolean) => boolean;
 }
 
 /**
@@ -63,13 +70,10 @@ export function useAnswerFormFocus({
   pending,
   takeFormRefusalFocus,
 }: AnswerFormFocusOptions): AnswerForm {
-  // A control that disables itself under the reader's focus - Ask back once its text is sent and
-  // the form no longer refuses - would have the browser drop focus to the document body (in the
-  // Inbox, out of the row, which then lets the row go) with nothing the body could act on
-  // afterwards; the same hand-off as a vanishing form, in the commit that disables it, before the
-  // browser looks. While the form refuses a press (`refusing`, `useAskAnswerForm`), its controls
-  // are `aria-disabled`, not `disabled`, so this moves no focus then. The control it took the
-  // focus from is kept for a refusal of the form, below.
+  // When a focused control in the form becomes natively disabled (currently Ask back instead
+  // during an upload), move focus before the browser drops it to the body. Controls held with
+  // `aria-disabled` keep focus. Remember which control lost focus so a form refusal can restore
+  // it below.
   const [formRef, trackForm] = useFormRef();
   const handedOffFrom = useRef<HTMLElement | null>(null);
   useLayoutEffect(() => {
@@ -95,9 +99,8 @@ export function useAnswerFormFocus({
     if (pending) return;
     const pressed = handedOffFrom.current;
     handedOffFrom.current = null;
-    if (formRefusal === null || !takeFormRefusalFocus(formRef.current)) return;
+    if (formRefusal === null || !takeFormRefusalFocus(formRef.current, pressed !== null)) return;
     if (pressed === null && formRef.current?.contains(document.activeElement) === true) return;
-    if (pressed === null && !focusIsFreeFor(formRef.current)) return;
     const control =
       pressed?.isConnected === true
         ? pressed

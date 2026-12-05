@@ -7,9 +7,11 @@ import userEvent, { type UserEvent } from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
+import { holdNotifications } from "../../__tests__/commits";
 import { displayTree } from "../../__tests__/display-trees";
 import { type Lists, newQueryClient, stubLists, tab } from "../../__tests__/draft-matrix-fixture";
 import { jump, settle } from "../../__tests__/fake-clock";
+import { afterFrameAndTasks } from "../../__tests__/frames";
 import { pressHeld } from "../../__tests__/held-press";
 import {
   dwellOn,
@@ -46,6 +48,7 @@ import type {
 } from "../../api/types";
 import { messageDeliveryFields } from "../agents/delivery-fixture";
 import { thePageLeftItThere } from "../doc/readers-place";
+import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { PHONE_WIDTH, stubViewport } from "../margin/margin-fixture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
@@ -1430,6 +1433,82 @@ test("a refused Resolve keeps the thread and its reply, and the one that lands c
   }
 });
 
+for (const action of ["Resolve", "Accept", "Reject"] as const) {
+  test(`${action} hands the focus on once its write lands`, async () => {
+    const user = userEvent.setup();
+    const stopFocusFixup = emulateChromiumFocusFixup();
+    const root = comment("focus-comment", {
+      anchor: {
+        artifact_id: primaryDocument.id,
+        block_id: "root",
+        mark_id: "mark-1",
+        orphaned: false,
+        quote: "Old words",
+        version: 1,
+      },
+      body: "Comment to close",
+      suggestion:
+        action === "Resolve" ? null : { accepted: null, replace_with: "Replacement words" },
+    });
+    const closed = {
+      ...root,
+      resolved: true,
+      suggestion:
+        root.suggestion === null ? null : { ...root.suggestion, accepted: action === "Accept" },
+    };
+    const stub = stubLists({ comments: [root] });
+    const reread = Promise.withResolvers<Comment[]>();
+    const list = api.listComments as Mock<typeof api.listComments>;
+    const answer = Promise.withResolvers<Comment>();
+    const write = spyOn(
+      api,
+      action === "Resolve"
+        ? "resolveComment"
+        : action === "Accept"
+          ? "acceptComment"
+          : "rejectComment"
+    ).mockReturnValue(answer.promise);
+    const client = newQueryClient();
+    // The shell renders the tab inside main.
+    const view = render(<main>{tab({ "CORE-1": issueState() }, true, client)}</main>);
+    try {
+      await screen.findByText(root.body);
+      const opener = screen.getByRole("button", { name: "Expand thread" });
+      act(() => opener.focus());
+      await user.keyboard("{Enter}");
+      const control = screen.getByRole("button", {
+        name: action === "Resolve" ? action : `${action} suggestion`,
+      });
+      list.mockReturnValue(reread.promise);
+      act(() => control.focus());
+      await user.keyboard("{Enter}");
+      expect(write).toHaveBeenCalledTimes(1);
+      const notices = holdNotifications();
+      try {
+        await act(async () => answer.resolve(closed));
+        expect(list).toHaveBeenCalledTimes(2);
+      } finally {
+        notices.tell();
+      }
+      await afterFrameAndTasks();
+      if (action !== "Resolve") expect(document.activeElement).toBe(control);
+      await act(async () => reread.resolve([closed]));
+      await waitFor(() => expect(control).not.toBeInTheDocument());
+      await afterFrameAndTasks();
+      const survivor = view.container.querySelector('[data-turn="comment:focus-comment"]');
+      const buttons = within(survivor as HTMLElement).getAllByRole("button");
+      expect<(Element | null)[]>(buttons).toContain(document.activeElement);
+    } finally {
+      answer.resolve(closed);
+      reread.resolve([closed]);
+      view.unmount();
+      write.mockRestore();
+      stub.restore();
+      stopFocusFixup();
+    }
+  });
+}
+
 /** A tab whose one comment the reader resolves: `land` lets the server take the Resolve, after
  *  which the comments read lists the comment resolved, and `refuse` refuses the reply sent. */
 function ownResolveOverAReply() {
@@ -1895,6 +1974,34 @@ async function writeInThread(
   await user.paste(body);
   return dialog;
 }
+
+test("Comment hands the focus on once its write lands", async () => {
+  const user = userEvent.setup();
+  const stopFocusFixup = emulateChromiumFocusFixup();
+  const sent = Promise.withResolvers<Comment>();
+  const answer = comment("reply-a", { reply_to: "comment-a" });
+  const create = spyOn(api, "createComment").mockReturnValue(sent.promise);
+  const phone = phoneOverCommentA(create);
+  try {
+    await screen.findByText("Comment A");
+    const dialog = await writeInThread(user, phone.turn(), "A reply");
+    const field = within(dialog).getByRole("textbox", { name: "Comment" });
+    await user.keyboard("{Control>}{Enter}{/Control}");
+    expect(create).toHaveBeenCalledTimes(1);
+    await afterFrameAndTasks();
+    expect(document.activeElement).toBe(field);
+    await act(async () => sent.resolve(answer));
+    await waitFor(() => expect(field).not.toBeInTheDocument());
+    await afterFrameAndTasks();
+    expect<(Element | null)[]>(within(dialog).getAllByRole("button")).toContain(
+      document.activeElement
+    );
+  } finally {
+    sent.resolve(answer);
+    phone.restore();
+    stopFocusFixup();
+  }
+});
 
 // On a phone a comment's Reply answers in its thread, by a composer of its own that Cancel reply
 // ends. Cancel reply is the reader's own move to the issue's address all the same, so a reply
@@ -2369,6 +2476,34 @@ test("a comment-delivery retry to a role target checks the role's current live h
   }
 });
 
+test("Retry of a delivery keeps the focus while the retry runs", async () => {
+  const user = userEvent.setup();
+  const stub = stubLists({
+    agents: [agent("worker-session", "Worker", ["steer"])],
+    comments: [
+      comment("comment-1", {
+        body: "@Worker take a look",
+        deliveries: [mentionAttempt({ error: "no live session worker" })],
+      }),
+    ],
+  });
+  const answer = Promise.withResolvers<CommentDelivery>();
+  const retry = spyOn(api, "createCommentDelivery").mockReturnValue(answer.promise);
+  const view = render(tab({ "CORE-1": issueState() }, true, newQueryClient()));
+  try {
+    const button = await screen.findByRole("button", { name: "Retry" });
+    await pressHeld(user, button, { name: "Retry", sent: () => retry.mock.calls.length });
+    expect(button).toHaveTextContent("Retrying…");
+  } finally {
+    await act(async () =>
+      answer.resolve(mentionAttempt({ attempt: 2, error: null, state: "sent" }))
+    );
+    view.unmount();
+    retry.mockRestore();
+    stub.restore();
+  }
+});
+
 test("a comment-delivery retry guards a same-tick double click to exactly one attempt", async () => {
   const stub = stubLists({
     agents: [agent("worker-session", "Worker", ["steer"])],
@@ -2535,6 +2670,79 @@ test("a reply's targeted-message retry checks the thread's current role holder a
     stub.restore();
   }
 });
+
+for (const location of ["root", "reply"] as const) {
+  for (const control of ["Retry", "Use BTW instead", "Use Send instead"] as const) {
+    test(`${control} hands the focus on once its write lands`, async () => {
+      const user = userEvent.setup();
+      const stopFocusFixup = emulateChromiumFocusFixup();
+      const id = location === "root" ? "delivery-root" : "delivery-reply";
+      const failed = attempt({
+        delivery: control === "Use Send instead" ? "btw" : "steer",
+        error: "no live session s1",
+        message_id: id,
+        state: "failed",
+      });
+      const success = attempt({
+        attempt: 2,
+        delivery: control === "Use BTW instead" ? "btw" : "steer",
+        message_id: id,
+        state: "sent",
+      });
+      const parent = message("delivery-root", { target: "session:s1" });
+      const post = (deliveries: MessageDelivery[]): MessageRead =>
+        location === "root"
+          ? thread({ ...parent, deliveries })
+          : thread(parent, [message(id, { deliveries, in_reply_to: parent.id })]);
+      const stub = stubLists({
+        agents: [agent("s1", "Planner", ["btw", "steer"])],
+        messages: [post([failed])],
+      });
+      const reread = Promise.withResolvers<MessageRead[]>();
+      const list = api.listIssueMessages as Mock<typeof api.listIssueMessages>;
+      const sent = Promise.withResolvers<MessageDelivery>();
+      const retry = spyOn(api, "createMessageDelivery").mockReturnValue(sent.promise);
+      const client = newQueryClient();
+      // The shell renders the tab inside main.
+      const view = render(<main>{tab({ "CORE-1": issueState() }, true, client)}</main>);
+      try {
+        const copy = await screen.findByRole("button", {
+          name: `Copy reference dispatch://CORE-1/message/${id}`,
+        });
+        const turn = copy.closest<HTMLElement>("[data-turn]");
+        if (turn === null) throw new Error("Expected the delivery's turn");
+        const scope = within(turn);
+        const button = scope.getByRole("button", { name: control });
+        list.mockReturnValue(reread.promise);
+        act(() => button.focus());
+        await user.keyboard("{Enter}");
+        expect(retry).toHaveBeenCalledTimes(1);
+
+        const notices = holdNotifications();
+        try {
+          await act(async () => sent.resolve(success));
+          expect(list).toHaveBeenCalledTimes(2);
+        } finally {
+          notices.tell();
+        }
+        await afterFrameAndTasks();
+        expect(document.activeElement).toBe(button);
+        await act(async () => reread.resolve([post([failed, success])]));
+        await waitFor(() => expect(button).not.toBeInTheDocument());
+        await afterFrameAndTasks();
+        const surviving = [...scope.getAllByRole("button"), ...scope.getAllByRole("link")];
+        expect<(Element | null)[]>(surviving).toContain(document.activeElement);
+      } finally {
+        sent.resolve(success);
+        reread.resolve([post([failed, success])]);
+        view.unmount();
+        retry.mockRestore();
+        stub.restore();
+        stopFocusFixup();
+      }
+    });
+  }
+}
 
 test("Conversation hides reply editing while its owner saves a comment", async () => {
   const user = userEvent.setup();

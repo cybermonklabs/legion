@@ -30,7 +30,13 @@ import {
 } from "../../api/client";
 import type { Agent, AskUrgency } from "../../api/types";
 import { Chip } from "../../components/Chip";
-import { ARM_ON_PRESS } from "../../components/focus-place";
+import {
+  ARM_ON_PRESS,
+  armHeldControl,
+  focusOnHeldControlLanding,
+  pressOfWrite,
+  type WritePress,
+} from "../../components/focus-place";
 import { heldPress, useHeldThroughAnswer } from "../../components/held-press";
 import { QueryError } from "../../components/QueryError";
 import { RefusableButton } from "../../components/RefusableButton";
@@ -973,6 +979,7 @@ export function MentionComposer({
   const field = useRef<MentionFieldHandle | null>(null);
   const replacementField = useRef<MentionFieldHandle | null>(null);
   const formRef = useRef<HTMLFormElement>(null);
+  const finishingRetry = useRef<WritePress>(null);
   const frameRef = useRef<HTMLDivElement>(null);
   const lastFocusedField = useRef<HTMLElement | null>(null);
   const optionLabelFields = useRef<Array<MentionFieldHandle | null>>([]);
@@ -1188,6 +1195,20 @@ export function MentionComposer({
    *  seeds. The host receives Dispatch's answer. The issue page's line stays where it is, and
    *  its host moves the focus to what was sent, so it is not closed. */
   const landed = ({ edit: sentEdit }: SentRequest, answer: unknown) => {
+    // Retry disappears as the write starts and can hand the focus to Send. On a decided
+    // suggestion that Send disappears too. Follow only the automatic landing, not a
+    // control the reader has since focused.
+    const form = formRef.current;
+    const active = document.activeElement;
+    if (
+      form !== null &&
+      active !== null &&
+      form.contains(active) &&
+      focusOnHeldControlLanding(finishingRetry.current, form)
+    ) {
+      armHeldControl(active);
+    }
+    finishingRetry.current = null;
     clearDraft();
     onSent(answer);
     if (!inline && sentEdit === undefined && !outlined) onClose();
@@ -1860,7 +1881,13 @@ export function MentionComposer({
       ? outline?.statementTwice
       : undefined;
   // Retry sends the draft as it stands, so it asks what Send asks of it.
-  const retry = canSubmit && statementTwice === undefined ? send : undefined;
+  const retry =
+    canSubmit && statementTwice === undefined
+      ? () => {
+          finishingRetry.current = finishing ? pressOfWrite() : null;
+          send();
+        }
+      : undefined;
   // A file pasted or dropped into the draft, as its upload stands: on the issue page's box
   // `DraftUploadStatus`'s lines in the page's own words and colours (`OutlineLook`), a refused
   // upload's drawn as the box's other refusals are (`OutlineRefusal`); `DraftUploadStatus` itself

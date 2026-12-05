@@ -1,10 +1,11 @@
 import { beforeAll, expect, jest, spyOn, test } from "bun:test";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import type { ReactNode } from "react";
+import { type ReactNode, useState } from "react";
 import { MemoryRouter, useLocation, useNavigate } from "react-router-dom";
 import { realClock, tick } from "../../__tests__/fake-clock";
+import { afterFrameAndTasks } from "../../__tests__/frames";
 import { heldNotDisabled, pressHeld } from "../../__tests__/held-press";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { specFormRefusal, specFormRefusalBody } from "../../__tests__/spec-form-fixture";
@@ -13,6 +14,7 @@ import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError } from "../../api/client";
 import type { Artifact, ArtifactApproval, ArtifactReview } from "../../api/types";
 import { ArtifactHeader } from "../artifacts/ArtifactHeader";
+import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { NoTooltips } from "../issue-page/NoTooltips";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { buildIssuePath, parseIssuePath } from "../refs/page-routes";
@@ -222,6 +224,61 @@ test("clicking Approve posts an approved review and refreshes the issue and inbo
   }
 });
 
+test("Approve hands the focus on once its write lands", async () => {
+  const user = userEvent.setup();
+  const awaiting = artifact({ latest_version: 3, state: "awaiting" });
+  const approved = artifact({ latest_version: 3, state: "approved", version: 3 });
+  const save = Promise.withResolvers<void>();
+  const reread = Promise.withResolvers<Artifact>();
+  const read = spyOn(api, "getArtifact")
+    .mockResolvedValueOnce(awaiting)
+    .mockReturnValue(reread.promise);
+  const review = spyOn(api, "createArtifactReview").mockImplementation(async () => {
+    await save.promise;
+    return {} as ArtifactReview;
+  });
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  function HeaderChip(): ReactNode {
+    const { data } = useQuery({
+      queryFn: () => api.getArtifact(awaiting.id),
+      queryKey: ["artifact", awaiting.id],
+    });
+    return data === undefined ? null : <ApprovalChip artifact={data} variant="header" />;
+  }
+  const stopFixup = emulateChromiumFocusFixup();
+  const view = render(
+    <QueryClientProvider client={client}>
+      <main>
+        <HeaderChip />
+      </main>
+    </QueryClientProvider>
+  );
+  try {
+    const button = await screen.findByRole("button", { name: "Approve" });
+    act(() => button.focus());
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(review).toHaveBeenCalledTimes(1));
+    await afterFrameAndTasks();
+    await act(async () => save.resolve());
+    await waitFor(() => expect(read).toHaveBeenCalledTimes(2));
+    await afterFrameAndTasks();
+    expect(button).toHaveFocus();
+    await act(async () => reread.resolve(approved));
+    await afterFrameAndTasks();
+    expect(button).not.toBeInTheDocument();
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Request changes" }));
+  } finally {
+    await act(async () => {
+      save.resolve();
+      reread.resolve(approved);
+    });
+    view.unmount();
+    stopFixup();
+    review.mockRestore();
+    read.mockRestore();
+  }
+});
+
 // While a review the reader sent is out, the controls that would send another are held
 // (`held-press.ts`), never `disabled`, on every surface: a `disabled` control drops the focus the
 // reader's press left on it to the page's body, and the Inbox's reading column then loses the
@@ -422,6 +479,253 @@ test("Request changes requires a reason before it can submit, then posts it", as
   } finally {
     createArtifactReview.mockRestore();
     view.unmount();
+  }
+});
+
+test("Request changes returns focus to its opener after a backdrop click in main", async () => {
+  const user = userEvent.setup();
+  const queryClient = new QueryClient();
+  render(
+    <QueryClientProvider client={queryClient}>
+      <main tabIndex={-1}>
+        <ApprovalChip
+          artifact={artifact({ latest_version: 3, state: "awaiting" })}
+          variant="header"
+        />
+      </main>
+    </QueryClientProvider>
+  );
+
+  const opener = screen.getByRole("button", { name: "Request changes" });
+  act(() => opener.focus());
+  await user.keyboard("{Enter}");
+  const dialog = screen.getByRole("dialog", { name: "Request changes" });
+  const backdrop = dialog.parentElement?.previousElementSibling;
+  if (!(backdrop instanceof HTMLElement)) throw new Error("no dialog backdrop");
+  await user.click(backdrop);
+
+  expect(dialog).not.toBeInTheDocument();
+  expect(opener).toHaveFocus();
+});
+
+async function heldChangeRequest(control: "reason" | "opener") {
+  const user = userEvent.setup();
+  const answer = Promise.withResolvers<ArtifactReview>();
+  const createArtifactReview = spyOn(api, "createArtifactReview").mockReturnValue(answer.promise);
+  const view = renderChip(artifact({ latest_version: 3, state: "awaiting" }), "header");
+  const stopFocusFixup = control === "opener" ? emulateChromiumFocusFixup() : undefined;
+  try {
+    const opener = screen.getByRole("button", { name: "Request changes" });
+    act(() => opener.focus());
+    await user.keyboard("{Enter}");
+    const dialog = screen.getByRole("dialog", { name: "Request changes" });
+    const reason = within(dialog).getByLabelText("Reason");
+    await user.type(reason, "Needs another pass");
+    const submit = within(dialog).getByRole("button", { name: "Request changes" });
+    const sent = () => createArtifactReview.mock.calls.length;
+    if (control === "opener") {
+      act(() => submit.focus());
+      await user.keyboard("{Enter}");
+      await waitFor(() => expect(sent()).toBe(1));
+      // Cancel is disabled while the review is out; the backdrop still closes the dialog.
+      const backdrop = dialog.parentElement?.previousElementSibling;
+      if (!(backdrop instanceof HTMLElement)) throw new Error("no dialog backdrop");
+      await user.click(backdrop);
+      expect(screen.queryByRole("dialog")).toBeNull();
+      expect(opener).toHaveFocus();
+      expect(opener).toHaveAttribute("aria-disabled", "true");
+      await user.keyboard("{Enter}");
+      expect(sent()).toBe(1);
+      expect(screen.queryByRole("dialog")).toBeNull();
+      expect(document.activeElement).toBe(opener);
+    } else {
+      await pressHeld(user, reason, { name: "Reason", press: "{Control>}{Enter}{/Control}", sent });
+      expect(reason).toHaveAttribute("readonly");
+    }
+  } finally {
+    stopFocusFixup?.();
+    await act(async () => {
+      answer.resolve({
+        actor: { id: "alice", kind: "user" },
+        artifact_id: "artifact-1",
+        ask_id: null,
+        content_sha256: null,
+        content_sha256_source: null,
+        created_at: "2026-09-11T00:00:00Z",
+        id: "review-1",
+        kind: "person",
+        reason: "Needs another pass",
+        state: "changes_requested",
+        version: 3,
+      });
+    });
+    createArtifactReview.mockRestore();
+    view.unmount();
+  }
+}
+
+test("outside NoTooltips, a modified Enter in the Reason box keeps the focus in the box while the review is sent", () =>
+  heldChangeRequest("reason"));
+
+test("outside NoTooltips, Request changes on the chip keeps the focus once its dialog closes while the review is sent", () =>
+  heldChangeRequest("opener"));
+
+test("Request changes hands the focus on once its write lands", async () => {
+  const user = userEvent.setup();
+  const written = Promise.withResolvers<ArtifactReview>();
+  const createReview = spyOn(api, "createArtifactReview").mockReturnValue(written.promise);
+  const before = artifact({ latest_version: 3, state: "awaiting" });
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  // Like the Inbox reading pane, this host moves to the next item as the review is saved.
+  function Host() {
+    const [reviewed, setReviewed] = useState(false);
+    return (
+      <main>
+        <button type="button">Back to documents</button>
+        {!reviewed && (
+          <ApprovalChip artifact={before} onReviewed={() => setReviewed(true)} variant="header" />
+        )}
+      </main>
+    );
+  }
+  const view = render(
+    <QueryClientProvider client={client}>
+      <Host />
+    </QueryClientProvider>
+  );
+  const stopFixup = emulateChromiumFocusFixup();
+  const review: ArtifactReview = {
+    actor: { id: "alice", kind: "user" },
+    artifact_id: before.id,
+    ask_id: null,
+    content_sha256: null,
+    content_sha256_source: null,
+    created_at: "2026-09-11T00:00:00Z",
+    id: "review-1",
+    kind: "person",
+    reason: "Needs another pass",
+    state: "changes_requested",
+    version: 3,
+  };
+  try {
+    const opener = screen.getByRole("button", { name: "Request changes" });
+    act(() => opener.focus());
+    await user.keyboard("{Enter}");
+    const dialog = within(screen.getByRole("dialog", { name: "Request changes" }));
+    await user.type(dialog.getByLabelText("Reason"), review.reason ?? "");
+    act(() => dialog.getByRole("button", { name: "Request changes" }).focus());
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(createReview).toHaveBeenCalledTimes(1));
+    await act(async () => written.resolve(review));
+    await afterFrameAndTasks();
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(opener).not.toBeInTheDocument();
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Back to documents" }));
+  } finally {
+    await act(async () => written.resolve(review));
+    view.unmount();
+    stopFixup();
+    createReview.mockRestore();
+  }
+});
+
+test("outside NoTooltips, Request changes on the chip says it is busy once its dialog closes while the review is sent", async () => {
+  const user = userEvent.setup();
+  const answer = Promise.withResolvers<ArtifactReview>();
+  const createArtifactReview = spyOn(api, "createArtifactReview").mockReturnValue(answer.promise);
+  const view = renderChip(artifact({ latest_version: 3, state: "awaiting" }), "header");
+  try {
+    const opener = screen.getByRole("button", { name: "Request changes" });
+    act(() => opener.focus());
+    await user.keyboard("{Enter}");
+    const dialog = screen.getByRole("dialog", { name: "Request changes" });
+    await user.type(within(dialog).getByLabelText("Reason"), "Needs another pass");
+    act(() => within(dialog).getByRole("button", { name: "Request changes" }).focus());
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(createArtifactReview).toHaveBeenCalledTimes(1));
+    // The backdrop closes the dialog while the review is out, as the row above closes it.
+    const backdrop = dialog.parentElement?.previousElementSibling;
+    if (!(backdrop instanceof HTMLElement)) throw new Error("no dialog backdrop");
+    await user.click(backdrop);
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(opener).toHaveAttribute("aria-disabled", "true");
+    const said = [
+      opener.textContent,
+      opener.getAttribute("aria-label"),
+      opener.getAttribute("aria-description"),
+    ].join(" ");
+    expect(said).toContain("…");
+  } finally {
+    await act(async () => {
+      answer.resolve({
+        actor: { id: "alice", kind: "user" },
+        artifact_id: "artifact-1",
+        ask_id: null,
+        content_sha256: null,
+        content_sha256_source: null,
+        created_at: "2026-09-11T00:00:00Z",
+        id: "review-1",
+        kind: "person",
+        reason: "Needs another pass",
+        state: "changes_requested",
+        version: 3,
+      });
+    });
+    createArtifactReview.mockRestore();
+    view.unmount();
+  }
+});
+
+test("outside NoTooltips, closing the dialog in the same moment as Request changes keeps the chip's Request changes held while the review is sent", async () => {
+  const user = userEvent.setup();
+  const reason = "Needs another pass";
+  const answer = Promise.withResolvers<ArtifactReview>();
+  const createArtifactReview = spyOn(api, "createArtifactReview").mockReturnValue(answer.promise);
+  const view = renderChip(artifact({ latest_version: 3, state: "awaiting" }), "header");
+  const stopFocusFixup = emulateChromiumFocusFixup();
+  try {
+    const opener = screen.getByRole("button", { name: "Request changes" });
+    act(() => opener.focus());
+    await user.keyboard("{Enter}");
+    const dialog = screen.getByRole("dialog", { name: "Request changes" });
+    await user.type(within(dialog).getByLabelText("Reason"), reason);
+    const submit = within(dialog).getByRole("button", { name: "Request changes" });
+    const backdrop = dialog.parentElement?.previousElementSibling;
+    if (!(backdrop instanceof HTMLElement)) throw new Error("no dialog backdrop");
+
+    // Closing via the backdrop reaches the handler before React draws the pending review.
+    act(() => {
+      submit.click();
+      backdrop.click();
+    });
+
+    await waitFor(() => expect(createArtifactReview).toHaveBeenCalledTimes(1));
+    expect(dialog).not.toBeInTheDocument();
+    expect(opener.getAttribute("aria-disabled")).toBe("true");
+    expect(opener).toHaveAccessibleName("Submitting…");
+    expect(opener).toHaveFocus();
+    await user.keyboard("{Enter}");
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(createArtifactReview).toHaveBeenCalledTimes(1);
+  } finally {
+    stopFocusFixup();
+    await act(async () => {
+      answer.resolve({
+        actor: { id: "alice", kind: "user" },
+        artifact_id: "artifact-1",
+        ask_id: null,
+        content_sha256: null,
+        content_sha256_source: null,
+        created_at: "2026-09-11T00:00:00Z",
+        id: "review-1",
+        kind: "person",
+        reason,
+        state: "changes_requested",
+        version: 3,
+      });
+    });
+    view.unmount();
+    createArtifactReview.mockRestore();
   }
 });
 

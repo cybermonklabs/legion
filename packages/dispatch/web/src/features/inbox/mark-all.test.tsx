@@ -6,6 +6,7 @@ import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
 import { realClock, settle } from "../../__tests__/fake-clock";
+import { afterFrameAndTasks } from "../../__tests__/frames";
 import { answerInboxReads } from "../../__tests__/send-answers";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
@@ -20,6 +21,7 @@ import { DispatchQueryClient, hearLiveEvent } from "../../api/query-client";
 import type { DispatchEvent, MyRepliesResponse, MyReplyRow } from "../../api/types";
 import { ControlRow } from "../../components/ControlRow";
 import { dangerText } from "../../theme/shell-classes";
+import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { plannerAgentRow, replyRow } from "../threads/replies-fixture";
 import { stoppedWriteNote } from "../writes/keyed-write";
@@ -125,7 +127,9 @@ function renderBar(
   const tree = (narrowed: InboxFilters | undefined): ReactNode => (
     <MemoryRouter>
       <QueryClientProvider client={client}>
-        <Bar filters={narrowed} />
+        <main>
+          <Bar filters={narrowed} />
+        </main>
       </QueryClientProvider>
     </MemoryRouter>
   );
@@ -221,6 +225,39 @@ test("one press zeroes the count and draws the rows read, without taking one out
   });
   settle.resolve({ marked: 2 });
   await waitFor(() => expect(marked).toHaveBeenCalledTimes(1));
+});
+
+test("Mark all read hands the focus on at its press", async () => {
+  const user = userEvent.setup();
+  const answer = Promise.withResolvers<{ marked: number }>();
+  const mark = answerInboxReads().mockReturnValue(answer.promise);
+  const row = replyRow("c1");
+  const replies = spyOn(api, "listMyReplies").mockResolvedValue(
+    threadsRead([{ ...row, unread: false }])
+  );
+  const stopFixup = emulateChromiumFocusFixup();
+  renderBar([row], 1);
+  try {
+    const more = screen.getByRole("button", { name: "More" });
+    act(() => more.focus());
+    await user.keyboard("{Enter}");
+    const item = screen.getByRole("menuitem", { name: "Mark all read" });
+    // More's own opening press has ended by the item's press, a frame and a task later.
+    await afterFrameAndTasks();
+    act(() => item.focus());
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(mark).toHaveBeenCalledTimes(1));
+    await afterFrameAndTasks();
+    // More goes with its last action, and this bar draws no control before it, so the focus goes
+    // to the main content's own stop (`ControlRow`), not to the page's body.
+    expect(more).not.toBeInTheDocument();
+    expect(document.activeElement).toBe(screen.getByRole("main"));
+  } finally {
+    await act(async () => answer.resolve({ marked: 1 }));
+    cleanup();
+    stopFixup();
+    replies.mockRestore();
+  }
 });
 
 test("a refused press brings the rows and the counts back and says nothing was marked", async () => {

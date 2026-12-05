@@ -16,6 +16,7 @@ import { listOf, openList, pick, pickNamed, rows, textBoxes } from "../../__test
 import { answerIssuePatches } from "../../__tests__/send-answers";
 import { ApiError, api } from "../../api/client";
 import type { Issue, IssueDetails, IssueSummary, Project } from "../../api/types";
+import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { NoTooltips } from "../issue-page/NoTooltips";
 import { CONTROL_LABELS } from "../issue-page/page-words";
 import { draw, settleReads, undraw } from "../issue-page/shared-controls-fixture";
@@ -351,6 +352,39 @@ test("RepoControl sends null for Inherit", async () => {
   } finally {
     unmount();
     patchIssue.mockRestore();
+  }
+});
+
+// Inside `NoTooltips` the clear control is the box's own: a press of it from the keyboard moves
+// the focus into the box before the optimistic clear takes the control off the page.
+test("Clear × hands the focus on at its press", async () => {
+  const answer = Promise.withResolvers<Issue>();
+  const patch = answerIssuePatches().mockReturnValue(answer.promise);
+  const user = userEvent.setup();
+  const listProjects = spyOn(api, "listProjects").mockResolvedValue(projects);
+  const view = draw(
+    <RepoControl
+      issueKey="CORE-1"
+      project="CORE"
+      repo="acme/gadgets"
+      resolvedRepo="acme/gadgets"
+    />,
+    "inside"
+  );
+  const stopFixup = emulateChromiumFocusFixup();
+  try {
+    const clear = screen.getByRole("button", { name: "Clear the repository of CORE-1" });
+    act(() => clear.focus());
+    await user.keyboard("{Enter}");
+    expect(clear).not.toBeInTheDocument();
+    expect(document.activeElement).toBe(screen.getByLabelText(REPOSITORY));
+    await waitFor(() => expect(patch).toHaveBeenCalledWith("CORE-1", { repo: null }, keyedAttempt));
+  } finally {
+    await act(async () => answer.resolve(issue));
+    stopFixup();
+    undraw(view);
+    listProjects.mockRestore();
+    patch.mockRestore();
   }
 });
 

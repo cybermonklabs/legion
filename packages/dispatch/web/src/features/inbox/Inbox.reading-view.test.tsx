@@ -23,8 +23,17 @@ import {
 } from "../../__tests__/send-answers";
 import { ApiError, api } from "../../api/client";
 import { myRepliesKey } from "../../api/queries";
-import type { Comment, InboxRow, Issue, MyRepliesResponse, MyReplyRow } from "../../api/types";
+import type {
+  ArtifactReview,
+  Comment,
+  InboxRow,
+  Issue,
+  MyRepliesResponse,
+  MyReplyRow,
+} from "../../api/types";
+import { pressArmed } from "../../components/focus-place";
 import { focusVisibleRing } from "../../theme/shell-classes";
+import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { appKeymap } from "../shell/keymap";
 import { replyRow } from "../threads/replies-fixture";
@@ -211,6 +220,221 @@ test("below 1280 px an answer given in the reading view reads the next row, and 
   } finally {
     unmount();
     answerAsk.mockRestore();
+    getAsk.mockRestore();
+    getInbox.mockRestore();
+    getIssue.mockRestore();
+  }
+});
+
+test("below 1280 px Answer to the last ask, pressed from the keyboard, keeps the focus off the page body once it lands", async () => {
+  const user = userEvent.setup();
+  const only = inboxIssue("ask-a", "CORE-1", "Which approach?", {
+    options: [{ label: "Ship" }, { label: "Hold" }],
+  });
+  let served = [only];
+  const getInbox = spyOn(api, "getInbox").mockImplementation(async () => served);
+  const getAsk = mockAskReads([only]);
+  const getIssue = mockIssueReads();
+  const answerAsk = spyOn(api, "answerAsk").mockImplementation(async (_id, input) => {
+    served = [];
+    return {
+      ...only,
+      answer: {
+        at: "2026-09-11T03:00:00Z",
+        selected: input.selected ?? [],
+        text: "",
+        user: "alice",
+      },
+      state: "answered",
+    };
+  });
+  const { unmount } = renderInbox();
+  const stopFocusFixup = emulateChromiumFocusFixup();
+
+  try {
+    await waitFor(() => expect(rowIds()).toEqual(["ask-a"]));
+    await user.click(shortRow("ask-a"));
+    const view = await screen.findByTestId("inbox-reading-view");
+    await user.click(await within(view).findByRole("radio", { name: "Ship" }));
+    act(() => within(view).getByRole("button", { name: "Answer" }).focus());
+    await user.keyboard("{Enter}");
+
+    await waitFor(() => expect(screen.queryByTestId("inbox-reading-view")).not.toBeInTheDocument());
+    expect(await screen.findByText("Nothing needs you")).toBeTruthy();
+    expect(answerAsk).toHaveBeenCalledTimes(1);
+    expect(document.activeElement?.tagName).not.toBe("BODY");
+  } finally {
+    stopFocusFixup();
+    unmount();
+    answerAsk.mockRestore();
+    getAsk.mockRestore();
+    getInbox.mockRestore();
+    getIssue.mockRestore();
+  }
+});
+
+test("below 1280 px Decline to answer of the last ask keeps the focus off the page body once it lands", async () => {
+  const user = userEvent.setup();
+  const only = inboxIssue("ask-a", "CORE-1", "Which approach?");
+  let served = [only];
+  const getInbox = spyOn(api, "getInbox").mockImplementation(async () => served);
+  const getAsk = mockAskReads([only]);
+  const getIssue = mockIssueReads();
+  const declineAsk = spyOn(api, "declineAsk").mockImplementation(async (_id, input) => {
+    served = [];
+    return {
+      ...only,
+      resolution: {
+        actor: { id: "alice", kind: "user" },
+        at: "2026-09-11T03:00:00Z",
+        kind: "declined",
+        reason: input.note ?? "",
+      },
+      state: "resolved",
+    };
+  });
+  const { unmount } = renderInbox();
+  const stopFocusFixup = emulateChromiumFocusFixup();
+
+  try {
+    await waitFor(() => expect(rowIds()).toEqual(["ask-a"]));
+    await user.click(shortRow("ask-a"));
+    const view = await screen.findByTestId("inbox-reading-view");
+    act(() => within(view).getByRole("button", { name: "Decline to answer" }).focus());
+    await user.keyboard("{Enter}");
+    const dialog = within(screen.getByRole("dialog", { name: "Decline to answer" }));
+    act(() => dialog.getByRole("button", { name: "Decline to answer" }).focus());
+    await user.keyboard("{Enter}");
+
+    await waitFor(() => expect(declineAsk).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(screen.queryByTestId("inbox-reading-view")).not.toBeInTheDocument());
+    expect(await screen.findByText("Nothing needs you")).toBeTruthy();
+    expect(document.activeElement?.tagName).not.toBe("BODY");
+  } finally {
+    stopFocusFixup();
+    unmount();
+    declineAsk.mockRestore();
+    getAsk.mockRestore();
+    getInbox.mockRestore();
+    getIssue.mockRestore();
+  }
+});
+
+test("Decline to answer returns focus to its opener after a backdrop click in the Inbox reading view", async () => {
+  const user = userEvent.setup();
+  const only = inboxIssue("ask-a", "CORE-1", "Which approach?");
+  const getInbox = spyOn(api, "getInbox").mockResolvedValue([only]);
+  const getAsk = mockAskReads([only]);
+  const getIssue = mockIssueReads();
+  const { unmount } = renderInbox();
+
+  try {
+    await waitFor(() => expect(rowIds()).toEqual([only.id]));
+    await user.click(shortRow(only.id));
+    const view = await screen.findByTestId("inbox-reading-view");
+    const opener = within(view).getByRole("button", { name: "Decline to answer" });
+    act(() => opener.focus());
+    await user.keyboard("{Enter}");
+    const dialog = screen.getByRole("dialog", { name: "Decline to answer" });
+    const backdrop = dialog.parentElement?.previousElementSibling;
+    if (!(backdrop instanceof HTMLElement)) throw new Error("no dialog backdrop");
+    await user.click(backdrop);
+
+    expect(dialog).not.toBeInTheDocument();
+    expect(opener).toHaveFocus();
+  } finally {
+    unmount();
+    getAsk.mockRestore();
+    getInbox.mockRestore();
+    getIssue.mockRestore();
+  }
+});
+
+test("below 1280 px Request changes on the last approval leaves focus on the Inbox", async () => {
+  const user = userEvent.setup();
+  const only = inboxIssue("ask-a", "CORE-1", "Approve spec.md at version 4?", {
+    approval: {
+      artifact_id: "artifact-1",
+      documents: null,
+      name: "spec.md",
+      requested_version: 4,
+      version: 4,
+    },
+    approval_artifact: { name: "spec.md", primary: true, project: "CORE", slug: "spec" },
+    kind: "approval",
+  });
+  const reread = Promise.withResolvers<InboxRow[]>();
+  const getInbox = spyOn(api, "getInbox").mockResolvedValue([only]);
+  const getAsk = mockAskReads([only]);
+  const getIssue = mockIssueReads();
+  const getArtifact = spyOn(api, "getArtifact").mockResolvedValue({
+    approval: { latest_version: 4, state: "awaiting" },
+    created_at: only.created_at,
+    created_by: { id: "alice", kind: "user" },
+    id: "artifact-1",
+    issue_key: "CORE-1",
+    kind: "doc",
+    name: "spec.md",
+    primary: true,
+    project: "CORE",
+    ref_key: "CORE-1/spec",
+    session_id: null,
+    slug: "spec",
+    versions: [],
+  });
+  const written = Promise.withResolvers<ArtifactReview>();
+  const createReview = spyOn(api, "createArtifactReview").mockReturnValue(written.promise);
+  const review: ArtifactReview = {
+    actor: { id: "alice", kind: "user" },
+    artifact_id: "artifact-1",
+    ask_id: only.id,
+    content_sha256: null,
+    content_sha256_source: null,
+    created_at: only.created_at,
+    id: "review-1",
+    kind: "person",
+    reason: "Name the rollback step.",
+    state: "changes_requested",
+    version: 4,
+  };
+  const { unmount } = renderInbox();
+  try {
+    const inbox = await screen.findByRole("region", { name: "Inbox" });
+    await waitFor(() => expect(rowIds()).toEqual([only.id]));
+    await user.click(shortRow(only.id));
+    const view = await screen.findByTestId("inbox-reading-view");
+    const opener = await within(view).findByRole("button", { name: "Request changes" });
+    act(() => opener.focus());
+    await user.keyboard("{Enter}");
+    const dialog = within(screen.getByRole("dialog", { name: "Request changes" }));
+    await user.type(dialog.getByRole("textbox"), review.reason ?? "");
+    const submit = dialog.getByRole("button", { name: "Request changes" });
+    act(() => submit.focus());
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(createReview).toHaveBeenCalledTimes(1));
+    await afterFrameAndTasks();
+    expect(submit).toHaveFocus();
+
+    // The review can close the view while the older Inbox read still shows the row.
+    getInbox.mockReturnValue(reread.promise);
+    await act(async () => written.resolve(review));
+    await waitFor(() => expect(view).not.toBeInTheDocument());
+    expect(rowIds()).toEqual([only.id]);
+    expect(inbox).toHaveFocus();
+
+    await act(async () => reread.resolve([]));
+    await waitFor(() => expect(rowIds()).toEqual([]));
+    await afterFrameAndTasks();
+    expect(submit).not.toBeInTheDocument();
+    expect(inbox).toHaveFocus();
+  } finally {
+    await act(async () => {
+      written.resolve(review);
+      reread.resolve([]);
+    });
+    unmount();
+    createReview.mockRestore();
+    getArtifact.mockRestore();
     getAsk.mockRestore();
     getInbox.mockRestore();
     getIssue.mockRestore();
@@ -1179,6 +1403,57 @@ test("below 1280 px Escape on an answer option steps out to the view and keeps t
     await user.keyboard("{Escape}");
     await waitFor(() => expect(screen.queryByTestId("inbox-reading-view")).not.toBeInTheDocument());
     expect(address()).toBe("/");
+  } finally {
+    unmount();
+    getAsk.mockRestore();
+    getInbox.mockRestore();
+    getIssue.mockRestore();
+  }
+});
+
+test("below 1280 px picking an option after j does not hand off the previous item's lost focus", async () => {
+  const user = userEvent.setup();
+  const first = inboxIssue("ask-a", "CORE-1", "Which approach?");
+  const second = inboxIssue("ask-b", "CORE-2", "Which format?", {
+    options: [{ label: "JSON" }, { label: "YAML" }],
+  });
+  const rows = [first, second];
+  const getInbox = spyOn(api, "getInbox").mockResolvedValue(rows);
+  const getAsk = mockAskReads(rows);
+  const getIssue = mockIssueReads();
+  const { queryClient, unmount } = renderInbox("/?item=ask-a");
+
+  try {
+    const view = await screen.findByTestId("inbox-reading-view");
+    const oldControl = within(view).getByRole("button", { name: "Decline to answer" });
+    act(() => oldControl.focus());
+    expect(oldControl).toHaveFocus();
+    expect(pressArmed()).toBe(false);
+
+    await user.keyboard("j");
+    const option = await within(view).findByRole("radio", { name: "JSON" });
+    const scroller = within(view).getByTestId("inbox-pane-scroller");
+    expect(address()).toBe("/?item=ask-b");
+    expect(oldControl).not.toBeInTheDocument();
+    // The step's own loss is answered by the view: the next question's scroller takes the focus
+    // (`paneFocus`). The reader then leaves it for the body, where a later pick must hand on
+    // nothing of the previous item's lost focus.
+    expect(scroller).toHaveFocus();
+    act(() => scroller.blur());
+    expect(document.body).toHaveFocus();
+    expect(pressArmed()).toBe(false);
+
+    act(() => {
+      // Send just the keydown so the live update commits in the turn that arms the option's
+      // click. The shortcut changes the picked option without focusing it.
+      document.body.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, key: "1" }));
+      expect(pressArmed()).toBe(true);
+      queryClient.setQueryData(["inbox"], [second]);
+    });
+    expect(option).toBeChecked();
+    expect(rowIds()).toEqual(["ask-b"]);
+    expect(scroller).not.toHaveFocus();
+    expect(document.body).toHaveFocus();
   } finally {
     unmount();
     getAsk.mockRestore();

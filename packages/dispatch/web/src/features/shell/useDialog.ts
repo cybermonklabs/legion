@@ -1,7 +1,15 @@
 import { type RefObject, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { NavigationType, useLocation, useNavigationType } from "react-router-dom";
 
-import { firstFocusableIn, focusableIn } from "../../components/focus-place";
+import {
+  armHeldControl,
+  firstFocusableIn,
+  focusableIn,
+  focusLossOwnerOf,
+  focusLost,
+  focusOnPressLandingFrom,
+  returnFromPlaceOf,
+} from "../../components/focus-place";
 import { DIALOG_SCOPE, useKeymap, useKeymapScope } from "./keymap";
 
 /** Below Tailwind's `xl`: the margin is a sheet and the sidebar a drawer. The exact inverse of the
@@ -121,10 +129,20 @@ export const DIALOG_RETURN_ATTRIBUTE = "data-dialog-return";
  *  `takeOverTargetOfInner`): the marked element goes with the target it stands for. */
 const markedAncestors = new WeakMap<HTMLElement, HTMLElement>();
 
+interface ReturnTarget {
+  readonly element: HTMLElement;
+  readonly fromPlace: () => void;
+  readonly readLoss: (() => boolean) | null;
+}
+
+function returnTarget(element: HTMLElement): ReturnTarget {
+  return { element, fromPlace: returnFromPlaceOf(element), readLoss: focusLossOwnerOf(element) };
+}
+
 /** Where an open dialog gives the focus back when it closes, and whether it made its own element
  *  focusable to take the focus as it opened. */
 interface FocusRecord {
-  giveBackTo: HTMLElement | null;
+  giveBackTo: ReturnTarget | null;
   madeFocusable: boolean;
 }
 
@@ -165,10 +183,10 @@ function takeOverTargetOfInner(
 ): boolean {
   for (const [inner, innerRecord] of focusRecords) {
     const target = innerRecord.giveBackTo;
-    const targetOutside = target === null || !container.contains(target);
+    const targetOutside = target === null || !container.contains(target.element);
     if (container.contains(inner) && inner.contains(active) && targetOutside) {
       record.giveBackTo = target;
-      innerRecord.giveBackTo = container;
+      innerRecord.giveBackTo = returnTarget(container);
       return true;
     }
   }
@@ -189,8 +207,8 @@ function ownField(container: HTMLElement): HTMLElement | undefined {
  *  `container` gives it back to `field` instead. */
 function giveBackToField(container: HTMLElement, field: HTMLElement): void {
   for (const record of focusRecords.values()) {
-    if (record.giveBackTo === container) {
-      record.giveBackTo = field;
+    if (record.giveBackTo?.element === container) {
+      record.giveBackTo = returnTarget(field);
     }
   }
 }
@@ -204,7 +222,7 @@ function giveBackToField(container: HTMLElement, field: HTMLElement): void {
  *  closing dialog. A focus still inside `container` has no holder: a dialog that stays mounted
  *  when it closes (the margin sheet's `aside`, the conversation's thread section) still holds the
  *  focus at its cleanup, and an open dialog around it is no holder of that focus. */
-function handOverFocus(container: HTMLElement | null, giveBackTo: HTMLElement | null): boolean {
+function handOverFocus(container: HTMLElement | null, giveBackTo: ReturnTarget | null): boolean {
   const active = document.activeElement;
   if (container?.contains(active) === true) {
     return false;
@@ -215,7 +233,7 @@ function handOverFocus(container: HTMLElement | null, giveBackTo: HTMLElement | 
       continue;
     }
     held = true;
-    if (record.giveBackTo === null || container?.contains(record.giveBackTo) === true) {
+    if (record.giveBackTo === null || container?.contains(record.giveBackTo.element) === true) {
       record.giveBackTo = giveBackTo;
     }
   }
@@ -248,8 +266,10 @@ export interface DialogHandle<T extends HTMLElement> {
  * At close, an open dialog holding focus keeps it and can take over the saved target.
  * Otherwise focus goes to the caller's override, if given, or back to the element that held
  * it at open (or the target another dialog handed it). Where that element has gone, focus
- * goes to its nearest marked `DIALOG_RETURN_ATTRIBUTE` ancestor while it is on the page,
- * else to the body.
+ * goes to its nearest marked `DIALOG_RETURN_ATTRIBUTE` ancestor while it is on the page.
+ * The opener's registered owner can answer its loss first. Otherwise walk back from its
+ * recorded place. A live press inside the closing dialog moves to an opener that stays,
+ * so a read after close can still hand focus on if it removes the opener.
  * Before a dialog with an element reads where the focus is as it opens, every listener of
  * `hearDialogsOpen` hears it: a shared panel or a popover the dialog would open under closes
  * then, and hands the focus it holds to its anchor (`closeUnderDialogs`).
@@ -312,7 +332,8 @@ export function useDialog<T extends HTMLElement>({
     // The focus goes back where it was, unless that was the body: a commit that removed the
     // control that held the focus as it opened this dialog leaves it there.
     const record: FocusRecord = {
-      giveBackTo: active instanceof HTMLElement && active !== document.body ? active : null,
+      giveBackTo:
+        active instanceof HTMLElement && active !== document.body ? returnTarget(active) : null,
       madeFocusable: false,
     };
     focusRecord.current = record;
@@ -436,18 +457,34 @@ export function useDialog<T extends HTMLElement>({
         restoreTo()?.focus({ preventScroll: true });
         return;
       }
-      const returnTo = giveBackTo === null ? undefined : markedAncestors.get(giveBackTo);
+      const opener = giveBackTo?.element;
+      if (opener !== undefined && giveBackTo?.readLoss != null) {
+        if (!opener.isConnected) {
+          if (!focusLost() && container?.contains(document.activeElement) !== true) return;
+          if (giveBackTo.readLoss()) return;
+        } else if (container !== null && focusOnPressLandingFrom(container)) {
+          // Keep the loss owner's landing from a press inside the dialog: in the Inbox at 1024 px,
+          // Request changes on the last approval can move focus a commit before the opener leaves.
+          return;
+        }
+      }
+      const returnTo = opener === undefined ? undefined : markedAncestors.get(opener);
       if (
-        giveBackTo !== null &&
-        !document.contains(giveBackTo) &&
+        opener !== undefined &&
+        !document.contains(opener) &&
         returnTo !== undefined &&
         document.contains(returnTo)
       ) {
         returnTo.focus();
         return;
       }
-      if (giveBackTo !== null && document.contains(giveBackTo)) {
-        giveBackTo.focus();
+      if (opener !== undefined && document.contains(opener)) {
+        opener.focus();
+        if (container !== null && document.activeElement === opener) {
+          armHeldControl(opener, container);
+        }
+      } else if (giveBackTo !== null) {
+        giveBackTo.fromPlace();
       } else {
         document.body.focus({ preventScroll: true });
       }

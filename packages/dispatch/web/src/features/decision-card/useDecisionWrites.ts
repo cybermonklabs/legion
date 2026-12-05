@@ -3,7 +3,9 @@ import { useMemo, useState } from "react";
 
 import { api } from "../../api/client";
 import { replaceQueryData } from "../../api/query-client";
+import { useReadBound } from "../../api/read-bound";
 import type { Decision, IssueDecisions } from "../../api/types";
+import { pressOfWrite, type WritePress } from "../../components/focus-place";
 import { issueDecisionsQuery } from "../doc/spec-marks";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
 import {
@@ -50,6 +52,7 @@ export function useDecisionWrites({
 }): { change: CardChangeAct | undefined; keep: CardKeepAct } {
   const queryClient = useQueryClient();
   const decisionsKey = issueDecisionsQuery(issueKey, true).queryKey;
+  const [, holdThroughRead] = useReadBound(decisionsKey);
   // Read once per answer of the decisions read, which is when the decision is a new object.
   const quote = useMemo(() => anchorQuote(decision), [decision]);
   const keep = useKeyedWrite({
@@ -60,10 +63,13 @@ export function useDecisionWrites({
     method: "POST",
     write: (id: string, bounds) =>
       api.keepDecision(id, decision.block_id, decision.text_sha256, bounds),
-    onSuccess: (kept) => {
+    onMutate: pressOfWrite,
+    onSuccess: (kept, _id, press: WritePress) => {
       if (kept === null) {
-        void queryClient.invalidateQueries({ exact: true, queryKey: decisionsKey });
-        return;
+        return holdThroughRead(
+          queryClient.invalidateQueries({ exact: true, queryKey: decisionsKey }),
+          press
+        );
       }
       replaceQueryData<IssueDecisions>(queryClient, decisionsKey, (view) =>
         keptDecisions(view, kept, decision.text_sha256)
