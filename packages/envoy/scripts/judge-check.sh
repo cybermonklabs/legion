@@ -826,7 +826,7 @@ k10_control_tree() { # <directory>
 	mkdir -p "$dir"
 	(cd "$ENVOY_DIR" && tar -cf - --exclude=./out --exclude=./dispatch-e2e --exclude=./node_modules .) | tar -xf - -C "$dir"
 	[ "$(grep -c 'Tags\[TagJudge\]' "$load" 2>/dev/null)" = 1 ] || return 1
-	perl -0777 -pi -e 's/\n\tif raw, tagged := ls\.Tags\[TagJudge\]; tagged \{\n\t\tif s\.Judge, err = ParseJudge\(raw\); err != nil \{\n\t\t\treturn Secret\{\}, ReasonJudgeOutOfRange, nil\n\t\t\}\n\t\}\n/\n/' "$load"
+	perl -0777 -pi -e 's/\n\tif raw, tagged := ls\.Tags\[TagJudge\]; tagged \{\n\t\tif s\.Judge, err = ParseJudge\(raw\); err != nil \{\n\t\t\treturn Secret\{\}, ReasonJudgeOutOfRange, "", nil\n\t\t\}\n\t\}\n/\n/' "$load"
 	[ "$(grep -c 'Tags\[TagJudge\]' "$load")" = 0 ]
 }
 
