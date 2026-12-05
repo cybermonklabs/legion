@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
 # The check c-paged-page (dispatch://INFRA-5609, R5): the priority page draws its first rows from
 # paged reads of at most 200 rows, those reads answer within 75 ms at p90 on R1's corpus of
-# production's counts, a filter and a sort apply over the whole result, and the unpaged reads that
-# stay - the priorities page's two fault lists and the issues table's `listAll` - keep the same
-# bound. 75 ms in the lab stands for production's 200 ms, at the factor of 2 to 2.7 production
-# ran these statements slower (dispatch://INFRA-1098/comment/eb288955-4b02-4691-be67-cb19a439b50e).
+# production's counts, a filter and a sort apply over the whole result, and the reads outside the
+# page's first rows - the priorities page's two fault lists and the issues table's `listAll`, each
+# sent as the checkout's web app sends it - keep the same bound. 75 ms in the lab stands for
+# production's 200 ms, at the factor of 2 to 2.7 production ran these statements slower
+# (dispatch://INFRA-1098/comment/eb288955-4b02-4691-be67-cb19a439b50e).
 #
 # Run from packages/dispatch, where Postgres, Go, Bun and Playwright's Chromium are installed: a
 # build Job, as the issue's other lab checks run. DISPATCH_TEST_DATABASE_URL names a loopback
@@ -202,7 +203,7 @@ sleep 2
 
 # The access log's request lines of an issue list read: `<user agent> <status> <elapsed_ms>`, in
 # the order the server wrote them.
-readonly agent_field=' user_agent=([^ ]+) ' status_field=' status=([0-9]+) ' elapsed_field=' elapsed_ms=([0-9]+) '
+readonly agent_field=' user_agent=([^ ]+) '
 : >"$work/reads"
 while IFS= read -r line; do
   line=" $line "
@@ -210,10 +211,8 @@ while IFS= read -r line; do
     "$line" == *' route=/api/v1/issues '* && "$line" =~ $agent_field ]] || continue
   agent="${BASH_REMATCH[1]}"
   [[ "$agent" == "$agent_prefix/"* ]] || continue
-  [[ "$line" =~ $status_field ]] || cannot_measure "an access log line holds no status:$line"
-  status="${BASH_REMATCH[1]}"
-  [[ "$line" =~ $elapsed_field ]] || cannot_measure "an access log line holds no elapsed_ms:$line"
-  printf '%s %s %s\n' "$agent" "$status" "${BASH_REMATCH[1]}" >>"$work/reads"
+  request_fields "$line" 'an access log line'
+  printf '%s %s %s\n' "$agent" "$status" "$elapsed" >>"$work/reads"
 done <"$work/server.log"
 
 failed=0
@@ -245,7 +244,7 @@ for ((n = 1; n <= loads; n++)); do
   ((${#behind[@]} > 0)) || cannot_measure "load $n names no read its first rows came from"
   longest=-1
   for index in "${behind[@]}"; do
-    read -r status elapsed <<<"${lines[index]}"
+    read -r _ elapsed <<<"${lines[index]}"
     ((elapsed > longest)) && longest=$elapsed
     url="${sent[index]}"
     limit=''
@@ -257,19 +256,16 @@ for ((n = 1; n <= loads; n++)); do
   if [[ -n "$shown" ]]; then printf '%d\n' "$shown" >>"$work/navigation"; else rowless=$((rowless + 1)); fi
 done
 verdict 'the first rows' "$work/first" "$loads" loads
-if [[ -s "$work/navigation" ]]; then
-  printf 'navigation to the first row: p90 %d ms over %d loads\n' "$(p90 "$work/navigation")" \
-    "$(wc -l <"$work/navigation")"
-fi
+navigation_line "$work/navigation"
 if ((rowless)); then
   printf 'the first rows: %d of %d loads showed no row\n' "$rowless" "$loads"
   failed=1
 fi
 if ((unpaged)); then
-  printf 'paged: a read behind the first rows carries no limit\n'
+  paged_line no
   failed=1
 else
-  printf 'paged: every read behind the first rows carries a limit of at most %d\n' "$most_rows"
+  paged_line yes
 fi
 
 # The whole result, from the one more context.
@@ -290,7 +286,7 @@ else
   failed=1
 fi
 
-# The unpaged callers that stay.
+# The reads outside the page's first rows.
 for form in in-flight parked listall; do
   awk -v p="$agent_prefix/$form/" 'index($1, p) == 1 { print $3 }' "$work/reads" >"$work/elapsed-$form"
   [[ -s "$work/elapsed-$form" ]] || cannot_measure "the access log holds no read of $agent_prefix/$form"

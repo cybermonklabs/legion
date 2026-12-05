@@ -9,6 +9,7 @@ import {
   advancesIssuePagesQuery,
   advancesIssuesQuery,
   issueQuery,
+  issuesOfPages,
   projectIssuesQuery,
 } from "../../api/queries";
 import type { IssueSummary } from "../../api/types";
@@ -121,6 +122,8 @@ const NO_PAGES: AdvancesListing = { advances: "" };
  * answers, in the server's order (lifecycle status, then rank), and each later page in the
  * background once the one before it is in, `ISSUE_PAGE_ROWS` rows each, until the count the pages
  * carry is reached. A page that fails stops the loading there, and `refetch` asks for it again.
+ * The rows are each issue once (`issuesOfPages`): a row a write moves across a page's edge
+ * between two page reads is read twice, and the table names its rows by their key.
  *
  * It is the one paged read of the priority page, which its table and its links out of the scope
  * both take, so the two share one set of requests, and of the priorities page's list of the work
@@ -152,7 +155,7 @@ export function useIssuePages(
     if (reads && hasNextPage && !isFetching && !isFetchNextPageError)
       void fetchNextPage({ cancelRefetch: false });
   }, [reads, hasNextPage, isFetching, isFetchNextPageError, fetchNextPage]);
-  const rows = useMemo(() => data?.pages.flatMap((page) => page.issues ?? []), [data]);
+  const rows = useMemo(() => (data === undefined ? undefined : issuesOfPages(data.pages)), [data]);
   return {
     data: rows,
     allIn: data !== undefined && !hasNextPage,
@@ -177,21 +180,17 @@ function wholeRead(read: UseQueryResult<IssueSummary[]>): ListingRead {
 }
 
 /** One read of a table's listing, its open issues alone (`open`) or every issue: whole, or a page
- *  at a time where the listing is read in pages (`readsInPages`, given as `pages`). */
-function useListingRead(
-  listing: IssueListing,
-  pages: AdvancesListing | undefined,
-  open: boolean,
-  enabled: boolean
-): ListingRead {
+ *  at a time where the listing is read in pages (`readsInPages`). */
+function useListingRead(listing: IssueListing, open: boolean, enabled: boolean): ListingRead {
+  const paged = readsInPages(listing) ? listing : undefined;
   const whole = useQuery({
     ...("project" in listing
       ? projectIssuesQuery(listing.project, [], open)
       : advancesIssuesQuery(listing, open)),
-    enabled: enabled && pages === undefined,
+    enabled: enabled && paged === undefined,
   });
-  const paged = useIssuePages(pages, open, enabled);
-  return pages === undefined ? wholeRead(whole) : paged;
+  const pages = useIssuePages(paged, open, enabled);
+  return paged === undefined ? wholeRead(whole) : pages;
 }
 
 /** The name what a table keeps of its listing is held under: the ancestry it walked and the
@@ -227,13 +226,12 @@ export function useIssueTableItems(
 ) {
   const queryClient = useQueryClient();
   const text = useAgentText();
-  const pages = readsInPages(listing) ? listing : undefined;
   // Scoped, the listing is the priority's own, which names no project: a priority belongs to
   // none, so the work under it is every project's. A listing its open read answers whole never
   // asks for this one (`answeredWhole`, which `IssuesTable` reads).
-  const everyIssue = useListingRead(listing, pages, false, wantsDone);
+  const everyIssue = useListingRead(listing, false, wantsDone);
   const doneLoaded = wantsDone && everyIssue.data !== undefined;
-  const openIssues = useListingRead(listing, pages, true, !doneLoaded);
+  const openIssues = useListingRead(listing, true, !doneLoaded);
   const issues = doneLoaded ? everyIssue : openIssues;
   const listingError =
     wantsDone && everyIssue.isError ? everyIssue : issues.isError ? issues : undefined;

@@ -1,9 +1,10 @@
-/** What `priorities-production.test.ts` and `priority-list-production.test.ts` share, the tests of
- *  the two looks at production whose common steps `e2e/acceptance/lib.sh` holds: the commits and
- *  the Dispatch every row names, the stand-in `gh` and the parts of the stand-ins of `curl` and
- *  `gcloud` both files write alike, the bash functions every stand-in runs as, an access log line,
- *  the entry of the fleet's announcement and the message it carries, the `gcloud logging read` a
- *  look runs, the reads of what the stand-ins recorded, and the environment a look runs in. It
+/** What `priorities-production.test.ts`, `priority-list-production.test.ts` and
+ *  `priority-page-production.test.ts` share, the tests of the three looks at production whose
+ *  common steps `e2e/acceptance/lib.sh` holds: the commits and the Dispatch every row names, the
+ *  stand-in `gh` and the parts of the stand-ins of `curl` and `gcloud` the files write alike, the
+ *  bash functions every stand-in runs as, an access log line, the entry of the fleet's
+ *  announcement and the message it carries, the `gcloud logging read` a look runs, the line that
+ *  ends a probe, the reads of what the stand-ins recorded, and the environment a look runs in. It
  *  starts no process; each test file runs its look itself, through `runBounded`, so
  *  `e2e/row-limits.ts` reads every row that waits for one. Each helper that
  *  writes takes a directory of the test file's own `temporaryDirectories`, whose hooks remove it. */
@@ -126,6 +127,38 @@ export function gh(
  *  then each argument, each ended by a NUL, which `gcloudCalls` reads back. */
 export function gcloudRecord(dir: string): string {
   return `{ printf 'call\\0'; printf '%s\\0' "$@"; } >>'${join(dir, "gcloud-calls")}'`;
+}
+
+/** The lines that end a stand-in `gcloud`, which answer a read of a probe's access log lines: the
+ *  probe id the read's filter names after `user_agent=<agent>/`, a commit's 40 hex digits, a slash
+ *  and 16 hex digits with `after` after them, stands for each `@PROBE@` of `dir`/log, which they
+ *  print; a read whose filter names no probe prints nothing. The id is read with a glob and not a
+ *  regular expression, which would set the script's own BASH_REMATCH, and the log is read whole
+ *  and printed with the id in it, its last newline or the lack of one kept, the bytes `sed` wrote.
+ *  The stand-in declares `dir`, `probe`, `argument` and `text` local before them. */
+export function probeLogAnswer(agent: string, after: string): string[] {
+  const field = `user_agent=${agent}/`;
+  const probeId = `${"[0-9a-f]".repeat(40)}/${"[0-9a-f]".repeat(16)}`;
+  return [
+    'for argument in "$@"; do',
+    `  if [[ $argument == *${field}${probeId}${after}* ]]; then`,
+    `    probe=\${argument#*${field}}`,
+    `    probe=\${probe:0:57}`,
+    "  fi",
+    "done",
+    "[[ -n $probe ]] || return 0",
+    `IFS= read -r -d '' text <"$dir/log" || true`,
+    `printf '%s' "\${text//@PROBE@/"$probe"}"`,
+  ];
+}
+
+/** The line that ends a probe, and the values it names, each one the next look takes: PROBE_ID,
+ *  PROBE_AT and PROBE_STOPPED, then each of `more`, the values of that look's own. */
+export function probeLineWith(...more: readonly string[]): RegExp {
+  const values = more.map((name) => ` ${name}=(\\S+)`).join("");
+  return new RegExp(
+    `^PROBE_ID=([0-9a-f]{40}/[0-9a-f]{16}) PROBE_AT=(\\S+) PROBE_STOPPED=(\\S+)${values}$`
+  );
 }
 
 /** Writes `log` into `dir`/log, a line each, and answers the environment that carries each

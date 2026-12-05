@@ -903,8 +903,8 @@ cannot measure.
 
 `e2e/acceptance/priority-page-production.sh` is the driver of the check
 `c-paged-page-production`: it loads the deployed priority page of the live priority with the most
-issues 200 times, one at a time, in fresh contexts of `e2e/priority-page-production.e2e.ts` that
-send the agent bearer as an `Authorization` header and the User-Agent
+open issues 200 times, one at a time, in fresh contexts of `e2e/priority-page-production.e2e.ts`
+that send the agent bearer as an `Authorization` header and the User-Agent
 `priority-page-production/<probe id>`, and reads back from the container logs the `elapsed_ms` of
 the read each load's first rows came from. It takes the inputs, waits and resumes of
 `priority-list-production.sh` above, whose fleet and probe steps it shares through

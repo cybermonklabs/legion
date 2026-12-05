@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # Measures in production the read the priority page draws its first rows from (the check
 # c-paged-page-production, dispatch://INFRA-5609 R5): the p90 of the access log's `elapsed_ms` of
-# that read over 200 loads of the page of the live priority with the most issues, each in a fresh
-# browser context, read back from the deployment's container logs; whether each such read names a
-# `limit` of at most 200; and the p90 from navigation to the first row.
+# that read over 200 loads of the page of the live priority with the most open issues, each in a
+# fresh browser context, read back from the deployment's container logs; whether each such read
+# names a `limit` of at most 200; and the p90 from navigation to the first row.
 #
 # Inputs, as priority-list-production.sh takes them: DISPATCH_URL (the deployed Dispatch),
 # DISPATCH_TOKEN or DISPATCH_TOKEN_FILE (an agent bearer, read here and never printed), MERGE_SHA
@@ -14,16 +14,17 @@
 # installed.
 #
 # A look: the fleet steps of lib.sh (`fleet_serves_merge`): /healthz's `fleet_commit` carries
-# MERGE_SHA and the fleet has served it for three hours; then the priority with the most issues
-# by GET /api/v1/priorities; then e2e/priority-page-production.e2e.ts loads its page 200 times, one
-# at a time, each in a fresh context that sends the bearer as an `Authorization` header and
-# `User-Agent: priority-page-production/<probe id>`. The spec lets no later page leave the browser,
-# so each load sends one issue list read, the one its first rows come from, and every line of the
-# probe's user agent on GET /api/v1/issues is such a read. The probe stops once 21 loads took more
-# than 1,000 ms for that read by the browser's own clock. Then the probe's lines from `gcloud
-# logging read`, from PROBE_AT to two hours after it, read again every 30 s for at most 10 minutes.
+# MERGE_SHA and the fleet has served it for three hours; then the priority with the most open
+# issues by GET /api/v1/priorities (`largest_priority`); then e2e/priority-page-production.e2e.ts
+# loads its page 200 times, one at a time, each in a fresh context that sends the bearer as an
+# `Authorization` header and `User-Agent: priority-page-production/<probe id>`. The spec lets no
+# later page leave the browser, so each load sends one issue list read, the one its first rows
+# come from, and every line of the probe's user agent on GET /api/v1/issues is such a read. The
+# probe stops once 21 loads took more than 1,000 ms for that read by the browser's own clock. Then
+# the probe's lines from `gcloud logging read`, from PROBE_AT to two hours after it, read again
+# every 30 s for at most 10 minutes.
 #
-# Output: `priority <id>: <n> issues`; `navigation to the first row: p90 N ms over M loads`;
+# Output: `priority <id>: <n> open issues`; `navigation to the first row: p90 N ms over M loads`;
 # `paged: every read behind the first rows carries a limit of at most 200` or `paged: a read behind
 # the first rows carries no limit`; `PROBE_ID=<id> PROBE_AT=<time> PROBE_STOPPED=<none or loads:n>
 # PROBE_PAGED=<yes or no>`; and from the log `the first rows: p90 N ms over M loads, at most 200 ms`
@@ -84,16 +85,6 @@ printf 'Authorization: Bearer %s\n' "$token" >"$work/auth"
 if ((before_deploy)); then wanted=no; else wanted=yes; fi
 readonly wanted
 
-# paged_line: the `paged:` verdict, yes or no in `paged`, which the probe's browser run reads off
-# each load's requests and a look that replays the probe takes from PROBE_PAGED.
-paged_line() {
-  if [[ "$paged" == yes ]]; then
-    printf 'paged: every read behind the first rows carries a limit of at most %d\n' "$most_rows"
-  else
-    printf 'paged: a read behind the first rows carries no limit\n'
-  fi
-}
-
 case "${PROBE_PAGED:-}" in
   '' | yes | no) ;;
   *) cannot_measure "PROBE_PAGED is $PROBE_PAGED, not yes or no, as the line that ends a look prints it" ;;
@@ -104,29 +95,17 @@ if ((replay)); then
     cannot_measure "PROBE_ID, PROBE_AT, PROBE_STOPPED and PROBE_PAGED come together, as the line that ends a look prints them"
   probe_replays
   paged="$PROBE_PAGED"
-  paged_line
+  paged_line "$paged"
 else
   [[ -z "${PROBE_PAGED:-}" ]] ||
     cannot_measure "PROBE_PAGED comes with PROBE_ID, PROBE_AT and PROBE_STOPPED, as the line that ends a look prints them"
   fleet_serves_merge "$fleet_wait_s"
   readonly fleet
 
-  fetch "$work/priorities" "$base/api/v1/priorities" -H "@$work/auth"
-  [[ "$code" == 200 ]] ||
-    cannot_measure "GET /api/v1/priorities answered HTTP $code: $(head -c 300 "$work/priorities" 2>/dev/null)"
-  largest="$(jq -r '[.priorities[]? | {id, issues: ([.work.by_status[]?] | add // 0)}]
-    | sort_by(-.issues) | .[0] // empty | "\(.id) \(.issues)"' "$work/priorities" 2>/dev/null)" ||
-    largest=''
-  read -r priority issues <<<"$largest" || true
-  [[ -n "${priority:-}" && "${issues:-0}" =~ ^[1-9][0-9]*$ ]] ||
-    cannot_measure "no live priority has an issue: $(head -c 300 "$work/priorities")"
-  readonly priority issues
-  printf 'priority %s: %s issues\n' "$priority" "$issues"
+  largest_priority
+  readonly priority open_issues
 
-  probe_id="$fleet/$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')"
-  [[ "$probe_id" =~ ^[0-9a-f]{40}/[0-9a-f]{16}$ ]] || cannot_measure "no probe id could be made: $probe_id"
-  probe_at_s=$(($(now) - 60))
-  probe_at="$(stamp "$probe_at_s")"
+  probe_starts
   printf '%s' "$token" >"$work/token"
   PRIORITY_PAGE_PRODUCTION_OUT="$work/browser.json" PRIORITY_PAGE_PRODUCTION_URL="$base" \
     PRIORITY_PAGE_PRODUCTION_PRIORITY="$priority" PRIORITY_PAGE_PRODUCTION_TOKEN_FILE="$work/token" \
@@ -146,17 +125,14 @@ else
   jq -e '.loads | all(.sent == 1 and .behind == 1)' "$work/browser.json" >/dev/null ||
     cannot_measure "a load sent an issue list read its first rows do not come from, so the log cannot tell them apart: $(jq -c '[.loads[] | select(.sent != 1 or .behind != 1)][0]' "$work/browser.json")"
   jq -r '.loads[].firstRowMs // empty' "$work/browser.json" >"$work/navigation"
-  if [[ -s "$work/navigation" ]]; then
-    printf 'navigation to the first row: p90 %d ms over %d loads\n' "$(p90 "$work/navigation")" \
-      "$(wc -l <"$work/navigation")"
-  fi
+  navigation_line "$work/navigation"
   if jq -e --argjson most "$most_rows" '.loads | all(.limits | all(. != null and . >= 1 and . <= $most))' \
     "$work/browser.json" >/dev/null; then
     paged=yes
   else
     paged=no
   fi
-  paged_line
+  paged_line "$paged"
   stopped="$(jq -r 'if .stopped == null then "none" else "loads:\(.stopped)" end' "$work/browser.json")"
   printf 'PROBE_ID=%s PROBE_AT=%s PROBE_STOPPED=%s PROBE_PAGED=%s\n' "$probe_id" "$probe_at" "$stopped" "$paged"
 fi
@@ -181,10 +157,7 @@ read_log() {
     [[ "$line" == *' msg="dispatch: request" '* && "$line" == *' method=GET '* &&
       "$line" == *' route=/api/v1/issues '* && "$line" == *" user_agent=$agent_prefix/$probe_id "* ]] ||
       continue
-    [[ "$line" =~ \ status=([0-9]+)\  ]] || cannot_measure "a line of probe $probe_id holds no status:$line"
-    status=$((10#${BASH_REMATCH[1]}))
-    [[ "$line" =~ \ elapsed_ms=([0-9]+)\  ]] || cannot_measure "a line of probe $probe_id holds no elapsed_ms:$line"
-    elapsed=$((10#${BASH_REMATCH[1]}))
+    request_fields "$line" "a line of probe $probe_id"
     printf '%d\n' "$elapsed" >>"$work/elapsed"
     held=$((held + 1))
     ((elapsed <= bound_ms)) || over=$((over + 1))
@@ -194,13 +167,9 @@ read_log() {
     fi
   done
 }
-read_log
-pauses=0
-until ((held >= sent || pauses >= log_pauses)); do
-  sleep "$log_pause_s"
-  pauses=$((pauses + 1))
-  read_log
-done
+# complete: whether the log holds a line of each load the probe sent.
+complete() { ((held >= sent)); }
+probe_log_wait
 ((held > 0)) ||
   cannot_measure "no line of probe $probe_id reached the log in $((log_pause_s * log_pauses / 60)) minutes: its User-Agent header did not reach it"
 printf 'the log holds %d lines of probe %s, of the %d loads it sent\n' "$held" "$probe_id" "$sent"
@@ -245,18 +214,4 @@ fi
 [[ "$paged" != no ]] || failed=1
 
 ((failed == 0)) || exit 1
-if ((missing)); then
-  now_s="$(now)"
-  if ((now_s < probe_at_s + log_window_s)); then
-    printf 'read again at or after %s with PROBE_ID=%s PROBE_AT=%s PROBE_STOPPED=%s PROBE_PAGED=%s\n' \
-      "$(stamp $((now_s + 600)))" "$probe_id" "$probe_at" "$stopped" "$paged"
-  else
-    printf 'the lines of probe %s the log lacks are lost: two hours have passed since PROBE_AT\n' "$probe_id"
-    printf 'read again at or after %s with no PROBE_ID\n' "$(stamp $((now_s + 3600)))"
-  fi
-  exit 3
-fi
-if ((restart)); then
-  printf 'read again at or after %s with no PROBE_ID\n' "$(stamp $(($(now) + 3600)))"
-  exit 3
-fi
+probe_ends "$missing" "$restart" " PROBE_PAGED=$paged"

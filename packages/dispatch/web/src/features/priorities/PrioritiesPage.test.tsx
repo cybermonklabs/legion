@@ -39,6 +39,7 @@ import { prioritiesQuery } from "../../api/queries";
 import type { DisplayTree, IssueSummary, Priorities, Priority, PriorityRow } from "../../api/types";
 import { textMutedOnCanvas } from "../../theme/classes";
 import { DocumentRuntime } from "../doc/runtime";
+import { issuePageOf } from "../project/issue-page-fixture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { appKeymap } from "../shell/keymap";
@@ -206,15 +207,9 @@ function page(
   const listing = spyOn(api, "listIssues").mockImplementation(answerListing(issues));
   // The work in flight under no priority is read a page at a time (`readsInPages`), answered from
   // the same rows, cut where the request names.
-  const pages = spyOn(api, "listIssuePage").mockImplementation(async (options) => {
-    const rows = await answerListing(issues)(options);
-    return {
-      issues: rows.slice(options.offset, options.offset + options.limit),
-      total: rows.length,
-      limit: options.limit,
-      offset: options.offset,
-    };
-  });
+  const pages = spyOn(api, "listIssuePage").mockImplementation(async (options) =>
+    issuePageOf(await answerListing(issues)(options), options)
+  );
   const state = spyOn(api, "getMyState").mockResolvedValue({});
   const agents = spyOn(api, "listAgents").mockResolvedValue([]);
   // `useIsHuman`: the contract types only a person's answer, so the other principal is cast.

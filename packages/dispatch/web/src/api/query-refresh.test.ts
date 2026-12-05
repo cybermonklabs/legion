@@ -1,5 +1,12 @@
 import { afterEach, beforeEach, expect, jest, test } from "bun:test";
-import { focusManager, QueryClient, type QueryKey, QueryObserver } from "@tanstack/react-query";
+import {
+  focusManager,
+  type InfiniteData,
+  InfiniteQueryObserver,
+  QueryClient,
+  type QueryKey,
+  QueryObserver,
+} from "@tanstack/react-query";
 import { ApiError } from "./client";
 import { GITHUB } from "./queries";
 import { replaceQueryData } from "./query-client";
@@ -231,6 +238,62 @@ test("an idle read last fetched over a second ago is fetched at once", async () 
     expect(detail.starts).toEqual([0, 2_000]);
   } finally {
     detail.stop();
+  }
+});
+
+// An infinite read loads its pages one after another, each once the one before it is in, as the
+// issue tables read in pages do (`useIssuePages`). The fetch of a further page reads none of the
+// pages the read holds: an event that arrives while one is out is owed by those pages, and neither
+// that fetch nor the next page's, which starts as soon as it lands, pays it.
+test("an event while a later page of an infinite read is out reads every page it holds again", async () => {
+  const queryClient = newClient();
+  const origin = Date.now();
+  const reads: { page: number; at: number }[] = [];
+  const observer = new InfiniteQueryObserver<
+    number,
+    Error,
+    InfiniteData<number, number>,
+    QueryKey,
+    number
+  >(queryClient, {
+    // Each page answers 100 ms after it is asked for, with its own number; there are three.
+    queryFn: ({ pageParam }) => {
+      reads.push({ page: pageParam, at: Date.now() - origin });
+      const { promise, resolve } = Promise.withResolvers<number>();
+      setTimeout(() => resolve(pageParam), 100);
+      return promise;
+    },
+    queryKey: ["issues", "advances", "ship-it", "open", "pages"],
+    initialPageParam: 0,
+    getNextPageParam: (last) => (last < 2 ? last + 1 : undefined),
+    retry: false,
+    staleTime: 30_000,
+  });
+  // The table's reader asks for the next page once nothing of the read is out, as the hook's
+  // effect does after the render the answer drew: outside the cache's notification of it.
+  const stop = observer.subscribe(() => {
+    setTimeout(() => {
+      const { hasNextPage, isFetching, isFetchNextPageError } = observer.getCurrentResult();
+      if (hasNextPage && !isFetching && !isFetchNextPageError)
+        void observer.fetchNextPage({ cancelRefetch: false });
+    }, 0);
+  });
+  try {
+    // Page 0 is out from 0 to 100 ms and page 1 from about 100 to 200: the event comes at 150.
+    await advance(150);
+    expect(reads.map(({ page }) => page)).toEqual([0, 1]);
+    refreshQueries(queryClient, [{ queryKey: ["issues", "advances"] }]);
+    await advance(3_000);
+
+    // Page 2 still loads as page 1 lands, and then every page held is read again, a second after
+    // the read's last fetch of what it holds began.
+    const after = reads.filter(({ at }) => at > 150);
+    expect(after.map(({ page }) => page)).toEqual([2, 0, 1, 2]);
+    expect(after[1]?.at).toBeGreaterThanOrEqual(MIN_REFETCH_INTERVAL_MS);
+    expect(observer.getCurrentResult().data?.pages).toEqual([0, 1, 2]);
+  } finally {
+    stop();
+    queryClient.clear();
   }
 });
 

@@ -23,11 +23,13 @@
  *  opens the page with every status (`w.nofilter=1`), waits again, sorts by Key, descending, and
  *  records the first row's key beside the highest key of the priority's issues, which it reads
  *  from the API 200 rows at a time: the highest number, the first in the server's order of two
- *  that share it, as the Key column sorts. It writes all of that as JSON to
+ *  that share it, as the Key column sorts. A later page that fails to load there fails the row,
+ *  which the script reads as a run that cannot measure. It writes all of that as JSON to
  *  `PRIORITY_PAGE_LAB_OUT`; the script prints the check's lines from it. */
 import { writeFileSync } from "node:fs";
-import { expect, type Page, type Request, test } from "@playwright/test";
+import { expect, type Request, test } from "@playwright/test";
 
+import { drawnKeys, holdToFirstRowReads, isIssueList, keysOf, ROW } from "./priority-page-reads";
 import { signIn } from "./users";
 
 const out = process.env.PRIORITY_PAGE_LAB_OUT;
@@ -36,27 +38,7 @@ const loads = Number(process.env.PRIORITY_PAGE_LAB_LOADS ?? "20");
 const assignee = process.env.PRIORITY_PAGE_LAB_ASSIGNEE ?? "";
 const assigned = process.env.PRIORITY_PAGE_LAB_ASSIGNED ?? "";
 const agentPrefix = "priority-page-lab";
-const ROW = "[data-issue-row]";
 const FIRST_ROW_MS = 30_000;
-
-/** Whether `request` is a read of the issue list itself, not of one issue. */
-const isIssueList = (url: string | URL) => new URL(url).pathname === "/api/v1/issues";
-
-/** The keys an issue list answer holds, whether the plain list or a page of it. */
-function keysOf(body: unknown): string[] {
-  const rows = Array.isArray(body)
-    ? body
-    : body !== null && typeof body === "object" && "issues" in body && Array.isArray(body.issues)
-      ? body.issues
-      : [];
-  return rows.flatMap((row: unknown) =>
-    row !== null && typeof row === "object" && "key" in row ? [String(row.key)] : []
-  );
-}
-
-/** The keys of the rows the table draws now, top first. */
-const drawnKeys = (page: Page) =>
-  page.locator(ROW).evaluateAll((rows) => rows.map((row) => row.getAttribute("data-issue-row")));
 
 test("the priority page's first rows, the reads behind them, and the whole result", async ({
   browser,
@@ -75,15 +57,7 @@ test("the priority page's first rows, the reads behind them, and the whole resul
     const page = await context.newPage();
     const sent: Request[] = [];
     const answers = new Map<Request, Promise<string[]>>();
-    await page.route(isIssueList, async (route) => {
-      const url = new URL(route.request().url());
-      // The sidebar's pinned issues (`?pinned=true`) are an issue list read too, which holds some
-      // of the work's keys and would share the load's log lines: it is answered here with none.
-      if (url.searchParams.get("advances") !== priority) return route.fulfill({ json: [] });
-      if (Number(url.searchParams.get("offset") ?? "0") > 0) return route.abort();
-      sent.push(route.request());
-      return route.continue();
-    });
+    await holdToFirstRowReads(page, priority, sent);
     page.on("response", (response) => {
       if (!isIssueList(response.url())) return;
       answers.set(
@@ -115,6 +89,8 @@ test("the priority page's first rows, the reads behind them, and the whole resul
   const page = await context.newPage();
   // The table says every issue is in once its notice of the rest goes. A page that draws no row
   // within the wait, as one whose first read the server refuses, shows neither whole-result row.
+  // A later page that fails ends the notice too, with the table's alert in its place: the rows in
+  // are then not every issue, and the run cannot measure the whole result.
   const everyIssueIn = async () => {
     try {
       await page.locator(ROW).first().waitFor({ timeout: 60_000 });
@@ -124,6 +100,12 @@ test("the priority page's first rows, the reads behind them, and the whole resul
     await expect(page.getByText(/Loading the rest of the issues/)).toHaveCount(0, {
       timeout: 180_000,
     });
+    const failed = page.getByRole("alert").filter({ hasText: /Could not load (closed )?issues\./ });
+    // The render that ends the notice draws this alert where a later page failed, so one read holds.
+    if ((await failed.count()) > 0)
+      throw new Error(
+        `a page of ${priority}'s issues did not load: ${await failed.first().innerText()}`
+      );
     return true;
   };
   let assigneeShown = false;

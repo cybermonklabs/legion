@@ -500,44 +500,55 @@ export const advancesIssuesQuery = (listing: AdvancesListing, open = false) =>
     queryFn: () => api.listIssues(advancesIssuesParams(listing, open)),
   });
 
+/** One page of an advances listing, `ISSUE_PAGE_ROWS` issues from `offset`
+ *  (`GET /api/v1/issues?advances=<id>&limit=…&offset=…`): what the paged read and the whole read
+ *  a page at a time each ask for. */
+const advancesIssuePage = (listing: AdvancesListing, open: boolean, offset: number) =>
+  api.listIssuePage({ ...advancesIssuesParams(listing, open), limit: ISSUE_PAGE_ROWS, offset });
+
+/** Where the page after `page` of an issue listing starts, or undefined after its last
+ *  (`nextOffsetPage`). */
+const nextIssueOffset = (page: IssueSummaryPage) => nextOffsetPage({ ...page, rows: page.issues });
+
+/** The issues of `pages`, read one after another from one listing, each issue once. The pages are
+ *  consecutive reads, not one snapshot: a row a write moves across a page's edge between two of
+ *  them is read twice, and the copy read last is kept in the place of the first, as a read of the
+ *  listing whole holds each issue once. `useIssuePages` and `everyAdvancesIssue` read their pages
+ *  through it. */
+export function issuesOfPages(pages: readonly IssueSummaryPage[]): IssueSummary[] {
+  const byKey = new Map<string, IssueSummary>();
+  for (const page of pages) for (const issue of page.issues ?? []) byKey.set(issue.key, issue);
+  return [...byKey.values()];
+}
+
 /** The pages of an advances listing, `ISSUE_PAGE_ROWS` issues each, in the order the server
- *  answers the listing in: lifecycle status, then rank
- *  (`GET /api/v1/issues?advances=<id>&limit=…&offset=…`). Its key is the listing's own with
- *  `pages` after it, under `["issues", "advances"]` as the listing's is, so the event feed's
- *  refresh of that prefix reads every page it holds again. `useIssuePages` is its one reader. */
+ *  answers the listing in: lifecycle status, then rank (`advancesIssuePage`). Its key is the
+ *  listing's own with `pages` after it, under `["issues", "advances"]` as the listing's is, so the
+ *  event feed's refresh of that prefix reads every page it holds again, and a refresh that checks
+ *  the rows a read holds reads each page's (`priorityWriteTargets`). `useIssuePages` is its one
+ *  reader. */
 export const advancesIssuePagesQuery = (listing: AdvancesListing, open = false) =>
   infiniteQueryOptions({
     queryKey: [...advancesIssuesQuery(listing, open).queryKey, "pages"],
-    queryFn: ({ pageParam }) =>
-      api.listIssuePage({
-        ...advancesIssuesParams(listing, open),
-        limit: ISSUE_PAGE_ROWS,
-        offset: pageParam,
-      }),
+    queryFn: ({ pageParam }) => advancesIssuePage(listing, open, pageParam),
     initialPageParam: 0,
-    getNextPageParam: (last: IssueSummaryPage) => nextOffsetPage({ ...last, rows: last.issues }),
+    getNextPageParam: nextIssueOffset,
   });
 
 /** Every issue of an advances listing, closed ones included, read afresh a page of
- *  `ISSUE_PAGE_ROWS` at a time until the count the pages carry is reached: the listing an issues
- *  table action checks itself against (`listAll`, `issues-table-actions.ts`). Read whole, the
- *  largest priority's 2,977 issues took 92 to 103 ms in the lab on `main`, over the 75 ms that
- *  stands for production's 200 (build Job `infra-5609-cutbc-t2-zx5rs`); each page of 200 is a
- *  read of its own within it. The pages are consecutive reads, not one snapshot: a row a write
- *  moves across a page's edge between two of them is read twice, and the copy read last is kept
- *  in the place of the first, as the unpaged read keeps each issue once. */
+ *  `ISSUE_PAGE_ROWS` at a time until the count the pages carry is reached, each issue once
+ *  (`issuesOfPages`): the listing an issues table action checks itself against (`listAll`,
+ *  `issues-table-actions.ts`). Read whole, the largest priority's 2,977 issues took 92 to 103 ms
+ *  in the lab on `main`, over the 75 ms that stands for production's 200 (build Job
+ *  `infra-5609-cutbc-t2-zx5rs`); each page of 200 is a read of its own within it. */
 export async function everyAdvancesIssue(listing: AdvancesListing): Promise<IssueSummary[]> {
-  const byKey = new Map<string, IssueSummary>();
+  const pages: IssueSummaryPage[] = [];
   for (let offset: number | undefined = 0; offset !== undefined; ) {
-    const page = await api.listIssuePage({
-      ...advancesIssuesParams(listing),
-      limit: ISSUE_PAGE_ROWS,
-      offset,
-    });
-    for (const issue of page.issues ?? []) byKey.set(issue.key, issue);
-    offset = nextOffsetPage({ ...page, rows: page.issues });
+    const page = await advancesIssuePage(listing, false, offset);
+    pages.push(page);
+    offset = nextIssueOffset(page);
   }
-  return [...byKey.values()];
+  return issuesOfPages(pages);
 }
 
 /** Every live priority with the work under each and the two faults beside them

@@ -8,9 +8,10 @@
  *  `curl`, which answers /healthz and the priorities and records each URL; `gh`, which answers
  *  GitHub's compare; `gcloud`, which answers the read of the fleet's announcement with the row's
  *  entries and each read of the access log with the row's lines, the probe id its filter names put
- *  in each; `sleep`, which records its argument and returns at once; and `bunx`, the browser run,
+ *  in each; `sleep`, which records its argument and returns at once; `bunx`, the browser run,
  *  which records the user agent and the priority the script hands it and writes the row's
- *  record of the loads where the script asks for it. */
+ *  record of the loads where the script asks for it; and, where a row names one, `date`, the
+ *  host's clock. */
 
 import { expect, test } from "bun:test";
 import { join } from "node:path";
@@ -31,6 +32,8 @@ import {
   lookEnv,
   type Printed,
   printed,
+  probeLineWith,
+  probeLogAnswer,
   recorded,
   requestLine,
   requiredInputs,
@@ -47,12 +50,15 @@ const required: Readonly<Record<string, string>> = {
   DISPATCH_TOKEN: "not-a-real-bearer",
 };
 
-/** GET /api/v1/priorities as the stand-in answers it: the second priority holds the most issues,
- *  609, counted over every status of `work.by_status`. */
+/** GET /api/v1/priorities as the stand-in answers it: the second priority holds the most open
+ *  issues, 609, counted over every status of `work.by_status`, which names the open ones alone. */
 const priorities = JSON.stringify({
   priorities: [
     { id: "small-priority", work: { by_status: { todo: 3, in_progress: 1 } } },
-    { id: "largest-priority", work: { by_status: { todo: 400, in_progress: 100, done: 109 } } },
+    {
+      id: "largest-priority",
+      work: { by_status: { todo: 400, in_progress: 100, backlog: 100, icebox: 9 } },
+    },
   ],
 });
 
@@ -75,6 +81,8 @@ interface Production {
   readonly sendsNothing?: boolean;
   /** The access log's lines, `@PROBE@` standing for the probe id. */
   readonly log?: readonly string[];
+  /** What the host's clock answers `date -u +%s`, where a row names it; else the clock's own. */
+  readonly clock?: string;
 }
 
 /** An access log line of a read behind the first rows that took `elapsed`. */
@@ -105,21 +113,11 @@ function standIns(dir: string, production: Production): Record<string, string> {
     `  *) echo "curl: no answer for $url" >&2; return 6 ;;`,
     "esac",
   ];
-  const agent = "user_agent=priority-page-production/";
-  const probeId = `${"[0-9a-f]".repeat(40)}/${"[0-9a-f]".repeat(16)}`;
   const gcloud = [
     `local dir='${dir}' probe='' argument='' text=''`,
     gcloudRecord(dir),
     ...announcementAnswer(production.announcement),
-    'for argument in "$@"; do',
-    `  if [[ $argument == *${agent}${probeId}* ]]; then`,
-    `    probe=\${argument#*${agent}}`,
-    `    probe=\${probe:0:57}`,
-    "  fi",
-    "done",
-    "[[ -n $probe ]] || return 0",
-    `IFS= read -r -d '' text <"$dir/log" || true`,
-    `printf '%s' "\${text//@PROBE@/"$probe"}"`,
+    ...probeLogAnswer("priority-page-production", ""),
   ];
   const record = production.browser === undefined ? "" : JSON.stringify(production.browser);
   const bunx = [
@@ -129,9 +127,11 @@ function standIns(dir: string, production: Production): Record<string, string> {
       : [`printf '%s' '${record}' >"$PRIORITY_PAGE_PRODUCTION_OUT"`]),
   ];
   const sleep = [`printf '%s\\n' "$*" >>'${join(dir, "sleeps")}'`];
+  const date: Record<string, string[]> =
+    production.clock === undefined ? {} : { date: [`echo '${production.clock}'`] };
   return standInFunctions(
     dir,
-    { curl, gh: gh(dir, production.compare), gcloud, sleep, bunx },
+    { curl, gh: gh(dir, production.compare), gcloud, sleep, bunx, ...date },
     production.log
   );
 }
@@ -176,8 +176,7 @@ const passing = [
 
 /** The line that ends a probe: its id, when it began, where it stopped, and the paged verdict its
  *  browser saw, each a value the next look takes. */
-const probeLine =
-  /^PROBE_ID=([0-9a-f]{40}\/[0-9a-f]{16}) PROBE_AT=(\S+) PROBE_STOPPED=(\S+) PROBE_PAGED=(\S+)$/;
+const probeLine = probeLineWith("PROBE_PAGED");
 
 test(
   "a fleet that does not carry the merge waits, and loads nothing",
@@ -221,7 +220,7 @@ test(
         run.lines.some((text) => pattern.test(text)),
         said(run)
       ).toBe(true);
-    expect(run.lines).toContain("priority largest-priority: 609 issues");
+    expect(run.lines).toContain("priority largest-priority: 609 open issues");
     expect(run.lines).toContain("navigation to the first row: p90 700 ms over 200 loads");
     expect(run.lines).toContain("the first rows: p90 180 ms over 200 loads, at most 200 ms");
     const probe = run.lines.map((text) => probeLine.exec(text)).find((found) => found !== null);
@@ -397,6 +396,27 @@ test(
     expect(run.lines.at(-1)).toMatch(
       /^read again at or after \S+ with PROBE_ID=\S+ PROBE_AT=\S+ PROBE_STOPPED=none PROBE_PAGED=yes$/
     );
+  },
+  rowLimit("short")
+);
+
+// A replay of a probe that stopped where the server was not slow owes a new probe, an hour from
+// now by the host's clock: a clock that answers no count of seconds there ends the look, which
+// cannot measure, rather than naming a time an hour after the epoch.
+test(
+  "a clock that answers no count of seconds for the line a waiting look ends on cannot measure",
+  async () => {
+    const run = await look(
+      "no clock",
+      { sendsNothing: true, clock: "not-a-clock", log: times(21, line(40)) },
+      { ...replayed(), PROBE_STOPPED: "loads:21", PROBE_PAGED: "yes" }
+    );
+    expect(run.code, said(run)).toBe(2);
+    expect(run.lines).toContain(
+      "the first rows: stopped after 21 loads, 0 of them over 200 ms on the server"
+    );
+    expect(run.stderr).toContain("date -u +%s answered not-a-clock, not a count of seconds");
+    expect(run.lines.filter((text) => text.startsWith("read again"))).toEqual([]);
   },
   rowLimit("short")
 );

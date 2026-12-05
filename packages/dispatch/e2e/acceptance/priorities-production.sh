@@ -86,14 +86,6 @@ readonly summary_below=2048 bound_ms=200 reads_wanted=200 window_s=10800 max_tim
 work_dir
 trap 'rm -rf "$work"' EXIT
 
-# now: the host's clock, in seconds since the epoch.
-now() {
-  local seconds
-  seconds="$(date -u +%s)"
-  [[ "$seconds" =~ ^[0-9]+$ ]] || cannot_measure "date -u +%s answered $seconds, not a count of seconds"
-  printf '%s' "$seconds"
-}
-
 if [[ -n "${WINDOW_START:-}" ]]; then
   # The negative control: the three hours it names, whatever commit the fleet serves.
   epoch WINDOW_START

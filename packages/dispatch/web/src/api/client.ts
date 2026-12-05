@@ -1360,7 +1360,8 @@ export class DispatchApiClient {
   /** One page of the issue list (`limit` 1 to `MAX_ISSUE_PAGE_LIMIT`, from `offset`), with the
    *  count of every issue the filters match, which says where the next page starts
    *  (`nextOffsetPage`). A server answers a request that names `limit` with the page object
-   *  alone; a plain list is read as one page that holds every row, so a caller pages on. */
+   *  alone; a plain list is read as one page that holds every row, so `nextOffsetPage` finds no
+   *  page after it. */
   async listIssuePage(
     query: Query<"/api/v1/issues", "get"> & { limit: number; offset: number }
   ): Promise<IssueSummaryPage> {

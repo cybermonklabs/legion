@@ -11,6 +11,7 @@ import {
 } from "../api/event-feed";
 import { askThreadsIssue, eventRefreshTargets } from "../api/event-refresh";
 import {
+  advancesIssuePagesQuery,
   advancesIssuesQuery,
   agentMessagesQuery,
   architectureSourcesQuery,
@@ -2150,6 +2151,35 @@ test("a priority.updated of a deleted priority refetches no issue read that does
     "priorityHistory",
     "prioritySummary",
   ]);
+});
+
+// A priority's page reads the work under it a page at a time (`advancesIssuePagesQuery`), a read
+// whose data is its pages: a delete reads another priority's paged work again where a row of any of
+// its pages advances the deleted priority, and spares it where none does.
+test("a priority.updated of a deleted priority refreshes a paged listing whose later page holds an issue advancing it", () => {
+  const queryClient = new QueryClient();
+  const pageOf = (key: string, ...advances: string[]) => ({
+    issues: [{ advances: advances.map((id) => ({ id, inherited: false })), key }],
+    limit: 200,
+    offset: 0,
+    total: 2,
+  });
+  // The keys alone, untyped by the read's data: the rows hold only what the check reads.
+  const holds: QueryKey = advancesIssuePagesQuery({ advances: "oss-verify" }, true).queryKey;
+  const spares: QueryKey = advancesIssuePagesQuery({ advances: "rocq-lean" }, true).queryKey;
+  queryClient.setQueryData(holds, {
+    pageParams: [0, 1],
+    pages: [pageOf("CORE-1", "oss-verify"), pageOf("CORE-2", "oss-verify", "linkage-closure")],
+  });
+  queryClient.setQueryData(spares, {
+    pageParams: [0, 1],
+    pages: [pageOf("CORE-3", "rocq-lean"), pageOf("CORE-4", "rocq-lean", "oss-verify")],
+  });
+  refreshQueries(queryClient, eventRefreshTargets(priorityWrite("deleted"), "alice"));
+  expect({
+    holds: queryClient.getQueryState(holds)?.isInvalidated,
+    spares: queryClient.getQueryState(spares)?.isInvalidated,
+  }).toEqual({ holds: true, spares: false });
 });
 
 // No read of this page carries a project's owner, visibility or access list yet, and the one

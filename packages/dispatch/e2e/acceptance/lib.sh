@@ -1,6 +1,6 @@
 # shellcheck shell=bash
 # The preamble the acceptance drivers share: the bearer each run reads, the directory it works in,
-# the lines it prints for a check, the CLI it runs and the steps of the two looks at production.
+# the lines it prints for a check, the CLI it runs and the steps of the three looks at production.
 # Sourced, never run. Each function that refuses prints why on stderr and exits the calling script
 # with 2; one that names its usage calls the caller's own `usage`.
 #
@@ -307,6 +307,18 @@ access_log() {
   container_log --format='value(textPayload)' 'textPayload:"msg=\"dispatch: request\""' "$@"
 }
 
+# request_fields LINE WHOSE: sets `status` and `elapsed`, the status and the elapsed_ms LINE holds,
+# an access log line of a request with a space before and after it. A line that lacks either ends
+# the run, which cannot measure, on `WHOSE holds no status:LINE` or `WHOSE holds no
+# elapsed_ms:LINE`.
+# shellcheck disable=SC2034 # $status and $elapsed are this function's answer, read by its caller
+request_fields() {
+  [[ "$1" =~ \ status=([0-9]+)\  ]] || cannot_measure "$2 holds no status:$1"
+  status=$((10#${BASH_REMATCH[1]}))
+  [[ "$1" =~ \ elapsed_ms=([0-9]+)\  ]] || cannot_measure "$2 holds no elapsed_ms:$1"
+  elapsed=$((10#${BASH_REMATCH[1]}))
+}
+
 # announcement: the server's newest announcement of a build in production's container logs over
 # the 7 days before now, the entry's own time and its line. The server writes that line once, when
 # every live server process serves one build
@@ -408,7 +420,9 @@ fetch() {
 # PROBE_AT and PROBE_STOPPED, sends nothing, and reads that probe's lines back. The steps below
 # read what the look sets: `forms`, the forms in the order the probe sends them; `reads_per_form`
 # and `stop_after`; `wanted`, yes where the look measures a fleet that carries MERGE_SHA and no
-# where BEFORE_DEPLOY=1 measures one that does not, and `before_deploy`; `base`, `merge` and `work`.
+# where BEFORE_DEPLOY=1 measures one that does not, and `before_deploy`; `log_window_s`,
+# `log_pause_s` and `log_pauses`; `base`, `merge` and `work`. `probe_log_wait` calls the look's own
+# `read_log` and `complete`, as `hold_roles` calls its `send`.
 
 # fleet_serves_merge WAIT: the steps before a probe is sent. /healthz's `fleet_commit` must carry
 # MERGE_SHA by GitHub's compare (`wanted` yes), or with BEFORE_DEPLOY=1 must not (`wanted` no), and
@@ -438,6 +452,36 @@ fleet_serves_merge() {
     fleet_since "$now_s"
     fleet_waits "$now_s" "$1"
   fi
+}
+
+# largest_priority: the live priority with the most open issues by GET /api/v1/priorities, which
+# counts each priority's open work by status (`work.by_status`). Sets `priority` and `open_issues`,
+# and prints them. An answer other than 200, or one that names no live priority with an open
+# issue, ends the look, which cannot measure.
+# shellcheck disable=SC2034 # $priority and $open_issues are this function's answer
+largest_priority() {
+  local largest
+  fetch "$work/priorities" "$base/api/v1/priorities" -H "@$work/auth"
+  [[ "$code" == 200 ]] ||
+    cannot_measure "GET /api/v1/priorities answered HTTP $code: $(head -c 300 "$work/priorities" 2>/dev/null)"
+  largest="$(jq -r '[.priorities[]? | {id, open: ([.work.by_status[]?] | add // 0)}]
+    | sort_by(-.open) | .[0] // empty | "\(.id) \(.open)"' "$work/priorities" 2>/dev/null)" || largest=''
+  read -r priority open_issues <<<"$largest" || true
+  [[ -n "${priority:-}" && "${open_issues:-0}" =~ ^[1-9][0-9]*$ ]] ||
+    cannot_measure "no live priority has an open issue: $(head -c 300 "$work/priorities")"
+  printf 'priority %s: %s open issues\n' "$priority" "$open_issues"
+}
+
+# probe_starts: the probe a look sends. Sets `probe_id`, the fleet's commit, a slash and 16 random
+# hex digits; `probe_at_s`, a minute before now, from which the look reads the probe's lines back;
+# and `probe_at`, that time as a look prints it.
+# shellcheck disable=SC2034 # what this function sets is its answer, read by its caller
+# shellcheck disable=SC2154 # what this reads the look sets, as the probes' steps above say
+probe_starts() {
+  probe_id="$fleet/$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')"
+  [[ "$probe_id" =~ ^[0-9a-f]{40}/[0-9a-f]{16}$ ]] || cannot_measure "no probe id could be made: $probe_id"
+  probe_at_s=$(($(now) - 60))
+  probe_at="$(stamp "$probe_at_s")"
 }
 
 # probe_inputs: an earlier look's probe, PROBE_ID, PROBE_AT and PROBE_STOPPED as the line that ends
@@ -483,4 +527,63 @@ probe_replays() {
     cannot_measure "probe $probe_id read $probe_commit, which $relation $merge (GitHub's compare: $compared)${BEFORE_DEPLOY:+ under BEFORE_DEPLOY=1}: it read another build"
   fi
   printf 'PROBE_ID given: this look sends nothing and reads back the lines of probe %s\n' "$probe_id"
+}
+
+# probe_log_wait: the probe's lines the log holds (the look's `read_log`), read again every
+# `log_pause_s` seconds, at most `log_pauses` times, until the log holds every line the probe sent
+# (the look's `complete`).
+# shellcheck disable=SC2154 # what this reads the look sets, as the probes' steps above say
+probe_log_wait() {
+  local pauses=0
+  read_log
+  until complete || ((pauses >= log_pauses)); do
+    sleep "$log_pause_s"
+    pauses=$((pauses + 1))
+    read_log
+  done
+}
+
+# probe_ends MISSING RESTART [MORE]: the line a look that did not fail ends on where it waits
+# (exit 3), from the host's clock (`now`). With MISSING 1 the log lacks lines of the probe: within
+# the two hours after PROBE_AT the look is read again in ten minutes with the probe's values, MORE
+# after PROBE_STOPPED; after them those lines are lost. With RESTART 1 a form stopped where the
+# server was not slow. Each of those two owes a new probe an hour from now. With neither, the
+# look goes on.
+# shellcheck disable=SC2154 # what this reads the look sets, as the probes' steps above say
+probe_ends() {
+  local now_s
+  (($1 || $2)) || return 0
+  now_s="$(now)"
+  if (($1)); then
+    if ((now_s < probe_at_s + log_window_s)); then
+      printf 'read again at or after %s with PROBE_ID=%s PROBE_AT=%s PROBE_STOPPED=%s%s\n' \
+        "$(stamp $((now_s + 600)))" "$probe_id" "$probe_at" "$stopped" "${3:-}"
+      exit 3
+    fi
+    printf 'the lines of probe %s the log lacks are lost: two hours have passed since PROBE_AT\n' "$probe_id"
+  fi
+  printf 'read again at or after %s with no PROBE_ID\n' "$(stamp $((now_s + 3600)))"
+  exit 3
+}
+
+# The checks of the priority page, priority-page-lab.sh in the lab and priority-page-production.sh
+# in production, each print these two lines of a browser run's loads, which read the caller's
+# `most_rows`, the most rows a read behind a load's first rows may ask for.
+
+# navigation_line FILE: `navigation to the first row: p90 N ms over M loads`, the times FILE holds,
+# one a line, from each load's navigation to its first row; nothing where it holds none.
+navigation_line() {
+  [[ -s "$1" ]] || return 0
+  printf 'navigation to the first row: p90 %d ms over %d loads\n' "$(p90 "$1")" "$(wc -l <"$1")"
+}
+
+# paged_line PAGED: the `paged:` verdict, yes where every read behind a load's first rows carries a
+# limit of at most `most_rows`, and no where one does not.
+# shellcheck disable=SC2154 # most_rows is set by the check that sources this file
+paged_line() {
+  if [[ "$1" == yes ]]; then
+    printf 'paged: every read behind the first rows carries a limit of at most %d\n' "$most_rows"
+  else
+    printf 'paged: a read behind the first rows carries no limit\n'
+  fi
 }

@@ -35,6 +35,7 @@ import { appKeymap, useKeymapScope } from "../shell/keymap";
 import { SendExpiredError, SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { plainWrite, writesOf } from "../writes/write-store";
 import { IssuesTable } from "./IssuesTable";
+import { issuePageOf } from "./issue-page-fixture";
 import { tableStorageKey } from "./issues-table-action-storage";
 import { issueTableLayout } from "./issues-table-columns";
 import type { IssueListing } from "./issues-table-data";
@@ -181,15 +182,9 @@ function table(
   );
   // A priority's work is read a page at a time (`readsInPages`), answered from the same rows, cut
   // where the request names.
-  const pages = spyOn(api, "listIssuePage").mockImplementation(async (options) => {
-    const rows = await answered(options);
-    return {
-      issues: rows.slice(options.offset, options.offset + options.limit),
-      total: rows.length,
-      limit: options.limit,
-      offset: options.offset,
-    };
-  });
+  const pages = spyOn(api, "listIssuePage").mockImplementation(async (options) =>
+    issuePageOf(await answered(options), options)
+  );
   const state = spyOn(api, "getMyState").mockResolvedValue({});
   const registry = spyOn(api, "listAgents").mockImplementation(async () => agents ?? []);
   const viewer = spyOn(api, "whoAmI").mockResolvedValue({

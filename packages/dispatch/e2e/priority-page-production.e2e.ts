@@ -8,17 +8,21 @@
  *  It loads `<PRIORITY_PAGE_PRODUCTION_URL>/priorities/<PRIORITY_PAGE_PRODUCTION_PRIORITY>` up to
  *  `PRIORITY_PAGE_PRODUCTION_LOADS` times, one at a time, each in a fresh context that sends the
  *  agent bearer of `PRIORITY_PAGE_PRODUCTION_TOKEN_FILE` as an `Authorization` header on every
- *  request (`extraHTTPHeaders`) and `User-Agent: <PRIORITY_PAGE_PRODUCTION_AGENT>`. The first load
- *  checks that the page is signed in, and records `signedIn: false` and stops at the sign-in
- *  screen. It lets no later page (`offset` over 0) leave the browser, so the access log's issue
- *  list lines of the agent are the reads the first rows come from. For each load it records how many
- *  issue list reads it sent (`sent`), how many of them hold the first rows drawn (`behind`), the
- *  `limit` each of those named (`limits`, null for none), the longest of their times by the
- *  browser's own clock (`readMs`, the request's `responseEnd`), and the time from navigation to the
- *  first row (`firstRowMs`). It stops once `PRIORITY_PAGE_PRODUCTION_STOP_AFTER` loads took more
- *  than `PRIORITY_PAGE_PRODUCTION_SLOW_MS` for that read (`stopped`, the loads sent). */
+ *  request (`extraHTTPHeaders`) and `User-Agent: <PRIORITY_PAGE_PRODUCTION_AGENT>`. Each load
+ *  checks that the page is signed in; one that shows the sign-in screen records `signedIn: false`
+ *  and stops the run. It lets no later page (`offset` over 0) leave the browser, so the access
+ *  log's issue list lines of the agent are the reads the first rows come from. For each load it
+ *  records how many issue list reads it sent (`sent`), how many of them hold the first rows drawn
+ *  (`behind`), the `limit` each of those named (`limits`, null for none), the longest of their
+ *  times by the browser's own clock (`readMs`, the request's `responseEnd`), and the time from
+ *  navigation to the first row (`firstRowMs`). It stops once `PRIORITY_PAGE_PRODUCTION_STOP_AFTER`
+ *  loads took more than `PRIORITY_PAGE_PRODUCTION_SLOW_MS` for that read (`stopped`, the loads
+ *  sent). */
 import { readFileSync, writeFileSync } from "node:fs";
 import { type Request, test } from "@playwright/test";
+
+import { drawnKeys, holdToFirstRowReads, isIssueList, keysOf, ROW } from "./priority-page-reads";
+import { settledState } from "./settled";
 
 const out = process.env.PRIORITY_PAGE_PRODUCTION_OUT;
 const origin = process.env.PRIORITY_PAGE_PRODUCTION_URL ?? "";
@@ -28,23 +32,7 @@ const tokenFile = process.env.PRIORITY_PAGE_PRODUCTION_TOKEN_FILE ?? "";
 const loads = Number(process.env.PRIORITY_PAGE_PRODUCTION_LOADS ?? "200");
 const stopAfter = Number(process.env.PRIORITY_PAGE_PRODUCTION_STOP_AFTER ?? "21");
 const slowMs = Number(process.env.PRIORITY_PAGE_PRODUCTION_SLOW_MS ?? "1000");
-const ROW = "[data-issue-row]";
 const FIRST_ROW_MS = 60_000;
-
-/** Whether `url` is a read of the issue list itself, not of one issue. */
-const isIssueList = (url: string | URL) => new URL(url).pathname === "/api/v1/issues";
-
-/** The keys an issue list answer holds, whether the plain list or a page of it. */
-function keysOf(body: unknown): string[] {
-  const rows = Array.isArray(body)
-    ? body
-    : body !== null && typeof body === "object" && "issues" in body && Array.isArray(body.issues)
-      ? body.issues
-      : [];
-  return rows.flatMap((row: unknown) =>
-    row !== null && typeof row === "object" && "key" in row ? [String(row.key)] : []
-  );
-}
 
 test("the deployed priority page's first rows and the reads behind them", async ({ browser }) => {
   test.skip(out === undefined, "only e2e/acceptance/priority-page-production.sh runs this");
@@ -68,16 +56,7 @@ test("the deployed priority page's first rows and the reads behind them", async 
     const page = await context.newPage();
     const sent: Request[] = [];
     const answers = new Map<Request, Promise<string[]>>();
-    await page.route(isIssueList, async (route) => {
-      const url = new URL(route.request().url());
-      // The sidebar's pinned issues (`?pinned=true`) are an issue list read too, which can hold
-      // some of the work's keys and would share the probe's log lines: it is answered here with
-      // none, so only the table's own reads reach production.
-      if (url.searchParams.get("advances") !== priority) return route.fulfill({ json: [] });
-      if (Number(url.searchParams.get("offset") ?? "0") > 0) return route.abort();
-      sent.push(route.request());
-      return route.continue();
-    });
+    await holdToFirstRowReads(page, priority, sent);
     page.on("response", (response) => {
       if (isIssueList(response.url()))
         answers.set(
@@ -95,22 +74,22 @@ test("the deployed priority page's first rows and the reads behind them", async 
     let firstRowMs: number | null = null;
     try {
       await row.or(signIn).waitFor({ timeout: FIRST_ROW_MS });
-      if (await signIn.isVisible()) {
-        signedIn = false;
-        await context.close();
-        break;
-      }
       firstRowMs = Date.now() - start;
     } catch {
       firstRowMs = null;
     }
-    const shown = new Set(
-      firstRowMs === null
-        ? []
-        : await page
-            .locator(ROW)
-            .evaluateAll((rows) => rows.map((drawn) => drawn.getAttribute("data-issue-row")))
-    );
+    if (
+      firstRowMs !== null &&
+      (await settledState("the priority page", [
+        ["the sign-in screen", signIn],
+        ["a row", row],
+      ])) === "the sign-in screen"
+    ) {
+      signedIn = false;
+      await context.close();
+      break;
+    }
+    const shown = new Set(firstRowMs === null ? [] : await drawnKeys(page));
     const behind: Request[] = [];
     for (const request of sent) {
       const keys = (await answers.get(request)) ?? [];

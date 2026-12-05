@@ -214,8 +214,10 @@ export function IssuesTable({
   // in flight under none, which opens in the server's own order, the one its first page can be
   // drawn in.
   const paged = readsInPages(listing);
+  // The sort the table opens with, which its link leaves out (`useTableView`).
+  const defaultSorting = paged ? SERVER_ORDER : undefined;
   const { params, view, setFilters, setGrouping, setPagination, setSearch, setSorting } =
-    useTableView(stateKey, paged ? SERVER_ORDER : undefined);
+    useTableView(stateKey, defaultSorting);
   const address = usePageAddress();
   const navigate = useAddressNavigate();
   const { sorting, grouping, filters, search } = view;
@@ -589,16 +591,14 @@ export function IssuesTable({
   const pageCount = table.getPageCount();
   // Held until every page of a listing read in pages is in: a link to the table's tenth page of
   // rows names rows the pages in so far may not reach yet.
-  const allIn = issues.allIn;
   useEffect(() => {
     if (
       (!wantsDone || everyIssue.data !== undefined) &&
-      issues.data &&
-      allIn &&
+      issues.allIn &&
       pagination.pageIndex >= Math.max(pageCount, 1)
     )
       table.setPageIndex(Math.max(pageCount - 1, 0));
-  }, [wantsDone, everyIssue.data, issues.data, allIn, pagination.pageIndex, pageCount, table]);
+  }, [wantsDone, everyIssue.data, issues.allIn, pagination.pageIndex, pageCount, table]);
   const openFacets = useMemo(
     () => (openFilter ? facetCounts(items, openFilter, filters, search) : EMPTY_FACETS),
     [items, openFilter, filters, search]
@@ -678,7 +678,8 @@ export function IssuesTable({
                 Loading closed issues…
               </p>
             ) : null}
-            {loadingRest ? (
+            {/* A later page that failed ends the loading: the alert above says so, with Retry. */}
+            {loadingRest && !issues.isError ? (
               <p aria-live="polite" className={textMutedOnCanvas}>
                 Loading the rest of the issues… {issues.data?.length ?? 0} of {issues.total ?? 0}{" "}
                 in. Filters and sorts wait for every issue.
@@ -695,7 +696,7 @@ export function IssuesTable({
         ) : null}
 
         <IssueTableToolbar
-          defaultSorting={paged ? SERVER_ORDER : undefined}
+          defaultSorting={defaultSorting}
           selection={pickedChip}
           stateKey={stateKey}
           table={table}

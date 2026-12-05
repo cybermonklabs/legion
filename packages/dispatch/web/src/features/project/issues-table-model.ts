@@ -344,7 +344,7 @@ export const defaultView: View = {
   pageSize: 50,
   selection: null,
 };
-/** The sort a table whose listing the server reads in pages opens with (`readsInPages`): none,
+/** The sort a table whose listing is read in pages (`readsInPages`) opens with: none,
  *  so its rows stand in the order the server answers them, lifecycle status and then rank, the
  *  one order its first page can be drawn in before the rest is in. Queue, the default of every
  *  other table, orders rows by their place among every queued issue, which only the whole
@@ -686,21 +686,18 @@ export function narrowsNothing(view: View): boolean {
 /**
  * Whether `view` of a table read in pages shows exactly the rows its read answers, in the order
  * the server answers them, so the rows read so far can be drawn before the last page is in: no
- * sort of the table's own (`SERVER_ORDER`), no grouping, no search, no issues picked (`only=`),
- * and no filter but the one the read applies itself - the open statuses on the open read, none on
- * the read of every issue (`everyIssue`). Every other view sorts or narrows the whole listing,
- * and waits for its last page. The flags beside the view, Needs you and Unread, narrow it too.
+ * sort of the table's own (`SERVER_ORDER`), no grouping, and nothing that narrows the rows
+ * (`narrowsNothing`) but the one filter the read applies itself - the open statuses on the open
+ * read, none on the read of every issue (`everyIssue`). Every other view sorts or narrows the
+ * whole listing, and waits for its last page. The flags beside the view, Needs you and Unread,
+ * narrow it too.
  */
 export function viewAnsweredByRead(view: View, everyIssue: boolean): boolean {
-  const [only, ...more] = view.filters;
   return (
     view.sorting.length === 0 &&
     view.grouping.length === 0 &&
-    view.search.trim() === "" &&
-    view.selection === null &&
-    (everyIssue
-      ? only === undefined
-      : only?.id === "status" && isDefaultStatus(only.value) && more.length === 0)
+    narrowsNothing(view) &&
+    view.filters.length === (everyIssue ? 0 : 1)
   );
 }
 export function writeUrl(

@@ -1,6 +1,6 @@
 import { ISSUE_TITLE_MAX } from "@legion/contracts/dispatch-api-constants";
 import { useQuery } from "@tanstack/react-query";
-import { type ReactNode, useMemo, useState } from "react";
+import { memo, type ReactNode, useMemo, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import { prioritiesQuery } from "../../api/queries";
 import { DisclosureToggle } from "../../components/DisclosureToggle";
@@ -123,6 +123,16 @@ function PriorityView({ id }: { id: string }): ReactNode {
     () => new Map((priorities.data?.priorities ?? []).map((row) => [row.id, row.title])),
     [priorities.data]
   );
+  // The priority and every owner the priorities name, which the owner's field offers, built once
+  // a read too: each page of the work that lands draws this view again, and the priority as it is
+  // shown (`PriorityShown`) draws again only when what it is handed changes.
+  const { item, owners } = useMemo(() => {
+    const items = buildPriorityItems(priorities.data?.priorities ?? []);
+    return {
+      item: items.find((candidate) => candidate.priority.id === id),
+      owners: [...new Set(items.map(ownerOf))].sort((a, b) => a.localeCompare(b)),
+    };
+  }, [priorities.data, id]);
 
   if (priorities.isPending) return <LoadingSkeleton label="Loading the priority" />;
   if (priorities.isError)
@@ -134,8 +144,6 @@ function PriorityView({ id }: { id: string }): ReactNode {
         retrying={priorities.isFetching}
       />
     );
-  const items = buildPriorityItems(priorities.data.priorities ?? []);
-  const item = items.find((candidate) => candidate.priority.id === id);
   if (item === undefined)
     return (
       <EmptyState
@@ -144,7 +152,6 @@ function PriorityView({ id }: { id: string }): ReactNode {
         message="No priority of that id is written."
       />
     );
-  const owners = [...new Set(items.map(ownerOf))].sort((a, b) => a.localeCompare(b));
   return (
     <PriorityShown
       byProject={byProject}
@@ -165,7 +172,7 @@ function PriorityView({ id }: { id: string }): ReactNode {
  * reader's text offered to copy there, rather than a page that offers it nowhere. The read going
  * from under it takes this part off the page, which hands what it claimed back to the line.
  */
-function PriorityShown({
+const PriorityShown = memo(function PriorityShown({
   byProject,
   item,
   listing,
@@ -316,4 +323,4 @@ function PriorityShown({
       <PriorityMargin id={id} />
     </div>
   );
-}
+});
