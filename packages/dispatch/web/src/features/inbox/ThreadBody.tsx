@@ -66,7 +66,7 @@ import { rootOf } from "../conversation/conversation-model";
 import { deliveryMode, noDeliveryLine } from "../conversation/delivery";
 import { KeptReplyToDeleted } from "../conversation/KeptDraftOffers";
 import { MentionComposer } from "../conversation/MentionComposer";
-import { placeInView } from "../doc/readers-place";
+import { placeInView, whatIsDrawnToScroll, whereTheReaderIs } from "../doc/readers-place";
 import { useProjectArtifact } from "../document/useProjectArtifact";
 import { AgentName } from "../refs/AgentName";
 import { agentsQuery } from "../refs/agent-registry";
@@ -75,6 +75,7 @@ import { EditedMark } from "../refs/PostMarks";
 import { type PostDeletion, postDeletion } from "../refs/post-marks";
 import { Timestamp } from "../refs/Timestamp";
 import { textSourceOf } from "../refs/text-references";
+import { onMarkdownLatePaint } from "../refs/useRenderedMarkdown";
 import { type DwellRef, useDwell } from "../shell/useDwell";
 import { EarlierReplies } from "../threads/EarlierReplies";
 import { threadLayout, unreadWrites } from "../threads/thread-layout";
@@ -173,6 +174,10 @@ function ThreadTurnView({
   );
 }
 
+/** How far, in pixels, the box carrying a thread may stand from where its last placement left
+ *  it and still read as the reader not having moved, as `use-follow-latest.ts` reads it. */
+const PLACED_TOLERANCE_PX = 1;
+
 /**
  * The thread as it is drawn: the root, the replies in the reader's order with the oldest read
  * ones folded behind **Show N earlier replies**, and the composer at the end of that order, next
@@ -208,6 +213,7 @@ function ThreadTurns({
   const [order] = useThreadOrder();
   const [showEarlier, setShowEarlier] = useState(false);
   const firstUnread = useRef<HTMLDivElement>(null);
+  const drawnThread = useRef<HTMLDivElement>(null);
   const { composerFirst, folded, shown } = threadLayout({
     collapse: true,
     order,
@@ -221,11 +227,39 @@ function ThreadTurns({
   // scrolls nothing.
   const openedIn = useRef({ order, threadId });
   if (openedIn.current.threadId !== threadId) openedIn.current = { order, threadId };
+  const orderNow = useRef(order);
+  orderNow.current = order;
   const openAt = openAtFirstUnread && openedIn.current.order === "oldest" ? threadId : undefined;
+  // The thread can draw before the Markdown engine's chunk has arrived - a cold Inbox landing
+  // seeds its comments, so it draws in the first commit - and its bodies are then short: still
+  // pending, or empty where a body carries its tree and waits for the engine to draw it. The
+  // column may not scroll yet, and the placement made in the commit the thread opens in lands
+  // nowhere. So while the thread is open, a body of this thread that paints late
+  // (`onMarkdownLatePaint`) places the reader at the first unread message again, for as long as
+  // the box carrying that message (`whatIsDrawnToScroll`) stands where the last placement left
+  // it: a reader who has scrolled since keeps the place they scrolled to. It is the rule Jump to
+  // latest follows (`features/conversation/use-follow-latest.ts`, `followedAt`), less its reading
+  // of a reader at the top of the box as still placed, since the top here is above the first
+  // unread message rather than at it. A late paint while the reader has another order picked
+  // places nothing, as the pick itself scrolls nothing: the order is read as the paint lands
+  // (`orderNow`) rather than made a dependency, which would place them again on a pick back to
+  // Oldest first. It waits for nothing: the late paint is what says the bodies have grown.
   useEffect(() => {
     if (openAt === undefined) return;
     const unreadFrom = firstUnread.current;
-    if (unreadFrom !== null) placeInView(unreadFrom, { block: "start" });
+    if (unreadFrom === null) return;
+    const box = whatIsDrawnToScroll(unreadFrom);
+    const place = (): number => {
+      placeInView(unreadFrom, { block: "start" });
+      return whereTheReaderIs(box);
+    };
+    let placedAt = place();
+    return onMarkdownLatePaint((element) => {
+      if (orderNow.current !== "oldest") return;
+      if (drawnThread.current?.contains(element) !== true) return;
+      if (Math.abs(whereTheReaderIs(box) - placedAt) > PLACED_TOLERANCE_PX) return;
+      placedAt = place();
+    });
   }, [openAt]);
   /** The first message of the thread, in drawn order, that the reader has not read. */
   const firstUnreadId = [...(root === undefined ? [] : [root]), ...shown].find((turn) =>
@@ -261,7 +295,7 @@ function ThreadTurns({
     />
   );
   return (
-    <div className="mt-2 space-y-2" data-inbox-thread={threadId}>
+    <div className="mt-2 space-y-2" data-inbox-thread={threadId} ref={drawnThread}>
       {root === undefined ? null : turnView(root)}
       {composerFirst ? composer : fold}
       {shown.length === 0 ? null : <div className="space-y-2">{shown.map(turnView)}</div>}

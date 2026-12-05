@@ -939,16 +939,25 @@ function EarlyNameRead({
   return null;
 }
 
-/** Told of an element the parse worker has just formatted. */
+/** Told of an element a body has just been painted into late (`onMarkdownLatePaint`). */
 type LatePaintListener = (element: HTMLElement) => void;
 
 const latePaintListeners = new Set<LatePaintListener>();
 
 /**
- * Calls `listener` with each element a body the reader was shown as pending has just been painted
- * formatted into, in the task that painted it, before the browser paints. `use-follow-latest.ts`
- * listens: the newest turn, formatting after Jump to latest placed the reader at it, is placed
- * again. Answers the unsubscribe.
+ * Calls `listener` with each element a body has just been painted into after the commit that drew
+ * it, in the task that painted it, before the browser paints: a body the reader was shown as
+ * pending, and one that carries its tree and so waited for the engine's chunk with nothing of it
+ * shown and no pending mark (`renderWithEngine` marks only a body with no tree pending
+ * meanwhile). Two listen, and each places the reader again where it last placed them, if they
+ * still stand there: `use-follow-latest.ts`, where the newest turn formats after Jump to latest
+ * placed the reader at it - an empty body as much as a pending one, which is what its own rule
+ * asks of any body that formats after that placement - and which also places again a reader who
+ * stands at the top of the box, whom it reads as following the newest turn; and the Inbox's
+ * thread (`features/inbox/ThreadBody.tsx`'s `ThreadTurns`), where a body of a thread opened at
+ * its first unread message formats after that placement, which a thread drawn before the engine
+ * had arrived made against bodies still pending or empty and so short, and which places nothing
+ * while the reader has Newest first picked. Answers the unsubscribe.
  */
 export function onMarkdownLatePaint(listener: LatePaintListener): () => void {
   latePaintListeners.add(listener);
@@ -998,13 +1007,15 @@ export function onMarkdownLatePaint(listener: LatePaintListener): () => void {
  * A body with no tree of its own and longer than `markdownWorkerThreshold` is parsed off the
  * page's own thread (`markdown-engine.ts`), so it lands a frame or more after the commit that
  * rendered it. A stored text never does, however long it is: its tree is drawn in the commit
- * that mounted it. Until a parse lands, `isPending` is set and the element holds the body's own
- * literal text - selectable, under nothing - unless it already holds a paint of an earlier
- * source, which it keeps instead, so a streaming turn never flips back to its source between
- * frames. Every paint, the pending one included, recomputes the ask hosts, the reference anchors
- * and the picture anchors in the same callback, so no portal is left pointing into a page that
- * has been replaced; a kept paint replaces nothing and keeps the portals it has. `onRendered`
- * fires on the paint that formats the body, never on the pending one.
+ * that mounted it where the engine's chunk has arrived, and until it has, the element is shown
+ * nothing of the body and is not marked pending (`renderWithEngine`). Until a parse lands,
+ * `isPending` is set and the element holds the body's own literal text - selectable, under
+ * nothing - unless it already holds a paint of an earlier source, which it keeps instead, so a
+ * streaming turn never flips back to its source between frames. Every paint, the pending one
+ * included, recomputes the ask hosts, the reference anchors and the picture anchors in the same
+ * callback, so no portal is left pointing into a page that has been replaced; a kept paint
+ * replaces nothing and keeps the portals it has. `onRendered` fires on the paint that formats
+ * the body, never on the pending one.
  *
  * The wait for an answer belongs to this element, not to the render of one frame. A turn
  * streaming into the live view renders up to ten frames a second (`AgentThread.tsx`), and every
@@ -1017,14 +1028,26 @@ export function onMarkdownLatePaint(listener: LatePaintListener): () => void {
  * and one a newer frame has already painted over.
  *
  * A body that formats after its commit must not move the reader, and nothing else measures a
- * second time: `ViewportAnchor` measures once per commit and `use-follow-latest.ts` places the
- * reader once. So the late paint keeps the reader's place itself, for as long as it is landing
- * - the page's own keeper and no copy of it (`features/doc/readers-place.ts`'s
- * `keepTheReadersPlace`), so a body formatting in the Inbox's reading column holds the reader
- * by scrolling that column rather than the page it does not move. It answers every batch where
- * the batch is seen and holds to wherever the reader has scrolled to meanwhile, and tells
- * `use-follow-latest.ts` about itself (`onMarkdownLatePaint`), which places the reader again
- * where Jump to latest had placed them at the turn that just formatted.
+ * second time: `ViewportAnchor` measures once per commit, and `use-follow-latest.ts` and the
+ * Inbox's thread (`ThreadBody.tsx`'s `ThreadTurns`) each place the reader once. So a paint that
+ * replaces a pending element, and one built in slices, keeps the reader's place itself, for as
+ * long as it is landing - the page's own keeper and no copy of it
+ * (`features/doc/readers-place.ts`'s `keepTheReadersPlace`), so a body formatting in the Inbox's
+ * reading column holds the reader by scrolling that column rather than the page it does not move.
+ * It answers every batch where the batch is seen and holds to wherever the reader has scrolled to
+ * meanwhile.
+ *
+ * A paint that replaces a pending element, and every paint that began after the commit that drew
+ * its body, tells those two about itself (`onMarkdownLatePaint`) - among them the worker's answer,
+ * and the paint of a body that carries its tree once the engine's chunk arrives, which waited for
+ * it empty rather than pending: a placement made in the commit that drew either was made against
+ * a body still short. Each places the reader again where it had placed them, at the newest turn
+ * or at a thread's first unread message, if they still stand there: `use-follow-latest.ts` for an
+ * empty body as for a pending one, which is what its own rule asks of a body that formats after
+ * its placement. Jump to latest also places again a reader who stands at the top of the box,
+ * whom `use-follow-latest.ts` reads as following the newest turn. A paint that began inside that
+ * commit - the engine loaded, the parse already cached - and replaces no pending element is not
+ * late and tells nobody, even where its slices finish tasks later.
  *
  * A body of more nodes than one task puts into the page (`paintsAcrossTasks`), where the surface
  * gave a `paintInSlices`, is built a piece at a time and put into the page a batch at a time:
@@ -1150,12 +1173,19 @@ export function useRenderedMarkdown(
     /** Whether a frame newer than this render's source is still owed, which is what leaves the
      *  element marked pending through a paint of an older one. */
     const owed = (): boolean => render !== renders.current;
+    /** Whether this effect is still inside its call to `renderWithEngine`: a paint whose callback
+     *  runs then began in the commit that drew the body, and one that runs once the call has
+     *  returned began after it - the worker's answer, or the engine's chunk a body waited for. */
+    let inTheCommit = true;
     const cancelRender = renderWithEngine(
       markdown,
       tree,
       softBreaks,
       rawHtml,
       ({ engine, openMermaidFence, parsed, pending }) => {
+        // Read as the paint begins and kept for its `finish`, so a paint begun in the commit is
+        // never taken for a late one because its slices finish tasks after it.
+        const late = !inTheCommit;
         // Nothing of an answer reaches an element that has gone, or one a newer frame has
         // already painted: those are the two ways a kept answer stops being worth having.
         if (root.current !== element || render < paintedRender.current) {
@@ -1246,7 +1276,7 @@ export function useRenderedMarkdown(
               openMermaidFence
             );
           }
-          if (replacesPending) {
+          if (replacesPending || late) {
             for (const listener of [...latePaintListeners]) {
               listener(element);
             }
@@ -1333,6 +1363,7 @@ export function useRenderedMarkdown(
       // newer frame (`markdown-engine.ts`).
       { keepAPostedParse: true }
     );
+    inTheCommit = false;
     return cancelRender;
   }, [
     Card,
