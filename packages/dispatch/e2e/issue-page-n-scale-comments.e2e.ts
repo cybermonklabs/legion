@@ -12,8 +12,9 @@ import { test } from "./test";
 test("the page keeps its load bound on the largest issues under each control of the row: the comments copy @phone", async ({
   browser,
 }) => {
-  // The comments seed and seven cold loads take the longest. The probe measured up to
-  // 33 s to draw the view controls. Leave room for the timed reads within the shard limit.
-  test.setTimeout(720_000);
+  // The comments seed and seven cold loads take the longest. Its slowest run in a full-lane CI
+  // run of this pull request was 6.1 min (363 to 369 s), on chromium, in leg 5's log of run
+  // 47460162859; the bound is at least twice that, rounded up to ten seconds.
+  test.setTimeout(740_000);
   await runScaleCopy(browser, SCALE_COPIES[0]);
 });
