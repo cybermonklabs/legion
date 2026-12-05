@@ -21,12 +21,17 @@ type Comparison struct {
 // is an *Answer, a 404 for a base or head GitHub lacks among them.
 func (c Client) Compare(ctx context.Context, base, head string) (Comparison, error) {
 	var comparison Comparison
-	err := c.Get(ctx, "/compare/"+comparedName(base)+"..."+comparedName(head)+"?per_page=1", &comparison)
+	err := c.Get(ctx, "/compare/"+RefPath(base)+"..."+RefPath(head)+"?per_page=1", &comparison)
 	return comparison, err
 }
 
-// comparedName is name, a branch or a commit, as a part of a compare's path: every character a URL
-// path would read as its own syntax escaped, and each `/` kept.
-func comparedName(name string) string {
-	return strings.ReplaceAll(url.PathEscape(name), "%2F", "/")
+// RefPath is branch as a path under any route of GitHub's REST API that takes a branch name with
+// its slashes kept - /git/ref/heads/, /rules/branches/, /branches/, and each side of a compare's
+// /compare/{base}...{head}, which takes a commit as well: every character a URL path would read
+// as its own syntax (`#`, `?`, `%`, and the rest url.PathEscape escapes) escaped, and each `/`
+// kept, since GitHub reads a branch name's slashes as part of the name on each of those routes, so
+// GitHub reads the one branch named. A `%2F` written in the name stays itself: its `%` is escaped
+// with the rest, so no slash comes of it.
+func RefPath(branch string) string {
+	return strings.ReplaceAll(url.PathEscape(branch), "%2F", "/")
 }
