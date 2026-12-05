@@ -43,10 +43,10 @@ const (
 // branch refusals' and 20261202072700_pull_requests_by_task's, which write no check, and the task
 // copies', which writes the check again last, over the seeded merge read, which both lists keep.
 // The store holds no migration above 20261203030347, so none of the eight above it,
-// 20261203085337_phase_step_key, 20261203110224_claim_session_agent, 20261203194037_tree_run,
-// 20261203212249_stacked_merge_snapshots, 20261204000100_task_held, 20261204000200_step_wait,
-// 20261204000201_waited_starts and 20261204000300_delivery_branch, whose own ways back would run
-// before theirs, newest first. It is then exactly the store the release before migrated, every
+// 20261203085337_phase_step_key, 20261203110224_claim_session_agent, 20261204000100_task_held,
+// 20261204000200_step_wait, 20261204000201_waited_starts, 20261204000300_delivery_branch,
+// 20261204000400_tree_run and 20261204000500_stacked_merge_snapshots, whose own ways back would
+// run before theirs, newest first. It is then exactly the store the release before migrated, every
 // migration below this one, which is the store that release boots on.
 //
 // The negative controls are the migration absent, where each of the three is refused after Migrate
@@ -162,15 +162,16 @@ func TestTheMigrationOfMergedNewWork(t *testing.T) {
 // stranding its own version. Block B has taken the done-by-checks version row, so the statements
 // that read the defects table and restore the two kind checks are guarded off, and the
 // unconditional deletes, the column drop and the version-row delete still run. The store is
-// migrated through 20261203194037_tree_run, and the ways back of the eight of the thirteen
+// migrated through 20261204000400_tree_run, and the ways back of the twelve of the thirteen
 // migrations above this one that it holds run first, newest first, as a rollback runs them: the
-// tree run's, the claim session agent's 20261203110224, the phase step key's 20261203085337, the
-// outbox kinds' 20261203030347, the stacked merge record's 20261203030000_merged_into_issue_base,
-// the branch refusals', 20261202072700_pull_requests_by_task's and then the task copies'. The
-// store holds no migration above 20261203194037, so none of the five above it,
-// 20261203212249_stacked_merge_snapshots, 20261204000100_task_held, 20261204000200_step_wait,
-// 20261204000201_waited_starts and 20261204000300_delivery_branch, whose own ways back would run
-// before theirs, newest first. So the release before done-by-checks is the database of every
+// tree run's, those of the four of dispatch://INFRA-4113 below it, the delivery branch's
+// 20261204000300, the waited starts' 20261204000201, the step wait's 20261204000200 and the held
+// task's 20261204000100, the claim session agent's 20261203110224, the phase step key's
+// 20261203085337, the outbox kinds' 20261203030347, the stacked merge record's
+// 20261203030000_merged_into_issue_base, the branch refusals',
+// 20261202072700_pull_requests_by_task's and then the task copies'. The store holds no migration
+// above 20261204000400, so not the one above it, 20261204000500_stacked_merge_snapshots, whose own
+// way back would run before theirs. So the release before done-by-checks is the database of every
 // migration below 20261201223437.
 //
 // It fails on the migration before the guard: the way back's first notice reads the dropped
@@ -183,6 +184,7 @@ func TestTheWayBackOfMergedNewWorkRunsAfterTheDoneByChecksBlocks(t *testing.T) {
 	blockA, blockB := doneByChecksWayBack(t)
 	conn := openWayBackConn(t, store)
 	runTheTreeRunWayBack(t, conn)
+	runTheWaysBackBetweenTheTreeRunAndTheClaimSessionAgent(t, conn)
 	if _, err := conn.run(t, wayBackOf(t, claimSessionAgentVersion, claimSessionAgentRelease), ""); err != nil {
 		t.Fatalf("run the way back of %s, which runs before this one: %v", claimSessionAgentRelease, err)
 	}

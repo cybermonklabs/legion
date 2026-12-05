@@ -9,14 +9,14 @@ package textcheck
 import "testing"
 
 // The way back of the release that clears stacked merge snapshots stands in two files: the header
-// of store migration 20261203212249_stacked_merge_snapshots, which ships the block with the
+// of store migration 20261204000500_stacked_merge_snapshots, which ships the block with the
 // migration, and a fenced block of the migration's rollback file,
-// docs/rollbacks/20261203212249_stacked_merge_snapshots.md, under "Rolling back the release that
+// docs/rollbacks/20261204000500_stacked_merge_snapshots.md, under "Rolling back the release that
 // clears stacked merge snapshots", which is where an operator reads it at a rollback.
 const (
-	stackedMergeSnapshotsVersion        = 20261203212249
+	stackedMergeSnapshotsVersion        = 20261204000500
 	stackedMergeSnapshotsWayBackSection = "Rolling back the release that clears stacked merge snapshots"
-	stackedMergeSnapshotsWayBackMark    = "delete from schema_version where version = 20261203212249;"
+	stackedMergeSnapshotsWayBackMark    = "delete from schema_version where version = 20261204000500;"
 )
 
 // The rollback file's way back of the release that clears stacked merge snapshots is the block the

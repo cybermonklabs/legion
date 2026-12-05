@@ -12,7 +12,7 @@ import (
 
 // stackedMergeSnapshotsVersion is the migration that clears each merge snapshot a release before
 // this one wrote from a merge into another issue's branch.
-const stackedMergeSnapshotsVersion = 20261203212249
+const stackedMergeSnapshotsVersion = 20261204000500
 
 // stackedMergeSnapshotsRelease names the release whose way back the migration's header carries, as
 // a failure to read that block names it.
@@ -28,8 +28,8 @@ func runTheStackedMergeSnapshotsWayBack(t *testing.T, conn *wayBackConn) {
 	}
 }
 
-// A database migrated to the newest version of the release before this one
-// (20261203085337_phase_step_key) can hold a merge snapshot that an earlier release saved from a
+// A database migrated through 20261203085337_phase_step_key, below every migration Migrate then
+// applies up to this one, can hold a merge snapshot that an earlier release saved from a
 // merge into another issue's branch. After Migrate:
 // ACME-1's snapshot (into ACME-0's branch legion/ACME-0 on the same repository and project, matched
 // without case on repo) has all six snapshot columns null, its merge history reads no merge and no
@@ -137,7 +137,9 @@ func TestStackedMergeSnapshotsUpgradeClearsStackedSnapshots(t *testing.T) {
 	}
 }
 
-// The database before the migration holds every lower migration, including 20261203194037_tree_run.
+// The database before the migration holds every lower migration, including 20261204000400_tree_run
+// and the four of dispatch://INFRA-4113 below it, 20261204000100_task_held to
+// 20261204000300_delivery_branch.
 // The migration clears stacked merge snapshots and leaves every control snapshot unchanged. The way
 // back deletes only this migration's schema_version row (and runs again with no error), and the
 // roll forward applies this migration again with the same result.

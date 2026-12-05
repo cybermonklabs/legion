@@ -1,4 +1,4 @@
--- 20261203194037_tree_run.up.sql — the tree's run, issues.tree_generation, becomes what the design
+-- 20261204000400_tree_run.up.sql — the tree's run, issues.tree_generation, becomes what the design
 -- news functions and the step's run witness read, so a root's next change, which raises the root's
 -- generation alone, ends no run of its tree's members and of its tree's architect.
 --
@@ -30,10 +30,11 @@
 -- this header, its last paragraph (migrations.WayBack). Run it with every project's daemon on that
 -- database stopped, before the way back of every migration below it, since the ways back of a
 -- rollback run newest first. A rollback to a release that holds 20261201223437_done_by_checks
--- (such as legion-v26.92.0) runs after this one the way back of
--- 20261203110224_claim_session_agent on a database that recorded it, which legion-v26.92.0 does not
--- hold, then only block A of 20261201223437_done_by_checks for each project, and no block B and no
--- other way back. In a rollback to a release before
+-- (such as legion-v26.92.0) runs after this one, on a database that recorded them, the ways back
+-- of 20261204000300_delivery_branch, 20261204000201_waited_starts, 20261204000200_step_wait,
+-- 20261204000100_task_held and 20261203110224_claim_session_agent, in that order, none of which
+-- legion-v26.92.0 holds, then only block A of 20261201223437_done_by_checks for each project, and
+-- no block B and no other way back. In a rollback to a release before
 -- 20261201223437, 20261201223437_done_by_checks's block B drops tree_generation, which the
 -- functions this migration writes read. It gives each issue_bundle, issue_release and
 -- issue_suspend row the outbox still holds the tree generation the release before reads, its
@@ -78,7 +79,7 @@
 --   where i.key = issue_key
 -- $$;
 -- drop function if exists design_news_current(text, text, bigint, bigint);
--- delete from schema_version where version = 20261203194037;
+-- delete from schema_version where version = 20261204000400;
 -- commit;
 update issues set tree_generation = generation;
 

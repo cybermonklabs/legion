@@ -8,19 +8,19 @@ package textcheck
 import "testing"
 
 // The way back of the release that reads the tree's run stands in two files: the header of store
-// migration 20261203194037_tree_run, which ships the block with the migration, and a fenced block
-// of the migration's rollback file, docs/rollbacks/20261203194037_tree_run.md, under "Rolling back
+// migration 20261204000400_tree_run, which ships the block with the migration, and a fenced block
+// of the migration's rollback file, docs/rollbacks/20261204000400_tree_run.md, under "Rolling back
 // the release that reads the tree's run", which is where an operator reads it at a rollback. This
 // test holds the rollback file's block to the header's, as the branch-refusals way back is held
 // (branch_refusals_way_back_doc_test.go).
 const (
 	// treeRunVersion is the migration whose header carries the block.
-	treeRunVersion = 20261203194037
+	treeRunVersion = 20261204000400
 	// treeRunWayBackSection is the heading of the rollback file's section that gives the way back.
 	treeRunWayBackSection = "Rolling back the release that reads the tree's run"
 	// treeRunWayBackMark is the line that deletes the migration's version row, which no other
 	// rollback's block carries.
-	treeRunWayBackMark = "delete from schema_version where version = 20261203194037;"
+	treeRunWayBackMark = "delete from schema_version where version = 20261204000400;"
 )
 
 // The rollback file's way back of the release that reads the tree's run is the block the
