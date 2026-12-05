@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
@@ -124,23 +125,27 @@ func (s *Store) EndPauseStop(ctx context.Context, pause int64, token claim.Token
 	return ended, nil
 }
 
-// RecordPauseStoppedTx records that the claim stopped for held at at, and whether it was owed a
-// launch, and answers whether this is the first record of that stop. The claim's newest stop of
-// that pause decides how:
+// RecordPauseStoppedTx records that the claim stopped for held at at, in pod, and whether it was
+// owed a launch, and answers whether this is the first record of that stop. pod is the uid of the
+// pod in which the stop stopped the role (supervise.PauseStop.PodUID), and "" where the caller
+// knows none, which writes NULL: the daemon binds such a row to the issue's live pod at its first
+// read of it (Store.BindPauseStopPods). The claim's newest stop of that pause decides how:
 //
-//   - open, or ended `cancelled` by the resume: it ends `stopped`, since the role did stop
+//   - open, or ended `cancelled` by the resume: it ends `stopped` in pod, since the role did stop
 //     (decision 6), and the call answers true;
 //   - ended `stopped` already: the stop is on record — a stop transaction made again because the
 //     answer of its commit was lost (supervise.Deps.PauseStopped), or a role stopped twice within
 //     one pause — so the row stays, owing a launch where either stop owed one, and the call
-//     answers false, which tells the caller its other records stand too;
+//     answers false, which tells the caller its other records stand too. It keeps the pod it
+//     names, and takes pod only where it names none: NULL, or "", a row bound while the issue had
+//     no pod, which says nothing of a pod this stop names;
 //   - ended otherwise, or none: one stop already ended is written, as for the gate's own stop of
 //     a launch (decision 7), so the role's newest stop is always on record, and the call answers
-//     true. It names the pause's project, as OpenPauseStopTx's does.
+//     true. It names the pause's project, as OpenPauseStopTx's does, and pod.
 //
 // RecordPauseStopTx calls it under the issue's lock (LockIssueForPause), so two stops of one claim
 // never write it side by side.
-func RecordPauseStoppedTx(ctx context.Context, tx pgx.Tx, held Pause, stop PauseStopClaim, at time.Time, launchOwed bool) (bool, error) {
+func RecordPauseStoppedTx(ctx context.Context, tx pgx.Tx, held Pause, stop PauseStopClaim, pod string, at time.Time, launchOwed bool) (bool, error) {
 	if err := validPauseStopClaim(stop); err != nil {
 		return false, err
 	}
@@ -154,15 +159,16 @@ func RecordPauseStoppedTx(ctx context.Context, tx pgx.Tx, held Pause, stop Pause
 	found := err == nil
 	switch {
 	case found && PauseStopEnd(end) == PauseStopStopped:
-		_, err = tx.Exec(ctx, `update project_pause_stops set launch_owed = launch_owed or $2 where id = $1`, newest, launchOwed)
+		_, err = tx.Exec(ctx, `update project_pause_stops set launch_owed = launch_owed or $2,
+			pod_uid = coalesce(nullif(pod_uid, ''), nullif($3::text, ''), pod_uid) where id = $1`, newest, launchOwed, pod)
 	case found && (end == "" || PauseStopEnd(end) == PauseStopCancelled):
-		_, err = tx.Exec(ctx, `update project_pause_stops set ended_at = $2, ended_as = $4, launch_owed = $3 where id = $1`,
-			newest, at, launchOwed, string(PauseStopStopped))
+		_, err = tx.Exec(ctx, `update project_pause_stops set ended_at = $2, ended_as = $4, launch_owed = $3,
+			pod_uid = nullif($5::text, '') where id = $1`, newest, at, launchOwed, string(PauseStopStopped), pod)
 	default:
 		_, err = tx.Exec(ctx, `insert into project_pause_stops
-			(pause_id, project, claim, issue, role, asked_at, ended_at, ended_as, launch_owed)
-			values ($1, $2, $3, $4, $5, $6, $6, $8, $7)`,
-			held.ID, held.Project, string(stop.Claim), stop.Issue, string(stop.Role), at, launchOwed, string(PauseStopStopped))
+			(pause_id, project, claim, issue, role, asked_at, ended_at, ended_as, launch_owed, pod_uid)
+			values ($1, $2, $3, $4, $5, $6, $6, $8, $7, nullif($9::text, ''))`,
+			held.ID, held.Project, string(stop.Claim), stop.Issue, string(stop.Role), at, launchOwed, string(PauseStopStopped), pod)
 	}
 	if err != nil {
 		return false, fmt.Errorf("record pause %d's stop of %s: %w", held.ID, stop.Claim, err)
@@ -173,9 +179,10 @@ func RecordPauseStoppedTx(ctx context.Context, tx pgx.Tx, held Pause, stop Pause
 // PauseStopRecord is one pause's stop of one claim, as RecordPauseStopTx writes it: the pause,
 // read under the issue's lock (LockIssueForPause) with its row for share; the claim; the moment
 // its stop row and the pod's hold carry; whether the claim is owed a launch
-// (RecordPauseStoppedTx); whether the stop holds the claim's pod; and the backstop it arms, nil
-// for none, which names the claim's own issue and role. The caller decides the hold and the
-// backstop, each by its own rule, and passes its own clock's moment.
+// (RecordPauseStoppedTx); whether the stop holds the claim's pod; the backstop it arms, nil for
+// none, which names the claim's own issue and role; and the pod in which the stop stopped the
+// role. The caller decides the hold and the backstop, each by its own rule, and passes its own
+// clock's moment.
 type PauseStopRecord struct {
 	Pause      Pause
 	Stop       PauseStopClaim
@@ -183,6 +190,11 @@ type PauseStopRecord struct {
 	LaunchOwed bool
 	HoldPod    bool
 	Backstop   *PodWakeBackstop
+	// PodUID is the uid of the pod in which the stop stopped the role, as the claim's machine
+	// named it (supervise.PauseStop.PodUID, which the stop transaction passes), and "" where the
+	// caller knows none, which writes NULL (RecordPauseStoppedTx): a paused cancel of a release
+	// (stopReleasedForPause) reads no pod of the roles the release had stopped.
+	PodUID string
 }
 
 // RecordPauseStopTx writes the records of a pause's stop of one claim (decision 6 of
@@ -199,7 +211,7 @@ func RecordPauseStopTx(ctx context.Context, tx pgx.Tx, rec PauseStopRecord) (boo
 		return false, refusedRow(supervise.RulePauseStop, "pause %d's stop of %s arms the backstop of %s's %s, not of its own issue and role",
 			rec.Pause.ID, rec.Stop.Claim, b.Issue, b.Role)
 	}
-	first, err := RecordPauseStoppedTx(ctx, tx, rec.Pause, rec.Stop, rec.At, rec.LaunchOwed)
+	first, err := RecordPauseStoppedTx(ctx, tx, rec.Pause, rec.Stop, rec.PodUID, rec.At, rec.LaunchOwed)
 	if err != nil || !first {
 		return false, err
 	}
@@ -214,6 +226,91 @@ func RecordPauseStopTx(ctx context.Context, tx pgx.Tx, rec PauseStopRecord) (boo
 		}
 	}
 	return true, nil
+}
+
+// pauseStopPodsSelect reads each issue and pod a row of project_pause_stops `s` that ended
+// `stopped` names, each pair once, for the predicate the caller appends after its "and":
+// what collectPauseStopPods reads. The state is written in the statement, not bound, so the
+// partial index over the stopped rows (project_pause_stops_stopped_pods) serves a generic plan
+// too, whose predicate a bound state could not be proved to imply.
+const pauseStopPodsSelect = `select distinct s.issue, s.pod_uid from project_pause_stops s
+	where s.ended_as = '` + string(PauseStopStopped) + `' and `
+
+// collectPauseStopPods is what rows of pauseStopPodsSelect say of each issue's pods
+// (pods.PauseStopPods): the pods they name, sorted, a row bound while the issue had no pod ("")
+// naming none, and Unbound where a row names no pod yet (NULL). An issue no row names is absent.
+func collectPauseStopPods(rows pgx.Rows) (map[string]pods.PauseStopPods, error) {
+	defer rows.Close()
+	of := map[string]pods.PauseStopPods{}
+	for rows.Next() {
+		var issue string
+		var pod *string
+		if err := rows.Scan(&issue, &pod); err != nil {
+			return nil, err
+		}
+		stops := of[issue]
+		switch {
+		case pod == nil:
+			stops.Unbound = true
+		case *pod != "":
+			stops.Pods = append(stops.Pods, *pod)
+		}
+		of[issue] = stops
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	for _, stops := range of {
+		slices.Sort(stops.Pods)
+	}
+	return of, nil
+}
+
+// PauseStopPodsOf is, for each of issues, what the stops of project's pauses that stopped one of
+// its roles say of its pods (pods.PauseStopPods): the pods those stops name, each once and sorted,
+// and whether a stop names none yet. The stops are the rows of project_pause_stops that ended
+// `stopped`, of any pause of project, ended or open: a stop that was cancelled, taken over or
+// failed stopped nothing, and one still open has stopped nothing yet. A row that names no pod
+// (NULL: written before the store kept a stop's pod, or with no pod known, RecordPauseStoppedTx)
+// makes its issue Unbound until BindPauseStopPods names a pod on it, and a row bound while the
+// issue had no pod ("") names none. An issue none of whose roles a pause stopped is absent, and its
+// zero PauseStopPods covers no pod. project is the Dispatch key, as PausePodHoldsSince reads it:
+// the pause's own, which each of its stop rows carries whatever project the issue's key names.
+func (s *Store) PauseStopPodsOf(ctx context.Context, project string, issues []string) (map[string]pods.PauseStopPods, error) {
+	var of map[string]pods.PauseStopPods
+	err := TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, pauseStopPodsSelect+`s.project = $1 and s.issue = any($2::text[])`, project, issues)
+		if err != nil {
+			return err
+		}
+		of, err = collectPauseStopPods(rows)
+		return err
+	})
+	if err != nil {
+		return nil, fmt.Errorf("read the pods the stops of %s's pauses name: %w", project, err)
+	}
+	return of, nil
+}
+
+// BindPauseStopPods names pod on each row of project_pause_stops of issue, of any pause of
+// project, that ended `stopped` and names no pod (NULL): a row written before the store kept a
+// stop's pod, or one written with no pod known (RecordPauseStoppedTx). The daemon binds such rows
+// to the issue's live pod as the runtime reads it at its first read of them, so they cover that
+// pod and not the issue's next one, after a restart too. pod "" is stored as "": the issue had no
+// pod at that read, and the rows cover none. A row that names a pod, "" among them, keeps it, and
+// so does every row that did not end `stopped`. project is the Dispatch key, as PauseStopPodsOf
+// reads it.
+func (s *Store) BindPauseStopPods(ctx context.Context, project, issue, pod string) error {
+	err := Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `update project_pause_stops s set pod_uid = $3
+			where s.ended_as = '`+string(PauseStopStopped)+`' and s.project = $1 and s.issue = $2 and s.pod_uid is null`,
+			project, issue, pod)
+		return err
+	})
+	if err != nil {
+		return fmt.Errorf("bind the pause stops of %s to pod %q: %w", issue, pod, err)
+	}
+	return nil
 }
 
 // OpenPauseStopsTx are pause's open stops through tx's snapshot, oldest first: the claims whose

@@ -1,0 +1,37 @@
+package pods
+
+import "testing"
+
+// A stop covers the pod it names, and a stop that names no pod yet (Unbound) covers whatever pod
+// the issue has. No pod named, the runtime's "" for an issue whose pod it cannot read, is covered
+// by nothing: a stop covers a pod, and none is named. The idle view asks it of the issue's live
+// pod (IdleView.PauseStopCovers).
+func TestAPauseStopCoversThePodItNamesOrAnyPodWhileItNamesNone(t *testing.T) {
+	t.Parallel()
+	bound := PauseStopPods{Pods: []string{"pod-a", "pod-b"}}
+	unbound := PauseStopPods{Pods: []string{"pod-a"}, Unbound: true}
+	for _, tc := range []struct {
+		name  string
+		stops PauseStopPods
+		pod   string
+		want  bool
+	}{
+		{name: "no stop, a pod", stops: PauseStopPods{}, pod: "pod-a", want: false},
+		{name: "a stop of the pod", stops: bound, pod: "pod-b", want: true},
+		{name: "a stop of another pod", stops: bound, pod: "pod-c", want: false},
+		{name: "a stop that names no pod, another pod", stops: unbound, pod: "pod-c", want: true},
+		{name: "a stop that names no pod, no pod named", stops: unbound, pod: "", want: false},
+		{name: "a stop of a pod, no pod named", stops: bound, pod: "", want: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if got := tc.stops.Covers(tc.pod); got != tc.want {
+				t.Errorf("%+v.Covers(%q) = %t, want %t", tc.stops, tc.pod, got, tc.want)
+			}
+			view := IdleView{PodUID: tc.pod, PauseStops: tc.stops}
+			if got := view.PauseStopCovers(); got != tc.want {
+				t.Errorf("the idle view of pod %q with stops %+v: PauseStopCovers = %t, want %t", tc.pod, tc.stops, got, tc.want)
+			}
+		})
+	}
+}

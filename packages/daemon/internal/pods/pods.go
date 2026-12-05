@@ -7,6 +7,7 @@ package pods
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strconv"
 	"time"
 
@@ -470,6 +471,13 @@ type IdleView struct {
 	// issue's live pod lacks every role in it (runtime.IssuePodRoles.PodLacks), the hold reads
 	// as unused while PauseHeld stays true for the all-heads read.
 	PauseRolesOnly []claim.Role
+	// PauseStops is what the stops of the project's pauses that stopped a role of the issue say of
+	// its pods (PauseStopCovers): the store fills it from the rows of project_pause_stops that
+	// ended `stopped`, of any pause, ended or open (store's readIdleView), and the daemon's release
+	// passes add the stops the issue's claims' machines owe the store (supervise.ClaimView.OwedStops)
+	// before a rule reads the view. A pod a stop covers is removed only after a read of every head
+	// of its disk finds nothing that origin lacks, however many roles of it have run since the stop.
+	PauseStops PauseStopPods
 	// Holding is whether a hold streak of this pod is running (store's pod_holds). The rule
 	// never reads it: it is here because the daemon's pass needs it to know whether it has a
 	// streak to end, and the view is the one read of the pod that pass already makes.
@@ -487,6 +495,33 @@ type IdleView struct {
 // IsRoot is whether the issue is its tree's root, the one issue a root's own wait on a person
 // holds: the children of a root that waits on a person are released like any other issue.
 func (v IdleView) IsRoot() bool { return v.Issue == v.Tree }
+
+// PauseStopCovers is whether a stop of a pause covers the issue's live pod (PauseStops,
+// PauseStopPods.Covers). It is false where the runtime could not say which pod the issue has
+// (PodUID ""), since a stop covers a pod and no pod is named.
+func (v IdleView) PauseStopCovers() bool { return v.PauseStops.Covers(v.PodUID) }
+
+// PauseStopPods is what the stops of a project's pauses that stopped roles of one issue say of the
+// issue's pods: the pods those stops stopped a role in, and whether a stop names no pod yet. A
+// stop covers the pod it names until that pod goes. It is a record type for the reason IdleView
+// is: the store reads it, the daemon adds what the claims' machines owe the store, and the rules
+// that read it are the daemon's.
+type PauseStopPods struct {
+	// Pods are the uids of the pods the stops name, each once, sorted.
+	Pods []string
+	// Unbound is whether a stop names no pod yet: a stop row written before the store kept a
+	// stop's pod, or one whose pod was not known, that the daemon has not yet bound to the issue's
+	// live pod (store.Store.BindPauseStopPods), or a stop a claim's machine owes the store whose
+	// pod the machine could not name (supervise.PauseStop.PodUID ""). Such a stop covers whatever
+	// pod the issue has.
+	Unbound bool
+}
+
+// Covers is whether a stop covers pod: pod names a pod, and a stop names it, or a stop names none
+// yet (Unbound).
+func (p PauseStopPods) Covers(pod string) bool {
+	return pod != "" && (p.Unbound || slices.Contains(p.Pods, pod))
+}
 
 // Standing is where one issue stands in the plain fields the pod gate reads: its phase, its
 // Dispatch status, whether it lingers after a close, and whether a retro after its close holds its
