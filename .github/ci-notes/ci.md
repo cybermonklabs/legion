@@ -109,6 +109,24 @@ commands take what the load leaves. On main's a36aa52d, whose table loads in abo
 step took 17.5 to 18.0 s with tsc and no early listings, and 14.3 to 15.5 s with both, five runs
 of each in one window, every output the same (run 46108073231).
 
+Before running `go list -deps` for a gate's `vet` or `build` run without an overlay,
+`.github/scripts/ci_filter_coverage.py#listing_skipped` computes a sound file superset from the
+run's workspace `use` directories (or module directory), any local-path `replace` targets in the
+workspace and main modules' `go.mod` files, and the workspace's `go.work` and `go.work.sum`,
+requiring every package pattern to resolve inside those directories and every symlink in the
+superset to target a path inside it. When that superset is already a subset of the gate's declared
+reads, `.github/scripts/ci_filter_coverage.py#gate` withdraws the run's queued early listing
+(`.github/scripts/ci_filter_coverage.py#withdraw`), and
+`.github/scripts/ci_filter_coverage.py#gate_read_sets` leaves it out of prefetch and `closure`,
+reporting the skip while keeping every generated filter byte for byte the same;
+`.github/scripts/ci_filter_coverage.py#reads_inside_module` still runs a skipped listing on demand
+if an asked rule 29 read is not already covered by the gate's unskipped runs. A `test` run applies
+`//ci:` rules and `testdata`, so it is never skipped. At `81aa7b4e`, the eight darwin-vet runs of
+`.github/ci-gates/envoy-go-build.py#GATE` each yielded 7,099 files with none outside that gate's
+declared reads, costing 18.5 s of the 44.6 s of CPU the early `go list -deps` commands took on a
+slow 4-core runner; skipping them keeps that work off the cores without changing any filter or
+check answer.
+
 Why computed. The filters were one file every job's filter was in, and every pull request that
 added a read, a test file or a package a job compiles edited it, most of them at the same lines:
 of 433 open pull requests counted when this changed, 215 edited that file or the read table, and
