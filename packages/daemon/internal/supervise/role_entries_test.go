@@ -111,6 +111,113 @@ func TestTheRetirementOfAnotherRolesTaskMovesThatRolesEntriesAlone(t *testing.T)
 	}
 }
 
+// A tester claim serves its own entry 4 and the reviewer's entry 2 independently, during the
+// reviewer's turn and after its delivery retires. An entry-zero reviewer resume keeps the
+// reviewer's prior served entry, or 0 if it has none; it must never borrow the tester's 4.
+// ServingAt is the rule shared by completion, owed, the idle reminder hold and the backstop.
+func TestARetiredTaskOfAnotherRoleIsServedForThatRoleAlone(t *testing.T) {
+	// tookOwn is a tester's claim that took and retired the tester's own task of entry 4.
+	tookOwn := func(t *testing.T) *harness {
+		h := newHarnessOf(t, claimOfRole(claim.RoleTester))
+		h.reach(StateReady)
+		h.must(RequestDeliver{Claim: testToken, Task: "test task a", ID: "outbox:40", Row: 40,
+			Phase: phase.Testing, Generation: 7, Entry: 4, Role: claim.RoleTester})
+		h.must(StreamTurnStart{Claim: testToken})
+		h.must(StreamTurnEnd{Claim: testToken})
+		return h
+	}
+	// take queues task, and a turn takes it and retires it at its end.
+	take := func(h *harness, task RequestDeliver) {
+		h.must(task)
+		h.must(StreamTurnStart{Claim: testToken})
+		h.must(StreamTurnEnd{Claim: testToken})
+	}
+	review := func(id string, row, entry int64) RequestDeliver {
+		return RequestDeliver{Claim: testToken, Task: "review task b", ID: id, Row: row,
+			Phase: phase.Reviewing, Generation: 7, Entry: entry, Role: claim.RoleReviewer}
+	}
+
+	t.Run("the reviewer's entry 2", func(t *testing.T) {
+		h := tookOwn(t)
+		h.must(review("outbox:41", 41, 2))
+		h.must(StreamTurnStart{Claim: testToken})
+		wantServes(t, h.claim(), "during the reviewer's turn", 4, 2)
+		h.must(StreamTurnEnd{Claim: testToken})
+		c := h.claim()
+		if c.Pending != nil || c.ServedEntry != 4 || c.RoleEntries[claim.RoleReviewer] != (RoleEntry{Given: 2, Served: 2}) {
+			t.Fatalf("after the reviewer's turn the claim holds %+v, served %d of its own role and %+v of the reviewer, want nothing, 4 and given 2 served 2: the case's own premise",
+				c.Pending, c.ServedEntry, c.RoleEntries[claim.RoleReviewer])
+		}
+		wantServes(t, c, "after the reviewer's task retired", 4, 2)
+		wantServes(t, h.store.load(testToken), "after the reviewer's task retired, as the store holds it,", 4, 2)
+
+		// A new run's unconfirmed task is not the work the worker has taken.
+		next := review("outbox:42", 42, 3)
+		next.Generation = 8
+		h.must(next)
+		if p := h.claim().Pending; p == nil || !p.ConfirmedAt.IsZero() || p.Generation != 8 {
+			t.Fatalf("the next delivery is %+v, want run 8's task pending and unconfirmed", p)
+		}
+		wantServes(t, h.claim(), "with run 8's reviewer task still unconfirmed", 4, 2)
+		if run, entry := h.claim().ServingAt(8, phase.Reviewing, claim.RoleReviewer); run != 7 || entry != 2 {
+			t.Fatalf("before the new task is confirmed the reviewer serves run %d entry %d, want run 7 entry 2", run, entry)
+		}
+	})
+
+	t.Run("a reviewer's task of no entry", func(t *testing.T) {
+		h := tookOwn(t)
+		take(h, review("outbox:41", 41, 0))
+		if c := h.claim(); c.Pending != nil || c.RoleEntries[claim.RoleReviewer] != (RoleEntry{}) {
+			t.Fatalf("after the reviewer's task of no entry the claim holds %+v and %+v of the reviewer, want nothing and no entry: a task of no entry gives none",
+				c.Pending, c.RoleEntries[claim.RoleReviewer])
+		}
+		wantServes(t, h.claim(), "after the reviewer's task of no entry retired", 4, 0)
+		wantServes(t, h.store.load(testToken), "after entry-zero retirement, as stored,", 4, 0)
+
+		take(h, review("outbox:42", 42, 2))
+		take(h, review("outbox:43", 43, 0))
+		if c := h.claim(); c.RoleEntries[claim.RoleReviewer] != (RoleEntry{Given: 2, Served: 2}) {
+			t.Fatalf("after the reviewer's entry 2 and a task of no entry the claim holds %+v of the reviewer, want given 2 served 2", c.RoleEntries[claim.RoleReviewer])
+		}
+		wantServes(t, h.claim(), "after the reviewer's entry 2 and then its task of no entry retired", 4, 2)
+		wantServes(t, h.store.load(testToken), "after the reviewer resume, as stored,", 4, 2)
+	})
+
+	t.Run("a claim of one role", func(t *testing.T) {
+		h := tookOwn(t)
+		take(h, RequestDeliver{Claim: testToken, Task: "resume the tests", ID: "outbox:41", Row: 41,
+			Phase: phase.Testing, Generation: 7, Role: claim.RoleTester})
+		c := h.claim()
+		if c.Pending != nil || c.ServedEntry != 4 || c.RoleEntries != nil {
+			t.Fatalf("after its own task of no entry the claim holds %+v, served %d and %+v of other roles, want nothing, 4 and none",
+				c.Pending, c.ServedEntry, c.RoleEntries)
+		}
+		for _, role := range []claim.Role{claim.RoleTester, ""} {
+			if run, entry := c.ServingAt(7, phase.Testing, role); run != 7 || entry != 4 || c.ServingEntry(role) != 4 {
+				t.Fatalf("the claim of one role serves the %q step at run %d, entry %d (ServingEntry %d), want run 7, entry 4",
+					role, run, entry, c.ServingEntry(role))
+			}
+		}
+	})
+}
+
+// wantServes holds c, a tester's claim, to serving the tester's entry tester and the reviewer's
+// entry reviewer, at run 7, each for its own role's step: as the readers of what a claim owes read
+// it (ServingAt) and alone (ServingEntry).
+func wantServes(t *testing.T, c Claim, when string, tester, reviewer int64) {
+	t.Helper()
+	for _, step := range []struct {
+		role  claim.Role
+		at    phase.Phase
+		entry int64
+	}{{claim.RoleTester, phase.Testing, tester}, {claim.RoleReviewer, phase.Reviewing, reviewer}} {
+		if run, entry := c.ServingAt(7, step.at, step.role); run != 7 || entry != step.entry || c.ServingEntry(step.role) != step.entry {
+			t.Errorf("%s the claim serves the %s's step at run %d, entry %d (ServingEntry %d), want run 7, entry %d",
+				when, step.role, run, entry, c.ServingEntry(step.role), step.entry)
+		}
+	}
+}
+
 // EntryGiven weighs an entry against its own role's number: the tester's claim given the tester's
 // entry 4 records the reviewer's entry 1 as given, under the reviewer, and leaves its own number.
 func TestEntryGivenRecordsAnotherRolesEntryUnderThatRole(t *testing.T) {

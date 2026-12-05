@@ -72,7 +72,7 @@ func TestARetiredTasksEntryStaysOnTheClaimAndAResumeLeavesIt(t *testing.T) {
 		t.Fatalf("the stored delivery is %+v, want it to carry entry 1: a restart reads the entry back", stored)
 	}
 	h.must(StreamTurnStart{Claim: testToken})
-	if got := h.claim().ServingEntry(); got != 1 {
+	if got := h.claim().ServingEntry(""); got != 1 {
 		t.Fatalf("during the task's turn the claim serves entry %d, want 1", got)
 	}
 	h.must(StreamTurnEnd{Claim: testToken})
@@ -80,13 +80,13 @@ func TestARetiredTasksEntryStaysOnTheClaimAndAResumeLeavesIt(t *testing.T) {
 		t.Fatalf("after the turn the stored claim serves entry %d of run %d, want 1 of 7",
 			stored.ServedEntry, stored.ServingGeneration)
 	}
-	if got := h.claim().ServingEntry(); got != 1 {
+	if got := h.claim().ServingEntry(""); got != 1 {
 		t.Fatalf("after the turn the claim serves entry %d, want 1: its next turn's completion is still this entry's", got)
 	}
 
 	h.must(RequestDeliver{Claim: testToken, Task: "resume the phase", Generation: 8})
 	h.must(StreamTurnStart{Claim: testToken})
-	if got := h.claim().ServingEntry(); got != 1 {
+	if got := h.claim().ServingEntry(""); got != 1 {
 		t.Fatalf("during the resume's turn the claim serves entry %d, want the 1 it was given: a resume hands out none", got)
 	}
 	h.must(StreamTurnEnd{Claim: testToken})

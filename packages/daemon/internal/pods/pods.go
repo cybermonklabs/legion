@@ -163,12 +163,13 @@ type IdleClaim struct {
 }
 
 // ReadServing sets c's ServingGeneration and ServingEntry to what of, the claim c is read from,
-// serves while its issue stands at run generation in phase at (supervise.Claim.ServingAt): the
-// run and the entry the owed answer reads too. The store's idle view reads them so
-// (store's readIdleView), for the reminder hold (workflow's IdleRelease), and so does the backstop
-// of a released or pause-stopped worker (internal/daemon's getsBackstop).
+// serves for c.Role while its issue stands at run generation in phase at (supervise.Claim.ServingAt).
+// That is the role whose phases row supplies RowEntry, just as the owed and completion routes
+// compare the served entry with the row of the role whose step the claim works. The store's idle
+// view reads them so (store's readIdleView), for the reminder hold (workflow's IdleRelease), and so
+// does the backstop of a released or pause-stopped worker (internal/daemon's getsBackstop).
 func (c *IdleClaim) ReadServing(of supervise.Claim, generation uint64, at phase.Phase) {
-	c.ServingGeneration, c.ServingEntry = of.ServingAt(generation, at)
+	c.ServingGeneration, c.ServingEntry = of.ServingAt(generation, at, c.Role)
 }
 
 // Live is whether the claim still holds its place in the pod: a failed, retired or already

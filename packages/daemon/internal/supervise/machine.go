@@ -266,16 +266,18 @@ type Claim struct {
 	// Each of them writes the entry of a task of another role in RoleEntries instead, never here.
 	GivenEntry int64
 	// ServedEntry is the phase entry of the last confirmed delivery of the claim's own role this
-	// claim retired, the entry side of ServingGeneration: what ServingEntry answers with once no
-	// delivery backs the worker's turn. Zero is a claim that has retired no confirmed task of an
-	// entry, which every claim of a daemon upgraded in place is until its role's next start.
+	// claim retired, the entry side of ServingGeneration: what ServingEntry answers for the claim's
+	// own role once no task of that role backs the worker's turn. Zero is a claim that has retired
+	// no confirmed task of an entry, which every claim of a daemon upgraded in place is until its
+	// role's next start.
 	ServedEntry int64
 	// RoleEntries is GivenEntry and ServedEntry of each role other than Role whose step's task this
 	// claim was queued (RoleEntries' own doc says when a claim works two roles), written by the
-	// same three decisions under that role and read through GivenEntryOf: entries are numbered per
-	// role, so the entry a claim was given of one role never decides a request, a run or a view of
-	// another. A claim that works its own role alone records none, and answers every reading as it
-	// did before a claim could work two. The store keeps it in claims.role_entries.
+	// same three decisions under that role and read through GivenEntryOf and ServingEntry: entries
+	// are numbered per role, so the entry a claim was given or served of one role never decides a
+	// request, a run, a completion or a view of another. A claim that works its own role alone
+	// records none, and answers every reading as it did before a claim could work two. The store
+	// keeps it in claims.role_entries.
 	RoleEntries RoleEntries
 	// Handshake is the handshake between the daemon and this claim's worker over the last phase
 	// entry of the claim's own role the claim was queued a task of: that entry, the issue
@@ -3204,27 +3206,36 @@ func (c Claim) ServingRun() uint64 {
 	return serving(c.Pending, deliveredRun, c.ServingGeneration, c.ServingGeneration != 0, c.openRoundHoldsTask())
 }
 
-// ServingEntry is the phase entry of the task this claim's worker took, and 0 for a claim that
-// has taken none that carried one. It is the finer of the two: every phase entry of one run
-// carries that run, where each entry that hands this role a task carries a number of its own.
+// ServingEntry is the phase entry this claim's worker serves for role. Readers pass the role whose
+// phases row they compare the entry with. Each role numbers its entries independently, so both
+// sources are role-local: the held task, if it belongs to role (pendingOf), and the retired entry
+// of role (servedEntryOf). The claim's own retired entry is ServedEntry; another role's is kept in
+// RoleEntries. A tester serving its own entry 4 and a reviewer step at entry 2 therefore reads 4
+// for the tester and 2 for the reviewer, including after the reviewer delivery retires.
+// An empty role means the claim's own role (OwnRole).
+//
 // A task of no entry answers for none of them: an operator's own, every start of no entry
 // (record.SuperviseRequest.Entry, which lists them), and every task a daemon older than the
 // entry delivered — so a worker resumed by one of those is never refused an in-flight
 // completion for an entry it was never given. The older work an unread task's entry could be
-// mistaken for is an entry this claim was left serving, and nothing else: a worker whose last
-// task carried none — one of those starts, a pre-entry daemon's delivery — is on its first
-// entry still, and the fallback is what lets it complete.
-func (c Claim) ServingEntry() int64 {
-	return serving(c.Pending, deliveredEntry, c.ServedEntry, c.ServedEntry != 0, c.openRoundHoldsTask())
+// mistaken for is an entry of role this claim was left serving, and nothing else: a worker whose
+// last task of role carried none — one of those starts, a pre-entry daemon's delivery — is on its
+// first entry still, and the fallback is what lets it complete.
+func (c Claim) ServingEntry(role claim.Role) int64 {
+	served := c.servedEntryOf(role)
+	return serving(c.pendingOf(role), deliveredEntry, served, served != 0, c.openRoundHoldsTask())
 }
 
-// ServingAt is the run and the phase entry this claim serves while its issue stands at run
-// generation in phase at. It is the one reading of them that every reader of what a claim owes
-// its phase takes (dispatch://INFRA-2746 R1): the owed answer and the completion route (api's
+// ServingAt is the run and the phase entry of role this claim serves while its issue stands at run
+// generation in phase at. It is the one reading of them that every reader of what a claim owes its
+// phase takes (dispatch://INFRA-2746 R1): the owed answer and the completion route (api's
 // claimServes), the idle release's reminder hold, through the idle view
 // (pods.IdleClaim.ReadServing, workflow's IdleRelease), and the three writers of a released or
 // pause-stopped worker's backstop (internal/daemon's getsBackstop). Each of them knows the issue,
-// and none of them reads ServingRun or ServingGeneration as the run a claim serves.
+// and none of them reads ServingRun or ServingGeneration as the run a claim serves. Each asks with
+// the role whose phases row it weighs the entry against: the two routes with the role of the step
+// the claim works (api's completionPosition.stepRole), the idle view and the backstop with the
+// claim's own role, whose row they read.
 //
 // It answers ServingRun and ServingEntry, with one fallback. A claim that has retired no run
 // (ServingGeneration 0) and holds a task its agent neither confirmed nor was marked as reading is
@@ -3233,7 +3244,9 @@ func (c Claim) ServingEntry() int64 {
 // while the agent goes on and does the phase's work in a turn of its own or waits for its first
 // task. So the run and the entry are taken from the task the claim holds, which names the
 // generation and the phase itself, where that task is of the issue's run and phase (HoldsTaskOf):
-// a task of run generation and of phase at. A task of news alone (Delivery.NewsOnly) counts too:
+// a task of run generation and of phase at. The entry is the task's where the task is of role,
+// and otherwise the entry of role the claim was left serving, since a task of another role
+// carries none of role's (pendingOf). A task of news alone (Delivery.NewsOnly) counts too:
 // it names that run and phase and carries no entry, so a fresh claim that holds one unconfirmed
 // serves the run at entry 0, which compares with no entry, as the completion route read such a
 // claim before this fallback was every reader's. A task of another run, of another phase, or of
@@ -3249,14 +3262,17 @@ func (c Claim) ServingEntry() int64 {
 // ServingEntry alone: one kept across a new generation of its issue whose first task of the new
 // run no turn has confirmed still serves the run and the entry it was left serving, and one whose
 // turn confirmed that task serves the task's run and entry (serving's first rule).
-func (c Claim) ServingAt(generation uint64, at phase.Phase) (run uint64, entry int64) {
+func (c Claim) ServingAt(generation uint64, at phase.Phase, role claim.Role) (run uint64, entry int64) {
 	if p := c.Pending; c.ServingGeneration == 0 && (p == nil || (p.ConfirmedAt.IsZero() && p.DeliveredAt.IsZero())) {
 		if !HoldsTaskOf(p, generation, at) {
 			return 0, 0
 		}
+		if c.pendingOf(role) == nil {
+			return p.Generation, c.servedEntryOf(role)
+		}
 		return p.Generation, p.Entry
 	}
-	return c.ServingRun(), c.ServingEntry()
+	return c.ServingRun(), c.ServingEntry(role)
 }
 
 // HoldsTaskOf is whether pending, the delivery a claim holds, is a task (HoldsTask) of the issue
@@ -3335,9 +3351,11 @@ func deliveredRetroRun(d Delivery) RetroRun   { return d.RetroRun }
 // ServingEntry, the production check look for ServingCheck, the retro after a close for
 // ServingRetro — from the three sources all four read, in this order. carried is what the pending
 // delivery holds of it, and retired what the claim was left serving (ServingGeneration,
-// ServedEntry, ServingCheckLook, ServingRetroRun); the zero value of any of them is a task, or a
-// claim, that answers for none of them. The order of the three sources lives here once, and each
-// caller supplies what counts as older work for the field it is asking about (servedOlder, below).
+// servedEntryOf's entry of the role asked, ServingCheckLook, ServingRetroRun); the zero value of any
+// of them is a task, or a claim, that answers for none of them. The order of the three sources
+// lives here once, and each caller supplies what counts as older work for the field it is asking
+// about (servedOlder, below). ServingEntry passes a pending task of the role asked alone
+// (pendingOf), so neither source of one role can be taken for another's entry.
 //
 //  1. The task whose turn is running. A completion is a tool call inside a turn, and one process
 //     runs one turn at a time.
