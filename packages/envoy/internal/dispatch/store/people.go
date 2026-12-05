@@ -62,9 +62,11 @@ func (s *PgPeopleStore) Record(ctx context.Context, email string) error {
 }
 
 // retirePlainBeforeSignIn retires email's refresh token when the row holds it in plain text,
-// before a Workspace or Cognito sign-in replaces it. It runs before any transaction opens, since a
+// before a Cognito sign-in (SignIn) replaces it. It runs before any transaction opens, since a
 // revoke asks the sign-in pool. When the pool does not revoke it, this logs that at ERROR, naming
-// the person to sign out at the pool since no later boot will see the token, and proceeds.
+// the person to sign out at the pool since no later boot will see the token, and proceeds. A
+// Workspace or invited sign-in does not call it: SignInSubjectIn captures the plain token under the
+// row lock and SignInCommitted revokes it after commit.
 func (s *PgPeopleStore) retirePlainBeforeSignIn(ctx context.Context, email string) error {
 	var stored *string
 	err := s.pool.QueryRow(ctx, `select refresh_token from people where email = $1`, email).Scan(&stored)
@@ -103,12 +105,11 @@ func (s *PgPeopleStore) SignIn(ctx context.Context, email, refreshToken string) 
 
 // SignInSubject records a sign-in for a Workspace domain (auth.PeopleStore.SignInSubject) in a
 // transaction of its own, through SignInSubjectIn, as one the Workspace's hd admitted
-// (invited_sign_in false). A refresh token the row holds in plain text is retired first
-// (retirePlainBeforeSignIn), as SignIn's. A warning about ended sessions is logged only after commit.
+// (invited_sign_in false). It retires nothing before the transaction, unlike SignIn: as an invited
+// sign-in does, it revokes a refresh token the row held in plain text, which SignInSubjectIn
+// captured under the row lock, and logs a warning about ended sessions, both only after commit
+// (SignInCommitted).
 func (s *PgPeopleStore) SignInSubject(ctx context.Context, email, subject, refreshToken string) error {
-	if err := s.retirePlainBeforeSignIn(ctx, email); err != nil {
-		return err
-	}
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return fmt.Errorf("record sign-in of %q: %w", email, err)

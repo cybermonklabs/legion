@@ -1382,8 +1382,8 @@ The Go tests start one (`internal/tests3`, SeaweedFS in a container, since MinIO
 
 - A refresh token stored in plain text (by the release before sealing, or by a task of it still serving during a roll or after a rollback) can be redeemed by anyone holding a copy of the row and the app client's secret until it expires, and forgetting it does not end it, so Dispatch retires it:
   at every boot, after migrations, it revokes each plain-text token at the pool's revocation endpoint (the `revocation_endpoint` the issuer's discovery document names) as the app client, then clears it and its confirmation while the row still holds that value.
-  A Workspace or Cognito sign-in that replaces a plain-text token retires it the same way first.
-  An invited sign-in captures the old token under its row lock and revokes it only after the sign-in commits, without clearing the newly stored token.
+  A Cognito sign-in that replaces a plain-text token retires it the same way first.
+  A Workspace or invited sign-in captures the old token under its row lock and revokes it only after the sign-in commits, without clearing the newly stored token.
   A refused invitation, failed bucket write or failed commit therefore leaves the old token and confirmation unchanged and sends no revocation request.
   A sealed value is never sent to the pool, and a redirect from the revocation endpoint is a failure, never followed.
   A token the boot cannot revoke, the issuer's discovery document not yet read included, stays in its row for the next boot and logs `msg="dispatch: the sign-in pool did not revoke a refresh token stored in plain text"` at ERROR with the email and the error (the pool's HTTP status, when it answered), never the token.

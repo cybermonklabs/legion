@@ -3,6 +3,7 @@ package store
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"reflect"
@@ -385,44 +386,58 @@ func TestRetirePlainRefreshTokensRetiresATokenStoredAfterTheLastBoot(t *testing.
 	}
 }
 
-// A sign-in replaces the refresh token a row holds; one in plain text is retired first, so the
-// replacement never forgets a token the pool still accepts without revoking it. When the pool does
-// not revoke it, the sign-in proceeds (the person just signed in at the pool) and logs a line of its
-// own, apart from the boot's, naming the person to sign out at the pool and the status, never the
-// value: no later boot will see that token.
+// A sign-in replaces the refresh token a row holds and asks the pool once to revoke one held in
+// plain text, so the replacement never forgets a token the pool still accepts without revoking it:
+// a Cognito sign-in (SignIn) retires it before it writes, and a Workspace sign-in (SignInSubject)
+// revokes it after its transaction commits. When the pool does not revoke it, the sign-in proceeds
+// (the person just signed in at the pool) and logs one line of its own, apart from the boot's,
+// naming the person to sign out at the pool and the status, never the value: no later boot will see
+// that token.
 func TestPgPeopleStoreSignInRetiresThePlainTokenItReplaces(t *testing.T) {
 	ctx := context.Background()
 	database := openTestStore(t)
 	if err := database.Migrate(ctx); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
-	for _, status := range []int{0, http.StatusBadRequest} {
-		pool, flow := revokingPool(t)
-		people := NewPgPeopleStore(database.Pool, testSigningKey, flow)
-		email := "replaced-" + randomDatabaseSuffix(t) + "@d.example"
-		plain := "plain-" + randomDatabaseSuffix(t)
-		storePlainRefreshToken(t, database, email, plain)
-		pool.FailRevocation(status, "invalid_request")
-		logs := captureLogs(t)
-		if err := people.SignIn(ctx, email, "refresh-fresh"); err != nil {
-			t.Fatalf("pool answering %d: sign in: %v", status, err)
-		}
-		if got := pool.RevocationRequests(); !reflect.DeepEqual(got, []string{plain}) {
-			t.Errorf("pool answering %d: the sign-in sent %q to revoke, want the plain token it replaces", status, got)
-		}
-		if membership, _, err := people.Membership(ctx, email); err != nil || membership.RefreshToken != "refresh-fresh" {
-			t.Errorf("pool answering %d: membership = %#v err=%v, want the new sign-in's refresh-fresh", status, membership, err)
-		}
-		out := logs.String()
-		replaced := strings.Count(out, "a sign-in replaced a refresh token the pool did not revoke; sign this person out at the pool")
-		if status == 0 && (replaced != 0 || retireLines(logs) != 0) {
-			t.Errorf("pool answering 0: logged, want nothing:\n%s", out)
-		}
-		if status != 0 && (replaced != 1 || retireLines(logs) != 0 || !strings.Contains(out, "email="+email) || !strings.Contains(out, "HTTP 400")) {
-			t.Errorf("pool answering %d: logged, want one sign-in line naming %s and HTTP 400, and no boot line:\n%s", status, email, out)
-		}
-		if strings.Contains(out, plain) {
-			t.Errorf("pool answering %d: the log carries the token:\n%s", status, out)
+	for _, row := range []struct {
+		name   string
+		signIn func(people *PgPeopleStore, email string) error
+	}{
+		{"SignIn", func(people *PgPeopleStore, email string) error { return people.SignIn(ctx, email, "refresh-fresh") }},
+		{"SignInSubject", func(people *PgPeopleStore, email string) error {
+			return people.SignInSubject(ctx, email, "subject-fresh", "refresh-fresh")
+		}},
+	} {
+		for _, status := range []int{0, http.StatusBadRequest} {
+			t.Run(fmt.Sprintf("%s/pool_answering_%d", row.name, status), func(t *testing.T) {
+				pool, flow := revokingPool(t)
+				people := NewPgPeopleStore(database.Pool, testSigningKey, flow)
+				email := "replaced-" + randomDatabaseSuffix(t) + "@d.example"
+				plain := "plain-" + randomDatabaseSuffix(t)
+				storePlainRefreshToken(t, database, email, plain)
+				pool.FailRevocation(status, "invalid_request")
+				logs := captureLogs(t)
+				if err := row.signIn(people, email); err != nil {
+					t.Fatalf("sign in: %v", err)
+				}
+				if got := pool.RevocationRequests(); !reflect.DeepEqual(got, []string{plain}) {
+					t.Errorf("the sign-in sent %q to revoke, want the plain token it replaces, once", got)
+				}
+				if membership, _, err := people.Membership(ctx, email); err != nil || membership.RefreshToken != "refresh-fresh" {
+					t.Errorf("membership = %#v err=%v, want the new sign-in's refresh-fresh", membership, err)
+				}
+				out := logs.String()
+				replaced := strings.Count(out, "a sign-in replaced a refresh token the pool did not revoke; sign this person out at the pool")
+				if status == 0 && (replaced != 0 || retireLines(logs) != 0) {
+					t.Errorf("logged %d sign-in lines and %d boot lines, want none:\n%s", replaced, retireLines(logs), out)
+				}
+				if status != 0 && (replaced != 1 || retireLines(logs) != 0 || !strings.Contains(out, "email="+email) || !strings.Contains(out, "HTTP 400")) {
+					t.Errorf("logged %d sign-in lines and %d boot lines, want one sign-in line naming %s and HTTP 400, and no boot line:\n%s", replaced, retireLines(logs), email, out)
+				}
+				if strings.Contains(out, plain) {
+					t.Errorf("the log carries the token:\n%s", out)
+				}
+			})
 		}
 	}
 }
