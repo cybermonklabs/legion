@@ -121,8 +121,10 @@ jobs:
   # 7.8 s without them); the other pages' 20 readings 32 s at 1.6 s a reading. That is 242 s in
   # the pod and 436 s on the runner, so the step's maximum is 683 + 436 = 1119 s, and
   # 1119 x 1.15 = 1287 s -> 22 min. This edit carries all three, so none of the others edits
-  # this line. The Chromium install keeps the 4 minutes the multiprocess job's own gives it.
-  # 22 + 4 = 26, and 200 s of unbudgeted steps round it to 30.
+  # this line. The Chromium install had the 4 minutes the multiprocess job's own then had: 22 + 4 =
+  # 26, and 200 s of unbudgeted steps rounded it to 30. Each install or download step now carries a
+  # limit of its own (.github/ci-notes/step-limits.md#the-reading), the Chromium install's 2 among
+  # them: 22 + 2 + 2 + 2 + 2 + 4 + 4 = 38, above the 30, which did not rise for them.
   re-record:
     runs-on: ubuntu-24.04
     timeout-minutes: 30

@@ -87,11 +87,12 @@ EVERY INSTALL STEP OF THIS JOB AND OF tool-fallback-arm CARRIES A `timeout-minut
 the limit `.github/scripts/step-limits.py` sizes from the ladders the install's action runs
 (.github/ci-notes/step-limits.md#the-reading): one ladder for each source a fetch can try, each
 130 s of new attempts and one last attempt of its row's `max_time` of 60 s, so 190 s a source.
-An install under its planted fault leaves the job's log an error even where it recovers as the
-case arranges, so the reading keeps no run of it, and its limit is its ladders alone: 4 minutes
-for `setup-bun` (npm's one ladder), 7 for an install of a row with a primary and a second source
-(two ladders, 380 s) and 10 for `install-jj` (three, 570 s). The head's own installs, which run
-no fault, add 1.5 times their own longest run, as every other install of this repository does.
+An install of this job under its planted fault leaves the job's log an error even where it
+recovers as the case arranges, so the reading keeps no run of it, and its limit is its ladders
+alone: 4 minutes for `setup-bun` (npm's one ladder), 7 for an install of a row with a primary and
+a second source (two ladders, 380 s) and 10 for `install-jj` (three, 570 s).
+The head's own installs, which run no fault, and every install of tool-fallback-arm, the faulted
+ones too, add 1.5 times their own longest run, as every other install of this repository does.
 The twenty-nine installs whose control accepts a failure are timed as well: a step the runner
 ends at its own limit leaves `outcome=failure` behind it, which those controls accept, so the
 wall time is the only reading that tells a hang from the refusal the case expects.

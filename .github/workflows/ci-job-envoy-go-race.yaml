@@ -65,6 +65,10 @@ jobs:
     # The connections report's own minute makes 102 in all, under 105. "Test forced-order.sh's
     # refusals" took 6 s at head d3598391 in run 46117989670 (job 140896159680), against 3 s at
     # main c1ab2b6f in run 46117567959.
+    # The three forced-order steps now carry limits of their own, 4, 3 and 2 minutes, from their
+    # runs (.github/ci-notes/step-limits.md#the-reading), each below its compiles and
+    # forced-order.sh's -timeout: the step's limit, not the -timeout, ends one that hangs, and a
+    # hung forced-order test prints no dump.
     timeout-minutes: 105
     services:
       postgres:

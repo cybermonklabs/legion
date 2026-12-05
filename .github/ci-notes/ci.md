@@ -396,8 +396,10 @@ The [longest measured remainder](https://github.com/cybermonklabs/legion/actions
 In the throttled registry control, Bun kept complete archives but started an incomplete archive again from byte zero.
 In the [controls for pull request #6900](https://github.com/cybermonklabs/legion/pull/6900), a slow install failed twice with a 40 s limit and passed with a 90 s limit.
 A separate control showed that the 90 s limit still cuts a stalled install and lets it retry.
-The 12-minute job limit fits the measured remainder, the 60 s Zsh limit, and both 90 s Bun attempts with their 5 s kill grace.
-The remaining 25 s is not a limit on an individual Docker pull.
+The 12-minute job limit was set to fit the measured remainder, the 60 s Zsh limit, and both 90 s Bun attempts with their 5 s kill grace: 695 s, and the 25 s left was not a limit on an individual Docker pull.
+At this head the Zsh step's own limit is 3 minutes and the Bun install's 4 (.github/ci-notes/step-limits.md#the-reading).
+With the remainder they come to 865 s, above the job's 720 s, which did not rise for them, since no job's limit rises for a step: the job's limit no longer holds the remainder with those two steps at their limits.
+The job's other install and download steps carry limits of their own too, and its seven such steps' limits come to 32 minutes.
 
 Every other frozen `bun install` runs the same wrapper, `.github/scripts/install-frozen-bun.sh`, since dispatch://INFRA-7846, each attempt bounded at its site's B.
 The B of each workflow step that runs it is in .github/ci-notes/step-limits.md#the-steps-that-run-their-bounded-command-alone.
@@ -4630,11 +4632,15 @@ failed step. The refusal of a re-run attempt is the verdict of a tree the queue 
 on, so the step skips any attempt above the first. The reconcile step after it is skipped in
 exactly the case it runs, so it is the job's last step there and the job's check run concludes
 the moment it ends; that reconcile would only set a posted ci-ok of this head to failure, which
-every ci-ok a report step posts already is. Its own timeout-minutes, 175, lets a run created
-moments before it hold for nearly the whole age, 170 minutes, and for its last pause and read, whose
-ladder is 30 s, then attempts that start within two minutes, the last of them bounded at 30 s; the verdict and reconcile steps
-carry 10 each, the whole job's limit before this step, so their wait for a spent API budget is
-as long as it was.
+every ci-ok a report step posts already is.
+Its own timeout-minutes was 175, which let a run created moments before it hold for nearly the
+whole age, 170 minutes, and for its last pause and read, whose ladder is 30 s, then attempts that
+start within two minutes, the last of them bounded at 30 s.
+At this head it is 91, 1.5 times the step's longest successful run in the 7-day reading, since
+the step reads through gh-read.sh (.github/ci-notes/step-limits.md#the-reading): a hold that
+lasts 91 minutes is ended by the step's limit and not by the age.
+The verdict and reconcile steps carry 10 each, the whole job's limit before this step, so their
+wait for a spent API budget is as long as it was.
 
 ## Why every other ci-ok on this head is set to this job's conclusion
 

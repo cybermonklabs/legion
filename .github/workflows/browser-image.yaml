@@ -52,11 +52,14 @@ jobs:
     # of run 45689869465, 126 s, the recipe with build-essential. Each step's maximum over the
     # three: 2 s set-up, 17 s checkout, 1 s crane, 0 s row, 1 s decide, 14 s buildx, 1 s login,
     # 71 s build and push, 2 s tag and record, 5 s the second checkout, 0 s the ci-ok report and
-    # 6 s the post steps. One step carries a budget of its own, the build, at 71 s x 1.15 = 82 s
-    # -> 2 min, the floor; the job's is that budget plus the measured maximum of every step
+    # 6 s the post steps. One step carried a budget of its own, the build, at 71 s x 1.15 = 82 s
+    # -> 2 min, the floor; the job's was that budget plus the measured maximum of every step
     # without one, 49 s: 2 min + 49 s -> 3 min. A run whose row already names a served digest
     # skips the buildx, login and build steps and their post steps, and is left with 28 s of
-    # work at those maxima.
+    # work at those maxima. Every step but the row, the login and the ci-ok report now carries a
+    # limit of its own, 2 minutes each, the six beside the build's from
+    # .github/ci-notes/step-limits.md#the-reading: 7 x 2 min + 9 s = 14 min 9 s, above the 3
+    # minutes below, which did not rise for them.
     timeout-minutes: 3
     # Job-level (not workflow-level): this file is a called workflow, and job-level concurrency
     # behaves identically for its two triggers, `workflow_call` and `workflow_dispatch`.

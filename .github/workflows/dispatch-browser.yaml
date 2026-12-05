@@ -105,7 +105,7 @@ jobs:
   dashboard:
     runs-on: ubuntu-24.04
     # why: .github/ci-notes/dispatch-browser.md#the-dashboard-jobs-budget
-    timeout-minutes: 6 # 110 s + 220 s for Bun (2 × (105 s + 5 s)) = 330 s < 360 s.
+    timeout-minutes: 6 # 110 s + 230 s for Bun (2 × (105 s + 5 s) + 10 s) = 340 s < 360 s.
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         timeout-minutes: 3 # 1.5 × 84 s
@@ -140,7 +140,8 @@ jobs:
       volumes:
         - /home/runner/actions-runner:/home/runner/actions-runner:ro
     # why: .github/ci-notes/dispatch-browser.md#the-shard-jobs-shell-rule-its-measured-steps-and-its-budget
-    # 1,080 + 120 + 120 + 120 + 120 + 486 + 180 + 120 = 2,346 s, 39 min 6 s, rounded up to the 40 minutes below.
+    # 1,080 + 180 + 120 + 120 + 120 + 180 + 120 + 960 + 300 + 240 + 407 = 3,827 s, 63 min 47 s, above the 40
+    # minutes below, which did not rise with its steps' own limits: the job's limit no longer holds them.
     timeout-minutes: 40
     strategy:
       fail-fast: false
@@ -300,7 +301,8 @@ jobs:
       volumes:
         - /home/runner/actions-runner:/home/runner/actions-runner:ro
     # why: .github/ci-notes/dispatch-browser.md#the-alone-jobs-measured-steps-and-its-budget
-    # 180 + 120 + 120 + 120 + 120 + 408 = 1,068 s, 17 min 48 s, rounded up to the 18 minutes below.
+    # 180 + 180 + 120 + 120 + 120 + 120 + 360 + 240 + 370 = 1,810 s, 30 min 10 s, above the 18 minutes
+    # below, which did not rise with its steps' own limits: the job's limit no longer holds them.
     timeout-minutes: 18
     strategy:
       fail-fast: false
@@ -425,7 +427,8 @@ jobs:
     if: inputs.lane == 'full'
     runs-on: ubuntu-24.04
     # why: .github/ci-notes/dispatch-browser.md#the-two-process-jobs-measured-steps-and-its-budgets
-    # 4 + 4 + 2 + 2 + 2 + 2 min plus 181 s and 120 s = 21 min 1 s -> 22 min.
+    # 2 + 2 + 4 + 4 + 4 + 2 + 2 + 3 + 6 + 2 + 4 + 2 = 37 min before the steps that carry none, above the
+    # 22 minutes below, which did not rise with its steps' own limits: the job's limit no longer holds them.
     timeout-minutes: 22
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -544,7 +547,8 @@ jobs:
           path: packages/dispatch/e2e/test-results
 
   # why: .github/ci-notes/dispatch-browser.md#the-embedder-job-the-lanes-it-runs-on-and-its-budgets
-  # 4 + 4 + 2 + 2 + 2 min plus 136 s and 120 s = 18 min 16 s -> 19 min.
+  # 2 + 2 + 2 + 4 + 4 + 2 + 2 + 6 + 6 + 2 + 4 = 36 min before the steps that carry none, above the
+  # 19 minutes below, which did not rise with its steps' own limits: the job's limit no longer holds them.
   embedder:
     needs: dashboard
     if: inputs.lane == 'pull-request' || inputs.lane == 'full'
@@ -618,7 +622,7 @@ jobs:
         working-directory: packages/envoy
       - name: Install Playwright Chromium
         # Browsers only, no apt: .github/ci-notes/dispatch-browser.md#why-the-chromium-install-takes-no-apt-and-no-cache-and-what-its-budget-is
-        # says why that list is not needed and what the 4 minutes are.
+        # says why that list is not needed and where its limit comes from.
         timeout-minutes: 6 # 1.5 × 231 s
         run: bunx playwright install chromium
         working-directory: packages/dispatch
@@ -653,7 +657,8 @@ jobs:
           path: packages/dispatch/e2e/test-results
 
   # why: .github/ci-notes/dispatch-browser.md#the-visual-review-its-docker-run-and-its-budgets
-  # 240 + 120 + 120 + 297 + 120 = 897 s -> 15 min.
+  # 240 + 120 + 120 + 120 + 120 + 360 + 240 + 240 + 420 + 240 + 3 = 2,223 s, 37 min 3 s, above the 15
+  # minutes below, which did not rise with its steps' own limits: the job's limit no longer holds them.
   visual:
     needs: dashboard
     if: inputs.lane == 'full'
@@ -768,7 +773,8 @@ jobs:
     # why: .github/ci-notes/dispatch-browser.md#why-the-merge-job-runs-on-arm64
     runs-on: ubuntu-24.04-arm
     # why: .github/ci-notes/dispatch-browser.md#the-merge-jobs-measured-steps-and-its-budget
-    # 240 + 37 = 277 s, which is 4 min 37 s, so 5 min.
+    # 120 + 240 + 240 + 240 + 240 + 16 = 1,096 s, 18 min 16 s, above the 5 minutes below, which did not
+    # rise with its steps' own limits: the job's limit no longer holds them.
     timeout-minutes: 5
     env:
       JOB_TIMEOUT_MINUTES: 5 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)

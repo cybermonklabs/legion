@@ -26,6 +26,8 @@ python3 .github/scripts/step-limits.py check --limits "$TMPDIR/step-limits-2026-
 
 A run of a pull request is read at the commit its `referenced_workflows` name, the merge commit whose files it ran, and any other run at its `head_sha`.
 
+The reading's output, each step's row with its samples, its longest successful run and its rule, is `step-limits-reading.md` on INFRA-7846 (dispatch://INFRA-7846/artifact/step-limits-reading-md).
+
 ### The count of steps by rule
 
 Of the 730 steps, 494 take 1.5 times their longest successful run, 43 run `install-frozen-bun.sh` alone, and 160 bound their own attempts beside other work.

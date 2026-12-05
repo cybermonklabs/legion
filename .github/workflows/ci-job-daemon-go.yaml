@@ -116,6 +116,10 @@ jobs:
     # step adds its run, 2.7 minutes (161 s in run 46069045387, its first green run), its pull of
     # PostgreSQL 16, 13 s there, and its 10-minute -timeout, so 88. A leg runs a share of the plain
     # step, so no leg needs more.
+    # The two forced-order steps now carry limits of their own, 2 minutes each, from their runs
+    # (.github/ci-notes/step-limits.md#the-reading), below their compile and forced-order.sh's
+    # -timeout: the step's limit, not the -timeout, ends one that hangs, and a hung forced-order
+    # test prints no dump.
     timeout-minutes: 88
     services:
       postgres:
@@ -418,8 +422,10 @@ jobs:
     # at most, then the Postgres ceiling step's 19 s (its cold build of the connections command
     # and, before the service took its settings on its command line, the service's restart, as
     # envoy-go-race's job 137890840698 took them), then, in leg 4 alone, the PostgreSQL 18
-    # install's own timeout-minutes of 5, then the race step's 36.3 and its 30 minutes, then the
-    # connections report's own minute. That is under 75 minutes, and 75 is the limit. Leg 4's
+    # install's own timeout-minutes of 9, then the race step's 36.3 and its 30 minutes, then the
+    # connections report's own minute. That is 78.3 minutes in leg 4, above the limit of 75, which
+    # did not rise when that install's limit rose from 5: leg 4's worst case no longer fits, and the
+    # other legs', 69.3, still do. Leg 4's
     # race step also runs the TestPGDisk tests that install lets run: in job 141467141200 of run
     # 46299134442, internal/launcher took 195.9 s under the race detector with them, far below the
     # race step's 36.3 minutes.
@@ -527,8 +533,8 @@ jobs:
       # /usr/lib/postgresql, so its check, which prints the server's version and pgvector's, is
       # the step's verdict that 18 with pgvector is the server the tests run on. It runs in leg 4
       # alone, the race leg .github/go-legs.yaml gives internal/launcher. It took 15 s in job
-      # 141467141200 of run 46299134442, and its 5-minute bound holds the key's fetch, the update
-      # and the install.
+      # 141467141200 of run 46299134442, and its limit, the key fetch's 160-s ladder and 1.5 times
+      # the step's longest run (its line's arithmetic), holds the key's fetch, the update and the install.
       - name: Install PostgreSQL 18 and pgvector (the launcher's TestPGDisk tests)
         if: matrix.leg == 4
         timeout-minutes: 9 # 160 s + 1.5 × 253 s

@@ -356,7 +356,7 @@ jobs:
         # screenshot, so the font packages `--with-deps` brought are not needed either. The
         # dispatch-browser-multiprocess job's step of the same name measured both and says so, and
         # with the apt work gone this step's removal of the runner image's chrome-stable apt
-        # source goes with it. The 4-minute budget is that step's, for the same download.
+        # source goes with it. Its limit is from its own runs, not that step's (its line's arithmetic).
         timeout-minutes: 4 # 1.5 × 121 s
         run: bunx playwright install chromium
         working-directory: packages/dispatch
