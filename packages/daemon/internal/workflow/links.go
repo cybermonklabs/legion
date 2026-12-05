@@ -486,13 +486,14 @@ func (e *Engine) linkReadOf(ctx context.Context, tx pgx.Tx, fact intake.PullRequ
 // pull request on the task's branch, or a pull request the issue links that is not the task's own,
 // in any repository (dispatch://INFRA-5910 decisions 5 and 9). Its issue is the issue column of its
 // row (record.PullRequest.Issue), never a plan task's, and the merge moves no phase of its own. The
-// architect is told (`pr-merged`). While the issue is in the workflow, it opens the production
-// check of its merge (openCheck, idempotent through checksMerge). In reviewing, the round is asked
-// again (reaskRound, on s, the scope pr's facts are read on), so the merge ends the review of that
-// pull request alone. The links that hold the issue's close lose one where pr is linked
-// (setHolds), so the close is judged again (judgeClose), with pr the merge it follows. A pull
-// request that is neither linked nor on a branch held by the issue is none of its set, and its
-// merge tells nobody.
+// architect is told (`pr-merged`). In reviewing, the round is asked again (reaskRound, on s, the
+// scope pr's facts are read on), so the merge ends the review of that pull request alone. The links
+// that hold the issue's close lose one where pr is linked (setHolds), so the close is judged again
+// (judgeClose), with pr the merge it follows. While the issue was in the workflow before that judge,
+// it then opens the production check of pr's merge (openCheck, idempotent through checksMerge):
+// after judgeClose so a close on an earlier task merge does not overwrite pr's check with that
+// earlier merge's check or suspend pr's first look behind beginLinger. A pull request that is
+// neither linked nor on a branch held by the issue is none of its set, and its merge tells nobody.
 func (e *Engine) mergedNotOwn(ctx context.Context, tx pgx.Tx, s TaskScope, pr *record.PullRequest, prior record.PullRequest) error {
 	issue := s.issue
 	if !pr.Linked && !s.plan.HoldsBranch(issue, pr.Repo, pr.Branch) {
@@ -504,20 +505,21 @@ func (e *Engine) mergedNotOwn(ctx context.Context, tx pgx.Tx, s TaskScope, pr *r
 			issue.Phase, issue.Key)}); err != nil {
 		return err
 	}
-	if InWorkflow(issue) {
-		lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree)
-		if err != nil {
-			return err
-		}
-		if err := e.openCheck(ctx, tx, issue, *pr, lingers); err != nil {
-			return err
-		}
-	}
+	wasInWorkflow := InWorkflow(issue)
 	if err := e.reaskRound(ctx, tx, s, pr, prior, byMerge); err != nil {
 		return err
 	}
-	_, err := e.judgeClose(ctx, tx, issue.Key, pr, fmt.Sprintf("pull request %s merged", name))
-	return err
+	if _, err := e.judgeClose(ctx, tx, issue.Key, pr, fmt.Sprintf("pull request %s merged", name)); err != nil {
+		return err
+	}
+	if !wasInWorkflow {
+		return nil
+	}
+	lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree)
+	if err != nil {
+		return err
+	}
+	return e.openCheck(ctx, tx, issue, *pr, lingers)
 }
 
 // heldLink is a link of an issue that holds the issue's close (setHolds): the link, and the row the

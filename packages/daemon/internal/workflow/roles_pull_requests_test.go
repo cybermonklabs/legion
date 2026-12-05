@@ -309,8 +309,69 @@ func TestEachOpenPullRequestIsReviewedAndMerged(t *testing.T) {
 			Snapshot: "head-6990-snapshot", CheckRuns: []record.AttemptRun{{Name: "build", ID: 1}}, Failing: []string{"build"}})
 		oneWake(t, rig.pool, claim.RoleImplementer, pods.WakeChecks, "head-6990", "build")
 	})
+}
 
-	t.Run("first read of a linked pull request that already merged sends pr-merged once and opens one check", func(t *testing.T) {
+// The merge of each pull request of the set, a linked one included, opens the production check of
+// that merge, naming its repository, its number and its merge commit (dispatch://INFRA-5910 D6,
+// spec v14 / Verification v17). Keeping two checks side by side is INFRA-4116 part 2 (#6136).
+func TestEachMergeOpensItsOwnProductionCheck(t *testing.T) {
+	t.Parallel()
+	ownMerge := intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 42, MergeSHA: "merge-a", HeadSHA: "head"}
+	for _, linkedFirst := range []bool{true, false} {
+		name := "the task's merge first"
+		if linkedFirst {
+			name = "the linked merge first"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			pool := migratedPool(t)
+			engine := returnEngine()
+			clock := &checkClock{now: stepClock}
+			engine.cfg.Clock, engine.cfg.ProductionCheckRole, engine.cfg.ProductionCheckBound = clock.Now, claim.RoleTester, checkBound
+			root := stepRoot(t, pool, phase.Merging)
+			apply := applyFacts(t, pool, engine)
+			linkDeploy(t, pool, apply, root.Key, "", 2, "fix/deploy")
+
+			type step struct {
+				id       string
+				fact     intake.PullRequestMerged
+				names    string
+				other    string
+				mergeSHA string
+			}
+			ownStep := step{"merged-42", ownMerge, ownPR + ", merge commit merge-a", linkedPR, "merge-a"}
+			linkedStep := step{"merged-6990", deployMerged, linkedPR + ", merge commit merge-6990", ownPR, "merge-6990"}
+			steps := []step{ownStep, linkedStep}
+			if linkedFirst {
+				steps = []step{linkedStep, ownStep}
+			}
+
+			for i, s := range steps {
+				if i > 0 {
+					clock.now = clock.now.Add(time.Minute)
+				}
+				mustSpend(t, s.id, apply(s.id, s.fact))
+				check := productionCheck(t, pool, root.Key)
+				if check == nil || !check.Open() || check.Repo != s.fact.Repo || check.Number != s.fact.Number || check.MergeSHA != s.mergeSHA {
+					t.Fatalf("after %s the check of %s = %+v, want open for %s#%d at %s", s.id, root.Key, check, s.fact.Repo, s.fact.Number, s.mergeSHA)
+				}
+				starts := lookStarts(t, pool, root.Key)
+				if len(starts) != i+1 {
+					t.Fatalf("after %s the look starts of %s = %d, want %d", s.id, root.Key, len(starts), i+1)
+				}
+				last := starts[len(starts)-1]
+				if !last.CheckOpenedAt.Equal(check.OpenedAt) || last.Role != claim.RoleTester {
+					t.Fatalf("after %s the look start = %+v, want check opened at %s for tester", s.id, last, check.OpenedAt)
+				}
+				if want := "Repository " + s.fact.Repo + ", pull request " + s.names + "."; !strings.Contains(last.Task, want) || strings.Contains(last.Task, s.other) {
+					t.Fatalf("after %s the look task = %q, want %q and not %q", s.id, last.Task, want, s.other)
+				}
+			}
+			closedDone(t, pool, root.Key, "the second merge")
+		})
+	}
+
+	t.Run("the first read of a link whose pull request merged before it opens the check of that merge", func(t *testing.T) {
 		t.Parallel()
 		pool := migratedPool(t)
 		engine := returnEngine()
