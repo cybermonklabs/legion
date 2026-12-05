@@ -24,6 +24,7 @@ import {
   seedTableSpecAndComment,
   shortTable,
 } from "./markdown-table-seed";
+import { expectNoneOf } from "./none-of";
 import { engineTables } from "./read-back";
 import { isPhone, READING_PANE_WIDTH } from "./reading-pane";
 import { expect, type Locator, test } from "./test";
@@ -286,6 +287,77 @@ test("wide Markdown tables size every column before scrolling in their own frame
   expectPixels(small.frame, small.columns, "short table fits its columns");
   expectPixels(small.frame, small.natural, "short table does not stretch its columns");
   await expectWideColumns(await openCommentTable(page, issue.key, comment.id), "comment");
+});
+
+declare global {
+  interface Window {
+    /** Runs the idle callbacks the row below held (`a header is as wide and as tall ...`). */
+    runHeldIdle?: () => void;
+  }
+}
+
+/** Each header's width and height, rounded to a hundredth of a pixel. */
+function headerBoxes(table: Locator): Promise<{ height: number; width: number }[]> {
+  return table.evaluate((element) =>
+    [...element.querySelectorAll("th")].map((cell) => {
+      const box = cell.getBoundingClientRect();
+      return {
+        height: Math.round(box.height * 100) / 100,
+        width: Math.round(box.width * 100) / 100,
+      };
+    })
+  );
+}
+
+/** `table`'s headers, read with no sort control drawn, then once the held idle callbacks ran and
+ *  every header holds its sort control: none of them is wider, narrower, taller or shorter. */
+async function expectHeadersKeepTheirBoxes(table: Locator, place: string): Promise<void> {
+  const sortControls = table.getByRole("button", { name: /^Sort by / });
+  expect(await sortControls.count(), `${place}: a sort control before the idle callbacks ran`).toBe(
+    0
+  );
+  const before = await headerBoxes(table);
+  await table.page().evaluate(() => window.runHeldIdle?.());
+  await expect(sortControls).toHaveCount(SEEDED_HEADERS.length);
+  const after = await headerBoxes(table);
+  expectNoneOf(
+    after.map((box, index) => ({
+      header: SEEDED_HEADERS[index],
+      height: box.height - (before[index]?.height ?? 0),
+      width: box.width - (before[index]?.width ?? 0),
+    })),
+    {
+      amongAtLeast: SEEDED_HEADERS.length,
+      are: (moved) => Math.abs(moved.width) > 0.5 || Math.abs(moved.height) > 0.5,
+      matched: `${place}: headers whose box moved when their controls came`,
+      measured: `${place}: headers read before and after their controls came`,
+    }
+  );
+}
+
+// SLOW(>=2s): stores a document and a comment, opens each with the page's idle callbacks held,
+// and measures every header before and after its controls come.
+test("a header is as wide and as tall before its controls come as after @phone", async ({
+  page,
+}) => {
+  if (!isPhone(page)) await page.setViewportSize(DESKTOP);
+  // A frame draws its header controls at an idle callback (`MarkdownTableFrame.tsx`,
+  // `useFirstUse`): the page holds every one until the row runs them, so each header is read
+  // first as a person sees it before the controls come.
+  await page.addInitScript(() => {
+    const held: (() => void)[] = [];
+    window.requestIdleCallback = (callback) => {
+      held.push(() => callback({ didTimeout: true, timeRemaining: () => 0 }));
+      return held.length;
+    };
+    window.cancelIdleCallback = () => undefined;
+    window.runHeldIdle = () => {
+      for (const run of held.splice(0)) run();
+    };
+  });
+  const { comment, issue } = await seedTableSpecAndComment();
+  await expectHeadersKeepTheirBoxes((await openSpecTables(page, issue.key)).first(), "spec");
+  await expectHeadersKeepTheirBoxes(await openCommentTable(page, issue.key, comment.id), "comment");
 });
 
 async function tableLook(table: Locator) {
