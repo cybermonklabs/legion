@@ -9,6 +9,7 @@ import {
   publishAgentStreamFrame,
 } from "./api";
 import { documentEditor, openSpec, placeCaret } from "./editor";
+import { modKey } from "./keyboard-palette";
 import { frontLiveView } from "./live-views";
 import {
   conversationTurn,
@@ -18,6 +19,18 @@ import {
 } from "./reference-surfaces";
 import { expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
+
+/** What `watchPlainWrites` counted on the page. */
+interface CodeWatch {
+  plain: number;
+  writes: number;
+}
+
+declare global {
+  interface Window {
+    codeWatch?: CodeWatch;
+  }
+}
 
 const samples = [
   ["lean", "def answer : Nat := 42\n#check answer"],
@@ -187,4 +200,119 @@ test("typing highlighted code saves only the edit and sends it to another reader
   } finally {
     await bob.close();
   }
+});
+
+/** Counts the writes to `root`'s subtree, and those after which the block `selector` names is on
+ *  the page with no token span: a block drawn plain between two of its highlighted draws. */
+async function watchPlainWrites(root: Locator, selector: string): Promise<void> {
+  await root.evaluate((element, target) => {
+    const watch = { plain: 0, writes: 0 };
+    window.codeWatch = watch;
+    new MutationObserver(() => {
+      const block = element.querySelector(target);
+      if (block === null) return;
+      watch.writes += 1;
+      if (block.querySelector(".proof-code-token") === null) watch.plain += 1;
+    }).observe(element, { characterData: true, childList: true, subtree: true });
+  }, selector);
+}
+
+async function plainWrites(page: Page): Promise<CodeWatch> {
+  const watched = await page.evaluate(() => window.codeWatch);
+  if (watched === undefined) throw new Error("no write watch was started on this page");
+  return watched;
+}
+
+// SLOW(>=2s): a document opened in the editor, its Lean block highlighted, then typed in key by key.
+test("typing in a highlighted block keeps its colours at every write to the page", async ({
+  page,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({
+    project: "CORE",
+    title: "Typing keeps colours",
+    spec: markdown,
+  });
+  await openSpec(page, issue.key, "inline-one");
+  const editor = documentEditor(page);
+  const block = editor.locator('pre[data-language="lean"]');
+  await expect(block.locator(".proof-code-token").first()).toBeAttached();
+  await placeCaret(page, "after", "#check answer");
+  await watchPlainWrites(editor, 'pre[data-language="lean"]');
+  await page.keyboard.type(" + 1", { delay: 50 });
+  await expect(block).toContainText("#check answer + 1");
+  await expect(block.locator(".proof-code-token").last()).toContainText("1");
+  const watched = await plainWrites(page);
+  expect(watched.writes, "the observer saw the typed edits").toBeGreaterThan(0);
+  expect(watched.plain, `${watched.plain} of ${watched.writes} writes left the block plain`).toBe(
+    0
+  );
+});
+
+// SLOW(>=2s): a comment found through the search palette, and its hit's code highlighted.
+test("a search hit keeps the matched word marked inside highlighted code", async ({ page }) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "Search in code", spec: "Spec." });
+  const comment = await createComment(issue.key, {
+    body: "Look here:\n\n```python\nzebrawombat = 42  # value\n```",
+  });
+  await page.goto("/");
+  await expect(page.getByRole("button", { name: /^search/i })).toBeVisible();
+  await page.locator("body").focus();
+  await page.keyboard.press(`${await modKey(page)}+k`);
+  const dialog = page.getByRole("dialog", { name: "Search" });
+  await expect(dialog).toBeVisible();
+  await page.getByRole("combobox", { name: "Search" }).fill("zebrawombat");
+  const code = dialog
+    .locator(`#search-option-comment-${comment.id}`)
+    .locator('[data-markdown-preview] code[data-language="python"]');
+  await expect(code.locator(".proof-code-token").first()).toBeAttached();
+  await expect(code).toHaveText("zebrawombat = 42  # value");
+  await expect(code.locator("mark[data-search-highlight]")).toHaveText("zebrawombat");
+});
+
+// SLOW(>=2s): a live view opened on a streaming turn, then four more snapshots of that turn.
+test("a streaming turn keeps an unchanged code block's colours as later words arrive", async ({
+  page,
+}) => {
+  await setLiveSessions([referenceSession]);
+  const snapshot = (seq: number, tail: string) => ({
+    kind: "message",
+    message: {
+      at: 1000,
+      id: "streamed-turn",
+      parts: [
+        {
+          type: "text",
+          text: `Opening words.\n\n\`\`\`python\n${samples[5][1]}\n\`\`\`\n\n${tail}`,
+        },
+      ],
+      role: "assistant",
+      streaming: true,
+    },
+    seq,
+    v: 1,
+  });
+  await publishAgentStreamFrame(
+    SESSION_ID,
+    { frames: [snapshot(1, "Part 1.")], session_id: SESSION_ID, v: 1 },
+    "replay"
+  );
+  await page.goto(`/agents/${SESSION_ID}/live`);
+  const view = frontLiveView(page);
+  const code = view.locator('pre[data-language="python"] > code');
+  await expect(code.locator(".proof-code-token").first()).toBeAttached();
+  await watchPlainWrites(view, 'pre[data-language="python"] > code');
+  let tail = "Part 1.";
+  for (let seq = 2; seq <= 5; seq += 1) {
+    tail += ` Part ${seq}.`;
+    await publishAgentStreamFrame(SESSION_ID, snapshot(seq, tail));
+    await expect(view).toContainText(`Part ${seq}.`);
+  }
+  await expect(code.locator(".proof-code-token").first()).toBeAttached();
+  const watched = await plainWrites(page);
+  expect(watched.writes, "the observer saw the streamed snapshots").toBeGreaterThan(0);
+  expect(watched.plain, `${watched.plain} of ${watched.writes} writes left the block plain`).toBe(
+    0
+  );
 });
