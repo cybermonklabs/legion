@@ -1,0 +1,285 @@
+{
+  "url": "https://api.github.com/repos/cybermonklabs/legion/compare/a0e2b05e40e6eec97bac0211a367718b421879b4...4c4b5987a486877e83a03d4c0b89911be30f8096",
+  "html_url": "https://github.com/cybermonklabs/legion/compare/a0e2b05e40e6eec97bac0211a367718b421879b4...4c4b5987a486877e83a03d4c0b89911be30f8096",
+  "permalink_url": "https://github.com/cybermonklabs/legion/compare/cybermonklabs:a0e2b05...cybermonklabs:4c4b598",
+  "diff_url": "https://github.com/cybermonklabs/legion/compare/a0e2b05e40e6eec97bac0211a367718b421879b4...4c4b5987a486877e83a03d4c0b89911be30f8096.diff",
+  "patch_url": "https://github.com/cybermonklabs/legion/compare/a0e2b05e40e6eec97bac0211a367718b421879b4...4c4b5987a486877e83a03d4c0b89911be30f8096.patch",
+  "base_commit": {
+    "sha": "a0e2b05e40e6eec97bac0211a367718b421879b4",
+    "node_id": "C_kwDORFy7dtoAKGEwZTJiMDVlNDBlNmVlYzk3YmFjMDIxMWEzNjc3MThiNDIxODc5YjQ",
+    "commit": {
+      "author": {
+        "name": "legion-implementer[bot]",
+        "email": "343353655+legion-implementer[bot]@users.noreply.github.com",
+        "date": "2026-12-05T18:18:37Z"
+      },
+      "committer": {
+        "name": "legion-implementer[bot]",
+        "email": "343353655+legion-implementer[bot]@users.noreply.github.com",
+        "date": "2026-12-05T19:24:00Z"
+      },
+      "message": "fix(ci): refuse unrecorded suite requests at an open pull request head commit\n\nOmp-Session: 01a241d9-59ba-7344-93ef-ecebfabf501f\nLegion-Role: implementer",
+      "tree": {
+        "sha": "53f5f5084cc60869785b016a5c14c6c860113529",
+        "url": "https://api.github.com/repos/cybermonklabs/legion/git/trees/53f5f5084cc60869785b016a5c14c6c860113529"
+      },
+      "url": "https://api.github.com/repos/cybermonklabs/legion/git/commits/a0e2b05e40e6eec97bac0211a367718b421879b4",
+      "comment_count": 0,
+      "verification": {
+        "verified": false,
+        "reason": "unsigned",
+        "signature": null,
+        "payload": null,
+        "verified_at": null
+      }
+    },
+    "url": "https://api.github.com/repos/cybermonklabs/legion/commits/a0e2b05e40e6eec97bac0211a367718b421879b4",
+    "html_url": "https://github.com/cybermonklabs/legion/commit/a0e2b05e40e6eec97bac0211a367718b421879b4",
+    "comments_url": "https://api.github.com/repos/cybermonklabs/legion/commits/a0e2b05e40e6eec97bac0211a367718b421879b4/comments",
+    "author": {
+      "login": "legion-implementer[bot]",
+      "id": 343353655,
+      "node_id": "BOT_kgDOFHcpNw",
+      "avatar_url": "https://avatars.githubusercontent.com/u/5074378?v=4",
+      "gravatar_id": "",
+      "url": "https://api.github.com/users/legion-implementer%5Bbot%5D",
+      "html_url": "https://github.com/apps/legion-implementer",
+      "followers_url": "https://api.github.com/users/legion-implementer%5Bbot%5D/followers",
+      "following_url": "https://api.github.com/users/legion-implementer%5Bbot%5D/following{/other_user}",
+      "gists_url": "https://api.github.com/users/legion-implementer%5Bbot%5D/gists{/gist_id}",
+      "starred_url": "https://api.github.com/users/legion-implementer%5Bbot%5D/starred{/owner}{/repo}",
+      "subscriptions_url": "https://api.github.com/users/legion-implementer%5Bbot%5D/subscriptions",
+      "organizations_url": "https://api.github.com/users/legion-implementer%5Bbot%5D/orgs",
+      "repos_url": "https://api.github.com/users/legion-implementer%5Bbot%5D/repos",
+      "events_url": "https://api.github.com/users/legion-implementer%5Bbot%5D/events{/privacy}",
+      "received_events_url": "https://api.github.com/users/legion-implementer%5Bbot%5D/received_events",
+      "type": "Bot",
+      "user_view_type": "public",
+      "site_admin": false
+    },
+    "committer": {
+      "login": "legion-implementer[bot]",
+      "id": 343353655,
+      "node_id": "BOT_kgDOFHcpNw",
+      "avatar_url": "https://avatars.githubusercontent.com/u/5074378?v=4",
+      "gravatar_id": "",
+      "url": "https://api.github.com/users/legion-implementer%5Bbot%5D",
+      "html_url": "https://github.com/apps/legion-implementer",
+      "followers_url": "https://api.github.com/users/legion-implementer%5Bbot%5D/followers",
+      "following_url": "https://api.github.com/users/legion-implementer%5Bbot%5D/following{/other_user}",
+      "gists_url": "https://api.github.com/users/legion-implementer%5Bbot%5D/gists{/gist_id}",
+      "starred_url": "https://api.github.com/users/legion-implementer%5Bbot%5D/starred{/owner}{/repo}",
+      "subscriptions_url": "https://api.github.com/users/legion-implementer%5Bbot%5D/subscriptions",
+      "organizations_url": "https://api.github.com/users/legion-implementer%5Bbot%5D/orgs",
+      "repos_url": "https://api.github.com/users/legion-implementer%5Bbot%5D/repos",
+      "events_url": "https://api.github.com/users/legion-implementer%5Bbot%5D/events{/privacy}",
+      "received_events_url": "https://api.github.com/users/legion-implementer%5Bbot%5D/received_events",
+      "type": "Bot",
+      "user_view_type": "public",
+      "site_admin": false
+    },
+    "parents": [
+      {
+        "sha": "394161802ef2f9eb4002dcf03104143c88657767",
+        "url": "https://api.github.com/repos/cybermonklabs/legion/commits/394161802ef2f9eb4002dcf03104143c88657767",
+        "html_url": "https://github.com/cybermonklabs/legion/commit/394161802ef2f9eb4002dcf03104143c88657767"
+      }
+    ]
+  },
+  "merge_base_commit": {
+    "sha": "a0e2b05e40e6eec97bac0211a367718b421879b4",
+    "node_id": "C_kwDORFy7dtoAKGEwZTJiMDVlNDBlNmVlYzk3YmFjMDIxMWEzNjc3MThiNDIxODc5YjQ",
+    "commit": {
+      "author": {
+        "name": "legion-implementer[bot]",
+        "email": "343353655+legion-implementer[bot]@users.noreply.github.com",
+        "date": "2026-12-05T18:18:37Z"
+      },
+      "committer": {
+        "name": "legion-implementer[bot]",
+        "email": "343353655+legion-implementer[bot]@users.noreply.github.com",
+        "date": "2026-12-05T19:24:00Z"
+      },
+      "message": "fix(ci): refuse unrecorded suite requests at an open pull request head commit\n\nOmp-Session: 01a241d9-59ba-7344-93ef-ecebfabf501f\nLegion-Role: implementer",
+      "tree": {
+        "sha": "53f5f5084cc60869785b016a5c14c6c860113529",
+        "url": "https://api.github.com/repos/cybermonklabs/legion/git/trees/53f5f5084cc60869785b016a5c14c6c860113529"
+      },
+      "url": "https://api.github.com/repos/cybermonklabs/legion/git/commits/a0e2b05e40e6eec97bac0211a367718b421879b4",
+      "comment_count": 0,
+      "verification": {
+        "verified": false,
+        "reason": "unsigned",
+        "signature": null,
+        "payload": null,
+        "verified_at": null
+      }
+    },
+    "url": "https://api.github.com/repos/cybermonklabs/legion/commits/a0e2b05e40e6eec97bac0211a367718b421879b4",
+    "html_url": "https://github.com/cybermonklabs/legion/commit/a0e2b05e40e6eec97bac0211a367718b421879b4",
+    "comments_url": "https://api.github.com/repos/cybermonklabs/legion/commits/a0e2b05e40e6eec97bac0211a367718b421879b4/comments",
+    "author": {
+      "login": "legion-implementer[bot]",
+      "id": 343353655,
+      "node_id": "BOT_kgDOFHcpNw",
+      "avatar_url": "https://avatars.githubusercontent.com/u/5074378?v=4",
+      "gravatar_id": "",
+      "url": "https://api.github.com/users/legion-implementer%5Bbot%5D",
+      "html_url": "https://github.com/apps/legion-implementer",
+      "followers_url": "https://api.github.com/users/legion-implementer%5Bbot%5D/followers",
+      "following_url": "https://api.github.com/users/legion-implementer%5Bbot%5D/following{/other_user}",
+      "gists_url": "https://api.github.com/users/legion-implementer%5Bbot%5D/gists{/gist_id}",
+      "starred_url": "https://api.github.com/users/legion-implementer%5Bbot%5D/starred{/owner}{/repo}",
+      "subscriptions_url": "https://api.github.com/users/legion-implementer%5Bbot%5D/subscriptions",
+      "organizations_url": "https://api.github.com/users/legion-implementer%5Bbot%5D/orgs",
+      "repos_url": "https://api.github.com/users/legion-implementer%5Bbot%5D/repos",
+      "events_url": "https://api.github.com/users/legion-implementer%5Bbot%5D/events{/privacy}",
+      "received_events_url": "https://api.github.com/users/legion-implementer%5Bbot%5D/received_events",
+      "type": "Bot",
+      "user_view_type": "public",
+      "site_admin": false
+    },
+    "committer": {
+      "login": "legion-implementer[bot]",
+      "id": 343353655,
+      "node_id": "BOT_kgDOFHcpNw",
+      "avatar_url": "https://avatars.githubusercontent.com/u/5074378?v=4",
+      "gravatar_id": "",
+      "url": "https://api.github.com/users/legion-implementer%5Bbot%5D",
+      "html_url": "https://github.com/apps/legion-implementer",
+      "followers_url": "https://api.github.com/users/legion-implementer%5Bbot%5D/followers",
+      "following_url": "https://api.github.com/users/legion-implementer%5Bbot%5D/following{/other_user}",
+      "gists_url": "https://api.github.com/users/legion-implementer%5Bbot%5D/gists{/gist_id}",
+      "starred_url": "https://api.github.com/users/legion-implementer%5Bbot%5D/starred{/owner}{/repo}",
+      "subscriptions_url": "https://api.github.com/users/legion-implementer%5Bbot%5D/subscriptions",
+      "organizations_url": "https://api.github.com/users/legion-implementer%5Bbot%5D/orgs",
+      "repos_url": "https://api.github.com/users/legion-implementer%5Bbot%5D/repos",
+      "events_url": "https://api.github.com/users/legion-implementer%5Bbot%5D/events{/privacy}",
+      "received_events_url": "https://api.github.com/users/legion-implementer%5Bbot%5D/received_events",
+      "type": "Bot",
+      "user_view_type": "public",
+      "site_admin": false
+    },
+    "parents": [
+      {
+        "sha": "394161802ef2f9eb4002dcf03104143c88657767",
+        "url": "https://api.github.com/repos/cybermonklabs/legion/commits/394161802ef2f9eb4002dcf03104143c88657767",
+        "html_url": "https://github.com/cybermonklabs/legion/commit/394161802ef2f9eb4002dcf03104143c88657767"
+      }
+    ]
+  },
+  "status": "diverged",
+  "ahead_by": 1,
+  "behind_by": 1,
+  "total_commits": 1,
+  "commits": [
+    {
+      "sha": "4c4b5987a486877e83a03d4c0b89911be30f8096",
+      "node_id": "C_kwDORFy7dtoAKDRjNGI1OTg3YTQ4Njg3N2U4M2EwM2Q0YzBiODk5MTFiZTMwZjgwOTY",
+      "commit": {
+        "author": {
+          "name": "legion-implementer[bot]",
+          "email": "343353655+legion-implementer[bot]@users.noreply.github.com",
+          "date": "2026-12-05T18:18:37Z"
+        },
+        "committer": {
+          "name": "legion-implementer[bot]",
+          "email": "343353655+legion-implementer[bot]@users.noreply.github.com",
+          "date": "2026-12-05T19:24:03Z"
+        },
+        "message": "refactor(ci): keep causal verdict checks and clarify request-mode reporting\n\nOmp-Session: 01a241d9-59ba-7344-93ef-ecebfabf501f\nLegion-Role: implementer",
+        "tree": {
+          "sha": "0a1bcc7f0a7824d6727d84c3344cbd1d153c6904",
+          "url": "https://api.github.com/repos/cybermonklabs/legion/git/trees/0a1bcc7f0a7824d6727d84c3344cbd1d153c6904"
+        },
+        "url": "https://api.github.com/repos/cybermonklabs/legion/git/commits/4c4b5987a486877e83a03d4c0b89911be30f8096",
+        "comment_count": 0,
+        "verification": {
+          "verified": false,
+          "reason": "unsigned",
+          "signature": null,
+          "payload": null,
+          "verified_at": null
+        }
+      },
+      "url": "https://api.github.com/repos/cybermonklabs/legion/commits/4c4b5987a486877e83a03d4c0b89911be30f8096",
+      "html_url": "https://github.com/cybermonklabs/legion/commit/4c4b5987a486877e83a03d4c0b89911be30f8096",
+      "comments_url": "https://api.github.com/repos/cybermonklabs/legion/commits/4c4b5987a486877e83a03d4c0b89911be30f8096/comments",
+      "author": {
+        "login": "legion-implementer[bot]",
+        "id": 343353655,
+        "node_id": "BOT_kgDOFHcpNw",
+        "avatar_url": "https://avatars.githubusercontent.com/u/5074378?v=4",
+        "gravatar_id": "",
+        "url": "https://api.github.com/users/legion-implementer%5Bbot%5D",
+        "html_url": "https://github.com/apps/legion-implementer",
+        "followers_url": "https://api.github.com/users/legion-implementer%5Bbot%5D/followers",
+        "following_url": "https://api.github.com/users/legion-implementer%5Bbot%5D/following{/other_user}",
+        "gists_url": "https://api.github.com/users/legion-implementer%5Bbot%5D/gists{/gist_id}",
+        "starred_url": "https://api.github.com/users/legion-implementer%5Bbot%5D/starred{/owner}{/repo}",
+        "subscriptions_url": "https://api.github.com/users/legion-implementer%5Bbot%5D/subscriptions",
+        "organizations_url": "https://api.github.com/users/legion-implementer%5Bbot%5D/orgs",
+        "repos_url": "https://api.github.com/users/legion-implementer%5Bbot%5D/repos",
+        "events_url": "https://api.github.com/users/legion-implementer%5Bbot%5D/events{/privacy}",
+        "received_events_url": "https://api.github.com/users/legion-implementer%5Bbot%5D/received_events",
+        "type": "Bot",
+        "user_view_type": "public",
+        "site_admin": false
+      },
+      "committer": {
+        "login": "legion-implementer[bot]",
+        "id": 343353655,
+        "node_id": "BOT_kgDOFHcpNw",
+        "avatar_url": "https://avatars.githubusercontent.com/u/5074378?v=4",
+        "gravatar_id": "",
+        "url": "https://api.github.com/users/legion-implementer%5Bbot%5D",
+        "html_url": "https://github.com/apps/legion-implementer",
+        "followers_url": "https://api.github.com/users/legion-implementer%5Bbot%5D/followers",
+        "following_url": "https://api.github.com/users/legion-implementer%5Bbot%5D/following{/other_user}",
+        "gists_url": "https://api.github.com/users/legion-implementer%5Bbot%5D/gists{/gist_id}",
+        "starred_url": "https://api.github.com/users/legion-implementer%5Bbot%5D/starred{/owner}{/repo}",
+        "subscriptions_url": "https://api.github.com/users/legion-implementer%5Bbot%5D/subscriptions",
+        "organizations_url": "https://api.github.com/users/legion-implementer%5Bbot%5D/orgs",
+        "repos_url": "https://api.github.com/users/legion-implementer%5Bbot%5D/repos",
+        "events_url": "https://api.github.com/users/legion-implementer%5Bbot%5D/events{/privacy}",
+        "received_events_url": "https://api.github.com/users/legion-implementer%5Bbot%5D/received_events",
+        "type": "Bot",
+        "user_view_type": "public",
+        "site_admin": false
+      },
+      "parents": [
+        {
+          "sha": "a0e2b05e40e6eec97bac0211a367718b421879b4",
+          "url": "https://api.github.com/repos/cybermonklabs/legion/commits/a0e2b05e40e6eec97bac0211a367718b421879b4",
+          "html_url": "https://github.com/cybermonklabs/legion/commit/a0e2b05e40e6eec97bac0211a367718b421879b4"
+        }
+      ]
+    }
+  ],
+  "files": [
+    {
+      "sha": "b517462a715639f10982f1c8a1ad4f3e9e9b2df3",
+      "filename": ".github/scripts/ci-ok.sh",
+      "status": "modified",
+      "additions": 24,
+      "deletions": 18,
+      "changes": 42,
+      "blob_url": "https://github.com/cybermonklabs/legion/blob/4c4b5987a486877e83a03d4c0b89911be30f8096/.github%2Fscripts%2Fci-ok.sh",
+      "raw_url": "https://github.com/cybermonklabs/legion/raw/4c4b5987a486877e83a03d4c0b89911be30f8096/.github%2Fscripts%2Fci-ok.sh",
+      "contents_url": "https://api.github.com/repos/cybermonklabs/legion/contents/.github%2Fscripts%2Fci-ok.sh?ref=4c4b5987a486877e83a03d4c0b89911be30f8096",
+      "patch": "@@ -35,8 +35,9 @@\n # neither a line nor an error, since any row of it would point the author at a cause the job does\n # not have. A job that ended anything else started where the dispatch term holds every job back,\n # so it gets its row and fails the verdict, naming the job. Neither the request's list nor\n-# ALWAYS_RUN and SELECTED_BY judge a job there, but a job either of them names that is absent\n-# from NEEDS still fails, as the defect of whatever built NEEDS.\n+# ALWAYS_RUN and SELECTED_BY judge a job there that has a result; a job absent from NEEDS is\n+# judged as on a run whose `changes` succeeded, which turns on whether `changes` published\n+# `requested_jobs` (below).\n #\n # A selected job must succeed: skipped, cancelled or absent fails, and the error says which of\n # the three it was, because they are not one fault. A skip means the job's `if:` did not admit\n@@ -113,11 +114,17 @@\n #                      ci-ok-report action both already pass.\n #   GITHUB_REPOSITORY, GITHUB_RUN_ID, as Actions sets them: the run those check runs are of.\n #   GITHUB_STEP_SUMMARY, optional, as Actions sets it: the job summary the not-run list goes to.\n-# A job of NEEDS that neither ALWAYS_RUN nor SELECTED_BY names fails (ci-ok does not know what to\n-# make of its result), and so does a job either of them names that is absent from NEEDS. It\n-# prints every job's result and whether it was selected, but for a job that a dispatch whose\n-# `changes` did not succeed skipped (above), and an `::error::` for each failure naming the job,\n-# its result and why.\n+# Where `changes` published no `requested_jobs`, the classes judge the run: a job of NEEDS that\n+# neither ALWAYS_RUN nor SELECTED_BY names fails (ci-ok does not know what to make of its\n+# result), and so does a job either of them names that is absent from NEEDS, as the defect of\n+# whatever built NEEDS. Where it published `requested_jobs`, the request's list judges the run\n+# and the classes judge nothing: each job NEEDS holds but `changes` is judged as requested or\n+# not, whatever its class, and only the jobs NEEDS holds get a row, so a job either class names\n+# that NEEDS lacks gets none and fails nothing. On a dispatch whose `changes` did not succeed,\n+# each job that has a result is judged as above first, in either mode. Each job's line gives its\n+# result and, on a request, whether the request named it, or, outside a request, for a\n+# SELECTED_BY job, whether `changes` selected it and why; a job skipped on such a dispatch gets\n+# no line. Each failure gets an `::error::` naming the job, its result and why.\n #\n # A job its paths selected and a pull request held back (`.github/scripts/ci-ok.jq#gated`) did not run at this\n # head, and the verdict accepts its skip as it accepts any job changes did not select. Its own\n@@ -189,17 +196,16 @@ fi\n \n # One row per line, tab-separated: `info` and the line to print, `error` and the ::error:: text,\n # `passed` and a job that ended `success`, `not_run` and the line naming a job a pull request\n-# held back, or `pass` and a request's pass line. Every job is printed in NEEDS order, after each\n-# ALWAYS_RUN job NEEDS lacks and before each SELECTED_BY job it lacks, but on a request (the\n-# header says how it is judged), where the classes judge nothing and only NEEDS is printed. A job\n-# $shutdown names ended `failure` only because its runner was shut down, so `result` reads it as\n-# cancelled. `cut_off` is why a selected or requested job that did not succeed failed: the causes\n-# those results carry are not one fault, and only the skip is the filter's. On a dispatch whose\n-# `changes` did not succeed ($starts_nothing, over `changes`' result as `result` reads it), every\n-# work job's `if:` needs `changes` to succeed, so a skip is the dispatch term's, not the filter's:\n-# such a job gets no row, the `changes` row is followed by one line that says so for the whole\n-# run, and a job that ended anything else gets its row and an error, ahead of the request's\n-# judgement and the classes'. An absent job is judged as on every other run.\n+# held back, or `pass` and a request's pass line. The header says how each mode is judged: where\n+# `changes` published no `requested_jobs`, the rows follow NEEDS order, after each ALWAYS_RUN job\n+# NEEDS lacks and before each SELECTED_BY job it lacks, and on a request only NEEDS gets rows. A\n+# job $shutdown names ended `failure` only because its runner was shut down, so `result` reads it\n+# as cancelled. `cut_off` is why a selected or requested job that did not succeed failed: the\n+# causes those results carry are not one fault, and only the skip is the filter's.\n+# $starts_nothing, over `changes`' result as `result` reads it, marks the dispatch whose `changes`\n+# did not succeed that the header judges apart: `rows` tests it after the `changes` row and ahead\n+# of the request's judgement and the classes', which there judge only a job whose result is\n+# `absent`.\n read -r -d '' program <<'JQ' || true\n include \"ci-ok\";\n (.changes.outputs // {}) as $out"
+    },
+    {
+      "sha": "21cb02529c7217178cca9935bd8fe91413784d60",
+      "filename": ".github/scripts/ci-ok.test.sh",
+      "status": "modified",
+      "additions": 2,
+      "deletions": 10,
+      "changes": 12,
+      "blob_url": "https://github.com/cybermonklabs/legion/blob/4c4b5987a486877e83a03d4c0b89911be30f8096/.github%2Fscripts%2Fci-ok.test.sh",
+      "raw_url": "https://github.com/cybermonklabs/legion/raw/4c4b5987a486877e83a03d4c0b89911be30f8096/.github%2Fscripts%2Fci-ok.test.sh",
+      "contents_url": "https://api.github.com/repos/cybermonklabs/legion/contents/.github%2Fscripts%2Fci-ok.test.sh?ref=4c4b5987a486877e83a03d4c0b89911be30f8096",
+      "patch": "@@ -674,8 +674,6 @@ run_request \"$(dispatch_needs failure '{}')\"\n check \"fails\" \"$(is \"$status\" 1)\"\n check \"names changes and why\" \"$(contains \"$out\" '^::error::changes ended failure; it selects the jobs from this head')\"\n check \"printing no row of lint, which the failed changes skipped\" \"$(is \"$(contains \"$out\" '^lint:')\" false)\"\n-check \"but one line for the whole run that says why\" \\\n-  \"$(contains \"$out\" '^changes ended failure: a dispatch whose changes did not succeed starts no work job, so ci-ok names no job that was skipped for it$')\"\n \n echo \"case: control, a copy of ci-ok.sh that reads a request off the event fails the dispatch of main and the release comparison\"\n control event-mode ci-ok.sh \"$request_mode\" '| ($event == \"workflow_dispatch\") as $request'\n@@ -710,20 +708,15 @@ for shape in request no-outputs release; do\n     \"$(is \"$(contains \"$out\" 'a disagreement between the two the author must fix')\" false)\"\n done\n \n-echo \"case: a dispatch whose changes failed prints one line for the whole run after the changes row, and no row of a job it skipped\"\n-# A row of a skipped job, a line as much as an error, would point the author at the job; the one\n-# line says why every work job skipped, and names none of them.\n-no_work_line='changes ended failure: a dispatch whose changes did not succeed starts no work job, so ci-ok names no job that was skipped for it'\n+echo \"case: a dispatch whose changes failed names no job it skipped\"\n+# Skipped jobs have no fault of their own on this dispatch, in any request mode.\n needs_jobs_re=$(jq -r 'map(select(. != \"changes\")) | join(\"\\\\|\")' <<<\"$ci_ok_needs\")\n for shape in request no-outputs release; do\n   case $shape in\n     request) run_request \"$(dispatch_needs failure \"$(requested text-checks)\")\" ;;\n     no-outputs) run_request \"$(dispatch_needs failure '{}')\" ;;\n     release) run_request \"$(dispatch_needs failure \"$two_builds_outputs\")\" ;;\n   esac\n-  check \"$shape: prints the line right after the changes row\" \\\n-    \"$(is \"$(sed -n '/^changes: failure$/{n;p;}' <<<\"$out\")\" \"$no_work_line\")\"\n-  check \"$shape: and once\" \"$(is \"$(grep -c -x -F -- \"$no_work_line\" <<<\"$out\")\" 1)\"\n   check \"$shape: prints no row of any job ci-ok needs but changes\" \\\n     \"$(is \"$(contains \"$out\" \"^\\\\($needs_jobs_re\\\\):\")\" false)\"\n done\n@@ -742,7 +735,6 @@ for shape in request no-outputs release; do\n   esac\n   check \"$shape: names the skip of $faulted as a fault\" \"$(contains \"$out\" \"^::error::$faulted ended skipped\")\"\n   check \"$shape: prints a row of $faulted\" \"$(contains \"$out\" \"^$faulted: skipped\")\"\n-  check \"$shape: and no line for the whole run\" \"$(is \"$(contains \"$out\" \"^$no_work_line\\$\")\" false)\"\n done\n ci_ok=$script_dir/ci-ok.sh\n "
+    }
+  ]
+}

@@ -207,9 +207,10 @@ one rule of which jobs a request may name, read off each job's own `if:` and `ne
 
 ## Stand-in `gh`
 
-`gh` in this directory is the one stand-in `gh` that `ci_router_outputs.py` (its run root) and the
-scope step's harness (`ci-scope.test.sh`) both put first on `PATH`; it finds the files beside it
-through a symlink too. It answers only `gh api`:
+`gh` in this directory is the stand-in `gh` that the scope step's harness (`ci-scope.test.sh`) puts
+first on `PATH`, and that `ci_router_outputs.py`'s run root reaches behind
+`../ci-replacement/gh`, which hands it every call it does not answer itself; it finds the files
+beside it through a symlink too. It answers only `gh api`:
 
 - `rate_limit` with both budgets at 5000, so `gh-read.sh` reads a refusal as the command's own;
 - the branch's open-pulls list, `repos/<owner>/<repo>/pulls` with a `head` value, from

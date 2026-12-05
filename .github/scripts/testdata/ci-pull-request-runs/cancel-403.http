@@ -1,0 +1,35 @@
+HTTP/1.1 200 Connection established
+X-Broker-Answer-Id: b834082c60afce4d61d2f9d8795944aa
+
+HTTP/1.1 403 Forbidden
+Access-Control-Allow-Origin: *
+Access-Control-Expose-Headers: ETag, Link, Location, Retry-After, X-GitHub-OTP, X-RateLimit-Limit, X-RateLimit-Remaining, X-RateLimit-Used, X-RateLimit-Resource, X-RateLimit-Reset, X-OAuth-Scopes, X-Accepted-OAuth-Scopes, X-Poll-Interval, X-GitHub-Media-Type, X-GitHub-SSO, X-GitHub-Request-Id, Deprecation, Sunset, Warning
+Cipher-Proxy-Forwarded: true
+Content-Security-Policy: default-src 'none'
+Content-Type: application/json; charset=utf-8
+Date: Sat, 05 Dec 2026 19:50:59 GMT
+Referrer-Policy: origin-when-cross-origin, strict-origin-when-cross-origin
+Server: github.com
+Strict-Transport-Security: max-age=31536000; includeSubdomains; preload
+Vary: Accept-Encoding, Accept, X-Requested-With
+X-Accepted-Github-Permissions: actions=write
+X-Broker-Answer-Id: 68faeb61a85d3323882d250e64e4e6d5
+X-Content-Type-Options: nosniff
+X-Frame-Options: deny
+X-Github-Api-Version-Selected: 2022-11-28
+X-Github-Edge-Region: westus2
+X-Github-Media-Type: github.v3; format=json
+X-Github-Request-Id: 7E04:186984:70BB1E:B68179:6B146B05
+X-Ratelimit-Limit: 15000
+X-Ratelimit-Remaining: 12733
+X-Ratelimit-Reset: 1796502112
+X-Ratelimit-Resource: core
+X-Ratelimit-Used: 2267
+X-Xss-Protection: 0
+Transfer-Encoding: chunked
+
+{
+  "message": "Resource not accessible by integration",
+  "documentation_url": "https://docs.github.com/rest/actions/workflow-runs#force-cancel-a-workflow-run",
+  "status": "403"
+}

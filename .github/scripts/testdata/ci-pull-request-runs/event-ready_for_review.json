@@ -1,0 +1,38 @@
+{
+  "action": "ready_for_review",
+  "number": 7307,
+  "pull_request": {
+    "number": 7307,
+    "state": "open",
+    "draft": false,
+    "created_at": "2026-12-05T19:58:39Z",
+    "head": {
+      "ref": "legion/INFRA-7838",
+      "sha": "a8cd52e24e851015ee8ff157d8ab0912f159fe17",
+      "repo": {
+        "full_name": "cybermonklabs/legion",
+        "fork": false
+      }
+    },
+    "base": {
+      "ref": "legion/INFRA-7837",
+      "sha": "988bc4d8d923cf3165dcd248d4ac4ef1c67c4882",
+      "repo": {
+        "full_name": "cybermonklabs/legion"
+      }
+    }
+  },
+  "repository": {
+    "full_name": "cybermonklabs/legion",
+    "name": "legion",
+    "owner": {
+      "login": "cybermonklabs"
+    },
+    "default_branch": "main",
+    "fork": false
+  },
+  "sender": {
+    "login": "legion-implementer[bot]",
+    "type": "Bot"
+  }
+}
