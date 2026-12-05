@@ -84,11 +84,12 @@ func (e *Engine) taskJoined(ctx context.Context, tx pgx.Tx, fact intake.TaskJoin
 			"joined_branch", fact.Branch, "joined_needs", fact.Needs, "attempt", joined.JoinAttempt, "joined_attempt", fact.Attempt)
 		return intake.Result{}, nil
 	}
-	before, ok, err := scopeOn(*issue, stored, fact.Task)
+	merging, _ := stored.MergingTask()
+	before, err := scopeOfRow(*issue, stored, joined, merging)
 	if err != nil {
 		return intake.Result{}, err
 	}
-	if ok && record.StartHeldByChildren(*issue, stored, fact.Task, before.walk.placePhase()) {
+	if record.StartHeldByChildren(*issue, stored, fact.Task, before.walk.placePhase()) {
 		e.logOnCommit(ctx, "workflow: the end of a join whose start waits on open children changes nothing", "issue", issue.Key, "task", fact.Task,
 			"place", placeWords(before.walk.Place), "attempt", fact.Attempt)
 		return intake.Result{}, nil
@@ -102,11 +103,9 @@ func (e *Engine) taskJoined(ctx context.Context, tx pgx.Tx, fact intake.TaskJoin
 	if err := e.store.SetStepWait(ctx, tx, issue.Key, issue.Generation, fact.Task, record.StepWaitNone, nil); err != nil {
 		return intake.Result{}, err
 	}
-	// The issue is read again, so that its running steps hold the step whose wait just ended.
-	if issue, err = e.store.Issue(ctx, tx, fact.Issue); err != nil {
-		return intake.Result{}, err
-	}
-	s, err := e.scopeOf(ctx, tx, *issue, fact.Task)
+	// The task is read again on the issue as it stands now, so that its running steps hold the
+	// step whose wait just ended.
+	s, err := e.scopeAgain(ctx, tx, before)
 	if err != nil {
 		return intake.Result{}, err
 	}
