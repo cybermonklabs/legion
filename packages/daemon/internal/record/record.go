@@ -3681,13 +3681,14 @@ type Store interface {
 	ProjectClaims(ctx context.Context, tx pgx.Tx, project string) ([]TreeClaim, error)
 	// HolderClaims is every role of the project's issues holding a slot, as a slot holder's
 	// state reads one (HolderClaim), in no order and never nil: each claim of the project on
-	// such an issue, with the oldest start of its role the outbox holds and the wake of a
-	// released pod coming back for it, and each role of such an issue the outbox holds a start
-	// of that no claim of the project is on. It is what the admission pass reads for the slots
-	// reading of the tick notice, and what the daemon's state source reads for its projection,
-	// so the two read a holder's roles through one statement. The slots are the ones the
-	// caller's transaction holds. project is the claim project token (claim.ProjectToken), as
-	// ProjectClaims takes it.
+	// such an issue, with the queued time of the task it holds that no turn has confirmed, the
+	// moment its start under way began where it has not reached its agent's ready, the oldest
+	// start of its role the outbox holds and the wake of a released pod coming back for it, and
+	// each role of such an issue the outbox holds a start of that no claim of the project is on.
+	// It is what the admission pass reads for the slots reading of the tick notice, and what the
+	// daemon's state source reads for its projection, so the two read a holder's roles through
+	// one statement. The slots are the ones the caller's transaction holds. project is the claim
+	// project token (claim.ProjectToken), as ProjectClaims takes it.
 	HolderClaims(ctx context.Context, tx pgx.Tx, project string) ([]HolderClaim, error)
 	// AddParkedDecision keeps a relayed decision under the issue it was decided on, for the next
 	// start or catch-up of the tree that issue stands in. A ref that issue already keeps keeps its
