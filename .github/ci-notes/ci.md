@@ -1731,12 +1731,13 @@ It selects only `formal_models` among filtered jobs.
 The router's always-run jobs and final checks still run.
 On main, this limited run reports `ci-ok (dispatch)` and does not change other `ci-ok` checks.
 
-The standalone `formal-models-deep.yaml` runs every model on main at 07:23 UTC and accepts
-the same selection as `models` on a manual dispatch. Each deep router dispatch has its own
-workflow-level group. At deep depth each leg has a concurrency group keyed by ref and the
-matrix entry's `id` (the model, or `<model>/<leg>` for a leg of a depth's `legs`), with
-`cancel-in-progress: false`. A newer run can replace a pending run of the same ref and entry,
-but never a running one. A dispatch off main does not share a leg group with the schedule.
+ci-results.yaml's scheduled run, at 03:23 UTC on main, runs at deep the models a program check
+names ([its job formal-models](#why-the-ci-results-workflows-are-a-pair-and-why-their-jobs-hold-no-private-input));
+any other model runs at deep only on such a dispatch.
+Each deep router dispatch has its own workflow-level group. At deep depth each leg has a
+concurrency group keyed by ref and the matrix entry's `id` (the model, or `<model>/<leg>` for a
+leg of a depth's `legs`), with `cancel-in-progress: false`. A newer run can replace a pending run
+of the same ref and entry, but never a running one.
 
 ## The commit a change is measured against
 
@@ -4231,7 +4232,8 @@ unit tests run in text-checks, not here. Model selection compares paths with
 [the router's base](#the-commit-a-change-is-measured-against), uses the dispatch's model
 IDs, or selects every model. A change to a Go comparison's package or import selects the
 model too. When `go list` cannot resolve a comparison's packages, select includes that model
-and prints why. An empty matrix skips the legs. The select job reports ci-ok only for the router.
+and prints why. An empty matrix skips the legs. Like every job ci.yaml calls, the select job ends
+with its ci-ok report.
 
 Each entry of the selected matrix runs in a leg of its own.
 A model has one entry, or, where its depth has `legs`, one entry for each leg, which runs with `--leg <name>`.
@@ -4253,8 +4255,7 @@ log and to the Actions step summary, and uploads the Go test events on failure a
 on success.
 
 All jobs run on the standard `ubuntu-24.04-arm` runner. The limit is 25 minutes for the
-select job, 25 minutes per selected model's leg at `ci` or 350 minutes at `deep`, and
-5 minutes for the fuzz corpus cleanup. The schedule starts one run per day.
+select job and 25 minutes per selected model's leg at `ci` or 350 minutes at `deep`.
 Standard runners in this public repository cost $0 in runner charges.
 
 ## The Lean model of the airlock, and why its fuzz run is two minutes
@@ -4267,8 +4268,8 @@ on one side and not on the other fails here rather than in production.
 The `ci` depth fuzzes for two minutes because that time counts against the model's five-minute
 limit, which the required CI leg enforces with `--enforce-limit`. The deep run fuzzes for 1,800 seconds.
 The leg restores the Go fuzz corpus at both depths and saves it only at deep depth on main.
-The standalone deep workflow [deletes superseded corpora](ci-caches.md#what-fuzz-corpus-superseded-deletes)
-after the legs finish.
+Nothing prunes older corpora:
+[the two fuzz corpus families](ci-caches.md#the-two-fuzz-corpus-families) says how GitHub evicts them.
 
 ## Why the container smoke test is a job of its own
 
@@ -4917,6 +4918,32 @@ deep}`, with no secrets:, name:, if: or other key. Rule 27 (p) of
 caller runs at the depth ci, and a branch's caller can ask for the depth deep. ci-results.yaml
 has no push trigger of its own, since a push run of it would run the branch's copy, and its
 schedule runs main's newest commit once a day.
+
+ci-results.yaml's job formal-models runs the checks of model properties: the model each program
+check that names it gives as the first word of its selector, run with the models command
+(tools/models/cmd/models) and --enforce-limit at the run's depth, ci on a push and deep on the
+daily schedule, so the schedule runs it at deep. It runs on ubuntu-24.04-arm, the runner
+ci-caches.yaml fills the elan home for and the runner
+[ci.yaml's formal-models job](#what-formal-models-runs) (ci-job-formal-models.yaml) runs the same
+checks on, where each model's limit was measured. Its select step asks the models command for
+the legs of those models before step checks, since rule 27 (j) puts no step between checks,
+tests and upload, and the job installs what a leg needs from that answer: the elan home for a
+Lean model, restored and then installed by .github/actions/install-elan, and Java, which the
+models command installs with Apalache when MODELS_JAVA is 1. It refuses a model that needs
+Postgres or Bun, naming it: the job holds no Postgres service, and .github/actions/setup-bun
+saves Bun to the Actions cache on a run of main, while rule 27 (c) admits one save in the file,
+the fuzz corpus. It refuses too a check that names it with a runner other than models, naming the
+check and its runner, since such a check gives it no model to run. The job restores the newest
+Go fuzz corpus of the family models-fuzz-corpus- at both depths, where a model fuzzes, and saves
+it once, at the depth deep, after the report is uploaded: the schedule's save is main's, and a
+branch's deep call saves to that branch's cache scope, which no run of main reads. No job deletes
+an entry: each goes after 7 days unread, by GitHub's eviction. Each attempt of a deep run saves
+at most one entry: the deep probe's run saved one entry of 53,399 bytes.
+Its timeout is one number per depth, twice the time the job took on a probe run of the workflow's
+own copy, rounded up to the next 10 minutes and at most 360 minutes, GitHub's cap: 70 minutes
+at deep (32 min 21 s) and 10 at ci (4 min 5 s), the
+runs named in the comment above it. The last line of its step summary names the minutes and
+seconds the job had run, its timeout and the depth, so each run shows how near its limit it came.
 
 No job of the pair holds a private input. The first form of the workflow wrote each result from
 the job, through the secrets broker: it read the private values that path needs (the tailnet

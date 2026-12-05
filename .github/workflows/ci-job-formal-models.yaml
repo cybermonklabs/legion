@@ -5,9 +5,11 @@ on:
   workflow_call:
     inputs:
       ci-ok-changes:
-        description: The router's changes result, empty in the standalone deep workflow.
+        description: >-
+          `.github/workflows/ci.yaml#toJSON(needs.changes)`: end each job with ci-ok's report
+          (.github/actions/ci-ok-report), as every job of ci.yaml ends.
         type: string
-        default: ''
+        required: true
       depth:
         description: Run the selected models at ci or deep depth.
         type: string
@@ -16,13 +18,6 @@ on:
         description: Space-separated model IDs. Leave empty for the default selection.
         type: string
         default: ''
-    outputs:
-      models:
-        description: The selected matrix, including which models run fuzz tests.
-        value: ${{ jobs.formal-models.outputs.models }}
-      save-fuzz-corpus:
-        description: Whether this run may save and prune fuzz corpora.
-        value: ${{ jobs.formal-models.outputs.save-fuzz-corpus }}
 
 env:
   GOPROXY: https://proxy.golang.org|direct
@@ -90,7 +85,7 @@ jobs:
           printf '%s\n' "$models"
           printf 'models=%s\n' "$models" >> "$GITHUB_OUTPUT"
       - name: Report ci-ok when this job decides a merge-group run
-        if: always() && inputs.ci-ok-changes != ''
+        if: always()
         uses: ./.github/actions/ci-ok-report
         with:
           job: formal-models
@@ -153,7 +148,8 @@ jobs:
         if: matrix.model.lean
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         # All Lean legs use the airlock's toolchain today. If a model needs another toolchain,
-        # add its key here and in ci-caches.yaml's elan job.
+        # add its key here, in ci-results.yaml's elan-cache step of job formal-models and in
+        # ci-caches.yaml's elan job.
         with:
           path: ${{ runner.temp }}/elan
           key: elan-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('packages/envoy/internal/cipher/proxyrules/lean/lean-toolchain') }}
@@ -202,7 +198,7 @@ jobs:
         with:
           check-run-id: ${{ job.check_run_id }}
       - name: Report ci-ok when this job decides a merge-group run
-        if: always() && inputs.ci-ok-changes != ''
+        if: always()
         uses: ./.github/actions/ci-ok-report
         with:
           job: formal-models

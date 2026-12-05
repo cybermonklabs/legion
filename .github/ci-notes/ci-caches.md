@@ -744,27 +744,39 @@ same reasons (cache-superseded.sh).
 
 ## The elan home
 
-The formal-models Lean legs all restore the same elan home today. The airlock's `lean-toolchain`
-names the only Lean toolchain, so both the restore and ci-caches.yaml's elan job hash that file.
-If a second model needs another Lean toolchain, add its key to both the restore and the elan job.
+Two restores read the elan home: the Lean legs of ci-job-formal-models.yaml, which ci.yaml's
+formal-models calls, and ci-results.yaml's job formal-models, where a program check names a Lean
+model. Both restore the same elan home today. The airlock's `lean-toolchain` names the only Lean
+toolchain, so both restores and ci-caches.yaml's elan job hash that file. If a second model needs
+another Lean toolchain, add its key to both restores and to the elan job.
 The key includes the runner's architecture because elan and the toolchain are its binaries.
 The elan job runs no setup-go and fills no Go family. install-elan puts elan under $RUNNER_TEMP/elan and
 `lake build` downloads the named toolchain into it on a miss, which is the whole of what is saved.
-The elan job runs on ubuntu-24.04-arm, the runner formal-models uses at both depths.
+The elan job runs on ubuntu-24.04-arm, the runner both readers use at both depths.
 
-## What fuzz-corpus-superseded deletes
+## The two fuzz corpus families
 
-The formal-models select job publishes each fuzz model's cache prefix. The prefix includes the
-runner OS, architecture and model ID. A colon ends the ID, so `airlock:` cannot match
-`airlock-v2:`. Each leg appends its own run ID and attempt to the prefix. A failed-only rerun
-can reuse the select job's output but still saves under the new attempt's key.
-Legs at both depths can restore the newest corpus under that prefix. Only a `deep` leg on
-`refs/heads/main` saves, using the restore step's `cache-primary-key`. A branch dispatch restores
-but leaves no entry. After the standalone deep workflow's legs finish on main,
-`fuzz-corpus-superseded` appends its own run ID and attempt to the published prefix. It keeps
-that attempt's entry and any newer entries for the model on main, and deletes the older ones.
-If that attempt saved nothing for a model, it deletes nothing for that model.
-Only the cleanup job has `actions: write`, and it uses cache-superseded.sh like the other fills.
+Two jobs keep the Go fuzz corpus of the models, each in a family of its own.
+
+ci-job-formal-models.yaml's legs, which ci.yaml's formal-models calls, restore
+`formal-models-fuzz-<os>-<arch>-<model>:`. The select job publishes each fuzz model's prefix: the
+runner's OS and architecture and the model ID, with a colon ending the ID, so `airlock:` cannot
+match `airlock-v2:`. Each leg appends its own run ID and attempt to the prefix, so a failed-only
+rerun that reuses the select job's output still saves under the new attempt's key. Legs at both
+depths restore the newest corpus under that prefix. Only a `deep` leg on `refs/heads/main` saves,
+using the restore step's `cache-primary-key`, and the one deep run of main these legs have is a
+deep dispatch of ci.yaml on main
+(.github/ci-notes/ci.md#a-dispatch-can-run-the-formal-models-at-deep-depth). A branch's deep
+dispatch restores but leaves no entry.
+
+ci-results.yaml's job formal-models restores its family `models-fuzz-corpus-<os>-<arch>-` at both
+depths, where a model fuzzes, and saves it at the depth deep alone: the schedule's save is main's,
+and a branch's deep call saves to that branch's cache scope, which main does not read
+(.github/ci-notes/ci.md#why-the-ci-results-workflows-are-a-pair-and-why-their-jobs-hold-no-private-input).
+
+Nothing prunes either family. GitHub evicts an entry no run has read for 7 days, and a restore
+reads only the newest entry of a prefix, so a family holds about a week of entries for each ref
+that saves.
 
 ## The two entries the changes job restores
 
