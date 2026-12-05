@@ -30,7 +30,8 @@ case of this job a reading of an install rather than of the Actions cache.
 
 The budget, added up from the slowest run this job can have, the way the
 tool-fallback-arm job of .github/workflows/ci-job-tool-fallback-arm.yaml adds up its own:
-the job's set-up, the two checkouts and the runner's download of the actions (1), the two
+the job's set-up, the two checkouts, the step that finds a merge group's base for the second
+checkout, and the runner's download of the actions (1), the two
 steps that read the package and the manifest, and `stage`, which fetches about 323 MB over
 the real sources while the network is whole and so keeps the pinned ladder (2), the
 jj-primary case, which runs before the fault (1), the fault and its probe, whose two
@@ -119,6 +120,11 @@ The merge base, for the negative control the seven `base-*` steps run: a second 
 whose seven installs that control drives with nowhere left to go.
 .github/ci-notes/ci-job-tool-fallback.md#the-negative-control-and-why-it-does-not-expire
 says what keeps this checkout here.
+On a pull request it is the event's `base.sha`.
+On a merge group it is main's commit under the group, which the step before the checkout finds
+with .github/scripts/edited-migrations-base.sh, and not the event's `base_sha`, the head of the
+group ahead: every step that checks a merge group's change against a base reads that one commit
+(.github/ci-notes/ci.md#the-commit-a-change-is-measured-against).
 
 ## Why the package's blob is read for every mirrored row
 

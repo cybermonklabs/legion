@@ -2824,6 +2824,7 @@ PACKAGE_STEP = "Check the package holds every row of .github/ci-images.yaml"
 TOOL_COPY_STEP = "Fill the copy of every tool asset the package does not hold"
 # The steps of the tool-fallback job the reads below cite. The job is one long drive of
 # .github/scripts/ci-tools-proof.sh, so each file it reads is read at a step with a name.
+TOOL_BASE_STEP = "Find main's commit under this merge group"
 TOOL_BLOB_STEP = "Check the package holds the blob of every mirrored row"
 TOOL_ROWS_STEP = "Print every row beside the two call sites that read its digest"
 TOOL_NOWHERE_STEP = "Check all nine installs with nowhere to go failed, and failed in their own time"
