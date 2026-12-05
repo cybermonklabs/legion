@@ -46,12 +46,12 @@ import {
 } from '@milkdown/core';
 import { ParserState } from '@milkdown/transformer';
 import { commonmark, linkSchema } from '@milkdown/preset-commonmark';
-import { gfm } from '@milkdown/preset-gfm';
 import { history } from '@milkdown/plugin-history';
 import { collab, collabServiceCtx, type CollabService, type YSyncOpts } from '@milkdown/plugin-collab';
 import { listener } from '@milkdown/plugin-listener';
 import { cursor } from '@milkdown/plugin-cursor';
 import { clipboard } from '@milkdown/plugin-clipboard';
+import { block } from '@milkdown/kit/plugin/block';
 import { nord } from '@milkdown/theme-nord';
 import { yCursorPluginKey, ySyncPluginKey } from 'y-prosemirror';
 import { collabCursorPlugin } from './collab-cursor-plugin';
@@ -117,6 +117,12 @@ import { caretAfterTypingPlugin } from './caret-after-typing';
 import { trailingNewlineInputPlugin } from './trailing-newline-input';
 import { recordMarkHistoryPlugin } from './record-mark-history';
 import {
+  EditorUndoManager,
+  sharedUndoBatchPlugin,
+  sharedUndoBeforeInput,
+  sharedUndoKeyDown,
+} from './shared-undo';
+import {
   editorHighlightsPlugin,
   pulseHighlight,
   setActiveHighlights,
@@ -140,6 +146,9 @@ import {
 } from './reference-picker';
 import type { EditorReferencePicker, ReferenceInsertion } from './reference-picker';
 import { configureListTab, listTabPlugin } from './list-tab';
+import { outlinerActionsPlugin, outlinerGfm } from './outliner-actions';
+import { outlinerFoldsPlugin } from './outliner-folds';
+import { outlinerControlsPlugin } from './outliner-controls';
 import { removeRecordMark, remarkRecordMark, retypeMark as retypeRecordMark } from './record-mark-retype';
 import type { RemarkOutcome, RetypeOutcome } from './record-mark-retype';
 
@@ -197,6 +206,9 @@ export interface CreateProofEditorOptions {
    *  and reports a `quote-comment` action, for a host whose server anchors the comment by its
    *  quote - or only `'read'` it. Defaults to `'edit'`. */
   access?: ProofEditorAccess;
+  /** Defaults to `'local'` (ProseMirror history). `'shared'` undoes only this reader's
+   *  changes through Yjs from the first editable batch, including while more batches load. */
+  undo?: 'shared' | 'local';
   /** Fired for every mark-affecting user action: Comment/Suggest/Ask on the
    *  selection bar (the editor has already applied the mark locally with a
    *  fresh markId over [from,to]; a rejected promise removes it), Comment on
@@ -612,6 +624,8 @@ async function theConstruction(
   let alive = true;
   const heatMapMode: HeatMapMode = opts.heatMapMode ?? 'background';
   const proofMarks = opts.proofMarks ?? true;
+  const sharedUndo = opts.undo === 'shared';
+  let undoManager: EditorUndoManager | undefined;
 
   const builder = Editor.make()
     .config((ctx) => {
@@ -630,7 +644,7 @@ async function theConstruction(
     // ProseMirror's own basic schema defines `link` first.
     .use(linkSchema)
     .use(commonmark)
-    .use(gfm)
+    .use(outlinerGfm)
     // After remark-gfm, whose two readers of bare addresses may start an email or a URL inside a
     // `dispatch://` address: each such link is text again, so a paste and `setMarkdown` keep the
     // address whole (./whole-addresses.ts), as the headless engine and Go's reader keep it.
@@ -706,8 +720,13 @@ async function theConstruction(
     .use(referenceDecorationsPlugin)
     .use(referencePickerPlugin)
     .use(listTabPlugin)
+    .use(block)
+    .use(outlinerFoldsPlugin)
+    .use(outlinerActionsPlugin(opts.blockSchema))
+    .use(outlinerControlsPlugin)
     .use(placeholderPlugin)
     .use(keepUnselectedAskBlocks) // no read-back edit drops an unselected block of an off-rule ask (./ask-content.ts)
+    .use(sharedUndo ? sharedUndoBatchPlugin : [])
     .config((ctx) => {
       ctx.update(remarkStringifyOptionsCtx, (prev) => ({
         ...prev,
@@ -730,7 +749,23 @@ async function theConstruction(
   const view = editor.ctx.get(editorViewCtx);
   keepTheEditableInItsBox(editor.ctx, view); // a plugin change leaves the editable in its box (./view-container.ts)
 
-  view.setProps(brokenAskInputGuards); // no input throws in an off-rule ask (./ask-content.ts)
+  view.setProps({
+    ...brokenAskInputGuards,
+    handleDOMEvents: {
+      ...brokenAskInputGuards.handleDOMEvents,
+      keydown(view, event) {
+        if (sharedUndo && sharedUndoKeyDown(view, event)) {
+          event.preventDefault();
+          return true;
+        }
+        return brokenAskInputGuards.handleDOMEvents?.keydown?.(view, event) ?? false;
+      },
+      beforeinput(view, event) {
+        if (sharedUndo && sharedUndoBeforeInput(view, event)) return true;
+        return brokenAskInputGuards.handleDOMEvents?.beforeinput?.(view, event) ?? false;
+      },
+    },
+  });
   let currentAccess: ProofEditorAccess = opts.access ?? 'edit';
   const applyAccess = (access: ProofEditorAccess) => {
     currentAccess = access;
@@ -936,6 +971,7 @@ async function theConstruction(
         const collabService = ctx.get(collabServiceCtx);
         collabService.disconnect();
       });
+      undoManager?.release();
       // The view goes before the ctx. `editor.destroy()` runs every plugin's cleanup first -
       // which removes each `$ctx` slice, the commonmark presets' node and mark attributes among
       // them - and only then destroys the ProseMirror view, so between the two the view is live
@@ -962,6 +998,7 @@ async function theConstruction(
     // document - through the window onto the blocks already built until the last batch, through
     // the binding after it - so a test or a measurement can tell from the root when the editor's
     // first block is usable.
+    const fragment = opts.ydoc.getXmlFragment('prosemirror');
     try {
       await buildTheDocumentInBatches({
         adopt: (mapping) => {
@@ -977,11 +1014,24 @@ async function theConstruction(
           // CollabService passes the whole object through to the plugin (`#createPlugins`).
           const ySyncOpts: YSyncOpts & { mapping: ProsemirrorMapping } = { mapping };
           collabService.mergeOptions({ ySyncOpts });
+          const beforeConnect = sharedUndo ? editor.ctx.get(prosePluginsCtx) : undefined;
+          if (sharedUndo) {
+            undoManager ??= new EditorUndoManager(view, fragment);
+            collabService.mergeOptions({ yUndoOpts: { undoManager } });
+          }
           collabService.connect();
+          if (beforeConnect) {
+            // Sync the local edit before plugin views dispatch derived non-history writes.
+            const collabPlugins = view.state.plugins.filter((plugin) => !beforeConnect.includes(plugin));
+            const plugins = [...collabPlugins, ...beforeConnect];
+            editor.ctx.set(prosePluginsCtx, plugins);
+            view.updateState(view.state.reconfigure({ plugins }));
+          }
         },
         betweenBatches: opts.betweenBatches,
-        fragment: opts.ydoc.getXmlFragment('prosemirror'),
+        fragment,
         live: () => {
+          if (sharedUndo) undoManager = new EditorUndoManager(view, fragment);
           // Only the root's own editor shows it or marks its write path (`rootsEditors`).
           if (holdsRoot(root, claim)) {
             show(root);

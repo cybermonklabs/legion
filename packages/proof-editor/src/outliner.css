@@ -1,0 +1,147 @@
+.proof-editor .ProseMirror {
+  padding-inline-start: 96px;
+}
+
+.proof-outline-controls {
+  position: relative;
+  display: inline-block;
+  width: 0;
+  height: 0;
+  vertical-align: baseline;
+  user-select: none;
+}
+
+/* The slot at -96px belongs to the separate insert control. */
+.proof-outline-controls button {
+  position: absolute;
+  top: -1.25em;
+  width: 24px;
+  min-width: 24px;
+  height: 24px;
+  min-height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--blockquote-color, #666);
+  line-height: 24px;
+  cursor: pointer;
+}
+
+.proof-outline-controls button:hover,
+.proof-outline-controls button:focus-visible {
+  background: var(--code-bg, #f5f5f5);
+  outline: 2px solid currentColor;
+}
+
+.proof-outline-controls .proof-outline-drag {
+  left: -72px;
+  cursor: grab;
+}
+
+.proof-outline-drag::before {
+  content: "⠿";
+}
+
+.proof-outline-controls .proof-outline-fold {
+  left: -48px;
+}
+
+.proof-outline-fold::before {
+  content: "▾";
+}
+
+.proof-outline-fold[aria-expanded="false"]::before {
+  content: "▸";
+}
+
+.ProseMirror[contenteditable="false"] .proof-outline-drag {
+  display: none;
+}
+
+/* A floating selection bar must not intercept a block's native drop target. */
+.proof-editor .ProseMirror[data-outline-dragging="true"] ~ .dispatch-action-bar {
+  visibility: hidden;
+}
+
+/* Keep browser Find's hidden-until-found contract. Never replace this with display:none. */
+.proof-editor [data-outline-hidden][hidden="until-found"] {
+  margin-block: 0;
+  padding-block: 0;
+  border-block-width: 0;
+  content-visibility: hidden;
+}
+
+.proof-outline-drop-line {
+  position: fixed;
+  z-index: 1000;
+  height: 2px;
+  background: #2563eb;
+  pointer-events: none;
+}
+
+.proof-link-box {
+  position: fixed;
+  z-index: 1001;
+  top: 30%;
+  left: 50%;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  width: min(420px, calc(100vw - 32px));
+  padding: 16px;
+  transform: translateX(-50%);
+  border: 1px solid #9ca3af;
+  border-radius: 8px;
+  background: var(--bg-color, white);
+  color: var(--text-color, #111);
+  box-shadow: 0 8px 32px #0003;
+}
+
+.proof-link-box label {
+  display: flex;
+  flex: 1 1 100%;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.proof-link-box input {
+  width: 100%;
+  padding: 8px;
+  border: 1px solid #9ca3af;
+  border-radius: 4px;
+}
+
+.proof-link-box button {
+  min-height: 32px;
+  padding: 4px 12px;
+  border: 1px solid #9ca3af;
+  border-radius: 4px;
+}
+
+@media (any-pointer: coarse) {
+  .proof-editor .ProseMirror {
+    padding-inline-start: 164px;
+  }
+
+  .proof-outline-controls button {
+    top: -1.9em;
+    width: 44px;
+    min-width: 44px;
+    height: 44px;
+    min-height: 44px;
+    line-height: 44px;
+  }
+
+  .proof-outline-controls .proof-outline-drag {
+    left: -120px;
+  }
+
+  .proof-outline-controls .proof-outline-fold {
+    left: -76px;
+  }
+
+  .proof-link-box button {
+    min-height: 44px;
+  }
+}

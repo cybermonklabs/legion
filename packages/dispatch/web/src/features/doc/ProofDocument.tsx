@@ -1130,6 +1130,7 @@ export function ProofDocument({
                     editorAccess(page, isClosedRef.current, schemaReadOnlyRef.current)
                   );
                 },
+                undo: "shared",
                 ydoc: connection.doc,
               })
                 .then((handle) => {

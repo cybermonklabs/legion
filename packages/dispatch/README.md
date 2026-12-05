@@ -33,6 +33,34 @@ Every attempt of one press sends that one token, because the idempotency key cov
 A first upload of a name replaces no version and names no token, and neither does a document whose tree is outside the Proof schema: it renders no markdown and so has no token, and an upload is how it is repaired.
 Any other failure of that read ends the upload and says so, rather than uploading with no token: the page does not know what it would be replacing.
 
+## Document editing
+
+Move a paragraph, heading or list item with Cmd+Shift+Up/Down on macOS.
+Use Alt+Shift+Up/Down on other systems.
+Ctrl+Shift+Up/Down still selects text.
+A text selection moves every block or item it touches, with each item's descendants.
+You can also drag the left-gutter handle to the destination line.
+Each move is one undo step.
+Mod+Z undoes your own document edits without undoing another reader's changes.
+Mod+Shift+Z redoes them.
+Undo and Redo also work while the document's remaining blocks load.
+
+Use the gutter arrow or Mod+Alt+F to fold or unfold a heading or list item.
+`Mod` means Cmd on macOS and Ctrl elsewhere.
+A heading folds its section up to, but not including, the next heading of equal or higher level.
+A list item folds the blocks after its first paragraph.
+Folds affect only your view, not the shared document or undo history.
+Browser Find can reveal folded text.
+
+Select editable text and press Mod+K to enter a link address.
+Apply writes the link, and Escape or Cancel returns to the selected text without a change.
+Pasting a URL over selected text links those words instead of replacing them.
+With no editable selection, Mod+K still opens Dispatch search.
+
+Type `[ ] ` at the start of an existing list item to make a task.
+Press Mod+Enter in a task's text to toggle its checkbox.
+Read-only and comment-only access permit local folds but no content changes through these actions.
+
 ## Development
 
 Run commands from this package:
