@@ -316,14 +316,22 @@ func (w *asOfWorld) seedHiddenComment(t *testing.T, handler http.Handler, databa
 	t.Helper()
 	w.hidden = decodeBody[model.Comment](t, asOfWrite(t, handler, http.MethodPost, "/api/v1/issues/"+w.parent+"/comments",
 		map[string]any{"body": "The " + asOfSearchWord + " notes its author keeps to herself."}, brokerTestPerson)).ID
+	reserveForItsAuthor(t, database, graphstore.KindComment, w.hidden)
+}
+
+// reserveForItsAuthor moves the node of kind and id to the visibility graphstoretest.VisibilityFor
+// answers for author on the credential that wrote it (graphstore.ProvesAuthor), with the store's
+// own writer (graphstore.Write), as seedHiddenComment says: no route writes such a node yet.
+func reserveForItsAuthor(t *testing.T, database *store.Store, kind, id string) {
+	t.Helper()
 	ctx := t.Context()
 	if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
-		node, found, err := graphstore.ReadNode(ctx, tx, graphstore.KindComment, w.hidden)
+		node, found, err := graphstore.ReadNode(ctx, tx, kind, id)
 		if err != nil {
 			return err
 		}
 		if !found {
-			return errors.New("the store holds no node of the comment")
+			return errors.New("the store holds no node of it")
 		}
 		visibility, err := graphstoretest.VisibilityFor(graphstore.VisibilityAuthor, graphstore.ProvesAuthor(node.MadeBy))
 		if err != nil {
@@ -332,7 +340,7 @@ func (w *asOfWorld) seedHiddenComment(t *testing.T, handler http.Handler, databa
 		node.Visibility = visibility
 		return graphstore.Write(ctx, tx, []graphstore.Node{node}, nil)
 	}); err != nil {
-		t.Fatalf("reserve the comment %s for its author, %s: %v", w.hidden, brokerTestPerson, err)
+		t.Fatalf("reserve the %s %s for its author: %v", kind, id, err)
 	}
 }
 

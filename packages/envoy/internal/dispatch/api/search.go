@@ -875,11 +875,14 @@ legs as (
 ` + searchPageAndTailReading("legs", texts, shown, seen)
 }
 
-// searchWindowLimit is the LIMIT a window arm's candidate CTE takes, searchWindowCandidates as
-// SQL. It is written into the statement rather than bound, so that the two queries built from
-// searchQueryMeaningBody keep the parameters they have: the number is this build's own, never a
-// caller's.
-var searchWindowLimit = "limit " + strconv.Itoa(searchWindowCandidates)
+// searchWindowCount is searchWindowCandidates as SQL, and searchWindowLimit the LIMIT a window
+// arm's candidate CTE takes of it. Each is written into the statement rather than bound, so that
+// the two queries built from searchQueryMeaningBody keep the parameters they have: the number is
+// this build's own, never a caller's.
+var (
+	searchWindowCount = strconv.Itoa(searchWindowCandidates)
+	searchWindowLimit = "limit " + searchWindowCount
+)
 
 // searchMeaningScan is what a meaning query's transaction sets before it runs, every statement
 // local to that transaction and no other. beginSearchScan sets the first setting below, the
