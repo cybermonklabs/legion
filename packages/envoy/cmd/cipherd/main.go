@@ -1789,7 +1789,7 @@ const issuerRecordedMessage = "broker: kubernetes issuer recorded on rows that r
 
 // recordFirstIssuer writes the URL of the first of issuers, BROKER_K8S_OIDC_ISSUER's in its order,
 // into each Kubernetes row of st that records no issuer (store.Store.RecordFirstIssuer), and logs
-// issuerRecordedMessage. Such a row was written by a broker from before migration 0056: before
+// issuerRecordedMessage. Such a row was written by a broker from before migration 0058: before
 // this build's first boot, or by an older pod still serving while this build rolls out. It is read
 // as the first issuer's (oidc.IssuerName), so writing that issuer's URL into it keeps the issuer
 // it is read as when the list is later reordered. A broker told about no cluster writes nothing

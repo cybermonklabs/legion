@@ -28,12 +28,12 @@ body: |-
   names none takes the first issuer of the list alone, so an existing entry keeps its meaning while
   the cluster the broker trusted before stays first in the list. A listed account's token from
   another issuer is `403 ACCOUNT_NOT_LISTED`. A token login's credential records the issuer whose
-  token made it (migration 0056), and it stops working once the account's entry no longer names
+  token made it (migration 0058), and it stops working once the account's entry no longer names
   that issuer.
   When you change `BROKER_K8S_OIDC_ISSUER` from one URL to named entries, list the cluster the
   broker trusted before first: an entry that names no issuer takes the first issuer, and a token
   login's credential or a pod's enrollment that records no issuer, which a broker of a release
-  before migration 0056 writes, reads as the first issuer's. At each start the broker writes the
+  before migration 0058 writes, reads as the first issuer's. At each start the broker writes the
   first issuer's URL into each such credential and enrollment of a Kubernetes account, and logs
   `broker: kubernetes issuer recorded on rows that recorded none` with how many it wrote, so a
   later change of the list's order does not change the issuer those rows read as. Keep the cluster
@@ -86,7 +86,7 @@ body: |-
   A service's pod names the private project its account's `BROKER_EXCHANGE_ACCOUNTS` entry maps
   only while that entry names the issuer whose token enrolled the pod: only then is it released
   that project's secrets, and only then are its requests that project's. A pod's enrollment
-  records that issuer (migration 0056). A pod enrolled before this release counts as the first
+  records that issuer (migration 0058). A pod enrolled before this release counts as the first
   issuer's, which the broker writes into its enrollment at its start, and a pod enrolled with a
   token of another issuer, or of an issuer `BROKER_K8S_OIDC_ISSUER` no longer names, names no
   project.
