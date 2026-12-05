@@ -578,14 +578,19 @@
 #      is used in, filepath.Abs, Dir, Clean, FromSlash and ToSlash, each element of a
 #      `[]string{...}` a range takes the name from, runtime.Caller(0), the file's own path, a loop
 #      that climbs to the first directory holding a marker (`.git` at the repository's root,
-#      `go.mod` at the module's), and a call of a function of the package or of another package
-#      of the repository, which stands for what it returns, so `root := filepath.Join("..", "..")`,
+#      `go.mod` at the module's), whether it stats the marker's path itself or a name it binds to
+#      that path and keeps, or keeps the directory of, once the stat finds it (`candidate :=
+#      filepath.Join(dir, ".github", "ci-tools.yaml")`, then the marker's path at the directory the
+#      climb finds), and a call of a function of the package or of another package of the
+#      repository, which stands for what it returns, so `root := filepath.Join("..", "..")`,
 #      `root, err := filepath.Abs(filepath.Join("..", ".."))` and `func repoRoot(t *testing.T)
 #      string` each give the root that `filepath.Join(root, "a", "b")` extends. Such a call, where
-#      its function's own text builds a path out of the directory or an argument is one, also
-#      reads what the function builds, its parameters standing for the arguments
-#      (`docnumbers.Check(t, root, ...)`), but for a function of another test file of the package:
-#      what that builds is its own file's read. Each is read as far as the source names its parts.
+#      its function's own text builds a path out of the directory or an argument is one, or where,
+#      in another package, it calls a function of its own package that does, through any number of
+#      such calls (fixturegit.PinnedJJ calls readJJPin), also reads what the function builds, its
+#      parameters standing for the arguments (`docnumbers.Check(t, root, ...)`), but for a function
+#      of another test file of the package: what that builds is its own file's read. Each is read
+#      as far as the source names its parts.
 #      Where a path goes on with a value the source does not name (a parameter, a field of a list,
 #      a call of another package), each string of the file that reads as a path below a directory
 #      is read under the directory the path reaches, where the file or a function that it calls
@@ -594,19 +599,19 @@
 #      test reads; no string of the path itself; and no string the code compares a value with
 #      (`name == "testdata"`), which is a name it matches. Only a file of a directory some Go file
 #      of which holds a string opening with `..`, runtime.Caller(0), os.Getwd() or
-#      filepath.Abs("."), or calls a function of another package whose own text holds one, is
-#      read, and only one of those files, or one that names a function, a const or a var of theirs
-#      whose own text holds one, is parsed. A path outside the file's Go module
-#      always needs the line; one inside it needs it where a gate one of whose test runs compiles
-#      the file builds no package that holds the path: no package directory of a `go list -deps`
-#      of that gate's go commands, no file they embed and no testdata of a package its test runs
-#      test holds it (for a gate with a go command this check does not reduce, every file under a
-#      Go module's directory does). A glob is held when the files it matches are, and a directory
-#      when the files directly in it are, their Go test files aside in both - a directory of a
-#      package the gate builds is held - and either, where that leaves no file, when every file it
-#      names is. go list sees no such read and the filters are computed from those lines, so a
-#      line taken out drops the read from that job's filter, and a change to the file starts no
-#      job that runs the test: taking out a //ci:reads line of
+#      filepath.Abs("."), or calls a function of another package whose own text holds one or calls
+#      one of that package that does, is read, and only one of those files, or one that names a
+#      function, a const or a var of theirs whose own text holds one, is parsed. A path outside the
+#      file's Go module always needs the line; one inside it needs it where a gate one of whose test
+#      runs compiles the file builds no package that holds the path: no package directory of a
+#      `go list -deps` of that gate's go commands, no file they embed and no testdata of a package
+#      its test runs test holds it (for a gate with a go command this check does not reduce, every
+#      file under a Go module's directory does). A glob is held when the files it matches are, and a
+#      directory when the files directly in it are, their Go test files aside in both - a directory
+#      of a package the gate builds is held - and either, where that leaves no file, when every
+#      file it names is. go list sees no such read and the filters are computed from those lines,
+#      so a line taken out drops the read from that job's filter, and a change to the file starts
+#      no job that runs the test: taking out a //ci:reads line of
 #      packages/daemon/internal/prompts/roles_test.go passed every other rule, and so did taking
 #      out packages/envoy/internal/dispatch/api/delivery_test.go's line for the delivery package's
 #      testdata, which envoy-go-race-api then read no more. A line of another test's file is no
@@ -984,9 +989,10 @@ with contextlib.ExitStack() as stop:
         for _p in _driver_phases:
             ci_filter_coverage.record_phase(*_p)
         # Fork the Go test parse before the go-command threads below start (ci_ts_listing.start,
-        # start_early), so its process forks from a thread-free parent; main() submits the files to
-        # it once the table has loaded. stop_parse ends it on every way out, before the second
-        # reading of the tree, as stop_early ends the go pool.
+        # start_early), so its process forks from a thread-free parent; it begins at once, beside
+        # the table load, and main() hands it the files the read check scans once the table has
+        # loaded. stop_parse ends it on every way out, before the second reading of the tree, as
+        # stop_early ends the go pool.
         ci_filter_coverage.start_parse()
         stop.callback(ci_filter_coverage.stop_parse)
         ci_filter_coverage.record_phase("the engine import and start_parse", _eng, time.monotonic())

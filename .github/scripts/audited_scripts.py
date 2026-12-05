@@ -157,7 +157,7 @@ AUDITED_SCRIPTS = {
             "--var DISPATCH_TEST_DATABASE_URL --var BROKER_TEST_DATABASE_URL --race --timeout 70m":
                 "go test -count=1 -race -timeout 70m",
         },
-        sha256="2b27c30a8b7884d4fad9e035134b01be8df50708b928c54cde759cca24d77af1",
+        sha256="fd5f6cbf6b5cb00e57b2b34610380d93b7f5baaecd2db95b854fefcbfd59c6f8",
     ),
     # It moves into packages/envoy (`cd "$(dirname "$0")/.."`) and runs one `go test -count=1
     # -timeout "${GO_TEST_TIMEOUT:-5m}" -run '^(TEST|…)$'` under .github/scripts/go-test.sh over the
@@ -174,7 +174,7 @@ AUDITED_SCRIPTS = {
                 f"go test -count=1 -timeout 5m -run '^({'|'.join(BACKEND_COUNT_TESTS)})$' "
                 "./cmd/cipher/ ./internal/cipher/api/",
         },
-        sha256="95e39fef1bcb21d39182c9685fbaf8c8c2a81fc807df0ae96d73abe093a33653",
+        sha256="727cb2ebb52c4b93f7a8addafea32daee91a75be46e0ab8e2329bd26ac9f7789",
     ),
     # It moves into packages/envoy/infra (`cd "$(dirname "$0")/.."`) and, given `run`, runs one
     # `go test -count=1 -race` under .github/scripts/go-test.sh, whose gotestsum writes the run's
@@ -235,7 +235,7 @@ AUDITED_SCRIPTS = {
             "-C packages/daemon ./internal/testnats/": "packages/daemon",
             "-C packages/daemon -server 2.15.3 ./internal/testnats/": "packages/daemon",
         },
-        sha256="3adad19626e9446e0d7d6aa70cf50edc101cc98b8ebc1ffe9fd437e99ca19032",
+        sha256="c983324f62b81ab02632d659597fbc96350b39b75adbb860713325954398e95a",
         search_only=True,
     ),
     # forced-order.sh's own test, which envoy-go-race's leg 6 runs from packages/envoy with no

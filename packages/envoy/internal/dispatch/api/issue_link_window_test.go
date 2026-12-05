@@ -1,5 +1,7 @@
 package api
 
+//ci:reads packages/envoy/internal/dispatch/mergewindow/testdata/origin.sh TestAnIssueLinkReadsItsPullRequestOnceAndMovesTheMergeWindow's mergewindowtest.NewHarness runs bash on ../mergewindow/testdata/origin.sh to build the fixture commit graph
+
 import (
 	"context"
 	"fmt"

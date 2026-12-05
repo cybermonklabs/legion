@@ -1,6 +1,7 @@
 package fixturelock_test
 
 //ci:reads tests/models/fixture/fixture.qnt TestTheLockAgreesWithTheFixtureModel passes it to Quint to generate ITF traces
+//ci:reads .github/ci-tools.yaml TestTheLockAgreesWithTheFixtureModel runs the pinned Quint through modelreplay.Quint, whose findQuint reads the .github/ci-tools.yaml pins under repoRoot, the first directory above the package's that holds them (readQuintPins)
 
 import (
 	"fmt"

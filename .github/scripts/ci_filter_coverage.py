@@ -40,6 +40,7 @@ import posixpath
 import re
 import shutil
 import secrets
+import signal
 import subprocess
 import sys
 import tempfile
@@ -2176,6 +2177,9 @@ ENV_ALLOWED = frozenset({
     # it picks to the command as an argument, and go reads it nowhere.
     "MIGRATION_BASE",
     "PREVIOUS_COMMIT",
+    # postgres-roundtrips.sh selects measurements with these, not what go builds.
+    "ROUND_TRIPS_EVERY",
+    "ROUND_TRIPS_MODE",
     "TESTCONTAINERS_RYUK_DISABLED",
     # .github/scripts/check-private-names.sh's public-only switch. The private-names jobs of
     # ci-job-lint.yaml and docs-site.yaml set it, since a pull request's own workflow files run them
@@ -3774,8 +3778,10 @@ GO_CALLER = re.compile(r"runtime\.Caller\(0\)")
 # A name, or a package's name and one of its names.
 GO_WORD = re.compile(r"(?<![\w.])([A-Za-z_]\w*)(?:\.([A-Za-z_]\w*))?")
 # A stat of a filepath.Join: the `(` the Join's arguments open with. A climb tests with one
-# whether a directory holds a marker.
+# whether a directory holds a marker, or with a stat of a name (GO_STAT_NAME), the `(` its argument
+# opens with and the name, that it binds to such a Join first.
 GO_STAT_JOIN = re.compile(r"(?<![\w.])os\.L?[Ss]tat[ \t]*\([ \t]*filepath\.Join[ \t]*(\()")
+GO_STAT_NAME = re.compile(r"(?<![\w.])os\.L?[Ss]tat[ \t]*(\()[ \t]*([A-Za-z_]\w*)[ \t]*\)")
 # The markers of a checkout's root, which no listing of its files names.
 GO_CHECKOUT_MARKERS = {".git", ".jj"}
 # An import of a Go file: one `import [name] "path"`, or a group, each of whose lines
@@ -4189,16 +4195,26 @@ class GoRepository:
 
     def rooted(self, directory: str) -> set:
         """The functions of a package whose own body holds what a path out of a directory is built
-        from: one of GO_UP_CALLS, or a `..` path string (`".."`, `"../a"`) the code does not compare
-        a value with (GoFile.compared), rather than any string that opens with `..`. A test that
-        calls one reads through it."""
+        from - one of GO_UP_CALLS, or a `..` path string (`".."`, `"../a"`) the code does not compare
+        a value with (GoFile.compared), rather than any string that opens with `..` -, and each
+        whose body names one of them, through any number of such names: an exported function that
+        calls an unexported one that climbs from os.Getwd. A test that calls one reads through it."""
         if directory not in self.holding:
-            self.holding[directory] = {
-                name for path, text in self.library(directory)[1].items() if go_up_in(text, 0, len(text), GO_ROOTED)
+            library = self.library(directory)[1]
+            rooted = {
+                name for path, text in library.items() if go_up_in(text, 0, len(text), GO_ROOTED)
                 for f in [self.file(path)] for name, _, (start, end) in f.functions
                 if name and (any(0 <= f.code.find(call, start, end) for call in GO_UP_CALLS) or
                              any(start <= offset < end and (value == ".." or value.startswith("../")) and
                                  not f.compared(offset, value) for offset, value in f.strings))}
+            naming = go_naming(rooted)
+            while naming:
+                grown = {name for path, text in library.items() if naming.search(text)
+                         for f in [self.file(path)] for name, _, (start, end) in f.functions
+                         if name and name not in rooted and naming.search(f.masked, start, end)}
+                rooted |= grown
+                naming = go_naming(rooted) if grown else None
+            self.holding[directory] = rooted
         return self.holding[directory]
 
     def rooted_calls(self, path: str) -> list:
@@ -4249,8 +4265,11 @@ class GoPackage:
         self.rootings: dict = {}
         self.opened: dict = {}
         self.naming = None
-        # A package another one calls is read for that call alone: no file of it is read whole.
+        # A package another one calls is read for that call alone: no file of it is read whole. A
+        # call of a function it roots from another of its functions is followed (calls) as that
+        # package's call of one is.
         self.up, self.up_names = self.reaching() if rooted is None else (set(), rooted)
+        self.rooted = set() if rooted is None else rooted
         self.helpers: dict | None = None
 
     def declaring(self, name: str) -> list:
@@ -4458,13 +4477,30 @@ class GoPackage:
         the function at `place` of f climbs `name` - its steps assign it filepath.Dir of itself,
         directly or through another name - and `at` is in the block a stat of filepath.Join(name,
         marker...) opens on its line: `if _, err := os.Stat(filepath.Join(dir, ".git")); err == nil
-        { return dir }`. None otherwise."""
+        { return dir }`. Where the stat is of a name the function binds to that Join last before
+        it, and the block keeps that name or `name` - returns it, or assigns it to another -, `at`
+        is in the block or in that Join, whose value is then the marker's path at the directory the
+        climb finds: `candidate := filepath.Join(dir, ".github", "ci-tools.yaml")`, then `if _, err
+        := os.Stat(candidate); err == nil { path = candidate; break }`. None otherwise."""
         if (f.path, place, name) not in self.climbs:
             start, end = f.functions[place][2]
             assignments = f.scope(place)[1]
 
             def value_of(assignment):
                 return f.masked[slice(*f.trimmed(assignment[3], assignment[4]))]
+
+            def block_after(closed: int):
+                """The span of the block that opens on the line of the stat's `)` at `closed`, or None."""
+                line_end = f.masked.find("\n", closed)
+                block = f.masked.find(" {", closed, len(f.masked) if line_end < 0 else line_end) + 1
+                return (block, f.pairs[block]) if block and block in f.pairs else None
+
+            def keeps(block: tuple, kept: set) -> bool:
+                """Whether the block returns one of `kept` as its first value, or assigns one."""
+                return any(block[0] < a[0] < block[1] and value_of(a) in kept
+                           for entries in assignments.values() for a in entries) or \
+                    any(f.masked[slice(*f.trimmed(*f.split(r.end(), f.value_end(r.end(), ";"), ",")[0]))] in kept
+                        for r in GO_RETURN.finditer(f.masked, *block))
 
             parent = (f"filepath.Dir({name})", f"path.Dir({name})")
             steps = {a[0] for a in assignments.get(name, ()) if value_of(a) in parent or
@@ -4475,10 +4511,22 @@ class GoPackage:
                 args = f.split(opened + 1, f.pairs[opened], ",") if opened in f.pairs else []
                 if len(args) < 2 or f.masked[slice(*f.trimmed(*args[0]))] != name:
                     continue
-                line_end = f.masked.find("\n", f.pairs[opened])
-                block = f.masked.find(" {", f.pairs[opened], len(f.masked) if line_end < 0 else line_end) + 1
-                if block and block in f.pairs:
-                    tests.append((block, f.pairs[block], args[1:]))
+                block = block_after(f.pairs[opened])
+                if block:
+                    tests.append((*block, args[1:]))
+            for match in GO_STAT_NAME.finditer(f.masked, start, end) if steps else ():
+                joined = match.group(2)
+                before = [a for a in assignments.get(joined, ()) if a[4] <= match.start()]
+                value = f.trimmed(before[-1][3], before[-1][4]) if before and len(before[-1][1]) == 1 else None
+                join = GO_JOIN_CALL.match(f.masked, *value) if value else None
+                if not join or f.pairs.get(join.start(1)) != value[1] - 1 or match.start(1) not in f.pairs:
+                    continue
+                args = f.split(join.start(1) + 1, value[1] - 1, ",")
+                if len(args) < 2 or f.masked[slice(*f.trimmed(*args[0]))] != name:
+                    continue
+                block = block_after(f.pairs[match.start(1)])
+                if block and keeps(block, {name, joined}):
+                    tests += [(*block, args[1:]), (*value, args[1:])]
             self.climbs[f.path, place, name] = tests, steps
         tests, steps = self.climbs[f.path, place, name]
         return next(((markers, steps) for start, end, markers in tests if start < at < end), None)
@@ -4570,11 +4618,12 @@ class GoPackage:
     def calls(self, f: GoFile, start: int, end: int, given, depth: int) -> list:
         """The calls in [start, end) of f whose function this reading reads with its arguments
         (followed), the parameters of f's function standing for `given`: a call of a function that
-        a package of the repository f imports roots (GoRepository.rooted), or one an argument of
-        which is a path out of the directory (go_rooted). Only a function that may build such a
-        path is searched (open_to), and an argument is read only where its text may stand for one
-        (reaches_out). Each as (the match, the package, the file, the place, the function's name,
-        what its parameters stand for)."""
+        a package of the repository f imports roots (GoRepository.rooted), or, in a package another
+        one calls, of one of its own it roots (rooted), or one an argument of which is a path out of
+        the directory (go_rooted). Only a function that may build such a path is searched
+        (open_to), and an argument is read only where its text may stand for one (reaches_out).
+        Each as (the match, the package, the file, the place, the function's name, what its
+        parameters stand for)."""
         regions, last = [], start
         for place, (_, _, (begins, ends)) in enumerate(f.functions):
             if begins < end and ends > start:
@@ -4593,7 +4642,7 @@ class GoPackage:
                 if alias and alias not in imported or not alias and not self.declaring(name) or \
                         opened not in f.pairs or call.start() in declarations:
                     continue
-                rooting = bool(alias) and function in self.repository.rooted(imported[alias])
+                rooting = function in (self.repository.rooted(imported[alias]) if alias else self.rooted)
                 args = f.split(call.end(2), f.pairs[opened], ",")
                 if not rooting and not any(self.reaches_out(f, *arg, self.rooting(f, at, given)) for arg in args):
                     continue
@@ -4748,16 +4797,18 @@ class GoPackage:
 
 # The go_test_reads parse of the Go test files is pure Python and takes no go command and no
 # filter, only the files and their text. The generation starts it (start_parse) before any
-# go-command thread runs and submits the files once the table has loaded, so it runs beside the
-# go commands rather than after them; the read check joins it (go_test_reads) where it needs the
-# reads, and the fast path, which leaves the check to the ci-filters job, drains it. It runs in a
-# process forked from a thread-free parent (BackgroundParse), which builds the GoRepository and
-# reads the directories one per task across a pool of parse_jobs() workers it forks, itself
-# thread-free, or, with CI_FILTERS_JOBS=1 or one directory, one after another; the order they
-# finish in is no part of the answer, which the read check reads by path. The go.mod the parse
-# opens are opened in that process, not the parent, so the parent's inputs (engine_inputs) are the
-# same whether the generation uses the parse or not; the parse records them and the read check
-# adds them to the parent's list only where it uses the reads (BackgroundParse.result).
+# go-command thread runs, and it begins at once, on the files it can know before the table loads,
+# so it runs beside the table's load and the go commands rather than after them; main() hands it
+# the files the read check scans once the table has loaded, the read check joins it
+# (go_test_reads) where it needs the reads, and the fast path, which leaves the check to the
+# ci-filters job, drains or ends it. It runs in a process forked from a thread-free parent
+# (BackgroundParse), which builds the GoRepository and reads the directories one per task across a
+# pool of parse_jobs() workers it forks, itself thread-free, or, with CI_FILTERS_JOBS=1 or one
+# directory, one after another; the order they finish in is no part of the answer, which the read
+# check reads by path. The go.mod the parse opens are opened in that process, not the parent, so
+# the parent's inputs (engine_inputs) are the same whether the generation uses the parse or not;
+# the parse records them and the read check adds them to the parent's list only where it uses the
+# reads (BackgroundParse.result).
 _PARSE_REPOSITORY = None  # the repository the forked workers read, set before they fork
 _PARSE_SCANNED: set | None = None  # the files the forked workers return the reads of, set before they fork
 
@@ -4877,13 +4928,40 @@ class ParseError(Exception):
 PARSE_TIMEOUT = 300
 
 
+def scanned_before_table(files: list) -> set:
+    """The Go files scanned_go_files names, found without the table: every _test.go, and every
+    other Go file that holds a //ci: line, read as load_directives reads one (ci_filter_sources'
+    directive_files and DIRECTIVE), so the files the table's Directives are of whenever the table
+    loads. The background parse begins on these before the table has loaded."""
+    from ci_filter_sources import DIRECTIVE, directive_files
+    others = [path for path in files if path.endswith(".go") and not path.endswith("_test.go")]
+    held = {path for path, text in directive_files(others) if any(map(DIRECTIVE.match, text.split("\n")))}
+    return {path for path in files if path.endswith("_test.go")} | held
+
+
+def parse_digest(files: list, scanned) -> str:
+    """The files and the scanned ones the parse is asked about, as one short text: main() hands the
+    parse this in place of the lists, which a pipe takes at once while the parse runs and does not
+    read it, where the lists would fill the pipe and hold main() until the parse read them."""
+    digest = hashlib.sha256()
+    for part in (files, sorted(scanned)):
+        digest.update("\0".join(part).encode("utf-8", "surrogateescape") + b"\1")
+    return digest.hexdigest()
+
+
 class BackgroundParse:
     """The Go test parse, run in a process the generation forks before any go-command thread
-    starts (start_parse), so the parse runs beside the go commands and its own pool forks a
-    thread-free parent. main() submits the files once the table has loaded; the read check joins it
-    (result) where it uses the reads, and the fast path drains it (drain). The parse records the
-    files it opens and hands them back, and result adds them to this run's inputs (OPENED), so the
-    go.mod only the parse reads land in the inputs exactly where the generation uses the parse."""
+    starts (start_parse), so its own pool forks a thread-free parent. It begins at once, beside the
+    table's load and the go commands, on the files it can know before the table loads
+    (repo_files and scanned_before_table), at nice 10 (background_priority) as the go commands
+    begun beside the load are, so the load, one interpreter thread, keeps its processor. main()
+    hands it the digest of the files the read check scans once the table has loaded (submit): the
+    answer it began is kept when they are the files it began on, and otherwise it asks for them and
+    parses again, so the reads are always those of the files the read check scans. The read check
+    joins it (result) where it uses the reads, the fast path decided at the end drains it (drain),
+    and one decided before the walk ends it (stop_parse). The parse records the files it opens and
+    hands them back, and result adds them to this run's inputs (OPENED), so the go.mod only the
+    parse reads land in the inputs exactly where the generation uses the parse."""
 
     def __init__(self) -> None:
         ctx = multiprocessing.get_context("fork")
@@ -4892,53 +4970,98 @@ class BackgroundParse:
         self._parent, self._child = ctx.Pipe()
         # Not a daemon: a daemonic process may fork no pool of its own. stop_parse ends it on every
         # way out, so none is left for interpreter exit to join.
-        self._process = ctx.Process(target=self._worker, args=(self._child,),
+        self._process = ctx.Process(target=self._worker, args=(self._child, self._parent),
                                     name="ci-filters-parse", daemon=False)
         self._process.start()
+        # The parse leads a process group of its own, which its pool's workers join, so ending the
+        # group ends them too (_end): a pool worker the parse leaves behind would hold this run's
+        # output open. Both sides set it, so it holds whichever runs first.
+        try:
+            os.setpgid(self._process.pid, self._process.pid)
+        except OSError:
+            pass
         self._child.close()  # the parent writes and reads its own end only
         self._done = False
         self._reads: dict = {}
         self._submitted_at = None
+        self._asked = None
 
     @staticmethod
-    def _worker(conn) -> None:
+    def _worker(conn, parent_end) -> None:
+        # The parent's end, which the fork copied: closed here, so a parent that ends without
+        # submitting leaves this end at its end of file, and the parse exits instead of waiting.
+        parent_end.close()
+        try:
+            os.setpgid(0, 0)
+        except OSError:
+            pass
+        background_priority()
         opened: list = []
         sys.addaudithook(lambda event, args: opened.append(args[0])
                          if event == "open" and isinstance(args[0], str) else None)
-        files, scanned = conn.recv()
+        began = time.monotonic()
+        files = repo_files()
+        scanned = scanned_before_table(files)
+        answer, ended = BackgroundParse._answer(files, scanned), time.monotonic()
         try:
-            reads = _parse_reads(files, set(scanned))
-        except BaseException as exc:  # reported to the parent, which fails the step by name
-            conn.send(("error", f"{type(exc).__name__}: {exc}"))
-        else:
-            conn.send(("reads", reads, opened))
+            if conn.recv() != parse_digest(files, scanned):
+                conn.send(("again",))
+                files, scanned = conn.recv()
+                answer, ended = BackgroundParse._answer(files, set(scanned)), time.monotonic()
+        except EOFError:  # the generation ended without asking for the reads
+            return
+        conn.send((*answer, opened, began, ended))
         conn.close()
 
+    @staticmethod
+    def _answer(files: list, scanned: set) -> tuple:
+        try:
+            return ("reads", _parse_reads(files, scanned))
+        except BaseException as exc:  # reported to the parent, which fails the step by name
+            return ("error", f"{type(exc).__name__}: {exc}")
+
     def submit(self, files: list, scanned: set) -> None:
-        """Hand the parse the files to read; main() calls it once the table has loaded, before the
-        walk's go commands, so the parse runs beside them."""
+        """Hand the parse the digest of the files the read check scans (parse_digest); main() calls
+        it once the table has loaded. The lists themselves cross only where the parse began on
+        other files and asks for them, which _collect answers."""
         self._submitted_at = time.monotonic()
-        self._parent.send((list(files), list(scanned)))
+        self._asked = (list(files), list(scanned))
+        self._parent.send(parse_digest(files, scanned))
+
+    def _end(self) -> None:
+        """End the parse and the pool it forked, its process group (__init__)."""
+        try:
+            os.killpg(self._process.pid, signal.SIGTERM)
+        except OSError:
+            self._process.terminate()
+
+    def _receive(self):
+        if not self._parent.poll(PARSE_TIMEOUT):
+            self._end()
+            raise ParseError(f"the Go test parse worker (pid {self._process.pid}) did not "
+                             f"finish within {PARSE_TIMEOUT} s and was ended")
+        return self._parent.recv()
 
     def _collect(self, take_opens: bool) -> dict:
         if not self._done:
             wait_start = time.monotonic()
-            if not self._parent.poll(PARSE_TIMEOUT):
-                self._process.terminate()
-                raise ParseError(f"the Go test parse worker (pid {self._process.pid}) did not "
-                                 f"finish within {PARSE_TIMEOUT} s and was ended")
-            message = self._parent.recv()
+            message = self._receive()
+            if message == ("again",):
+                self._parent.send(self._asked)
+                message = self._receive()
             self._done = True
             if message[0] == "error":
                 self._reap()
                 raise ParseError(f"the Go test parse failed in its worker: {message[1]}")
-            self._reads, opened = message[1], message[2]
+            self._reads, opened, began, ended = message[1:]
             if take_opens:
                 OPENED.extend(opened)
             self._reap()
             if self._submitted_at is not None:
                 end = time.monotonic()
-                record_phase("the Go test parse", self._submitted_at, end)
+                # The parse's own window, from its process's start to its answer, which can come
+                # well before the read check joins it.
+                record_phase("the Go test parse", began, ended)
                 record_phase("the wait for the Go test parse", wait_start, end)
         return self._reads
 
@@ -4957,16 +5080,17 @@ class BackgroundParse:
     def _reap(self) -> None:
         self._process.join(PARSE_TIMEOUT)
         if self._process.is_alive():
-            self._process.terminate()
+            self._end()
             self._process.join(PARSE_TIMEOUT)
 
     def close(self) -> None:
         """End the parse on every way out (stop_parse): a run that never joined it (a fault before
-        the read check among them) ends its process here, so no pool is left for interpreter exit."""
+        the read check, or a fast path decided before the walk) ends its process and its pool here,
+        so no pool is left for interpreter exit."""
         if self._process is None:
             return
         if not self._done:
-            self._process.terminate()
+            self._end()
         self._reap()
         self._parent.close()
         self._process = None
@@ -4980,11 +5104,14 @@ _PARSE: "BackgroundParse | None" = None
 def start_parse() -> None:
     """Arm the background Go test parse: check-ci-filters.sh calls it after this module's import
     and before the go-command threads start (ci_ts_listing.start, start_early), in every mode, so
-    the parse's process forks from a thread-free parent and runs beside the go commands. main()
-    submits the files once the table has loaded; the read check joins it, or the fast path drains
-    it. stop_parse ends it on every way out."""
+    the parse's process forks from a thread-free parent and begins at once, beside the table's load
+    and the go commands. main() hands it the files once the table has loaded; the read check joins
+    it, or the fast path drains or ends it. stop_parse ends it on every way out. A generation whose
+    change creates no file arms none: it leaves the read check to the ci-filters job before the
+    walk (generate_early_fast_path) and never uses the parse."""
     global _PARSE
-    if _PARSE is None:
+    if _PARSE is None and not (os.environ.get("CI_FILTERS_MODE", "check") == "generate"
+                               and generate_created_files() == []):
         _PARSE = BackgroundParse()
 
 
@@ -6483,14 +6610,15 @@ def check() -> int:
     # Every rule that decides what a filter is computed from runs in each mode: a go command no
     # Run claims, or a pin its step no longer holds, leaves what its job reads unknown.
     unreduced = check_table(documents, data, set(files), problems)
-    # In the generate mode, decide the fast path before the parse is handed any file wherever a
-    # sound early decision exists (generate_early_fast_path): the change creates no file, or every
-    # created file matches a pattern the ci_filters filter is certain to hold. Then the parse is
-    # never submitted and its process is ended at once (stop_parse), so it uses no CPU, and the
-    # read check is left to the ci-filters job below. Every other case keeps the present path: hand
-    # the parse the files now the table has loaded, so it reads them beside the walk's go commands
-    # below, and decide at the end (generate_runs_read_check); the read check joins the parse where
-    # it uses the reads (go_test_reads).
+    # In the generate mode, decide the fast path before the walk wherever a sound early decision
+    # exists (generate_early_fast_path): the change creates no file, or every created file matches
+    # a pattern the ci_filters filter is certain to hold. Then the parse is never submitted: a
+    # change that creates no file armed none (start_parse), and one begun on other created files is
+    # ended at once (stop_parse), so it takes no more CPU, and the read check is left to the
+    # ci-filters job below. Every other case hands the parse, begun at the engine's start, the
+    # files the read check scans now the table has loaded (it parses again only if they are not
+    # the ones it began on), and decides at the end (generate_runs_read_check); the read check
+    # joins the parse where it uses the reads (go_test_reads).
     early_fast = mode == "generate" and generate_early_fast_path(data, files)
     if early_fast:
         stop_parse()
@@ -6560,8 +6688,8 @@ def check() -> int:
     # (rule 9) stays here always, since a file a //ci:reads line or a gate read names may be deleted
     # outside that filter, where only the generate mode's own run sees the pattern go dead.
     if early_fast:
-        # The fast path was decided before the go commands (generate_early_fast_path): the read
-        # check is left to the ci-filters job and the parse was never submitted, so none of the
+        # The fast path was decided before the walk (generate_early_fast_path): the read check is
+        # left to the ci-filters job and the parse was never submitted but ended, so none of the
         # parse's reads reach the inputs and there is nothing to drain.
         pass
     elif mode != "generate" or generate_runs_read_check(filters, quantifier):

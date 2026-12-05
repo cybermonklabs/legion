@@ -2259,6 +2259,116 @@ replace "$root/mod/lib/climb_test.go" $'package lib\n\n' \
 run_check "$root"
 check "and passes with it" "$(is "$status" 0)"
 
+# A climb can stat a name it binds to the marker's path in the loop, and keep that path, or the
+# directory, once the stat finds it. A function of another package that reads the path it keeps
+# reads the marker at the directory the climb finds, and so does a test that calls it through an
+# exported function of that package; a path joined onto the directory it keeps is under that
+# directory.
+echo "case: a test that reads the marker a climb in another package finds through a name bound to the marker's path, or a file under the directory it finds, and no //ci: line of its file names the path"
+root=$(fixture declared-read-joined-climb)
+mkdir -p "$root/mod/fixture"
+cat > "$root/mod/fixture/climb.go" <<'GO'
+package fixture
+
+import (
+	"errors"
+	"os"
+	"path/filepath"
+	"testing"
+)
+
+// Readme is the text of the docs/readme.md of the repository the test runs in.
+func Readme(t testing.TB) string {
+	t.Helper()
+	data, err := readReadme()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(data)
+}
+
+// readReadme reads the docs/readme.md of the first of the test's working directory and the
+// directories above it that holds one.
+func readReadme() ([]byte, error) {
+	dir, err := os.Getwd()
+	if err != nil {
+		return nil, err
+	}
+	var path string
+	for {
+		candidate := filepath.Join(dir, "docs", "readme.md")
+		if _, err := os.Stat(candidate); err == nil {
+			path = candidate
+			break
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return nil, errors.New("no docs/readme.md in the test's working directory or above it")
+		}
+		dir = parent
+	}
+	return os.ReadFile(path)
+}
+
+// Root is the first of the test's working directory and the directories above it that holds
+// fixtures/data.json.
+func Root(t testing.TB) string {
+	t.Helper()
+	dir, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for {
+		candidate := filepath.Join(dir, "fixtures", "data.json")
+		if _, err := os.Stat(candidate); err == nil {
+			return dir
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			t.Fatal("no fixtures/data.json in the test's working directory or above it")
+		}
+		dir = parent
+	}
+}
+GO
+cat > "$root/mod/lib/joined_climb_test.go" <<'GO'
+package lib
+
+//ci:reads docs/readme.md TestJoinedClimb reads it through fixture.Readme, in the first directory above that holds it
+//ci:reads fixtures/data.json TestJoinedClimb reads it under fixture.Root, the first directory above that holds it
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+
+	"example.com/m/fixture"
+)
+
+func TestJoinedClimb(t *testing.T) {
+	t.Log(fixture.Readme(t))
+	if _, err := os.ReadFile(filepath.Join(fixture.Root(t), "fixtures", "data.json")); err != nil {
+		t.Fatal(err)
+	}
+}
+GO
+run_check "$root"
+check "the marker a joined climb keeps and a file under the directory it keeps, both covered, pass" "$(is "$status" 0)"
+replace "$root/mod/lib/joined_climb_test.go" \
+  $'//ci:reads docs/readme.md TestJoinedClimb reads it through fixture.Readme, in the first directory above that holds it\n' ""
+run_check "$root"
+check "and fail without the line for the marker" "$(is "$status" 1)"
+check "naming the test file, the path and the join the exported function reaches" \
+  "$(contains "$out" '::error file=mod/lib/joined_climb_test.go::mod/lib/joined_climb_test.go reads docs/readme.md through fixture.Readme'"'"'s readReadme'"'"'s filepath.Join(dir, "docs", "readme.md"), outside its module mod, and no //ci:reads')"
+replace "$root/mod/lib/joined_climb_test.go" $'package lib\n\n' \
+  $'package lib\n\n//ci:reads docs/readme.md TestJoinedClimb reads it through fixture.Readme, in the first directory above that holds it\n'
+replace "$root/mod/lib/joined_climb_test.go" \
+  $'//ci:reads fixtures/data.json TestJoinedClimb reads it under fixture.Root, the first directory above that holds it\n' ""
+run_check "$root"
+check "and without the line for the file under the directory" "$(is "$status" 1)"
+check "naming the test file, the path and the join onto the directory" \
+  "$(contains "$out" '::error file=mod/lib/joined_climb_test.go::mod/lib/joined_climb_test.go reads fixtures/data.json through filepath.Join(fixture.Root(t), "fixtures", "data.json"), outside its module mod, and no //ci:reads')"
+
 # A path runtime.Caller(0)'s directory reaches past the repository's root, and a climb that finds no
 # `.git` in the repository - one that starts above its root, or one for a marker no directory holds
 # -, name no path of the repository, though the rest of the path names one (fixtures/data.json,
