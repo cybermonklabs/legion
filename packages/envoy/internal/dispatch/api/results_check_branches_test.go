@@ -128,6 +128,64 @@ func TestBranchScopedChecksUseTheirHeadsAcrossRepositories(t *testing.T) {
 	eachHeadWants(t, "the consumer with only a producer pass", eachHeadAt(t, wrong, eachHeadH2), "no", "no_result")
 }
 
+// TestACheckNamingItsCIRepositoryWaitsOnlyForAPartThere: check y names legion/KEY-y, so an open
+// pull request on that branch is a part, and check R names acme/one in ci_repo and no branch. A
+// part is open on legion/KEY-y in acme/two and a pull request on legion/KEY in acme/one, where R's
+// CI run passed. R is compared with acme/one's head alone and its pass stands there: a part of
+// another repository than the one R names does not hold R back (R3). Once that part has merged and
+// a part opens on legion/KEY-y in acme/one, R is not yet due. R is a check CI proves, as a check
+// that names ci_repo is, so its pass is the result its run at acme/one's head derived: Dispatch
+// refuses a recorded result for such a check (refuseCheckProvedByCI).
+func TestACheckNamingItsCIRepositoryWaitsOnlyForAPartThere(t *testing.T) {
+	// Not parallel: it swaps pmdoc's schema manifest for the whole process (useTheNextReleasesManifest, pmdoc.UseManifestForTest).
+	useTheNextReleasesManifest(t)
+	const one, two = "acme/one", "acme/two"
+	github := newCIEachHeadGitHub()
+	handler, database, _ := resultsGitHubServed(t, map[string]bool{one: true, two: true}, nil, "main",
+		func(string, string) (int, string) { return http.StatusOK, "diverged" }, github.serve)
+	issue := issueInRepository(t, handler, "KEY", one, "A check CI proves in one repository beside a part in another")
+	work, part := "legion/"+issue.Key, "legion/"+issue.Key+"-y"
+	text := ciCheckBlock("r", ciCheckKept+` ci_repo="`+one+`"`) + "\n" + ciCheckBlock("y", `branches="`+part+`"`)
+	uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", text)
+	store := func(head delivery.PullRequestHead, mergedAt *time.Time) {
+		t.Helper()
+		head.URL = fmt.Sprintf("https://github.com/%s/pull/%d", head.Repo, head.Number)
+		head.BaseRef, head.IssueKey, head.AttributionSource, head.AttributionComplete, head.State = "main", &issue.Key, "title", true, "open"
+		if mergedAt != nil {
+			head.State, head.MergedAt = "merged", mergedAt
+		}
+		if err := delivery.UpsertPullRequestHead(t.Context(), database.Pool, nil, head); err != nil {
+			t.Fatalf("store head of %s#%d: %v", head.Repo, head.Number, err)
+		}
+	}
+	partInTwo := delivery.PullRequestHead{Repo: two, Number: 1, HeadRef: part, HeadSHA: eachHeadH2}
+	store(delivery.PullRequestHead{Repo: one, Number: 1, HeadRef: work, HeadSHA: eachHeadH1}, nil)
+	store(partInTwo, nil)
+	github.set(one, eachHeadH1, completedRun(61, ciCheckRun, "success"))
+	github.set(two, eachHeadH2, completedRun(62, ciCheckRun, "failure"))
+
+	read := readResults(t, handler, issue.Key)
+	headOfOne := []string{eachHeadH1}
+	r := checkOf(t, read, "r")
+	requireBranchCheck(t, "the part open in acme/two", r, headOfOne, headOfOne, "yes", "")
+	if r.CI == nil || r.CI.Commit != eachHeadH1 || r.CI.Repo != one {
+		t.Errorf("with the part open in acme/two, R's CI = %+v, want the read of acme/one's head %s", r.CI, eachHeadH1)
+	}
+	if asked := github.requests(two, eachHeadH2); asked != 0 {
+		t.Errorf("GitHub was asked %d times for the check runs at the part's head in acme/two, want never: it is no head of R", asked)
+	}
+
+	merged := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+	store(partInTwo, &merged)
+	store(delivery.PullRequestHead{Repo: one, Number: 2, HeadRef: part, HeadSHA: eachHeadH3}, nil)
+	read = readResults(t, handler, issue.Key)
+	r = checkOf(t, read, "r")
+	requireBranchCheck(t, "the part open in acme/one", r, nil, nil, "no", model.ReasonNotYetDue)
+	if r.CI != nil {
+		t.Errorf("with the part open in acme/one, R's CI = %+v, want none: a check that is not yet due reads no CI", r.CI)
+	}
+}
+
 func checkQualifiedBranchesAcrossRepositories(t *testing.T) {
 	const one, two = "acme/one", "acme/two"
 	handler, database := resultsGitHubAnswering(t, map[string]bool{one: true, two: true}, nil, "main",
