@@ -2843,7 +2843,7 @@ So a statement sent past the settings, on a bare connection of the request pool,
 The two builds of a release share these names ("Two builds at once", above).
 
 **The role, `dispatch_app`.**
-Migration `20261204071200_dispatch_app_role` makes it `NOLOGIN NOBYPASSRLS NOINHERIT`, where no database of the cluster has made it yet, and grants it to the migrating login `with set true, inherit false`.
+Migration `20261204125000_dispatch_app_role` makes it `NOLOGIN NOBYPASSRLS NOINHERIT`, where no database of the cluster has made it yet, and grants it to the migrating login `with set true, inherit false`.
 So the login may `set role dispatch_app`, and never holds the role's privileges as its own.
 The role reads and writes every table and uses every sequence of schema `public`, and default privileges give it the same on each table and sequence a later migration makes.
 It holds no privilege on `search_coverage_counts`, `search_coverage_deltas` and `search_coverage_filled`, nor on the deltas' sequence — they count every project, and only the release before this one uses them (`20261128230939`, below) — nor on `search_items`, which holds searchable text of every project, is written only on the system pool, and is read by nothing in this release (`20261201082431`), nor on `pull_request_closes` or its identity sequence, which hold the close pass's attempts on the pull requests of every project's issues and are read and written only on the system pool, by the closer (`prclose`) and the boot's repository rename pass (`20261202061244`).
@@ -3034,7 +3034,12 @@ each census answers `0` but the two of `issues_repo_lower`, which count the issu
   It also replaces `dispatch_issue_state_at`, `dispatch_issue_changed_at` and `dispatch_artifact_renamed_after`, the lookups of `20261129182417` that a keyword search at a cut calls for each issue and document it reads, with their bodies unchanged, and every function it makes or replaces sets `plan_cache_mode = force_generic_plan` beside its `search_path`: its body is planned once in a session, for no argument's value, and that plan serves every later call, where under the default setting PostgreSQL plans a SQL function's body again for each call's values, for each of a session's first five calls at the least, and each such plan reads the metapage of each btree index of `events` that has no root page yet and, for a cut past the newest value of the statistics of `created_at`, the end of `events_created_at`; each lookup's generic plan reads the item's own index.
   It replaces `dispatch_text_version_matches` of `20261129015910` too, the versions a search at a cut matches by its words alone (`api`'s `searchAsOfWordsMatched`), with its body unchanged and the same setting: its generic plan reads `search_text_versions_search` by the words, where a plan made for the words' value can read the whole table for words common in it.
 
-- `20261204071200_dispatch_app_role`, the role above, last.
+- `20261204124955_row_security_issue_sessions` gives `issue_sessions` (class I) the policy of the issue it names, with catalog-only statements as above, so a request reads only the pairs of the issues its viewer sees, as it read their events before; `issue_sessions_fill` holds no content of a project and stays class N.
+  It replaces the five functions of `20261204124951_events_issue_sessions` that write `issue_sessions`, `recompute_issue_session` and the four functions of `events`' triggers, as `security definer`, with their bodies unchanged; `create or replace function` writes the catalog alone.
+  The triggers on insert, update and delete are deferred to the commit, so as their invoker their statements met `issue_sessions`' policy as the issue stood at the commit: a request's write of a session's event on an issue whose project turned private, hidden from the writer, before the write committed failed there.
+  As the owner, each writes only the pair of the event row the writer was allowed to write and reads `events` only by that row's issue and session, so the pair is the owner's `group by` over `events`.
+
+- `20261204125000_dispatch_app_role`, the role above, last.
 
 A migration added from now on is named `<UTC timestamp>_<name>.up.sql`, the timestamp the moment its author created it, `YYYYMMDDHHMMSS` (`date -u +%Y%m%d%H%M%S`), with its census as `<same timestamp>_<name>.census.sql`.
 The numbered versions are the sequence the set grew up with;

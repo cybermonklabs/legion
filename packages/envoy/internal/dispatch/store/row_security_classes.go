@@ -181,6 +181,7 @@ var RowSecurityClasses = map[string]RowSecurityTable{
 	"user_issue_state":        {RowSecurityIssue, reasonThroughIssue},
 	"pull_request_heads":      {RowSecurityIssue, "the issue it names (issue_key), else the repository rule (dispatch_repo_visible)"},
 	"search_coverage_issues":  {RowSecurityIssue, "the issue its key names, under the row security of issues"},
+	"issue_sessions":          {RowSecurityIssue, reasonThroughIssue},
 
 	// L: two issues.
 	"issue_links": {RowSecurityTwoIssues, "both issues it names (issue_key and target_key), each under the row security of issues"},
@@ -394,6 +395,7 @@ var RowSecurityClasses = map[string]RowSecurityTable{
 	"search_items_fill":               {RowSecurityNone, reasonMachinery},
 	"search_items_queue":              {RowSecurityNone, "machinery: the queue of (kind, item_id) pairs written by triggers on searchable item writes and drained into search_items on the system pool (store.DrainSearchItemsQueue), holding no content of a project"},
 	"session_titles_backfill":         {RowSecurityNone, reasonMachinery},
+	"issue_sessions_fill":             {RowSecurityNone, reasonMachinery},
 	"embeddings_project_key_backfill": {RowSecurityNone, reasonMachinery},
 	"text_tree_rebuild":               {RowSecurityNone, reasonMachinery},
 	"text_trees":                      {RowSecurityNone, "an accepted residual (plan departure 9, D13): a row is found only by the sha256 of a text its reader has already read under row security"},

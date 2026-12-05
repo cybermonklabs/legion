@@ -880,6 +880,9 @@ var indexDisposition = map[string]indexUse{
 	"events_outbox_fresh": {group: "H", systemOnly: "the outbox reads it on its own system pool"},
 	"events_outbox_owner": {group: "H", systemOnly: "the outbox reads it on its own system pool"},
 	"events_outbox_retry": {group: "H", systemOnly: "the outbox reads it on its own system pool"},
+	// The Legion facts consumer's partial index of an issue's status-bearing events: its predicate
+	// calls textlike and ->>, neither leakproof.
+	"events_issue_status_marks": {group: "H", systemOnly: "no request read keys it: the Legion facts consumer's read of the status marks of its trees' issues (legion/metrics/population.go readStatusMarks, which metrics.ReadIssues and metrics.ReadProject run from legionfacts.Run) reads it on the system pool"},
 	"delivery_run_warnings_pkey": {group: "H", readers: []indexReader{
 		{at: "api/delivery.go const firstToWarnStatement (firstToWarn)", form: indexFormKept,
 			explain: &indexExplain{viewer: groupCViewer, statement: firstToWarnStatement, arguments: []any{"org/repo", int64(7), []string{"deploy"}, "apply"}}},

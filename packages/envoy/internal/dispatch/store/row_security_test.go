@@ -524,6 +524,19 @@ var reviewedFunctionSecurity = map[string]functionSecurity{
 	"priority_members_lock":                      invoker,
 	"priority_members_recompute":                 definer("the deferred constraint triggers on issues (issues_priority_members_insert, issues_priority_members_parent) and on priority_tuples (priority_tuples_priority_members) call it at the commit of each write, a request's among them, and as its invoker its walk and its climb along issues.parent_key read issues, and its seeds priority_tuples, under row security, so for a writer who does not see an ancestor issue it rewrote the target's rows without the membership that ancestor gives; it reads every issue and tuple as the owner (20261203101735), writes only priority_members and returns nothing"),
 	"priority_tuples_priority_members_recompute": invoker,
+
+	// The writers of issue_sessions (20261204124951), which 20261204124955 replaces as security
+	// definer. events' constraint triggers on insert, update and delete run three of them, deferred
+	// to the commit of the write that fires them, a request's among them, where as their invoker
+	// their statements on issue_sessions met its policy (class I) as the issue stood at the commit,
+	// so a write of an event on an issue that turned hidden from its writer before the commit failed
+	// there. Each writes only a row derived from the event row the writer was allowed to write, and
+	// reads events only by that row's own keys.
+	"recompute_issue_session":         definer("the update and delete triggers' recompute of one (issue_key, session_id) pair, the pair of the event row the writer was allowed to update or delete: it reads events only by that pair's own keys, every event of the pair as the owner, and writes only that pair's row of issue_sessions, the earliest created_at of the pair's events or none, which is the owner's group by over events whatever the writer sees; it returns nothing"),
+	"events_issue_sessions_inserted":  definer("events' constraint trigger on insert, deferred to the commit: it upserts the issue_sessions row of the inserted event row's own (issue_key, session_id) pair with that row's created_at, a row derived from the event row the writer was allowed to write, and reads no other row; as its invoker its upsert met issue_sessions' policy at the commit, so a write whose issue turned hidden from the writer before the commit failed; it returns nothing"),
+	"events_issue_sessions_updated":   definer("events' constraint trigger on an update of issue_key, actor or created_at, deferred to the commit: it calls recompute_issue_session for the old and the new (issue_key, session_id) pair of the updated event row, keyed only by that row's own values, and reads no table itself; it returns nothing"),
+	"events_issue_sessions_deleted":   definer("events' constraint trigger on delete, deferred to the commit: it calls recompute_issue_session for the deleted event row's own (issue_key, session_id) pair, keyed only by that row's own values, and reads no table itself; it returns nothing"),
+	"events_issue_sessions_truncated": definer("events' truncate trigger: it deletes every row of issue_sessions, each derived from the events the truncate removed, and reads no table; dispatch_app holds no TRUNCATE on events, so only the owner fires it, as before; it returns nothing"),
 }
 
 // heldFunction is one function of schema public as the catalog holds it.
