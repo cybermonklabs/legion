@@ -168,9 +168,8 @@ describe("followTranscript", () => {
 
   test("releases pending readiness observers once when stopped before the file exists", () => {
     const events: string[] = []
-    const follower = followTranscript(
-      join(directory, "stopped-before-readiness.jsonl"),
-      (line) => events.push(line),
+    const follower = followTranscript(join(directory, "stopped-before-readiness.jsonl"), (line) =>
+      events.push(line),
     )
     const cancel = follower.onCaughtUp(() => events.push("cancelled"))
     follower.onCaughtUp(() => events.push("stopped"))

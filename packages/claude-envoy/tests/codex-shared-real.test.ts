@@ -610,19 +610,15 @@ async function send(id: string, message: string) {
 }
 
 async function carrying(id: string, message: string, sentAt: number, timeout = bound) {
-  const row = await until(
-    `${id} to read ${message}`,
-    sentAt + timeout,
-    () => {
-      let first: ModelRequest | undefined
-      for (const request of requests) {
-        if (!request.whole.includes(message)) continue
-        expect(request.thread, `${message} in model request ${request.number}`).toBe(id)
-        first ??= request
-      }
-      return first
-    },
-  ).catch((cause: unknown) => {
+  const row = await until(`${id} to read ${message}`, sentAt + timeout, () => {
+    let first: ModelRequest | undefined
+    for (const request of requests) {
+      if (!request.whole.includes(message)) continue
+      expect(request.thread, `${message} in model request ${request.number}`).toBe(id)
+      first ??= request
+    }
+    return first
+  }).catch((cause: unknown) => {
     console.error(
       `${message} observation for thread ${id} failed after ${elapsed(sentAt)} s since acceptance`,
     )
@@ -789,7 +785,11 @@ async function setup() {
     async fetch(request) {
       if (!request.url.endsWith("/responses") || request.method !== "POST")
         return Response.json({ data: [] })
-      const { tools, input = [], ...context } = (await request.json()) as Item & {
+      const {
+        tools,
+        input = [],
+        ...context
+      } = (await request.json()) as Item & {
         tools?: unknown
         input?: Item[]
       }

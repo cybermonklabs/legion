@@ -3,7 +3,15 @@
 import { afterEach, describe, expect, spyOn, test } from "bun:test"
 import type { ChildProcess } from "node:child_process"
 import { once } from "node:events"
-import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs"
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs"
 import { createServer, type Socket } from "node:net"
 import { dirname, join, resolve } from "node:path"
 import * as sessionSettings from "@legion/envoy-client/session-settings"
@@ -106,7 +114,10 @@ describe("an Envoy tool call under the shared app server", () => {
 
 describe("the standby a shared app server's owner or hook starts", () => {
   /** A stand-in bundle with real stderr writes, or a row's own child program. */
-  function fakeBundle(name: string, program?: string): { bundle: string; out: string; log: string } {
+  function fakeBundle(
+    name: string,
+    program?: string,
+  ): { bundle: string; out: string; log: string } {
     const directory = join(root, name)
     mkdirSync(join(directory, "dist"), { recursive: true })
     const out = join(directory, "started.json")
@@ -323,7 +334,7 @@ describe("the standby a shared app server's owner or hook starts", () => {
         try {
           process.kill(pid, "SIGKILL")
         } catch (error) {
-          if (!(error instanceof Error && "code" in error && error.code === "ESRCH")) throw error
+          expect(error instanceof Error && "code" in error && error.code === "ESRCH").toBe(true)
         }
       }
       launcher.kill()
