@@ -250,6 +250,8 @@ export interface UseDialogOptions {
   initialFocusRef?: RefObject<HTMLElement | null>;
   onClose: () => void;
   open: boolean;
+  /** Overrides the saved return target on close. Return null to leave focus alone. */
+  restoreFocusTo?: () => HTMLElement | null;
 }
 
 export interface DialogHandle<T extends HTMLElement> {
@@ -268,9 +270,11 @@ export interface DialogHandle<T extends HTMLElement> {
  * open dialog, whatever element holds focus; a descendant that owns its Escape (the margin
  * Composer dismissing its picker) stops propagation before the dispatcher sees it. Tab trapping
  * listens on the container.
- * At close the focus goes back to the element the dialog was opened from, or to the target another
- * dialog handed it; where that element has gone, to the element marked `DIALOG_RETURN_ATTRIBUTE`
- * nearest around it as a dialog opened from it, while that one is on the page; else to the body.
+ * At close, an open dialog holding focus keeps it and can take over the saved target.
+ * Otherwise focus goes to the caller's override, if given, or back to the element the dialog
+ * was opened from (or the target another dialog handed it). Where that element has gone, focus
+ * goes to its nearest marked `DIALOG_RETURN_ATTRIBUTE` ancestor while it is on the page,
+ * else to the body.
  * Before a dialog with an element reads where the focus is as it opens, every listener of
  * `hearDialogsOpen` hears it: a shared panel or a popover the dialog would open under closes
  * then, and hands the focus it holds to its anchor (`closeUnderDialogs`).
@@ -279,10 +283,13 @@ export function useDialog<T extends HTMLElement>({
   initialFocusRef,
   onClose,
   open,
+  restoreFocusTo,
 }: UseDialogOptions): DialogHandle<T> {
   const containerRef = useRef<T>(null);
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
+  const restoreFocusToRef = useRef(restoreFocusTo);
+  restoreFocusToRef.current = restoreFocusTo;
   // What held the focus before the commit that opens the dialog: the element it was opened from.
   // It is read in an insertion effect, which React runs in the mutation phase of that commit,
   // before the layout phase in which React carries out a descendant's `autoFocus` and runs every
@@ -304,7 +311,6 @@ export function useDialog<T extends HTMLElement>({
     open
       ? [
           {
-            // The focus goes back to whatever opened the dialog.
             effect: "moves the reader",
             id: "dialog.close",
             inEditable: true,
@@ -494,7 +500,10 @@ export function useDialog<T extends HTMLElement>({
       stopBeingFocusable();
       scrollLock.release();
       const giveBackTo = record?.giveBackTo ?? null;
-      if (handOverFocus(container, giveBackTo)) {
+      if (handOverFocus(container, giveBackTo)) return;
+      const restoreTo = restoreFocusToRef.current;
+      if (restoreTo !== undefined) {
+        restoreTo()?.focus({ preventScroll: true });
         return;
       }
       const returnTo = giveBackTo === null ? undefined : markedAncestors.get(giveBackTo);
