@@ -9,35 +9,12 @@ import {
 } from "../../theme/css-source";
 
 /** One rule of `styles.css`: its selector list, kept whole, since a comma inside `:is(…)`
- *  separates no selectors, and its declarations, each written `property: value`. */
-export interface StyleRule {
+ *  separates no selectors, its body as written, and its declarations, each written
+ *  `property: value`. */
+interface StyleRule {
+  readonly body: string;
   readonly declared: ReadonlySet<string>;
   readonly selectors: string;
-}
-
-/**
- * The rules of `styles.css` that give a block in a node's words a sideways scroll of its own
- * (decision 282): each names `[data-node-words]` and declares `overflow-x: auto`. A unit test's
- * DOM applies the rules a test gives it, and `getComputedStyle` reads them back, but it never
- * loads `styles.css`: a case that reads what these rules do appends them itself
- * (`wordsScrollSheet`). Throws where `styles.css` holds none, so no case passes on no rules.
- */
-export function wordsScrollRules(): StyleRule[] {
-  const rules = styleRules().filter(
-    ({ declared, selectors }) =>
-      selectors.includes("[data-node-words]") && declared.has("overflow-x: auto")
-  );
-  if (rules.length === 0)
-    throw new Error("no rule of styles.css scrolls a block in a node's words");
-  return rules;
-}
-
-/** The selectors, one by one, of every rule of `styles.css` that declares `overflow-x: auto`,
- *  which `RowText.tsx` decides that a block scrolls from by name (`SCROLLED_BY_RULE`). */
-export function autoScrollSelectors(): string[] {
-  return styleRules()
-    .filter(({ declared }) => declared.has("overflow-x: auto"))
-    .flatMap(({ selectors }) => selectors.split(/,\s*/u).map((selector) => selector.trim()));
 }
 
 /** Every rule of `styles.css` at any depth - an at-rule's block (`@media`, `@supports`) holds
@@ -51,18 +28,57 @@ function styleRules(): StyleRule[] {
       block.prelude.startsWith("@") ? rulesOf(block.body) : [block]
     );
   return rulesOf(css).map(({ body, prelude }) => ({
+    body,
     declared: new Set(ruleDeclarations(body).map(({ property, value }) => `${property}: ${value}`)),
     selectors: prelude,
   }));
 }
 
-/** `wordsScrollRules` as one style sheet, for the test to append to the document and remove. */
+/**
+ * Rules of `styles.css` that give blocks in a node's words their own sideways scroll
+ * (decision 282). Keep the row's rule and the shared Markdown rules: the latter reach a
+ * table through its `.dispatch-markdown` wrapper. The unit test DOM loads none of
+ * `styles.css`, so tests append this sheet and read the computed styles on the actual blocks.
+ */
 export function wordsScrollSheet(): HTMLStyleElement {
+  const rules = styleRules().filter(
+    ({ declared, selectors }) =>
+      (selectors.includes("[data-node-words]") || selectors.includes(".dispatch-markdown")) &&
+      declared.has("overflow-x: auto")
+  );
+  if (rules.length === 0)
+    throw new Error("no rule of styles.css scrolls a block in a node's words");
   const sheet = document.createElement("style");
-  sheet.textContent = wordsScrollRules()
-    .map(({ declared, selectors }) => `${selectors} { ${[...declared].join("; ")}; }`)
-    .join("\n");
+  sheet.textContent = rules.map(({ body, selectors }) => `${selectors} { ${body} }`).join("\n");
   return sheet;
+}
+
+/** The selectors, one by one, of every rule of `styles.css` that declares `overflow-x: auto`,
+ *  which `RowText.tsx` decides that a block scrolls from by name (`SCROLLED_BY_RULE`). */
+export function autoScrollSelectors(): string[] {
+  return styleRules()
+    .filter(({ declared }) => declared.has("overflow-x: auto"))
+    .flatMap(({ selectors }) => selectorList(selectors));
+}
+
+/** The selectors of a selector list, each trimmed, split at its top-level commas: a comma inside
+ *  `:is(…)` or an attribute selector's brackets does not split, so
+ *  `:is(.dispatch-doc .milkdown, .dispatch-markdown) table` is one selector. */
+export function selectorList(selectors: string): string[] {
+  const parts: string[] = [];
+  let depth = 0;
+  let from = 0;
+  for (let at = 0; at < selectors.length; at += 1) {
+    const char = selectors[at];
+    if (char === "(" || char === "[") depth += 1;
+    else if (char === ")" || char === "]") depth -= 1;
+    else if (char === "," && depth === 0) {
+      parts.push(selectors.slice(from, at).trim());
+      from = at + 1;
+    }
+  }
+  parts.push(selectors.slice(from).trim());
+  return parts;
 }
 
 /**

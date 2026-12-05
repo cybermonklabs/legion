@@ -355,12 +355,14 @@ const SCROLLER_KINDS = `pre, table, .${DIAGRAM_PREVIEW}`;
 const SCROLLABLE = `${SCROLLER_KINDS}, [style*="overflow"]`;
 
 /** Where `styles.css` makes a block of a node's words scroll sideways by a rule of its own - a
- *  table anywhere in a Markdown body (`.dispatch-markdown table`), a code block in the words of a
+ *  table in any Markdown body or a document's editor, drawn as its own scroll box
+ *  (`:is(.dispatch-doc .milkdown, .dispatch-markdown) table`), a code block in the words of a
  *  node (`[data-node-words] .dispatch-markdown pre`), and a diagram's preview wherever it is
  *  (`.dispatch-mermaid-preview`) - which `scrolls` reads by these names instead of asking the
- *  browser for the element's computed style. A rule of `styles.css` that changes one of them
- *  changes this (`row-tab-stops.test.tsx` reads the rules). */
-export const SCROLLED_BY_RULE = `.${DIAGRAM_PREVIEW}, .dispatch-markdown table, [data-node-words] .dispatch-markdown pre`;
+ *  browser for the element's computed style. Each is written as its rule writes it. A rule of
+ *  `styles.css` that changes one of them changes this (`row-tab-stops.test.tsx` reads the
+ *  rules). */
+export const SCROLLED_BY_RULE = `.${DIAGRAM_PREVIEW}, :is(.dispatch-doc .milkdown, .dispatch-markdown) table, [data-node-words] .dispatch-markdown pre`;
 
 /** The overflow values that scroll. */
 const SCROLLING = /^(?:auto|scroll)$/u;

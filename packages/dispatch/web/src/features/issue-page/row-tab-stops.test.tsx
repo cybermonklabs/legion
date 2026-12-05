@@ -14,7 +14,12 @@ import { NoTooltips } from "./NoTooltips";
 import { CONTROL_LABELS } from "./page-words";
 import { Publisher, publishedNames } from "./projection-fixture";
 import { RowText, SCROLLED_BY_RULE, useOutOfTabOrder } from "./RowText";
-import { autoScrollSelectors, overflowing, wordsScrollSheet } from "./words-scroll-fixtures";
+import {
+  autoScrollSelectors,
+  overflowing,
+  selectorList,
+  wordsScrollSheet,
+} from "./words-scroll-fixtures";
 
 /**
  * Whether the controls inside a node's words and facts take a place in the tab order (part G's
@@ -731,7 +736,7 @@ test("a block that declares its own overflow is decided by the declaration, and 
 // browser's.
 test("every selector RowText decides scrolling by is a rule of styles.css that declares overflow-x: auto", () => {
   const declared = autoScrollSelectors();
-  for (const selector of SCROLLED_BY_RULE.split(/,\s*/u)) {
+  for (const selector of selectorList(SCROLLED_BY_RULE)) {
     expect(declared, `styles.css declares no overflow-x: auto for ${selector}`).toContain(selector);
   }
 });

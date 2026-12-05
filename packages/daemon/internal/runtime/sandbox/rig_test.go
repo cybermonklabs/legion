@@ -21,6 +21,7 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -559,9 +560,8 @@ func (a action) String() string {
 }
 
 // rig is a runtime over client-go's dynamic and typed fakes, with a stand-in for the Agent
-// Sandbox controller: while a Sandbox is Running and holds no pod it creates one it owns, and
-// while it is Suspended it deletes the pod it owns — the two behaviours of v1.0.3's reconcilePod
-// the runtime depends on (sandbox_controller.go:1256-1287, 1380-1453).
+// Sandbox v1.0.3 controller. It creates a pod in Running mode, deletes its own pod in Suspended
+// mode, and reports Suspended=True for the generation it reconciled without a pod.
 type rig struct {
 	t             *testing.T
 	ctx           context.Context
@@ -599,6 +599,8 @@ type rig struct {
 	suspendDelay atomic.Int64
 	// noController leaves every object as the test wrote it.
 	noController bool
+	// beforePodCreate runs after the controller has chosen to create a pod but before the API write.
+	beforePodCreate func(*sandbox)
 	// hooks, when set, sees the runtime's Sandbox gets and deletes (withSandboxHooks).
 	hooks *sandboxHooks
 	// podReads, when set, runs before each pod Get the runtime sends (withPodReads).
@@ -1332,9 +1334,7 @@ func (g *rig) control() {
 	}
 }
 
-// reconcile is one pass of the controller stand-in (control), creating no pod when hold is set. It
-// makes or ends a pod only while the Sandbox the pass listed is still in the mode its list read
-// (stillMode).
+// reconcile is one pass of the controller stand-in (control), creating no pod when hold is set.
 func (g *rig) reconcile(hold bool, terminating map[types.UID]time.Time, services map[string]types.UID) {
 	list, err := g.dyn.Tracker().List(sandboxGVR, sandboxGVR.GroupVersion().WithKind("Sandbox"), testNamespace)
 	if err != nil {
@@ -1380,7 +1380,15 @@ func (g *rig) reconcile(hold bool, terminating map[types.UID]time.Time, services
 				terminating[pod.UID] = time.Now()
 				g.update(pod, func(p *corev1.Pod) { now := metav1.Now(); p.DeletionTimestamp = &now })
 			}
+		case s.mode() == modeSuspended && pod == nil:
+			g.reportSuspended(s, items.GetResourceVersion())
 		case s.mode() == modeRunning && pod == nil && !hold && g.stillMode(s, modeRunning):
+			if g.beforePodCreate != nil {
+				g.beforePodCreate(s)
+				if g.ctx.Err() != nil {
+					return
+				}
+			}
 			g.createPod(s)
 		}
 	}
@@ -1392,12 +1400,64 @@ func (g *rig) reconcile(hold bool, terminating map[types.UID]time.Time, services
 	}
 }
 
-// stillMode is whether the Sandbox the pass listed as s is, as the API holds it now, still that
-// Sandbox in mode: the pass decides to make or to end a pod on the Sandbox as it stands, not as its
-// list found it a pass earlier, which a launch may since have suspended or set Running.
+// stillMode rereads the Sandbox before the controller changes a pod. The mode can change again
+// before the pod write, as with the real controller's separate API requests.
 func (g *rig) stillMode(s *sandbox, mode string) bool {
 	current := g.sandbox(s.Name)
 	return current != nil && current.UID == s.UID && current.DeletionTimestamp == nil && current.mode() == mode
+}
+
+// reportSuspended publishes the controller's acknowledgement after a Suspended pass found no pod.
+// The fake tracker replaces whole objects, so take the fake client's lock before editing status
+// to avoid overwriting a simultaneous spec patch. A reactor can hold that lock while it waits
+// for a pod action; leave the status write for the next pass rather than blocking the controller.
+func (g *rig) reportSuspended(s *sandbox, listVersion string) {
+	if c := s.condition(conditionSuspended); c != nil && c.Status == metav1.ConditionTrue {
+		return
+	}
+	if !g.dyn.TryLock() {
+		return
+	}
+	defer g.dyn.Unlock()
+	tracker := g.dyn.Tracker()
+	object, err := tracker.Get(sandboxGVR, testNamespace, s.Name)
+	if err != nil {
+		return
+	}
+	u := object.(*unstructured.Unstructured)
+	if u.GetUID() != s.UID || u.GetGeneration() != s.Generation || u.GetDeletionTimestamp() != nil {
+		return
+	}
+	mode, _, _ := unstructured.NestedString(u.Object, "spec", "operatingMode")
+	if mode != modeSuspended {
+		return
+	}
+	var status sandboxStatus
+	if fields, ok := u.Object["status"].(map[string]any); ok {
+		if err := k8sruntime.DefaultUnstructuredConverter.FromUnstructured(fields, &status); err != nil {
+			g.t.Errorf("read Sandbox %s status: %v", s.Name, err)
+			return
+		}
+	}
+	if !meta.SetStatusCondition(&status.Conditions, metav1.Condition{
+		Type: conditionSuspended, Status: metav1.ConditionTrue, ObservedGeneration: s.Generation,
+		LastTransitionTime: metav1.NewTime(*g.now.Load()), Reason: "PodTerminated",
+		Message: "Pod has been terminated. Sandbox is suspended",
+	}) {
+		return
+	}
+	fields, err := k8sruntime.DefaultUnstructuredConverter.ToUnstructured(&status)
+	if err != nil {
+		g.t.Errorf("encode Sandbox %s status: %v", s.Name, err)
+		return
+	}
+	u.Object["status"] = fields
+	// The tracker versions lists but not objects. Give the status event a different version
+	// so the informer delivers the update to waiters instead of treating it as a resync.
+	u.SetResourceVersion(listVersion)
+	if err := tracker.Update(sandboxGVR, u, testNamespace); err != nil && !apierrors.IsNotFound(err) {
+		g.t.Errorf("report Sandbox %s suspended: %v", s.Name, err)
+	}
 }
 
 // setHold has the controller stand-in create no pod while on is set, and returns once a pass of

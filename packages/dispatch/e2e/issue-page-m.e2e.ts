@@ -5009,9 +5009,9 @@ test("the address of a short reply under a long agents' turn keeps the reply in 
 });
 
 // Each turn of the history is drawn whole, and a node's words keep a wide block - a table of
-// many columns, a long line of code - scrolling sideways inside itself (`styles.css`, the rule on
-// `.dispatch-markdown table` and `[data-node-words] .dispatch-markdown pre`), so Details' own box
-// never scrolls sideways.
+// many columns, a long line of code - scrolling sideways inside itself (`styles.css`, the rules on
+// `:is(.dispatch-doc .milkdown, .dispatch-markdown) table` and
+// `[data-node-words] .dispatch-markdown pre`), so Details' own box never scrolls sideways.
 test("a wide table or a long line of code in a history turn scrolls inside itself, and Details never scrolls sideways", async ({
   browser,
 }) => {
