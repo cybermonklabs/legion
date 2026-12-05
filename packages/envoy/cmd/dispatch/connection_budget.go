@@ -38,7 +38,7 @@ func resolveConnectionBudget(env settingValues, set roles.Set, sizes store.PoolS
 	case budget == 0 && processes == 0:
 		return connectionBudget{}, nil
 	case processes == 0:
-		return connectionBudget{}, fmt.Errorf("DISPATCH_CONNECTION_BUDGET=%d is set without DISPATCH_CONNECTION_PROCESSES, the most server processes that hold connections at one time, which the budget is checked against: set both, or neither", budget)
+		return connectionBudget{}, fmt.Errorf("DISPATCH_CONNECTION_BUDGET=%d is set without DISPATCH_CONNECTION_PROCESSES, the most processes of the same role entry that hold connections at one time, which the budget is checked against: set both, or neither", budget)
 	case budget == 0:
 		return connectionBudget{}, fmt.Errorf("DISPATCH_CONNECTION_PROCESSES=%d is set without DISPATCH_CONNECTION_BUDGET, the most connections those processes may hold together, which they are checked against: set both, or neither", processes)
 	}

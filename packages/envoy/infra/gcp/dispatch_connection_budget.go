@@ -120,7 +120,6 @@ func dispatchConnectionBudgetAccount(b *DispatchConnectionBudgetArgs, s dispatch
 	for term := range dispatchRoleConnectionTerms(s) {
 		key := term.budgetKey(s.hostname)
 		if len(s.roles) == 0 {
-			// Keep the single Deployment's account as it was before roles.
 			pods := dispatchRolePods(s.replicas, s.replicas, s.replaceUnderHold)
 			var terms string
 			if pods.rolling == nil {
@@ -153,8 +152,8 @@ func dispatchConnectionBudgetAccount(b *DispatchConnectionBudgetArgs, s dispatch
 		b.MaxConnections, b.OtherDatabases, postgresReservedConnections, instanceBudget)
 }
 
-// refuseDispatchConnectionBudget checks the ranges and names in the budget. For the single
-// Deployment, it also keeps the original refusal order for a missing server budget.
+// refuseDispatchConnectionBudget checks the ranges and names in the budget. With legacy (no roles
+// input), it also refuses a missing server budget here.
 // dispatchSeededInput has already refused a seed in a role's name or a process kind.
 func refuseDispatchConnectionBudget(b *DispatchConnectionBudgetArgs, legacy bool) error {
 	if b.MaxConnections < 1 {

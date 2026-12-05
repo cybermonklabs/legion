@@ -275,9 +275,10 @@ func NewPool(pool *pgxpool.Pool) *Pool {
 // The database bounds it from above. Dispatch's database is the gcp:Dispatch
 // component's Cloud SQL Postgres instance, whose default max_connections follows its tier's
 // memory (https://cloud.google.com/sql/docs/postgres/flags, max_connections), and every server
-// pod opens up to ConnectionsPerProcess. During a roll, every pod that holds connections (the
-// replicas, the surge pod and pods still terminating, for up to their grace period) times that
-// sum must fit in max_connections less PostgreSQL's 3 superuser-reserved slots, so raising a pool
+// pod opens up to ConnectionsFor of its roles at its pool sizes (ConnectionsPerProcess for all at
+// the defaults). During a roll, every pod that holds connections (the replicas, the surge pod and
+// pods still terminating, for up to their grace period) times that sum must fit in
+// max_connections less PostgreSQL's 3 superuser-reserved slots, so raising a pool
 // or the pod count is checked against it: read SHOW max_connections on the instance before
 // raising either. The pool table counts every pool and every production listener.
 const sharedPoolSize = 64
