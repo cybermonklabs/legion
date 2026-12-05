@@ -146,6 +146,27 @@ var runningStepsReaders = map[readerSite]inventoryReader{
 	{file: "internal/workflow/wake.go", fn: "taskAtAcceptance"}: {calls: 1, tests: []string{
 		"TestASettlementWakesTheOwnerOfATasksAcceptanceAndTheOtherTasksWorker", "TestAnAcceptingIssuesSettlementWakesTheReleasedArchitectThatOwnsIt",
 		"TestASettlementOfOneTasksPullRequestWakesThatTaskAlone"}},
+	// The completing role's own running step at the phase the issue stands in, whatever other step
+	// runs beside it (RunsAt): at a join, the reviewer's step of tester+reviewer in testing, whose
+	// completion the route holds to its record (server.answerCompletion) and the workflow takes as
+	// current (Engine.handoff, which reads it only where the task stands at a join). No step runs
+	// at admitted, so the architect's completion there reads none.
+	{file: "internal/api/handoff.go", fn: "server.answerCompletion"}: {calls: 1, tests: []string{
+		"TestAReviewersCompletionAtAJoinInTestingIsTaken", "TestArchitectUnchangedByItsCompletionAtAdmitted"}},
+	{file: "internal/workflow/engine.go", fn: "Engine.handoff"}: {calls: 1, tests: []string{
+		"TestAReviewersCompletionAtAJoinInTestingIsTaken", "TestOneReturnCarriesBothReports"}},
+	// The reviewer's running step at the phase the issue stands in (ReviewOpen), or at the phase it
+	// stands at while held (ReviewStands), whatever other step runs there: the review step of a
+	// join, which keeps the round open in testing beside the tester's step, and none at accepting,
+	// where the owner's acceptance runs.
+	{file: "internal/record/record.go", fn: "Issue.ReviewOpen"}: {calls: 1, tests: []string{
+		"TestAJoinKeepsEachReportUntilItsTaskMoves", "TestOneReturnCarriesBothReports"}},
+	{file: "internal/record/record.go", fn: "Issue.ReviewStands"}: {calls: 1, tests: []string{
+		"TestAReviewWhileHeldFromReviewingDecidesTheRound", "TestAReviewOutsideReviewingRecordsNoRound"}},
+	// The tester's or the reviewer's own running step at the phase a queued task names: a task
+	// queued for a step of a join that has reported holds no longer, whatever other step runs
+	// beside it.
+	{file: "internal/record/record.go", fn: "TaskHolds"}: {calls: 1, tests: []string{"TestATaskOfAJoinsStepHoldsOnlyWhileItsStepRuns"}},
 }
 
 // goneRunningReaders is the names of a reader of one role for an issue, by the package that would

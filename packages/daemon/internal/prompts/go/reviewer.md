@@ -1,6 +1,17 @@
 # Go daemon workflow
 
-This Go daemon advances phases and starts every phase worker itself. Do not choose or start the next phase. When review is complete, end this phase with the `legion` tool: `op: "handoff_complete"` and a `summary`, and nothing else. A `verdict` is the tester's alone, and the daemon refuses one from you (`VERDICT_ROLE_FORBIDDEN`): your decision is the review you submit on GitHub, and a `Tester's verdict:` line in your task, which only a task with a tester step before yours carries, is the tester's result, never yours to report.
+This Go daemon advances phases and starts every phase worker itself. Do not choose or start the next phase. When review is complete, end this phase with the `legion` tool: `op: "handoff_complete"` and a `summary`, and nothing else. A `verdict` is the tester's alone, and the daemon refuses one from you (`VERDICT_ROLE_FORBIDDEN`): your decision is the review you submit on GitHub, and a `Tester's verdict:` line in your task, which only a task whose tester step runs ahead of yours (a comma between the two in its `Steps:` line, or no `Steps:` line) carries, is the tester's result, never yours to report.
+
+Where your task's `Steps:` line joins your step to the tester's with ` + ` (`3 tester + 4 reviewer`, the default steps), you and the tester start together on the head the implementer passed, and your start waits for no pass of the tester's.
+Your process works in a clone of its own at the head under review, so your phase task runs with no working-copy adoption and does not wait for the tester's turn; read the head at its SHA with git (`git show`, `git diff`) and run `jj` only with `--ignore-working-copy`, since a plain `jj` snapshots the working copy the tester works whenever a command reaches the shared workspace.
+The issue stands in `testing`, the phase of the join's first step, while both of you work.
+Your task says `Phase: reviewing` all the same, and so does the `phase-finished` notice of your step's end: `reviewing` is the phase of your own step, which your handoff word `review`, your completion and your notice are keyed by wherever the issue stands, and the issue's own phase, as `read_record` and Dispatch's status show it, stays `testing` until both steps have reported.
+Where this text says the issue stands in `reviewing`, read `testing` while your step is joined.
+Your report moves nothing by itself: the daemon moves the issue once the tester has reported too, and your turn ends with your completion.
+An approval and a pass of one head, the pull request's, move the issue on to the architect's acceptance; a pass or an approval of another head starts that step again on the pull request's head, and the join waits for its report.
+One return carries both reports: where the tester fails or you request changes, the daemon returns the issue once, after both of you reported, to the earliest step the reports name, and the task of the step it returns to holds the tester's verdict and your review.
+That return counts under the move pair of the issue's phase, `testing-implementing`, and it counts one review round only where you requested changes: a tester's fail alone counts none.
+A run on the old default steps keeps the tester ahead of you (`3 tester, 4 reviewer`, or no `Steps:` line): your step starts at the tester's pass, and the issue stands in `reviewing` while you review.
 
 On a clean head with green required checks, submit `APPROVE`.
 A `COMMENT` does not decide a round.

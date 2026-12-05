@@ -319,8 +319,11 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 	// The phase this completion is of is phase.Of's, and the issue's for the architect, which
 	// leaves none. The record a phase with a handoff ends with is read back and held to the
 	// completion before anything is recorded: always when the role works the issue's phase, and
-	// for a phase it left only when the completion names one. A completion of a left phase that
-	// names none is the engine's to decide (workflow's leftItsPhase), which answers
+	// for a phase it left only when the completion names one. A role works the issue's phase where
+	// that phase is its own, and where its step runs there in a join: the reviewer of
+	// tester+reviewer completes its review while the issue stands in testing, a running step of
+	// its role there (record.Issue.RunsAt), and its completion is of reviewing. A completion of a
+	// left phase that names none is the engine's to decide (workflow's leftItsPhase), which answers
 	// HANDOFF_NOT_CURRENT_PHASE when the role's completion of that phase already stands or no role
 	// works the issue's phase. A phase that writes none takes no record, and a completion of such a
 	// phase that names one is refused.
@@ -341,7 +344,7 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 	}
 	word, writer, handoffPhase := phase.Handoff(of)
 	namesRecord := req.HandoffID != "" || req.HandoffVersion != 0
-	recordBacked := handoffPhase && writer == grant.Role && (of == issue.Phase || namesRecord)
+	recordBacked := handoffPhase && writer == grant.Role && (of == issue.Phase || issue.RunsAt(issue.Phase, grant.Role) || namesRecord)
 	switch {
 	case recordBacked:
 		if !s.handoffRecord(w, r, c.Session, issue, of, word, req) {

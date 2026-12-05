@@ -109,13 +109,17 @@ func (s planStanding) task(t *testing.T) record.PlanTask {
 	return s.plan.Tasks[0]
 }
 
-// stepsOfTask is the stored steps of task, each as `role:key/type` (`role/type` with no key).
+// stepsOfTask is the stored steps of task, each as `role:key/type` (`role/type` with no key), with
+// a leading `+` on a step that runs together with the step before it (record.PlanStep.Together).
 func stepsOfTask(stored *record.StoredPlan, task string) []string {
 	var words []string
 	for _, step := range stored.Steps[task] {
 		word := step.Role
 		if step.AgentKey != "" {
 			word += ":" + step.AgentKey
+		}
+		if step.Together {
+			word = plan.JoinMark + word
 		}
 		words = append(words, word+"/"+string(step.Type))
 	}
@@ -260,7 +264,7 @@ func TestAPlanGivenIsStoredWhereItsTaskHasNotStarted(t *testing.T) {
 		if task := given.task(t); !task.StepsByDefault {
 			t.Fatalf("task a, whose block names no steps, is stored with StepsByDefault false, want true")
 		}
-		if got := stepsOfTask(given.plan, "a"); !slices.Equal(got, []string{"planner/planning", "implementer/implementation", "tester/testing", "reviewer/review", "acceptance:owner/review"}) {
+		if got := stepsOfTask(given.plan, "a"); !slices.Equal(got, todaysStoredSteps) {
 			t.Fatalf("the steps of a, whose block names none, = %v, want the default steps", got)
 		}
 		move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
@@ -543,7 +547,7 @@ func seedDefaultPlan(t *testing.T, pool *pgxpool.Pool, key string, generation ui
 	steps := make([]record.PlanStep, len(defaults))
 	for i, step := range defaults {
 		steps[i] = record.PlanStep{Issue: key, Generation: generation, Task: plan.DefaultTask, Position: i + 1, Role: step.Role,
-			AgentKey: step.Key, Type: record.BuiltinDeployment.Roles[step.Role].Type}
+			AgentKey: step.Key, Type: record.BuiltinDeployment.Roles[step.Role].Type, Together: step.Together}
 	}
 	seedRecord(t, pool, func(tx pgx.Tx) error {
 		return record.NewStore().PutPlan(t.Context(), tx, version, []record.PlanTask{task}, steps)

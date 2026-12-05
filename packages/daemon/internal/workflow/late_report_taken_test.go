@@ -22,9 +22,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// reviewApprovedNow ends key's review round, in reviewing, with an approval, as the review's
-// settlement moves it (settleRound raises TriggerReviewApproved with the reviewer's row as it
-// stands): the reviewer has not completed.
+// reviewApprovedNow ends key's review round with an approval, as the review's settlement moves it
+// (settleRound raises TriggerReviewApproved with the reviewer's row as it stands), or as the join
+// of the default steps moves on the approval and the tester's pass (settleJoin, which raises the
+// same trigger out of testing): the reviewer has not completed.
 func reviewApprovedNow(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) {
 	t.Helper()
 	applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
@@ -49,10 +50,11 @@ func reviewApprovedNow(t *testing.T, pool *pgxpool.Pool, engine *Engine, key str
 
 }
 
-// defaultAtReviewing is LEGION-208 whose owner gave no plan: its first step stores the project's
-// default steps as a new issue's does (firstStep, StartFirstPhase), and it walks planning,
-// implementing and testing to reviewing, step 4 of task default, with its reviewer's claim.
-func defaultAtReviewing(t *testing.T, pool *pgxpool.Pool, engine *Engine) (record.Issue, claim.Token) {
+// defaultAtJoin is LEGION-208 whose owner gave no plan: its first step stores the project's
+// default steps as a new issue's does (firstStep, StartFirstPhase), and it walks planning and
+// implementing to testing, the join of tester+reviewer at steps 3 and 4 of task default, where
+// its reviewer's step runs beside the tester's, with its reviewer's claim.
+func defaultAtJoin(t *testing.T, pool *pgxpool.Pool, engine *Engine) (record.Issue, claim.Token) {
 	t.Helper()
 	root := stepRoot(t, pool, phase.Admitted)
 	firstStep(t, pool, engine, root.Key)
@@ -61,9 +63,11 @@ func defaultAtReviewing(t *testing.T, pool *pgxpool.Pool, engine *Engine) (recor
 	}
 	move(t, pool, engine, root.Key, TriggerPlannerCompleted, record.TaskPlace{}, record.PhaseRow{})
 	move(t, pool, engine, root.Key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
-	move(t, pool, engine, root.Key, TriggerTesterPassed, record.TaskPlace{}, record.PhaseRow{})
 	reviewer := seedPhaseWorker(t, pool, root.Key, claim.RoleReviewer, "")
-	assertWalksAt(t, pool, engine, root.Key, phase.Reviewing, record.TaskPlace{Kind: record.PlaceStep, Position: 4})
+	assertWalksAt(t, pool, engine, root.Key, phase.Testing, record.TaskPlace{Kind: record.PlaceStep, Position: 3})
+	if !issueOf(t, pool, engine, root.Key).RunsAt(phase.Testing, claim.RoleReviewer) {
+		t.Fatalf("%s at the join runs no reviewer's step", root.Key)
+	}
 	return root, reviewer
 }
 
@@ -132,7 +136,7 @@ func TestAFirstReportAfterItsRunsEventIsTakenOnTheEndedStep(t *testing.T) {
 	t.Run("a: no owner's plan, the approval before the reviewer's first completion", func(t *testing.T) {
 		pool := migratedPool(t)
 		engine := returnEngine()
-		root, reviewer := defaultAtReviewing(t, pool, engine)
+		root, reviewer := defaultAtJoin(t, pool, engine)
 		reviewApprovedNow(t, pool, engine, root.Key)
 		accepting := record.TaskPlace{Kind: record.PlaceStep, Position: 5}
 		assertWalksAt(t, pool, engine, root.Key, phase.Accepting, accepting)
@@ -142,7 +146,7 @@ func TestAFirstReportAfterItsRunsEventIsTakenOnTheEndedStep(t *testing.T) {
 	t.Run("b: no owner's plan, the changes request before the reviewer's first completion", func(t *testing.T) {
 		pool := migratedPool(t)
 		engine := returnEngine()
-		root, reviewer := defaultAtReviewing(t, pool, engine)
+		root, reviewer := defaultAtJoin(t, pool, engine)
 		reviewRequestsChanges(t, pool, engine, root.Key)
 		implementing := record.TaskPlace{Kind: record.PlaceStep, Position: 2}
 		assertWalksAt(t, pool, engine, root.Key, phase.Implementing, implementing)
@@ -203,26 +207,26 @@ func TestAFirstReportAfterItsRunsEventIsTakenOnTheEndedStep(t *testing.T) {
 	t.Run("control: the report of a superseded entry does not complete the next entry", func(t *testing.T) {
 		pool := migratedPool(t)
 		engine := returnEngine()
-		root, reviewer := defaultAtReviewing(t, pool, engine)
+		root, reviewer := defaultAtJoin(t, pool, engine)
 		reviewRequestsChanges(t, pool, engine, root.Key)
 		// Round 1's first report, which case b holds to its answer.
 		applyFacts(t, pool, engine)("round-1", reportOf(claim.RoleReviewer, reviewer, "review-1"))
+		// The implementer's pass starts the join again, the reviewer's round 2 beside the tester.
 		move(t, pool, engine, root.Key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
-		move(t, pool, engine, root.Key, TriggerTesterPassed, record.TaskPlace{}, record.PhaseRow{})
-		assertWalksAt(t, pool, engine, root.Key, phase.Reviewing, record.TaskPlace{Kind: record.PlaceStep, Position: 4})
+		assertWalksAt(t, pool, engine, root.Key, phase.Testing, record.TaskPlace{Kind: record.PlaceStep, Position: 3})
 		again := applyFacts(t, pool, engine)("round-1-again", reportOf(claim.RoleReviewer, reviewer, "review-1"))
 		if again.Refusal == nil || again.Refusal.Code != "HANDOFF_NOT_NEW" {
 			t.Fatalf("round 1's report sent in round 2 = %+v, want HANDOFF_NOT_NEW: a superseded entry's report does not complete the next entry", again.Refusal)
 		}
-		assertWalksAt(t, pool, engine, root.Key, phase.Reviewing, record.TaskPlace{Kind: record.PlaceStep, Position: 4})
+		assertWalksAt(t, pool, engine, root.Key, phase.Testing, record.TaskPlace{Kind: record.PlaceStep, Position: 3})
 	})
 
 	t.Run("control: a duplicate of a taken completion is refused and attaches no second report", func(t *testing.T) {
 		pool := migratedPool(t)
 		engine := returnEngine()
-		root, reviewer := defaultAtReviewing(t, pool, engine)
+		root, reviewer := defaultAtJoin(t, pool, engine)
 		if result := applyFacts(t, pool, engine)("first", reportOf(claim.RoleReviewer, reviewer, "review-1")); result.Refusal != nil {
-			t.Fatalf("the reviewer's completion in reviewing = %+v, want it taken", result.Refusal)
+			t.Fatalf("the reviewer's completion at the join = %+v, want it taken", result.Refusal)
 		}
 		reviewApprovedNow(t, pool, engine, root.Key)
 		accepting := record.TaskPlace{Kind: record.PlaceStep, Position: 5}

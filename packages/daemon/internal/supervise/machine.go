@@ -1300,6 +1300,12 @@ type Deps struct {
 	// before the task (adopts). nil, for a daemon with no workflow or no GitHub Apps, adopts
 	// nothing.
 	Identity func(ctx context.Context, role claim.Role, issue string) (runtime.GitIdentity, error)
+	// RoleCommits says whether a claim of role commits to the issue's shared working copy in its
+	// phase. A role that commits nothing — the reviewer, and any review role the deployment
+	// defines (plan.Deployment.CommitsInPhase) — takes its phase task with no adoption and its
+	// turn holds no other claim's adoption. nil reads the built-in roles alone
+	// (plan.Deployment.CommitsInPhase on the zero Deployment).
+	RoleCommits func(claim.Role) bool
 	// IssueInTurn names a claim of issue other than except whose agent is in a turn now, or is
 	// about to be, and reports whether there is one. The roles of an issue work one jj workspace,
 	// so the adoption a phase task makes of its working copy is not a private act: one run while

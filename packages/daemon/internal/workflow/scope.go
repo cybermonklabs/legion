@@ -20,11 +20,14 @@ import (
 // tasks; a run with no plan rows is its issue itself, walking today's line (noPlanScope). Every
 // function that starts, moves, holds, stops or restarts a step takes one, and its fields are
 // unexported, so no package but workflow can make or change a scope: a bare record.Issue reaches
-// no step, and the one place a run with no plan rows becomes a scope is noPlanScope.
+// no step, and the one place a run with no plan rows becomes a scope is noPlanScope. join is the
+// phase the task stands at where the scope is the view of a later step of the join at the task's
+// place (stepView), whose copy stands at that step's own phase; "" for every other scope.
 type TaskScope struct {
 	issue record.Issue
 	walk  Walk
 	plan  *record.StoredPlan
+	join  phase.Phase
 }
 
 // Task is the id of s's task: a task of the plan, or defaultTask for a run with no plan rows.
@@ -702,7 +705,9 @@ func (s TaskScope) pullRequestTask() string {
 // plan's task that merges. The promotion starts the role (StartPromotedWorker) on it, and
 // admission's repair of a slot whose worker has no task
 // sends that worker its owed entry on it (admit's resumeSlottedWorkers, SendOwedEntry). A run with
-// no plan rows is its issue.
+// no plan rows is its issue. Where role works a later step of the join that task stands at, the
+// scope is that step's view (TaskScope.of), so the entry the promotion raises, its task and its
+// step record are that step's own.
 func (e *Engine) PromotedScope(ctx context.Context, tx pgx.Tx, issue record.Issue, role claim.Role) (TaskScope, error) {
 	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
 	if err != nil || stored == nil {
@@ -711,7 +716,7 @@ func (e *Engine) PromotedScope(ctx context.Context, tx pgx.Tx, issue record.Issu
 	open := OpenStepsOf(issue)
 	if at := slices.IndexFunc(open, func(step record.RunningStep) bool { return step.Role == role }); at >= 0 {
 		if s, ok := scopeOn(issue, stored, open[at].Task); ok {
-			return s, nil
+			return s.of(role), nil
 		}
 	}
 	return mergingScopeOn(issue, stored)
