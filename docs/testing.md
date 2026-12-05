@@ -786,8 +786,8 @@ says on its first line, in a `// Not parallel:` comment, why it cannot:
   Dispatch's smaller packages runs beside the others" below, with `internal/dispatch/refs`;
 - in `packages/daemon`: `internal/intake`, and `internal/daemon`, `internal/workflow`,
   `internal/store`, `internal/runtime/sandbox`, `internal/workspace`, `cmd/legion`,
-  `internal/ghroute`, `internal/api` and `internal/leakguard` (#5660; "A test in a daemon package
-  that states the rule" below).
+  `internal/ghroute`, `internal/api`, `internal/leakguard` and `internal/ompsessions` (#5660; "A
+  test in a daemon package that states the rule" below).
 
 The reason names the call or the bound that makes the test serial (`logtest.SetDefault`,
 `t.Setenv`, `` `took >= time.Second` ``, `podStopBound`'s one second), never a line of a file
@@ -802,7 +802,8 @@ nor the comment runs alone for no reason, as 46 of `internal/daemon`'s did by 20
 
 Each package checks itself: its `TestEveryTestCallsParallelOrSaysWhyNot` (`parallel_rule_test.go`,
 or the file that declares `TestMain` in nine daemon packages: `main_test.go`, and `workspace_test.go`
-in `internal/workspace`) calls `packages/envoy/testparallel`'s `Require`, which reads every
+in `internal/workspace`; `internal/ompsessions`, which has no `TestMain`, declares it in a
+`main_test.go` of its own) calls `packages/envoy/testparallel`'s `Require`, which reads every
 `_test.go` file of the package and fails naming each test that breaks the rule, and how. The
 daemon module's packages call the same check, since that module requires this one. A package that
 comes to run its tests beside each other adds itself to the list above and that test.
@@ -855,14 +856,15 @@ such a test would take the binary toward the step's limit.
 
 ## A test in a daemon package that states the rule runs beside the others
 
-Nine packages of `packages/daemon` hold to the rule above in every build, the live drivers behind
+Ten packages of `packages/daemon` hold to the rule above in every build, the live drivers behind
 `//go:build e2e` of `internal/daemon` included: `internal/daemon`, `internal/workflow`,
 `internal/store`, `internal/runtime/sandbox`, `internal/workspace`, `cmd/legion`,
-`internal/ghroute`, `internal/api` and `internal/leakguard`. The `TestMain` of the first seven sets
-how many run at once (`daemonTestParallelism`, `workflowTestParallelism` and
+`internal/ghroute`, `internal/api`, `internal/leakguard` and `internal/ompsessions`. The `TestMain`
+of the first seven sets how many run at once (`daemonTestParallelism`, `workflowTestParallelism` and
 `storeTestParallelism` 4, `sandboxTestParallelism`, `workspaceTestParallelism`,
-`cmdTestParallelism` and `ghrouteTestParallelism` 8); `internal/api` and `internal/leakguard` run
-as many as go test's default `-parallel`, `GOMAXPROCS`: 4 on CI's runner. Each test of
+`cmdTestParallelism` and `ghrouteTestParallelism` 8); `internal/api`, `internal/leakguard` and
+`internal/ompsessions`, which has no `TestMain`, run as many as go test's default `-parallel`,
+`GOMAXPROCS`: 4 on CI's runner. Each test of
 `internal/daemon` already has a database of
 its own (a clone of the package's template, `testDSN` and `isolatedOutboxPool`), its own ports and
 state directory, and a NATS server of the package's pool (`internal/testnats`); each test of
@@ -881,7 +883,13 @@ the process's `TMPDIR`), never on the package variable the tests beside it read;
 `parent_read_test.go` and `visibility_transport_test.go` that build their own probe or rig run
 beside each other too. Its `beforeTheFirstWrite` holds `syscall.ForkLock` for writing only until
 the directory its own write makes is there, so a test that calls it runs beside the others, whose
-forks wait that long. go test starts no parallel test
+forks wait that long. Each test of `internal/ompsessions` that needs a database opens one of its
+own (`testdb.PlainDatabase`, `testdb.DSNFile`), and `TestTheClientHoldsUnderEveryLeftSetting` starts
+two PostgreSQL 16 servers of its own at once, one for its direct run and one behind PgBouncer for
+its pooled run, and runs each run's cases four at a time (`leftSlots`), each on a slot it holds
+while it runs (`leftSlot`): two databases of the slot's own and, through PgBouncer, two pool
+entries of one server connection each, which a case that left something there renews with
+`RECONNECT` before it gives the slot back. go test starts no parallel test
 until every serial one has run, so a serial test runs alone while the runner's other cores wait.
 
 A test that cannot run beside the others says why in a `// Not parallel:` comment on its first
@@ -897,9 +905,10 @@ one second in `TestAPodStartsItsRolesOneLoadAtATime`, the rig's two-second boot 
 `TestClaimOwedTimingOnAChainOf1024Issues`). A new test with neither the call nor
 the comment runs alone for no reason.
 
-So each of the nine packages fails such a test by name: `TestEveryTestCallsParallelOrSaysWhyNot`,
-in the file that declares `TestMain`, runs the one check of "A test in a package whose tests run
-beside each other" above. #5660 brought five of them under the rule with a check of the daemon
+So each of the ten packages fails such a test by name: `TestEveryTestCallsParallelOrSaysWhyNot`,
+in the file that declares `TestMain` (in `internal/ompsessions`, which declares none,
+`main_test.go`), runs the one check of "A test in a package whose tests run beside each other"
+above. #5660 brought five of them under the rule with a check of the daemon
 module's own (`packages/daemon/internal/testparallel`), which read only the default build, and
 #5848 and #5913 added `internal/workspace` and `internal/ghroute` to them; it is folded into `packages/envoy/testparallel`, whose
 own tests plant a package with a test of each shape.
