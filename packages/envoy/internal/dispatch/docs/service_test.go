@@ -4317,7 +4317,7 @@ func TestSettleStampsPersistedLegacyProofDocument(t *testing.T) {
 
 	service.settleRoom(artifactID, 0)
 
-	loaded, err := NewPgVersioned(database).Load(context.Background(), artifactID)
+	loaded, err := testVersioned(t, database).Load(context.Background(), artifactID)
 	if err != nil {
 		t.Fatalf("load stamped document: %v", err)
 	}
@@ -4338,14 +4338,14 @@ func TestSettleCapturesOnlyItsOwnIdentityUpdate(t *testing.T) {
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "before")
 	seedUnidentifiedProofDocument(t, database, artifactID, "before")
-	loaded, err := NewPgVersioned(database).Load(context.Background(), artifactID)
+	loaded, err := testVersioned(t, database).Load(context.Background(), artifactID)
 	if err != nil {
 		t.Fatalf("load legacy document: %v", err)
 	}
 	captured := make(chan []byte, 1)
 	service := New(Deps{
 		Store:       database,
-		Persistence: captureAppendUpdateTxStore{VersionedStore: NewPgVersioned(database), captured: captured},
+		Persistence: captureAppendUpdateTxStore{VersionedStore: testVersioned(t, database), captured: captured},
 		Events:      events.NewBroker(),
 		Settle:      time.Hour,
 	})
@@ -4541,7 +4541,7 @@ func TestFailedSettlementDoesNotDiscardSuccessorRoomUpdate(t *testing.T) {
 	entered := make(chan struct{})
 	release := make(chan struct{})
 	persistence := &blockingFirstAppendStore{
-		VersionedStore: NewPgVersioned(database),
+		VersionedStore: testVersioned(t, database),
 		entered:        entered,
 		release:        release,
 	}
@@ -4761,7 +4761,7 @@ func TestBackfillReportsDocumentPersistenceFailure(t *testing.T) {
 	service := New(Deps{
 		Store: database,
 		Persistence: failingBackfillVersionedStore{
-			VersionedStore: NewPgVersioned(database),
+			VersionedStore: testVersioned(t, database),
 			err:            errors.New("persist identity update"),
 		},
 		Events: events.NewBroker(),
@@ -5541,7 +5541,7 @@ func TestShutdownCompletesCompactionBeforeTestStoreCloses(t *testing.T) {
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "# First")
 	persistence := &shutdownCompactStore{
-		VersionedStore:       NewPgVersioned(database),
+		VersionedStore:       testVersioned(t, database),
 		compactionAfterClose: make(chan struct{}, 1),
 	}
 	service := New(Deps{Store: database, Persistence: persistence, Events: events.NewBroker(), Settle: time.Hour})
@@ -5617,7 +5617,7 @@ func TestAdversarialSettlementDoesNotMissAppendAfterClassConsume(t *testing.T) {
 	entered := make(chan struct{})
 	release := make(chan struct{})
 	persistence := &blockingFirstAppendStore{
-		VersionedStore: NewPgVersioned(database),
+		VersionedStore: testVersioned(t, database),
 		entered:        entered,
 		release:        release,
 	}
@@ -5800,7 +5800,7 @@ func TestCancelledTextLoadDoesNotQuarantineRoom(t *testing.T) {
 	artifactID := createDocument(t, database, "before")
 	service := New(Deps{
 		Store:       database,
-		Persistence: failingVersionedStore{VersionedStore: NewPgVersioned(database), respectContext: true},
+		Persistence: failingVersionedStore{VersionedStore: testVersioned(t, database), respectContext: true},
 		Events:      events.NewBroker(),
 	})
 	testcleanup.Add(t, func() { _ = service.Shutdown(context.Background()) })
@@ -6281,7 +6281,7 @@ func seedUnidentifiedProofDocument(t *testing.T, database *store.Store, artifact
 		t.Fatalf("begin unidentified document: %v", err)
 	}
 	defer tx.Rollback(context.Background())
-	if _, err := NewPgVersioned(database).AppendUpdateTx(context.Background(), tx, artifactID, crdt.EncodeStateAsUpdateV1(doc, nil), true); err != nil {
+	if _, err := testVersioned(t, database).AppendUpdateTx(context.Background(), tx, artifactID, crdt.EncodeStateAsUpdateV1(doc, nil), true); err != nil {
 		t.Fatalf("append unidentified document: %v", err)
 	}
 	if err := tx.Commit(context.Background()); err != nil {
@@ -6298,7 +6298,9 @@ func removeBlockIDs(node *pmdoc.Node) {
 
 func persistedProofTree(t *testing.T, database *store.Store, artifactID string) *pmdoc.Node {
 	t.Helper()
-	loaded, err := NewPgVersioned(database).Load(context.Background(), artifactID)
+	versioned := NewPgVersioned(database)
+	defer versioned.Close()
+	loaded, err := versioned.Load(context.Background(), artifactID)
 	if err != nil {
 		t.Fatalf("load persisted document: %v", err)
 	}

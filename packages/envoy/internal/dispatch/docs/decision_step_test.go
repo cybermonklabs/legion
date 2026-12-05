@@ -600,7 +600,7 @@ func TestABootWaitsForTheStepsLockOnlyWhilePhaseOneOwesARow(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	ctx := context.Background()
-	conn, err := database.Pool.Dedicated(ctx, "test-stalled-decision-step")
+	conn, err := storetest.Dedicated(t, database.Pool)(ctx, "test-stalled-decision-step")
 	if err != nil {
 		t.Fatalf("open the connection that holds the step's lock: %v", err)
 	}

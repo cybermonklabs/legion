@@ -28,7 +28,7 @@ import (
 func TestATailCompactionFoldsOnlyTheRowsOlderThanTheTail(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
-	versioned := NewPgVersioned(database)
+	versioned := testVersioned(t, database)
 	for _, test := range []struct {
 		name           string
 		agedUpTo       int64
@@ -91,13 +91,13 @@ func TestARoomCloseCompactionFoldsOnlyTheRowsOlderThanTheTail(t *testing.T) {
 	foldPoint := writeRoomRows(t, service, artifactID)
 	ageUpdatesThrough(t, service.store, artifactID, foldPoint, time.Hour)
 	before, cursor := storedRows(t, service.store, artifactID), settlementCursor(t, service.store, artifactID)
-	reading := storedReading(t, NewPgVersioned(service.store), artifactID)
+	reading := storedReading(t, testVersioned(t, service.store), artifactID)
 
 	if err := service.Evict(context.Background(), artifactID); err != nil {
 		t.Fatalf("evict the document's room: %v", err)
 	}
 	requireCompactedFrom(t, service.store, artifactID, before, foldPoint, cursor)
-	if got := storedReading(t, NewPgVersioned(service.store), artifactID); got != reading {
+	if got := storedReading(t, testVersioned(t, service.store), artifactID); got != reading {
 		t.Fatalf("the compacted document reads\n%s\nwant\n%s", got, reading)
 	}
 	if got, err := service.Text(context.Background(), artifactID); err != nil || got != "First.\n\nSecond.\n\nThird.\n" {
@@ -138,7 +138,7 @@ func TestAFailedRoomsEvictionCompactionWaitsForTheLockAndFoldsOnlyOldRows(t *tes
 	foldPoint := writeRoomRows(t, service, artifactID)
 	ageUpdatesThrough(t, service.store, artifactID, foldPoint, time.Hour)
 	before, cursor := storedRows(t, service.store, artifactID), settlementCursor(t, service.store, artifactID)
-	reading := storedReading(t, NewPgVersioned(service.store), artifactID)
+	reading := storedReading(t, testVersioned(t, service.store), artifactID)
 
 	ctx := context.Background()
 	unlock := holdDocumentLock(t, service.store, artifactID)
@@ -154,7 +154,7 @@ func TestAFailedRoomsEvictionCompactionWaitsForTheLockAndFoldsOnlyOldRows(t *tes
 		t.Fatalf("wait for the failed room's recovery: %v", err)
 	}
 	requireCompactedFrom(t, service.store, artifactID, before, foldPoint, cursor)
-	if got := storedReading(t, NewPgVersioned(service.store), artifactID); got != reading {
+	if got := storedReading(t, testVersioned(t, service.store), artifactID); got != reading {
 		t.Fatalf("the compacted document reads\n%s\nwant\n%s", got, reading)
 	}
 	if got, err := service.Text(ctx, artifactID); err != nil || got != "First.\n\nSecond.\n\nThird.\n" {
@@ -293,7 +293,7 @@ func TestACompactionDropsItsFoldWhenAnotherProcessCompactsInsideIt(t *testing.T)
 	reading := storedReading(t, versioned, artifactID)
 	var left []updateRow
 	duringCompactionFold(versioned, artifactID, func() {
-		other := NewPgVersioned(database)
+		other := testVersioned(t, database)
 		if result := compactUnderTail(t, other, artifactID); result.outcome != compactCompacted {
 			t.Fatalf("the other process's compaction = %+v, want it compacted", result)
 		}
@@ -316,7 +316,7 @@ func TestACompactionDropsItsFoldWhenAnOlderBuildCompactsInsideIt(t *testing.T) {
 	reading := storedReading(t, versioned, artifactID)
 	var left []updateRow
 	duringCompactionFold(versioned, artifactID, func() {
-		if deleted, err := NewPgVersioned(database).Compact(context.Background(), artifactID, 1); err != nil || deleted != 4 {
+		if deleted, err := testVersioned(t, database).Compact(context.Background(), artifactID, 1); err != nil || deleted != 4 {
 			t.Fatalf("the older build's compaction deleted %d rows (%v), want 4", deleted, err)
 		}
 		left = storedRows(t, database, artifactID)
@@ -388,7 +388,7 @@ func TestACompactionSkipsAnUnfoldableLogUntilItChanges(t *testing.T) {
 	rows, writer := unfoldableHistory()
 	text := writer.GetText("t")
 	database := storetest.Open(t)
-	versioned := NewPgVersioned(database)
+	versioned := testVersioned(t, database)
 	versioned.logger = logger
 	shrinkPendingItems(t, nil, versioned)
 	artifactID := createDocument(t, database, "unfoldable")
@@ -473,7 +473,7 @@ func TestAStoreWritesToTheLoggerOfItsBuilder(t *testing.T) {
 		database := storetest.Open(t)
 		storeLogs, storeLogger := testLogger(slog.LevelWarn)
 		serviceLogs, serviceLogger := testLogger(slog.LevelWarn)
-		versioned := NewPgVersioned(database)
+		versioned := testVersioned(t, database)
 		versioned.logger = storeLogger
 		deps := testServiceDeps(database)
 		deps.Persistence, deps.Logger = versioned, serviceLogger
@@ -577,17 +577,20 @@ func TestAJoinedWriteCommitsWhileACompactionIsInsideItsFold(t *testing.T) {
 func TestACompactionHoldsNoSharedOrRoomsConnection(t *testing.T) {
 	t.Parallel()
 	database, versioned, artifactID := newHeldCompactionDocument(t)
-	compactionPool, err := database.Pool.Compaction()
+	compactionPool, err := versioned.pools.compaction.Open()
 	if err != nil {
 		t.Fatalf("open the compaction pool: %v", err)
 	}
-	before, compactionAcquires := database.Pool.Use(), compactionPool.Stat().AcquireCount()
+	use := func() store.ConnectionUse {
+		return store.ConnectionUseOf(database.Pool, versioned.pools.rooms, versioned.pools.roomAppends)
+	}
+	before, compactionAcquires := use(), compactionPool.Stat().AcquireCount()
 	var during store.ConnectionUse
-	duringCompactionFold(versioned, artifactID, func() { during = database.Pool.Use() })
+	duringCompactionFold(versioned, artifactID, func() { during = use() })
 	if result := compactUnderTail(t, versioned, artifactID); result.outcome != compactCompacted {
 		t.Fatalf("compaction = %+v, want it compacted", result)
 	}
-	after := database.Pool.Use()
+	after := use()
 	if during.InUse != 0 {
 		t.Fatalf("%d shared or rooms connections in use inside the compaction's fold, want none", during.InUse)
 	}
@@ -607,8 +610,8 @@ func TestACompactionHoldsNoSharedOrRoomsConnection(t *testing.T) {
 // (lockRoom).
 func TestACompactionThatDoesNotWaitHoldsNoRoomLockWhileItWaitsForAConnection(t *testing.T) {
 	t.Parallel()
-	database, versioned, artifactID := newHeldCompactionDocument(t)
-	pool, err := database.Pool.Compaction()
+	_, versioned, artifactID := newHeldCompactionDocument(t)
+	pool, err := versioned.pools.compaction.Open()
 	if err != nil {
 		t.Fatalf("open the compaction pool: %v", err)
 	}
@@ -715,7 +718,7 @@ func TestAWaitingCompactionWhoseReadFailedStillWaitsForTheRoomsLock(t *testing.T
 func newHeldCompactionDocument(t *testing.T) (*store.Store, *PgVersioned, string) {
 	t.Helper()
 	database := storetest.Open(t)
-	versioned := NewPgVersioned(database)
+	versioned := testVersioned(t, database)
 	artifactID := createDocument(t, database, "one")
 	writer := newProofHistory(t, 101)
 	appendUpdates(t, versioned, artifactID,

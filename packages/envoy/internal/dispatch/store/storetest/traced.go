@@ -18,10 +18,12 @@ import (
 )
 
 // reopenedPool opens a second pool on pool's database, from the configuration pool was opened
-// with and whatever change configure makes to a copy of it, and closes it after t ends
-// (closeThroughTheSharedWait). The production pool is built in store.Open and is not a seam a test
-// may configure, so every test that needs a pool of its own shape opens it here: Traced, Reopened,
-// SingleConnection and SecondProcess.
+// with and whatever change configure makes to a copy of it, under pool's decorators
+// (store.WithSameDecorators), and closes it after t ends (closeThroughTheSharedWait). The
+// production pool is built in store.Open and is not a seam a test may configure, so every test
+// that needs a pool of its own shape opens it here: Traced, Reopened, SingleConnection and
+// SecondProcess. A pool reopened from a decorated store's serves through the same decorators, each
+// once, as the store's own does.
 func reopenedPool(t testing.TB, pool *store.Pool, configure func(*pgxpool.Config)) *store.Pool {
 	t.Helper()
 	config := pool.Config()
@@ -30,7 +32,7 @@ func reopenedPool(t testing.TB, pool *store.Pool, configure func(*pgxpool.Config
 	if err != nil {
 		t.Fatalf("open a second pool on the same database: %v", err)
 	}
-	reopened := store.NewPool(opened)
+	reopened := store.NewPool(opened, store.WithSameDecorators(pool))
 	closeThroughTheSharedWait(t, "a second pool on the test's database", reopened)
 	return reopened
 }
@@ -55,11 +57,11 @@ func SingleConnection(t testing.TB, database *store.Store) *store.Store {
 }
 
 // Traced opens a pool on pool's database whose every statement tracer sees, with params set on
-// each of its connections, closed after t ends. The lease and listener connections opened from its
-// configuration (store.Pool.Leases, store.Pool.Listener) are traced too. Only the code under test
-// is given it, so everything tracer sees is that code's. pgx reports one query start per statement
-// sent on its own and one batch start per batch, whatever that batch holds, so a tracer that also
-// implements pgx.BatchTracer counts a read's round trips.
+// each of its connections, closed after t ends. The connections of every purpose pool opened from
+// its configuration (store.PurposePool: the lease and listener pools among them) are traced too.
+// Only the code under test is given it, so everything tracer sees is that code's. pgx reports one
+// query start per statement sent on its own and one batch start per batch, whatever that batch
+// holds, so a tracer that also implements pgx.BatchTracer counts a read's round trips.
 func Traced(t testing.TB, pool *store.Pool, tracer pgx.QueryTracer, params map[string]string) *store.Pool {
 	t.Helper()
 	return reopenedPool(t, pool, func(config *pgxpool.Config) {

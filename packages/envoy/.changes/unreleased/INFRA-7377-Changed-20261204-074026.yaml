@@ -1,0 +1,18 @@
+kind: Changed
+body: |-
+  A Dispatch read at a past time, by `as_of` or by a read-only token's cut, is now bound to the
+  cut by a decorator of package `asof` that the server composes over its database pool
+  (`asof.WithCutDecorator`), in place of code inside `store.Pool`. Each statement still runs in
+  a read-only transaction of its own, and a refusal now names `asof:` where it named `store:`
+  (`asof.RefusedAtCutError`). `asof.Bind` reads SQL through `pgmigrate`'s transcription of
+  PostgreSQL's lexer, `scan.l`, so it refuses a text that PostgreSQL's lexer refuses, such as a
+  literal or a comment that is not closed, naming the byte, rather than send it. That reader
+  asks only the lexer rules that can match at each byte, so the pre-deploy census reads SQL
+  faster and into the same tokens. Each purpose pool (the document rooms', their appends', the
+  compaction's, the event horizon's, the events outbox's, the display tree fill's, the health
+  probe's, the lease pool and the listener pool) is now declared, sized and closed by the package
+  that uses it; a server process still opens at most 124 connections to Postgres, now summed by
+  `testlimits.ConnectionsPerProcess`.
+time: 2026-12-04T07:40:26Z
+custom:
+  Issue: INFRA-7377

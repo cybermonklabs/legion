@@ -309,7 +309,7 @@ func TestAClosedIssuesDocumentStillRefusesAPersonsWrite(t *testing.T) {
 	if _, err := f.database.Pool.Exec(ctx, `update doc_updates set update = '\xff'::bytea where artifact_id = $1`, f.artifactID); err != nil {
 		t.Fatalf("make the document's history one that does not load: %v", err)
 	}
-	if _, err := NewPgVersioned(f.database).LoadDocument(ctx, f.artifactID); !errors.Is(err, ErrDocumentUnloadable) {
+	if _, err := testVersioned(t, f.database).LoadDocument(ctx, f.artifactID); !errors.Is(err, ErrDocumentUnloadable) {
 		t.Fatalf("load the document's history = %v, want ErrDocumentUnloadable", err)
 	}
 	unloadable := readDocumentWrites(t, f.database, f.artifactID)

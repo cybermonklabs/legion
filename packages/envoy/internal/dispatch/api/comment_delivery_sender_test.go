@@ -965,11 +965,12 @@ func TestAListenerThatAnswersNoLookupDelaysARoutedCommentByOneTimeoutAtMost(t *t
 // judges a delivery claim on lapse, the lease it answers, rather than on model.DeliveryClaimLapse:
 // its pool (storetest.Reopened, closed after the row ends) opens each connection with
 // dispatch.delivery_claim_lapse as a startup parameter, which model.DeliveryClaimLapseInterval
-// reads. The separate pools store.Pool opens - the listener, lease and outbox pools among them -
-// copy that pool's configuration, so their connections carry it too. The row hands the store to its
-// server (testServerOptions.store), so the server, its mention sender, its delivery sweep and the
-// row's own reads all judge claims on the window the row sets. The lease is read back on the pool,
-// as the setting and through the predicates' own interval, before anything runs on the store.
+// reads. The purpose pools opened beside that pool (store.PurposePool) - the listener, lease and
+// outbox pools among them - copy its configuration, so their connections carry it too. The row
+// hands the store to its server (testServerOptions.store), so the server, its mention sender, its
+// delivery sweep and the row's own reads all judge claims on the window the row sets. The lease is
+// read back on the pool, as the setting and through the predicates' own interval, before anything
+// runs on the store.
 //
 // lapse is claimLapseSpans claimRunSpans, whole seconds as the span is, so no claim written in the
 // row lapses before the row ends, not even one the row moved back by claimAgeLiveThroughTheRun. It
@@ -1344,7 +1345,7 @@ func runOutboxBeside(t *testing.T, deps Deps, publisher outbox.Publisher) {
 		defer close(stopped)
 		outbox.New(outbox.Deps{
 			Store: deps.Store, Publisher: publisher, Broker: events.NewBroker(),
-			Listen: deps.Store.Pool.Listener,
+			Listen: storetest.Listener(t, deps.Store.Pool),
 		}).Run(ctx)
 	}()
 	t.Cleanup(func() {

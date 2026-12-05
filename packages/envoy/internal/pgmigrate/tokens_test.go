@@ -1,0 +1,299 @@
+package pgmigrate
+
+import (
+	"strings"
+	"testing"
+)
+
+// wantToken is one token a row of TestTokenReaderMatchesBindAndClassOfContracts reads: its kind,
+// its text, which is found in the statement after the token before it, its depth, and a quoted
+// identifier's name and whether a literal is dollar-quoted.
+type wantToken struct {
+	kind       TokenKind
+	text       string
+	depth      int
+	identifier string
+	dollar     bool
+}
+
+// The reasons LeavesReadOnly gives, in asof.Bind's words.
+const (
+	setsModes           = "it sets the modes of a transaction, and read write can make a read at a cut read-write"
+	setsReadOnly        = "it sets transaction_read_only, and off can make a read at a cut read-write"
+	setsDefaultReadOnly = "it sets default_transaction_read_only, and off can make a read at a cut read-write"
+	endsTransaction     = "it ends the transaction rather than roll back to a savepoint, and the statements after it run outside the read-only transaction of the cut"
+)
+
+// A TokenReader gives what asof.Bind reads of a statement, and what dispatch://INFRA-7304's
+// ClassOf reads through the reader it replaces: each token's kind, its span and its depth of
+// parentheses, a quoted identifier's name, and once the text is read, whether it ended whole
+// (Complete), where scan.l refused it (FailAt) and whether it holds a U&"..." identifier. Each
+// row reads a statement to its end. The rows are the shapes a reader of tokens reads apart from
+// one another: every kind of token; depth, an unclosed "(" and an unmatched ")"; space and
+// comments, a nested /* */ among them, skipped; a -- comment a carriage return ends; a literal
+// continued over a newline, E'...' among them; each unterminated literal and comment; U&'...',
+// which is a literal, against U&"...", which is a name its escapes can spell; B'...' and X'...',
+// each one literal; $1events and 1.from, each one token scan.l refuses; e'\uD800', a first half
+// of a surrogate pair with no second, refused at its literal's start and read to the end.
+//
+// LeavesReadOnly gives each of its reasons, in asof.Bind's words, for the first statement of a
+// text that is one, and nothing for a text whose statements are none: a set of another
+// parameter, a rollback to a savepoint, and a rollback or a set transaction inside a literal, a
+// comment or parentheses.
+//
+// Reading a run of space is one step of the lexer, and reading plain SQL allocates nothing
+// (testing.AllocsPerRun).
+//
+// Not parallel: testing.AllocsPerRun counts every allocation of the process, and a test running
+// beside this one would add its own to the count.
+func TestTokenReaderMatchesBindAndClassOfContracts(t *testing.T) {
+	for _, row := range []struct {
+		name     string
+		sql      string
+		tokens   []wantToken
+		depth    int // the depth TokenEnd has
+		failAt   int
+		complete bool
+		unicode  bool
+	}{
+		{
+			name: "every kind of token",
+			sql:  `select a, "Ev""ents", 'x', $q$ d $q$, E'y', (1); f`,
+			tokens: []wantToken{
+				{kind: TokenWord, text: "select"}, {kind: TokenWord, text: "a"}, {kind: TokenComma, text: ","},
+				{kind: TokenQuoted, text: `"Ev""ents"`, identifier: `Ev"ents`}, {kind: TokenComma, text: ","},
+				{kind: TokenString, text: "'x'"}, {kind: TokenComma, text: ","},
+				{kind: TokenString, text: "$q$ d $q$", dollar: true}, {kind: TokenComma, text: ","},
+				{kind: TokenString, text: "E'y'"}, {kind: TokenComma, text: ","},
+				{kind: TokenOpen, text: "("}, {kind: TokenOther, text: "1", depth: 1}, {kind: TokenClose, text: ")"},
+				{kind: TokenSemicolon, text: ";"}, {kind: TokenWord, text: "f"},
+			},
+			failAt: -1, complete: true,
+		},
+		{
+			name: "numbers, parameters, operators and the rest of {self}",
+			sql:  "select $1::int + 1.5, t.c >= -2",
+			tokens: []wantToken{
+				{kind: TokenWord, text: "select"}, {kind: TokenOther, text: "$1"}, {kind: TokenOther, text: "::"},
+				{kind: TokenWord, text: "int"}, {kind: TokenOther, text: "+"}, {kind: TokenOther, text: "1.5"},
+				{kind: TokenComma, text: ","}, {kind: TokenWord, text: "t"}, {kind: TokenOther, text: "."},
+				{kind: TokenWord, text: "c"}, {kind: TokenOther, text: ">="}, {kind: TokenOther, text: "-"},
+				{kind: TokenOther, text: "2"},
+			},
+			failAt: -1, complete: true,
+		},
+		{
+			name: "a pair of parentheses shares its depth",
+			sql:  "select ((a), (b)) from (c)",
+			tokens: []wantToken{
+				{kind: TokenWord, text: "select"}, {kind: TokenOpen, text: "("}, {kind: TokenOpen, text: "(", depth: 1},
+				{kind: TokenWord, text: "a", depth: 2}, {kind: TokenClose, text: ")", depth: 1}, {kind: TokenComma, text: ",", depth: 1},
+				{kind: TokenOpen, text: "(", depth: 1}, {kind: TokenWord, text: "b", depth: 2}, {kind: TokenClose, text: ")", depth: 1},
+				{kind: TokenClose, text: ")"}, {kind: TokenWord, text: "from"}, {kind: TokenOpen, text: "("},
+				{kind: TokenWord, text: "c", depth: 1}, {kind: TokenClose, text: ")"},
+			},
+			failAt: -1, complete: true,
+		},
+		{
+			name:   "an unclosed ( leaves the text incomplete",
+			sql:    "select (a",
+			tokens: []wantToken{{kind: TokenWord, text: "select"}, {kind: TokenOpen, text: "("}, {kind: TokenWord, text: "a", depth: 1}},
+			depth:  1, failAt: -1,
+		},
+		{
+			name: "an unmatched ) is clamped at depth 0 and leaves the text incomplete",
+			sql:  "select a) from b",
+			tokens: []wantToken{
+				{kind: TokenWord, text: "select"}, {kind: TokenWord, text: "a"}, {kind: TokenClose, text: ")"},
+				{kind: TokenWord, text: "from"}, {kind: TokenWord, text: "b"},
+			},
+			failAt: -1,
+		},
+		{
+			name:     "space and comments, a nested /* /* */ */ among them, are no tokens",
+			sql:      "  -- the head\n/* a /* nested */ comment */\tselect\v1 -- the tail",
+			tokens:   []wantToken{{kind: TokenWord, text: "select"}, {kind: TokenOther, text: "1"}},
+			failAt:   -1,
+			complete: true,
+		},
+		{
+			name: "a carriage return ends a -- comment",
+			sql:  "select 1 -- the rest\rfrom t",
+			tokens: []wantToken{
+				{kind: TokenWord, text: "select"}, {kind: TokenOther, text: "1"}, {kind: TokenWord, text: "from"}, {kind: TokenWord, text: "t"},
+			},
+			failAt: -1, complete: true,
+		},
+		{
+			name: "an E'...' literal continued over a newline is one literal, its escapes in each part",
+			sql:  "select E'a\\'b' -- c\n  '\\'d' as x",
+			tokens: []wantToken{
+				{kind: TokenWord, text: "select"}, {kind: TokenString, text: "E'a\\'b' -- c\n  '\\'d'"},
+				{kind: TokenWord, text: "as"}, {kind: TokenWord, text: "x"},
+			},
+			failAt: -1, complete: true,
+		},
+		{
+			name:   "an unterminated literal runs to the end",
+			sql:    "select 'abc",
+			tokens: []wantToken{{kind: TokenWord, text: "select"}, {kind: TokenString, text: "'abc"}},
+			failAt: 7,
+		},
+		{
+			name:   "an unterminated comment",
+			sql:    "select 1 /* a /* b */",
+			tokens: []wantToken{{kind: TokenWord, text: "select"}, {kind: TokenOther, text: "1"}},
+			failAt: 9,
+		},
+		{
+			name:   "an unterminated quoted identifier",
+			sql:    `select "ab`,
+			tokens: []wantToken{{kind: TokenWord, text: "select"}, {kind: TokenQuoted, text: `"ab`, identifier: "ab"}},
+			failAt: 7,
+		},
+		{
+			name:   "an unterminated dollar-quoted literal",
+			sql:    "select $$ab",
+			tokens: []wantToken{{kind: TokenWord, text: "select"}, {kind: TokenString, text: "$$ab", dollar: true}},
+			failAt: 7,
+		},
+		{
+			name: "U&'...' is a literal",
+			sql:  `select U&'\0065vents' from t`,
+			tokens: []wantToken{
+				{kind: TokenWord, text: "select"}, {kind: TokenString, text: `U&'\0065vents'`}, {kind: TokenWord, text: "from"}, {kind: TokenWord, text: "t"},
+			},
+			failAt: -1, complete: true,
+		},
+		{
+			name: `U&"..." is an identifier its escapes can spell, and leaves the text incomplete`,
+			sql:  `select * from U&"\0065vents"`,
+			tokens: []wantToken{
+				{kind: TokenWord, text: "select"}, {kind: TokenOther, text: "*"}, {kind: TokenWord, text: "from"}, {kind: TokenQuoted, text: `U&"\0065vents"`},
+			},
+			failAt: -1, unicode: true,
+		},
+		{
+			name: "B'...', X'...' and the literal of N'...' are each one literal",
+			sql:  "select B'101', X'1F', N'x'",
+			tokens: []wantToken{
+				{kind: TokenWord, text: "select"}, {kind: TokenString, text: "B'101'"}, {kind: TokenComma, text: ","},
+				{kind: TokenString, text: "X'1F'"}, {kind: TokenComma, text: ","}, {kind: TokenWord, text: "N"}, {kind: TokenString, text: "'x'"},
+			},
+			failAt: -1, complete: true,
+		},
+		{
+			name:   "$1events is one token scan.l refuses, and names no table",
+			sql:    "select $1events",
+			tokens: []wantToken{{kind: TokenWord, text: "select"}, {kind: TokenOther, text: "$1events"}},
+			failAt: 7,
+		},
+		{
+			name:   "1.from is one token scan.l refuses",
+			sql:    "select 1.from t",
+			tokens: []wantToken{{kind: TokenWord, text: "select"}, {kind: TokenOther, text: "1.from"}, {kind: TokenWord, text: "t"}},
+			failAt: 7,
+		},
+		{
+			name:   `e'\uD800' is refused at its literal and read to the end`,
+			sql:    `select e'\uD800' from events`,
+			tokens: []wantToken{{kind: TokenWord, text: "select"}, {kind: TokenString, text: `e'\uD800' from events`}},
+			failAt: 7,
+		},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			r := Tokens(row.sql)
+			from := 0
+			for i, want := range row.tokens {
+				got := r.Next()
+				at := strings.Index(row.sql[from:], want.text)
+				if at < 0 {
+					t.Fatalf("token %d of the row, %q, is not in %q after byte %d", i, want.text, row.sql, from)
+				}
+				wanted := Token{Kind: want.kind, Start: from + at, End: from + at + len(want.text), Depth: want.depth, Identifier: want.identifier, DollarString: want.dollar}
+				if got != wanted {
+					t.Fatalf("token %d of %q is %+v, %q; want %+v, %q", i, row.sql, got, row.sql[got.Start:got.End], wanted, want.text)
+				}
+				from = got.End
+			}
+			end := Token{Kind: TokenEnd, Start: len(row.sql), End: len(row.sql), Depth: row.depth}
+			for range 2 {
+				if got := r.Next(); got != end {
+					t.Fatalf("after its last token %q reads %+v, %q; want %+v", row.sql, got, row.sql[got.Start:got.End], end)
+				}
+			}
+			if got := r.FailAt(); got != row.failAt {
+				t.Errorf("FailAt() of %q = %d, want %d", row.sql, got, row.failAt)
+			}
+			if got := r.Complete(); got != row.complete {
+				t.Errorf("Complete() of %q = %v, want %v", row.sql, got, row.complete)
+			}
+			if got := r.UnicodeIdentifier(); got != row.unicode {
+				t.Errorf("UnicodeIdentifier() of %q = %v, want %v", row.sql, got, row.unicode)
+			}
+		})
+	}
+
+	t.Run("LeavesReadOnly", func(t *testing.T) {
+		for _, row := range []struct {
+			sql, reason string
+		}{
+			{"set transaction read write", setsModes},
+			{"SET SESSION CHARACTERISTICS AS TRANSACTION READ WRITE", setsModes},
+			{"set local session transaction isolation level serializable", setsModes},
+			{"set transaction_read_only = off", setsReadOnly},
+			{`set session "Default_Transaction_Read_Only" to off`, setsDefaultReadOnly},
+			{"rollback", endsTransaction},
+			{"rollback work", endsTransaction},
+			{"ROLLBACK TRANSACTION;", endsTransaction},
+			{"rollback to savepoint a", ""},
+			{"rollback work to a", ""},
+			{"set local statement_timeout = '15s'", ""},
+			{"show transaction_read_only", ""},
+			{"select 1", ""},
+			{`set "transaction_read_only`, ""},
+			{"select 1; set transaction read write", setsModes},
+			{"set local statement_timeout = 1; rollback", endsTransaction},
+			{"set; set transaction_read_only to off", setsReadOnly},
+			{";; rollback", endsTransaction},
+			{"select 'a; rollback'; select $$; rollback$$", ""},
+			{"/* rollback */ select 1 -- ; rollback", ""},
+			{"select f(1; rollback)", ""},
+		} {
+			if got := LeavesReadOnly(row.sql); got != row.reason {
+				t.Errorf("LeavesReadOnly(%q) = %q, want %q", row.sql, got, row.reason)
+			}
+		}
+	})
+
+	t.Run("a run of space is one step", func(t *testing.T) {
+		const sql = "select \t\n\v\f\r  x"
+		r := Tokens(sql)
+		r.Next()
+		r.lexer.step()
+		if at := strings.IndexByte(sql, 'x'); r.lexer.pos != at || r.lexer.have {
+			t.Errorf("one step after select stands at byte %d with a token waiting %v; want byte %d, the x, and no token", r.lexer.pos, r.lexer.have, at)
+		}
+	})
+
+	t.Run("plain SQL allocates nothing", func(t *testing.T) {
+		const sql = `-- the open asks
+			select a.id, a.question, "asks".state from asks a join issues i on i.key = a.issue_key
+			where a.state = 'open' and i.project_key = $1 and a.body <> E'it is' /* not (closed) */
+			and exists (select 1 from events e where e.type = $$ask.opened$$) order by a.created_at, a.id;`
+		tokens := 0
+		allocations := testing.AllocsPerRun(100, func() {
+			tokens = 0
+			r := Tokens(sql)
+			for r.Next().Kind != TokenEnd {
+				tokens++
+			}
+			if !r.Complete() {
+				t.Fatalf("%q is not read whole", sql)
+			}
+		})
+		if allocations != 0 {
+			t.Errorf("reading %d tokens of plain SQL made %v allocations; want none", tokens, allocations)
+		}
+	})
+}

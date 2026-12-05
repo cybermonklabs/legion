@@ -34,13 +34,22 @@ const (
 	leftOpenQuery       = "select 'left open by its Fill'"
 )
 
+// The purpose pools this file's Fills open beside their store's pool (store.PurposePool), as the
+// server opens its own: the document rooms' (docs.RoomsPurpose) and the listener pool that
+// store.Dedicated dials from (pglisten.DialPoolName), declared here as those packages declare
+// them, since storetest's tests import neither.
+var (
+	fillRoomsPurpose    = store.Purpose{Name: "document rooms", Size: 4, ApplicationName: "dispatch-rooms"}
+	fillListenerPurpose = store.Purpose{Name: "listener", Size: 1}
+)
+
 // A Fill that returns with a session of its own still connected to its template fails the template
 // at once, with an error that names the Filled's key and the session: its application_name, its
 // state and its query. Without the check (noSessionLeftOpen) each clone of the template waits
 // Postgres's five seconds and fails with an error that names only the template's random database
 // ("is being accessed by other users"), which this row's assertions do not find. The session is
 // either a connection the Fill opens on database's configuration or a pool it opens from it: the
-// second copies the record of closed connections the store's pools keep (fillThroughStore), and a
+// second copies the record of closed connections the store's pool keeps (fillThroughStore), and a
 // pool left open closes nothing, so the record must not excuse it. The store's own connections
 // close as the Fill returns, and the error names the one session the Fill left, not theirs. A
 // second test that asks for the template gets the same error, with no Fill run again. The row
@@ -115,26 +124,27 @@ func TestAFillThatLeavesASessionOpenFailsItsTemplateNamingTheKeyAndTheSession(t 
 }
 
 // A Fill is judged by the connections of its store it still holds as it returns, not by those its
-// store's pools are still closing.
+// pools are still closing.
 //
 // One that returns still holding a connection fails its template at once, with an error that names
 // the Filled's key and how many it holds: here a pgx.Rows of the shared pool it did not close, or a
-// connection of the rooms pool (store.Pool.Rooms) it did not release. Without the check
-// (heldConnections, which fillThroughStore reads) the store's Close waited forever for that
-// connection, which only what the Fill left could give back: OpenFilled never returned and the row
-// ran to go test's alarm, naming no key, and under MainEager the binary hung in TestMain until
-// cmd/go killed it. A second test that asks for the template gets the same error, with no Fill run
-// again. The row releases what the Fill kept once it ends, so the store's pools, closing on a
-// goroutine of their own, close, and Run can drop the template.
+// connection of a rooms pool it opened beside the shared pool (store.PurposePool) and did not
+// release. Without the check (heldConnections, which fillThroughStore reads) the store's Close
+// waited forever for that connection, which only what the Fill left could give back: OpenFilled
+// never returned and the row ran to go test's alarm, naming no key, and under MainEager the binary
+// hung in TestMain until cmd/go killed it. A second test that asks for the template gets the same
+// error, with no Fill run again. The row releases what the Fill kept once it ends, and closes the
+// rooms pool, so the store's pool, closing on a goroutine of its own, closes, and Run can drop the
+// template.
 //
 // One that gave back every connection makes its template, and its clone answers. Here either its
 // statement was cancelled as it waited for a lock (cancelStatementBehindALock): pgx closes that
 // statement's connection, and pgxpool counts a connection given back closed as acquired while it
 // destroys it on a goroutine of its own, so a check that read pgxpool's count would fail this row.
-// Or it took a connection out with store.Pool.Dedicated, used it and closed it: pgxpool's Hijack
-// runs no release tracer, so the hijacked connection stays in the count; split leaves it out
-// because it is closed, and the record of closed connections takes its backend, so noSessionLeftOpen
-// waits for it to end rather than take it for a session left open.
+// Or it took a connection out with store.Dedicated, used it and closed it: pgxpool's Hijack runs no
+// release tracer, so the hijacked connection stays in the count; split leaves it out because it is
+// closed, and the record of closed connections takes its backend, so noSessionLeftOpen waits for it
+// to end rather than take it for a session left open.
 func TestAFillFailsItsTemplateForTheConnectionsItStillHoldsNotThoseItsPoolsAreStillClosing(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -154,19 +164,26 @@ func TestAFillFailsItsTemplateForTheConnectionsItStillHoldsNotThoseItsPoolsAreSt
 			return rows.Close, nil
 		}, 1},
 		{"a connection of the rooms pool not released", func(ctx context.Context, database *store.Store) (func(), error) {
-			rooms, err := database.Pool.Rooms()
+			rooms := store.NewPurposePool(database.Pool, fillRoomsPurpose)
+			pool, err := rooms.Open()
 			if err != nil {
 				return nil, err
 			}
-			connection, err := rooms.Acquire(ctx)
+			connection, err := pool.Acquire(ctx)
 			if err != nil {
+				rooms.Close()
 				return nil, err
 			}
-			return connection.Release, nil
+			return func() {
+				connection.Release()
+				rooms.Close()
+			}, nil
 		}, 1},
 		{"a statement cancelled as it waited for a lock", cancelStatementBehindALock, 0},
 		{"a connection Dedicated took out, used and closed", func(ctx context.Context, database *store.Store) (func(), error) {
-			connection, err := database.Pool.Dedicated(ctx, dedicatedApplication)
+			listen := store.NewPurposePool(database.Pool, fillListenerPurpose)
+			defer listen.Close()
+			connection, err := store.Dedicated(ctx, database.Pool, listen, dedicatedApplication)
 			if err != nil {
 				return nil, err
 			}
@@ -287,14 +304,15 @@ func cancelStatementBehindALock(ctx context.Context, database *store.Store) (fun
 }
 
 // A Fill that writes through database and returns with nothing of its own left open makes its
-// template, though Postgres ends the backends of the connections database's pools close as it
-// returns only a moment after: a check that read the template's sessions at once found them, and
-// failed the template, in 12 of 20 runs of this row (store.Open's ping connection, the shared
-// pool's, the rooms pool's), so noSessionLeftOpen waits for them. The Fill holds eight connections
-// of the shared pool at once, so the pool closes eight as it returns; writes one row through the
-// rooms pool (store.Pool.Rooms), whose connections name themselves dispatch-rooms; and writes one
-// through a pool of its own opened from database.Pool.Config(), which it closes before it returns.
-// Each run makes a template of its own (filledKey), so -count=20 runs the check 20 times.
+// template, though Postgres ends the backends of the connections its pools close as it returns
+// only a moment after: a check that read the template's sessions at once found them, and failed
+// the template, in 12 of 20 runs of this row (store.Open's ping connection, the shared pool's, the
+// rooms pool's), so noSessionLeftOpen waits for them. The Fill holds eight connections of the
+// shared pool at once, so the pool closes eight as it returns; writes one row through a rooms pool
+// it opens beside the shared pool (store.PurposePool), whose connections name themselves
+// dispatch-rooms, and closes it before it returns; and writes one through a pool of its own opened
+// from database.Pool.Config(), which it closes before it returns. Each run makes a template of its
+// own (filledKey), so -count=20 runs the check 20 times.
 func TestAFillWhoseConnectionsAreStillClosingMakesItsTemplate(t *testing.T) {
 	t.Parallel()
 	const held = 8
@@ -323,11 +341,13 @@ func TestAFillWhoseConnectionsAreStillClosingMakesItsTemplate(t *testing.T) {
 				return err
 			}
 		}
-		rooms, err := database.Pool.Rooms()
+		rooms := store.NewPurposePool(database.Pool, fillRoomsPurpose)
+		defer rooms.Close()
+		roomsPool, err := rooms.Open()
 		if err != nil {
 			return err
 		}
-		if _, err := rooms.Exec(ctx, "insert into filled_closing values ($1)", held); err != nil {
+		if _, err := roomsPool.Exec(ctx, "insert into filled_closing values ($1)", held); err != nil {
 			return err
 		}
 		own, err := pgxpool.NewWithConfig(ctx, database.Pool.Config())

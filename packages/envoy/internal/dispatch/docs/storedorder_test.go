@@ -140,7 +140,7 @@ func (h *craftedHistory) version(markdown string, docUpdateVersion int64) {
 func (h *craftedHistory) compactThrough(version int64) {
 	h.t.Helper()
 	ageUpdatesThrough(h.t, h.database, h.artifactID, version, time.Hour)
-	if result := compactUnderTail(h.t, NewPgVersioned(h.database), h.artifactID); result.outcome != compactCompacted {
+	if result := compactUnderTail(h.t, testVersioned(h.t, h.database), h.artifactID); result.outcome != compactCompacted {
 		h.t.Fatalf("compaction through update %d = %+v, want the rows below it folded", version, result)
 	}
 }
@@ -281,7 +281,7 @@ func TestStoredOrderChecker(t *testing.T) {
 		history.version(history.markdown(), edited)
 		again := history.store(history.edit(replaceRun("First.", "First, edited.")), true)
 		history.version(history.markdown(), again)
-		if _, err := NewPgVersioned(history.database).Compact(context.Background(), history.artifactID, 2); err != nil {
+		if _, err := testVersioned(t, history.database).Compact(context.Background(), history.artifactID, 2); err != nil {
 			t.Fatalf("compact the history: %v", err)
 		}
 		if report := history.check(time.Time{}); !report.Clean() || report.Base != edited || report.UpdatesChecked != 1 || report.VersionsChecked != 2 || report.VersionsSkipped != 1 {
@@ -344,7 +344,7 @@ func TestStoredOrderChecker(t *testing.T) {
 		history.store(edited, true)
 		again := history.edit(replaceRun("First.", "First, edited."))
 		history.version(history.markdown(), history.store(again, true))
-		if err := NewPgVersioned(history.database).PruneAfter(context.Background(), history.artifactID, 1, nil); err != nil {
+		if err := testVersioned(t, history.database).PruneAfter(context.Background(), history.artifactID, 1, nil); err != nil {
 			t.Fatalf("prune the history: %v", err)
 		}
 		if report := history.check(time.Time{}); report.Refused == "" {
@@ -450,7 +450,7 @@ func heldAppendService(t *testing.T) (service *Service, artifactID string, enter
 	artifactID = createDocument(t, database, "# First")
 	enteredCh := make(chan struct{})
 	releaseCh := make(chan struct{})
-	held := &blockingFirstAppendStore{VersionedStore: NewPgVersioned(database), entered: enteredCh, release: releaseCh}
+	held := &blockingFirstAppendStore{VersionedStore: testVersioned(t, database), entered: enteredCh, release: releaseCh}
 	service = New(Deps{
 		Store:       database,
 		Persistence: held,
@@ -871,7 +871,7 @@ func soakWrite(service *Service, write func(ctx context.Context) error) error {
 func TestStoredOrderSoak(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
-	watched := &soakStore{VersionedStore: NewPgVersioned(database)}
+	watched := &soakStore{VersionedStore: testVersioned(t, database)}
 	service := New(Deps{
 		Store:       database,
 		Persistence: watched,

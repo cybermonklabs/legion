@@ -257,16 +257,13 @@ func startProcessWith(t *testing.T, name string, database *store.Store, url stri
 		t.Fatalf("connect %s's NATS client: %v", name, err)
 	}
 	t.Cleanup(func() { bustest.Close(t, client) })
-	pool, err := database.Pool.Outbox()
-	if err != nil {
-		t.Fatalf("open %s's outbox pool: %v", name, err)
-	}
+	pool := openOutboxPool(t, database)
 	p := &process{name: name, store: database, broker: events.NewBroker(), sending: counter}
 	deps := Deps{
 		Store:     &store.Store{Pool: pool},
 		Publisher: countingClient{Client: client, counter: counter},
 		Broker:    p.broker,
-		Listen:    database.Pool.Listener,
+		Listen:    storetest.Listener(t, database.Pool),
 	}
 	if with != nil {
 		with(client, &deps)
@@ -397,7 +394,7 @@ func TestTheOutboxDoesNotScanWhileIdle(t *testing.T) {
 		t.Fatalf("connect the outbox's NATS client: %v", err)
 	}
 	t.Cleanup(func() { bustest.Close(t, client) })
-	outbox := New(Deps{Store: database, Publisher: client, Broker: events.NewBroker(), Listen: database.Pool.Listener})
+	outbox := New(Deps{Store: database, Publisher: client, Broker: events.NewBroker(), Listen: storetest.Listener(t, database.Pool)})
 	timers := clocktest.New(time.Time{})
 	outbox.holdClock, outbox.clock = holdClock, timers
 	type armedWait struct {
@@ -927,7 +924,7 @@ func TestAStandbyTakesTheHoldOfAHolderThatStoppedRenewingOnceItsRowLapses(t *tes
 		t.Fatalf("write the killed holder's last renewal: %v", err)
 	}
 	outbox := New(Deps{
-		Store: database, Publisher: &recordingPublisher{}, Broker: events.NewBroker(), Listen: database.Pool.Listener,
+		Store: database, Publisher: &recordingPublisher{}, Broker: events.NewBroker(), Listen: storetest.Listener(t, database.Pool),
 	})
 	timers := clocktest.New(time.Time{})
 	outbox.clock = timers
@@ -988,7 +985,7 @@ func TestAStandbyDoesNotTryTheHoldForEveryEventTheHolderWrites(t *testing.T) {
 		Store:     tracedStore(t, storetest.SecondProcess(t, database), tracer),
 		Publisher: client,
 		Broker:    events.NewBroker(),
-		Listen:    database.Pool.Listener,
+		Listen:    storetest.Listener(t, database.Pool),
 	})
 	standby.clock = clocktest.New(time.Time{})
 	waits := standbyWaits(standby)

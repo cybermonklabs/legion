@@ -366,7 +366,7 @@ func TestAStaleWriteCannotAssertAParentANewerEditReplaced(t *testing.T) {
 
 	// The stale pass reads the document as it stands now and is held open before its commit.
 	staleMarkdown, staleBlocks := flattenedPass(t, database, document)
-	staleConn, err := database.Pool.Dedicated(ctx, "block-index-stale-pass")
+	staleConn, err := storetest.Dedicated(t, database.Pool)(ctx, "block-index-stale-pass")
 	if err != nil {
 		t.Fatalf("open the stale pass's connection: %v", err)
 	}
@@ -525,7 +525,7 @@ func TestAHigherRulesMarkWrittenDuringALowerRulesPassSurvivesItsStand(t *testing
 		}
 
 		// The lower rule's pass, through its read phase.
-		passConn, err := database.Pool.Dedicated(ctx, "block-index-lower-rule-pass")
+		passConn, err := storetest.Dedicated(t, database.Pool)(ctx, "block-index-lower-rule-pass")
 		if err != nil {
 			t.Fatalf("open the pass's connection: %v", err)
 		}
@@ -755,7 +755,7 @@ func requireTheWriteIsFenced(t *testing.T, database *store.Store, service *Servi
 	}
 
 	before := highestTuple(t, database)
-	writeConn, err := database.Pool.Dedicated(ctx, "block-index-fenced-"+slug)
+	writeConn, err := storetest.Dedicated(t, database.Pool)(ctx, "block-index-fenced-"+slug)
 	if err != nil {
 		t.Fatalf("open the connection of %s: %v", writer, err)
 	}

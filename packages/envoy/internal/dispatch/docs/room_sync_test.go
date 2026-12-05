@@ -24,7 +24,7 @@ func newListenerHub(service *Service) *pglisten.Hub {
 	return &pglisten.Hub{
 		Owner: "dispatch test",
 		Dial: func(ctx context.Context) (*pgx.Conn, error) {
-			return service.store.Pool.Dedicated(ctx, ListenerApplicationPrefix+service.ProcessID())
+			return service.dedicated(ctx, ListenerApplicationPrefix+service.ProcessID())
 		},
 	}
 }

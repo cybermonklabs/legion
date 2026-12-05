@@ -182,7 +182,7 @@ func TestShutdownSettlesEveryOtherRoomWhileOneRoomsQueuedAppendIsHeld(t *testing
 	database := storetest.Open(t)
 	quiet := createIssueDocument(t, database, 1, "quiet")
 	held := createIssueDocument(t, database, 2, "held")
-	appends := &heldStore{VersionedStore: NewPgVersioned(database), room: held, entered: make(chan struct{}), release: make(chan struct{})}
+	appends := &heldStore{VersionedStore: testVersioned(t, database), room: held, entered: make(chan struct{}), release: make(chan struct{})}
 	testcleanup.Add(t, appends.let)
 	service := newShutdownTestService(t, database, appends)
 	seedServiceText(t, service, quiet, "quiet")
@@ -248,7 +248,7 @@ func TestShutdownSettlesABurstOfAppendsIncludingOneRecordedAfterItsScan(t *testi
 	artifactID := createDocument(t, database, "before")
 	first := &burstGate{entered: make(chan struct{}), release: make(chan struct{})}
 	second := &burstGate{entered: make(chan struct{}), release: make(chan struct{})}
-	appends := &burstStore{VersionedStore: NewPgVersioned(database), room: artifactID, gates: []*burstGate{first, second}}
+	appends := &burstStore{VersionedStore: testVersioned(t, database), room: artifactID, gates: []*burstGate{first, second}}
 	drainClock := clocktest.New(time.Now())
 	service := newShutdownTestServiceOn(t, database, appends, drainClock, nil)
 	seedServiceText(t, service, artifactID, "before")

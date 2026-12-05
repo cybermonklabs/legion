@@ -18,9 +18,11 @@ import (
 
 // TestMain runs the package's tests storetest.DefaultParallel at a time (SetDefaultParallel), under
 // storetest.MainEager, which makes the answers fixture's template (answersTemplate) before the
-// tests, so the tests that clone it pay for none of its writes.
+// tests, so the tests that clone it pay for none of its writes, each on a store under the cut
+// decorator, as the server opens the pool it serves from (asof.WithCutDecorator).
 func TestMain(m *testing.M) {
 	storetest.SetDefaultParallel()
+	storetest.SetDefaultPoolOptions(asof.WithCutDecorator())
 	os.Exit(storetest.MainEager(m, answersTemplate))
 }
 

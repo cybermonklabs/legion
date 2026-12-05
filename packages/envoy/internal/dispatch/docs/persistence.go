@@ -25,9 +25,60 @@ import (
 // reads back as them.
 const misreadWarning = "dispatch: a document's stored updates do not fold into a state that reads back as them"
 
+// RoomsPoolSize bounds the connections document loads use (RoomsPurpose). Loading takes no lock
+// and always finishes, so one is enough for the pool to be deadlock-free; a few let cold rooms load
+// concurrently. Measured on the real server, eight cold rooms loading at once are no faster at
+// eight connections than at one, so this is small on purpose.
+const RoomsPoolSize = 4
+
+// RoomsPurpose is where a document load takes its connection. A load runs while the request that
+// triggered it holds an open transaction on the shared pool - it happens when an anchored write
+// stamps its mark in a room nobody has opened yet - and it is deliberately not part of that
+// transaction, because the loaded room outlives the request and must not roll back with it. A
+// second connection from the shared pool is exactly what deadlocks it (store.ErrNestedAcquire), so
+// the loads have their own, opened on demand and closed with the store that loads through them
+// (documentPools): one per store, not one per caller who wants to read a document. Its connections
+// name themselves dispatch-rooms in pg_stat_activity, so a reader of the database's sessions can
+// tell a document load from a request.
+var RoomsPurpose = store.Purpose{Name: "document rooms", Size: RoomsPoolSize, ApplicationName: "dispatch-rooms"}
+
+// documentPools are the purpose pools a document store works through beside the shared pool: its
+// loads' (RoomsPurpose), its rooms' browser updates' (RoomAppendsPurpose) and its compactions'
+// (CompactionPurpose). Each opens at its first use. Whoever builds the store closes them
+// (PgVersioned.Close); a Service closes those of the store it builds (Service.ClosePools).
+type documentPools struct {
+	rooms       *store.PurposePool
+	roomAppends *store.PurposePool
+	compaction  *store.PurposePool
+}
+
+// newDocumentPools declares the document pools beside database's pool, opening none. A store over
+// no database, a test's service that opens no document, declares them over none.
+func newDocumentPools(database *store.Store) documentPools {
+	var base *store.Pool
+	if database != nil {
+		base = database.Pool
+	}
+	return documentPools{
+		rooms:       store.NewPurposePool(base, RoomsPurpose),
+		roomAppends: store.NewPurposePool(base, RoomAppendsPurpose),
+		compaction:  store.NewPurposePool(base, CompactionPurpose),
+	}
+}
+
+// close closes the three pools, each once every connection of it in use has come back.
+func (d documentPools) close() {
+	d.compaction.Close()
+	d.roomAppends.Close()
+	d.rooms.Close()
+}
+
 // PgVersioned persists a room's Yjs V1 updates in Dispatch's Postgres store.
 type PgVersioned struct {
 	store *store.Store
+	// pools are the purpose pools the store loads, appends and compacts through, declared beside
+	// its store's pool by NewPgVersioned and closed by Close.
+	pools documentPools
 	// locksMu guards locks: each room's in-process lock (lockRoom), kept while a caller holds it
 	// or waits for it and dropped with the last, so it holds only the rooms being written.
 	locksMu sync.Mutex
@@ -127,14 +178,26 @@ type roomLock struct {
 	users int
 }
 
-// NewPgVersioned creates the versioned store for a Dispatch database.
+// NewPgVersioned creates the versioned store for a Dispatch database, with its document pools
+// declared beside the database's pool (documentPools). It opens none of them; its builder closes
+// them once nothing reads through the store (Close).
 func NewPgVersioned(database *store.Store) *PgVersioned {
 	return &PgVersioned{
 		store:           database,
+		pools:           newDocumentPools(database),
 		foldSlots:       make(chan struct{}, bufferedFolds),
 		maxPendingItems: maxUpdateItems,
 		closeMargin:     closeMargin,
 	}
+}
+
+// Close closes the store's document pools (documentPools) and returns once every connection of
+// them in use has come back; a load, an append or a compaction after it fails with
+// store.ErrPoolClosed. Whoever built the store closes it: a Service the store it builds
+// (Service.ClosePools), a test the store it builds with NewPgVersioned. Closing twice does nothing
+// more.
+func (p *PgVersioned) Close() {
+	p.pools.close()
 }
 
 // Load returns the room's state at its head (stateThrough), constrained by a pending prune
@@ -168,7 +231,7 @@ func (p *PgVersioned) loadStored(ctx context.Context, room string, use func(head
 	if err := ctx.Err(); err != nil {
 		return DocumentStamp{}, err
 	}
-	rooms, err := p.store.Pool.Rooms()
+	rooms, err := p.pools.rooms.Open()
 	if err != nil {
 		return DocumentStamp{}, err
 	}
@@ -202,7 +265,7 @@ func (p *PgVersioned) loadStored(ctx context.Context, room string, use func(head
 // Head is the version Load folds the room up to now, read through the pool that owns loads, as
 // Load reads it: a room load (servicePersistenceAdapter.LoadDoc) asks it.
 func (p *PgVersioned) Head(ctx context.Context, room string) (persistence.Version, error) {
-	rooms, err := p.store.Pool.Rooms()
+	rooms, err := p.pools.rooms.Open()
 	if err != nil {
 		return 0, err
 	}
@@ -212,7 +275,7 @@ func (p *PgVersioned) Head(ctx context.Context, room string) (persistence.Versio
 // DocumentStamp is the room's DocumentStamp now, read through the pool that owns loads, as Head
 // reads the head.
 func (p *PgVersioned) DocumentStamp(ctx context.Context, room string) (DocumentStamp, error) {
-	rooms, err := p.store.Pool.Rooms()
+	rooms, err := p.pools.rooms.Open()
 	if err != nil {
 		return DocumentStamp{}, err
 	}

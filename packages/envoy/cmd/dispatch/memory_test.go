@@ -136,6 +136,7 @@ func TestTheHeaviestStoredDocumentsStayWithinTheMemoryBound(t *testing.T) {
 func appendColdReadMemoryUpdates(t *testing.T, memory *memoryHarness, artifactID string, count int) {
 	t.Helper()
 	versioned := docs.NewPgVersioned(memory.database)
+	defer versioned.Close()
 	loaded, err := versioned.Load(context.Background(), artifactID)
 	if err != nil {
 		t.Fatalf("load compacted source for extra updates: %v", err)

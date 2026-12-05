@@ -229,14 +229,16 @@ func TestHealthyAnswersAcrossTheWideningOfTheVersionColumn(t *testing.T) {
 	ctx := context.Background()
 	store := openEmptyTestStore(t)
 	databaseFromBeforeTheWidening(t, store)
-	if got, err := store.Pool.Healthy(ctx); err != nil || got != int(oooVersion(t, oooNumbered)) {
+	health := NewPurposePool(store.Pool, testHealthPurpose)
+	t.Cleanup(health.Close)
+	if got, err := Healthy(ctx, health); err != nil || got != int(oooVersion(t, oooNumbered)) {
 		t.Fatalf("Healthy before the widening = %d, %v; want %d", got, err, oooVersion(t, oooNumbered))
 	}
 
 	if err := store.migrate(ctx, oooSet(oooNumbered, oooT1)); err != nil {
 		t.Fatalf("migrate a database whose version column is an integer: %v", err)
 	}
-	got, err := store.Pool.Healthy(ctx)
+	got, err := Healthy(ctx, health)
 	if err != nil {
 		t.Fatalf("Healthy after the widening: %v", err)
 	}
@@ -260,7 +262,9 @@ func TestMigrateWithNoTimestampedMigrationKeepsThePreviousReleasesHealthProbeAns
 	databaseFromBeforeTheWidening(t, store)
 	// One connection of a separate pool, as the previous release's health probe holds one, with
 	// that release's read prepared on it.
-	separate, err := store.Pool.Rooms()
+	separatePool := NewPurposePool(store.Pool, testHealthPurpose)
+	t.Cleanup(separatePool.Close)
+	separate, err := separatePool.Open()
 	if err != nil {
 		t.Fatalf("open a separate pool: %v", err)
 	}

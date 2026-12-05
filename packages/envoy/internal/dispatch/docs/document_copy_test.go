@@ -80,7 +80,7 @@ func TestAStoredHistoryLoadsEveryItemOneClientWroteAheadOfItsParent(t *testing.T
 	// subtests' reads of the history.
 	service.settle = time.Hour
 	ctx := context.Background()
-	persist := NewPgVersioned(service.store)
+	persist := testVersioned(t, service.store)
 	live := crdt.New(crdt.WithClientID(1_000_000))
 	liveFragment := live.GetXmlFragment(fragmentName)
 	live.Transact(func(txn *crdt.Transaction) {
@@ -177,7 +177,7 @@ func TestTheStoreTakesOneBrowserUpdateItsRoomTook(t *testing.T) {
 	service.settle = time.Hour
 	ctx := context.Background()
 	seedServiceText(t, service, artifactID, "before")
-	persist := NewPgVersioned(service.store)
+	persist := testVersioned(t, service.store)
 	seeded, err := persist.Load(ctx, artifactID)
 	if err != nil {
 		t.Fatalf("load the seeded document: %v", err)
@@ -313,7 +313,7 @@ func TestASettlementStampsMoreBlocksThanYgosDefaultQueue(t *testing.T) {
 	if stamped, err := service.Blocks(ctx, artifactID); err != nil || len(stamped) != blocks+1 {
 		t.Fatalf("the settled document has %d blocks with ids (%v), want %d", len(stamped), err, blocks+1)
 	}
-	stored, err := NewPgVersioned(service.store).Load(ctx, artifactID)
+	stored, err := testVersioned(t, service.store).Load(ctx, artifactID)
 	if err != nil {
 		t.Fatalf("load the stored history: %v", err)
 	}

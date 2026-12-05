@@ -34,16 +34,17 @@ import (
 // (testwait.Receive).
 func runDocumentRoomSync(t *testing.T, database *store.Store, documentService *docs.Service) {
 	t.Helper()
-	listening := runDocumentRoomSyncDialing(t, documentService, documentListenerDial(database, documentService))
+	listening := runDocumentRoomSyncDialing(t, documentService, documentListenerDial(t, database, documentService))
 	testwait.Receive(t, "the document service's listener hub to listen", listening)
 }
 
 // documentListenerDial is documentService's listener connection as cmd/dispatch dials it: a
 // dedicated connection of database named for the process, which is what makes the process a
 // member of the room sync.
-func documentListenerDial(database *store.Store, documentService *docs.Service) func(context.Context) (*pgx.Conn, error) {
+func documentListenerDial(t testing.TB, database *store.Store, documentService *docs.Service) func(context.Context) (*pgx.Conn, error) {
+	dial := storetest.Dedicated(t, database.Pool)
 	return func(ctx context.Context) (*pgx.Conn, error) {
-		return database.Pool.Dedicated(ctx, docs.ListenerApplicationPrefix+documentService.ProcessID())
+		return dial(ctx, docs.ListenerApplicationPrefix+documentService.ProcessID())
 	}
 }
 

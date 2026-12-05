@@ -629,10 +629,7 @@ func newKeywordServer(t *testing.T, fake *clocktest.Fake) keywordServer {
 // server reserves them (textversions.ReserveLeases), and answers the pool.
 func reserveKeywordFillLeases(t *testing.T, pool *store.Pool) *pgxpool.Pool {
 	t.Helper()
-	callers, err := pool.Leases()
-	if err != nil {
-		t.Fatalf("open the lease pool: %v", err)
-	}
+	callers := storetest.LeaseCallers(t, pool)
 	leases, err := textversions.ReserveLeases(callers)
 	if err != nil {
 		t.Fatalf("reserve the keyword fill's leases: %v", err)

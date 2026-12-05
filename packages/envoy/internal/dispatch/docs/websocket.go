@@ -611,7 +611,7 @@ func (s *Service) onLoadDocument(ctx context.Context, room string, doc *crdt.Doc
 	// pooled connection and the issue's owner lock waits for this load, so a read of the shared
 	// pool here waits for a connection only that writer can release: the wedge, arrived at
 	// without a transaction of its own and so invisible to the pool's guard.
-	rooms, err := s.store.Pool.Rooms()
+	rooms, err := s.pools.rooms.Open()
 	if err != nil {
 		return err
 	}

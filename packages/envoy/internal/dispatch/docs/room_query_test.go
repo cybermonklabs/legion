@@ -54,7 +54,9 @@ func newQueryProcessesTo(t *testing.T, logger *slog.Logger) processPair {
 // storedDocumentWith is the stored document's rendering with updates applied over it.
 func storedDocumentWith(t *testing.T, database *store.Store, artifactID string, updates ...[]byte) string {
 	t.Helper()
-	loaded, err := NewPgVersioned(database).Load(context.Background(), artifactID)
+	versioned := NewPgVersioned(database)
+	defer versioned.Close()
+	loaded, err := versioned.Load(context.Background(), artifactID)
 	if err != nil {
 		t.Fatalf("load the stored document: %v", err)
 	}
@@ -281,7 +283,7 @@ func TestAMemberThatNeverAnswersCostsTheWaitAndAWarn(t *testing.T) {
 	// Production's wait, which this test holds: the pair's own is roomWait (newSeededProcessPair).
 	pair.taskA.roomQueries.wait = roomQueryWait
 	silent := uuid.NewString()
-	conn, err := pair.database.Pool.Dedicated(context.Background(), ListenerApplicationPrefix+silent)
+	conn, err := storetest.Dedicated(t, pair.database.Pool)(context.Background(), ListenerApplicationPrefix+silent)
 	if err != nil {
 		t.Fatalf("connect the silent member: %v", err)
 	}

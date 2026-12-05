@@ -276,7 +276,7 @@ func makeDocumentUnloadable(t *testing.T, f repairFixture, document string) int6
 	if err != nil {
 		t.Fatalf("corrupt the notes' history: %v", err)
 	}
-	if _, err := docs.NewPgVersioned(f.database).LoadDocument(ctx, document); !errors.Is(err, docs.ErrDocumentUnloadable) {
+	if _, err := testVersioned(t, f.database).LoadDocument(ctx, document); !errors.Is(err, docs.ErrDocumentUnloadable) {
 		t.Fatalf("load the corrupted notes: %v, want ErrDocumentUnloadable", err)
 	}
 	return corrupted.RowsAffected()

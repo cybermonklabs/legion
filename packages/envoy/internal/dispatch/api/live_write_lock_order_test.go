@@ -109,7 +109,7 @@ func newUploadRaceFixture(t *testing.T) *uploadRaceFixture {
 	t.Helper()
 	f := &uploadRaceFixture{}
 	f.handler, f.database = newInteractionHandler(t, func(database *store.Store) docs.API {
-		f.persistence = &heldAppendStore{PgVersioned: docs.NewPgVersioned(database)}
+		f.persistence = &heldAppendStore{PgVersioned: testVersioned(t, database)}
 		service := docs.New(docs.Deps{
 			Store:       database,
 			Persistence: f.persistence,

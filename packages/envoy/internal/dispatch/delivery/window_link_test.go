@@ -1034,17 +1034,12 @@ func TestLinkReadsPastTheCapFromOneWakeEndBeforeThePeriodicPass(t *testing.T) {
 	t.Parallel()
 	r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
 	ctx, cancel := context.WithCancel(t.Context())
-	leases, err := r.pool.Leases()
+	lease, err := storetest.LeaseCallers(t, r.pool).For(windowReconcileLease)
 	if err != nil {
 		cancel()
 		t.Fatal(err)
 	}
-	lease, err := leases.For(windowReconcileLease)
-	if err != nil {
-		cancel()
-		t.Fatal(err)
-	}
-	hub := &pglisten.Hub{Owner: "window-link-test", Dial: r.pool.Listener}
+	hub := &pglisten.Hub{Owner: "window-link-test", Dial: storetest.Listener(t, r.pool)}
 	wake := hub.Wake(MergeWindowRefreshChannel)
 	listenerDone, runnerDone := make(chan struct{}), make(chan struct{})
 	go func() { defer close(listenerDone); hub.Run(ctx) }()

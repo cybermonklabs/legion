@@ -164,7 +164,7 @@ func TestParkedBytesAStoreErrorOtherThanTheCloseFailsTheRoom(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "before")
-	failing := &failingParkedStore{VersionedStore: NewPgVersioned(database)}
+	failing := &failingParkedStore{VersionedStore: testVersioned(t, database)}
 	service := New(Deps{
 		Store: database, Persistence: failing, Events: events.NewBroker(),
 		Identity: headerIdentity(database), Settle: time.Hour,

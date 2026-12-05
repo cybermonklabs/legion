@@ -30,7 +30,7 @@ const registryRefusalLine = "a live server process refuses this one's signing ke
 
 // The boot's one probe of the database outlasts the bound /healthz's probe reads within, and it
 // leaves that pool warm for the first /healthz a prober makes. Why that read is the one that is
-// always cold, and why the warm bound is no bound for it, is on store.Pool.HealthyWithin; the
+// always cold, and why the warm bound is no bound for it, is on store.ReadSchemaVersion; the
 // boot's own bound is bootProbeTimeout, thirty seconds. The proxy delays only the health pool's
 // dial. The process must still register, serve, and answer that first /healthz 200.
 //

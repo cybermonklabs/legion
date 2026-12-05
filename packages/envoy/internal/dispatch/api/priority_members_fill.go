@@ -18,7 +18,7 @@ const priorityMembersFillRetry = 30 * time.Second
 // RunPriorityMembersFill runs store.FillPriorityMembers at boot in the background until the fill
 // records itself done, its progress row is gone, or ctx ends.
 //
-// Why it takes no lease and reserves no connection of store.LeasePoolSize: a session lease exists
+// Why it takes no lease and reserves no connection of duty.LeasePoolSize: a session lease exists
 // to keep a second process from walking the same range for hours behind the first (as the
 // embeddings and search items fills do). Here, each batch is a short transaction on the shared
 // pool that acquires the same advisory transaction lock the triggers take

@@ -37,6 +37,7 @@ func TestTheCompactionSweepFoldsABackdatedLogWithNATSDisabled(t *testing.T) {
 		}
 	}
 	versioned := docs.NewPgVersioned(database)
+	defer versioned.Close()
 	document := crdt.New()
 	fragment := document.GetXmlFragment("prosemirror")
 	for _, markdown := range []string{"First.\n", "First.\n\nSecond.\n", "Third.\n"} {

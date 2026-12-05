@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 // GET /api/v1/ci-reconcile/passes. What a pass records and how a row with no end time is read
@@ -146,10 +147,7 @@ func holdCIReconcileLease(t *testing.T, database *store.Store) {
 	// The lease pool is handed out as reservations, one per caller that can be inside a lease
 	// statement at the same moment (`store.LeaseCallers`), so this hold takes a name of its own
 	// as the server's CI reconcile loop does.
-	callers, err := database.Pool.Leases()
-	if err != nil {
-		t.Fatalf("the lease pool: %v", err)
-	}
+	callers := storetest.LeaseCallers(t, database.Pool)
 	leases, err := callers.For("CI reconcile test hold")
 	if err != nil {
 		t.Fatalf("reserve a caller of the lease pool: %v", err)

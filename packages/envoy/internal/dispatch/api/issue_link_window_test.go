@@ -92,17 +92,12 @@ func TestAnIssueLinkReadsItsPullRequestOnceAndMovesTheMergeWindow(t *testing.T) 
 		return at
 	}
 	seeded := readAt()
-	leases, err := h.Store.Pool.Leases()
+	lease, err := storetest.LeaseCallers(t, h.Store.Pool).For("merge window reconcile")
 	if err != nil {
 		cancel()
 		t.Fatal(err)
 	}
-	lease, err := leases.For("merge window reconcile")
-	if err != nil {
-		cancel()
-		t.Fatal(err)
-	}
-	hub := &pglisten.Hub{Owner: "issue-link-window-test", Dial: h.Store.Pool.Listener}
+	hub := &pglisten.Hub{Owner: "issue-link-window-test", Dial: storetest.Listener(t, h.Store.Pool)}
 	wake := hub.Wake(delivery.MergeWindowRefreshChannel)
 	reconcile := delivery.NewWindowReconcile(h.Store.Pool, h.GitHubClient(), h.CI, []string{mergewindowtest.Repo}, nil)
 	listenerDone, runnerDone := make(chan struct{}), make(chan struct{})

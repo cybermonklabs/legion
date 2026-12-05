@@ -34,6 +34,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
@@ -49,6 +50,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/pglisten"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -73,6 +75,8 @@ const apiTestParallelism = 8
 
 // TestMain sets the package's default -parallel (apiTestParallelism) and runs its tests through
 // the Dispatch harness's Main, which waits for their databases to drop and drops their templates.
+// Each test's store is opened under the cut decorator, as the server opens the pool it serves from
+// (asof.WithCutDecorator), so a route that answers at a cut reads through it.
 // The contract rows' broker databases are each a test's own (brokerstoretest.URL), dropped in that
 // test's cleanup, so no broker harness wraps the run. Once the tests end it removes the counted
 // test binary that the walks of the list of terms share (removeCountedWalkBuild).
@@ -80,6 +84,7 @@ func TestMain(m *testing.M) {
 	if err := flag.Set("test.parallel", strconv.Itoa(apiTestParallelism)); err != nil {
 		panic("set this package's default -parallel: " + err.Error())
 	}
+	storetest.SetDefaultPoolOptions(asof.WithCutDecorator())
 	code := storetest.Main(m)
 	removeCountedWalkBuild()
 	os.Exit(code)
@@ -425,7 +430,10 @@ func newTestServer(t testing.TB, options testServerOptions) (http.Handler, *stor
 }
 
 // newRegisteredTestServer is newTestServer, answering also the server Register mounted, whose
-// delivery hub and open sockets a socket test reads.
+// delivery hub and open sockets a socket test reads. It fails t at once on a store whose pool
+// carries no decorator: the server's own pool reads at a cut through the cut decorator
+// (asof.WithCutDecorator), and a store a test opened beside storetest.Open, or reopened from one
+// without its decorators (store.WithSameDecorators), would answer a read at a cut with the present.
 func newRegisteredTestServer(t testing.TB, options testServerOptions) (http.Handler, *store.Store, Deps, *server) {
 	t.Helper()
 	return buildTestServer(t, options, t.Cleanup)
@@ -481,10 +489,14 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 	if database == nil {
 		database = storetest.Open(t)
 	}
+	if len(database.Pool.Decorators()) == 0 {
+		t.Fatal("newRegisteredTestServer: the store's pool carries no decorator, so a read at a cut would answer the present: open it with storetest.Open, or reopen it from one with store.WithSameDecorators")
+	}
 	if options.tracer != nil {
 		database = &store.Store{Pool: storetest.Traced(t, database.Pool, options.tracer, nil)}
 	}
 	broker := events.NewBroker()
+	listen, horizon := processPurposePools(t, database.Pool, atEnd)
 	var documentPersistence docs.VersionedStore
 	if options.persistence != nil {
 		documentPersistence = options.persistence(database)
@@ -501,6 +513,10 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 	documentService := docs.New(docs.Deps{
 		Store: database, Persistence: documentPersistence, Events: broker, Settle: settle, Clock: options.documentClock, Identity: socketIdentity,
 		Origins: origins, Logger: options.documentLogger, DeferBlockIndexBlocks: options.deferBlockIndexBlocks,
+		Dedicated: func(ctx context.Context, applicationName string) (*pgx.Conn, error) {
+			return store.Dedicated(ctx, database.Pool, listen, applicationName)
+		},
+		Horizon: horizon,
 	})
 	// The shutdown runs through the shared wait, on a context that ends where that wait gives up:
 	// Shutdown's drain budget runs on the service's clock, which a test that passed a fake
@@ -557,6 +573,8 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 		// (horizontest.WaitInProcess).
 		HorizonStallAfter:      horizontest.StallWarning,
 		HorizonWarnEvery:       horizontest.StallWarning,
+		Listen:                 listen,
+		Horizon:                horizon,
 		OIDC:                   options.oidc,
 		BrokerTokens:           brokerTokens,
 		AgentSecretsURL:        options.agentSecretsURL,
@@ -628,12 +646,35 @@ func waitBackgroundOf(t testing.TB, served *server) {
 }
 
 // directServer is a server a test calls a handler or a delivery step on directly, without the
-// mux: it runs on the dependencies of the server under test - the same store, listener, broker
-// and document service - so what it writes and what it reads are the rows that handler left. Its
-// lifetime is context.Background(): a related-item check it runs starts a statistics refresh and
-// may retry its record on that lifetime, which nothing here cancels.
+// mux: it runs on the dependencies of the server under test - the same store, listener pool,
+// horizon pool, broker and document service - so what it writes and what it reads are the rows
+// that handler left. Its lifetime is context.Background(): a related-item check it runs starts a
+// statistics refresh and may retry its record on that lifetime, which nothing here cancels.
 func directServer(deps Deps) *server {
 	return &server{deps: deps, lifetime: context.Background()}
+}
+
+// processPurposePools are the listener pool and the event horizon pool a test server is given, as
+// cmd/dispatch gives its own (api.Deps.Listen, docs.Deps.Dedicated and Horizon), beside pool and
+// closed once the server is done (atEnd, buildTestServer's): after t ends for a registered server,
+// and at its stop for a stoppable one, so a server stopped inside a template's Fill leaves no
+// connection of them on the template.
+func processPurposePools(t testing.TB, pool *store.Pool, atEnd func(func())) (listen, horizon *store.PurposePool) {
+	t.Helper()
+	listen = store.NewPurposePool(pool, store.Purpose{Name: pglisten.DialPoolName, Size: pglisten.DialPoolSize})
+	horizon = store.NewPurposePool(pool, events.HorizonPurpose)
+	atEnd(listen.Close)
+	atEnd(horizon.Close)
+	return listen, horizon
+}
+
+// testVersioned is docs.NewPgVersioned(database) for a test: the store's document pools close once
+// t and its subtests end, before database's own pool closes.
+func testVersioned(t testing.TB, database *store.Store) *docs.PgVersioned {
+	t.Helper()
+	versioned := docs.NewPgVersioned(database)
+	t.Cleanup(versioned.Close)
+	return versioned
 }
 
 // awaitArmedAt waits until a timer for at is pending on fake, the server's clock, and fails naming
@@ -1081,7 +1122,7 @@ func TestDocumentTextReportsUnavailableService(t *testing.T) {
 	broker := events.NewBroker()
 	documentService := docs.New(docs.Deps{
 		Store:       database,
-		Persistence: failingLoadStore{VersionedStore: docs.NewPgVersioned(database)},
+		Persistence: failingLoadStore{VersionedStore: testVersioned(t, database)},
 		Events:      broker,
 	})
 	t.Cleanup(func() { _ = documentService.Shutdown(context.Background()) })

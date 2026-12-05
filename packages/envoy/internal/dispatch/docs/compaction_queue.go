@@ -81,7 +81,7 @@ type compactionCheck struct {
 // against the database's now(), the clock the compaction's fold point is chosen by (compactRule),
 // and it reads the rows at or below the head that compaction folds under (headVersion).
 func (s *Service) checkCompaction(ctx context.Context, room string) (compactionCheck, error) {
-	pool, err := s.store.Pool.Compaction()
+	pool, err := s.pools.compaction.Open()
 	if err != nil {
 		return compactionCheck{}, err
 	}

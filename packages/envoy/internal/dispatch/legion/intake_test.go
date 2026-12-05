@@ -162,10 +162,7 @@ func newIntakeRig(t *testing.T) *intakeRig {
 		t.Fatalf("connect the publisher: %v", err)
 	}
 	t.Cleanup(publisher.Close)
-	callers, err := database.Pool.Leases()
-	if err != nil {
-		t.Fatalf("open the lease pool: %v", err)
-	}
+	callers := storetest.LeaseCallers(t, database.Pool)
 	leases, err := ReserveLeases(callers)
 	if err != nil {
 		t.Fatalf("reserve the intake's callers of the lease pool: %v", err)

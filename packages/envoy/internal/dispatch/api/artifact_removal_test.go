@@ -901,7 +901,7 @@ func TestARemovedDocumentsRoomClosesOnEveryProcess(t *testing.T) {
 	// issue-open lane with.
 	through := make(chan struct{})
 	var dials atomic.Int32
-	dial := documentListenerDial(thirdStore, third)
+	dial := documentListenerDial(t, thirdStore, third)
 	listening := runDocumentRoomSyncDialing(t, third, func(ctx context.Context) (*pgx.Conn, error) {
 		if dials.Add(1) == 1 {
 			return nil, errors.New("the listener hub has no connection")

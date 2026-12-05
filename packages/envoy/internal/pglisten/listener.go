@@ -41,6 +41,40 @@ const (
 	backoffMax   = 30 * time.Second
 )
 
+// DialPoolName names Dispatch's listener pool, the one pool its LISTEN connections and its
+// dedicated connections are dialled from (store.Hijack, store.Dedicated): cmd/dispatch declares
+// it as a store.Purpose of this name and DialPoolSize, and closes it with the process.
+const DialPoolName = "listener"
+
+// DialPoolSize bounds Dispatch's listener pool (DialPoolName). Five connections dial through it -
+// the delivery hub's and the event stream relay's listeners, each held only while something
+// subscribes to them, the events outbox's listener, the process's shared listener hub (Hub, on
+// which the document rooms' room sync and cmd/dispatch's woken background loops are registered,
+// one connection for all of their channels) and the document rooms' NOTIFY sender - and a sixth,
+// the test hooks' (api/test_hooks_fanout.go), under DISPATCH_TEST_HOOKS alone, which production
+// never sets. Each connection is hijacked as soon as it is opened, so it leaves with its caller
+// and the pool holds none between dials: what one bounds is dials in flight, not connections
+// held. A caller redialling while another dials waits that dial out, which is what a loop that
+// dials and then waits for notifications for the life of the process can afford, and what the
+// sender's first send after a failure can afford too.
+const DialPoolSize = 1
+
+// ListenerConnections is how many connections Dispatch's listener pool (DialPoolName) dials and
+// hands off at once in production: the events outbox's LISTEN on dispatch_events and
+// dispatch_duty_holds (outbox/lease.go) and the document rooms' two (store.Dedicated) - the shared
+// listener hub that room sync and cmd/dispatch's woken background loops are registered on, and the
+// NOTIFY sender, which opens at the first send and then stays open - each held for the life of
+// the process, and the delivery hub's and the event stream relay's, each held only while
+// something subscribes to them. A process nobody streams from and no Delivery page is open on
+// holds three of the five; the count is what it may hold at once, which is why it is no longer
+// named for permanence. The outbox's LISTEN is its own rather than a registration on the hub, as
+// the delivery hub's and the relay's are: cmd/dispatch builds the outbox only with NATS, and the
+// LISTEN starts and stops inside outbox.Outbox.Run, while the hub takes no registration once it
+// runs. The test hooks' fan-out (api/test_hooks_fanout.go) holds a sixth under DISPATCH_TEST_HOOKS
+// alone, which production never sets, so it is not counted here. testlimits.ConnectionsPerProcess
+// counts these rather than DialPoolSize, since the pool holds none of them.
+const ListenerConnections = 5
+
 // Listener holds one LISTEN connection of its own (LEGION-690): it dials, listens on Channels,
 // reports each notification, pings the connection when it is idle, and redials on any error. Run
 // is the whole of it, and nothing is opened until it is called.
@@ -55,8 +89,8 @@ type Listener struct {
 	// caller forgets to set; the five Dispatch call sites set it all the same, so each reads at
 	// its own site which subsystem it is.
 	Owner string
-	// Dial opens the connection the listener hijacks for itself: a caller passes
-	// store.Pool.Listener, a test a proxy's dial.
+	// Dial opens the connection the listener hijacks for itself: a Dispatch caller passes a dial
+	// of store.Hijack on its process's listener pool (DialPoolName), a test a proxy's dial.
 	Dial func(ctx context.Context) (*pgx.Conn, error)
 	// Channels are the channels one LISTEN statement names, spliced into it as written: they are
 	// the caller's own package constants, never a value read from the database or a request.

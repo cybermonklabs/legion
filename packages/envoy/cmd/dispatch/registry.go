@@ -20,15 +20,16 @@ import (
 const deregisterTimeout = 5 * time.Second
 
 // bootProbeTimeout bounds the one probe that this process's boot makes of the database, below. It
-// is the cold-read bound store.Pool.HealthyWithin exists to take, where store's
+// is the cold-read bound store.ReadSchemaVersion exists to take, where store's
 // healthProbeTimeout - two seconds - is the warm one /healthz reads within, and it is fifteen
 // times that.
 //
-// This probe is also the read that pays that cold dial. The health probe's pool opens on its
-// first read (store.Pool.healthPool, MinConns 0), so whichever read comes first dials, and at
-// boot that read is this one, under the thirty seconds below. Without the probe the cold read is
-// the first /healthz a prober makes instead, which pays the dial inside those two seconds and
-// answers 503 whenever the dial outlasts them, as a loaded database's can (dispatch://INFRA-985).
+// This probe is also the read that pays that cold dial. The health probe's pool
+// (processes.HealthPurpose) opens on its first read (store.PurposePool.Open, MinConns 0), so
+// whichever read comes first dials, and at boot that read is this one, under the thirty seconds
+// below. Without the probe the cold read is the first /healthz a prober makes instead, which pays
+// the dial inside those two seconds and answers 503 whenever the dial outlasts them, as a loaded
+// database's can (dispatch://INFRA-985).
 // TestTheBootProbeOutlastsTheWarmProbesBoundAndLeavesTheFirstHealthzWarm dials three seconds late,
 // reads that first /healthz once, and requires 200 with db true.
 //
@@ -70,9 +71,9 @@ const bootProbeTimeout = 30 * time.Second
 // deregistering left behind, once overall under its lease. The announcer starts only now, so its
 // first pass counts this process among the live ones and never announces a build the fleet is
 // rolling away from.
-func joinRegistry(ctx context.Context, database *store.Store, instance processes.Instance, leases duty.Leases,
+func joinRegistry(ctx context.Context, database *store.Store, health *store.PurposePool, instance processes.Instance, leases duty.Leases,
 	announcer *startup.Announcer) (*processes.Registration, error) {
-	if _, err := database.Pool.HealthyWithin(ctx, bootProbeTimeout); err != nil {
+	if _, err := store.ReadSchemaVersion(ctx, health, bootProbeTimeout); err != nil {
 		return nil, fmt.Errorf("probe the database: %w", err)
 	}
 	registration, err := processes.Register(ctx, database.Pool, instance)

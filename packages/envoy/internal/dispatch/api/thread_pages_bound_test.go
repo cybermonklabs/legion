@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/benchtime"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -122,13 +123,14 @@ func TestThreadPagesHoldTheirBoundOnTheLargestIssues(t *testing.T) {
 	}
 }
 
-// openBoundDatabase opens and migrates the database the measurement seeds. One that already holds
-// any project is refused: the seed writes fixed keys, so a second run would fail halfway, and its
-// counts hold the whole database to the seed, so any other row would fail them or skew a plan.
+// openBoundDatabase opens and migrates the database the measurement seeds, its pool under the cut
+// decorator as the server opens the pool it serves from (asof.WithCutDecorator). One that already
+// holds any project is refused: the seed writes fixed keys, so a second run would fail halfway, and
+// its counts hold the whole database to the seed, so any other row would fail them or skew a plan.
 func openBoundDatabase(t *testing.T, databaseURL string) *store.Store {
 	t.Helper()
 	ctx := context.Background()
-	database, err := store.Open(ctx, databaseURL)
+	database, err := store.Open(ctx, databaseURL, asof.WithCutDecorator())
 	if err != nil {
 		t.Fatalf("open the measurement database: %v", err)
 	}

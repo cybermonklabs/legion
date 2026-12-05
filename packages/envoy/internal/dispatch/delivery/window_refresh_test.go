@@ -135,10 +135,7 @@ func TestAPassDueWhileASiblingHoldsTheLeaseStillRuns(t *testing.T) {
 	if _, err := sibling.Exec(ctx, `select pg_advisory_lock($1, hashtext($2))`, leaseNamespace, windowReconcileLease); err != nil {
 		t.Fatal(err)
 	}
-	leases, err := r.pool.Leases()
-	if err != nil {
-		t.Fatal(err)
-	}
+	leases := storetest.LeaseCallers(t, r.pool)
 	lease, err := leases.For(windowReconcileLease)
 	if err != nil {
 		t.Fatal(err)
@@ -411,10 +408,7 @@ func TestAFencedNullDirectReadAsksForAnotherRefresh(t *testing.T) {
 // windowReconcileLeaseOf is the reconcile lease's own pool, as the server reserves it.
 func windowReconcileLeaseOf(t *testing.T, r *WindowReconcile) duty.Leases {
 	t.Helper()
-	leases, err := r.pool.Leases()
-	if err != nil {
-		t.Fatal(err)
-	}
+	leases := storetest.LeaseCallers(t, r.pool)
 	lease, err := leases.For(windowReconcileLease)
 	if err != nil {
 		t.Fatal(err)

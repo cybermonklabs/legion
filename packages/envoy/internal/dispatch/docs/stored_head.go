@@ -55,7 +55,7 @@ func (s *Service) readStoredHead(ctx context.Context, artifactID string) (int64,
 	if tx, joined := txFromContext(ctx); joined {
 		q = tx
 	} else {
-		rooms, err := s.store.Pool.Rooms()
+		rooms, err := s.pools.rooms.Open()
 		if err != nil {
 			return 0, fmt.Errorf("%w: %w", ErrServiceUnavailable, err)
 		}
@@ -136,7 +136,7 @@ func (s *Service) recordPublishedLoss(write *liveWrite) {
 	}
 	ctx, cancel := s.clock.WithTimeout(context.Background(), publishedLossTimeout)
 	defer cancel()
-	rooms, err := s.store.Pool.Rooms()
+	rooms, err := s.pools.rooms.Open()
 	if err != nil {
 		s.log().Warn("dispatch: reach the document store to judge a published write's text", "room", write.artifactID, "error", err)
 		return

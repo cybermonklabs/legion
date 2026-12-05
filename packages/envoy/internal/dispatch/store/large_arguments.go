@@ -64,19 +64,19 @@ const largeArgumentsKey = "dispatch.store.largeArguments"
 //
 // It is a pgxpool.ReleaseTracer, not the pool's AfterRelease. pgxpool runs a set AfterRelease on a
 // goroutine of its own at every release, and takes the connection back only when it returns
-// (pgxpool/conn.go:52-66). Every release would start a goroutine and finish late, and Pool.Use
+// (pgxpool/conn.go:52-66). Every release would start a goroutine and finish late, and ConnectionUseOf
 // would count a released connection as still in use. TraceRelease runs at the start of Release, on
 // the caller's goroutine (pgxpool/conn.go:28-30), so only a marked connection's release waits: for
 // the one round trip of the overwrite, 0.35 ms mean and 1.2 ms p99 over 1000 runs on the test
 // Postgres. A connection whose overwrite fails is closed, with a warning naming the error, and
 // Release destroys a closed connection (pgxpool/conn.go:32-38) rather than keep its arguments.
 //
-// Open installs it on the shared pool's configuration (withArgumentRelease). Every pool opened
-// from a copy of that configuration has it too: the rooms, room-appends, health, lease, outbox,
-// compaction, display-tree-fill and event-horizon pools (Pool.separate) and the process
-// registry's pool (processes.Register). The listener pool's connections are hijacked and never
-// released, so no overwrite runs on them. A test pool that storetest.Traced opens replaces the
-// tracer, so it has no overwrite.
+// Open installs it on the shared pool's configuration (withArgumentRelease). Every pool opened from
+// a copy of that configuration has it too: the purpose pools (PurposePool.Open) - the rooms,
+// room-appends, health, lease, outbox, compaction, display-tree-fill and event-horizon pools - and
+// the process registry's pool (processes.Register). The listener pool's connections are hijacked
+// and never released, so no overwrite runs on them. A test pool that storetest.Traced opens
+// replaces the tracer, so it has no overwrite.
 //
 // Only arguments whose size the tracer reads cheaply count: strings, byte slices and raw JSON,
 // pointers to strings and byte slices, and slices of strings, of pointers to strings or of byte

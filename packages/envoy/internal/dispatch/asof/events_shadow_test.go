@@ -15,10 +15,10 @@ import (
 )
 
 // A route answers as of a cut by running its present statements under a context that carries
-// the cut: the store binds each one, so a statement that names events reads the events shadow.
-// Every way the pool sends a statement binds it - a single row, a cursor, a batch, a
-// transaction opened under the cut and its savepoints - and every way it hands out SQL that
-// nothing binds is refused. One event stands at the cut and one a microsecond after it, so
+// the cut: the cut decorator over the pool binds each one, so a statement that names events reads
+// the events shadow. Every way the pool sends a statement binds it - a single row, a cursor, a
+// batch, a transaction opened under the cut and its savepoints - and every way it hands out SQL
+// that nothing binds is refused. One event stands at the cut and one a microsecond after it, so
 // the read holds the cut's own microsecond and nothing later.
 func TestABoundStatementReadsTheEventsShadow(t *testing.T) {
 	database := storetest.Open(t)
@@ -173,13 +173,13 @@ func TestABoundStatementReadsTheEventsShadow(t *testing.T) {
 		if err := database.Pool.AcquireFunc(atCut, func(*pgxpool.Conn) error { return nil }); !refusedAtCut(err, "AcquireFunc") {
 			t.Errorf("a connection acquired for a function at the cut: %v, want it refused", err)
 		}
-		if connection, err := database.Pool.Listener(atCut); !refusedAtCut(err, "Listener") {
+		if connection, err := storetest.Listener(t, database.Pool)(atCut); !refusedAtCut(err, "Listener") {
 			if connection != nil {
 				_ = connection.Close(ctx)
 			}
 			t.Errorf("a listening connection at the cut: %v, want it refused", err)
 		}
-		if connection, err := database.Pool.Dedicated(atCut, "asof-test"); !refusedAtCut(err, "Dedicated") {
+		if connection, err := storetest.Dedicated(t, database.Pool)(atCut, "asof-test"); !refusedAtCut(err, "Dedicated") {
 			if connection != nil {
 				_ = connection.Close(ctx)
 			}
@@ -197,12 +197,12 @@ func TestABoundStatementReadsTheEventsShadow(t *testing.T) {
 	})
 }
 
-// A statement bound to a cut holds the cut in its text, so each new cut is a new text. The store
-// sends such a statement with its description cached on the client alone
+// A statement bound to a cut holds the cut in its text, so each new cut is a new text. The cut
+// decorator sends such a statement with its description cached on the client alone
 // (pgx.QueryExecModeCacheDescribe): a read at a cut leaves no prepared statement on its
 // connection, where pgx's default mode would keep one for each text and push the present
 // statements out of the connection's cache. A batch at a cut leaves none either: pgx sends a
-// batch in the connection's own mode, so the store sends each statement of a batch at a cut on
+// batch in the connection's own mode, so the decorator sends each statement of a batch at a cut on
 // its own, from a transaction opened at the cut and from the pool.
 func TestABoundStatementLeavesNoPreparedStatement(t *testing.T) {
 	database := storetest.Open(t)
@@ -370,8 +370,8 @@ func TestAWriteThatBindPassesIsRefusedAtTheCutByTheDatabase(t *testing.T) {
 	}
 }
 
-// refusedAtCut reports whether err is the store's refusal of method under a cut.
+// refusedAtCut reports whether err is the cut decorator's refusal of method under a cut.
 func refusedAtCut(err error, method string) bool {
-	var refused *store.RefusedAtCutError
+	var refused *asof.RefusedAtCutError
 	return errors.As(err, &refused) && refused.Method == method
 }

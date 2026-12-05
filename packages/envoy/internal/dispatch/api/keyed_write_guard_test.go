@@ -58,9 +58,9 @@ var keyedWriteGuardStops = map[string]string{
 	// (versionAtTheCut), only where the context carries a cut: by the text read (documentText),
 	// which the answers of PATCH /api/v2/artifacts/{id} and of the /api/v2 uploads share through
 	// artifactRowsV2, by the block route and by the checks' read.
-	// At a cut the store
-	// sends the batch in a read-only transaction of its own (store.Pool.SendBatch), which refuses
-	// every write.
+	// At a cut the cut decorator over the store's pool sends the batch in a read-only transaction
+	// of its own (asof.Decorate's SendBatch, through store.Conn's BeginRead), which refuses every
+	// write.
 	"api.server.versionAtTheCut": "reads at a cut, which no keyed write's context carries",
 	// The pool itself: its statement methods are what the guard looks for at their call sites.
 	"store.Pool.Exec": "", "store.Pool.Query": "", "store.Pool.QueryRow": "", "store.Pool.SendBatch": "",
