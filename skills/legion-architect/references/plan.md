@@ -51,7 +51,7 @@ What task b must deliver.
 
 Name the steps in `steps` in the order they run.
 A `planner` step may stand at any place, and `implementer` stands before each `tester`, `reviewer` and `acceptance:owner` step of its task, since each of them reads the pull request the implementer opens: a plan that names one of them before its task's `implementer` step is refused with a reason that ends `This release of Legion does not carry it out yet.`
-A task that needs other tasks may have no `implementer` step: its `tester`, `reviewer` and `acceptance:owner` steps then read the pull request that Legion opens for that task, which holds the work of the tasks it needs.
+A task that needs other tasks may have no `implementer` step where no step of it is of the type implementation: its `tester`, `reviewer` and `acceptance:owner` steps then read the pull request that Legion opens for that task, which holds the work of the tasks it needs.
 A task that needs no task and has no `implementer` step is refused, since its steps have no work to read.
 The table lists the steps in the order of the default steps:
 

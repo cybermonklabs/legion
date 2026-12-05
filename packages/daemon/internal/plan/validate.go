@@ -133,7 +133,7 @@ var causeWords = [causes]string{
 	stepKey:                "steps that name a key this release does not take",
 	roleTwice:              "roles a task names at two steps",
 	keyTwoRoles:            "keys a task runs on two roles",
-	noImplementer:          "tasks that need no task and have no step implementer",
+	noImplementer:          "tasks with no step implementer that need no task or have a step of the type implementation",
 	readsBeforeImplementer: "steps that read a pull request before their task's step implementer",
 	implementationAfter:    "steps of the type implementation after the step implementer",
 	noTaskBlock:            "plans with no task block",
@@ -540,7 +540,8 @@ func cycleFrom(needs [][]int, component, parent []int, task int) (path []int) {
 // (Sinks), more than one task that merges (Merging), a role block, and, for each task, `owner`, a
 // task that is a part of another (Places), the key owner on a role but acceptance, acceptance with
 // a key but owner or with none, a role named at two steps, a key other than owner whose steps name
-// two or more roles, no implementer in a task that needs no task, each step of a role that reads a
+// two or more roles, no implementer in a task that needs no task or that has a step of the type
+// implementation, each step of a role that reads a
 // pull request before its task's implementer step, and each step after the implementer's whose role
 // d gives the type implementation, since Legion's retro of a task with an implementer is done by
 // the implementer. A plan of several tasks, and a task's `needs`, are taken: each task starts once
@@ -549,8 +550,9 @@ func cycleFrom(needs [][]int, component, parent []int, task int) (path []int) {
 // taken: it names the agent of its steps (AgentOf). Its steps stand in any other order: the planner
 // at any place, the tester, the reviewer and the acceptance in any order after the implementer, a
 // role of the deployment of the type implementation before the implementer, and a role of the
-// deployment of another type at any place. A task that needs other tasks may have no implementer:
-// its tester, reviewer and acceptance read the pull request Legion opens for it (readsPullRequest).
+// deployment of another type at any place. A task that needs other tasks may have no implementer
+// where it has no step of the type implementation at all: its tester, reviewer and acceptance read
+// the pull request Legion opens for it (readsPullRequest), and its owner does its retro.
 // A task that names no steps runs the project's default steps, which the configuration loader holds
 // to these same checks, so none of its step causes apply. Its reasons are bounded as reasons bounds
 // each kind.
@@ -594,9 +596,11 @@ func taskReasons(t Task, d Deployment, found *reasons) {
 // implementer, that is the pull request the implementer's step opens, and the implementer's move on
 // waits for it (the workflow's guard hasOpenOrMergedPR), so such a step before the implementer's
 // has no pull request to read, and this release refuses it. A task that needs other tasks and has
-// no implementer gets its pull request from Legion (the daemon's openTaskPullRequest), and its
-// steps read that one: their work attests the work of the tasks it needs. A task that needs no task
-// and has no implementer attests nothing, and this release refuses it (noImplementer). A role of
+// no step of the type implementation gets its pull request from Legion (the daemon's
+// openTaskPullRequest), and its steps read that one: their work attests the work of the tasks it
+// needs. A task that needs no task and has no implementer attests nothing, and this release
+// refuses it (noImplementer), as it refuses a task with no implementer whose step of a role of the
+// deployment has the type implementation, for which Legion opens no pull request. A role of
 // the deployment reports pass or fail and reads no pull request, so it needs no implementer before
 // it. The role decides, never the step's type.
 var readsPullRequest = map[string]bool{"tester": true, "reviewer": true, "acceptance": true}
@@ -605,10 +609,12 @@ var readsPullRequest = map[string]bool{"tester": true, "reviewer": true, "accept
 // names the key owner on a role but acceptance, or acceptance with a key but owner or with none, in
 // step order; each role named at two steps, at its first two; each key other than owner whose
 // steps name two or more roles, in the order of its first step; no implementer in a task that
-// needs no task; each step of a role that reads a pull request before the task's implementer step,
-// in step order, named by its word as the plan writes it; and each step after the implementer's
-// whose role d gives the type implementation, in step order. A task with no implementer that needs
-// other tasks has neither of the last two causes: its steps read the pull request Legion opens for
+// needs no task or that has a step of the type implementation, named by its first such step; each
+// step of a role that reads a pull request before the task's implementer step, in step order, named
+// by its word as the plan writes it; and each step after the implementer's whose role d gives the
+// type implementation, in step order. A task with no implementer that needs other tasks and has no
+// step of the type implementation has none of the last three causes: its steps read the pull
+// request Legion opens for
 // it (readsPullRequest). The owner does the accepting step in this release, so a key on it but
 // owner would name an agent Legion does not run it in.
 func stepReasons(t Task, d Deployment, found *reasons) {
@@ -679,9 +685,19 @@ func stepReasons(t Task, d Deployment, found *reasons) {
 		})
 	}
 	if implementerAt == 0 {
-		if len(t.Needs) == 0 {
+		// The first step of the type implementation, 0 for none: a task that needs other tasks
+		// may lack the implementer only where it has none, as record.StoredPlan.Implements and
+		// record.OwnersRetro read it, so Legion opens its pull request and its owner does its retro.
+		implementsAt := slices.IndexFunc(t.Steps, func(step Step) bool { return d.Roles[step.Role].Type == TypeImplementation }) + 1
+		switch {
+		case len(t.Needs) == 0:
 			found.yet(noImplementer, t.ID, func() string {
 				return fmt.Sprintf("task %s has no step implementer and needs no task, so its steps have no work to read.", t.ID)
+			})
+		case implementsAt > 0:
+			found.yet(noImplementer, t.ID, func() string {
+				return fmt.Sprintf("task %s has no step implementer and names %s at step %d, a step of the type implementation: a task with no step implementer has no step of that type in this release.",
+					t.ID, quoted(t.Steps[implementsAt-1].Role), implementsAt)
 			})
 		}
 		return
