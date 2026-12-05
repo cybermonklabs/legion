@@ -219,9 +219,10 @@ export interface AgentStreamConversationFrame {
 }
 
 /**
- * Sent only on the live frames subject, once when the publisher is armed after keeping records
- * while unwatched. `seq` is the last such record's sequence, not a transcript restore sequence.
- * A viewer that has not caught up to it can ask for a bounded replay and page back from its tail.
+ * Sent only on the live frames subject, on the first arm of a transcript attachment or after
+ * keeping more records while unwatched. `seq` is the attachment's sequence or the last such
+ * record's sequence, not a transcript restore sequence. A new attachment can follow a process
+ * that left unpublished turns on disk. The viewer can ask for a bounded replay and page from it.
  */
 export interface AgentStreamReplayNeededFrame {
   readonly v: typeof AGENT_STREAM_PROTOCOL;

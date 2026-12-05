@@ -1,5 +1,10 @@
 import { expect, test } from "bun:test";
-import type { AgentStreamFrame } from "@legion/contracts";
+import {
+  AGENT_STREAM_TRANSCRIPT_SEQ,
+  type AgentStreamFrame,
+  type AgentStreamReplay,
+  type AgentStreamReplayNeededFrame,
+} from "@legion/contracts";
 
 import * as reducer from "./agent-history";
 import { applyFrame, EMPTY_CONVERSATION } from "./conversation";
@@ -19,22 +24,28 @@ type HistoryPageRead = reducer.HistoryPageRead;
 type Transcript = Parameters<typeof acceptHistoryReplay>[0];
 type Turn = Extract<AgentStreamFrame, { kind: "message" }>;
 
-// One chain, six append-only turns, two host types, and at most seven events after mounting.
+// One chain, six append-only turns, two host types, and at most eight events after mounting.
 // A replay can fit the ring or only its newest turn. Each host has a fixed page size.
 // An outage event includes 0–2 offline writes before the next (separate) connection.
+// A restarted history-capable host keeps turns without publishing them until a watch arms it.
 // Reads settle in one event; auto and manual reads race for the same slot as in the hook.
 const MAX_TURNS = 6;
-const MAX_EVENTS = 7;
+const MAX_EVENTS = 8;
 const turns: Turn[] = Array.from({ length: MAX_TURNS }, (_, index) => {
   const at = index + 1;
   const id = `t${at}`;
   return {
     kind: "message",
     message: { at, id, parts: [{ text: id, type: "text" }], role: "user", streaming: false },
-    seq: at,
+    seq: AGENT_STREAM_TRANSCRIPT_SEQ,
     v: 1,
   };
 });
+// Processes number frames in disjoint ranges; the attachment itself takes the first number.
+const sequence = (epoch: number, turn: number) => epoch * (MAX_TURNS + 1) + turn;
+const streamTurns = Array.from({ length: MAX_EVENTS + 2 }, (_, epoch) =>
+  turns.map((turn, index) => ({ ...turn, seq: sequence(epoch, index + 1) }))
+);
 const bit = (turn: number) => 1 << (turn - 1);
 const has = (mask: number, turn: number) => (mask & bit(turn)) !== 0;
 
@@ -44,6 +55,21 @@ interface Host {
   readonly count: number;
   readonly epoch: number;
   readonly ringStart: number;
+  readonly watched: boolean;
+  readonly unwatchedThrough?: number;
+}
+
+function append(host: Host, count: number): Host {
+  if (count === 0) return host;
+  const end = host.count + count;
+  return host.watched
+    ? { ...host, count: end }
+    : { ...host, count: end, unwatchedThrough: sequence(host.epoch, end) };
+}
+
+function armingNotice(host: Host): AgentStreamReplayNeededFrame | undefined {
+  if (host.watched || host.unwatchedThrough === undefined) return;
+  return { kind: "replay-needed", seq: host.unwatchedThrough, v: 1 };
 }
 
 // Only the host translates these tokens. A tail cursor has no fixed position; a restart
@@ -55,10 +81,15 @@ function page(host: Host, before: string, transient: boolean) {
   if (transient) return { kind: "transient" } as const;
   const end = upper === "tail" ? host.count : Number(upper);
   const start = Math.max(0, end - host.pageSize);
+  const ring = streamTurns[host.epoch];
+  const fromRing = Math.max(start, host.ringStart);
+  const frames =
+    fromRing === start ? ring.slice(start, end) : turns.slice(start, Math.min(end, fromRing));
+  if (fromRing > start && fromRing < end) frames.push(...ring.slice(fromRing, end));
   return {
     earlier: start === 0 ? undefined : cursor(host, start),
     end,
-    frames: turns.slice(start, end),
+    frames,
     kind: "page",
     start,
     upperEdge: upper === "tail" ? undefined : end + 1,
@@ -76,6 +107,7 @@ interface Mount {
   readonly proof: number;
   readonly lastStreamed: number;
   readonly expired: readonly Target[];
+  readonly handledUnwatchedThrough: number;
 }
 interface State {
   readonly host: Host;
@@ -85,6 +117,7 @@ const freshMount: Mount = {
   actual: { conversation: EMPTY_CONVERSATION, history: EMPTY_HISTORY },
   delivered: 0,
   expired: [],
+  handledUnwatchedThrough: 0,
   lastStreamed: 0,
   link: "down",
   proof: 0,
@@ -155,15 +188,19 @@ function oracle({ host, mount }: State, view: Controls): string | undefined {
   const shown = mount.actual.conversation.messages;
   let size = 0;
   let previous: number | undefined;
-  const marks = new Map(view.gaps.map((gap) => [gap.id, gap]));
-  if (marks.size !== view.gaps.length) return "duplicate inline line";
+  let matchedMarks = 0;
   for (let at = 1; at <= host.count; at += 1) {
     if (!has(delivered, at)) continue;
     const id = `t${at}`;
     if (shown[size]?.id !== id) return `expected retained turn ${id} at index ${size}`;
     size += 1;
-    const mark = marks.get(id);
-    marks.delete(id);
+    let mark: Controls["gaps"][number] | undefined;
+    for (const gap of view.gaps) {
+      if (gap.id !== id) continue;
+      if (mark !== undefined) return "duplicate inline line";
+      mark = gap;
+      matchedMarks += 1;
+    }
     if (previous !== undefined && previous !== at - 1) {
       if (mark === undefined)
         return `actual hole between t${previous} and ${id} has no inline line`;
@@ -193,7 +230,7 @@ function oracle({ host, mount }: State, view: Controls): string | undefined {
     previous = at;
   }
   if (shown.length !== size) return "extra or duplicate turn";
-  if (marks.size !== 0) return `inline line not attached to a delivered turn: ${[...marks.keys()]}`;
+  if (matchedMarks !== view.gaps.length) return "inline line not attached to a delivered turn";
 }
 
 function record(
@@ -214,7 +251,7 @@ function record(
 
 type Replay = "tail" | "ring" | "restore" | "restore-tail";
 type Action =
-  | { kind: "write" | "sleep" | "wake" }
+  | { kind: "write" | "sleep" | "wake" | "re-arm" }
   | { kind: "drop"; count: number }
   | { kind: "restart"; restored: boolean }
   | { kind: "connect"; replay: Replay | "none" }
@@ -231,6 +268,7 @@ function* actions({ host, mount }: State, view: Controls | undefined): Iterable<
   yield { kind: "restart", restored: false };
   if (host.pageable) yield { kind: "restart", restored: true };
   if (mount.link === "down") yield { kind: "connect", replay: "none" };
+  if (mount.link !== "down") yield { kind: "re-arm" };
   if (mount.link !== "live") {
     const replays: Replay[] = ["tail", "ring"];
     if (host.pageable && host.ringStart > 0) replays.push("restore", "restore-tail");
@@ -283,6 +321,29 @@ interface Run {
   readonly coverage: Set<string>;
   readonly fail: (reason: string) => never;
 }
+
+// The hook intercepts this live frame before applying any conversation frames. It changes
+// subscriptions, not chains. The watermark neither delivers a turn nor proves adjacency.
+function hearNotice(
+  mount: Mount,
+  notice: AgentStreamReplayNeededFrame | undefined,
+  run: Run
+): Mount {
+  if (notice === undefined) return mount;
+  if (notice.seq <= mount.handledUnwatchedThrough) {
+    run.coverage.add("replay covered queued notice");
+    return mount;
+  }
+  run.coverage.add("replay requested by notice");
+  return {
+    ...mount,
+    actual: { ...mount.actual, history: pauseHistory(mount.actual, true) },
+    handledUnwatchedThrough: notice.seq,
+    lastStreamed: 0,
+    link: "waiting",
+  };
+}
+
 function step(state: State, action: Action, view: Controls | undefined, run: Run): State {
   let { host, mount } = state;
   switch (action.kind) {
@@ -292,13 +353,17 @@ function step(state: State, action: Action, view: Controls | undefined, run: Run
       run.coverage.add("sleep/wake");
       return { host, mount: freshMount };
     case "write": {
-      host = { ...host, count: host.count + 1 };
+      host = append(host, 1);
       if (mount === undefined || mount.link === "down") {
         run.coverage.add("offline turn");
         return { host, mount };
       }
+      if (!host.watched) {
+        run.coverage.add("unwatched turn");
+        return { host, mount };
+      }
       const at = host.count;
-      const conversation = applyFrame(mount.actual.conversation, turns[at - 1]);
+      const conversation = applyFrame(mount.actual.conversation, streamTurns[host.epoch][at - 1]);
       run.coverage.add("live turn");
       return {
         host,
@@ -318,7 +383,7 @@ function step(state: State, action: Action, view: Controls | undefined, run: Run
     case "drop":
       run.coverage.add(action.count === 0 ? "outage without offline turns" : "offline turn");
       return {
-        host: { ...host, count: host.count + action.count },
+        host: append(host, action.count),
         mount: {
           ...mount,
           actual: { ...mount.actual, history: pauseHistory(mount.actual, true) },
@@ -334,32 +399,65 @@ function step(state: State, action: Action, view: Controls | undefined, run: Run
           ...host,
           epoch: host.epoch + 1,
           ringStart: action.restored ? 0 : host.count,
+          unwatchedThrough: host.pageable ? sequence(host.epoch + 1, 0) : undefined,
+          // Keep the cursorless shape's existing behavior; it has no notice protocol.
+          watched: !host.pageable,
         },
         mount,
       };
+    case "re-arm": {
+      const notice = armingNotice(host);
+      if (notice === undefined) run.coverage.add("ordinary re-arm");
+      if (host.watched) return state;
+      return { host: { ...host, watched: true }, mount: hearNotice(mount, notice, run) };
+    }
     case "connect":
     case "answer": {
+      // The relay watches before asking for a reply. If the reply wins, its watermark
+      // covers the notice queued on the live subject; if not, a watch can deliver the
+      // notice before that reply (re-arm), or the request can remain unanswered.
+      const notice = armingNotice(host);
+      if (!host.watched) host = { ...host, watched: true };
       const actual =
         action.kind === "connect"
           ? { ...mount.actual, history: pauseHistory(mount.actual) }
           : mount.actual;
       if (action.replay === "none") {
         run.coverage.add("no replay");
-        return { host, mount: { ...mount, actual, link: "waiting" } };
+        return { host, mount: hearNotice({ ...mount, actual, link: "waiting" }, notice, run) };
       }
       if (action.replay.startsWith("restore")) host = { ...host, ringStart: 0 };
       const limited = action.replay === "tail" || action.replay === "restore-tail";
       const start = Math.max(host.ringStart, limited ? host.count - 1 : 0);
-      const frames = turns.slice(start, host.count);
+      const frames = streamTurns[host.epoch].slice(start, host.count);
       const earlier = !host.pageable
         ? undefined
         : start === 0
           ? null
           : cursor(host, frames.length === 0 ? "tail" : start);
+      const reply: AgentStreamReplay = {
+        frames,
+        session_id: "model",
+        v: 1,
+        ...(earlier === undefined ? {} : { earlier }),
+        ...(host.unwatchedThrough === undefined ? {} : { unwatchedThrough: host.unwatchedThrough }),
+      };
       const shape = `${frames.length === 0 ? "empty" : "nonempty"} ${earlier === null ? "null" : earlier === undefined ? "absent" : "cursor"}`;
       run.coverage.add(shape);
       const replays = mount.replays + 1;
-      const next = acceptHistoryReplay(actual, frames, earlier, replays, true, undefined);
+      const through = reply.unwatchedThrough ?? 0;
+      const retained =
+        through > mount.handledUnwatchedThrough
+          ? { ...actual, history: pauseHistory(actual, true) }
+          : actual;
+      const next = acceptHistoryReplay(
+        retained,
+        reply.frames,
+        reply.earlier,
+        replays,
+        true,
+        undefined
+      );
       const replayed = record(
         {
           ...mount,
@@ -368,13 +466,14 @@ function step(state: State, action: Action, view: Controls | undefined, run: Run
               ? { ...next, history: finishHistoryProbe(next.history, host.pageable) }
               : next,
           expired: [],
+          handledUnwatchedThrough: Math.max(mount.handledUnwatchedThrough, through),
           lastStreamed: frames.length === 0 ? 0 : host.count,
           link: "live",
           replays,
         },
         start,
         host.count,
-        earlier === null
+        reply.earlier === null
       );
       if (mount.expired.length > 0) {
         const replied = controls(replayed);
@@ -389,7 +488,7 @@ function step(state: State, action: Action, view: Controls | undefined, run: Run
         }
         run.coverage.add("expired request answered by fresh host");
       }
-      return { host, mount: replayed };
+      return { host, mount: hearNotice(replayed, notice, run) };
     }
     case "read": {
       if (view === undefined) return run.fail("read requires controls");
@@ -496,6 +595,70 @@ function step(state: State, action: Action, view: Controls | undefined, run: Run
 
 // Each fixed trace must also be reached by the exhaustive walk for that host.
 const witnesses = [
+  // Put the alternate-cursor case first so it also diagnoses the reviewed reducer on its own.
+  {
+    events:
+      "connect tail,drop +1,connect tail,restart empty,press top,answer tail,press top,press top",
+    name: "R6 the top page proves adjacency across an inline cursor",
+    outcome: "press top duplicate",
+    pageSize: 1,
+    provedBefore: 3,
+  },
+  {
+    events: "connect ring,restart empty,write,re-arm,answer ring,write",
+    name: "R6 re-arm replays a turn recorded while the open view was unwatched",
+    outcome: "replay requested by notice",
+    pageSize: MAX_TURNS,
+    finalTurns: ["t1", "t2", "t3", "t4"],
+  },
+  {
+    events: "connect ring,restart empty,write,re-arm,write,answer tail",
+    name: "R6 a bounded re-arm replay leaves a usable gap before the next live turn",
+    outcome: "replay requested by notice",
+    pageSize: 1,
+    finalTurns: ["t1", "t2", "t4"],
+    gapBefore: "t4",
+    waitingBefore: "t4",
+  },
+  {
+    events: "connect tail,restart empty,write,restart empty,re-arm,write,answer tail",
+    name: "a first watch recovers history left unwatched across two publisher restarts",
+    outcome: "replay requested by notice",
+    pageSize: 1,
+    finalTurns: ["t2", "t4"],
+    gapBefore: "t4",
+    waitingBefore: "t4",
+  },
+  {
+    events: "connect none,write,restart empty,write,write,answer tail",
+    name: "a bounded retry accounts for live turns shown after the first replay timed out",
+    outcome: "replay covered queued notice",
+    pageSize: 1,
+    finalTurns: ["t3", "t5"],
+    gapBefore: "t5",
+  },
+  {
+    events: "connect tail,write,drop +0,connect tail,restart empty,press top,re-arm,answer tail",
+    name: "a re-arm replay replaces an untried alternate for an expired top cursor",
+    outcome: "expired request answered by fresh host",
+    pageSize: 1,
+  },
+  {
+    events: "restart empty,connect tail,restart empty,write,re-arm,write",
+    initialTurns: 0,
+    name: "re-arm revokes the start proved by an earlier empty replay",
+    outcome: "replay requested by notice",
+    pageSize: MAX_TURNS,
+    waitingTop: true,
+  },
+  {
+    events: "connect tail,restart empty,re-arm,write,restart empty,write,write,answer tail",
+    name: "a replay covering a newer notice pauses at the latest displayed turn",
+    outcome: "replay covered queued notice",
+    pageSize: 1,
+    finalTurns: ["t2", "t3", "t5"],
+    gapBefore: "t5",
+  },
   {
     events: "connect tail,drop +0,restart empty,connect ring,press top,press top,press top",
     name: "R4 expired top, empty tail already delivered",
@@ -588,7 +751,19 @@ const witnesses = [
 ] as const;
 
 function start(pageable: boolean, pageSize: number, count: number): State {
-  return { host: { count, epoch: 1, pageable, pageSize, ringStart: 0 }, mount: freshMount };
+  return {
+    // The initial publisher has already been armed; only its replay carries the watermark.
+    host: {
+      count,
+      epoch: 1,
+      pageable,
+      pageSize,
+      ringStart: 0,
+      watched: true,
+      ...(pageable && { unwatchedThrough: sequence(1, 0) }),
+    },
+    mount: freshMount,
+  };
 }
 
 function newRun(trace: string[]): Run {
@@ -620,21 +795,53 @@ for (const witness of witnesses) {
       if (action === undefined) return run.fail(`witness event not enabled: ${event}`);
       state = step(state, action, view, run);
       view = inspect(state, run);
-      if ("waitingBefore" in witness && event === "write") {
+      if (
+        "waitingBefore" in witness &&
+        action.kind === "write" &&
+        `t${state.host.count}` === witness.waitingBefore
+      ) {
         expect(view?.gaps).toContainEqual({ id: witness.waitingBefore, kind: "waiting" });
       }
     }
     if ("waitingTop" in witness) expect(view?.top).toEqual({ disabled: true, kind: "waiting" });
+    if ("provedBefore" in witness) {
+      expect(has(state.mount?.proof ?? 0, witness.provedBefore)).toBe(true);
+    }
+    if ("finalTurns" in witness) {
+      expect(state.mount?.actual.conversation.messages.map(({ id }) => id)).toEqual(
+        witness.finalTurns
+      );
+    }
+    if ("gapBefore" in witness) {
+      const gap = view && select(view, witness.gapBefore);
+      expect(gap).toMatchObject({ disabled: false, error: false, kind: "gap" });
+    }
     expect(run.coverage).toContain(witness.outcome);
   });
 }
 
-// Exact product-state reuse only: include all reducer data (including Sets), independent host
-// and wire facts, and remaining depth. Prefixes matching a witness are always expanded.
-function key(state: State, remaining: number): string {
-  return JSON.stringify([remaining, state], (_key, value: unknown) =>
-    value instanceof Set ? [...value] : value
-  );
+// Compare the entire product state. Walk shortest prefixes first, so the first visit has
+// enough events left to cover every suffix of later visits. Also expand fixed witness paths.
+function stateKey(): (state: State) => string {
+  // History and conversation are immutable and shared across many host/wire states.
+  const byObject = new WeakMap<object, number>();
+  const byValue = new Map<string, number>();
+  function id(value: object): number {
+    const cached = byObject.get(value);
+    if (cached !== undefined) return cached;
+    const encoded = JSON.stringify(value, (_key, part: unknown) =>
+      part instanceof Set ? [...part] : part
+    );
+    const valueId = byValue.get(encoded) ?? byValue.size;
+    byValue.set(encoded, valueId);
+    byObject.set(value, valueId);
+    return valueId;
+  }
+  return ({ host, mount }) => {
+    if (mount === undefined) return JSON.stringify(host);
+    const { actual, ...wire } = mount;
+    return JSON.stringify([host, wire, id(actual.history), id(actual.conversation)]);
+  };
 }
 
 for (const [pageable, pageSize, count] of [
@@ -650,6 +857,8 @@ for (const [pageable, pageSize, count] of [
     const { coverage } = run;
     const reached = new Set<string>();
     const seen = new Set<string>();
+    const key = stateKey();
+    const checked = Array<number>(MAX_EVENTS).fill(0);
     const required = pageable
       ? witnesses
           .filter(
@@ -659,31 +868,62 @@ for (const [pageable, pageSize, count] of [
           )
           .map(({ name, events }) => ({ name, path: events.split(",") }))
       : [];
-    function walk(state: State, remaining: number, candidates: typeof required): void {
-      const view = inspect(state, run);
-      if (remaining === 0) return;
-      if (candidates.length === 0) {
-        const id = key(state, remaining);
-        if (seen.has(id)) return;
-        seen.add(id);
-      }
-      for (const action of actions(state, view)) {
-        const event = actionName(action);
-        const next =
-          candidates.length === 0
-            ? candidates
-            : candidates.filter(({ path }) => path[trace.length] === event);
-        trace.push(event);
-        const updated = step(state, action, view, run);
-        for (const witness of next) {
-          if (witness.path.length === trace.length) reached.add(witness.name);
-        }
-        walk(updated, remaining - 1, next);
-        trace.pop();
-      }
+    interface Branch {
+      state: State;
+      view: Controls | undefined;
+      events: string[];
+      candidates: typeof required;
     }
-    walk(start(pageable, pageSize, count), MAX_EVENTS, required);
+    const initial = start(pageable, pageSize, count);
+    let frontier: Branch[] = [
+      { candidates: required, events: [], state: initial, view: inspect(initial, run) },
+    ];
+    seen.add(key(initial));
+    for (let depth = 0; depth < MAX_EVENTS; depth += 1) {
+      const following: Branch[] = [];
+      for (const { candidates, events, state, view } of frontier) {
+        trace.length = 0;
+        trace.push(...events);
+        for (const action of actions(state, view)) {
+          const event = actionName(action);
+          const next =
+            candidates.length === 0
+              ? candidates
+              : candidates.filter(({ path }) => path[depth] === event);
+          trace.push(event);
+          const updated = step(state, action, view, run);
+          const updatedView = inspect(updated, run);
+          checked[depth] += 1;
+          for (const witness of next) {
+            if (witness.path.length === trace.length) reached.add(witness.name);
+          }
+          if (depth + 1 < MAX_EVENTS) {
+            const id = key(updated);
+            if (next.length > 0 || !seen.has(id)) {
+              seen.add(id);
+              following.push({
+                candidates: next,
+                events: [...trace],
+                state: updated,
+                view: updatedView,
+              });
+            }
+          }
+          trace.pop();
+        }
+      }
+      frontier = following;
+    }
     expect([...reached].sort()).toEqual(required.map(({ name }) => name).sort());
+    if (pageable) {
+      expect(coverage).toContain("ordinary re-arm");
+      expect(coverage).toContain("unwatched turn");
+      expect(coverage).toContain("replay requested by notice");
+      expect(coverage).toContain("replay covered queued notice");
+    } else {
+      expect(coverage).not.toContain("replay requested by notice");
+      expect(coverage).not.toContain("replay covered queued notice");
+    }
     expect(coverage).toContain(pageable ? "nonempty cursor" : "nonempty absent");
     expect(coverage).toContain(pageable ? "nonempty null" : "empty absent");
     expect(coverage).toContain("no replay");
@@ -708,5 +948,8 @@ for (const [pageable, pageSize, count] of [
       expect(coverage).toContain("auto inline page");
       expect(coverage).toContain("auto inline transient");
     }
-  });
+    console.log(
+      `Checked prefixes by depth, with identical suffixes reused (pageable=${pageable}, page size=${pageSize}, initial turns=${count}): ${checked.join(", ")}`
+    );
+  }, 30_000);
 }

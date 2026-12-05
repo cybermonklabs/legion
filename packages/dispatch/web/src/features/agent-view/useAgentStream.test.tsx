@@ -6,10 +6,13 @@ import type {
   AgentStreamReplay,
   AgentStreamReplayNeededFrame,
 } from "@legion/contracts";
+import { agentStreamFramesSubject } from "@legion/contracts/agent-stream";
 import { LIVE_SOCKET_MAX_AGE_CLOSE } from "@legion/contracts/dispatch-api-constants";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
+
+import { AgentStreamPublisher } from "../../../../../pi-shared/src/agent-stream";
 
 import {
   errorFrame,
@@ -283,6 +286,141 @@ test("an initial replay covers its queued notice even when a history page is sti
   expect(result.current.history.control?.kind).toBe("page");
   expect(result.current.conversation.messages.map(({ id }) => id)).toEqual(["newest"]);
 });
+
+test("a publisher's first watch asks a mounted view to recover turns missed across two restarts", async () => {
+  const { result } = renderStream(PLANNER);
+  const socket = sockets.latest();
+  act(() => socket.open());
+  const subject = agentStreamFramesSubject(PLANNER);
+  const pending: unknown[] = [];
+  const flushFrames = () => {
+    for (const frame of pending.splice(0)) liveFrame(socket, PLANNER, frame);
+  };
+  const nativeTurn = (timestamp: number) => ({
+    content: [{ text: `t${timestamp}`, type: "text" }],
+    role: "assistant",
+    timestamp,
+  });
+  const transcript = [nativeTurn(1), nativeTurn(2)];
+  const startPublisher = (now: number, hasEarlier: boolean) => {
+    const publisher = new AgentStreamPublisher({
+      now: () => now,
+      publish: (_subject, payload) => pending.push(JSON.parse(payload)),
+    });
+    publisher.setConversation(subject, "same chain");
+    publisher.attachHistory(
+      PLANNER,
+      {
+        read: () => ({ messages: transcript, withMessageBodies: (use) => use(async (row) => row) }),
+      },
+      () => hasEarlier
+    );
+    return publisher;
+  };
+
+  const first = startPublisher(1_000, false);
+  first.restore(transcript);
+  first.noteViewer();
+  first.publishState(subject);
+  responder(socket, PLANNER, true);
+  const initial = first.replay(PLANNER);
+  expect(pending).toContainEqual({ kind: "replay-needed", seq: initial.unwatchedThrough, v: 1 });
+  replay(socket, PLANNER, initial);
+  flushFrames(); // The relay forwards its explicit replay before queued frames.
+  expect(socket.subscribes()).toHaveLength(1);
+  expect(result.current.replays).toBe(1);
+
+  const second = startPublisher(2_000, true);
+  const missed = nativeTurn(3);
+  transcript.push(missed);
+  second.record(subject, missed, false);
+  expect(pending).toEqual([]);
+
+  // The new ring is empty. The only record of t3 is in the native transcript.
+  const third = startPublisher(3_000, true);
+  third.noteViewer();
+  third.publishState(subject);
+  expect(third.replay(PLANNER).frames).toEqual([]);
+  flushFrames(); // The already-open relay only sent a watch, not a replay request.
+  expect(socket.subscribes()).toHaveLength(2);
+
+  const newest = nativeTurn(4);
+  transcript.push(newest);
+  third.record(subject, newest, false);
+  responder(socket, PLANNER, true);
+  flushFrames(); // The new subscription can forward t4 after its first request times out.
+  expect(result.current.history.gaps).toEqual([{ beforeMessageId: "a4", kind: "waiting" }]);
+
+  const recovered = third.replay(PLANNER);
+  expect(recovered.unwatchedThrough ?? 0).toBeGreaterThan(initial.unwatchedThrough ?? 0);
+  replay(socket, PLANNER, recovered);
+  expect(socket.subscribes()).toHaveLength(2);
+  expect(result.current.replays).toBe(2);
+  expect(result.current.conversation.messages.map(({ id }) => id)).toEqual(["a1", "a2", "a4"]);
+  const gap = result.current.history.gaps[0];
+  expect(gap).toMatchObject({ beforeMessageId: "a4", disabled: false, kind: "gap" });
+  if (gap?.kind !== "gap") throw new Error("expected an inline history control");
+
+  const read = spyOn(api, "getAgentStreamHistory").mockImplementation(async (session, before) => {
+    const page = await third.history(session, before);
+    if (page === undefined) throw new Error("expected a page from the current publisher");
+    return page;
+  });
+  try {
+    await act(() => gap.load());
+    expect(result.current.conversation.messages.map(({ id }) => id)).toEqual([
+      "a1",
+      "a2",
+      "a3",
+      "a4",
+    ]);
+    expect(result.current.history.gaps).toEqual([]);
+  } finally {
+    read.mockRestore();
+  }
+});
+
+test.each([true, false])(
+  "a bounded retry leaves a gap after the first replay times out (watermark: %s)",
+  async (hasWatermark) => {
+    const read = spyOn(api, "getAgentStreamHistory").mockResolvedValue({
+      frames: [turn("t1", 1, 1), turn("t2", 2, 1), turn("t3", 3, 1), turn("t4", 4, 1)],
+      kind: "history",
+      session_id: PLANNER,
+      v: 1,
+    });
+    try {
+      const { result } = renderStream(PLANNER);
+      const socket = sockets.latest();
+      act(() => socket.open());
+      // The timeout and successful retry have the same verdict, so the relay reports it only once.
+      responder(socket, PLANNER, true);
+      liveFrame(socket, PLANNER, turn("t3", 3, 103));
+      expect(result.current.replays).toBe(0);
+      replay(socket, PLANNER, {
+        earlier: "before t5",
+        frames: [turn("t5", 5, 205)],
+        ...(hasWatermark && { unwatchedThrough: 205 }),
+      });
+      if (hasWatermark) liveFrame(socket, PLANNER, { kind: "replay-needed", seq: 205, v: 1 });
+      expect(socket.subscribes()).toHaveLength(1);
+      expect(result.current.conversation.messages.map(({ id }) => id)).toEqual(["t3", "t5"]);
+      const gap = result.current.history.gaps[0];
+      expect(gap).toMatchObject({
+        beforeMessageId: "t5",
+        disabled: false,
+        error: false,
+        kind: "gap",
+      });
+      if (gap?.kind !== "gap") throw new Error("expected an inline history control");
+      await act(() => gap.load());
+      expect(read.mock.calls.map((call) => call[1])).toEqual(["before t5"]);
+      expect(result.current.history.gaps).toEqual([]);
+    } finally {
+      read.mockRestore();
+    }
+  }
+);
 
 // The hook watches the session it is given now: another id lets the old subscription go and sends
 // one for the new session, whose view starts over - nothing heard, nothing refused - so a session

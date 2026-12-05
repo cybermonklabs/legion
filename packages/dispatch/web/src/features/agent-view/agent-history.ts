@@ -90,17 +90,17 @@ export const EMPTY_HISTORY: AgentHistory = {
 
 export function pauseHistory(
   { conversation, history }: HistoryTranscript,
-  disconnected = false
+  newSubscription = false
 ): AgentHistory {
-  // An empty replay proves no earlier turns only until the next disconnect.
+  // An empty replay proves no earlier turns only until a fresh subscription is needed.
   const top =
-    disconnected && conversation.messages.length === 0 && history.top.kind === "start"
+    newSubscription && conversation.messages.length === 0 && history.top.kind === "start"
       ? EMPTY_HISTORY.top
       : history.top;
   // A new connection has a new retained edge, even if the last connection never replayed.
   // Repeated responder events on one connection keep its edge unless it held nothing.
   const beforeReplay =
-    disconnected || history.beforeReplay === undefined || history.beforeReplay.length === 0
+    newSubscription || history.beforeReplay === undefined || history.beforeReplay.length === 0
       ? conversation.messages
       : history.beforeReplay;
   if (
@@ -286,8 +286,11 @@ export function acceptHistoryReplay(
     boundary === undefined
       ? anchorPendingGap(previous.history, previous.conversation)
       : EMPTY_HISTORY;
+  // The first request can time out before any turns arrived. A bounded retry must account
+  // for turns the view received live in the meantime, even without a new responder event.
+  const retained = history.beforeReplay;
   const kept =
-    boundary === undefined ? (history.beforeReplay ?? previous.conversation.messages) : [];
+    boundary !== undefined ? [] : retained?.length ? retained : previous.conversation.messages;
   let { gaps, pendingGap } = history;
   // A cursorless first subscription is not a rebuild. Explicit start is not a truncated tail.
   const rebuilt = history.beforeReplay !== undefined || replay > 1;
@@ -673,8 +676,10 @@ export function rejectHistoryPage(
       : undefined;
   const awaitingReplay = noAnswer && fresh === undefined;
   const resubscribe = retryGap || (awaitingReplay && read.kind === "top");
-  const top: HistoryTop = awaitingReplay
-    ? { awaitingReplay: true, before, kind: "error", replay }
-    : topAt("error", fresh === undefined ? before : fresh, replay);
+  // A replay can arrive before the viewer tries the alternate, which may be expired too.
+  const top: HistoryTop =
+    noAnswer && fresh !== null
+      ? { awaitingReplay: true, before: fresh ?? before, kind: "error", replay }
+      : topAt("error", fresh === undefined ? before : fresh, replay);
   return { history: { ...failed, top }, resubscribe };
 }

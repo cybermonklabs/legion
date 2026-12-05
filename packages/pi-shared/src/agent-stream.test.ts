@@ -6,8 +6,8 @@ import {
   AGENT_STREAM_WATCH_TTL_MS,
   type AgentStreamFrame,
   type AgentStreamReplayNeededFrame,
-  PICTURE_PLACEHOLDER,
   agentStreamFramesSubject,
+  PICTURE_PLACEHOLDER,
 } from "@legion/contracts";
 import { renderInbound } from "@legion/envoy-client/delivery";
 
@@ -137,29 +137,35 @@ describe("AgentStreamPublisher", () => {
     publisher.record(agentStreamFramesSubject("other"), assistant(6, []), false);
     publisher.noteViewer();
     publisher.publishState(SUBJECT);
-    expect(published).toEqual([]);
-    expect(publisher.replay("s1")).not.toHaveProperty("unwatchedThrough");
+    expect(published).toEqual([{ kind: "replay-needed", seq: SEQ_START + 1, v: 1 }]);
+    // A restore or a write to another session did not advance the attachment's notice.
+    expect(publisher.replay("s1").unwatchedThrough).toBe(SEQ_START + 1);
     publisher.record(SUBJECT, assistant(10, [{ text: "one", type: "text" }]), false);
     advance(AGENT_STREAM_WATCH_TTL_MS);
     publisher.record(SUBJECT, assistant(20, [{ text: "two", type: "text" }]), false);
     publisher.record(SUBJECT, assistant(25, [{ text: "also unwatched", type: "text" }]), false);
-    expect(published).toHaveLength(1);
+    expect(published).toHaveLength(2);
     expect(publisher.replay("s1")).toEqual({ frames: [], session_id: "s1", v: 1 });
 
     publisher.noteViewer();
-    expect(publisher.replay("s1").unwatchedThrough).toBe(SEQ_START + 5);
+    expect(publisher.replay("s1").unwatchedThrough).toBe(SEQ_START + 6);
     // The same watch can accompany an explicit replay; its queued notice carries no turn bodies.
     publisher.publishState(SUBJECT);
     publisher.publishState(SUBJECT);
-    expect(published.slice(1)).toEqual([{ kind: "replay-needed", seq: SEQ_START + 5, v: 1 }]);
+    expect(published.slice(2)).toEqual([{ kind: "replay-needed", seq: SEQ_START + 6, v: 1 }]);
     publisher.record(SUBJECT, assistant(30, [{ text: "three", type: "text" }]), false);
-    expect(published.map(({ kind }) => kind)).toEqual(["message", "replay-needed", "message"]);
-    expect(publisher.replay("s1").unwatchedThrough).toBe(published[1]?.seq);
+    expect(published.map(({ kind }) => kind)).toEqual([
+      "replay-needed",
+      "message",
+      "replay-needed",
+      "message",
+    ]);
+    expect(publisher.replay("s1").unwatchedThrough).toBe(published[2]?.seq);
 
     advance(AGENT_STREAM_WATCH_TTL_MS);
     publisher.noteViewer();
     publisher.publishState(SUBJECT);
-    expect(published).toHaveLength(3);
+    expect(published).toHaveLength(4);
   });
 
   test("token deltas coalesce, and the settled message is always published", () => {
@@ -1039,7 +1045,7 @@ describe("the session this publisher serves", () => {
       publisher.record(SUBJECT, assistant(50, [{ text: "the old session", type: "text" }]), false);
       publisher.noteViewer();
       expect(publisher.replay("s1").frames).toHaveLength(1);
-      expect(publisher.replay("s1").unwatchedThrough).toBe(SEQ_START + 1);
+      expect(publisher.replay("s1").unwatchedThrough).toBe(SEQ_START + 2);
 
       if (change === "session") {
         publisher.reset();
@@ -1052,8 +1058,15 @@ describe("the session this publisher serves", () => {
       const next = change === "session" ? "s2" : "s1";
       publisher.attachHistory(next, history);
       publisher.publishState(agentStreamFramesSubject(next));
-      expect(published).toEqual([]);
-      expect(publisher.replay(next)).toEqual({ earlier: null, frames: [], session_id: next, v: 1 });
+      const notice = { kind: "replay-needed", seq: SEQ_START + 3, v: 1 };
+      expect(published).toEqual([notice]);
+      expect(publisher.replay(next)).toEqual({
+        earlier: null,
+        frames: [],
+        session_id: next,
+        unwatchedThrough: notice.seq,
+        v: 1,
+      });
     }
   );
 

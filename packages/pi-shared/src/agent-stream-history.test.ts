@@ -94,7 +94,8 @@ test.each(["restore", "record"])(
 
     const replay = stream.replay(SESSION);
     if (fill === "restore") {
-      expect(replay).not.toHaveProperty("unwatchedThrough");
+      expect(replay.unwatchedThrough).toBeGreaterThan(0);
+      expect(replay.unwatchedThrough).toBeLessThan(replay.frames[0]?.seq ?? 0);
     } else {
       expect(replay.unwatchedThrough).toBe(replay.frames.at(-1)?.seq);
     }
@@ -121,6 +122,30 @@ test.each(["restore", "record"])(
     expect(reads).toBe(0);
   }
 );
+
+test("the first watch of a replacement publisher can recover a turn it never recorded", async () => {
+  const missed = assistant(3, "recorded while the previous publisher was unwatched");
+  const previous = publisher();
+  previous.attachHistory(SESSION, { read: () => undefined });
+  previous.record(SUBJECT, missed, false);
+  // The old publisher stopped without having sent its notice. Only the native transcript remains.
+  expect(previous.replay(SESSION)).toEqual({ frames: [], session_id: SESSION, v: 1 });
+
+  const published: unknown[] = [];
+  const next = new AgentStreamPublisher({
+    now: () => 2_000,
+    publish: (_subject, payload) => published.push(JSON.parse(payload)),
+  });
+  const transcript = [assistant(1, "old"), assistant(2, "held"), missed];
+  next.attachHistory(SESSION, { read: () => materializedHistory(transcript) }, () => true);
+  next.noteViewer();
+  next.publishState(SUBJECT);
+  const replay = next.replay(SESSION);
+  expect(replay.unwatchedThrough).toBeGreaterThan(0);
+  expect(published).toEqual([{ kind: "replay-needed", seq: replay.unwatchedThrough, v: 1 }]);
+  expect(replay.frames).toEqual([]);
+  expect(ids((await older(next, replay.earlier)).frames)).toEqual(["a1", "a2", "a3"]);
+});
 
 test("frame arrays accept exactly the byte cap, including brackets and any replay tail", () => {
   const entry = { at: 1, key: "t:tool" };

@@ -154,7 +154,7 @@ interface AttachedHistory {
   readonly readPage: (boundary: HistoryBoundary) => Promise<AgentStreamHistoryPage | undefined>;
   readonly hasEarlier: () => boolean;
   readonly secret: Uint8Array;
-  unwatchedThrough: number | undefined;
+  unwatchedThrough: number;
   announcedUnwatchedThrough: number | undefined;
 }
 
@@ -578,9 +578,9 @@ export class AgentStreamPublisher {
 
   /**
    * Publishes the active chain and current header state when a viewer arms a publisher nobody
-   * was watching. Also signals any intervening unwatched writes: a relay that already received a
-   * replay (including across a session restart) only sends `watch`, so its viewer needs to request
-   * a new replay. A relay that already forwards that replay can ignore the queued notice.
+   * was watching. The first arm of a transcript can follow a process that left unwatched turns
+   * on disk. Signal that possibility even when this process has recorded nothing, and signal
+   * subsequent unwatched writes. An explicit replay covers the queued notice.
    */
   publishState(subject: string): void {
     if (!this.watched) return;
@@ -599,7 +599,7 @@ export class AgentStreamPublisher {
     const history = this.#attachedHistory(subject);
     if (history === undefined) return;
     const seq = history.unwatchedThrough;
-    if (seq === undefined || seq === history.announcedUnwatchedThrough) return;
+    if (seq === history.announcedUnwatchedThrough) return;
     const notice: AgentStreamReplayNeededFrame = {
       kind: "replay-needed",
       seq,
@@ -621,6 +621,7 @@ export class AgentStreamPublisher {
     source: AgentStreamHistorySource<M, Body>,
     hasEarlier: () => boolean = () => false
   ): void {
+    this.#seq += 1;
     // This closure keeps the host's metadata and body types paired without making the ring generic.
     const history: AttachedHistory = {
       framesSubject: agentStreamFramesSubject(sessionID),
@@ -634,7 +635,7 @@ export class AgentStreamPublisher {
       },
       secret: randomBytes(32),
       sessionID,
-      unwatchedThrough: undefined,
+      unwatchedThrough: this.#seq,
       announcedUnwatchedThrough: undefined,
     };
     this.#historySource = history;

@@ -201,10 +201,10 @@ export function useAgentStream(sessionID: string): AgentStreamState {
       if (replaced) handledUnwatchedThrough = next.seq;
       return replaced;
     };
-    const pauseForReplay = (responding: boolean) => {
+    const pauseForReplay = (responding: boolean, newSubscription = false) => {
       stopRead();
       update((previous) => {
-        const history = pauseHistory(previous);
+        const history = pauseHistory(previous, newSubscription);
         if (
           previous.answered &&
           previous.responding === responding &&
@@ -239,6 +239,7 @@ export function useAgentStream(sessionID: string): AgentStreamState {
             return;
           }
           const boundary = next !== undefined && observeConversation(next) ? next.seq : undefined;
+          let freshRecovery = false;
           if (
             "unwatchedThrough" in replay &&
             "v" in replay &&
@@ -247,14 +248,20 @@ export function useAgentStream(sessionID: string): AgentStreamState {
             replay.session_id === scope.sessionID &&
             isUnwatchedWatermark(replay.unwatchedThrough)
           ) {
+            freshRecovery = replay.unwatchedThrough > handledUnwatchedThrough;
             handledUnwatchedThrough = Math.max(handledUnwatchedThrough, replay.unwatchedThrough);
           }
           const earlier = readHistoryCursor("earlier" in replay ? replay.earlier : undefined);
           stopRead();
           update((previous) => {
             const replays = previous.replays + 1;
+            // A retry can win the race with the notice from a newer publisher. Pause at
+            // the turns held now, not at an older subscription's already-paused edge.
+            const retained = freshRecovery
+              ? { ...previous, history: pauseHistory(previous, true) }
+              : previous;
             const rebuilt = acceptHistoryReplay(
-              previous,
+              retained,
               frames,
               earlier,
               replays,
@@ -274,7 +281,7 @@ export function useAgentStream(sessionID: string): AgentStreamState {
           if (through !== undefined) {
             if (through <= handledUnwatchedThrough) return;
             handledUnwatchedThrough = through;
-            pauseForReplay(true);
+            pauseForReplay(true, true);
             current.resubscribe();
             return;
           }
