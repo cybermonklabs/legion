@@ -239,3 +239,32 @@ func TestABucketOpenedAfterTheStartAnswersTheRecordsItHolds(t *testing.T) {
 		t.Fatalf("the store answers no record for %s, the last the bucket was given, at the moment it reported its bucket open", last)
 	}
 }
+
+// A permission refusal the bus recorded no wait for - a refused watcher create, or a refusal whose
+// recorded wait ran out before the store read it - waits the backoff of the bus client that owns
+// the connection (bus.WithCopiedBucketNoGrantBackoff), and bus.CopiedBucketNoGrantBackoff on a
+// connection no client owns. It catches a store that waits the ten-minute default on a client
+// whose backoff is shorter, as the listener's test build sets it: the start's attempt
+// (OpenKnownSessions), the background repair (repairUntilStopped) and a move (Rewatch) each wait
+// knownGrantWait after such a refusal.
+func TestAnUnrecordedPermissionRefusalWaitsTheClientsBackoff(t *testing.T) {
+	t.Parallel()
+	const backoff = 100 * time.Millisecond
+	uri := testnats.URL(t)
+	client, err := bus.Connect([]string{uri}, bus.WithName(t.Name()), bus.WithCopiedBucketNoGrantBackoff(backoff))
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	t.Cleanup(client.Close)
+	refused := fmt.Errorf("%w for Publish to %q", nats.ErrPermissionViolation,
+		"$JS.API.CONSUMER.CREATE.KV_"+bus.KnownSessionBucket+".watcher")
+
+	if wait := knownGrantWait(client.Conn, refused); wait != backoff {
+		t.Errorf("an unrecorded refusal on the client's connection waits %s, want the client's backoff %s", wait, backoff)
+	}
+	raw := testnats.Connect(t, uri)
+	t.Cleanup(raw.Close)
+	if wait := knownGrantWait(raw, refused); wait != bus.CopiedBucketNoGrantBackoff {
+		t.Errorf("an unrecorded refusal on a connection no client owns waits %s, want the default %s", wait, bus.CopiedBucketNoGrantBackoff)
+	}
+}

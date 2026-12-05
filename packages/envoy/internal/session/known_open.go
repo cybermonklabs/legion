@@ -59,11 +59,12 @@ func OpenKnownSessions(ctx context.Context, conn *nats.Conn, options ...KnownSes
 }
 
 // knownGrantWait reads the shared wait. A permission error not recorded there, for example a
-// refused watcher create, still waits the default backoff.
+// refused watcher create, or one whose recorded wait already ran out, still waits the client's
+// backoff (bus.CopiedBucketNoGrantBackoffOf).
 func knownGrantWait(conn *nats.Conn, err error) time.Duration {
 	wait := bus.CopiedBucketGrantWait(conn, bus.KnownSessionBucket)
 	if wait <= 0 && errors.Is(err, nats.ErrPermissionViolation) {
-		return bus.CopiedBucketNoGrantBackoff
+		return bus.CopiedBucketNoGrantBackoffOf(conn)
 	}
 	return wait
 }

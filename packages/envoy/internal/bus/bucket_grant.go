@@ -26,6 +26,16 @@ func (c *Client) copiedBucketBackoff() time.Duration {
 	return CopiedBucketNoGrantBackoff
 }
 
+// CopiedBucketNoGrantBackoffOf returns the wait after a refused scheduled bucket request on conn:
+// the backoff of the bus Client that owns conn (WithCopiedBucketNoGrantBackoff), or
+// CopiedBucketNoGrantBackoff when that Client set none or no Client owns conn.
+func CopiedBucketNoGrantBackoffOf(conn *nats.Conn) time.Duration {
+	if owner := clientOwning(conn); owner != nil {
+		return owner.copiedBucketBackoff()
+	}
+	return CopiedBucketNoGrantBackoff
+}
+
 // ErrCopiedBucketGrantBackoff means a previous refusal is still in backoff; no request was sent.
 var ErrCopiedBucketGrantBackoff = errors.New("bus: copied bucket grant backoff")
 
