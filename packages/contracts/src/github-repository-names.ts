@@ -8,7 +8,7 @@
  * RepoControl's and ProjectsSection's default-repository cell trim what is typed (`.trim()`)
  * before they check it, and the repository boxes of ArchitectureSourcesSection and
  * DeliverySettingsForm are held by their `pattern` attribute alone, which a browser checks
- * against the value as typed. So the rule reads a value already trimmed, and refuses a space
+ * against the value as typed. So the rule reads a value trimmed or as typed, and refuses a space
  * left at either end.
  *
  * The rule: the whole value is an owner, one `/` and a name. The owner is a letter or digit and
@@ -42,8 +42,8 @@ export interface GitHubRepository {
   readonly name: string;
 }
 
-/** One row of `GITHUB_REPOSITORY_NAMES`: a value as the rule reads it, trimmed, and the
- *  repository the server reads it as, `null` where it refuses the value. */
+/** One row of `GITHUB_REPOSITORY_NAMES`: a value passed to the rule as it is, untrimmed, and the
+ *  repository `refs.ParseGitHubRepo` reads it as, `null` where it refuses the value. */
 export interface GitHubRepositoryNameRow {
   readonly value: string;
   readonly repository: GitHubRepository | null;
@@ -70,8 +70,9 @@ export const GITHUB_REPOSITORY_NAME_PATTERN =
  *  `Promise.withResolvers`, which came to each browser after it. */
 const WHOLE_NAME = new RegExp(`^(?:${GITHUB_REPOSITORY_NAME_PATTERN})$`, "v");
 
-/** `value`, trimmed already, read as `refs.ParseGitHubRepo` reads it: the repository's halves as
- *  the server stores them, or `undefined` where the server refuses the value. */
+/** `value` as it is, untrimmed, read by the rule: its halves as `refs.ParseGitHubRepo` answers
+ *  them, or `undefined` where the rule refuses the value, which it does for every value the server
+ *  refuses and for the two kinds the server reads more loosely (named above). */
 export function parseGitHubRepository(value: string): GitHubRepository | undefined {
   if (!WHOLE_NAME.test(value)) {
     return undefined;

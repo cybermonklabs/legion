@@ -265,8 +265,8 @@ export const GITHUB_ADDRESSES: readonly GitHubAddressRow[] = [
     value: "https://user@github.com/o/r/issues/7",
     address: { kind: "issue", owner: "o", name: "r", number: 7 },
   },
-  // A name of every character a half may hold besides letters, and a number of four digits; and
-  // names that hold two dots and begin with one, which are no dot segments.
+  // A name of every character a half may hold besides letters, and a number of four digits; a
+  // name that holds two dots, and a name that begins with one, neither of which is a dot segment.
   {
     value: "https://github.com/o/my.repo-name_2/issues/1234",
     address: { kind: "issue", owner: "o", name: "my.repo-name_2", number: 1234 },
