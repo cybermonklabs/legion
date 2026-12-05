@@ -215,8 +215,12 @@ function items(value: unknown): readonly unknown[] {
   return Array.isArray(value) ? value : []
 }
 
+/**
+ * Replace a value only where it stands as a whole path, not inside a name like `src/app/main.ts`
+ * or `/app.old`: no letter, digit, `.`, `_` or `-` may touch it, but a `.` that ends a sentence
+ * may follow. A value that ends in a separator already ends where a child name starts.
+ */
 function replaceWholePath(text: string, value: string, replacement: string): string {
-  // A value that ends in a separator already ends where a child name starts.
   const separated = value.endsWith("/") || value.endsWith("\\")
   let sanitized = ""
   let kept = 0
@@ -248,10 +252,8 @@ function redactFields(
   const strings = values.filter(
     (value): value is string => typeof value === "string" && value !== "" && !BARE_ROOT.test(value),
   )
-  // A working directory can also prefix an extra directory. Remove the whole path first.
+  // A working directory can also prefix an extra directory. Remove the longer path first.
   strings.sort((left, right) => right.length - left.length)
-  // Hide a value only as a whole path, not inside a name like `src/app/main.ts` or `/app.old`:
-  // no letter, digit, `.`, `_` or `-` may touch it, but a `.` that ends a sentence may follow.
   let sanitized = text
   for (const value of strings) sanitized = replaceWholePath(sanitized, value, replacement)
   return sanitized

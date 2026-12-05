@@ -1068,7 +1068,7 @@ test("Claude projects public attachment text once in live and replay order", asy
         1_000,
         "e:env-short",
         "Claude Code environment context:",
-        'Working directory: [local path]\nEdit src/app/main.ts, see https://example.test/application, read [local path]/README.md and "[local path]", keep /app.old, end at [local path]. Last: [local path]',
+        `Working directory: ${local}\nEdit src/app/main.ts, see https://example.test/application, read ${local}/README.md and "${local}", keep /app.old, end at ${local}. Last: ${local}`,
       ],
       [
         1_000,

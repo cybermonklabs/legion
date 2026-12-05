@@ -83,28 +83,24 @@ function standsWhole(text: string, at: number, value: string): boolean {
   );
 }
 
+/** The first place at or after `from` where the value stands as a whole path, else -1. */
+function nextWhole(text: string, value: string, from: number): number {
+  let at = text.indexOf(value, from);
+  while (at !== -1 && !standsWhole(text, at, value)) at = text.indexOf(value, at + 1);
+  return at;
+}
+
 /** A private path shows only as a whole path, not inside a name like `src/app/main.ts`. */
 export function containsWholePath(text: string, value: string): boolean {
-  if (value === "") return false;
-  for (let at = text.indexOf(value); at !== -1; at = text.indexOf(value, at + 1)) {
-    if (standsWhole(text, at, value)) return true;
-  }
-  return false;
+  return value !== "" && nextWhole(text, value, 0) !== -1;
 }
 
 function replaceWholePath(text: string, value: string, replacement: string): string {
   let replaced = "";
   let kept = 0;
-  let at = text.indexOf(value);
-  while (at !== -1) {
-    const end = at + value.length;
-    if (standsWhole(text, at, value)) {
-      replaced += text.slice(kept, at) + replacement;
-      kept = end;
-      at = text.indexOf(value, end);
-    } else {
-      at = text.indexOf(value, at + 1);
-    }
+  for (let at = nextWhole(text, value, 0); at !== -1; at = nextWhole(text, value, kept)) {
+    replaced += text.slice(kept, at) + replacement;
+    kept = at + value.length;
   }
   return replaced + text.slice(kept);
 }
@@ -298,7 +294,7 @@ export function expectedClaudeAttachment(
   if (
     check.withholdsMetadata &&
     !removedHookPrefix &&
-    !privateValues.some((value) => recorded !== undefined && containsWholePath(recorded, value))
+    (recorded === undefined || !privateValues.some((value) => containsWholePath(recorded, value)))
   ) {
     failures.push("native attachment did not exercise metadata withholding");
   }

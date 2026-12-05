@@ -517,12 +517,9 @@ function problems(observed: Result, expected: Baseline): string[] {
 /** Every string in a wire value, decoded, so a guard reads words rather than JSON escapes. */
 function stringLeaves(value: unknown): string {
   if (typeof value === "string") return value;
-  const children = Array.isArray(value)
-    ? value
-    : value !== null && typeof value === "object"
-      ? Object.values(value)
-      : [];
-  return children.map(stringLeaves).join("\n");
+  return value !== null && typeof value === "object"
+    ? Object.values(value).map(stringLeaves).join("\n")
+    : "";
 }
 
 export async function checkPhase({
@@ -711,13 +708,11 @@ export async function checkPhase({
             const id = text(message.id);
             const raw = JSON.stringify(message);
             if (raw.includes(fixturePng) || raw.includes(piInstructionMarker)) return true;
-            const words = stringLeaves(message);
-            if (
-              privateByUuid
-                .get(id.slice(id.lastIndexOf(":") + 1))
-                ?.some((field) => containsWholePath(words, field))
-            )
-              return true;
+            const privateValues = privateByUuid.get(id.slice(id.lastIndexOf(":") + 1));
+            if (privateValues) {
+              const words = stringLeaves(message);
+              if (privateValues.some((field) => containsWholePath(words, field))) return true;
+            }
             return message.role === "user" && exposes(id, raw, id.startsWith("e:"));
           });
           if (
