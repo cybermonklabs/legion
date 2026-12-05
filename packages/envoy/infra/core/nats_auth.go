@@ -300,7 +300,7 @@ func (a Authorization) render(header []string) string {
 	for _, line := range header {
 		b.WriteString("# " + line + "\n")
 	}
-	b.WriteString("authorization {\n  users: [\n")
+	b.WriteString("authorization {\n  users: [[\n")
 	for _, u := range a.Users {
 		if u.NKey == "" {
 			continue
