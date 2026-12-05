@@ -75,9 +75,9 @@ The job keeps no Go cache: its key was exact, so each pull request's first run a
 group missed it, and each miss saved 895 MB. It installs Go from go.dev's archive with
 .github/scripts/go-install-archive.sh rather than actions/setup-go, which spent 4.1 s of its 7 s
 copying the unpacked toolchain into the runner's tool cache, which no later job on that runner
-reads (the script's header). Its checkout starts from main's objects, one commit deep, as a push to
-main left them in the cache (.github/ci-notes/ci-caches.md#the-two-entries-the-changes-job-restores),
-and fetches only what the run's commit adds to them. The generation starts its TypeScript listings
+reads (the script's header). Its checkout starts from main's objects, which a push to main leaves
+in the cache (.github/ci-notes/ci-caches.md#the-two-entries-the-changes-job-restores), and fetches
+only what the run's commit adds to them. The generation starts its TypeScript listings
 (`.github/scripts/ci_ts_listing.py#start`) before it loads the read table, and each run's
 `go list -deps` as the table declares the run (`.github/scripts/ci_filter_coverage.py#start_early`),
 both on threads at nice 10 (`.github/scripts/ci_filter_coverage.py#background_priority`), so they
@@ -1861,8 +1861,7 @@ as always run, and ci-ok passes only when each of them succeeded — a skipped, 
 absent one fails the verdict, since nothing else says the job ran. `changes` is here because
 it selects every other job, `lint` because every change is linted, and `priority-conflicts`
 because any change can conflict with a priority pull request
-(.github/ci-notes/ci.md#why-a-change-that-conflicts-with-a-priority-pull-request-fails). The lint
-job reads the whole tree, so it runs on every non-draft run, also when `changes` failed. ci-ok.sh
+(.github/ci-notes/ci.md#why-a-change-that-conflicts-with-a-priority-pull-request-fails). ci-ok.sh
 reads this class rather than knowing those names, and every job of ci.yaml but those CI_OK_EXEMPT
 names is in exactly one of the three classes.
 
@@ -1930,9 +1929,8 @@ runs there for the same reason: git, jq and gh are all it runs.
 A pull request labelled `priority` merges first. No other change may land ahead of it a conflict
 with it, which would leave the priority pull request, once approved or queued, to resolve a
 conflict it did not make. The priority-conflicts job runs .github/scripts/priority-conflicts.sh on
-every pull request that is not a draft and on every merge group, also when `changes` failed, as
-lint does, and no output of changes gates it, so ci-ok fails with it and the check is required
-without a change to main's ruleset. A person
+every pull request that is not a draft and on every merge group, and no output of changes gates it, so
+ci-ok fails with it and the check is required without a change to main's ruleset. A person
 asked for exactly that: a blocking check that holds every other change to the priority pull
 requests all the time. The script's header says what it reads, what counts as a change's
 conflict, and why a read it could not make fails the check rather than pass it.
@@ -1964,15 +1962,15 @@ approved or queued then, and the ci-ok-report step posts the failing ci-ok as so
 fails at the front of the queue. A failure names the priority pull request, its title and the
 files, and the remedy: wait for it to merge, then merge main and resolve the conflict.
 
-The job reads nothing of the tree but priority-conflicts.sh, the gh-read.sh it sources and the
-ci-ok-report action, so the .github cone is the whole checkout it needs.
-
 What it costs: one ubuntu-24.04-arm job on every pull request push and every merge group, which
-is a standard runner of a public repository and bills nothing; it runs on arm64, as
-.github/ci-notes/ci.md#why-changes-pr-title-cancel-started-and-ci-ok-run-on-arm64 says. Its
-timeout is 10 minutes; it
+is a standard runner of a public repository and bills nothing. Its timeout is 10 minutes; it
 fetches only when a priority pull request other than the event's own is approved or queued, and
 the script's header counts the git merge-tree runs it makes for each.
+
+The comments that stood on the priority-conflicts job in ci.yaml are in
+ci-job-priority-conflicts.md: [when it runs](ci-job-priority-conflicts.md#when-it-runs),
+[its runner](ci-job-priority-conflicts.md#the-runner) and
+[its checkout](ci-job-priority-conflicts.md#the-checkout).
 
 ## What the priority-conflicts job's scopes are for
 
@@ -2008,12 +2006,8 @@ and each concludes the failure such an attempt must get in a step instead
 (.github/ci-notes/ci.md#why-a-re-run-attempt-of-a-merge-group-run-is-refused-in-a-step and
 .github/ci-notes/ci.md#why-pr-title-refuses-a-re-run-attempt-in-a-step-of-its-own say why).
 
-The job's `timeout-minutes`, 40, is above the sum of its steps' own timeouts, 39 minutes: the
-filter generation's 9 (ci-filters-generate.sh stops this tree's run at 300 s and kills it 15 s
-later, and bounds the base's fetch at 65 s and its install at 125 s, so it ends within 505 s), 3
-each for the two cache restores, the checkout, the Go install, Bun's setup and install, the merge
-base, the upload and the paths filter, and 1 each for the ref, the scope and the statement of
-what decided each slow suite.
+The comment that stood on the changes job's timeout in ci.yaml is in
+[ci-job-changes.md](ci-job-changes.md#the-jobs-timeout).
 
 ## Why the docs output is selected like any other
 
@@ -2088,11 +2082,9 @@ own naming that harness and the script it tests (the guides' step, the guides), 
 when either changes and skips when neither does. Each job's own filter names every one of these
 lists, since a step gate decides nothing in a job that was not selected.
 
-The steps read those filters out of one output of the changes job, `matched_filters`, the step
-gates of the test and tooling-checks jobs all in one: the paths filter's own `changes` output,
-the JSON array of every filter that matched (`["release_push_test","test"]`, written by
-JSON.stringify), out of which each harness step and the guides' layout step read their own, or
-`all` on a run that selects every
+The steps read those filters out of one output of the changes job, `matched_filters`: the
+paths filter's own `changes` output, the JSON array of every filter that matched
+(`["release_push_test","test"]`, written by JSON.stringify), or `all` on a run that selects every
 job, whose filter step is skipped, and on a run whose filters fell open: the fallback file
 (#the-changes-job-computes-its-filters-when-it-runs) is named from the changes job's outputs and
 holds none of these filters, and the generate step's `every_filter` output, which the script
@@ -2146,6 +2138,9 @@ that ci.yaml's calling job passes, as GitHub would (`ci_router_outputs.py --step
 filter matched alone, the steps that run are exactly the steps naming that filter, a dispatch of a
 branch hands on its filter step's list and runs the steps it names, and every one runs on a run
 that selects every job, on a fall-open run and when changes did not succeed.
+
+The comment that stood on the `matched_filters` output in ci.yaml is in
+[ci-job-changes.md](ci-job-changes.md#matched_filters).
 
 ## Why the browser image's build carries no label term
 
@@ -2274,20 +2269,10 @@ names one of them: then that job's own `lane:<output>` stays on, since without
 it that job's own check run (`test`) concludes `skipped`, no job of the file it calls starts, and
 the run the check names (`test / test`) is absent.
 
-Each output of the changes job that carries a `lane:` term is held back this way, and
-.github/ci-notes/ci.md#a-lane-label-turns-on-one-slow-suite-on-a-pull-request says what its
-label does. An output with no `lane:` term carries only the every-job term, so it comes back on
-every push that selects its job. Three of them carry none for a reason of their job's:
-
-- `dispatch_ui`: the dashboard's and the proof editor's fast checks, which come back on every
-  push (.github/ci-notes/ci.md#the-dashboards-and-the-proof-editors-lint-typecheck-unit-tests-build-and);
-- `text_checks`: the checks whose subject is text, in a job with no database, one of the cheapest
-  jobs of the file
-  (.github/ci-notes/ci.md#the-checks-whose-subject-is-text-each-modules-internaltextcheck-package-the-dispatch);
-- `airlock_lean`: the Lean model's own job, which takes minutes rather than tens of them, so it
-  comes back on every push that selects it, as `listener_server_change` and
-  `broker_multiprocess`, the two outputs above it, do
-  (.github/ci-notes/ci.md#the-lean-model-of-the-airlock-and-why-its-fuzz-run-is-two-minutes).
+The comments that stood on the changes job's outputs in ci.yaml are in ci-job-changes.md:
+[the outputs with a `lane:` term](ci-job-changes.md#the-outputs-with-a-lane-term),
+[dispatch_ui](ci-job-changes.md#dispatch_ui), [text_checks](ci-job-changes.md#text_checks) and
+[airlock_lean](ci-job-changes.md#airlock_lean).
 
 ## The changes job says what decided each slow suite
 
@@ -3333,16 +3318,6 @@ GITHUB_TOKEN permissions, not this file's block (GitHub's reusable-workflow refe
 "Supported keywords for jobs that call a reusable workflow"), so the scopes docs-site.yaml
 needs are declared here. `contents: read` is its checkout's; `actions: read` and
 `checks: write` are its last step's, the ci-ok report this call turns on.
-
-## The packages with no build
-
-The test-fixtures and broker-client jobs each typecheck and test a package that has no build, so
-neither builds anything first. The shared test fixtures package (packages/test-fixtures) has no
-build: nothing imports it at run time, and its consumers read its sources through the workspace.
-The secrets broker's TypeScript client (packages/cipher-client), which packages/envoy-client's
-broker credential imports, has no build either: its consumers read its sources through the
-workspace. The head of each job's called file, .github/workflows/ci-job-test-fixtures.yaml and
-.github/workflows/ci-job-broker-client.yaml, says the same.
 
 ## Why the session message-wait suite carries a database of its own
 
@@ -4483,9 +4458,6 @@ single refusal. The steps, and why those hosts, are in the called file.
 
 ## Why the worker-image job grants every scope the called workflow declares
 
-The worker image's pull-request build: worker-image.yaml builds the head and publishes its sha-
-tag only. Main's image builds are release.yaml's call of the same workflow.
-
 GitHub refuses a run whose calling job grants less than the called workflow's jobs declare,
 whatever their `if:`
 (.github/ci-notes/release.md#why-the-worker-image-call-declares-every-scope-worker-imageyaml-names
@@ -4494,6 +4466,9 @@ says the same): its workflow-level block
 step) and its `attest` job's id-token and attestations: write. A pull request run still skips
 `attest` (its `if:` requires `github.event_name != 'pull_request'`), and, passing no
 `attest_digest`, leaves it empty, so the build job runs.
+
+The comment that stood on the worker-image job in ci.yaml is in
+[ci-job-worker-image.md](ci-job-worker-image.md#what-it-builds).
 
 ## Why the browser image's build runs on a merge group too
 
@@ -4538,8 +4513,7 @@ conventional commit subject, at every push to a pull request that is not a draft
 draft is marked ready, and on the merge queue's group. It holds no secret, so it checks the
 rules check-private-names.sh spells; .github/workflows/private-names.yaml checks the same text
 and the head's files with the deployment's own list, and reports `private-names` on each pull
-request's head (.github/ci-notes/private-names.md). It runs on arm64, as
-.github/ci-notes/ci.md#why-changes-pr-title-cancel-started-and-ci-ok-run-on-arm64 says.
+request's head (.github/ci-notes/private-names.md).
 
 It posts nothing: pr-title is this job's own check run, which GitHub puts in this run's own
 check suite, where a check run created with POST /repos/.../check-runs under GITHUB_TOKEN
@@ -4563,6 +4537,9 @@ a check run, and a skipped one is a pass; GitHub does not evaluate the name of a
 so on a draft's run, which skips this one, the check run carries its `name:` expression's own
 text and not `pr-title`
 (.github/ci-notes/ci.md#why-a-dispatched-run-off-main-reports-under-names-of-its-own).
+
+The comment that stood on the pr-title job's runner in ci.yaml is in
+[ci-job-pr-title.md](ci-job-pr-title.md#the-runner).
 
 ## What the pr-title job's scopes are for
 
@@ -4646,8 +4623,6 @@ The job follows these rules:
   * it runs only on `merge_group` and only on attempt 1
     (.github/ci-notes/ci.md#what-the-changes-job-selects-and-the-two-terms-every-job-carries
     says why a re-run attempt does nothing);
-  * it runs on arm64, as
-    .github/ci-notes/ci.md#why-changes-pr-title-cancel-started-and-ci-ok-run-on-arm64 says;
   * `permissions:` is `actions: write` and nothing else. `gh run list` and the force-cancel
     need it (a scope granted `write` grants its read); the checkout needs no
     `contents: read`, because this repository is public and GitHub serves a public
@@ -4676,6 +4651,9 @@ failed, and cancel-started succeeded in all 90, so the act's refusals are not to
 status. The removal act of .github/workflows/merge-group-removed.yaml reads through the same
 ladder, and a read still refused there ends its job red with nothing cancelled.
 
+The comment that stood on the cancel-started job's runner in ci.yaml is in
+[ci-job-cancel-started.md](ci-job-cancel-started.md#the-runner).
+
 ## What the cancel-started job checks out
 
 The job reads nothing of the tree but .github/scripts/cancel-started-act.sh and the
@@ -4696,8 +4674,7 @@ holds that measurement).
 A job of its own waits for a runner, and that wait is the cost of this shape: it is created
 with the run but starts only once the last of its needs has ended, when the pool is busiest
 with the next wave. docs/solutions/github/join-a-job-to-the-ci-router.md holds every reading
-of it. This job runs on ubuntu-24.04-arm because it needs nothing of an x86_64 machine
-(.github/ci-notes/ci.md#why-changes-pr-title-cancel-started-and-ci-ok-run-on-arm64), and
+of it. This job runs on ubuntu-24.04-arm because it needs nothing of an x86_64 machine, and
 that pool queues apart from the x86_64 one and is idle by the time the last need ends: on the
 run the "Runners" paragraph of .github/ci-notes/ci.md#the-router-every-check-a-pull-request-or-the-merge-queue-runs measures, it started 14 s after it was created. The shape
 is kept because a late verdict is right while one in another workflow's
@@ -4709,10 +4686,6 @@ than at the last job's end. What this job does do, when its verdict fails on a m
 is hold that failure until the group is the front of the queue: a failing ci-ok on a group
 behind the front makes the queue build on the failed entry, and decides nothing sooner (the
 "Hold a failing verdict until this group is the front of the queue" step says why).
-
-Its `timeout-minutes`, 189, is the verdict step's 10 and the hold step's 175 (the reconcile
-step's 10 runs only when the hold does not), with four over for the checkout, the two refusals
-and the classes' read.
 
 This job's `if:` is `always()` and nothing else. On a draft, `changes` and the jobs that use its
 outputs skip, as do the jobs with their own draft condition. The advisory `changelog-fragments`
@@ -4745,6 +4718,9 @@ the reconcile step reads this head's ci-ok check runs and PATCHes them with that
 `contents: read`, as `cancel-started`'s does not — this repository is public, and GitHub serves
 a public repository's git data to any valid token — and the hold step's `git ls-remote` of the
 queue's refs needs no token at all.
+
+The comments that stood on the ci-ok job in ci.yaml are in ci-job-ci-ok.md:
+[its runner](ci-job-ci-ok.md#the-runner) and [its timeout](ci-job-ci-ok.md#the-jobs-timeout).
 
 ## The job reads nothing of the tree but ci-ok.sh, ci-ok.jq, ci-ok-classes.sh and
 

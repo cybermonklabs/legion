@@ -259,7 +259,7 @@ jobs:
           FILTERS_FILE: ${{ runner.temp }}/ci-filters.yaml
         run: .github/scripts/lane-verdicts.py
 
-  # why: .github/ci-notes/ci.md#the-jobs-that-run-on-every-change
+  # why: .github/ci-notes/ci-job-lint.md#when-it-runs
   lint:
     needs: changes
     if: ${{ !cancelled() && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') }}
@@ -465,7 +465,7 @@ jobs:
     with:
       ci-ok-changes: ${{ toJSON(needs.changes) }}
 
-  # why: .github/ci-notes/ci.md#the-packages-with-no-build
+  # why: .github/ci-notes/ci-job-test-fixtures.md#no-build
   test-fixtures:
     needs: changes
     if: needs.changes.outputs.test_fixtures == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
@@ -500,7 +500,7 @@ jobs:
     with:
       ci-ok-changes: ${{ toJSON(needs.changes) }}
 
-  # why: .github/ci-notes/ci.md#the-packages-with-no-build
+  # why: .github/ci-notes/ci-job-broker-client.md#no-build
   broker-client:
     needs: changes
     if: needs.changes.outputs.broker_client == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
