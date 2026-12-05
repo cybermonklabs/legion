@@ -1,10 +1,10 @@
-# Up-migration files present at commit 0d344b8f44965d00c3d98bb776a955468bafc356.
+# Up-migration files present at commit 8a66450f2664f5ff9f7c18cd7f9a1ab8499db78e.
 # Each non-comment line is `<file name> <sha256 hex of the file's bytes>`.
 # Generated from the repository root with:
-#   git ls-tree --name-only 0d344b8f packages/envoy/internal/dispatch/store/migrations/ \
+#   git ls-tree --name-only 8a66450f packages/envoy/internal/dispatch/store/migrations/ \
 #     | grep '\.up\.sql$' \
 #     | while IFS= read -r path; do
-#         sum=$(git show "0d344b8f:$path" | sha256sum | cut -d' ' -f1)
+#         sum=$(git show "8a66450f:$path" | sha256sum | cut -d' ' -f1)
 #         printf '%s %s\n' "${path##*/}" "$sum"
 #       done
 0001_init.up.sql f0605cf78543e68ef2cf6ce0f328e5a1cab0df692a5f5c4cb4b765a35117f7e2
@@ -458,6 +458,7 @@
 20261203101732_priority_members.up.sql 82d269c1695ce4f5b990b10c435be8a446c70bfe83ce0f4f2478126722237273
 20261203101733_priority_members_tuples.up.sql 008760f3210a3d83ede58b81ad9a017d3b611aec7bca45d179ffec3a849d3542
 20261203101734_priority_members_fill.up.sql 17d7b538712cc2abaa18dea39eefdd307cd689417a8a481f6f71c141a21ba975
+20261203134531_spec_check_run_reads_commit.up.sql 32b38a90026cf5f2f39096c06adba6c84282a2a0a2640b9d29f663d8c6c31e50
 20261204071104_embeddings_vector_model.up.sql d903aca00d24d15fffacf5dc8a53c80e11d03858dfc68735136432eaaad7b8cc
 20261204071105_embeddings_dead_model.up.sql d82af20bca0d9e112c7dc218cdc9ceca8385cc0db80f788603f5d49b9e9dc014
 20261204124950_issue_sessions.up.sql 1736b5b9b31a42115e149ba7363096911db698eb43d91a2d6aec9d322507b1c4
