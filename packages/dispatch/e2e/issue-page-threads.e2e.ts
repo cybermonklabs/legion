@@ -27,6 +27,7 @@ import {
   listComments,
 } from "./api";
 import { literal } from "./dashboard-support";
+import { expectTimeout } from "./expect-timeout";
 import { nextFrames } from "./frames";
 import { replyRowId } from "./inbox-threads";
 import {
@@ -210,25 +211,42 @@ async function viewRowNames(page: Page): Promise<string[]> {
   return names;
 }
 
-/** Fails unless the Threads control carries `count` and nothing more (root R2, version 194): as
- *  its description from 1280 px up, and in its menu item's name below. */
-async function expectThreadsCount(page: Page, width: number, count: number): Promise<void> {
+/** Fails unless the Threads control carries the rows of Waiting on me and nothing more (root R2,
+ *  version 194): as its description from 1280 px up, and in its menu item's name below. The rows
+ *  are read again at each try (`waiting`), with the control: Conversation marks read each thread
+ *  whose newest reply stood on the screen for a second (`outline-thread-read.tsx`), so the count
+ *  can fall between one width and the next, and a mark can still be on its way as the control is
+ *  read (Job e2e-rows-tlh5g at `beb4d3f7`: 3 drawn at 390 px against the 5 read at the row's
+ *  start). */
+async function expectThreadsCount(
+  page: Page,
+  width: number,
+  waiting: () => Promise<number>
+): Promise<void> {
   const at = `at ${width} px`;
+  let count = "";
   if (width >= TOOLBAR_FROM) {
-    await expect(threadsCount(page), `the Threads control draws no count ${at}`).toHaveText(
-      String(count)
-    );
+    await expect(async () => {
+      count = String(await waiting());
+      expect(
+        ((await threadsCount(page).textContent()) ?? "").trim(),
+        `the Threads control's count ${at} is not the rows of Waiting on me`
+      ).toBe(count);
+    }).toPass({ timeout: expectTimeout });
     await expect(
       threadsToggle(page),
-      `the Threads control's count ${at} is not the rows of Waiting on me`
-    ).toHaveAccessibleDescription(String(count));
+      `the Threads control's count ${at} is not its description`
+    ).toHaveAccessibleDescription(count);
     return;
   }
   await presetChooser(page).click();
-  await expect(
-    threadsMenuItem(page),
-    `the Threads item's count ${at} is not the rows of Waiting on me`
-  ).toHaveAccessibleName(`${THREADS} ${count}`);
+  await expect(async () => {
+    count = String(await waiting());
+    expect(
+      await threadsMenuItem(page).ariaSnapshot(),
+      `the Threads item's count ${at} is not the rows of Waiting on me`
+    ).toContain(`"${THREADS} ${count}"`);
+  }).toPass({ timeout: expectTimeout });
   await page.keyboard.press("Escape");
   await expect(openMenu(page)).toHaveCount(0);
 }
@@ -476,8 +494,7 @@ test("Threads is the control after Decisions, a press or t t opens and closes it
   test.setTimeout(420_000);
   await phase(browser, seedThreads, async (page, seed) => {
     const key = seed.key;
-    const waiting = await waitingPages(key, seed.project);
-    const counted = waiting.rows.length;
+    const waitingNow = async () => (await waitingPages(key, seed.project)).rows.length;
     const firstRecord = (await allPages(key))[0]?.rows[0]?.id ?? "";
     for (const width of rowWidths()) {
       const at = `at ${width} px`;
@@ -496,7 +513,7 @@ test("Threads is the control after Decisions, a press or t t opens and closes it
 
       // Its count is the rows of Waiting on me, in R1's words, and not the read's total, which
       // holds the daemon's thread.
-      await expectThreadsCount(page, width, counted);
+      await expectThreadsCount(page, width, waitingNow);
 
       // A press opens Threads at its own address, with All on, and nothing R1 leaves out.
       await pressThreads(page);
