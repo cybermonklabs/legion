@@ -23,6 +23,35 @@ it: the page renews its presence every 15 to 18 seconds and Dispatch answers eac
 that can only read gets an empty answer, since it cannot change who is shown present), so neither
 the page nor a proxy in front of Dispatch takes the quiet connection for a dead one.
 
+## Tab and Shift+Tab
+
+If the reference picker shows a highlighted result, `Tab` and `Shift+Tab` insert that result.
+
+Put the caret in a list item's paragraph, or select text that includes list items.
+You can select items across nested lists or separate lists, including with `Ctrl+A` (`Command+A` on a Mac).
+Each selected item moves one level where it can, and its children move with it.
+An empty item is included if the selection starts or ends inside it.
+Text outside the list items stays unchanged.
+`Tab` moves the items under the item above them unless the move would exceed the document's nesting limit.
+`Shift+Tab` moves nested items out one level, just after their parent item.
+Later siblings stay at their original depth, now under the last item moved out, so the text stays in order.
+Other blocks that follow the nested list keep their indent and follow the moved items.
+
+Bullet and numbered items keep their text and formatting.
+Numbered lists count on without gaps.
+A numbered sublist created by `Tab` starts at 1.
+If the item above ends in a sublist of the same kind, `Tab` adds the moved items to that sublist.
+
+`Tab` leaves the first item of a list in place but can indent the items selected after it.
+`Shift+Tab` leaves top-level items in place but can outdent selected nested items.
+If no item moves, the key moves focus instead.
+Decision options stay flat.
+In a table, the keys move to the next or previous cell when there is one.
+In a heading, quoted paragraph, code block or other paragraph outside a list item, the keys move focus without changing the text.
+
+The same list keys work in a priority description and in a list you edit in an issue's Conversation row.
+In a comment draft, an answer to an ask, or the live composer, both keys move focus without changing the draft when the reference picker is closed.
+
 ## Versions
 
 When the text settles, about two seconds after a change, Dispatch records a new version. The
@@ -101,7 +130,7 @@ with the approval state:
 | --- | --- |
 | `Awaiting approval` | Approval was requested and nobody has reviewed this version yet. |
 | `Approved v12` | Version 12 is approved, and it is the latest version. |
-| `Approved v12 · changed since` | Version 12 was approved, then the document changed, other than by your own answer to a decision block (below). |
+| `Approved v12 · changed since` | Version 12 was approved, then the document changed in a way that carries no approval (below). |
 | `Changes requested` | A reviewer asked for changes. |
 
 Choose the chip to see the review history. Beside it:
@@ -117,14 +146,23 @@ shows what changed between that version and the one you are asked to approve, wi
 block left out of both, so you read what changed outside the decisions you already made; the
 agent's summary names it in a sentence.
 
-Your own answer to a decision block in a document you approved carries your approval forward when
-that answer is the whole change since the version you approved: Dispatch records an approval in
-your name at the version your answer writes, the chip reads `Approved` at that version, and the
-review history shows it, so nobody asks you to approve again what you just decided. A change
-outside the decision blocks, a block added or answered since your approval without your own answer
-(someone else's answer, or a block waived), a decided block whose question or options were
-changed, a removed block, or a request for changes newer than your approval leaves the document
-`changed since`, and the next request shows you the diff.
+An approval stands at the version it names, and Dispatch carries it forward to a later version when
+every change since that version is one of these:
+
+- An answer to a decision block that version holds, or that block's resolution, whoever gave it.
+  Such a change writes only the block's state, who answered and when, never the answer's words.
+- A check block that gains the mark `subject`, the mark `program`, or both, where its block at that
+  version held neither.
+
+Dispatch then records an approval in the approver's name at the new version, the chip reads
+`Approved` at that version, and the review history shows it carried, so nobody asks anyone to
+approve again what was only decided or marked. After a carry, the approval stands at the version it
+was carried to, and the next version is compared with that one: add both marks of a check in one
+edit, since a check that holds one mark there and gains the other leaves the document
+`changed since`. So does any other change, and the next request shows you the diff: a change of a
+mark a block already held, a check's words or other attributes changed beside its marks, any other
+change outside the decision blocks, a block added or removed, a decided block whose question or
+options were changed, or a request for changes newer than the approval.
 
 When Legion's design gate is on, Legion waits for this approval before it builds what a root
 issue's spec describes.

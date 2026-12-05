@@ -134,7 +134,7 @@ func TestLoadControllerRefuses(t *testing.T) {
 		{"empty nats_urls", without("nats_urls") + "nats_urls: []\n", "nats_urls is required in the controller configuration"},
 		{"a blank project", strings.Replace(requiredControllerKeys, "project: demo", `project: " "`, 1), "project must not be empty"},
 		{"a project with no alphanumeric character", strings.Replace(requiredControllerKeys, "project: demo", `project: "/-_/"`, 1),
-			`project "/-_/" must include at least one alphanumeric character`},
+			"project in the controller configuration must include at least one letter or digit"},
 		{"a broken daemon_url", strings.Replace(requiredControllerKeys, "http://daemon.test:13370", "daemon", 1), "daemon_url must be a valid URL"},
 		{"a broken envoy_url", strings.Replace(requiredControllerKeys, "http://envoy.test:9020", "envoy", 1), "envoy_url must be a valid URL"},
 		{"dispatch_token_file alone", requiredControllerKeys + "dispatch_token_file: ./t\n", "dispatch_token_file is set but dispatch_url is not"},

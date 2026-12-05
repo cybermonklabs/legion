@@ -24,7 +24,8 @@
 # lists with tsgo, with the numbers.
 #
 # The pairs cover every gate whose job runs a typecheck, each read from that job's own steps:
-# contracts, envoy_client (packages/envoy-client and packages/cipher-client), pi_shared,
+# contracts, envoy_client (packages/envoy-client and packages/cipher-client),
+# envoy_go_build (packages/envoy/internal/dispatch/pmdoc/gen), pi_shared,
 # pi_envoy, pi_legion_build (packages/pi-legion, in the pi-legion-build job), claude_envoy,
 # dispatch_ui (packages/dispatch and packages/proof-editor), docs (docs/site, in the
 # docs-site.yaml job ci.yaml's docs job calls), conflicts_script (scripts/conflicts) and

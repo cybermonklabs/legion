@@ -211,9 +211,9 @@ var asOfSyntheticQueries = []string{"issue", "dispatch", "snapshot token", "wibb
 // present, at the plan's two cuts (asOfCostCuts) and at the corpus's newest event, three runs
 // each. It prints one table: the first run and the median of the runs (the whole request), how
 // many statements the last run sent and the longest of them, and the status each run answered,
-// where a meaning statement the server ends at searchStatementBound (15 s) answers 503
-// SEARCH_TIMEOUT. Then it prints the sizes of events, of the keyword table, of embeddings and of
-// embeddings_cosine, and the time of each step of the build.
+// including a 503 when a meaning timeout has no keyword fallback results. A successful
+// fallback appears as a 200 whose elapsed time includes the timeout. The report gives the sizes
+// of events, the keyword table, embeddings and embeddings_cosine, and the time of each build step.
 //
 // Why the data is synthetic: no text of production may leave production
 // (dispatch://INFRA-5539/spec#b-rd4-copy), and production's own embeddings cannot be copied, as
@@ -254,7 +254,17 @@ var asOfSyntheticQueries = []string{"issue", "dispatch", "snapshot token", "wibb
 // reads cold shared buffers; a database that holds an event log and no embedding is a build that
 // stopped, which the test refuses: make a new one. It is gated on DISPATCH_ASOF_SYNTHETIC_URL, so
 // CI never runs it, and it fails no bound.
+//
+// It is an opt-in measurement, outside INFRA-3149's R1 as internal/dispatch/benchtime's
+// DISPATCH_BENCH_DATABASE_URL is (dispatch://INFRA-3149/comment/a7fdd745-bc3e-4680-aedb-0379debe979d):
+// DISPATCH_ASOF_SYNTHETIC_URL names a database the operator makes for it, this test alone reads
+// the variable, no workflow or test command of the repository sets it, and a read stopped at
+// asOfCostCap is a row of the record, never a failure.
 func TestAsOfMeaningCostOnASyntheticCorpus(t *testing.T) {
+	// Not parallel: it times reads with a wall clock, and the clock, the cores and Postgres's shared
+	// buffers are the whole process's and server's, which the package's parallel tests use at the
+	// same time. It runs only where DISPATCH_ASOF_SYNTHETIC_URL is set, which CI never sets, and the
+	// marker holds all the same.
 	databaseURL := os.Getenv(asOfSyntheticURLEnv)
 	if databaseURL == "" {
 		t.Skip(asOfSyntheticURLEnv + " must name an empty database on a server with pgvector " +
@@ -507,7 +517,7 @@ func buildAsOfSyntheticCorpus(t *testing.T, database *store.Store, counts asOfSy
 	steps := []string{fmt.Sprintf("generation %v (%d events into corpus.events)", time.Since(started).Round(time.Millisecond), len(corpus.events))}
 
 	started = time.Now()
-	if !deriveAsOfCorpus(t, database) {
+	if derived, _ := deriveAsOfCorpus(t, database); !derived {
 		t.Fatalf("derived no present table from corpus.events")
 	}
 	// A session's answers are the ask.answered events whose published_destinations hold its
@@ -1503,23 +1513,35 @@ func (c *asOfSyntheticCorpus) copyWindows(ctx context.Context, database *store.S
 			index -= kind.count
 		}
 		window := kind.window(index%kind.owners, index/kind.owners+1, random)
-		text := asOfSyntheticPhrase(random, c.words, 6, 12)
-		sum := sha256.Sum256([]byte(text))
-		hash := hex.EncodeToString(sum[:])
-		embedded := window.text + int64(1+random.IntN(120))*int64(time.Second/time.Microsecond)
+		row := c.windowRow(random, kind.kind, window, identity, vector)
 		asOfSyntheticUnit(random, components)
 		for component, value := range components {
 			binary.BigEndian.PutUint32(vector[4+4*component:], math.Float32bits(float32(value)))
 		}
-		written := time.UnixMicro(window.text).UTC()
-		return []any{kind.kind, window.id, text, hash, hash, identity, vector, time.UnixMicro(embedded).UTC(), written, written,
-			window.covers, c.projects[window.project].key}, nil
+		return row, nil
 	})
-	_, err := database.Pool.CopyFrom(ctx, pgx.Identifier{"public", "embeddings"},
-		[]string{"kind", "id", "text_snapshot", "content_hash", "embedded_hash", "model", "embedding", "embedded_at", "created_at",
-			"pending_since", "covers", "project_key"}, rows)
+	_, err := database.Pool.CopyFrom(ctx, pgx.Identifier{"public", "embeddings"}, asOfSyntheticWindowColumns, rows)
 	if err != nil {
 		return fmt.Errorf("copy windows %d to %d: %w", from, to, err)
 	}
 	return nil
+}
+
+// asOfSyntheticWindowColumns is the columns of embeddings a COPY of windows writes, in the order
+// of windowRow's values.
+var asOfSyntheticWindowColumns = []string{"kind", "id", "text_snapshot", "content_hash", "embedded_hash", "model", "embedding",
+	"embedded_at", "created_at", "pending_since", "covers", "project_key"}
+
+// windowRow is the row of embeddings, in asOfSyntheticWindowColumns' order, of window, a window of
+// kind: its text a phrase of the corpus's words, its hashes both that text's, embedded with
+// identity a second to two minutes after its item last changed, and its vector vector, which the
+// caller may fill after this call and before the row is read. It draws the phrase and then the
+// delay from random, so a caller keeps its own stream's order by calling it where it drew them.
+func (c *asOfSyntheticCorpus) windowRow(random *rand.Rand, kind string, window asOfSyntheticWindow, identity string, vector []byte) []any {
+	text := asOfSyntheticPhrase(random, c.words, 6, 12)
+	sum := sha256.Sum256([]byte(text))
+	hash := hex.EncodeToString(sum[:])
+	written := time.UnixMicro(window.text).UTC()
+	embedded := written.Add(time.Duration(1+random.IntN(120)) * time.Second)
+	return []any{kind, window.id, text, hash, hash, identity, vector, embedded, written, written, window.covers, c.projects[window.project].key}
 }

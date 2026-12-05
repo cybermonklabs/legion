@@ -43,7 +43,11 @@ func TestALingeringTreesMergeEndsTheMergeStep(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		return engine.closeMerged(ctx, tx, member, pr)
+		s, err := firstScope(ctx, tx, engine, member)
+		if err != nil {
+			return err
+		}
+		return engine.closeMerged(ctx, tx, s, pr)
 	})
 	var ends []record.StepRecord
 	for _, w := range stepWrites(t, pool, "LEGION-209") {

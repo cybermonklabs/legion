@@ -1,14 +1,17 @@
-import { DELETED_POST_DELIVERY_ERROR } from "@legion/contracts";
+import {
+  DELETED_POST_DELIVERY_ERROR,
+  type DeliveryAttemptState,
+} from "@legion/contracts/dispatch-api-constants";
 import type { ReactNode } from "react";
 
-import type { Actor, Agent, DeliveryAttemptState, MessageDeliveryMode } from "../../api/types";
+import type { Actor, Agent, MessageDeliveryMode } from "../../api/types";
+import { heldPress } from "../../components/held-press";
+import { surfaceMutedHoverBg, textPrimaryOnSurface } from "../../theme/classes";
 import {
   secondaryButtonBorder,
   secondaryButtonText,
-  surfaceMutedHoverBg,
   textMutedOnSurface,
-  textPrimaryOnSurface,
-} from "../../theme/classes";
+} from "../../theme/shell-classes";
 import { type AgentPart, AgentParts } from "../refs/AgentName";
 import type { PostDeletion } from "../refs/post-marks";
 import { Timestamp } from "../refs/Timestamp";
@@ -69,6 +72,7 @@ export interface TargetedMessageAttempt {
   /** The session this attempt reached (an agent part, so it is drawn by `AgentName`), else the
    *  address it was aimed at; a role address is text. */
   readonly targetName?: AgentPart;
+  readonly withdrawnAt?: string | null;
 }
 
 /** Whether the session took a targeted message as its user's own turn: its latest attempt says
@@ -87,6 +91,8 @@ function failedText(attempt: Pick<TargetedMessageAttempt, "error">): string {
     ? endedByDeleteText
     : `Failed: ${attempt.error ?? "delivery failed"}`;
 }
+
+const WITHDRAWN = "A stop withdrew this message before it ran.";
 
 /** The headline one targeted message gets: who answered it, that it reached the session's own
  *  conversation, that the post's delete ended it or why it failed, that it is queued for a
@@ -108,6 +114,7 @@ function deliveryHeadline(
 ): { parts: AgentPart[]; asking: boolean } {
   if (answeredBy !== undefined)
     return { parts: ["Answered by ", { actor: answeredBy }], asking: false };
+  if (delivery?.withdrawnAt != null) return { parts: [WITHDRAWN], asking: false };
   if (delivery?.acceptedAs === "user_turn") {
     return {
       parts: ["Delivered to ", targetName, `'s conversation (${MODE_LABELS[delivery.delivery]})`],
@@ -141,6 +148,7 @@ function deliveryHeadline(
  *  a later role hand-off does not change. An earlier attempt is never what Retry re-sends, so it
  *  never carries the safe-retry promise. */
 function attemptSummary(attempt: TargetedMessageAttempt, targetName: AgentPart): AgentPart[] {
+  if (attempt.withdrawnAt != null) return [WITHDRAWN];
   const reached = attempt.targetName ?? targetName;
   if (attempt.state === "failed") return [failedText(attempt)];
   if (attempt.state === "queued") return queuedParts(reached);
@@ -188,9 +196,12 @@ export function DeliveryStatus({
   );
 }
 
-/** The retry row an unanswered targeted message keeps while its issue is open. A disabled
- *  button's reason renders as visible text beneath it - not a `title` - so it reaches a phone,
- *  where a tooltip on a disabled control is unreachable.
+/** The retry row an unanswered targeted message keeps while its issue is open. A button is
+ *  disabled only while the session does not take its mode. That reason renders as visible text
+ *  beneath the button - not a `title` - so it reaches a phone, where a tooltip on a disabled
+ *  control is unreachable. While a retry's write is out (`retrying`), every button of the row is
+ *  held (`heldPress`), not disabled. The pressed one keeps the focus and its Tab stop, and a
+ *  press of any of them sends nothing.
  *
  *  Retry re-sends in the attempt's OWN mode, and appears only while `isSafeRetry` holds for
  *  `latest`, the attempt the failure guidance above it describes: that send carries the same
@@ -230,8 +241,8 @@ export function DeliveryRetry({
         <div>
           <button
             className={`min-h-11 rounded-lg border px-3 text-sm font-medium ${secondaryButtonBorder} ${secondaryButtonText}`}
-            disabled={retrying || !supports[mode]}
-            onClick={() => onRetry(mode)}
+            disabled={!supports[mode]}
+            {...heldPress(retrying, () => onRetry(mode))}
             type="button"
           >
             Retry
@@ -247,8 +258,8 @@ export function DeliveryRetry({
         <div>
           <button
             className={`min-h-11 rounded-lg border px-3 text-sm font-medium ${secondaryButtonBorder} ${secondaryButtonText}`}
-            disabled={retrying || !canBtw}
-            onClick={() => onRetry("btw")}
+            disabled={!canBtw}
+            {...heldPress(retrying, () => onRetry("btw"))}
             type="button"
           >
             Use {MODE_LABELS.btw} instead
@@ -264,8 +275,8 @@ export function DeliveryRetry({
         <div>
           <button
             className={`min-h-11 rounded-lg border px-3 text-sm font-medium ${secondaryButtonBorder} ${secondaryButtonText}`}
-            disabled={retrying || !canSteer}
-            onClick={() => onRetry("steer")}
+            disabled={!canSteer}
+            {...heldPress(retrying, () => onRetry("steer"))}
             type="button"
           >
             Use {MODE_LABELS.steer} instead

@@ -128,15 +128,22 @@ func TestApplyFactLeavesEngineRecordedChildWithoutSlotOrEffects(t *testing.T) {
 	assertEffects(t, pool, nil)
 }
 
+// An issue admitted as a root under a parent the record does not hold is an orphan, logged once. An
+// issue under a parent of another project is no orphan: it is the top of a tree of its own, which
+// its own project's daemon runs, so it is admitted as a root and logs no orphan line.
 func TestApplyFactAdmitsOrphanAndLogsOnce(t *testing.T) {
 	pool := migratedPool(t)
 	var logs bytes.Buffer
 	admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(&logs, nil)))
 
 	apply(t, pool, admission, "orphan-todo", intake.DispatchIssue{Key: "LEGION-ORPHAN", ResolvedRepo: "acme/widgets", Seq: 1, Type: "issue.updated", Status: "todo", Title: "orphan", Parent: "LEGION-MISSING", Rank: "A", HandedOver: handed}, engineStub{})
+	apply(t, pool, admission, "top-todo", intake.DispatchIssue{Key: "LEGION-TOP", ResolvedRepo: "acme/widgets", Seq: 1, Type: "issue.updated", Status: "todo", Title: "top of a tree of its own", Parent: "OTHR-7", Rank: "B", HandedOver: handed}, engineStub{})
 	orphan := issue(t, pool, "LEGION-ORPHAN")
 	if orphan.Parent == nil || *orphan.Parent != "LEGION-MISSING" || orphan.Tree != orphan.Key {
 		t.Fatalf("orphan record = %#v, want root tree preserving missing parent", orphan)
+	}
+	if top := issue(t, pool, "LEGION-TOP"); top.Parent == nil || *top.Parent != "OTHR-7" || top.Tree != top.Key {
+		t.Fatalf("top record = %#v, want root tree preserving its parent of another project", top)
 	}
 	var lines []string
 	for _, line := range strings.Split(strings.TrimSpace(logs.String()), "\n") {
@@ -145,7 +152,7 @@ func TestApplyFactAdmitsOrphanAndLogsOnce(t *testing.T) {
 		}
 	}
 	if len(lines) != 1 || !strings.Contains(lines[0], "LEGION-ORPHAN") || !strings.Contains(lines[0], "LEGION-MISSING") {
-		t.Fatalf("orphan logs = %q, want exactly one orphan line naming orphan and parent", logs.String())
+		t.Fatalf("orphan logs = %q, want exactly one orphan line naming orphan and parent, and none for LEGION-TOP under OTHR-7", logs.String())
 	}
 	assertSlots(t, pool, []record.Slot{{Issue: orphan.Key, Index: 0, AdmittedAt: fixedNow}})
 }
@@ -885,9 +892,12 @@ func TestAReopenedChildReentersALiveTreeAndIsAnOrphanRootOfALingeringOne(t *test
 	}
 }
 
-// Re-entering a child creates a new generation, so a completion or production-check report from
-// the generation it left cannot apply to the new run. Its live claims stay live: re-entry queues
-// no suspension for the interrupted phase worker or for an open production-check look.
+// Re-entering a child creates a new generation, so a completion from the generation it left cannot
+// apply to the new run. A production check report still can: the check stays open at its look
+// through the re-entry (workflow's ReenterChild), the route takes a report that gives that look's
+// id (api's checkReport), and the engine records a report of the check's current look whatever the
+// generation (workflow's checkReported). Its live claims stay live: re-entry queues no suspension
+// for the interrupted phase worker or for an open production-check look.
 func TestReenteringAnOpenChildDoesNotSuspendItsLiveClaims(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
@@ -896,7 +906,7 @@ func TestReenteringAnOpenChildDoesNotSuspendItsLiveClaims(t *testing.T) {
 	}{
 		{name: "an interrupted phase worker", phase: phase.Testing},
 		{name: "an implementer in an open production-check look", phase: phase.Done,
-			check: &record.ProductionCheck{Project: testProject, Tree: "LEGION-1", Repo: "acme/widgets", Number: 1,
+			check: &record.ProductionCheck{Project: testProject, Tree: "LEGION-1", Repo: "acme/widgets", Number: 1, Role: claim.RoleImplementer,
 				MergeSHA: "merged", OpenedAt: fixedNow, BoundAt: fixedNow.Add(time.Hour), Looks: 1, LookOpen: true}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1003,7 +1013,7 @@ func TestReadmissionClearsTheGenerationOfEveryIssueOfTheTree(t *testing.T) {
 			t.Fatalf("seed the child's gate: %v", err)
 		}
 		// What the child's holders took of the old generation's gate goes with that gate.
-		if err := records.RaiseTold(context.Background(), tx, "LEGION-CHILD", record.AudienceHolder,
+		if err := records.RaiseTold(context.Background(), tx, "LEGION-CHILD", record.AudienceHolder, "",
 			[]record.NewsItem{{Step: record.DesignStepSpec, To: 2}}, fixedNow); err != nil {
 			t.Fatalf("seed what the child's holder took: %v", err)
 		}
@@ -1098,13 +1108,13 @@ func TestReconcileFillsRaisedCapInRankOrderAndIsIdempotent(t *testing.T) {
 func TestReconcileReleasesSlotWhoseDispatchStatusLeftActiveSet(t *testing.T) {
 	pool := migratedPool(t)
 	admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
-	seedSlotted(t, pool, "LEGION-ACTIVE", "A")
+	seedSlotted(t, pool, "LEGION-750", "A")
 
 	reconcileWithPosition(t, pool, admission, []dispatch.IssueSummary{
-		{Key: "LEGION-ACTIVE", ResolvedRepo: "acme/widgets", Title: "active", Status: "done", Rank: "A", LastSeq: 1},
+		{Key: "LEGION-750", ResolvedRepo: "acme/widgets", Title: "active", Status: "done", Rank: "A", LastSeq: 1},
 	}, 1, 1, true)
 	assertSlots(t, pool, nil)
-	if got := issue(t, pool, "LEGION-ACTIVE"); got.Status != "done" {
+	if got := issue(t, pool, "LEGION-750"); got.Status != "done" {
 		t.Fatalf("reconciled status = %q, want done", got.Status)
 	}
 }

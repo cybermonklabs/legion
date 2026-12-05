@@ -359,7 +359,7 @@ func (s *server) duplicateGateBound() time.Duration {
 }
 
 // duplicateGateText is what the gate reads for a new issue: its title and its spec, joined as
-// createIssue joins them for the related-item check.
+// createIssueFrom, the create both versions make, joins them for the related-item check.
 func duplicateGateText(title, spec string) string {
 	if strings.TrimSpace(spec) == "" {
 		return title
@@ -385,11 +385,12 @@ func (s *server) duplicateGate(
 ) duplicateGateResult {
 	bound := s.duplicateGateBound()
 	// The clock starts before the bound does, so a read the bound ends records at least the bound.
-	start := time.Now()
-	gateCtx, cancel := context.WithTimeout(ctx, bound)
+	clock := s.clock()
+	start := clock.Now()
+	gateCtx, cancel := clock.WithTimeout(ctx, bound)
 	defer cancel()
 	candidates, err := s.readDuplicateCandidates(gateCtx, project, title, spec, ancestors, bound, duplicateNudgeScore)
-	readMS, stage := milliseconds(time.Since(start)), nearCopyReadStage(err)
+	readMS, stage := milliseconds(clock.Now().Sub(start)), nearCopyReadStage(err)
 	switch {
 	case err == nil:
 		return duplicateGateResult{Candidates: candidates, ReadMS: readMS, ReadStage: stage}

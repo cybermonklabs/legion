@@ -5,7 +5,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log/slog"
 	"slices"
 	"time"
 
@@ -638,6 +637,15 @@ func (s *Service) onLoadDocument(ctx context.Context, room string, doc *crdt.Doc
 	if err != nil {
 		return err
 	}
+	// The clients the document's rebuilds retired, which the room refuses a browser update of
+	// (refuseRetiredClients). A rebuild that would retire more while this room is open is refused
+	// in the cases holdRoomForRebuild names, which also says what it does not fence: a rebuild that
+	// still runs replaces the history this load read, and the catch-up the room schedules closes
+	// the room for it (historyReplaced).
+	retired, err := readRetiredClients(ctx, rooms, room)
+	if err != nil {
+		return err
+	}
 	// The room is still loading: ygo hands its document to no peer or caller until this hook
 	// returns (sjawhar/ygo v1.55.1-sami.2, provider/websocket/server.go:1903-1994: loadRoom closes
 	// the room's ready barrier after it), so nothing writes the tree while this walks it. Its
@@ -665,10 +673,10 @@ func (s *Service) onLoadDocument(ctx context.Context, room string, doc *crdt.Doc
 	var askBlocks map[string]struct{}
 	switch {
 	case errors.Is(renderErr, ErrDocOutsideSchema):
-		slog.Warn("dispatch: loaded document outside Proof schema; a replacement from markdown repairs it", "room", room, "error", renderErr)
+		s.log().Warn("dispatch: loaded document outside Proof schema; a replacement from markdown repairs it", "room", room, "error", renderErr)
 	case errors.Is(renderErr, ErrDocNewerContent):
 		// The room loads, so a write meets the document's own refusal rather than a failed room.
-		slog.Warn("dispatch: loaded document holding an element this build cannot read; another build may serve it", "room", room, "error", renderErr)
+		s.log().Warn("dispatch: loaded document holding an element this build cannot read; another build may serve it", "room", room, "error", renderErr)
 	case renderErr != nil:
 		return renderErr
 	default:
@@ -750,7 +758,7 @@ func (s *Service) onLoadDocument(ctx context.Context, room string, doc *crdt.Doc
 	// on from the first update (renderedReplica.verdict).
 	replica := s.keepReplica(doc, doc.OpenUpdateLog(), rendered.rendering)
 	replica.recordVerdict(renderErr)
-	instance := s.keepInstance(room, doc, counted)
+	instance := s.keepInstance(room, doc, counted, retired)
 	replica.classify = func(logged crdt.LoggedUpdate, seq uint64, contentChanged bool, asks func() map[string]struct{}) (bool, bool, bool) {
 		return s.classifyDrained(room, instance, logged, seq, contentChanged, asks)
 	}
@@ -817,10 +825,50 @@ func (s *Service) onLoadDocument(ctx context.Context, room string, doc *crdt.Doc
 // takes; an OnUpdate observer cannot, since it runs on the goroutine that committed, which can be
 // a settlement holding that lock.
 // An unbounded apply can fail after parking bytes, so its error does not skip the durable append.
+// An update carrying the history a rebuild replaced is refused before the apply, which then never
+// runs (refuseRetiredClients).
+// An update that reaches the hook once its socket's request context has ended is refused first,
+// and neither the apply nor the durable append runs (refuseClosedSocket). ygo drops a message
+// whose first frame arrives after the close. It reads whole a message whose first frame came
+// before the close, though, so such a message reaches this hook during the closing handshake.
 func (s *Service) onPeerUpdate(info websocket.PeerUpdateInfo, apply func() error) error {
+	if refusal := refuseClosedSocket(info.Context); refusal != nil {
+		return refusal
+	}
+	if refusal := s.refuseRetiredClients(info); refusal != nil {
+		return refusal
+	}
 	err := apply()
 	s.storeParked(info.Room)
 	return err
+}
+
+// refuseClosedSocket is the refusal of an update that arrives on a socket whose request context
+// has ended, and nil while that context is live. Dispatch ends the context only to close the
+// socket: a re-check cancels it with errSchemaRevoked, and a schema switch with
+// schemaSwitchClose. The /ws/doc/{room} route runs inside the API's whileCallerResolves, which
+// cancels it with errCredentialExpired once the credential the socket was admitted with expires.
+// whileCallerResolves cancels it with no cause once that credential stops resolving for any other
+// reason, such as a logout, so context.Cause returns context.Canceled, which has no CloseCode.
+// Each of these closes decides that the page writes nothing more, so an update that arrives after
+// it must not land.
+// The refusal is a *websocket.PeerClose with the code and reason of the cause's CloseCode. Those
+// are the code and reason of the close frame ygo sends for that cause (causeClose in the pinned
+// fork's provider/websocket/server.go). ygo closes a peer it refuses with the PeerClose's code, so
+// a refusal that comes before the cause's own close frame puts the same code on the wire, never
+// 4205. A cause with no CloseCode is the refusal itself, and ygo closes the peer with 4205 for it.
+// A nil context refuses nothing: only a direct call from outside ygo passes one.
+func refuseClosedSocket(ctx context.Context) error {
+	if ctx == nil || ctx.Err() == nil {
+		return nil
+	}
+	cause := context.Cause(ctx)
+	var closer interface{ CloseCode() (int, string) }
+	if !errors.As(cause, &closer) {
+		return cause
+	}
+	code, reason := closer.CloseCode()
+	return &websocket.PeerClose{Code: code, Reason: reason}
 }
 
 // observeRoomUpdates drains replica's log and arms the settlement the drained updates owe. It runs

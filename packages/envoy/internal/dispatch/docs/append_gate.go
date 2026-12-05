@@ -3,18 +3,13 @@ package docs
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/persistence"
 )
-
-// The append gate: the one read, under the document's advisory lock the appending transaction
-// holds, that says which version an append's run of updates goes after and whether it is admitted
-// at all (gateAppend), and what each append is judged against - the cursor of the document it was
-// made on (documentCursor, appendingCursor) and, for a browser's update, what its room's observer
-// recorded with it (BrowserUpdate).
 
 // documentCursor is the durable version the document a write was made on holds every update
 // through: a room instance's cursor for an update made in a room, or a transaction's own view of
@@ -134,9 +129,6 @@ func (read appendGateRead) after(pending *pendingRoom) appendGateRead {
 	return read
 }
 
-// historyIntact is whether any stored row at or below through, the reading room's cursor, remains:
-// the column the gate used to read as `min(version) <= $2`, computed here instead so the read
-// takes no cursor.
 func (read appendGateRead) historyIntact(through int64) bool {
 	return read.oldest != 0 && read.oldest <= through
 }
@@ -172,7 +164,6 @@ func readAppendGate(ctx context.Context, q Queryer, room string, ceiling *int64)
 // its own.
 type appendGate struct {
 	room string
-	// ran is set once the read has scanned; err is its failure.
 	ran  bool
 	err  error
 	read appendGateRead
@@ -224,8 +215,6 @@ func observedBeforeClose(observed time.Time, age, closedFor, margin time.Duratio
 	return !observed.IsZero() && age+margin >= closedFor
 }
 
-// updateAge is how long ago the room's observer took an update, measured at the gate's read as the
-// database measures its issue's close. An update with no observed time has no age.
 func updateAge(observed time.Time) time.Duration {
 	if observed.IsZero() {
 		return 0
@@ -259,8 +248,9 @@ func updateAge(observed time.Time) time.Duration {
 // room's cursor once for the run (markReplaced), and once the append is stored the room is closed
 // and reloaded at the head (Service.closeRoomOnReplacedHistory), rather than taking every later
 // update of its browsers down this path, a decode of the whole stored document under the
-// document's lock each.
-func gateAppend(ctx context.Context, q Queryer, room string, through int64, kind appendKind, updates []BrowserUpdate, read appendGateRead, maxPending int, margin time.Duration) (latest int64, admitted int, replaced bool, err error) {
+// document's lock each. logger is the store's, which a decode of that history writes to when the
+// history does not fold (documentThrough).
+func gateAppend(ctx context.Context, logger *slog.Logger, q Queryer, room string, through int64, kind appendKind, updates []BrowserUpdate, read appendGateRead, maxPending int, margin time.Duration) (latest int64, admitted int, replaced bool, err error) {
 	if len(updates) == 0 {
 		return 0, 0, false, fmt.Errorf("append document updates: no update to append")
 	}
@@ -281,7 +271,7 @@ func gateAppend(ctx context.Context, q Queryer, room string, through int64, kind
 	switch {
 	case historyReplaced(through, latest, read.historyIntact(through)):
 		if kind == appendBrowser && latest > through {
-			holds, holdsErr := storedHistoryHolds(ctx, q, room, latest, updates, maxPending)
+			holds, holdsErr := storedHistoryHolds(ctx, logger, q, room, latest, updates, maxPending)
 			if holdsErr != nil {
 				return 0, 0, false, holdsErr
 			}
@@ -305,10 +295,11 @@ func gateAppend(ctx context.Context, q Queryer, room string, through int64, kind
 // decoded once for the whole run, not once per update. A compaction's fold keeps every item it
 // folds, so it holds what a room's update was made on; a rebuild's seed is a document of other
 // items, which a room's update parks on. A history that already parks something answers false, as
-// does a run it cannot apply: the run is admitted whole or not at all.
-func storedHistoryHolds(ctx context.Context, q Queryer, room string, head int64, updates []BrowserUpdate, maxPending int) (bool, error) {
+// does a run it cannot apply: the run is admitted whole or not at all. logger is the store's
+// (documentThrough).
+func storedHistoryHolds(ctx context.Context, logger *slog.Logger, q Queryer, room string, head int64, updates []BrowserUpdate, maxPending int) (bool, error) {
 	version := persistence.Version(head)
-	doc, err := documentThrough(room, version, storedUpdates(ctx, q, room, version), maxPending)
+	doc, err := documentThrough(logger, room, version, storedUpdates(ctx, q, room, version), maxPending)
 	if err != nil || doc == nil {
 		return false, err
 	}
@@ -337,8 +328,6 @@ func historyReplaced(through, latest int64, intact bool) bool {
 	return latest < through || (through > 0 && !intact)
 }
 
-// roomCursorContextKey marks a context with the cursor of the room instance an append's update was
-// made in.
 type roomCursorContextKey struct{}
 
 // withRoomCursor marks ctx with cursor for the gate (appendingCursor). The appends made from a
@@ -354,7 +343,6 @@ func withRoomCursor(ctx context.Context, cursor *roomCursor) context.Context {
 	return context.WithValue(ctx, roomCursorContextKey{}, cursor)
 }
 
-// roomCursorFrom is the cursor withRoomCursor marked ctx with, nil for a context no room marked.
 func roomCursorFrom(ctx context.Context) *roomCursor {
 	cursor, _ := ctx.Value(roomCursorContextKey{}).(*roomCursor)
 	return cursor

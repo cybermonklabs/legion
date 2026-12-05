@@ -11,11 +11,8 @@ import { readFileSync } from "node:fs";
 import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
-import {
-  deliverSubject,
-  RelayHeader,
-  type RelayReply,
-} from "@legion/envoy-client/consumer-delivery";
+import { deliverSubject, type RelayReply } from "@legion/envoy-client/consumer-delivery";
+import { RelayHeader } from "@legion/envoy-client/relay-frame";
 import { keyedLayer } from "@legion/envoy-client/test/keyed-layer";
 import { consumerDelivery } from "@legion/envoy-client/test/subscribe-answer";
 import type { DeliveryAnswer } from "@legion/envoy-client/transport";
@@ -512,6 +509,13 @@ export interface StandinProvider {
   /** The models also take images, which makes snapcompact a compaction method they can run; text
    * only by default. */
   readonly images?: boolean;
+  /** The API the provider speaks: Anthropic Messages under `${base}/anthropic` by default, or
+   * OpenAI Chat Completions under `${base}/openai` (`${base}/openai/chat/completions`), the API
+   * of Oh My Pi's OpenRouter and Vercel AI Gateway models, whose compat routing is the only one
+   * that carries an `@upstream` pin (`OpenAICompat.openRouterRouting`,
+   * `packages/ai/src/providers/openai-shared.ts:740-759` at the pinned tag). The pane's own
+   * gateway answers only Messages requests; a case answers the others from `answer`. */
+  readonly api?: "openai-completions";
 }
 
 /** What `writeStandinProfile` writes when a caller names no providers: the one model every pane
@@ -552,11 +556,11 @@ export async function writeStandinProfile(
     path.join(agent, "models.yml"),
     [
       "providers:",
-      ...providers.flatMap(({ provider, models, images }) => [
+      ...providers.flatMap(({ provider, models, images, api }) => [
         `  ${provider}:`,
-        `    baseUrl: ${base}/anthropic`,
+        `    baseUrl: ${base}/${api === "openai-completions" ? "openai" : "anthropic"}`,
         "    auth: apiKey",
-        "    api: anthropic-messages",
+        `    api: ${api ?? "anthropic-messages"}`,
         "    apiKey: standin-key",
         "    models:",
         ...models.flatMap((id) => [
@@ -723,6 +727,14 @@ function ompEnv(options: { readonly home: string; readonly bin?: string }): Reco
     PI_WALK_WORKERS: OMP_POOL_THREADS,
     UV_THREADPOOL_SIZE: OMP_POOL_THREADS,
   };
+}
+
+/** `file`, for a `--preload` word a case writes into a child's `BUN_OPTIONS`, in whichever form
+ *  the case writes it. Bun splits `BUN_OPTIONS` on whitespace, so a path that holds any is refused,
+ *  naming it, rather than handed to the child as two words. */
+export function bunOptionsPath(file: string): string {
+  if (/\s/.test(file)) throw new Error(`BUN_OPTIONS cannot carry the preload's path ${file}`);
+  return file;
 }
 
 /** The transcript files under `sessions`, oldest first: one per life of a session, each named
@@ -905,7 +917,7 @@ export interface Refusal {
   /** Text the model streamed before the refusal, committed by the time it came. The host sends a
    * refusal that follows no output to the same model up to two more times and then walks its own
    * fallback chain, and ends the turn where it is for one that follows text
-   * (`coding-agent/src/session/turn-recovery.ts:2177-2211` and `:3605-3615` at the pinned tag:
+   * (`coding-agent/src/session/turn-recovery.ts:2173-2207` and `:3535-3545` at the pinned tag:
    * committed text is replay-unsafe), so this is the one thing that decides which of the two
    * walks a case proves. */
   readonly text?: string;
@@ -914,7 +926,7 @@ export interface Refusal {
 /**
  * The Anthropic Messages stream of one refused turn: a `message_delta` whose `stop_reason` is
  * `refusal` and whose `stop_details` names the category
- * (`packages/ai/src/providers/anthropic.ts:3240-3248` at the pinned tag). The host reads it as an
+ * (`packages/ai/src/providers/anthropic.ts:3303-3311` at the pinned tag). The host reads it as an
  * assistant message with `stopReason: "error"`, `stopDetails.type: "refusal"` and an
  * `errorMessage` of `Refusal (<category>): <explanation>`, which is what
  * `classifyProviderTurn` (`@legion/pi-shared/provider-refusal`) calls a content filter. It
@@ -1224,12 +1236,20 @@ export interface LegionPaneOptions {
   readonly dispatch?: boolean;
   /** Static extras spread into the pane's environment, last. */
   readonly env?: Readonly<Record<string, string>>;
+  /** Extensions the pane loads before the Envoy and Legion entries: the tests' timer record
+   *  (`@legion/test-fixtures/timer-record-preload`), first so it holds every timer they arm. */
+  readonly extensions?: readonly string[];
   /** Lines appended to the profile's config.yml (`writeStandinProfile`), which is where a case
    * puts the settings its pane runs under — a fallback chain, say. */
   readonly config?: readonly string[];
   /** The providers and models the pane's profile offers (`writeStandinProfile`); the single
    * `standin/standin-model` by default. */
   readonly providers?: readonly StandinProvider[];
+  /** Words on omp's command line in the pane's first life, after the harness's own flags: a
+   * `--model <selector>` that names a selection no model role can, such as an aggregator's
+   * `@upstream` pin (a configured role resolves within `enabledModels` to the model of its
+   * provider and id, `main.ts:1812-1830` of Oh My Pi at the pinned tag). */
+  readonly args?: readonly string[];
   /** Tried first for every request the stand-in serves; `undefined` falls through to the runner's
    * own routes (the gateway, the daemon's claim and grant routes, the Envoy listener). An answer
    * may be a promise, which the stand-in awaits before it replies. */
@@ -1244,13 +1264,6 @@ export interface LegionPaneOptions {
     readonly bin: string;
     readonly state: string;
   }) => Promise<void>;
-  /**
-   * Settle when the gateway has answered nothing for this long, instead of at the host's
-   * terminal `agent_end`. A `triggerTurn` steer sent from `agent_end` starts its continuation
-   * after that frame, so the terminal frame is not the end of the run's provider traffic. A case
-   * that names `settledWhen` settles on that instead.
-   */
-  readonly quietMs?: number;
   /**
    * Settle on the fact that ends the case's run instead of at the host's first terminal
    * `agent_end`: a turn the pane's own timer or the end of a background job starts, and a
@@ -1338,16 +1351,6 @@ export interface LegionPane {
    *  entry's own `timestamp`): the session's own record of when it acted, on its own clock. */
   readonly transcriptRecords: (customType: string) => Promise<TranscriptRecord[]>;
   /**
-   * Replaces the `data` of the newest persisted transcript entry of `customType` with what `edit`
-   * returns for it, and throws when the transcript holds none. Only between lives, while no omp
-   * process holds the file: a case sets a recorded value the next life reads with it, for example
-   * a due time that runs on the omp process's own clock, which no test can move.
-   */
-  readonly editTranscriptEntry: (
-    customType: string,
-    edit: (data: unknown) => unknown
-  ) => Promise<void>;
-  /**
    * Runs omp again over this pane's own transcript (`--resume <session>`), in the same scratch
    * root and against the same stand-in, and settles it as the first life settled: what the
    * daemon does when it relaunches a worker whose process is gone. `replies` are appended to the
@@ -1405,15 +1408,7 @@ export async function runLegionPane(
   let answered = 0;
   let selfChecks = 0;
   let grants = 0;
-  /** Every Messages request the stand-in took, whoever answered it: a case that answers the
-   * gateway itself still has to settle on the gateway falling silent (`quietMs`). */
-  let served = 0;
-  let lastAnsweredAt = 0;
   const { requests, base } = serveStandin(cleanup, (url, body) => {
-    if (url.pathname === "/anthropic/v1/messages") {
-      served += 1;
-      lastAnsweredAt = Date.now();
-    }
     const own = options.answer?.(url, body);
     if (own !== undefined) return own;
     if (url.pathname === "/anthropic/v1/messages") {
@@ -1508,8 +1503,7 @@ export async function runLegionPane(
    * agent_end: a continuation the host scheduled (the follow-up) starts its turn before that,
    * under the same run. A steer the extension sends from `agent_end`, and a turn the pane's own
    * timer or a background job's end starts, come after that frame instead, so a case whose run
-   * goes on past it names the fact its run ends on (`settledWhen`), or `quietMs` waits for the
-   * gateway to fall silent.
+   * goes on past it names the fact its run ends on (`settledWhen`).
    */
   const live = async (
     prompts: readonly (string | PaneStep)[],
@@ -1523,6 +1517,7 @@ export async function runLegionPane(
       binary,
       {
         extensions: [
+          ...(options.extensions ?? []),
           // The Envoy entry is the sibling plugin's: a Legion pane loads both, and the Legion
           // entry refuses to run without it.
           path.resolve(import.meta.dir, "../../pi-envoy/extensions/envoy.ts"),
@@ -1570,8 +1565,6 @@ export async function runLegionPane(
       // otherwise settle this prompt before its first turn.
       runEnded = Promise.withResolvers<void>();
       endedAtTurns = -1;
-      lastAnsweredAt = Date.now();
-      const started = served;
       if (typeof prompt === "string") rpc.send({ type: "prompt", message: prompt });
       else await Promise.race([prompt(requests), rpc.closed]);
       const settle = options.settledWhen;
@@ -1584,22 +1577,6 @@ export async function runLegionPane(
           rpc.closed,
         ]);
         if (settle.quiet !== undefined) await span(settle.quiet.ms, settle.quiet.why);
-      } else if (options.quietMs !== undefined) {
-        const quietMs = options.quietMs;
-        const deadline = Date.now() + 90_000;
-        await Promise.race([
-          (async () => {
-            // A real clock, deliberately: the proposition is that the real host started no
-            // further turn, and a host that does nothing emits no signal to await. The whole
-            // point is to see the absence, and only elapsed time shows it.
-            while (Date.now() < deadline) {
-              await Bun.sleep(200);
-              if (served > started && Date.now() - lastAnsweredAt >= quietMs) return;
-            }
-            throw new Error(`the stand-in gateway never went quiet for ${quietMs} ms`);
-          })(),
-          rpc.closed,
-        ]);
       } else {
         await settled(
           "the run the prompt started to settle",
@@ -1611,7 +1588,7 @@ export async function runLegionPane(
     await rpc.end();
   };
   const prompts = typeof options.prompt === "string" ? [options.prompt] : options.prompt;
-  await live(prompts, [], options.whileUp);
+  await live(prompts, options.args ?? [], options.whileUp);
 
   // Every line is parsed, the last one included: `rpc.end()` above awaited the child's exit,
   // so nothing is still appending and a trailing fragment is a defect that must throw rather
@@ -1647,20 +1624,6 @@ export async function runLegionPane(
     transcriptEntries: async (customType) =>
       customEntriesIn(await transcript(), customType).map((entry) => entry.data),
     transcriptRecords: async (customType) => transcriptRecordsIn(await transcript(), customType),
-    editTranscriptEntry: async (customType, edit) => {
-      for (const file of (await transcripts(sessions)).reverse()) {
-        const lines = (await readFile(file, "utf8")).split("\n");
-        const at = lines.findLastIndex(
-          (line) => line !== "" && customEntriesIn([JSON.parse(line)], customType).length > 0
-        );
-        if (at === -1) continue;
-        const entry: Record<string, unknown> = JSON.parse(lines[at] ?? "");
-        lines[at] = JSON.stringify({ ...entry, data: edit(entry.data) });
-        await writeFile(file, lines.join("\n"));
-        return;
-      }
-      throw new Error(`no transcript entry of ${customType} under ${sessions}`);
-    },
     resume: async (more, prompt) => {
       scripted.push(...more);
       await live(typeof prompt === "string" ? [prompt] : prompt, [

@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/session"
 )
@@ -78,9 +79,9 @@ type sessionConsumerSweep struct {
 }
 
 // startSessionConsumerSweep runs a pass every interval, at the phase phase in it (startSweep,
-// sweepPhase), under the context the listener's other KV loops run under.
+// sweepPhase), under the context the listener's other KV loops run under, on the real clock.
 func startSessionConsumerSweep(ctx context.Context, sweep *sessionConsumerSweep, interval, phase time.Duration) <-chan struct{} {
-	return startSweep(ctx, interval, phase, sweep.pass)
+	return startSweep(ctx, clock.Real(), interval, phase, sweep.pass)
 }
 
 // pass deletes the consumer of every session the registry judges gone, trying at most

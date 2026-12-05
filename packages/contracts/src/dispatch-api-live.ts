@@ -35,12 +35,17 @@ export type DeliveryLiveView =
 
 /** The timeline's lists sent item by item, by id. */
 export type DeliveryLiveList = "prs" | "runs" | "session_groups";
-/** The timeline's maps sent entry by entry, by key. */
-export type DeliveryLiveMap =
-  | "issue_titles"
-  | "session_titles"
-  | "session_pr_counts"
-  | "components";
+/** The body field each map is sent out of, by the map's name: the timeline's four maps, and a
+ *  Legion board's `issues`, the stored facts of each issue it carries. */
+interface DeliveryLiveMapFields {
+  readonly issue_titles: DeliveryTimelineWithMeasures["issue_titles"];
+  readonly session_titles: DeliveryTimelineWithMeasures["session_titles"];
+  readonly session_pr_counts: DeliveryTimelineWithMeasures["session_pr_counts"];
+  readonly components: DeliveryTimelineWithMeasures["components"];
+  readonly issues: LegionBoardResponse["issues"];
+}
+/** The maps sent entry by entry, by key: the timeline's, and a `legion` view's `issues`. */
+export type DeliveryLiveMap = keyof DeliveryLiveMapFields;
 /** The timeline's two-level count maps, sent count by count: `{facet: {value: count}}`. */
 export type DeliveryLiveCounts = "facet_counts" | "color_counts";
 
@@ -87,7 +92,6 @@ export interface AgentLiveView {
   /** The session's id, a UUID. */
   readonly session_id: string;
 }
-/** One view a live socket subscription shows. */
 export type LiveView = DeliveryLiveView | EventsLiveView | AgentLiveView;
 
 /** An events view's resume: the decimal id of the last event the page applied. */
@@ -95,7 +99,6 @@ export interface EventsLiveResume {
   readonly since: string;
 }
 
-/** A subscribe frame for a view of type `V`, whose resume is an `R`. */
 interface LiveSubscribeTo<V extends LiveView, R> {
   readonly type: "subscribe";
   /** The page's own id for this subscription, echoed on every frame for it. */
@@ -154,7 +157,7 @@ export interface DeliveryLiveDelta {
   /** A key's new value, or null when it left. */
   readonly maps: {
     readonly [M in DeliveryLiveMap]?: Readonly<
-      Record<string, NonNullable<DeliveryTimelineWithMeasures[M]>[string] | null>
+      Record<string, NonNullable<DeliveryLiveMapFields[M]>[string] | null>
     >;
   };
   /** A count's new value, or null when it left. */
@@ -189,7 +192,6 @@ export interface LiveEventsStart {
    *  replaced), which start at the head and replay nothing the page missed. */
   readonly replay_complete: boolean;
 }
-/** One event of the feed. */
 export interface LiveEventFrame {
   readonly type: "event";
   readonly sub: string;

@@ -6,13 +6,13 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"net/http"
 	"slices"
 	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -217,7 +217,7 @@ func (f SpecForm) approvedSpecTexts(ctx context.Context, q queryer, root string)
 	for _, each := range versions {
 		document := each.document
 		if each.stored == nil {
-			return approvedSpec{}, errorf(http.StatusNotFound, "VERSION_NOT_FOUND", "%s has no version %d", document.name, document.version)
+			return approvedSpec{}, errorf(apicode.VersionNotFound, "%s has no version %d", document.name, document.version)
 		}
 		extracted, err := specform.ExtractDocument(document.name, document.version, each.markdown)
 		if unreadable := (*specform.UnreadableError)(nil); errors.As(err, &unreadable) {

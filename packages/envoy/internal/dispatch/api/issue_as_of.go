@@ -6,7 +6,7 @@ import (
 	"log/slog"
 	"net/http"
 
-	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -24,8 +24,7 @@ func refuseParameterAtCut(w http.ResponseWriter, r *http.Request, parameter, rea
 	if _, atCut := asof.CutFrom(r.Context()); !atCut || !r.URL.Query().Has(parameter) {
 		return false
 	}
-	writeError(w, contracts.DispatchAsOfNotServed, http.StatusBadRequest,
-		parameter+": "+reason+"; send the request with no "+parameter)
+	writeError(w, r, apicode.AsOfNotServed, parameter+": "+reason+"; send the request with no "+parameter)
 	return true
 }
 
@@ -62,8 +61,11 @@ func refuseThreadPageAtCut(w http.ResponseWriter, r *http.Request) bool {
 // documents of an approval request whose newest event at the cut holds none (reason B,
 // approvalAtTheCut), and the open asks what the records at the cut do not give of them
 // (askFieldsAtTheCut). trees is whether the read carries display trees.
+// It leaves out pull_request too, which readIssue does not read at a cut: pull_request_heads keeps
+// only each pull request's present state.
 func (s *server) issueAtTheCut(ctx context.Context, read *issueDetail, trees bool) error {
 	leaveOut(ctx, "/design_gates", "/"+model.ReferencedByCountKey)
+	leaveOut(ctx, "/pull_request")
 	leaveOutRouteReach(ctx, read.Route, "")
 	if issueClaimSession(read.Claim) != "" {
 		leaveOut(ctx, "/holder_state", "/last_seen", "/takeable_at")

@@ -1,0 +1,31 @@
+kind: Fixed
+body: |-
+    A confirmed base conflict no longer interrupts active testing or review, even if rules are
+    strict or unreadable. Entry to either phase withdraws the implementer's earlier merge request.
+    If required CI cannot run on the conflicting head, the daemon can request a merge after the
+    reviewer records its technical review. The new head still needs its own approval and required
+    checks.
+    A base push reads every active pull request on that base in GraphQL batches. A head change
+    reads its own pull request. When no merge request covers the conflict, the daemon holds
+    the notice until the phase owner can receive it. It tells each launch once for that head when
+    it knows which launch received the notice. A first publish whose listener names no holder
+    reaches no known launch and counts as undelivered, so the notice can be sent again. The daemon
+    drops the notice when the conflict no longer applies. An undelivered notice moves to the next
+    phase owner if the conflict still stands.
+    If a move back drops the merge request before anyone received the notice, the implementer
+    receives the notice without waiting for another conflict read.
+    If the daemon does not request a merge after a technical handoff, it tells the architect once
+    that the reviewer completed without an approval or request for changes. It sends that notice
+    after a read decides whether a merge is needed. GitHub answers the head mergeable, or a
+    confirming conflicting read shows that no checks are running. An unknown answer, a failed
+    read, and a running or unread check rollup do not decide. If no read decides, the first
+    entry sweep at or after 30 minutes from completion tells the architect.
+    A backward move counts and can fire `work_back` hooks unless the head has an open merge
+    request that was not withdrawn. The review-round cap skips a request for changes only in that
+    case.
+    Migration `20261129140936_pull_request_conflict_notice` adds `pull_requests.conflict_notice`.
+    Before a rollback, stop every daemon of the database and run the way back in that migration's
+    header. It deletes the queued conflict notices, drops the column and deletes the version row.
+time: 2026-11-29T07:16:31Z
+custom:
+    Issue: pr6233

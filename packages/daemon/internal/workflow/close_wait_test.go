@@ -203,7 +203,8 @@ func (r *waitRig) firstID(issue, kind, field, value string) int64 {
 }
 
 // seedCheck records issue's production check of generation at merge with outcome, closed now, or
-// open where outcome is "", on issue's own pull request.
+// open where outcome is "", on issue's own pull request, its generation written as this release's
+// openCheck writes it: as Generation and as OpenedGeneration.
 func (r *waitRig) seedCheck(issue string, generation uint64, merge string, outcome record.CheckOutcome) {
 	r.t.Helper()
 	opened := r.now.Truncate(time.Microsecond)
@@ -212,7 +213,7 @@ func (r *waitRig) seedCheck(issue string, generation uint64, merge string, outco
 		number = waitChildNumber
 	}
 	check := record.ProductionCheck{Issue: issue, Project: "LEGION", Tree: waitRoot, Repo: waitRepo, Number: number, MergeSHA: merge,
-		OpenedAt: opened, BoundAt: opened.Add(48 * time.Hour), Role: claim.RoleTester, Looks: 1, Generation: generation}
+		OpenedAt: opened, BoundAt: opened.Add(48 * time.Hour), Role: claim.RoleTester, Looks: 1, Generation: generation, OpenedGeneration: generation}
 	if outcome != "" {
 		closed := opened
 		check.ClosedAt, check.Outcome = &closed, outcome
@@ -241,7 +242,7 @@ func (r *waitRig) seedDefect(issue, text string) int64 {
 // holds at merge, with Dispatch's answer and reason. A fail names its deciding result at merge.
 func check(id, merge, answer, reason string) dispatch.CheckBlock {
 	block := dispatch.CheckBlock{BlockID: id, ArtifactID: waitDocument, When: dispatch.CheckAfterMerge,
-		ComparedWith: []dispatch.CheckBasis{{Kind: dispatch.BasisBranch, Branch: "main", MergeCommit: merge}},
+		ComparedWith: []dispatch.CheckBasis{{Kind: dispatch.CheckBasisBranch, Branch: "main", MergeCommit: merge}},
 		PassStands:   dispatch.PassStands{Answer: answer, Reason: reason}}
 	if reason == dispatch.PassStandsReasonFail {
 		block.PassStands.Results, block.PassStands.Commit = []string{"result-" + id}, merge
@@ -774,7 +775,7 @@ func TestNoRoleStatementClosesTheIssue(t *testing.T) {
 	for _, fact := range []intake.Fact{
 		intake.SignOff{Issue: waitRoot, Generation: waitGeneration},
 		intake.HandoffComplete{Issue: waitRoot, Role: claim.RoleMerger, Claim: "root-merger", Generation: waitGeneration, Summary: "merged, done", Commit: headOne},
-		intake.CheckReport{Issue: waitRoot, Look: 1, Verdict: "pass", Summary: "all good in production"},
+		intake.CheckReport{Issue: waitRoot, Look: 1, OpenedAt: rig.check(waitRoot).OpenedAt, Verdict: "pass", Summary: "all good in production"},
 	} {
 		rig.fact(fact)
 		rig.stands(waitRoot, phase.Verifying, "testing")
@@ -870,7 +871,7 @@ func TestAPassOfAnEarlierMergeDoesNotReplaceTheNewestCheck(t *testing.T) {
 	rig.read(waitRoot, answerOf(waitRoot, nil, passing("c-after", waitLaterMerge)))
 	rig.stands(waitRoot, phase.Verifying, "testing")
 	if stored := rig.stored(waitRoot); stored.Production == nil || stored.Production.State != record.ProductionOpening ||
-		stored.Production.Merge != waitLaterMerge || len(stored.ProductionChecks) != 0 {
+		stored.Production.MergeSHA != waitLaterMerge || len(stored.ProductionChecks) != 0 {
 		t.Fatalf("stored production wait = %+v, want a check of the newest merge to open, without relisting the earlier pass", stored)
 	}
 }

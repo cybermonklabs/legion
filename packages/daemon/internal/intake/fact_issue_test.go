@@ -36,6 +36,7 @@ func TestIssueOfAnswersEachFactThatNamesOneIssue(t *testing.T) {
 		"ClaimFailed":             ClaimFailed{Issue: issue},
 		"SessionLost":             SessionLost{Issue: issue},
 		"SessionStoreFault":       SessionStoreFault{Issue: issue},
+		"ClaimWriteRefused":       ClaimWriteRefused{Issue: issue},
 		"MemoryGuardKill":         MemoryGuardKill{Issue: issue},
 		"VolumeNearFull":          VolumeNearFull{Issue: issue},
 		"ClaimReady":              ClaimReady{Issue: issue},
@@ -47,6 +48,8 @@ func TestIssueOfAnswersEachFactThatNamesOneIssue(t *testing.T) {
 		"CheckWakeDue":            CheckWakeDue{Issue: issue},
 		"CheckLookEnded":          CheckLookEnded{Issue: issue},
 		"CheckBound":              CheckBound{Issue: issue},
+		"RetroReport":             RetroReport{Issue: issue},
+		"RetroBoundEnded":         RetroBoundEnded{Issue: issue},
 		"PodBackstopDue":          PodBackstopDue{Issue: issue},
 		"WorkerSilent":            WorkerSilent{Issue: issue},
 		"WorkerBackgroundStalled": WorkerBackgroundStalled{Issue: issue},
@@ -58,6 +61,7 @@ func TestIssueOfAnswersEachFactThatNamesOneIssue(t *testing.T) {
 		"ControllerMemoryGuardKill":   ControllerMemoryGuardKill{},
 		"EntrySweep":                  EntrySweep{},
 		"ProjectResumed":              ProjectResumed{},
+		"SignalDeadline":              SignalDeadline{},
 		"P0BoundChanged":              P0BoundChanged{},
 		"PullRequestOpened":           PullRequestOpened{Branch: "legion/" + issue},
 		"PullRequestSynchronized":     PullRequestSynchronized{Branch: "legion/" + issue},
@@ -73,7 +77,7 @@ func TestIssueOfAnswersEachFactThatNamesOneIssue(t *testing.T) {
 		"BasePush":                    BasePush{},
 		"DaemonBooted":                DaemonBooted{},
 		"CutoverMergerRepair":         CutoverMergerRepair{},
-		"MergeHoldsChanged":           MergeHoldsChanged{},
+		"OwnersAcceptanceRepair":      OwnersAcceptanceRepair{},
 		"ListenerWake":                ListenerWake{},
 	}
 	for name, fact := range namesOne {

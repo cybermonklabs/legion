@@ -20,20 +20,20 @@ import (
 // work its owning architect should weigh as one, not carry as twenty separate reports.
 const maxOpenDefects = 20
 
-// defectReport applies a role's report_defect (intake.DefectReport, D8 of
-// dispatch://INFRA-5580/artifact/plan-md). It is refused, recording nothing, for an issue the
-// record does not hold (ISSUE_NOT_FOUND), in a tree that lingers (TREE_LINGERING), after the
-// issue's close (DEFECT_ISSUE_CLOSED), before its task's last step passed, which is everywhere
-// but retro, merging and verifying, a hold from retro or merging and the parent held before its
-// retro for its children included (DEFECT_BEFORE_LAST_STEP), and for a caller that may not report
-// there (DEFECT_CALLER_NOT_ALLOWED, mayReportDefect). A report whose text, trimmed with its white
-// space folded, is an open reported defect's of the issue is that defect, and one naming a check
-// whose reason still stands (checkReasonStands) joins that reason: either answers that defect's id
-// and records nothing. A reason that a change already answered takes no report, which is then a
-// defect of its own. Past those, a report on an issue that holds maxOpenDefects open reported
-// defects is refused DEFECT_LIMIT_REACHED. Otherwise it records the defect at the issue's
-// generation, writes it into the stored wait that close-wait.md renders (waitNamesDefects), and
-// tells the owning architect where another role reported it (defect-reported).
+// defectReport applies a role's report_defect (intake.DefectReport, D8). It is refused, recording
+// nothing, for an issue the record does not hold (ISSUE_NOT_FOUND), in a tree that lingers
+// (TREE_LINGERING), after the issue's close (DEFECT_ISSUE_CLOSED), before its task's last step
+// passed, which is everywhere but retro, merging and verifying, a hold from retro or merging and
+// the parent held before its retro for its children included (DEFECT_BEFORE_LAST_STEP), and for a
+// caller that may not report there (DEFECT_CALLER_NOT_ALLOWED, mayReportDefect). A report whose
+// text, trimmed with its white space folded, is an open reported defect's of the issue is that
+// defect, and one naming a check whose reason still stands (checkReasonStands) joins that reason:
+// either answers that defect's id and records nothing. A reason that a change already answered
+// takes no report, which is then a defect of its own. Past those, a report on an issue that holds
+// maxOpenDefects open reported defects is refused DEFECT_LIMIT_REACHED. Otherwise it records the
+// defect at the issue's generation, writes it into the stored wait that close-wait.md renders
+// (waitNamesDefects), and tells the owning architect where another role reported it
+// (defect-reported).
 //
 // It moves no phase and completes nothing: the role goes on with its step. Only the next change
 // turns a defect into work (StartNextChange, Tasks 6 and 7), which this report does not start.

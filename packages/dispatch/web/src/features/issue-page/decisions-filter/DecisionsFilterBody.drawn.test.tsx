@@ -17,12 +17,8 @@ import type {
   DecisionKeep,
   IssueDecisions,
 } from "../../../api/types";
-import {
-  pageFocusedRow,
-  pageInkText,
-  pageOwnWordsRule,
-  pageStateText,
-} from "../../../theme/classes";
+import { pageFocusedRow, pageOwnWordsRule, pageStateText } from "../../../theme/classes";
+import { pageInkText } from "../../../theme/shell-classes";
 import { decision, KEY } from "../../decision-card/decision-fixture";
 import { actorLabelText } from "../../refs/AgentName";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
@@ -2220,6 +2216,7 @@ test("a decision the reader sent a Change on says so, leaves the review list and
       markdown_tree: displayTree(markdown),
       token: "token",
       version: 1,
+      unsettled: false,
     })
   );
   const view = renderBody(whole);

@@ -1,9 +1,6 @@
 import { afterEach, expect, jest, test } from "bun:test";
 import { quiet, settled, span, timeLeft, until } from "./wait";
 
-// What each wait does inside a row of its own. Where a wait ends against a row's guard is
-// `row-deadline.test.ts`'s, which runs rows under a guard of their own.
-
 // A row that holds Bun's fake clock and is ended by the command's guard (a `span` whose refusal
 // regressed waits a timer the held clock never fires) never reaches its own `finally`, so the real
 // clock comes back here too: every later row's waits refuse under a fake one.
@@ -137,7 +134,6 @@ test("timeLeft is the time before the row's deadline", () => {
   expect(timeLeft()).toBeLessThanOrEqual(first);
 });
 
-/** A source that ends without yielding. */
 async function* noEvents(): AsyncGenerator<never> {
   yield* [];
 }

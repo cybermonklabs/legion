@@ -6,7 +6,6 @@ function isAttrsObject(value: unknown): value is Record<string, unknown> {
   );
 }
 
-/** Adds attributes to a DOMOutputSpec without disturbing its content hole. */
 export function withDomAttributes(
   spec: DOMOutputSpec,
   attributes: Record<string, string>

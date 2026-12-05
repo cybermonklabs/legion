@@ -42,12 +42,12 @@ func (d *inFlightBoard) UploadArtifactOver(ctx context.Context, key, name, conte
 	return d.closeWaitBoard.UploadArtifactOver(ctx, key, name, content, token)
 }
 
-// The tester's third proof of #5825's withdrawal fix (INFRA-5580 Task 9), through the real
-// workflow and the real outbox: each report and withdrawal is a fact the engine applies
-// (intake.ApplyFact), and each close_wait_publish row is claimed, leased, run and settled by the
-// outbox's own runRow. A withdrawal applied while a row's upload is in flight, under that row's
-// live lease, queues a row of its own, stays in the stored wait after the first row clears the
-// withdrawal it showed, survives a refused upload, and reaches the next version of close-wait.md.
+// The tester's third proof of #5825's withdrawal fix, through the real workflow and the real
+// outbox: each report and withdrawal is a fact the engine applies (intake.ApplyFact), and each
+// close_wait_publish row is claimed, leased, run and settled by the outbox's own runRow. A
+// withdrawal applied while a row's upload is in flight, under that row's live lease, queues a row
+// of its own, stays in the stored wait after the first row clears the withdrawal it showed,
+// survives a refused upload, and reaches the next version of close-wait.md.
 func TestTesterAWithdrawalAppliedWhileTheUploadRunsReachesTheNextVersion(t *testing.T) {
 	t.Parallel()
 	since := time.Date(2026, 11, 20, 9, 0, 0, 0, time.UTC)

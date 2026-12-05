@@ -50,9 +50,7 @@ async function ran(command: string[], cwd: string): Promise<Run> {
 }
 
 let scratch = ""
-/** The tarball `bun pm pack` made of the build, as the release hands it to npm. */
 let tarball = ""
-/** The version both of its manifests carry, which the release's check holds them to. */
 let version = ""
 
 beforeAll(async () => {
@@ -80,7 +78,6 @@ afterAll(async () => {
   await rm(scratch, { recursive: true, force: true })
 }, 60_000)
 
-/** The packed tarball unpacked into <scratch>/<name>, changed by `edit`, and packed again. */
 async function variant(name: string, edit: (packageDir: string) => Promise<void>): Promise<string> {
   const root = join(scratch, name)
   await mkdir(root)
@@ -142,7 +139,6 @@ test("the packed bin/dispatch runs the bundled CLI, as the installed plugin's an
   expect(await dispatchProblems(tarball, "installed")).toEqual([])
 }, 60_000)
 
-// The control of the case above: the same check over the same tarball, less the one member.
 test("a packed tarball without bin/dispatch, or with one no user can run, fails that check", async () => {
   const without = await variant("without-bin", (dir) => rm(join(dir, "bin"), { recursive: true }))
   expect(await dispatchProblems(without, "installed-without-bin")).toEqual([

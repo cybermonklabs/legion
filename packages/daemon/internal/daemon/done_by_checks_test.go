@@ -99,15 +99,17 @@ const (
 // verifying, with no slot and the status testing, and its production check's first look stays
 // open with no report. A fail of the check after the merge, at a commit of main that holds the
 // merge, starts its next change: generation 2 on the same branch, moved to main's head, with the
-// working copy started at the branch before its first task, which names the check. The change
-// closes the first merge's production check as not run, so the tester's report on its look 1 is
-// refused. With the change's pull request open, both checks pass, the one before the merge at the
-// change's own head: the open change holds the close, and the production term waits for the
-// change's own check. The change merges. Its own production check opens, a pass of the check after
-// the merge at a commit that holds the second merge is recorded, the check reports pass, and the
-// issue closes, marked closed on its checks. A fail after the close tells the controller once and
-// reopens nothing. The daemon posts no message on the issue from its entry into verifying to its
-// close, and close-wait.md has a version for each change of the wait, the last naming the close.
+// working copy started at the branch before its first task, which names the check, and started
+// there once: the change's next worker takes its task with no second start, since the first raised
+// the issue's mark to generation 2. The change closes the first merge's production check as not
+// run, so the tester's report on its look 1 is refused. With the change's pull request open, both
+// checks pass, the one before the merge at the change's own head: the open change holds the close,
+// and the production term waits for the change's own check. The change merges. Its own production
+// check opens, a pass of the check after the merge at a commit that holds the second merge is
+// recorded, the check reports pass, and the issue closes, marked closed on its checks. A fail after
+// the close tells the controller once and reopens nothing. The daemon posts no message on the issue
+// from its entry into verifying to its close, and close-wait.md has a version for each change of
+// the wait, the last naming the close.
 //
 // The second issue has no check after the merge: its production check reports pending, then pass,
 // and it closes at that pass. The third issue's record is written before the boot at its review,
@@ -235,7 +237,7 @@ func firstToItsMerge(r *doneByChecksRig, first string) firstLook {
 	t.Logf("%s holds %d messages in Dispatch at its entry into verifying", first, messages)
 
 	tester := r.worker(claim.RoleTester)
-	opened := r.lookOf(tester, 1, stepRecordsWait)
+	opened, _ := r.lookOf(tester, 1, stepRecordsWait)
 	tester.endTurn()
 	r.awaitIssue(first, "look 1 open with no report", func(issue api.Issue) error {
 		production := productionOf(issue)
@@ -278,9 +280,9 @@ func secondClosesAtItsProductionPass(r *doneByChecksRig, second string) {
 		return nil
 	})
 	tester := r.worker(claim.RoleTester)
-	opened := r.lookOf(tester, 1, stepRecordsWait)
+	opened, firstID := r.lookOf(tester, 1, stepRecordsWait)
 	wake := time.Now().Add(time.Second)
-	r.reportLook(tester, opened, 1, "pending", &wake)
+	r.reportLook(tester, opened, 1, firstID, "pending", &wake)
 	tester.endTurn()
 	r.awaitIssue(second, "the pending of look 1", func(issue api.Issue) error {
 		if production := productionOf(issue); issue.Phase != phase.Verifying || production == nil || production.NextLookAt == nil {
@@ -288,10 +290,11 @@ func secondClosesAtItsProductionPass(r *doneByChecksRig, second string) {
 		}
 		return nil
 	})
-	if again := r.lookOf(tester, 2, stepRecordsWait+workflow.CheckWakeFloor); !again.Equal(opened) {
+	again, againID := r.lookOf(tester, 2, stepRecordsWait+workflow.CheckWakeFloor)
+	if !again.Equal(opened) {
 		t.Fatalf("look 2 of %s names the check opened at %s, want %s, the check of look 1", second, again, opened)
 	}
-	passed := r.reportLook(tester, opened, 2, "pass", nil)
+	passed := r.reportLook(tester, opened, 2, againID, "pass", nil)
 	tester.endTurn()
 	r.awaitCloseRead(second, "the production check's pass", passed, passesAt(doneByChecksBeforeCheck, doneByChecksGadgetsHead))
 	r.awaitIssue(second, "the production check's pass", inPhase(phase.Done))
@@ -389,7 +392,7 @@ func firstThroughItsNextChange(r *doneByChecksRig, first string, look firstLook)
 		t.Fatalf("%s stands at %s on GitHub at the change's first task, want main's head %s", branch, head, later)
 	}
 	if !slices.ContainsFunc(r.rt.Calls(), func(call fake.Call) bool {
-		return call.Method == "StartAtBranch" && call.Locator.Claim == planner.token && call.StartAt == runtime.StartAt{Bookmark: branch, Base: "main"}
+		return call.Method == "StartAtBranch" && call.Locator.Claim == planner.token && call.StartAt == runtime.StartAt{Bookmark: branch, Base: "main", MergedHead: stepRecordsHead}
 	}) {
 		t.Fatalf("the fake runtime holds no start of %s's working copy at %s before its first task", planner.token, branch)
 	}
@@ -433,8 +436,30 @@ func firstThroughItsNextChange(r *doneByChecksRig, first string, look firstLook)
 		t.Fatalf("%s's stored wait while its change is open is %+v, want no check, nothing beneath, no reported defect, the open change and the production term awaiting it", first, wait)
 	}
 
-	// Item 5: the change runs to its merge, and the production check of that merge opens.
-	r.walkImplementing(doneByChecksSecondHead)
+	// Item 5: the change runs to its merge, and the production check of that merge opens. The
+	// change's next worker, the implementer, takes its task with no second start of the working
+	// copy at the branch: the planner's send started it and raised the issue's mark to generation 2
+	// before its prompt (supervise's Deps.MarkBranchStarted), so the implementer's start, written
+	// after the mark, names no place. Generation 1 named none either, so every start the fake
+	// runtime holds at the branch is generation 2's.
+	implementer := r.worker(claim.RoleImplementer)
+	r.taskOf(implementer)
+	var starts []fake.Call
+	for _, call := range r.rt.Calls() {
+		if call.Method == "StartAtBranch" && call.StartAt.Bookmark == branch {
+			starts = append(starts, call)
+		}
+	}
+	if len(starts) != 1 || starts[0].Locator.Claim != planner.token {
+		t.Fatalf("the fake runtime holds the starts %+v of the working copy at %s once %s has its task, want the one of %s's task alone",
+			starts, branch, implementer.token, planner.token)
+	}
+	if marked := r.issueRow(first).BranchStartedGeneration; marked != 2 {
+		t.Fatalf("%s's mark of its start at the branch stands at generation %d once %s has its task, want 2", first, marked, implementer.token)
+	}
+	t.Logf("%s took its task of generation 2 with no second start: the fake runtime holds one StartAtBranch(%s, main), of %s, and %s's mark stands at generation 2",
+		implementer.token, branch, planner.token, first)
+	r.finish(implementer, "implement", api.HandoffCompleteRequest{Summary: "implemented", Commit: doneByChecksSecondHead}, phase.Testing)
 	r.walkTesting()
 	r.walkReviewingToMerging(doneByChecksSecondPull, doneByChecksSecondHead)
 	merged, status, body := r.mergeAndComplete(doneByChecksSecondPull, doneByChecksSecondMerge)
@@ -442,13 +467,13 @@ func firstThroughItsNextChange(r *doneByChecksRig, first string, look firstLook)
 		t.Fatalf("the merger's completion of the change of %s in verifying = %d %s, want 200", first, status, body)
 	}
 	r.awaitCloseRead(first, "the second merge", merged, noResultAtMerge(doneByChecksCheck, doneByChecksSecondMerge))
-	second := r.lookOf(tester, 1, stepRecordsWait)
+	second, secondID := r.lookOf(tester, 1, stepRecordsWait)
 	if check := readProductionCheck(t, r.st.Pool(), r.records, first); second.Equal(look.opened) || check.Generation != 2 || check.MergeSHA != doneByChecksSecondMerge {
 		t.Fatalf("%s's production check after the second merge is %+v, want a check of generation 2 at %s", first, check, doneByChecksSecondMerge)
 	}
 	pass := r.record("pass", r.standIn.commitOnMain(doneByChecksSecondPassCommit))
 	r.awaitResultFact(pass)
-	reported := r.reportLook(tester, second, 1, "pass", nil)
+	reported := r.reportLook(tester, second, 1, secondID, "pass", nil)
 	tester.endTurn()
 
 	// Item 6: the issue closes on its checks.
@@ -799,10 +824,12 @@ func TestAChildFiledAfterTheBootHoldsItsRootsClose(t *testing.T) {
 
 // fileChild is c's session filing a child of the walk's issue in Dispatch, as a role's `dispatch
 // create` files one, and moving it to backlog, where Dispatch files it elsewhere. It answers the
-// child's key.
+// child's key. Dispatch takes the create only from an architect it names on the walk's issue or
+// above it, so the create waits for Dispatch to name c's session (awaitHolds).
 func (r *doneByChecksRig) fileChild(c *stepClaimant, title string) string {
 	t := r.t
 	t.Helper()
+	r.awaitHolds(c)
 	code, body := r.agent(http.MethodPost, "/api/v1/issues", map[string]any{
 		"project": r.cfg.Project, "title": title, "parent": r.key, "actor": map[string]string{"kind": "session", "id": c.session},
 	})

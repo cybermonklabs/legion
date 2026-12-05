@@ -19,6 +19,7 @@ import { AnswerCut, DispatchClient } from "@legion/envoy-client/dispatch-http"
 import { messageFor } from "@legion/envoy-client/errors"
 import { sessionConfigFile, sessionDispatchSettings } from "@legion/envoy-client/session-settings"
 import { z } from "zod"
+import { version as codexPackageVersion } from "../codex/package.json" with { type: "json" }
 import { configuredValue } from "../src/claude-session"
 import {
   codexEndedFile,
@@ -40,6 +41,11 @@ import { sessionHandoffFile, writeSessionHandoff } from "../src/session-identity
 /** How long the open-asks read may take before the summary says it is unavailable. */
 const OPEN_ASKS_TIMEOUT_MS = 3_000
 
+/** What every Dispatch request of this hook names it as: the program and the release of the
+ *  package a Codex session runs (`codex/package.json`), as Claude Code's session hooks name
+ *  themselves `claude-envoy-hooks/<version>`. The Codex MCP server names itself apart. */
+const CODEX_HOOKS_USER_AGENT = `codex-envoy-hooks/${codexPackageVersion}`
+
 const SessionStartInput = z.object({
   session_id: z.string().min(1),
   transcript_path: z.string().nullable().optional(),
@@ -47,11 +53,9 @@ const SessionStartInput = z.object({
   source: z.string().nullable().optional(),
 })
 
-/** What the model is told about running `dispatch` in a Codex session. */
 export const CODEX_DISPATCH_NOTE =
   "This Codex session reaches Dispatch through the `dispatch` tool of the `envoy` MCP server, not a shell command: Codex puts no plugin command on the shell's PATH, and its sandbox keeps shell commands off the network. Wherever a skill shows `dispatch <command> <flags>`, call the `dispatch` tool with `args` set to the words after `dispatch`, as a list, and `stdin` set to what the command would read on standard input (a here-document's text). It runs the same command, as this session, and answers with what the command prints and its exit code."
 
-/** What a session that keeps no transcript is told about Envoy. */
 const NO_TRANSCRIPT_NOTE =
   "This Codex session keeps no transcript (a fork such as /side or /btw, or an ephemeral session), so the Envoy plugin does not register it with Envoy: it receives no Envoy messages and does not show on Dispatch's Agents page. Its `dispatch` tool works, acting as this session."
 
@@ -146,6 +150,7 @@ async function sessionStart(raw: unknown): Promise<void> {
     const cut = new AnswerCut()
     const snapshot = await new DispatchClient(dispatch.url, dispatch.credential, fetch, {
       signal: AbortSignal.timeout(OPEN_ASKS_TIMEOUT_MS),
+      userAgent: CODEX_HOOKS_USER_AGENT,
     }).openAsks(input.session_id, undefined, cut)
     process.stdout.write(
       `Dispatch authored-ask summary:\n${formatOpenAsksSummary(snapshot, dispatch.publicUrl ?? dispatch.url, { asOf: cut.cut })}\n`,

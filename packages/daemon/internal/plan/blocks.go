@@ -8,6 +8,8 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/steprecord"
+
+	"github.com/sjawhar/legion/daemon/internal/claim"
 )
 
 // The two types of block a plan holds. Every other block of the document is its prose.
@@ -39,7 +41,8 @@ type Block struct {
 // `parent` whole, in ParentRef. A task block whose parent is an id that no block of blocks holds
 // stands at the top with that id in Task.MissingParent, which Validate refuses. A `needs` word
 // that names an element of document moves to Task.ElementNeeds (elementNeeds), and each other
-// need is the id of the task it names (resolveNeeds), so no plan holds a need of a task as a word.
+// need is the id of the task it names (resolveNeeds), so no plan holds a need of a task as a word;
+// a reference into another issue than document's names none and moves to Task.OutsideIssue.
 // A document with no task block is read as a plan with no task, which Validate refuses. It answers
 // an error only for a block it cannot read at all: a task or a role with no id, one id on two such
 // blocks, a task block whose id is outside Dispatch's task form (steprecord.TaskIDHolds), whose
@@ -194,17 +197,19 @@ func elementNeeds(p Plan, document string) Plan {
 // id (neededID), or the word itself where it holds no "#b-". So a reference to a block of another
 // document or another issue names no task of p, whatever its id, as elementNeeds reads it. The ids
 // keep the order the block writes the words in, and a task a block names twice is needed once. A
-// word that names no task of p stays in Task.Unresolved, once however often the block writes it,
-// and Validate refuses it. It reads the words elementNeeds left, so a word that names an element
-// is never one of them.
+// reference into an issue other than document's (issueOf) stays in Task.OutsideIssue, and any
+// other word that names no task of p in Task.Unresolved, each once however often the block writes
+// it, and Validate refuses both. It reads the words elementNeeds left, so a word that names an
+// element is never one of them.
 func resolveNeeds(p Plan, document string) Plan {
 	ids := make(map[string]bool, len(p.Tasks))
 	for _, task := range p.Tasks {
 		ids[task.ID] = true
 	}
+	issue := issueOf(document)
 	tasks := make([]Task, len(p.Tasks))
 	for i, task := range p.Tasks {
-		task.Needs, task.Unresolved = resolved(task.Needs, ids, document)
+		task.Needs, task.Unresolved, task.OutsideIssue = resolved(task.Needs, ids, document, issue)
 		tasks[i] = task
 	}
 	p.Tasks = tasks
@@ -224,18 +229,27 @@ func idInDocument(word, document string) string {
 }
 
 // resolved is one task's `needs` words as the ids of the tasks of ids they name, read against
-// document (idInDocument), and the words that name none, each kept once in the block's order. Each
-// word is looked up in a set of what is kept already, so the read takes time linear in the words,
-// where a scan of the kept list for each word would be quadratic in the words of one block, and
-// one `needs` attribute within Dispatch's document limit holds hundreds of thousands of words.
+// document (idInDocument), the words that name none, and the references into an issue other than
+// issue, document's own (issueOf), each kept once in the block's order. Each word is looked up in a
+// set of what is kept already, so the read takes time linear in the words, where a scan of the
+// kept list for each word would be quadratic in the words of one block, and one `needs` attribute
+// within Dispatch's document limit holds hundreds of thousands of words.
 // TestEachNeedOfAPlanIsReadInLinearTime holds the read to its thread's CPU time, since no count
-// kept here would see a scan.
-func resolved(words []string, ids map[string]bool, document string) (needs, unresolved []string) {
+// kept here would see a scan. A word is a reference into another issue or it is not, so one set
+// holds the words kept in either list.
+func resolved(words []string, ids map[string]bool, document, issue string) (needs, unresolved, outside []string) {
 	if len(words) == 0 {
-		return nil, nil
+		return nil, nil, nil
 	}
 	needed, left := map[string]bool{}, map[string]bool{}
 	for _, word := range words {
+		if other := issueOf(word); other != "" && other != issue {
+			if !left[word] {
+				left[word] = true
+				outside = append(outside, word)
+			}
+			continue
+		}
 		id := idInDocument(word, document)
 		switch {
 		case !ids[id]:
@@ -248,7 +262,26 @@ func resolved(words []string, ids map[string]bool, document string) (needs, unre
 			needs = append(needs, id)
 		}
 	}
-	return needs, unresolved
+	return needs, unresolved, outside
+}
+
+// issueOf is the issue a `needs` word names when it is a `dispatch://` reference, as Dispatch reads
+// one (parseDispatch in packages/envoy/internal/dispatch/text): the key the reference starts with,
+// before its first `/` or `#`, when that key is an issue key. It is "" for a word with no
+// `dispatch://`, which names a task or a block of the plan's own document, and for a reference
+// that starts with a project's key, `agent` or anything else, which names no issue. It reads the
+// plan's document (FromBlocks's document) the same way, for the plan's issue.
+func issueOf(word string) string {
+	rest, ok := strings.CutPrefix(word, "dispatch://")
+	if !ok {
+		return ""
+	}
+	key, _, _ := strings.Cut(rest, "#")
+	key, _, _ = strings.Cut(key, "/")
+	if !claim.IsIssueKey(key) {
+		return ""
+	}
+	return key
 }
 
 // pin is the `@v<N>` that pins a reference to version N, as Dispatch reads one.
@@ -310,6 +343,78 @@ func ChangedTasks(held, next Plan) []string {
 	return changed
 }
 
+// OwnershipRefusals is why giver may not give next over held: one reason for each task of changed,
+// the tasks next changes over held (ChangedTasks, which the caller computes once for its own
+// rules too), whose writer (WriterOf) is not giver, in held where held has the task or in next
+// where next has it, in the order of the ids, and none when giver writes each. The owner of the
+// issue writes the tasks of the top level, and the sub-owner of a task writes its parts, so a
+// change of a part's text alone is the sub-owner's, as any change of the part is. Each reason
+// names the task and its writer: a part, of a part among them, is its own task's sub-owner's, and
+// a task of the top level the owner's. The owner's reason also says what the owner can do instead.
+// A first version is compared with an empty held plan, so the owner's first version that writes a
+// part is refused as a later one is. A task that next removes together with the task it is a part
+// of, directly or through its tasks, is no change of that task's parts but goes with it, since a
+// part cannot outlive its task, so it is refused nothing.
+func OwnershipRefusals(held, next Plan, changed []string, giver Giver) []Refusal {
+	before, after := writersOf(held), writersOf(next)
+	var refusals []Refusal
+	for _, id := range changed {
+		heldWriter, inHeld := before[id]
+		writer, inNext := after[id]
+		switch {
+		case !inNext && removedWithItsTask(heldWriter, before, after):
+			// It goes with its task, which no part outlives.
+		case inHeld && heldWriter != giver:
+			refusals = append(refusals, ownershipRefusal(id, heldWriter, giver))
+		case inNext && writer != giver:
+			refusals = append(refusals, ownershipRefusal(id, writer, giver))
+		}
+	}
+	return refusals
+}
+
+// writersOf is the writer of each task of p (WriterOf), by its id.
+func writersOf(p Plan) map[string]Giver {
+	writers := make(map[string]Giver, len(p.Tasks))
+	for _, task := range p.Tasks {
+		writers[task.ID] = Giver(task.PartOf)
+	}
+	return writers
+}
+
+// ownershipRefusal is the reason giver may not change task, whose writer (WriterOf) is writer: it
+// names the task and who writes it, and the owner's reason says what the owner can do instead.
+func ownershipRefusal(task string, writer, giver Giver) Refusal {
+	if writer == "" {
+		return Refusal{Task: task, Reason: fmt.Sprintf("task %s is a task of the top level, and only the owner of the issue changes it. "+
+			"The sub-owner of task %s changes only the parts of %s.", task, giver, giver)}
+	}
+	reason := fmt.Sprintf("task %s is a part of task %s, and only the sub-owner of task %s changes the parts of %s.", task, writer, writer, writer)
+	if giver == "" {
+		reason += fmt.Sprintf(" Leave the parts of %s to its sub-owner, which writes them, or write this work as tasks of your own, with needs, outside task %s.",
+			writer, writer)
+	}
+	return Refusal{Task: task, Reason: reason}
+}
+
+// removedWithItsTask says whether a held task that the next version lacks, a part of the task
+// partOf where partOf is not "", is a part of a task the next version lacks too, directly or
+// through its tasks: before and after are the writers of the held plan's and of the next
+// version's tasks, by id (writersOf). A writer other than the owner is the id of a task.
+func removedWithItsTask(partOf Giver, before, after map[string]Giver) bool {
+	seen := map[string]bool{}
+	for above := string(partOf); above != "" && !seen[above]; above = string(before[above]) {
+		seen[above] = true
+		if _, held := before[above]; !held {
+			return false
+		}
+		if _, kept := after[above]; !kept {
+			return true
+		}
+	}
+	return false
+}
+
 // sameBlock says whether two tasks of one id say the same thing: their needs are compared as the
 // tasks they name. Neither side holds a word that names no task: the held plan is read from stored
 // rows, and a later version passed Validate, which refuses each such word.
@@ -321,14 +426,15 @@ func sameBlock(a, b Task) bool {
 // steps, `needs`, `owner` and `merges`, the same task they are a part of, and the same parent
 // (sameParent). It is the one rule of a change that is only text: the change a running task takes
 // (RunningChange). Every `needs` word is compared, each where FromBlocks put it: a task it names
-// (Needs), an element it names (ElementNeeds), and a word that names neither (Unresolved).
-// register_plan's Validate refuses a version that holds a word of the last two before the workflow
-// compares it, and a held plan, read from stored rows, holds neither, so in Legion the two compare
-// empty with empty; a caller of RunningChange on two versions FromBlocks read sees all three.
+// (Needs), an element it names (ElementNeeds), a reference into another issue (OutsideIssue), and
+// a word that names none of these (Unresolved). register_plan's Validate refuses a version that
+// holds a word of the last three before the workflow compares it, and a held plan, read from
+// stored rows, holds none, so in Legion the three compare empty with empty; a caller of
+// RunningChange on two versions FromBlocks read sees all four.
 func sameBesideText(a, b Task) bool {
 	return a.PartOf == b.PartOf && sameParent(a.ParentRef, b.ParentRef) && a.Owner == b.Owner && a.Merges == b.Merges &&
 		slices.Equal(a.Needs, b.Needs) && slices.Equal(a.ElementNeeds, b.ElementNeeds) &&
-		slices.Equal(a.Unresolved, b.Unresolved) && slices.Equal(a.Steps, b.Steps)
+		slices.Equal(a.OutsideIssue, b.OutsideIssue) && slices.Equal(a.Unresolved, b.Unresolved) && slices.Equal(a.Steps, b.Steps)
 }
 
 // sameParent says whether two parents, each a block's `parent` whole (Task.ParentRef), name one

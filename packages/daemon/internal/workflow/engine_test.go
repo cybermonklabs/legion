@@ -216,7 +216,7 @@ func TestImplementationReachesTestingWhenHandoffAndPullRequestArriveInEitherOrde
 			seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: "implement-claim"})
 			engine := testEngine(config.DesignGateRootIssues, nil)
 			handoff := func() {
-				if _, err := intake.ApplyFact(ctx, pool, "api", "handoff", intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: "implement-claim", Commit: "abc123", HandoffRecord: "implement-1", HandoffVersion: 1, Verdict: "pass"}, engine, admissionStub{}); err != nil {
+				if _, err := intake.ApplyFact(ctx, pool, "api", "handoff", intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: "implement-claim", Commit: "head", HandoffRecord: "implement-1", HandoffVersion: 1, Verdict: "pass"}, engine, admissionStub{}); err != nil {
 					t.Fatalf("ApplyFact handoff: %v", err)
 				}
 			}
@@ -305,7 +305,8 @@ func TestCapturedApprovedReviewFlowsThroughConsumeToAccepting(t *testing.T) {
 		}
 		return gotPhase == string(phase.Accepting) && status == "needs_review"
 	})
-	assertOutboxKinds(t, pool, []string{"notice"})
+	// The reviewer's phase-finished and the owner-step that tells the owner its acceptance.
+	assertOutboxKinds(t, pool, []string{"notice", "notice"})
 	mu.Lock()
 	defer mu.Unlock()
 	if want := []string{"sjawhar/legion reviewer"}; !slices.Equal(asked, want) {
@@ -608,7 +609,8 @@ func TestRemainingForwardRowsApplyThroughIntake(t *testing.T) {
 			fact: func() intake.Fact {
 				return intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, State: "approved", CommitID: headOne, HeadSHA: headOne, Author: testReviewApp, Body: reviewBody("ship it", headOne)}
 			},
-			wantPhase: phase.Accepting, wantStatus: "needs_review", wantOutbox: []string{"notice"},
+			// The reviewer's phase-finished and the owner-step that tells the owner its acceptance.
+			wantPhase: phase.Accepting, wantStatus: "needs_review", wantOutbox: []string{"notice", "notice"},
 		},
 		{
 			name: "retro completion", current: phase.Retro, role: claim.RoleImplementer,
@@ -979,7 +981,7 @@ func TestABackwardMovesTaskNamesThePullRequestAndTheReason(t *testing.T) {
 	pool := migratedPool(t)
 	seedIssue(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "backward", Phase: phase.Merging, Generation: 1, Status: "in_progress", Rank: "U"})
 	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: phase.RoleFor(phase.Merging), Claim: "claim"})
-	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208", Repo: "sjawhar/legion", Number: 42})
+	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208", Repo: "sjawhar/legion", Number: 42, Branch: "legion/LEGION-208"})
 	reason := "the head GitHub shows is not the head this merger read"
 	if _, err := intake.ApplyFact(context.Background(), pool, "api", "merging-reviewing", intake.BackwardMove{Issue: "LEGION-208", Requester: phase.RoleFor(phase.Merging), To: phase.Reviewing, Reason: reason}, testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
 		t.Fatalf("ApplyFact backward: %v", err)
@@ -994,12 +996,15 @@ func TestABackwardMovesTaskNamesThePullRequestAndTheReason(t *testing.T) {
 
 // A merged change never moves back: the backward move of an issue whose pull request has merged
 // is refused BACKWARD_REFUSED with that reason, in whichever phase the issue stands — a root in
-// merging, whose close can wait on the rest of its tree, an issue still in reviewing whose pull
-// request merged early, and an issue in accepting, where an approval of a merged pull request's
-// head ends the review round (TestAnApprovalStandingOnAMergedPullRequestsHeadEndsTheReviewRound)
+// merging, which its merged pull request finished and which the merge leaves for verifying, an
+// issue still in reviewing whose pull request merged early, and an issue in accepting, where an
+// approval of a merged pull request's head ends the review round
+// (TestAnApprovalStandingOnAMergedPullRequestsHeadEndsTheReviewRound)
 // — and nothing moves, is counted or is started. The controls are the same moves on an issue in
-// merging and in accepting whose pull request is still open: each goes back and starts the
-// phase's worker, so the merge alone is what refuses the others.
+// merging and in accepting whose pull request is still open, and on an issue in merging and in
+// reviewing whose pull request merged into another issue's branch
+// (record.PullRequest.MergedIntoIssueBase), which is no merge of the issue: each goes back and
+// starts the phase's worker, so the issue's own merge alone is what refuses the others.
 func TestABackwardMoveOfAMergedIssueIsRefused(t *testing.T) {
 	t.Parallel()
 	const reason = "its pull request has merged; a merged change never moves back"
@@ -1008,13 +1013,16 @@ func TestABackwardMoveOfAMergedIssueIsRefused(t *testing.T) {
 		from    phase.Phase
 		to      phase.Phase
 		state   record.PullRequestState
+		stacked bool
 		refused bool
 	}{
-		{"the merger's on a root in merging whose pull request merged", phase.Merging, phase.Reviewing, record.PullRequestMerged, true},
-		{"the reviewer's on an issue in reviewing whose pull request merged early", phase.Reviewing, phase.Implementing, record.PullRequestMerged, true},
-		{"the architect's on an issue in accepting whose pull request merged", phase.Accepting, phase.Implementing, record.PullRequestMerged, true},
-		{"the merger's on an issue in merging whose pull request is open", phase.Merging, phase.Reviewing, record.PullRequestOpen, false},
-		{"the architect's on an issue in accepting whose pull request is open", phase.Accepting, phase.Implementing, record.PullRequestOpen, false},
+		{"the merger's on a root in merging whose pull request merged", phase.Merging, phase.Reviewing, record.PullRequestMerged, false, true},
+		{"the reviewer's on an issue in reviewing whose pull request merged early", phase.Reviewing, phase.Implementing, record.PullRequestMerged, false, true},
+		{"the architect's on an issue in accepting whose pull request merged", phase.Accepting, phase.Implementing, record.PullRequestMerged, false, true},
+		{"the merger's on an issue in merging whose pull request is open", phase.Merging, phase.Reviewing, record.PullRequestOpen, false, false},
+		{"the architect's on an issue in accepting whose pull request is open", phase.Accepting, phase.Implementing, record.PullRequestOpen, false, false},
+		{"the merger's on a root in merging whose pull request merged into another issue's branch", phase.Merging, phase.Reviewing, record.PullRequestMerged, true, false},
+		{"the reviewer's on an issue in reviewing whose pull request merged into another issue's branch", phase.Reviewing, phase.Implementing, record.PullRequestMerged, true, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
@@ -1025,6 +1033,9 @@ func TestABackwardMoveOfAMergedIssueIsRefused(t *testing.T) {
 			pr := record.PullRequest{State: tc.state, Issue: "LEGION-208", Repo: "sjawhar/legion", Number: 42, Branch: "legion/LEGION-208", HeadSHA: headOne, Failing: []string{}}
 			if tc.state == record.PullRequestMerged {
 				pr.MergeSHA = "merge-42"
+			}
+			if tc.stacked {
+				pr.Base, pr.MergedIntoIssueBase = "legion/LEGION-300", true
 			}
 			seedPR(t, pool, pr)
 			engine := testEngine(config.DesignGateRootIssues, nil)
@@ -1040,7 +1051,7 @@ func TestABackwardMoveOfAMergedIssueIsRefused(t *testing.T) {
 			}
 			if !tc.refused {
 				if result.Refusal != nil {
-					t.Fatalf("the move = %+v, want it applied: the pull request is open", result.Refusal)
+					t.Fatalf("the move = %+v, want it applied: the pull request is open, or merged into another issue's branch", result.Refusal)
 				}
 				if got, pass := issuePhase(t, pool), implementerPass(t, pool); got != tc.to || pass != 1 {
 					t.Fatalf("phase = %q, pass %d; want %q and one pass", got, pass, tc.to)
@@ -1109,49 +1120,5 @@ func TestABackwardMovesNoticeNamesTheMoveAndItsReason(t *testing.T) {
 	}
 	if notice["summary"] != nil || notice["verdict"] != nil {
 		t.Fatalf("the backward move's notice = %s, want no summary and no verdict: the row a move writes is empty", payload)
-	}
-}
-
-// A round the record opened while it held the head conflicting with its base is a conflict round,
-// and review_round_cap does not count it: the implementer answers such a head with a forward merge
-// nobody asked for, and the base branch moving is no loop of rejected work (dispatch://INFRA-1442,
-// main's #2946). The counted rounds therefore stand where the round before left them, and the cap
-// posts nothing — a notice is itself a way of counting, and it would wake the architect to decide a
-// round nobody spent. This is the one case of main's conflict_round_test.go that outlived the merge
-// lane that test was written against.
-func TestAConflictRoundCountsAgainstNoCap(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	ctx := context.Background()
-	seedIssue(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208",
-		Project: "LEGION", Title: "root", Phase: phase.Reviewing, Generation: 1, Status: "needs_review", Rank: "U"})
-	// The record as the confirmed conflict of this head leaves it (workflow's mergeability): the
-	// head it holds conflicting is the head under review.
-	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208", Repo: "sjawhar/legion", Number: 42,
-		Branch: "legion/LEGION-208", HeadSHA: headOne, ConflictingHead: headOne, CheckedHead: headOne, Failing: []string{}})
-	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: "review-claim", HandoffCommit: "review-1"})
-	seedClaimSession(t, pool, reviewClaim, "ses-reviewer")
-	// Two rounds counted already, so a third counted round would reach the cap of three and post.
-	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: "implement-claim", Rounds: 2})
-	engine := testEngine(config.DesignGateRootIssues, nil)
-
-	if _, err := intake.ApplyFact(ctx, pool, "github", "changes-requested", intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42,
-		State: "changes_requested", CommitID: headOne, HeadSHA: headOne, Author: testReviewApp, Body: reviewBody("fix the widget", headOne)}, engine, admissionStub{}); err != nil {
-		t.Fatalf("ApplyFact the review that requested changes: %v", err)
-	}
-
-	if got := issuePhase(t, pool); got != phase.Implementing {
-		t.Fatalf("after the review the issue is in %s, want implementing", got)
-	}
-	var rounds, conflicts int
-	if err := pool.QueryRow(ctx, "select rounds, conflict_rounds from phases where issue = 'LEGION-208' and role = 'implementer'").Scan(&rounds, &conflicts); err != nil {
-		t.Fatalf("read the implementer's rounds: %v", err)
-	}
-	if rounds != 3 || conflicts != 1 {
-		t.Fatalf("the implementer's rounds = %d of which %d conflict rounds, want 3 and 1", rounds, conflicts)
-	}
-	if messages, blocked := capPosts(t, pool); len(messages) != 0 || blocked != 0 {
-		t.Fatalf("the cap posted %q and %d pr-blocked notices, want none: two of the three rounds are counted and the third is a conflict round",
-			messages, blocked)
 	}
 }

@@ -92,3 +92,78 @@ test("bindRemoteMarks keeps an accepted suggestion's text when its projection ar
     root.remove();
   }
 });
+
+// `createEditor` installs Dispatch's typed-block node views in `beforeBuild` rather than after the
+// build resolves, so no second `view.setProps({ nodeViews })` forces ProseMirror to destroy and
+// redraw the whole document once the batches have finished.
+test("an editor built through createEditor still holds the element its first batch drew for a block", async () => {
+  const ydoc = new Y.Doc();
+  const fragment = ydoc.getXmlFragment("prosemirror");
+  const blocks = Array.from({ length: 16 }, (_, index) => {
+    const paragraph = new Y.XmlElement("paragraph");
+    paragraph.setAttribute("blockId", `block-${index}`);
+    const text = new Y.XmlText();
+    text.insert(0, `Paragraph ${index}`);
+    paragraph.insert(0, [text]);
+    return paragraph;
+  });
+  fragment.insert(0, blocks);
+
+  const root = document.body.appendChild(document.createElement("div"));
+  let firstBatchElement: Element | null = null;
+  let batches = 0;
+  const handle = await createEditor(root, {
+    awareness: null,
+    blockSchema: compiledBlockSchema,
+    onAskBlockHosts: () => {},
+    onBatch: () => () => {
+      batches += 1;
+      if (firstBatchElement === null) {
+        firstBatchElement = root.querySelector('[data-block-id="block-0"]');
+      }
+    },
+    watchPicture: () => () => {},
+    user: { color: "#f59e0b", name: "alice" },
+    ydoc,
+  });
+  try {
+    expect(batches).toBeGreaterThan(1);
+    expect(firstBatchElement).not.toBeNull();
+    expect(handle.view.dom.contains(firstBatchElement)).toBe(true);
+    expect(handle.view.dom.querySelector('[data-block-id="block-0"]')).toBe(firstBatchElement);
+  } finally {
+    await handle.destroy();
+    root.remove();
+  }
+});
+
+// A document is not a body: the raw-HTML policy is a parse option its body renderers pass and
+// the document path does not, so an HTML comment in a document is a node of it and is written
+// back exactly as its author typed it. A document that lost one on every save would lose
+// what it holds for a reader who never sees it.
+test("a document keeps an inline HTML comment byte for byte when another block is edited", async () => {
+  const root = document.body.appendChild(document.createElement("div"));
+  const handle = await createEditor(root, {
+    awareness: null,
+    blockSchema: compiledBlockSchema,
+    // This row reads what a save writes back, never the document's decision blocks.
+    onAskBlockHosts: () => {},
+    // No picture in this row's document, so nothing ever asks for a latest version.
+    watchPicture: () => () => {},
+    user: { color: "#f59e0b", name: "alice" },
+    ydoc: new Y.Doc(),
+  });
+  try {
+    handle.setMarkdown("Held <!-- legion: keep me --> here.\n\nThe second block.\n");
+    const { state } = handle.view;
+    // The edit is elsewhere: the last word of the other block.
+    handle.view.dispatch(state.tr.insertText(" today", state.doc.content.size - 2));
+
+    expect(handle.getMarkdown()).toBe(
+      "Held <!-- legion: keep me --> here.\n\nThe second block today.\n"
+    );
+  } finally {
+    await handle.destroy();
+    root.remove();
+  }
+});

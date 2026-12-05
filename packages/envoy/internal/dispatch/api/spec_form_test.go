@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/specform"
@@ -17,6 +18,7 @@ import (
 // commas: each is trimmed, a key named twice counts once, and blank names no root. An item that is
 // no issue key, an empty item among them, refuses startup naming the setting.
 func TestParseSpecRoots(t *testing.T) {
+	t.Parallel()
 	for raw, want := range map[string][]string{
 		" ACME-1, ACME-7 ": {"ACME-1", "ACME-7"},
 		"ACME-1,ACME-1":    {"ACME-1"},
@@ -82,6 +84,7 @@ func specFormResultOf(findings []specFormFinding) specFormResult {
 // 20 and names the command, which lists them, the first 500 at most. The refusal is the one the
 // judgment writes (specFormResult.refusal), so the command it names is the one the server names.
 func TestTheRefusalBodyHoldsAtMost500Findings(t *testing.T) {
+	t.Parallel()
 	findings := make([]specFormFinding, 501)
 	for index := range findings {
 		findings[index] = specFormFinding{
@@ -96,7 +99,7 @@ func TestTheRefusalBodyHoldsAtMost500Findings(t *testing.T) {
 	if want := "dispatch spec-form --issue ACME-2 --artifact spec.md --version 3 lists the first 500 of them."; refusal.more != want {
 		t.Fatalf("the refusal of 501 findings names %q, want %q", refusal.more, want)
 	}
-	body := refusal.body()
+	body := refusal.body(apicode.SpecForm.Name())
 	if body.Code != "SPEC_FORM" || len(body.Findings) != 500 || body.FindingsTotal != 501 || body.ChangesReason != "" {
 		t.Fatalf("body = code %q, %d findings, total %d, changes_reason %q; want SPEC_FORM, 500, 501 and none",
 			body.Code, len(body.Findings), body.FindingsTotal, body.ChangesReason)
@@ -114,7 +117,7 @@ func TestTheRefusalBodyHoldsAtMost500Findings(t *testing.T) {
 	if want := "dispatch spec-form --issue ACME-2 --artifact spec.md --version 3 lists them all."; approval.more != want {
 		t.Fatalf("the refusal of 1 finding names %q, want %q", approval.more, want)
 	}
-	approvalBody := approval.body()
+	approvalBody := approval.body(apicode.SpecForm.Name())
 	if !strings.HasSuffix(approvalBody.Error, "\nTo send these findings to the author, choose Request changes.") ||
 		approvalBody.ChangesReason != "Dispatch refused my approval, because 1 text breaks the form of The Spec.\n"+
 			"- statement s0 in spec.md version 3: it has 3 sentences, and a statement has one or two.\n"+
@@ -130,6 +133,7 @@ func TestTheRefusalBodyHoldsAtMost500Findings(t *testing.T) {
 // each write that set its parent. A move inside the root, a move of the root itself and an issue
 // made under the root are no arrival; a move in, a move back in and a move of an ancestor are.
 func TestAnArrivalIsReadFromTheParentsAsTheyWereAtEachMove(t *testing.T) {
+	t.Parallel()
 	base := parentHistory{
 		"R": {{1, ""}}, "O": {{2, ""}}, "L1": {{3, "R"}}, "L2": {{4, "R"}}, "R2": {{5, "L1"}}, "P": {{6, "O"}},
 	}

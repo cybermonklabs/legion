@@ -30,7 +30,8 @@ questions, approve the spec, and review the pull request. Everything happens in
 2. For a new issue (status `triage`), that is the whole handover: your label is queued by the
    daemon, and the issue moves to `todo` itself. For a parked issue (`backlog` or `icebox`), set
    its status to **`todo`**, or approve its spec: your approval queues it the same way when the
-   issue has no parent. An approval that Dispatch carries in your name from an earlier one does
+   issue has no parent or a parent of another project. An approval that Dispatch carries in your
+   name from an earlier one does
    not queue it. An approval that Legion applies after the issue's status changed again (it reached
    Legion late, or the operator replayed it) does not queue the issue either: set its status to
    `todo` instead.
@@ -52,15 +53,17 @@ its work is done, folded into another issue or no longer needed.
 The controller never takes an issue on its own, whatever slots are free: Legion works what a person
 hands it, and the clear defects its own agents report. You can also ask the
 controller to hand an issue over for you, in a message or in Slack. An agent that finds a defect
-outside its own issue whose fix needs no choice of yours fixes it itself, in its own pull request
-or a separate pull request of its tree, in whichever repository the defect is. The controller
+outside its own issue whose fix needs no choice of yours fixes it itself, in a separate pull
+request of its tree, from `main`, in whichever repository the defect is. The controller
 files the defect labelled `legion` when the agent's token does not reach the repository, and it
 passes no defect on to a tree. When the problem needs a decision, a deploy
 window or work much larger than the agent's own, the agent asks you in a Dispatch ask whether to
 file one, rather than filing it. Answer with `File it for Legion` and the controller files it
 labelled `legion`.
 
-Do not label child issues: a child runs under its tree once the root is admitted. The children do
+Do not label a child issue under a parent of its own project: it runs under its tree once the root
+is admitted. An issue under a parent of another project is the top of a tree of its own, and runs
+only with its own `legion` label, in its own project. The children do
 the work first: an issue starts no phase of its own while Dispatch shows an open child under it,
 so a parent's own pull request is built and merged after its children's. A child filed under an
 issue already at work stops that issue's phase. The issue waits, shown `in_progress`, and goes on
@@ -187,17 +190,22 @@ that, each result recorded for a check without a pass brings it back once more.
 After the close the tree lingers for three days (`linger_hours`, 72 by default) in case the work
 resumes: its sessions are kept, and under Kubernetes its pods and their disks go at the close, and
 a re-admission makes them afresh.
+An issue whose retro after the close is open keeps its pod past the close, until the retro ends.
+An issue whose production check is open has its pod for each look: the pod goes when the look
+ends, comes back for the next look, and goes for good when the check closes.
 
 ## Stop, park or rerun
 
 - **To stop Legion working an issue**, move it to `backlog` (or `icebox`) from the Dispatch
   dashboard. A person's move takes the tree out at once and the slots its issues held go to the next issues in line; its
   agents stop, each once the turn it is in ends, however long that takes, so a turn already under
-  way finishes what it was doing. To keep Legion off it for good, also take the `legion` label off;
-  taking the label off alone does not stop a tree that has started.
+  way finishes what it was doing. To keep Legion off it for good, also take the `legion` label off.
+  Taking the label off alone does not stop a tree at work, but a root that waits on a person then
+  leaves the workflow (`phase: done`).
 - **To run it again**, set it back to `todo` with the label on, or approve its spec: a person's
   approval of a parked labelled issue's spec is queued by the daemon when the issue has no
-  parent, and the issue moves to `todo` itself; an approval that Dispatch carries in your name from
+  parent or a parent of another project, and the issue moves to `todo` itself; an approval that
+  Dispatch carries in your name from
   an earlier one does not queue it. An approval that Legion applies after the issue's status
   changed again (it reached Legion late, or the operator replayed it) does not queue the issue
   either: set it to `todo`. The tree starts over as a new generation, from its architect.

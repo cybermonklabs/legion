@@ -22,12 +22,13 @@ import (
 
 // The route census of the form gate (spec_form.go) holds only while every way to a person's
 // approval passes one of its two call sites: an approval request opens or is handed back in
-// requestArtifactApproval, an approval in a person's name is judged in approvalDocuments, which
-// gives the documents that approval covers, and a reopen or the repair pass opens a withdrawn
-// request again in prepareRestoration, through docs.WriteRestoredAsks, which nothing else calls.
-// Each writer of an approval in a person's name asks approvalDocuments: a person's review in
-// queueApprovalReviews, and the carry of an approval in carryBreaksForm, the gate that
-// writeCarriedReview asks. This test holds the code to that census.
+// requestApproval, the work both versions' route hands it (requestArtifactApproval at /api/v1,
+// requestArtifactApprovalV2 at /api/v2), an approval in a person's name is judged in
+// approvalDocuments, which gives the documents that approval covers, and a reopen or the repair
+// pass opens a withdrawn request again in prepareRestoration, through docs.WriteRestoredAsks,
+// which nothing else calls. Each writer of an approval in a person's name asks approvalDocuments:
+// a person's review in queueApprovalReviews, and the carry of an approval in carryBreaksForm, the
+// gate that writeCarriedReview asks. This test holds the code to that census.
 
 // asksTable names asks as a statement may write it: bare, schema-qualified, quoted, or both, as
 // reviewTable names artifact_reviews.
@@ -150,30 +151,88 @@ func moduleRelative(source string) string {
 }
 
 // askOpeningWriterCensus is every writer that opens an ask, as the census in spec_form.go names
-// them, by module-relative file.
+// them, by module-relative file. Every change of an ask's answer state goes through one writer
+// (asks.Settle), whose one statement writes the state from a parameter (asks.Settled.Queue, named
+// Queue here), so the restore of a withdrawn ask and of a retracted one are writers through it;
+// askOpeningChangeCensus names the functions that hand it a change that can leave an ask open.
 var askOpeningWriterCensus = map[string]string{
-	"openApprovalAsk":     "internal/dispatch/api/reviews.go",
-	"WriteRestoredAsks":   "internal/dispatch/docs/ask_row.go",
-	"createAskFor":        "internal/dispatch/api/asks.go",
-	"createAskBlock":      "internal/dispatch/docs/ask_blocks.go",
-	"restoreRetractedAsk": "internal/dispatch/docs/ask_blocks.go",
-	"writeAsks":           "cmd/dispatch-seed/write_items.go",
+	"openApprovalAsk": "internal/dispatch/api/reviews.go",
+	"Queue":           "internal/dispatch/asks/settle.go",
+	"openAsk":         "internal/dispatch/api/asks.go",
+	"createAskBlock":  "internal/dispatch/docs/ask_blocks.go",
+	"writeAsks":       "cmd/dispatch-seed/write_items.go",
+}
+
+// askOpeningChangeCensus is every function that builds a change of an ask's answer state that can
+// leave the ask open, for the one writer (Queue in askOpeningWriterCensus) to write, by the
+// change's constructor and the function, mapped to its module-relative file: an issue's reopen
+// writes a withdrawn ask open again (asks.Reopened, in docs.WriteRestoredAsks, which only
+// prepareRestoration calls), settlement restores a retracted ask to the state it held before
+// (asks.Restored, in restoreRetractedAsk), and the decisions step's catch-up states on an ask's
+// node the state that a process of the release before recorded in the ask's event
+// (asks.Recorded, in applyCaughtUpEvent).
+var askOpeningChangeCensus = map[string]string{
+	"asks.Reopened: WriteRestoredAsks":   "internal/dispatch/docs/ask_row.go",
+	"asks.Restored: restoreRetractedAsk": "internal/dispatch/docs/ask_blocks.go",
+	"asks.Recorded: applyCaughtUpEvent":  "internal/dispatch/docs/decision_step.go",
+}
+
+// askOpeningChanges names each function of sources outside the asks package that builds a change
+// of an ask's answer state that can leave the ask open: a call of asks.Reopened, asks.Restored or
+// asks.Recorded, or a literal asks.Change, which can name any state, by the change and the
+// function, mapped to its module-relative file.
+func askOpeningChanges(sources []moduleSource) map[string]string {
+	changes := map[string]string{}
+	for _, source := range sources {
+		if source.file.Name.Name == "asks" {
+			continue
+		}
+		for _, declared := range source.file.Decls {
+			function, ok := declared.(*ast.FuncDecl)
+			if !ok || function.Body == nil {
+				continue
+			}
+			ast.Inspect(function.Body, func(node ast.Node) bool {
+				var selector *ast.SelectorExpr
+				switch typed := node.(type) {
+				case *ast.CallExpr:
+					if called, ok := typed.Fun.(*ast.SelectorExpr); ok && slices.Contains([]string{"Reopened", "Restored", "Recorded"}, called.Sel.Name) {
+						selector = called
+					}
+				case *ast.CompositeLit:
+					if named, ok := typed.Type.(*ast.SelectorExpr); ok && named.Sel.Name == "Change" {
+						selector = named
+					}
+				}
+				if selector == nil {
+					return true
+				}
+				if qualifier, ok := selector.X.(*ast.Ident); ok && qualifier.Name == "asks" {
+					changes["asks."+selector.Sel.Name+": "+function.Name.Name] = moduleRelative(source.path)
+				}
+				return true
+			})
+		}
+	}
+	return changes
 }
 
 // approvalCallers is each call the gate's census rests on, by the functions that make it, one
 // entry for each call: the api package's calls, and the docs package's writer of a person's review,
-// the carry of an approval, beside its call of the form gate. approvalDocuments is the one function
-// that gives the documents an approval in a person's name covers and judges each, so a person's
-// review and the carry's gate each call it, and nothing else judges such an approval. The restore
-// writes the asks it opens again twice, the asks that are no approval request and then the
+// the carry of an approval, beside its call of the form gate. A person's review is written through
+// docs.QueueReview or a ledger's QueueReview (docs.Ledger), which hands the review's warning to the
+// logger of the ledger's service; both count as docs.QueueReview(person). approvalDocuments is the
+// one function that gives the documents an approval in a person's name covers and judges each, so a
+// person's review and the carry's gate each call it, and nothing else judges such an approval. The
+// restore writes the asks it opens again twice, the asks that are no approval request and then the
 // requests that its judgment passes (prepareRestoration).
 var approvalCallers = map[string][]string{
-	"openApprovalAsk":           {"requestArtifactApproval"},
-	"renewApprovalAsk":          {"requestArtifactApproval"},
+	"openApprovalAsk":           {"requestApproval"},
+	"renewApprovalAsk":          {"requestApproval"},
 	"docs.QueueReview(person)":  {"queueApprovalReviews"},
 	"docs.WriteRestoredAsks":    {"prepareRestoration", "prepareRestoration"},
 	"approvalDocuments":         {"carryBreaksForm", "queueApprovalReviews"},
-	"refuseSpecForm":            {"approvalDocuments", "requestArtifactApproval"},
+	"refuseSpecForm":            {"approvalDocuments", "requestApproval"},
 	"specFormOf":                {"getArtifactSpecForm", "prepareRestoration", "refuseSpecForm"},
 	"docs: QueueReview(person)": {"writeCarriedReview"},
 	"docs: gate":                {"writeCarriedReview"},
@@ -215,7 +274,8 @@ func approvalCallerProblems(sources []moduleSource) []string {
 	callers := map[string][]string{}
 	for _, source := range sources {
 		var callee func(*ast.CallExpr) string
-		switch path.Dir(moduleRelative(source.path)) {
+		dir := path.Dir(moduleRelative(source.path))
+		switch dir {
 		case "internal/dispatch/api":
 			callee = approvalCallee
 		case "internal/dispatch/docs":
@@ -226,6 +286,14 @@ func approvalCallerProblems(sources []moduleSource) []string {
 		for _, declared := range source.file.Decls {
 			function, ok := declared.(*ast.FuncDecl)
 			if !ok || function.Body == nil {
+				continue
+			}
+			// docs.QueueReview and the ledger's QueueReview (Ledger.QueueReview) are the writer of a
+			// review, each handing it to queueReview with the logger its warning goes to: the census
+			// names who calls that writer, not the writer itself. A docs declaration named QueueReview
+			// is skipped only when it is that writer, the package function or the method whose
+			// receiver is *Ledger; a QueueReview on any other receiver is a caller like any other.
+			if dir == "internal/dispatch/docs" && function.Name.Name == "QueueReview" && isQueueReviewWriter(function) {
 				continue
 			}
 			ast.Inspect(function.Body, func(node ast.Node) bool {
@@ -248,18 +316,41 @@ func approvalCallerProblems(sources []moduleSource) []string {
 	return problems
 }
 
-// docsApprovalCallee is the entry of approvalCallers that call, in the docs package, makes, or "":
-// a write of a review whose kind can be a person's (personsReview), and a call of the form gate a
-// carry holds (gate).
-func docsApprovalCallee(call *ast.CallExpr) string {
-	function, ok := call.Fun.(*ast.Ident)
-	if !ok {
-		return ""
+// isQueueReviewWriter reports whether function, a docs declaration named QueueReview, is the
+// writer of a review: the package function (docs.QueueReview) or the method whose receiver is
+// *Ledger.
+func isQueueReviewWriter(function *ast.FuncDecl) bool {
+	if function.Recv == nil {
+		return true
 	}
-	switch function.Name {
+	star, ok := function.Recv.List[0].Type.(*ast.StarExpr)
+	if !ok {
+		return false
+	}
+	ledger, ok := star.X.(*ast.Ident)
+	return ok && ledger.Name == "Ledger"
+}
+
+// docsApprovalCallee is the entry of approvalCallers that call, in the docs package, makes, or "":
+// a write of a review whose kind can be a person's (personsReview), through QueueReview, a ledger's
+// QueueReview (Ledger.QueueReview), or the queueReview both hand on to, which a carry calls with
+// its service's logger, and a call of the form gate a carry holds (gate).
+func docsApprovalCallee(call *ast.CallExpr) string {
+	var name string
+	switch function := call.Fun.(type) {
+	case *ast.Ident:
+		name = function.Name
+	case *ast.SelectorExpr:
+		// A ledger's QueueReview: the docs package holds no other method of the name, so the
+		// receiver need not be read.
+		if function.Sel.Name == "QueueReview" {
+			name = function.Sel.Name
+		}
+	}
+	switch name {
 	case "gate":
 		return "docs: gate"
-	case "QueueReview":
+	case "QueueReview", "queueReview":
 		if personsReview(call) {
 			return "docs: QueueReview(person)"
 		}
@@ -281,7 +372,9 @@ func approvalCallee(call *ast.CallExpr) string {
 			return "docs.WriteRestoredAsks"
 		}
 	case "QueueReview":
-		if qualifier, ok := selector.X.(*ast.Ident); ok && qualifier.Name == "docs" && personsReview(call) {
+		// docs.QueueReview, or a ledger's QueueReview: the api package holds no other method of the
+		// name, so the receiver need not be read.
+		if personsReview(call) {
 			return "docs.QueueReview(person)"
 		}
 	}
@@ -335,21 +428,28 @@ func plantedSource(t *testing.T, code string) moduleSource {
 	return moduleSource{path: planted, file: file, positions: positions}
 }
 
-// Every statement of the module that opens an ask is one of the six writers of the census, and only
-// requestArtifactApproval opens or hands back an approval request, only prepareRestoration writes
-// a withdrawn ask open again, and only queueApprovalReviews writes a person's review, each beside
-// its call of the form gate; a person's review and the carry judge the documents of an approval by
-// one function (approvalDocuments). A scan that read nothing names fewer than six and fails; each
+// Every statement of the module that opens an ask is one of the five writers of the census, every
+// change of an ask's answer state that can leave it open, which the one writer of that state
+// writes, is built where the change census names, and only requestApproval, the work of both
+// versions' route, opens or hands back an approval request, only prepareRestoration writes a
+// withdrawn ask open again, and only queueApprovalReviews writes a person's review, each beside its
+// call of the form gate; a person's review and the carry judge the documents of an approval by one
+// function (approvalDocuments). A scan that read nothing names fewer than five and fails; each
 // control plants one writer the census must name, or one the patterns must leave out, or a second
-// caller that the caller part must refuse, or a plan review's write that it must leave out. The gate
-// a carry asks is set in one place too (formGateSetter); its control plants a second setter.
+// builder of a reopen that the change census must name, or a second caller that the caller part
+// must refuse, or a plan review's write that it must leave out. The gate a carry asks is set in one
+// place too (formGateSetter); its control plants a second setter.
 func TestOnlyTheFormGateOpensOrAnswersAPersonsApproval(t *testing.T) {
+	t.Parallel()
 	sources := moduleSources(t)
 	if problems := approvalCallerProblems(sources); len(problems) > 0 {
 		t.Fatalf("the calls the form gate's census rests on moved:\n\t%s", strings.Join(problems, "\n\t"))
 	}
 	if got := censusOf(t, sources); !reflect.DeepEqual(got, askOpeningWriterCensus) {
 		t.Fatalf("the writers that open an ask are\n%v\nthe census names\n%v\nA new writer of an open ask must judge the form (spec_form.go) and join the census.", got, askOpeningWriterCensus)
+	}
+	if got := askOpeningChanges(sources); !reflect.DeepEqual(got, askOpeningChangeCensus) {
+		t.Fatalf("the changes that can leave an ask open are built in\n%v\nthe census names\n%v\nA new change that opens an ask must judge the form (spec_form.go) and join the census.", got, askOpeningChangeCensus)
 	}
 	if got := formGateSetters(sources); !slices.Equal(got, formGateSetter) {
 		t.Fatalf("the form gate of a document service is set by\n\t%s\nthe census names\n\t%s\nBuild the form with api.NewSpecForm, which sets its gate.",
@@ -396,6 +496,9 @@ func TestOnlyTheFormGateOpensOrAnswersAPersonsApproval(t *testing.T) {
 		{name: "a second caller of a person's review", names: "plantedApprove",
 			code: "func plantedApprove(b *store.WriteBatch, artifact model.Artifact, actor model.Actor) error {\n" +
 				"\treturn docs.QueueReview(b, nil, artifact, 1, \"approved\", docs.ReviewKindPerson, actor, nil, nil, nil)\n}\n"},
+		{name: "a second caller of a person's review through a ledger", names: "plantedLedgerApprove",
+			code: "func plantedLedgerApprove(ledger *docs.Ledger, b *store.WriteBatch, artifact model.Artifact, actor model.Actor) error {\n" +
+				"\treturn ledger.QueueReview(b, nil, artifact, 1, \"approved\", docs.ReviewKindPerson, actor, nil, nil, nil)\n}\n"},
 		{name: "a second restore of withdrawn asks", names: "plantedRestoreAll",
 			code: "func plantedRestoreAll(ctx context.Context, tx pgx.Tx, asks []model.Ask) error {\n" +
 				"\treturn docs.WriteRestoredAsks(ctx, tx, asks)\n}\n"},
@@ -426,6 +529,50 @@ func TestOnlyTheFormGateOpensOrAnswersAPersonsApproval(t *testing.T) {
 		problems := approvalCallerProblems(append(slices.Clone(sources), moduleSource{path: planted, file: file, positions: positions}))
 		if len(problems) != 1 || !strings.Contains(problems[0], "plantedCarry") {
 			t.Fatalf("the caller part with an ungated carry planted = %q, want one problem naming plantedCarry", problems)
+		}
+	})
+	t.Run("control: a second builder of a reopen of an ask", func(t *testing.T) {
+		got := askOpeningChanges(append(slices.Clone(sources), plantedSource(t,
+			"func plantedReopenChange(ctx context.Context, tx pgx.Tx, id string) error {\n"+
+				"\t_, err := asks.Settle(ctx, tx, id, asks.Reopened())\n\treturn err\n}\n")))
+		want := maps.Clone(askOpeningChangeCensus)
+		want["asks.Reopened: plantedReopenChange"] = "internal/dispatch/api/planted.go"
+		if !reflect.DeepEqual(got, want) {
+			t.Fatalf("the change census with a second reopen planted =\n%v\nwant\n%v", got, want)
+		}
+	})
+	// A docs function that holds a ledger writes a person's review through it (Ledger.QueueReview)
+	// as well as through QueueReview, so a carry written that way is a second writer the caller part
+	// must refuse too.
+	t.Run("control: a carry in the docs package that writes a person's approval through a ledger with no gate", func(t *testing.T) {
+		positions := token.NewFileSet()
+		const planted = "../../../internal/dispatch/docs/planted.go"
+		file, err := parser.ParseFile(positions, planted, "package docs\n\n"+
+			"func plantedLedgerCarry(ledger *Ledger, b *store.WriteBatch, artifact model.Artifact, review model.ArtifactReview) error {\n"+
+			"\tkind := cmp.Or(review.Kind, ReviewKindPerson)\n"+
+			"\treturn ledger.QueueReview(b, nil, artifact, 2, \"approved\", kind, review.Actor, nil, nil, nil)\n}\n", 0)
+		if err != nil {
+			t.Fatalf("parse the planted source: %v", err)
+		}
+		problems := approvalCallerProblems(append(slices.Clone(sources), moduleSource{path: planted, file: file, positions: positions}))
+		if len(problems) != 1 || !strings.Contains(problems[0], "plantedLedgerCarry") {
+			t.Fatalf("the caller part with an ungated carry through a ledger planted = %q, want one problem naming plantedLedgerCarry", problems)
+		}
+	})
+	// A docs method named QueueReview on a receiver other than the ledger is no writer of a review
+	// but a caller of one, so the caller part must name it as it names any other.
+	t.Run("control: a docs method named QueueReview on another receiver that writes a person's review", func(t *testing.T) {
+		positions := token.NewFileSet()
+		const planted = "../../../internal/dispatch/docs/planted.go"
+		file, err := parser.ParseFile(positions, planted, "package docs\n\n"+
+			"func (s *Service) QueueReview(b *store.WriteBatch, artifact model.Artifact, actor model.Actor) error {\n"+
+			"\treturn queueReview(s.logger, b, nil, artifact, 2, \"approved\", ReviewKindPerson, actor, nil, nil, nil)\n}\n", 0)
+		if err != nil {
+			t.Fatalf("parse the planted source: %v", err)
+		}
+		problems := approvalCallerProblems(append(slices.Clone(sources), moduleSource{path: planted, file: file, positions: positions}))
+		if len(problems) != 1 || !strings.Contains(problems[0], "is called from QueueReview, writeCarriedReview") {
+			t.Fatalf("the caller part with a QueueReview of another receiver planted = %q, want one problem naming QueueReview beside writeCarriedReview", problems)
 		}
 	})
 	t.Run("control: a second setter of the form gate", func(t *testing.T) {

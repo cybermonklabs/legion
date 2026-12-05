@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -39,11 +40,11 @@ func TestAProductionCheckFollowsAPlan(t *testing.T) {
 		r.walkSteps([]string{"implementer", "tester"})
 		tester := r.worker(claim.RoleTester)
 		session := tester.session
-		opened := r.lookOpens(tester)
+		opened, lookID := r.lookOpens(tester)
 		if got := r.d.claim(tester.token).Session; got != session {
 			t.Fatalf("%s's tester holds the session %q at the check's look, want %q, the one that tested the task", r.key, got, session)
 		}
-		r.reportLook(tester, opened)
+		r.reportLook(tester, opened, lookID)
 
 		r.on(r.issues[1].key)
 		r.givePlan("implementer")
@@ -53,7 +54,8 @@ func TestAProductionCheckFollowsAPlan(t *testing.T) {
 		if launches := r.launchesOfRole(claim.RoleTester); len(launches) != 1 || launches[0] != "Spawn" || lastLaunch(t, r.rt, fresh.token).ResumeSessionFile != "" {
 			t.Fatalf("%s's tester was launched %v, want one Spawn that resumes no session: no tester ran on the plan implementer, so the check opens on a fresh session", r.key, launches)
 		}
-		r.reportLook(fresh, r.lookOpens(fresh))
+		freshOpened, freshLookID := r.lookOpens(fresh)
+		r.reportLook(fresh, freshOpened, freshLookID)
 	})
 
 	t.Run("control: production_check off opens none", func(t *testing.T) {
@@ -81,10 +83,11 @@ func (r *ownerStepsRig) checkOpened() bool {
 
 // lookOpens waits for the merge of the walk's issue to open its production check, the first look
 // open for the tester while the issue stands in verifying, its close waiting for the check, and
-// for c, the tester's claimant, to be told that look, which its turn then takes up. A launch of c's
-// claim after the one its pane came up in is the look's start resuming the claim, which the close
-// had suspended: that launch must resume c's own session, and its pane comes up in it (reattach).
-func (r *ownerStepsRig) lookOpens(c *stepClaimant) time.Time {
+// for c, the tester's claimant, to be told that look, which its turn then takes up. It answers the
+// check's opening time and the look's id, each as the look's task gives it. A launch of c's claim
+// after the one its pane came up in is the look's start resuming the claim, which the close had
+// suspended: that launch must resume c's own session, and its pane comes up in it (reattach).
+func (r *ownerStepsRig) lookOpens(c *stepClaimant) (time.Time, string) {
 	t := r.t
 	t.Helper()
 	testwait.WithinPolling(t, stepRecordsWait, 100*time.Millisecond, "the merge to open "+r.key+"'s production check", r.checkOpened)
@@ -110,7 +113,22 @@ func (r *ownerStepsRig) lookOpens(c *stepClaimant) time.Time {
 	if err != nil {
 		t.Fatalf("the production check task %v: %s", err, prompt.Message)
 	}
-	return opened
+	lookID, err := lookIDOf(prompt.Message)
+	if err != nil {
+		t.Fatalf("the production check task %v: %s", err, prompt.Message)
+	}
+	return opened, lookID
+}
+
+// lookIDOf is the look id that the task of a look of a production check gives (intake.LookIDLine),
+// which the look's report gives back, or why the task gives none.
+func lookIDOf(task string) (string, error) {
+	_, value, found := strings.Cut(task, intake.LookIDLineOpen)
+	id, _, closed := strings.Cut(value, intake.LookIDLineClose)
+	if !found || !closed || id == "" {
+		return "", errors.New("gives no look id")
+	}
+	return id, nil
 }
 
 // checkOpenedAt is the check's opening that the task of a look of a production check names
@@ -141,11 +159,12 @@ func (r *ownerStepsRig) reattach(c *stepClaimant) {
 }
 
 // reportLook is c's report of pass on the look its turn took up, which ends the check, and the wait
-// for the check to end and for the read of the checks its close queues to close the issue.
-func (r *ownerStepsRig) reportLook(c *stepClaimant, opened time.Time) {
+// for the check to end and for the read of the checks its close queues to close the issue. opened
+// and lookID are the check's opening time and the look's id, as the look's task gives them.
+func (r *ownerStepsRig) reportLook(c *stepClaimant, opened time.Time, lookID string) {
 	t := r.t
 	t.Helper()
-	if status, body := r.complete(c, api.HandoffCompleteRequest{Summary: "production holds every requirement", Verdict: "pass", CheckOpenedAt: &opened}); status != http.StatusOK {
+	if status, body := r.complete(c, api.HandoffCompleteRequest{Summary: "production holds every requirement", Verdict: "pass", CheckOpenedAt: &opened, LookID: lookID}); status != http.StatusOK {
 		t.Fatalf("the tester's report on %s's look = %d %s, want 200", r.key, status, body)
 	}
 	c.endTurn()

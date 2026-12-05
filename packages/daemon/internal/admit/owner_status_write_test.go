@@ -324,6 +324,25 @@ func rolesOf(rows []effect, op record.SuperviseOp) []claim.Role {
 	return roles
 }
 
+// sameRoles reports whether got and want hold the same roles, each as often, in any order. A walk
+// over every claim of an issue writes a row naming each stored claim, in token order, and then a
+// row by the role alone for each other role (workflow's claimTargets). So the order of its rows
+// follows which claims the record stores, and nothing depends on it: each row is a request of its
+// own, which the outbox runs on its own.
+func sameRoles(got, want []claim.Role) bool {
+	return slices.Equal(slices.Sorted(slices.Values(got)), slices.Sorted(slices.Values(want)))
+}
+
+// supervisedByRole is rows, each a supervise row, sorted by the role it names, for a comparison of
+// the rows of a walk over every claim in any order (sameRoles).
+func supervisedByRole(rows []effect) []effect {
+	return slices.SortedFunc(slices.Values(rows), func(a, b effect) int {
+		left, _ := a.payload.(record.SuperviseRequest)
+		right, _ := b.payload.(record.SuperviseRequest)
+		return strings.Compare(string(left.Role), string(right.Role))
+	})
+}
+
 // childNotices is every child-closed, child-status and status-reasserted notice of rows: what the
 // architects hear of a move of an issue, or of its set-back.
 func childNotices(rows []effect) []record.Notice {
@@ -359,7 +378,7 @@ func (r *ownerRig) assertLeft(key, status string) {
 	if status == record.DoneStatus {
 		op, other, kind, releases = "issue_close", "suspend", "child-closed", 0
 	}
-	if got := rolesOf(rows, op); !reflect.DeepEqual(got, claim.Roles) {
+	if got := rolesOf(rows, op); !sameRoles(got, claim.Roles) {
 		r.t.Fatalf("%s requests for %s after the move to %s = %v, want one for each role %v", op, key, status, got, claim.Roles)
 	}
 	if got := rolesOf(rows, other); len(got) != 0 {
@@ -587,16 +606,18 @@ func TestTheOwningArchitectsBacklogThenDoneEndsAtDone(t *testing.T) {
 		t.Fatalf("the outbox after the done = %#v, want the backlog's rows %#v first", rows, first)
 	}
 	reason := ownerChild + " is done"
-	var want []effect
+	var closes []effect
 	for _, role := range claim.Roles {
-		want = append(want, effect{kind: record.OutboxKindSupervise, issue: ownerChild,
+		closes = append(closes, effect{kind: record.OutboxKindSupervise, issue: ownerChild,
 			payload: record.SuperviseRequest{Op: "issue_close", Tree: ownerRoot, Role: role, Generation: 1, Reason: reason}})
 	}
-	want = append(want,
-		effect{kind: record.OutboxKindIssueSuspend, issue: ownerChild, payload: record.IssueSuspend{Tree: ownerRoot, Generation: 1, TreeGeneration: 1}},
-		effect{kind: record.OutboxKindNotice, issue: ownerChild, payload: record.Notice{Kind: "child-closed", Role: claim.RoleArchitect, Reason: reason}})
-	if added := rows[len(first):]; !reflect.DeepEqual(added, want) {
-		t.Fatalf("the rows the done added = %#v, want %#v", added, want)
+	after := []effect{
+		{kind: record.OutboxKindIssueSuspend, issue: ownerChild, payload: record.IssueSuspend{Tree: ownerRoot, Generation: 1, TreeGeneration: 1}},
+		{kind: record.OutboxKindNotice, issue: ownerChild, payload: record.Notice{Kind: "child-closed", Role: claim.RoleArchitect, Reason: reason}}}
+	added := rows[len(first):]
+	if len(added) != len(closes)+len(after) || !reflect.DeepEqual(supervisedByRole(added[:len(closes)]), supervisedByRole(closes)) ||
+		!reflect.DeepEqual(added[len(closes):], after) {
+		t.Fatalf("the rows the done added = %#v, want the closes %#v in any order, then %#v", added, closes, after)
 	}
 	if check := rig.check(ownerChild); check != nil {
 		t.Fatalf("the production check of %s = %+v, want none: it has no merged pull request", ownerChild, check)
@@ -801,10 +822,11 @@ func TestTheOwningArchitectsMoveInALingeringTreeIsAPersonsMove(t *testing.T) {
 	}
 }
 
-// A child its merge closed has its production check open. The owner's backlog on it, which the
-// architect's texts tell it not to write, gets what a person's backlog on the same record gets: the
-// checking role's claim is suspended with the rest and the check's pod goes.
-func TestTheOwningArchitectsMoveOfAChildItsMergeClosedIsAPersonsMove(t *testing.T) {
+// A person's done on a merged child that waits in verifying closes it before its checks close it,
+// with its production check open (workflow's personClosedPast, then its leave). The owner's backlog
+// on it, which the architect's texts tell it not to write, gets what a person's backlog on the same
+// record gets: the checking role's claim is suspended with the rest and the check's pod goes.
+func TestTheOwningArchitectsMoveOfAChildAPersonClosedAfterItsMergeIsAPersonsMove(t *testing.T) {
 	type outcome struct {
 		child record.Issue
 		check *record.ProductionCheck
@@ -818,20 +840,31 @@ func TestTheOwningArchitectsMoveOfAChildItsMergeClosedIsAPersonsMove(t *testing.
 		})
 		rig.pullRequest(ownerChild, 42, record.PullRequestOpen)
 		rig.merge(ownerChild, 42)
-		rig.echo(ownerChild, record.DoneStatus)
+		rig.write(ownerChild, record.DoneStatus, "")
 		if got, check := issue(t, rig.pool, ownerChild), rig.check(ownerChild); got.Phase != phase.Done || got.Status != record.DoneStatus || check == nil || !check.Open() {
-			t.Fatalf("%s after its merge = phase %s, status %s, check %+v, want it closed at done with its check open: this test proves nothing", ownerChild, got.Phase, got.Status, check)
+			t.Fatalf("%s after a person's done on it after its merge = phase %s, status %s, check %+v, want it closed at done with its check open: this test proves nothing", ownerChild, got.Phase, got.Status, check)
 		}
 		before := effects(t, rig.pool)
 		rig.write(ownerChild, "backlog", session)
 		rows := effects(t, rig.pool)
-		return outcome{child: withoutMovement(issue(t, rig.pool, ownerChild)), check: rig.check(ownerChild), rows: rows}, rows[len(before):]
+		check := rig.check(ownerChild)
+		// The look's id is random (workflow's startLook), so each run of the close makes its own:
+		// it is written as one name here, and every other field of both runs is compared as it is.
+		lookID := check.LookID
+		check.LookID = "<look id>"
+		for i, row := range rows {
+			if start, ok := row.payload.(record.SuperviseRequest); ok && start.LookID == lookID {
+				start.LookID, start.Task = "<look id>", strings.ReplaceAll(start.Task, lookID, "<look id>")
+				rows[i].payload = start
+			}
+		}
+		return outcome{child: withoutMovement(issue(t, rig.pool, ownerChild)), check: check, rows: rows}, rows[len(before):]
 	}
 	person, added := move("")
 	if !slices.Contains(rolesOf(rowsFor(added, ownerChild), "suspend"), claim.RoleTester) || len(payloadsOf[record.IssueSuspend](rowsFor(added, ownerChild))) != 1 {
 		t.Fatalf("the rows a person's backlog on %s added = %#v, want the tester's claim suspended and the pod suspended: the comparison would be of two writes that did nothing", ownerChild, added)
 	}
 	if owner, _ := move(rootArchitect); !reflect.DeepEqual(owner, person) {
-		t.Fatalf("the owning architect's backlog on %s, closed by its merge, left %+v, want what a person's left, %+v", ownerChild, owner, person)
+		t.Fatalf("the owning architect's backlog on %s, which a person closed after its merge before its checks closed it, left %+v, want what a person's left, %+v", ownerChild, owner, person)
 	}
 }

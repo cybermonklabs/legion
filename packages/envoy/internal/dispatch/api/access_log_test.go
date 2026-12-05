@@ -7,21 +7,31 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/searchorigin"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/textversions"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -41,13 +51,7 @@ func captureLog(t *testing.T) *logBuffer {
 // accessLines are the access-log lines a buffer holds, in order.
 func accessLines(t *testing.T, logged *logBuffer) []string {
 	t.Helper()
-	var lines []string
-	for _, line := range strings.Split(logged.String(), "\n") {
-		if strings.Contains(line, `msg="`+accesslog.Message+`"`) {
-			lines = append(lines, line)
-		}
-	}
-	return lines
+	return accesslogtest.Lines(logged.String())
 }
 
 // A person's read writes one line naming the route, the person, the Host it was sent to as the
@@ -63,10 +67,7 @@ func TestAPersonsRequestWritesOneAccessLogLineNamingThem(t *testing.T) {
 	if response.Code != http.StatusOK {
 		t.Fatalf("GET /api/v1/issues = %d: %s", response.Code, response.Body.String())
 	}
-	lines := accessLines(t, logged)
-	if len(lines) != 1 {
-		t.Fatalf("one request wrote %d access-log lines:\n%s", len(lines), strings.Join(lines, "\n"))
-	}
+	line := oneAccessLogLine(t, logged)
 	for _, want := range []string{
 		`level=INFO`,
 		`method=GET`,
@@ -79,8 +80,8 @@ func TestAPersonsRequestWritesOneAccessLogLineNamingThem(t *testing.T) {
 		`elapsed_ms=`,
 		`bytes=`,
 	} {
-		if !strings.Contains(lines[0], want) {
-			t.Errorf("access-log line %q does not carry %q", lines[0], want)
+		if !strings.Contains(line, want) {
+			t.Errorf("access-log line %q does not carry %q", line, want)
 		}
 	}
 }
@@ -109,11 +110,7 @@ func TestABearersRequestIsNamedByItsSessionAndCarriesNoToken(t *testing.T) {
 	if response.Code != http.StatusCreated {
 		t.Fatalf("POST /api/v1/issues = %d: %s", response.Code, response.Body.String())
 	}
-	lines := accessLines(t, logged)
-	if len(lines) != 1 {
-		t.Fatalf("one request wrote %d access-log lines:\n%s", len(lines), strings.Join(lines, "\n"))
-	}
-	line := lines[0]
+	line := oneAccessLogLine(t, logged)
 	for _, want := range []string{`method=POST`, `route=/api/v1/issues`, `caller_kind=session`, `caller=session-0123456789abcdef`, `credential=shared-token`, `status=201`} {
 		if !strings.Contains(line, want) {
 			t.Errorf("access-log line %q does not carry %q", line, want)
@@ -140,29 +137,313 @@ func TestARefusedRequestIsLoggedWithNoCaller(t *testing.T) {
 	if response.Code != http.StatusUnauthorized {
 		t.Fatalf("GET /api/v1/issues with an unknown bearer = %d, want 401", response.Code)
 	}
+	line := oneAccessLogLine(t, logged)
+	for _, want := range []string{`caller_kind=anonymous`, `host=old.example.test `, `status=401`} {
+		if !strings.Contains(line, want) {
+			t.Errorf("access-log line %q does not carry %q", line, want)
+		}
+	}
+	if strings.Contains(line, "not-a-token") {
+		t.Fatalf("access-log line %q carries the refused bearer", line)
+	}
+}
+
+func oneAccessLogLine(t *testing.T, logged *logBuffer) string {
+	t.Helper()
 	lines := accessLines(t, logged)
 	if len(lines) != 1 {
 		t.Fatalf("one request wrote %d access-log lines:\n%s", len(lines), strings.Join(lines, "\n"))
 	}
-	for _, want := range []string{`caller_kind=anonymous`, `host=old.example.test `, `status=401`} {
-		if !strings.Contains(lines[0], want) {
-			t.Errorf("access-log line %q does not carry %q", lines[0], want)
+	return lines[0]
+}
+
+func TestConversationUploadLogsOnlyACommittedFilePickerUpload(t *testing.T) {
+	// Not parallel: it swaps the default logger (captureLog, logtest.SetDefault).
+	handler, database := newTestHandlerWithStore(t)
+	const filenamePrefix = "private-attachment-name-"
+	const fileText = "private attachment content"
+	const unknownSource = "private unrecognized upload source"
+	base := "/api/v1/agents/" + agentSession + "/artifacts"
+
+	checkLine := func(t *testing.T, line string, want []string) {
+		t.Helper()
+		for _, forbidden := range []string{filenamePrefix, fileText, unknownSource, "agent-token", "File-Picker"} {
+			if strings.Contains(line, forbidden) {
+				t.Errorf("access-log line %q carries %q", line, forbidden)
+			}
+		}
+		if len(want) == 0 {
+			for _, field := range []string{"upload_source=", "artifact_id=", "artifact_version="} {
+				if strings.Contains(line, field) {
+					t.Errorf("access-log line %q unexpectedly carries %s", line, field)
+				}
+			}
+			return
+		}
+		got := strings.Fields(line)
+		for _, field := range want {
+			if !slices.Contains(got, field) {
+				t.Errorf("access-log line %q does not carry %q", line, field)
+			}
 		}
 	}
-	if strings.Contains(lines[0], "not-a-token") {
-		t.Fatalf("access-log line %q carries the refused bearer", lines[0])
+
+	for at, row := range []struct {
+		name, field, source string
+		queryAndHeader      bool
+		bearer              bool
+		refused             bool
+		picked              bool
+		replay              bool
+	}{
+		{name: "paste or drop", replay: true},
+		{name: "picker", field: "upload_source", source: "file-picker", picked: true, replay: true},
+		{name: "unrecognized source", field: "upload_source", source: unknownSource},
+		{name: "wrong case", field: "upload_source", source: "File-Picker"},
+		{name: "misspelled field", field: "upload-source", source: "file-picker"},
+		{name: "query and header instead of a form field", queryAndHeader: true},
+		{name: "agent credential", field: "upload_source", source: "file-picker", bearer: true},
+		{name: "refused markdown", field: "upload_source", source: "file-picker", refused: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			filename := fmt.Sprintf("%s%d.txt", filenamePrefix, at)
+			key := fmt.Sprintf("upload-%d", at)
+			fields := map[string]string{"name": filename}
+			if row.field != "" {
+				fields[row.field] = row.source
+			}
+			path, mime, wantStatus := base, "text/plain", http.StatusCreated
+			if row.queryAndHeader {
+				path += "?upload_source=file-picker"
+			}
+			if row.bearer {
+				fields["actor"] = `{"kind":"session","id":"uploader-session"}`
+			}
+			if row.refused {
+				mime, wantStatus = "text/markdown", http.StatusBadRequest
+			}
+			encode := func(t *testing.T, fields map[string]string) (*bytes.Buffer, string) {
+				t.Helper()
+				body, contentType, err := apitest.MultipartUpload(fields, filename, mime, []byte(fileText))
+				if err != nil {
+					t.Fatal(err)
+				}
+				return body, contentType
+			}
+			send := func(t *testing.T, body *bytes.Buffer, contentType, key string) (*httptest.ResponseRecorder, string) {
+				t.Helper()
+				logged := captureLog(t)
+				r := httptest.NewRequest(http.MethodPost, path, bytes.NewReader(body.Bytes()))
+				r.Header.Set("Content-Type", contentType)
+				r.Header.Set("X-Dispatch-User", "alice")
+				r.Header.Set("User-Agent", "Mozilla/5.0")
+				r.Header.Set(contracts.DispatchWebBuildHeader, "/assets/index-chooser.js")
+				if row.queryAndHeader {
+					r.Header.Set("Upload-Source", "file-picker")
+				}
+				if row.bearer {
+					r.Header.Set("Authorization", "Bearer agent-token")
+				} else {
+					r.Header.Set(contracts.IdempotencyKeyHeader, key)
+				}
+				response := httptest.NewRecorder()
+				handler.ServeHTTP(response, r)
+				if _, found := response.Result().Header[storedFilePickerUpload]; found {
+					t.Error("response carries private upload metadata")
+				}
+				return response, oneAccessLogLine(t, logged)
+			}
+			var unmarked *bytes.Buffer
+			var unmarkedType string
+			if row.picked {
+				unmarked, unmarkedType = encode(t, map[string]string{"name": filename})
+				first, line := send(t, unmarked, unmarkedType, key+"-first")
+				if first.Code != http.StatusCreated {
+					t.Fatalf("seed file: status=%d, want 201: %s", first.Code, first.Body)
+				}
+				checkLine(t, line, nil)
+			}
+			body, contentType := encode(t, fields)
+			response, line := send(t, body, contentType, key)
+			if response.Code != wantStatus {
+				t.Fatalf("upload: status=%d, want %d: %s", response.Code, wantStatus, response.Body)
+			}
+			var created artifactUploadResponse
+			var want []string
+			if row.picked {
+				created = decodeBody[artifactUploadResponse](t, response)
+				if created.Version.Number != 2 {
+					t.Fatalf("picker upload stored version %d, want version 2", created.Version.Number)
+				}
+				want = []string{
+					"method=POST", "route=/api/v1/agents/{session_id}/artifacts", "path=" + base,
+					"caller_kind=user", "user_agent=Mozilla/5.0", "web_build=/assets/index-chooser.js", "status=201",
+					"upload_source=file-picker", "artifact_id=" + created.Artifact.ID, fmt.Sprintf("artifact_version=%d", created.Version.Number),
+				}
+			}
+			checkLine(t, line, want)
+			if row.picked {
+				// The replay must report the picker version, not the newest version.
+				newer, line := send(t, unmarked, unmarkedType, key+"-next")
+				if newer.Code != http.StatusCreated {
+					t.Fatalf("replace picker upload: status=%d, want 201: %s", newer.Code, newer.Body)
+				}
+				checkLine(t, line, nil)
+			}
+			if row.replay {
+				t.Run("same-key replay", func(t *testing.T) {
+					// Reuse the encoded form. MultipartUpload does not fix the order of its fields.
+					again, line := send(t, body, contentType, key)
+					if again.Code != http.StatusCreated || !replayed(again) || !bytes.Equal(again.Body.Bytes(), response.Body.Bytes()) {
+						t.Fatalf("same-key upload did not replay the original 201: %d %s", again.Code, again.Body)
+					}
+					headers := again.Result().Header.Clone()
+					headers.Del(contracts.IdempotencyReplayedHeader)
+					if first := response.Result().Header; !maps.EqualFunc(headers, first, slices.Equal[[]string]) {
+						t.Errorf("replay headers = %v, want the original headers %v plus the replay header", again.Result().Header, first)
+					}
+					checkLine(t, line, want)
+				})
+			}
+			if !row.picked {
+				return
+			}
+
+			t.Run("same key without the marker", func(t *testing.T) {
+				delete(fields, row.field)
+				changed, changedType := encode(t, fields)
+				refusal, line := send(t, changed, changedType, key)
+				if refusal.Code != http.StatusUnprocessableEntity || responseCode(t, refusal) != "KEY_REUSED" || replayed(refusal) {
+					t.Fatalf("same-key upload without the marker = %d %s, want 422 KEY_REUSED without replay", refusal.Code, refusal.Body)
+				}
+				checkLine(t, line, nil)
+			})
+
+			var id, originalContent string
+			var latest, versions int
+			if err := database.Pool.QueryRow(t.Context(), `
+				select a.id::text, max(v.number),
+				       max(convert_from(v.content, 'UTF8')) filter (where v.number = $3), count(*)
+				from artifacts a join artifact_versions v on v.artifact_id = a.id
+				where a.session_id = $1 and a.name = $2
+				group by a.id
+			`, agentSession, filename, created.Version.Number).Scan(&id, &latest, &originalContent, &versions); err != nil {
+				t.Fatalf("read stored upload: %v", err)
+			}
+			if id != created.Artifact.ID || latest != 3 || versions != 3 || originalContent != fileText {
+				t.Fatalf("after the retries, artifact %s has %d versions, newest %d, and picker content %q; want %s with 3 versions, newest 3, and picker content %q",
+					id, versions, latest, originalContent, created.Artifact.ID, fileText)
+			}
+		})
+	}
+}
+
+func TestDirectPersonSendLogsStoredMessageAndLiveViewSource(t *testing.T) {
+	// Not parallel: it swaps the default logger (captureLog, logtest.SetDefault).
+	live := true
+	var sent []map[string]any
+	listener := sessionListener(t, &live, &sent)
+	t.Cleanup(listener.Close)
+	handler, database := newTargetedMessageHandler(t, listener.URL)
+	issue := createTestIssue(t, handler, "ACTN", "Conversation action logs")
+	const body = "private reply body"
+	const agentPath = "/api/v1/agents/s1/messages"
+	const unknownSource = "private unrecognized message source"
+
+	var liveID, ordinaryID string
+	for _, row := range []struct {
+		name, path, key, source, delivery string
+		wantStatus                        int
+		wantSource                        bool
+		id                                *string
+	}{
+		{"live view", agentPath, "live-1", "live-view", "steer", http.StatusCreated, true, &liveID},
+		{"live-view retry", agentPath, "live-1", "live-view", "steer", http.StatusCreated, true, &liveID},
+		{"other surface", agentPath, "row-1", "", "steer", http.StatusCreated, false, &ordinaryID},
+		{"marker added only on retry", agentPath, "row-1", "live-view", "steer", http.StatusCreated, false, &ordinaryID},
+		{"unrecognized source", agentPath, "other-1", unknownSource, "steer", http.StatusCreated, false, nil},
+		{"refused send", agentPath, "refused-1", "live-view", "not-a-mode", http.StatusBadRequest, false, nil},
+		{"issue message", "/api/v1/issues/" + issue + "/messages", "issue-1", "live-view", "", http.StatusCreated, false, nil},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			logged := captureLog(t)
+			web := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				r.Header.Set("User-Agent", "Mozilla/5.0")
+				r.Header.Set(contracts.DispatchWebBuildHeader, "/assets/index-ask.js")
+				if row.source != "" {
+					r.Header.Set("Dispatch-Message-Source", row.source)
+				}
+				handler.ServeHTTP(w, r)
+			})
+			input := map[string]any{"body": body}
+			if row.delivery != "" {
+				input["delivery"] = row.delivery
+			}
+			response := keyedRequest(t, web, http.MethodPost, row.path, input, "alice", row.key)
+			if response.Code != row.wantStatus {
+				t.Fatalf("send: status=%d, want %d: %s", response.Code, row.wantStatus, response.Body)
+			}
+			line := oneAccessLogLine(t, logged)
+			if strings.Contains(line, body) || strings.Contains(line, unknownSource) {
+				t.Errorf("access-log line carries request text: %s", line)
+			}
+			if !row.wantSource && strings.Contains(line, "message_source=") {
+				t.Errorf("unmarked send logged a source: %s", line)
+			}
+			if row.path != agentPath || row.wantStatus != http.StatusCreated {
+				if strings.Contains(line, "dispatch_message_id=") {
+					t.Errorf("not a successful direct send, but the line names a message: %s", line)
+				}
+				return
+			}
+
+			message := decodeBody[model.Message](t, response)
+			var storedBody, target string
+			if err := database.Pool.QueryRow(t.Context(), `select body, target from messages where id = $1`,
+				message.ID).Scan(&storedBody, &target); err != nil {
+				t.Fatalf("read stored message %s: %v", message.ID, err)
+			}
+			if storedBody != body || target != "session:s1" {
+				t.Fatalf("message %s stored for %q with body %q", message.ID, target, storedBody)
+			}
+			if row.id != nil {
+				if *row.id == "" {
+					*row.id = message.ID
+				} else if !replayed(response) || message.ID != *row.id {
+					t.Fatalf("retry did not replay message %s: %s", *row.id, response.Body)
+				}
+			}
+			got := strings.Fields(line)
+			for _, want := range []string{
+				"method=POST", "route=/api/v1/agents/{session_id}/messages", "path=" + agentPath,
+				"caller_kind=user", "user_agent=Mozilla/5.0", "web_build=/assets/index-ask.js", "status=201",
+				"dispatch_message_id=" + message.ID,
+			} {
+				if !slices.Contains(got, want) {
+					t.Errorf("access-log line %q does not carry %q", line, want)
+				}
+			}
+			if row.wantSource && !slices.Contains(got, "message_source=live-view") {
+				t.Errorf("access-log line does not name the live view: %s", line)
+			}
+		})
 	}
 }
 
 // A socket that outlives its request resolves its caller again on every heartbeat, and that
 // resolution names no one on the line: a shared-token bearer's re-resolution would otherwise
 // replace the session the socket was admitted as with a nameless shared token. The socket stays
-// open until ten of those resolutions have returned, so the line is written after them.
+// open until ten of those resolutions have returned, so the line is written after them. The
+// heartbeats are the server's own, at the production interval, on the server's clock: a fake the
+// handler moves through ten of them (driveHeartbeats), each only once the socket has armed it.
 func TestASocketsHeartbeatLeavesTheSessionItWasAdmittedAs(t *testing.T) {
 	// Not parallel: it swaps the default logger (captureLog, logtest.SetDefault).
-	_, _, deps := newTestServer(t, testServerOptions{streamHeartbeat: 10 * time.Millisecond})
+	fake := clocktest.New(time.Now())
+	opened := fake.Now()
+	_, _, deps := newTestServer(t, testServerOptions{clock: fake})
 	logged := captureLog(t)
 	served := directServer(deps)
+	heartbeat := deps.StreamHeartbeat
 	var resolved atomic.Int32
 	stillResolves := func(r *http.Request) error {
 		defer resolved.Add(1)
@@ -171,6 +452,10 @@ func TestASocketsHeartbeatLeavesTheSessionItWasAdmittedAs(t *testing.T) {
 	socket := accesslog.Handler("/ws/live", served.whileCallerResolves(stillResolves, func(w http.ResponseWriter, r *http.Request) {
 		accesslog.Note(r.Context(), accesslog.KindSharedToken, "")
 		accesslog.Note(r.Context(), accesslog.KindSession, "session-0123456789abcdef")
+		// The socket arms its next heartbeat as each one fires, before it resolves its caller
+		// again, so the eleventh seen armed proves the tenth fired; its resolution is waited for
+		// on its own.
+		driveHeartbeats(t, fake, opened.Add(heartbeat), 10, heartbeat, 1)
 		testwait.Until(t, "ten heartbeats to resolve the socket's caller again (the resolutions returned)", func() (int32, bool) {
 			if r.Context().Err() != nil {
 				t.Fatalf("the socket closed after %d heartbeat resolutions: %v", resolved.Load(), context.Cause(r.Context()))
@@ -191,6 +476,57 @@ func TestASocketsHeartbeatLeavesTheSessionItWasAdmittedAs(t *testing.T) {
 		if !strings.Contains(lines[0], want) {
 			t.Errorf("access-log line %q does not carry %q", lines[0], want)
 		}
+	}
+}
+
+// A list read with a routed issue reads the listener's session list, and its line says how long
+// that took as roster_wait_ms. The stored copy is stale at every read (a TTL of zero), so the read
+// waits on a fetch from a listener that answers 40 ms late, and its roster_wait_ms is at least
+// that. A list with no routed issue reads no roster, and its line carries 0 there. Both lines
+// count the statements their reads ran.
+func TestAListReadsLineNamesItsWaitForTheListenersSessions(t *testing.T) {
+	// Not parallel: it swaps the default logger (captureLog, logtest.SetDefault).
+	const late = 40 * time.Millisecond
+	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/sessions" {
+			http.NotFound(w, r)
+			return
+		}
+		testwait.Pause(late)
+		_, _ = w.Write([]byte(`[{"session_id":"ses-sre","title":"worker","roles":["sre"]}]`))
+	}))
+	t.Cleanup(listener.Close)
+	// The listener client's window and the roster read's timeout run on the wall clock, and the row
+	// needs neither to end it: both are set past the run, out of reach on any machine.
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{envoyURL: listener.URL, envoyTimeout: pastTheRun})
+	served.rosters.ttl, served.rosters.silenceTTL, served.rosters.timeout = 0, 0, pastTheRun
+	key := routedIssueKey(t, handler, "role:sre")
+	seedTestProject(t, database)
+	logged := captureLog(t)
+
+	routed := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues?project=TEST", nil, "alice")
+	if routed.Code != http.StatusOK {
+		t.Fatalf("GET /api/v1/issues?project=TEST = %d: %s", routed.Code, routed.Body.String())
+	}
+	rows := decodeBody[[]routedIssue](t, routed)
+	row := slices.IndexFunc(rows, func(issue routedIssue) bool { return issue.Key == key })
+	if row < 0 || reachText(rows[row].RouteStatus, rows[row].RouteHolder) != "live ses-sre" {
+		t.Fatalf("the list of TEST reads %+v, want %s live ses-sre: the read did not read the listener's answer", rows, key)
+	}
+	unrouted := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues?project=ACCESS", nil, "alice")
+	if unrouted.Code != http.StatusOK {
+		t.Fatalf("GET /api/v1/issues?project=ACCESS = %d: %s", unrouted.Code, unrouted.Body.String())
+	}
+
+	lines := accessLines(t, logged)
+	if len(lines) != 2 {
+		t.Fatalf("two requests wrote %d access-log lines:\n%s", len(lines), strings.Join(lines, "\n"))
+	}
+	if read := accesslogtest.Timings(t, lines[0]); read[3] < late.Milliseconds() || read[1] == 0 {
+		t.Errorf("the routed list's db_ms, db_calls, db_wait_ms and roster_wait_ms = %v, want a roster_wait_ms of at least the listener's %d ms and statements counted", read, late.Milliseconds())
+	}
+	if read := accesslogtest.Timings(t, lines[1]); read[3] != 0 || read[1] == 0 {
+		t.Errorf("the unrouted list's db_ms, db_calls, db_wait_ms and roster_wait_ms = %v, want a roster_wait_ms of 0 and statements counted", read)
 	}
 }
 
@@ -217,7 +553,10 @@ func sendSearch(t *testing.T, handler http.Handler, logged *logBuffer, path stri
 		request.Header.Set(displayTreesHeader, "1")
 	}
 	response := httptest.NewRecorder()
-	handler.ServeHTTP(response, request)
+	// The shared wait bounds the search. Where a row holds the server's clock, the embedding's
+	// bound never ends, and where a row sets the fallback's budget past the run, the fallback's
+	// never does, so a search that stalls there fails here by name, before the binary's deadline.
+	testwait.Returns(t, "the search of "+path+" to answer", func() { handler.ServeHTTP(response, request) })
 	if response.Code != http.StatusOK {
 		t.Fatalf("GET %s?%s = %d: %s", path, query.Encode(), response.Code, response.Body.String())
 	}
@@ -273,7 +612,8 @@ func unkeyedHashes(t *testing.T, query url.Values) []string {
 // and the statement it chose as search_shape, in each shape a search takes: keywords alone,
 // keywords because no embedder answered, each of the three meaning statements, a broadened run
 // of a keyword and of a meaning search, and none for a query of stop words alone, which runs no
-// statement. The line holds no query text and no hash of it a reader could make without the key
+// statement. A keyword fallback is recorded separately from the original meaning shape.
+// The line holds no query text and no hash of it a reader could make without the key
 // (R5b): not the SHA-256 of q, not the SHA-256 of the normalized request, and not its HMAC under
 // the empty key. The fixture is TestEverySearchStatementRunsInsideItsBoundedTransaction's, which
 // reaches each shape.
@@ -284,7 +624,10 @@ func TestASearchsRequestLineNamesItsKeyAndShape(t *testing.T) {
 		fakeEmbedder: &fakeEmbedder{vectors: map[string][]float32{broadenedQuery: queryVector()}},
 		refused:      degradedQuery,
 	}
-	handler, database, _ := newTestServer(t, testServerOptions{embedder: embedder})
+	// The query's embedding runs under searchEmbedTimeout on the server's clock (embedQuery),
+	// which a held clock never makes due, so a slow machine cannot end it and turn a meaning
+	// shape into a keyword one.
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{embedder: embedder, clock: clocktest.Held()})
 	issue := createInteractionIssue(t, handler, "SHAPE", "Lighthouse keeper roster", "The keeper logs the tide at dawn.")
 	searchComment(t, handler, issue.Key, "alice", "The lighthouse keeper logs the tide at dawn.")
 	processAllPending(t, database, embedder)
@@ -322,6 +665,100 @@ func TestASearchsRequestLineNamesItsKeyAndShape(t *testing.T) {
 			requireNoQueryOnTheLine(t, line, shape.query)
 		})
 	}
+
+	t.Run("keyword fallback after a meaning timeout", func(t *testing.T) {
+		// Postgres's statement_timeout (searchStatementBound) ending the held meaning statement is
+		// the fact under test, and the held lock leaves it the only end. The keyword fallback after
+		// it runs under a budget of the wall clock (searchFallbackAllowance), which a loaded machine
+		// must not end before the fallback answers: the row sets it past the run.
+		served.searchFallbackBudget = pastTheRun
+		endSearchStatementsAt(t, 100*time.Millisecond)
+		release := holdMeaningStatements(t, database)
+		defer release()
+		query := url.Values{"q": {"lighthouse"}, "kind": {"issue"}}
+		line, key := sendSearch(t, handler, logged, "/api/v1/search", query, false)
+		if shape, _ := horizontest.Field(line, "search_shape"); shape != "meaning-every" {
+			t.Errorf("the request line lost the original meaning statement's shape: %s", line)
+		}
+		if fallback, _ := horizontest.Field(line, "search_fallback"); fallback != "keyword" {
+			t.Errorf("the request line did not record the keyword fallback: %s", line)
+		}
+		requireSearchWarning(t, logged, "dispatch search: meaning statement ended", key, "meaning-every")
+		requireNoQueryOnTheLine(t, line, query)
+	})
+
+	t.Run("failed keyword fallback keeps the meaning timeout", func(t *testing.T) {
+		bound := 100 * time.Millisecond
+		// The warning this row reads is logged only while the fallback's budget has not ended
+		// (runMeaningSearchWithFallback), so the row sets that budget past the run as well.
+		served.searchFallbackBudget = pastTheRun
+		endSearchStatementsAt(t, bound)
+		settings := searchKeywordScan
+		searchKeywordScan = []string{`set local statement_timeout = 'not a duration'`}
+		t.Cleanup(func() { searchKeywordScan = settings })
+		release := holdMeaningStatements(t, database)
+		defer release()
+		before := len(accessLines(t, logged))
+		answer := searchBeforeTheBinaryDeadline(t, handler, aliceSearch(t.Context(), "/api/v1/search", "q=lighthouse&kind=issue"))
+		requireSearchTimedOut(t, answer, bound, issue.Key)
+		lines := accessLines(t, logged)[before:]
+		if len(lines) != 1 {
+			t.Fatalf("fallback wrote %d access lines, want one", len(lines))
+		}
+		key, found := horizontest.Field(lines[0], "search_key")
+		if !found || key == "" {
+			t.Fatalf("fallback request line has no search key: %s", lines[0])
+		}
+		requireSearchWarning(t, logged, "dispatch search: keyword fallback failed", key, "meaning-every")
+	})
+
+	t.Run("failed hedged keyword read keeps the meaning timeout", func(t *testing.T) {
+		// The hedge starts the keyword read beside the meaning statement, and the read fails at its
+		// settings long before the meaning statement runs out, so the read's own context had not
+		// ended when it failed, however late the search reads the failure.
+		const hedge, bound = 100 * time.Millisecond, 2 * time.Second
+		w := newHedgeWorld(t, hedge)
+		endSearchStatementsAt(t, bound)
+		settings := searchKeywordScan
+		searchKeywordScan = []string{`set local statement_timeout = 'not a duration'`}
+		t.Cleanup(func() { searchKeywordScan = settings })
+		release := holdMeaningStatements(t, w.database)
+		defer release()
+		before := len(accessLines(t, logged))
+		answer := searchBeforeTheBinaryDeadline(t, w.handler, aliceSearch(t.Context(), "/api/v1/search", "q="+hedgeQuery))
+		requireSearchTimedOut(t, answer, bound, w.issue)
+		lines := accessLines(t, logged)[before:]
+		if len(lines) != 1 {
+			t.Fatalf("hedged search wrote %d access lines, want one", len(lines))
+		}
+		if fallback, _ := horizontest.Field(lines[0], "search_fallback"); fallback != searchFallbackKeyword {
+			t.Fatalf("hedged search request line names search_fallback=%q, want %q: %s", fallback, searchFallbackKeyword, lines[0])
+		}
+		key, found := horizontest.Field(lines[0], "search_key")
+		if !found || key == "" {
+			t.Fatalf("hedged search request line has no search key: %s", lines[0])
+		}
+		requireSearchWarning(t, logged, "dispatch search: keyword fallback failed", key, "meaning-every")
+	})
+}
+
+// requireSearchWarning checks the warning that belongs to the request identified by key.
+func requireSearchWarning(t *testing.T, logged *logBuffer, message, key, shape string) {
+	t.Helper()
+	for line := range strings.SplitSeq(logged.String(), "\n") {
+		if !strings.Contains(line, `msg="`+message+`"`) {
+			continue
+		}
+		got, _ := horizontest.Field(line, "search_key")
+		if got != key {
+			continue
+		}
+		if gotShape, _ := horizontest.Field(line, "search_shape"); gotShape != shape {
+			t.Fatalf("%s lost the meaning statement shape: %s", message, line)
+		}
+		return
+	}
+	t.Fatalf("no %q warning for search_key=%s", message, key)
 }
 
 // requireNoQueryOnTheLine fails the test when line, a search's request line, carries the query
@@ -344,24 +781,74 @@ func requireNoQueryOnTheLine(t *testing.T, line string, query url.Values) {
 	}
 }
 
+// awaitSafeHorizon waits for an observation of served's event horizon taken during the call to be
+// proven safe (events.Horizon.Await), so every event committed before the call is at or below the
+// horizon. It is safeHorizon (suggestion_outcomes_test.go) under the shared wait's bound: the wait
+// runs on testwait.Context, which ends where every shared wait gives up, so a horizon that never
+// comes safe fails the test naming it rather than holding it until go test's alarm.
+func awaitSafeHorizon(t *testing.T, served *server) {
+	t.Helper()
+	if _, err := served.horizon().Await(testwait.Context(t)); err != nil {
+		t.Fatalf("await the safe event horizon: %v", err)
+	}
+}
+
+// awaitTextVersionsPast runs the keyword table's fill up to the event horizon
+// (textversions.FillToHorizon, as fillTextVersions does) until the reach the table answers
+// (store.TextVersionsReach) is at or past cut, so a search at cut reads the table and is not
+// refused (store.TextVersionsAt). The reach stays a second behind the database's clock, and behind
+// every transaction still open that can write an event, so a cut read from that clock is reached
+// only once that clock, which no test moves, has gone a second past it: the helper waits for that
+// first, with one read of the clock a try, and only then runs the fill, whose tries before it
+// could not reach the cut. Each wait is the shared one (testwait.Until), at its pace and to its
+// bound, and its failure names the cut and the reading it last took; the fill and the read run on
+// testwait.Context, so a fill that waits on a horizon that never comes safe ends at the same bound.
+// It is fillTextVersionsPast (search_as_of_test.go) without that helper's own pace and
+// thirty-second bound.
+func awaitTextVersionsPast(t *testing.T, database *store.Store, cut asof.Cut) {
+	t.Helper()
+	testwait.Until(t, "the database's clock to read a second past the cut "+cut.String()+" (the clock last read)", func() (asof.Cut, bool) {
+		now := databaseCut(t, database)
+		return now, now.Time().After(cut.Time().Add(time.Second))
+	})
+	ctx := testwait.Context(t)
+	testwait.Until(t, "the keyword table's reach to come to the cut "+cut.String()+" (the reach last read)", func() (string, bool) {
+		if err := textversions.FillToHorizon(ctx, database, events.NewHorizon(database.Pool)); err != nil {
+			t.Fatalf("fill the keyword table: %v", err)
+		}
+		reach, reached, err := database.TextVersionsReach(ctx)
+		if err != nil {
+			t.Fatalf("read the keyword table's reach: %v", err)
+		}
+		return fmt.Sprintf("%s (reached: %t)", reach.Format(time.RFC3339Nano), reached), reached && !reach.Before(cut.Time())
+	})
+}
+
 // A search at a cut names its key and its shape on its request line as a search of the present
 // does (TestASearchsRequestLineNamesItsKeyAndShape): keyword and keyword-degraded for the keyword
-// statement at the cut, meaning-as-of for the one meaning statement a search at a cut runs, whatever
-// project or filter it names, and none for a query of stop words alone. The line holds no query
-// text and no hash of it a reader could make without the key, the cut among the request's members
-// (unkeyedHashes). Each search is answered at the cut (sendSearch reads Dispatch-As-Of).
+// statement at the cut, meaning-as-of for the meaning statement a search at a cut runs while the
+// embeddings project_key fill is not done, whatever project or filter it names, meaning-as-of-scoped
+// for the one a search of one project runs once the fill is recorded done, whatever filter it
+// names (meaningStatementAtACut), and none for a query of stop words alone. The line holds no
+// query text and no hash of it a reader could make without the key, the cut among the request's
+// members (unkeyedHashes). Each search is answered at the cut (sendSearch reads Dispatch-As-Of).
+//
+// Each search statement runs under Postgres's own statement_timeout (searchStatementBound, 15 s),
+// a timer of another process that no test clock reaches; it bounds statements over the row's few
+// rows and decides no verdict. The query's embedding runs under searchEmbedTimeout on the server's
+// clock (embedQuery), which this row holds, so the bound never ends it.
 func TestASearchAtACutNamesItsKeyAndShape(t *testing.T) {
 	// Not parallel: it swaps the default logger (captureLog, logtest.SetDefault).
 	const degradedQuery = "lighthouse keeper"
 	embedder := refusingQueryEmbedder{fakeEmbedder: &fakeEmbedder{vectors: map[string][]float32{}}, refused: degradedQuery}
-	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{embedder: embedder})
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{embedder: embedder, clock: clocktest.Held()})
 	issue := createInteractionIssue(t, handler, "CUTSHAPE", "Lighthouse keeper roster", "The keeper logs the tide at dawn.")
 	searchComment(t, handler, issue.Key, "alice", "The lighthouse keeper logs the tide at dawn.")
 	processAllPending(t, database, embedder)
 	awaitBackgroundWrites(t, served)
-	safeHorizon(t, served)
+	awaitSafeHorizon(t, served)
 	cut := databaseCut(t, database)
-	fillTextVersionsPast(t, database, cut)
+	awaitTextVersionsPast(t, database, cut)
 	logged := captureLog(t)
 
 	at := func(query url.Values) url.Values {
@@ -371,22 +858,28 @@ func TestASearchAtACutNamesItsKeyAndShape(t *testing.T) {
 	for _, shape := range []struct {
 		name, path string
 		query      url.Values
+		filled     bool
 		want       string
 	}{
 		{"keywords only at a cut", "/api/v1/search/results",
-			at(url.Values{"q": {"lighthouse"}, "keywords_only": {"true"}}), "keyword"},
+			at(url.Values{"q": {"lighthouse"}, "keywords_only": {"true"}}), false, "keyword"},
 		{"keywords because no embedder answered, at a cut", "/api/v1/search",
-			at(url.Values{"q": {degradedQuery}}), "keyword-degraded"},
+			at(url.Values{"q": {degradedQuery}}), false, "keyword-degraded"},
 		{"meaning at a cut", "/api/v1/search",
-			at(url.Values{"q": {"lighthouse"}}), "meaning-as-of"},
+			at(url.Values{"q": {"lighthouse"}}), false, "meaning-as-of"},
 		{"meaning at a cut over one project", "/api/v1/search",
-			at(url.Values{"q": {"lighthouse"}, "project": {"CUTSHAPE"}}), "meaning-as-of"},
+			at(url.Values{"q": {"lighthouse"}, "project": {"CUTSHAPE"}}), false, "meaning-as-of"},
 		{"meaning at a cut narrowed by an author", "/api/v1/search/results",
-			at(url.Values{"q": {"lighthouse"}, "author": {"alice"}}), "meaning-as-of"},
+			at(url.Values{"q": {"lighthouse"}, "author": {"alice"}}), false, "meaning-as-of"},
+		{"meaning at a cut over one project, the fill done", "/api/v1/search",
+			at(url.Values{"q": {"lighthouse"}, "project": {"CUTSHAPE"}}), true, "meaning-as-of-scoped"},
+		{"meaning at a cut over one project narrowed by an author, the fill done", "/api/v1/search/results",
+			at(url.Values{"q": {"lighthouse"}, "project": {"CUTSHAPE"}, "author": {"alice"}}), true, "meaning-as-of-scoped"},
 		{"stop words alone at a cut", "/api/v1/search",
-			at(url.Values{"q": {"the of"}}), "none"},
+			at(url.Values{"q": {"the of"}}), false, "none"},
 	} {
 		t.Run(shape.name, func(t *testing.T) {
+			recordEmbeddingProjectKeyFill(t, database, shape.filled)
 			line, _ := sendSearch(t, handler, logged, shape.path, shape.query, false)
 			if got, _ := horizontest.Field(line, "search_shape"); got != shape.want {
 				t.Errorf("the request line names no search_shape=%s: %s", shape.want, line)
@@ -406,18 +899,23 @@ func TestASearchAtACutNamesItsKeyAndShape(t *testing.T) {
 // one as_of sent twice.
 //
 // A search at a cut is answered only once the keyword table's fill has reached the cut
-// (store.TextVersionsAt), so the test takes its two cuts, the later 5 ms after the earlier, and
-// fills the table past the later before it searches.
+// (store.TextVersionsAt), so the test takes its two cuts, the later the first the database's clock
+// reads past the earlier, and fills the table past the later before it searches. Each search
+// statement runs under Postgres's own statement_timeout (searchStatementBound, 15 s), a timer of
+// another process that no test clock reaches; it bounds statements over the row's few rows and
+// decides no verdict.
 func TestEachSearchParameterMovesTheKey(t *testing.T) {
 	// Not parallel: it swaps the default logger (captureLog, logtest.SetDefault).
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{})
 	createInteractionIssue(t, handler, "MOVE", "Lighthouse keeper roster", "The keeper logs the tide at dawn.")
 	awaitBackgroundWrites(t, served)
-	safeHorizon(t, served)
+	awaitSafeHorizon(t, served)
 	earlier := databaseCut(t, database)
-	time.Sleep(5 * time.Millisecond)
-	later := databaseCut(t, database)
-	fillTextVersionsPast(t, database, later)
+	later := testwait.Until(t, "the database's clock to read a cut past the earlier one, "+earlier.String()+" (the cut last read)", func() (asof.Cut, bool) {
+		cut := databaseCut(t, database)
+		return cut, cut.Time().After(earlier.Time())
+	})
+	awaitTextVersionsPast(t, database, later)
 	logged := captureLog(t)
 	base := func() url.Values { return url.Values{"q": {"lighthouse"}} }
 	_, baseKey := sendSearch(t, handler, logged, "/api/v1/search", base(), false)
@@ -528,7 +1026,7 @@ func TestTheAnswerersSearchNamesNoSearchOnItsRequestLine(t *testing.T) {
 	logged := captureLog(t)
 	found := 0
 	accesslog.HandlerFunc(goingRoute, func(w http.ResponseWriter, r *http.Request) {
-		hits, err := served.goingSearch("GOING", model.Actor{})(r.Context(), "lighthouse")
+		hits, err := served.goingSearch(searchorigin.ForAnswerRun(r), "GOING", model.Actor{})(r.Context(), "lighthouse")
 		if err != nil {
 			t.Errorf("the answerer's search: %v", err)
 		}
@@ -547,5 +1045,72 @@ func TestTheAnswerersSearchNamesNoSearchOnItsRequestLine(t *testing.T) {
 	}
 	if strings.Contains(lines[0], "search_") {
 		t.Fatalf("the going request's line names a search: %s", lines[0])
+	}
+}
+
+// A read served at the token's cut logs cut=token. A read served at the query's as_of logs
+// cut=as_of. The token's cut wins over as_of.
+// A read served without a cut, including either identity read, logs no cut. The 403 from
+// refuseLimitedToken and the two 400s from asOfGate also log no cut.
+func TestARequestLineNamesWhereItsCutCameFrom(t *testing.T) {
+	// Not parallel: it swaps the default logger (captureLog, logtest.SetDefault).
+	rig := newAsOfRig(t)
+	issue := createInteractionIssue(t, rig.handler, "CUTLOG", "Read at a cut", "")
+	rig.settle(t)
+	cut := rig.cut(t)
+	awaitDatabasePast(t, rig.database, cut.Time())
+	token := rig.cutCaller(t, cut)
+	logged := captureLog(t)
+
+	target := "/api/v1/issues/" + issue.Key
+	const agents = "/api/v1/agents"
+	earlier := asof.CutAt(cut.Time().Add(-time.Hour))
+	atCut := []string{cut.String()}
+	for _, row := range []struct {
+		name, target string
+		useCutToken  bool
+		wantStatus   int
+		wantCode     string
+		wantCut      string
+		wantHeader   []string
+	}{
+		{"the token's cut alone", target, true, http.StatusOK, "", "token", atCut},
+		{"as_of alone", withAsOf(t, target, cut), false, http.StatusOK, "", "as_of", atCut},
+		{"the token's cut with an as_of at another time", withAsOf(t, target, earlier), true, http.StatusOK, "", "token", atCut},
+		{"no cut", target, false, http.StatusOK, "", "", nil},
+		{"the token on whoami", "/api/v1/whoami", true, http.StatusOK, "", "", nil},
+		{"the token on GET /api/v2/me", "/api/v2/me", true, http.StatusOK, "", "", nil},
+		{"the token on a read that holds no history", agents, true, http.StatusForbidden, contracts.DispatchAsOfTokenNotServed, "", nil},
+		{"an as_of that is not a time", withAsOfValue(t, target, malformedAsOf), false, http.StatusBadRequest, contracts.DispatchInvalidAsOf, "", nil},
+		{"an as_of on a read that answers no as_of", withAsOf(t, agents, cut), false, http.StatusBadRequest, contracts.DispatchAsOfNotServed, "", nil},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			before := len(accessLines(t, logged))
+			var answer asOfAnswer
+			if row.useCutToken {
+				answer = rig.read(t, token, row.target, false)
+			} else {
+				answer = documentRead(t, rig.handler, row.target)
+			}
+			lines := accessLines(t, logged)[before:]
+			if len(lines) != 1 {
+				t.Fatalf("got %d access-log lines, want 1:\n%s", len(lines), strings.Join(lines, "\n"))
+			}
+			line := lines[0]
+			if answer.status != row.wantStatus {
+				t.Errorf("got status %d, want %d (body %s): %s", answer.status, row.wantStatus, answer.body, line)
+			}
+			var refusal refusalAnswer
+			_ = json.Unmarshal(answer.body, &refusal)
+			if refusal.Code != row.wantCode {
+				t.Errorf("got refusal code %q, want %q (body %s): %s", refusal.Code, row.wantCode, answer.body, line)
+			}
+			if got := answer.header.Values(contracts.DispatchAsOfHeader); !slices.Equal(got, row.wantHeader) {
+				t.Errorf("got %s %q, want %q: %s", contracts.DispatchAsOfHeader, got, row.wantHeader, line)
+			}
+			if got, found := horizontest.Field(line, "cut"); got != row.wantCut || found != (row.wantCut != "") {
+				t.Errorf("got cut %q (present %t), want %q (present %t): %s", got, found, row.wantCut, row.wantCut != "", line)
+			}
+		})
 	}
 }
