@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -177,8 +178,9 @@ func (s *DecisionStep) OwedTotal() *int64 {
 // third phase itself reads (DecisionStep.RestoreAndConvert), so the count and the step read one
 // finder each:
 //
-//   - a decisions document is one decisions_documents() answers: an issue's unretired document
-//     whose role is decisions, or, stored before the role existed, whose slug is that document's;
+//   - a decisions document is one decisions_documents() answers: an issue's document with the
+//     decisions role or its legacy slug. A retired document needs a newer version or a
+//     content-changing update or checkpoint above its retirement mark;
 //   - an answer whose block left its spec is the main shape of the restore's work
 //     (graphcensus.ReadRestoreWork, graphcensus.RestoreReturns): an answered `question` ask, as
 //     its node holds it, whose row names its issue's spec and whose block id no `document_blocks`
@@ -210,16 +212,21 @@ func countDecisionStepOwed(ctx context.Context, q graphstore.Queryer) (DecisionS
 }
 
 // NewDecisionStep is the step of a process serving commit, the commit it registers
-// (processes.Instance.Commit), over database, logging through logger (slog.Default when nil).
+// (processes.Instance.Commit), over database, logging through logger: nil writes each line where
+// the default logger points as the line is written (logTo), as the document service's Deps.Logger
+// does, so the step keeps logger as it is handed and resolves it at each line.
 // kept for one release: decisions-step
 func NewDecisionStep(database *store.Store, commit string, logger *slog.Logger) *DecisionStep {
-	if logger == nil {
-		logger = slog.Default()
-	}
 	return &DecisionStep{
 		database: database, commit: commit, logger: logger, interval: BlockIndexReconcileInterval,
 		catchUpOwed: true, backfillUnknown: true, recount: true, horizon: events.NewHorizon(database.Pool),
 	}
+}
+
+// log is the logger a line of the step is written to (logTo of its logger).
+// kept for one release: decisions-step
+func (s *DecisionStep) log() *slog.Logger {
+	return logTo(s.logger)
 }
 
 // decisionStepLock is the session advisory lock the step's first two phases take ("DDECISNS"), a
@@ -284,7 +291,7 @@ func (c *stepConn) lock(ctx context.Context, key int64, wait bool) (bool, error)
 // release gives the connection back to the pool: at once where it holds no lock, and otherwise
 // through duty.FreeSessionLock, which returns it only once Postgres answers that the unlock freed
 // the lock and closes it otherwise, so a pooled connection that may still hold a lock of the step's
-// serves no later caller and keeps no other process's boot waiting.
+// serves no later caller and keeps no other process's boot waiting. Its lines go to logger (logTo).
 // kept for one release: decisions-step
 func (c *stepConn) release(logger *slog.Logger) {
 	if c.held == 0 {
@@ -295,10 +302,10 @@ func (c *stepConn) release(logger *slog.Logger) {
 	switch {
 	case err == nil:
 	case errors.Is(err, duty.ErrSessionClosed):
-		logger.Info("dispatch: the decisions step's connection was closed before its unlock; its session ended the lock",
+		logTo(logger).Info("dispatch: the decisions step's connection was closed before its unlock; its session ended the lock",
 			"key", c.held, "error", err)
 	default:
-		logger.Error("dispatch: the decisions step's lock was not released; its connection leaves the pool",
+		logTo(logger).Error("dispatch: the decisions step's lock was not released; its connection leaves the pool",
 			"key", c.held, "error", err)
 	}
 }
@@ -381,14 +388,14 @@ func (s *DecisionStep) Tick(ctx context.Context) error {
 	s.recount = true
 	if work.backfill {
 		if err := s.backfill(ctx); err != nil {
-			s.logger.Error("dispatch: decisions step backfill; the next tick tries again", "error", err)
+			s.log().Error("dispatch: decisions step backfill; the next tick tries again", "error", err)
 		}
 	}
 	// kept for one release: catch-up
 	if catchUp {
 		failed, err := s.catchUp(ctx)
 		if err != nil {
-			s.logger.Error("dispatch: decisions step catch-up; the next tick tries again", "error", err)
+			s.log().Error("dispatch: decisions step catch-up; the next tick tries again", "error", err)
 		}
 		s.catchUpOwed = work.other || failed || err != nil
 		// The restore's finder reads an ask's answer from its node, which an answer the catch-up
@@ -403,10 +410,10 @@ func (s *DecisionStep) Tick(ctx context.Context) error {
 		return err
 	}
 	if pass, err := s.RestoreAndConvert(ctx, "", true, false); err != nil {
-		s.logger.Error("dispatch: decisions step restore and conversion; the next tick tries again", "error", err)
+		s.log().Error("dispatch: decisions step restore and conversion; the next tick tries again", "error", err)
 	} else {
 		for _, failure := range pass.Failed {
-			s.logger.Error("dispatch: decisions step restore and conversion of an issue; the next tick tries again",
+			s.log().Error("dispatch: decisions step restore and conversion of an issue; the next tick tries again",
 				"issue", failure.Issue, "error", failure.Err)
 		}
 	}
@@ -444,7 +451,7 @@ func (s *DecisionStep) UseDocuments(documents *Service) {
 func (s *DecisionStep) Run(ctx context.Context) {
 	for {
 		if err := s.Tick(ctx); err != nil && ctx.Err() == nil {
-			s.logger.Warn("dispatch: decisions step tick; the next tick tries again", "error", err)
+			s.log().Warn("dispatch: decisions step tick; the next tick tries again", "error", err)
 		}
 		select {
 		case <-ctx.Done():
@@ -501,26 +508,19 @@ func (s *DecisionStep) probe(ctx context.Context) (decisionStepWork, error) {
 // version of an issue's spec (artifact.version, which decisionStepOwedMoved reads the document
 // of), which can leave an answered ask's block out of it; an answer (ask.answered), which can
 // answer an ask whose block its spec no longer holds; and a project stored or changed
-// (project.created, project.updated), whose list of gated steps can hold `decisions`. No other
-// write moves the count up from zero: a rename keeps the document's slug, a resolution, a
-// reopening, a removal and a retirement only take from it, and the step's own phases count again
-// (recount).
+// (project.created, project.updated), whose list of gated steps can hold `decisions`. Rollback
+// edits of a retired decisions document are checked separately, even without an event
+// (retiredDecisionsOwed).
 // kept for one release: decisions-step
 const decisionStepOwedMovers = `('artifact.created', 'artifact.version', 'ask.answered', 'project.created', 'project.updated')`
 
 // decisionStepOwedMoved is whether the event log holds an event above $1 that can move the count:
 // one of decisionStepOwedMovers, and of those an artifact.version only where the document it names
 // (its payload's artifact_id, ArtifactVersionEventPayload) is an issue's spec. The read runs only
-// where the last count stood at zero (recountOwed), so decisions_documents() listed no document
-// then, and no version lists one: a document enters that list only as its row is stored, under
-// its artifact.created, a mover of its own. No write changes a stored document's slug, issue or
-// kind or undoes its retirement, and the repair that gives a stored document the role it lacks
-// gives the one its slug names (api's documentRole), which leaves a decisions document listed
-// as it was, by its slug. So the version of a decisions document a count of zero can meet follows
-// that document's artifact.created, which moves the count already, and the one document whose
-// version can move a zero count is an issue's spec, which can leave an answered ask's block out
-// of it. Every settled edit, upload and doc-edit of any document appends an artifact.version, so a
-// version of any other document leaves the count standing. It reads the events through their
+// where the last count stood at zero (recountOwed). The first tick after a rollback counts
+// directly, including versions and updates the release before wrote. A tick that finds another
+// build live also recounts. If the release before writes and leaves between ticks,
+// retiredDecisionsOwed finds the edit. This event probe reads the events through their
 // primary key from $1 on, so it reads the events appended since and stops at the first that can
 // move the count, and the document of each version among them by its key. The document is looked
 // for by a scalar subquery, `(select … limit 1) is not null`, rather than by EXISTS, which
@@ -537,21 +537,36 @@ var decisionStepOwedMoved = `
 	                   limit 1) is not null)
 	        order by e.id limit 1) is not null`
 
-// recountOwed counts what the restore and the conversion owe (countDecisionStepOwed), which reads
-// whole tables, where the last count read something owed, and where it read nothing only when
-// something can have made it non-zero since: another build live (recount), a phase of this step
-// run (recount), or a write of this build or another that appends an event above countedThrough
-// that can move the count (decisionStepOwedMoved), the writer floor read before the last count or
-// the last read of the events. A document's block index the count waits for (a spec whose index is
-// owed is left out) moves with no event, so the count is read again while any is owed, and once
-// more after. Otherwise it reads the newest event and whether a block index is owed, each one probe
-// of an index, and where no event was appended since countedThrough, it leaves the last count
-// standing. Where one was, it marks the event log (writerFloor) and reads whether an event above
-// countedThrough can move the count (decisionStepOwedMoved), which reads only the events
+// retiredDecisionsOwed checks the same document and debt rules as decisions_documents(), but
+// only looks up artifacts named by a retirement. LIMIT 1 keeps that lookup keyed rather than
+// letting the planner join against a scan of artifacts. Stored updates need no event.
+// kept for one release: decisions-step
+const retiredDecisionsOwed = `select exists (
+	select 1 from artifact_retirements r
+	join lateral (
+	  select 1 from artifacts a
+	  where a.id = r.artifact_id and a.issue_key is not null and a.kind = 'doc'
+	    and ` + refs.DecisionsDocumentShape + `
+	  limit 1
+	) a on true
+	where ` + refs.RetiredOwedAgain + `
+)`
+
+// recountOwed counts what the restore and the conversion owe (countDecisionStepOwed). It reads
+// the full count while debt remains, after seeing another build live or running a phase
+// (recount), or when a bounded probe finds new debt.
+// A spec whose block index is owed is left out. That debt can move without an event, so the
+// count is read again while any index is owed, and once more after. Before keeping a cached
+// zero, the tick checks for debt on retired decisions documents, even without an event
+// (retiredDecisionsOwed). If that probe finds nothing and no event was appended since
+// countedThrough, it leaves the last count standing.
+//
+// If an event was appended, it marks the event log (writerFloor) and checks whether an event
+// above countedThrough can move the count (decisionStepOwedMoved), which reads only the events
 // appended since; where none is, every event at or below the floor was final before that read and
 // none of them can move the count, so countedThrough moves up to the floor and the last count
-// stands. The floor is read before the count and before that read, so an event either did not see
-// is above it; an event log reset (newest below countedThrough) is a change too.
+// stands. The floor is read first, so any event the count or the probe misses is above it.
+// An event log reset (newest below countedThrough) is a change too.
 // kept for one release: decisions-step
 func (s *DecisionStep) recountOwed(ctx context.Context, other bool) error {
 	var newest int64
@@ -564,6 +579,13 @@ func (s *DecisionStep) recountOwed(ctx context.Context, other bool) error {
 	}
 	last := s.owed.Load()
 	standing := last != nil && last.Total == 0 && !s.recount && !indexOwed && !s.countedIndexOwed
+	if standing {
+		var retiredOwed bool
+		if err := s.database.Pool.QueryRow(ctx, retiredDecisionsOwed).Scan(&retiredOwed); err != nil {
+			return fmt.Errorf("read whether a retired decisions document is owed again: %w", err)
+		}
+		standing = !retiredOwed
+	}
 	if standing && newest == s.countedThrough {
 		return nil
 	}
@@ -586,7 +608,7 @@ func (s *DecisionStep) recountOwed(ctx context.Context, other bool) error {
 		return err
 	}
 	s.owed.Store(&owed)
-	s.logger.Info("dispatch: decisions step counted what it owes",
+	s.log().Info("dispatch: decisions step counted what it owes",
 		"owed", owed.Total, "decisions_documents", owed.DecisionsDocuments,
 		"answers_left_spec", owed.AnswersLeftSpec, "gated_steps_lists", owed.GatedStepsLists,
 		"commit", s.commit)
@@ -603,12 +625,12 @@ func (s *DecisionStep) backfill(ctx context.Context) error {
 	done, err := graphcensus.BackfillAsks(ctx, s.database)
 	for _, kind := range done.Kinds {
 		if kind.Rows > 0 {
-			s.logger.Info("dispatch: decisions step stated rows written before this release on the store",
+			s.log().Info("dispatch: decisions step stated rows written before this release on the store",
 				"kind", kind.Kind, "rows", kind.Rows, "tuples", kind.Tuples, "remaining", kind.Remaining)
 		}
 	}
 	if done.Moved != nil {
-		s.logger.Error("dispatch: decisions step left rows whose node the store holds in another project", "error", done.Moved)
+		s.log().Error("dispatch: decisions step left rows whose node the store holds in another project", "error", done.Moved)
 	}
 	if err != nil {
 		return fmt.Errorf("decisions step, the backfill: %w", err)

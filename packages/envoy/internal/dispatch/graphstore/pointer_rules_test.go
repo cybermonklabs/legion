@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // The project, the issue and the nodes the pointer rules are tried over. The lenses are named
@@ -434,12 +435,7 @@ func TestTheStoreHoldsEachPointerToItsTypeRule(t *testing.T) {
 		if err := holder.Commit(ctx); err != nil {
 			t.Fatalf("commit the first write of the lens's kind: %v", err)
 		}
-		select {
-		case err := <-done:
-			requireAlreadyAsserted(t, err, ErrLensKindAsserted)
-		case <-time.After(unblockedWait):
-			t.Fatalf("the second write did not answer within %s of the first committing", unblockedWait)
-		}
+		requireAlreadyAsserted(t, testwait.Receive(t, "the second write of the lens's kind to answer once the first commits", done), ErrLensKindAsserted)
 		requireKinds(t, ctx, database, lensKindless, kindInversion)
 	})
 }
@@ -677,10 +673,13 @@ func TestTheStoreHoldsARisksCheckToADocumentThatIsNotRetired(t *testing.T) {
 	standing := pointerTuple(KindRisk, riskAstray, TuplePreventedBy, blockKind, check)
 	writeInOneTransaction(t, ctx, database.Pool, nil, []Tuple{standing}, "a risk prevented by the check before its document is retired")
 	requireHolds(t, ctx, database, standing)
-	// The document retired as docs.RetireDocument retires it, its retired_at set and its role
-	// cleared; the retirement's own retraction of the tuple above is docs'.
-	if _, err := database.Pool.Exec(ctx, `update artifacts set retired_at = now(), role = null where id = $1::uuid`, artifact); err != nil {
+	// The document retired as docs.RetireDocument retires it, its artifact_retirements row written
+	// and its role cleared; the retirement's own retraction of the tuple above is docs'.
+	if _, err := database.Pool.Exec(ctx, `insert into artifact_retirements (artifact_id) values ($1::uuid)`, artifact); err != nil {
 		t.Fatalf("retire the document: %v", err)
+	}
+	if _, err := database.Pool.Exec(ctx, `update artifacts set role = null where id = $1::uuid`, artifact); err != nil {
+		t.Fatalf("clear the retired document's role: %v", err)
 	}
 	const address = "dispatch://PTR-3/spec#b-chk"
 	held := pointerTuple(KindRisk, riskPlaced, TuplePreventedBy, blockKind, fixture.check)

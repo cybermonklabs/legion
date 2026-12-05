@@ -29,6 +29,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -569,7 +570,7 @@ func lensChildren(ctx context.Context, q refs.Queryer, viewer any, ids []string)
 // registry (refs.Nodes) for the place of every lens answered that stands elsewhere than on the node
 // or on a lens the read holds, and every check a risk names.
 func readLenses(ctx context.Context, q refs.Queryer, who model.Actor, address string) (nodeLenses, error) {
-	notFound := errorf(http.StatusNotFound, "NOT_FOUND", "no node %q", address)
+	notFound := errorf(apicode.NotFound, "no node %q", address)
 	kind, id, ok := decodeNodeAddress(address)
 	if !ok || !slices.Contains(lensStandsOnKinds, kind) {
 		return nodeLenses{}, notFound
@@ -727,7 +728,7 @@ func lensReadNode(ctx context.Context, q refs.Queryer, who model.Actor, kind, id
 	if err != nil || found || !slices.Contains(pinnedKinds, kind) {
 		return node, found, err
 	}
-	ref, parsed := text.ParseRef(address, "")
+	ref, parsed := text.ParseRef(address, text.Origins{})
 	if !parsed || ref.Pin == 0 {
 		return model.GraphNode{}, false, nil
 	}
@@ -747,7 +748,7 @@ func lensReadNode(ctx context.Context, q refs.Queryer, who model.Actor, kind, id
 		removed, err = pinnedItemBlockNode(ctx, q, who, item, node, false, id, ref)
 	}
 	var refusal *apiError
-	if errors.As(err, &refusal) && refusal.status == http.StatusNotFound {
+	if errors.As(err, &refusal) && refusal.code.V1Status() == http.StatusNotFound {
 		return model.GraphNode{}, false, nil
 	}
 	return removed, err == nil, err
@@ -775,18 +776,18 @@ func addressOrNull(address string) *string {
 func (s *server) listLenses(w http.ResponseWriter, r *http.Request) {
 	actor, _, err := s.optionalActor(r)
 	if err != nil {
-		s.writeAuthenticationError(w, err)
+		s.writeAuthenticationError(w, r, err)
 		return
 	}
 	on := strings.TrimSpace(r.URL.Query().Get("on"))
 	if on == "" {
-		writeError(w, "INVALID_QUERY", http.StatusBadRequest,
+		writeError(w, r, apicode.InvalidQuery,
 			"on is required: the dispatch:// address of the node whose lenses are read")
 		return
 	}
 	answer, err := readLenses(r.Context(), s.deps.Store.Pool, actor.Recorded(), on)
 	if err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	WriteJSON(w, http.StatusOK, answer)

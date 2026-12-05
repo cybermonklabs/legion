@@ -155,9 +155,9 @@ func TestFindNodeUnderIssueDecodesTheStoreAddress(t *testing.T) {
 			if !errors.As(nodeNotFound(test.key, test.id), &want) {
 				t.Fatalf("nodeNotFound(%q, %q) is no apiError", test.key, test.id)
 			}
-			if refused.status != http.StatusNotFound || refused.code != "NOT_FOUND" || refused.message != want.message {
+			if refused.code.V1Status() != http.StatusNotFound || refused.code.V1Name() != "NOT_FOUND" || refused.message != want.message {
 				t.Fatalf("FindNodeUnderIssue(%q, %q) refused %d %s %q, want nodeNotFound's 404 NOT_FOUND %q",
-					test.key, test.id, refused.status, refused.code, refused.message, want.message)
+					test.key, test.id, refused.code.V1Status(), refused.code.V1Name(), refused.message, want.message)
 			}
 		})
 	}

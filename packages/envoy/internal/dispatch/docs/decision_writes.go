@@ -80,7 +80,7 @@ func (r *issueRestore) writeDecisionsDocument(ctx context.Context) (int64, error
 	} else if err != nil {
 		return graphstore.NoEvent, err
 	}
-	event, err := r.writeVersion(ctx, *r.decisions, &r.result.DecisionsVersion)
+	event, err := r.writeVersion(ctx, *r.decisions, &r.result.DecisionsVersion, false)
 	if err != nil || len(r.roomRemovals) == 0 {
 		return event, err
 	}
@@ -179,7 +179,7 @@ func (r *issueRestore) writeSpec(ctx context.Context) (int64, error) {
 				headingAdded = !hasDecisionsPart(live)
 				var line *pmdoc.Node
 				live.Children, line = withDecisionsPartBlocks(live.Children, added, func(node *pmdoc.Node) bool {
-					return isPointerLine(node, pointers, r.service.serverURL)
+					return isPointerLine(node, pointers, r.service.origins)
 				})
 				if line != nil {
 					markdown, err := blockMarkdown(line)
@@ -206,7 +206,7 @@ func (r *issueRestore) writeSpec(ctx context.Context) (int64, error) {
 	}
 	r.pointerLine, r.headingAdded = pointerLine, headingAdded
 	r.creditSectionAuthors(ctx, r.spec.id)
-	return r.writeVersion(ctx, r.spec, &r.result.SpecVersion)
+	return r.writeVersion(ctx, r.spec, &r.result.SpecVersion, false)
 }
 
 // creditSectionAuthors credits each reading and each decision this pass writes into document to
@@ -397,7 +397,7 @@ func (r *issueRestore) writePresentDocuments(ctx context.Context) error {
 		}
 		var number int
 		r.creditSectionAuthors(ctx, id)
-		if _, err := r.writeVersion(ctx, document, &number); err != nil {
+		if _, err := r.writeVersion(ctx, document, &number, false); err != nil {
 			return err
 		}
 		if number > 0 {
@@ -612,7 +612,7 @@ func (r *issueRestore) movedPointer(ctx context.Context, pointer string) (string
 	if r.decisions == nil {
 		return pointer, true, nil
 	}
-	cited := text.Extract(pointer, r.service.serverURL)
+	cited := text.Extract(pointer, r.service.origins)
 	if len(cited) != 1 || cited[0].Kind != "block" {
 		return pointer, true, nil
 	}

@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -110,7 +111,7 @@ func pointerEnd(ctx context.Context, q refs.Queryer, who model.Actor, key, kind,
 func (s *server) writePointer(w http.ResponseWriter, r *http.Request) {
 	var input pointerInput
 	if err := decodeJSON(r, &input); err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	caller, ok := s.reasoningCallerOf(w, r, input.Actor)
@@ -119,54 +120,54 @@ func (s *server) writePointer(w http.ResponseWriter, r *http.Request) {
 	}
 	switch {
 	case input.Kind == graphstore.TuplePartOf:
-		writeError(w, codePointerInput, http.StatusBadRequest,
+		writeError(w, r, apicode.PointerInput,
 			"this route writes no part_of tuple: a part_of tuple is a node's place under its parent, which moves through its parent route")
 		return
 	case !slices.Contains(pointerKinds, input.Kind):
-		writeError(w, codePointerInput, http.StatusBadRequest, fmt.Sprintf(
+		writeError(w, r, apicode.PointerInput, fmt.Sprintf(
 			"kind %q is no pointer this route writes: one of %s", input.Kind, strings.Join(pointerKinds, ", ")))
 		return
 	case input.Action != pointerAppend && input.Action != pointerRetract && input.Action != pointerRetarget:
-		writeError(w, codePointerInput, http.StatusBadRequest, fmt.Sprintf(
+		writeError(w, r, apicode.PointerInput, fmt.Sprintf(
 			"action %q is none of %s, %s, %s", input.Action, pointerAppend, pointerRetract, pointerRetarget))
 		return
 	case blankText(input.To):
-		writeError(w, codePointerInput, http.StatusBadRequest, "to is required: the address of the tuple's far end")
+		writeError(w, r, apicode.PointerInput, "to is required: the address of the tuple's far end")
 		return
 	case input.Action == pointerRetarget && (input.From == nil || blankText(*input.From)):
-		writeError(w, codePointerInput, http.StatusBadRequest, "a retarget names from, the far end the node's tuple is at now, beside to, the far end it moves to")
+		writeError(w, r, apicode.PointerInput, "a retarget names from, the far end the node's tuple is at now, beside to, the far end it moves to")
 		return
 	case input.Action != pointerRetarget && input.From != nil:
-		writeError(w, codePointerInput, http.StatusBadRequest, "from goes with a retarget alone: an "+input.Action+" names its far end in to")
+		writeError(w, r, apicode.PointerInput, "from goes with a retarget alone: an "+input.Action+" names its far end in to")
 		return
 	}
 	ctx, key, reader := r.Context(), r.PathValue("key"), caller.reader()
 	tx, err := s.begin(ctx)
 	if err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	defer tx.Rollback(ctx)
 	// An append and a retarget assert a prevented_by at to; a retraction asserts nothing.
 	if input.Kind == graphstore.TuplePreventedBy && input.Action != pointerRetract {
 		if err := lockReasoningOwners(ctx, tx, key, []string{input.To}); err != nil {
-			s.writeHandlerError(w, err)
+			s.writeHandlerError(w, r, err)
 			return
 		}
 	}
 	at, err := transactionNow(ctx, tx)
 	if err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	node, nodeEnd, err := findWrittenNode(ctx, tx, reader, key, r.PathValue("id"))
 	if err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	to, toEnd, err := pointerEnd(ctx, tx, reader, key, input.Kind, input.To)
 	if err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	write := reasoningPointer{issue: key, action: input.Action, pointer: graphstore.Tuple{
@@ -183,7 +184,7 @@ func (s *server) writePointer(w http.ResponseWriter, r *http.Request) {
 	if input.Action == pointerRetarget {
 		from, fromEnd, err := pointerEnd(ctx, tx, reader, key, input.Kind, *input.From)
 		if err != nil {
-			s.writeHandlerError(w, err)
+			s.writeHandlerError(w, r, err)
 			return
 		}
 		write.pointer.ToKind, write.pointer.ToID = fromEnd.kind, fromEnd.id
@@ -194,11 +195,11 @@ func (s *server) writePointer(w http.ResponseWriter, r *http.Request) {
 	if err := writeReasoningPointer(ctx, tx, write); err != nil {
 		refusal, _ := refusalNamed(err, namedEnd{storedEnd: nodeEnd.stored(), address: node.Ref},
 			namedEnd{storedEnd: toEnd, address: to.Ref})
-		s.writeHandlerError(w, refusal)
+		s.writeHandlerError(w, r, refusal)
 		return
 	}
 	if err := tx.Commit(ctx); err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	WriteJSON(w, http.StatusOK, answer)

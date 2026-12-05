@@ -22,6 +22,7 @@ import (
 // settlement of this build has claimed, resolves through its line instead
 // (refs' TestQuestionMapReadsTheLatestVersionsQuestionBlocks).
 func TestACopysIDResolvesThroughItsNodesCopiedFromWhateverItsLineHolds(t *testing.T) {
+	t.Parallel()
 	service, original := newTestService(t)
 	service.settle = time.Hour
 	ctx := context.Background()
@@ -52,7 +53,7 @@ func TestACopysIDResolvesThroughItsNodesCopiedFromWhateverItsLineHolds(t *testin
 	if err != nil {
 		t.Fatalf("read the copy's question map: %v", err)
 	}
-	if want := text.Extract("dispatch://DOC-1/ask/"+source.ID, "")[0]; questions["ship"] != want {
+	if want := text.Extract("dispatch://DOC-1/ask/"+source.ID, text.Origins{})[0]; questions["ship"] != want {
 		t.Fatalf("the copy's question map = %#v; want ship resolving to its source %#v through its node's copied_from", questions, want)
 	}
 }
@@ -100,6 +101,7 @@ func TestTheTextsAsksReadTheAnswerOffTheAsksNodeNotItsRow(t *testing.T) {
 // refuses the read as it refuses an ask read and drops the Decisions read's entry, where the text
 // once served the state it found.
 func TestTheTextsAsksRefuseAnAnswerStateTheNodeHoldsOutsideTheThree(t *testing.T) {
+	t.Parallel()
 	service, artifactID := newTestService(t)
 	service.settle = time.Hour
 	ctx := context.Background()

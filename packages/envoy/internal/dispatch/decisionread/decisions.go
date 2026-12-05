@@ -781,7 +781,7 @@ func (w *walker) changed(ctx context.Context, node heldNode, typ string) (change
 		}
 		return true
 	}
-	row := -1
+	var row int
 	if node.owed {
 		words, block, held, at, unreadable := fromMarkdown(node.latest)
 		if unreadable {

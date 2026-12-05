@@ -192,7 +192,7 @@ func (a *SignInAuthority) Current(ctx context.Context) (*Authority, error) {
 		a.held, a.heldFor, a.heldCredential = client, name, ""
 	}
 	token, err := a.held.Token(ctx)
-	if finalRefusal(err) {
+	if IsFinalRefusal(err) {
 		// The sign-in is over: the broker refused it for good, or the issuer no longer honours
 		// the person's refresh token, which is as final as a revoke; asking again at every
 		// enrolment would fail every enrolment on this box rather than fall back to the machine.
@@ -221,6 +221,23 @@ func (a *SignInAuthority) Current(ctx context.Context) (*Authority, error) {
 	return &Authority{Key: a.held.Key(), CredentialID: token.CredentialID, Operator: record.Person}, nil
 }
 
+// SignedIn names the sign-in Current would act under, read from the store with no trade and no
+// wait for a trade in progress: its person, and its box key's thumbprint, which no other sign-in
+// shares, since each `agent-secrets login` makes a key of its own. Both are empty, with no error,
+// where nobody is signed in here. A store it cannot read, or two sign-ins with nothing naming
+// which, is an error, as it is for Current. A sign-in the broker has refused for good is still
+// named: it is still on the box, though Current trades it no more.
+func (a *SignInAuthority) SignedIn() (person, thumbprint string, err error) {
+	record, err := a.Store.Choose(a.Person)
+	switch {
+	case errors.Is(err, ErrNoSignIn):
+		return "", "", nil
+	case err != nil:
+		return "", "", err
+	}
+	return record.Person, record.Thumbprint, nil
+}
+
 // SignInWaitEnded says how a wait for person's sign-in on this machine, which another call holds
 // while it trades (Current, Refused), ended with err, its context's error: "timed out waiting
 // for …" when the context's deadline passed, and "wait for …" when it was cancelled. A message
@@ -234,11 +251,11 @@ func SignInWaitEnded(person string, err error) string {
 }
 
 // SessionFor is the session name a person's trade on this box asks under. The exchange fixes
-// none for a sign-in and requires the request to name one (exchange.Set.Person,
-// ErrSessionRequired), and a session name belongs to one identity, so the name this machine
-// trades its own identity under (SessionVar) is one a person's trade is refused for: a trade
-// under it is refused permanently once the machine has claimed it, and claims it away from the
-// machine when the person trades first. This name is the person's own and the same on every
+// none for a sign-in and requires the request to name one (the google identity provider's person
+// decision, ErrSessionRequired), and a session name belongs to one identity, so the name this
+// machine trades its own identity under (SessionVar) is one a person's trade is refused for: a
+// trade under it is refused permanently once the machine has claimed it, and claims it away from
+// the machine when the person trades first. This name is the person's own and the same on every
 // trade of that sign-in: their address and the box key's thumbprint, which is what tells two
 // boxes of one person apart on the sign-ins page itself. It is never read back here — a caller
 // of this package wants the launcher credential, not the access token — but the broker records

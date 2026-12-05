@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -158,6 +159,12 @@ func (p *dispatchProcess) health(t *testing.T) (int, healthBody) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
+	return p.healthUnder(t, ctx)
+}
+
+// healthUnder reads /healthz once under the caller's context.
+func (p *dispatchProcess) healthUnder(t *testing.T, ctx context.Context) (int, healthBody) {
+	t.Helper()
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, p.url("/healthz"), nil)
 	if err != nil {
 		t.Fatalf("build the /healthz request: %v", err)
@@ -319,6 +326,24 @@ func (p *dispatchProcess) logged(parts ...string) bool {
 	return len(p.logLines(parts...)) > 0
 }
 
+// loggedAt is the moment the process wrote its first line holding all of parts, by the process's
+// own clock: the `time=` field slog's text handler writes at the head of every line. A test that
+// measures how long the process waited reads its two moments here rather than timing its own
+// reads of the output, which a loaded runner stretches in either direction.
+func (p *dispatchProcess) loggedAt(t *testing.T, parts ...string) time.Time {
+	t.Helper()
+	lines := p.logLines(parts...)
+	if len(lines) == 0 {
+		t.Fatalf("the process logged no line holding %v:\n%s", parts, p.Output.String())
+	}
+	stamp, _, _ := strings.Cut(strings.TrimPrefix(lines[0], "time="), " ")
+	at, err := time.Parse(time.RFC3339Nano, stamp)
+	if err != nil {
+		t.Fatalf("read the time of %q: %v", lines[0], err)
+	}
+	return at
+}
+
 // waitForLog waits up to within for a line holding all of parts, polling rather than sleeping a
 // fixed time, and fails the test with the process's whole output when none arrives, at once when
 // the process exits without it: a process that has exited writes no more lines.
@@ -340,6 +365,26 @@ func (p *dispatchProcess) waitForLog(t *testing.T, within time.Duration, parts .
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
+}
+
+// awaitLog is waitForLog with no bound of its own.
+func (p *dispatchProcess) awaitLog(t *testing.T, parts ...string) {
+	t.Helper()
+	testwait.Until(t, fmt.Sprintf("Dispatch to log a line holding %q", parts), func() (*cmdtest.LockedBuffer, bool) {
+		if p.logged(parts...) {
+			return nil, true
+		}
+		select {
+		case <-p.Exited:
+			// Exited closes only once the output is whole, so this read is final.
+			if p.logged(parts...) {
+				return nil, true
+			}
+			t.Fatalf("Dispatch exited (%s) before logging a line holding %q:\n%s", p.Cmd.ProcessState, parts, p.Output.String())
+		default:
+		}
+		return p.Output, false
+	})
 }
 
 // readStreamFrom is every envelope the stream retains past head, in sequence order

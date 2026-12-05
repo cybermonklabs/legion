@@ -26,7 +26,7 @@ func TestEveryNodeStateAndVisibilityEnumIsTheStoresValues(t *testing.T) {
 	t.Parallel()
 	states := slices.Sorted(slices.Values(graphstore.NodeStates()))
 	visibilities := slices.Sorted(slices.Values([]string{graphstore.VisibilityProject, graphstore.VisibilityAuthor}))
-	rendered, _ := readOpenAPI(t)
+	rendered, _ := readOpenAPI(t, apiV1)
 	for name, document := range map[string][]byte{"the emitted document": rendered, "the committed document": committedOpenAPI(t)} {
 		var tree any
 		if err := json.Unmarshal(document, &tree); err != nil {

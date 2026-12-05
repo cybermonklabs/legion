@@ -1,5 +1,6 @@
 import type { DecisionEntry, DisplayTree } from "../../api/types";
 import { readTextReferences } from "../refs/text-references";
+import { ownWords } from "./decision-words";
 
 /** The words a node holds, its children's included: what `pmdoc.FindQuote` matches a quote
  *  against, since a quote names the document's text and never its markdown. The server writes
@@ -33,32 +34,25 @@ export function wordsOf(node: DisplayTree): string {
   return words;
 }
 
-/** A decision's text reads as its one `decision` block; what a view draws is that block's own
- *  content. */
-const DECISION_OPENING = /^:{3,}decision(\{[^\n]*\})?\n/;
-const DECISION_CLOSING = /\n:{3,}\n*$/;
-
-/** The markdown of a decision's own content: its words without the lines that open and close its
- *  block. */
-export function ownWords(text: string): string {
-  return DECISION_OPENING.test(text)
-    ? text.replace(DECISION_OPENING, "").replace(DECISION_CLOSING, "\n")
-    : text;
+/** The one `decision` block a decision's reading is, at its top level, as the decisions read
+ *  answers a decision's text; undefined for a reading that is no such block, such as the blocks
+ *  of a section. */
+export function decisionBlockOf(tree: DisplayTree | undefined): DisplayTree | undefined {
+  const content = tree?.content;
+  if (!Array.isArray(content) || content.length !== 1) return undefined;
+  const only = (content as DisplayTree[])[0];
+  return only?.type === "decision" && Array.isArray(only.content) ? only : undefined;
 }
 
 /** The tree of a decision's own content: the content of the one `decision` block its text reads
- *  as, at the top level, where a section's blocks stood. */
+ *  as (`decisionBlockOf`), at the top level, where a section's blocks stood. */
 export function ownTree(tree: DisplayTree | undefined): DisplayTree | undefined {
-  const content = tree?.content;
-  if (tree === undefined || !Array.isArray(content) || content.length !== 1) return tree;
-  const only = (content as DisplayTree[])[0];
-  return only?.type === "decision" && Array.isArray(only.content)
-    ? { ...tree, content: only.content }
-    : tree;
+  const block = decisionBlockOf(tree);
+  return tree === undefined || block === undefined ? tree : { ...tree, content: block.content };
 }
 
 /** The block of a decision's own content that names it: the first that holds any words. */
-export function nameBlock(content: readonly DisplayTree[]): DisplayTree | undefined {
+function nameBlock(content: readonly DisplayTree[]): DisplayTree | undefined {
   return content.find((node) => wordsOf(node).trim() !== "");
 }
 
@@ -66,7 +60,7 @@ export function nameBlock(content: readonly DisplayTree[]): DisplayTree | undefi
  *  text runs alone, no `Unsure:` doubt, and no reference a body links (`readTextReferences`).
  *  Any other block - a list, code block, quote, or paragraph with a link, code, mark, image,
  *  or hard break - stays in the body. */
-export function isPlainTitleBlock(node: DisplayTree): boolean {
+function isPlainTitleBlock(node: DisplayTree): boolean {
   if (node.type !== "paragraph") return false;
   if (Array.isArray(node.marks) && node.marks.length > 0) return false;
   if (!Array.isArray(node.content) || node.content.length === 0) return false;
@@ -88,7 +82,7 @@ const AUTOLINK_ADDRESS = /https?:\/\/|mailto:|www\./i;
 /** Whether a markdown block holds only plain text that a card's title shows in full. Used only
  *  in the rolling-deploy fallback with no server reading, so a formatted or reference-bearing
  *  first line stays in the body there too. */
-export function isPlainTitleMarkdown(markdown: string): boolean {
+function isPlainTitleMarkdown(markdown: string): boolean {
   if (markdown === "" || markdown.startsWith(UNSURE_PREFIX)) return false;
   if (!PLAIN_TITLE_MARKDOWN.test(markdown) || AUTOLINK_ADDRESS.test(markdown)) return false;
   return holdsNoReference(markdown);
@@ -97,6 +91,42 @@ export function isPlainTitleMarkdown(markdown: string): boolean {
 /** Whether `text` holds no reference that a body links (`readTextReferences`). */
 function holdsNoReference(text: string): boolean {
   return readTextReferences(text).references.length === 0;
+}
+
+/** The top-level blocks of a decision's text that a view draws below the card's heading (R21):
+ *  the Decisions tab, the margin and the Dashboard each draw these, so a decision's name is drawn
+ *  once, in the card's own heading. A heading is left out: the decision's own, which the card
+ *  draws above its text, or one written inside it. Where the card is named by the decision's own
+ *  words (`name`, undefined for an ask's question), the block that names it is left out too, if
+ *  the plain heading shows all of that block. In the server's reading of the text, its top-level
+ *  blocks (`text` as nodes), that is the naming block (`nameBlock`) where `isPlainTitleBlock`
+ *  holds, as a converted section's plain first paragraph is. Where the answer carried no reading -
+ *  a pod of the build before this one serves none during a rolling deploy - `text` is the
+ *  markdown: it is split at its blank lines, a block that opens with `#` is a heading, and the
+ *  first block names the decision where it equals `name` and holds plain text alone
+ *  (`isPlainTitleMarkdown`), since the name there is the first line of the markdown
+ *  (`decisionName`). A multi-line paragraph, a directive fence, or a block with a link, mark,
+ *  image or reference stays in the body. */
+export function blocksBelowHeading(text: string, name: string | undefined): string[];
+export function blocksBelowHeading(
+  text: readonly DisplayTree[],
+  name: string | undefined
+): DisplayTree[];
+export function blocksBelowHeading(
+  text: string | readonly DisplayTree[],
+  name: string | undefined
+): string[] | DisplayTree[] {
+  if (typeof text === "string") {
+    const blocks = text
+      .split(/\n\s*\n/)
+      .map((block) => block.trim())
+      .filter((block) => block !== "");
+    const named = name !== undefined && blocks[0] === name && isPlainTitleMarkdown(name);
+    return blocks.filter((block, index) => !block.startsWith("#") && !(named && index === 0));
+  }
+  const naming = name === undefined ? undefined : nameBlock(text);
+  const hidden = naming !== undefined && isPlainTitleBlock(naming) ? naming : undefined;
+  return text.filter((node) => node.type !== "heading" && node !== hidden);
 }
 
 /** A decision's name as the server's read of a decision names it (`decisionread`'s Heading): the

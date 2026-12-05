@@ -1,0 +1,79 @@
+// Package mergewindow judges whether a pull request may merge now or must wait for a ready pull
+// request of higher delivery rank whose merge it would conflict with. This file holds the model
+// the verdict reads; ready.go holds the readiness rule.
+package mergewindow
+
+// CheckRunName is the name of the check run the window posts, and its one home: delivery never
+// names it.
+const CheckRunName = "merge-window"
+
+// MergeWindowChannel wakes the evaluator when a repository's facts or publications change.
+// An issue write that owes a link read and the end of that read also notify it, since they
+// change whether the evaluator takes the pull request's rank as read.
+const MergeWindowChannel = "dispatch_merge_window"
+
+// The facts a pull request's Unread can name: each one whose last read failed, until a read or
+// an event carries it again. Dispatch stores these names in its facts row except for UnreadCarry,
+// which the evaluator sets only in memory.
+const (
+	UnreadState   = "state"          // the head the facts were read at and its draft flag
+	UnreadReviews = "reviews"        // the reviewers' opinions
+	UnreadChecks  = "checks"         // the failed checks at the head
+	UnreadStack   = "stack"          // the GitHub stack the pull request is in
+	UnreadQueue   = "queue"          // whether it is in the merge queue
+	UnreadCarry   = "approval_carry" // the worker's forward-merge proof
+)
+
+// DeliveryRank is a pull request's place in the delivery order: its issue's resolved priority,
+// then the issue's board rank. Known is false while the issue could not be read, and Unread then
+// says what was not read; HasIssue is false for a pull request with no Dispatch issue, which
+// ranks lowest.
+type DeliveryRank struct {
+	Known             bool
+	Unread            string
+	HasIssue          bool
+	IssueKey, Project string
+	Priority          *int
+	BoardRank         string
+}
+
+// Approval is one reviewer's standing approval, at the commit it was given on.
+type Approval struct{ Reviewer, Commit string }
+
+// StackPlace is a pull request's GitHub stack and that stack's trunk branch.
+type StackPlace struct {
+	Number int
+	Trunk  string
+}
+
+// PullRequest is one pull request as the window judges it. Head is its head row's head and
+// FactsHead the head its recorded facts were read at. CarriedFrom marks each approved commit
+// from which Head adds only forward merges of the base (the conflict worker's answer).
+// FailedChecks are every failed check name at ChecksHead. StackKnown says the stack was read at
+// Head and BaseRef, and Stack nil then means no stack. Unread holds the facts' unread entries.
+//
+// QueueStay marks an unread queue place that the last complete read confirmed at the same
+// head and base, including a layer in a stack that targets the default branch. A pending
+// queue move clears the stay. The verdict does not treat an unread place as queued or ready.
+// The evaluator keeps the published run at Head and posts no new one.
+type PullRequest struct {
+	Number                            int
+	Head, FactsHead, HeadRef, BaseRef string
+	Draft, Queued                     bool
+	Approvals                         []Approval
+	CarriedFrom                       map[string]bool
+	FailedChecks                      []string
+	ChecksHead                        string
+	Stack                             *StackPlace
+	StackKnown                        bool
+	Rank                              DeliveryRank
+	Unread                            []string
+	QueueStay                         bool
+}
+
+// Readiness is Ready's answer: whether the pull request is ready, on what basis ("queued" or
+// "approved at <sha7>"), or, when a fact Ready needs was not read, which one.
+type Readiness struct {
+	Ready         bool
+	Basis, Unread string
+}

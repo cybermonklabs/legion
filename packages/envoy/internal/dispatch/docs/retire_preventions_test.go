@@ -107,7 +107,7 @@ func TestARetirementRetractsThePreventedByOfItsChecks(t *testing.T) {
 		t.Fatalf("retire the document: %v", err)
 	}
 	var retiredAt time.Time
-	if err := database.Pool.QueryRow(ctx, `select retired_at from artifacts where id = $1::uuid`, retiredID).Scan(&retiredAt); err != nil {
+	if err := database.Pool.QueryRow(ctx, `select retired_at from artifact_retirements where artifact_id = $1::uuid`, retiredID).Scan(&retiredAt); err != nil {
 		t.Fatalf("read when the document was retired: %v", err)
 	}
 

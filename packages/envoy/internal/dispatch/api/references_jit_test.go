@@ -92,9 +92,9 @@ func TestTheReferencesListReadRunsWithJITOff(t *testing.T) {
 // so a read the routes serve and a statement on the store after it run in the one session, and a
 // tracer on that store records each statement the connection sends, in order. It answers the
 // routes, the store and the tracer.
-func jitOnRoutes(t *testing.T, database *store.Store, deps Deps) (http.Handler, *store.Store, *backendStatements) {
+func jitOnRoutes(t *testing.T, database *store.Store, deps Deps) (http.Handler, *store.Store, *jitStatements) {
 	t.Helper()
-	sent := &backendStatements{}
+	sent := &jitStatements{}
 	jitOn := storetest.Reopened(t, database, func(config *pgxpool.Config) {
 		config.MaxConns = 1
 		config.MinConns = 0
@@ -167,12 +167,12 @@ var listJITOff = jitOffRead{
 // jitOffTransactionBackend requires of sent, every statement a pool's connections sent in order,
 // that the statements of read ran on one backend in one transaction, and that the first statement
 // of that transaction after its begin is read's setting of jit off. It answers that backend.
-func jitOffTransactionBackend(t *testing.T, sent []backendStatement, read jitOffRead) uint32 {
+func jitOffTransactionBackend(t *testing.T, sent []jitStatement, read jitOffRead) uint32 {
 	t.Helper()
-	isRead := func(statement backendStatement) bool { return read.statement(statement.sql) }
+	isRead := func(statement jitStatement) bool { return read.statement(statement.sql) }
 	first := slices.IndexFunc(sent, isRead)
 	if first < 0 {
-		t.Fatalf("the route sent no statement of %s, %s:\n%s", read.name, read.none, backendStatementLines(sent))
+		t.Fatalf("the route sent no statement of %s, %s:\n%s", read.name, read.none, jitStatementLines(sent))
 	}
 	backend := sent[first].backend
 	begun, readBegun := -1, -1
@@ -180,7 +180,7 @@ func jitOffTransactionBackend(t *testing.T, sent []backendStatement, read jitOff
 		ofRead := isRead(statement)
 		if statement.backend != backend {
 			if ofRead {
-				t.Fatalf("statement %d, of %s, ran on backend %d, and %s's first on backend %d:\n%s", index, read.name, statement.backend, read.name, backend, backendStatementLines(sent))
+				t.Fatalf("statement %d, of %s, ran on backend %d, and %s's first on backend %d:\n%s", index, read.name, statement.backend, read.name, backend, jitStatementLines(sent))
 			}
 			continue
 		}
@@ -191,11 +191,11 @@ func jitOffTransactionBackend(t *testing.T, sent []backendStatement, read jitOff
 			begun = -1
 		case !ofRead:
 		case begun < 0:
-			t.Fatalf("statement %d, of %s, ran in no transaction: %s, where nothing sets jit off for it:\n%s", index, read.name, read.outside, backendStatementLines(sent))
+			t.Fatalf("statement %d, of %s, ran in no transaction: %s, where nothing sets jit off for it:\n%s", index, read.name, read.outside, jitStatementLines(sent))
 		case readBegun < 0:
 			readBegun = begun
 		case begun != readBegun:
-			t.Fatalf("statement %d, of %s, ran in the transaction begun at statement %d, and %s's first in the one begun at statement %d, want one transaction:\n%s", index, read.name, begun, read.name, readBegun, backendStatementLines(sent))
+			t.Fatalf("statement %d, of %s, ran in the transaction begun at statement %d, and %s's first in the one begun at statement %d, want one transaction:\n%s", index, read.name, begun, read.name, readBegun, jitStatementLines(sent))
 		}
 	}
 	next := readBegun + 1
@@ -203,20 +203,20 @@ func jitOffTransactionBackend(t *testing.T, sent []backendStatement, read jitOff
 		next++
 	}
 	if sent[next].sql != read.jitOff {
-		t.Fatalf("statement %d, the first of %s's transaction after its begin at statement %d, is %s, want %q, before any other statement of %s:\n%s", next, read.name, readBegun, shownSQL(sent[next].sql), read.jitOff, read.name, backendStatementLines(sent))
+		t.Fatalf("statement %d, the first of %s's transaction after its begin at statement %d, is %s, want %q, before any other statement of %s:\n%s", next, read.name, readBegun, shownSQL(sent[next].sql), read.jitOff, read.name, jitStatementLines(sent))
 	}
 	return backend
 }
 
-// backendStatement is one statement a connection sent: the backend it ran on and its SQL.
-type backendStatement struct {
+// jitStatement is one statement a connection sent: the backend it ran on and its SQL.
+type jitStatement struct {
 	backend uint32
 	sql     string
 }
 
-// backendStatementLines is sent one to a line, each with its index and backend and its SQL
+// jitStatementLines is sent one to a line, each with its index and backend and its SQL
 // (shownSQL), for a failure to show.
-func backendStatementLines(sent []backendStatement) string {
+func jitStatementLines(sent []jitStatement) string {
 	lines := make([]string, len(sent))
 	for index, statement := range sent {
 		lines[index] = fmt.Sprintf("%d backend %d: %s", index, statement.backend, shownSQL(statement.sql))
@@ -233,24 +233,24 @@ func shownSQL(sql string) string {
 	return quoted
 }
 
-// backendStatements records each statement the connections of the pool it traces send, with the
+// jitStatements records each statement the connections of the pool it traces send, with the
 // backend each ran on, in the order they started (pgx.QueryTracer).
-type backendStatements struct {
+type jitStatements struct {
 	mu   sync.Mutex
-	sent []backendStatement
+	sent []jitStatement
 }
 
-func (b *backendStatements) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+func (b *jitStatements) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	b.sent = append(b.sent, backendStatement{backend: conn.PgConn().PID(), sql: data.SQL})
+	b.sent = append(b.sent, jitStatement{backend: conn.PgConn().PID(), sql: data.SQL})
 	return ctx
 }
 
-func (b *backendStatements) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+func (b *jitStatements) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
 // all is every statement b has recorded, in the order they started.
-func (b *backendStatements) all() []backendStatement {
+func (b *jitStatements) all() []jitStatement {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return slices.Clone(b.sent)

@@ -35,9 +35,9 @@ import (
 // A reply whose answers names the comment its replies_to names is listed once, by replies_to,
 // wherever replies_to is listed.
 type Query struct {
-	// ServerURL is the deployment the caller reads, whose dashboard URLs an edge's excerpt is cut
-	// around as references (itemExcerpt).
-	ServerURL string
+	// Origins are the server's origins the caller reads with, whose dashboard URLs an edge's
+	// excerpt is cut around as references (itemExcerpt).
+	Origins   text.Origins
 	Direction string
 	Kind      string
 	ID        string
@@ -453,23 +453,23 @@ func resolveEdges(ctx context.Context, q Queryer, who model.Actor, query Query) 
 			}
 			edge.Block = &block.GraphNode
 		}
-		edge.Excerpt = excerptOf(node, query.ServerURL)
+		edge.Excerpt = excerptOf(node, query.Origins)
 		edges = append(edges, edge)
 	}
 	return edges, nil
 }
 
-// excerptOf is the excerpt an edge at node shows: its name under serverURL (resolvedNode.name), a
-// block's stored excerpt with its block id and the head of any other node's own text, and nil for
-// a node that has no text.
-func excerptOf(node resolvedNode, serverURL string) *model.GraphExcerpt {
+// excerptOf is the excerpt an edge at node shows: its name under origins, the server's
+// (resolvedNode.name), a block's stored excerpt with its block id and the head of any other
+// node's own text, and nil for a node that has no text.
+func excerptOf(node resolvedNode, origins text.Origins) *model.GraphExcerpt {
 	switch {
 	case node.BlockID != "":
 		// A block's stored excerpt is already cut by BlockExcerpt, the excerpt a document's
 		// mention shows.
-		return &model.GraphExcerpt{BlockID: node.BlockID, Text: node.name(serverURL)}
+		return &model.GraphExcerpt{BlockID: node.BlockID, Text: node.name(origins)}
 	case node.text != "":
-		return &model.GraphExcerpt{Text: node.name(serverURL)}
+		return &model.GraphExcerpt{Text: node.name(origins)}
 	}
 	return nil
 }
@@ -710,7 +710,7 @@ func Node(ctx context.Context, q Queryer, who model.Actor, kind, id string, byRe
 // to side of an edge addresses them (TargetOf), so an artifact's id is its ref_key, as in
 // TargetNames.
 func Nodes(ctx context.Context, q Queryer, who model.Actor, targets []Target) (map[Target]model.GraphNode, error) {
-	resolved, err := resolveTargets(ctx, q, who, targets)
+	resolved, err := resolveTargets(ctx, q, who, true, targets)
 	if err != nil {
 		return nil, err
 	}
@@ -732,16 +732,16 @@ type ExcerptedNode struct {
 // a read that lists nodes rather than edges - the proposed nodes of an issue - answers each one
 // with the words a reader recognises it by. What it answers and what it leaves out is Nodes'. The
 // targets are addressed as the to side of an edge addresses them (TargetOf), so an artifact's id
-// is its ref_key, as in TargetNames; serverURL is the deployment the caller reads, whose
-// dashboard URLs each excerpt is cut around as references (excerptOf).
-func ExcerptedNodes(ctx context.Context, q Queryer, who model.Actor, targets []Target, serverURL string) (map[Target]ExcerptedNode, error) {
-	resolved, err := resolveTargets(ctx, q, who, targets)
+// is its ref_key, as in TargetNames; origins are the server's, whose dashboard URLs each excerpt
+// is cut around as references (excerptOf).
+func ExcerptedNodes(ctx context.Context, q Queryer, who model.Actor, targets []Target, origins text.Origins) (map[Target]ExcerptedNode, error) {
+	resolved, err := resolveTargets(ctx, q, who, true, targets)
 	if err != nil {
 		return nil, err
 	}
 	nodes := make(map[Target]ExcerptedNode, len(resolved))
 	for key, node := range resolved {
-		nodes[Target{Kind: key[0], ID: key[1]}] = ExcerptedNode{Node: node.GraphNode, Excerpt: excerptOf(node, serverURL)}
+		nodes[Target{Kind: key[0], ID: key[1]}] = ExcerptedNode{Node: node.GraphNode, Excerpt: excerptOf(node, origins)}
 	}
 	return nodes, nil
 }
@@ -752,23 +752,42 @@ func ExcerptedNodes(ctx context.Context, q Queryer, who model.Actor, targets []T
 // author's last edit, and DeletedAt and DeletedBy, the mark of its author's delete. All three are
 // nil on a post that stands as first written and on a target of any other kind. Gone is true on
 // the one entry for a target nothing addresses now: a block of a deleted post.
+//
+// Author is the first maker the target's graph node carries (model.GraphNode.MadeBy), on an ask,
+// a comment or a message and on a block of one (itemTarget): a comment's or a message's author,
+// which a block of either records too, an ask's asker, and for a part of an ask the one that
+// made that part, the answerer for its answer (ask_blocks.made_by). It is nil on a target of
+// any other kind, on a Gone entry and on a node that records no maker. AskPart is the type of a
+// part of an ask (AskParts), "" on every other target. DocumentName is the name of the project
+// document an ask or a comment is written on (projectDocumentName), on that item and on a block
+// of it, "" on an item of an issue and on every other target. Status is the issue's status as
+// its issues.status column stores it ("in_progress", "done"), for a target of kind issue alone,
+// since only an issue's node carries one (resolvedNode); every other target carries no status.
 type TargetName struct {
-	Name      string
-	Gone      bool
-	EditedAt  *time.Time
-	DeletedAt *time.Time
-	DeletedBy *model.Actor
+	Name         string
+	Gone         bool
+	EditedAt     *time.Time
+	DeletedAt    *time.Time
+	DeletedBy    *model.Actor
+	Author       *model.Actor
+	AskPart      string
+	DocumentName string
+	Status       string
 }
 
 // TargetNames is the words each of targets is named by where who is shown a reference to it
 // rather than its own text: an issue's title, a document's name, an ask's question, a comment's
 // or a message's body, a component's title and a block's text, each cut as an edge's excerpt is
 // cut (resolvedNode.name), which is what GET /api/v1/references already shows beside an edge at
-// that node; serverURL is the deployment whose dashboard URLs are references, so no cut splits
+// that node; origins are the server's, whose dashboard URLs are references, so no cut splits
 // one. The targets are addressed as the to side of an edge addresses them (TargetOf), so an
 // artifact's id is its ref_key. A comment or a message, and a block of one, carries its post's
-// marks beside its name (TargetName). A deleted post's node stands, with the empty body its
-// delete left, so its name is "" beside its delete mark.
+// marks beside its name (TargetName), and an issue its status, read in the statement that reads
+// the issue's title (loadIssueNodes). A deleted post's node stands, with the empty body its
+// delete left, so its name is "" beside its delete mark. An ask, a comment and a message, and a
+// block of one, carry their maker, a part of an ask its type, and an item of a project document
+// and a block of it that document's name (TargetName), each read by the statement that reads
+// the node, so none of them costs a statement.
 //
 // One entry per target that resolves for who, as Nodes resolves it: a target with no entry is
 // one nothing addresses now — its node was deleted or is gone, or its kind is one this build
@@ -785,16 +804,21 @@ type TargetName struct {
 // statement per kind, not per target; a block of a comment or a message that resolves to
 // nothing, whose post targets does not name too, costs one statement more per kind of post,
 // which reads whether its post was deleted.
-func TargetNames(ctx context.Context, q Queryer, who model.Actor, targets []Target, serverURL string) (map[Target]TargetName, error) {
-	resolved, err := resolveTargets(ctx, q, who, targets)
+func TargetNames(ctx context.Context, q Queryer, who model.Actor, targets []Target, origins text.Origins) (map[Target]TargetName, error) {
+	nodes, err := resolveTargets(ctx, q, who, true, targets)
 	if err != nil {
 		return nil, err
 	}
-	names := make(map[Target]TargetName, len(resolved))
-	for key, node := range resolved {
-		names[Target{Kind: key[0], ID: key[1]}] = TargetName{
-			Name: node.name(serverURL), EditedAt: node.EditedAt, DeletedAt: node.DeletedAt, DeletedBy: node.DeletedBy,
+	names := make(map[Target]TargetName, len(nodes))
+	for key, node := range nodes {
+		name := TargetName{
+			Name: node.name(origins), EditedAt: node.EditedAt, DeletedAt: node.DeletedAt, DeletedBy: node.DeletedBy,
+			AskPart: node.askPart, DocumentName: node.documentName, Status: node.status,
 		}
+		if itemTarget(key[0]) && len(node.MadeBy) > 0 {
+			name.Author = &node.MadeBy[0]
+		}
+		names[Target{Kind: key[0], ID: key[1]}] = name
 	}
 	if err := deletedPostBlocks(ctx, q, who, targets, names); err != nil {
 		return nil, err
@@ -802,14 +826,67 @@ func TargetNames(ctx context.Context, q Queryer, who model.Actor, targets []Targ
 	return names, nil
 }
 
-// resolveTargets resolves each target for who through its kind's loader, as Node resolves one,
-// addressed as the to side of an edge addresses it (TargetOf), so an artifact's id is its ref_key.
-func resolveTargets(ctx context.Context, q Queryer, who model.Actor, targets []Target) (map[[2]string]resolvedNode, error) {
+// TargetNode is what TargetNodes answers for one target: its node's dispatch:// address (Ref,
+// empty for a node that has none), the issue it belongs to (nil for a project document and the
+// items written on one), the project it belongs to, the words it is named by, cut as TargetNames
+// cuts them (resolvedNode.name), and, for a comment or a message its author deleted, the mark's
+// time (nil on every other node).
+type TargetNode struct {
+	Ref       string
+	IssueKey  *string
+	Project   string
+	Name      string
+	DeletedAt *time.Time
+}
+
+// TargetNodes is each of targets' resolved node, for who: the same node a read of the graph
+// resolves it to (resolveNodes), with the facts a reader of a list of targets is shown beside each
+// in place of the node itself (TargetNode). One entry per target that resolves for who, exactly as
+// TargetNames answers one: a target with no entry is one nothing addresses now - its node was
+// deleted, or its kind is one this build cannot address - or one who may not see, which each kind's
+// loader leaves out as it leaves out a node that does not exist (visibility.go). A deleted post's
+// node stands, with the empty body its delete left, so it has an entry, named "" beside its
+// delete's time. A target names an artifact by its uuid, as a search's hit of a document does
+// (api's search record), where TargetNames takes its ref_key, as the to side of an edge does. Each
+// kind is read in one statement whatever the number of targets, so a batch costs a statement per
+// kind, not per target.
+//
+// It applies the node rule alone: whether who may see the project a node belongs to is the
+// project rule's (access), which a caller that reads across projects asks beside it.
+func TargetNodes(ctx context.Context, q Queryer, who model.Actor, targets []Target, origins text.Origins) (map[Target]TargetNode, error) {
+	nodes, err := resolveTargets(ctx, q, who, false, targets)
+	if err != nil {
+		return nil, err
+	}
+	resolved := make(map[Target]TargetNode, len(nodes))
+	for key, node := range nodes {
+		resolved[Target{Kind: key[0], ID: key[1]}] = TargetNode{
+			Ref: node.Ref, IssueKey: node.IssueKey, Project: node.Project, Name: node.name(origins), DeletedAt: node.DeletedAt,
+		}
+	}
+	return resolved, nil
+}
+
+// resolveTargets resolves each of targets for who through its kind's loader, as Node resolves one
+// and as the other end of an edge resolves (resolveNodes), byRefKey saying how a target names an
+// artifact: by its ref_key, as the to side of an edge addresses it (TargetOf), or by its uuid. It
+// is the one read Nodes, ExcerptedNodes, TargetNames and TargetNodes each make their answer from,
+// keyed by each target's kind and id.
+func resolveTargets(ctx context.Context, q Queryer, who model.Actor, byRefKey bool, targets []Target) (map[[2]string]resolvedNode, error) {
 	rows := make([]edgeRow, len(targets))
 	for index, target := range targets {
 		rows[index] = edgeRow{otherKind: target.Kind, otherID: target.ID}
 	}
-	return resolveNodes(ctx, q, who, true, rows)
+	return resolveNodes(ctx, q, who, byRefKey, rows)
+}
+
+// itemTarget reports whether kind, the kind a target is stored under (TargetOf), is an item's,
+// an ask's, a comment's or a message's (itemKinds), or that of a block of one
+// (ItemKind.BlockKind): the targets a TargetName names the Author of.
+func itemTarget(kind string) bool {
+	return slices.ContainsFunc(itemKinds, func(item ItemKind) bool {
+		return kind == string(item) || kind == item.BlockKind()
+	})
 }
 
 // deletedPostBlocks enters into names, Gone and under its post's marks (its delete's and its last
@@ -869,27 +946,34 @@ func deletedPostBlocks(ctx context.Context, q Queryer, who model.Actor, targets 
 // holds no excerpt of a finding (loadReasoningNodes). wholeText says a read of the node's own
 // address answers that text whole as the node's Text (Node), which an interaction's loader says
 // of a run's words (spec requirement r-interaction): an edge at the run cuts them at excerptRunes,
-// and the run's own address answers every word of them.
+// and the run's own address answers every word of them. askPart is the type of a part of an ask
+// (AskParts), on that part's node alone, and documentName the name of the project document an ask
+// or a comment is written on (projectDocumentName), on that item's node and on the node of a block
+// of it; each is "" on every other node. An issue's carries its status too, as its issues.status
+// column stores it. Only loadIssueNodes reads a status, so every other node's is "".
 type resolvedNode struct {
 	model.GraphNode
-	text      string
-	refKey    string
-	wholeText bool
+	text         string
+	refKey       string
+	wholeText    bool
+	askPart      string
+	documentName string
+	status       string
 }
 
 // name is the words shown for the node in place of its text: its own text's first excerptRunes
-// runes, cut where no reference crosses the cut (itemExcerpt; serverURL is the deployment whose
+// runes, cut where no reference crosses the cut (itemExcerpt; origins are the server's, whose
 // dashboard URLs are references). A block's text is its stored excerpt, already cut by
 // BlockExcerpt. A finding's is its whole text, read from the store, which holds no excerpt of it,
 // so it is cut here, at the read, as BlockExcerpt cuts a block's stored excerpt.
-func (n resolvedNode) name(serverURL string) string {
+func (n resolvedNode) name(origins text.Origins) string {
 	switch {
 	case n.Kind == graphstore.KindLensBlock:
-		return BlockExcerpt(n.text, serverURL)
+		return BlockExcerpt(n.text, origins)
 	case n.BlockID != "":
 		return n.text
 	}
-	return itemExcerpt(n.text, serverURL)
+	return itemExcerpt(n.text, origins)
 }
 
 // resolveNodes loads every distinct other end by kind, each loader answering only what who may
@@ -963,11 +1047,11 @@ func loadStoreNodes(ctx context.Context, q Queryer, who model.Actor, kind string
 // loadIssueNodes resolves issue nodes. An issue is made by its creator; its last change is the
 // latest event that wrote its own fields (issue.created, issue.updated, issue.closed: a claim, a
 // deploy notice or a comment is no change of it), by that event's actor. It belongs to its parent
-// issue, which has no versions.
+// issue, which has no versions. Its status is read in the same statement, for TargetNames.
 func loadIssueNodes(ctx context.Context, q Queryer, who model.Actor, _ string, _ bool, keys []string, nodes map[[2]string]resolvedNode) error {
 	storedJoin, storedColumns := storedNode("issue", "i.key")
 	rows, err := q.Query(ctx, `
-		select i.key, i.project_key, i.title, i.created_by, i.created_at, i.parent_key, change.actor, change.created_at,
+		select i.key, i.project_key, i.title, i.status, i.created_by, i.created_at, i.parent_key, change.actor, change.created_at,
 		       `+storedColumns+`
 		from issues i
 		left join lateral (
@@ -982,13 +1066,13 @@ func loadIssueNodes(ctx context.Context, q Queryer, who model.Actor, _ string, _
 	}
 	defer rows.Close()
 	for rows.Next() {
-		var key, project, title string
+		var key, project, title, status string
 		var createdBy, changedBy []byte
 		var createdAt time.Time
 		var changedAt *time.Time
 		var parentKey *string
 		var stored StoredNode
-		if err := rows.Scan(&key, &project, &title, &createdBy, &createdAt, &parentKey, &changedBy, &changedAt, &stored.State, &stored.Visibility); err != nil {
+		if err := rows.Scan(&key, &project, &title, &status, &createdBy, &createdAt, &parentKey, &changedBy, &changedAt, &stored.State, &stored.Visibility); err != nil {
 			return fmt.Errorf("scan issue node: %w", err)
 		}
 		node := model.GraphNode{Kind: "issue", ID: key, IssueKey: new(key), Project: project, Ref: "dispatch://" + key, Parent: issueParent(parentKey)}
@@ -996,40 +1080,24 @@ func loadIssueNodes(ctx context.Context, q Queryer, who model.Actor, _ string, _
 			return err
 		}
 		setStored(&node, stored)
-		nodes[[2]string{"issue", key}] = resolvedNode{GraphNode: node, text: title}
+		nodes[[2]string{"issue", key}] = resolvedNode{GraphNode: node, text: title, status: status}
 	}
 	return rows.Err()
-}
-
-// RetiredDecisionsSlug is the slug of an issue's decisions document, which the decisions step
-// retires: the address `dispatch://KEY/artifact/<this slug>` of a
-// retired one resolves to the issue KEY, as every retired document's address does
-// (loadArtifactNodes). It is the one place the server spells that slug: api refuses a new
-// document that would take it.
-const RetiredDecisionsSlug = "decisions-md"
-
-// DecisionsDocumentOf is the FROM and WHERE of a read of the issue's decisions document while it
-// stands, issue the SQL that names the issue's key (a parameter, or a column of an outer query),
-// with the document's artifacts row aliased `a`: of the documents decisions_documents() answers
-// for the issue, the oldest, by created_at and then id. Every read that names the issue's decisions
-// document - the issue's decisions_artifact_id, the Decisions read's `document` and the decisions
-// step's restore - selects through it, so for an issue that holds two they name the same one.
-// kept for one release: decisions-documents-fn
-func DecisionsDocumentOf(issue string) string {
-	return `from decisions_documents() d join artifacts a on a.id = d.id
-		where d.issue_key = ` + issue + ` order by a.created_at, a.id limit 1`
 }
 
 // loadArtifactNodes resolves artifact nodes. An artifact is made by its creator; its last change
 // is its latest version, by that version's authors. It belongs to its issue, else to the session
 // whose conversation owns it, else (a project document) to no node.
 //
-// The address of a retired document of an issue (artifacts.retired_at, docs.RetireDocument),
+// The address of a retired document of an issue (artifact_retirements, docs.RetireDocument),
 // `dispatch://KEY/artifact/<slug>` read by its ref_key, resolves to the issue KEY, whose node it
 // answers in the document's place: the document plays no part in
 // its issue any more, and a citation of it stays valid and reaches what took its place, the issue
 // and its reads. The document read by its uuid is the document still, so its versions, its blocks
-// and its own edges stay readable.
+// and its own edges stay readable. Whether a document is retired is read through a lateral join
+// that its limit keeps the planner from flattening, so that each document probes
+// artifact_retirements by its primary key, where an exists in the select list, like a flattened
+// join, is hashed over the whole table once the planner expects enough documents.
 //
 // One artifact is bound as itself, as one block is (blockNodesAddressed): that is what every read
 // of one node asks for - the document a block's address names, read before the block - and an
@@ -1055,12 +1123,15 @@ func loadArtifactNodes(ctx context.Context, q Queryer, who model.Actor, _ string
 	storedJoin, storedColumns := storedNode("artifact", "a.ref_key")
 	rows, err := q.Query(ctx, `
 		select a.id::text, a.ref_key, a.issue_key, coalesce(a.project_key, ''), a.session_id, a.slug, a.name, a.kind, a.is_primary,
-		       a.created_by, a.created_at, latest.authors, latest.created_at, `+storedColumns+`, a.retired_at is not null
+		       a.created_by, a.created_at, latest.authors, latest.created_at, `+storedColumns+`, retirement.retired is not null
 		from artifacts a
 		left join lateral (
 			select v.authors, v.created_at from artifact_versions v
 			where v.artifact_id = a.id order by v.number desc limit 1
 		) latest on true
+		left join lateral (
+			select true as retired from artifact_retirements r where r.artifact_id = a.id limit 1
+		) retirement on true
 		`+storedJoin+`
 		where `+predicate+` and `+VisibleKind("artifact", "a.ref_key", "$2"), addressed, VisibilityArg(who))
 	if err != nil {
@@ -1320,12 +1391,15 @@ func anchorVersion(alias string) string {
 // The edit lookup repeats events_ask_payload_id's type list (migration 0030), so the planner can
 // prove the partial index serves it.
 //
+// An ask a project document owns carries that document's name beside its node
+// (projectDocumentName), read from the row that gives its reference the document's slug.
+//
 // Its joins to issues and artifacts are lateral probes by key (nodeLoader).
 func loadAskNodes(ctx context.Context, q Queryer, who model.Actor, _ string, _ bool, ids []string, nodes map[[2]string]resolvedNode) error {
 	anchorArtifact := store.CastableUUID(`k.anchor->>'artifact_id'`)
 	storedJoin, storedColumns := storedNode("ask", "k.id::text")
 	rows, err := q.Query(ctx, `
-		select k.id::text, k.issue_key, coalesce(i.project_key, a.project_key, ''), coalesce(a.slug, ''), k.question,
+		select k.id::text, k.issue_key, coalesce(i.project_key, a.project_key, ''), coalesce(a.slug, ''), coalesce(a.name, ''), k.question,
 		       k.author, k.created_at, k.edited_at, edit.edited_by, `+documentColumns("doc")+`,
 		       case
 		         when `+anchorArtifact+` is not null then `+anchorVersion("k")+`
@@ -1334,7 +1408,7 @@ func loadAskNodes(ctx context.Context, q Queryer, who model.Actor, _ string, _ b
 		       end, `+storedColumns+`
 		from asks k
 		left join lateral (select i.project_key from issues i where i.key = k.issue_key limit 1) i on true
-		left join lateral (select a.project_key, a.slug from artifacts a where a.id = k.artifact_id limit 1) a on true
+		left join lateral (select a.project_key, a.slug, a.name from artifacts a where a.id = k.artifact_id limit 1) a on true
 		left join lateral (
 			select doc.id, doc.issue_key, doc.project_key, doc.session_id, doc.slug, doc.kind, doc.is_primary
 			from artifacts doc where doc.id = case
@@ -1359,7 +1433,7 @@ func loadAskNodes(ctx context.Context, q Queryer, who model.Actor, _ string, _ b
 	}
 	defer rows.Close()
 	for rows.Next() {
-		var id, project, slug, question string
+		var id, project, slug, name, question string
 		var issueKey *string
 		var author, editedBy []byte
 		var createdAt time.Time
@@ -1367,7 +1441,7 @@ func loadAskNodes(ctx context.Context, q Queryer, who model.Actor, _ string, _ b
 		var document documentParent
 		var version *int
 		var stored StoredNode
-		targets := append([]any{&id, &issueKey, &project, &slug, &question, &author, &createdAt, &editedAt, &editedBy}, document.targets()...)
+		targets := append([]any{&id, &issueKey, &project, &slug, &name, &question, &author, &createdAt, &editedAt, &editedBy}, document.targets()...)
 		if err := rows.Scan(append(targets, &version, &stored.State, &stored.Visibility)...); err != nil {
 			return fmt.Errorf("scan ask node: %w", err)
 		}
@@ -1380,7 +1454,7 @@ func loadAskNodes(ctx context.Context, q Queryer, who model.Actor, _ string, _ b
 		if parent := document.parent(); parent != nil {
 			node.Parent, node.ParentVersion = parent, version
 		}
-		nodes[[2]string{"ask", id}] = resolvedNode{GraphNode: node, text: question}
+		nodes[[2]string{"ask", id}] = resolvedNode{GraphNode: node, text: question, documentName: projectDocumentName(issueKey, project, slug, name)}
 	}
 	return rows.Err()
 }
@@ -1396,17 +1470,20 @@ func loadAskNodes(ctx context.Context, q Queryer, who model.Actor, _ string, _ b
 // head's owner, and so the owner its reference, and the reference of the block it names, are
 // written under.
 //
+// A comment a project document owns carries that document's name beside its node
+// (projectDocumentName), read from the row that gives its reference the document's slug.
+//
 // Its joins to issues and artifacts are lateral probes by key (nodeLoader).
 func loadCommentNodes(ctx context.Context, q Queryer, who model.Actor, _ string, _ bool, ids []string, nodes map[[2]string]resolvedNode) error {
 	storedJoin, storedColumns := storedNode("comment", "c.id::text")
 	rows, err := q.Query(ctx, `
-		select c.id::text, c.issue_key, coalesce(i.project_key, a.project_key, ''), coalesce(a.slug, ''), c.body,
+		select c.id::text, c.issue_key, coalesce(i.project_key, a.project_key, ''), coalesce(a.slug, ''), coalesce(a.name, ''), c.body,
 		       c.author, c.created_at, c.edited_at, c.deleted_at, c.deleted_by, c.reply_to::text, c.replies_to_block, c.ask_id::text, `+documentColumns("doc")+`,
 		       case when c.anchor->>'artifact_id' is not null then `+anchorVersion("c")+` else c.written_version end,
 		       `+storedColumns+`
 		from comments c
 		left join lateral (select i.project_key from issues i where i.key = c.issue_key limit 1) i on true
-		left join lateral (select a.project_key, a.slug from artifacts a where a.id = c.artifact_id limit 1) a on true
+		left join lateral (select a.project_key, a.slug, a.name from artifacts a where a.id = c.artifact_id limit 1) a on true
 		left join lateral (
 			select doc.id, doc.issue_key, doc.project_key, doc.session_id, doc.slug, doc.kind, doc.is_primary
 			from artifacts doc where doc.id = coalesce((c.anchor->>'artifact_id')::uuid, c.artifact_id) limit 1
@@ -1418,7 +1495,7 @@ func loadCommentNodes(ctx context.Context, q Queryer, who model.Actor, _ string,
 	}
 	defer rows.Close()
 	for rows.Next() {
-		var id, project, slug, body string
+		var id, project, slug, name, body string
 		var issueKey, replyTo, replyBlock, askID *string
 		var author, deletedBy []byte
 		var createdAt time.Time
@@ -1426,7 +1503,7 @@ func loadCommentNodes(ctx context.Context, q Queryer, who model.Actor, _ string,
 		var document documentParent
 		var version *int
 		var stored StoredNode
-		targets := append([]any{&id, &issueKey, &project, &slug, &body, &author, &createdAt, &editedAt, &deletedAt, &deletedBy, &replyTo, &replyBlock, &askID}, document.targets()...)
+		targets := append([]any{&id, &issueKey, &project, &slug, &name, &body, &author, &createdAt, &editedAt, &deletedAt, &deletedBy, &replyTo, &replyBlock, &askID}, document.targets()...)
 		if err := rows.Scan(append(targets, &version, &stored.State, &stored.Visibility)...); err != nil {
 			return fmt.Errorf("scan comment node: %w", err)
 		}
@@ -1450,7 +1527,7 @@ func loadCommentNodes(ctx context.Context, q Queryer, who model.Actor, _ string,
 		default:
 			node.Parent = issueParent(issueKey)
 		}
-		nodes[[2]string{"comment", id}] = resolvedNode{GraphNode: node, text: body}
+		nodes[[2]string{"comment", id}] = resolvedNode{GraphNode: node, text: body, documentName: projectDocumentName(issueKey, project, slug, name)}
 	}
 	return rows.Err()
 }
@@ -1676,8 +1753,25 @@ func itemRef(kind string, issueKey *string, project, slug, id string) string {
 	if issueKey != nil {
 		return "dispatch://" + *issueKey + "/" + kind + "/" + id
 	}
-	if slug == "" || project == "" {
+	if !documentOwned(issueKey, project, slug) {
 		return ""
 	}
 	return "dispatch://" + project + "/artifact/" + slug + "/" + kind + "/" + id
+}
+
+// documentOwned reports whether itemRef addresses an item of no issue under the project document
+// that owns it, `dispatch://<project>/artifact/<slug>/…`: one with a project and a slug.
+func documentOwned(issueKey *string, project, slug string) bool {
+	return issueKey == nil && slug != "" && project != ""
+}
+
+// projectDocumentName is name, the name of the document that owns an ask or a comment, where
+// itemRef addresses that item under the document (documentOwned): an item of a project document.
+// It is "" for an item of an issue, whose reference names the issue and no document, and for an
+// item itemRef gives no address.
+func projectDocumentName(issueKey *string, project, slug, name string) string {
+	if !documentOwned(issueKey, project, slug) {
+		return ""
+	}
+	return name
 }

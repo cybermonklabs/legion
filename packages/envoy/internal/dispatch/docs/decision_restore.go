@@ -412,7 +412,7 @@ func (s *Service) restoreIssueDecisions(ctx context.Context, tx pgx.Tx, issue st
 	}
 	spec, found, err := readIssueDocument(ctx, tx, `
 		select `+issueDocumentColumns+` from artifacts a
-		where a.issue_key = $1 and a.is_primary and a.kind = 'doc' and a.retired_at is null
+		where a.issue_key = $1 and a.is_primary and a.kind = 'doc' and not exists (select 1 from artifact_retirements r where r.artifact_id = a.id)
 	`, issue)
 	if err != nil {
 		return result, fmt.Errorf("read the spec of %s: %w", issue, err)
@@ -421,25 +421,40 @@ func (s *Service) restoreIssueDecisions(ctx context.Context, tx pgx.Tx, issue st
 		return result, fmt.Errorf("issue %s holds no spec to restore its answered asks to", issue)
 	}
 	r.spec = spec
-	decisions, found, err := readIssueDocument(ctx, tx, `select `+issueDocumentColumns+` `+refs.DecisionsDocumentOf("$1"), issue)
+	// Lock the issue owner, then its ask rows, then open the decisions document's live write.
+	// readState opens it when settling rollback edits; otherwise holdDecisionsRoomRemovals
+	// opens it. The spec and any other documents follow.
+	if _, _, err := lockArtifactOwner(ctx, tx, spec.id); err != nil {
+		return result, err
+	}
+	decisions, found, err := readIssueDocument(ctx, tx, `select `+issueDocumentColumns+` `+refs.DecisionsDocumentOf("$1", false), issue)
 	if err != nil {
 		return result, fmt.Errorf("read the decisions document of %s: %w", issue, err)
 	}
+	var prior *documentRetirement
 	if found {
+		retired, err := documentRetired(ctx, tx, decisions.id)
+		if err != nil {
+			return result, err
+		}
+		if retired {
+			// A rollback edit made this retired document owed again. Clear the row under the
+			// owner lock so the pass can write the document. Before this transaction commits,
+			// the pass either retires it again, keeping the first time and advancing both
+			// marks, or puts the old row back unchanged if it leaves work.
+			cleared, err := clearRetirement(ctx, tx, decisions.id)
+			if err != nil {
+				return result, fmt.Errorf("clear the retirement of the decisions document of %s: %w", issue, err)
+			}
+			prior = &cleared
+		}
 		r.decisions = &decisions
-	}
-	// The issue's owner lock first, as every writer of its documents takes it (lockArtifactOwner),
-	// then the rows of its asks, then each document's live write: the decisions document's first,
-	// which the read of its room's removals opens (holdDecisionsRoomRemovals), then the spec's and
-	// each other document's.
-	if _, _, err := lockArtifactOwner(ctx, tx, spec.id); err != nil {
-		return result, err
 	}
 	var owing string
 	if err := tx.QueryRow(ctx, `
 		select coalesce((select a.ref_key from artifacts a
 		                 join document_block_versions owed on owed.artifact_id = a.id and owed.version is null
-		                 where a.issue_key = $1 and a.kind = 'doc' and a.retired_at is null
+		                 where a.issue_key = $1 and a.kind = 'doc' and not exists (select 1 from artifact_retirements r where r.artifact_id = a.id)
 		                 order by a.created_at, a.id limit 1), '')
 	`, issue).Scan(&owing); err != nil {
 		return result, fmt.Errorf("read whether the documents of %s owe their block index: %w", issue, err)
@@ -447,7 +462,7 @@ func (s *Service) restoreIssueDecisions(ctx context.Context, tx pgx.Tx, issue st
 	if owing != "" {
 		return result, fmt.Errorf("%w: %s owes its block index", errBlockIndexOwed, owing)
 	}
-	if err := r.readState(ctx); err != nil {
+	if err := r.readState(ctx, prior != nil && convert); err != nil {
 		return result, err
 	}
 	if r.decisions != nil {
@@ -497,8 +512,8 @@ func (s *Service) restoreIssueDecisions(ctx context.Context, tx pgx.Tx, issue st
 		return result, err
 	}
 	if r.convert && r.decisions != nil && r.sectionsLeft == 0 && !r.decisionsHoldAsks {
-		retirement, err := RetireDocument(ctx, tx, r.decisions.id, DecisionStepActor,
-			"The decisions step converted every section of the issue's decisions document into the spec's decisions and readings, and moved every ask block it held into the spec.")
+		retirement, err := retireDocument(ctx, tx, r.decisions.id, DecisionStepActor,
+			"The decisions step converted every section of the issue's decisions document into the spec's decisions and readings, and moved every ask block it held into the spec.", prior)
 		if err != nil {
 			return result, err
 		}
@@ -509,18 +524,20 @@ func (s *Service) restoreIssueDecisions(ctx context.Context, tx pgx.Tx, issue st
 			})
 		}
 		result.Retired = true
+	} else if prior != nil {
+		if err := prior.putBack(ctx, tx, r.decisions.id); err != nil {
+			return result, fmt.Errorf("put back the retirement of the decisions document of %s: %w", issue, err)
+		}
 	}
 	return result, nil
 }
 
-// readState reads, in the issue's transaction, the rows of every question ask of the issue,
-// locked as a writer of an ask's row takes it (`for no key update`), which of them hold an answer
-// on row and node (answered), which of them a person removed from the document its row names
-// (removed: their node's newest removed_by asserts), every document of the issue that stands, and
-// the blocks their block indexes hold: every block of the spec, and every ask block of each.
+// readState locks and reads the issue's question asks. Where settleDecisions, it settles
+// rollback edits into a version before reading the asks' stored answers and removals,
+// the standing documents, every block of the spec, and every document's ask blocks.
 //
 // kept for one release: decisions-step
-func (r *issueRestore) readState(ctx context.Context) error {
+func (r *issueRestore) readState(ctx context.Context, settleDecisions bool) error {
 	rows, err := r.tx.Query(ctx, `
 		select `+AskColumns+` from asks a
 		where a.issue_key = $1 and a.kind = 'question'
@@ -542,6 +559,16 @@ func (r *issueRestore) readState(ctx context.Context) error {
 	rows.Close()
 	if err := rows.Err(); err != nil {
 		return fmt.Errorf("read the asks of %s: %w", r.issue, err)
+	}
+	if settleDecisions {
+		// The owner and ask rows are already locked. Open the same live write the conversion
+		// uses; settling now makes the new version and block index visible to the planner.
+		if err := r.service.JoinWrite(ctx, r.decisions.id); err != nil {
+			return err
+		}
+		if _, err := r.writeVersion(ctx, *r.decisions, &r.result.DecisionsVersion, true); err != nil {
+			return fmt.Errorf("settle rollback edits of the decisions document of %s: %w", r.issue, err)
+		}
 	}
 	removed, err := r.tx.Query(ctx, `
 		select k.id::text from asks k
@@ -573,7 +600,7 @@ func (r *issueRestore) readState(ctx context.Context) error {
 	}
 	documents, err := r.tx.Query(ctx, `
 		select `+issueDocumentColumns+` from artifacts a
-		where a.issue_key = $1 and a.kind = 'doc' and a.retired_at is null
+		where a.issue_key = $1 and a.kind = 'doc' and not exists (select 1 from artifact_retirements r where r.artifact_id = a.id)
 		order by a.created_at, a.id
 	`, r.issue)
 	if err != nil {
@@ -595,7 +622,7 @@ func (r *issueRestore) readState(ctx context.Context) error {
 	blocks, err := r.tx.Query(ctx, `
 		select b.artifact_id::text, b.block_id, b.type from document_blocks b
 		join artifacts a on a.id = b.artifact_id
-		where a.issue_key = $1 and a.kind = 'doc' and a.retired_at is null and (b.artifact_id = $2::uuid or b.type = 'ask')
+		where a.issue_key = $1 and a.kind = 'doc' and not exists (select 1 from artifact_retirements r where r.artifact_id = a.id) and (b.artifact_id = $2::uuid or b.type = 'ask')
 	`, r.issue, r.spec.id)
 	if err != nil {
 		return fmt.Errorf("read the blocks of the documents of %s: %w", r.issue, err)
@@ -691,16 +718,20 @@ func (r *issueRestore) moveRows(ctx context.Context) error {
 	return nil
 }
 
-// writeVersion writes the version of document the pass's live write left (snapshotVersion, as
-// SnapshotVersion writes it), with what the pass added to document (stepCasesFor) as the
-// decisions step's own write, and its artifact.version event, under which the version's block
-// index states its facts (graphstore.Caused) and its references are stamped, as every version a
-// route writes is. It records the version's number in *number and answers the event, NoEvent
-// where no version was written.
+// writeVersion snapshots the pass's live write (snapshotVersion, stepCasesFor) or settles
+// rollback edits (SettleVersion). Either way it records the version number, stamps the
+// references, and states the block index's facts under the artifact.version event.
+// It returns NoEvent if no version was written.
 //
 // kept for one release: decisions-step
-func (r *issueRestore) writeVersion(ctx context.Context, document issueDocument, number *int) (int64, error) {
-	written, err := r.service.snapshotVersion(ctx, document.id, DecisionStepActor, false, r.stepCasesFor(document.id))
+func (r *issueRestore) writeVersion(ctx context.Context, document issueDocument, number *int, settles bool) (int64, error) {
+	var written VersionResult
+	var err error
+	if settles {
+		written, err = r.service.SettleVersion(ctx, document.id, DecisionStepActor)
+	} else {
+		written, err = r.service.snapshotVersion(ctx, document.id, DecisionStepActor, false, r.stepCasesFor(document.id))
+	}
 	if err != nil {
 		return graphstore.NoEvent, err
 	}

@@ -13,10 +13,10 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
-	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/heavybodies"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest/crafted"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/logtest"
 )
@@ -109,7 +109,7 @@ func TestTheLatestVersionsStoresHoldNoWordOfAPendingInsertOnceItsDeleteCommits(t
 const deleteLatencyRuns = 20
 
 // latencySpec is a spec of a realistic size: sixteen sections, each a heading and nine paragraphs
-// of 42 words of the load harness's vocabulary (docstest.SpecSentence), 160 blocks and about 38 KB.
+// of 42 words of the load harness's vocabulary (crafted.SpecSentence), 160 blocks and about 38 KB.
 // BenchmarkDeleteOfAPendingInsertSettle adds a paragraph for each insert it deletes, which brings
 // it to about 200 blocks and 40 KB.
 func latencySpec() string {
@@ -118,7 +118,7 @@ func latencySpec() string {
 	for section := 1; section <= 16; section++ {
 		fmt.Fprintf(&b, "## Section %d\n\n", section)
 		for range 9 {
-			b.WriteString(docstest.SpecSentence(r, 42) + ".\n\n")
+			b.WriteString(crafted.SpecSentence(r, 42) + ".\n\n")
 		}
 	}
 	return b.String()
@@ -230,8 +230,8 @@ func BenchmarkDeleteOfAPendingInsertSettle(b *testing.B) {
 			}
 			slices.Sort(settled)
 			slices.Sort(unsettled)
-			with50, with99 := percentileOfDismissedScale(settled, 0.50), percentileOfDismissedScale(settled, 0.99)
-			without50, without99 := percentileOfDismissedScale(unsettled, 0.50), percentileOfDismissedScale(unsettled, 0.99)
+			with50, with99 := nearestRank(settled, 0.50), nearestRank(settled, 0.99)
+			without50, without99 := nearestRank(unsettled, 0.50), nearestRank(unsettled, 0.99)
 			b.Logf("%s: the delete with its settle: p50 %.1f ms, p99 %.1f ms; without it: p50 %.1f ms, p99 %.1f ms; over %d runs each",
 				document.name, msOf(with50), msOf(with99), msOf(without50), msOf(without99), len(settled))
 			b.Logf("%s: the settle adds p50 %.1f ms, p99 %.1f ms", document.name, msOf(with50-without50), msOf(with99-without99))

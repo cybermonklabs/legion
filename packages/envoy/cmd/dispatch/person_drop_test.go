@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testbaseline"
 )
 
@@ -52,7 +53,7 @@ const personDropSession = "ses_person_drop_agent"
 // neither ask.
 func TestADropByAPersonScopedBrokerTokenUnderTheBaseStays(t *testing.T) {
 	ctx := context.Background()
-	databaseURL := censusDatabase(t)
+	databaseURL := storetest.Empty(t)
 	base := baseRelease(t)
 	baseline := testbaseline.Commit(t)
 	broker := ciphertokentest.NewStubBroker(t)

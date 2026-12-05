@@ -18,9 +18,15 @@
 #                                      (the plan's "For the root to delete"), printed with its
 #                                      thing; or the reading of a retired document's slug
 #                                      (refs.RetiredDecisionsSlug), or a citation
-#                                      dispatch://KEY/artifact/decisions-md in
-#                                      packages/envoy/cmd/listener/api.go or
-#                                      packages/daemon/internal/pause/pause.go
+#                                      dispatch://KEY/artifact/decisions-md, or of a retired
+#                                      document whose slug ends in -decisions-md, in
+#                                      packages/envoy/cmd/listener/api.go,
+#                                      packages/envoy/internal/dispatch/api/authorities_v2.go,
+#                                      packages/daemon/internal/pause/pause.go,
+#                                      packages/pi-shared/src/phase-reminder.ts,
+#                                      packages/pi-shared/src/session-activity.ts,
+#                                      packages/dispatch/README.md or
+#                                      packages/dispatch/e2e/issue-page-n-header.e2e.ts
 #     hit <path>:<n>: <line>           a production line that still spells one, which fails
 # Research records under docs/research/ are not production code: claim rows, recorded test
 # evidence and an inventory of an issue's documents as it stood, whose bytes are the evidence they
@@ -57,12 +63,12 @@
 # Before it reads the checkout it reads a planted instance through the same search and the same
 # admission, as the first sweep does: a scratch git repository under the run's own directory
 # holding a copy of gated-steps.ts, of each file it admits lines of the view, its tab or its route
-# from (DecisionsPanel.tsx, issue-tab-list.ts, IssuePage.tsx, page-words.ts and routes.ts) and of a
+# from (DecisionsPanel.tsx, issue-tab-list.ts, IssuePage.tsx, page-words.ts and page-routes.ts) and of a
 # web test (gated-steps.test.ts), each with one line sending the step added; a copy of
 # event-refresh.ts, whose four query keys it admits, with two lines added, one holding the word in
 # an array beside the word query and one holding a query key beside a step list; and a scratch file
 # no admission names, holding the text of each line admitted by its file and its exact text alone
-# (in event-feed-socket.test.tsx, event-feed.test.ts, routes.ts, DecisionsPanel.tsx,
+# (in event-feed-socket.test.tsx, event-feed.test.ts, page-routes.ts, DecisionsPanel.tsx,
 # DecisionsPanel.test.tsx and DecisionsFilterBody.drawn.test.tsx). Each added line is printed as
 # `planted hit …` and must be reported as a hit, and the copy of event-refresh.ts must read no other
 # hit. It then reads the daemon's
@@ -174,9 +180,21 @@ sweep_grep() {
 readonly literal='decisions\.md|decisions-md|ArtifactRoleDecisions|GatedStepDecisions|DesignStepDecisions'
 readonly catalog_migration=packages/envoy/internal/dispatch/store/migrations/20261117093337_decisions_documents.up.sql
 readonly applied_migration=packages/envoy/internal/dispatch/store/migrations/20261101162254_decision_records.up.sql
-# The citation packages/envoy/cmd/listener/api.go and packages/daemon/internal/pause/pause.go
-# carry: a retired decisions document's address under any issue key.
-readonly retired_citation='dispatch://[A-Z][A-Z0-9]*-[0-9]+/artifact/decisions-md'
+# The citation the files `citing_path` names carry: a retired decisions document's address under
+# any issue key, its slug `decisions-md` or one that ends in `-decisions-md` (a part's).
+readonly retired_citation='dispatch://[A-Z][A-Z0-9]*-[0-9]+/artifact/([a-z0-9]+-)*decisions-md'
+
+# citing_path PATH: PATH is a file whose lines cite a retired decisions document by its address.
+citing_path() {
+  case "$1" in
+    packages/envoy/cmd/listener/api.go | packages/envoy/internal/dispatch/api/authorities_v2.go | \
+      packages/daemon/internal/pause/pause.go | packages/pi-shared/src/phase-reminder.ts | \
+      packages/pi-shared/src/session-activity.ts | packages/dispatch/README.md | \
+      packages/dispatch/e2e/issue-page-n-header.e2e.ts) return 0 ;;
+  esac
+  return 1
+}
+
 # The research records' directory: no production code, so the sweep leaves each record out by
 # that directory, counting its lines apart.
 readonly research_dir=docs/research/
@@ -258,14 +276,13 @@ literal_sweep() {
       kept_paths["$path"]="$class"
       continue
     fi
-    if [[ "$path" == packages/envoy/internal/dispatch/refs/graph.go &&
+    if [[ "$path" == packages/envoy/internal/dispatch/refs/decisions_document.go &&
       "$text" =~ RetiredDecisionsSlug\ =\ \"decisions-md\" ]]; then
       printf 'admitted %s:%s serves the reading of a retired document'"'"'s slug (refs.RetiredDecisionsSlug)\n' "$path" "$number"
       admitted=$((admitted + 1))
       continue
     fi
-    if [[ ("$path" == packages/envoy/cmd/listener/api.go || "$path" == packages/daemon/internal/pause/pause.go) &&
-      "$text" =~ $retired_citation ]]; then
+    if citing_path "$path" && [[ "$text" =~ $retired_citation ]]; then
       printf 'admitted %s:%s serves a citation dispatch://KEY/artifact/decisions-md, a valid citation of a retired document\n' "$path" "$number"
       admitted=$((admitted + 1))
       continue
@@ -453,13 +470,13 @@ step_admission() {
         "$text" != *"presetPath(seeded.key, ${quoted_word})"* &&
         "$text" != *"presetPath(key, ${quoted_word})"* ]] ||
         printf 'test material: the Decisions filter of the issue page' ;;
-    packages/dispatch/web/src/features/refs/routes.ts)
+    packages/dispatch/web/src/features/refs/page-routes.ts)
       if [[ "$text" == *"| { key: string; kind: ${quoted_word} }"* ]]; then
         printf 'the dispatch://KEY/decisions route (IssueRoute)'
       elif [[ "$bare" == "| ${quoted_word}" && "$declaration" == IssueTab ]]; then
         printf 'the Decisions tab the dispatch://KEY/decisions route opens (IssueTab)'
-      elif [[ "$bare" == "${quoted_word}," && "$declaration" == PLAIN_ISSUE_TABS ]]; then
-        printf 'the dispatch://KEY/decisions route (PLAIN_ISSUE_TABS)'
+      elif [[ "$bare" == "${quoted_word}," && ("$declaration" == PLAIN_ISSUE_TABS || "$declaration" == ISSUE_TABS) ]]; then
+        printf 'the dispatch://KEY/decisions route (%s)' "$declaration"
       # The tabs whose whole route is the tab, the plain ones and the Decisions tab the product keeps
       # (883651223053).
       elif [[ "$bare" == "const ISSUE_TAB_ROUTES = [...PLAIN_ISSUE_TABS, ${quoted_word}] as const;" ]]; then
@@ -504,12 +521,60 @@ step_admission() {
       [[ ! "$bare" =~ ^\[${dq}\{[A-Za-z]+\}${dq},\ ${dq}decisions${dq}\],$ ]] ||
         printf 'test material: the Decisions tab of the filter row' ;;
     packages/dispatch/web/src/features/issue-page/presets.test.ts | packages/dispatch/web/src/features/issue-page/decisions-filter/decisions-parts.test.ts | packages/dispatch/web/src/features/issue-page/decisions-filter/decisions-entries.test.tsx)
-      [[ ! "$text" =~ presetView\(.*,\ ${dq}decisions${dq}, && "$text" != *"drawn(root, ${quoted_word})"* ]] ||
+      [[ ! "$text" =~ presetView\(.*,\ ${dq}decisions${dq}, && "$text" != *"drawn(root, ${quoted_word})"* &&
+        "$text" != *"[${dq}spec${dq}, ${dq}verification${dq}, ${dq}plan${dq}, ${quoted_word}]"* ]] ||
         printf 'test material: the Decisions filter of the issue page' ;;
     packages/dispatch/web/src/features/issue-page/issue-address.test.ts)
       [[ "$text" != *"presetPath(${dq}CORE-1${dq}, ${quoted_word})"* &&
-        "$text" != *"[${dq}spec${dq}, ${dq}verification${dq}, ${dq}plan${dq}, ${quoted_word}]"* ]] ||
+        "$text" != *"[${dq}spec${dq}, ${dq}verification${dq}, ${dq}plan${dq}, ${quoted_word}]"* &&
+        "$text" != *"[${dq}dashboard${dq}, ${dq}spec${dq}, ${dq}verification${dq}, ${dq}plan${dq}, ${quoted_word}]"* ]] ||
         printf 'test material: the Decisions filter of the issue page'"'"'s address' ;;
+    packages/dispatch/web/src/features/issue-page/IssueHeader.test.tsx)
+      if [[ "$bare" == "${quoted_word}," && "$declaration" == TWENTY_LABELS ]]; then
+        printf 'test material: an issue label in TWENTY_LABELS'
+      fi
+      ;;
+    packages/dispatch/web/src/features/issue-page/spec-filter/SpecFilterBody.drawn.test.tsx)
+      [[ "$text" != *"getQueryState([${quoted_word}, KEY])"* &&
+        "$text" != *"setQueryDefaults([${quoted_word}, KEY],"* ]] ||
+        printf 'test material: the query key of the Decisions view' ;;
+    packages/dispatch/web/src/features/issue-page/waiting-walk.test.tsx)
+      if [[ "$text" == *"presetPath(KEY, ${quoted_word})"* ]]; then
+        printf 'test material: the Decisions filter of the issue page'"'"'s address'
+      elif [[ "$text" == *"refresh(client, [${quoted_word}, KEY])"* ]]; then
+        printf 'test material: the query key of the Decisions view'
+      fi
+      ;;
+    packages/dispatch/web/src/features/margin/DecisionCard.tsx)
+      [[ "$text" != *"[${quoted_word}, <key>]"* ]] ||
+        printf 'the query key of the Decisions read' ;;
+    packages/dispatch/web/src/features/dashboard/fixtures/decisions.json)
+      [[ "$bare" != "${quoted_word}: []," ]] ||
+        printf 'test material: the old decisions member of the Decisions view'"'"'s read, kept for one release (compat-objects)' ;;
+    packages/dispatch/web/src/api/event-compatibility.test.ts)
+      [[ "$bare" != "[${quoted_word}, key]," ]] ||
+        printf 'test material: the query key of the Decisions view' ;;
+    packages/dispatch/web/src/features/refs/dashboard-pages-file.test.ts)
+      [[ "$bare" != "{ page: ${quoted_word}, reference: ${quoted_word} }," ]] ||
+        printf 'test material: the Decisions tab of the dashboard'"'"'s pages file' ;;
+    packages/dispatch/web/src/features/refs/threads-route.test.ts)
+      [[ "$bare" != "[${dq}/issues/ACME-1/decisions${dq}, ${quoted_word}]," ]] ||
+        printf 'test material: the dispatch://KEY/decisions route' ;;
+    packages/dispatch/e2e/ask-body-today.e2e.ts)
+      [[ "$text" != *"[${quoted_word}, ${dq}spec${dq}]"* &&
+        "$text" != *"surface === ${quoted_word}"* ]] ||
+        printf 'test material: the Decisions tab of today'"'"'s issue page' ;;
+    packages/dispatch/e2e/issue-page-dashboard.e2e.ts)
+      [[ "$text" != *"presetPath(key, ${quoted_word})"* &&
+        "$text" != *"[${dq}conversation${dq}, ${dq}spec${dq}, ${dq}verification${dq}, ${dq}plan${dq}, ${quoted_word}]"* ]] ||
+        printf 'test material: the Decisions filter of the issue page' ;;
+    packages/dispatch/e2e/issue-page-j.e2e.ts)
+      if [[ "$text" == *"presetToggle(page, ${quoted_word})"* || "$text" == *"presetPath(seeded.key, ${quoted_word})"* ]]; then
+        printf 'test material: the Decisions filter of the issue page'
+      elif [[ "$text" == *"[${dq}coverage${dq}, ${quoted_word}, ${dq}results${dq}]"* ]]; then
+        printf 'test material: the Decisions read route'
+      fi
+      ;;
     packages/dispatch/web/src/features/issue-page/useIssueTree.test.tsx)
       if [[ ("$bare" == "| ${quoted_word}" && "$declaration" == TreeRead) ||
         ("$bare" == "${quoted_word}," && "$declaration" == TREE_READS) || "$text" == *"answered(${quoted_word});"* ]]; then
@@ -524,6 +589,9 @@ step_admission() {
     packages/dispatch/web/src/features/issue/gated-steps.test.ts)
       [[ "$text" != *"gatedStepEntries(gating(${quoted_word}, "* ]] ||
         printf 'test material: a stored step list holding the retired step, which GATED_STEPS still reads (contract-read-side)' ;;
+    packages/contracts/src/dashboard-pages.json)
+      [[ "$bare" != "${dq}page${dq}: ${quoted_word}," && "$bare" != "${dq}reference${dq}: ${quoted_word}" ]] ||
+        printf 'the Decisions tab of the dashboard'"'"'s pages file' ;;
     packages/contracts/src/legion-roles.ts)
       [[ "$text" != *"GATED_STEPS ="* ]] || printf 'GATED_STEPS, kept for one release (contract-read-side)' ;;
     packages/contracts/src/dispatch-api-documents.ts)
@@ -571,7 +639,7 @@ readonly -a planted_step_paths=(
   packages/dispatch/web/src/features/issue/issue-tab-list.ts
   packages/dispatch/web/src/features/issue/IssuePage.tsx
   packages/dispatch/web/src/features/issue-page/page-words.ts
-  packages/dispatch/web/src/features/refs/routes.ts
+  packages/dispatch/web/src/features/refs/page-routes.ts
   packages/dispatch/web/src/features/issue/gated-steps.test.ts
 )
 readonly planted_word="${dq}decisions${dq}"
@@ -665,7 +733,7 @@ bun -e '
   const [, apiPath, rolesPath, ...words] = process.argv;
   const [api, roles] = await Promise.all([import(apiPath), import(rolesPath)]);
   const register = api.LegionGateRegisterRequest.shape.step;
-  const secret = (steps) => api.LegionControllerSecretResponse.safeParse({ secret: "s", designGateSteps: steps }).success;
+  const secret = (steps) => api.LegionControllerSecretResponse.safeParse({ secret: "s", designGateSteps: steps, watchedWorkflows: [] }).success;
   console.log(`DESIGN_GATE_STEPS=${roles.DESIGN_GATE_STEPS.join(",")}`);
   for (const word of words) {
     console.log(`register_${word}=${register.safeParse(word).success}`);

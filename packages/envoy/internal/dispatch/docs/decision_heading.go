@@ -24,17 +24,19 @@ type HeadingDecision struct {
 }
 
 // DecisionHeading reads the section that the heading block blockID opens in document artifactID,
-// through q, and reports whether there is one. The document must be a decisions document that
-// stands (decisions_documents()). The section is cut by the decisions step's section reader
-// (decisionSectionsOf) from the document as this server holds it. A retired document, another
-// document, a block that opens no section, and a section under `## Replaced` each answer found
-// false.
+// through q, and reports whether there is one. The document must be a decisions document
+// (decisions_documents()) and must not have a retirement row, even if the step owes it again.
+// The section is cut by the decisions step's section reader (decisionSectionsOf).
+// Other documents, a block that opens no section, and a section under `## Replaced` return
+// found false.
 //
 // kept for one release: heading-keep
 func (s *Service) DecisionHeading(ctx context.Context, q graphstore.Queryer, artifactID, blockID string) (HeadingDecision, bool, error) {
 	var standing bool
-	if err := q.QueryRow(ctx, `select exists(select 1 from decisions_documents() where id = $1::uuid)`, artifactID).
-		Scan(&standing); err != nil {
+	if err := q.QueryRow(ctx, `
+		select exists (select 1 from decisions_documents() where id = $1::uuid)
+		   and not exists (select 1 from artifact_retirements where artifact_id = $1::uuid)
+	`, artifactID).Scan(&standing); err != nil {
 		return HeadingDecision{}, false, fmt.Errorf("read whether %s is a decisions document: %w", artifactID, err)
 	}
 	if !standing {

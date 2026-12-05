@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"slices"
@@ -9,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/decisionread"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -39,6 +41,143 @@ func readIssueDecisions(t *testing.T, handler http.Handler, key string) issueDec
 		t.Fatalf("GET /api/v1/issues/%s/decisions: status=%d body=%s", key, response.Code, response.Body.String())
 	}
 	return decodeBody[issueDecisions](t, response)
+}
+
+// footnotedDecision is the spec of the footnote cases: an agent's decision whose words call a note
+// the spec defines outside the decision block, and a label nothing defines.
+const footnotedDecision = ":::decision{#d-table}\nWe chose the table[^1] over the file[^zz].\n:::\n\n# Notes\n\n[^1]: The table is the simplest storage.\n"
+
+// decisionEntryTree is the text_tree of the Decisions read's entry of the decision block blockID
+// of the issue's spec, read as alice with trees, and the entry's text.
+func decisionEntryTree(t *testing.T, handler http.Handler, key, blockID string) (json.RawMessage, string) {
+	t.Helper()
+	view := readIssueDecisions(t, handler, key)
+	for index, entry := range view.Entries {
+		if entry.Document != nil && entry.Document.BlockID == blockID {
+			return treeAt(t, handler, "/api/v1/issues/"+key+"/decisions", fmt.Sprintf("entries.%d.text_tree", index)), entry.Text
+		}
+	}
+	t.Fatalf("the Decisions read holds no entry of the block %q: %#v", blockID, view.Entries)
+	return nil, ""
+}
+
+// The read answers a decision's `[^label]` as its document reads it, for a caller that asked for
+// trees, as the batched reference read answers a block's: a footnote reference where the
+// document defines the label outside the decision block,
+// right after the words before it, and text where nothing in the document defines it. A
+// decision's text is its block's content, so it holds no definition the document writes outside
+// the block, and that text read alone reads every call as text. The tree holds the words around
+// each call, and no footnote definition or stand-in's `x` that the read resolves the calls with.
+func TestTheDecisionsReadCarriesTheFootnoteReferencesTheDocumentHolds(t *testing.T) {
+	t.Parallel()
+	handler, _ := blockIndexHandler(t)
+	createReferenceAPIProject(t, handler, "CORE")
+	issue := createSpecIssue(t, handler, "CORE", footnotedDecision)
+	tree, text := decisionEntryTree(t, handler, issue.Key, "d-table")
+	if !strings.Contains(text, "[^1]") || strings.Contains(text, "]:") {
+		t.Fatalf("the decision's text %q, want its call of the note and no footnote definition", text)
+	}
+	requireFootnotedTree(t, "the decision's text_tree", tree,
+		&footnotedReference{label: "1", follows: "We chose the table"},
+		"We chose the table", " over the file[^zz].")
+}
+
+// changeAnchorQuote is the quote a decision card anchors a Change of the decision of
+// TestAChangeQuotingADecisionThatCallsADefinedNoteAnchorsToIt to: the words of the decision's
+// first block, as `decision-card/change-anchor.ts`'s anchorQuote reads them from the Decisions
+// read's tree through `refs/tree-fragment.ts`'s wordsOf (decisionCardQuote). The tree holds the
+// defined call `[^1]` as a footnote reference, which wordsOf reads as one space before the words
+// after it, and those words open with their own space, so two spaces stand where the markdown
+// writes the call, as they do in the document's text that pmdoc.FindQuote matches.
+const changeAnchorQuote = "We chose the table  over the file."
+
+// decisionCardNode is a display tree as `refs/tree-fragment.ts`'s wordsOf reads it: a node's own
+// characters where it holds a string `text` (textOf), and otherwise its `content` (childrenOf).
+type decisionCardNode struct {
+	Type    string             `json:"type"`
+	Text    *string            `json:"text"`
+	Content []decisionCardNode `json:"content"`
+}
+
+// decisionCardWords is wordsOf over node: every text's characters in document order, with one
+// space before a text where anything that is no text stands between it and the text before - a
+// node's open or close, or a leaf that is no text, such as a footnote reference or a hard break.
+func decisionCardWords(node decisionCardNode) string {
+	var words strings.Builder
+	apart := false
+	var read func(current decisionCardNode)
+	read = func(current decisionCardNode) {
+		if current.Text != nil {
+			if apart && words.Len() > 0 {
+				words.WriteByte(' ')
+			}
+			words.WriteString(*current.Text)
+			apart = false
+			return
+		}
+		apart = true
+		for _, child := range current.Content {
+			read(child)
+		}
+		apart = true
+	}
+	read(node)
+	return words.String()
+}
+
+// decisionCardQuote is `decision-card/change-anchor.ts`'s anchorQuote of a decision whose
+// text_tree is tree: the words (decisionCardWords) of the tree holding its first top-level block
+// that is no heading and nothing else (anchorBlock).
+func decisionCardQuote(t *testing.T, tree json.RawMessage) string {
+	t.Helper()
+	var reading decisionCardNode
+	if err := json.Unmarshal(tree, &reading); err != nil {
+		t.Fatalf("decode the decision's text_tree %s: %v", tree, err)
+	}
+	for _, block := range reading.Content {
+		if block.Type != "heading" {
+			reading.Content = []decisionCardNode{block}
+			return decisionCardWords(reading)
+		}
+	}
+	t.Fatalf("the decision's text_tree holds no block, so the card quotes none:\n\t%s", tree)
+	return ""
+}
+
+// A Change that a decision card writes of a decision whose words call a note the document defines
+// outside the decision is anchored in the spec. The
+// card quotes the block's words as the Decisions read's tree holds them (changeAnchorQuote), and
+// posts the comment on the spec by its id with no occurrence; the server finds the quote with
+// pmdoc.FindQuote. A tree read from the decision's text alone holds the call as the text `[^1]`,
+// so the card would quote "We chose the table[^1] over the file.", which the document's text does
+// not hold, and the server would refuse the Change.
+func TestAChangeQuotingADecisionThatCallsADefinedNoteAnchorsToIt(t *testing.T) {
+	t.Parallel()
+	handler, _ := blockIndexHandler(t)
+	createReferenceAPIProject(t, handler, "CORE")
+	const paragraph = "We chose the table[^1] over the file."
+	issue := createSpecIssue(t, handler, "CORE",
+		":::decision{#d-table}\n"+paragraph+"\n:::\n\n# Notes\n\n[^1]: The table is the simplest storage.\n")
+	tree, _ := decisionEntryTree(t, handler, issue.Key, "d-table")
+	if got := decisionCardQuote(t, tree); got != changeAnchorQuote {
+		t.Fatalf("the card quotes the decision's first block as %q, want %q:\n\t%s", got, changeAnchorQuote, tree)
+	}
+	ids := blockIDsByText(t, handler, issue.PrimaryArtifactID)
+	block, held := ids[paragraph]
+	if !held {
+		t.Fatalf("the spec holds no block %q; its blocks are %v", paragraph, ids)
+	}
+	anchor := map[string]string{"artifact": issue.PrimaryArtifactID, "quote": changeAnchorQuote}
+	created := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments", map[string]any{
+		"anchor": anchor,
+		"body":   "Measure the file first.",
+	}, "alice")
+	if created.Code != http.StatusCreated {
+		t.Fatalf("the Change anchored to %q: status=%d body=%s", anchor["quote"], created.Code, created.Body.String())
+	}
+	if got := decodeBody[anchoredRecord](t, created).Anchor.BlockID; got != block {
+		t.Fatalf("the Change's anchor block_id = %q, want the decision's paragraph, %q", got, block)
+	}
 }
 
 // keepBlock is a person's Keep of the decision at blockID, at the text sum the read served them.
@@ -101,7 +240,7 @@ func TestTheOldDecisionsMembersAnswerFromTheStore(t *testing.T) {
 		agent, person := decisions[agentRef], decisions[personRef]
 		if len(view.Decisions) != 2 || agent.Kind != "agent" || person.Kind != "person" {
 			t.Fatalf("%s the old decisions member = %s, want the decision %s (agent) and the answered ask %s (person) and nothing else",
-				when, entryJSON(t, view.Decisions), agentRef, personRef)
+				when, asJSON(t, view.Decisions), agentRef, personRef)
 		}
 		if _, listed := decisions["dispatch://CORE-1/ask/"+open]; listed {
 			t.Fatalf("%s the old decisions member lists the open ask %s", when, open)
@@ -109,7 +248,7 @@ func TestTheOldDecisionsMembersAnswerFromTheStore(t *testing.T) {
 		for _, decision := range []model.Decision{agent, person} {
 			if len(decision.Links) != 1 || decision.Links[0].To.ID != spec.address("r1") {
 				t.Errorf("%s %s answers the links %s, want one, to %s, from its shaped tuple",
-					when, decision.Ref, entryJSON(t, decision.Links), spec.address("r1"))
+					when, decision.Ref, asJSON(t, decision.Links), spec.address("r1"))
 			}
 		}
 		if !agent.WaitingReview || person.WaitingReview || agent.TextSHA256 != decisionread.TextSum(agent.Text) {
@@ -192,16 +331,16 @@ func TestTheOldDecisionsMemberAnswersAPersonsUnkeptDecisionAsAPersons(t *testing
 	if len(decisions) != 2 || person.Kind != "person" || person.WaitingReview || person.Kept != nil ||
 		agent.Kind != "agent" || !agent.WaitingReview || agent.Kept != nil {
 		t.Fatalf("the old decisions member = %s, want alice's p1 of kind person waiting for nobody and the agent's a1 of kind agent waiting for review, neither kept",
-			entryJSON(t, decisions))
+			asJSON(t, decisions))
 	}
 	if entry, found := entries[spec.address("p1")]; !found || entry.Kind != "agent" || entry.DecidedBy == nil || entry.DecidedBy.Kind != graphstore.KindPerson {
-		t.Errorf("the entry of p1 reads %s (found %t), want kind agent, the node's shape, decided by a person", entryJSON(t, entry), found)
+		t.Errorf("the entry of p1 reads %s (found %t), want kind agent, the node's shape, decided by a person", asJSON(t, entry), found)
 	}
 
 	keepBlock(t, handler, spec.id, "p1", person.TextSHA256)
 	decisions, _ = read()
 	if kept := decisions["p1"]; kept.Kind != "agent" || kept.Kept == nil || kept.Kept.KeptBy != "alice" || kept.WaitingReview {
-		t.Errorf("after alice's Keep the old decisions member answers p1 as %s, want kind agent with alice's Keep, waiting for nobody", entryJSON(t, kept))
+		t.Errorf("after alice's Keep the old decisions member answers p1 as %s, want kind agent with alice's Keep, waiting for nobody", asJSON(t, kept))
 	}
 }
 
@@ -245,6 +384,7 @@ func TestBothOldMembersNameTheOldestOfAnIssuesTwoDecisionsDocuments(t *testing.T
 // a plain block and no decision, so the Keep's read of a decision node leaves it out without
 // logging it as a decision whose stored value does not parse.
 func TestAHeadingOfAStandingDecisionsDocumentIsKeptUntilItIsRetired(t *testing.T) {
+	// Not parallel: it swaps the default logger (captureLogs, logtest.SetDefault).
 	handler, database, deps := newTestServer(t, testServerOptions{settle: time.Hour})
 	logs := captureLogs(t)
 	ctx := context.Background()
@@ -294,8 +434,8 @@ func TestAHeadingOfAStandingDecisionsDocumentIsKeptUntilItIsRetired(t *testing.T
 		}
 	}
 	bearer := sessionRequest(t, handler, http.MethodPost, keepPath(transport), map[string]any{"text_sha256": sum, "actor": sessionActor()})
-	if bearer.Code != http.StatusForbidden || !strings.Contains(bearer.Body.String(), codeScopeRequired) {
-		t.Fatalf("a bearer's Keep: status=%d body=%s, want 403 %s", bearer.Code, bearer.Body.String(), codeScopeRequired)
+	if bearer.Code != http.StatusForbidden || !strings.Contains(bearer.Body.String(), apicode.OAuthScopeRequired.V1Name()) {
+		t.Fatalf("a bearer's Keep: status=%d body=%s, want 403 %s", bearer.Code, bearer.Body.String(), apicode.OAuthScopeRequired.V1Name())
 	}
 	if warned := logs.Lines("a decision whose stored value does not parse"); warned != "" {
 		t.Fatalf("the Keeps of the decisions document's blocks logged:\n%swant no parse failure: a heading's node is no decision", warned)
@@ -349,8 +489,8 @@ func TestDocumentReadRecordsEachPersonsLastReadVersion(t *testing.T) {
 		{http.MethodPut, map[string]any{"version": 2, "actor": sessionActor()}},
 	} {
 		response := sessionRequest(t, handler, probe.method, path, probe.body)
-		if response.Code != http.StatusForbidden || !strings.Contains(response.Body.String(), codeScopeRequired) {
-			t.Fatalf("a bearer's %s: status=%d body=%s, want 403 %s", probe.method, response.Code, response.Body.String(), codeScopeRequired)
+		if response.Code != http.StatusForbidden || !strings.Contains(response.Body.String(), apicode.OAuthScopeRequired.V1Name()) {
+			t.Fatalf("a bearer's %s: status=%d body=%s, want 403 %s", probe.method, response.Code, response.Body.String(), apicode.OAuthScopeRequired.V1Name())
 		}
 	}
 }
@@ -399,7 +539,7 @@ func TestAFirstIndexingMarksNothingOutOfDate(t *testing.T) {
 			for _, link := range entry.Shaped {
 				if link.TextChangedAt == nil || link.ChangedSinceTie || link.Stale {
 					t.Errorf("%s the link %s of %s reads %s, want its requirement's change recorded, changed_since_tie false and stale false",
-						when, link.To.ID, block, entryJSON(t, link))
+						when, link.To.ID, block, asJSON(t, link))
 				}
 			}
 		}
@@ -505,7 +645,7 @@ func TestAnAskWhoseNodeHoldsAValueThatDoesNotParseIsLeftOutOfTheDecisionsRead(t 
 	}
 	entries := entriesByNode(view.Entries)
 	if _, held := entries[graphstore.KindAsk+":"+fine]; !held {
-		t.Errorf("the entries hold no entry for the ask %s whose node parses: %s", fine, entryJSON(t, view.Entries))
+		t.Errorf("the entries hold no entry for the ask %s whose node parses: %s", fine, asJSON(t, view.Entries))
 	}
 	for _, dropped := range []string{late, listed} {
 		if _, held := entries[graphstore.KindAsk+":"+dropped]; held {

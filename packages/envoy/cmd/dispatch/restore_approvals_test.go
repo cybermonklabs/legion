@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 // restoreSession is the agent's session whose writes move the answered asks out of the specs.
@@ -342,7 +343,7 @@ func requireEveryAskBlockKept(t *testing.T, ctx context.Context, database *pgx.C
 // tuples as they were.
 func TestTheRestoreCarriesOrSupersedesTheApprovalOfBothDocuments(t *testing.T) {
 	ctx := context.Background()
-	databaseURL := censusDatabase(t)
+	databaseURL := storetest.Empty(t)
 	base := baseRelease(t)
 	head := cmdtest.BuildStamped(t, "envoy-dispatch", headBuildStamp)
 	database, err := pgx.Connect(ctx, databaseURL)

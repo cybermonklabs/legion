@@ -48,7 +48,7 @@ func TestTheDecisionsReadListsADecisionAnAskAndAReadingAtEveryStateButGone(t *te
 		entries := readEntries(t, handler, issue.Key)
 		decision := requireEntry(t, entries, when+": the decision", decisionNode)
 		ask := requireEntry(t, entries, when+": the ask", askNode)
-		readings := readingsOf(decision)
+		readings := entryReadings(decision)
 		if len(readings) != 1 || !strings.HasPrefix(readings[0], g1+"<-") {
 			t.Errorf("%s: the decision answers the readings %v, want g1, %s", when, readings, g1)
 		}

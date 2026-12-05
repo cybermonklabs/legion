@@ -115,20 +115,20 @@ type lensKindSourceRead struct {
 func (s *server) getBlockSchema(w http.ResponseWriter, r *http.Request) {
 	var answer blockSchemaRead
 	if err := json.Unmarshal(pmdoc.SchemaJSON(), &answer); err != nil {
-		s.writeHandlerError(w, fmt.Errorf("read the installed block schema: %w", err))
+		s.writeHandlerError(w, r, fmt.Errorf("read the installed block schema: %w", err))
 		return
 	}
 	ctx := r.Context()
 	tx, err := s.deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
-		s.writeHandlerError(w, fmt.Errorf("begin the read of the store's types and the lens catalogue: %w", err))
+		s.writeHandlerError(w, r, fmt.Errorf("begin the read of the store's types and the lens catalogue: %w", err))
 		return
 	}
 	// The transaction reads only, so its end is a rollback whatever happened.
 	defer tx.Rollback(ctx)
 	types, err := schemanodes.StoreTypesIn(ctx, tx)
 	if err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	answer.StoreTypes = make([]storeTypeRead, len(types))
@@ -141,7 +141,7 @@ func (s *server) getBlockSchema(w http.ResponseWriter, r *http.Request) {
 	}
 	catalogue, err := refs.LensCatalogue(ctx, tx, model.Actor{})
 	if err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	answer.LensKinds = make([]lensKindRead, len(catalogue))
@@ -159,4 +159,12 @@ func (s *server) getBlockSchema(w http.ResponseWriter, r *http.Request) {
 		answer.LensKinds[index] = read
 	}
 	WriteJSON(w, http.StatusOK, answer)
+}
+
+// getBlockSchemaBytes answers GET /api/v2/block-schema: the block schema this process installed,
+// the bytes pmdoc.SchemaJSON pre-rendered, written as they stand, as that route declares them.
+// The store's types and the lens catalogue are GET /api/v1/schema/blocks's (getBlockSchema).
+func (s *server) getBlockSchemaBytes(w http.ResponseWriter, _ *http.Request) {
+	w.Header().Set("Content-Type", "application/json")
+	_, _ = w.Write(pmdoc.SchemaJSON())
 }

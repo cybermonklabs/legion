@@ -94,7 +94,10 @@ func seedEndedPreventions(t *testing.T, database *store.Store) endedPreventions 
 	`, graphstore.KindRisk, graphstore.TuplePreventedBy, refs.BlockNodeKind, at,
 		[]string{retiredCheckRisk, goneCheckRisk, keptCheckRisk}, []string{seed.retiredCheck, seed.goneCheck, seed.keptCheck})
 	exec("retire verification as the release before retires it", `
-		update artifacts set retired_at = now(), role = null where id = $1::uuid
+		insert into artifact_retirements (artifact_id) values ($1::uuid)
+	`, retiredID)
+	exec("clear verification's role on retirement", `
+		update artifacts set role = null where id = $1::uuid
 	`, retiredID)
 	exec("drop the check from notes as the release before drops it", `
 		update graph_nodes set state = $1 where kind = $2 and id = $3

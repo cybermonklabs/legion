@@ -1,7 +1,9 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"os"
@@ -13,22 +15,30 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"golang.org/x/sync/errgroup"
 
+	"github.com/sjawhar/envoy/internal/dispatch/answerswindow"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/searchtest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/textversions"
+	"github.com/sjawhar/envoy/internal/dispatch/textversions/textversionstest"
 )
 
-func TestMain(m *testing.M) { os.Exit(storetest.Main(m)) }
+func TestMain(m *testing.M) { os.Exit(storetest.MainEager(m)) }
 
-// seedAtOnce seeds each of databases at once, a goroutine each, and answers each run. Each
-// database is its test's own (storetest.Open) and each render its own block ids (renderVersion),
-// so the seeds of a test, and those of the package's parallel tests, run at once in one process.
-func seedAtOnce(t *testing.T, databases ...*store.Store) []*seedRun {
+// seedAtOnce seeds each of databases at scale at once, a goroutine each, and answers each run.
+// Each database is its test's own (storetest.Open) and each render its own block ids
+// (renderVersion), so the seeds of a test, and those of the package's parallel tests, run at once
+// in one process.
+func seedAtOnce(t *testing.T, scale float64, databases ...*store.Store) []*seedRun {
 	t.Helper()
 	runs := make([]*seedRun, len(databases))
 	failures := make([]error, len(databases))
@@ -36,33 +46,60 @@ func seedAtOnce(t *testing.T, databases ...*store.Store) []*seedRun {
 	for index, database := range databases {
 		seeds.Go(func() {
 			started := time.Now()
-			runs[index], failures[index] = seed(context.Background(), database, testScale, io.Discard)
-			t.Logf("seed %d of %d at scale %v in %s", index+1, len(databases), testScale,
+			runs[index], failures[index] = seed(context.Background(), database, scale, io.Discard)
+			t.Logf("seed %d of %d at scale %v in %s", index+1, len(databases), scale,
 				time.Since(started).Round(time.Millisecond))
 		})
 	}
 	seeds.Wait()
 	for index, failure := range failures {
 		if failure != nil {
-			t.Fatalf("seed %d of %d at scale %v: %v", index+1, len(databases), testScale, failure)
+			t.Fatalf("seed %d of %d at scale %v: %v", index+1, len(databases), scale, failure)
 		}
 	}
 	return runs
 }
 
-// testScale is the scale the suite seeds at: about 200 issues, which is small enough that two
-// whole runs fit in one test and large enough that every arm of the graph, every size band and
-// every anchor shape holds rows.
+// testScale is about 200 issues, at which every arm of the graph, every size band and every anchor
+// shape holds rows. TestSeedReplyPlansInheritTheirOwnersAndAskThreads builds its plan at it, and
+// TestSeedRefusesAFilledDatabaseWithoutMigratingIt passes it to the seeds it expects refused. The
+// census files (testdata/seed-shapes-<test>.txt) were captured from seeds at its value, 0.01; they
+// are static, so a change of testScale changes none of them.
 const testScale = 0.01
 
+// pairScale is the scale TestSeedAtASmallScale seeds its two databases at. A seed is Postgres's
+// work, so a smaller data set is what makes the test fast. At this scale each of its subtests
+// passes, and every table, graph arm, size band and anchor shape of its census at 0.01 still holds
+// rows, which the test asserts (assertSeedKeepsItsShapes). The answers read's subtest also needs
+// facts the census does not name: a third session with a delivery in the answers window, and a
+// message delivered in it. Those come from the seed's draws at each scale. The seed is
+// deterministic, so a scale passes or fails the same way in every run, but a change of the plan's
+// draws can move them: at 0.0025 the window's sizes are those of 0.002 (sizes.go's floors), so
+// 0.0025 passes by its draws as 0.002 fails by its own. It is the smallest scale measured above
+// which every scale measured passes (0.0025, 0.003, 0.0035, 0.004, 0.005, 0.006, 0.008 and 0.01).
+// Below it, at 0.001 and 0.0012 the window holds a delivery to no third session, at 0.002 no
+// message delivered in the window, and 0.0015 passes.
+const pairScale = 0.0025
+
+// oldSchemaScale is the scale the three tests of an older schema seed at
+// (TestSeedBuildsTermStatisticsOnMainsSchema, TestSeedCommentsOnTheSchemaBeforeAnswers,
+// TestSeedOnTheSchemaBeforeTheSearchTable). At this scale every table, graph arm, size band and
+// anchor shape of the first two tests' censuses at 0.01 still holds rows, which each of them
+// asserts (assertSeedKeepsItsShapes), and the third's seed writes the issues it counts.
+const oldSchemaScale = 0.001
+
 // TestSeedAtASmallScale seeds two fresh databases and holds the pair, and then one of them, to
-// everything the seed promises. Both runs are in one test because each one takes most of a
-// minute: a test of its own for each check would seed six databases to read one data set. The two
-// seeds run at once, in this process (seedAtOnce).
+// everything the seed promises. Both runs are in one test so that the pair is seeded once: a test
+// of its own for each check would seed a database to read one data set each time. The two seeds
+// run at once, in this process (seedAtOnce), and so do the reads of the two databases that the pair
+// is compared on (readBothAtOnce). The first seed is held to its census at 0.01
+// (assertSeedKeepsItsShapes), so a smaller data set keeps every table, graph arm, size band and
+// anchor shape of that census; what else its subtests need of the data set, pairScale says.
 func TestSeedAtASmallScale(t *testing.T) {
 	t.Parallel()
 	first, second := storetest.Open(t), storetest.Open(t)
-	firstRun := seedAtOnce(t, first, second)[0]
+	firstRun := seedAtOnce(t, pairScale, first, second)[0]
+	assertSeedKeepsItsShapes(t, seedShapes(t, first, firstRun))
 
 	t.Run("two runs at one scale write the same rows", func(t *testing.T) {
 		assertSameRowCounts(t, first, second)
@@ -70,6 +107,9 @@ func TestSeedAtASmallScale(t *testing.T) {
 	})
 	t.Run("the seeded database owes no background work", func(t *testing.T) {
 		assertNoOwedWork(t, first)
+	})
+	t.Run("the search table holds one row of every searchable item", func(t *testing.T) {
+		assertSearchTableHoldsEveryItem(t, first)
 	})
 	t.Run("the event counters match the seeded events", func(t *testing.T) {
 		assertEventCountersMatch(t, first)
@@ -85,6 +125,18 @@ func TestSeedAtASmallScale(t *testing.T) {
 	})
 	t.Run("the rare word finds exactly the documents holding it", func(t *testing.T) {
 		assertRareWordFindsItsDocuments(t, first, firstRun)
+	})
+	t.Run("every other owner's first window holds a vector, and no other window does", func(t *testing.T) {
+		assertWindowVectors(t, first, firstRun)
+	})
+	t.Run("the answers read finds the seed's deliveries", func(t *testing.T) {
+		assertAnswersReadFindsTheDeliveries(t, first, firstRun)
+	})
+	t.Run("every answer and decline names its ask after the ask's opening event", func(t *testing.T) {
+		assertAnswersAndDeclinesNameTheirAsks(t, first)
+	})
+	t.Run("the newest status move of every issue in backlog or icebox is into the status it stands in", func(t *testing.T) {
+		assertStatusMovesEndInTheStatus(t, first)
 	})
 	t.Run("every project's default assignee is a person who has signed in", func(t *testing.T) {
 		var unknown int
@@ -107,6 +159,86 @@ func TestSeedAtASmallScale(t *testing.T) {
 			t.Fatalf("the refusal does not name what it found: %v", err)
 		}
 	})
+	// Last, since the fill writes the keyword table, which no check above reads as the seed left it.
+	t.Run("the keyword fill reads the seeded log to its newest event", func(t *testing.T) {
+		assertKeywordFillReadsTheLog(t, first)
+	})
+}
+
+// assertWindowVectors holds the vectors of the four window kinds to the seed's rule
+// (embeddedRows): for every other document, ask, comment and message in plan order, its first
+// window by id holds a vector and its other windows hold none, and no window of any other owner
+// holds one. It reads the kinds and each plan row's owner key from windowedKinds, and which owners
+// the rule takes from the plan, not from embeddedRows, so it holds the rule rather than restating
+// the code. Each kind must hold windows with a vector, since a kind with none leaves its window
+// arm of meaning search reading nothing on a seeded database; the counts are logged for that
+// reason.
+func assertWindowVectors(t *testing.T, database *store.Store, run *seedRun) {
+	t.Helper()
+	// taken is, for each window kind, every owner key of the plan and whether the rule takes it.
+	taken := map[string]map[string]bool{}
+	for _, windowed := range windowedKinds {
+		count := windowed.count(run.plan)
+		taken[windowed.kind] = make(map[string]bool, count)
+		for index := range count {
+			taken[windowed.kind][windowed.owner(run.plan, index)] = index%2 == 0
+		}
+	}
+
+	rows, err := database.Pool.Query(context.Background(), `
+		select kind, split_part(id, '#', 1), count(*), min(id),
+		       coalesce(array_agg(id order by id) filter (where embedding is not null), '{}')
+		  from embeddings
+		 where kind in `+refs.WindowKinds+`
+		 group by 1, 2`)
+	if err != nil {
+		t.Fatalf("read the windows of each owner: %v", err)
+	}
+	type tally struct{ windows, embedded, owners, takenOwners int }
+	tallies := map[string]*tally{}
+	var wrong []string
+	var kind, owner, firstWindow string
+	var windows int
+	var embedded []string
+	if _, err := pgx.ForEachRow(rows, []any{&kind, &owner, &windows, &firstWindow, &embedded}, func() error {
+		counted := tallies[kind]
+		if counted == nil {
+			counted = &tally{}
+			tallies[kind] = counted
+		}
+		counted.windows += windows
+		counted.embedded += len(embedded)
+		counted.owners++
+		chosen, planned := taken[kind][owner]
+		switch {
+		case !planned:
+			wrong = append(wrong, fmt.Sprintf("%s %s is no owner of the plan", kind, owner))
+		case chosen && !slices.Equal(embedded, []string{firstWindow}):
+			counted.takenOwners++
+			wrong = append(wrong, fmt.Sprintf("%s %s holds vectors on %v, want on its first window %s alone",
+				kind, owner, embedded, firstWindow))
+		case chosen:
+			counted.takenOwners++
+		case len(embedded) > 0:
+			wrong = append(wrong, fmt.Sprintf("%s %s is not one the rule takes and holds vectors on %v", kind, owner, embedded))
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("read the windows of each owner: %v", err)
+	}
+	if len(wrong) > 0 {
+		t.Errorf("%d owners' windows break the rule, the first few: %v", len(wrong), wrong[:min(5, len(wrong))])
+	}
+	for _, windowed := range windowedKinds {
+		kind := windowed.kind
+		counted := tallies[kind]
+		if counted == nil || counted.embedded == 0 {
+			t.Errorf("no %s window holds a vector, so meaning search's %s arm reads nothing on a seeded database", kind, kind)
+			continue
+		}
+		t.Logf("%s: %d of %d window rows hold a vector, over %d owners: the %d of them the rule takes of the plan's %d",
+			kind, counted.embedded, counted.windows, counted.owners, counted.takenOwners, len(taken[kind]))
+	}
 }
 
 // TestSeedBuildsTermStatisticsOnMainsSchema seeds the shape the measurement protocol's "before"
@@ -129,7 +261,8 @@ func TestSeedBuildsTermStatisticsOnMainsSchema(t *testing.T) {
 		`alter table search_term_totals drop column snapshot, drop column snapshot_at`); err != nil {
 		t.Fatalf("drop the snapshot columns 20261101182515 added: %v", err)
 	}
-	run := seedAtOnce(t, database)[0]
+	run := seedAtOnce(t, oldSchemaScale, database)[0]
+	assertSeedKeepsItsShapes(t, seedShapes(t, database, run))
 
 	var built int
 	if err := database.Pool.QueryRow(ctx, `select count(*) from search_term_totals`).Scan(&built); err != nil {
@@ -165,13 +298,44 @@ func TestSeedCommentsOnTheSchemaBeforeAnswers(t *testing.T) {
 	if _, err := database.Pool.Exec(context.Background(), string(rollback)); err != nil {
 		t.Fatalf("restore the schema before comment answers: %v", err)
 	}
-	seedAtOnce(t, database)
+	run := seedAtOnce(t, oldSchemaScale, database)[0]
+	assertSeedKeepsItsShapes(t, seedShapes(t, database, run))
 	var replies int
 	if err := database.Pool.QueryRow(context.Background(), `select count(*) from comments where reply_to is not null`).Scan(&replies); err != nil {
 		t.Fatal(err)
 	}
 	if replies == 0 {
 		t.Fatal("the old schema holds no comment replies")
+	}
+}
+
+// TestSeedOnTheSchemaBeforeTheSearchTable seeds a database whose schema has no search table, the
+// schema of a release before 20261201082431 and 20261201082432, which the measurement protocol
+// seeds with --no-migrate (Seed). The step that drains the search table's queue reads the
+// catalogue for it (searchItemsQueueTable), finds none and so nothing owed, and the seed runs to
+// its end. As TestSeedBuildsTermStatisticsOnMainsSchema does, the test drops what those migrations
+// made from a database migrated to the head, since a test process has no checkout of that release
+// to migrate from: their trigger functions, whose triggers go with them, and their three tables.
+//
+// Negative control: with settleOwedWork draining and counting the queue whatever the schema
+// holds, the seed fails on the search_items_queue the database does not hold.
+func TestSeedOnTheSchemaBeforeTheSearchTable(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database := storetest.Open(t)
+	if _, err := database.Pool.Exec(ctx, `
+		drop function search_items_queue_by_id, issues_search_items_queue, messages_search_items_queue,
+		              document_search_items_queue cascade;
+		drop table search_items_queue, search_items, search_items_fill`); err != nil {
+		t.Fatalf("drop what 20261201082431 and 20261201082432 made: %v", err)
+	}
+	seedAtOnce(t, oldSchemaScale, database)
+	var issues int
+	if err := database.Pool.QueryRow(ctx, `select count(*) from issues`).Scan(&issues); err != nil {
+		t.Fatalf("count the seeded issues: %v", err)
+	}
+	if issues == 0 {
+		t.Fatal("the seed wrote no issue on the schema before the search table")
 	}
 }
 
@@ -338,13 +502,36 @@ func assertFilledDatabaseRefusal(t *testing.T, err error, counted string) {
 	}
 }
 
+// readBothAtOnce runs read over first and second at once, a goroutine each, and answers both
+// reads once both are done, so a comparison of the two databases waits on the slower read and not
+// on the sum of the two. Only the test's own goroutine may stop the test, so each read answers its
+// error and the test fails on it here, naming the run whose database it read.
+func readBothAtOnce[T any](t *testing.T, first, second *store.Store, read func(*store.Store) (T, error)) (T, T) {
+	t.Helper()
+	var firstValue, secondValue T
+	var firstErr, secondErr error
+	var reads sync.WaitGroup
+	reads.Go(func() { firstValue, firstErr = read(first) })
+	reads.Go(func() { secondValue, secondErr = read(second) })
+	reads.Wait()
+	if firstErr != nil {
+		t.Errorf("the first run's database: %v", firstErr)
+	}
+	if secondErr != nil {
+		t.Errorf("the second run's database: %v", secondErr)
+	}
+	if firstErr != nil || secondErr != nil {
+		t.FailNow()
+	}
+	return firstValue, secondValue
+}
+
 // assertSameRowCounts holds every table of the two databases to the same count. The tables are
 // read from the catalogue rather than listed here, so a table a later migration adds is covered
 // without this test being edited.
 func assertSameRowCounts(t *testing.T, first, second *store.Store) {
 	t.Helper()
-	firstCounts := rowCountsOf(t, first)
-	secondCounts := rowCountsOf(t, second)
+	firstCounts, secondCounts := readBothAtOnce(t, first, second, rowCountsOf)
 	for table, count := range firstCounts {
 		if other := secondCounts[table]; other != count {
 			t.Errorf("%s holds %d rows in the first run and %d in the second", table, count, other)
@@ -357,29 +544,49 @@ func assertSameRowCounts(t *testing.T, first, second *store.Store) {
 	}
 }
 
-func rowCountsOf(t *testing.T, database *store.Store) map[string]int {
-	t.Helper()
+// readsAtOnce bounds the queries rowCountsOf and checksumsOf run at once on one database, each on
+// a connection of its pool, so a read waits on its slowest few queries and not on the sum of them
+// all. Eight is well under the 64 connections store.Open gives a pool, and keeps the pair a
+// comparison reads at once (readBothAtOnce) to 16 connections of the server's limit, which the
+// package's parallel tests share.
+const readsAtOnce = 8
+
+// rowCountsOf is the count of rows of each table of database's public schema, by table. The
+// tables are counted at once, readsAtOnce at a time, and the first count to fail cancels the rest.
+func rowCountsOf(database *store.Store) (map[string]int, error) {
 	ctx := context.Background()
 	rows, err := database.Pool.Query(ctx, `
 		select table_name from information_schema.tables
 		where table_schema = 'public' and table_type = 'BASE TABLE' order by table_name
 	`)
 	if err != nil {
-		t.Fatalf("list the tables: %v", err)
+		return nil, fmt.Errorf("list the tables: %w", err)
 	}
 	tables, err := pgx.CollectRows(rows, pgx.RowTo[string])
 	if err != nil {
-		t.Fatalf("list the tables: %v", err)
+		return nil, fmt.Errorf("list the tables: %w", err)
+	}
+	// Each count is written at its table's index, so the goroutines share no map and need no lock.
+	counted := make([]int, len(tables))
+	counting, ctx := errgroup.WithContext(ctx)
+	counting.SetLimit(readsAtOnce)
+	for index, table := range tables {
+		counting.Go(func() error {
+			query := `select count(*) from ` + pgx.Identifier{table}.Sanitize()
+			if err := database.Pool.QueryRow(ctx, query).Scan(&counted[index]); err != nil {
+				return fmt.Errorf("count %s: %w", table, err)
+			}
+			return nil
+		})
+	}
+	if err := counting.Wait(); err != nil {
+		return nil, err
 	}
 	counts := make(map[string]int, len(tables))
-	for _, table := range tables {
-		var count int
-		if err := database.Pool.QueryRow(ctx, `select count(*) from `+pgx.Identifier{table}.Sanitize()).Scan(&count); err != nil {
-			t.Fatalf("count %s: %v", table, err)
-		}
-		counts[table] = count
+	for index, table := range tables {
+		counts[table] = counted[index]
 	}
-	return counts
+	return counts, nil
 }
 
 // checksums are the sorted samples the repeatability check compares, by table. Each names its
@@ -434,21 +641,19 @@ var checksums = []struct {
 	{"comment_block_refs", `comment_id::text, block_id, from_node, to_kind, to_id, kind, created_at`},
 	{"message_block_refs", `message_id::text, block_id, from_node, to_kind, to_id, kind, created_at`},
 	{"events", `id, issue_key, artifact_id::text, project_key, seq, type, actor::text, payload::text,
-		notify, published_at, created_at`},
+		notify, published_at, created_at, published_destinations::text`},
 	{"embeddings", `kind, id, content_hash, embedded_hash, model, embedded_at, md5(embedding::text)`},
 	{"search_term_stats", `project_key, lexeme, ndoc`},
 	{"search_term_totals", `project_key, items`},
+	{"search_items", `kind, id, project_key, issue_key, author::text, written_at, node_kind, node_id, name,
+		md5(text), md5(search::text)`},
 }
 
 func assertSameChecksums(t *testing.T, first, second *store.Store) {
 	t.Helper()
-	for _, item := range checksums {
-		query := fmt.Sprintf(
-			`select coalesce(md5(string_agg(row_text, '|' order by row_text)), 'empty')
-			 from (select concat_ws(':', %s) as row_text from %s) sample`,
-			item.columns, pgx.Identifier{item.table}.Sanitize())
-		firstSum := checksumOf(t, first, item.table, query)
-		secondSum := checksumOf(t, second, item.table, query)
+	firstSums, secondSums := readBothAtOnce(t, first, second, checksumsOf)
+	for index, item := range checksums {
+		firstSum, secondSum := firstSums[index], secondSums[index]
 		if firstSum != secondSum {
 			t.Errorf("%s: the two runs checksum differently (%s and %s)", item.table, firstSum, secondSum)
 		}
@@ -458,26 +663,49 @@ func assertSameChecksums(t *testing.T, first, second *store.Store) {
 	}
 }
 
-func checksumOf(t *testing.T, database *store.Store, table, query string) string {
-	t.Helper()
-	var sum string
-	if err := database.Pool.QueryRow(context.Background(), query).Scan(&sum); err != nil {
-		t.Fatalf("checksum %s: %v", table, err)
+// checksumsOf is the checksum of each sample of checksums in database, in the order checksums
+// lists them. The samples are read at once, readsAtOnce at a time, each written at its own index
+// so the order is the list's whatever order the queries end in, and the first checksum to fail
+// cancels the rest.
+func checksumsOf(database *store.Store) ([]string, error) {
+	sums := make([]string, len(checksums))
+	summing, ctx := errgroup.WithContext(context.Background())
+	summing.SetLimit(readsAtOnce)
+	for index, item := range checksums {
+		summing.Go(func() error {
+			query := fmt.Sprintf(
+				`select coalesce(md5(string_agg(row_text, '|' order by row_text)), 'empty')
+				 from (select concat_ws(':', %s) as row_text from %s) sample`,
+				item.columns, pgx.Identifier{item.table}.Sanitize())
+			if err := database.Pool.QueryRow(ctx, query).Scan(&sums[index]); err != nil {
+				return fmt.Errorf("checksum %s: %w", item.table, err)
+			}
+			return nil
+		})
 	}
-	return sum
+	if err := summing.Wait(); err != nil {
+		return nil, err
+	}
+	return sums, nil
 }
 
-// assertNoOwedWork holds the seeded database to the five counts settle.go's owedWorkCounts
-// leaves at zero, the stale-excerpt count included. A Dispatch server started on a database that
-// answered anything else would reindex the documents, rebuild the item blocks, count the tasks
-// again and rewrite the excerpts, and a measurement taken across that churn would read two
-// different data sets.
+// assertNoOwedWork holds the seeded database to the six counts settle.go's owedWorkCounts
+// leaves at zero, the stale-excerpt count and the document_search fill record included, and to
+// its count of the items owed a search table row (searchItemsOwed), since the test's database
+// carries the search table's queue. A Dispatch server started on a database that answered
+// anything else would rewrite every document's document_search row (queuing each document for
+// the search table again), reindex the documents, rebuild the item blocks, count the tasks
+// again, rewrite the excerpts and write the search table's rows, and a measurement taken across
+// that churn would read two different data sets.
 func assertNoOwedWork(t *testing.T, database *store.Store) {
 	t.Helper()
-	var blocks, grammar, items, excerpts, stale int
+	var blocks, grammar, items, excerpts, stale, docSearchFill, search int
 	if err := database.Pool.QueryRow(context.Background(), owedWorkCounts).
-		Scan(&blocks, &grammar, &items, &excerpts, &stale); err != nil {
+		Scan(&blocks, &grammar, &items, &excerpts, &stale, &docSearchFill); err != nil {
 		t.Fatalf("count the owed work: %v", err)
+	}
+	if err := database.Pool.QueryRow(context.Background(), searchItemsOwed).Scan(&search); err != nil {
+		t.Fatalf("count the items owed a search table row: %v", err)
 	}
 	for _, count := range []struct {
 		label string
@@ -488,11 +716,88 @@ func assertNoOwedWork(t *testing.T, database *store.Store) {
 		{"items owed a block index", items},
 		{"mentions owed an excerpt", excerpts},
 		{"mentions whose excerpt is older than their document's latest version", stale},
+		{"document_search fills not finished", docSearchFill},
+		{"items owed a search table row", search},
 	} {
 		if count.value != 0 {
 			t.Errorf("%s: %d, want 0", count.label, count.value)
 		}
 	}
+}
+
+// assertSearchTableHoldsEveryItem holds search_items to one row of each item today's five keyword
+// arms search, read from the live tables apart from the store's own read
+// (searchtest.ExpectedItemsQuery), and to no other row: the seed drains the queue its writes filled
+// with the server's own batch (settleSearchItems), so a server started on the seeded database
+// writes no row of the table.
+//
+// Negative control: with settleSearchItems emptying the queue (`delete from search_items_queue`)
+// rather than draining it with the server's batch, the table holds no row and every item is
+// reported missing.
+func assertSearchTableHoldsEveryItem(t *testing.T, database *store.Store) {
+	t.Helper()
+	var missing, extra, items int
+	if err := database.Pool.QueryRow(context.Background(), `
+		with expected as (select kind, id from (`+searchtest.ExpectedItemsQuery+`) e)
+		select (select count(*) from (select kind, id from expected except select kind, id from search_items) m),
+		       (select count(*) from (select kind, id from search_items except select kind, id from expected) x),
+		       (select count(*) from expected)`).Scan(&missing, &extra, &items); err != nil {
+		t.Fatalf("compare the search table with the searchable items: %v", err)
+	}
+	if items == 0 {
+		t.Fatal("the seeded database holds no searchable item, so this check examined nothing")
+	}
+	if missing != 0 || extra != 0 {
+		t.Errorf("of %d searchable items, %d have no search table row, and the table holds %d rows of no searchable item",
+			items, missing, extra)
+	}
+}
+
+// assertKeywordFillReadsTheLog runs the keyword fill (textversions) over the seeded log once, to
+// its horizon, as a server started on the seeded database runs it, and holds it to reading every
+// event: the fill returns no error, which it would at the first event whose payload its rules
+// cannot read, and its cursor stands at the newest event. Every version it wrote is of an item the
+// database holds, and no issue has two, since the seed writes each issue's title once: a version
+// of an item no row holds, or a second of an issue, would be one the filler events started of
+// nothing that happened to the item.
+//
+// Negative control: with the filler turns' types put back to `issue.created`, `issue.updated`,
+// `comment.created`, `message.created` and `artifact.version.created`, every filler event carrying
+// `{"seeded":true}`, the fill stops at event 1, whose payload has no title.
+func assertKeywordFillReadsTheLog(t *testing.T, database *store.Store) {
+	t.Helper()
+	if err := textversions.FillToHorizon(t.Context(), database, events.NewHorizon(database.Pool)); err != nil {
+		t.Fatalf("the keyword fill refused the seeded log: %v", err)
+	}
+	var newest int64
+	if err := database.Pool.QueryRow(t.Context(), `select coalesce(max(id), 0) from events`).Scan(&newest); err != nil {
+		t.Fatalf("read the newest event: %v", err)
+	}
+	if cursor := textversionstest.Cursor(t, database); newest == 0 || cursor != newest {
+		t.Fatalf("the keyword fill's cursor stands at event %d, want the newest event %d", cursor, newest)
+	}
+	var versions, orphans, twice int
+	if err := database.Pool.QueryRow(t.Context(), `
+		select count(*),
+		       count(*) filter (where not case v.kind
+		         when 'issue' then exists (select 1 from issues i where i.key = v.id)
+		         when 'comment' then exists (select 1 from comments c where c.id::text = v.id)
+		         when 'message' then exists (select 1 from messages m where m.id::text = v.id and m.issue_key is not null)
+		         when 'ask' then exists (select 1 from asks k where k.id::text = v.id)
+		         else false end),
+		       (select count(*) from (select v.id from search_text_versions v where v.kind = 'issue'
+		                               group by v.id having count(*) > 1) i)
+		  from search_text_versions v`).Scan(&versions, &orphans, &twice); err != nil {
+		t.Fatalf("read the keyword versions: %v", err)
+	}
+	if versions == 0 {
+		t.Fatal("the keyword fill wrote no version, so this check examined nothing")
+	}
+	if orphans != 0 || twice != 0 {
+		t.Errorf("of the %d keyword versions, %d are of an item the database does not hold, and %d issues have more than one",
+			versions, orphans, twice)
+	}
+	t.Logf("the keyword fill read all %d events and wrote %d versions", newest, versions)
 }
 
 // assertEventCountersMatch holds every event owner's last_seq to the highest seq it carries, and
@@ -568,6 +873,287 @@ func assertEveryAskHasItsOpeningEvent(t *testing.T, database *store.Store) {
 	if len(missing) > 0 {
 		t.Errorf("%d of %d asks have no opening event, the first few: %v",
 			len(missing), len(askIDs), missing[:min(5, len(missing))])
+	}
+}
+
+// assertAnswersReadFindsTheDeliveries holds the seed's deliveries to the agents' answers read
+// (sessionanswers.List), over the window's start by its one rule (answerswindow.StartQuery).
+// Each of the five types the read lists has a person's event delivered to a session; the read
+// lists at least one item for each of the three sessions the report names, and the three
+// together list every kind of item; and the old session holds at least OldDeliveries of those
+// events before the window, which the read must not read. The report's subjects are logged, as
+// the command prints them.
+func assertAnswersReadFindsTheDeliveries(t *testing.T, database *store.Store, run *seedRun) {
+	t.Helper()
+	ctx := context.Background()
+	rows, err := database.Pool.Query(ctx, `select e.type, count(*) from events e where `+answerswindow.DeliveredPersonEvent+` group by e.type`)
+	if err != nil {
+		t.Fatalf("count the deliveries by type: %v", err)
+	}
+	delivered := map[string]int{}
+	for rows.Next() {
+		var eventType string
+		var count int
+		if err := rows.Scan(&eventType, &count); err != nil {
+			t.Fatalf("count the deliveries by type: %v", err)
+		}
+		delivered[eventType] = count
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("count the deliveries by type: %v", err)
+	}
+	t.Logf("person events delivered to a session, by type: %v", delivered)
+	for _, eventType := range deliveryTypes {
+		if delivered[eventType] == 0 {
+			t.Errorf("no person's %s event names a session among its destinations", eventType)
+		}
+	}
+
+	subjects, err := answerswindow.Read(ctx, database.Pool)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if subjects.Since.IsZero() {
+		t.Fatal("the answers window has no start: no event delivers a person's words to a session")
+	}
+	report := *run
+	var printed bytes.Buffer
+	report.out = &printed
+	if err := report.reportSubjects(ctx); err != nil {
+		t.Fatalf("print the subjects: %v", err)
+	}
+	t.Logf("the report's subjects:%s", printed.String())
+
+	kinds := map[string]int{}
+	for _, subject := range []struct {
+		name    string
+		subject answerswindow.Subject
+	}{{"old", subjects.Old}, {"most", subjects.Most}, {"fewest", subjects.Fewest}} {
+		if subject.subject.Session == "" {
+			t.Errorf("the seed holds no %s session for the answers read", subject.name)
+			continue
+		}
+		items, err := sessionanswers.List(ctx, database.Pool, subject.subject.Session, subjects.Since)
+		if err != nil {
+			t.Fatalf("list the answers of the %s session %s: %v", subject.name, subject.subject.Session, err)
+		}
+		listed := map[string]int{}
+		for _, item := range items {
+			listed[item.Kind]++
+			kinds[item.Kind]++
+		}
+		t.Logf("the %s session %s: %d deliveries in the window, %d before it; the read lists %v",
+			subject.name, subject.subject.Session, subject.subject.InWindow, subject.subject.BeforeWindow, listed)
+		if len(items) == 0 {
+			t.Errorf("the answers read lists nothing for the %s session %s since %s",
+				subject.name, subject.subject.Session, subjects.Since.Format(time.RFC3339))
+		}
+	}
+	for _, kind := range []string{model.SessionAnswerKindAnswer, model.SessionAnswerKindComment,
+		model.SessionAnswerKindMessage, model.SessionAnswerKindDeclined} {
+		if kinds[kind] == 0 {
+			t.Errorf("the answers read lists no %s item for any of the three sessions", kind)
+		}
+	}
+
+	if before := subjects.Old.BeforeWindow; before < run.sizes.OldDeliveries {
+		t.Errorf("the old session %s holds %d deliveries before the window, want at least %d",
+			subjects.Old.Session, before, run.sizes.OldDeliveries)
+	}
+}
+
+// assertAnswersAndDeclinesNameTheirAsks holds every ask.answered and ask.resolved event to the
+// ask it carries. Its payload decodes as its type's payload, with no field the type does not
+// know: model.AskAnsweredEventPayload for an answer and model.AskEventPayload for a decline,
+// whose resolution is of kind declined. It names an ask the database holds, whose row holds the
+// answer or the resolution the event carries. And its id is above the id of the ask's identity
+// event as events.OpenedEventIDs resolves it, the lowest id of the ask's events, so the ask's
+// ask.opened stays that event: an event numbered below its ask.opened resolves to itself, and
+// fails.
+func assertAnswersAndDeclinesNameTheirAsks(t *testing.T, database *store.Store) {
+	t.Helper()
+	ctx := context.Background()
+	type closing struct {
+		id       int64
+		kind     string
+		payload  []byte
+		askID    string
+		askHeld  bool
+		rowAgree bool
+	}
+	rows, err := database.Pool.Query(ctx, `
+		select e.id, e.type, e.payload::text, coalesce(e.payload->>'id', ''),
+		       a.id is not null,
+		       coalesce(case e.type when 'ask.answered' then a.answer = e.payload->'answer'
+		                            else a.resolution = e.payload->'resolution' end, false)
+		from events e
+		left join asks a on a.id::text = e.payload->>'id'
+		where e.type in ('ask.answered', 'ask.resolved')
+		order by e.id
+	`)
+	if err != nil {
+		t.Fatalf("read the answers and declines: %v", err)
+	}
+	closings, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (closing, error) {
+		var read closing
+		var payload string
+		err := row.Scan(&read.id, &read.kind, &payload, &read.askID, &read.askHeld, &read.rowAgree)
+		read.payload = []byte(payload)
+		return read, err
+	})
+	if err != nil {
+		t.Fatalf("read the answers and declines: %v", err)
+	}
+	askIDs := make([]string, 0, len(closings))
+	for _, read := range closings {
+		askIDs = append(askIDs, read.askID)
+	}
+	openedEventIDs, err := events.OpenedEventIDs(ctx, database.Pool, askIDs)
+	if err != nil {
+		t.Fatalf("resolve the asks' identity events: %v", err)
+	}
+	written := map[string]int{}
+	for _, read := range closings {
+		written[read.kind]++
+		decoder := json.NewDecoder(bytes.NewReader(read.payload))
+		decoder.DisallowUnknownFields()
+		var ask model.Ask
+		if read.kind == "ask.answered" {
+			var payload model.AskAnsweredEventPayload
+			err = decoder.Decode(&payload)
+			ask = payload.Ask
+		} else {
+			var payload model.AskEventPayload
+			err = decoder.Decode(&payload)
+			ask = payload.Ask
+			if err == nil && (ask.Resolution == nil || ask.Resolution.Kind != model.AskResolutionDeclined) {
+				t.Errorf("ask.resolved event %d carries resolution %+v, not a decline", read.id, ask.Resolution)
+			}
+		}
+		opened, resolved := openedEventIDs[read.askID]
+		switch {
+		case err != nil:
+			t.Errorf("%s event %d does not decode as its payload: %v\n%s", read.kind, read.id, err, read.payload)
+		case ask.ID == "" || !read.askHeld:
+			t.Errorf("%s event %d names ask %q, which the database does not hold", read.kind, read.id, ask.ID)
+		case !read.rowAgree:
+			t.Errorf("%s event %d carries an answer or a resolution that ask %s's row does not hold", read.kind, read.id, ask.ID)
+		case !resolved || opened >= read.id:
+			t.Errorf("%s event %d of ask %s is not after the ask's ask.opened event (%d)", read.kind, read.id, ask.ID, opened)
+		}
+	}
+	for _, kind := range []string{"ask.answered", "ask.resolved"} {
+		if written[kind] == 0 {
+			t.Errorf("the seed wrote no %s event, so this check proves nothing of it", kind)
+		}
+	}
+}
+
+// assertStatusMovesEndInTheStatus holds the seed's status moves to what the backlog move read
+// (api's backlogMoveLateral) finds of them. A status move is an `issue.updated` event whose payload
+// names `status` in `changed`, which are the lateral's own conditions beside the status. Every
+// issue that stands in `backlog` or `icebox` has a status move, and its newest one, by seq, is into
+// the status the issue stands in: so the event the lateral stops at is the issue's newest move.
+// Every other issue's newest move, where it has one, is into its status too. At least one issue in
+// backlog or icebox holds newer events after its newest move, so a read that stops at the move
+// reads fewer events than one that reads all of them, and at least one move into backlog or icebox
+// is on an issue that stands elsewhere now. Each move's payload decodes as the payload of the
+// status write (model.IssueEventPayload), with no field the type does not know, and names its
+// issue, its status, the status alone in `changed`, and its own seq as the issue's last_seq.
+func assertStatusMovesEndInTheStatus(t *testing.T, database *store.Store) {
+	t.Helper()
+	ctx := context.Background()
+	type issueRow struct {
+		status  string
+		lastSeq int
+	}
+	rows, err := database.Pool.Query(ctx, `select key, status, last_seq from issues`)
+	if err != nil {
+		t.Fatalf("read the issues: %v", err)
+	}
+	issues := map[string]issueRow{}
+	for rows.Next() {
+		var key string
+		var row issueRow
+		if err := rows.Scan(&key, &row.status, &row.lastSeq); err != nil {
+			t.Fatalf("read the issues: %v", err)
+		}
+		issues[key] = row
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("read the issues: %v", err)
+	}
+
+	type move struct {
+		seq    int
+		status string
+	}
+	newest := map[string]move{}
+	var moves, backlogElsewhere int
+	rows, err = database.Pool.Query(ctx, `
+		select e.issue_key, e.seq, e.payload->>'status', e.payload::text from events e
+		where `+statusMoveEvent+`
+		order by e.issue_key, e.seq
+	`)
+	if err != nil {
+		t.Fatalf("read the status moves: %v", err)
+	}
+	for rows.Next() {
+		var key, status, raw string
+		var seq int
+		if err := rows.Scan(&key, &seq, &status, &raw); err != nil {
+			t.Fatalf("read the status moves: %v", err)
+		}
+		moves++
+		decoder := json.NewDecoder(strings.NewReader(raw))
+		decoder.DisallowUnknownFields()
+		var payload model.IssueEventPayload
+		switch err := decoder.Decode(&payload); {
+		case err != nil:
+			t.Errorf("the status move of %s at seq %d does not decode as the status write's payload: %v\n%s", key, seq, err, raw)
+		case payload.Key != key || payload.Status != status || payload.LastSeq != seq ||
+			!slices.Equal(payload.Changed, []string{"status"}):
+			t.Errorf("the status move of %s at seq %d names issue %s, status %s, last_seq %d and changed %v",
+				key, seq, payload.Key, payload.Status, payload.LastSeq, payload.Changed)
+		}
+		if slices.Contains(model.IssueStatusesParked, status) && !slices.Contains(model.IssueStatusesParked, issues[key].status) {
+			backlogElsewhere++
+		}
+		newest[key] = move{seq: seq, status: status}
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("read the status moves: %v", err)
+	}
+
+	var inBacklog, followed int
+	for key, issue := range issues {
+		last, moved := newest[key]
+		if !slices.Contains(model.IssueStatusesParked, issue.status) {
+			if moved && last.status != issue.status {
+				t.Errorf("%s stands in %s, and its newest status move, at seq %d, is into %s", key, issue.status, last.seq, last.status)
+			}
+			continue
+		}
+		inBacklog++
+		switch {
+		case !moved:
+			t.Errorf("%s stands in %s and has no status move", key, issue.status)
+		case last.status != issue.status:
+			t.Errorf("%s stands in %s, and its newest status move, at seq %d, is into %s", key, issue.status, last.seq, last.status)
+		case issue.lastSeq > last.seq:
+			followed++
+		}
+	}
+	t.Logf("%d status moves, %d of them into backlog or icebox on an issue that stands elsewhere; %d issues in backlog or icebox, %d with newer events after their newest move",
+		moves, backlogElsewhere, inBacklog, followed)
+	if inBacklog == 0 {
+		t.Fatal("no seeded issue stands in backlog or icebox, so this check proves nothing")
+	}
+	if followed == 0 {
+		t.Error("no issue in backlog or icebox holds an event newer than its newest status move")
+	}
+	if backlogElsewhere == 0 {
+		t.Error("no move into backlog or icebox is on an issue that stands elsewhere now")
 	}
 }
 
@@ -758,22 +1344,14 @@ var armOfAFinding = regexp.MustCompile(`'lens_block'::text AS from_kind`)
 func assertEveryGraphArmHoldsRows(t *testing.T, database *store.Store) {
 	t.Helper()
 	ctx := context.Background()
-	var definition string
-	if err := database.Pool.QueryRow(ctx, `select pg_get_viewdef('graph_edges', true)`).Scan(&definition); err != nil {
-		t.Fatalf("read the graph_edges definition: %v", err)
-	}
-	arms := strings.Split(definition, "UNION ALL")
+	arms := graphEdgeArms(t, database)
 	if len(arms) != graphArmCount {
 		t.Fatalf("graph_edges has %d arms, not the %d 20261126050007, the last migration to restate it, states; read the view and update the test",
 			len(arms), graphArmCount)
 	}
 	pairs := map[[2]string]bool{}
 	for index, arm := range arms {
-		arm = strings.TrimSuffix(strings.TrimSpace(arm), ";")
-		var rows int
-		if err := database.Pool.QueryRow(ctx, `select count(*) from (`+arm+`) arm`).Scan(&rows); err != nil {
-			t.Fatalf("count arm %d of graph_edges: %v\n%s", index+1, err, arm)
-		}
+		rows := armRows(t, database, index, arm)
 		switch {
 		case rows > 0:
 		case armGatedPerRow.MatchString(arm):
@@ -785,10 +1363,8 @@ func assertEveryGraphArmHoldsRows(t *testing.T, database *store.Store) {
 		default:
 			t.Errorf("arm %d of graph_edges holds no row:\n%s", index+1, arm)
 		}
-		kind := armKindLiteral.FindStringSubmatch(arm)
-		toKind := armToKindLiteral.FindStringSubmatch(arm)
-		if kind != nil && toKind != nil {
-			pairs[[2]string{kind[1], toKind[1]}] = true
+		if kind, toKind, ok := armPair(arm); ok {
+			pairs[[2]string{kind, toKind}] = true
 		}
 	}
 	if len(pairs) == 0 {

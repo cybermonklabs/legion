@@ -2,6 +2,7 @@ package admit
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"strings"
 	"testing"
@@ -11,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -102,31 +104,37 @@ func giveArchitectTask(t *testing.T, pool *pgxpool.Pool, root, task string, conf
 }
 
 // runQueuedArchitectStarts stands in for the outbox running root's queued architect starts: each
-// is taken off the queue, and its task (the last start's) is delivered to the claim unconfirmed.
-// It reports whether a start was queued.
+// is taken off the queue, and its task (the last start's) is delivered to the claim unconfirmed,
+// a resume's written from the record as it stands at that delivery (startText), as its send
+// writes it. It reports whether a start was queued.
 func runQueuedArchitectStarts(t *testing.T, pool *pgxpool.Pool, root string) bool {
 	t.Helper()
-	task, started := "", false
+	var last *record.SuperviseRequest
 	inTx(t, pool, func(tx pgx.Tx) {
 		rows, err := tx.Query(context.Background(), `delete from outbox where kind = 'supervise' and issue = $1
-			and payload->>'role' = 'architect' and payload->>'op' = 'start' returning coalesce(payload->>'task', '')`, root)
+			and payload->>'role' = 'architect' and payload->>'op' = 'start' returning payload`, root)
 		if err != nil {
 			t.Fatalf("run the architect's starts: %v", err)
 		}
 		for rows.Next() {
-			started = true
-			if err := rows.Scan(&task); err != nil {
+			var payload []byte
+			if err := rows.Scan(&payload); err != nil {
 				t.Fatalf("run the architect's starts: %v", err)
 			}
+			var request record.SuperviseRequest
+			if err := json.Unmarshal(payload, &request); err != nil {
+				t.Fatalf("decode the architect's start: %v", err)
+			}
+			last = &request
 		}
 		if err := rows.Err(); err != nil {
 			t.Fatalf("run the architect's starts: %v", err)
 		}
 	})
-	if started {
-		giveArchitectTask(t, pool, root, task, false)
+	if last != nil {
+		giveArchitectTask(t, pool, root, startText(t, pool, root, config.DesignGateRootIssues, *last), false)
 	}
-	return started
+	return last != nil
 }
 
 // takeArchitectTask stands in for root's architect taking the work it was last given: its queued
@@ -161,7 +169,7 @@ func lastArchitectTask(t *testing.T, pool *pgxpool.Pool, root string) string {
 	task := ""
 	for _, effect := range effects(t, pool) {
 		if start, ok := effect.payload.(record.SuperviseRequest); ok && effect.issue == root && start.Op == "start" && start.Role == claim.RoleArchitect {
-			task = start.Task
+			task = startText(t, pool, root, config.DesignGateRootIssues, start)
 		}
 	}
 	return task
@@ -215,11 +223,11 @@ func assertNoArchitectSuspension(t *testing.T, pool *pgxpool.Pool, root string) 
 }
 
 // runningRoot records LEGION-100 holding the one row with its architect running a turn it took,
-// and LEGION-NEXT waiting for a row of its own.
+// and LEGION-755 waiting for a row of its own.
 func runningRoot(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
 	seedSlotted(t, pool, "LEGION-100", "A")
-	seedWaiting(t, pool, "LEGION-NEXT", "B")
+	seedWaiting(t, pool, "LEGION-755", "B")
 	seedArchitectSession(t, pool, "LEGION-100", architect.ID)
 }
 
@@ -240,26 +248,26 @@ func requestHandedBack(seq int64) intake.DispatchAskReply {
 	return intake.DispatchAskReply{Key: "LEGION-100", Ask: "ask-approval", Kind: "approval", Artifact: "artifact-root", WaitingOn: "human", Actor: architect, Mark: seqMark(seq)}
 }
 
-// nextFinished closes LEGION-NEXT, the root that waits behind LEGION-100 for a row.
+// nextFinished closes LEGION-755, the root that waits behind LEGION-100 for a row.
 func nextFinished(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
 	t.Helper()
-	apply(t, pool, admission, "next-finished", intake.DispatchIssue{Key: "LEGION-NEXT", ResolvedRepo: "acme/widgets", Seq: 1,
-		Type: "issue.closed", Status: "done", Title: "LEGION-NEXT", Rank: "B", HandedOver: true}, admission.engine)
+	apply(t, pool, admission, "next-finished", intake.DispatchIssue{Key: "LEGION-755", ResolvedRepo: "acme/widgets", Seq: 1,
+		Type: "issue.closed", Status: "done", Title: "LEGION-755", Rank: "B", HandedOver: true}, admission.engine)
 }
 
-// seedChild records LEGION-CHILD under LEGION-100 in phase at.
+// seedChild records LEGION-752 under LEGION-100 in phase at.
 func seedChild(t *testing.T, pool *pgxpool.Pool, at phase.Phase) {
 	t.Helper()
 	parent := "LEGION-100"
-	putIssue(t, pool, record.Issue{Key: "LEGION-CHILD", Tree: "LEGION-100", Parent: &parent, Project: testProject, Title: "child",
+	putIssue(t, pool, record.Issue{Key: "LEGION-752", Tree: "LEGION-100", Parent: &parent, Project: testProject, Title: "child",
 		Phase: at, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress", Rank: "C", LastDispatchSeq: 1, HandedOver: true,
 		Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"})
 }
 
-// backlogChild is a person moving LEGION-CHILD to the backlog, out of the workflow.
+// backlogChild is a person moving LEGION-752 to the backlog, out of the workflow.
 func backlogChild(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
 	t.Helper()
-	apply(t, pool, admission, "child-backlog", intake.DispatchIssue{Key: "LEGION-CHILD", ResolvedRepo: "acme/widgets", Seq: 30,
+	apply(t, pool, admission, "child-backlog", intake.DispatchIssue{Key: "LEGION-752", ResolvedRepo: "acme/widgets", Seq: 30,
 		Type: "issue.updated", Status: "backlog", Title: "child", Rank: "C", Parent: "LEGION-100", HandedOver: true}, admission.engine)
 }
 
@@ -289,7 +297,7 @@ func applyThroughMirror(t *testing.T, pool *pgxpool.Pool, admission *Admission, 
 }
 
 // awaitingRoot records LEGION-100 waiting on waiting, holding the row it took at its admission
-// and keeps through the wait (record.KeepsSlot), beside LEGION-RUN holding one of its own. Its
+// and keeps through the wait (record.KeepsSlot), beside LEGION-759 holding one of its own. Its
 // tree lifecycle stands open under the workflow, as a tree whose architect has run must: that
 // is what says the tree is live now that a row counts one issue the daemon has started, and a
 // root of no live tree recorded at a running status is one the INFRA-129 net takes out of the
@@ -300,7 +308,7 @@ func awaitingRoot(t *testing.T, pool *pgxpool.Pool, waiting record.Awaiting) {
 	if waiting.GateVersion != 0 && waiting.Artifact == "" {
 		waiting.Artifact = "artifact-root"
 	}
-	seedSlotted(t, pool, "LEGION-RUN", "A")
+	seedSlotted(t, pool, "LEGION-759", "A")
 	putIssue(t, pool, record.Issue{
 		Key: "LEGION-100", Tree: "LEGION-100", Project: testProject, Title: "root", Phase: phase.AwaitingPerson,
 		Generation: 1, Status: "in_progress", Rank: "B", HandedOver: true, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
@@ -323,7 +331,7 @@ func seedRequestedGate(t *testing.T, pool *pgxpool.Pool, gate record.DesignGate)
 }
 
 // handBackOnAClosedGate leaves LEGION-100 waiting on its gate at version 4, keeping its slot while
-// LEGION-NEXT waits in the line, after its own architect handed the approval request back to the
+// LEGION-755 waits in the line, after its own architect handed the approval request back to the
 // person at handBack.
 func handBackOnAClosedGate(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
 	t.Helper()
@@ -335,7 +343,7 @@ func handBackOnAClosedGate(t *testing.T, pool *pgxpool.Pool, admission *Admissio
 func handBackOnAClosedGateAt(t *testing.T, pool *pgxpool.Pool, admission *Admission, mark record.EventMark) {
 	t.Helper()
 	seedSlotted(t, pool, "LEGION-100", "A")
-	seedWaiting(t, pool, "LEGION-NEXT", "B")
+	seedWaiting(t, pool, "LEGION-755", "B")
 	seedArchitectSession(t, pool, "LEGION-100", architect.ID)
 	seedRequestedGate(t, pool, record.DesignGate{Issue: "LEGION-100", ArtifactID: "artifact-root", LatestVersion: 4})
 	applyFact(t, pool, admission, "hand-back", intake.DispatchAskReply{
@@ -345,20 +353,14 @@ func handBackOnAClosedGateAt(t *testing.T, pool *pgxpool.Pool, admission *Admiss
 	}
 }
 
-// resumedTask closes LEGION-RUN, a fact whose admission pass resumes the answered LEGION-100 on
+// resumedTask closes LEGION-759, a fact whose admission pass resumes the answered LEGION-100 on
 // the slot it holds, and returns the task its architect resumes with.
 func resumedTask(t *testing.T, pool *pgxpool.Pool, admission *Admission) string {
 	t.Helper()
 	apply(t, pool, admission, "run-finished", intake.DispatchIssue{
-		Key: "LEGION-RUN", ResolvedRepo: "acme/widgets", Seq: 1, Type: "issue.closed", Status: "done", Title: "LEGION-RUN", Rank: "A", HandedOver: true,
+		Key: "LEGION-759", ResolvedRepo: "acme/widgets", Seq: 1, Type: "issue.closed", Status: "done", Title: "LEGION-759", Rank: "A", HandedOver: true,
 	}, admission.engine)
-	task := ""
-	for _, effect := range effects(t, pool) {
-		if start, ok := effect.payload.(record.SuperviseRequest); ok && effect.issue == "LEGION-100" && start.Op == "start" && start.Role == "architect" {
-			task = start.Task
-		}
-	}
-	return task
+	return lastArchitectTask(t, pool, "LEGION-100")
 }
 
 // assertNoAwaitingEffects fails when key's architect was suspended or the controller was told
@@ -467,7 +469,8 @@ func TestAnApprovedGateResumesItsRootAndStartsItsFirstPhaseOnItsOwnRow(t *testin
 		case record.StatusWrite:
 			statusWrites++
 		case record.SuperviseRequest:
-			if payload.Op == "start" && payload.Role == "architect" && strings.Contains(payload.Task, "primary document version 3") {
+			if payload.Op == "start" && payload.Role == claim.RoleArchitect &&
+				strings.Contains(startText(t, pool, root.Key, config.DesignGateRootIssues, payload), "primary document version 3") {
 				architectStarts++
 			}
 		}
@@ -560,12 +563,7 @@ func TestAResumedRootThatRegistersANewClosedVersionKeepsItsRow(t *testing.T) {
 		t.Fatalf("root after changes requested = %#v, want it resumed at admitted", resumed)
 	}
 	assertSlots(t, pool, []record.Slot{{Issue: "LEGION-100", Index: 0, AdmittedAt: fixedNow}})
-	var told string
-	for _, effect := range effects(t, pool) {
-		if start, ok := effect.payload.(record.SuperviseRequest); ok && effect.issue == "LEGION-100" && start.Op == "start" && start.Role == "architect" {
-			told = start.Task
-		}
-	}
+	told := lastArchitectTask(t, pool, "LEGION-100")
 	if !strings.Contains(told, "requested changes") || !strings.Contains(told, "register_gate") {
 		t.Fatalf("resumed architect's task = %q, want it told of the changes and to register the revised version", told)
 	}
@@ -587,7 +585,7 @@ func TestAResumedRootThatRegistersANewClosedVersionKeepsItsRow(t *testing.T) {
 func TestAResumeWithTheGateOpenAdvancesTheAdmittedChildren(t *testing.T) {
 	pool := migratedPool(t)
 	admission := newAdmission(t, 2, nil)
-	seedSlotted(t, pool, "LEGION-RUN", "A")
+	seedSlotted(t, pool, "LEGION-759", "A")
 	seedLifecycle(t, pool, "LEGION-100")
 	putIssue(t, pool, record.Issue{
 		Key: "LEGION-100", Tree: "LEGION-100", Project: testProject, Title: "root", Phase: phase.AwaitingPerson,
@@ -596,7 +594,7 @@ func TestAResumeWithTheGateOpenAdvancesTheAdmittedChildren(t *testing.T) {
 	})
 	parent := "LEGION-100"
 	putIssue(t, pool, record.Issue{
-		Key: "LEGION-CHILD", Tree: "LEGION-100", Parent: &parent, Project: testProject, Title: "child", Phase: phase.Admitted,
+		Key: "LEGION-752", Tree: "LEGION-100", Parent: &parent, Project: testProject, Title: "child", Phase: phase.Admitted,
 		Generation: 1, Status: "todo", Rank: "C", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", LastDispatchSeq: 1,
 	})
 	inTx(t, pool, func(tx pgx.Tx) {
@@ -609,18 +607,18 @@ func TestAResumeWithTheGateOpenAdvancesTheAdmittedChildren(t *testing.T) {
 		intake.DispatchArtifact{Key: "LEGION-100", ArtifactID: "artifact-root", Kind: intake.DispatchArtifactApproved, Version: 3}, admission.engine, admission); err != nil {
 		t.Fatalf("approve gate: %v", err)
 	}
-	if got := issue(t, pool, "LEGION-CHILD"); got.Phase != phase.Admitted {
+	if got := issue(t, pool, "LEGION-752"); got.Phase != phase.Admitted {
 		t.Fatalf("child before its root has a slot = %#v, want it still admitted", got)
 	}
 
 	apply(t, pool, admission, "run-finished", intake.DispatchIssue{
-		Key: "LEGION-RUN", ResolvedRepo: "acme/widgets", Seq: 1, Type: "issue.closed", Status: "done",
-		Title: "LEGION-RUN", Rank: "A", HandedOver: true,
+		Key: "LEGION-759", ResolvedRepo: "acme/widgets", Seq: 1, Type: "issue.closed", Status: "done",
+		Title: "LEGION-759", Rank: "A", HandedOver: true,
 	}, admission.engine)
 	if got := issue(t, pool, "LEGION-100"); got.Phase != phase.Planning {
 		t.Fatalf("root after its resume = %#v, want planning", got)
 	}
-	if got := issue(t, pool, "LEGION-CHILD"); got.Phase != phase.Planning {
+	if got := issue(t, pool, "LEGION-752"); got.Phase != phase.Planning {
 		t.Fatalf("child after its root's resume = %#v, want planning", got)
 	}
 }
@@ -729,7 +727,7 @@ func TestAHandedBackWaitStartsOnEveryGuardClearingPath(t *testing.T) {
 		{name: "a member set back to todo re-enters at admitted",
 			guard: func(t *testing.T, pool *pgxpool.Pool) { seedChild(t, pool, phase.Implementing) },
 			clear: func(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
-				apply(t, pool, admission, "child-todo", intake.DispatchIssue{Key: "LEGION-CHILD", ResolvedRepo: "acme/widgets", Seq: 30,
+				apply(t, pool, admission, "child-todo", intake.DispatchIssue{Key: "LEGION-752", ResolvedRepo: "acme/widgets", Seq: 30,
 					Type: "issue.updated", Status: "todo", Title: "child", Rank: "C", Parent: "LEGION-100", HandedOver: true}, admission.engine)
 			}},
 		{name: "the legion label is put back",
@@ -1193,6 +1191,12 @@ func TestAReviewARegistrationCarriesAnswersTheRootItWaitsFor(t *testing.T) {
 				t.Fatalf("register gate v4: %v", err)
 			}
 			assertResumed(t, pool)
+			// The wait the resume answered records the version the review was of, which its task
+			// asks the person's word at each send (workflow.SupersedingApproval).
+			if row := architectRow(t, pool, "LEGION-100"); row.EntryAwaiting == nil || row.EntryAwaiting.AnsweredDocument == nil ||
+				row.EntryAwaiting.AnsweredDocument.Version != 4 {
+				t.Fatalf("the wait the resume answered = %+v, want it to record version 4, the version the review was of", row.EntryAwaiting)
+			}
 			applyFact(t, pool, admission, "live-review", tc.live)
 			// The gate seed's read of the same review follows, under an id of its own.
 			applyFact(t, pool, admission, "seeded-review", tc.live)
@@ -1507,15 +1511,15 @@ func TestAnApprovalThatOpensTheGateAnswersAWaitWhateverItsTime(t *testing.T) {
 		applyFact(t, pool, admission, "catch-up-approved-v4", approval)
 		assertResumed(t, pool)
 		apply(t, pool, admission, "next-finished", intake.DispatchIssue{
-			Key: "LEGION-NEXT", ResolvedRepo: "acme/widgets", Seq: 1, Type: "issue.closed", Status: "done",
-			Title: "LEGION-NEXT", Rank: "B", HandedOver: true,
+			Key: "LEGION-755", ResolvedRepo: "acme/widgets", Seq: 1, Type: "issue.closed", Status: "done",
+			Title: "LEGION-755", Rank: "B", HandedOver: true,
 		}, admission.engine)
 		if resumed := issue(t, pool, "LEGION-100"); resumed.Phase != phase.Planning || resumed.Awaiting != nil {
 			t.Fatalf("root once a slot freed = %#v, want planning with no wait", resumed)
 		}
 		starts := 0
 		for _, effect := range effects(t, pool) {
-			if start, ok := effect.payload.(record.SuperviseRequest); ok && effect.issue == "LEGION-100" && start.Op == "start" && start.Role == "architect" {
+			if start, ok := effect.payload.(record.SuperviseRequest); ok && effect.issue == "LEGION-100" && start.Op == "start" && start.Role == claim.RoleArchitect {
 				starts++
 			}
 		}
@@ -1641,14 +1645,9 @@ func TestTheResumeTaskOfAGateWaitNamesAReply(t *testing.T) {
 	awaitingRoot(t, pool, record.Awaiting{GateVersion: 3})
 	applyFact(t, pool, admission, "reply", intake.DispatchAskReply{Key: "LEGION-100", Ask: "ask-approval", WaitingOn: "agent", Actor: alice})
 	apply(t, pool, admission, "run-finished", intake.DispatchIssue{
-		Key: "LEGION-RUN", ResolvedRepo: "acme/widgets", Seq: 1, Type: "issue.closed", Status: "done", Title: "LEGION-RUN", Rank: "A", HandedOver: true,
+		Key: "LEGION-759", ResolvedRepo: "acme/widgets", Seq: 1, Type: "issue.closed", Status: "done", Title: "LEGION-759", Rank: "A", HandedOver: true,
 	}, admission.engine)
-	var task string
-	for _, effect := range effects(t, pool) {
-		if start, ok := effect.payload.(record.SuperviseRequest); ok && effect.issue == "LEGION-100" && start.Op == "start" && start.Role == "architect" {
-			task = start.Task
-		}
-	}
+	task := lastArchitectTask(t, pool, "LEGION-100")
 	if !strings.Contains(task, "replied") || !strings.Contains(task, "thread") {
 		t.Fatalf("resumed architect's task = %q, want it to name a person's reply and the thread", task)
 	}

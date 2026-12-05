@@ -1,10 +1,11 @@
 {
-  "anchoredAskId": "78107b0c-caa9-4755-881a-57ff47f64b6c",
-  "approvalArtifactId": "33e3267c-95ca-4d89-aadf-36cf88999877",
-  "approvalAskId": "cc5003db-fce2-4354-8999-f1ec6b55b259",
-  "decisionAskId": "0b8c1260-9b52-4a67-8017-7652cfca2a6d",
-  "decisionIssueKey": "PANE-1",
-  "documentAskId": "a05067b4-d9d5-4b8e-81b4-31291ee9a4eb",
-  "firstApprovalAskId": "d567384d-ec8c-4391-9263-84b90e5e8399",
-  "plainAskId": "28b6cabe-fea6-44d8-b93e-97d1b07a67e8"
+  "anchoredAskId": "cf388b6a-13db-4eba-86d8-0c5bca5d435b",
+  "approvalArtifactId": "2f20c759-546f-4f67-9a07-e3f419c6b06d",
+  "approvalAskId": "e98e5cc3-d41a-4d40-80e6-4a1c41956466",
+  "decisionAskId": "a257c464-68fc-4d8f-9aa6-24f32085ff4c",
+  "decisionIssueKey": "PANE-2",
+  "documentAskId": "a9e80c68-20e7-471c-9aa5-9cf90b8b4022",
+  "firstApprovalArtifactId": "3e4bc701-4c3d-4080-b5e4-a86d8eee8546",
+  "firstApprovalAskId": "88f337ee-055c-45ac-8946-9af43b7e960e",
+  "plainAskId": "08af8d50-6c09-4df4-8d8b-2f9c17491225"
 }

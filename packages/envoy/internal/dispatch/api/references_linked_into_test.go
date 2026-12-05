@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 // The blocks each of the issue's own documents holds and the blocks each linking document holds in
@@ -182,7 +183,7 @@ func closureRead(t *testing.T, issue linkedIntoIssue) time.Duration {
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	started := time.Now()
-	references, err := refs.Closure(ctx, tx, linkedIntoReader, issue.key, "")
+	references, err := refs.Closure(ctx, tx, linkedIntoReader, issue.key, text.Origins{})
 	took := time.Since(started)
 	if err != nil {
 		t.Fatalf("refs.Closure's read of the references of %s: %v", issue.key, err)
@@ -413,8 +414,8 @@ func seedDocumentCopies(t *testing.T, database *store.Store, template model.Arti
 		args      []any
 	}{
 		{"the documents", `
-			insert into artifacts (id, issue_key, slug, name, kind, is_primary, created_by, created_at, project_key, ref_key, last_seq, session_id, role, retired_at)
-			select d.id::uuid, a.issue_key, d.slug, d.name, a.kind, a.is_primary, a.created_by, a.created_at, a.project_key, d.ref_key, a.last_seq, a.session_id, a.role, a.retired_at
+			insert into artifacts (id, issue_key, slug, name, kind, is_primary, created_by, created_at, project_key, ref_key, last_seq, session_id, role)
+			select d.id::uuid, a.issue_key, d.slug, d.name, a.kind, a.is_primary, a.created_by, a.created_at, a.project_key, d.ref_key, a.last_seq, a.session_id, a.role
 			from seeded_documents d cross join artifacts a where a.id = $1`, []any{template.ID}},
 		{"the store's nodes", `
 			insert into graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event, project_key, parties)

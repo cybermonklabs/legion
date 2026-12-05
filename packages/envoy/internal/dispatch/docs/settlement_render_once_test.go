@@ -8,7 +8,6 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -25,7 +24,7 @@ import (
 func TestSettlementVersionsARepairTheRoomAlreadyHolds(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
-	service.settle = time.Hour
+	service.settle = stagedAhead
 	seedServiceText(t, service, artifactID, ":::ask{#ask-block urgency=\"med\" multiple=\"false\"}\nShip it?\n\n- Yes: Monday.\n- No: Later.\n:::\n\nContext before.\n")
 	service.settleRoom(artifactID, 0)
 	// A peer forges an answer onto the block, and makes a content edit, so the settlement has a
@@ -98,7 +97,7 @@ func TestSettlementVersionsARepairTheRoomAlreadyHolds(t *testing.T) {
 func TestSettlementVersionsTheTreeOfAStampThatMintedNothing(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
-	service.settle = time.Hour
+	service.settle = stagedAhead
 	seedServiceText(t, service, artifactID, "before\n\n:::callout{#note kind=\"note\" title=\"\"}\nNoted.\n:::\n")
 	settleCurrentGeneration(t, service, artifactID)
 	// A paragraph without an id, and a pasted copy of the callout carrying the callout's own id.

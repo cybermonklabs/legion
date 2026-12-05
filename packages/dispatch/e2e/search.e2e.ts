@@ -9,7 +9,15 @@ import {
   resolveAsk,
 } from "./api";
 import { documentEditor } from "./editor";
-import { openSearchFromRail, searchSession, searchTerm, seedSearchFixture } from "./search";
+import { commentField, openRefPicker } from "./ref-picker";
+import { expectIssueReference } from "./reference-surfaces";
+import {
+  openSearchFromRail,
+  searchPath,
+  searchSession,
+  searchTerm,
+  seedSearchFixture,
+} from "./search";
 import { expect, test } from "./test";
 import { asUser } from "./users";
 
@@ -17,7 +25,8 @@ import { asUser } from "./users";
  * The search palette, in the rows whose claim is what the index found: the grouped hits and
  * their marks, an ask hit's own answer, and the two routes a hit opens. The keyboard-hints row
  * is here too: it is read in the desktop and the phone configurations at once, and a stubbed
- * row runs in one of them. What the palette draws over one fixed answer is in
+ * row runs in one of them. So is the row of a search the server cut at its bound, whose claim
+ * is how many requests the app sends for it. What the palette draws over one fixed answer is in
  * `search.stub.e2e.ts`, and the fixture both files read is in `search.ts`.
  */
 
@@ -219,8 +228,9 @@ test("an ask hit says whether it is answered, and an answered one shows its late
 // A search for an issue's key, the commonest search there is, over the marks Postgres itself
 // writes: ts_headline marks `CORE-1` as `<b>CORE</b><b>-1</b>`, inside an address and as a bare key
 // alike, so no fixture of this suite decides the shape the palette draws. Each hit that cites the
-// issue reads as its name, with no address left, and the name is marked whole: it is drawn in
-// place of the words the server marked, so no character of it is one the server matched.
+// issue reads as its status mark and its key, its title in its accessible name, with no address
+// left, and the key is marked whole: it is drawn in place of the words the server marked, so no
+// character of it is one the server matched.
 test("a search for an issue key names the issue in every hit that cites it, marked whole", async ({
   browser,
 }) => {
@@ -241,12 +251,13 @@ test("a search for an issue key names the issue in every hit that cites it, mark
     for (const name of [/^comment /, /^message /]) {
       const hit = dialog.getByRole("option", { name });
       await expect(hit).toHaveCount(1);
-      await expect(hit.locator("mark")).toHaveText([`${cited.key} Gyroscope alignment`]);
+      await expect(hit.locator("mark")).toHaveText([cited.key]);
+      await expectIssueReference(hit.locator("[data-dispatch-ref]"), cited);
       await expect(hit.locator("[data-dispatch-ref] mark")).toHaveCount(1);
       await expect(hit).not.toContainText("dispatch://");
       // A body the headline window holds whole is the hit whole, its stop included
       // (`pmdoc.SearchSnippet`), which ts_headline alone drops.
-      await expect(hit).toContainText(`Tracked as ${cited.key} Gyroscope alignment since Monday.`);
+      await expect(hit).toContainText(`Tracked as ${cited.key} since Monday.`);
     }
   } finally {
     await context.close();
@@ -287,6 +298,74 @@ test("a search hit draws no reference the comment it quotes holds in code, and n
     await expect(worded).toHaveCount(1);
     await expect.soft(worded).not.toContainText("](");
     await expect.soft(worded).not.toContainText(cited.title);
+  } finally {
+    await context.close();
+  }
+});
+
+// A search hit draws a cut of the body it was found in, so the `<!-- legion: … -->` footer an
+// agent appends to a comment, which the body itself draws as nothing, must not come back as
+// literal text in the hit's row either. The comment is short, so the hit's snippet holds the
+// whole body, footer and all, and the row reads the snippet's tree.
+test("a search hit of a comment that ends in Legion's footer shows the comment's words and no footer text", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "Bench work" });
+  await createComment(
+    issue.key,
+    {
+      body: '**Sextant** calibration notes tagfooter\n\n<!-- legion: {"session":"s-search","phase":"implement"} -->',
+    },
+    searchSession
+  );
+  const context = await asUser(browser, "alice");
+
+  try {
+    const page = await context.newPage();
+    await openSearchFromRail(page, false);
+    const box = page.getByRole("combobox", { name: "Search" });
+    const dialog = page.getByRole("dialog", { name: "Search" });
+
+    await box.fill("tagfooter");
+    const hit = dialog.getByRole("option", { name: /tagfooter/ });
+    await expect(hit).toHaveCount(1);
+    await expect(hit.locator("strong")).toHaveText("Sextant");
+    await expect(hit).toContainText("calibration notes");
+    await expect.soft(hit).not.toContainText("<!--");
+    await expect.soft(hit).not.toContainText("legion:");
+  } finally {
+    await context.close();
+  }
+});
+
+// The reference picker of a writing box lists the same comment hit of the search route, through
+// the `[[` door, which searches every kind (`#` lists issues alone), and its row draws the
+// comment's plain words from snippet_tree with no text of Legion's footer.
+test("a reference picker row of a comment that ends in Legion's footer shows the comment's words and no footer text", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "Bench work" });
+  await createComment(
+    issue.key,
+    {
+      body: '**Sextant** calibration notes pickerfooter\n\n<!-- legion: {"session":"s-search","phase":"implement"} -->',
+    },
+    searchSession
+  );
+  const context = await asUser(browser, "alice");
+
+  try {
+    const page = await context.newPage();
+    await page.goto(`/issues/${issue.key}/conversation`);
+    const list = await openRefPicker(commentField(page), "[[pickerfooter");
+    const hit = list.getByRole("option", { name: /pickerfooter/ });
+    await expect(hit).toHaveCount(1);
+    // Wait for PlainText to project snippet_tree (the bold `**` gone), not just the fallback label.
+    await expect(hit).toContainText("Sextant calibration notes pickerfooter");
+    await expect.soft(hit).not.toContainText("<!--");
+    await expect.soft(hit).not.toContainText("legion:");
   } finally {
     await context.close();
   }
@@ -439,7 +518,7 @@ test("a search mark stays as the server sent it, and a reference it falls in tha
       .getByRole("option", { name: /^comment / })
       .filter({ hasText: "is waiting on" });
     await expect(linked).toHaveCount(1);
-    await expect(linked.locator("mark")).toHaveText([`${issue.key} Bench work`]);
+    await expect(linked.locator("mark")).toHaveText([issue.key]);
     await expect(linked.locator("[data-dispatch-ref] mark")).toHaveCount(1);
   } finally {
     await context.close();
@@ -453,8 +532,8 @@ test("a search mark stays as the server sent it, and a reference it falls in tha
 // a reference the link pass links, so each link holds the server's marks. Wherever the words are
 // drawn they keep those marks as sent: the issue's address while its summary is held, then the
 // issue that does not exist, the document that does not exist and the component of a project with
-// no architecture, which stay words with no link. Only the issue's name, once it answers, is
-// marked, and whole.
+// no architecture, which stay words with no link. Only the issue, once it answers, is marked,
+// and whole: its key, after its status mark.
 // SLOW(>=2s): two seeded comments, two searches, and a summary read held until the row lets go.
 test("a search mark inside a reference stays on the words as the server sent it, and marks only a title whole", async ({
   browser,
@@ -491,10 +570,8 @@ test("a search mark inside a reference stays on the words as the server sent it,
     await expect(hit.locator("mark")).toHaveText(["CORE", "CORE", "CORE"]);
 
     summaryHeld.resolve();
-    await expect(hit.locator("mark")).toHaveText([`${issue.key} Bench work`, "CORE", "CORE"]);
-    await expect(hit.locator(`[data-dispatch-ref="dispatch://${issue.key}"]`)).toHaveText(
-      `${issue.key} Bench work`
-    );
+    await expect(hit.locator("mark")).toHaveText([issue.key, "CORE", "CORE"]);
+    await expectIssueReference(hit.locator(`[data-dispatch-ref="dispatch://${issue.key}"]`), issue);
     await expect(hit.locator("[data-dispatch-missing]")).toHaveText([
       missingIssue,
       missingDocument,
@@ -524,8 +601,9 @@ test("a search mark inside a reference stays on the words as the server sent it,
 // Tuesday.` answers `design](dispatch://<b>CORE</b>-1) since Tuesday`, no word of the link marked
 // (measured on the pod's Postgres 18, 2026-11-14). The server keeps a mark on the words alone and
 // the address as stored (`pmdoc.DisplaySnippetJSON`), so the autolink is still a reference to
-// the issue and reads as its name, marked whole; and the worded link keeps its words, unmarked,
-// as a reference to the same issue. The palette is a `control` host, so neither is a live link.
+// the issue and reads as its status mark and its key, the key marked whole; and the worded link
+// keeps its words, unmarked, as a reference to the same issue. The palette is a `control` host, so
+// neither is a live link.
 // SLOW(>=2s): two seeded project documents and a search answered by Postgres's headline.
 test("a search hit on a stored autolink's key reads as the issue it links to, and a worded link keeps its words", async ({
   browser,
@@ -550,12 +628,13 @@ test("a search hit on a stored autolink's key reads as the issue it links to, an
 
     const autolink = dialog.getByRole("option", { name: /^doc / }).filter({ hasText: "Monday" });
     await expect(autolink).toHaveCount(1);
-    await expect(autolink.locator(`[data-dispatch-ref="dispatch://${issue.key}"]`)).toHaveText(
-      `${issue.key} Bench work`
+    await expectIssueReference(
+      autolink.locator(`[data-dispatch-ref="dispatch://${issue.key}"]`),
+      issue
     );
-    await expect(autolink.locator("mark")).toHaveText([`${issue.key} Bench work`]);
+    await expect(autolink.locator("mark")).toHaveText([issue.key]);
     await expect(autolink.locator("[data-dispatch-ref] mark")).toHaveCount(1);
-    await expect(autolink).toContainText(`See ${issue.key} Bench work since Monday.`);
+    await expect(autolink).toContainText(`See ${issue.key} since Monday.`);
     await expect(autolink).not.toContainText("dispatch://");
 
     const worded = dialog.getByRole("option", { name: /^doc / }).filter({ hasText: "Tuesday" });
@@ -627,6 +706,86 @@ test("a project-document hit is grouped under the document and opens it; a messa
     );
     await expect(documentEditor(page)).toContainText("sextant");
   } finally {
+    await context.close();
+  }
+});
+
+// A search statement that runs past the server's 15 s bound answers `503 SEARCH_TIMEOUT`, and
+// sending it again on its own costs the database the bound again and finds nothing more, so the
+// app never does: the query retry policy skips automatic retry for it (`isSearchTimeout`, which
+// `isRetryableQueryError` exempts, web/src/api/client.ts), where it retries every other failure
+// that function counts retryable twice, or `503 EVENT_HEAD_UNAVAILABLE` for as long as it lasts
+// (`queryRetry`), and no focus of the tab, return of the network, interval or refresh of the live
+// feed sends it either (`heldAfterSearchTimeout`, both in web/src/api/query-client.ts). A reader's
+// Retry, a palette reopened and the words typed, the words typed again or a changed query is a
+// new search.
+//
+// The route answers every search of the term itself: no seeding makes a statement run 15 s. The
+// bar sends two searches of it (`useTieredSearch`): the keystroke's, which asks for the keyword
+// leg alone (`keywords_only=true`, on /api/v1/search/results), and the pause's, which asks for
+// meaning too (/api/v1/search). The list is the keystroke's until the pause's search has an
+// answer, which it never has here, so "Search failed." and its Retry are the keystroke's, and
+// the requests counted are that search's. The bar draws the failure only once the app has given
+// the search up, every retry its policy makes included, so the count read beside it is settled.
+test("a search answered 503 SEARCH_TIMEOUT is sent once and says Search failed. with Retry, and Retry sends it once more", async ({
+  browser,
+}) => {
+  const context = await asUser(browser, "alice");
+  const page = await context.newPage();
+  const timedOut = {
+    body: JSON.stringify({
+      code: "SEARCH_TIMEOUT",
+      error:
+        "the search statement ran past its 15s bound, so nothing was found; try again later or narrow the query",
+    }),
+    contentType: "application/json",
+    status: 503,
+  };
+  let keystrokeSearches = 0;
+  let pauseSearches = 0;
+  // Set as Retry is clicked: from then on a request of the search is held until the bar has let
+  // go of the first failure, so the failure read after it is the second answer's and not the
+  // first one still drawn. Set no earlier, so a retry the app made on its own goes through.
+  let holdingRetry = false;
+  const retryHeld = Promise.withResolvers<void>();
+  try {
+    await page.route(searchPath, async (route) => {
+      const asked = new URL(route.request().url()).searchParams;
+      if (asked.get("q") !== searchTerm) return route.fallback();
+      if (asked.get("keywords_only") === "true") {
+        keystrokeSearches += 1;
+        if (holdingRetry) await retryHeld.promise;
+      } else {
+        pauseSearches += 1;
+      }
+      await route.fulfill(timedOut);
+    });
+    await openSearchFromRail(page, false);
+    await page.getByRole("combobox", { name: "Search" }).fill(searchTerm);
+
+    const dialog = page.getByRole("dialog", { name: "Search" });
+    const failed = dialog.getByRole("alert");
+    const retry = failed.getByRole("button", { name: "Retry" });
+    await expect(failed).toContainText("Search failed.");
+    await expect(retry).toBeEnabled();
+    expect(keystrokeSearches, "requests of the search before the bar said it failed").toBe(1);
+
+    // Retry asks again for the search the list shows, and the bar waits on it in place of the
+    // failure until it answers.
+    holdingRetry = true;
+    await retry.click();
+    await expect.poll(() => keystrokeSearches).toBe(2);
+    await expect(dialog.getByText("Searching…")).toBeVisible();
+    await expect(failed).toHaveCount(0);
+    retryHeld.resolve();
+    await expect(failed).toContainText("Search failed.");
+    await expect(retry).toBeEnabled();
+    expect(keystrokeSearches, "requests of the search once Retry's had failed").toBe(2);
+    // The pause's search reached this route too, so no answer of the server's took the list.
+    await expect.poll(() => pauseSearches).toBeGreaterThan(0);
+  } finally {
+    await page.unrouteAll({ behavior: "ignoreErrors" });
+    retryHeld.resolve();
     await context.close();
   }
 });

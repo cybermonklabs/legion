@@ -8,19 +8,19 @@ import { EmptyState } from "../../components/EmptyState";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { LabelPill } from "../../components/Pill";
 import { ShowMore } from "../../components/ShowMore";
+import { textMutedOnCanvas } from "../../theme/classes";
 import {
   borderDefault,
   card,
   dangerText,
   linkHoverText,
   linkText,
-  textMutedOnCanvas,
   textPrimaryOnCanvas,
-} from "../../theme/classes";
+} from "../../theme/shell-classes";
 import { PostPreview } from "../refs/PostBody";
 import { EditedMark } from "../refs/PostMarks";
+import { parseIssuePath, unknownToShell } from "../refs/page-routes";
 import { postDeletion } from "../refs/post-marks";
-import { parseIssuePath } from "../refs/routes";
 import { Timestamp } from "../refs/Timestamp";
 import { textSourceKind, textSourceOf } from "../refs/text-references";
 import { useDocumentTitle } from "../shell/useDocumentTitle";
@@ -108,7 +108,9 @@ export function PersonPage(): ReactNode {
                     row.id,
                     // The row carries no issue key; a comment on an issue links to that issue's
                     // conversation, so a role reference in its line is read by that issue.
-                    parseIssuePath(row.href)?.key
+                    // An address of the new issue page alone, which no row's link is, names no
+                    // issue here, as on `main` (`unknownToShell`).
+                    unknownToShell(row.href) ? undefined : parseIssuePath(row.href)?.key
                   )}
                   surface="person-node-title"
                 />

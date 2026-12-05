@@ -19,7 +19,14 @@
  *    children of four pull requests each (the first with eight plain links beside them, twelve
  *    links in all), a recorded result whose run command is 200 characters with no space, and a
  *    check whose words hold an 80-character path (the header, its state row, the Children tab,
- *    the Verification tab);
+ *    the Verification tab), and an answered ask whose question holds a markdown table wider
+ *    than a phone (the Conversation and Decisions tabs);
+ *  - four-digit keys on every issue this layer writes in CORE (the Key column of the issues
+ *    tables);
+ *  - a priority placed second in the order whose one issue last moved twelve minutes before the
+ *    seed, so its Newest event reads two digits of minutes (the priorities table);
+ *  - an open approval request over an issue's spec and its Verification document, for the
+ *    reader (the Inbox's reading view of an approval, whose state names both documents);
  *  - an answered ask whose three options are 160 characters each (`/answers`);
  *  - six open asks for the reader with long questions and long options, two of them replied to
  *    by an agent (the Inbox's reply chip), and a mention reply from a session with a long title;
@@ -31,7 +38,10 @@
  *    pages the review layers exclude (`agentSession`, `agentArtifactSlug`).
  *
  *  Every write goes through `e2e/api.ts`, as `e2e/workspace.ts` writes: a person's as alice, a
- *  session's under the agent bearer with the session's title stamped in `origin`. The fakes are
+ *  session's under the agent bearer with the session's title stamped in `origin`. Two writes take
+ *  no input from the API and go through `e2e/seed.ts`'s helpers: CORE's issue counter
+ *  (`setNextIssueNumber`), and the aged issue's times (`dateIssueBack`), which move its events'
+ *  `created_at` and the issue row's `created_at`, `updated_at` and `last_event_at`. The fakes are
  *  seeded as the suite seeds them elsewhere: the fake GitHub's repositories
  *  (`e2e/fake-github-helpers.ts`), the fake Envoy's sessions and interests (`e2e/agents.ts`). */
 
@@ -41,22 +51,28 @@ import type { Actor } from "../web/src/api/types";
 import { type FakeSession, setInterests, setLiveSessions } from "./agents";
 import {
   answerAsk,
+  baseUrl,
   claimIssue,
   createAsk,
   createComment,
   createIssue,
+  createIssueArtifact,
   createPriority,
   createProject,
   editArtifact,
   getIssue,
   listIssueArtifacts,
+  listPriorities,
   patchIssue,
+  patchPriority,
   publishAgentStreamFrame,
   putArchitectureSource,
   recordCheckResult,
   replyToCommentDelivery,
+  requestApproval,
   syncArchitectureSource,
   uploadAgentPicture,
+  userHeaders,
 } from "./api";
 import { seedFakeGithub } from "./fake-github-helpers";
 import {
@@ -67,6 +83,7 @@ import {
   STRESS_LABELS,
 } from "./layout-routes";
 import { seedReviewRoutes } from "./review-seed";
+import { dateIssueBack, setNextIssueNumber } from "./seed";
 import { workspaceSessions } from "./workspace";
 
 /** The repository the issue's pull requests and its recorded result stand in. Used by no other
@@ -92,6 +109,30 @@ function plainLinks(owner: string, count: number): { kind: string; url: string }
 }
 /** A pull request's head commit: 40 hex digits, one commit per pull request. */
 const headOf = (pull: number): string => pull.toString(16).padStart(40, "a");
+
+/** The number the first issue this layer writes in CORE takes: four digits, which an issue
+ *  key's column must hold at every width. */
+const STRESS_ISSUE_NUMBER = 6216;
+/** How long before the seed ends the aged priority's one issue last moved: the rows read a minute
+ *  after the seed, so its Newest event reads "13 minutes ago", two digits of minutes. */
+const AGED_BY = "12 minutes";
+
+/** The question of an ask a lane put to its code owner, whose table lists the pull requests that
+ *  wait for the owner's review. Its columns' unbroken words - a date, a size, a commit - are
+ *  wider together than a phone. */
+const PULL_TABLE_QUESTION = [
+  "Which pull request on acme/layout-stress do you review first as code owner?",
+  "",
+  "Five pull requests there change a page's layout, and each waits for your review on GitHub. Your rule is that one such pull request is open at a time.",
+  "",
+  "| PR | Change | Size | Opened | State |",
+  "|---|---|---|---|---|",
+  "| #301 | issue header: a claim chip that cannot fit moves to the next line whole, and its warning stays in the header | +27/−14, 10 files | 2026-11-19 | side reviewer approved 5c2e07d1 |",
+  "| #263 | inbox: the reading pane keeps its width when an option is 160 characters | +1/−1, 1 file | 2026-11-09 | not reviewed |",
+  "| #284 | settings: a project name of 80 characters wraps inside its picker | +6/−2, 3 files | 2026-11-17 | not reviewed |",
+  "| #276 | agents: the roles list shows ten roles and then +N | +31/−8, 3 files | 2026-11-15 | not reviewed |",
+  "| #298 | the layout test reads every page at five widths, a new browser layer | +139,412/−581, 417 files | 2026-11-19 | not reviewed |",
+].join("\n");
 
 /** The fifteen components of the architecture source, by the file each is read from; the issue
  *  names the first thirteen. */
@@ -136,8 +177,9 @@ const MACHINE = workspaceSessions[0]?.machine_id ?? "";
  *  a Legion lane writes. The first holds the claim, the next five subscribe to the issue, the
  *  seventh replies in the Inbox, and the eighth is the live session the agent pages open. The
  *  first also holds thirteen roles no other session holds, fourteen in all, past the cap of ten
- *  a marked `roles` list holds while closed: the Agents row requires that mark, and main's page
- *  draws the fourteen unmarked (a `group-missing` entry of `e2e/layout-breaches.ts`). */
+ *  a marked `roles` list holds while closed, which the Agents row requires it to mark. The last
+ *  sits in a window whose name, with no space in it, is wider than a phone's strip of picks, so
+ *  the machine page's pick must end it in an ellipsis inside the strip. */
 const stressSessions: FakeSession[] = Array.from({ length: 12 }, (_, index) => ({
   capabilities: ["aside", "btw", "steer"],
   dir: `/workspaces/legion/INFRA-5200-layout-rule-worktree-${index + 1}`,
@@ -162,10 +204,30 @@ const stressSessions: FakeSession[] = Array.from({ length: 12 }, (_, index) => (
     socket: "/tmp/tmux-1000/default",
     window_id: `@${index + 1}`,
     window_index: index + 1,
-    window_name: `infra-${5200 + index}-layout-rule-lane`,
+    window_name:
+      index === 11
+        ? "infra-5211-layout-rule-lane-with-a-window-name-wider-than-a-phone-strip-of-picks"
+        : `infra-${5200 + index}-layout-rule-lane`,
     zoomed: false,
   },
 }));
+
+/** A session that takes only Steer, which no broadcast defaults to, so selecting every agent
+ *  excludes it, and whose title is as long as a lane's gets: the composer's chip for it carries
+ *  the title and the reason it is left out, which must wrap or shrink inside the composer at
+ *  every width rather than scroll it sideways. It runs on a machine of its own, in no pane:
+ *  `/machines` lists that machine (`machines/MachinesPage.tsx` lists every host of the agent
+ *  list), so a re-recorded `machines` row draws one machine more, and no machine page draws it
+ *  in a pane. */
+const excludedLongSession: FakeSession = {
+  capabilities: ["steer"],
+  dir: "/workspaces/legion/INFRA-5200-layout-rule-excluded",
+  machine_id: "layout-stress-steer-host",
+  roles: [],
+  session_id: stressSessionId(13),
+  title:
+    "Legion reviewer · INFRA-5200 · a session whose title runs long enough to fill the broadcast composer's chip at a tablet width",
+};
 
 function sessionActor(session: FakeSession): { actor: Actor; as: "agent" } {
   return {
@@ -180,6 +242,26 @@ function stressSession(index: number): FakeSession {
   return session;
 }
 
+/** A Delivery session group of eleven stress sessions, created as alice, so the session-groups
+ *  editor draws a group's chips past their cap of ten. Its name is no session's title, which the
+ *  server refuses (`409`). */
+async function seedSessionGroup(): Promise<void> {
+  const response = await fetch(new URL("/api/v1/delivery/session-groups", baseUrl), {
+    body: JSON.stringify({
+      name: "Layout stress crew",
+      sessions: stressSessions.slice(0, 11).map((session) => session.session_id),
+    }),
+    headers: {
+      ...(await userHeaders("alice")),
+      "Content-Type": "application/json",
+      "Idempotency-Key": crypto.randomUUID(),
+    },
+    method: "POST",
+  });
+  if (!response.ok) {
+    throw new Error(`session group: ${response.status} ${await response.text()}`);
+  }
+}
 /** The pull requests, their checks and the architecture model, in the fake GitHub's one seed:
  *  a seed replaces every installation, so both repositories are written together. Every third
  *  pull request has a failing check, so the header draws both states. */
@@ -240,7 +322,8 @@ export async function seedLayoutStress({
 }): Promise<LayoutSeed> {
   const review = await seedReviewRoutes({ boundMs });
   const issue = review.issue;
-  await setLiveSessions([...workspaceSessions, ...stressSessions]);
+  await setLiveSessions([...workspaceSessions, ...stressSessions, excludedLongSession]);
+  await seedSessionGroup();
   await seedGithub(issue);
   await putArchitectureSource("CORE", { branch: "main", repo: ARCHITECTURE_REPO });
   const source = await syncArchitectureSource("CORE", ARCHITECTURE_REPO);
@@ -249,6 +332,9 @@ export async function seedLayoutStress({
       `seedLayoutStress: the architecture source did not import: ${source.last_error}`
     );
   }
+
+  // Every issue this layer writes in CORE from here on takes a four-digit number.
+  await setNextIssueNumber(review.project, STRESS_ISSUE_NUMBER);
 
   // The issue's header: every property production's longest headers hold.
   const parent = await createIssue({
@@ -344,6 +430,25 @@ export async function seedLayoutStress({
       },
     ],
   });
+
+  // The Conversation tab: an answered ask whose question holds a table of pull requests wider
+  // than a phone's column. An ask's card draws its question whole, where a comment's card draws
+  // one line of it until the reader opens the thread.
+  const tableOptions = [
+    "Review #301 first",
+    "Review #263 and #284 first",
+    "Fold #301, #284 and #276 into one pull request and review that one",
+  ].map((label) => ({ label }));
+  const tableAsk = await createAsk(
+    issue,
+    { options: tableOptions, question: PULL_TABLE_QUESTION, urgency: "low" },
+    sessionActor(stressSession(2))
+  );
+  await answerAsk(
+    tableAsk.id,
+    { expected_edited_at: null, selected: [tableOptions[0]?.label ?? ""] },
+    { login: "alice" }
+  );
 
   // The Answers page: an answered ask whose three options are 160 characters each.
   const answersIssue = await createIssue({
@@ -500,6 +605,54 @@ export async function seedLayoutStress({
   );
   const agentArtifactSlug = await uploadAgentPicture(live.session_id, AGENT_PICTURE);
 
+  // The priorities table's Newest event: a priority second in the order, so the table draws its
+  // row at every width, whose one issue last moved `AGED_BY` before the seed ends.
+  const aged = await createPriority({
+    owner: "alice",
+    title: prose("Every check of the layout rule reads production's own data", 110),
+  });
+  const [firstPriority, nextPriority] = (await listPriorities()).priorities ?? [];
+  if (firstPriority === undefined || nextPriority === undefined) {
+    throw new Error("seedLayoutStress: the priorities read holds fewer than two priorities");
+  }
+  await patchPriority(aged.id, { rank: { after: firstPriority.id, before: nextPriority.id } });
+  const agedIssue = await createIssue({
+    force: true,
+    project: review.project,
+    title: prose("The layout test seeds what production holds and the review corpus lacks", 120),
+  });
+  await patchIssue(agedIssue.key, { advances: [aged.id], status: "in_progress" });
+  await dateIssueBack(agedIssue.key, AGED_BY);
+
+  // The Inbox's reading view of an approval: one request over an issue's spec and its
+  // Verification document, whose state names both ("Awaiting approval of spec.md v1 and
+  // verification.md v1"). On an issue of its own with no priority, so its row lists under the
+  // Inbox's last band and the review corpus's blocking ask stays the row the wide layout opens on.
+  // The spec runs to paragraphs, as an approved spec does, so the document under the question
+  // takes more lines in a narrower column: a resize of the open request changes its height.
+  const approvalIssue = await createIssue({
+    force: true,
+    project: review.project,
+    spec: [
+      prose("The layout rule holds on every page a reader opens at a phone's width", 600),
+      prose("Every row either wraps its groups whole or shortens the one title it holds", 600),
+      prose("Nothing moves for a state the reader cannot see or set", 600),
+    ].join("\n\n"),
+    title: prose("The layout rule's spec and its checks, for the reader's approval", 110),
+  });
+  await createIssueArtifact(approvalIssue.key, {
+    content: "# Verification\n\nThe layout test reads every page at five widths.\n",
+    name: "verification.md",
+  });
+  const approvalRequest = await requestApproval(
+    approvalIssue.primary_artifact_id,
+    { include_verification: true },
+    sessionActor(stressSession(4))
+  );
+  if (approvalRequest.ask === null) {
+    throw new Error(`seedLayoutStress: the approval request on ${approvalIssue.key} opened no ask`);
+  }
+
   // The route nobody holds is drawn as a warning only once Dispatch has judged it `no_holder`
   // against the listener's session list, which it re-reads every few seconds: before that it
   // answers `unknown` and every page draws no warning. A page read in that gap drew the warning on
@@ -515,6 +668,7 @@ export async function seedLayoutStress({
     ...review,
     agentArtifactSlug,
     agentSession: live.session_id,
+    inboxApproval: approvalRequest.ask.id,
     // A clock read, after every write: the rows pin the page clock a minute past it.
     seededAt: new Date().toISOString(),
   };

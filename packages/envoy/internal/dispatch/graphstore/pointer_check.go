@@ -401,7 +401,7 @@ func (c *pointerCheck) readInvocations() pointerRead {
 func (c *pointerCheck) readBlocks() pointerRead {
 	return pointerRead{
 		what: "read the types of the blocks a pointer names",
-		sql: `select d.node_id, d.type, a.project_key, a.retired_at is not null
+		sql: `select d.node_id, d.type, a.project_key, exists (select 1 from artifact_retirements r where r.artifact_id = a.id)
 			from document_blocks d join artifacts a on a.id = d.artifact_id
 			where d.node_id = any($1::text[])`,
 		args: []any{c.blocks},

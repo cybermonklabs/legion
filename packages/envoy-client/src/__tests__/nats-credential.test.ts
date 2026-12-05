@@ -256,9 +256,8 @@ describe("which credential a session connects to NATS with", () => {
       cwd: tempDir(),
     });
     const settings = await envoySettings(env, config, {});
-    // The reason is typed too (`noSessionNamed`), for a caller with a remedy of its own
-    // (`operatorNatsSeed`), which branches on it rather than on the text. Every other reason
-    // stays untyped: the rows above hold each one with `toEqual({ off })`.
+    // The reason is typed too (`noSessionNamed`). Every other reason stays untyped:
+    // the rows above hold each one with `toEqual({ off })`.
     expect(settings.enabled && settings.inbound).toEqual({
       off: "NATS_AUTH is broker, but this process names no session for its NATS connection's token",
       noSessionNamed: true,
@@ -274,11 +273,13 @@ describe("which credential a session connects to NATS with", () => {
     await expect(credential.ready({ waitForReady: true })).rejects.toThrow(refusal);
     await expect(credential.renew()).rejects.toThrow(refusal);
     expect(credential.authenticator("nonce-1")).toBeUndefined();
-    await Bun.sleep(50);
     expect(broker.state.trades).toBe(0);
-    // The control: once the name reads a session, its token is traded.
+    // The control: once the name reads a session, its token is traded. That trade is the later
+    // action whose effect is ordered after anything the calls above started: the broker counts
+    // each trade as it reaches it, so a trade they made would be counted beside this one.
     session = "ses_named";
     await credential.ready();
+    expect(broker.state.trades).toBe(1);
     expect(broker.state.minted.map((one) => one.session)).toEqual(["ses_named"]);
   });
 });

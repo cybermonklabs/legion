@@ -18,38 +18,45 @@ import {
   pageFocusedRow,
   pageFoldedHalo,
   pageGuideLineBg,
-  pageInkText,
   pageKindBullet,
   pageKindTag,
-  pageMutedText,
   pageOwnWordsRule,
-  pageQuietText,
+  pagePathRing,
+  pagePathRingFolded,
+  pagePointRing,
+  pagePointRingFolded,
   pageRowAct,
   pageRowActs,
   pageRowOption,
   pageStateText,
   pageWordsText,
 } from "../../theme/classes";
+import { pageInkText, pageMutedText, pageQuietText } from "../../theme/shell-classes";
+import { moveTheScroll } from "../doc/readers-place";
 import { useAgentText } from "../refs/AgentName";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { EditedMark } from "../refs/PostMarks";
 import { usePlainHeadline } from "../refs/plain-text";
+import { citedPostName, citesPost } from "../refs/post-citation";
 import { deletedLineText, postDeletion } from "../refs/post-marks";
 import { ReferenceHostIs } from "../refs/reference-host";
 import { namesBlockByLine, useKnownReferences } from "../refs/reference-names";
 import { parseNodeReference, referenceHref } from "../refs/routes";
+import { DIALOG_RETURN_ATTRIBUTE } from "../shell/useDialog";
 import { agentRoleWord } from "./agent-role";
 import { type Clamp, clampRedrawn, sameClamp, watchClamp } from "./clamp-measurer";
+import type { PointMark } from "./current-point";
 import { DecisionActions } from "./DecisionActions";
 import { useDocumentStage } from "./document-stage";
+import { chipName } from "./first-line";
 import { ChildIssueFacts, ChildIssueTag } from "./IssueChildren";
 import { bringOnScreen } from "./identity-block";
-import { chipName, isStatement, type NodeAnswer, type NodeChip, type TreeNode } from "./issue-tree";
+import { isStatement, type NodeAnswer, type NodeChip, type TreeNode } from "./issue-tree";
 import { DETAILS_ATTRIBUTE } from "./margin-slot";
 import { NodeFacts } from "./NodeFacts";
 import { NodeGlyph } from "./NodeGlyph";
 import { DeletedLine, FirstLine, NodeParentLine } from "./node-line";
-import { documentWord } from "./node-row-chip";
+import { chipWords, documentWord } from "./node-row-chip";
 import { shortDay } from "./node-time";
 import { type ThreadMark, ThreadReadMark } from "./outline-thread-read";
 import { type OutlineWriter, replyItemOf, takesAnswer, useOutlineWriter } from "./outline-writer";
@@ -59,6 +66,7 @@ import {
   type AuthorKind,
   BLOCK_TYPE_NAMES,
   CONTROL_LABELS,
+  CURRENT_POINT,
   GAP_LINES,
   GAP_WORDS,
   GLYPH_TOKENS,
@@ -67,7 +75,7 @@ import {
   nodeStateWord,
 } from "./page-words";
 import { RowText, useOutOfTabOrder } from "./RowText";
-import { titleReading } from "./tree-drafts";
+import { titleReading } from "./statement-rules";
 
 /**
  * One row of the issue's outline, and the body it opens on focus (R1, R6, R9, R34, and the
@@ -115,6 +123,7 @@ export function NodeRow({
   author,
   body,
   context,
+  current,
   document,
   editable = false,
   editing,
@@ -150,6 +159,10 @@ export function NodeRow({
   /** Whether the view draws this row only as the ancestor of a match: the row is faint and
    *  marked, and the arrow keys reach it as they reach any other row (R2). */
   context: boolean;
+  /** Whether this row carries the conversation's current point: `here` on the point's own row,
+   *  `path` on a row above it on its path while its own row is folded away (R12); undefined on
+   *  every other row. */
+  current?: PointMark;
   /** The document this row's node is a block of, which its body writes against: a decision's
    *  Keep and Change are writes on the document its `decision` block stands in, the spec or
    *  another of the issue's (R7). Undefined for a node that is no block of a document of this
@@ -282,9 +295,13 @@ export function NodeRow({
   const more = clamp !== undefined && !body;
   return (
     <div
+      // The conversation's current point (R12), named by the screen reader's own words for the
+      // current location. It is no control: it takes no focus and answers no press.
+      aria-current={current === "here" ? CURRENT_POINT : undefined}
       aria-expanded={expanded}
       aria-level={level}
       className="relative min-w-0 pl-[calc(var(--row-depth)*23px)] outline-none max-[761px]:pl-[calc(var(--row-depth)*17px)]"
+      data-current-point={current}
       data-editable={editable ? "" : undefined}
       data-folded-count={folded}
       data-node-context={context ? "" : undefined}
@@ -299,6 +316,9 @@ export function NodeRow({
       role="treeitem"
       style={{ "--row-depth": depth } as CSSProperties}
       tabIndex={tabStop ? 0 : -1}
+      // A dialog opened from one of the row's acts, which go as the row loses the focus to it,
+      // gives the focus back to the row as it closes (decision 396).
+      {...{ [DIALOG_RETURN_ATTRIBUTE]: "" }}
     >
       {/* One faint guide per level above the row, each at the middle of that level's bullet
           (the prototype's `.tn > .kids`, 9 px into a level 23 px wide, and 8 px into one 17 px
@@ -316,6 +336,7 @@ export function NodeRow({
       <div className={`${NODE_ROW_LAYOUT.box} ${focused ? pageFocusedRow : ""}`} data-node-card="">
         <Bullet
           collapsed={collapsed}
+          current={current}
           expanded={expanded}
           foldable={foldable}
           onToggle={onToggle}
@@ -477,7 +498,7 @@ export const NODE_ROW_LAYOUT = {
   /** The box the row's parts stand in (the prototype's `.card`). Below 768 px the words stand
    *  6 px past the bullet's column, as the prototype's do (the architect's ruling on this part's
    *  pull request). Not named `card`: `text-on-background.test.ts` reads that name as
-   *  `classes.ts`'s `card` ground, which a row is not drawn on. */
+   *  `shell-classes.ts`'s `card` ground, which a row is not drawn on. */
   box: "relative grid min-w-0 grid-cols-[18px_minmax(0,1fr)_fit-content(40%)] gap-x-2 rounded-md py-0.5 pr-1.5 max-[768px]:gap-x-1.5 max-[761px]:grid-cols-[16px_minmax(0,1fr)] max-[761px]:pr-1",
   /** The words' column, and everything the row draws under them. */
   content: "col-start-2 row-start-1 min-w-0",
@@ -576,7 +597,7 @@ function belowWhatStays(element: HTMLElement, below: number): void {
   const stays = Number.parseFloat(getComputedStyle(document.documentElement).scrollPaddingTop);
   if (!Number.isFinite(stays)) return;
   const top = element.getBoundingClientRect().top;
-  if (top < stays) window.scrollBy({ top: top - stays - below });
+  if (top < stays) moveTheScroll(element, top - stays - below);
 }
 
 /** The kinds of node the page draws no tag for: what somebody said, which is the conversation's
@@ -607,6 +628,7 @@ function toneOf(node: Pick<TreeNode, "statement" | "type">, author: AuthorKind):
     // question or the decision it reads, so it never reads as the person's decision itself (R9).
     case "reading":
       return "agent";
+    case "plan_role":
     case "plan_task":
       return "step";
     case "requirement":
@@ -643,9 +665,14 @@ function stateTone(node: TreeNode): keyof typeof pageStateText {
  * would open its body, and a folded row with its body open draws its words whole, not the one
  * line the fold is for (R1). On a phone the fold control's box is 24 px square, the least target
  * WCAG 2.5.8 allows (`NODE_ROW_LAYOUT.foldControl`).
+ *
+ * A row that carries the conversation's current point rings the dot (R12, `pointRing`): quietly
+ * on the point's own row, lighter on each row above it on its path while its own row is folded
+ * away. The ring is drawn, never a control, and moves no focus.
  */
 function Bullet({
   collapsed,
+  current,
   expanded,
   foldable,
   onToggle,
@@ -653,6 +680,7 @@ function Bullet({
   tone,
 }: {
   collapsed: boolean;
+  current?: PointMark;
   expanded?: boolean;
   foldable: boolean;
   onToggle: () => void;
@@ -662,7 +690,7 @@ function Bullet({
   const dot = (
     <i
       aria-hidden="true"
-      className={`block size-[7px] rounded-full ${pageKindBullet[tone]} ${collapsed ? pageFoldedHalo : ""}`}
+      className={`block size-[7px] rounded-full ${pageKindBullet[tone]} ${collapsed ? pageFoldedHalo : ""} ${pointRing(current, collapsed)}`}
     />
   );
   if (!foldable) {
@@ -693,6 +721,15 @@ function Bullet({
       {dot}
     </button>
   );
+}
+
+/** The ring on the bullet's dot of a row that carries the conversation's current point (R12): the
+ *  quiet ring on the point's own row and the lighter one on a row above it on its path, each set
+ *  outside the halo on a folded branch's dot; nothing on every other row. */
+function pointRing(current: PointMark | undefined, collapsed: boolean): string {
+  if (current === "here") return collapsed ? pagePointRingFolded : pagePointRing;
+  if (current === "path") return collapsed ? pagePathRingFolded : pagePathRing;
+  return "";
 }
 
 /** What a row's edited mark draws its element with (`EditedMark`): `data-node-edited`, and the
@@ -857,8 +894,8 @@ export function RowMargin({
  * `tabStops` holds, as every other control inside a row is (R9).
  *
  * An open question's options are the choices of its answer (R16, the prototype's `button.opt`):
- * a press picks one, or lets it go, and sets the line at the foot of the outline to answer the
- * question, where the keyboard picks them too; the one picked is drawn on the waiting tint. A
+ * a press picks one, or lets it go, in the answer the writer holds (`OutlineWriter.answer`, which
+ * says what reads it), and the one picked is drawn on the waiting tint. A
  * reference inside such an option reads as a link and is none: the press is the option's.
  */
 export function NodeOptions({
@@ -932,8 +969,8 @@ export function NodeOptions({
             key={option.label}
           >
             {answering ? (
-              // Out of the tab order, as every control inside a row is: the line the press sets
-              // draws the same options as its own chips, which the keyboard reaches (R9). A
+              // Out of the tab order, as every control inside a row is, unless `tabStops` holds
+              // (R9); the line at the foot draws none of them (`OutlineWriter.answer`). A
               // press leaves the focus where it is until it ends: focusing the row on mousedown
               // opens its body, whose options' own words push every option below one that has
               // them down, and the press would end on another option or on none. Once the press
@@ -971,14 +1008,16 @@ export function NodeOptions({
 /**
  * What the reader can do with the focused row, on one quiet line under it (the prototype's
  * `.acts`, drawn on the focused row alone): Reply on every row that takes a reply - a comment, a
- * message, an ask whatever its state, and the issue itself, whose reply is a new comment on it
- * (R16), but never a comment or a message its author deleted, which Dispatch takes no reply to
- * (`replyItemOf`) - Answer on an open question, and Change answer on a question the
- * reader answered. Each sets the line at the foot of the outline and puts the caret in it; `r`
- * and `a` press the first two from the keyboard (`useTreeKeymap.ts`). A typed node - a
- * statement, a check, a decision - takes no reply in today's model, which holds no reply to a
- * block, so it draws none; and with no writer (`OutlineWriterProvider`)
- * the row draws none of the three.
+ * message, an ask whatever its state, a statement of the spec, and the issue itself, whose reply
+ * is a new comment on it (R16), but never a comment or a message its author deleted, which
+ * Dispatch takes no reply to (`replyItemOf`) - Answer on an open question, and Change answer on
+ * a question the reader answered. Reply aims the box at the foot of the outline at the row and
+ * puts the caret in it; Answer and Change answer set the page's writer to answer the question,
+ * which its own row draws, and put no caret in the box (R5). `r` and `a` press Reply and Answer
+ * from the keyboard (`useTreeKeymap.ts`). Every other typed node - a check, a decision, a block
+ * of a document other than the spec - takes no reply in today's model, which holds no reply to
+ * such a block, so it draws none; and with no writer (`OutlineWriterProvider`) the row draws none
+ * of the three.
  *
  * Last, Copy reference copies the node's `dispatch://` address, as today's page offers it on the
  * same node (part G's R6, root R19). It writes nothing, so it is drawn whether or not a writer
@@ -1232,12 +1271,16 @@ export function NodeEdges({
  * all at once" (`useIssueTree.ts`) - which the projection's own answer says
  * (`MarkdownHeadline.named`): a chip draws no address.
  *
- * A comment's or a message's chip names a post its author deleted by the deleted line without
- * its time, in the deleted line's italic, as a link to the post does (`RefLink`), the actor named
- * as the row names it (`DeletedLine`), where the published name holds it as no registry knows
- * it, so such a chip reads nothing; and a post its author edited by its words cut to the chip's
- * length, then ` · edited` (`EditedMark`), drawn after the cut, so no cut takes the mark
- * (deleted-post R2 and R3).
+ * A post - a comment, an ask, a part of an ask, a message, or a block of a comment or a message -
+ * is named by its citation, as the row names it (`row-references.ts`'s `rowReferenceNames`), from
+ * what the page's read answered of it (`KnownReferences.cited`), its author and the actor of its
+ * delete named as the row names an author (`AgentText.author`), where the published name names
+ * them as no registry knows them; a block of one is named by its line, as every block. A post
+ * its author deleted reads as its citation and then the deleted line without its time, all in the
+ * deleted line's italic, as a link to the post does (`RefLink`), each part cut to the chip's
+ * length on its own, so no cut of the citation takes the deleted line; and a post its author
+ * edited by its citation cut to the chip's length, then ` · edited` (`EditedMark`), drawn after
+ * the cut, so no cut takes the mark.
  */
 function Chip({
   chip,
@@ -1264,21 +1307,32 @@ function Chip({
   const word = anyDocument === undefined ? undefined : (chip.reading?.chipWord ?? anyDocument);
   // A block by its first block of words, the line the store projected from the reading the page
   // published for it, which the chip carries: such a chip waits on that line and reads nothing.
-  const { lines } = useKnownReferences();
+  const { cited, lines } = useKnownReferences();
   const blockLine = !ambiguous && !gone && namesBlockByLine(target, chip.reading);
   const line = blockLine ? lines.get(chip.ref) : undefined;
-  // A deleted comment or message by its deleted line, named from the delete as its row names
-  // the actor; a block of one is gone, and the model names it by nothing.
-  const agentText = useAgentText();
+  // A post by its citation, its actors named by the page's rule as its row names them, and a
+  // deleted one's deleted line beside it. Each is cut on its own by the chip's word rule, never by
+  // a block's first-line rule: a citation names a post and is no block's prose.
+  const { author } = useAgentText();
+  const actors = { author, label: author };
   const deleted = postDeletion({ deleted_at: chip.deletedAt, deleted_by: chip.deletedBy });
-  const deletedLine =
-    ambiguous || gone || deleted === null || chip.reading === undefined
+  const citation =
+    ambiguous ||
+    gone ||
+    blockLine ||
+    chip.reading === undefined ||
+    target === undefined ||
+    !citesPost(target)
       ? undefined
-      : deletedLineText(deleted, { label: agentText.author });
+      : citedPostName(target, cited.get(chip.ref), actors);
+  const deletedLine =
+    citation === undefined || deleted === null
+      ? undefined
+      : chipWords(deletedLineText(deleted, actors));
   // The address as one text run, which the projection reads as the reference it is.
   const address = useMemo(() => titleReading(chip.ref), [chip.ref]);
   const { reads, text } = usePlainHeadline(
-    ambiguous || gone || word !== undefined || blockLine || deletedLine !== undefined
+    ambiguous || gone || word !== undefined || blockLine || citation !== undefined
       ? undefined
       : address,
     undefined,
@@ -1288,8 +1342,8 @@ function Chip({
   // chip never draws (`MarkdownHeadline.named`).
   const named = text !== undefined && text.named.length > 0;
   const name =
-    deletedLine !== undefined
-      ? chipName(target, deletedLine)
+    citation !== undefined
+      ? chipWords(citation)
       : line !== undefined
         ? chipName(target, line)
         : text !== undefined && named
@@ -1314,9 +1368,17 @@ function Chip({
     ambiguous || word !== undefined ? (
       words
     ) : deletedLine !== undefined ? (
-      <span className="italic" data-post-deleted="" {...pageChrome}>
-        {opening}
-        {name === opening ? null : <span {...authorText}>{name.slice(opening.length)}</span>}
+      // Each part is held whole on its own line and the space between them may break, so in a
+      // narrow row the deleted line moves to the next line inside the chip (the layout rule's
+      // point 2, `web/src/AGENTS.md`).
+      <span className="italic whitespace-normal" data-post-deleted="" {...pageChrome}>
+        <span className="whitespace-nowrap" {...authorText}>{`${name} ·`}</span>{" "}
+        <span className="whitespace-nowrap">
+          {opening}
+          {deletedLine === opening ? null : (
+            <span {...authorText}>{deletedLine.slice(opening.length)}</span>
+          )}
+        </span>
       </span>
     ) : (
       <>

@@ -17,6 +17,7 @@ import (
 // live write first, which refuses it, and an edit tests the row - so this holds the rule where the
 // version is written.
 func TestASnapshotOfARetiredDocumentIsRefusedAndWritesNoVersion(t *testing.T) {
+	t.Parallel()
 	service, artifactID := newTestService(t)
 	service.settle = time.Hour
 	seedServiceText(t, service, artifactID, "First.\n")

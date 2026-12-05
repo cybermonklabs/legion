@@ -12,13 +12,20 @@
  * `block pointer refused:` prefix.
  */
 
+// The subpaths, not the package root. The root (`src/index.ts` of `@legion/contracts`) exports
+// every module of that package, and Rollup keeps each module whose top level builds a value:
+// the text-reference table, the tool schemas and zod. The subpaths' modules and the modules they
+// import (`dispatch-block-reader.ts`, `dispatch-href.ts` with the dashboard's pages file,
+// `dispatch-text-rules.ts`, `dispatch-tools-constants.ts` and the constants and helpers that one
+// reads) build no schema.
 import {
   blockPointerValueProblem,
-  hasControlCharacter,
-  PROJECT_KEY_PATTERN,
+  parentProblem,
   parseBlockPointerValue,
   parseCanonicalBlockReference,
-} from "@legion/contracts";
+} from "@legion/contracts/dispatch-block-ref";
+import { hasControlCharacter } from "@legion/contracts/dispatch-href";
+import { PROJECT_KEY_PATTERN } from "@legion/contracts/dispatch-tools-constants";
 import type { Node as ProseMirrorNode } from "@milkdown/kit/prose/model";
 import type { BlockTypeSchema } from "./block-schema";
 import { blockIdOf } from "./editor/schema/block-ids";
@@ -102,13 +109,16 @@ export function findBlock(
 /**
  * The pointers the typed block `typeName`'s `block[]` attribute `name` holds when markdown or a
  * pasted block writes it as `value`: none for the empty string, else canonical block references
- * joined by exactly one space. Any other value is refused, never normalised.
+ * joined by exactly one space. Any other value is refused, never normalised, and so is a parent
+ * holding more than one (`@legion/contracts`' `parentProblem`).
  */
 export function parseBlockPointers(typeName: string, name: string, value: string): string[] {
   const pointers = parseBlockPointerValue(value);
-  if (pointers === undefined) {
+  const problem =
+    pointers === undefined ? blockPointerValueProblem(value) : parentProblem(name, pointers);
+  if (problem !== undefined || pointers === undefined) {
     throw new Error(
-      `typed block ${JSON.stringify(typeName)} attribute ${JSON.stringify(name)}: ${blockPointerValueProblem(value)}`
+      `typed block ${JSON.stringify(typeName)} attribute ${JSON.stringify(name)}: ${problem}`
     );
   }
   return pointers;

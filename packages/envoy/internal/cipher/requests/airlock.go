@@ -10,8 +10,6 @@ package requests
 import (
 	"cmp"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -97,14 +95,6 @@ func GitHubSlot(owner string) string {
 	return SlotGitHubPrefix + fold.ASCII(owner)
 }
 
-// placeholderHash is a placeholder's SHA-256 in hex: the key airlock_placeholders holds it under,
-// and the only form of it any query carries, so the plaintext a command holds never reaches a
-// statement log, pg_stat_statements or a database error.
-func placeholderHash(placeholder string) string {
-	sum := sha256.Sum256([]byte(placeholder))
-	return hex.EncodeToString(sum[:])
-}
-
 // placeholdersOf reads every placeholder grant grantID holds, keyed by name and then by slot. It
 // is one indexed read: grant_id leads the unique constraint's index.
 func placeholdersOf(ctx context.Context, q querier, grantID string) (map[string]map[string]string, error) {
@@ -154,7 +144,7 @@ func (m *Machine) mintPlaceholders(ctx context.Context, grantID string, expires 
 				return nil, err
 			}
 			names, slots = append(names, name), append(slots, slot)
-			texts, hashes = append(texts, text), append(hashes, placeholderHash(text))
+			texts, hashes = append(texts, text), append(hashes, placeholder.Hash(text))
 		}
 	}
 	if len(names) == 0 {
@@ -227,12 +217,17 @@ type AirlockRelease struct {
 }
 
 // AirlockName is one name the airlock holds back: what the command's environment variable of that
-// name holds, the placeholder of each slot that value is built from, and the hosts its kind binds,
-// which the command keeps off its NO_PROXY so they reach the proxy.
+// name holds, the placeholder of each slot that value is built from, the hosts its kind binds,
+// which the command keeps off its NO_PROXY so they reach the proxy, and the variables its kind
+// declares, which the command puts the name's placeholder in.
 type AirlockName struct {
 	Value string            // what the command's NAME holds
 	Slots map[string]string // slot -> placeholder
 	Hosts []string          // the hosts of the name's kind, which the command keeps off its NO_PROXY
+	// Variables is a copy of the variables the name's kind declares, in the kind's order: an empty
+	// list that is not nil for a kind that declares none, an inline rule included, so the wire
+	// writes [] where a broker from before the field writes nothing.
+	Variables []string
 }
 
 // airlockSplit is one airlock name's value taken apart, which one walk of that value answers
@@ -266,10 +261,9 @@ func (s airlockSplit) slots() []string { return slices.Sorted(maps.Keys(s.values
 //
 //   - a stored secret and a google-login access token are one string, so they are the value
 //     slot's placeholder alone;
-//   - a GitHub profile whose github.value is token (gitHubValue, githubname.ValueToken), of a
-//     github-app or a github-installations source (policy.ServesGitHubTokens), is released as the
-//     one account's bare token, which is one string too, so it is the value slot's placeholder
-//     alone;
+//   - a GitHub profile whose github.value is token releases one account's bare token, and an
+//     app profile releases the App's JSON Web Token. Each is one string, so the session is
+//     given the value slot's placeholder alone;
 //   - a stored AWS key pair, whose way is sign (the aws kind), is the stored object re-emitted
 //     with each of its three credential fields replaced;
 //   - the installations object of a GitHub profile of either source, and an azure-login's minted
@@ -285,7 +279,7 @@ func airlockSplitOf(way, secretType, gitHubValue, value string) (airlockSplit, e
 	var split airlockSplit
 	var err error
 	switch {
-	case policy.ServesGitHubTokens(secretType) && gitHubValue == githubname.ValueToken:
+	case policy.ServesGitHubTokens(secretType) && (gitHubValue == githubname.ValueToken || gitHubValue == githubname.ValueApp):
 		return valueSplit(value), nil
 	case policy.ServesGitHubTokens(secretType):
 		split, err = githubAppSplit(value)
@@ -469,9 +463,9 @@ func marshalObject(doc map[string]json.RawMessage) (string, error) {
 
 // airlockRelease mints each airlock name's placeholders, writes proxy as those names' delivery,
 // and answers what the session is told: where the proxy is, the certificate to trust it by, the
-// password its connections open with, and each name's released value, slots and hosts. rules are
-// the airlock's rules of the policy set the release was checked under, whose kinds give each
-// name its hosts and its placeholder prefix.
+// password its connections open with, and each name's released value, slots, hosts and variables.
+// rules are the airlock's rules of the policy set the release was checked under, whose kinds give
+// each name its hosts, its variables and its placeholder prefix.
 func (m *Machine) airlockRelease(ctx context.Context, grantID string, expires *time.Time, splits map[string]airlockSplit, rules proxyrules.Rules) (*AirlockRelease, error) {
 	want := map[string][]string{}
 	prefixes := map[string]string{}
@@ -498,7 +492,12 @@ func (m *Machine) airlockRelease(ctx context.Context, grantID string, expires *t
 		if err != nil {
 			return nil, fmt.Errorf("release %s behind the airlock: %w", name, err)
 		}
-		released.Names[name] = AirlockName{Value: value, Slots: slots, Hosts: rules.HostsOf(name)}
+		entry := AirlockName{Value: value, Slots: slots, Variables: []string{}}
+		if kind := rules.KindOf(rules.Lookup(name)); kind != nil {
+			entry.Hosts = kind.Hosts
+			entry.Variables = append(entry.Variables, kind.Variables...)
+		}
+		released.Names[name] = entry
 	}
 	released.ProxyPassword = proxyPassword(released.Names)
 	// Which names went out as a placeholder rather than as their value, recorded where the
@@ -541,6 +540,10 @@ type AirlockConnection struct {
 	// they cost nothing: the read below already joins the enrollment row.
 	SessionID, RuntimeID string
 	Issue                string // the first Dispatch issue key in the request's own signed reason, "" when it names none
+	// CheckRunID is the check run of the CI job a minted grant was made for (the grant's ci claim,
+	// checkRunOf), which every line the proxy writes about the grant's calls names; "" for a
+	// secret's grant and for a minted grant that carries no run.
+	CheckRunID string
 	// Minted marks a grant of a capability the broker mints and holds (MintedKind): it belongs to
 	// no enrollment, and the proxy holds it to the one host its grant binds.
 	Minted  bool
@@ -616,7 +619,7 @@ func (m *Machine) AirlockConnection(ctx context.Context, presented string) (Airl
 		join enrollments e on e.id = g.enrollment_id
 		join requests r on r.id = g.request_id
 		left join launcher_credentials c on c.id = e.launcher_credential_id
-		where p.placeholder_sha256 = $1`, placeholderHash(presented)).
+		where p.placeholder_sha256 = $1`, placeholder.Hash(presented)).
 		Scan(&conn.GrantID, &conn.EnrollmentID, &conn.RequestID, &conn.Expires, &reason, &decidedBy,
 			&conn.RuntimeID, &conn.SessionID, &conn.Operator, &live, &enr.Kind, &enr.Operator, &enr.Subject, &enr.Projects, &enr.Service)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -794,9 +797,9 @@ func (m *Machine) ProxyGrantsOfEnrollment(ctx context.Context, enrollmentID, exc
 	return answered, nil
 }
 
-// ProxyPlaceholderGrant is the grant the broker minted placeholder for, and "" when it knows
-// none. The proxy reads it to name, in the refusal of a request that still carries a placeholder
-// after the swap, which grant that placeholder was minted for.
+// ProxyPlaceholderGrant is the grant the broker minted the placeholder presented for, and "" when
+// it knows none. The proxy reads it to name, in the refusal of a request that still carries a
+// placeholder after the swap, which grant that placeholder was minted for.
 //
 //   - A secret's release placeholder is read from airlock_placeholders, by the table's primary
 //     key: it names its grant live or ended, until the sweep has deleted an ended grant's rows
@@ -806,16 +809,16 @@ func (m *Machine) ProxyGrantsOfEnrollment(ctx context.Context, enrollmentID, exc
 //     kind's word and the grant's id, exactly when a connection of it would be opened - while the
 //     grant lives under this broker's entry digest - and none once it has ended, for a grant made
 //     under another digest, or for a kind this broker does not serve.
-func (m *Machine) ProxyPlaceholderGrant(ctx context.Context, placeholder string) (string, error) {
-	if kind, minted := m.mintedKindOfPlaceholder(placeholder); minted {
-		conn, err := m.mintedConnection(ctx, kind, placeholder)
+func (m *Machine) ProxyPlaceholderGrant(ctx context.Context, presented string) (string, error) {
+	if kind, minted := m.mintedKindOfPlaceholder(presented); minted {
+		conn, err := m.mintedConnection(ctx, kind, presented)
 		if errors.Is(err, ErrGrantNotLive) {
 			return "", nil
 		}
 		return conn.GrantID, err
 	}
 	var grantID string
-	err := m.Store.Pool.QueryRow(ctx, `select grant_id from airlock_placeholders where placeholder_sha256 = $1`, placeholderHash(placeholder)).Scan(&grantID)
+	err := m.Store.Pool.QueryRow(ctx, `select grant_id from airlock_placeholders where placeholder_sha256 = $1`, placeholder.Hash(presented)).Scan(&grantID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return "", nil
 	}
@@ -856,6 +859,9 @@ type AirlockSecret struct {
 	Slots   map[string]string // slot -> the real value that slot's placeholder stands for
 	Expires time.Time         // zero for a stored value, which no clock ends
 	Type    string
+	// GitHubValue is the profile's github.value, or empty for a name without a GitHub block.
+	// The proxy uses it to hold an App's JSON Web Token to the GitHub API's /app routes.
+	GitHubValue string
 	// Limited says a private project's limit applies to this secret: the grant's credential names
 	// a private project and the secret carries the project-channels tag. The proxy then checks
 	// every request that spends it (proxy's slackPostAllowed). A flag, not a non-nil list:
@@ -925,7 +931,9 @@ func (m *Machine) AirlockValues(ctx context.Context, grantID string) (map[string
 	// whether a named project is private, and the channels its owner allows, are Dispatch's and
 	// move no policy version, and the Slack bot token carries no dispatch-project tag, so the
 	// bound above would never reach it. Without it, a project the credential names turning
-	// private, or an owner's change to its list, would never reach a running proxy.
+	// private, or an owner's change to its list, would never reach a running proxy. Its reads of
+	// Dispatch end channelReadReserve before ctx's deadline, so the grant.used row below has its
+	// time while Dispatch does not answer.
 	channels, limited := m.channelLimit(ctx, checked)
 	readAt := time.Now()
 	values := map[string]AirlockSecret{}
@@ -934,7 +942,10 @@ func (m *Machine) AirlockValues(ctx context.Context, grantID string) (map[string
 		if !recheck.IsZero() && (expires.IsZero() || expires.After(recheck)) {
 			expires = recheck
 		}
-		value := AirlockSecret{Slots: released.split.values, Expires: expires, Type: released.secretType, Azure: released.split.azure}
+		value := AirlockSecret{
+			Slots: released.split.values, Expires: expires, Type: released.secretType,
+			GitHubValue: released.gitHubValue, Azure: released.split.azure,
+		}
 		if checked.set.Secrets[released.name].ProjectChannels == policy.ProjectChannelsSlack {
 			if limited {
 				value.Limited, value.Channels = true, channels

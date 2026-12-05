@@ -29,10 +29,11 @@ const (
 )
 
 // logRecorder is a slog handler that keeps every line the listener logs, message and
-// attributes, so a test can assert the exact text an operator would read.
+// attributes, so a test can assert the exact text an operator would read, and the level of each.
 type logRecorder struct {
-	mu    sync.Mutex
-	lines []string
+	mu     sync.Mutex
+	lines  []string
+	levels []slog.Level
 }
 
 func (r *logRecorder) Enabled(context.Context, slog.Level) bool { return true }
@@ -46,6 +47,7 @@ func (r *logRecorder) Handle(_ context.Context, record slog.Record) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.lines = append(r.lines, line)
+	r.levels = append(r.levels, record.Level)
 	return nil
 }
 
@@ -58,6 +60,13 @@ func (r *logRecorder) Lines() []string {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return slices.Clone(r.lines)
+}
+
+// Levels is the level of each line Lines holds, in the same order.
+func (r *logRecorder) Levels() []slog.Level {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return slices.Clone(r.levels)
 }
 
 // resolver counts its calls, so a test can assert a rejected hello resolved its token at most
@@ -168,13 +177,23 @@ func (h *harness) stop() []Event {
 }
 
 // peer is a shim stand-in on the far side of one real connection: it writes raw lines and
-// reads the daemon's frames back.
+// reads the daemon's frames back, keeping each line as it came off the wire (lines).
 type peer struct {
 	t      *testing.T
 	conn   net.Conn
 	frames chan shimwire.Frame
 	closed chan struct{}
 	writer *shimwire.Writer
+
+	mu  sync.Mutex
+	raw []string
+}
+
+// lines is every line the daemon has written so far, as it came off the wire.
+func (p *peer) lines() []string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return slices.Clone(p.raw)
 }
 
 func dial(t *testing.T, addr string) *peer {
@@ -207,6 +226,9 @@ func dial(t *testing.T, addr string) *peer {
 				t.Errorf("the daemon wrote a line that is not a frame: %v", err)
 				return
 			}
+			p.mu.Lock()
+			p.raw = append(p.raw, string(line))
+			p.mu.Unlock()
 			p.frames <- frame
 		}
 	}()
@@ -269,8 +291,14 @@ func (p *peer) awaitClosed() {
 // Hello event consumed.
 func (h *harness) connect(bootToken string) *peer {
 	h.t.Helper()
+	return h.connectWith(shimwire.Hello2{BootToken: bootToken})
+}
+
+// connectWith is connect with hello as the peer's hello.
+func (h *harness) connectWith(hello shimwire.Hello2) *peer {
+	h.t.Helper()
 	p := dial(h.t, h.listener.Addr())
-	p.hello(bootToken)
+	p.send(hello)
 	p.expect(shimwire.TypeHelloAck)
 	if event, ok := h.next().(Hello); !ok {
 		h.t.Fatalf("first event = %#v, want Hello", event)
@@ -309,11 +337,18 @@ func async(call func() error) <-chan error {
 
 func awaitResult(t *testing.T, result <-chan error) error {
 	t.Helper()
+	return awaitReturn(t, result, "the call did not return within the wait")
+}
+
+// awaitReturn is what a call returned. The wait only ends a test that hangs, and failing says
+// what did not happen.
+func awaitReturn(t *testing.T, result <-chan error, failure string) error {
+	t.Helper()
 	select {
 	case err := <-result:
 		return err
 	case <-time.After(wait):
-		t.Fatal("the call did not return within the wait")
+		t.Fatal(failure)
 		return nil
 	}
 }

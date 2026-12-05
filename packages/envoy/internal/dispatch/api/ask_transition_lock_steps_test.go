@@ -215,7 +215,7 @@ func (r *storeWriterRig) decisionKeep(t *testing.T, ctx context.Context) storeWr
 	requireAgentWrite(t, "upload the agent's decision", sessionRequest(t, r.handler, http.MethodPost, "/api/v1/issues/"+r.issue+"/artifacts", map[string]any{
 		"name": name, "content": "::::decision{#d1}\nThe lock steps hold REST first.\n::::\n", "actor": sessionActor(),
 	}), http.StatusCreated)
-	choices := readDecisionDocument(t, r.database, r.issue, artifactSlug(name))
+	choices := readDecisionDocument(t, r.database, r.issue, model.ArtifactSlug(name))
 	document, err := r.direct.loadArtifact(ctx, r.database.Pool, choices.id)
 	if err != nil {
 		t.Fatalf("load %s: %v", name, err)

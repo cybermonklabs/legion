@@ -1,6 +1,7 @@
 package api
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"errors"
@@ -24,7 +25,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/experiment"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
-	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/issuelock"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -109,6 +111,15 @@ type Options struct {
 	// named them: what register_gate resolves a registration's step against, and what the
 	// controller secret route answers `legion controller start`. The empty list gates no step.
 	Steps []record.DesignStep
+	// Deployment is the roles a step of this deployment names, each with its type: Legion's own
+	// and each role the deployment defines. register_plan judges a plan against it. A server given
+	// none takes Legion's own (plan.BuiltinRoles).
+	Deployment plan.Deployment
+	// WatchedWorkflows are the project's `watched_workflows` (config.Project.WatchedWorkflows), in
+	// the order the file names them: what the controller's registration answers both launch forms
+	// and the controller secret route answers `legion controller start`
+	// (watchedWorkflowsContract). None watches nothing.
+	WatchedWorkflows []config.WatchedWorkflow
 	// ControllerLaunched is the daemon launching the project's controller itself (`controller:
 	// daemon`): one controller runs per project, so the controller secret route refuses the operator
 	// and a registration registers the controller only from a launch of the controller's claim.
@@ -200,7 +211,8 @@ type Options struct {
 	// at no variant; the empty list, which draws nothing, is a caller that declared none.
 	// ExperimentSource is the random source a `random` mode is drawn with; nil is
 	// experiment.CryptoSource, and a test pins it. Now is the clock a draw's instant is read
-	// from; nil is time.Now, and a test pins it.
+	// from, and the clock that spaces the state route's warning for a `view` other than exactly
+	// one `observed` (otherViewWarnings); nil is time.Now, and a test pins it.
 	Experiments      []config.Experiment
 	ExperimentSource func(uint64) (uint64, error)
 	Now              func() time.Time
@@ -218,7 +230,7 @@ type Options struct {
 	Handlers []intake.Handler
 	// PrepareRepository readies what the workflow reads in memory of a Dispatch issue's repository
 	// before release_children applies its view of a child (the daemon's prepareObserved, handed the
-	// child as Dispatch's detail shows it, intake.ObservedIssue). Nil prepares nothing.
+	// child as Dispatch's row of it shows it, intake.ObservedIssue). Nil prepares nothing.
 	PrepareRepository func(ctx context.Context, issue intake.DispatchIssue) (intake.DispatchIssue, error)
 	// RepositoryUnread says whether a repository is left out for now because GitHub did not answer
 	// its read of it, its GitHub App installation read or its default-branch read past GitHub's
@@ -237,10 +249,6 @@ type Options struct {
 	// (scheduleChildReleaseRetry), exactly as for a child on no unread repository, rather than
 	// answer it released and wait. Nil leaves none, and holds every child released as before.
 	AwaitRecovery func(repo, tree, child, parent string) bool
-	// RoleFor is the role that works a phase (phase.RoleFor). The operator's retry of a failed
-	// phase worker applies its issue's held phase only when that phase's role is the claim's
-	// (retryClaim); nil retries no held phase, leaving every one to its architect.
-	RoleFor func(phase.Phase) claim.Role
 	// Record is the issue record the routes read and write (record.NewStore()). Nil is defaulted
 	// to one: the Postgres implementation is stateless, so a server given none still draws an
 	// operator tree's memory group. A route that needs a database as well tests Pool.
@@ -293,6 +301,38 @@ type Options struct {
 	// and goroutine, so the registration waits for it to return. It is a test's seam alone, to act
 	// on Dispatch between a registration's reads and its commit; nil, the daemon's, tells no one.
 	GateRegistrationRead func(ctx context.Context, issue string)
+	// AfterSignOffStatusWrite is told of each sign_off once its status write in Dispatch has
+	// landed and before its fact is applied: the issue it signs off, on the route's own context and
+	// goroutine, so the sign-off waits for it to return, and holding the issue's lock
+	// (Options.IssueLocks), so a second sign_off or close_root of the issue and each of its status
+	// rows on this daemon wait for it too. It is a test's seam alone, to act on Dispatch and on
+	// another daemon while Dispatch shows the issue accepted and this daemon does not record it so
+	// yet; nil, the daemon's, tells no one.
+	AfterSignOffStatusWrite func(ctx context.Context, issue string)
+	// AcceptanceRetryWait is how long sign_off and close_root wait before they send their keyed
+	// Dispatch write again under the same key, while Dispatch's answer settles nothing
+	// (dispatch.Unsettled): a key still in flight, whose 409 asks for a second, an outage or a lost
+	// answer. Zero is a second, the daemon's; a test sets less.
+	AcceptanceRetryWait time.Duration
+	// Acceptance judges sign_off and close_root as the workflow records the issue (workflow.Engine),
+	// in a read-only transaction before either route writes its status in Dispatch, so a sign-off
+	// or a close the workflow refuses writes nothing there. Nil, a server built with no workflow,
+	// judges nothing before the write, and the fact's own handlers decide.
+	Acceptance AcceptanceJudge
+	// IssueLocks is the daemon's one coordination of the writers of an issue's Dispatch status
+	// (issuelock.Locks), which the outbox's status rows and the status repair share: sign_off and
+	// close_root hold their issue's lock from their read of Dispatch until their fact commits and
+	// any write back is made (acceptStatus). Nil, a test's server, takes a set of its own, which
+	// serializes this server's acceptances alone.
+	IssueLocks *issuelock.Locks
+	// StatusWriteRead is told of each status write a route makes for its caller (set_status,
+	// release_children, rerun_child: setDispatchStatus) once the route holds the reading it writes
+	// at and before the write goes to Dispatch: the route's name and the issue, on the route's own
+	// context and goroutine, so the write waits for it to return. set_status's reading is the
+	// request's own expectedSequence; each architect route's is its own read of the issue in the
+	// request. It is a test's seam alone, to act on Dispatch between a route's reading and its
+	// write; nil, the daemon's, tells no one.
+	StatusWriteRead func(ctx context.Context, route, issue string)
 	// Pause is the project's pause service (internal/pause's Service), which the four pause and
 	// resume routes act through and whose flag the claim routes read to refuse a turn while the
 	// project is paused (refusedWhilePaused). Nil is a daemon with no workflow, which has no pause:
@@ -331,6 +371,17 @@ type ClaimActivityStore interface {
 	PutClaimActivity(ctx context.Context, token claim.Token, generation uint64, activity claim.SessionActivity) (bool, error)
 }
 
+// AcceptanceJudge is the workflow's judgement of the two acts that accept or close an issue
+// (workflow.Engine's SignOffRefusal and CloseRootRefusal), each read in the transaction it is
+// handed and never written: the refusal the act's fact meets as the daemon records the issue now,
+// nil where it is taken, the fences of the architect's request (its claim, generation and run)
+// among it. SignOffRefusal also says whether the sign-off accepts the issue: only such a sign-off
+// writes retro in Dispatch ahead of its fact.
+type AcceptanceJudge interface {
+	SignOffRefusal(ctx context.Context, tx pgx.Tx, fact intake.SignOff) (refusal *intake.Refusal, accepts bool, err error)
+	CloseRootRefusal(ctx context.Context, tx pgx.Tx, fact intake.CloseRoot) (*intake.Refusal, error)
+}
+
 type server struct {
 	state             StateSource
 	stateTransactions store.TxPool
@@ -355,6 +406,11 @@ type server struct {
 	controller      ControllerStore
 	// steps is Options.Steps, resolved: the deployment's design-gate steps, nil never.
 	steps []record.DesignStep
+	// deployment is Options.Deployment, resolved: Legion's own roles where none was given.
+	deployment plan.Deployment
+	// watchedWorkflows is Options.WatchedWorkflows as the controller's answers carry it
+	// (WatchedWorkflowsOf), nil never.
+	watchedWorkflows []WatchedWorkflow
 	// controllerLaunched is Options.ControllerLaunched.
 	controllerLaunched bool
 	// pluginRelaunchable is Options.PluginRelaunchable, noPluginInstall Options.NoPluginInstall.
@@ -393,7 +449,6 @@ type server struct {
 	prepare     func(ctx context.Context, issue intake.DispatchIssue) (intake.DispatchIssue, error)
 	unread      func(resolved string) bool
 	await       func(repo, tree, child, parent string) bool
-	roleFor     func(phase.Phase) claim.Role
 	records     record.Store
 	dispatch    dispatch.Client
 	claimReady  func(c supervise.Claim)
@@ -407,8 +462,17 @@ type server struct {
 	roleHoldersChanged func(ctx context.Context, c supervise.Claim) error
 	releaseRecordStore ReleaseRecordStore
 	claimActivity      ClaimActivityStore
-	// gateRead is Options.GateRegistrationRead.
-	gateRead func(ctx context.Context, issue string)
+	// gateRead is Options.GateRegistrationRead, statusWriteRead Options.StatusWriteRead, and
+	// signOffWritten Options.AfterSignOffStatusWrite.
+	gateRead        func(ctx context.Context, issue string)
+	signOffWritten  func(ctx context.Context, issue string)
+	statusWriteRead func(ctx context.Context, route, issue string)
+	// acceptanceRetryWait is Options.AcceptanceRetryWait, a second where it is zero.
+	acceptanceRetryWait time.Duration
+	// acceptance is Options.Acceptance, nil for a server built with no workflow.
+	acceptance AcceptanceJudge
+	// issueLocks is Options.IssueLocks, or a set of the server's own where none was given.
+	issueLocks *issuelock.Locks
 	// pause is Options.Pause, nil for a daemon with no workflow.
 	pause PauseService
 	// p0BoundConfigured is Options.P0BoundConfigured.
@@ -421,6 +485,9 @@ type server struct {
 	drained   context.Context
 	decisions *RouteDecisions
 	log       *slog.Logger
+	// otherViews spaces the warning for a state request whose `view` is other than exactly one
+	// `observed` (otherViewWarnings).
+	otherViews otherViewWarnings
 	// beforeForgetSessionHandle is a seam a test runs code in just before a forget's decision of
 	// the machine — the concurrency regression tests post a suspension there — on the operator's
 	// forget-session route (after its preflight) and in the fresh session's forget
@@ -445,64 +512,73 @@ func NewServer(bind string, port int, opts Options) *http.Server {
 	if serving == nil {
 		serving = func(recorded ghrepo.Repository) ghrepo.Repository { return recorded }
 	}
+	if opts.Deployment.Roles == nil {
+		opts.Deployment = plan.Deployment{Roles: plan.BuiltinRoles()}
+	}
 	served := opts.Served
 	if served == nil {
 		served = func(ghrepo.Repository) bool { return false }
 	}
 	s := &server{
-		state:              opts.State,
-		stateTransactions:  opts.StateTransactions,
-		stateBound:         opts.StateReadBound,
-		consumerLag:        opts.ConsumerLag,
-		giveUps:            opts.Intake,
-		callerPod:          opts.CallerPod,
-		supervisor:         opts.Supervisor,
-		awaitStream:        opts.AwaitStream,
-		podUpdateRounds:    opts.PodUpdateRounds,
-		requestPodUpdate:   opts.RequestPodUpdate,
-		bootTokens:         opts.BootTokens,
-		project:            opts.Project,
-		dispatchProject:    opts.DispatchProject,
-		controller:         opts.Controller,
-		steps:              opts.Steps,
-		controllerLaunched: opts.ControllerLaunched,
-		pluginRelaunchable: opts.PluginRelaunchable,
-		noPluginInstall:    opts.NoPluginInstall,
-		backend:            opts.Backend,
-		tokens:             opts.Tokens,
-		served:             served,
-		renames:            opts.RepositoryRenames,
-		serving:            serving,
-		githubAPI:          opts.GitHubAPI,
-		releaser:           opts.Releaser,
-		trees:              opts.Trees,
-		experiments:        opts.Experiments,
-		source:             opts.ExperimentSource,
-		now:                opts.Now,
-		grants:             opts.Grants,
-		pool:               opts.Pool,
-		handlers:           opts.Handlers,
-		prepare:            opts.PrepareRepository,
-		unread:             opts.RepositoryUnread,
-		await:              opts.AwaitRecovery,
-		roleFor:            opts.RoleFor,
-		records:            opts.Record,
-		dispatch:           opts.Dispatch,
-		claimReady:         opts.ClaimReady,
-		handoffCompleted:   opts.HandoffCompleted,
-		promptAgents:       opts.PromptAgents,
-		capabilityReported: opts.CapabilityReported,
-		roleHoldersChanged: opts.RoleHoldersChanged,
-		releaseRecordStore: opts.ReleaseRecords,
-		claimActivity:      opts.ClaimActivity,
-		gateRead:           opts.GateRegistrationRead,
-		pause:              opts.Pause,
-		p0BoundConfigured:  opts.P0BoundConfigured,
-		readiness:          opts.Ready,
-		log:                opts.Log,
-		stopping:           opts.Stopping,
-		drained:            opts.Drained,
-		decisions:          opts.Decisions,
+		state:               opts.State,
+		stateTransactions:   opts.StateTransactions,
+		stateBound:          opts.StateReadBound,
+		consumerLag:         opts.ConsumerLag,
+		giveUps:             opts.Intake,
+		callerPod:           opts.CallerPod,
+		supervisor:          opts.Supervisor,
+		awaitStream:         opts.AwaitStream,
+		podUpdateRounds:     opts.PodUpdateRounds,
+		requestPodUpdate:    opts.RequestPodUpdate,
+		bootTokens:          opts.BootTokens,
+		project:             opts.Project,
+		dispatchProject:     opts.DispatchProject,
+		controller:          opts.Controller,
+		steps:               opts.Steps,
+		deployment:          opts.Deployment,
+		watchedWorkflows:    WatchedWorkflowsOf(opts.WatchedWorkflows),
+		controllerLaunched:  opts.ControllerLaunched,
+		pluginRelaunchable:  opts.PluginRelaunchable,
+		noPluginInstall:     opts.NoPluginInstall,
+		backend:             opts.Backend,
+		tokens:              opts.Tokens,
+		served:              served,
+		renames:             opts.RepositoryRenames,
+		serving:             serving,
+		githubAPI:           opts.GitHubAPI,
+		releaser:            opts.Releaser,
+		trees:               opts.Trees,
+		experiments:         opts.Experiments,
+		source:              opts.ExperimentSource,
+		now:                 opts.Now,
+		grants:              opts.Grants,
+		pool:                opts.Pool,
+		handlers:            opts.Handlers,
+		prepare:             opts.PrepareRepository,
+		unread:              opts.RepositoryUnread,
+		await:               opts.AwaitRecovery,
+		records:             opts.Record,
+		dispatch:            opts.Dispatch,
+		claimReady:          opts.ClaimReady,
+		handoffCompleted:    opts.HandoffCompleted,
+		promptAgents:        opts.PromptAgents,
+		capabilityReported:  opts.CapabilityReported,
+		roleHoldersChanged:  opts.RoleHoldersChanged,
+		releaseRecordStore:  opts.ReleaseRecords,
+		claimActivity:       opts.ClaimActivity,
+		gateRead:            opts.GateRegistrationRead,
+		signOffWritten:      opts.AfterSignOffStatusWrite,
+		statusWriteRead:     opts.StatusWriteRead,
+		acceptanceRetryWait: cmp.Or(opts.AcceptanceRetryWait, time.Second),
+		acceptance:          opts.Acceptance,
+		issueLocks:          cmp.Or(opts.IssueLocks, &issuelock.Locks{}),
+		pause:               opts.Pause,
+		p0BoundConfigured:   opts.P0BoundConfigured,
+		readiness:           opts.Ready,
+		log:                 opts.Log,
+		stopping:            opts.Stopping,
+		drained:             opts.Drained,
+		decisions:           opts.Decisions,
 	}
 	if opts.OperatorToken != "" {
 		s.operatorSet, s.operatorHash = true, sha256.Sum256([]byte(opts.OperatorToken))
@@ -590,6 +666,7 @@ func (s *server) routes() []route {
 		{"POST /legion/v1/claims/exit", s.exit},
 		{"POST /legion/v1/claims/turn-outcome", s.turnOutcome},
 		{"POST /legion/v1/claims/activity", s.activity},
+		{"POST /legion/v1/claims/owed", s.claimOwed},
 		{"POST /legion/v1/claims/release-records", s.releaseRecords},
 		{"POST /legion/v1/grants", s.grant},
 		{"POST /legion/v1/controller/secret", s.controllerSecret},
@@ -622,10 +699,10 @@ func (s *server) routes() []route {
 
 		{"POST /legion/v1/operator/claims", s.operator(s.spawn)},
 		{"GET /legion/v1/operator/claims", s.operator(s.list)},
-		{"POST /legion/v1/operator/claims/{token}/deliver", s.operator(s.claimRequest("deliver", s.deliverEvent))},
-		{"POST /legion/v1/operator/claims/{token}/suspend", s.operator(s.claimRequest("suspend", suspendEvent))},
-		{"POST /legion/v1/operator/claims/{token}/resume", s.operator(s.claimRequest("resume", s.resumeEvent))},
-		{"POST /legion/v1/operator/claims/{token}/stop", s.operator(s.claimRequest("stop", stopEvent))},
+		{"POST /legion/v1/operator/claims/{token}/deliver", s.operator(s.claimRequest("deliver", s.deliverEvent, s.startedStatus))},
+		{"POST /legion/v1/operator/claims/{token}/suspend", s.operator(s.claimRequest("suspend", suspendEvent, s.answeredStatus))},
+		{"POST /legion/v1/operator/claims/{token}/resume", s.operator(s.claimRequest("resume", s.resumeEvent, s.startedStatus))},
+		{"POST /legion/v1/operator/claims/{token}/stop", s.operator(s.claimRequest("stop", stopEvent, s.answeredStatus))},
 		{"POST /legion/v1/operator/claims/{token}/retry", s.operator(s.retryClaim)},
 		{"POST /legion/v1/operator/claims/{token}/compact", s.operator(s.compactClaim)},
 		{"POST /legion/v1/operator/claims/{token}/forget-session", s.operator(s.forgetSession)},
@@ -861,102 +938,6 @@ func (s *server) refusedForPause(w http.ResponseWriter, r *http.Request, request
 // the pause, which is the project's resume and no action on one agent, named as each
 // caller asks for it.
 const pauseLifts = "The pause lifts only at the project's resume: the controller's resume operation of its legion tool, which names no issue, or the operator's legion project resume. Ask again once the project runs"
-
-// projectState is the project's own value, as every route that reads it reads it: one
-// repeatable-read read-only snapshot, one read of the source, and the consumers' lag read after
-// that snapshot commits. It writes its own refusal and answers false where it wrote one, so the
-// two reading routes share the transaction, the read and the refusals and differ only in what
-// each answers from the value.
-//
-// The claims are the snapshot's own, which is what a caller's contract is read from
-// (writeAnswerFrom): a claim and the state it was projected into cannot come from two moments.
-//
-// The read runs under a bound of the daemon's own (stateReadBound, Options.StateReadBound).
-// Before INFRA-3169 the only thing that ended this read was the client giving up, so a read that
-// never finished held its connection as long as the client held its socket, and 32 of those are
-// the whole pool.
-//
-// The bound is laid twice over the same work, because the two ends it has to catch are different
-// ones. The context deadline ends the handler's own waiting — on the Go work between statements
-// and on anything that is not a statement — and statement_timeout ends a statement that runs
-// long inside the transaction, a lock wait included, which no context deadline reaches until the
-// driver's cancel lands. It is `set local`, so it holds for this transaction alone and never for
-// the pool: a migration legitimately runs long DDL in one statement (internal/store's apply),
-// and a statement bound on the pool would cut it. The pool carries the idle bound instead, which
-// is the one that is true of every transaction (internal/store's idleBound).
-//
-// http.TimeoutHandler is not the way to do this and must not be added: it buffers the whole
-// response into a buffer of its own before writing it, and the state's body is buffered once
-// already — writeAnswerFrom hands the body to json.Marshal, which materialises all of it before
-// a byte is written — so the handler would hold a second full copy of a body that measured
-// 4,055,424 bytes on the production deployment on 2026-11-12. One such copy per concurrent read
-// is a second resource failure inside the first one this bounds.
-func (s *server) projectState(w http.ResponseWriter, r *http.Request) (State, []supervise.Claim, bool) {
-	if s.stateTransactions == nil {
-		s.log.Error("api: state transaction source is unset")
-		s.refuse(w, r, http.StatusInternalServerError, "state unavailable")
-		return State{}, nil, false
-	}
-	reading, cancel := context.WithTimeout(r.Context(), s.stateBound)
-	defer cancel()
-	var state State
-	var claims []supervise.Claim
-	// The step that failed names the log line, as each did before the read ran through
-	// store.TransactWith: the begin, until the body runs; the statement bound; the state source;
-	// and the commit, for a failure after a body that succeeded.
-	failed := "api: begin state transaction failed"
-	err := store.TransactWith(reading, s.stateTransactions, pgx.TxOptions{
-		IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly,
-	}, func(ctx context.Context, tx pgx.Tx) error {
-		failed = "api: commit state transaction failed"
-		if _, err := tx.Exec(ctx, "set local statement_timeout = "+strconv.FormatInt(statementBound(s.stateBound), 10)); err != nil {
-			failed = "api: bound the state transaction's statements failed"
-			return err
-		}
-		var err error
-		state, claims, err = s.state.State(ctx, tx)
-		if err != nil {
-			failed = "api: state source failed"
-		}
-		return err
-	})
-	if err != nil {
-		s.logRequestFailure(r, err, failed)
-		s.refuse(w, r, http.StatusInternalServerError, "state unavailable")
-		return State{}, nil, false
-	}
-	// The consumers' lag is read from NATS after the commit, so a slow or silent NATS server holds
-	// no snapshot open; what it does not answer is each consumer's `unavailable`, never a refusal.
-	if s.consumerLag != nil {
-		state.Consumers = ConsumerLagViewsOf(s.consumerLag(reading))
-	}
-	// The fleet's lowest plugin contract is read from the claims of the very snapshot the state
-	// was projected from, so the number the body reports and the shapes the body was served at
-	// are read from one moment (State.LowestPluginContract).
-	state.LowestPluginContract = lowestPluginContract(claims)
-	return state, claims, true
-}
-
-func (s *server) stateRoute(w http.ResponseWriter, r *http.Request) {
-	state, claims, ok := s.projectState(w, r)
-	if !ok {
-		return
-	}
-	s.writeAnswerFrom(w, r, AnswerState, http.StatusOK, state, claims)
-}
-
-// statementBound is bound as PostgreSQL's statement_timeout takes it: whole milliseconds, and
-// never the 0 a bound under a millisecond truncates to. In PostgreSQL 0 is no statement timeout
-// at all, which is the opposite of what a caller that set a bound asked for, so a non-zero bound
-// renders as the one millisecond that is still a bound. No caller sets a sub-millisecond bound
-// today (stateReadBound is 60 s); this is what keeps one that did from switching the bound off.
-func statementBound(bound time.Duration) int64 {
-	milliseconds := bound.Milliseconds()
-	if milliseconds == 0 && bound != 0 {
-		return 1
-	}
-	return milliseconds
-}
 
 // recordNotFound is the code of the one refusal this route makes, and no other refusal of this
 // daemon uses it: a caller that reads one issue's record tells "this daemon holds no record for

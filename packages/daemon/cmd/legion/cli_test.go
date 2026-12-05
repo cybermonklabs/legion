@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/clitest"
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
+	"github.com/sjawhar/legion/daemon/internal/ghroute"
 	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 )
@@ -32,13 +33,20 @@ var legionBuildDir string
 // this binary's own: the built binary reads no LEGION_CMD_TEST_CURL, and without the link its
 // guards would run the system's /usr/bin/curl, with a token of the test's bundle, wherever their
 // REST read through a stand-in gh fails on its connection or is stopped by its bound (INFRA-3904).
+// It links the same path as its record's curl and tlsTimeoutStamps as its record's stamps
+// directory, so no record of a TLS handshake timeout it makes probes a host or keeps a stamp of the
+// machine's, as TestMain gives this binary's own (testTLSStampsEnv). It links noRoleState as its
+// role state volume (ghRoleStateBase), so neither its guards' kept answers nor its copies of gh's
+// help reach the pod's real /var/run/legion/state, as TestMain gives a run of this binary that
+// names none (testRoleStateEnv).
 // It also links in this test binary's deadline (programbound's linkedDeadline, from
 // testDeadlineEnv), so each wait the built binary bounds on a program it starts takes what is left
 // of that deadline, as this binary's own runs as `legion` do; under -timeout 0 it links none, and
-// the product's bounds hold. The two go in one -ldflags, since go build takes only the last.
+// the product's bounds hold. They go in one -ldflags, since go build takes only the last.
 var legionBuild = sync.OnceValues(func() (string, error) {
 	binary := filepath.Join(legionBuildDir, "legion")
-	ldflags := leakguardtest.NoCurlLinked
+	ldflags := leakguardtest.NoCurlLinked + " -X main.ghRoleStateBase=" + noRoleState +
+		" -X main.tlsTimeoutCurl=" + leakguardtest.NoCurl + " -X main.tlsTimeoutStampDir=" + tlsTimeoutStamps
 	if deadline, ok := os.LookupEnv(testDeadlineEnv); ok {
 		ldflags += " -X github.com/sjawhar/legion/daemon/internal/programbound.linkedDeadline=" + deadline
 	}
@@ -74,6 +82,7 @@ var legionCommands = [][]string{
 	{"probe-boot"},
 	{"controller"}, {"controller", "start"},
 	{"intake"}, {"intake", "replay"}, {"intake", "discard"},
+	{"merge-history-report"},
 }
 
 // legionHidden is every command only a program runs — a pod's, a pane's, git's or an image
@@ -81,7 +90,7 @@ var legionCommands = [][]string{
 // to. Each sets Hidden, so neither help nor completion offers it, its group's included.
 var legionHidden = [][]string{
 	{"worker-shim"},
-	{"launcher"}, {"launcher", "role-init"}, {"launcher", "volume-trim-delete"},
+	{"launcher"}, {"launcher", "role-init"}, {"launcher", "volume-trim-delete"}, {"launcher", "workspace-read"},
 	{"claude-bridge"}, {"model-token"}, {"probe-image"},
 	{"workspace-init"},
 	{"workspace-init", "provision"}, {"workspace-init", "cache"},
@@ -312,9 +321,9 @@ func TestPassThroughCommandsParseNoFlags(t *testing.T) {
 // that deadline, as it is in this binary's own runs as `legion`. The linker takes an -X of a name
 // no package holds without a word, and a rename would give the built binary the product bounds
 // back and every row that runs it a race with them again. So this row runs the built `legion gh`
-// under a git whose configuration read answers past the product's 30 s for it (ghGitReadBound):
-// it passes only where the built binary took the linked deadline, and a built binary with the
-// product bound refuses the call, the read killed at 30 s.
+// under a git whose configuration read answers past the product's 30 s for it
+// (ghroute.GitReadBound): it passes only where the built binary took the linked deadline, and a
+// built binary with the product bound refuses the call, the read killed at 30 s.
 func TestTheBuiltLegionTakesItsBoundsFromTheTestBinarysDeadline(t *testing.T) {
 	t.Parallel()
 	if _, ok := os.LookupEnv(testDeadlineEnv); !ok {
@@ -334,7 +343,7 @@ func TestTheBuiltLegionTakesItsBoundsFromTheTestBinarysDeadline(t *testing.T) {
 	if err := execfile.Write(filepath.Join(wrappers, "gh"), []byte("#!/bin/sh\nexec '"+legion+"' gh \"$@\"\n"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	slowGit := "#!/bin/sh\nfor a; do if [ \"$a\" = --show-origin ]; then sleep " + strconv.Itoa(int(ghGitReadBound/time.Second)+1) + "; break; fi; done\nexec '" + fixturegit.CompiledGit(t) + "' \"$@\"\n"
+	slowGit := "#!/bin/sh\nfor a; do if [ \"$a\" = --show-origin ]; then sleep " + strconv.Itoa(int(ghroute.GitReadBound/time.Second)+1) + "; break; fi; done\nexec '" + fixturegit.CompiledGit(t) + "' \"$@\"\n"
 	if err := execfile.Write(filepath.Join(wrappers, "git"), []byte(slowGit), 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -348,7 +357,7 @@ func TestTheBuiltLegionTakesItsBoundsFromTheTestBinarysDeadline(t *testing.T) {
 	}
 	out, err := cmd.Output()
 	if err != nil {
-		t.Fatalf("the built legion gh %q under a git whose configuration read answers past %s: %v, stderr %s; want it to wait, its bound the linked deadline", args, ghGitReadBound, err, stderrOf(err))
+		t.Fatalf("the built legion gh %q under a git whose configuration read answers past %s: %v, stderr %s; want it to wait, its bound the linked deadline", args, ghroute.GitReadBound, err, stderrOf(err))
 	}
 	if got, want := string(out), strings.Join(args, " ")+"\n"; got != want {
 		t.Fatalf("the real gh received %q, want %q", got, want)

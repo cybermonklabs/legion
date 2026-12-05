@@ -131,13 +131,14 @@ func TestARelaunchSentenceSaysTheTasksTurnOnlyInFrontOfTheTaskTakenBack(t *testi
 		task = "implement the plan"
 		next = "review it"
 	)
-	died := endDied(deathCause(runtime.Observation{Kind: runtime.Gone}))
+	died := endDied(runtime.Observation{Kind: runtime.Gone})
 	for _, tc := range []struct {
 		name, cause string
 		// letGo lets the process go in the turn of its task and brings the next process up to
 		// ready; it answers the task that process is sent first.
 		letGo       func(h *harness) string
 		interrupted bool
+		died        bool
 		// because is the sentence's statement of why the process ended, says the statement it
 		// makes of the turn cut off, and saysNot the one it must not make.
 		because, says, saysNot string
@@ -170,6 +171,7 @@ func TestARelaunchSentenceSaysTheTasksTurnOnlyInFrontOfTheTaskTakenBack(t *testi
 				return task
 			},
 			interrupted: true,
+			died:        true,
 			because:     "Your process ended because " + died + ".",
 			says:        saysTaskTurn, saysNot: saysTurnCut,
 		},
@@ -186,7 +188,7 @@ func TestARelaunchSentenceSaysTheTasksTurnOnlyInFrontOfTheTaskTakenBack(t *testi
 
 			want := tc.letGo(h)
 
-			h.wantEnded(EndedWork{At: at, Cause: tc.cause, Generation: cut, Turn: true, TaskTurn: true,
+			h.wantEnded(EndedWork{At: at, Cause: tc.cause, Died: tc.died, Generation: cut, Turn: true, TaskTurn: true,
 				Background: true, Kinds: []string{"subagent"}, Reported: true})
 			sent, p := h.wantPrompts(2)[1], h.pending()
 			if sent.DeliveryID != p.ID || p.Task != want || p.Interrupted != tc.interrupted ||
@@ -245,7 +247,7 @@ func TestARelaunchSentenceIsTheWholeOfTheRelaunchDelivery(t *testing.T) {
 	}
 	h.wantEndedTold(false, "", "at the acknowledgement")
 
-	h.must(StreamLateRefusal{Claim: testToken, DeliveryID: p.ID, Error: busyAnswer})
+	h.must(StreamLateRefusal{Claim: testToken, DeliveryID: p.ID, Error: busyWords, Outcome: runtime.OutcomeAgentBusy})
 	rotated := h.pending()
 	if rotated.ID == p.ID || !relaunchTask(rotated.ID) {
 		t.Fatalf("the busy answer took the delivery back as %s, want a new id that is still the relaunch's", rotated.ID)
@@ -360,7 +362,7 @@ func TestARelaunchSentenceIsNotToldToAFreshSession(t *testing.T) {
 			t.Fatalf("the first prompt left %+v, want it acknowledged", p)
 		}
 
-		h.must(StreamLateRefusal{Claim: testToken, DeliveryID: first.DeliveryID, Error: busyAnswer})
+		h.must(StreamLateRefusal{Claim: testToken, DeliveryID: first.DeliveryID, Error: busyWords, Outcome: runtime.OutcomeAgentBusy})
 		h.wantEndedTold(true, "", "after the busy answer")
 		h.wantAbandonedToldBy("", "after the busy answer")
 
@@ -485,7 +487,7 @@ func TestARelaunchSentenceOfTheFreshProcessFollowsTheAbandonedSentence(t *testin
 func TestARelaunchSentenceGoesAloneWhenTheHeldTaskIsDropped(t *testing.T) {
 	h := newBareHarness(t)
 	holds := true
-	h.deps.PhaseHolds = func(context.Context, string, phase.Phase, uint64) (bool, error) { return holds, nil }
+	h.deps.PhaseHolds = func(context.Context, Claim, Delivery) (bool, error) { return holds, nil }
 	if err := h.store.PutClaim(h.ctx, queuedClaim()); err != nil {
 		t.Fatal(err)
 	}
@@ -573,7 +575,7 @@ func TestARelaunchSentenceIsToldOnlyAtConfirmation(t *testing.T) {
 		}
 		h.wantEndedTold(false, "", "at the acknowledgement")
 
-		h.must(StreamLateRefusal{Claim: testToken, DeliveryID: first.DeliveryID, Error: busyAnswer})
+		h.must(StreamLateRefusal{Claim: testToken, DeliveryID: first.DeliveryID, Error: busyWords, Outcome: runtime.OutcomeAgentBusy})
 		h.wantEndedTold(false, "", "after the busy answer")
 
 		h.mustQuiet(StreamTurnEnd{Claim: testToken})
@@ -675,7 +677,7 @@ func TestARelaunchSentenceIsToldAgainWhenItsConfirmationIsTakenBack(t *testing.T
 				t.Fatal(err)
 			}
 			return id, gated.Conn, func() {
-				gated.RefusePrompt(busyAnswer)
+				gated.FailPrompt(busyRefusal())
 				gated.release <- struct{}{}
 				h.m.Wait()
 				// Every later prompt goes straight through.
@@ -692,7 +694,7 @@ func TestARelaunchSentenceIsToldAgainWhenItsConfirmationIsTakenBack(t *testing.T
 			id := h.wantPrompts(1)[0].DeliveryID
 			h.must(StreamTurnStart{Claim: testToken})
 			return id, h.conn, func() {
-				h.must(StreamLateRefusal{Claim: testToken, DeliveryID: id, Error: busyAnswer})
+				h.must(StreamLateRefusal{Claim: testToken, DeliveryID: id, Error: busyWords, Outcome: runtime.OutcomeAgentBusy})
 			}
 		}},
 	} {
@@ -753,7 +755,7 @@ func TestARelaunchSentenceToldByAKeptConfirmationMovesWithItsNewID(t *testing.T)
 	h.must(StreamTurnStart{Claim: testToken})
 	h.wantEndedTold(true, second.DeliveryID, "once the first prompt's turn confirmed the task")
 
-	h.must(StreamLateRefusal{Claim: testToken, DeliveryID: second.DeliveryID, Error: busyAnswer})
+	h.must(StreamLateRefusal{Claim: testToken, DeliveryID: second.DeliveryID, Error: busyWords, Outcome: runtime.OutcomeAgentBusy})
 	moved := h.pending()
 	if moved.ID == second.DeliveryID || moved.ConfirmedAt.IsZero() {
 		t.Fatalf("pending after the busy answer = %+v, want it confirmed still, under a new id", moved)
@@ -796,7 +798,7 @@ func TestARelaunchSentenceStaysToldWhenTheTurnThatReadItIsInterrupted(t *testing
 		// end ends the task's turn and lets the process go.
 		end func(t *testing.T, h *harness)
 	}{
-		{name: "the process dies in that turn", cause: endDied(deathCause(runtime.Observation{Kind: runtime.Gone})),
+		{name: "the process dies in that turn", cause: endDied(runtime.Observation{Kind: runtime.Gone}),
 			end: func(t *testing.T, h *harness) {
 				h.observe(runtime.Gone)
 			}},
@@ -890,7 +892,7 @@ func TestARelaunchSentenceIsToldAgainWhenATurnTakenBeforeItsPromptsResultIsCutOf
 		// brings the claim back to send again.
 		cut, idle, resend func(t *testing.T, h *harness)
 	}{
-		{name: "the process dies in the turn", cause: endDied(deathCause(runtime.Observation{Kind: runtime.Gone})),
+		{name: "the process dies in the turn", cause: endDied(runtime.Observation{Kind: runtime.Gone}),
 			cut: func(t *testing.T, h *harness) {
 				gone := runtime.Observation{Locator: h.locator(), Kind: runtime.Gone, At: h.clock.Now()}
 				if err := h.m.Handle(h.ctx, RuntimeObservation{Observation: gone}); err != nil {
@@ -1035,7 +1037,7 @@ func TestARelaunchSentenceDeliveryGivesWayToANewerTask(t *testing.T) {
 	t.Run("no prompt of it waits on a result", func(t *testing.T) {
 		h := relaunchedHoldingNothing(t)
 		// The relaunched agent is in a turn of its own and answers the delivery busy at the send.
-		h.conn.RefusePrompt(busyAnswer)
+		h.conn.FailPrompt(busyRefusal())
 		h.relaunched()
 		h.conn.FailPrompt(nil)
 		relaunch := h.pending()

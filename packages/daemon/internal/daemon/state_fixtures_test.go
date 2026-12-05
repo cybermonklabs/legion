@@ -32,6 +32,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
@@ -44,8 +45,8 @@ import (
 )
 
 // updateStateFixtures is this package's `-update` flag: it writes the state fixtures the test
-// below composes again.
-var updateStateFixtures = flag.Bool("update", false, "rewrite the daemon-api state fixtures this package composes")
+// below composes again, and state-events.json, the state lane's golden (TestStateEventsGolden).
+var updateStateFixtures = flag.Bool("update", false, "rewrite the daemon-api state fixtures this package writes")
 
 // apiGoldenFile is internal/api's file of goldens, which declares the two legion.yaml files the
 // goldens load: settingsFixtureFile, the maximal kubernetes file, and minimalSettingsFile, the
@@ -195,8 +196,9 @@ type composition struct {
 	// now is the daemon's one clock at the read (plan.clock), which the source, the workflow
 	// engine and the admission read (source.now, workflow.Config.Clock, admit's UseClock).
 	now time.Time
-	// startedAt is when this daemon process started (source.startedAt), which its boot row also
-	// records.
+	// startedAt is when this daemon became ready (source.startedAt). Each seed records its newest
+	// boot's row at that moment too, as a daemon without the workflow records it; a daemon with the
+	// workflow records its row earlier, before its readiness probes (workflowRuntime.recordBoot).
 	startedAt time.Time
 	// wakes are the launches the pacing holds in the machines (supervision.waitingWakes). A
 	// machine holds one only inside a wave, and none restored from the store does, so this is one
@@ -226,6 +228,11 @@ type composition struct {
 	// consumers is the durable consumers' lag as NATS answers it after the state's commit
 	// (api.Options.ConsumerLag); nil is a daemon with no workflow, which serves none.
 	consumers []intake.ConsumerLag
+	// armed restores each claim's machine with the read's clock and a fake runtime, as the boot
+	// restores one (supervisorOn): a claim restored not yet ready arms its boot and registration
+	// timers on them. false restores each with neither (supervisorOf), which every fixture's claims
+	// allow.
+	armed bool
 }
 
 // served is GET /legion/v1/state of the daemon c describes over s's store, asked as `legion state`
@@ -256,7 +263,13 @@ func (s *seeding) served(c composition) []byte {
 	// with no runtime: the composition runs none, and gives the repository caches and the Dispatch
 	// token counts by hand. It holds no refresh gate, which openSupervision adds for the run path and
 	// the state route never reads. The image probe's report is set after, as run sets it.
-	supervising := newSupervision(cfg, log, p, nil, supervisorOf(s.t, claims...), claims, reports)
+	var machines *supervisor
+	if c.armed {
+		machines = supervisorOn(s.t, supervise.Deps{Clock: clock, Runtime: fake.NewRuntime()}, claims...)
+	} else {
+		machines = supervisorOf(s.t, claims...)
+	}
+	supervising := newSupervision(cfg, log, p, nil, machines, claims, reports)
 	supervising.imageReport, supervising.probed = c.image, c.probed
 	if c.caches != nil {
 		supervising.cacheStatuses = func() []sandbox.CacheStatus { return c.caches }
@@ -270,7 +283,14 @@ func (s *seeding) served(c composition) []byte {
 	engineCfg := engineConfig(cfg, "", nil)
 	engineCfg.Clock = clock.Now
 	admission := workflowAdmission(records, workflow.New(records, engineCfg, log), cfg, clock.Now, log)
-	view := stateSource(cfg, s.st, records, c.startedAt, supervising, p, admission.ArchitectStallArms, nil)
+	// A daemon with a workflow serves its own run as `daemon.stateRun` (workflowRuntime.stateRun),
+	// here stateTestRun; one with no `dispatch_url` runs no workflow, publishes no state event and
+	// serves no run, as the boot decides it (openWorkflow).
+	stateRun := ""
+	if cfg.DispatchURL != "" {
+		stateRun = stateTestRun
+	}
+	view := stateSource(cfg, s.st, records, c.startedAt, supervising, p, admission.ArchitectStallArms, nil, stateRun)
 	view.wakes = func() []supervise.WaitingWake { return c.wakes }
 	if c.dispatchTokens != nil {
 		if !cfg.DispatchTokenBroker {
@@ -383,6 +403,23 @@ func (s *seeding) in(what string, write func(ctx context.Context, tx pgx.Tx) err
 	}
 }
 
+// published writes project's state counter row as a daemon that has published 43 state events
+// leaves it, which the daemon block serves as `stateSeq` and `stateId`
+// (record.Store.StatePublication). A daemon with a workflow commits its boot event before it
+// serves, so it never serves a store with no state event. The commit trigger of migration
+// 20261126163320_state_events writes that row for each transaction that queued state events, and
+// no seed queues one, so the seed of each daemon with a workflow writes the row itself. The store
+// id is a fixed one in place of the random one the row's default makes, so each fixture holds the
+// same id at every run.
+func (s *seeding) published(project string, at time.Time) {
+	s.t.Helper()
+	s.in("the state publication", func(ctx context.Context, tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `insert into state_publication (project, last_seq, last_at, store_id) values ($1, 43, $2, $3)`,
+			project, at, "7c1e9a4d-3b52-4f08-a6d1-2e9b0c5f8a37")
+		return err
+	})
+}
+
 // must fails the seed where a writer of the store refused what it was given.
 func (s *seeding) must(what string, err error) {
 	s.t.Helper()
@@ -472,6 +509,24 @@ func (s *seeding) claimAs(c supervise.Claim) supervise.Claim {
 		if !known {
 			s.t.Fatalf("seed the step of claim %s: the store holds no such claim", c.Token)
 		}
+	}
+	return c
+}
+
+// claimAt is claimAs with the claim's row then dated at at: the moment the claim's machine last
+// persisted it (updated_at), and, for a claim the write left suspended or retired, the moment it
+// stopped (the claim store's stopped_at, which the write stamps with Postgres's now()), which the
+// state dates a slot holder's `stopped` by (record.Store.HolderClaims). A zero at leaves the row as
+// claimAs wrote it, at the wall clock.
+func (s *seeding) claimAt(at time.Time, c supervise.Claim) supervise.Claim {
+	s.t.Helper()
+	c = s.claimAs(c)
+	if at.IsZero() {
+		return c
+	}
+	if _, err := s.st.Pool().Exec(s.ctx, `update claims set updated_at = $2::timestamptz,
+		stopped_at = case when stopped_at is null then null else $2::timestamptz end where token = $1`, string(c.Token), at); err != nil {
+		s.t.Fatalf("date the claim %s at %s: %v", c.Token, at, err)
 	}
 	return c
 }

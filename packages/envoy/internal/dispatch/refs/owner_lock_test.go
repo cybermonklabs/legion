@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // drainAnswer is what one drain of a comment off the test's goroutine answered: whether it indexed
@@ -76,7 +77,7 @@ func TestADrainOfACommentWaitsForItsOwnerLock(t *testing.T) {
 			storedBody: "First paragraph.\n\nSecond cites dispatch://CORE-2.",
 			editedBody: "First paragraph.",
 			drain: func(ctx context.Context, database *store.Store, comment string, _ time.Time) drainAnswer {
-				indexed, err := IndexOwedItemBlocks(ctx, database.Pool, OwedItemBlock{Kind: ItemComment, ID: comment}, itemBlockServer)
+				indexed, err := IndexOwedItemBlocks(ctx, database.Pool, OwedItemBlock{Kind: ItemComment, ID: comment}, testOrigins)
 				return drainAnswer{indexed: indexed, err: err}
 			},
 		},
@@ -113,7 +114,7 @@ func TestADrainOfACommentWaitsForItsOwnerLock(t *testing.T) {
 			drain: func(ctx context.Context, database *store.Store, comment string, enqueuedAt time.Time) drainAnswer {
 				indexed, err := ReindexOwed(ctx, database.Pool, Owed{
 					Queue: BlockGrammarOwed, Kind: "comment", ID: comment, EnqueuedAt: enqueuedAt,
-				}, itemBlockServer)
+				}, testOrigins)
 				return drainAnswer{indexed: indexed, err: err}
 			},
 			wantIndexed:  true,
@@ -172,8 +173,8 @@ func TestADrainOfACommentWaitsForItsOwnerLock(t *testing.T) {
 			if err != nil {
 				t.Fatalf("read the comment's block index: %v", err)
 			}
-			located := text.ExtractAt(drainer.editedBody, itemBlockServer)
-			indexing, err := PlanItemIndex(index.Edited(), ItemComment, comment, drainer.editedBody, itemBlockServer, editedAt, located, nil)
+			located := text.ExtractAt(drainer.editedBody, testOrigins)
+			indexing, err := PlanItemIndex(index.Edited(), ItemComment, comment, drainer.editedBody, testOrigins, editedAt, located, nil)
 			if err != nil {
 				t.Fatalf("plan the edited comment's blocks: %v", err)
 			}
@@ -221,17 +222,13 @@ func TestADrainOfACommentWaitsForItsOwnerLock(t *testing.T) {
 				t.Fatalf("commit the edit: %v", err)
 			}
 
-			select {
-			case answer := <-drained:
-				if answer.err != nil {
-					t.Fatalf("the drain failed: %v", answer.err)
-				}
-				if answer.indexed != drainer.wantIndexed {
-					t.Fatalf("the drain answered indexed %v after the edit, want %v: it reads the comment the edit indexed, never the body the edit wrote over",
-						answer.indexed, drainer.wantIndexed)
-				}
-			case <-time.After(30 * time.Second):
-				t.Fatal("the drain never finished after the edit released the owner lock")
+			answer = testwait.Receive(t, "the drain to finish after the edit released the owner lock", drained)
+			if answer.err != nil {
+				t.Fatalf("the drain failed: %v", answer.err)
+			}
+			if answer.indexed != drainer.wantIndexed {
+				t.Fatalf("the drain answered indexed %v after the edit, want %v: it reads the comment the edit indexed, never the body the edit wrote over",
+					answer.indexed, drainer.wantIndexed)
 			}
 
 			// What the index holds is the edited body at the edit's revision: one block, its one

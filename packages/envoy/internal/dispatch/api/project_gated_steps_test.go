@@ -319,3 +319,29 @@ func TestAProjectWriteAnswersAndCarriesAStoredListWithoutTheDecisionsStep(t *tes
 		}
 	}
 }
+
+// GET /api/v2/projects answers a stored list that holds the retired `decisions` step without it,
+// as GET /api/v1/projects does (scanListedProject): a list of that step alone reads as [spec].
+func TestTheV2ProjectListAnswersAStoredListWithoutTheDecisionsStep(t *testing.T) {
+	t.Parallel()
+	handler, database := newTestHandlerWithStore(t)
+	for _, held := range []struct {
+		project      string
+		stored, read []string
+	}{
+		{"VTWOSPEC", []string{"decisions", "spec"}, []string{"spec"}},
+		{"VTWOALONE", []string{"decisions"}, []string{"spec"}},
+	} {
+		createAdviceProject(t, handler, held.project)
+		if _, err := database.Pool.Exec(context.Background(), `update projects set gated_steps = $1 where key = $2`, held.stored, held.project); err != nil {
+			t.Fatalf("store %v on %s as the release before published it: %v", held.stored, held.project, err)
+		}
+		var answered []string
+		if err := json.Unmarshal(v2ProjectMembers(t, handler, held.project)["gated_steps"], &answered); err != nil {
+			t.Fatalf("decode the gated steps GET /api/v2/projects answers for %s: %v", held.project, err)
+		}
+		if !slices.Equal(answered, held.read) {
+			t.Errorf("GET /api/v2/projects answers %s holding %v with the gated steps %v, want %v", held.project, held.stored, answered, held.read)
+		}
+	}
+}

@@ -102,8 +102,15 @@ func queueAppend(b *store.WriteBatch, write appending) {
 
 // appendRows is the most tuples and nodes one statement of an append binds together: a write
 // of a few thousand rows, which is every write a request makes, is one statement, and a version
-// of 150,001 blocks is 37 of about 2 MB of arguments each.
+// of 150,001 blocks is 37 of about 2 MB of arguments each. queueAppend reads it through appendCut.
 const appendRows = 8192
+
+// appendCut is the cut queueAppend makes, appendRows, and nothing in the product writes it. Only
+// the test of the order (TestAnAppendPastOneStatementLandsInTheOrderOfOne) writes it, through its
+// helper cutAppendsAt, which puts the old value back when the test ends. Every append of this
+// package reads it, so a test that writes it must not run in parallel with any test of the package
+// that writes the store; no test of graphstore calls t.Parallel.
+var appendCut = appendRows
 
 // appendOrder is the indexes of the caller's tuples in the order the append writes them, with
 // each one's place (its major): the relations first and then the attributes, each in the order the
@@ -155,15 +162,15 @@ func appendOrder(tuples int, tuple func(index int) Tuple, baseAt int) (order []i
 // moves onto their cause.
 type appendSegment struct{ tuplesFrom, tuplesTo, nodesFrom, nodesTo int }
 
-// appendSegments cuts an append into statements of at most appendRows tuples and nodes each, in
+// appendSegments cuts an append into statements of at most appendCut tuples and nodes each, in
 // the append's own order: the tuples before the base slot, then the nodes, whose base attributes
-// stand at that slot, then the tuples after it. A write of appendRows or fewer is one statement,
+// stand at that slot, then the tuples after it. A write of appendCut or fewer is one statement,
 // and one with nothing to append is none.
 func appendSegments(tuples, before, nodes int) []appendSegment {
 	total := tuples + nodes
 	var segments []appendSegment
-	for start := 0; start < total; start += appendRows {
-		end := min(start+appendRows, total)
+	for start := 0; start < total; start += appendCut {
+		end := min(start+appendCut, total)
 		segments = append(segments, appendSegment{
 			tuplesFrom: tupleAt(start, before, nodes), tuplesTo: tupleAt(end, before, nodes),
 			nodesFrom: min(max(start-before, 0), nodes), nodesTo: min(max(end-before, 0), nodes),

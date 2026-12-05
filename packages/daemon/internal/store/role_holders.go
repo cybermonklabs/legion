@@ -3,7 +3,6 @@ package store
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"time"
 
@@ -22,10 +21,10 @@ import (
 // so the change and the obligation to publish it commit together or not at all: no change of a
 // holder stands that nothing owes a publication, and a write the store refused leaves neither. An
 // end whose own write failed with an error the machine owes is published when the repair that
-// makes it good lands, whichever decision makes it. An end whose failed write is not owed is
-// written again only when a later decision retires a task the claim still holds, which writes the
-// claim with it; until then the store, and so Dispatch's set, keeps the claim holding its role
-// (dispatch://INFRA-4099).
+// makes it good lands, whichever decision makes it. An end whose write the store refused is not
+// made: the machine reads the claim again from the store and builds itself again over that row
+// (supervise's settleRefusal), so its memory, the store and so Dispatch's set all keep the claim
+// holding its role.
 //
 // The row is keyed by the issue, so it is queued only for an issue of the claim's own project
 // (claim.KeyOfProject): a claim of another project's issue, which the operator's spawn makes under
@@ -36,6 +35,14 @@ import (
 // whose tests import this package, so the name is written here once, and role_holders_test.go reads
 // every row this package queues back through record's decoder, which holds the two to one.
 const roleHoldersPublishKind = "role_holders_publish"
+
+// queueAgainLeaseSQL is record's queueAgainLeaseSQL, the lease_token an upsert writes over the row
+// it queues again: an unleased row stays unleased, and a leased one keeps its run's token with
+// record's queuedAgainMark after it, once. This package cannot import record, so the mark is written
+// here once, and record's outbox_queued_again_test.go holds the two to one by running record's
+// renewal, finish and retry over a row this package queued again.
+const queueAgainLeaseSQL = `case when outbox.lease_token = '' or outbox.lease_token like '%+queued-again'
+			then outbox.lease_token else outbox.lease_token || '+queued-again' end`
 
 // roleHoldersPublishPayload is the payload of that row, record.RoleHoldersPublish's shape: the
 // issue alone, since the executor reads the set when the row runs.
@@ -61,22 +68,6 @@ func roleHolder(state supervise.ClaimState, by supervise.SuspendSource, session 
 	return session
 }
 
-// storedRoleHolder is the holder the row of c names before c is written, read under the row's lock
-// so that no other write of the claim lands between this read and the write that replaces it. A
-// claim the store does not hold yet names none. A claim's first row is its admission (AdmitClaim),
-// which is globally serialized, so two first writes of one claim never race past this read.
-func storedRoleHolder(ctx context.Context, tx pgx.Tx, c supervise.Claim) (string, error) {
-	var state, by, session string
-	err := tx.QueryRow(ctx, `select state, suspended_by, session from claims where token = $1 for update`, string(c.Token)).Scan(&state, &by, &session)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return "", nil
-	}
-	if err != nil {
-		return "", fmt.Errorf("read the role holder the row of %s names: %w", c.Token, err)
-	}
-	return roleHolder(supervise.ClaimState(state), supervise.SuspendSource(by), session), nil
-}
-
 // EnqueueRoleHolders writes the one role_holders_publish row of issue, due at nextAt, and answers
 // whether it wrote it. The payload names the issue alone, since the executor reads the set
 // when the row runs, so a row the outbox already holds is made due again rather than queued
@@ -85,9 +76,14 @@ func storedRoleHolder(ctx context.Context, tx pgx.Tx, c supervise.Claim) (string
 // table's rule.
 //
 // A lane that holds the row now may be inside the PUT with a set it read before the change that
-// queues this call. So the lease token is rotated, as record.Postgres.EnqueueDesignGates rotates
-// it: that worker's finish and its retry match nothing, and the row runs again, with the newer
-// set, once the lease expires.
+// queues this call. So the row's lease is marked queued again (queueAgainLeaseSQL, record's
+// queuedAgainMark): the lease stays that worker's, so no other lane runs the row beside it, and
+// where Dispatch takes that PUT, or refuses it for good, its finish frees the row rather than
+// delete it, so the lane runs it again with the newer set as soon as that PUT ends; a PUT that
+// failed is retried on the row's backoff, and that run reads the newer set. So a role that changes
+// mid-publication reaches Dispatch one PUT later, not once that lease lapses and a sweep finds the
+// row; until it does, Dispatch refuses the session's writes as that role's
+// (DOCUMENT_WRITER_NOT_ARCHITECT for an architect's).
 //
 // project is the caller's own project, its Dispatch key or its claim token's spelling. An issue
 // of another project is refused (claim.KeyOfProject): it writes nothing, and answers false and no
@@ -107,8 +103,7 @@ func EnqueueRoleHolders(ctx context.Context, tx pgx.Tx, project, issue string, n
 	if _, err := tx.Exec(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error)
 		values ($1, $2, $3::jsonb, 0, $4, '')
 		on conflict (issue) where kind = 'role_holders_publish'
-		do update set next_at = least(outbox.next_at, excluded.next_at),
-			lease_token = case when outbox.lease_token = '' then '' else gen_random_uuid()::text end`,
+		do update set next_at = least(outbox.next_at, excluded.next_at), lease_token = `+queueAgainLeaseSQL,
 		roleHoldersPublishKind, issue, string(payload), nextAt); err != nil {
 		return false, fmt.Errorf("enqueue %s for %s: %w", roleHoldersPublishKind, issue, err)
 	}
@@ -136,9 +131,9 @@ func (s *Store) PublishRoleHolders(woken func(issue string)) {
 // queuesRoleHolders is whether a write of claim c can queue a role-holder publication at all: the
 // daemon has turned the publication on (PublishRoleHolders), c's session can hold a role of an
 // issue (holdsIssueRole), and that issue is of c's own project (claim.KeyOfProject), whose row of
-// the issue this daemon's outbox runs. None depends on the stored row, so each is read before a
-// transaction opens, and a write for which it is false needs none (PutClaim): it neither reads the
-// stored holder nor writes any row of the outbox.
+// the issue this daemon's outbox runs. None depends on the stored row, so putClaim reads it before
+// it locks that row (putClaim), and a write for which it is false neither reads the stored holder
+// for it nor writes the publication's row.
 func (s *Store) queuesRoleHolders(c supervise.Claim) bool {
 	return s.roleHoldersQueued.Load() != nil && holdsIssueRole(c) && claim.KeyOfProject(c.Project, c.Issue)
 }

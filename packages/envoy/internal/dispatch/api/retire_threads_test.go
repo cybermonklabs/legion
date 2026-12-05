@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -224,7 +225,7 @@ func TestARewordOfABlockAskInARetiredDocumentIsRefusedAsAnEditOfItIs(t *testing.
 		what, document, block, question, askID, code, names string
 	}{
 		{"notes.md of the issue", notes.ID, "n1", notesQuestion, blockAskID(t, handler, issue.Key, "n1"), "DOCUMENT_RETIRED", notes.ID},
-		{"decisions.md of the issue", decisions, "d1", decisionsQuestion, blockAskID(t, handler, issue.Key, "d1"), codeDecisionsAreNodes, "dispatch://" + issue.Key + "/spec"},
+		{"decisions.md of the issue", decisions, "d1", decisionsQuestion, blockAskID(t, handler, issue.Key, "d1"), apicode.DecisionsAreNodes.V1Name(), "dispatch://" + issue.Key + "/spec"},
 	} {
 		retireTestDocument(t, database, reword.document)
 		before := readDocumentWrites(t, database, reword.document)
@@ -296,8 +297,8 @@ func TestANamedVersionOfARetiredDocumentIsRefusedAndWritesNoVersion(t *testing.T
 	refusedOnRetired(t, handler, database, []retiredRefusal{
 		{what: "a named version of the retired notes.md by its id", route: "/api/v1/artifacts/" + notes.ID + "/versions", body: named, document: notes.ID, code: "DOCUMENT_RETIRED", names: notes.ID},
 		{what: "a named version of the retired notes.md by its slug", route: "/api/v1/issues/" + issue.Key + "/artifacts/" + notes.Slug + "/versions", body: named, document: notes.ID, code: "DOCUMENT_RETIRED", names: notes.ID},
-		{what: "a named version of the retired decisions.md by its id", route: "/api/v1/artifacts/" + decisions + "/versions", body: named, document: decisions, code: codeDecisionsAreNodes, names: spec},
-		{what: "a named version of the retired decisions.md by its slug", route: "/api/v1/issues/" + issue.Key + "/artifacts/decisions-md/versions", body: named, document: decisions, code: codeDecisionsAreNodes, names: spec},
+		{what: "a named version of the retired decisions.md by its id", route: "/api/v1/artifacts/" + decisions + "/versions", body: named, document: decisions, code: apicode.DecisionsAreNodes.V1Name(), names: spec},
+		{what: "a named version of the retired decisions.md by its slug", route: "/api/v1/issues/" + issue.Key + "/artifacts/decisions-md/versions", body: named, document: decisions, code: apicode.DecisionsAreNodes.V1Name(), names: spec},
 		{what: "a named version of the retired project document by its slug", route: "/api/v1/projects/CORE/artifacts/" + design.Slug + "/versions", body: named, document: design.ID, code: "DOCUMENT_RETIRED", names: design.ID},
 	})
 }
@@ -333,6 +334,6 @@ func TestARebuildOfARetiredDocumentIsRefusedAndWritesNothing(t *testing.T) {
 	refusedOnRetired(t, handler, database, []retiredRefusal{
 		{what: "a rebuild of the retired notes.md from its latest version", route: "/api/v1/artifacts/" + notes.ID + "/rebuild", body: map[string]any{}, document: notes.ID, code: "DOCUMENT_RETIRED", names: notes.ID, beforeRequest: failLoad(notes.ID)},
 		{what: "a rebuild of the retired notes.md from supplied markdown", route: "/api/v1/artifacts/" + notes.ID + "/rebuild", body: supplied, document: notes.ID, code: "DOCUMENT_RETIRED", names: notes.ID, beforeRequest: failLoad(notes.ID)},
-		{what: "a rebuild of the retired decisions.md from supplied markdown", route: "/api/v1/artifacts/" + decisions + "/rebuild", body: supplied, document: decisions, code: codeDecisionsAreNodes, names: spec, beforeRequest: failLoad(decisions)},
+		{what: "a rebuild of the retired decisions.md from supplied markdown", route: "/api/v1/artifacts/" + decisions + "/rebuild", body: supplied, document: decisions, code: apicode.DecisionsAreNodes.V1Name(), names: spec, beforeRequest: failLoad(decisions)},
 	})
 }

@@ -417,10 +417,11 @@ type copiedBlock struct {
 // - naming the copy, its source and the state it shows, never the question. A block taken for a
 // copy opens no ask and reaches nobody's Inbox, so this line is how one taken for a copy that was
 // meant as a new question is found. A copy whose attributes already agree is written nothing and
-// logged nothing, so an unchanged copy's later settlements add no line.
-func (r *settlementReconciliation) logCopiedBlocks(artifactID string) {
+// logged nothing, so an unchanged copy's later settlements add no line. The lines go to logger,
+// the settling service's (logTo).
+func (r *settlementReconciliation) logCopiedBlocks(logger *slog.Logger, artifactID string) {
 	for _, block := range r.copied {
-		slog.Info("dispatch: settled an ask block as a copy of another document's ask",
+		logTo(logger).Info("dispatch: settled an ask block as a copy of another document's ask",
 			"artifact", artifactID, "block", block.blockID, "source_ask", block.source.ask.ID,
 			"source_document", block.source.document, "source_state", block.source.ask.State)
 	}
@@ -512,10 +513,11 @@ func wroteAnswerWords(found pmdoc.Attrs, node *pmdoc.Node) bool {
 // release before wrote such a block, and the ask keeps the answer; a later settlement of a
 // document with room for it writes it back. A repair that then changes nothing is dropped with
 // its block.repaired. A document that does not render cannot be weighed, so its answers all stay
-// out, and the settlement that renders it next fails as it would have.
+// out, and the settlement that renders it next fails as it would have. The warning of answers
+// withheld goes to logger, the settling service's (logTo).
 //
 // kept for one release: roll-window-attributes
-func (r *settlementReconciliation) withholdAnswersWithoutRoom(artifactID string, tree *pmdoc.Node, before string) {
+func (r *settlementReconciliation) withholdAnswersWithoutRoom(logger *slog.Logger, artifactID string, tree *pmdoc.Node, before string) {
 	if len(r.inStep) == 0 {
 		return
 	}
@@ -526,8 +528,6 @@ func (r *settlementReconciliation) withholdAnswersWithoutRoom(artifactID string,
 			return
 		}
 	}
-	// changes says whether each block repaired without its answer still changes from what
-	// settlement found.
 	changes := make([]bool, len(r.inStep))
 	for index, answer := range r.inStep {
 		answer.node.Attrs = maps.Clone(answer.found)
@@ -553,7 +553,7 @@ func (r *settlementReconciliation) withholdAnswersWithoutRoom(artifactID string,
 		}
 		withheld++
 	}
-	slog.Warn("dispatch: settlement withholds restored answers from their blocks", "room", artifactID,
+	logTo(logger).Warn("dispatch: settlement withholds restored answers from their blocks", "room", artifactID,
 		"withheld", withheld, "answers", len(r.inStep), "reason", err)
 	r.repairs = withoutIndexes(r.repairs, droppedRepairs)
 	r.events = withoutIndexes(r.events, droppedEvents)
@@ -946,7 +946,7 @@ func (s *Service) reconcileAskBlocks(
 			// this very document, which holds the question blocks they name - is named by the
 			// fields that row will hold rather than read from the row, and read only if the
 			// question names a block (refs.PendingAskDocument).
-			reader := refs.NewReaderInScope(ctx, tx, ask.Author, "ask", ask.ID, s.serverURL, refs.PendingAskDocument(ask))
+			reader := refs.NewReaderInScope(ctx, tx, ask.Author, "ask", ask.ID, s.origins, refs.PendingAskDocument(ask))
 			changes, index, err := planAskReferences(ctx, tx, reader, ask.ID, ask.Question)
 			if err != nil {
 				return settlementReconciliation{}, fmt.Errorf("index new ask block: %w", err)
@@ -1001,7 +1001,7 @@ func (s *Service) reconcileAskBlocks(
 			// the parts alone, so their step reconciles the question's references after them too
 			// and settles the forms queue there (questionReconciled false).
 			restoredAt := refs.AskPartsAt(ask)
-			changes, parts, err := planAskPartsCounted(ctx, tx, refs.NewReader(ctx, tx, ask.Author, "ask", ask.ID, s.serverURL),
+			changes, parts, err := planAskPartsCounted(ctx, tx, refs.NewReader(ctx, tx, ask.Author, "ask", ask.ID, s.origins),
 				ask, restoredAt, false, model.ReferenceChanges{})
 			if err != nil {
 				return settlementReconciliation{}, fmt.Errorf("index the parts of restored ask %s: %w", ask.ID, err)
@@ -1027,12 +1027,12 @@ func (s *Service) reconcileAskBlocks(
 			changed, err := writeDecidedWording(block.node, ask)
 			switch {
 			case err != nil:
-				slog.Error("dispatch: cannot write a decided ask's wording back into its block",
+				s.log().Error("dispatch: cannot write a decided ask's wording back into its block",
 					"ask", ask.ID, "artifact", artifactID, "block", block.id, "error", err)
 			case changed:
 				reconciled.repairs = append(reconciled.repairs, askRepair(block.id, decidedWording(ask)))
 				reworded = true
-				slog.Info("dispatch: wrote a decided ask's wording back into its block",
+				s.log().Info("dispatch: wrote a decided ask's wording back into its block",
 					"ask", ask.ID, "artifact", artifactID, "block", block.id, "state", ask.State)
 			}
 		} else if !block.asks(previous) && !issueClosed {
@@ -1058,7 +1058,7 @@ func (s *Service) reconcileAskBlocks(
 			ask.EditedAt = askTimestamp(&editedAt)
 			recordAskBlock(ctx, tx, artifactID, ask)
 			// The question and the parts through one reader (refs.NewReader).
-			reader := refs.NewReader(ctx, tx, ask.Author, "ask", ask.ID, s.serverURL)
+			reader := refs.NewReader(ctx, tx, ask.Author, "ask", ask.ID, s.origins)
 			changes, index, err := planEditedAskReferences(ctx, tx, reader, ask.ID, previous.Question, ask.Question)
 			if err != nil {
 				return settlementReconciliation{}, fmt.Errorf("index reconciled ask: %w", err)
@@ -1148,10 +1148,6 @@ type invalidAskBlock struct {
 	reason error
 }
 
-// validateEditedAskBlocks refuses an edit that leaves an ask unreadable - holding what settlement
-// cannot read, breaking its content rule, or past the bound its wording shares - when the edit
-// wrote or changed it. It reads an ask as settlement reads it (readAskBlockStrictly), so the
-// refusal is the reason settlement would have flagged the block with.
 func validateEditedAskBlocks(before, after *pmdoc.Node) error {
 	return refuseChangedAsks(before, after, readAskBlockStrictly, nodeToken)
 }
@@ -1198,7 +1194,6 @@ func refuseChangedAsks(before, after *pmdoc.Node, check func(*pmdoc.Node) error,
 	return refusal
 }
 
-// askFingerprints is each ask in tree by its block id, as fingerprint gives it.
 func askFingerprints(tree *pmdoc.Node, fingerprint func(*pmdoc.Node) (string, error)) (map[string]string, error) {
 	held := make(map[string]string)
 	var err error
@@ -1254,8 +1249,6 @@ func addedAskBlockIDs(before, after *pmdoc.Node) map[string]struct{} {
 	return added
 }
 
-// readableAskBlockIDs is the block id of every ask block in tree the parser reads; none for a nil
-// tree.
 func readableAskBlockIDs(tree *pmdoc.Node) map[string]struct{} {
 	ids := map[string]struct{}{}
 	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
@@ -1270,14 +1263,7 @@ func readableAskBlockIDs(tree *pmdoc.Node) map[string]struct{} {
 	return ids
 }
 
-// addedAskBlocks is each readable ask block in after whose block id no readable ask block in
-// before carries, in after's document order, with its question: one an edit inserted, copied from
-// another document, retyped another block into, or repaired after a browser left it unreadable,
-// wherever it lands - a blockquote, a list item - as the parser reads it, so an opener quoted in
-// code adds none. One the edit moved, reworded or left alone keeps its id and is not among them. An
-// id two blocks repeat is named once, for the first.
 func addedAskBlocks(before, after *pmdoc.Node) []AddedAskBlock {
-	// An id once named joins held, so a later block repeating it is not named again.
 	held := readableAskBlockIDs(before)
 	added := []AddedAskBlock{}
 	pmdoc.Walk(after, func(node *pmdoc.Node) bool {
@@ -1712,12 +1698,37 @@ func unindexedAskWrite(twoBuilds bool) func(*pmdoc.Node) bool {
 	}
 }
 
+// documentAskEvent is an event settlement writes for document artifactID of owner. An ask event of
+// a question block of the document names that document as block_artifact, as the ask's own reads
+// name it (api's askRowColumns), where the payload names none and owner was loaded with its slug
+// (lockArtifactOwner): an open page then refreshes the question map of that document alone
+// (questionMapTargets in the web app's api/event-refresh.ts), where an ask event naming a block and
+// no document refreshes every map it shows.
 func documentAskEvent(owner artifactOwner, artifactID, eventType string, actor model.Actor, payload any) model.Event {
+	switch ask := payload.(type) {
+	case model.AskEventPayload:
+		ask.BlockArtifact = blockArtifactOf(owner, artifactID, ask.Ask)
+		payload = ask
+	case model.AskEditEventPayload:
+		ask.BlockArtifact = blockArtifactOf(owner, artifactID, ask.Ask)
+		payload = ask
+	}
 	event := model.Event{IssueKey: owner.IssueKey, Type: eventType, Actor: actor, Payload: payload}
 	if owner.IssueKey == nil {
 		event.ArtifactID = &artifactID
 	}
 	return event
+}
+
+// blockArtifactOf is the block_artifact an ask event of document artifactID carries: the one ask
+// names, else, for an ask of a question block of that document, the document as owner was loaded
+// (lockArtifactOwner), else none.
+func blockArtifactOf(owner artifactOwner, artifactID string, ask model.Ask) *model.AskBlockArtifact {
+	if ask.BlockArtifact != nil || ask.BlockID == nil || owner.Slug == "" ||
+		(ask.BlockArtifactID != nil && *ask.BlockArtifactID != artifactID) {
+		return ask.BlockArtifact
+	}
+	return &model.AskBlockArtifact{ID: artifactID, Slug: owner.Slug, Primary: owner.Primary}
 }
 
 // settlementEventLogins is the thread_logins an event settlement appends names: an ask.opened,

@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -82,7 +83,7 @@ func TestAWriteRacingItsDocumentsRetirementIsRefusedUnderTheOwnersLock(t *testin
 		write: func(document model.Artifact) *httptest.ResponseRecorder {
 			return dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts/"+document.Slug+"/edits", ops, "alice")
 		},
-		code: codeDecisionsAreNodes,
+		code: apicode.DecisionsAreNodes.V1Name(),
 	}, {
 		what: "an upload of a project document",
 		document: func(t *testing.T) model.Artifact {

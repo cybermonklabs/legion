@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
@@ -499,15 +500,24 @@ func LockOpenPauseTx(ctx context.Context, tx pgx.Tx, project string) (Pause, boo
 // and a cancel of an idle release reads it to record the roles it would resume as stopped by the
 // pause (decision 12, CancelIssueRelease). The resume's end of that pause then waits for the
 // caller to commit, and sets the stuck clock of a held wake it wrote (SetProjectResumeClocksTx).
+// A release's record locks it too, before it writes the wakes taken under its mark and their
+// starts, so that the record and the resume do not write those rows in opposite orders at once
+// (Store.RecordPodRelease).
 func LockOpenPauseByTokenTx(ctx context.Context, tx pgx.Tx, token string) (Pause, bool, error) {
 	return readOpenPauseByToken(ctx, tx, token, " for share")
 }
 
 // LockPauseTx is pause id read with its row locked for share: the stop transaction of decision 6
 // takes it on the pause its suspension carries, open or ended, so a resume that would end it
-// waits for the stop's records to commit. A pause no row holds is an error.
+// waits for the stop's records to commit. A pause no row holds is an error, and the store's own
+// refusal of a pause stop's records (supervise.RulePauseStop): the stop names a pause the store
+// never held, and the same stop meets the same answer every time, so the claim write a pause's
+// stop makes reads it as refused (supervise.Deps.PauseStopped). It still carries pgx.ErrNoRows.
 func LockPauseTx(ctx context.Context, tx pgx.Tx, id int64) (Pause, error) {
 	p, err := scanPause(tx.QueryRow(ctx, `select `+pauseColumns+` from project_pauses where id = $1 for share`, id))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Pause{}, refusedRow(supervise.RulePauseStop, "read pause %d: %w", id, err)
+	}
 	if err != nil {
 		return Pause{}, fmt.Errorf("read pause %d: %w", id, err)
 	}

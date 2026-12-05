@@ -19,11 +19,11 @@ import { ySyncPluginKey } from "y-prosemirror";
  * landing after a reading another writer added at the same place) can leave a shared document
  * holding a node its rule refuses. y-prosemirror builds each node through `createChecked`, and
  * when that throws it deletes the whole element from the shared Yjs document, so every editor and
- * the server lose the ask's or the decision's text, its readings with it (sjawhar/legion#2433).
- * Only `validContent` changes, which is what `createChecked`, a step's own check and `Node.check`
- * read; content matching (`contentMatch`, `canReplace`, `createAndFill`) keeps the rule, so every
- * command, input rule, paste and markdown parse still holds a local edit to it, and the
- * typed-block drawing's fit check is untouched.
+ * the server lose the ask's or the decision's text, its readings with it. Only `validContent`
+ * changes, which is what `createChecked`, a step's own check and `Node.check` read; content
+ * matching (`contentMatch`, `canReplace`, `createAndFill`) keeps the rule, so every command, input
+ * rule, paste and markdown parse still holds a local edit to it, and the typed-block drawing's fit
+ * check is untouched.
  */
 export function relaxAskContentCheck(schema: Schema): void {
   const parentsOf = (type: NodeType) => (type.spec.parents as readonly string[] | undefined) ?? [];
@@ -110,10 +110,6 @@ function guardBrokenAskTextInput(
   return true;
 }
 
-/**
- * Whether deleting the selection, with the transactions plugins append to that, throws: applied
- * to the state without dispatching it, so nothing changes either way.
- */
 function deletionThrows(view: EditorView): boolean {
   try {
     view.state.apply(view.state.tr.deleteSelection());
@@ -185,10 +181,19 @@ export const brokenAskInputGuards: EditorProps = {
       event.preventDefault();
       if (inputType === "insertText" && data) {
         guardBrokenAskTextInput(view, from, to, data, () =>
+          // ProseMirror's own transaction flag: applying this transaction scrolls the caret's
+          // ancestors to keep it in sight, on the text the reader has just typed over a
+          // selection - the editor following the reader's own caret, not the page holding their
+          // place. The typing moves the selection in the document, and that selection change
+          // ends every landing correction watching that box, a task later (`selected()`,
+          // `features/doc/refocus-when-settled.ts` in Dispatch). This scroll ends one itself only
+          // where no correction is under way: inside one, `scrolled()` takes it as that
+          // correction's own movement and lets it through until the selection change.
           view.state.tr.insertText(data).scrollIntoView()
         );
       } else if (inputType.startsWith("delete")) {
         try {
+          // The same transaction flag, on the deletion.
           view.dispatch(view.state.tr.deleteSelection().scrollIntoView());
         } catch {
           // Declined: nothing applied.

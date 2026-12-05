@@ -29,6 +29,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -428,7 +429,9 @@ func readPremortemSource(ctx context.Context, tx pgx.Tx, key, slug string) (prem
 	var kind string
 	var primary bool
 	err := tx.QueryRow(ctx, `
-		select a.id::text, a.kind, a.is_primary, a.retired_at is not null, v.number, v.markdown
+		select a.id::text, a.kind, a.is_primary,
+		       exists (select 1 from artifact_retirements r where r.artifact_id = a.id),
+		       v.number, v.markdown
 		from artifacts a join artifact_versions v on v.artifact_id = a.id
 		where a.ref_key = $1 and a.issue_key = $2
 		order by v.number desc limit 1
@@ -871,7 +874,7 @@ func decodePremortemEntries(raw json.RawMessage) ([]PremortemEntry, string) {
 func (s *server) convertPremortemRoute(w http.ResponseWriter, r *http.Request) {
 	var input premortemConvertInput
 	if err := decodeJSON(r, &input); err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	caller, ok := s.reasoningCallerOf(w, r, input.Actor)
@@ -880,13 +883,13 @@ func (s *server) convertPremortemRoute(w http.ResponseWriter, r *http.Request) {
 	}
 	entries, refusal := decodePremortemEntries(input.PreventedBy)
 	if refusal != "" {
-		writeError(w, "ARTIFACT_INPUT", http.StatusBadRequest, refusal)
+		writeError(w, r, apicode.ArtifactInput, refusal)
 		return
 	}
 	ctx := r.Context()
 	tx, err := s.begin(ctx)
 	if err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	defer tx.Rollback(ctx)
@@ -895,23 +898,23 @@ func (s *server) convertPremortemRoute(w http.ResponseWriter, r *http.Request) {
 	var refusedDocument *PremortemDocumentError
 	switch {
 	case errors.As(err, &refusedMap) && errors.Is(err, graphstore.ErrInvalidPointer):
-		writeError(w, codeInvalidPointer, http.StatusBadRequest, refusedMap.Error())
+		writeError(w, r, apicode.InvalidPointer, refusedMap.Error())
 		return
 	case errors.As(err, &refusedMap):
-		writeError(w, "ARTIFACT_INPUT", http.StatusBadRequest, refusedMap.Error())
+		writeError(w, r, apicode.ArtifactInput, refusedMap.Error())
 		return
 	case errors.As(err, &refusedDocument) && refusedDocument.Missing:
-		writeError(w, "ARTIFACT_NOT_FOUND", http.StatusNotFound, refusedDocument.Error())
+		writeError(w, r, apicode.ArtifactNotFound, refusedDocument.Error())
 		return
 	case errors.As(err, &refusedDocument):
-		writeError(w, "ARTIFACT_INPUT", http.StatusBadRequest, refusedDocument.Error())
+		writeError(w, r, apicode.ArtifactInput, refusedDocument.Error())
 		return
 	case err != nil:
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	if err := tx.Commit(ctx); err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	s.publish(ctx, events...)

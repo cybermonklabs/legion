@@ -48,7 +48,6 @@ type KindBackfill struct {
 	Remaining int64
 }
 
-// BackfillReport is what one run of the backfill did.
 type BackfillReport struct {
 	Kinds []KindBackfill
 }
@@ -593,7 +592,7 @@ func writeGoneRun(ctx context.Context, database *store.Store, id string) (bool, 
 
 // endedChecks is an SQL array of the ended checks a risk asserted a prevented_by at: each far end of
 // such a tuple whose block the store holds gone, which a version dropped, or whose document is
-// retired (artifacts.retired_at), whose checks nobody runs. A block's node id names its document's
+// retired (artifact_retirements), whose checks nobody runs. A block's node id names its document's
 // ref_key before its first '#', since a ref_key holds none. narrow is a predicate over p, the
 // prevented_by tuple, that bounds the checks read. It starts from the risks, through
 // graph_tuples_current, since risks are few and a read into blocks would walk every block's tuples.
@@ -604,7 +603,7 @@ func endedChecks(narrow string) string {
 		left join artifacts a on a.ref_key = split_part(p.to_id, '#', 1)
 		where p.from_kind = '` + graphstore.KindRisk + `' and p.kind = '` + graphstore.TuplePreventedBy + `'
 		  and p.to_kind = '` + refs.BlockNodeKind + `' and p.asserted
-		  and (b.state = '` + graphstore.StateGone + `' or a.retired_at is not null)
+		  and (b.state = '` + graphstore.StateGone + `' or exists (select 1 from artifact_retirements r where r.artifact_id = a.id))
 		  and ` + narrow + `)`
 }
 
@@ -700,8 +699,6 @@ func analyzeWalkedColumns(ctx context.Context, database *store.Store) error {
 	return nil
 }
 
-// BackfillIndex is one index the backfill's reads stand on, and the version of the migration that
-// builds it.
 type BackfillIndex struct {
 	Name    string
 	Version int
@@ -721,10 +718,6 @@ var BackfillIndexes = []BackfillIndex{
 	{Name: "block_refs_naming_no_node", Version: 20261119021000},
 }
 
-// backfillIndexesNotUsable is the read requireBackfillIndexes makes: the place in $1, counted from
-// 1, of each of the indexes $1 names that the schema the runner made the tables in does not hold as
-// a valid index, one the planner may read, in their order; whether an index of that name stands
-// there invalid, as a concurrent build that failed leaves it; and that schema.
 const backfillIndexesNotUsable = `
 	select wanted.place::int, i.indexrelid is not null, current_schema()
 	from unnest($1::text[]) with ordinality as wanted (name, place)

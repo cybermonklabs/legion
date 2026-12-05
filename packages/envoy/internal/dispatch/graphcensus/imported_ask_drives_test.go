@@ -9,12 +9,12 @@ import (
 	"strconv"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docspeer"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // The blocks the ask drives write, each named so a drive's check can find it.
@@ -151,7 +152,7 @@ func askDrives(t *testing.T, r *writersRig) []graphcensus.StoreDrive {
 		// indexes in its own request: the write leaves the blocks to the block-index tick and
 		// writes the decision through the typed-node pass on its own (refs.DecisionIndexing.Queue).
 		Name: "refs/decision_nodes.go#Queue, above the deferral bound", Database: r.database,
-		Sites: []string{"refs/decision_nodes.go#Queue", "api/artifacts.go#storeArtifact", "api/artifacts.go#queueNewArtifact"},
+		Sites: []string{"refs/decision_nodes.go#Queue", "api/artifacts.go#storeArtifact", "docs/new_document.go#QueueNewArtifact"},
 		Drive: func(t *testing.T) {
 			r.request(t, http.MethodPost, "/api/v1/issues/"+r.issue+"/artifacts", map[string]any{
 				"name": "long.md", "actor": sessionActor("ses_long"),
@@ -405,7 +406,7 @@ func askDrives(t *testing.T, r *writersRig) []graphcensus.StoreDrive {
 		// index.
 		Name: "docs/decision_restore.go#writeFacts, converting a decisions document", Database: r.database,
 		Sites: []string{"docs/decision_restore.go#writeFacts", "docs/decision_restore.go#writeVersion",
-			"docs/retire.go#RetireDocument", "docs/retire.go#writeRetiredNode", "refs/blocks.go#Queue"},
+			"docs/retire.go#retireDocument", "docs/retire.go#writeRetiredNode", "refs/blocks.go#Queue"},
 		Ready: func(t *testing.T) {
 			r.request(t, http.MethodPost, "/api/v1/projects", map[string]any{"key": decided, "name": "Decided"}, "alice", http.StatusCreated)
 			issue := decoded[model.Issue](t, r.request(t, http.MethodPost, "/api/v1/issues", map[string]any{
@@ -551,19 +552,22 @@ func (r *writersRig) earlierDecisionsDocument(t *testing.T, issue, project, mark
 // emptyAskQuestion connects alice's browser to document's room, as the SPA's provider connects
 // one, and empties the question of the document's ask block block in one local transaction, as a
 // person's own editor may, and returns once the room holds the update. The browser stays connected
-// until the test ends.
+// until the test ends. Each wait goes through the shared wait: the room's first answer
+// (testwait.Receive), and then its answers to the browser's asks for its document (testwait.Until),
+// asked again each time the room has answered, as docstest's AwaitText asks.
 func (r *writersRig) emptyAskQuestion(t *testing.T, document, block string) {
 	t.Helper()
 	server := httptest.NewServer(r.documents)
 	t.Cleanup(server.Close)
 	url := "ws" + strings.TrimPrefix(server.URL, "http") + "/ws/doc/" + document + "?schema_version=" + strconv.Itoa(pmdoc.SchemaVersion())
 	peer := docstest.Dial(t, url, http.Header{"X-Dispatch-User": []string{"alice"}}, document, crdt.New())
-	// roomHolds reports whether state, the content of the room's sync step 2, holds everything
-	// the browser's document does: applying the browser's document over it changes nothing.
-	roomHolds := func(state []byte) bool {
-		room := crdt.New()
-		if err := crdt.ApplyUpdateV1(room, state, nil); err != nil {
-			t.Fatalf("decode the room's sync step 2: %v", err)
+	// roomHolds reports whether the state one answer of the room carries, its frames applied in
+	// order as a browser applies them (docspeer.AnswerDoc), holds everything the browser's document
+	// does: applying the browser's document over it changes nothing.
+	roomHolds := func(answer [][]byte) bool {
+		room, err := docspeer.AnswerDoc(answer)
+		if err != nil {
+			t.Fatalf("decode the room's answer: %v", err)
 		}
 		before := crdt.EncodeStateAsUpdateV1(room, nil)
 		if err := crdt.ApplyUpdateV1(room, crdt.EncodeStateAsUpdateV1(peer.Doc, nil), nil); err != nil {
@@ -571,11 +575,7 @@ func (r *writersRig) emptyAskQuestion(t *testing.T, document, block string) {
 		}
 		return bytes.Equal(before, crdt.EncodeStateAsUpdateV1(room, nil))
 	}
-	select {
-	case <-peer.Answers:
-	case <-time.After(30 * time.Second):
-		t.Fatalf("the room of %s sent alice's browser nothing within 30s", document)
-	}
+	testwait.Receive(t, "the room of "+document+" to send alice's browser its first answer", peer.Answers)
 	var emptied error
 	// The fragment is taken before the transaction, which holds the document's lock.
 	fragment := peer.Doc.GetXmlFragment("prosemirror")
@@ -596,20 +596,34 @@ func (r *writersRig) emptyAskQuestion(t *testing.T, document, block string) {
 	}); err != nil || emptied != nil {
 		t.Fatalf("empty the question of %s in alice's browser: send %v, edit %v", block, err, emptied)
 	}
-	deadline := time.After(30 * time.Second)
-	for {
+	asked, ended := false, false
+	testwait.Until(t, "the room of "+document+" to hold alice's edit", func() (string, bool) {
+		// The reader hands on every answer it read before it stops and Ended closes, so an answer
+		// that holds the edit is taken before the stop is read.
+		select {
+		case answer := <-peer.Answers:
+			if roomHolds(answer) {
+				return "the room's last answer holds the edit", true
+			}
+			asked = false
+		default:
+		}
+		select {
+		case <-peer.Ended:
+			ended = true
+			return "alice's browser let go", true
+		default:
+		}
+		if asked {
+			return "no answer yet to the last ask for the room's document", false
+		}
 		if err := peer.AskForDocument(); err != nil {
 			t.Fatalf("ask the room of %s for its document: %v", document, err)
 		}
-		select {
-		case state := <-peer.Answers:
-			if roomHolds(state) {
-				return
-			}
-		case <-peer.Ended:
-			t.Fatalf("alice's browser was let go before the room of %s held her edit", document)
-		case <-deadline:
-			t.Fatalf("the room of %s never held alice's edit", document)
-		}
+		asked = true
+		return "asked for the room's document; its answers so far do not hold the edit", false
+	})
+	if ended {
+		t.Fatalf("alice's browser was let go before the room of %s held her edit", document)
 	}
 }

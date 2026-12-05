@@ -4,8 +4,9 @@ package api
 // the caller's own plugin read? It holds the contract header a caller states, the reading of the
 // pod a caller that states none is in, the shape of every answer at every contract this daemon
 // serves, and the one writer each answer goes through. The table it reads is answers.go's, beside
-// it; server.go routes the requests and calls writeAnswer and writeAnswerFrom for every body it
-// answers, and reads lowestPluginContract for the number the state carries.
+// it. server.go routes the requests, and the handlers, in server.go and in the files beside it,
+// call writeAnswer and writeAnswerFrom for every body they answer. state_route.go reads
+// lowestPluginContract for the number the state carries.
 
 import (
 	"encoding/json"
@@ -249,8 +250,16 @@ func recordedContractAtOrBelow(n int) int {
 //
 // The two registration rows take off `replaces`, the one key the replaces entry
 // (contract_20261125170509_replaces.go) added to a role's registration answer and to the
-// controller's, below that entry's number (entryNumber(replacesContract)). They follow strip too,
-// and placedByPod places the caller of a registration that carries the key by its pod.
+// controller's, below that entry's number (entryNumber(replacesContract)), and the controller's
+// row takes off `watchedWorkflows`, which the watched-workflows entry
+// (contract_20261127193422_watched-workflows.go) added to its answer, below that entry's number
+// (entryNumber(watchedWorkflowsContract)). They follow strip too, and placedByPod places the
+// caller of a registration that carries either key by its pod.
+//
+// The agent actions' row takes off `phaseNotRestarted`, the one key the claim start entry
+// (contract_20261127094305_claim-start.go) added to the controller's agent actions' answer, below
+// that entry's number (entryNumber(claimStartContract)). It follows strip, and placedByPod places
+// the caller of an answer that carries the key by its pod.
 //
 // On the other side, a caller below fixAttemptsContract is served the two keys that contract
 // removed, each as a stand-in, the one row of the numbered entries' stand-ins (standIns). A
@@ -278,6 +287,12 @@ func shapeAnswer(id AnswerID, body any, restore, strip int) (any, tookOff) {
 			panic(fmt.Sprintf("api: the %s answer was written a %T, which its row cannot shape", id, body))
 		}
 		return shapeIssue(issue, restore, strip, nil), took
+	case AnswerObservedState:
+		observed, isObserved := body.(State)
+		if !isObserved {
+			panic(fmt.Sprintf("api: the %s answer was written a %T, which its row cannot shape", id, body))
+		}
+		return observedFor(observed, restore, strip), took
 	case AnswerReleaseRecords:
 		records, isRecords := body.(ReleaseRecordsResponse)
 		if !isRecords {
@@ -304,6 +319,18 @@ func shapeAnswer(id AnswerID, body any, restore, strip int) (any, tookOff) {
 		default:
 			panic(fmt.Sprintf("api: the %s answer was written a %T, which its row cannot shape", id, body))
 		}
+	case AnswerPlanRegister:
+		// The running-step entry's row. Every numbered contract reads this answer whole, so it
+		// stands among the numbered entries' identity answers (frozenIdentityAnswers), and this
+		// case, which shapeAnswer reads first, takes `running` off a caller below the entry.
+		taken, isTaken := body.(PlanRegisterResponse)
+		if !isTaken {
+			panic(fmt.Sprintf("api: the %s answer was written a %T, which its row cannot shape", id, body))
+		}
+		if strip < entryNumber(runningStepContract) {
+			return withoutRunningSteps(taken), took
+		}
+		return taken, took
 	case AnswerRegister:
 		registration, isRegistration := body.(claim.RegisterResponse)
 		if !isRegistration {
@@ -321,7 +348,19 @@ func shapeAnswer(id AnswerID, body any, restore, strip int) (any, tookOff) {
 		if strip < entryNumber(replacesContract) {
 			registration.Replaces = ""
 		}
+		if strip < entryNumber(watchedWorkflowsContract) {
+			registration.WatchedWorkflows = nil
+		}
 		return registration, took
+	case AnswerAgentAction:
+		action, isAction := body.(AgentActionResponse)
+		if !isAction {
+			panic(fmt.Sprintf("api: the %s answer was written a %T, which its row cannot shape", id, body))
+		}
+		if strip < entryNumber(claimStartContract) {
+			action.PhaseNotRestarted = ""
+		}
+		return action, took
 	case answerUnparsed:
 		// The identity too, and for a reason of its own: no plugin parses these bodies, so no
 		// contract describes a shape for them (writeUnparsedAnswer).
@@ -356,15 +395,18 @@ var frozenIdentityAnswers = []AnswerID{AnswerHealth, AnswerNoContent,
 	AnswerPlanRegister, AnswerIntakeReplay, AnswerIntakeDiscard}
 
 // tookOff is what one shaping of the state took off that body: the rows of stateNarrowings and
-// of valueStrips that moved it, each by its place in its own table. stateFor fills it, with
-// shapeIssue for each issue of the state, on the one application it makes, and recordShaping
-// writes a line for each row that is set, so the log names what the body served lost and
-// nothing it did not carry.
+// of valueStrips that moved it, each by its place in its own table, and the claims a band left
+// out of it. stateFor fills it, with shapeIssue for each issue of the state, on the one
+// application it makes, and recordShaping writes a line for each row that is set and for each
+// claim left out, so the log names what the body served lost and nothing it did not carry.
 type tookOff struct {
 	// bands is one entry per row of stateNarrowings and values one per row of valueStrips, each
 	// nil until a row of its own table moves the body.
 	bands  []bool
 	values []bool
+	// left is each claim a band left out of the body, named with the list it left
+	// (stateNarrowing.left), by the band's place in stateNarrowings; nil until a band leaves one out.
+	left map[int][]string
 }
 
 // band is whether the row of stateNarrowings at place moved the body.
@@ -448,6 +490,14 @@ func stateFor(state State, restore, strip int, took *tookOff) State {
 	}
 	for place, narrowing := range stateNarrowings() {
 		if narrowing.state != nil && strip < narrowing.contract {
+			if narrowing.left != nil && took != nil {
+				if left := narrowing.left(state); len(left) > 0 {
+					if took.left == nil {
+						took.left = map[int][]string{}
+					}
+					took.left[place] = left
+				}
+			}
 			state = applyBand(took, place, narrowing.state, state)
 		}
 	}
@@ -510,10 +560,33 @@ func shapeIssue(issue Issue, restore, strip int, took *tookOff) Issue {
 	return issue
 }
 
+// observedFor is the observed view's row of shapeAnswer (AnswerObservedState): the observed view
+// of state, the part of a whole state the observed read answers (StateSource.ObservedState), as a
+// caller at restore and strip reads it, whose wire shape is the contract's
+// LegionObservedStateResponse (packages/contracts/src/legion-api.ts). The state is shaped by the
+// very bands and value strips stateFor applies to the whole state and then read as the observed
+// view (observedOf), so at every contract each member of the view is the whole state's member at
+// that contract, and a band a later contract adds to a member the view carries reaches the view
+// with no line here. The whole state's mark (ContractView) is no member of the view and is left
+// out with the rest of the whole state's keys.
+//
+// A caller at this daemon's own contract takes no band and no value strip, and stateFor copies no
+// issue map for it. That is every read Dispatch makes, since it states no contract and asks from
+// no pod. The shaping records nothing in the log, where recordShaping writes the whole state's
+// lines alone.
+func observedFor(state State, restore, strip int) ObservedState {
+	return observedOf(stateFor(state, restore, strip, nil))
+}
+
 // narrowedTheState is the message of the line the daemon writes for each band it serves the
 // state down by, named here because the test that reads the daemon's own log reads the same
 // string (TestANarrowedBodySaysSo).
 const narrowedTheState = "api: narrowed the state to the caller's plugin contract"
+
+// leftAClaimOut is the message of the line the daemon writes for each claim a band leaves out of
+// the body (stateNarrowing.left): a stranded claim, a waiting wake, a pause stop or a worker of a
+// role the deployment defines, which a caller below deploymentRolesContract cannot parse.
+const leftAClaimOut = "api: left a claim of a role of the deployment out of the state for the caller's plugin contract"
 
 // stateNarrowing is one band of the serving-down: the contract that added its keys to this
 // route, what that band takes off the state's own keys, what it takes off each issue of the
@@ -532,11 +605,16 @@ const narrowedTheState = "api: narrowed the state to the caller's plugin contrac
 // reports a move on every body it sets the flag on, and each such key is one the body carries
 // whatever it holds (MarshalJSON writes it on every body but the one the flag is set on). A band
 // that finds nothing to take reports nothing, and no two whole bodies are compared.
+//
+// `left` is each claim the band leaves out of the body, named with the list it left, read from the
+// state before the band runs, and recordShaping writes one line for each (leftAClaimOut). It is nil
+// for a band that leaves no claim out.
 type stateNarrowing struct {
 	contract int
 	state    func(State) (State, bool)
 	issue    func(Issue) (Issue, bool)
 	dropped  string
+	left     func(State) []string
 }
 
 // stateNarrowings is every band of the state's shape: the bands of the numbered entries
@@ -574,6 +652,15 @@ type stateNarrowing struct {
 // repositoryAppsContract is below repositoriesLiveContract too, so the first is never served
 // alone. A band that read what another left, or put back a key another takes out, would not be
 // sound on these terms, and this table would be the wrong shape for it.
+//
+// deploymentRolesContract's band touches keys earlier bands take whole: it serves an issue's
+// `heldFrom` and a pending task's `phase` of step as implementing, which recordFieldsContract's
+// band takes off, and drops the entries of `wakesWaiting` and of a pause's `waitsOn` of a role of
+// the deployment, which wakesWaitingContract's and pauseContract's bands take off whole. A caller
+// below both is served none of them whichever runs first. The claims its log names as left out
+// (leftDeploymentRoles) are read after the earlier bands' halves of the body's own keys ran, and
+// before any band's half of an issue, none of which takes a worker off an issue, so they are the
+// claims the body would have carried.
 //
 // The value strips are no rows of this table: they follow restore rather than strip, and take a
 // value rather than a key a contract added, which are questions this table's one number cannot
@@ -696,11 +783,13 @@ var frozenStandIns = []standIn{
 // recordShaping writes the daemon's own record of what it left out of the state it answered: one
 // line for each band of stateNarrowings that took something off this body, and one for each
 // value strip that took something off it, naming the caller, the pod it asked from, the contract
-// that band or strip followed, the contract this daemon declares and what left the body. The pod
-// is empty for a caller the header placed, which no pod answers for. A band or a strip that found
-// nothing to take writes no line: it left the body as it was, and a line for it would say
-// something went that the body never carried. The caller chooses the volume of these lines on a
-// route that authenticates nobody, which is why a band that moved nothing stays quiet.
+// that band or strip followed, the contract this daemon declares and what left the body. Before a
+// band's line it writes one line for each claim that band left out of the body (leftAClaimOut),
+// naming the claim. The pod is empty for a caller the header placed, which no pod answers for. A
+// band or a strip that found nothing to take writes no line: it left the body as it was, and a
+// line for it would say something went that the body never carried. The caller chooses the
+// volume of these lines on a route that authenticates nobody, which is why a band that moved
+// nothing stays quiet.
 //
 // The body itself cannot carry the record, which is why the daemon's log holds it: a key added
 // to a body served down is exactly what the serving-down exists to prevent, so an absent fact
@@ -726,6 +815,10 @@ func (s *server) recordShaping(r *http.Request, id AnswerID, at placement, took 
 	for place, narrowing := range stateNarrowings() {
 		if !took.band(place) {
 			continue
+		}
+		for _, left := range took.left[place] {
+			s.log.Info(leftAClaimOut, "caller", r.RemoteAddr, "pod", at.pod,
+				"pluginContract", at.contract, "claim", left)
 		}
 		s.log.Info(narrowedTheState, "caller", r.RemoteAddr, "pod", at.pod,
 			"pluginContract", at.contract, "daemonApiVersion", DaemonAPIVersion(),
@@ -760,7 +853,7 @@ const (
 	droppedLineKind         = "the waiting line's kind of every member of a kind this caller does not admit"
 	droppedCapabilitySource = "the source of every capability row of a source this caller does not admit"
 	droppedStepStatus       = "the gatedSteps of every issue a step of which reads a status this caller does not admit"
-	droppedPhase            = "every phase this caller does not admit: an issue's phase served as admitted, and its heldFrom and its claim views' pendingTask phase left off"
+	droppedPhase            = "every phase this caller does not admit: an issue's phase served as the older phase that stands in for it (merging for verifying, else admitted), and its heldFrom and its claim views' pendingTask phase left off"
 	droppedHoldReason       = "the holdReason of every issue held for a reason this caller does not admit"
 	droppedHeldWord         = "the word of every row of admission.held whose word this caller does not admit, served as the older word that stands in for it with its heldBy, else as unclassified with no heldBy"
 )
@@ -1073,8 +1166,9 @@ const repositoryAppsContract = 152
 // a strict schema and would refuse the whole body for a key it does not name, and one built
 // after strips the key instead, so each band keeps the body its own contract's record describes.
 // The pause's codes are values of the refusal's `code`, which no reader enumerates. The one
-// enumerated field it added is `paused.waitsOn.*.role` (answers.go's pauseStopRoles), whose values
-// fieldArrivals.heldBack decides as every other field's.
+// enumerated field it added is `paused.waitsOn.*.role`, which a reader below
+// deploymentRolesContract reads with an enumeration of Legion's six roles, so a stop of a role of
+// the deployment is left out of the body served it (withoutDeploymentRoleClaims).
 //
 // It is a literal of its own and never DaemonAPIVersion: the number a later contract takes moves
 // that constant, and the contract the keys arrived at stays where it is.
@@ -1101,8 +1195,8 @@ const pauseContract = 178
 //
 // It is a literal of its own and never DaemonAPIVersion: the number a later contract takes
 // moves that constant, and the contract this block arrived at stays where it is. It moves only
-// with its own change's number, and answers.go's SupportedContracts names the constant rather
-// than its number for that reason.
+// with dispatch://INFRA-4401's own number, and answers.go's SupportedContracts names the constant
+// rather than its number for that reason.
 const repositoriesLiveContract = 202
 
 // cachesSourceContract is the daemon contract dispatch://INFRA-4036 landed under (version.go's
@@ -1118,11 +1212,12 @@ const repositoriesLiveContract = 202
 // and the strip reads it from there.
 //
 // It is a literal of its own and never DaemonAPIVersion: the number a later contract takes moves
-// that constant, and the contract the word arrived at stays where it is. It moves only with
-// dispatch://INFRA-4036's own number, which is why answers.go's SupportedContracts names it
-// rather than its number: TestSupportedContractsAreTheNumberedEntriesFromTheFloorUp holds that
-// list to version.go's entry headers, so a renumber that moves dispatch://INFRA-4036's entry and
-// leaves this constant behind names a contract no entry declares and fails there.
+// that constant, and the contract the word arrived at stays where it is. It moves only with the
+// number of the entry that added the word (version.go's 213), which is why answers.go's
+// frozenContracts names it rather than its number:
+// TestSupportedContractsAreTheNumberedEntriesFromTheFloorUp holds that list to version.go's entry
+// headers, so a renumber that moves that entry and leaves this constant behind names a contract
+// no entry declares and fails there.
 const cachesSourceContract = 213
 
 // assignmentPlanContract is the daemon contract that added each assignment's `plan`, the group an
@@ -1216,6 +1311,170 @@ func withoutPriority(issue Issue) (Issue, bool) {
 // answers.go's frozenContracts.
 const causeTimesContract = 256
 
+// withoutSlotsReading is state with no `admission.slots`, the one key of the state's own that
+// slotsReadingContract added. The admission block is the state's own value, so clearing the
+// pointer leaves the source's reading as it was.
+func withoutSlotsReading(state State) (State, bool) {
+	moved := state.Admission.Slots != nil
+	state.Admission.Slots = nil
+	return state, moved
+}
+
+// withoutRanksAndSlotStates is the issue with no `rank`, no `rootRank`, and a slot with no
+// `state` and no `since`, the four fields slotsReadingContract added to an issue. The slot is the
+// source's, so it is copied before its two fields are cleared, and only for a slot that carries
+// one of them.
+func withoutRanksAndSlotStates(issue Issue) (Issue, bool) {
+	moved := issue.Rank != "" || issue.RootRank != ""
+	issue.Rank, issue.RootRank = "", ""
+	if slot := issue.Slot; slot != nil && (slot.State != "" || slot.Since != nil) {
+		cleared := *slot
+		cleared.State, cleared.Since = "", nil
+		issue.Slot = &cleared
+		moved = true
+	}
+	return issue, moved
+}
+
+// withoutDeploymentRoles is the issue as a caller below deploymentRolesContract reads it: an issue
+// at step is at work, so it is served as implementing — its Dispatch status is in_progress, as
+// step's is; it keeps its slot and is at work, as step does; none of the phases an older
+// controller reads as past review or as a wait describes it; and every plan this daemon takes
+// holds an implementer — and it stays in `issues` and in `admission.active`, which the daemon
+// computes before any narrowing. A hold from step is served as a hold from implementing, a pending
+// task at step as one at implementing, and `stepRole` is cleared. Its `workers` holds no worker of
+// a role outside floorRoles (deploymentRoleWorkers): a plugin below memoryContract reads `workers`
+// with a key enumeration of Legion's six, which refuses the whole state for any other key, and no
+// caller below the entry is served a claim of a role of the deployment anywhere in the state. The
+// worker map and the views it changes are copied (withEachClaimView), so the state the source
+// answered is left as it was.
+func withoutDeploymentRoles(issue Issue) (Issue, bool) {
+	moved := issue.Phase == phase.Step || issue.HeldFrom == string(phase.Step) || issue.StepRole != ""
+	if issue.Phase == phase.Step {
+		issue.Phase = phase.Implementing
+	}
+	if issue.HeldFrom == string(phase.Step) {
+		issue.HeldFrom = string(phase.Implementing)
+	}
+	issue.StepRole = ""
+	if left := deploymentRoleWorkers(issue); len(left) > 0 {
+		workers := maps.Clone(issue.Workers)
+		for _, role := range left {
+			delete(workers, role)
+		}
+		issue.Workers, moved = workers, true
+	}
+	issue, views := withEachClaimView(issue, func(view ClaimView) ClaimView {
+		if view.PendingTask == nil || view.PendingTask.Phase != phase.Step {
+			return view
+		}
+		pending := *view.PendingTask
+		pending.Phase = phase.Implementing
+		view.PendingTask = &pending
+		return view
+	})
+	return issue, moved || views
+}
+
+// withoutDeploymentRoleClaims is the state with no stranded claim, waiting wake or pause stop of
+// a role outside floorRoles, each of which a caller below deploymentRolesContract cannot parse
+// (ofFloorRoles decides which, and leftDeploymentRoles names each). A list that names no such
+// claim is left as the source answered it; one that does is copied before an entry is dropped, so
+// the state the source answered is left as it was.
+func withoutDeploymentRoleClaims(state State) (State, bool) {
+	stranded, strandedLeft := ofFloorRoles(state.StrandedClaims, strandedRole)
+	wakes, wakesLeft := ofFloorRoles(state.WakesWaiting, wakeRole)
+	state.StrandedClaims, state.WakesWaiting = stranded, wakes
+	moved := len(strandedLeft) > 0 || len(wakesLeft) > 0
+	if state.Paused != nil {
+		if stops, stopsLeft := ofFloorRoles(state.Paused.WaitsOn, stopRole); len(stopsLeft) > 0 {
+			paused := *state.Paused
+			paused.WaitsOn = stops
+			state.Paused, moved = &paused, true
+		}
+	}
+	return state, moved
+}
+
+// leftDeploymentRoles is each claim the band of deploymentRolesContract leaves out of the body,
+// named with the list it left: `stranded <role> of <issue>`, `wake of <role> of <issue>` and
+// `pause stop of <role> of <issue>` for each entry of `strandedClaims`, `wakesWaiting` and the
+// open pause's `waitsOn` that ofFloorRoles leaves out (withoutDeploymentRoleClaims), in the
+// state's order, and then `worker <role> of <issue>` for each worker deploymentRoleWorkers names
+// (withoutDeploymentRoles), sorted.
+func leftDeploymentRoles(state State) []string {
+	var left []string
+	_, stranded := ofFloorRoles(state.StrandedClaims, strandedRole)
+	for _, c := range stranded {
+		left = append(left, fmt.Sprintf("stranded %s of %s", c.Role, c.Issue))
+	}
+	_, wakes := ofFloorRoles(state.WakesWaiting, wakeRole)
+	for _, wake := range wakes {
+		left = append(left, fmt.Sprintf("wake of %s of %s", wake.Role, wake.Issue))
+	}
+	if state.Paused != nil {
+		_, stops := ofFloorRoles(state.Paused.WaitsOn, stopRole)
+		for _, stop := range stops {
+			left = append(left, fmt.Sprintf("pause stop of %s of %s", stop.Role, stop.Issue))
+		}
+	}
+	var workers []string
+	for key, issue := range state.Issues {
+		for _, role := range deploymentRoleWorkers(issue) {
+			workers = append(workers, fmt.Sprintf("worker %s of %s", role, key))
+		}
+	}
+	slices.Sort(workers)
+	return append(left, workers...)
+}
+
+// floorRole is whether role is one of floorRoles, the six a reader below deploymentRolesContract
+// enumerates at every field that takes a claim's role, which is the domain of each role row below
+// that entry (claimRoles). Every half of that entry's band and its refusal of a registration
+// (claims.go's register) decide by it.
+func floorRole(role claim.Role) bool { return slices.Contains(floorRoles, role) }
+
+// ofFloorRoles is list split by the role of each entry (floorRole): kept, the entries of a role of
+// floorRoles, and left, every other entry, each in list's order. kept is list itself where left is
+// empty, so a list that names no role of the deployment is served as the source answered it, and
+// a new list otherwise, never nil, as `strandedClaims`, `wakesWaiting` and a pause's `waitsOn` are
+// never null on the wire. The band keeps what it keeps and the log names what it leaves, so the
+// two read one decision.
+func ofFloorRoles[T any](list []T, role func(T) claim.Role) (kept, left []T) {
+	if !slices.ContainsFunc(list, func(entry T) bool { return !floorRole(role(entry)) }) {
+		return list, nil
+	}
+	kept = make([]T, 0, len(list))
+	for _, entry := range list {
+		if floorRole(role(entry)) {
+			kept = append(kept, entry)
+		} else {
+			left = append(left, entry)
+		}
+	}
+	return kept, left
+}
+
+// strandedRole, wakeRole and stopRole are the role of a stranded claim, of a waiting wake and of a
+// stop the open pause waits on, by which ofFloorRoles splits each list.
+func strandedRole(c StrandedClaim) claim.Role { return c.Role }
+func wakeRole(wake WakeWaiting) claim.Role    { return wake.Role }
+func stopRole(stop PauseStopView) claim.Role  { return stop.Role }
+
+// deploymentRoleWorkers is each role of issue's `workers` outside floorRoles (floorRole), sorted:
+// the workers the band leaves out of the issue (withoutDeploymentRoles) and the log names
+// (leftDeploymentRoles).
+func deploymentRoleWorkers(issue Issue) []claim.Role {
+	var left []claim.Role
+	for role := range issue.Workers {
+		if !floorRole(role) {
+			left = append(left, role)
+		}
+	}
+	slices.Sort(left)
+	return left
+}
+
 // withoutGateBasis is the issue with no `treeRuns`, and with no `gatedSteps` where a step of them
 // carries `basis`: the two keys gateBasisContract added to an issue. `basis` rides only on a step
 // of that contract's two status words, so the gated steps of every other issue are kept whole.
@@ -1261,14 +1520,13 @@ func withoutUnadmittedStepStatuses(issue Issue, restore int) (Issue, bool) {
 // row, answers.go's phases and workflowPhases with the values entries add to them;
 // fieldArrivals.heldBack says which values and why). The architect's `pendingTask.phase` and each
 // worker's are one list at two rows, to which the same entries add the same values, so the
-// architect's row's arrivals answer for both. Today that is the
-// `awaiting_children` of gateBasisContract, and tomorrow any phase the table gives a later
-// arrival. The issue's own `phase` is a key every reader requires, so it is served as `admitted`,
-// the status that names no worker's phase, which is what dispatch://INFRA-3320 R13 gives a reader
-// that knows no awaiting_children. `heldFrom` and each claim view's `pendingTask.phase` are
+// architect's row's arrivals answer for both. Today those are the `awaiting_children` of
+// gateBasisContract and the `verifying` of verifyingContract, and tomorrow any phase the table
+// gives a later arrival. The issue's own `phase` is a key every reader requires, so it is served
+// as the word phaseStandIn names for it. `heldFrom` and each claim view's `pendingTask.phase` are
 // `omitempty` and optional to every reader that has them, so a held-back word there is left off.
-// The daemon writes the word in neither today, since `heldFrom` is empty in the phase and no task
-// is queued for a phase no role works, and the strip holds them to the table all the same.
+// The daemon writes neither word in either, since no hold comes from either phase and no task is
+// queued for a phase no role works, and the strip holds them to the table all the same.
 //
 // The issue is a value of its own, and a claim view's task and the worker map are copied before
 // one is written (withEachClaimView), so the state the source answered is left as it was. It
@@ -1280,7 +1538,7 @@ func withoutUnadmittedPhases(issue Issue, restore int) (Issue, bool) {
 	taskPhases := arrivalsAt(issueKeyPath + "architect.pendingTask.phase")
 	moved := false
 	if issue.Phase != "" && issuePhases.heldBack(string(issue.Phase), restore) {
-		issue.Phase, moved = phase.Admitted, true
+		issue.Phase, moved = phaseStandIn(issue.Phase), true
 	}
 	if issue.HeldFrom != "" && heldFrom.heldBack(issue.HeldFrom, restore) {
 		issue.HeldFrom, moved = "", true
@@ -1294,6 +1552,19 @@ func withoutUnadmittedPhases(issue Issue, restore int) (Issue, bool) {
 		return view
 	})
 	return issue, moved || tasks
+}
+
+// phaseStandIn is the phase an issue standing in at is served as to a reader that does not admit
+// at. `verifying` is served as `merging`: a merged issue whose close waits stood in merging before
+// verifyingContract gave the wait its own phase, and every reader before it knows that word.
+// Every other phase the table holds back is served as `admitted`, the status that names no
+// worker's phase, which is what dispatch://INFRA-3320 R13 gives a reader that knows no
+// awaiting_children.
+func phaseStandIn(at phase.Phase) phase.Phase {
+	if at == phase.Verifying {
+		return phase.Merging
+	}
+	return phase.Admitted
 }
 
 // heldReasonStandIn is the word a held row of reason is served as to a reader that does not admit
@@ -1382,6 +1653,21 @@ func withoutAssignmentPlans(issue Issue) (Issue, bool) {
 		issue.Assignments[i].Plan = ""
 	}
 	return issue, true
+}
+
+// withoutRepositoryCorrection is the issue with no `repoBefore`, `repoCorrectedAt`,
+// `repoChangePending` or `repoChangeReason`, the four fields repositoryCorrectionContract added to
+// the state; nothing else of that contract is a key of this route. `repo` is left as it is: it
+// names the repository the issue works, which every contract since 31 carries. Each pair is
+// written from one value of the record, a correction (record.Issue.RepoCorrection) or a change
+// still to be made (record.Issue.RepoChange), and only where there is one, so the band reports a
+// move only for an issue that carries one of the four.
+func withoutRepositoryCorrection(issue Issue) (Issue, bool) {
+	moved := issue.RepoBefore != "" || issue.RepoCorrectedAt != nil ||
+		issue.RepoChangePending != "" || issue.RepoChangeReason != ""
+	issue.RepoBefore, issue.RepoCorrectedAt = "", nil
+	issue.RepoChangePending, issue.RepoChangeReason = "", ""
+	return issue, moved
 }
 
 // withoutCauseTimes is the issue with no claim view carrying `lastDeathAt` or
@@ -2040,6 +2326,21 @@ func withoutPause(state State) (State, bool) {
 	return state, moved
 }
 
+// withoutStateSeq is state with no `daemon.stateSeq`, no `daemon.stateId` and no
+// `daemon.stateRun`, the three keys stateSeqContract's entry added to this route; nothing else of
+// that entry is a key of the state. The sequence is left off rather than zeroed, because the
+// strict reader before the entry's number refuses it when it is 0 as surely as when it names a
+// sequence, and a 0 would tell a reader of this contract that the project has no state event.
+// The daemon's own source sets the sequence on every body it answers, 0 included, so the band
+// reports a move for every such body; a state built without any of the three carries nothing to
+// strip. The daemon block is a value of the state's own, so the state the source answered is left
+// as it was.
+func withoutStateSeq(state State) (State, bool) {
+	moved := state.Daemon.StateSeq != nil || state.Daemon.StateID != "" || state.Daemon.StateRun != ""
+	state.Daemon.StateSeq, state.Daemon.StateID, state.Daemon.StateRun = nil, "", ""
+	return state, moved
+}
+
 // withoutDispatchCredential is state with no `dispatchCredential`, the one key
 // dispatchCredentialContract added to the state; nothing else of that contract is a key of an
 // answer a plugin parses, since the settings block's `dispatch_token_broker` is a key no reader
@@ -2087,6 +2388,26 @@ func withoutResolvedPriority(issue Issue) (Issue, bool) {
 	return issue, moved
 }
 
+// withoutClaimLeft is the issue with no `claimLeft`, the one key claimLeftContract added to each
+// issue. It is a pointer with `omitempty`, so nil takes the key off, and the band reports a move
+// only for an issue that carries it. Issue is a value, so the state the source answered is left as
+// it was.
+func withoutClaimLeft(issue Issue) (Issue, bool) {
+	moved := issue.ClaimLeft != nil
+	issue.ClaimLeft = nil
+	return issue, moved
+}
+
+// withoutStartWaitsForPod is the issue with no `startWaitsForPod`, the one key
+// startWaitsForPodContract added to each issue. It is a list with `omitempty`, so nil takes the
+// key off, and the band reports a move only for an issue whose list holds a role. Issue is a
+// value, so the state the source answered is left as it was.
+func withoutStartWaitsForPod(issue Issue) (Issue, bool) {
+	moved := len(issue.StartWaitsForPod) > 0
+	issue.StartWaitsForPod = nil
+	return issue, moved
+}
+
 // withoutResumePauses is records with no resume carrying `pause`, the one key pauseContract added
 // to the release records. The key is `omitempty` and absent from a wake no pause held, so records
 // whose resumes carry none are returned as they are, with no copy made. Otherwise the resumes are
@@ -2103,6 +2424,24 @@ func withoutResumePauses(records ReleaseRecordsResponse) ReleaseRecordsResponse 
 	}
 	records.Resumes = resumes
 	return records
+}
+
+// withoutRunningSteps is taken with no task carrying `running`, the one key runningStepContract
+// added to register_plan's answer. The key is `omitempty` and absent from a task that does not
+// run, so an answer whose tasks carry none is returned as it is, with no copy made. Otherwise the
+// tasks are copied before one is written, so the body the route built is left as it was, and the
+// list stays non-nil, as register_plan writes it (RegisteredPlan).
+func withoutRunningSteps(taken PlanRegisterResponse) PlanRegisterResponse {
+	if !slices.ContainsFunc(taken.Plan.Tasks, func(task RegisteredTask) bool { return task.Running != nil }) {
+		return taken
+	}
+	tasks := make([]RegisteredTask, len(taken.Plan.Tasks))
+	for i, task := range taken.Plan.Tasks {
+		task.Running = nil
+		tasks[i] = task
+	}
+	taken.Plan.Tasks = tasks
+	return taken
 }
 
 // withoutClaimRoundReport is the issue with no claim view carrying `updateState` or `wake`, the
@@ -2234,6 +2573,14 @@ func stripTurnRecord(view ClaimView) ClaimView {
 // a body no plugin reads (writeUnparsedAnswer).
 const answerUnparsed AnswerID = "unparsed"
 
+// AnswerObservedState names the observed view of the state route, the body of
+// `GET /legion/v1/state?view=observed` (ObservedState), which Dispatch reads. It is no row of
+// Answers, which is the plugin's table alone: no plugin parses the view, and pi-shared's census of
+// that table holds every row to a parse site of the plugin's client. It is shaped all the same,
+// unlike answerUnparsed (observedFor). The route writes it the State that the observed read
+// answers (StateSource.ObservedState), and observedFor shapes that State to the view.
+const AnswerObservedState AnswerID = "observed-state"
+
 // answerWritten is told the pattern of the route and the id of the answer of every body this
 // package writes (writeAnswerFrom). It is nil in a daemon and set by one test of this package,
 // which holds each pair to the table: an answer's Routes say which doors write it, and a door
@@ -2262,11 +2609,13 @@ func (s *server) writeAnswer(w http.ResponseWriter, r *http.Request, id AnswerID
 
 // placedByPod is whether the answer id, written as body, places a caller that states no contract
 // by the claims of its pod: true for the release records, for a refusal whose body is a
-// PauseFailure or a PlanRefusal, and for a registration, a role's or the controller's, that
-// carries `replaces`, and false for every other answer. Those answers' shapes moved at
-// pauseContract, at OwnerPlanContract and at the replaces entry, and their writers answer from no
+// PauseFailure or a PlanRefusal, for a registration, a role's or the controller's, that carries
+// `replaces`, for the controller's registration that carries `watchedWorkflows`, and for an agent
+// action's answer that carries `phaseNotRestarted`, and false for every other answer. Those
+// answers' shapes moved at pauseContract, at OwnerPlanContract, at the replaces entry, at the
+// claim start entry and at the watched-workflows entry, and their writers answer from no
 // snapshot of their own, so writeAnswer reads the claims for them (placingClaims). A registration
-// that replaces no session is the same body at every contract, so it reads none. Every other
+// that carries no such key is the same body at every contract, so it reads none. Every other
 // answer writeAnswer writes is the identity at every contract, and so is a plain refusal (a
 // claim.Refusal or a Failure), so a read of the claims for one of them would decide nothing. A
 // serving-down added to one of them reaches the caller of a pod only once this answers true for
@@ -2288,7 +2637,10 @@ func placedByPod(id AnswerID, body any) bool {
 		return isRegistration && registration.Replaces != ""
 	case AnswerRegisterController:
 		registration, isRegistration := body.(ControllerRegisterResponse)
-		return isRegistration && registration.Replaces != ""
+		return isRegistration && (registration.Replaces != "" || len(registration.WatchedWorkflows) > 0)
+	case AnswerAgentAction:
+		action, isAction := body.(AgentActionResponse)
+		return isAction && action.PhaseNotRestarted != ""
 	default:
 		return false
 	}

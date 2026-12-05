@@ -27,6 +27,7 @@ import (
 // follows, and what the index stated and the removed_by tuple are appended under it in one
 // statement (graphstore.QueueCaused).
 func TestAPersonsRemovalOfAnAnsweredAskTakesTheStoreLockOrder(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	rig := newDocsWriterRig(t)
 	writer := rig.personsRemoval()

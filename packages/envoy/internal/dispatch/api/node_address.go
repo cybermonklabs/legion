@@ -2,9 +2,9 @@ package api
 
 import (
 	"context"
-	"net/http"
 	"strings"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -56,7 +56,7 @@ func FindNodeUnderIssue(ctx context.Context, q refs.Queryer, who model.Actor, ke
 // nodeNotFound is the one 404 NOT_FOUND of an address id that names no node the caller may see
 // under the issue key.
 func nodeNotFound(key, id string) error {
-	return errorf(http.StatusNotFound, "NOT_FOUND", "no node %q under %s", id, key)
+	return errorf(apicode.NotFound, "no node %q under %s", id, key)
 }
 
 // decodeNodeAddress is the registry kind and the store id the `{id}` segment names, as
@@ -64,7 +64,7 @@ func nodeNotFound(key, id string) error {
 // resolves. The store id is the one refs.Node takes with byRefKey: a document's ref_key.
 func decodeNodeAddress(id string) (kind, address string, ok bool) {
 	if strings.HasPrefix(id, "dispatch://") {
-		ref, parsed := text.ParseRef(id, "")
+		ref, parsed := text.ParseRef(id, text.Origins{})
 		if !parsed {
 			return "", "", false
 		}

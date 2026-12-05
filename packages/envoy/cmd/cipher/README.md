@@ -62,9 +62,10 @@ machine in
 login`), register an agent session (`agent-secrets register --exec -- <agent>`), and inspect a
 session's grants (`agent-secrets self`). People and agents manage the agent secrets themselves with
 `agent-secrets secret list|show|create|set|retag|delete|restore`, which calls the broker's own
-store (AWS Secrets Manager or GCP Secret Manager) under whatever cloud credential its environment
-gives it - the store's own IAM decides what that credential may do - and then asks the broker to
-reread each secret written, so the change
+store (AWS Secrets Manager or GCP Secret Manager, or, on a local stack, the memory store's file the
+broker's settings name as `memory_secrets_file`) under whatever credential its environment gives
+it - the store's own IAM decides what that credential may do; the memory store takes none - and
+then asks the broker to reread each secret written, so the change
 is served at once; those forms need no helper and no session. On GCP, `secret create` makes the
 secret, empty and with its tags, before it asks for the value, so a store that refuses the create
 asks for none; until the value is added, a failure or a hang-up, interrupt, quit or termination
@@ -250,6 +251,31 @@ their next command on, and the cache stays for every process no person signed in
 session an older client kept in the key dir (beside a `machine-session` file) is moved into the
 cache by the first command that finds it.
 
+A command that signs as a sign-in keeps the sign-in's enrollment renewed while the machine needs
+it, so a grant a person approved lasts to its own end and a request waits for its person however
+long the session waits between commands. It records its use, and a request it leaves waiting for a
+person, in the sign-in's renewal directory beside its record (a 0700 `<hash>.renewal` in the
+sign-in store), and starts `agent-secrets renew --sign-in` where no renewer holds that directory's
+`lock`: one renewer for each sign-in, in a session of its own, writing to `renewer.log` there. It
+renews at a third of the lease while a command used the sign-in less than one lease ago, a recorded
+request is still pending, or a grant of the enrollment that has an end is still live, and stops
+once none holds, once the record names no enrollment or is gone, once the broker refuses the
+enrollment for good (exit 76; the refused enrollment is recorded in `lock` and no later renewer
+sends it), or once for 30 minutes, or two leases where that is longer, no renewal got through
+or no broker answer said whether anything needs it (exit 1); the lease then lapses within one
+lease. The renewer registers no enrollment: a command that finds it ended registers the next,
+and keeps that one. While it renews, the renewer also trades the person's identity again, after
+its first renewal and each time a third of the sign-in credential's remaining life has passed,
+since the broker renews a sign-in's session only while that credential (an hour from each trade)
+is live; where the person can no longer be traded, as for a suspended Google account, the
+credential lapses, the broker refuses the next renewal, and the enrollment ends one lease later.
+`agent-secrets-helper` keeps the same credential live for the sessions it holds under a sign-in,
+and for the boxes it enrolled under one, while one of them may still need it, and trades nothing
+while none does; a helper that finds no record of its boxes keeps the sign-in on the box traded
+until that sign-in leaves the box.
+A command that cannot keep the sign-in renewed says so on stderr, for each enrollment it keeps,
+and goes on. The docs site's concepts page, "A sign-in's renewal", has the whole rule.
+
 A process started with no environment of its own, such as a systemd unit or a cron job, reads its
 settings from `~/.config/agent-secrets/config`: `KEY=value` lines, `#` comments and blank lines,
 no quotes, no `export`, no expansion. It takes `AGENT_SECRETS_URL`, `AGENT_SECRETS_SIGNIN_ISSUER`,
@@ -331,6 +357,47 @@ which ends every enrollment under that login at once (the "Revoke a session" gui
 The docs site's "Secrets Broker" section, built from `docs/site/src/content/docs/broker/`, has the
 quickstart, the guides and the generated CLI reference.
 
+A CI job uses its own signed workflow identity instead of a session's secret request:
+
+```sh
+agent-secrets result-grant -- dispatch result --project ACME --check BUNDLE-c1 \
+  --verdict pass --commit "$GITHUB_SHA" --observed 'the command the job ran'
+```
+
+A job records its result of a check of an issue's Verification document whose `ci_check` names
+the job the same way, with `dispatch result --issue KEY --check c1 --verdict pass --commit
+"$GITHUB_SHA"`; the rule entry `DISPATCH_RESULTS_TOKEN` then allows `POST` under
+`/api/v1/issues/` beside `/api/v1/projects/`.
+
+`result-grant` trades the job's GitHub identity at the broker's token endpoint for the proxy
+placeholder of a result grant (`requested_token_type=urn:envoy:params:oauth:token-type:proxy-placeholder`),
+proving the trade with a key it makes in memory and never writes. It needs
+`AGENT_SECRETS_MACHINE_IDENTITY=github-actions` (or a run's token in
+`AGENT_SECRETS_MACHINE_TOKEN_FILE`), and runs nothing when the broker refuses the trade, and
+nothing when `DISPATCH_URL` names a host the grant does not bind, or is not `https` on port 443,
+since the command's writes would then go around the proxy with the placeholder in them: the
+child's `HTTPS_PROXY` covers https alone, and the proxy reads a bound host on 443 alone. In a GitHub job
+(`GITHUB_ACTIONS=true`) it first prints `::add-mask::<placeholder>`, so the job's log shows `***`
+for the proxy's password. The child receives only the `DISPATCH_RESULTS_TOKEN` placeholder, its
+proxy and certificate settings, and no `AGENT_SECRETS_MACHINE_IDENTITY`; the broker's airlock
+proxy holds the run's results token and the key it is bound to. No personal sign-in or secret
+approval is used. A refused, expired or lost grant never changes to a session's identity.
+
+The child's `NO_PROXY` keeps none of its fixed entries that covers a host the grant binds:
+Dispatch's tailnet name is under `.ts.net`, so with Dispatch bound `.ts.net` leaves the list
+and Dispatch's writes reach the proxy, while the broker's own name stays. The broker's own name
+is held to the bound hosts the same way: a broker host that is a bound host, a parent domain of
+one or a name under one is left out, so that bound host's writes still reach the proxy. An entry
+is compared without one trailing dot, its fully qualified spelling, so `dispatch.example.test.` is
+left out as `dispatch.example.test` is. An IPv6 address written without brackets is compared
+whole: the digits after its last colon are a group of the address, not a port. In a Kubernetes pod
+the list ends with the cluster API server's address, the IP address in `KUBERNETES_SERVICE_HOST`,
+unless the grant binds it: a Service range can be public address space (GKE's default is
+`34.118.224.0/20`) that no private range covers, and through the proxy that address is the
+broker's network's, whose cluster ranges the proxy refuses: without the entry, `kubectl` under a
+grant gets `Forbidden`. See
+[`ci-results.md`](../../../envoy-client/docs/ci-results.md) for the job and broker settings.
+
 ## Install
 
 Each `legion-envoy-v*` release of this repository ships the client. The release tag names the Envoy
@@ -379,6 +446,55 @@ commit=$(gh api "repos/cybermonklabs/legion/commits/$tag" --jq .sha) &&
     --cert-identity https://github.com/cybermonklabs/legion/.github/workflows/release-envoy-listener.yaml@refs/heads/main \
     --source-ref refs/heads/main --source-digest "$commit" --deny-self-hosted-runners
 ```
+
+## Sign in, and give the sign-in `approve`
+
+Run `agent-secrets login` to sign in as yourself on the box.
+To request Dispatch's `approve` scope for this sign-in, run `agent-secrets login --approve` instead.
+
+1. Complete Google's sign-in step.
+   The command records a sign-in that holds `person` alone.
+   It then prints Dispatch's `/credentials/machine` page, a confirmation code and a short box-key thumbprint.
+   `AGENT_SECRETS_APPROVE_URL`, if set, supplies the Dispatch origin instead of the broker's verification URL.
+
+2. Open the printed page in a browser signed in to Dispatch as yourself.
+   Enter the confirmation code.
+   Select **Approve as you** only if the page shows the same short box-key thumbprint as the terminal.
+   Select **Approve** to confirm the request.
+   A token cannot decide this request.
+
+3. Check the command's exit status:
+
+   - `0`: You confirmed the request, and the broker issued a `person approve` token for this sign-in.
+     Restart sessions that started before this sign-in so they use the new box key.
+
+   - `75`: The request expired undecided, the wait timed out, or you interrupted the wait.
+     The sign-in holds `person` alone unless you confirm a still-pending request before it expires.
+
+   - `77`: You denied the request. The sign-in stays live with `person` alone.
+
+   - `1`: The command failed, the sign-in was revoked while it waited, or the broker did not open a request.
+     If the broker did not open a request, the recorded sign-in stays live with `person` alone.
+
+In Dispatch's **Settings → Sign-ins**, the **Approve scope** column shows `approve` for a confirmed sign-in.
+Revoke a sign-in there to end its tokens.
+A new `agent-secrets login --approve` uses a new box key and leaves the earlier sign-in live until you revoke it.
+
+On a broker that serves no approve capability, a box sign-in approves only after its person confirms it as Dispatch's human caller.
+Only that caller decides whether to give a box sign-in `approve`.
+
+On a broker that serves the approve capability, every person's box sign-in can approve, whatever its `approve` column holds.
+A sign-in whose person confirmed `approve` sends its reviews and answers straight to Dispatch.
+Every other sign-in approves through Cipher's proxy (`grantApprove`), as before.
+A broker serves the capability when its profiles file holds a `dpop` block named `DISPATCH_APPROVE_TOKEN` (`approveCapabilityOf` in `cmd/cipherd/approve.go`).
+
+A process that copies a sign-in's file holds that sign-in's `approve` where the person granted it.
+With it, the process reviews documents, answers approval asks, settles decision blocks, and keeps blocks.
+It also revokes the person's credential grants, machine logins, sign-ins and personal tokens.
+On a broker that serves no approve capability, such a process creates or approves no credential, since such a credential would outlive the sign-in's revoke.
+
+The exception: on a broker that serves the approve capability, `grantApprove`'s approve-only token reaches the machine-login and `dispatch login` decision routes, as before.
+There, such a process can approve a machine login or a `dispatch login` sign-in.
 
 ## Give a new machine access
 
@@ -463,15 +579,20 @@ granted at once reaches nobody and needs none.
 
 ```sh
 agent-secrets DEMO_API_KEY --reason "Deploy the example service" -- ./deploy.sh
+agent-secrets METADATA_READ=GCLOUD_READER_TOKEN --reason "Read project metadata" -- ./read.sh
 agent-secrets request DEMO_API_KEY --reason "Deploy" --ttl 1h
 agent-secrets status <request_id>
 agent-secrets self
 agent-secrets revoke <grant_id>
 ```
 
-In order: get a secret and run a command with it in its environment; ask without running
+In order: get a secret and run a command with it in its environment; put a value (or a placeholder
+of a kind that declares at most one variable) in another variable alone; ask without running
 anything; show a request's state; show this session's enrollment and live grants; end one of this
-session's grants.
+session's grants. For a secret behind the airlock, its placeholder goes in each variable its kind
+declares and in the variable of its own name where that name is a shell name. An AWS key pair
+fills `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` and, with a session slot, `AWS_SESSION_TOKEN`
+from its slots and takes no `=VARIABLE`.
 
 From your own shell (outside every agent session), under this machine's login:
 
@@ -499,7 +620,11 @@ the command finds: on AWS, the AWS SDK's own order, in the broker's account (acc
 Cloud, `CLOUDSDK_AUTH_ACCESS_TOKEN`, else the credentials file `GOOGLE_APPLICATION_CREDENTIALS`
 names, else the gcloud configuration or login `CLOUDSDK_ACTIVE_CONFIG_NAME` or
 `CLOUDSDK_CORE_ACCOUNT` names, else the well-known credentials file, else the active gcloud
-account, else the metadata server. A source that is present but broken stops the command, and so
+account, else the metadata server. The memory store of a local stack takes no sign-in: the forms
+write the file the broker's settings name, which names no person, so `--owner me` is refused
+there and the owner is named outright. Each store opens through the store registry, and a broker
+whose settings name a store this build does not hold is refused before any store is called. A
+source that is present but broken stops the command, and so
 does a profile variable that names a profile the AWS config does not hold; every form prints the
 source it used (`using …`) before its first store call, and a store refusal names it and how to
 choose another from that source. The store's IAM decides what each may do. `--owner me` is the

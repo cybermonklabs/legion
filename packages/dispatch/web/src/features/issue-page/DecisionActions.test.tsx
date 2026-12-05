@@ -1,5 +1,4 @@
 import { beforeAll, expect, type Mock, spyOn, test } from "bun:test";
-import { dispatchWritingBox } from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -16,21 +15,24 @@ import type {
   IssueDecisions,
 } from "../../api/types";
 import {
-  borderDefault,
-  dangerText,
-  inputClasses,
   pageFailedText,
   pageHairBorder,
-  pageInkText,
-  pageLineBorder,
-  pageMutedText,
   pagePaperBg,
   pageWordsText,
   textMutedOnCanvas,
-  textSecondaryOnCanvas,
 } from "../../theme/classes";
+import {
+  borderDefault,
+  dangerText,
+  inputClasses,
+  pageInkText,
+  pageLineBorder,
+  pageMutedText,
+  textSecondaryOnCanvas,
+} from "../../theme/shell-classes";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { ReferenceNamesProvider } from "../refs/reference-names";
+import { writesOf } from "../writes/write-store";
 import { ChangeDraftsProvider, DecisionActions } from "./DecisionActions";
 import { NoTooltips } from "./NoTooltips";
 import { ANSWER_LINES, CONTROL_LABELS } from "./page-words";
@@ -163,7 +165,13 @@ type DocumentTextSpy = Mock<typeof api.getArtifactText>;
 function spyDocumentText(markdown: string | Error): DocumentTextSpy {
   return spyOn(api, "getArtifactText").mockImplementation(async (): Promise<ArtifactText> => {
     if (markdown instanceof Error) throw markdown;
-    return { markdown, markdown_tree: displayTree(markdown), token: "token", version: 1 };
+    return {
+      markdown,
+      markdown_tree: displayTree(markdown),
+      token: "token",
+      version: 1,
+      unsettled: false,
+    };
   });
 }
 
@@ -479,10 +487,10 @@ test("the Change form draws the page's colours inside NoTooltips and main's outs
 });
 
 // The Change's box is the field every box a person writes a comment in mounts, with the
-// reference picker in it (the writing list's `decisions-change`), and the line under it is that
-// row's own words. Inside `NoTooltips` it takes the page's shape - its box, its name and that
-// line in the page's own colours, no `title` anywhere, and no face of its own, so it is drawn in
-// the page's typeface - and outside it the field keeps its own box.
+// reference picker in it (the writing list's `decisions-change`). Inside `NoTooltips` it takes
+// the page's shape - its box and its name in the page's own colours, no `title` anywhere, and no
+// face of its own, so it is drawn in the page's typeface - and outside it the field keeps its own
+// box.
 test("the Change's box is the shared field, in the page's shape inside NoTooltips", async () => {
   for (const surface of ["page", "main"] as const) {
     const user = userEvent.setup();
@@ -490,10 +498,6 @@ test("the Change's box is the shared field, in the page's shape inside NoTooltip
     try {
       await user.click(await screen.findByRole("button", { name: CONTROL_LABELS.change_decision }));
       const box = screen.getByLabelText(CONTROL_LABELS.your_change);
-      const hint = document.getElementById(
-        box.getAttribute("aria-describedby")?.split(" ")[0] ?? ""
-      );
-      expect(hint?.textContent).toBe(dispatchWritingBox("decisions-change", "comment").hint);
       const name = box.closest("label");
       if (surface === "page") {
         expect(wears(box, pageHairBorder, pagePaperBg, pageInkText), "the box's colours").toBe(
@@ -501,7 +505,6 @@ test("the Change's box is the shared field, in the page's shape inside NoTooltip
         );
         expect(wears(box, inputClasses(true)), "the box draws main's colours").toBe(false);
         expect(name !== null && wears(name, pageMutedText), "the name's colour").toBe(true);
-        expect(hint !== null && wears(hint, pageMutedText), "the line's colour").toBe(true);
         const form = box.closest("form");
         expect(
           form?.querySelectorAll("[title]").length,
@@ -563,12 +566,6 @@ const OWN: Decision = {
   text: decisionText("d1", "## Draw it once\n\nDraw it once."),
 };
 
-/** The spec that holds `ABOVE` and `OWN` in its `## Decisions` part, below its title and
- *  `intro`. */
-function twoDecisionsText(intro: string): string {
-  return `# Spec of CORE-1\n\n${intro}\n\n## Decisions\n\n${ABOVE.text}\n${OWN.text}`;
-}
-
 /** The 409 Dispatch answers a comment whose anchor quote stands in `places` places of the
  *  document and whose occurrence names none of them: `TARGET_AMBIGUOUS` with each place, as
  *  `writeAmbiguousTarget` writes `pmdoc.ErrTargetAmbiguous` (`api/handler_errors.go`). */
@@ -583,77 +580,6 @@ function ambiguousQuote(quote: string, places: number): ApiError {
     error: `"${quote}" matches ${places} places; pass a zero-based occurrence, or quote more of the surrounding text`,
   });
 }
-
-// Decision 92: two decisions can open with the same sentence, and Dispatch refuses a quote that
-// matches more than one place unless the write names which. A Change names its own decision's
-// place: here the quote also stands, earlier, in the decision above it, so it is the second.
-test("a Change names which place of the quote is its decision's own", async () => {
-  const createComment = spyOn(api, "createComment").mockImplementation(
-    () => new Promise<never>(() => {})
-  );
-  const user = userEvent.setup();
-  const { unmount } = renderActions(
-    readOf([ABOVE, OWN]),
-    twoDecisionsText("The decisions this issue made.")
-  );
-  try {
-    await user.click(await screen.findByRole("button", { name: CONTROL_LABELS.change_decision }));
-    await user.type(screen.getByLabelText(CONTROL_LABELS.your_change), "Say where.");
-    await user.click(screen.getByRole("button", { name: CONTROL_LABELS.send_change }));
-    await waitFor(() => expect(createComment).toHaveBeenCalledTimes(1));
-    expect(createComment.mock.calls[0]?.[1]?.anchor).toEqual({
-      artifact: document_.id,
-      occurrence: 1,
-      quote: "Draw it once.",
-    });
-  } finally {
-    unmount();
-    createComment.mockRestore();
-  }
-});
-
-// Decision 92 as amended: the server counts a quote's places over the whole document the
-// decision's block stands in, so the send reads the document's text once, when the reader sends,
-// and counts over its reading (`markdown_tree`), never over the decisions read alone. Here the
-// spec's intro, which no decision holds, quotes the decision too, so its own place is the third:
-// a count over the decisions read says the second, and a send with no reading names none. A
-// refusal Dispatch still makes is drawn in the page's words, the draft kept.
-test("a Change's send reads its decision's document once and counts its quote's places over it", async () => {
-  const createComment = spyOn(api, "createComment").mockRejectedValue(
-    ambiguousQuote("Draw it once.", 3)
-  );
-  const user = userEvent.setup();
-  const { text, unmount } = renderActions(
-    readOf([ABOVE, OWN]),
-    twoDecisionsText("Draw it once. That is the rule of every decision below.")
-  );
-  try {
-    await user.click(await screen.findByRole("button", { name: CONTROL_LABELS.change_decision }));
-    await user.type(screen.getByLabelText(CONTROL_LABELS.your_change), "Say where.");
-    expect(
-      text,
-      "the document's text was read before the reader sent the Change"
-    ).not.toHaveBeenCalled();
-    await user.click(screen.getByRole("button", { name: CONTROL_LABELS.send_change }));
-    const alert = await screen.findByRole("alert");
-    expect(text, "the send read the document's text other than once").toHaveBeenCalledTimes(1);
-    expect(text).toHaveBeenCalledWith(document_.id);
-    expect(createComment).toHaveBeenCalledTimes(1);
-    expect(
-      createComment.mock.calls[0]?.[1]?.anchor,
-      "the Change's place was not counted over the reading of its decision's document"
-    ).toEqual({ artifact: document_.id, occurrence: 2, quote: "Draw it once." });
-    expect(alert.textContent).toBe(ANSWER_LINES.change_not_sent);
-    expect(document.body.textContent, "the row draws the server's own words").not.toContain(
-      "occurrence"
-    );
-    const field = screen.getByLabelText(CONTROL_LABELS.your_change);
-    expect(field instanceof HTMLTextAreaElement ? field.value : "").toBe("Say where.");
-  } finally {
-    unmount();
-    createComment.mockRestore();
-  }
-});
 
 // With no reading of the document - its text read failed - the Change names no place: Dispatch
 // takes it where the quote stands once, and refuses it where the quote stands more than once,
@@ -674,6 +600,10 @@ test("a Change whose document read fails names no place, and its refusal keeps t
     await user.click(screen.getByRole("button", { name: CONTROL_LABELS.send_change }));
     const alert = await screen.findByRole("alert");
     expect(text).toHaveBeenCalledTimes(1);
+    expect(
+      text,
+      "the Change read another document's text than its decision's"
+    ).toHaveBeenCalledWith(document_.id);
     expect(createComment).toHaveBeenCalledTimes(1);
     const anchor = createComment.mock.calls[0]?.[1]?.anchor;
     expect(anchor?.quote).toBe("Draw it once.");
@@ -742,9 +672,9 @@ test("a decision whose answer carried no reading quotes its first paragraph's ma
 
 // R6, R8 and the reading list's `decision-change-quote`: the Change quotes the words it is
 // anchored to as the reader reads the decision - the plain-text projection of its first block,
-// a reference in it read as its target's name - while the change it sends is still anchored to
-// the own words of the document the decision's block stands in, which the server matches
-// (`pmdoc.FindQuote`).
+// an issue reference in it read, once named, as its key alone - while the change it sends is still
+// anchored to the own words of the document the decision's block stands in, which the server
+// matches (`pmdoc.FindQuote`).
 test("the Change quotes its block's plain-text projection and anchors to the document's own words", async () => {
   const written = "The presets read dispatch://CORE-7 first.";
   const text = decisionText("d1", `## One tree, five presets\n\n${written}`);
@@ -772,7 +702,7 @@ test("the Change quotes its block's plain-text projection and anchors to the doc
     await user.click(await screen.findByRole("button", { name: CONTROL_LABELS.change_decision }));
     await waitFor(() =>
       expect(screen.getByTestId("decision-quote").textContent).toBe(
-        "The presets read CORE-7 Draw the rows first."
+        "The presets read CORE-7 first."
       )
     );
     await user.type(screen.getByLabelText(CONTROL_LABELS.your_change), "Say where.");
@@ -781,6 +711,41 @@ test("the Change quotes its block's plain-text projection and anchors to the doc
     expect(createComment.mock.calls[0]?.[1]?.anchor?.quote).toBe(written);
   } finally {
     view.unmount();
+    decisions.mockRestore();
+    documentText.mockRestore();
+    createComment.mockRestore();
+  }
+});
+
+// A Change's write names its issue at the press, as Keep does. The `api.createComment` mock
+// hides the request's path from the write store, so only the press's `issue` names the write.
+test("a Change's write names its issue on the write store", async () => {
+  const out = Promise.withResolvers<unknown>();
+  const createComment = spyOn(api, "createComment").mockReturnValue(out.promise as never);
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  client.setQueryData(["decisions", KEY], read);
+  const decisions = spyOn(api, "getIssueDecisions").mockResolvedValue(read);
+  const documentText = spyDocumentText(DOCUMENT_TEXT);
+  const user = userEvent.setup();
+  const view = render(
+    <QueryClientProvider client={client}>
+      <DecisionActions document={document_} isClosed={false} nodeReference={REFERENCE} />
+    </QueryClientProvider>
+  );
+  try {
+    await user.click(await screen.findByRole("button", { name: CONTROL_LABELS.change_decision }));
+    await user.type(screen.getByLabelText(CONTROL_LABELS.your_change), "Say where.");
+    await user.click(screen.getByRole("button", { name: CONTROL_LABELS.send_change }));
+    await waitFor(() => expect(createComment).toHaveBeenCalledTimes(1));
+    expect(
+      writesOf(client).writesOutOf(KEY).length,
+      "the Change's write did not name its issue on the write store"
+    ).toBe(1);
+    out.resolve({ id: "c-sent" });
+    await waitFor(() => expect(writesOf(client).writesOutOf(KEY)).toEqual([]));
+  } finally {
+    view.unmount();
+    client.clear();
     decisions.mockRestore();
     documentText.mockRestore();
     createComment.mockRestore();

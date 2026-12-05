@@ -12,6 +12,7 @@ var _ = declareRoute(routeDecl{
 	Auth:        authAny,
 	Description: "An issue document's blocks and tokens, by slug or unambiguous filename.",
 	Handler:     (*server).getArtifactBlocks,
-	Read:        readEntry{Writes: readWritesNothing, WriteNote: docsCompactionNote},
-	Shape:       routeShape{Status: http.StatusOK, Response: []model.ArtifactBlock{}},
+	Successor:   deletedFor(http.MethodGet, "/issues/{key}/artifacts?slug={slug}&include=blocks"),
+	Read:        readEntry{Writes: readWritesNothing, AsOf: asOfAnswers, AtACut: asOfBlocksAtACut, WriteNote: docsCompactionNote},
+	Shape:       routeShape{Status: http.StatusOK, Response: []model.ArtifactBlock{}, Params: asOfQuery{}},
 })

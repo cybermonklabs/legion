@@ -106,6 +106,18 @@ function wideLayout(page: Page): boolean {
   return (page.viewportSize()?.width ?? 0) >= WIDE_LAYOUT_MIN_PX;
 }
 
+/** An opened approval request drawn in the Inbox: its document's text under the request's
+ *  question (`ApprovalBody`, `web/src/features/inbox/ReadingPane.tsx`). The document's read
+ *  brings the request's state with it, in the column's head from 768 px and in the item below
+ *  it, and the text is drawn after both. */
+export function inboxApprovalDrawn(page: Page): Locator {
+  return page
+    .getByTestId("inbox-pane")
+    .filter({ has: page.getByTestId("pane-approval-question") })
+    .getByRole("article", { exact: true, name: "Document" })
+    .filter({ hasText: /\S/ });
+}
+
 export const reviewRoutes: readonly ReviewRoute[] = [
   {
     kind: "reviewed",
@@ -120,13 +132,24 @@ export const reviewRoutes: readonly ReviewRoute[] = [
     // alone caught the head without that control in one run of the drift probe and with it in
     // the next. The column shows from the wide layout's width and nowhere narrower
     // (`READING_PANE_QUERY`, `web/src/features/shell/useDialog.ts`): below it the Inbox lists
-    // short rows and opens none by itself, so the phone row has nothing there to wait for.
+    // short rows and opens none by itself, so the phone row has nothing there to wait for. A
+    // phone's heading is its one bar's name, with the Inbox count after it, and a phone draws no
+    // heading over a row the reader opened, where the view's Back stands. An approval request the
+    // reader opens in the column offers no Skip to the answer; it has settled once it is drawn
+    // (`inboxApprovalDrawn`).
     ready: (page) => {
-      const heading = page.getByRole("heading", { exact: true, level: 1, name: "Inbox" });
+      const heading = page.getByRole("heading", { level: 1, name: /^Inbox( \d+)?$/ });
       const wideEnoughForPane = wideLayout(page);
       return wideEnoughForPane
-        ? [heading, page.getByRole("button", { name: "Skip to the answer" })]
-        : [heading];
+        ? [
+            heading,
+            page.getByRole("button", { name: "Skip to the answer" }).or(inboxApprovalDrawn(page)),
+          ]
+        : [
+            heading
+              .or(page.getByRole("button", { exact: true, name: "Back to the Inbox list" }))
+              .first(),
+          ];
     },
   },
   {
@@ -165,6 +188,27 @@ export const reviewRoutes: readonly ReviewRoute[] = [
   },
   {
     kind: "reviewed",
+    layers: bothLayers,
+    name: "issue-dashboard",
+    path: (seed) => `/issues/${seed.issue}/dashboard`,
+    pattern: "/issues/:key/*",
+    // Inside the tab's panel, which the page draws only once a reader opens the tab
+    // (`web/src/features/issue/IssuePage.tsx`): the count of what waits, drawn once the reads its
+    // items come from have answered; the tiles, drawn once the issue's read has
+    // (`web/src/features/dashboard/DashboardTab.tsx`); and the Checks passed tile's whole, which
+    // is 0 until the check results answer and then the seed's checks, which neither of the other
+    // two waits for. The tiles' own lists are named by a later read still, and are shut here.
+    ready: (page) => {
+      const panel = page.locator("#issue-dashboard-panel");
+      return [
+        panel.getByTestId("dashboard-waiting-count"),
+        panel.getByRole("region", { exact: true, name: "Progress" }),
+        panel.locator('[role="meter"][aria-label="Checks passed"]:not([aria-valuemax="0"])'),
+      ];
+    },
+  },
+  {
+    kind: "reviewed",
     layers: [...bothLayers, "shoot-phone"],
     name: "issue-spec",
     path: (seed) => `/issues/${seed.issue}/spec`,
@@ -199,7 +243,7 @@ export const reviewRoutes: readonly ReviewRoute[] = [
         ? [
             connected,
             page
-              .locator("[data-margin-item]")
+              .locator("[data-margin-item] [data-decision-statements]")
               .getByText("One command, a seeded corpus, a signed-in browser."),
           ]
         : [connected];
@@ -260,9 +304,12 @@ export const reviewRoutes: readonly ReviewRoute[] = [
     // (`web/src/features/plan/PlanTab.tsx`'s `BlockLink`, `refs/routes.ts`'s `shortForm`). The
     // tab's own test id is drawn before that answer, which is why the probe read the chip in
     // one run and the title in the other. The words are the plan task `e2e/review-seed.ts`
-    // writes, so a change to that corpus fails this row rather than a baseline.
+    // writes, so a change to that corpus fails this row rather than a baseline. And the status
+    // mark the editor draws before the bare issue key the plan's first line writes ("How CORE-1
+    // is built."), as the issue-verification row reads it.
     ready: (page) => [
       page.getByTestId("plan-task-needs").getByRole("link", { name: "Write the route table." }),
+      page.getByTestId("plan-tab").locator("a.dispatch-reference svg[data-status-glyph]"),
     ],
   },
   {
@@ -271,13 +318,16 @@ export const reviewRoutes: readonly ReviewRoute[] = [
     name: "issue-verification",
     path: (seed) => `/issues/${seed.issue}/verification`,
     pattern: "/issues/:key/*",
-    // The title the editor draws over the bare issue key its document's first line writes
-    // ("How CORE-1 is proved."): the key's own characters are hidden and the issue's title is
-    // drawn in their place once `issueSummaryQuery` answers (`proof-editor`'s
-    // `reference-decorations.ts`, `web/src/features/doc/document-references.tsx`). The tab's
-    // own test id is drawn with the empty document, so the probe read the bare key in one run
-    // and the title in the other; this waits for the document and that answer together.
-    ready: (page) => [page.getByTestId("verification-tab").locator("a.dispatch-reference")],
+    // The status mark the editor draws, with the key, over the bare issue key its document's
+    // first line writes ("How CORE-1 is proved."): the key's own characters are hidden and the
+    // mark and the key are drawn in their place once `issueSummaryQuery` answers with the issue's
+    // status (`proof-editor`'s `reference-decorations.ts`,
+    // `web/src/features/doc/document-references.tsx`). The tab's own test id is drawn with the
+    // empty document, so a page read on it alone is shot with the bare key or with the mark; this
+    // waits for the document and that answer together.
+    ready: (page) => [
+      page.getByTestId("verification-tab").locator("a.dispatch-reference svg[data-status-glyph]"),
+    ],
   },
   {
     kind: "reviewed",
@@ -291,30 +341,16 @@ export const reviewRoutes: readonly ReviewRoute[] = [
     name: "issue-decisions",
     path: (seed) => `/issues/${seed.issue}/decisions`,
     pattern: "/issues/:key/*",
-    // The panel's region and the two distinct links on the decision `e2e/review-seed.ts` seeds:
-    // the body reference (`data-dispatch-ref`), titled by the spec block's own words once the
-    // reference graph answers, and the shaped link under "Shaped:", which `DecisionsPanel.tsx`
-    // intentionally draws as `Block <id>` (#3125) and which carries the same
-    // `/issues/<KEY>/spec#b-<id>` href as that body reference. The decision's card
-    // (`li[data-decision]`) is found by that body reference rather than by its block id: this
-    // release's seed writes the decision as the spec's block `d1`, and a stubbed row replays what
-    // its recording run's server answered (`e2e/__recordings__`), whose corpus may hold it as a
-    // block of the issue's decisions document under an id minted in that run.
-    ready: (page) => {
-      const specWords = "One command, a seeded corpus, a signed-in browser.";
-      const waiting = page.getByRole("region", { name: "Waiting for your review" });
-      const cited = page
-        .getByRole("link", { name: specWords })
-        .and(page.locator("[data-dispatch-ref]"));
-      const decision = waiting.locator("li[data-decision]").filter({ has: cited });
-      return [
-        waiting,
-        decision.getByRole("link", { name: specWords }).and(page.locator("[data-dispatch-ref]")),
-        decision.locator(
-          `xpath=.//a[not(@data-dispatch-ref) and starts-with(normalize-space(.), "Block ") and @href = ancestor::li[@data-decision][1]//a[@data-dispatch-ref and normalize-space(.) = "${specWords}"]/@href]`
-        ),
-      ];
-    },
+    // The panel's region, and the link to the spec block the decision shaped once the
+    // reference graph has answered. Until it does, the shared decision card draws the statement
+    // by its fallback word, and waiting for the spec block's words settles the card with no
+    // mask, because the words are the spec block `e2e/review-seed.ts` names.
+    ready: (page) => [
+      page.getByRole("region", { name: "Waiting for your review" }),
+      page
+        .locator("[data-decision-statements]")
+        .getByRole("link", { name: "One command, a seeded corpus, a signed-in browser." }),
+    ],
   },
   {
     kind: "reviewed",

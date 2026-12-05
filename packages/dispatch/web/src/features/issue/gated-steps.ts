@@ -1,4 +1,4 @@
-import { DESIGN_GATE_STEPS } from "@legion/contracts";
+import { DESIGN_GATE_STEPS } from "@legion/contracts/legion-roles";
 
 import { primarySpec, roleDocument } from "../../api/issue-cache";
 import type { ArtifactWithTrees, IssueDetails, Project } from "../../api/types";

@@ -31,6 +31,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testbaseline"
 )
 
@@ -196,7 +197,7 @@ type staleLensRoll struct {
 }
 
 // newStaleLensRoll reads the two commits and refuses either where its migrations do not match the
-// build it names (requireTheStoreMigration), makes the run's empty database (censusDatabase),
+// build it names (requireTheStoreMigration), makes the run's empty database (storetest.Empty),
 // builds main's build, cybermonklabs/legion#4173's and this one, and boots them on that database
 // in the order of their releases: main's, then cybermonklabs/legion#4173's, then this build, which
 // migrates it to its own schema. Every build serves from then on. This build then makes the
@@ -207,7 +208,7 @@ func newStaleLensRoll(t *testing.T) *staleLensRoll {
 	baseCommit := testbaseline.Commit(t)
 	requireTheStoreMigration(t, testbaseline.MainVariable, mainCommit, false)
 	requireTheStoreMigration(t, testbaseline.Variable, baseCommit, true)
-	databaseURL := censusDatabase(t)
+	databaseURL := storetest.Empty(t)
 	pool, err := pgxpool.New(context.Background(), databaseURL)
 	if err != nil {
 		t.Fatalf("open the run's own connections: %v", err)

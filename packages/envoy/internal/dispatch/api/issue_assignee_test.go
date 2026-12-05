@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -409,8 +410,8 @@ func TestListUsersReturnsSignedInPeopleToThePersonScope(t *testing.T) {
 		t.Fatalf("users = %#v, want alice then bob", users)
 	}
 	denied := agentRequest(t, handler, http.MethodGet, "/api/v1/users", nil, "agent-token")
-	if denied.Code != http.StatusForbidden || !strings.Contains(denied.Body.String(), `"code":"`+codeScopeRequired+`"`) {
-		t.Fatalf("the shared token lists users: status=%d body=%s, want 403 %s", denied.Code, denied.Body.String(), codeScopeRequired)
+	if denied.Code != http.StatusForbidden || !strings.Contains(denied.Body.String(), `"code":"`+apicode.OAuthScopeRequired.V1Name()+`"`) {
+		t.Fatalf("the shared token lists users: status=%d body=%s, want 403 %s", denied.Code, denied.Body.String(), apicode.OAuthScopeRequired.V1Name())
 	}
 	own := agentRequest(t, handler, http.MethodGet, "/api/v1/users", nil,
 		personalTokenHolding(t, database, model.ScopePerson))
@@ -425,7 +426,7 @@ func TestListUsersAnswersAnEmptyListWhenNobodyHasSignedIn(t *testing.T) {
 	mux := http.NewServeMux()
 	t.Cleanup(Register(mux, t.Context(), Deps{
 		Store:    storetest.Open(t),
-		Identity: identity.HeaderIdentity{Header: "X-Dispatch-User", People: unrecordedPeople{}},
+		Identity: identity.HeaderIdentity{People: unrecordedPeople{}},
 	}).Wait)
 	response := dispatchRequest(t, mux, http.MethodGet, "/api/v1/users", nil, "alice")
 	if response.Code != http.StatusOK || strings.TrimSpace(response.Body.String()) != `{"users":[]}` {
@@ -478,17 +479,18 @@ func TestWhoamiNamesHumanPersonalTokenOwnerAndSharedToken(t *testing.T) {
 // decides the routes it may call (gateRouteScopes): every scope of a person's own credential for a
 // person at a browser, p0 among them, the set its own row names for a personal token, p0 where its
 // maker gave it, none at all for the two credentials a deployment configures rather than a person,
-// and legion-status alone for a Legion daemon's own broker token, whose broker granted it. No
-// broker token, shared token or service-account token holds p0. A named broker token that names a
-// person and no project holds none, even when its answer holds legion-status: Dispatch reads that
-// scope only on a token scoped to one project. A credential holding none is answered an empty
-// array and never null, so a reader need not tell "this credential holds no scope" from "this
-// build does not say". A personal token holding the person scope is still kind `agent`, since the
-// kind names the credential and the owner names the person it acts for. Only an access token the
-// secrets broker issued is answered a project_scope, its own: the two broker rows answer named,
-// and every other row answers none, which the dispatch command reads as the credential carrying
-// none. The server reads broker tokens through a stub broker (newBrokerTokenRigOn), so one server
-// answers every row.
+// and legion-status alone for a Legion daemon's own broker token, whose broker granted it. Of the
+// broker tokens only a Dispatch sign-in's holds p0, where its person ticked it, which
+// consented_token_test.go answers; no shared token or service-account token holds it. A named
+// broker token that names a person and no project holds none, even when its answer holds
+// legion-status: Dispatch reads that scope only on a token scoped to one project. A credential
+// holding none is answered an empty array and never null, so a reader need not tell "this
+// credential holds no scope" from "this build does not say". A personal token holding the person
+// scope is still kind `agent`, since the kind names the credential and the owner names the person
+// it acts for. Only an access token the secrets broker issued is answered a project_scope, its
+// own: the two broker rows answer named, and every other row answers none, which the dispatch
+// command reads as the credential carrying none. The server reads broker tokens through a stub
+// broker (newBrokerTokenRigOn), so one server answers every row.
 func TestWhoamiAnswersTheScopesEachCredentialHolds(t *testing.T) {
 	t.Parallel()
 	issuer := newServiceTokenIssuer(t)

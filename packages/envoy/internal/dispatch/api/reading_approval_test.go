@@ -200,13 +200,23 @@ type readingWrite struct {
 // text an agent reads and uploads back carries none of those attributes, and an edit that
 // rewrites such a block whole - stores its version without that block's kept attributes, which
 // the reading case and R10's attribute case carry together, and the settlement after it stores
-// one more that puts them back (R10's kept form), which the attribute case carries alone, still
-// naming the version the person approved (docs.approvalOrigin).
+// one more that puts them back (R10's kept form), which the attribute case carries alone. That
+// second carry carries the approval the first carried, so its reason opens on the version the
+// person approved (docs.approvalOrigin) and closes on the version that approval was carried to
+// (attributeRemovalChainSentence).
 func (write readingWrite) carryReasons(from int, upload bool) []string {
 	if !upload && !write.rewritesAsk {
 		return []string{readingCarrySentence(from)}
 	}
-	return []string{readingAndAttributeCarrySentence(from), attributeRemovalSentence(from)}
+	return []string{readingAndAttributeCarrySentence(from), attributeRemovalChainSentence(from, from+1)}
+}
+
+// attributeRemovalChainSentence is the reason R10's attribute case records where the approval it
+// carries is one Dispatch carried from the person's approval of version from to version carriedTo:
+// it opens on from and closes on carriedTo, the version its change is since (docs'
+// carriedChainReasonEnd).
+func attributeRemovalChainSentence(from, carriedTo int) string {
+	return fmt.Sprintf("Carried forward from the approval of version %d: the server-owned attributes of its ask blocks, which hold no answer, were the whole change since version %d, which that approval was carried to.", from, carriedTo)
 }
 
 // The writes that touch readings alone: one added under a decision, one added inside each

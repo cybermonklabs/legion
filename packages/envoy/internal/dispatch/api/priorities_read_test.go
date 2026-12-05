@@ -13,10 +13,12 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"testing"
 	"time"
@@ -79,11 +81,13 @@ func TestPrioritiesRead(t *testing.T) {
 	seedPriorityIssue(t, handler, "CORE", "Queue groundwork", "todo", queueRoot, nil)
 
 	// Two priorities whose work is finished: one whose newest member event is eight days old,
-	// which is outside the seven-day window, against one six days old, which is inside it.
+	// which is outside the seven-day window, against one six days old, which is inside it. Both
+	// ages are taken off the database's clock, the one the window is drawn from (now()).
 	staleWork := seedPriorityIssue(t, handler, "CORE", "Old finished work", "done", "", []string{"hold-the-line"})
 	recentWork := seedPriorityIssue(t, handler, "OPS", "Recent finished work", "done", "", []string{"keep-the-lights-on"})
-	eightDaysAgo := time.Now().UTC().Add(-8 * 24 * time.Hour)
-	sixDaysAgo := time.Now().UTC().Add(-6 * 24 * time.Hour)
+	agedFrom := databaseNow(t, database.Pool).UTC()
+	eightDaysAgo := agedFrom.Add(-8 * 24 * time.Hour)
+	sixDaysAgo := agedFrom.Add(-6 * 24 * time.Hour)
 	ageSeededIssue(t, database, staleWork, eightDaysAgo)
 	ageSeededIssue(t, database, recentWork, sixDaysAgo)
 
@@ -92,6 +96,9 @@ func TestPrioritiesRead(t *testing.T) {
 	// one only inherits the priority and one restates it, and neither is a fault, since the
 	// issue above them carries it already. The priority's own work still counts both.
 	backlogOwn := seedPriorityIssue(t, handler, "CORE", "Backlog work", "todo", "", []string{"pace-the-work"})
+	// The move's event is stamped by the database (now()), so its moment is read against the
+	// database's clock before the move and after it.
+	movedFrom := databaseNow(t, database.Pool)
 	moveTestIssue(t, handler, backlogOwn, "backlog", "bob")
 	inheritedOnly := seedPriorityIssue(t, handler, "CORE", "In backlog under its parent's priority alone", "todo", backlogOwn, nil)
 	moveTestIssue(t, handler, inheritedOnly, "backlog", "bob")
@@ -147,7 +154,7 @@ func TestPrioritiesRead(t *testing.T) {
 		t.Fatal("ship-the-daemon carries no newest event, want the newest event on an issue that advances it")
 	}
 
-	// A comment on a member moves the newest event, although it writes no issue row.
+	// A comment on a member appends an event of that issue, and the event moves the newest event.
 	beforeComment := *ship.Work.NewestEventAt
 	if commented := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+coreChild+"/comments",
 		map[string]any{"body": "The packaging is ready."}, "bob"); commented.Code != http.StatusCreated {
@@ -240,8 +247,9 @@ func TestPrioritiesRead(t *testing.T) {
 		t.Fatalf("%s was moved at %v by %v, want the moment and the person the events record",
 			backlogOwn, own.MovedAt, own.MovedBy)
 	}
-	if own.MovedAt.After(time.Now().UTC().Add(time.Minute)) || own.MovedAt.Before(eightDaysAgo) {
-		t.Fatalf("%s says it was moved at %v, want the moment of the write this test made", backlogOwn, own.MovedAt)
+	if movedBy := databaseNow(t, database.Pool); own.MovedAt.Before(movedFrom) || own.MovedAt.After(movedBy) {
+		t.Fatalf("%s says it was moved at %v, want the moment of the write this test made, between %v and %v on the database's clock",
+			backlogOwn, own.MovedAt, movedFrom, movedBy)
 	}
 	assertNoReason(t, handler)
 
@@ -344,6 +352,25 @@ func TestPrioritiesRead(t *testing.T) {
 			summary.WorkUnderNoPriority.ByProject, summary.PriorityWorkParked.ByPriority)
 	}
 
+	// The reads above walk the issues, since no fill of priority_members has run on this store.
+	// Once it has run, a server reads the member issues from priority_members, which the writes
+	// above kept through its triggers (priorityMembersFilled), and answers each read byte for byte
+	// as the walk did.
+	targets := []string{"", "project=" + bulkFaultProject, "project=CORE", "summary=true"}
+	walked := make([][]byte, len(targets))
+	for index, query := range targets {
+		walked[index] = readPrioritiesBytes(t, handler, query)
+	}
+	fillPriorityMembers(t, database)
+	stored, _, _, storedServer := newRegisteredTestServer(t, testServerOptions{store: database})
+	requirePriorityMembersRead(t, storedServer, true, "the filled store")
+	for index, query := range targets {
+		if got := readPrioritiesBytes(t, stored, query); !bytes.Equal(got, walked[index]) {
+			t.Errorf("GET /api/v1/priorities?%s over the stored membership answers %d bytes, want the walk's %d byte for byte:\n%.600s\nwant\n%.600s",
+				query, len(got), len(walked[index]), got, walked[index])
+		}
+	}
+
 	// A deployment that has written no priority: the empty list, the sentence saying why, and
 	// no error.
 	empty, _ := newTestHandlerWithStore(t)
@@ -361,6 +388,20 @@ func TestPrioritiesRead(t *testing.T) {
 // readPriorities reads GET /api/v1/priorities with the query the caller names.
 func readPriorities(t *testing.T, handler http.Handler, query string) model.Priorities {
 	t.Helper()
+	return decodeBody[model.Priorities](t, readPrioritiesResponse(t, handler, query))
+}
+
+// readPrioritiesBytes reads GET /api/v1/priorities with the query the caller names and answers
+// the bytes the route wrote.
+func readPrioritiesBytes(t *testing.T, handler http.Handler, query string) []byte {
+	t.Helper()
+	return readPrioritiesResponse(t, handler, query).Body.Bytes()
+}
+
+// readPrioritiesResponse reads GET /api/v1/priorities as alice with the query the caller names, and
+// stops the test unless the route answers 200 OK.
+func readPrioritiesResponse(t *testing.T, handler http.Handler, query string) *httptest.ResponseRecorder {
+	t.Helper()
 	target := "/api/v1/priorities"
 	if query != "" {
 		target += "?" + query
@@ -369,7 +410,7 @@ func readPriorities(t *testing.T, handler http.Handler, query string) model.Prio
 	if response.Code != http.StatusOK {
 		t.Fatalf("read %s: status=%d body=%s", target, response.Code, response.Body.String())
 	}
-	return decodeBody[model.Priorities](t, response)
+	return response
 }
 
 // priorityIDsOf is the ids a body draws, in the order it draws them.
@@ -512,14 +553,16 @@ func moveTestIssue(t *testing.T, handler http.Handler, key, status, login string
 
 // ageSeededIssue moves one issue and every event under it back to a moment of the caller's: the
 // seven-day window and the newest event under a priority are read off the stored columns, and a
-// test cannot wait days for them.
+// test cannot wait days for them. The issue's newest-event pair moves with its event, as the
+// append that wrote both would have written it (events/broker.go), where the pair names one.
 func ageSeededIssue(t *testing.T, database *store.Store, key string, at time.Time) {
 	t.Helper()
 	ctx := context.Background()
 	if _, err := database.Pool.Exec(ctx, `
 		update issues
 		set created_at = $2::timestamptz, updated_at = $2::timestamptz,
-		    closed_at = case when closed_at is null then null else $2::timestamptz end
+		    closed_at = case when closed_at is null then null else $2::timestamptz end,
+		    last_event_at = case when last_event_at is null then null else $2::timestamptz end
 		where key = $1
 	`, key, at); err != nil {
 		t.Fatalf("age %s: %v", key, err)
@@ -536,14 +579,15 @@ func ageSeededIssue(t *testing.T, database *store.Store, key string, at time.Tim
 // parked by the time each was moved, both newest first.
 func seedBulkFaults(t *testing.T, database *store.Store, priority string) (unplaced, parked []string) {
 	t.Helper()
-	// An hour back, one minute apart, so every bulk row is older than the issues the test
-	// writes through the routes and no two share a moment.
-	base := time.Now().UTC().Add(-time.Hour)
+	// An hour back on the database's clock, the one that stamps the issues the test writes
+	// through the routes, one minute apart, so every bulk row is older than those issues and no
+	// two share a moment.
+	base := databaseNow(t, database.Pool).UTC().Add(-time.Hour)
 	inFlight := priorityInFlightStatuses
 	issues := make([][]any, 0, 2*bulkFaultRows)
 	events := make([][]any, 0, bulkFaultRows)
 	tuples := make([][]any, 0, bulkFaultRows)
-	moved := seededStatusMovePayload(t, "backlog")
+	moved := seededIssuePayload(t, "backlog", "status")
 	for index := range bulkFaultRows {
 		at := base.Add(-time.Duration(index) * time.Minute)
 		unplacedKey := seededIssueKey(bulkFaultProject, index+1)

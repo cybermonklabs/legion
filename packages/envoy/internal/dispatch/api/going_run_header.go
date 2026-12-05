@@ -65,27 +65,27 @@ func (s *server) withinGoingRun(handler http.HandlerFunc, keyed bool) http.Handl
 		}
 		actor, human, err := s.optionalActor(r)
 		if err != nil {
-			s.writeAuthenticationError(w, err)
+			s.writeAuthenticationError(w, r, err)
 			return
 		}
 		ctx := context.WithValue(r.Context(), resolvedCallerKey{}, resolvedCaller{actor: actor, human: human})
 		refuse := func() {
 			if !keyed {
-				writeGoingRequestNotFound(w)
+				writeGoingRequestNotFound(w, r)
 				return
 			}
 			key, present, err := requestKeyHeader(r)
 			if !present || err != nil {
-				writeGoingRequestNotFound(w)
+				writeGoingRequestNotFound(w, r)
 				return
 			}
 			login := requestKeyLogin(actor, human)
-			answers, failed := s.lookUpRequestKeyAnswers(ctx, w, login, key)
+			answers, failed := s.lookUpRequestKeyAnswers(ctx, w, r, login, key)
 			if failed {
 				return
 			}
 			if !answers {
-				writeGoingRequestNotFound(w)
+				writeGoingRequestNotFound(w, r)
 				return
 			}
 			handler(w, r.WithContext(context.WithValue(ctx, goingRunRefusedKey{}, goingRunRefused{login: login, key: key})))
@@ -101,7 +101,7 @@ func (s *server) withinGoingRun(handler http.HandlerFunc, keyed bool) http.Handl
 			return
 		}
 		if err != nil {
-			s.writeHandlerError(w, err)
+			s.writeHandlerError(w, r, err)
 			return
 		}
 		if !live || !goingRunIsTheCallers(author, actor) {

@@ -43,6 +43,7 @@ func wantNoDaemonMechanics(t *testing.T, reason string) {
 // for any failure: the architect retries or escalates, and its retry starts the agent in a new
 // session by itself. A claim failed for another cause keeps the promise, which is the control.
 func TestAWorkerDiedForCyberPolicyPromisesNoRestartOfTheDaemonsOwn(t *testing.T) {
+	t.Parallel()
 	root := "LEGION-208"
 	liveRoot := record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Project: "LEGION", Title: "root",
 		Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "U"}
@@ -101,6 +102,36 @@ func TestAWorkerDiedForCyberPolicyPromisesNoRestartOfTheDaemonsOwn(t *testing.T)
 	}
 }
 
+// A child's own architect that fails in a tree that lingers tells nobody, whatever failed it: the
+// tree is finished, and nothing of it waits on that architect (claimFailed's guard of a live issue,
+// before it splits on the failure's cause). The control is the same failure in a live tree, which
+// tells the architect above (TestAWorkerDiedForCyberPolicyPromisesNoRestartOfTheDaemonsOwn).
+func TestAChildsArchitectThatFailsInALingeringTreeTellsNobody(t *testing.T) {
+	t.Parallel()
+	root := "LEGION-208"
+	linger := time.Now().Add(time.Hour)
+	lingering := record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Project: "LEGION", Title: "root",
+		Phase: phase.Done, Generation: 1, Status: "done", Rank: "U", LingerUntil: &linger}
+	child := record.Issue{Key: "LEGION-209", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Parent: &root, Project: "LEGION", Title: "child",
+		Phase: phase.Testing, Generation: 1, Status: "in_progress", Rank: "V"}
+	for _, cause := range []supervise.FailureCause{supervise.CauseCyberPolicy, supervise.CauseDied} {
+		t.Run(string(cause), func(t *testing.T) {
+			t.Parallel()
+			pool := migratedPool(t)
+			seedIssue(t, pool, lingering)
+			seedIssue(t, pool, child)
+			failed := intake.ClaimFailed{Issue: child.Key, Role: claim.RoleArchitect, Cause: cause, Reason: cyberPolicyFailure,
+				Budgets: supervise.Budgets{}, Limits: supervise.Limits{LaunchFailures: 3, PromptFailures: 5, PromptRetires: 2}}
+			if _, err := intake.ApplyFact(context.Background(), pool, "supervise", "worker-died-architect", failed, testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
+				t.Fatalf("ApplyFact the architect's failed claim: %v", err)
+			}
+			if notices := noticesOfKind(t, pool, child.Key, "worker-died"); len(notices) != 0 {
+				t.Fatalf("the failure of the child's own architect in a lingering tree told %+v, want nobody told", notices)
+			}
+		})
+	}
+}
+
 // The checking role of a production check is started again by the look after a failed one, a
 // start of the daemon's own, so its worker-died names that look (checkRoleFailedReason). A
 // checking role failed on OpenAI's cyber-policy refusal is retried by no look, and its worker-died
@@ -108,6 +139,7 @@ func TestAWorkerDiedForCyberPolicyPromisesNoRestartOfTheDaemonsOwn(t *testing.T)
 // is the same failure for a provider error that cannot clear, whose worker-died still names the
 // look that retries the claim.
 func TestAProductionCheckRoleFailedForCyberPolicyIsPromisedNoLook(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name  string
 		cause supervise.FailureCause
@@ -152,6 +184,7 @@ func TestAProductionCheckRoleFailedForCyberPolicyIsPromisedNoLook(t *testing.T) 
 // decided start, which starts the agent in a new session (supervise's freshSession). Without the
 // refusal's fact the child would stand in the phase with no worker and nobody told.
 func TestAHeldChildsTodoHoldsItAgainAtTheHeldWorkersPhaseAndTellsItsArchitect(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	approved := 1
 	seedIssue(t, pool, record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "LEGION-208", Project: "LEGION",

@@ -59,6 +59,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/testpool"
 )
 
@@ -149,14 +150,14 @@ func startCostArmsWith(t *testing.T, envoyURL string, settings map[string]string
 	return head, base
 }
 
-// startCostArm starts one arm on an empty database of its own, carrying settings
-// (setCostDatabase), which are set after censusDatabase makes the database and before the arm's
+// startCostArm starts one arm on an empty database of its own (storetest.Empty), carrying settings
+// (setCostDatabase), which are set after storetest.Empty makes the database and before the arm's
 // pool or server opens any session on it. The database is empty rather than storetest's clone of a
 // migrated template, because each build has to run its own migrations on it: that is what makes
 // the older arm the older schema.
 func startCostArm(t *testing.T, name string, head bool, settings map[string]string, options dispatchOptions) *costArm {
 	t.Helper()
-	databaseURL := censusDatabase(t)
+	databaseURL := storetest.Empty(t)
 	setCostDatabase(t, name, databaseURL, settings)
 	pool, err := testpool.NewPool(context.Background(), databaseURL)
 	if err != nil {
@@ -192,12 +193,15 @@ func setCostDatabase(t *testing.T, name, databaseURL string, settings map[string
 	}
 }
 
-// costDatabaseName is the database a URL names, for the line that says which arm served which.
+// costDatabaseName is the database a URL names, for the line that says which arm served which:
+// the URL's path, without the query the test server's URL carries (testdb's connect_timeout) and
+// without the credential the URL carries, which a test prints nowhere.
 func costDatabaseName(databaseURL string) string {
-	if cut := strings.LastIndex(databaseURL, "/"); cut >= 0 {
-		return databaseURL[cut+1:]
+	parsed, err := url.Parse(databaseURL)
+	if err != nil {
+		return "a database whose URL does not parse"
 	}
-	return databaseURL
+	return strings.TrimPrefix(parsed.Path, "/")
 }
 
 // costListener is a stub of the Envoy listener a comment delivery sends through: it answers the
@@ -253,7 +257,7 @@ type costReading struct {
 // percentile is the nearest-rank percentile of this reading's runs: the ceil(q*n)th of them
 // sorted, so p50 of 200 readings is the hundredth and p99 the 198th. No interpolation, so every
 // number printed is a run that happened - the rule api/inbox_dismissed_scale_test.go's
-// percentileOfDismissedScale states, which these two measurements follow.
+// nearestRank states, which these two measurements follow.
 func (r costReading) percentile(quantile float64) time.Duration {
 	if len(r.runs) == 0 {
 		return 0

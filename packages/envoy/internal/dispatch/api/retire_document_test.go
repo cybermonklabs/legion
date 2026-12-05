@@ -102,7 +102,7 @@ func TestRetireDocument(t *testing.T) {
 	}
 	var role *string
 	var retired bool
-	if err := database.Pool.QueryRow(ctx, `select role, retired_at is not null from artifacts where id = $1`, verification.ID).Scan(&role, &retired); err != nil {
+	if err := database.Pool.QueryRow(ctx, `select a.role, exists (select 1 from artifact_retirements r where r.artifact_id = a.id) from artifacts a where a.id = $1`, verification.ID).Scan(&role, &retired); err != nil {
 		t.Fatalf("read the retired row: %v", err)
 	}
 	if role != nil || !retired {
@@ -130,10 +130,18 @@ func TestRetireDocument(t *testing.T) {
 	if err := json.Unmarshal(payload, &written); err != nil {
 		t.Fatalf("decode the document.retired payload %s: %v", payload, err)
 	}
+	var mark, newest int64
+	if err := database.Pool.QueryRow(ctx, `
+		select r.versions_through, (select max(v.number) from artifact_versions v where v.artifact_id = r.artifact_id)
+		from artifact_retirements r where r.artifact_id = $1
+	`, verification.ID).Scan(&mark, &newest); err != nil {
+		t.Fatalf("read the retirement's version mark: %v", err)
+	}
 	if events != 1 || written.Reason != "The test retires it." || written.Role != model.ArtifactRoleVerification ||
-		written.SupersededApproval == nil || written.SupersededApproval.ReviewID != approval.ID || retirement.Event.Type != model.DocumentRetiredEventType {
-		t.Fatalf("the retirement appended %d document.retired event(s) with %+v (returned %s), want one naming the reason, the role and alice's approval",
-			events, written, retirement.Event.Type)
+		written.SupersededApproval == nil || written.SupersededApproval.ReviewID != approval.ID || retirement.Event.Type != model.DocumentRetiredEventType ||
+		written.VersionsThrough != mark || mark != newest {
+		t.Fatalf("the retirement appended %d document.retired event(s) with %+v (returned %s), want one naming the reason, the role, alice's approval and the version mark %d of the row, its newest version %d",
+			events, written, retirement.Event.Type, mark, newest)
 	}
 
 	if state := approvalStateOf(t, handler, verification.ID); state == "approved" || state != "stale" {
@@ -259,5 +267,37 @@ func TestACommentsMarkOnARetiredDocumentIsRefusedAsItsEditIs(t *testing.T) {
 	}
 	if versions := latestVersion(t, database, design.ID); versions.Number != 1 {
 		t.Fatalf("the retired document reads version %d after the refused mark, want 1", versions.Number)
+	}
+}
+
+// A retired document is in no /api/v2 list of its owner's documents, as the /api/v1 lists leave it
+// out, while a list filtered by its slug still reads it, as a read by its slug does: GET
+// /api/v2/issues/{key}/artifacts and GET /api/v2/projects/{key}/artifacts alike.
+func TestTheV2DocumentListsLeaveARetiredDocumentOutUnlessItsSlugIsNamed(t *testing.T) {
+	t.Parallel()
+	handler, database := blockIndexHandler(t)
+	createReferenceAPIProject(t, handler, "CORE")
+	issue := createSpecIssue(t, handler, "CORE", "The spec.\n")
+	notes := uploadIssueDocument(t, handler, issue.Key, "notes.md", "What we found.\n")
+	retireTestDocument(t, database, notes.ID)
+	listed := func(path string) []string {
+		t.Helper()
+		response := dispatchRequest(t, handler, http.MethodGet, path, nil, "alice")
+		if response.Code != http.StatusOK {
+			t.Fatalf("GET %s: status=%d body=%s", path, response.Code, response.Body.String())
+		}
+		var ids []string
+		for _, item := range decodeBody[page[model.Artifact]](t, response).Items {
+			ids = append(ids, item.ID)
+		}
+		return ids
+	}
+	for _, base := range []string{"/api/v2/issues/" + issue.Key + "/artifacts", "/api/v2/projects/CORE/artifacts"} {
+		if ids := listed(base + "?limit=200"); slices.Contains(ids, notes.ID) {
+			t.Errorf("GET %s lists the retired document %s: %v", base, notes.ID, ids)
+		}
+		if ids := listed(base + "?slug=" + notes.Slug); !slices.Equal(ids, []string{notes.ID}) {
+			t.Errorf("GET %s?slug=%s lists %v, want the retired document %s alone", base, notes.Slug, ids, notes.ID)
+		}
 	}
 }

@@ -38,6 +38,7 @@ const issue: Issue = {
   closed_at: null,
   created_at: "2026-09-09T00:00:00Z",
   created_by: { id: "alice", kind: "user" },
+  due_date: null,
   external_links: [],
   key: "CORE-1",
   labels: [],
@@ -50,6 +51,8 @@ const issue: Issue = {
   primary_artifact_id: "artifact-1",
   verification_artifact_id: "",
   priority: null,
+  priority_from: null,
+  resolved_priority: null,
   project: "CORE",
   rank: "U",
   route: null,
@@ -80,6 +83,7 @@ const summary: IssueSummary = {
   route: null,
   repo: null,
   resolved_repo: null,
+  due_date: null,
   route_status: null,
   route_holder: null,
   route_status_reason: null,
@@ -95,6 +99,8 @@ const summary: IssueSummary = {
   blocked_by: [],
   primary_artifact_id: "artifact-1",
   priority: null,
+  priority_from: null,
+  resolved_priority: null,
   rank: "U",
   status: issue.status,
   title: issue.title,
@@ -134,6 +140,8 @@ const inboxRow: InboxRow = {
     route_status_reason: null,
   },
   priority: null,
+  priority_from: null,
+  resolved_priority: null,
   snoozed_until: null,
   question: "Which layout?",
   state: "open",
@@ -316,53 +324,56 @@ test("AssigneeControl sends null for Unassigned", async () => {
 test.each([
   ["names the project's default where the defaults read holds it", true, "carol"],
   ["keeps the person it waited on where the client has no defaults read", false, "alice"],
-])("AssigneeControl's unassign leaves an inbox row nobody handed on waiting on a person: it %s", async (_name, defaultsRead, person) => {
-  const save = Promise.withResolvers<Issue>();
-  const patchIssue = answerIssuePatches().mockImplementation(() => save.promise);
-  const { queryClient, unmount, user } = renderControl();
-  const handedOn: InboxRow = {
-    ...inboxRow,
-    asked_of: "bob",
-    asked_of_at: "2026-09-09T01:00:00Z",
-    asked_of_by: "alice",
-    id: "ask-2",
-    waiting_on_person: "bob",
-  };
-  queryClient.setQueryData(inboxKey, [{ ...inboxRow, waiting_on_person: "alice" }, handedOn]);
-  if (defaultsRead) {
-    queryClient.setQueryData(projectDefaultAssigneesQuery().queryKey, [
-      { project: "OPS", assignee: "dana" },
-      { project: "CORE", assignee: "carol" },
-    ]);
-  }
-  try {
-    // A focus with no press before it: user-event has no form for a bare focus.
-    fireEvent.focus(select());
-    await waitFor(() => expect(select().options.length).toBe(3));
-    await user.selectOptions(select(), "");
-    await waitFor(() =>
-      expect(patchIssue).toHaveBeenCalledWith("CORE-1", { assignee: null }, keyedAttempt)
-    );
+])(
+  "AssigneeControl's unassign leaves an inbox row nobody handed on waiting on a person: it %s",
+  async (_name, defaultsRead, person) => {
+    const save = Promise.withResolvers<Issue>();
+    const patchIssue = answerIssuePatches().mockImplementation(() => save.promise);
+    const { queryClient, unmount, user } = renderControl();
+    const handedOn: InboxRow = {
+      ...inboxRow,
+      asked_of: "bob",
+      asked_of_at: "2026-09-09T01:00:00Z",
+      asked_of_by: "alice",
+      id: "ask-2",
+      waiting_on_person: "bob",
+    };
+    queryClient.setQueryData(inboxKey, [{ ...inboxRow, waiting_on_person: "alice" }, handedOn]);
+    if (defaultsRead) {
+      queryClient.setQueryData(projectDefaultAssigneesQuery().queryKey, [
+        { project: "OPS", assignee: "dana" },
+        { project: "CORE", assignee: "carol" },
+      ]);
+    }
+    try {
+      // A focus with no press before it: user-event has no form for a bare focus.
+      fireEvent.focus(select());
+      await waitFor(() => expect(select().options.length).toBe(3));
+      await user.selectOptions(select(), "");
+      await waitFor(() =>
+        expect(patchIssue).toHaveBeenCalledWith("CORE-1", { assignee: null }, keyedAttempt)
+      );
 
-    // The save is still in flight: what the rows hold is the optimistic write alone.
-    const rows = queryClient.getQueryData<InboxRow[]>(inboxKey) ?? [];
-    expect(rows.map((row) => [row.id, row.issue?.assignee, row.waiting_on_person])).toEqual([
-      ["ask-1", null, person],
-      ["ask-2", null, "bob"],
-    ]);
+      // The save is still in flight: what the rows hold is the optimistic write alone.
+      const rows = queryClient.getQueryData<InboxRow[]>(inboxKey) ?? [];
+      expect(rows.map((row) => [row.id, row.issue?.assignee, row.waiting_on_person])).toEqual([
+        ["ask-1", null, person],
+        ["ask-2", null, "bob"],
+      ]);
 
-    await act(async () => {
-      save.resolve({ ...issue, assignee: null });
-      await save.promise;
-    });
-    await waitFor(() =>
-      expect(queryClient.getQueryData<IssueDetails>(detailKey)?.assignee).toBeNull()
-    );
-  } finally {
-    unmount();
-    patchIssue.mockRestore();
+      await act(async () => {
+        save.resolve({ ...issue, assignee: null });
+        await save.promise;
+      });
+      await waitFor(() =>
+        expect(queryClient.getQueryData<IssueDetails>(detailKey)?.assignee).toBeNull()
+      );
+    } finally {
+      unmount();
+      patchIssue.mockRestore();
+    }
   }
-});
+);
 
 test("AssigneeControl rolls back and shows the server's refusal when the person has not signed in", async () => {
   const patchIssue = answerIssuePatches().mockRejectedValue(

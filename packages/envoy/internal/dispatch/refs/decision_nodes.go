@@ -372,7 +372,7 @@ func writtenTies(id string, node *pmdoc.Node, attributes pmdoc.BlockAttributes) 
 		}
 		switch attribute.Kind {
 		case pmdoc.BlockAttributeAsk:
-			if ref, ok := text.ParseRef(written, ""); ok && ref.Kind == askType {
+			if ref, ok := text.ParseRef(written, text.Origins{}); ok && ref.Kind == askType {
 				ties = append(ties, Pointer{Block: id, BlockType: decisionType, Kind: attribute.Name, Target: ref})
 			}
 		case pmdoc.BlockAttributeActor:

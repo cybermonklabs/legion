@@ -26,6 +26,7 @@ import (
 
 	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -507,8 +508,8 @@ func TestTheGraphReadOfAWithdrawnRunWhoseRowsAnOlderBuildDeletedQuotesNoDeletedP
 	if posts != 0 || state == graphstore.StateGone {
 		t.Fatalf("after the delete of its row run %s holds %d going_request_posts rows and its node is %s, want none and a node not yet gone, as the release before leaves it", run.ID, posts, state)
 	}
-	if stream := rig.stream(t, run.ID, "alice", ""); stream.Code != http.StatusNotFound || decodeBody[refusalAnswer](t, stream).Code != codeGoingRequestNotFound {
-		t.Fatalf("after the delete of its row the stream of run %s answers %d %s, want 404 %s", run.ID, stream.Code, stream.Body.String(), codeGoingRequestNotFound)
+	if stream := rig.stream(t, run.ID, "alice", ""); stream.Code != http.StatusNotFound || decodeBody[refusalAnswer](t, stream).Code != apicode.GoingRequestNotFound.V1Name() {
+		t.Fatalf("after the delete of its row the stream of run %s answers %d %s, want 404 %s", run.ID, stream.Code, stream.Body.String(), apicode.GoingRequestNotFound.V1Name())
 	}
 
 	address := "dispatch://" + graphstore.KindInteraction + "/" + run.ID

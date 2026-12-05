@@ -26,10 +26,15 @@ type Retirement struct {
 	SupersededApproval *model.SupersededApproval
 }
 
-// ErrDocumentRetired refuses what a retired document no longer takes: a second retirement of it
-// (it is retired once, with one document.retired event), and a live write into it, a version of it
-// or a rebuild of it, which its owner's lock reads it retired under (retiredWriteRefusal,
-// RetiredDocumentError).
+// documentRetirement is the record the decisions pass restores if it leaves work.
+type documentRetirement struct {
+	first, latest                   time.Time
+	updatesThrough, versionsThrough int64
+}
+
+// ErrDocumentRetired refuses another retirement, a live write, a version or a rebuild while the
+// retirement row stands. The write reads that row under the document owner's lock
+// (retiredWriteRefusal).
 var ErrDocumentRetired = errors.New("docs: the document is retired already")
 
 // RetiredDocumentError is a write refused because its document is retired: a live write
@@ -79,14 +84,15 @@ var errRetirementReason = errors.New("docs: a retirement needs a reason")
 // its own broker after its commit.
 var retirementEvents = events.NewBroker()
 
-// RetireDocument retires the document artifactID, any document, inside tx: it sets
-// artifacts.retired_at and clears the document's role, states the document's
+// RetireDocument retires the document artifactID, any document, inside tx: it inserts a row into
+// artifact_retirements and clears the document's role, states the document's
 // artifact node gone, appends one document.retired event naming the reason, and supersedes the
 // approval the document holds, which it reports. The document keeps its row, its versions, its
 // reviews, its comments, its block texts and its slug, so its versions stay readable and a
 // citation of it stays valid: its address resolves to its issue from then on (refs'
-// loadArtifactNodes), every list of its issue's or its project's documents leaves it out, and no
-// role lookup finds it, its slug included.
+// loadArtifactNodes), and every list of its issue's or its project's documents leaves it out.
+// The decisions lookup (decisions_documents()) includes a retired decisions document only with
+// a newer version or with stored changes past its update mark.
 //
 // It takes no new text after it: every process closes its room of the document once tx commits,
 // through the announcement a removal sends (AnnounceDocumentRemoved), a socket that comes back is
@@ -115,6 +121,12 @@ var retirementEvents = events.NewBroker()
 // QueueNodes, then graphstore.Caused). A document already retired is refused with
 // ErrDocumentRetired, and a reason that is blank with errRetirementReason.
 func RetireDocument(ctx context.Context, tx pgx.Tx, artifactID string, actor model.Actor, reason string) (Retirement, error) {
+	return retireDocument(ctx, tx, artifactID, actor, reason, nil)
+}
+
+// retireDocument keeps the first retirement time when the decisions pass cleared a prior row
+// in this transaction. The latest retirement always takes this transaction's time.
+func retireDocument(ctx context.Context, tx pgx.Tx, artifactID string, actor model.Actor, reason string, prior *documentRetirement) (Retirement, error) {
 	reason = strings.TrimSpace(reason)
 	if reason == "" {
 		return Retirement{}, errRetirementReason
@@ -129,8 +141,9 @@ func RetireDocument(ctx context.Context, tx pgx.Tx, artifactID string, actor mod
 	var createdAt, at time.Time
 	var retired bool
 	if err := tx.QueryRow(ctx, `
-		select ref_key, coalesce(role, ''), session_id, created_by, created_at, retired_at is not null, now()
-		from artifacts where id = $1
+		select a.ref_key, coalesce(a.role, ''), a.session_id, a.created_by, a.created_at,
+		       exists (select 1 from artifact_retirements r where r.artifact_id = a.id), now()
+		from artifacts a where a.id = $1
 	`, artifactID).Scan(&refKey, &role, &session, &createdBy, &createdAt, &retired, &at); err != nil {
 		return Retirement{}, fmt.Errorf("read the document to retire: %w", err)
 	}
@@ -149,8 +162,16 @@ func RetireDocument(ctx context.Context, tx pgx.Tx, artifactID string, actor mod
 	if err != nil {
 		return Retirement{}, err
 	}
-	if _, err := tx.Exec(ctx, `update artifacts set retired_at = now(), role = null where id = $1`, artifactID); err != nil {
+	var first *time.Time
+	if prior != nil {
+		first = &prior.first
+	}
+	var versionsThrough int64
+	if err := tx.QueryRow(ctx, insertArtifactRetirement, artifactID, first).Scan(&versionsThrough); err != nil {
 		return Retirement{}, fmt.Errorf("retire the document: %w", err)
+	}
+	if _, err := tx.Exec(ctx, `update artifacts set role = null where id = $1`, artifactID); err != nil {
+		return Retirement{}, fmt.Errorf("clear the retired document's role: %w", err)
 	}
 	superseded, err := standingApproval(ctx, tx, artifactID)
 	if err != nil {
@@ -159,7 +180,7 @@ func RetireDocument(ctx context.Context, tx pgx.Tx, artifactID string, actor mod
 	event, err := retirementEvents.Append(ctx, tx, documentAskEvent(owner, artifactID, model.DocumentRetiredEventType, actor,
 		model.DocumentRetiredEventPayload{
 			ArtifactID: artifactID, RefKey: refKey, Name: owner.Name, Role: role, Reason: reason,
-			SupersededApproval: superseded,
+			SupersededApproval: superseded, VersionsThrough: versionsThrough,
 		}))
 	if err != nil {
 		return Retirement{}, fmt.Errorf("append %s: %w", model.DocumentRetiredEventType, err)
@@ -201,11 +222,57 @@ func retiredPreventions(ctx context.Context, tx pgx.Tx, artifactID, refKey strin
 	return retracted, nil
 }
 
-// documentRetired is whether the document whose id is room is retired (artifacts.retired_at),
+// retirementUpdateHead includes the newest stored update even when a pending prune has moved
+// the visible head to its ceiling. It also includes a checkpoint that outlived the rows.
+func retirementUpdateHead(artifact string) string {
+	return `greatest(
+		coalesce((select max(version) from doc_updates where artifact_id = ` + artifact + `), 0),
+		coalesce((select ceiling from doc_checkpoints where artifact_id = ` + artifact + `), 0)
+	)`
+}
+
+// The decisions pass uses joinAtOnce, so its writes and room flushes have already run. The
+// version mark (versions_through) is the document's newest version number, read after this
+// transaction's own versions; the transaction holds the owner's lock to its commit, so every
+// version written after the retirement numbers above it (refs.RetiredOwedAgain). The insert
+// answers the mark, which the document.retired event records too.
+var insertArtifactRetirement = `
+	insert into artifact_retirements (artifact_id, retired_at, last_retired_at, updates_through, versions_through)
+	values ($1, coalesce($2::timestamptz, now()), now(), ` + retirementUpdateHead("$1") + `,
+		coalesce((select max(number) from artifact_versions where artifact_id = $1), 0))
+	returning versions_through`
+
+// retirementColumns are the columns of an artifact_retirements row a documentRetirement holds, in
+// the order its fields name them.
+const retirementColumns = `retired_at, last_retired_at, updates_through, versions_through`
+
+// fields are where a read of retirementColumns scans them.
+func (r *documentRetirement) fields() []any {
+	return []any{&r.first, &r.latest, &r.updatesThrough, &r.versionsThrough}
+}
+
+// clearRetirement deletes the retirement row of artifactID in tx, which the decisions pass does
+// under the owner's lock so it can write the document, and answers the row as it stood.
+func clearRetirement(ctx context.Context, tx pgx.Tx, artifactID string) (documentRetirement, error) {
+	var cleared documentRetirement
+	err := tx.QueryRow(ctx, `delete from artifact_retirements where artifact_id = $1 returning `+retirementColumns, artifactID).
+		Scan(cleared.fields()...)
+	return cleared, err
+}
+
+// putBack inserts r, a row clearRetirement answered, as the retirement row of artifactID in tx,
+// unchanged: the decisions pass puts it back where it leaves work.
+func (r *documentRetirement) putBack(ctx context.Context, tx pgx.Tx, artifactID string) error {
+	_, err := tx.Exec(ctx, `insert into artifact_retirements (artifact_id, `+retirementColumns+`) values ($1, $2, $3, $4, $5)`,
+		artifactID, r.first, r.latest, r.updatesThrough, r.versionsThrough)
+	return err
+}
+
+// documentRetired is whether the document whose id is room is retired (artifact_retirements),
 // read from q.
 func documentRetired(ctx context.Context, q Queryer, room string) (bool, error) {
 	var retired bool
-	if err := q.QueryRow(ctx, `select retired_at is not null from artifacts where id = $1`, room).Scan(&retired); err != nil {
+	if err := q.QueryRow(ctx, `select exists (select 1 from artifact_retirements r where r.artifact_id = a.id) from artifacts a where a.id = $1`, room).Scan(&retired); err != nil {
 		return false, fmt.Errorf("read whether the document is retired: %w", err)
 	}
 	return retired, nil

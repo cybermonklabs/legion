@@ -37,6 +37,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -119,7 +120,7 @@ func (s *server) reasoningCallerOf(w http.ResponseWriter, r *http.Request, suppl
 func (s *server) resolveCaller(w http.ResponseWriter, r *http.Request) (model.Actor, *http.Request, bool) {
 	actor, human, err := s.optionalActor(r)
 	if err != nil {
-		s.writeAuthenticationError(w, err)
+		s.writeAuthenticationError(w, r, err)
 		return model.Actor{}, nil, false
 	}
 	return actor, r.WithContext(context.WithValue(r.Context(), resolvedCallerKey{}, resolvedCaller{actor: actor, human: human})), true
@@ -224,7 +225,7 @@ func lensKindNamed(ctx context.Context, q refs.Queryer, who model.Actor, id stri
 		return model.GraphNode{}, err
 	}
 	if !found {
-		return model.GraphNode{}, errorf(http.StatusBadRequest, codeInvalidPointer,
+		return model.GraphNode{}, errorf(apicode.InvalidPointer,
 			"no lens_kind node holds the id %q: a lens's kind is one of the catalogue's, and %s", id, lensCatalogueRead)
 	}
 	return node, nil
@@ -390,7 +391,7 @@ func findingWritten(node graphstore.Node, text string) lensFinding {
 func (s *server) invokeLens(w http.ResponseWriter, r *http.Request) {
 	var input lensInvocationInput
 	if err := decodeJSON(r, &input); err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	caller, ok := s.reasoningCallerOf(w, r, input.Actor)
@@ -398,45 +399,45 @@ func (s *server) invokeLens(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if blankText(input.Kind) {
-		writeError(w, codeLensKindRequired, http.StatusBadRequest,
+		writeError(w, r, apicode.LensKindRequired,
 			"a lens carries exactly one kind: name the id of a lens_kind node in kind; "+lensCatalogueRead)
 		return
 	}
 	if blankText(input.On) {
-		writeError(w, codeLensInput, http.StatusBadRequest,
+		writeError(w, r, apicode.LensInput,
 			"on is required: the dispatch:// address of the node under the issue the lens is invoked on")
 		return
 	}
 	for index, text := range input.Findings {
 		if blankText(text) {
-			writeError(w, codeLensInput, http.StatusBadRequest, fmt.Sprintf("finding %d holds no text", index+1))
+			writeError(w, r, apicode.LensInput, fmt.Sprintf("finding %d holds no text", index+1))
 			return
 		}
 	}
 	if _, err := graphstore.VisibilityFor(input.Visibility, caller.proving); err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	ctx, key, reader := r.Context(), r.PathValue("key"), caller.reader()
 	tx, err := s.begin(ctx)
 	if err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	defer tx.Rollback(ctx)
 	at, err := transactionNow(ctx, tx)
 	if err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	on, onEnd, err := findWrittenNode(ctx, tx, reader, key, input.On)
 	if err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	kind, err := lensKindNamed(ctx, tx, reader, input.Kind)
 	if err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	id := uuid.NewString()
@@ -457,7 +458,7 @@ func (s *server) invokeLens(w http.ResponseWriter, r *http.Request) {
 	if input.TriggeredBy != nil {
 		trigger, triggerEnd, err := findEndUnderIssue(ctx, tx, reader, key, *input.TriggeredBy)
 		if err != nil {
-			s.writeHandlerError(w, err)
+			s.writeHandlerError(w, r, err)
 			return
 		}
 		lens.tuples = append(lens.tuples, graphstore.Tuple{
@@ -478,11 +479,11 @@ func (s *server) invokeLens(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		// The ends a refusal of the lens's triggered_by names: the lens, then the lens it names.
 		refusal, _ := refusalNamed(err, namedEnd{storedEnd: storedEnd{kind: graphstore.KindLens, id: id}, address: address}, triggerNamed)
-		s.writeHandlerError(w, refusal)
+		s.writeHandlerError(w, r, refusal)
 		return
 	}
 	if err := tx.Commit(ctx); err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	invoked := written[0]
@@ -524,7 +525,7 @@ type lensFindingInput struct {
 func (s *server) addLensFinding(w http.ResponseWriter, r *http.Request) {
 	var input lensFindingInput
 	if err := decodeJSON(r, &input); err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	caller, ok := s.reasoningCallerOf(w, r, input.Actor)
@@ -532,32 +533,32 @@ func (s *server) addLensFinding(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if blankText(input.Text) {
-		writeError(w, codeFindingInput, http.StatusBadRequest, "text is required: the finding's text")
+		writeError(w, r, apicode.FindingInput, "text is required: the finding's text")
 		return
 	}
 	if _, err := graphstore.VisibilityFor(input.Visibility, caller.proving); err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	ctx, key := r.Context(), r.PathValue("key")
 	tx, err := s.begin(ctx)
 	if err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	defer tx.Rollback(ctx)
 	at, err := transactionNow(ctx, tx)
 	if err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	lens, _, err := findWrittenNode(ctx, tx, caller.reader(), key, r.PathValue("id"))
 	if err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	if lens.Kind != graphstore.KindLens {
-		writeError(w, codeInvalidPointer, http.StatusBadRequest, fmt.Sprintf(
+		writeError(w, r, apicode.InvalidPointer, fmt.Sprintf(
 			"a finding stands under a lens, and %s is %s", cmp.Or(lens.Ref, r.PathValue("id")), graphstore.WithArticle(lens.Kind)))
 		return
 	}
@@ -569,11 +570,11 @@ func (s *server) addLensFinding(w http.ResponseWriter, r *http.Request) {
 		nodes: []reasoningNode{newFinding(lens.ID, visibility, input.Text)},
 	})
 	if err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	if err := tx.Commit(ctx); err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	WriteJSON(w, http.StatusCreated, findingWritten(written[0], input.Text))
@@ -634,7 +635,7 @@ type riskWritten struct {
 func (s *server) writeRisk(w http.ResponseWriter, r *http.Request) {
 	var input riskInput
 	if err := decodeJSON(r, &input); err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	caller, ok := s.reasoningCallerOf(w, r, input.Actor)
@@ -646,35 +647,35 @@ func (s *server) writeRisk(w http.ResponseWriter, r *http.Request) {
 		{"early_warning", input.EarlyWarning}, {"prevention", input.Prevention},
 	} {
 		if blankText(required.value) {
-			writeError(w, codeRiskInput, http.StatusBadRequest, required.name+" is required: a risk names the pre-mortem lens it stands under (lens), the failure (heading), the sign it is seen coming by (early_warning) and what keeps it from happening (prevention)")
+			writeError(w, r, apicode.RiskInput, required.name+" is required: a risk names the pre-mortem lens it stands under (lens), the failure (heading), the sign it is seen coming by (early_warning) and what keeps it from happening (prevention)")
 			return
 		}
 	}
 	if _, err := graphstore.VisibilityFor(input.Visibility, caller.proving); err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	ctx, key, reader := r.Context(), r.PathValue("key"), caller.reader()
 	tx, err := s.begin(ctx)
 	if err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	defer tx.Rollback(ctx)
 	if input.PreventedBy != nil {
 		if err := lockReasoningOwners(ctx, tx, key, []string{*input.PreventedBy}); err != nil {
-			s.writeHandlerError(w, err)
+			s.writeHandlerError(w, r, err)
 			return
 		}
 	}
 	at, err := transactionNow(ctx, tx)
 	if err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	lens, lensEnd, err := findWrittenNode(ctx, tx, reader, key, input.Lens)
 	if err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	id := uuid.NewString()
@@ -685,7 +686,7 @@ func (s *server) writeRisk(w http.ResponseWriter, r *http.Request) {
 	if input.PreventedBy != nil {
 		check, checkEnd, err = pointerEnd(ctx, tx, reader, key, graphstore.TuplePreventedBy, *input.PreventedBy)
 		if err != nil {
-			s.writeHandlerError(w, err)
+			s.writeHandlerError(w, r, err)
 			return
 		}
 		checks = []storedEnd{checkEnd}
@@ -697,11 +698,11 @@ func (s *server) writeRisk(w http.ResponseWriter, r *http.Request) {
 	})
 	if err != nil {
 		refusal, _ := refusalNamed(err, namedEnd{storedEnd: checkEnd, address: check.Ref})
-		s.writeHandlerError(w, refusal)
+		s.writeHandlerError(w, r, refusal)
 		return
 	}
 	if err := tx.Commit(ctx); err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	node := written[0]

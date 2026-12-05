@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 // movedLens is the lens writeLensNode writes.
@@ -98,7 +99,7 @@ func TestTheClosureAnswersTheLensACitedDocumentMovedTo(t *testing.T) {
 
 	closureOf := func(key string) []Member {
 		t.Helper()
-		references, err := Closure(ctx, database.Pool, model.Actor{}, key, "")
+		references, err := Closure(ctx, database.Pool, model.Actor{}, key, text.Origins{})
 		if err != nil {
 			t.Fatalf("read the references of %s: %v", key, err)
 		}

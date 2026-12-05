@@ -6,49 +6,71 @@
  *  Every row runs the script with stand-ins for each program that reaches past this host: `curl`,
  *  which answers Dispatch's /healthz, priorities and issue reads from the row's own table and
  *  records each request's User-Agent and URL; `gh`, which answers GitHub's compare with the row's
- *  status and records its arguments; `gcloud`, which answers `logging read` with the row's lines,
- *  the probe id its filter names put in each, and records its arguments; and `sleep`, which
- *  records its argument and returns at once. Each is a bash function the script's bash imports
- *  from its environment, so the script runs unchanged, calls each by the name it calls the
- *  program by, and starts no process for a request (`standIns` says why). So the script's 30 s
- *  pauses between reads of the log cost nothing, and the rows count them; the script itself holds
- *  no variable a test sets for its waits. The three-hour wait and the two-hour window are read
- *  against the host's own clock, from the FLEET_SINCE and PROBE_AT a row gives. DISPATCH_URL names
- *  a host no row reaches.
+ *  status and records its arguments; `gcloud`, which answers the `logging read` of the fleet's
+ *  announcement with the row's entries and each other one with the row's lines, the probe id its
+ *  filter names put in each, and records its arguments; and `sleep`, which records its argument
+ *  and returns at once. Each is a bash function the script's bash imports from its environment, so
+ *  the script runs unchanged, calls each by the name it calls the program by, and starts no
+ *  process for a request (`standIns` says why). So the script's 30 s pauses between reads of the
+ *  log cost nothing, and the rows count them; the script itself holds no variable a test sets for
+ *  its waits. The three-hour wait and the two-hour window are read against the host's own clock,
+ *  from the time of the announcement and the FLEET_SINCE and PROBE_AT a row gives. DISPATCH_URL
+ *  names a host no row reaches. What this file shares with `priorities-production.test.ts`, the
+ *  stand-in `gh` among it, is `production-look-fixture.ts`'s.
  *
  *  A row that replays an earlier probe (PROBE_ID, PROBE_AT and PROBE_STOPPED given) has a `curl`
  *  that fails and is recorded where it runs, so the row holds that the look sent nothing.
  */
 
 import { expect, test } from "bun:test";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { fileURLToPath } from "node:url";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 
-import { masked, rowLimit, runBounded } from "./bounded-subprocess";
-
-const dispatchPackage = fileURLToPath(new URL("../..", import.meta.url));
+import { rowLimit, runBounded } from "./bounded-subprocess";
+import {
+  type Announcement,
+  accessLogRead,
+  announcedMsgEscaped,
+  announcementAnswer,
+  announcementEntry,
+  announcementRead,
+  anotherSha,
+  curlArguments,
+  dispatchPackage,
+  dispatchUrl,
+  distinct,
+  entryTime,
+  fleetCompare,
+  fleetSha,
+  gcloudCalls,
+  gcloudRecord,
+  gh,
+  healthz,
+  logReadRefusedReason,
+  lookEnv,
+  mergeSha,
+  type Printed,
+  printed,
+  recorded,
+  requestLine,
+  requiredInputs,
+  said,
+  secondsOf,
+  stamp,
+  standInFunctions,
+  times,
+} from "./production-look-fixture";
 
 type Form = "page" | "open" | "whole";
 const forms: readonly Form[] = ["page", "open", "whole"];
 
-/** MERGE_SHA, and the commit production's fleet serves in every row that names none of its own. */
-const mergeSha = "4f1c2b9e8d7a6c5b4a39281706f5e4d3c2b1a090";
-const fleetSha = "9a8b7c6d5e4f30211203f4e5d6c7b8a9f0e1d2c3";
 /** The 16 hex digits of a probe id a replay row makes up. */
 const nonce = "0123456789abcdef";
-/** DISPATCH_URL in every row: a host no row reaches. */
-const dispatchUrl = "https://dispatch.internal.example";
-/** The arguments of `gh` for GitHub's compare of MERGE_SHA with `fleetSha`. */
-const fleetCompare = `api repos/cybermonklabs/legion/compare/${mergeSha}...${fleetSha} --jq .status`;
 
-/** The inputs every look requires. The bearer and the logging project are made up. */
+/** The inputs every look requires: both looks' own, and the bearer, which is made up. */
 const required: Readonly<Record<string, string>> = {
-  DISPATCH_URL: dispatchUrl,
+  ...requiredInputs,
   DISPATCH_TOKEN: "not-a-real-bearer",
-  MERGE_SHA: mergeSha,
-  LOGGING_PROJECT: "example-logging-project",
 };
 
 /** GET /api/v1/priorities as the stand-in answers it: the second priority holds the most open
@@ -82,61 +104,41 @@ interface Production {
   readonly sendsNothing?: boolean;
   /** The text `gcloud logging read` answers, a line each, `@PROBE@` standing for the probe id. */
   readonly log?: readonly string[];
-  /** How many reads of the log answer nothing before the reads that answer `log`. */
+  /** How many reads of the probe's lines answer nothing before the reads that answer `log`. */
   readonly lateReads?: number;
+  /** What `gcloud logging read` answers the read of the fleet's announcement (`Announcement`). */
+  readonly announcement?: Announcement;
 }
 
-/** The four stand-ins of a look, as its environment carries them, and the log in `dir`/log. Each
- *  stand-in is a bash function in a `BASH_FUNC_<name>%%` variable, the form in which bash exports
- *  a function, so the script's bash imports it and runs it in place of the program of that name:
- *  each runs in the shell that calls it and starts no process. A look of 600 reads that started a
- *  process for each one took from 1.9 s to 60.1 s in one leg of the repeated harness lane (run
- *  45866491242, round 3), so its 60 s bound decided the row there. Executables of the same names
- *  come first on PATH and only fail, so a shell that did not import a function reaches nothing
- *  past this host. What the stand-ins record goes in `dir`, and lasts from one look of a row to the
- *  next; each also records the process and the subshell depth it ran in, which the row "each
- *  stand-in a look calls runs in the shell that calls it" reads. */
+/** The four stand-ins of a look, as its environment carries them (`standInFunctions`), and the
+ *  log in `dir`/log. Each runs in the shell that calls it and starts no process: a look of 600
+ *  reads that started a process for each one took from 1.9 s to 60.1 s in one leg of the repeated
+ *  harness lane (run 45866491242, round 3), so its 60 s bound decided the row there. What the
+ *  stand-ins record goes in `dir`, and lasts from one look of a row to the next; each also records
+ *  the process and the subshell depth it ran in, which the row "each stand-in a look calls runs in
+ *  the shell that calls it" reads. */
 function standIns(dir: string, production: Production): Record<string, string> {
   const time = (form: Form) => (production.slowForm === form ? "1.500000" : "0.040000");
   const status = production.issueStatus ?? 200;
   const issues = production.noIssue ? [] : [{ key: "ACME-1", title: "One issue" }];
   const page = JSON.stringify({ issues, total: issues.length, limit: 50, offset: 0 });
   const list = JSON.stringify(issues);
-  const fleet = production.fleetCommit === undefined ? fleetSha : production.fleetCommit;
-  const healthz = JSON.stringify({ ok: true, commit: fleet, fleet_commit: fleet });
   const shells = join(dir, "shells");
   const curl = [
-    "local out='' agent='' url=''",
-    'while [ "$#" -gt 0 ]; do',
-    "  case $1 in",
-    "    -o) out=$2; shift ;;",
-    "    -A) agent=$2; shift ;;",
-    "    -w | -H | --max-time) shift ;;",
-    "    -*) ;;",
-    "    *) url=$1 ;;",
-    "  esac",
-    "  shift",
-    "done",
+    ...curlArguments,
     `printf '%s %s\\n' "$agent" "$url" >>'${join(dir, "curl-calls")}'`,
     `printf 'curl %s %s\\n' "$BASHPID" "$BASH_SUBSHELL" >>'${shells}'`,
     ...(production.sendsNothing
       ? ["echo 'curl: this look was to send nothing' >&2", "return 7"]
       : []),
     "case $url in",
-    `  */healthz) printf '%s' '${healthz}' >"$out"; echo '200 0.012000' ;;`,
+    `  */healthz) printf '%s' '${healthz(production.fleetCommit)}' >"$out"; echo '200 0.012000' ;;`,
     `  */api/v1/priorities) printf '%s' '${priorities}' >"$out"; echo '200 0.031000' ;;`,
     `  *'/api/v1/issues?'*'&limit=50') printf '%s' '${page}' >"$out"; echo '${status} ${time("page")}' ;;`,
     `  *'/api/v1/issues?'*'&open=true') printf '%s' '${list}' >"$out"; echo '${status} ${time("open")}' ;;`,
     `  *'/api/v1/issues?advances='*) printf '%s' '${list}' >"$out"; echo '${status} ${time("whole")}' ;;`,
     `  *) echo "curl: no answer for $url" >&2; return 6 ;;`,
     "esac",
-  ];
-  const gh = [
-    `printf '%s\\n' "$*" >>'${join(dir, "gh-calls")}'`,
-    `printf 'gh %s %s\\n' "$BASHPID" "$BASH_SUBSHELL" >>'${shells}'`,
-    production.compare === "unanswered"
-      ? "echo 'HTTP 502: Bad Gateway (https://api.github.com/repos/cybermonklabs/legion/compare)' >&2; return 1"
-      : `echo '${production.compare ?? "ahead"}'`,
   ];
   // The probe id the filter names, a commit's 40 hex digits, a slash and 16 hex digits, is read
   // with a glob and not a regular expression, which would set the script's own BASH_REMATCH. The
@@ -146,8 +148,9 @@ function standIns(dir: string, production: Production): Record<string, string> {
   const probeId = `${"[0-9a-f]".repeat(40)}/${"[0-9a-f]".repeat(16)}`;
   const gcloud = [
     `local dir='${dir}' calls=0 probe='' argument='' text=''`,
-    `{ printf 'call\\0'; printf '%s\\0' "$@"; } >>"$dir/gcloud-calls"`,
+    gcloudRecord(dir),
     `printf 'gcloud %s %s\\n' "$BASHPID" "$BASH_SUBSHELL" >>'${shells}'`,
+    ...announcementAnswer(production.announcement),
     'read -r calls 2>/dev/null <"$dir/gcloud-count" || calls=0',
     "calls=$((calls + 1))",
     `printf '%s\\n' "$calls" >"$dir/gcloud-count"`,
@@ -166,48 +169,24 @@ function standIns(dir: string, production: Production): Record<string, string> {
     `printf '%s\\n' "$*" >>'${join(dir, "sleeps")}'`,
     `printf 'sleep %s %s\\n' "$BASHPID" "$BASH_SUBSHELL" >>'${shells}'`,
   ];
-  const bin = join(dir, "bin");
-  mkdirSync(bin, { recursive: true });
-  const unreached = [
-    "#!/bin/sh",
-    `echo "$0: this row's stand-in function of that name did not reach the script's shell" >&2`,
-    "exit 127",
-    "",
-  ].join("\n");
-  const env: Record<string, string> = { PATH: `${bin}:${process.env.PATH ?? ""}` };
-  for (const [name, body] of Object.entries({ curl, gh, gcloud, sleep })) {
-    writeFileSync(join(bin, name), unreached, { mode: 0o755 });
-    env[`BASH_FUNC_${name}%%`] = ["() {", ...body.map((line) => `  ${line}`), "}"].join("\n");
-  }
-  writeFileSync(join(dir, "log"), (production.log ?? []).join("\n"));
-  return env;
+  return standInFunctions(
+    dir,
+    {
+      curl,
+      gh: gh(dir, production.compare, [
+        `printf 'gh %s %s\\n' "$BASHPID" "$BASH_SUBSHELL" >>'${shells}'`,
+      ]),
+      gcloud,
+      sleep,
+    },
+    production.log
+  );
 }
 
-/** The text of a file of `dir`, empty where the file is missing. Any other failure to read it
- *  throws. */
-function recordedText(dir: string, name: string): string {
-  try {
-    return readFileSync(join(dir, name), "utf8");
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return "";
-    throw error;
-  }
-}
-
-/** The lines a file of `dir` holds, none where the file is missing. */
-function recorded(dir: string, name: string): string[] {
-  return recordedText(dir, name).split("\n").slice(0, -1);
-}
-
-/** What one look did: its exit code and output, the lines of its stdout but the empty ones, and
- *  what the stand-ins recorded so far in the row's directory, this look's and any earlier look's of
- *  the row: each request `curl` was asked for, the arguments of each `gh` and `gcloud` call, and
- *  each pause `sleep` was asked for. */
-interface Look {
-  readonly code: number;
-  readonly stdout: string;
-  readonly stderr: string;
-  readonly lines: readonly string[];
+/** What one look did: what it printed, and what the stand-ins recorded so far in the row's
+ *  directory, this look's and any earlier look's of the row: each request `curl` was asked for,
+ *  the arguments of each `gh` and `gcloud` call, and each pause `sleep` was asked for. */
+interface Look extends Printed {
   readonly requests: readonly { readonly agent: string; readonly url: string }[];
   readonly gh: readonly string[];
   readonly gcloud: readonly (readonly string[])[];
@@ -216,58 +195,31 @@ interface Look {
 
 /** One look: the script run from the package root with the stand-ins of `production` in its
  *  environment, the required inputs with `inputs` over them (an undefined one taken away), and
- *  `label` as DISPATCH_E2E_CASE, which the script never reads and which tells the cost lines apart. */
+ *  `label` as DISPATCH_E2E_CASE. */
 async function look(
   dir: string,
   label: string,
   production: Production,
   inputs: Readonly<Record<string, string | undefined>> = {}
 ): Promise<Look> {
-  const env: Record<string, string> = {
-    DISPATCH_E2E_CASE: label,
-    HOME: process.env.HOME ?? "",
-    ...standIns(dir, production),
-    ...(process.env.TMPDIR === undefined ? {} : { TMPDIR: process.env.TMPDIR }),
-  };
-  for (const [name, value] of Object.entries({ ...required, ...inputs })) {
-    if (value !== undefined) env[name] = value;
-  }
+  const functions = standIns(dir, production);
   const run = await runBounded({
     argv: ["bash", "e2e/acceptance/priority-list-production.sh"],
     bound: "short",
     cwd: dispatchPackage,
-    env,
+    env: lookEnv(label, functions, { ...required, ...inputs }),
     from: import.meta.url,
   });
   return {
-    code: run.code,
-    stdout: run.stdout,
-    stderr: run.stderr,
-    lines: run.stdout.split("\n").filter((line) => line !== ""),
+    ...printed(run),
     requests: recorded(dir, "curl-calls").map((line) => {
       const space = line.indexOf(" ");
       return { agent: line.slice(0, space), url: line.slice(space + 1) };
     }),
     gh: recorded(dir, "gh-calls"),
-    gcloud: recordedText(dir, "gcloud-calls")
-      .split("call\0")
-      .slice(1)
-      .map((call) => call.split("\0").slice(0, -1)),
+    gcloud: gcloudCalls(dir),
     sleeps: recorded(dir, "sleeps"),
   };
-}
-
-/** What a row's failure says of a look: its exit code and all it printed. */
-function said({ code, stdout, stderr }: Look): string {
-  return ` The script exited ${code}. Its stdout read:\n${stdout || "(nothing)"}\nIts stderr read:\n${masked(stderr) || "(nothing)"}`;
-}
-
-/** The epoch seconds of a time as the script prints one, and the reverse. */
-function secondsOf(time: string): number {
-  return Date.parse(time) / 1000;
-}
-function stamp(seconds: number): string {
-  return new Date(seconds * 1000).toISOString().replace(/\.\d{3}Z$/, "Z");
 }
 
 /** The host's clock around a look, in whole seconds: no earlier than the look's start and no later
@@ -277,8 +229,7 @@ function clock(): { from: number; to: () => number } {
   return { from, to: () => Math.ceil(Date.now() / 1000) };
 }
 
-/** One access log line as Dispatch's server writes it through slog's text handler (the example of
- *  "Access log" in `cmd/dispatch/README.md`), for a read of `form` by the probe `probe`. */
+/** One access log line (`requestLine`) for a read of `form` by the probe `probe`. */
 function accessLine(
   form: Form,
   elapsed: number,
@@ -289,21 +240,23 @@ function accessLine(
     probe = "@PROBE@",
   }: { status?: number; method?: string; route?: string; probe?: string } = {}
 ): string {
-  return `time=2026-11-25T09:00:00.000Z level=INFO msg="dispatch: request" method=${method} route=${route} path=/api/v1/issues caller_kind=shared-token caller="" address=203.0.113.9 peer=10.8.0.12 user_agent=priority-list-production/${probe}/${form} status=${status} elapsed_ms=${elapsed} bytes=48211`;
+  return requestLine({
+    method,
+    route,
+    path: "/api/v1/issues",
+    callerKind: "shared-token",
+    caller: '""',
+    agent: `priority-list-production/${probe}/${form}`,
+    status,
+    elapsed,
+    bytes: 48211,
+  });
 }
 
 /** The lines of `form`, one for each time of `elapsed`. */
 function formLines(form: Form, elapsed: readonly number[]): string[] {
   return elapsed.map((ms) => accessLine(form, ms));
 }
-
-/** `count` of `value`. */
-function times<T>(count: number, value: T): T[] {
-  return Array.from({ length: count }, () => value);
-}
-
-/** 200 distinct times from 200 down to 1 ms: their p90, the 180th in ascending order, is 180. */
-const distinct = Array.from({ length: 200 }, (_, index) => 200 - index);
 
 /** A log in which every read of the three forms took the times of `distinct`, interleaved. */
 const fastLog = distinct.flatMap((ms) => forms.map((form) => accessLine(form, ms)));
@@ -467,87 +420,209 @@ for (const [label, production, inputs, wanted] of [
   );
 }
 
-/** The line that ends a look at a fleet that carries the merge before its three hours have run. */
+/** The line that ends a look at a fleet that carries the merge before its three hours have run:
+ *  the commit the fleet serves, the start of the three hours, the time they end, and that start
+ *  and the commit again as the next look takes them. */
 const fleetLine =
-  /^production's fleet serves ([0-9a-f]{40}), which carries the merge: read again at or after (\S+) with FLEET_SINCE=(\S+) FLEET_COMMIT=([0-9a-f]{40})$/;
-
-test(
-  "the first look at a fleet that carries the merge names FLEET_SINCE, now, and waits three hours",
-  async () => {
-    const time = clock();
-    const run = await look(directories(), "fleet-first", {});
-    const to = time.to();
-    const match = run.lines.map((line) => fleetLine.exec(line)).find((found) => found !== null);
-    const since = secondsOf(match?.[3] ?? "");
-    expect(
-      {
-        code: run.code,
-        fleet: match?.[1],
-        commit: match?.[4],
-        sinceIsNow: since >= time.from && since <= to,
-        wait: secondsOf(match?.[2] ?? "") - since,
-        reads: readsOf(run).length,
-      },
-      said(run)
-    ).toEqual({
-      code: 3,
-      fleet: fleetSha,
-      commit: fleetSha,
-      sinceIsNow: true,
-      wait: 10800,
-      reads: 0,
-    });
-  },
-  rowLimit("short")
-);
+  /^production's fleet serves ([0-9a-f]{40}), and its three hours start at (\S+): read again at or after (\S+) with FLEET_SINCE=\2 FLEET_COMMIT=\1$/;
 
 test(
   "a deploy during the wait starts it over for the new commit",
   async () => {
-    const earlier = "1234567890abcdef1234567890abcdef12345678";
     const time = clock();
     const run = await look(
       directories(),
       "fleet-deployed",
       {},
-      { FLEET_SINCE: stamp(time.from - 5 * 3600), FLEET_COMMIT: earlier }
+      { FLEET_SINCE: stamp(time.from - 5 * 3600), FLEET_COMMIT: anotherSha }
     );
     const to = time.to();
     const match = run.lines.map((line) => fleetLine.exec(line)).find((found) => found !== null);
-    const since = secondsOf(match?.[3] ?? "");
+    const since = secondsOf(match?.[2] ?? "");
     expect(
       {
         code: run.code,
-        commit: match?.[4],
+        fleet: match?.[1],
         sinceIsNow: since >= time.from && since <= to,
         reads: readsOf(run).length,
       },
       said(run)
-    ).toEqual({ code: 3, commit: fleetSha, sinceIsNow: true, reads: 0 });
+    ).toEqual({ code: 3, fleet: fleetSha, sinceIsNow: true, reads: 0 });
   },
   rowLimit("short")
 );
 
 test(
-  "a look before the three hours have run names the time they end, and the same FLEET_SINCE",
+  "a fleet whose newest announcement names its commit four hours ago has served its three hours: a first look does not wait, and goes on to the probe",
   async () => {
-    const since = stamp(Math.floor(Date.now() / 1000) - 3600);
-    const run = await look(
-      directories(),
-      "fleet-waiting",
-      {},
-      { FLEET_SINCE: since, FLEET_COMMIT: fleetSha }
-    );
-    expect({ code: run.code, lines: run.lines, reads: readsOf(run).length }, said(run)).toEqual({
-      code: 3,
-      lines: [
-        `production's fleet serves ${fleetSha}, which carries the merge: read again at or after ${stamp(secondsOf(since) + 10800)} with FLEET_SINCE=${since} FLEET_COMMIT=${fleetSha}`,
-      ],
-      reads: 0,
+    const run = await look(directories(), "announced-settled", {
+      announcement: [announcementEntry(Math.floor(Date.now() / 1000) - 4 * 3600, fleetSha)],
+      log: fastLog,
+    });
+    expect(
+      {
+        code: run.code,
+        waited: run.lines.some((line) => fleetLine.test(line)),
+        probes: run.lines.filter((line) => probeLine.test(line)).length,
+        grepped: passingLines.map((line) => run.lines.some((printed) => line.test(printed))),
+        reads: readsOf(run).length,
+        firstLogRead: run.gcloud[0],
+      },
+      said(run)
+    ).toEqual({
+      code: 0,
+      waited: false,
+      probes: 1,
+      grepped: [true, true, true],
+      reads: 600,
+      firstLogRead: announcementRead,
     });
   },
   rowLimit("short")
 );
+
+for (const [label, inputs, nanoseconds, since] of [
+  ["on a first look", {}, 0, 0],
+  ["whatever FLEET_SINCE an earlier look named for that commit", settled(), 0, 0],
+  ["a fraction of a second counted as a whole one", {}, 328_125_677, 1],
+] as const) {
+  test(
+    `a fleet whose newest announcement names its commit an hour ago waits three hours from that time, ${label}`,
+    async () => {
+      const at = Math.floor(Date.now() / 1000) - 3600;
+      const run = await look(
+        directories(),
+        `announced-waiting-${label}`,
+        { announcement: [announcementEntry(at, fleetSha, nanoseconds)] },
+        inputs
+      );
+      expect(
+        { code: run.code, lines: run.lines, reads: readsOf(run).length, logReads: run.gcloud },
+        said(run)
+      ).toEqual({
+        code: 3,
+        lines: [
+          `production's fleet serves ${fleetSha}, and its three hours start at ${stamp(at + since)}: read again at or after ${stamp(at + since + 10800)} with FLEET_SINCE=${stamp(at + since)} FLEET_COMMIT=${fleetSha}`,
+        ],
+        reads: 0,
+        logReads: [announcementRead],
+      });
+    },
+    rowLimit("short")
+  );
+}
+
+/** What the read of the fleet's announcement answers where it does not say when the fleet began to
+ *  serve `fleetSha`. Each entry is `at`, four hours ago in every row, so a look that counted from
+ *  it would not wait. */
+const silentAnnouncements: readonly (readonly [string, (at: number) => string[]])[] = [
+  ["names another commit", (at) => [announcementEntry(at, anotherSha)]],
+  [
+    "names another commit, whose entry holds no time as Logging writes one",
+    (at) => [announcementEntry(at, anotherSha).replace(/^[^\t]*/, "yesterday")],
+  ],
+  [
+    "holds the message and the fleet's commit only inside another field's text",
+    (at) => [
+      `${entryTime(at)}\t${requestLine({
+        method: "GET",
+        route: "/api/v1/issues",
+        path: "/api/v1/issues",
+        callerKind: "shared-token",
+        caller: '""',
+        agent: `"probe ${announcedMsgEscaped} commit=${fleetSha} seq=31"`,
+        status: 200,
+        elapsed: 12,
+        bytes: 48211,
+      })}`,
+    ],
+  ],
+  ["finds no line", () => []],
+];
+
+for (const [label, entries] of silentAnnouncements) {
+  test(
+    `a look whose read of the fleet's announcement ${label} counts as before: from now on a first look, and from the FLEET_SINCE an earlier look named for the fleet's commit`,
+    async () => {
+      const time = clock();
+      const announcement = entries(time.from - 4 * 3600);
+      const first = await look(directories(), `announcement-${label}-first`, { announcement });
+      const to = time.to();
+      const match = first.lines.map((line) => fleetLine.exec(line)).find((found) => found !== null);
+      const now = secondsOf(match?.[2] ?? "");
+      expect(
+        {
+          code: first.code,
+          fleet: match?.[1],
+          sinceIsNow: now >= time.from && now <= to,
+          wait: secondsOf(match?.[3] ?? "") - now,
+          reads: readsOf(first).length,
+          logReads: first.gcloud,
+        },
+        said(first)
+      ).toEqual({
+        code: 3,
+        fleet: fleetSha,
+        sinceIsNow: true,
+        wait: 10800,
+        reads: 0,
+        logReads: [announcementRead],
+      });
+
+      const since = stamp(time.from - 3600);
+      const later = await look(
+        directories(),
+        `announcement-${label}-later`,
+        { announcement },
+        { FLEET_SINCE: since, FLEET_COMMIT: fleetSha }
+      );
+      expect(
+        {
+          code: later.code,
+          lines: later.lines,
+          reads: readsOf(later).length,
+          logReads: later.gcloud,
+        },
+        said(later)
+      ).toEqual({
+        code: 3,
+        lines: [
+          `production's fleet serves ${fleetSha}, and its three hours start at ${since}: read again at or after ${stamp(time.from + 2 * 3600)} with FLEET_SINCE=${since} FLEET_COMMIT=${fleetSha}`,
+        ],
+        reads: 0,
+        logReads: [announcementRead],
+      });
+    },
+    rowLimit("short", "short")
+  );
+}
+
+for (const [label, announcement, reason] of [
+  ["a read of the fleet's announcement that gcloud fails", "refused", logReadRefusedReason],
+  [
+    "an announcement of the fleet's commit whose entry holds no time as Logging writes one",
+    [announcementEntry(0, fleetSha).replace(/^[^\t]*/, "yesterday")],
+    `the log entry of the fleet's announcement of ${fleetSha} holds the time yesterday`,
+  ],
+] as const) {
+  test(
+    `${label} cannot be measured, and the look reads no issue`,
+    async () => {
+      const run = await look(directories(), `announcement-${label}`, { announcement }, settled());
+      expect(
+        {
+          code: run.code,
+          reason: run.stderr.includes(reason),
+          lines: run.lines,
+          reads: readsOf(run).length,
+          logReads: run.gcloud,
+        },
+        said(run)
+      ).toEqual({ code: 2, reason: true, lines: [], reads: 0, logReads: [announcementRead] });
+    },
+    rowLimit("short")
+  );
+}
 
 test(
   "a probe whose lines are all fast prints the three lines the check greps for and exits 0, and its replay sends nothing and reads the same",
@@ -598,21 +673,12 @@ test(
         ),
       ],
       logReads: [
-        [
-          "logging",
-          "read",
-          [
-            'resource.type="k8s_container"',
-            'resource.labels.namespace_name="dispatch"',
-            'textPayload:"msg=\\"dispatch: request\\""',
-            `textPayload:"user_agent=priority-list-production/${probe.id}/"`,
-            `timestamp>="${probe.at}"`,
-            `timestamp<="${stamp(at + 7200)}"`,
-          ].join(" AND "),
-          "--project",
-          "example-logging-project",
-          "--format=value(textPayload)",
-        ],
+        announcementRead,
+        accessLogRead(
+          `textPayload:"user_agent=priority-list-production/${probe.id}/"`,
+          `timestamp>="${probe.at}"`,
+          `timestamp<="${stamp(at + 7200)}"`
+        ),
       ],
       sleeps: [],
     });
@@ -653,8 +719,8 @@ test(
     );
     // Each line: the stand-in, its process ($BASHPID) and its subshell depth ($BASH_SUBSHELL).
     // The script calls gh inside `$(...)`, one subshell down, and the other three in its own
-    // shell. A stand-in that runs as an executable, or in a subshell of its own, changes its depth
-    // or its process.
+    // shell: gcloud once for the fleet's announcement and twice for the probe's lines. A stand-in
+    // that runs as an executable, or in a subshell of its own, changes its depth or its process.
     const shells = recorded(dir, "shells").map((line) => line.split(" "));
     const calls: Record<string, number> = {};
     for (const [name, , depth] of shells) {
@@ -667,7 +733,7 @@ test(
       said(run)
     ).toEqual({
       code: 3,
-      calls: { "curl at 0": 23, "gh at 1": 1, "gcloud at 0": 2, "sleep at 0": 1 },
+      calls: { "curl at 0": 23, "gh at 1": 1, "gcloud at 0": 3, "sleep at 0": 1 },
       scriptProcesses: 1,
     });
   },
@@ -912,10 +978,10 @@ test(
           run.stderr.includes("the page of 50: the first answer of GET") &&
           run.stderr.includes("HTTP 503"),
         reads: readsOf(run),
-        logReads: run.gcloud.length,
+        logReads: run.gcloud,
       },
       said(run)
-    ).toEqual({ code: 2, reason: true, reads: ["page"], logReads: 0 });
+    ).toEqual({ code: 2, reason: true, reads: ["page"], logReads: [announcementRead] });
   },
   rowLimit("short")
 );
@@ -930,13 +996,13 @@ test(
       settled()
     );
     expect(
-      { code: run.code, last: run.lines.at(-1), reads: readsOf(run), logReads: run.gcloud.length },
+      { code: run.code, last: run.lines.at(-1), reads: readsOf(run), logReads: run.gcloud },
       said(run)
     ).toEqual({
       code: 1,
       last: "the page of 50: the first answer of GET /api/v1/issues?advances=largest-priority&limit=50 holds no issue, so its time shows nothing",
       reads: ["page"],
-      logReads: 0,
+      logReads: [announcementRead],
     });
   },
   rowLimit("short")

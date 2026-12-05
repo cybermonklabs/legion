@@ -5,13 +5,13 @@ import (
 	"errors"
 	"fmt"
 	"maps"
-	"net/http"
 	"slices"
 	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -426,7 +426,7 @@ func writeReasoningPointer(ctx context.Context, tx pgx.Tx, write reasoningPointe
 			return err
 		}
 		if !held {
-			return errorf(http.StatusNotFound, "NOT_FOUND", "the node holds no %s tuple at that node to retract", write.pointer.Kind)
+			return errorf(apicode.NotFound, "the node holds no %s tuple at that node to retract", write.pointer.Kind)
 		}
 		retraction := write.pointer
 		retraction.Asserted = false

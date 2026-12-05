@@ -14,6 +14,8 @@ import (
 // installed since is read again, and answers the same attributes while it declares the same
 // decision type.
 func TestTheDecisionTypesServerAttributesAreReadOnceForEachManifest(t *testing.T) {
+	// Not parallel: it stages a block in pmdoc's schema manifest for the whole process
+	// (pmdoc.UseStagedBlockForTest).
 	want := func(t *testing.T) []string {
 		t.Helper()
 		schema, declared := pmdoc.BlockTypeAttributes(decisionType)

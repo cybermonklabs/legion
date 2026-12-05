@@ -4,14 +4,18 @@
 -- answered asks an agent moved out of an issue's spec and converts every section of the issue's
 -- decisions.md into a node, then retires that document (docs.RetireDocument). It finds the
 -- documents it owes that work through this one function, and so do its count of what it owes,
--- the census's lines and the two commands that run it by hand (graphcensus.ReadRestoreWork):
--- the step's Go code spells no slug and no role of the document, so the rule is written once.
+-- the census's lines and the two commands that run it by hand (graphcensus.ReadRestoreWork).
+-- refs.DecisionsDocumentOf spells the same predicate over bare table names for present reads,
+-- through refs.DecisionsDocumentShape and refs.RetiredOwedAgain, which this function spells the
+-- same, RetiredOwedAgain's three terms each on one line below.
 --
 -- decisions_documents() answers (id, issue_key, ref_key) of each document of an issue that plays
--- the role decisions, or, for a document stored before the role existed, whose role is null and
--- whose slug is decisions-md, and that is not retired (artifacts.retired_at null): a retired
--- document holds nothing the step owes, and its retirement cleared its role, so its slug alone
--- would otherwise find it again. A document a project holds, and a file, is none.
+-- the role decisions or has no role and uses the legacy slug decisions-md. It leaves retired
+-- documents out unless the newest version, the one probe of (artifact_id, number) it reads, is
+-- numbered above the retirement's version mark (refs.RetiredOwedAgain says why the mark is
+-- exact), a content-changing update is above the retirement's update mark, or a prune checkpoint
+-- is above that mark. Both marks cover the step's own version and updates.
+-- A project's document and a file are neither.
 --
 -- Rolling deploy. A new function and nothing else: it writes no row, reads no row while it
 -- applies (a sql function's body is checked against the catalog, not run), and changes no table.
@@ -26,6 +30,14 @@ create function decisions_documents()
   as $$
     select a.id, a.issue_key, a.ref_key
     from artifacts a
-    where a.issue_key is not null and a.kind = 'doc' and a.retired_at is null
+    where a.issue_key is not null and a.kind = 'doc'
       and (a.role = 'decisions' or (a.role is null and a.slug = 'decisions-md'))
+      and not exists (
+        select 1 from artifact_retirements r where r.artifact_id = a.id
+          and (
+            (select v.number from artifact_versions v where v.artifact_id = r.artifact_id order by v.number desc limit 1) > r.versions_through
+            or exists (select 1 from doc_updates u where u.artifact_id = r.artifact_id and u.version > r.updates_through and u.content_changed)
+            or exists (select 1 from doc_checkpoints c where c.artifact_id = r.artifact_id and c.ceiling > r.updates_through)
+          ) is not true
+      )
   $$;

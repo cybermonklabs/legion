@@ -135,12 +135,12 @@ func (s *DecisionStep) RestoreAndConvert(ctx context.Context, project string, co
 		}
 		result, err := s.restoreIssue(ctx, issue, byIssue[issue], convert, dryRun)
 		if errors.Is(err, ErrAnotherBuildLive) {
-			s.logger.Info("dispatch: decisions step stopped its third phase: a process of another build went live during the pass",
+			s.log().Info("dispatch: decisions step stopped its third phase: a process of another build went live during the pass",
 				"issue", issue, "touched", len(pass.Done), "dry_run", dryRun)
 			return pass, err
 		}
 		if errors.Is(err, errBlockIndexOwed) {
-			s.logger.Info("dispatch: decisions step left an issue for a later pass", "issue", issue, "reason", err, "dry_run", dryRun)
+			s.log().Info("dispatch: decisions step left an issue for a later pass", "issue", issue, "reason", err, "dry_run", dryRun)
 			pass.Left = append(pass.Left, DecisionIssueLeft{Issue: issue, Reason: err})
 			continue
 		}
@@ -148,20 +148,20 @@ func (s *DecisionStep) RestoreAndConvert(ctx context.Context, project string, co
 			pass.Failed = append(pass.Failed, DecisionIssueFailure{Issue: issue, Err: err})
 			continue
 		}
-		s.logger.Info("dispatch: decisions step restored and converted an issue",
+		s.log().Info("dispatch: decisions step restored and converted an issue",
 			"issue", issue, "restored", len(result.Restored), "declined", len(result.Declined), "decisions", result.Decisions,
 			"readings", result.Readings, "dropped", result.Dropped, "removed", result.Removed, "left", result.Left,
 			"retired", result.Retired, "spec_approval", result.SpecApproval, "superseded", len(result.Superseded), "dry_run", dryRun)
 		for _, restored := range result.Restored {
-			s.logger.Info("dispatch: decisions step restored an answered ask",
+			s.log().Info("dispatch: decisions step restored an answered ask",
 				"issue", issue, "ask", restored.Ask, "shape", restored.Shape, "to", restored.To, "read", restored.Read, "dry_run", dryRun)
 		}
 		for _, declined := range result.Declined {
-			s.logger.Info("dispatch: decisions step declined to restore an answered ask a person removed",
+			s.log().Info("dispatch: decisions step declined to restore an answered ask a person removed",
 				"issue", issue, "ask", declined.Ask, "person", declined.Person, "version", declined.Version, "dry_run", dryRun)
 		}
 		for _, superseded := range result.Superseded {
-			s.logger.Info("dispatch: decisions step superseded an approval",
+			s.log().Info("dispatch: decisions step superseded an approval",
 				"issue", issue, "document", superseded.Document, "review", superseded.Approval.ReviewID,
 				"approved_version", superseded.Approval.ApprovedVersion, "asks", superseded.Asks, "nodes", superseded.Nodes)
 		}
@@ -203,7 +203,7 @@ func (s *DecisionStep) restoreIssue(ctx context.Context, issue string, work []gr
 			err = fmt.Errorf("commit the restore of %s: %w", issue, err)
 		}
 	}
-	s.logger.Info("dispatch: decisions step ended the transaction of an issue's restore",
+	s.log().Info("dispatch: decisions step ended the transaction of an issue's restore",
 		"issue", issue, "held", time.Since(began), "committed", err == nil && !dryRun, "dry_run", dryRun)
 	return result, err
 }

@@ -17,17 +17,19 @@ import { Link, useNavigate } from "react-router-dom";
 import { artifactBlocksQuery } from "../../../api/queries";
 
 import {
-  focusVisibleRing,
   pageHairBorder,
   pageInkBorder,
+  pagePaperBg,
+  textMutedOnCanvas,
+} from "../../../theme/classes";
+import {
+  focusVisibleRing,
   pageInkFill,
   pageInkText,
   pageLineBorder,
   pageMutedText,
-  pagePaperBg,
   pageQuietText,
-  textMutedOnCanvas,
-} from "../../../theme/classes";
+} from "../../../theme/shell-classes";
 import {
   type KnownReferences,
   namesBlockByLine,
@@ -38,9 +40,10 @@ import {
 import { parseNodeReference, referenceHref } from "../../refs/routes";
 import { useKeymap } from "../../shell/keymap";
 import { conversationPath } from "../decisions-filter/decisions-parts";
+import { chipName } from "../first-line";
 import { useSetFocusedNode } from "../focused-node";
 import { focusedNodeOf, IssueTree, landOnRow, useReleaseFocus } from "../IssueTree";
-import { chipName, heldBy, type NodeChip, type TreeNode } from "../issue-tree";
+import { heldBy, type NodeChip, type TreeNode } from "../issue-tree";
 import { useRowOnScreen } from "../NodeRow";
 import { lineOrKindWord, useNodeLine } from "../node-line";
 import type { FailedRead, OutlineReads } from "../outline-reads";
@@ -457,7 +460,7 @@ function useTaskLine(task: TreeNode): {
  *  a tie's chip names it (`NodeRow.tsx`'s `Chip`): a block whose words the chip's reading holds by
  *  the line the names store projects from that reading (`namesBlockByLine`,
  *  `KnownReferences.lines`), and any other target by the name the store holds for it - a task or
- *  a statement whose words hold none by the page's word for its kind (`tree-drafts.ts`'s
+ *  a statement whose words hold none by the page's word for its kind (`target-naming.ts`'s
  *  `treeContext`) - each cut as a chip cuts it (`chipName`). Nothing for a chip the tree has not
  *  named (no `reading`), and nothing while the store holds no name for it. The reading list's
  *  `node-row-chip` (`DISPATCH_READING_SURFACES`) says why a chip draws its words so. */
@@ -763,6 +766,7 @@ function PlanChart({
     // after Escape the same Tab goes back to the row under either drawing.
     treeEnterKey({ moveTo: (index) => moveTo(items(), index), rows: items }),
     {
+      effect: "moves the reader",
       id: "tree-next",
       keys: ["j", "ArrowDown"],
       label: "Move to the next row",
@@ -775,6 +779,7 @@ function PlanChart({
     },
     {
       // Up from the page itself goes to the first bar, as down does.
+      effect: "moves the reader",
       id: "tree-previous",
       keys: ["k", "ArrowUp"],
       label: "Move to the previous row",
@@ -787,6 +792,7 @@ function PlanChart({
       when: () => reading() && items().length > 0,
     },
     {
+      effect: "moves the reader",
       id: "tree-first",
       keys: "Home",
       label: "Move to the first row",
@@ -798,6 +804,7 @@ function PlanChart({
       when: () => at(items()) !== -1,
     },
     {
+      effect: "moves the reader",
       id: "tree-last",
       keys: "End",
       label: "Move to the last row",
@@ -813,6 +820,7 @@ function PlanChart({
       // one tab stop, so a key reaches them; Enter on the link it left the focus on is the
       // browser's own. The link is focused as the outline's f focuses one, letting the browser
       // bring it on screen, so a row the reader scrolled away does not keep its link off screen.
+      effect: "moves the reader",
       id: "tree-link",
       keys: "f",
       label: "Move to the next link on the focused row",
@@ -832,6 +840,7 @@ function PlanChart({
       // Enter on a row goes to its task in the conversation, where it is edited: the chart
       // draws each step and edits none. A cycle's row goes to the task it stands for. On a link
       // inside the row Enter is the link's own.
+      effect: "moves the reader",
       id: "tree-edit",
       keys: "Enter",
       label: "Go to the focused step in the conversation",
@@ -848,6 +857,7 @@ function PlanChart({
       // is where the keys that move through the chart are; from the row itself it leaves the
       // chart, once the page has cleared its words filter, which comes first in the key table's
       // order. The outline's own Escape, under its id (`useTreeKeymap.ts`'s `tree-leave`).
+      effect: "moves the reader",
       id: "tree-leave",
       keys: "Escape",
       label: "Leave the control, then the tree",
@@ -1062,7 +1072,7 @@ function BarRow({
   onFocus: () => void;
   /** How the page names each target its batched read answered (`PublishedReferences.readings`):
    *  the reading the statement the row is drawn under is named by, as the tree's chip of it would
-   *  carry it (`issue-tree.ts`'s `targetNaming`). */
+   *  carry it (`target-naming.ts`'s `targetNaming`). */
   readings: PublishedReferences["readings"];
   tabStop: boolean;
 }): ReactNode {

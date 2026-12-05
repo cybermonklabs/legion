@@ -1,6 +1,6 @@
 package legion
 
-// issue.go holds the one per-issue rule of what the sampler recorded (dispatch://INFRA-4869): how
+// issue.go holds the one per-issue rule of what the Legion intake recorded (dispatch://INFRA-4869): how
 // an issue's newest observations read as its phase, its slot, what it waits on and the claims of
 // its roles (IssueState), and where the project's admission block puts it (AdmissionOf, and
 // Admission's Place, Blockers and BlockersOf). Two readers take an issue through it: the Legion
@@ -19,12 +19,28 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/legionagents"
+	"github.com/sjawhar/envoy/internal/legionclaim"
 )
 
 // claimWorking is the claim state of a role in a turn (the daemon's supervise.ClaimState), the one
 // state the board's cards show a role for.
 const claimWorking = "working"
+
+// Label is the label that hands an issue's status to the Legion daemon. The daemon holds its own
+// copy of the spelling (packages/daemon/internal/dispatch/types.go, LegionLabel): the two are
+// separate constants in separate Go modules that have to be changed together, not one shared
+// value. The label also selects the issues whose spec and Verification writers are checked
+// (api/spec_writer.go), and, with DISPATCH_LEGION_STATUS_SCOPE on, the issues whose status a
+// credential needs the person scope or the legion-status scope to write (api/legion_status_scope.go).
+// The close of stale pull requests reads it to find the Legion tree above an issue (prclose).
+const Label = "legion"
+
+// LabelSQL is the match of one label, named label in the statement that splices it, with Label in
+// any ASCII case: lower(label) in the "C" collation, which folds only A-Z and so agrees with
+// strings.EqualFold for this label. Every SQL answer to "Legion runs" reads this one match (api's
+// walk up a chain and its labelled issues of a moved subtree, and prclose's Legion ancestor), so no
+// answer folds the case another way.
+const LabelSQL = `lower(label collate "C") = '` + Label + `'`
 
 // IssueState is one issue's newest observations, each taken through Observe: its phase and when
 // Dispatch stored it, its slot, what it waits on, and every claim of its roles. The zero value is
@@ -38,7 +54,7 @@ type IssueState struct {
 	// Slot is the index of the admission slot the issue holds, nil while it holds none.
 	Slot *int
 	// WaitingOn is what a root in `awaiting_person` waits on, the daemon's object exactly as the
-	// sampler stored it, nil where the issue waits on nothing. It stays bytes: Dispatch records
+	// intake stored it, nil where the issue waits on nothing. It stays bytes: Dispatch records
 	// the wait and does not model it, so a field a later daemon adds reaches every reader, and each
 	// reader takes from it what it shows (the board's card takes three fields).
 	WaitingOn json.RawMessage
@@ -57,18 +73,18 @@ type RoleClaim struct {
 // Observe takes one newest observation into the issue, as legion_current holds it: the field, its
 // value as JSON and when it was recorded. A value that is not the shape the field is read as
 // leaves the field as it stands: the daemon owns the wire shape, and a reader of one names what it
-// expects rather than trusting it. A `null` is the sampler's word for a field the newest good read
+// expects rather than trusting it. A `null` is the intake's word for a field the newest good read
 // no longer carries (recordObservations), so it clears the slot, the wait and a role's claim; a
 // claim whose value is not a string names no state, and is no claim either. A field this does not
-// name, such as the issue's `tree`, is not part of its state. The wait keeps value's own bytes, so
-// a caller hands value over and does not write to it again.
+// name, such as the issue's `tree`, is not part of its state. The slot is decoded by the one
+// decode of the field (ParseSlot), which the stored per-issue facts read it by too. The wait keeps
+// value's own bytes, so a caller hands value over and does not write to it again.
 func (s *IssueState) Observe(field string, value []byte, at time.Time) {
 	switch {
 	case field == FieldPhase:
 		s.Phase, s.PhaseSince = JSONString(value), at
 	case field == FieldSlot:
-		var slot *int
-		if err := json.Unmarshal(value, &slot); err == nil {
+		if slot, read := ParseSlot(value); read {
 			s.Slot = slot
 		}
 	case field == FieldWaitingOn:
@@ -104,20 +120,20 @@ func (s *IssueState) Working() []string {
 	return working
 }
 
-// Roles is every claim of the issue with its state: the roles legionagents.Roles names first, in
+// Roles is every claim of the issue with its state: the roles legionclaim.Roles names first, in
 // that order, which is the order of the default steps and the one an issue's agents are listed in,
 // then every other role by name, so a role a later daemon adds is shown after the ones Dispatch
 // knows rather than dropped. It is never nil.
 func (s *IssueState) Roles() []RoleClaim {
 	roles := make([]RoleClaim, 0, len(s.claims))
-	for _, role := range legionagents.Roles {
+	for _, role := range legionclaim.Roles {
 		if state, held := s.claims[role]; held {
 			roles = append(roles, RoleClaim{Role: role, State: state})
 		}
 	}
 	known := len(roles)
 	for role, state := range s.claims {
-		if !slices.Contains(legionagents.Roles, role) {
+		if !slices.Contains(legionclaim.Roles, role) {
 			roles = append(roles, RoleClaim{Role: role, State: state})
 		}
 	}
@@ -145,7 +161,8 @@ func (a *Admission) Place(key string) (place, length int, ok bool) {
 // not decode as one. The board and one issue's read both take the project's `admission` row
 // through it (api/legion_board.go's observeProject, ReadIssue), so both read a value of another
 // shape as no block: the daemon owns the wire shape, and a reader of one names what it expects
-// rather than trusting it.
+// rather than trusting it. It is the one decode of the block, which the metrics and the stored
+// per-issue facts read it by too.
 func AdmissionOf(value []byte) *Admission {
 	var admission Admission
 	if err := json.Unmarshal(value, &admission); err != nil {
@@ -157,9 +174,10 @@ func AdmissionOf(value []byte) *Admission {
 // Blockers is the issues `admission.blocked` names as holding each issue, by that issue, each list
 // in the order the daemon stored it, never sorted, and nil for a nil Admission. It is the one rule
 // of which entry names an issue's blockers: the map is filled in the block's stored order, so an
-// issue two entries name, which no daemon sends, takes the last of them. The board reads the whole
-// map once for an answer (api/legion_board.go), and BlockersOf reads one issue's list from it. Each
-// list is the block's own; a caller reads it and does not change it.
+// issue two entries name, which no daemon sends, takes the last of them. The waiting line the
+// board and the stored facts place their issues by reads the whole map once (NewWaitingLine), and
+// BlockersOf reads one issue's list from it. Each list is the block's own; a caller reads it and
+// does not change it.
 func (a *Admission) Blockers() map[string][]string {
 	if a == nil {
 		return nil
@@ -202,9 +220,9 @@ type IssueCurrent struct {
 	// Dispatch stored for the issue, so PhaseSince is when Dispatch first saw it there, not when it
 	// started; after planning, `null`, planning, the current planning is not the first value
 	// stored, so it is seen, and PhaseSince is when the issue came back (dispatch://INFRA-4869's
-	// plan, decision 5). The sampler never writes two equal rows in a row (recordObservations), so
-	// "distinct" changes nothing for its rows; it keeps the answer right for rows another writer
-	// left that break that rule.
+	// plan, decision 5). The intake never writes two equal rows in a row (recordObservations and
+	// recordEvents), so "distinct" changes nothing for its rows; it keeps the answer right for rows
+	// another writer left that break that rule.
 	PhaseStartSeen bool
 	// Admission is the project's admission block as the newest read recorded it, nil while no read
 	// has recorded one: before the first read of a daemon, for a daemon that sends none, and for a
@@ -221,7 +239,7 @@ type IssueCurrent struct {
 // legion_observations before the newest, through the index legion_observations_point (project,
 // issue_key, field, observed_at), so it reads none of the history of any other field or issue.
 //
-// A caller that reads it beside another sampler table does so in one repeatable-read
+// A caller that reads it beside another table of the intake does so in one repeatable-read
 // transaction (Queryer), as the board reads ReadCurrent, so the answer is one moment's.
 func ReadIssue(ctx context.Context, db Queryer, project, key string) (IssueCurrent, error) {
 	rows, err := db.Query(ctx, `
