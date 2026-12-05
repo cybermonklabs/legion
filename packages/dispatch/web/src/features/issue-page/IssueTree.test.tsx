@@ -13322,7 +13322,7 @@ test("a block of the spec on the Spec view's address draws the Spec view and no 
   }
 });
 
-// INFRA-1722 R7: a row's keys reach each control of a Markdown table's frame in its words. `f`
+// A row's keys reach each control of a Markdown table's frame in its words. `f`
 // steps through the frame's controls, in the order they show: at rest the Columns menu, Search and
 // filter and each header's sort control; open, the control row, then each header's sort control
 // and column filter - a typed `f` on a filter's trigger steps on, and opens no list - and last the

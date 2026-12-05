@@ -43,7 +43,7 @@ import { TableResizeEdge, TableSortButton } from "./TableHeaderControls";
 import { TABLE_SCROLL_LABEL } from "./table-scroll-label";
 
 /**
- * The frame of a Markdown table (INFRA-1722): the controls React draws, with `createPortal`, into
+ * The frame of a Markdown table: the controls React draws, with `createPortal`, into
  * the elements a place hands it (`MarkdownTableFrameHost`) - the line above the table, a sort
  * control and an edge to drag in each header, and once **Search and filter** is open, the shared
  * control row and a filter in each header. Its view is kept in the page's store
@@ -89,7 +89,7 @@ interface Measured {
   readonly floors: readonly number[];
 }
 
-/** The narrowest a column may be made (R2): 3em of its cell's font size, plus the cell's
+/** The narrowest a column may be made: 3em of its cell's font size, plus the cell's
  *  horizontal padding and borders. */
 function floorOf(cell: HTMLElement): number {
   const style = getComputedStyle(cell);
@@ -188,7 +188,7 @@ interface ColumnWidths {
 }
 
 /**
- * The widths of a frame's columns (R1, R2). At rest the table lays its columns out itself, with
+ * The widths of a frame's columns. At rest the table lays its columns out itself, with
  * no `<col>` and no inline style. The first width set reads every header's width in one layout
  * pass and keeps them in the view as the columns' start widths (`starts`), and from then on the
  * table takes one `<col>` per column, `TABLE_FRAME_MARKS.resized` and its width as their sum;
@@ -340,7 +340,7 @@ function useColumnWidths(
   };
 }
 
-/** Where the frame owns the scroll box's tab stop and the table takes no edits (R7), the box is
+/** Where the frame owns the scroll box's tab stop and the table takes no edits, the box is
  *  one named stop of the Tab key while its content is wider than it, and no stop otherwise. */
 function useScrollStop(host: MarkdownTableFrameHost): void {
   const { ownsScrollStop, scrollBox, table, takesEdits } = host;
@@ -389,7 +389,7 @@ function useTableReading(host: MarkdownTableFrameHost): ParsedMarkdownTable {
 
 /**
  * The part of a frame mounted only while its view is active or **Search and filter** is open,
- * the one that reads the table and builds its model (R8). It shows the rows the model keeps, in
+ * the one that reads the table and builds its model. It shows the rows the model keeps, in
  * its order, while the view is active, and every row in the order of the document once it is
  * not, or once it goes; when the table is read again, it shows them again under the same view.
  * Open, it draws the shared control row in the line above the table and a filter in each header,
@@ -545,7 +545,7 @@ function MarkdownTableModelParts({
 
 /**
  * The frame of one table: the count of its rows ("30 rows"), the Columns menu and **Search and
- * filter** in the line above it, and the chip of its sort while one is on (R5); an icon-only sort
+ * filter** in the line above it, and the chip of its sort while one is on; an icon-only sort
  * control in each header, whose press goes A to Z, Z to A, then the order of the document, with
  * `aria-sort` on the header cell while it sorts; and the edge at each header's right, whose drag
  * sets the column's width (`useColumnWidths`). The bar and the header controls take no text

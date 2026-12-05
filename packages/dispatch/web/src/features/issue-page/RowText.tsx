@@ -116,8 +116,8 @@ export function RowText({
    *  another value (`NodeRow.tsx`'s `useClamp`). */
   onRedrawn?: () => void;
   /** The row this text is drawn in, among the rows the page draws of its record at once - a
-   *  node's id - which keys its tables' views apart from theirs (`MarkdownBody`'s `tableKey`):
-   *  the rows of one document share it as their `source`. */
+   *  node's id - which keys its tables' views apart from theirs (`rowTableKey`): the rows of one
+   *  document share it as their `source`. */
   row?: string;
   /** The record the text is (`MarkdownBody`'s `source`). */
   source?: TextSource;
@@ -127,10 +127,7 @@ export function RowText({
   /** The server's reading of `markdown`, where its read sent one. */
   tree?: DisplayTree;
 }): ReactNode {
-  const tableKey =
-    row === undefined
-      ? undefined
-      : `${source === undefined ? "row" : sourceTableKey(source)}:${row}`;
+  const tableKey = row === undefined ? undefined : rowTableKey(row, source);
   return tree === undefined ? (
     <ParsedText
       focused={focused}
@@ -151,6 +148,14 @@ export function RowText({
       tree={tree}
     />
   );
+}
+
+/** The key of the tables a row's text draws (`MarkdownBody`'s `tableKey`): the record the text is
+ *  and the row it is drawn in, `row` being a node's id. The editor of a row of the new issue page
+ *  keeps the tables of the row's block under it too (`StagedDocument.tsx`'s `rowTablesOf`), so a
+ *  table keeps one view in the row's words and in its editor. */
+export function rowTableKey(row: string, source: TextSource | undefined): string {
+  return `${source === undefined ? "row" : sourceTableKey(source)}:${row}`;
 }
 
 /** A text whose read sent no reading of it, parsed on the page by the shared engine

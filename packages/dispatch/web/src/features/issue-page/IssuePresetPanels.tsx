@@ -26,12 +26,17 @@ export function useOutlineEditing(issue: IssueDetails): {
   const navigate = useNavigate();
   const toolbarSink = useToolbarSink();
   const [editing, setEditing] = useState<
-    { readonly artifactId: string; readonly handlers?: RowEditorHandlers } | undefined
+    | {
+        readonly artifactId: string;
+        readonly blockId?: string;
+        readonly handlers?: RowEditorHandlers;
+      }
+    | undefined
   >(undefined);
   // Stable: the rows call it from an effect that depends on it.
   const onEditing = useCallback<OnEditing>(
-    (artifactId, handlers) =>
-      setEditing(artifactId === undefined ? undefined : { artifactId, handlers }),
+    (artifactId, handlers, blockId) =>
+      setEditing(artifactId === undefined ? undefined : { artifactId, blockId, handlers }),
     []
   );
   const edited =
@@ -42,6 +47,7 @@ export function useOutlineEditing(issue: IssueDetails): {
     onEditing,
     panels: (
       <IssuePresetPanels
+        editedBlock={editing?.blockId}
         editedDocument={edited}
         handlers={editing?.handlers}
         isClosed={issue.closed_at !== null}
@@ -70,6 +76,7 @@ export function useOutlineEditing(issue: IssueDetails): {
  * outline. The history is no list under the outline either: it is Details'.
  */
 export function IssuePresetPanels({
+  editedBlock,
   editedDocument,
   handlers,
   isClosed,
@@ -77,6 +84,8 @@ export function IssuePresetPanels({
   onToolbarSink,
   onVersionChange,
 }: {
+  /** The block of `editedDocument` the row being edited in is. */
+  editedBlock: string | undefined;
   /** The document a row of the outline is being edited in. */
   editedDocument: Artifact | undefined;
   /** Takes that document's editor for the row: as it is constructed, before its build draws a
@@ -92,6 +101,7 @@ export function IssuePresetPanels({
   return editedDocument === undefined ? null : (
     <StagedDocument
       artifact={editedDocument}
+      editedBlock={editedBlock}
       isClosed={isClosed}
       issueKey={issueKey}
       onEditorConstructed={handlers?.constructed}

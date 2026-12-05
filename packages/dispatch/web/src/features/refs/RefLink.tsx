@@ -748,8 +748,12 @@ export function collectReferenceAnchors(root: HTMLElement): ReferenceAnchor[] {
   // `dispatchOrigins`, which answers the same list while whoami names no new one.
   const appOrigins = dispatchOrigins();
   const targets: ReferenceAnchor[] = [];
+  // Skip picture anchors (`DispatchPicture`) and anchors a row's own reference pass owns
+  // (`issue-page/row-references.ts`'s `data-row-reference`, which replaces its children on rename).
   const anchors = Array.from(
-    root.querySelectorAll<HTMLAnchorElement>("a:not([data-dispatch-picture])")
+    root.querySelectorAll<HTMLAnchorElement>(
+      "a:not([data-dispatch-picture]):not([data-row-reference])"
+    )
   );
   // Read before any anchor is rewritten below: a link a hard break cuts is told by the anchors
   // that stand against it, each still carrying the address its author wrote.

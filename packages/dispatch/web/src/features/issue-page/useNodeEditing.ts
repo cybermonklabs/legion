@@ -44,9 +44,13 @@ export interface RowEditorHandlers {
 }
 
 /** How the tree tells the page which document a row is being edited in - `undefined` while none
- *  is - so the page draws that document's one editor, and how the page hands the row that editor
- *  (`RowEditorHandlers`). */
-export type OnEditing = (artifactId: string | undefined, handlers?: RowEditorHandlers) => void;
+ *  is - and which block of it the row is, so the page draws that document's one editor, and how
+ *  the page hands the row that editor (`RowEditorHandlers`). */
+export type OnEditing = (
+  artifactId: string | undefined,
+  handlers?: RowEditorHandlers,
+  blockId?: string
+) => void;
 
 /** One row the reader is editing in: the document its node's text lives in, the block of that
  *  document the node is, and the key of the row holding the editor (`rowKeyOf`), which is what
@@ -308,11 +312,11 @@ export function useNodeEditing({
         holdChanged.current?.();
       });
     }
-    onEditing(editingArtifact, handlers);
+    onEditing(editingArtifact, handlers, editingBlock);
     // The outline going - a document opened in its place - takes the row's editing with it, so
     // the page holds no editor for a row that is no longer drawn.
     return () => onEditing(undefined);
-  }, [editingArtifact, handlers, onEditing]);
+  }, [editingArtifact, editingBlock, handlers, onEditing]);
 
   // The tree going takes the hold off the editor with it, whatever the page does with that editor.
   useEffect(

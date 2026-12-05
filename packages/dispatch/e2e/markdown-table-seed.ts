@@ -16,7 +16,7 @@ export const LONG_PROSE =
   "Check the cache before opening the gate for traffic. ".repeat(8).trim() +
   " Then read the logs before shipping the build today.";
 
-/** The Verification document's 12 columns: Recommendation is 14 letters (and widest in col 0),
+/** The seeded table's 12 columns: Recommendation is 14 letters (and widest in col 0),
  *  Stage is wide enough to narrow to 3em and wrap, Tag is one short word, Plan is ~80 words,
  *  Sample holds a 40-char token, Token holds a 132-char token, Mixed holds the natural-sort cycle,
  *  Reference holds references to three seeded issues, Team has 3 values, Code has 25 values,
@@ -103,7 +103,7 @@ function sumOf(row: number): string {
   return "Right aligned total";
 }
 
-/** Builds the Verification document's 12-column, 30-body-row seeded table.
+/** Builds the 12-column, 30-body-row seeded table.
  *  Rows 2, 4, and 10 hold both `"cobalt"` (in Center, bold-marked) and `"lantern"` (in Sum);
  *  row 8 holds `"cobalt"` alone and row 6 holds `"lantern"` alone, so an AND search for
  *  `"COBALT LANTERN"` matches exactly those 3 rows. Row 28 holds a worded Dispatch link to
@@ -133,7 +133,7 @@ export function seededWideTable(refs: readonly [string, string, string]): string
 
 export const shortTable = markdownTable(["One", "Two", "Three"], [["a", "b", "c"]]);
 
-/** LINUX-2529's compact 4-column, 6-row table (fits under 240 chars for backlink excerpts). */
+/** A compact 4-column, 6-row table (fits under 240 chars for backlink excerpts). */
 export function placeTable(citation?: string): string {
   const wideCell = "W".repeat(citation === undefined ? 32 : 12);
   return markdownTable(PLACE_HEADERS, [
@@ -147,7 +147,7 @@ export function placeTable(citation?: string): string {
 
 const SIXTY_WORDS = Array.from({ length: 60 }, (_, index) => `word${index + 1}`).join(" ");
 
-/** Verification k-places's 4-column, 6-body-row table: one cell of 60 words in column 2, unsorted
+/** The framed places' 4-column, 6-body-row table: one cell of 60 words in column 2, unsorted
  *  first column for sort verification, and `"cobalt"` in 2 rows for search verification. */
 export function controlPlaceTable(): string {
   return markdownTable(CONTROL_PLACE_HEADERS, [

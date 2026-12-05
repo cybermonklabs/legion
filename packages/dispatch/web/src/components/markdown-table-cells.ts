@@ -4,7 +4,7 @@ import { buildDispatchReference, nodeRouteFromHref } from "../features/refs/rout
 import { readTextReferences } from "../features/refs/text-references";
 
 /**
- * The text a Markdown table's sort, search and filters read (INFRA-1722, R3 and R4): each cell's
+ * The text a Markdown table's sort, search and filters read: each cell's
  * text as the document holds it, with its marks removed and each Dispatch reference read as its
  * address without `dispatch://`, never as the title a reference draws once its target is read.
  * The editor and a painted post both read a table through this module, so a cell sorts alike in

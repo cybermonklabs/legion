@@ -7,21 +7,32 @@ import { join } from "node:path";
 
 import { CONTROL } from "../web/src/components/control-names";
 import { TABLE_SCROLL_LABEL } from "../web/src/components/table-scroll-label";
+import { setLiveSessions } from "./agents";
 import {
   createIssue,
+  createPriority,
   editArtifact,
   editComment,
   getArtifact,
   getArtifactText,
   getArtifactVersion,
+  publishAgentStreamFrame,
 } from "./api";
 import { runDispatch } from "./dispatch-cli";
 import { connectedDot, documentEditor, openFromSidebar, openSpec, placeCaret } from "./editor";
 import { control } from "./filters";
 import { nextFrames } from "./frames";
-import { blockNode, focusRow, openIssue as openOutline, READER, rowWords } from "./issue-page-g";
+import {
+  blockNode,
+  focusRow,
+  nodeRow,
+  openIssue as openOutline,
+  READER,
+  rowWords,
+} from "./issue-page-g";
 import { withIssuePage } from "./issue-page-option";
-import { visitTablePlaces } from "./markdown-table-places";
+import { frontLiveView } from "./live-views";
+import { POST_TABLE, visitTablePlaces } from "./markdown-table-places";
 import {
   CAP_EM,
   CONTROL_PLACE_HEADERS,
@@ -44,7 +55,7 @@ import {
   seedTableSpecAndComment,
 } from "./markdown-table-seed";
 import { isPhone, READING_PANE_WIDTH } from "./reading-pane";
-import { expectIssueReference } from "./reference-surfaces";
+import { expectIssueReference, referenceSession, SESSION_ID } from "./reference-surfaces";
 import { settledValue } from "./settled";
 import { expect, type Locator, type Page, test } from "./test";
 import { touchDrag } from "./touch";
@@ -256,7 +267,7 @@ async function snapshotDocument(artifactId: string, issueKey: string, withCli: b
   return { cliStdout, markdown, versions };
 }
 
-/** Runs Verification k-places's five reads on one place's 4-column, 6-body-row table: frame bar
+/** Runs the five reads of a framed place on one place's 4-column, 6-body-row table: frame bar
  *  and scroll box, 24em long column cap, sort, search, and 80 px edge drag. Every failure names
  *  `place`. */
 async function expectFramedPlace(place: string, table: Locator): Promise<void> {
@@ -681,7 +692,7 @@ async function expectPeerUntouched(
   ).toHaveCount(0);
 }
 
-/** Runs all Verification k-sort checks on one table (spec or comment): mixed natural order + empty
+/** Runs every sort check on one table (spec or comment): mixed natural order + empty
  *  last + tie stability, reference sort stability across 5 s after title resolution, single-column
  *  replacement, header first, `aria-sort` + `columnheader` role, and sort chip clearing; after
  *  each press, the second person's `peerTable` keeps the order of the document. */
@@ -807,7 +818,7 @@ async function expectTableSort(
       ref
     );
   }
-  // Verification k-sort requires re-reading the sorted order 5 s later once reference names have
+  // The sorted order is read again 5 s later, once the reference names have
   // drawn, proving late title resolution never re-sorts the rows by drawn titles.
   await page.waitForTimeout(5_000);
   expect(
@@ -889,7 +900,7 @@ test("sort cycles, stays stable and clears @phone @webkit @firefox", async ({ br
   expect(after.versions, "artifact versions unchanged after sorts").toEqual(before.versions);
 });
 
-/** Runs all Verification k-search-filter checks on one table (spec or comment): initial closed
+/** Runs every search and filter check on one table (spec or comment): initial closed
  *  state, shared `data-control` markers, two-word uppercase cross-cell search, 3-value list filter
  *  counts + option search + selection under search + chip removal, a search for a referenced
  *  issue's key and the reference column's list of the three keys, the 25-value text filter on a
@@ -1154,7 +1165,7 @@ const TAG = 2;
 const REFERENCE = 7;
 const CODE = 9;
 
-/** The values of the Mixed column in the order a sort from A to Z gives them (k-sort). */
+/** The values of the Mixed column in the order a sort from A to Z gives them. */
 const MIXED_ASCENDING = ["9", "10", "apple", "Banana", "item-998", "item-1075", ""] as const;
 
 /** `rows`, body rows of the seeded table by their place in the document, in the order a sort of
@@ -1577,7 +1588,7 @@ test("takes no edits but accepts peer changes", async ({ browser, context, page 
     await expect(searchBox, "Backspace in the search box").toHaveValue("");
     await unchanged("Backspace in the search box", clear);
 
-    // k-read-only reads the stored text and the versions 10 s after the last refused input, so a
+    // The stored text and the versions are read 10 s after the last refused input, so a
     // change sent late, or a version the server settles late, has had the time to land.
     await page.waitForTimeout(10_000);
     const after = await snapshotDocument(
@@ -2425,6 +2436,17 @@ function tableState(table: Locator) {
  *  but 2, 4, 8 and 10, and no other cell holds it. */
 const STATE_SEARCH = "mid";
 
+/** What `tableState` reads of the seeded table as it first shows: every row in the order of the
+ *  document, no sort, no filter, no search and Search and filter closed. */
+const START_STATE = {
+  codes: ALL_ROWS.map(seededCodeOf),
+  count: `${SEEDED_ROW_COUNT} rows`,
+  filterChip: false,
+  open: false,
+  search: null,
+  sort: null,
+};
+
 /** Widens the second column by 80 px, sorts by Mixed and opens Search and filter with Team's
  *  Alpha filter on and a search typed; answers the widths and the state that make. */
 async function makeTableState(page: Page, table: Locator, place: string) {
@@ -2484,14 +2506,6 @@ test("keeps its state through repaint and reload", async ({ page }) => {
   test.setTimeout(120_000);
   await page.setViewportSize(DESKTOP);
   const { comment, issue, wideTable } = await seedTableSpecAndComment();
-  const start = {
-    codes: ALL_ROWS.map(seededCodeOf),
-    count: `${SEEDED_ROW_COUNT} rows`,
-    filterChip: false,
-    open: false,
-    search: null,
-    sort: null,
-  };
   const conversationTab = page.getByRole("tab", { name: "Conversation" });
   const specTab = page.getByRole("tab", { name: "Spec" });
 
@@ -2578,7 +2592,7 @@ test("keeps its state through repaint and reload", async ({ page }) => {
     await expect(freshTable).toContainText("yes edited");
     await expect
       .poll(() => tableState(freshTable), { message: "a fresh page's comment" })
-      .toEqual(start);
+      .toEqual(START_STATE);
     commentStart = await headerWidths(freshTable);
   } finally {
     await fresh.close();
@@ -2590,13 +2604,204 @@ test("keeps its state through repaint and reload", async ({ page }) => {
   commentTable = await expandCommentTable(page, comment.id);
   await expect
     .poll(() => tableState(commentTable), { message: "the comment after a reload" })
-    .toEqual(start);
+    .toEqual(START_STATE);
   await expectWidths(commentTable, commentStart, "the comment's widths after a reload");
   await specTab.click();
   specTable = documentEditor(page).locator("table").first();
   await expect(specTable).toBeVisible();
   await expect
     .poll(() => tableState(specTable), { message: "the spec after a reload" })
-    .toEqual(start);
+    .toEqual(START_STATE);
   await expectWidths(specTable, spec.start, "the spec's widths after a reload");
+});
+
+// SLOW(>=2s): an earlier version of a spec and a priority's description each widened, sorted,
+// filtered and searched, then drawn again after the reader leaves for the Inbox and comes back.
+test("keeps its state in an earlier version and a priority's description across a remount", async ({
+  page,
+}) => {
+  test.setTimeout(120_000);
+  await page.setViewportSize(DESKTOP);
+  const { issue, wideTable } = await seedTableSpecAndComment();
+
+  // An earlier version of the spec, whose editor mints its block ids at each build.
+  await editArtifact(issue.primary_artifact_id, {
+    ops: [{ after: "end", markdown: "A later version.", op: "insert" }],
+  });
+  await page.goto(`/issues/${issue.key}/artifacts/spec?v=1`);
+  const version = page.getByTestId("version-view");
+  const versionEditor = version.getByRole("textbox", { name: "Document editor" });
+  await expect(versionEditor).toHaveAttribute("contenteditable", "false");
+  const versionTable = version.locator(".milkdown table").first();
+  const past = await makeTableState(page, versionTable, "the earlier version");
+  await markElement(versionEditor);
+  await openFromSidebar(page, "Inbox");
+  await expect(version, "the Inbox draws the earlier version").toHaveCount(0);
+  await page.goBack();
+  await expect(versionTable).toBeVisible();
+  expect(await isMarked(versionEditor), "the version view was not drawn again").toBe(false);
+  await expect
+    .poll(() => tableState(versionTable), { message: "the earlier version's view, drawn again" })
+    .toEqual(past.state);
+  await expectWidths(versionTable, past.widths, "the earlier version's widths, drawn again");
+
+  // A priority's description, whose editor mints its block ids at each build too.
+  const priority = await createPriority({
+    description: wideTable,
+    owner: "alice",
+    title: "Release check priority",
+  });
+  await page.goto(`/priorities/${priority.id}`);
+  const description = page.getByRole("textbox", { exact: true, name: "Description" });
+  const descriptionTable = description.locator("table");
+  const described = await makeTableState(page, descriptionTable, "the priority's description");
+  await markElement(description);
+  await openFromSidebar(page, "Inbox");
+  await expect(description, "the Inbox draws the priority's description").toHaveCount(0);
+  await page.goBack();
+  await expect(descriptionTable).toBeVisible();
+  expect(await isMarked(description), "the description was not drawn again").toBe(false);
+  await expect
+    .poll(() => tableState(descriptionTable), { message: "the description's view, drawn again" })
+    .toEqual(described.state);
+  await expectWidths(descriptionTable, described.widths, "the description's widths, drawn again");
+});
+
+// SLOW(>=2s): a live agent turn widened, sorted, filtered and searched while it streams, then
+// painted again by two more frames of its stream, the last one ending it.
+test("keeps its state while an agent's turn streams", async ({ page }) => {
+  test.setTimeout(120_000);
+  await page.setViewportSize(DESKTOP);
+  const { wideTable } = await seedTableSpecAndComment();
+  await setLiveSessions([referenceSession]);
+  /** Frame `seq` of the session's one turn, which holds the seeded table and then `words`. */
+  const turnFrame = (seq: number, words: string, streaming: boolean) => ({
+    kind: "message",
+    message: {
+      at: 1_000,
+      id: "a-turn-that-holds-a-table",
+      parts: [{ text: `${wideTable}\n\n${words}`, type: "text" }],
+      role: "assistant",
+      streaming,
+    },
+    seq,
+    v: 1,
+  });
+  // The replay the page asks for as it opens the live view: a frame published before that
+  // reaches nobody.
+  await publishAgentStreamFrame(
+    SESSION_ID,
+    { frames: [turnFrame(1, "The turn starts.", true)], session_id: SESSION_ID, v: 1 },
+    "replay"
+  );
+  await page.goto(`/agents/${SESSION_ID}/live`);
+  const turn = frontLiveView(page).getByTestId("agent-message-assistant");
+  await expect(turn).toHaveCount(1);
+  const turnTable = turn.locator(POST_TABLE);
+  const streamed = await makeTableState(page, turnTable, "the streamed turn");
+  for (const [seq, words, streaming] of [
+    [2, "The turn goes on.", true],
+    [3, "The turn ends here.", false],
+  ] as const) {
+    await publishAgentStreamFrame(SESSION_ID, turnFrame(seq, words, streaming));
+    await expect(turn, `frame ${seq} did not paint the turn again`).toContainText(words);
+    await expect
+      .poll(() => tableState(turnTable), { message: `the turn's view after frame ${seq}` })
+      .toEqual(streamed.state);
+    await expectWidths(turnTable, streamed.widths, `the turn's widths after frame ${seq}`);
+  }
+});
+
+// SLOW(>=2s): a table in the words of a row of the new issue page widened, sorted, filtered and
+// searched, the row's editor opened and left, the table of another row of the same document read
+// beside it in both, and a reload.
+test("keeps its state between a row's words and its editor, apart from another row's", async ({
+  browser,
+}) => {
+  test.setTimeout(150_000);
+  const { wideTable } = await seedTableSpecAndComment();
+  const notes = ["first-table-note", "second-table-note"] as const;
+  // `force`: its spec holds the same table as the issue above, which Dispatch would refuse as a
+  // likely duplicate.
+  const outlineIssue = await createIssue({
+    force: true,
+    project: "CORE",
+    spec: [
+      "The release checks.",
+      "",
+      ':::callout{#summary kind="note"}',
+      "Checks for the release.",
+      ":::",
+      "",
+      ...notes.flatMap((note) => [
+        `:::callout{#${note} kind="note"}`,
+        "The table lists each check.",
+        "",
+        wideTable,
+        ":::",
+        "",
+      ]),
+    ].join("\n"),
+    title: "Two notes that each hold the seeded table",
+  });
+  const reader = await asUser(browser, READER, { viewport: DESKTOP });
+  try {
+    await withIssuePage(reader, READER);
+    const outline = await reader.newPage();
+    await openOutline(outline, outlineIssue.key);
+    const first = blockNode("spec", notes[0]);
+    const second = blockNode("spec", notes[1]);
+    const words = rowWords(nodeRow(outline, first)).locator("table");
+    const otherWords = rowWords(nodeRow(outline, second)).locator("table");
+    await expect(otherWords, "the other row draws its table").toHaveCount(1);
+    const otherStart = await settledValue("the other row's start widths", () =>
+      headerWidths(otherWords)
+    );
+
+    // In the first row's words: a width, a sort, and Search and filter open with one filter on
+    // and a search typed. The other row's table keeps its own view.
+    let row = await focusRow(outline, first);
+    await expect(words, "the row draws its table").toHaveCount(1);
+    const made = await makeTableState(outline, words, "the row's words");
+    await expect
+      .poll(() => tableState(otherWords), { message: "the other row's words" })
+      .toEqual(START_STATE);
+    await expectWidths(otherWords, otherStart, "the other row's widths");
+
+    // The row's editor, which holds the whole document: the row's table there is under the view
+    // its words made, and the other row's under its own.
+    row = await focusRow(outline, first);
+    await outline.keyboard.press("Enter");
+    const editor = row.locator('[data-editor-box] [contenteditable="true"]');
+    await expect(editor).toBeFocused();
+    const edited = editor.locator(`[data-block-id="${notes[0]}"] table`);
+    await expect(edited, "the row's editor draws the row's table").toHaveCount(1);
+    await expect
+      .poll(() => tableState(edited), { message: "the row's view in its editor" })
+      .toEqual(made.state);
+    await expectWidths(edited, made.widths, "the row's widths in its editor");
+    await expect
+      .poll(() => tableState(editor.locator(`[data-block-id="${notes[1]}"] table`)), {
+        message: "the other row's table in the row's editor",
+      })
+      .toEqual(START_STATE);
+
+    // Out of the editor: the row's words draw the table under the same view again.
+    await outline.keyboard.press("Escape");
+    await expect(row).toBeFocused();
+    await expect(editor, "Escape left the row's editor open").toHaveCount(0);
+    await expect
+      .poll(() => tableState(words), { message: "the row's view after its editor" })
+      .toEqual(made.state);
+    await expectWidths(words, made.widths, "the row's widths after its editor");
+
+    // A reload gives the start state.
+    await outline.reload();
+    await expect
+      .poll(() => tableState(words), { message: "the row's words after a reload" })
+      .toEqual(START_STATE);
+    await expectWidths(words, made.start, "the row's widths after a reload");
+  } finally {
+    await reader.close();
+  }
 });

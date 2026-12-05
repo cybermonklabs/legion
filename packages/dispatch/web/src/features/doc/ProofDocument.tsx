@@ -68,7 +68,7 @@ import { DocumentRefPicker } from "./DocumentRefPicker";
 import { DocumentReferences, useReferenceClick } from "./document-references";
 import type { EditorConstruction, EditorHandle, EditorOptions } from "./editor";
 import { bindRemoteMarks } from "./editor";
-import { useEditorTableFrames } from "./editor-table-frames";
+import { type EditorRowTables, useEditorTableFrames } from "./editor-table-frames";
 import type { Highlight } from "./highlight";
 import {
   blockOffsets,
@@ -246,6 +246,10 @@ export interface ProofDocumentProps {
    *  tells its host, which shows the question's card instead. */
   onUnavailable?(reason: string): void;
   onVersionChange(version: number | null): void;
+  /** The block of the document a row of the new issue page is edited in, where this is that
+   *  row's editor (`issue-page/StagedDocument.tsx`): each table inside it keeps the view the
+   *  row's words keep it under (`useEditorTableFrames`'s `row`). */
+  rowTables?: EditorRowTables;
   /** Where this document is drawn. `page` (default) is the document's own page, which claims the
    *  page-level singletons: the margin's document registration, the `document` keymap scope, the
    *  `dispatch-search` highlight registry, the Open-decisions navigator, the version toolbar and
@@ -303,6 +307,7 @@ export function ProofDocument({
   onToolbarChange,
   onUnavailable,
   onVersionChange,
+  rowTables,
   showDiff,
   surface = "page",
   user,
@@ -423,8 +428,10 @@ export function ProofDocument({
    *  the life of a mount, so every effect below lists this and none is rebuilt for it. */
   const page = surface === "page";
   // Each table in the frame of its controls, its view kept by the table's block id, which the
-  // document's collaborative blocks keep across a build of the editor.
+  // document's collaborative blocks keep across a build of the editor, or, inside the block of
+  // the row this editor is drawn for, by its place among that block's tables (`rowTables`).
   const { editorOptions: tableFrameOptions, frames: tableFrames } = useEditorTableFrames({
+    row: rowTables,
     stableBlockIds: true,
     stateKeyPrefix: `artifact:${artifact.id}:live`,
     takesEdits: editorAccess(page, isClosed, schemaReadOnly) === "edit",

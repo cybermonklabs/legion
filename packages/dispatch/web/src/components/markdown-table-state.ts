@@ -1,7 +1,7 @@
 import { useCallback, useSyncExternalStore } from "react";
 
 /**
- * The view a reader makes of one Markdown table (INFRA-1722, R2 and R5): the widths they set,
+ * The view a reader makes of one Markdown table: the widths they set,
  * the sort, the search, the filters, and whether **Search and filter** is open. It is kept in the
  * page, above any editor or painted post, keyed by a string the place that draws the table gives
  * (the block id of a document's table; the post and the table's place in it), so it stays when
@@ -108,7 +108,7 @@ export function useMarkdownTableView(key: string): MarkdownTableViewState {
   return useSyncExternalStore(subscribe, read, read);
 }
 
-/** Whether `view` narrows or orders the rows, so the table takes no edits (R5): a sort, a search
+/** Whether `view` narrows or orders the rows, so the table takes no edits: a sort, a search
  *  of any word, or a filter is on. **Search and filter** open with none of them is not. */
 export function tableViewActive(view: MarkdownTableViewState): boolean {
   return view.sort !== null || view.search.trim() !== "" || view.filters.size > 0;

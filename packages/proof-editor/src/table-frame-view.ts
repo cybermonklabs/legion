@@ -1,5 +1,5 @@
 /**
- * The frame of each GFM table the editor draws (INFRA-1722), legion's own.
+ * The frame of each GFM table the editor draws, legion's own.
  *
  * Two node views draw a table inside the frame's DOM, built from `./table-frame-dom.ts`, which
  * Dispatch's painted posts build from too

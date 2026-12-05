@@ -56,7 +56,7 @@ type OpenPlace = () => Promise<Locator>;
 type PostPlaceGroup = "agents" | "conversation" | "documents" | "inbox";
 export type TablePlaceGroup = "control-posts" | "editors" | PostPlaceGroup;
 
-/** The six post places Verification k-places names, in its order: a comment in the margin,
+/** The six post places the frame is read in, in this order: a comment in the margin,
  *  a reply in the reading pane of the Inbox, an ask's card, a message in the Conversation tab,
  *  a handoff in the Conversation tab, and an agent's turn in the live view. */
 export const CONTROL_POST_SURFACES: readonly DispatchReadingSurface[] = [
@@ -544,7 +544,7 @@ export async function visitTablePlaces(
       for (const surface of CONTROL_POST_SURFACES) {
         const route = routes[surface];
         if (route === undefined) {
-          throw new Error(`${surface}: missing route for k-places post`);
+          throw new Error(`${surface}: missing route for a framed post`);
         }
         await test.step(surface, async () => {
           await visit(surface, (await route.open()).locator(POST_TABLE));

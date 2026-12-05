@@ -4,7 +4,7 @@
  *  to the whole name and scroll the table sideways. The issue is drawn as its status mark and its
  *  key, with its title in its accessible name alone, so its cell holds the mark and the key and
  *  no title. The layout rows let a table scroll inside its own frame's box, so this row holds
- *  that box, the one that scrolls, to the table (dispatch://INFRA-5200). */
+ *  that box, the one that scrolls, to the table. */
 import { createIssue, createIssueArtifact, createProject } from "./api";
 import { pinFontFaces } from "./layout-check";
 import { expectIssueReference } from "./reference-surfaces";

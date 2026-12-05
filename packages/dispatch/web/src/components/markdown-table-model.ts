@@ -21,7 +21,7 @@ import type { MarkdownTableRow, ParsedMarkdownTable } from "./markdown-table-cel
 import type { MarkdownTableViewState } from "./markdown-table-state";
 
 /**
- * The lazy model of a Markdown table's frame (INFRA-1722, R3, R4 and R8): a TanStack table over
+ * The lazy model of a Markdown table's frame: a TanStack table over
  * the table's rows, built through `DataTable.tsx`'s seam, the one place the library is imported
  * as a value. A frame builds it only while its view is active or **Search and filter** is open,
  * in the part of the frame it mounts only then (`MarkdownTableFrame.tsx`), so a page of tables at
@@ -29,10 +29,10 @@ import type { MarkdownTableViewState } from "./markdown-table-state";
  */
 
 /** A column with this many different values or fewer takes a list filter; one with more takes a
- *  text filter (R4). */
+ *  text filter. */
 export const LIST_FILTER_LIMIT = 20;
 
-/** One collator for every sort: numbers in a text read as numbers, and case is not read (R3). */
+/** One collator for every sort: numbers in a text read as numbers, and case is not read. */
 const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
 
 /** A body row as the model holds it: its cells, and the same cells in lower case for the search
@@ -66,13 +66,13 @@ export interface MarkdownTableModelInput {
 let modelsBuilt = 0;
 
 /** How many models this page has built, for the test that holds a frame at rest to building
- *  none (k-speed). It counts on across frames and rows: a reader takes the difference. */
+ *  none. It counts on across frames and rows: a reader takes the difference. */
 export function markdownTableModelsBuilt(): number {
   return modelsBuilt;
 }
 
 /** The sort after a press on `column`'s sort control: A to Z, then Z to A, then the order of the
- *  document. A press on another column sorts by it alone, from A to Z (R3). */
+ *  document. A press on another column sorts by it alone, from A to Z. */
 export function nextSort(
   sort: MarkdownTableViewState["sort"],
   column: string
@@ -81,7 +81,7 @@ export function nextSort(
   return sort.desc ? null : { column, desc: true };
 }
 
-/** The search: a row stays when each word typed, case ignored, is in some cell of it (R4). The
+/** The search: a row stays when each word typed, case ignored, is in some cell of it. The
  *  words are split once per search (`resolveFilterValue`), not once per row. */
 const searchRows: FilterFn<MarkdownTableModelRow> = (row, _column, words: readonly string[]) =>
   words.every((word) => row.original.lower.some((cell) => cell.includes(word)));

@@ -11,7 +11,7 @@ import {
 import type { MarkdownEngine } from "../features/refs/markdown-engine";
 
 /**
- * The copy of a framed Markdown table (INFRA-1722, R5): the rows that show, in the order they
+ * The copy of a framed Markdown table: the rows that show, in the order they
  * show, as GitHub-flavoured Markdown (`text/plain`) and as the matching HTML table (`text/html`),
  * both written from the table's node and never from the frame's DOM, so no word of the frame - its
  * count, Columns, Search and filter, a sort mark - is in either. The page's one copy handler for

@@ -16,13 +16,12 @@ import { installFakeParseWorker, restoreParseWorker } from "./parse-worker-fixtu
 import { ATTACH_BATCH } from "./useRenderedMarkdown";
 
 /**
- * Each route of a post's block paint draws each Markdown table in its frame (INFRA-1722, R6 and
- * k-places' third part): the reading Go made of a stored text, the page's own parse, the parse
- * worker's answer and a body painted in slices, each from texts of two tables with words between
- * them. A table is in its frame when its box that scrolls holds it, the frame holds that box and
- * the line above it, and the line holds the frame's controls, which are drawn only once the paint
- * is complete. A one-line paint draws no frame, and a paint that is stopped leaves the frames of
- * the last complete one.
+ * Each route of a post's block paint draws each Markdown table in its frame: the reading Go made
+ * of a stored text, the page's own parse, the parse worker's answer and a body painted in slices,
+ * each from texts of two tables with words between them. A table is in its frame when its box
+ * that scrolls holds it, the frame holds that box and the line above it, and the line holds the
+ * frame's controls, which are drawn only once the paint is complete. A one-line paint draws no
+ * frame, and a paint that is stopped leaves the frames of the last complete one.
  *
  * The stored trees are Go's own, from the fixture `pmdoc`'s `TestWebDisplayFixture` writes, whose
  * four table texts were written for these rows.
@@ -443,7 +442,7 @@ test("a painted table the document does not hold is reported and left unframed",
   }
 });
 
-// R5, k-copy: a copy whose selection starts outside the body - in a comment's head - and crosses
+// A copy whose selection starts outside the body - in a comment's head - and crosses
 // a sorted table writes the rows that show, in the order they show, with the words around the
 // table and no word of the frame.
 test("a copy that starts outside the body writes the rows its sorted table shows", async () => {

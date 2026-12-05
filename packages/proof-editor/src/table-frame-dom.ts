@@ -1,5 +1,5 @@
 /**
- * The DOM of a Markdown table's frame (INFRA-1722), legion's own: the parts the editor's table
+ * The DOM of a Markdown table's frame, legion's own: the parts the editor's table
  * views (`./table-frame-view.ts`) and Dispatch's painted posts
  * (`packages/dispatch/web/src/components/markdown-table-dom-host.ts`) both build, with the
  * classes the host's sheet styles and the `data-markdown-table-*` marks it selects them by. It

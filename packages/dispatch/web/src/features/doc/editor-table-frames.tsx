@@ -30,16 +30,17 @@ import {
   type ReferenceAnchor,
 } from "../refs/RefLink";
 import { anchorPortals, registerFramedTables } from "../refs/useRenderedMarkdown";
+import { BLOCK_ID_ATTRIBUTE } from "./block-id";
 import type { EditorOptions } from "./editor";
 
 /**
- * The frame of each table a document editor draws (INFRA-1722): the editor's tables
- * (`@legion/proof-editor`'s `EditorTableFrame`, from its `tableFrame` option) handed to the frame
- * Dispatch draws its controls with (`components/MarkdownTableFrame.tsx`), each as the host the
- * frame takes (`MarkdownTableFrameHost`). While a sort, a search or a filter is on, the editor
- * hides the table's own rows, which take edits, and the host draws the rows that show into the
- * frame's second body, as copies painted the way a post paints a table; a copy of the table then
- * writes what shows.
+ * The frame of each table a document editor draws: the editor's tables (`@legion/proof-editor`'s
+ * `EditorTableFrame`, from its `tableFrame` option) handed to the frame Dispatch draws its
+ * controls with (`components/MarkdownTableFrame.tsx`), each as the host the frame takes
+ * (`MarkdownTableFrameHost`). While a sort, a search or a filter is on, the editor hides the
+ * table's own rows, which take edits, and the host draws the rows that show into the frame's
+ * second body, as copies painted the way a post paints a table; a copy of the table then writes
+ * what shows.
  */
 
 /** The marks a post paints of the words its author wrote: the formatting a table's Markdown
@@ -162,8 +163,22 @@ function createFramesStore(): FramesStore {
   };
 }
 
+/** One block of the document whose tables a reading elsewhere keeps under a key of its own: the
+ *  block a row of the new issue page is, whose words draw the tables the editor of that row
+ *  holds (`issue-page/StagedDocument.tsx`'s `rowTablesOf`). */
+export interface EditorRowTables {
+  readonly blockId: string;
+  /** The key the reading keeps the block's tables under: the n-th table inside the block is
+   *  `${tableKey}:${n}`, as the n-th table of a body is (`MarkdownBody`'s `tableKey`). */
+  readonly tableKey: string;
+}
+
 /** What `useEditorTableFrames` frames: one editor's tables, and the store key they share. */
 export interface EditorTableFramesOptions {
+  /** The block whose tables are kept as its reading keeps them, where the editor is drawn for a
+   *  row of the new issue page: the row's words and its editor then draw a table of the row
+   *  under one view. Every other table is kept under `stateKeyPrefix`. */
+  readonly row?: EditorRowTables | undefined;
   /** The place's part of each table's key in the store (`markdown-table-state.ts`): the live
    *  document `artifact:<artifact id>:live`, a version `artifact:<artifact id>:v<version>`, a
    *  priority's description `priority:<priority id>`. */
@@ -193,6 +208,7 @@ export interface EditorTableFrames {
  * frame's copied rows.
  */
 function EditorFrames({
+  row,
   show,
   stableBlockIds,
   stateKeyPrefix,
@@ -213,12 +229,22 @@ function EditorFrames({
     const kept = new Map<number, Framed>();
     const all: Framed[] = [];
     for (const tables of reports.values()) {
+      // The place of the next table inside `row`'s block among that block's tables, in the order
+      // of the document, as the row's reading counts them.
+      let inRow = 0;
       tables.forEach((editorFrame, ordinal) => {
         const { blockId, key, node, revision } = editorFrame;
-        const stateKey =
-          stableBlockIds && blockId !== null
-            ? `${stateKeyPrefix}:${blockId}`
-            : `${stateKeyPrefix}:#${ordinal}`;
+        let stateKey = `${stateKeyPrefix}:#${ordinal}`;
+        // A block of the editor carries its id on the element it draws (`BLOCK_ID_ATTRIBUTE`).
+        if (
+          row !== undefined &&
+          editorFrame.frame.closest(`[${BLOCK_ID_ATTRIBUTE}="${CSS.escape(row.blockId)}"]`) !== null
+        ) {
+          stateKey = `${row.tableKey}:${inRow}`;
+          inRow += 1;
+        } else if (stableBlockIds && blockId !== null) {
+          stateKey = `${stateKeyPrefix}:${blockId}`;
+        }
         const headers = editorFrame.headers;
         const before = built.current.get(key);
         // A host is the table as it stood at its report: the frame reads it again only once
@@ -267,7 +293,7 @@ function EditorFrames({
     }
     built.current = kept;
     return all;
-  }, [reports, show, stableBlockIds, stateKeyPrefix, takesEdits]);
+  }, [reports, row, show, stableBlockIds, stateKeyPrefix, takesEdits]);
   const hosts = useMemo(() => framed.map(({ host }) => host), [framed]);
 
   // Each reference in the copied rows goes to the page's copy handler, as a post's does, for a
@@ -292,15 +318,18 @@ function EditorFrames({
 }
 
 /**
- * Frames each table one editor draws (INFRA-1722, R1-R7): keeps the tables the editor reports
+ * Frames each table one editor draws: keeps the tables the editor reports
  * (`TableFrameOptions.onTablesChange`, one change of the hook's store for each report, whatever
  * the number of tables), hands each to the frame as its host, and draws the frames in a component
  * of their own (`EditorFrames`), so neither a report nor a projection draws the document again. A
  * table's view - its widths, its sort, its search and filters - is kept in the page's store under
  * `${stateKeyPrefix}:${blockId}`, or `${stateKeyPrefix}:#${n}` for the n-th table where the block
- * ids are minted at each load, so it stays while the editor is built again.
+ * ids are minted at each load, so it stays while the editor is built again; a table inside `row`'s
+ * block, under `${row.tableKey}:${n}` for the n-th of that block's tables, the key its reading
+ * keeps it under.
  */
 export function useEditorTableFrames({
+  row,
   stateKeyPrefix,
   stableBlockIds,
   takesEdits,
@@ -401,6 +430,7 @@ export function useEditorTableFrames({
   const frames = useMemo(
     () => (
       <EditorFrames
+        row={row}
         show={show}
         stableBlockIds={stableBlockIds}
         stateKeyPrefix={stateKeyPrefix}
@@ -408,7 +438,7 @@ export function useEditorTableFrames({
         takesEdits={takesEdits}
       />
     ),
-    [show, stableBlockIds, stateKeyPrefix, store, takesEdits]
+    [row, show, stableBlockIds, stateKeyPrefix, store, takesEdits]
   );
   return { editorOptions, frames };
 }

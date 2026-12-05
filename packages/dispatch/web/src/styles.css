@@ -738,7 +738,7 @@ html:has([data-issue-page])
   margin-left: auto;
 }
 
-/* A table that a frame holds (INFRA-1722, `components/markdown-table-dom-host.ts` and the editor's
+/* A table that a frame holds (`components/markdown-table-dom-host.ts` and the editor's
    node views) is a native table inside the frame's own scroll box, so a resized column keeps the
    width it is given: the box scrolls, and the table is as wide as its columns, a short one too. */
 :where(.dispatch-doc .milkdown, .dispatch-markdown) .dispatch-table-frame {

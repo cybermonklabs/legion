@@ -16,18 +16,17 @@ declare global {
 }
 
 /**
- * Verification k-speed (dispatch://INFRA-1722, R8): a spec of 20 tables, each of 10 columns and 20
- * rows, with cells of 1 to 30 words, opened 7 times, each in a new page. An observer armed before
- * the navigation reads `performance.now()` - the time since the navigation started - in a
- * `requestAnimationFrame` after a `MutationObserver` sees the 20th table in the page and laid out,
- * and, where a frame holds it, with the frame's line and each header's sort control drawn, so at
- * the head a bare table painted before its controls does not end the reading. The row prints the 7
- * times and their fastest. It asserts nothing of the time itself: the tester runs this same row at
- * the base, where no frame holds a table, with this file and its entry in `clockSpecNames` checked
- * out onto it, and holds the fastest of the head to at most 1.1 times the fastest of the base.
- * This spec runs in `chromium-alone`, which is out of the default selection, so a command names
- * that project: `bun run e2e -- --project=chromium-alone --workers=1
- * e2e/markdown-table-speed.e2e.ts`.
+ * A spec of 20 tables, each of 10 columns and 20 rows, with cells of 1 to 30 words, opened 7
+ * times, each in a new page. An observer armed before the navigation reads `performance.now()` -
+ * the time since the navigation started - in a `requestAnimationFrame` after a `MutationObserver`
+ * sees the 20th table in the page and laid out, and, where a frame holds it, with the frame's line
+ * and each header's sort control drawn, so at the head a bare table painted before its controls
+ * does not end the reading. The row prints the 7 times and their fastest. It asserts nothing of the
+ * time itself: the tester runs this same row at the base, where no frame holds a table, with this
+ * file and its entry in `clockSpecNames` checked out onto it, and holds the fastest of the head to
+ * at most 1.1 times the fastest of the base. This spec runs in `chromium-alone`, which is out of
+ * the default selection, so a command names that project: `bun run e2e --
+ * --project=chromium-alone --workers=1 e2e/markdown-table-speed.e2e.ts`.
  */
 
 /** The page of the other table rows: a 900 px document column beside the sidebar and margin. */
