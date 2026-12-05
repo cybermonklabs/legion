@@ -55,7 +55,8 @@
 #   * the group is CI_OK_HOLD_AGE_SECONDS old, counted from its run's creation, and still held
 #     behind the front. Main's merge_queue rule assumes a check failed when it has not concluded
 #     180 minutes into the group (check_response_timeout_minutes); the age, 170 minutes, leaves
-#     the last pause, the last read's three attempts and the job's conclusion inside that. The
+#     the last pause, the last read's ladder (gh-read.sh's 120-s window and its last attempt,
+#     bounded at 30 s) and the job's conclusion inside that. The
 #     run's creation time is read rather than the queue commit's time, which is no clock of the
 #     group: on three runs created at 2026-11-23T06:00:26Z to 06:00:28Z the head commit's time was
 #     74.6 to 83.7 minutes earlier. When GitHub refuses that read, the hold counts from its own

@@ -347,7 +347,7 @@ jobs:
           IMAGE: ghcr.io/cybermonklabs/legion/ci@sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667
           CHECK: 'for f; do shellcheck --norc --severity=error --format=gcc -- "$f" || { s=$?; [ "$s" = 1 ] || echo "::error file=$f::ShellCheck exited $s on this file"; r=1; }; done; exit "${r:-0}"'
         run: |
-          git fetch --no-tags --depth=1 --filter=blob:none origin "$BASE"
+          source .github/scripts/gh-read.sh && gh_read git fetch --no-tags --depth=1 --filter=blob:none origin "$BASE"
           [ -n "$(git ls-files ':(attr:quality-class=shell)')" ] || { echo "::error file=.gitattributes::UNKNOWN: the shell class lists no tracked file, so ShellCheck would read nothing"; exit 1; }
           scope=(diff -z --name-only --no-renames --diff-filter=d "$BASE" HEAD); [ -z "$(git diff --name-only "$BASE" HEAD -- .gitattributes .github/workflows/ci-job-lint.yaml)" ] || scope=(ls-files -z)
           git "${scope[@]}" -- ':(attr:quality-class=shell)' > "$RUNNER_TEMP/shell-files"; echo "ShellCheck reads $(tr -cd '\0' < "$RUNNER_TEMP/shell-files" | wc -c) shell-class files"

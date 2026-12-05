@@ -7,11 +7,13 @@
 # `gh api --paginate --slurp` prints - or the whole job list of an attempt, which the stand-in
 # pages as GitHub does, and how many calls that stand-in refuses first, then runs
 # the real script with the stand-in first on PATH and reads the file it wrote, the arguments the
-# stand-in recorded and the lines the script printed. The ladder's waits are the case's own,
-# `retry_seconds` seconds for the first and twice that for the second, which `fixture` resets to
-# 0. A stand-in `sleep` records each wait the ladder asks for through the `sleep` on PATH, and
-# the cases read those records, not how long the drive took: two cases set the knob to 1 and read
-# the waits 1 s and 2 s, or 1 s. The control runs the drive of a gh answering at once under
+# stand-in recorded and the lines the script printed. The ladder's waits are scaled by the
+# case's own `retry_seconds` (GH_RETRY_SECONDS, a tenth of each wait at 1 and none at 0), which
+# `fixture` resets to 0. A stand-in `sleep` records each wait the ladder asks for through the
+# `sleep` on PATH, and the cases read those records, not how long the drive took: two cases set
+# the knob to 1 and read the waits 0.5, 1, 2, 4 and 4 s, or 0.5 s; and a stand-in `date` holds
+# gh-read.sh's window clock still, so the count of attempts is the ladder's own however slow the
+# machine. The control runs the drive of a gh answering at once under
 # strace and holds it to none of the calls TIMED_WAITS lists, the census of the kernel's calls
 # that wait out a time their caller gives them, arm a clock their caller sets, or wait for a
 # signal or a lock (a futex, an fcntl or an ioctl counted only where it waits, leases or sets a
@@ -317,10 +319,13 @@ timed_waits() {
 # gh-read.sh's own read of the rate_limit route, `timeout 30 gh api rate_limit ...`, is no
 # attempt: the helper makes it after an attempt that exited 1, since a paginated read leaves it
 # no answer to read. It goes to the real timeout unrecorded, and the stand-in gh answers it apart.
+# So does the bound gh-read.sh puts around a whole attempt where it knows a deadline, `timeout -k
+# 5 <seconds left> <the attempt>` (a run on a GitHub runner, with the job's JOB_TIMEOUT_MINUTES),
+# which wraps the script's own bound and is no call of it.
 cat > "$work/bin/timeout" <<TIMEOUT
 #!/usr/bin/env bash
 set -euo pipefail
-if [ "\${2:-} \${3:-} \${4:-}" = "gh api rate_limit" ]; then
+if [ "\${2:-} \${3:-} \${4:-}" = "gh api rate_limit" ] || [ "\${1:-}" = -k ]; then
   exec $real_timeout "\$@"
 fi
 calls=\$(find "$work/timeout-calls" -maxdepth 1 -type f | wc -l)
@@ -347,6 +352,13 @@ calls=\$(find "$work/sleep-calls" -maxdepth 1 -type f | wc -l)
 printf '%s\n' "\$*" > "$work/sleep-calls/call.\$calls"
 SLEEP
 chmod +x "$work/bin/sleep"
+
+# gh-read.sh's window clock (`date +%s%N`), held still, so an attempt takes no time on it and a
+# count of the ladder's attempts is its own however slow the machine; every other form of date
+# is the real one's.
+printf '#!/usr/bin/env bash\nif [ "$*" = +%%s%%N ]; then echo 1000000000000000000; else exec %q "$@"; fi\n' \
+  "$(command -v date)" > "$work/bin/date"
+chmod +x "$work/bin/date"
 
 # The stand-in for the runner's per-job process, which gh-read.sh reads the job's start off: bash
 # under the name Runner.Worker (drive_limited runs the script under it).
@@ -623,30 +635,32 @@ check "reads one leg, not three" "$(is "$(entries)" 1)"
 check "holding the project whole" "$(is "$(field 21 .leg)" 'alone-Edge 2 alone')"
 
 echo "case: every attempt refused with HTTP 502"
-fixture 3 "HTTP 502"
+# A 502 at every attempt: gh-read.sh's read ladder makes six, its waits 5, 10, 20, 40 and 40 s
+# slept as a tenth of each at GH_RETRY_SECONDS=1.
+fixture 6 "HTTP 502"
 retry_seconds=1
 drive jobs "$work/out.json" "$caller"
 check "fails the step" "$(is "$status" 1)"
 check "writes no out-file" "$(is "$(wrote_out_file)" no)"
-check "tried three times" "$(is "$(calls)" 3)"
+check "tried six times" "$(is "$(calls)" 6)"
 check "prints exactly one ::error:: line" "$(is "$(errors)" 1)"
 check "naming the endpoint it read" \
   "$(contains "$(error_line)" 'GET repos/o/r/actions/runs/41/attempts/4/jobs?per_page=30')"
 check "the status gh last printed" "$(contains "$(error_line)" 'HTTP 502')"
 check "the ladder's attempts and this run attempt" \
-  "$(contains "$(error_line)" '3 attempts, all on run attempt 4')"
+  "$(contains "$(error_line)" '6 attempts, all on run attempt 4')"
 check "and that this error is a failed read and not a failed row" \
   "$(contains "$(error_line)" 'This error is a failed read of the jobs API, not a failed browser row\. Re-running this job reads the list again\.$')"
 check "nor that no row failed, which this job did not read" \
   "$(is "$(contains "$(error_line)" 'no row of the suite failed')" false)"
 check "every attempt's gh output still reaches the log" \
-  "$(is "$(grep -c '^HTTP 502$' <<<"$out" || true)" 3)"
-check "and the ladder waited 1 s and then 2 s" "$(is "$(sleeps)" "1|2")"
+  "$(is "$(grep -c '^HTTP 502$' <<<"$out" || true)" 6)"
+check "and the ladder waited 0.5, 1, 2, 4 and 4 s" "$(is "$(sleeps)" "0.5|1|2|4|4")"
 
 echo "case: a refusal gh printed no HTTP status for"
 # A resolution failure prints no status line, and a line that named one anyway would send a
 # reader looking for a 502 that never happened.
-fixture 3 "could not resolve host: api.github.com"
+fixture 6 "could not resolve host: api.github.com"
 drive jobs "$work/out.json" "$caller"
 check "fails the step" "$(is "$status" 1)"
 check "writes no out-file" "$(is "$(wrote_out_file)" no)"
@@ -659,18 +673,18 @@ check "while gh's own words reach the log" \
   "$(contains "$out" '^could not resolve host: api.github.com$')"
 
 echo "case: an earlier attempt answered a status and the last attempt did not"
-# The ladder's three attempts need not fail for one reason: during the 2026-11-08 incident the
+# The ladder's attempts need not fail for one reason: during the 2026-11-08 incident the
 # jobs API answered 502 and GitHub's hosts were also refusing connections, and a refused
 # connection prints no status at all. The line reports the attempt that decided the failure,
 # which is the last one, so it must not hand that attempt a status an earlier attempt
 # answered: a reader sent to GitHub's API health by a 502 that did not decide the failure is
 # exactly the mis-reading this lane's messages exist to end.
-fixture 3 "error connecting to api.github.com"
+fixture 6 "error connecting to api.github.com"
 printf '%s\n' 'gh: Server Error (HTTP 502)' > "$work/stderr.0"
 drive jobs "$work/out.json" "$caller"
 check "fails the step" "$(is "$status" 1)"
 check "writes no out-file" "$(is "$(wrote_out_file)" no)"
-check "tried three times" "$(is "$(calls)" 3)"
+check "tried six times" "$(is "$(calls)" 6)"
 check "prints exactly one ::error:: line" "$(is "$(errors)" 1)"
 check "does not hand the deciding attempt a status only an earlier one answered" \
   "$(is "$(contains "$(error_line)" 'decided the failure, answered HTTP 502')" false)"
@@ -681,7 +695,7 @@ check "and names the earlier attempt that was answered one, with its own attempt
 check "while every attempt's own words still reach the log" \
   "$(contains "$out" '^gh: Server Error (HTTP 502)$')"
 check "the later attempts' too" \
-  "$(is "$(grep -c '^error connecting to api.github.com$' <<<"$out" || true)" 2)"
+  "$(is "$(grep -c '^error connecting to api.github.com$' <<<"$out" || true)" 5)"
 
 echo "case: an attempt the 30 s bound ended is reported as a timeout and not as a bare refusal"
 # The first of the three cases that read the script's own `timeout 30` as the bound firing,
@@ -696,79 +710,80 @@ echo "case: an attempt the 30 s bound ended is reported as a timeout and not as 
 # called at all; changed, and the 30 it recorded is not a 30. The gh here would answer, so the
 # bound is the only thing that can fail this drive.
 #
-# All three calls are asked for, so every attempt ends at the bound and the line has one thing
-# to say about all three. That is why this case alone holds nothing about which attempt the
+# All six calls are asked for, so every attempt ends at the bound and the line has one thing
+# to say about all six. That is why this case alone holds nothing about which attempt the
 # line read: with every attempt the same, a script reading `status.1`, or reading a 124 on any
 # attempt as the deciding one, answers the same words. The cases after this one are where
 # the attempts differ.
 fixture 0
-touch "$work/stub-timeout.0" "$work/stub-timeout.1" "$work/stub-timeout.2"
+for n in 0 1 2 3 4 5; do touch "$work/stub-timeout.$n"; done
 drive jobs "$work/out.json" "$caller"
 check "fails the step" "$(is "$status" 1)"
 check "writes no out-file" "$(is "$(wrote_out_file)" no)"
-check "bounds each of the ladder's three attempts" "$(is "$(timeout_calls)" 3)"
+check "bounds each of the ladder's six attempts" "$(is "$(timeout_calls)" 6)"
 check "with 30 seconds" "$(is "$(cut -d' ' -f1 <<<"$(timeout_args)")" 30)"
 check "and gh as the command it wraps" "$(is "$(cut -d' ' -f2 <<<"$(timeout_args)")" gh)"
 check "which is this run's attempt read itself" \
   "$(contains "$(timeout_args)" '^30 gh api --paginate --slurp repos/o/r/actions/runs/41/')"
 check "so no gh call is made outside the bound" "$(is "$(calls)" 0)"
-check "and the ladder's two waits are this case's 0 s" "$(is "$(sleeps)" "0|0")"
+check "and the ladder sleeps none of its waits at this case's GH_RETRY_SECONDS of 0" "$(is "$(sleeps)" "")"
 check "prints exactly one ::error:: line" "$(is "$(errors)" 1)"
 check "naming the bound that ended the attempt that decided the failure" \
-  "$(contains "$(error_line)" 'attempt 3, which decided the failure, stopped at its 30 s bound')"
+  "$(contains "$(error_line)" 'attempt 6, which decided the failure, stopped at its 30 s bound')"
 check "and not the words an exit with no status of its own gets" \
   "$(is "$(contains "$(error_line)" 'printing no HTTP status')" false)"
 check "and says nothing of the earlier attempts, which ended the same way" \
   "$(is "$(contains "$(error_line)" 'where attempt')" false)"
 
-echo "case: the bound ended the first two attempts and the third answered a status"
+echo "case: the bound ended the first two attempts and the later ones answered a status"
 # What the line reports is what the attempt that decided the failure did, and that attempt is
-# the last one the ladder made. Here the first two calls are bounded and gh answers the third
-# with HTTP 502, so a script that read the deciding attempt's words from `status.1`, or that
-# took a 124 on any attempt as the one that decided, would call this read a timeout it was
-# not. Both mutations were made of a scratch copy of the script on 2026-11-08: the copy
+# the last one the ladder made. Here the first two calls are bounded and gh answers the four
+# after them with HTTP 502, so a script that read the deciding attempt's words from `status.1`,
+# or that took a 124 on any attempt as the one that decided, would call this read a timeout it
+# was not. Both mutations were made of a scratch copy of the script on 2026-11-08 (of the
+# three-attempt ladder): the copy
 # reading `status.1` fails 8 checks and the copy taking a 124 on any attempt as the deciding
 # one fails 3, all of them in this case. With this case and the one after it taken out of the
 # file, measured the same day, the second copy fails nothing that is left, while the first is
 # still caught in two later cases, failing 4 checks: two in the 127 case and two in the first
 # killed-wrapper case.
-fixture 3 "HTTP 502"
+fixture 6 "HTTP 502"
 touch "$work/stub-timeout.0" "$work/stub-timeout.1"
 drive jobs "$work/out.json" "$caller"
 check "fails the step" "$(is "$status" 1)"
 check "writes no out-file" "$(is "$(wrote_out_file)" no)"
-check "bounds each of the ladder's three attempts" "$(is "$(timeout_calls)" 3)"
-check "and gh runs only on the attempt the bound did not end" "$(is "$(calls)" 1)"
+check "bounds each of the ladder's six attempts" "$(is "$(timeout_calls)" 6)"
+check "and gh runs only on the attempts the bound did not end" "$(is "$(calls)" 4)"
 check "prints exactly one ::error:: line" "$(is "$(errors)" 1)"
 check "naming the status the deciding attempt was answered" \
-  "$(contains "$(error_line)" 'attempt 3, which decided the failure, answered HTTP 502')"
+  "$(contains "$(error_line)" 'attempt 6, which decided the failure, answered HTTP 502')"
 check "and not saying that attempt stopped at the bound" \
   "$(is "$(contains "$(error_line)" 'decided the failure, stopped at its 30 s bound')" false)"
 check "while the two that did stop at it are named, each with its own attempt number" \
   "$(contains "$(error_line)" \
     'where attempt 1 stopped at its 30 s bound and attempt 2 stopped at its 30 s bound')"
 
-echo "case: the first two attempts answered a status and the bound ended the third"
+echo "case: the first attempts answered a status and the bound ended the last"
 # The reverse, and a shape the bound exists for rather than one this lane has measured: the
 # jobs API answering 502 while a later attempt is left hanging until the bound ends it. The
 # 2026-11-08 incident was not that shape - its three attempts failed on 502s in 17, 19 and 18
 # seconds, which the script's own comment reads as answered rather than left hanging. The
 # attempt the bound ended is the one that decided the failure, so the line must not hand it the
-# status the earlier two were answered, and must still say what those two did, since they did
-# something else.
-fixture 3 "HTTP 502"
-touch "$work/stub-timeout.2"
+# status the earlier five were answered, and must still say what those five did, since they
+# did something else.
+fixture 6 "HTTP 502"
+touch "$work/stub-timeout.5"
 drive jobs "$work/out.json" "$caller"
 check "fails the step" "$(is "$status" 1)"
 check "writes no out-file" "$(is "$(wrote_out_file)" no)"
-check "bounds each of the ladder's three attempts" "$(is "$(timeout_calls)" 3)"
-check "and gh runs on the two the bound did not end" "$(is "$(calls)" 2)"
+check "bounds each of the ladder's six attempts" "$(is "$(timeout_calls)" 6)"
+check "and gh runs on the five the bound did not end" "$(is "$(calls)" 5)"
 check "prints exactly one ::error:: line" "$(is "$(errors)" 1)"
 check "naming the bound for the attempt that decided the failure" \
-  "$(contains "$(error_line)" 'attempt 3, which decided the failure, stopped at its 30 s bound')"
+  "$(contains "$(error_line)" 'attempt 6, which decided the failure, stopped at its 30 s bound')"
 check "and not handing that attempt the status only the earlier two were answered" \
   "$(is "$(contains "$(error_line)" 'decided the failure, answered HTTP 502')" false)"
-check "while those two are named with it, each with its own attempt number" \
+check "while those five are named with it, each with its own attempt number" \
   "$(contains "$(error_line)" \
     'where attempt 1 answered HTTP 502 and attempt 2 answered HTTP 502')"
 
@@ -782,13 +797,13 @@ echo "case: the deciding attempt exited a status that is neither 1 nor 124"
 # case taken out of the file it fails none, which is what the file as it stands fails without
 # this case too. The stand-in timeout answers with the status the case wrote in its file, 127
 # here, and with 124 where a case wrote no status at all.
-fixture 3 "HTTP 502"
-printf '%s\n' 127 > "$work/stub-timeout.2"
+fixture 6 "HTTP 502"
+printf '%s\n' 127 > "$work/stub-timeout.5"
 drive jobs "$work/out.json" "$caller"
 check "fails the step" "$(is "$status" 1)"
 check "writes no out-file" "$(is "$(wrote_out_file)" no)"
-check "bounds each of the ladder's three attempts" "$(is "$(timeout_calls)" 3)"
-check "and gh runs on the two the stand-in did not answer for" "$(is "$(calls)" 2)"
+check "bounds each of the ladder's six attempts" "$(is "$(timeout_calls)" 6)"
+check "and gh runs on the five the stand-in did not answer for" "$(is "$(calls)" 5)"
 check "prints exactly one ::error:: line" "$(is "$(errors)" 1)"
 check "naming the status the deciding attempt exited" \
   "$(contains "$(error_line)" 'decided the failure, exited 127, printing no HTTP status')"
@@ -796,7 +811,7 @@ check "and not the 1 that the attempts gh refused exited" \
   "$(is "$(contains "$(error_line)" 'decided the failure, exited 1,')" false)"
 check "nor the bound, which no call in this drive was answered with" \
   "$(is "$(contains "$(error_line)" 'stopped at its 30 s bound')" false)"
-check "while the two that were answered a status are named with their own numbers" \
+check "while the five that were answered a status are named with their own numbers" \
   "$(contains "$(error_line)" \
     'where attempt 1 answered HTTP 502 and attempt 2 answered HTTP 502')"
 
@@ -813,33 +828,33 @@ echo "case: an attempt whose wrapper was killed leaves no exit status on record"
 #
 # The kill is held as well, because a kill that does not reach the wrapper leaves a case that
 # holds nothing: the stand-in then says it could not stage the case and exits 70, the wrapper
-# writes that 70 to `status.3`, and the line reads `exited 70, printing no HTTP status`. With
+# writes that 70 to `status.6`, and the line reads `exited 70, printing no HTTP status`. With
 # the kill pointed at pid 999999 in a scratch copy on 2026-11-08, both cases that stage a
 # killed wrapper go red - three checks here and two in the one after it, 5 in all.
 #
 # The attempt is still counted, because the wrapper counts it before it runs gh, so the line
-# says three attempts and names the two that answered.
-fixture 3 "HTTP 502"
-touch "$work/kill-wrapper.2"
+# says six attempts and names the five that answered.
+fixture 6 "HTTP 502"
+touch "$work/kill-wrapper.5"
 drive jobs "$work/out.json" "$caller"
 check "the harness staged the kill" \
   "$(is "$(contains "$out" 'could not stage a killed wrapper')" false)"
 check "fails the step" "$(is "$status" 1)"
 check "writes no out-file" "$(is "$(wrote_out_file)" no)"
-check "tried three times" "$(is "$(calls)" 3)"
+check "tried six times" "$(is "$(calls)" 6)"
 check "prints exactly one ::error:: line" "$(is "$(errors)" 1)"
 check "says the deciding attempt left no exit status on record and printed no HTTP status" \
   "$(contains "$(error_line)" \
-    'attempt 3, which decided the failure, left no exit status on record, printing no HTTP status')"
+    'attempt 6, which decided the failure, left no exit status on record, printing no HTTP status')"
 check "and names no exit status for it, there being none to name" \
   "$(is "$(contains "$(error_line)" 'decided the failure, exited')" false)"
 check "nor hands it a status an earlier attempt was answered" \
   "$(is "$(contains "$(error_line)" 'decided the failure, answered HTTP 502')" false)"
-check "while the two that were answered are named, each with its own attempt number" \
+check "while the five that were answered are named, each with its own attempt number" \
   "$(contains "$(error_line)" \
     'where attempt 1 answered HTTP 502 and attempt 2 answered HTTP 502')"
 check "and the attempt the wrapper never finished is still counted" \
-  "$(contains "$(error_line)" 'the ladder made 3 attempts')"
+  "$(contains "$(error_line)" 'the ladder made 6 attempts')"
 
 echo "case: a killed wrapper whose gh had printed a status before it died"
 # The other half of that shape. The wrapper dies with no `status.<n>` written either way, but
@@ -850,13 +865,13 @@ echo "case: a killed wrapper whose gh had printed a status before it died"
 # left no exit status on record, and fails 2 checks, both in this case.
 #
 # The order is held only while the kill reaches the wrapper. A kill that failed leaves the
-# `HTTP 503` in `stderr.3` and a 70 in `status.3`, and the line still reads `answered HTTP
+# `HTTP 503` in `stderr.6` and a 70 in `status.6`, and the line still reads `answered HTTP
 # 503`, so this case holds the staging twice over: that the stand-in printed none of its own
-# words, and that nothing echoed `stderr.3` to the log, which the wrapper does after gh
+# words, and that nothing echoed `stderr.6` to the log, which the wrapper does after gh
 # returns and a killed wrapper never reaches.
-fixture 3 "HTTP 502"
-printf '%s\n' 'gh: Server Error (HTTP 503)' > "$work/stderr.2"
-touch "$work/kill-wrapper.2"
+fixture 6 "HTTP 502"
+printf '%s\n' 'gh: Server Error (HTTP 503)' > "$work/stderr.5"
+touch "$work/kill-wrapper.5"
 drive jobs "$work/out.json" "$caller"
 check "the harness staged the kill" \
   "$(is "$(contains "$out" 'could not stage a killed wrapper')" false)"
@@ -864,17 +879,17 @@ check "and the killed wrapper never echoed the stderr its gh had written" \
   "$(is "$(grep -c '^gh: Server Error (HTTP 503)$' <<<"$out" || true)" 0)"
 check "fails the step" "$(is "$status" 1)"
 check "writes no out-file" "$(is "$(wrote_out_file)" no)"
-check "tried three times" "$(is "$(calls)" 3)"
+check "tried six times" "$(is "$(calls)" 6)"
 check "prints exactly one ::error:: line" "$(is "$(errors)" 1)"
 check "reads the deciding attempt from the stderr its gh had written" \
-  "$(contains "$(error_line)" 'attempt 3, which decided the failure, answered HTTP 503')"
+  "$(contains "$(error_line)" 'attempt 6, which decided the failure, answered HTTP 503')"
 check "rather than from the status file nothing wrote" \
   "$(is "$(contains "$(error_line)" 'decided the failure, left no exit status')" false)"
-check "while the two earlier attempts keep the status they were answered" \
+check "while the five earlier attempts keep the status they were answered" \
   "$(contains "$(error_line)" \
     'where attempt 1 answered HTTP 502 and attempt 2 answered HTTP 502')"
 check "and the attempt the wrapper never finished is still counted" \
-  "$(contains "$(error_line)" 'the ladder made 3 attempts')"
+  "$(contains "$(error_line)" 'the ladder made 6 attempts')"
 
 echo "case: refused once, answered on the second attempt"
 fixture 1
@@ -886,7 +901,7 @@ check "the retry returns the same job records as an immediate answer" \
   "$(is "$(job_records)" "$immediate_jobs")"
 check "with its legs" "$(is "$(field 13 .leg)" alone-webkit-alone)"
 check "prints no ::error:: line" "$(is "$(errors)" 0)"
-check "and waited the ladder's first second" "$(is "$(sleeps)" 1)"
+check "and waited the ladder's first wait, 5 s, as half a second at GH_RETRY_SECONDS=1" "$(is "$(sleeps)" 0.5)"
 
 echo "case: the negative control, a gh that answers at once"
 # The two cases above read the waits the ladder asked of `sleep`, and this one holds that a gh
@@ -1041,7 +1056,7 @@ check "fails the step" "$(is "$status" 1)"
 check "after the ladder's three attempts" "$(is "$(calls)" 3)"
 check "each naming the limit it lacks" \
   "$(is "$(grep -c 'names no time limit to wait within' <<<"$out")" 3)"
-check "asks sleep only for the ladder's two waits" "$(is "$(sleeps)" '0|0')"
+check "and sleeps none of the ladder's waits, at the case's GH_RETRY_SECONDS of 0" "$(is "$(sleeps)" '')"
 
 echo "case: blobs-refused names the download step that failed and nothing beyond it"
 # What this job knows of a refused blob download is which step failed and on which attempt.

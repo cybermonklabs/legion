@@ -1661,11 +1661,14 @@ setup-bun 1 s, Post checkout 1 s, Complete job 1 s.
 
 One step carries a budget of its own: "Reading one, the rows", which calls
 .github/scripts/dispatch-browser-run-reads.sh and so waits on gh-read.sh's ladder. The
-ladder bounds that wait rather than measuring it - three attempts, each bounded by
-`timeout 30`, with waits of 10 s and 20 s between them - and a bound takes no 15 per cent.
+ladder bounds that wait rather than measuring it - for a read that meets a 5xx or a fault of
+the network, attempts that start within 120 s of its first, each bounded by `timeout 30`, with
+waits of 5, 10, 20 and 40 s between them - and a bound takes no 15 per cent.
 The read is paginated, so gh-read.sh can read no answer of its own: after an attempt that
 exits 1 it reads GitHub's rate_limit route, bounded by its own `timeout 30`. So each attempt
-takes up to 30 + 30 s, and the ladder 3 x 60 + 10 + 20 = 210 s at most. The step's own work
+takes up to 30 + 30 s, and the ladder, whose last attempt starts before 120 s, 120 + 60 = 180 s
+at most (the three attempts it made before took 3 x 60 + 10 + 20 = 210 s at most, which this
+budget was sized from). The step's own work
 has a measured maximum of 4 s; it now also runs
 packages/dispatch/e2e/tools/leg-rows.ts over the shard legs' row lists (1.1 MB for the
 full lane's 1,617 rows at four legs; each leg lists the whole selection and its own rows, so at

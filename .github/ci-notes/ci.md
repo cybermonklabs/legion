@@ -4438,10 +4438,11 @@ A force-cancel that fails leaves a warning rather than a red job: the run it nam
 completed between the list and the call, and an act that reclaims nothing is no failure of
 the run it runs in.
 
-The act reads its run list through .github/scripts/gh-read.sh's gh_read, three attempts, so a
+The act reads its run list through .github/scripts/gh-read.sh's gh_read, whose read ladder tries a
+5xx or a fault of the network again for two minutes, so a
 refusal GitHub lifts by itself is read again: merge-group run 45467602844 (pull request #5331's
 second group) went red whole when that list answered HTTP 500 once, in job 138706588845. A list
-still refused after the three attempts fails the job as before. That is the whole of the
+still refused at the ladder's last attempt, or answered a 4xx, fails the job as before. That is the whole of the
 protection, on purpose: from 2026-11-24T22:00Z to 2026-11-27, 1,212 merge-group runs ran, 90
 failed, and cancel-started succeeded in all 90, so the act's refusals are not told apart by
 status. The removal act of .github/workflows/merge-group-removed.yaml reads through the same
@@ -4593,7 +4594,7 @@ exactly the case it runs, so it is the job's last step there and the job's check
 the moment it ends; that reconcile would only set a posted ci-ok of this head to failure, which
 every ci-ok a report step posts already is. Its own timeout-minutes, 175, lets a run created
 moments before it hold for nearly the whole age, 170 minutes, and for its last pause and read, whose
-ladder is 30 s, then three attempts and their pauses, two minutes; the verdict and reconcile steps
+ladder is 30 s, then attempts that start within two minutes, the last of them bounded at 30 s; the verdict and reconcile steps
 carry 10 each, the whole job's limit before this step, so their wait for a spent API budget is
 as long as it was.
 

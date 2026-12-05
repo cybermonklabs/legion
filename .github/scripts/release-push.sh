@@ -5,9 +5,10 @@
 # dependencies' code and holds no credential, and a publish job, which holds
 # the credentials and runs no dependency code. `version`, `check-built`,
 # `extract-built`, `no-credential` and `fold-notes` are the build job's;
-# `release`, `release-section`, `restart` and `push-tag` the publish job's;
-# `tag`, `tagged`, `pair-version`, `handed` and `legion-targets` serve both;
-# `fold-orphans`, `fold-check` and `version-paths` are a pull request's.
+# `release`, `release-section`, `restart`, `push-tag` and `git-fetch` the
+# publish job's; `tag`, `tagged`, `pair-version`, `handed` and
+# `legion-targets` serve both; `fold-orphans`, `fold-check` and
+# `version-paths` are a pull request's.
 #
 # version:   the one version step every build job calls: print the release
 #            this checkout gets, as the three lines `version=`, `tag=` and
@@ -83,8 +84,9 @@
 #            release's entries by HEAD, the commit this tags. <version> is the
 #            release's version, X.Y.Z, and $GITHUB_SHA must be 40 lower-case
 #            hex; either one refused is an ::error:: and exit 1. The tags are
-#            fetched first, so a tag pushed since the checkout is seen. A tag
-#            of that name already on $GITHUB_SHA is reused; one on any other
+#            fetched first (through gh-read.sh's gh_read, below), so a tag
+#            pushed since the checkout is seen. A tag of that name already on
+#            $GITHUB_SHA is reused; one on any other
 #            commit is an ::error:: naming both commits, and nothing is
 #            tagged.
 # tagged:    print the release tag an earlier attempt pushed for this
@@ -150,11 +152,23 @@
 # Every GitHub call of `restart`, `release` and `release-section` goes
 #            through gh_wait_reset of gh-read.sh, beside this file, which
 #            waits out a spent API budget within the step's
-#            JOB_TIMEOUT_MINUTES and fails by name past it; it runs gh, the
-#            shell, mktemp, cat, rm, grep, head, date, sleep, timeout, awk and
-#            getconf, reads /proc, and sources nothing. A `release` create
-#            GitHub refuses after gh created the draft leaves the draft, which
-#            the step's re-run publishes, as any other failed upload does.
+#            JOB_TIMEOUT_MINUTES and fails by name past it, and every git
+#            fetch of `tag`, `restart` and `git-fetch` through its gh_read,
+#            which fetches again after a fault of the network within the
+#            step's limit and stops at once on a permanent answer; they run
+#            gh, git, the shell, mktemp, cat, rm, grep, sed, head, tail, date,
+#            sleep, timeout, awk, getconf and jq, read /proc, and source
+#            nothing. A `release` create GitHub refuses after gh created the
+#            draft leaves the draft, which the step's re-run publishes, as any
+#            other failed upload does.
+# git-fetch: `git fetch <argument>...` in this checkout, through gh-read.sh's
+#            gh_read (above): a fault of the network is fetched again within
+#            the step's limit, and a permanent answer (a repository or a ref
+#            not found, a refused credential) fails the command at once, 1.
+#            It is how release-envoy-listener.yaml's release_publish, a job
+#            holding a credential, which runs no script but this one
+#            (.github/scripts/check-release-credentials.sh), fetches main and
+#            the tags in its "Determine latest" step.
 # push-tag:  push the local tag <tag> to $GITHUB_REPOSITORY on GitHub over SSH
 #            with the deploy key in $DEPLOY_KEY, for a job whose checkout keeps
 #            no credential. The key and GitHub's host keys, pinned below, go
@@ -345,7 +359,7 @@ set -euo pipefail
 # a listing git made in full (measured on 5.2.21, Ubuntu 24.04's, and 5.2.37).
 shopt -s inherit_errexit lastpipe
 
-command=${1:?usage: release-push.sh version <tag-prefix> [--first-npm <npm package>] [--expect <X.Y.Z>] [--patch-path <path>]... -- <paths>... | release-push.sh version-paths <tag-prefix> [--first-npm <npm package>] [--expect <X.Y.Z>] [--patch-path <path>]... -- <paths>... | release-push.sh restart <workflow-file> <lost-races> | release-push.sh tag <version> <tag> | release-push.sh tagged <tag-prefix> | release-push.sh pair-version <tag-prefix> [<released version>] | release-push.sh release [--notes <text>] [--upload-to-published] <tag> <title> <asset>... | release-push.sh release-section <tag> <heading> <content-file> | release-push.sh push-tag <tag> | release-push.sh check-built <tar> | release-push.sh extract-built <tar> | release-push.sh handed <tag-prefix> <version> <dir> <file>... | release-push.sh legion-targets | release-push.sh fold-orphans <package-dir>... | release-push.sh fold-notes <version> <notes-file> <package-dir> <tag-prefix> | release-push.sh fold-check <package-dir>... | release-push.sh no-credential}
+command=${1:?usage: release-push.sh version <tag-prefix> [--first-npm <npm package>] [--expect <X.Y.Z>] [--patch-path <path>]... -- <paths>... | release-push.sh version-paths <tag-prefix> [--first-npm <npm package>] [--expect <X.Y.Z>] [--patch-path <path>]... -- <paths>... | release-push.sh restart <workflow-file> <lost-races> | release-push.sh tag <version> <tag> | release-push.sh tagged <tag-prefix> | release-push.sh pair-version <tag-prefix> [<released version>] | release-push.sh release [--notes <text>] [--upload-to-published] <tag> <title> <asset>... | release-push.sh release-section <tag> <heading> <content-file> | release-push.sh push-tag <tag> | release-push.sh git-fetch <argument>... | release-push.sh check-built <tar> | release-push.sh extract-built <tar> | release-push.sh handed <tag-prefix> <version> <dir> <file>... | release-push.sh legion-targets | release-push.sh fold-orphans <package-dir>... | release-push.sh fold-notes <version> <notes-file> <package-dir> <tag-prefix> | release-push.sh fold-check <package-dir>... | release-push.sh no-credential}
 
 # is_plain_version <value>: true when <value> is X.Y.Z, each field a number
 # without leading zeros (release-bump.sh does arithmetic on the fields, where a
@@ -1002,7 +1016,9 @@ case "$command" in
     # re-run, or a second run on this commit, reuses it instead of failing to
     # make it. Nothing is committed and nothing is written: the tag names the
     # commit the run started on, and the tags record every version.
-    git fetch --tags origin
+    # shellcheck source=.github/scripts/gh-read.sh
+    source "$(dirname -- "${BASH_SOURCE[0]}")/gh-read.sh"
+    gh_read git fetch --tags origin
     if git rev-parse -q --verify "refs/tags/$tag" >/dev/null; then
       tagged_commit=$(git rev-parse "$tag^{commit}")
       if [ "$tagged_commit" != "$sha" ]; then
@@ -1182,7 +1198,7 @@ case "$command" in
       '.[] | select(.status != "completed" and .number > $self) | "\(.databaseId) \(.headSha)"' <<< "$runs")
     # The branch is fetched after the list, so every run the list names has its commit here; a
     # commit still missing counts as not holding HEAD, and a run is started.
-    git fetch -q origin "refs/heads/$branch"
+    gh_read git fetch -q origin "refs/heads/$branch"
     while read -r id sha; do
       { [[ $id =~ ^[0-9]+$ ]] && is_commit_sha "$sha"; } || continue
       if git merge-base --is-ancestor "$head" "$sha" 2>/dev/null; then
@@ -1368,6 +1384,11 @@ case "$command" in
     leak_guard 'the tag push' -- "$tag"
     deploy_key_env
     git push "$remote" "refs/tags/$tag"
+    ;;
+  git-fetch)
+    # shellcheck source=.github/scripts/gh-read.sh
+    source "$(dirname -- "${BASH_SOURCE[0]}")/gh-read.sh"
+    gh_read git fetch "${@:2}"
     ;;
   check-built)
     [ $# -eq 2 ] || fail_error "usage: release-push.sh check-built <tar>"

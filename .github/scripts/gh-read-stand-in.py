@@ -72,13 +72,16 @@ the files a case writes to <state dir>, read at each request:
 It appends `<epoch> <method> <path>` to `log` for every request it answers, and each request's
 body (gh sends one read from stdin chunked), a line of its own, to `bodies`.
 
-Its clock is the real one plus clock-offset, in whole seconds (0 while the file is absent). A case
+Its clock is the real one plus clock-offset, in whole seconds (0 while the file is absent), or,
+while clock-frozen holds an epoch, that epoch plus clock-offset: a clock that moves only by the
+sleeps of the helper, for a case that counts a ladder's attempts. A case
 driven on the stand-in clock (gh-read.test.sh's drive_on_clock) runs the helper with a `sleep`
-that waits one real second and then adds its seconds less that one to clock-offset, and with a
-`date +%s` that answers the same clock. So a wait the helper sleeps takes a second, and moves the
-clock by the seconds it was asked for; and the helper, the stand-in's spends and resets and the
-time logged for each request all read one clock: a call the helper makes before a reset, or
-before its sleep has ended, reaches the stand-in before that reset. The server
+that waits one real second and then adds its seconds less that one to clock-offset (on a frozen
+clock, no real time and all of its seconds), and with a `date +%s` that answers the same clock.
+So a wait the helper sleeps moves the clock by the seconds it was asked for; and the helper, the
+stand-in's spends and resets and the time logged for each request all read one clock: a call the
+helper makes before a reset, or before its sleep has ended, reaches the stand-in before that
+reset. The server
 answers each request in a thread of its own, and gh release view and edit send two at once, so the
 steps that read a state file and then write one (spent-until, secondary-done, refused-calls, routes,
 outage-from) run under one lock, and so does the read of spent-until each answer is made from. The
@@ -137,7 +140,8 @@ def write(name, value, mode="w"):
 
 
 def clock():
-    return time.time() + int(read("clock-offset", "0"))
+    frozen = read("clock-frozen")
+    return (int(frozen) if frozen else time.time()) + int(read("clock-offset", "0"))
 
 
 def knob(name):

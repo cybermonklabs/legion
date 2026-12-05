@@ -549,12 +549,15 @@ else
     echo "::error::UNKNOWN: $*, so the issue-key rule's cutoff is unknown; it is refused, not passed" >&2
     key_status=2
   }
-  if ! git clone -q --bare --filter=tree:0 --single-branch --no-tags --branch "$base_ref" "$remote" \
-    "$history" 2> "$work/git-error"; then
+  # Each git read of the remote goes through gh-read.sh's gh_read, which reads it again after a
+  # fault of the network and stops at once on a permanent answer; the clone empties its target
+  # first, so an attempt a timeout cut leaves nothing for the next.
+  if ! gh_read bash -c 'rm -rf -- "$1" && git clone -q --bare --filter=tree:0 --single-branch --no-tags --branch "$2" "$3" "$1"' \
+    _ "$history" "$base_ref" "$remote" 2> "$work/git-error"; then
     unknown "git could not read $base_ref's history ($(head -n 1 "$work/git-error"))"
   elif ! git -C "$history" cat-file -e "$skill_commit^{commit}" 2> /dev/null; then
     unknown "$base_ref's history does not hold the commit that added $cutoff_file"
-  elif ! git -C "$history" ls-remote origin 'refs/tags/legion-v*' > "$work/tag-refs" 2> "$work/git-error"; then
+  elif ! gh_read git -C "$history" ls-remote origin 'refs/tags/legion-v*' > "$work/tag-refs" 2> "$work/git-error"; then
     unknown "git could not list the legion-v tags ($(head -n 1 "$work/git-error"))"
   elif [ ! -s "$work/tag-refs" ]; then
     # The repository has hundreds of legion-v tags, and release-push.sh starts no release line
@@ -563,7 +566,7 @@ else
     unknown "the remote lists no legion-v tag"
   elif ! awk '$2 !~ /\^\{\}$/ { print "create " $2 " " $1 }' "$work/tag-refs" |
       git -C "$history" update-ref --stdin 2> /dev/null &&
-    ! git -C "$history" fetch -q --no-tags origin '+refs/tags/legion-v*:refs/tags/legion-v*' 2> "$work/git-error"; then
+    ! gh_read git -C "$history" fetch -q --no-tags origin '+refs/tags/legion-v*:refs/tags/legion-v*' 2> "$work/git-error"; then
     unknown "git could not fetch the legion-v tags ($(head -n 1 "$work/git-error"))"
   else
     git -C "$history" tag -l 'legion-v*' --contains "$skill_commit" --sort=v:refname |
@@ -753,17 +756,17 @@ AWK
   # pr_commit <sha>: whether $history holds that commit of the pull request, having fetched the
   # pull request's head (refs/pull/<number>/head) without blobs the first time, and the commit by
   # its id when that ref has moved past it. Each blob a later diff reads comes from the same
-  # anonymous remote, the partial clone's own. A failure leaves git's message in
-  # $work/git-error.
+  # anonymous remote, the partial clone's own. Both fetches go through gh_read. A failure leaves
+  # git's message in $work/git-error.
   pr_fetched=''
   pr_commit() {
     if [ -z "$pr_fetched" ]; then
       pr_fetched=yes
-      git -C "$history" fetch -q --filter=blob:none --no-tags origin \
+      gh_read git -C "$history" fetch -q --filter=blob:none --no-tags origin \
         "+refs/pull/$number/head:refs/pull/$number/head" 2> "$work/git-error" || true
     fi
     git -C "$history" cat-file -e "$1^{commit}" 2> /dev/null ||
-      git -C "$history" fetch -q --filter=blob:none --no-tags origin "$1" 2> "$work/git-error"
+      gh_read git -C "$history" fetch -q --filter=blob:none --no-tags origin "$1" 2> "$work/git-error"
   }
   # stage_git <from> <to> <stage>: stages the diff between two commits as git reads it, renames
   # found as GitHub finds them (-M): one whole diff, which fetches every blob at once, split at its

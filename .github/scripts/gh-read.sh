@@ -359,17 +359,18 @@ gh_read_class() {
 # gh_read_git_answer <stderr file>: `permanent` or `network`, what a failed git command's stderr
 # says of its remote's answer. `The requested URL returned error: <code>` is that code, permanent
 # for a 4xx but a 408 or a 429; `remote: Repository not found.` and `fatal: repository '…' not
-# found` are a 404, `fatal: '…' does not appear to be a git repository` a 404 of the remote, and
-# `couldn't find remote ref` a 404 of the ref; `Authentication failed for` is a 401, and so is
-# `could not read Username for`, which git prints when a 401 meets no credential it may offer (a
-# job's token in an extraheader, no terminal to ask). Any other failure, `Could not resolve host`,
-# `Empty reply from server`, a reset or a timeout's silence, is a fault of the network.
+# found` are a 404, `fatal: '…' does not appear to be a git repository` a 404 of the remote,
+# `couldn't find remote ref` a 404 of the ref and `upload-pack: not our ref` one of a commit asked
+# for by its id; `Authentication failed for` is a 401, and so is `could not read Username for`,
+# which git prints when a 401 meets no credential it may offer (a job's token in an extraheader,
+# no terminal to ask). Any other failure, `Could not resolve host`, `Empty reply from server`, a
+# reset or a timeout's silence, is a fault of the network.
 gh_read_git_answer() {
   local code
   code=$(sed -n 's/.*The requested URL returned error: \([0-9][0-9][0-9]\).*/\1/p' "$1" 2> /dev/null | tail -n 1)
   if [ -n "$code" ]; then
     if [ "$(_gh_read_code_kind "$code")" = permanent ]; then echo permanent; else echo network; fi
-  elif grep -q -E -e "^remote: Repository not found\.|^fatal: repository '.*' not found$|^fatal: '.*' does not appear to be a git repository$|couldn't find remote ref |Authentication failed for |could not read (Username|Password) for " -- "$1" 2> /dev/null; then
+  elif grep -q -E -e "^remote: Repository not found\.|^fatal: repository '.*' not found$|^fatal: '.*' does not appear to be a git repository$|couldn't find remote ref |upload-pack: not our ref |Authentication failed for |could not read (Username|Password) for " -- "$1" 2> /dev/null; then
     echo permanent
   else
     echo network
@@ -518,13 +519,14 @@ _gh_read_gh_class() {
   fi
 }
 
-# _gh_read_micros: the clock in microseconds, for the ladder's window.
+# _gh_read_micros: the clock in microseconds, for the ladder's window, read with `date +%s%N`: the
+# form no other line of this file reads, so a harness that puts a `date` first on PATH can give
+# the window a clock of its own (one that does not move while an attempt runs, so the count of
+# attempts does not hang on how fast a loaded machine runs them) and leave every other form real.
 _gh_read_micros() {
-  if [ -n "${EPOCHREALTIME:-}" ]; then
-    echo "${EPOCHREALTIME//[!0-9]/}"
-  else
-    echo "$(date +%s)000000"
-  fi
+  local now
+  now=$(date +%s%N)
+  echo $((now / 1000))
 }
 
 # _gh_read_pause <tenths of a second>: sleeps that long, or not at all for 0.

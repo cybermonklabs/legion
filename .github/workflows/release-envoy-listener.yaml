@@ -728,7 +728,7 @@ jobs:
           OWN_DIGEST: ${{ needs.image_index.outputs.digest }}
           GH_TOKEN: ${{ github.token }}
         run: |
-          git fetch origin main --tags
+          "$GITHUB_WORKSPACE/.github/scripts/release-push.sh" git-fetch origin main --tags
 
           image_digest() {
             local sha=$1

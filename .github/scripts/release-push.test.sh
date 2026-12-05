@@ -17,7 +17,9 @@
 # leaves a lost version's commit to a later unfinished run or starts a run for
 # it, bounded, against a stub gh;
 # for `release-push.sh push-tag`, which pushes a tag with the deploy
-# key;
+# key; for `release-push.sh git-fetch`, which fetches through gh-read.sh's
+# gh_read, against gh-read.sh's stand-in GitHub serving a repository's smart
+# HTTP;
 # for `release-push.sh check-built`, which refuses a build no release may
 # publish, without a checkout or a credential; for
 # `release-push.sh extract-built`, which replaces a checkout's two built
@@ -138,7 +140,8 @@ unset OMP_SESSION_ID PI_SESSION_FILE
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 release_push="$script_dir/release-push.sh"
 work=$(mktemp -d)
-trap 'rm -rf "$work"' EXIT
+stand_in_pid=''
+trap '[ -z "$stand_in_pid" ] || kill "$stand_in_pid" 2>/dev/null || true; rm -rf "$work"' EXIT
 
 # shellcheck source=.github/scripts/test-lib.sh
 source "$script_dir/test-lib.sh"
@@ -3035,4 +3038,54 @@ latest_read "err:ERROR: ghcr.io/example/repo/envoy:sha-1: not found"
 check "the missing-tag line of another reference is no answer about this one" \
   "$(is "$rc|$(contains "$out" '^no latest image$')" "1|false")"
 
-summary "release-push.sh version, tagged, tag, pair-version, release, release-section, push-tag, the leak guard over all six of their writes to GitHub, check-built, extract-built, handed, legion-targets, no-credential, fold-notes, fold-check and fold-orphans, release.yaml's legion archive check and worker_image_release step, go-release-notices.sh's legion read and legion build, and the image read of release-envoy-listener.yaml's Determine latest step"
+echo
+echo "Case: git-fetch fetches through gh-read.sh's gh_read: again after a 500, once on a 404"
+# release-envoy-listener.yaml's release_publish fetches main and the tags with it. The fetch is
+# the real git against gh-read.sh's stand-in GitHub (.github/scripts/gh-read-stand-in.py), which
+# serves a bare repository's smart HTTP with `git http-backend` and answers each request of its
+# ref advertisement as the case plans. The clone holds main's first commit; the repository holds a
+# second and a tag on it.
+gf="$work/git-fetch"
+mkdir -p "$gf/state" "$gf/root/o"
+git init -q -b main "$gf/src"
+git -C "$gf/src" config user.name "release test"
+git -C "$gf/src" config user.email "release-test@example.com"
+git -C "$gf/src" commit -q --allow-empty -m one
+git clone -q "$gf/src" "$gf/clone"
+git -C "$gf/src" commit -q --allow-empty -m two
+git -C "$gf/src" tag legion-envoy-v1.0.0
+git clone -q --bare "$gf/src" "$gf/root/o/r.git"
+git -C "$gf/clone" remote set-url origin http://github.localhost/o/r.git
+python3 "$script_dir/gh-read-stand-in.py" "$gf/state" "$gf/port" &
+stand_in_pid=$!
+for _ in $(seq 50); do
+  [ -s "$gf/port" ] && break
+  sleep 0.1
+done
+# git_fetch_run <answer>...: release-push.sh git-fetch of main and the tags in the clone, through
+# the stand-in, with the repository's ref advertisement answered so in turn; leaves rc, out
+# (combined) and requests, how many advertisements were asked for.
+git_fetch_run() {
+  rm -f "$gf/state/answers" "$gf/state/routes"
+  : > "$gf/state/log"
+  echo "$gf/root" > "$gf/state/git-root"
+  echo "/o/r.git/info/refs $*" > "$gf/state/answers"
+  set +e
+  out=$(cd "$gf/clone" && env -u JOB_TIMEOUT_MINUTES -u STEP_TIMEOUT_MINUTES GH_RETRY_SECONDS=0 \
+    GIT_TERMINAL_PROMPT=0 http_proxy="http://127.0.0.1:$(<"$gf/port")" HTTP_PROXY= no_proxy= NO_PROXY= \
+    "$release_push" git-fetch -q origin main --tags 2>&1)
+  rc=$?
+  set -e
+  requests=$(grep -c ' /o/r.git/info/refs$' "$gf/state/log" || true)
+}
+git_fetch_run 404
+check "a 404: fails after one request, naming git's words" \
+  "$(is "$rc|$requests|$(contains "$out" "^fatal: repository 'http://github.localhost/o/r.git/' not found$")" "1|1|true")"
+git_fetch_run 500 serve
+check "a 500 and then the repository: fetches main and the tag on the second request" \
+  "$(is "$rc|$requests|$(git -C "$gf/clone" rev-parse refs/remotes/origin/main)|$(git -C "$gf/clone" rev-parse legion-envoy-v1.0.0)" \
+    "0|2|$(git -C "$gf/src" rev-parse main)|$(git -C "$gf/src" rev-parse main)")"
+kill "$stand_in_pid" 2>/dev/null || true
+stand_in_pid=''
+
+summary "release-push.sh version, tagged, tag, pair-version, release, release-section, push-tag, git-fetch, the leak guard over all six of their writes to GitHub, check-built, extract-built, handed, legion-targets, no-credential, fold-notes, fold-check and fold-orphans, release.yaml's legion archive check and worker_image_release step, go-release-notices.sh's legion read and legion build, and the image read of release-envoy-listener.yaml's Determine latest step"

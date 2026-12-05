@@ -124,8 +124,9 @@ jobs:
       # does not delete before it reuses a directory: it deletes index.lock and shallow.lock alone
       # (src/git-directory-helper.ts). So the step between the two attempts ends every git
       # process on the runner, which runs this one job, and then empties the workspace, and the
-      # second attempt is a fresh clone. The history step bounds each of its own three attempts
-      # and does the same between them. With the checkout this small, the job's last step finds
+      # second attempt is a fresh clone. The history step fetches through gh-read.sh's gh_read,
+      # each of whose attempts does the same first and is bounded at 30 s; it stops at once on a
+      # permanent answer. With the checkout this small, the job's last step finds
       # ./.github/actions/ci-ok-report in it even when the history fetch fails, so a failing
       # merge group is reported at once.
       - id: checkout
@@ -152,24 +153,17 @@ jobs:
           persist-credentials: false
       - name: Fetch main's history and the release tags, without their files
         timeout-minutes: 2
+        env:
+          STEP_TIMEOUT_MINUTES: 2 # this step's timeout-minutes, for gh-read.sh's ladder
         run: |
-          for attempt in 1 2 3; do
-            args=(--no-tags --filter=blob:none)
-            [[ -f .git/shallow ]] && args+=(--unshallow)
-            if timeout -k 5 30 git fetch "${args[@]}" origin "$(git rev-parse HEAD)" \
-              '+refs/heads/main:refs/remotes/origin/main' \
-              '+refs/tags/legion-envoy-v*:refs/tags/legion-envoy-v*'; then
-              echo "attempt $attempt: $(git rev-list --count HEAD) commits in the history of HEAD, $(git tag --list 'legion-envoy-v*' | wc -l) release tags"
-              exit 0
-            fi
-            echo "attempt $attempt did not complete within 30 s"
-            pkill -KILL -x git || true
-            pkill -KILL -f git-remote-http || true
-            while pgrep -x git > /dev/null || pgrep -f git-remote-http > /dev/null; do sleep 1; done
-            find .git -name '*.lock' -delete
-          done
-          echo "::error::Three fetches of main's history and the release tags did not complete within 30 s each."
-          exit 1
+          source .github/scripts/gh-read.sh
+          args=(--no-tags --filter=blob:none)
+          [[ -f .git/shallow ]] && args+=(--unshallow)
+          # The brackets keep pkill and pgrep from matching the command line of this attempt's own bash.
+          gh_read bash -c 'pkill -KILL -x git || true; pkill -KILL -f "git-remote-htt[p]" || true; while pgrep -x git > /dev/null || pgrep -f "git-remote-htt[p]" > /dev/null; do sleep 1; done; find .git -name "*.lock" -delete; timeout -k 5 30 git fetch "$@"' \
+            _ "${args[@]}" origin "$(git rev-parse HEAD)" '+refs/heads/main:refs/remotes/origin/main' '+refs/tags/legion-envoy-v*:refs/tags/legion-envoy-v*' ||
+            { echo "::error::main's history and the release tags were not fetched: gh-read.sh's gh_read met a permanent answer or ran out of the step's limit."; exit 1; }
+          echo "$(git rev-list --count HEAD) commits in the history of HEAD, $(git tag --list 'legion-envoy-v*' | wc -l) release tags"
       - id: setup-go
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
@@ -462,24 +456,17 @@ jobs:
           persist-credentials: false
       - name: Fetch main's history and the release tags, without their files
         timeout-minutes: 2
+        env:
+          STEP_TIMEOUT_MINUTES: 2 # this step's timeout-minutes, for gh-read.sh's ladder
         run: |
-          for attempt in 1 2 3; do
-            args=(--no-tags --filter=blob:none)
-            [[ -f .git/shallow ]] && args+=(--unshallow)
-            if timeout -k 5 30 git fetch "${args[@]}" origin "$(git rev-parse HEAD)" \
-              '+refs/heads/main:refs/remotes/origin/main' \
-              '+refs/tags/legion-envoy-v*:refs/tags/legion-envoy-v*'; then
-              echo "attempt $attempt: $(git rev-list --count HEAD) commits in the history of HEAD, $(git tag --list 'legion-envoy-v*' | wc -l) release tags"
-              exit 0
-            fi
-            echo "attempt $attempt did not complete within 30 s"
-            pkill -KILL -x git || true
-            pkill -KILL -f git-remote-http || true
-            while pgrep -x git > /dev/null || pgrep -f git-remote-http > /dev/null; do sleep 1; done
-            find .git -name '*.lock' -delete
-          done
-          echo "::error::Three fetches of main's history and the release tags did not complete within 30 s each."
-          exit 1
+          source .github/scripts/gh-read.sh
+          args=(--no-tags --filter=blob:none)
+          [[ -f .git/shallow ]] && args+=(--unshallow)
+          # The brackets keep pkill and pgrep from matching the command line of this attempt's own bash.
+          gh_read bash -c 'pkill -KILL -x git || true; pkill -KILL -f "git-remote-htt[p]" || true; while pgrep -x git > /dev/null || pgrep -f "git-remote-htt[p]" > /dev/null; do sleep 1; done; find .git -name "*.lock" -delete; timeout -k 5 30 git fetch "$@"' \
+            _ "${args[@]}" origin "$(git rev-parse HEAD)" '+refs/heads/main:refs/remotes/origin/main' '+refs/tags/legion-envoy-v*:refs/tags/legion-envoy-v*' ||
+            { echo "::error::main's history and the release tags were not fetched: gh-read.sh's gh_read met a permanent answer or ran out of the step's limit."; exit 1; }
+          echo "$(git rev-list --count HEAD) commits in the history of HEAD, $(git tag --list 'legion-envoy-v*' | wc -l) release tags"
       - id: setup-go
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:

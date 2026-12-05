@@ -19,6 +19,7 @@ GATE = harness("check_ci_filters_test", "Test the CI filter check", f"{SCRIPTS}/
                                           "base-tree cases run"),
     (f"{SCRIPTS}/fetch-depth-if-shallow.sh", "the fixtures link it in beside ci-filters-generate.sh, which fetches a "
                                              "base it lacks through it in the base-fetch cases"),
+    (f"{SCRIPTS}/gh-read.sh", "the fixtures link it in beside fetch-depth-if-shallow.sh, whose fetch goes through its gh_read"),
     (f"{SCRIPTS}/ci_ts_listing.py", "the TypeScript listing the fixtures link in, which the generate mode imports"),
     (f"{SCRIPTS}/ci-reads-convert", "the converter cases load it and run its gate and filter steps"),
     (f"{SCRIPTS}/ci_table_merge.py", "the converter's table step strips the old tables and merges the table through it"),

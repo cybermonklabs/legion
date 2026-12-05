@@ -21,7 +21,9 @@
 # GitHub calls a run makes. A stand-in `git` answers the hold's ref reads the same way. The jobs
 # are ci-ok.test.sh's four and two of ci.yaml's always-run ones, changes and lint, in a ci.yaml of
 # the case's own (CI_OK_WORKFLOW), whose `if:`s ci-ok-classes.sh reads each job's class off; one
-# case reads the real ci.yaml, and one reads the hold step out of it.
+# case reads the real ci.yaml, and one reads the hold step out of it. A stand-in `date` answers
+# gh-read.sh's window clock (`date +%s%N`) with one fixed instant, so an attempt takes no time on
+# that window and a count of the ladder's attempts is its own however slow the machine.
 #
 # Run from anywhere: .github/scripts/ci-ok-report.test.sh
 # CI runs it in ci.yaml's test job.
@@ -103,12 +105,16 @@ case "\$*" in
       shift
     done
     cp "\$body" "$work/posted.\$n.json"
-    if [ -e "$work/post-fails" ]; then echo "HTTP 403" >&2; exit 1; fi
+    if [ -e "$work/post-fails" ]; then cat "$work/post-fails" >&2; exit 1; fi
     echo "https://github.com/o/r/runs/\$n" ;;
   *) echo "unexpected gh \$*" >&2; exit 2 ;;
 esac
 GH
 chmod +x "$work/bin/gh"
+# gh_read's window clock, held still; every other form of date is the real one's.
+printf '#!/usr/bin/env bash\nif [ "$*" = +%%s%%N ]; then echo 1000000000000000000; else exec %q "$@"; fi\n' \
+  "$(command -v date)" > "$work/bin/date"
+chmod +x "$work/bin/date"
 
 # The jobs' `if:`s say each job's class, as ci.yaml's do (ci-ok-classes.jq): typecheck,
 # envoy-client and docs by an output of changes each, worker-image by its output on a pull
@@ -309,18 +315,18 @@ check "says the group stands behind the front" \
   "$(contains "$out" '^typecheck ended success (changes ended cancelled) on a merge-group run whose group stands behind the front')"
 
 echo "case: a failure whose group's place in the queue GitHub will not tell"
-# The tip is read three times, then the group is treated as the front and the post goes up, as
-# every other refusal here prefers the failing verdict: a front group with no early post would
-# hold the queue until the end of its run.
+# The tip is read on gh-read.sh's read ladder, six attempts for a 502 that never ends, then the
+# group is treated as the front and the post goes up, as every other refusal here prefers the
+# failing verdict: a front group with no early post would hold the queue until the end of its run.
 jobs typecheck=in_progress lint=in_progress envoy-client=queued
 tip_refused
 run_report "$selects" merge_group failure
 check "exits 0" "$(is "$status" 0)"
 check "posts its failing ci-ok" "$(is "$(posted)" 1)"
 check "failing" "$(is "$(field .conclusion)" failure)"
-check "tried the tip three times" "$(is "$(calls 'repos/o/r/git/ref/heads/main')" 3)"
+check "tried the tip six times" "$(is "$(calls 'repos/o/r/git/ref/heads/main')" 6)"
 check "warns why it posted" \
-  "$(contains "$out" '::warning::GitHub refused the tip of refs/heads/main three times')"
+  "$(contains "$out" '::warning::GitHub refused the tip of refs/heads/main at every attempt gh-read.sh made')"
 
 echo "case: a group of a queue on another branch reads that branch's tip, not main's"
 # Main's tip is the group's base here, so a read of main would call the group the front. The
@@ -438,8 +444,8 @@ run_report "$selects" workflow_dispatch failure
 check "posts nothing" "$(is "$(posted)" 0)"
 
 echo "case: a decided merge_group run whose reads GitHub refuses posts its verdict all the same"
-# The jobs route is read three times before the script gives up, and so are the check runs it
-# would tell a runner shutdown by. On a decided merge-group run nothing this job waits for can
+# The jobs route is read on gh-read.sh's read ladder before the script gives up, and so are the
+# check runs it would tell a runner shutdown by. On a decided merge-group run nothing this job waits for can
 # help: the queue takes the pull request out on this verdict and merge-group-removed.yaml
 # force-cancels the run, and a force-cancel leaves every `if: always()` step skipped. A run that
 # waited for a read it could not make would carry no ci-ok at all and hold the
@@ -484,10 +490,21 @@ check "warns of no refused read" "$(is "$(contains "$out" "refused this run's jo
 echo "case: GitHub refuses the post"
 jobs typecheck=in_progress lint=in_progress envoy-client=queued
 touch "$work/post-fails"
+# gh's own words for a refusal of the write, which is no rate limit: one post, as a 4xx is an
+# answer a retry cannot change.
+echo "HTTP 403: Resource not accessible by integration (https://api.github.com/repos/o/r/check-runs)" > "$work/post-fails"
+run_report "$selects" merge_group failure
+check "fails the step" "$(is "$status" 1)"
+check "posted once" "$(is "$(posted)" 1)"
+check "says so" "$(contains "$out" 'GitHub refused the ci-ok check run on abc123 at every attempt gh-read.sh made')"
+
+echo "case: GitHub answers the post with a 502"
+# A write GitHub may have received keeps today's three attempts on a 5xx.
+jobs typecheck=in_progress lint=in_progress envoy-client=queued
+echo "HTTP 502: Bad Gateway (https://api.github.com/repos/o/r/check-runs)" > "$work/post-fails"
 run_report "$selects" merge_group failure
 check "fails the step" "$(is "$status" 1)"
 check "tried three times" "$(is "$(posted)" 3)"
-check "says so" "$(contains "$out" 'GitHub refused the ci-ok check run on abc123 at every attempt gh-read.sh made')"
 
 echo "case: CHANGES is not toJSON(needs.changes)"
 jobs typecheck=in_progress
@@ -746,8 +763,8 @@ run_s=3600 run_hold 3600
 check "an unread creation: exits 0 after one read" "$(is "$status $(reads)" '0 1')"
 check "and says it counted from its own start" \
   "$(contains "$out" "^::warning::GitHub did not give this run's creation time (refused), so the hold counts from its own start")"
-check "having made the creation read with no deadline to wait within: three attempts" \
-  "$(is "$(calls 'repos/o/r/actions/runs/41 --jq .created_at')" 3)"
+check "having made the creation read with no deadline to wait within: six attempts, the read ladder's for a 502" \
+  "$(is "$(calls 'repos/o/r/actions/runs/41 --jq .created_at')" 6)"
 
 echo "case: one entry that breaks every group built on it builds no group more"
 # The 2026-11-22 cascade: #4812's entry broke every group built on it, and each group's failing
@@ -792,7 +809,7 @@ echo "case: every refusal of the hold lets the failing verdict go up at once"
 rm -f "$work/remote" "$work/calls"
 run_hold
 check "refs GitHub will not serve: exits 0" "$(is "$status" 0)"
-check "after the three attempts gh-read.sh makes" "$(is "$(reads)" 3)"
+check "after the six attempts gh-read.sh's read ladder makes for a host that does not resolve" "$(is "$(reads)" 6)"
 check "and warns why the verdict went up" \
   "$(contains "$out" '^::warning::GitHub refused the refs refs/heads/main and refs/heads/gh-readonly-queue/main/pr-1-base123 of https://github.com/o/r.git at every attempt gh-read.sh made')"
 remote -:abc123
@@ -818,7 +835,7 @@ echo "case: the real ci.yaml's ci-ok job holds a failing verdict of a merge grou
 # is the verdict of a tree the queue no longer waits on. The reconcile step is skipped in exactly
 # the case the hold runs, so the hold ends the job, whose check run concludes as soon as the hold
 # ends. It reads the group's base, head and branches from the merge_group event; its age leaves
-# the last pause, the last read's three attempts and the job's end under the queue's 180-minute
+# the last pause, the last read's ladder and the job's end under the queue's 180-minute
 # check timeout, and fits in the step's own limit.
 ci_ok_job=$(yq -o=json '.jobs["ci-ok"]' "$script_dir/../workflows/ci.yaml")
 step_index() { jq --arg name "$1" '[.steps[].name] | index($name)' <<<"$ci_ok_job"; }
@@ -854,12 +871,13 @@ check "and ci.yaml's env writes no list of them" \
 check "and --outputs writes the three classes as step outputs, one line each" \
   "$(is "$("$script_dir/ci-ok-classes.sh" "$work/ci.yaml" --outputs | cut -d= -f1 | tr '\n' ' ')" 'selected_by pull_request_only always_run unclassified ')"
 age=$(jq -r .env.CI_OK_HOLD_AGE_SECONDS <<<"$hold")
-# The last pause (30 s), the last read's three 30-second attempts and their pauses (10 s and 20 s)
-# and a minute for the job to end, inside the queue's 180-minute check timeout.
+# The last pause (30 s), the last read's ladder (attempts that start within its 120-s window, the
+# last of them bounded at 30 s) and a minute for the job to end, inside the queue's 180-minute
+# check timeout.
 check "an age that ends the hold inside the queue's 180-minute check timeout" \
-  "$(is "$((age + 30 + 3 * 30 + 30 + 60 <= 180 * 60))" 1)"
+  "$(is "$((age + 30 + 120 + 30 + 60 <= 180 * 60))" 1)"
 check "and a step limit that a hold of a run created moments before it can use whole" \
-  "$(is "$((age + 30 + 3 * 30 + 30 < $(jq -r '."timeout-minutes"' <<<"$hold") * 60))" 1)"
+  "$(is "$((age + 30 + 120 + 30 < $(jq -r '."timeout-minutes"' <<<"$hold") * 60))" 1)"
 remote base123:abc123
 run_hold "$age"
 check "a hold with that age lets the front group's verdict go up" \

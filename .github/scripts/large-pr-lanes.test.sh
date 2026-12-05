@@ -46,9 +46,12 @@ args=("\$@")
 for ((i = 0; i < \${#args[@]}; i++)); do [ "\${args[i]}" = --jq ] && filter=\${args[i + 1]}; done
 case "\$*" in
   *"--method POST repos/o/r/issues/7/labels -f labels[]=large-pr"*)
+    # write-fails holds gh's words for the refusal, or is empty for its 403.
+    if [ -s "$work/write-fails" ]; then cat "$work/write-fails" >&2; exit 1; fi
     if [ -e "$work/write-fails" ]; then echo "HTTP 403: Resource not accessible by integration" >&2; exit 1; fi
     echo added >> "$work/writes" ;;
   *"--method DELETE repos/o/r/issues/7/labels/large-pr"*)
+    if [ -s "$work/write-fails" ]; then cat "$work/write-fails" >&2; exit 1; fi
     if [ -e "$work/write-fails" ]; then echo "HTTP 403: Resource not accessible by integration" >&2; exit 1; fi
     echo removed >> "$work/writes" ;;
   "api repos/o/r/pulls/7 "*)
@@ -91,6 +94,12 @@ case "\$*" in
 esac
 GH
 chmod +x "$work/bin/gh"
+# gh-read.sh's window clock (`date +%s%N`), held still, so an attempt takes no time on it and a
+# count of the ladder's attempts is its own however slow the machine; every other form of date
+# is the real one's.
+printf '#!/usr/bin/env bash\nif [ "$*" = +%%s%%N ]; then echo 1000000000000000000; else exec %q "$@"; fi\n' \
+  "$(command -v date)" > "$work/bin/date"
+chmod +x "$work/bin/date"
 
 reset() {
   rm -rf "$work/calls" "$work/writes" "$work/write-fails" "$work/pull-size" "$work"/reads-* \
@@ -171,12 +180,21 @@ check "calls nothing, since its token cannot write a label" "$(is "$(call_count)
 check "says so" "$(contains "$out" '^#7 comes from someone/r, a fork')"
 
 echo "case: GitHub refuses the label a large pull request needs"
+# A 403 that is no rate limit is an answer a retry cannot change: one write.
 reset; event 150 1 1
 touch "$work/write-fails"
 run_label
 check "fails the step" "$(is "$status" 1)"
-check "tried the write three times" "$(is "$(grep -c -e '--method POST repos/o/r/issues/7/labels' "$work/calls")" 3)"
+check "tried the write once" "$(is "$(grep -c -e '--method POST repos/o/r/issues/7/labels' "$work/calls")" 1)"
 check "says what that costs" "$(contains "$out" '::error::GitHub refused the label large-pr on #7 at every attempt gh-read.sh made, so an approval of it would run no slow suite before the merge queue')"
+
+echo "case: GitHub answers the label a large pull request needs with a 502"
+# A write GitHub may have received keeps today's three attempts on a 5xx.
+reset; event 150 1 1
+echo "HTTP 502: Bad Gateway (https://api.github.com/repos/o/r/issues/7/labels)" > "$work/write-fails"
+run_label
+check "fails the step" "$(is "$status" 1)"
+check "tried the write three times" "$(is "$(grep -c -e '--method POST repos/o/r/issues/7/labels' "$work/calls")" 3)"
 
 echo "case: GitHub refuses to take the label off"
 reset; event 2 1 1 large-pr
@@ -518,9 +536,11 @@ check "and names no run that ran no ci-ok" "$(is "$(contains "$out" 'rerun 40')"
 check "and no command of two runs, which gh refuses" "$(is "$(contains "$out" 'gh run rerun [0-9][0-9]* [0-9]')" false)"
 
 echo "case: GitHub refuses a read"
+# A 502 at each of the six attempts gh-read.sh's read ladder makes, then an answer to the read
+# after them.
 reset
 reads "$self;approval / ci-ok|completed|success|1"
-touch "$work/reads-41/fail.1" "$work/reads-41/fail.2" "$work/reads-41/fail.3"
+for n in 1 2 3 4 5 6; do touch "$work/reads-41/fail.$n"; done
 run_hold
 check "warns and reads again" "$(contains "$out" "::warning::GitHub refused run 41's jobs at every attempt gh-read.sh made")"
 check "then concludes" "$(is "$status" 0)"

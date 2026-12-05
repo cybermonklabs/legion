@@ -141,12 +141,30 @@ logged_wait_names() {
 
 # The stand-in clock (the stand-in GitHub's header says what it is). $work/clockbin holds a sleep
 # that waits one real second, then adds its whole seconds less that one to the stand-in's
-# clock-offset, so the clock moves by the seconds it was asked for, and a date whose `+%s` answers
-# the real time plus that offset, every other form of it being the real date's.
+# clock-offset, so the clock moves by the seconds it was asked for, and a date whose `+%s` (and
+# `+%s%N`, gh_read's window) answers the real time plus that offset, every other form of it being
+# the real date's.
+#
+# A case that counts a ladder's attempts freezes the clock (freeze_clock): it then stands still
+# but for the sleeps, for the helper and the stand-in GitHub alike, so an attempt takes no time on
+# it however slow the machine, and the count is the ladder's alone. The sleep then waits no real
+# time, takes a fraction too (GH_RETRY_SECONDS=1 sleeps 0.5 s), adds its whole seconds to the
+# offset, and records what it was asked for in the state's `pauses`.
 mkdir -p "$work/clockbin"
 {
   printf '#!/usr/bin/env bash\nset -euo pipefail\nstate=%q\nreal_sleep=%q\n' "$work/state" "$(command -v sleep)"
   cat <<'SH'
+offset=$(cat "$state/clock-offset" 2>/dev/null || echo 0)
+if [ -f "$state/clock-frozen" ]; then
+  if ! [[ $# -eq 1 && $1 =~ ^[0-9]+(\.[0-9]+)?$ ]]; then
+    echo "the frozen stand-in clock's sleep takes seconds, not '$*'" >&2
+    exit 2
+  fi
+  echo "$1" >> "$state/pauses"
+  echo "$((offset + ${1%%.*}))" > "$state/clock-offset.next"
+  mv "$state/clock-offset.next" "$state/clock-offset"
+  exit 0
+fi
 if ! [[ $# -eq 1 && $1 =~ ^[0-9]+$ ]]; then
   echo "the stand-in clock's sleep takes whole seconds, not '$*'" >&2
   exit 2
@@ -155,7 +173,6 @@ fi
 # that sent it to the background) makes its next call inside that second, before the clock has
 # moved, and the stand-in refuses it as a real GitHub would.
 "$real_sleep" 1
-offset=$(cat "$state/clock-offset" 2>/dev/null || echo 0)
 echo "$((offset + $1 - 1))" > "$state/clock-offset.next"
 mv "$state/clock-offset.next" "$state/clock-offset"
 SH
@@ -163,8 +180,14 @@ SH
 {
   printf '#!/usr/bin/env bash\nstate=%q\nreal_date=%q\n' "$work/state" "$(command -v date)"
   cat <<'SH'
-if [ "$*" = +%s ]; then
-  echo "$(($("$real_date" +%s) + $(cat "$state/clock-offset" 2>/dev/null || echo 0)))"
+if [ "$*" = +%s ] || [ "$*" = +%s%N ]; then
+  if [ -f "$state/clock-frozen" ]; then
+    now=$(cat "$state/clock-frozen")
+  else
+    now=$("$real_date" +%s)
+  fi
+  now=$((now + $(cat "$state/clock-offset" 2>/dev/null || echo 0)))
+  if [ "$*" = +%s ]; then echo "$now"; else echo "${now}000000000"; fi
 else
   exec "$real_date" "$@"
 fi
@@ -175,6 +198,10 @@ chmod +x "$work/clockbin/sleep" "$work/clockbin/date"
 # wait the helper sleeps takes a second and a call it makes after the wait reaches the stand-in that
 # many seconds later by the stand-in's clock. The case's `github` starts the clock at the real time.
 drive_on_clock() { drive PATH="$work/clockbin:$PATH" "$@"; }
+# freeze_clock: this case's stand-in clock stands still at the real time but for the sleeps.
+freeze_clock() { date +%s > "$work/state/clock-frozen"; }
+# pauses: the seconds the helper slept on the frozen clock, in order, each with a space after it.
+pauses() { [ ! -f "$work/state/pauses" ] || tr '\n' ' ' < "$work/state/pauses"; }
 
 echo "case: a spent budget whose reset falls before the job's limit is waited out"
 # The wait's line is logged when the helper sleeps; a host slower than the 10 s window has nothing
@@ -555,13 +582,15 @@ own_failure /repos/o/r/pulls/1 '^gh: You have exceeded a secondary rate limit.* 
 
 echo "case: gh_read climbs its ladder for a 504 whose message names the API budget"
 # A 504 is a fault of the network to the read ladder, whatever its message says: six attempts in
-# its two minutes, with GH_RETRY_SECONDS=10 here so the pauses it sleeps are the ladder's own.
+# its two minutes, with GH_RETRY_SECONDS=10 here so the pauses it sleeps are the ladder's own, on
+# the frozen clock, so the count does not hang on how fast the attempts run.
 github never
+freeze_clock
 reply 504 "API rate limit exceeded for installation ID 1."
-drive_recording_sleep JOB_TIMEOUT_MINUTES=5 GH_RETRY_SECONDS=10 -- 'gh_read gh api repos/o/r/pulls/1'
+drive_on_clock JOB_TIMEOUT_MINUTES=5 GH_RETRY_SECONDS=10 -- 'gh_read gh api repos/o/r/pulls/1'
 check "fails as gh does" "$(is "$status" 1)"
 check "after six attempts, one call each" "$(is "$(calls /repos/o/r/pulls/1)" 6)"
-check "sleeping only the ladder's pauses" "$(is "$(slept | tr '\n' ' ')" '5 10 20 40 40 ')"
+check "sleeping only the ladder's pauses" "$(is "$(pauses)" '5 10 20 40 40 ')"
 check "and naming no rate limit" "$(is "$(warnings)|$(errors)" '0|0')"
 
 echo "case: a 403 with x-ratelimit-remaining: 0 is waited for, whatever its message says"
@@ -981,6 +1010,478 @@ done
 check "the client resets its request once the stand-in has read it" "$(is "$closed" reset)"
 check "the stand-in ends the request" "$(is "$(threads)" "$idle")"
 check "and prints nothing for the closed socket" "$(is "$(<"$work/drop-err")" '')"
+
+# gh_read's ladder by answer (gh-read.sh's header): a permanent 4xx is one request, a read that
+# met a fault of the network is made again for two minutes, and a write keeps three attempts.
+# plan <route> <answer>...: this case's GitHub answers that route's requests in turn, the last
+# answer again for every later one (the stand-in GitHub's `answers`).
+plan() { echo "$*" >> "$work/state/answers"; }
+# requests_between <path> <first> <last>: the stand-in seconds from that path's first-th request to
+# its last-th.
+requests_between() { echo $(($(nth_at "$1" "$3") - $(nth_at "$1" "$2"))); }
+
+echo "case: a 401 makes one request"
+github never
+plan /repos/o/r/pulls/1 401
+drive_recording_sleep JOB_TIMEOUT_MINUTES=5 -- 'gh_read gh api repos/o/r/pulls/1'
+check "fails after one request, with no sleep" "$(is "$status|$(calls /repos/o/r/pulls/1)|$(slept)" '1|1|')"
+check "gh's words reach stderr" "$(contains "$err" '^gh: Unauthorized (HTTP 401)$')"
+
+echo "case: a 403 that is no rate limit makes one request"
+github never
+plan /repos/o/r/pulls/1 403
+drive_recording_sleep JOB_TIMEOUT_MINUTES=5 -- 'gh_read gh api repos/o/r/pulls/1'
+check "fails after one request, with no sleep" "$(is "$status|$(calls /repos/o/r/pulls/1)|$(slept)" '1|1|')"
+check "and reads no rate limit" "$(is "$(calls /rate_limit)" 0)"
+
+# The cases below that count a read's attempts run on the frozen stand-in clock: an attempt takes
+# no time on it, so each count is the ladder's own and no slow machine shortens it.
+echo "case: a 502 three times and then a 200 succeeds"
+github never
+freeze_clock
+plan /repos/o/r/pulls/1 502 502 502 200
+drive_on_clock JOB_TIMEOUT_MINUTES=5 GH_RETRY_SECONDS=10 -- 'gh_read gh api repos/o/r/pulls/1'
+check "prints the answer" "$(is "$status|$out" '0|{"title":"t"}')"
+check "of its fourth request" "$(is "$(calls /repos/o/r/pulls/1)" 4)"
+check "after waits of 5, 10 and 20 s" "$(is "$(pauses)" '5 10 20 ')"
+
+echo "case: a 502 for 60 stand-in seconds and then a 200 succeeds"
+# The 60-s outage: on the stand-in clock the attempts come at 0, 5, 15, 35 and 75 s, and the fifth
+# is the first past it.
+github never
+freeze_clock
+echo "60 502" > "$work/state/outage"
+drive_on_clock GH_RETRY_SECONDS=10 -- 'gh_read gh api repos/o/r/pulls/1'
+check "prints the answer" "$(is "$status|$out" '0|{"title":"t"}')"
+check "of its fifth request" "$(is "$(calls /repos/o/r/pulls/1)" 5)"
+check "which came at 75 s, past the outage's 60 ($(requests_between /repos/o/r/pulls/1 1 5) s after the first)" \
+  "$(is "$(requests_between /repos/o/r/pulls/1 1 5)" 75)"
+
+echo "case: a 5xx that never ends makes 6 attempts with GH_RETRY_SECONDS=0, 1 and 10"
+# GH_RETRY_SECONDS scales what the ladder sleeps, never how many attempts it makes: the frozen
+# clock's sleep records each pause and returns at once.
+for scale in 0 1 10; do
+  github never
+  freeze_clock
+  plan /repos/o/r/pulls/1 503
+  drive_on_clock GH_RETRY_SECONDS=$scale -- 'gh_read gh api repos/o/r/pulls/1'
+  case $scale in
+    0) want='' ;;
+    1) want='0.5 1 2 4 4 ' ;;
+    10) want='5 10 20 40 40 ' ;;
+  esac
+  check "GH_RETRY_SECONDS=$scale: fails after 6 requests (made $(calls /repos/o/r/pulls/1)), sleeping '$want'" \
+    "$(is "$status|$(calls /repos/o/r/pulls/1)|$(pauses)" "1|6|$want")"
+done
+
+echo "case: a 502 that never ends stops within 2 stand-in minutes"
+github never
+freeze_clock
+plan /repos/o/r/pulls/1 502
+drive_on_clock GH_RETRY_SECONDS=10 -- 'gh_read gh api repos/o/r/pulls/1'
+check "fails after 6 requests" "$(is "$status|$(calls /repos/o/r/pulls/1)" '1|6')"
+check "the last of them started at 115 s, before 120 stand-in seconds had passed ($(requests_between /repos/o/r/pulls/1 1 6) s)" \
+  "$(is "$(requests_between /repos/o/r/pulls/1 1 6)" 115)"
+
+echo "case: a 502 that never ends stops within a shorter step limit"
+# STEP_TIMEOUT_MINUTES=1 under the stand-in Runner.Worker: the step's 60 s less the 30 s margin
+# leave 30, so the attempts come at 0, 5 and 15 s, and the 20-s wait after the third would end past
+# them.
+github never
+freeze_clock
+plan /repos/o/r/pulls/1 502
+drive_on_clock STEP_TIMEOUT_MINUTES=1 GH_RETRY_SECONDS=10 -- 'gh_read gh api repos/o/r/pulls/1'
+check "fails after 3 requests" "$(is "$status|$(calls /repos/o/r/pulls/1)" '1|3')"
+check "the last of them within the 30 s the step's limit leaves ($(requests_between /repos/o/r/pulls/1 1 3) s)" \
+  "$(below "$(requests_between /repos/o/r/pulls/1 1 3)" 30)"
+
+echo "case: a dropped connection is tried again"
+github never
+plan /repos/o/r/pulls/1 drop 200
+drive JOB_TIMEOUT_MINUTES=5 -- 'gh_read gh api repos/o/r/pulls/1'
+check "prints the answer of the second request" "$(is "$status|$out|$(calls /repos/o/r/pulls/1)" '0|{"title":"t"}|2')"
+check "after gh's words for the dropped one" "$(contains "$err" ': EOF$')"
+
+echo "case: a stalled connection is cut at the time left"
+# JOB_TIMEOUT_MINUTES=1, with the stand-in clock 25 s ahead of the job's start: of the job's 60 s,
+# less the 30 s margin, about 5 are left (the start is read in whole seconds), so the attempt
+# runs under timeout to them, the request the stand-in holds is cut there, and no wait fits after
+# it.
+github never
+plan /repos/o/r/pulls/1 stall
+echo 25 > "$work/state/clock-offset"
+began=$(date +%s)
+drive_on_clock JOB_TIMEOUT_MINUTES=1 -- 'gh_read gh api repos/o/r/pulls/1'
+took=$(($(date +%s) - began))
+check "fails after one request" "$(is "$status|$(calls /repos/o/r/pulls/1)" '1|1')"
+check "cut at the seconds left, not held to the stand-in's 300 ($took s)" \
+  "$([ "$took" -ge 3 ] && [ "$took" -lt 20 ] && echo true || echo false)"
+
+echo "case: a paginated read whose second page answers 404 makes no further request"
+github never
+echo "/repos/o/r/pulls 2" > "$work/state/pages"
+plan '/repos/o/r/pulls?page=2' 404
+drive_recording_sleep JOB_TIMEOUT_MINUTES=5 -- 'gh_read gh api --paginate repos/o/r/pulls'
+check "fails after its two pages' requests" "$(is "$status|$(calls /repos/o/r/pulls)" '1|2')"
+check "with no sleep and nothing on stdout" "$(is "$(slept)|$out" '|')"
+check "gh's words for the 404 reach stderr" "$(contains "$err" '^gh: Not Found (HTTP 404)$')"
+
+echo "case: a paginated read whose second page answers 502 twice is read whole on the third attempt, with no part of a failed attempt printed"
+github never
+echo "/repos/o/r/pulls 2" > "$work/state/pages"
+plan '/repos/o/r/pulls?page=2' 502 502 200
+drive JOB_TIMEOUT_MINUTES=5 -- 'gh_read gh api --paginate repos/o/r/pulls'
+check "exits 0 after three attempts of two pages each" "$(is "$status|$(calls /repos/o/r/pulls)" '0|6')"
+check "and prints the third's two pages alone" "$(is "$out" '[{"page":1},{"page":2}]')"
+
+echo "case: a POST answered 404 makes one request"
+github never
+plan /repos/o/r/check-runs 404
+drive_recording_sleep JOB_TIMEOUT_MINUTES=5 -- 'gh_read gh api --method POST repos/o/r/check-runs -f name=ci-ok'
+check "fails after one request, with no sleep" "$(is "$status|$(calls /repos/o/r/check-runs)|$(slept)" '1|1|')"
+
+echo "case: a POST answered 502 makes three"
+github never
+plan /repos/o/r/check-runs 502
+drive_recording_sleep JOB_TIMEOUT_MINUTES=5 GH_RETRY_SECONDS=10 -- 'gh_read gh api --method POST repos/o/r/check-runs -f name=ci-ok'
+check "fails after three requests" "$(is "$status|$(calls /repos/o/r/check-runs)" '1|3')"
+check "10 and 20 s apart" "$(is "$(slept | tr '\n' ' ')" '10 20 ')"
+
+echo "case: a PATCH answered 502 makes three"
+github never
+plan /repos/o/r/check-runs/5 502
+echo '{"conclusion":"success"}' > "$work/patch.json"
+drive_recording_sleep JOB_TIMEOUT_MINUTES=5 GH_RETRY_SECONDS=10 -- 'gh_read gh api --silent --method PATCH repos/o/r/check-runs/5 --input "$PWD/patch.json"'
+check "fails after three requests, 10 and 20 s apart" \
+  "$(is "$status|$(calls /repos/o/r/check-runs/5)|$(slept | tr '\n' ' ')" '1|3|10 20 ')"
+
+echo "case: a DELETE answered 404 makes one"
+github never
+plan /repos/o/r/issues/7/labels/large 404
+drive_recording_sleep JOB_TIMEOUT_MINUTES=5 -- 'gh_read gh api --method DELETE repos/o/r/issues/7/labels/large --silent'
+check "fails after one request, with no sleep" "$(is "$status|$(calls /repos/o/r/issues/7/labels/large)|$(slept)" '1|1|')"
+
+echo "case: a POST that the stand-in records and then drops makes at most three"
+# GitHub may have taken a write whose answer never came, so it is made no more than a 5xx's three
+# times.
+github never
+plan /repos/o/r/check-runs drop
+drive JOB_TIMEOUT_MINUTES=5 -- 'gh_read gh api --method POST repos/o/r/check-runs -f name=ci-ok'
+posts="$status|$(calls /repos/o/r/check-runs)|$(grep -c '"name":"ci-ok"' "$work/state/bodies" || true)"
+check "fails after three requests, each one's body recorded ($posts)" "$(is "$posts" '1|3|3')"
+
+echo "case: a graphql query through --input takes the read ladder"
+github never
+freeze_clock
+plan /graphql 502
+echo '{"query":"  query { repository(owner: \"o\", name: \"r\") { id } }"}' > "$work/query.json"
+drive_on_clock JOB_TIMEOUT_MINUTES=5 -- 'gh_read gh api graphql --input "$PWD/query.json"'
+check "fails after six requests" "$(is "$status|$(calls /graphql)" '1|6')"
+github never
+plan /graphql 502
+echo '{"query":"mutation { addStar(input: {starrableId: \"x\"}) { clientMutationId } }"}' > "$work/query.json"
+drive JOB_TIMEOUT_MINUTES=5 -- 'gh_read gh api graphql --input "$PWD/query.json"'
+check "and a mutation through --input the write ladder: three" "$(is "$status|$(calls /graphql)" '1|3')"
+rm -f "$work/query.json" "$work/patch.json"
+
+echo "case: a paginated read inside bash -c and timeout takes the read ladder"
+# The helper's gh classes the gh the wrapper runs; the command's own words name no gh.
+github never
+freeze_clock
+plan /repos/o/r/pulls 502
+drive_on_clock JOB_TIMEOUT_MINUTES=5 -- 'gh_read bash -c "timeout 30 gh api --paginate repos/o/r/pulls"'
+check "fails after six requests" "$(is "$status|$(calls /repos/o/r/pulls)" '1|6')"
+
+echo 'case: a gh run list answered `HTTP 404: …` makes one request'
+# gh prints this shape on its stderr for a workflow it does not find, and no answer the helper
+# reads: a stand-in gh first on PATH prints the captured words for `gh run list`
+# (testdata/gh-read/gh-run-list-404.stderr), and the real gh prints its own against a 404.
+rm -rf "$work/runbin"
+mkdir -p "$work/runbin"
+printf '%s\n' '#!/usr/bin/env bash' \
+  "if [ \"\${1:-} \${2:-}\" = 'run list' ]; then echo run >> $(printf %q "$work/runbin/calls"); cat $(printf %q "$script_dir/testdata/gh-read/gh-run-list-404.stderr") >&2; exit 1; fi" \
+  "exec $(printf %q "$(command -v gh)") \"\$@\"" > "$work/runbin/gh"
+chmod +x "$work/runbin/gh"
+github never
+drive JOB_TIMEOUT_MINUTES=5 PATH="$work/runbin:$PATH" -- 'gh_read gh run list --repo cybermonklabs/legion --workflow 999999999999999 --limit 1'
+check "the captured words: fails after one run of gh run list" "$(is "$status|$(wc -l < "$work/runbin/calls" | tr -d ' ')" '1|1')"
+check "whose words reach stderr" "$(contains "$err" '^HTTP 404: workflow 999999999999999 not found on the default branch ')"
+rm -rf "$work/runbin"
+github never
+plan /repos/o/r/actions/workflows/999999999999999 404
+drive JOB_TIMEOUT_MINUTES=5 -- 'gh_read gh run list --repo o/r --workflow 999999999999999 --limit 1'
+check "the real gh's: the same shape, after one request" \
+  "$(is "$status|$(calls /repos/o/r/actions/workflows/999999999999999)|$(contains "$err" '^HTTP 404: workflow 999999999999999 not found')" '1|1|true')"
+
+echo 'case: a gh run list answered `HTTP 502: …` is tried again'
+github never
+touch "$work/state/workflow"
+echo '{"total_count":0,"workflow_runs":[]}' > "$work/state/body"
+plan /repos/o/r/actions/workflows/ci.yaml 502 200
+drive JOB_TIMEOUT_MINUTES=5 -- 'gh_read gh run list --repo o/r --workflow ci.yaml --limit 1 --json databaseId'
+check "exits 0 with the second attempt's list" "$(is "$status|$out|$(calls /repos/o/r/actions/workflows/ci.yaml)" '0|[]|2')"
+check "after gh's HTTP 502: line for the first" "$(contains "$err" '^HTTP 502: Bad Gateway ')"
+
+# The git cases run the real git against the stand-in's smart HTTP: a bare repository of one
+# commit at $work/git-root/o/r.git, served at $remote, and a clone of it whose origin is $remote.
+remote=http://github.localhost/o/r.git
+git_setup() {
+  env GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_AUTHOR_NAME=gh-read GIT_AUTHOR_EMAIL=gh-read@example.invalid \
+    GIT_COMMITTER_NAME=gh-read GIT_COMMITTER_EMAIL=gh-read@example.invalid git "$@"
+}
+mkdir -p "$work/git-root/o"
+git_setup init -q -b main "$work/src"
+echo one > "$work/src/file"
+git_setup -C "$work/src" add file
+git_setup -C "$work/src" commit -q -m one
+head_sha=$(git_setup -C "$work/src" rev-parse HEAD)
+git_setup clone -q --bare "$work/src" "$work/git-root/o/r.git"
+git_setup -C "$work/git-root/o/r.git" config uploadpack.allowFilter true
+git_setup clone -q "$work/src" "$work/clone"
+git_setup -C "$work/clone" remote set-url origin "$remote"
+# git_github: this case's GitHub, serving the repository at $remote.
+git_github() {
+  github never
+  echo "$work/git-root" > "$work/state/git-root"
+}
+refs=/o/r.git/info/refs
+
+echo "case: git ls-remote answered 404 makes one request"
+git_github
+plan "$refs" 404
+drive_recording_sleep JOB_TIMEOUT_MINUTES=5 -- "gh_read git ls-remote $remote"
+check "fails after one request, with no sleep" "$(is "$status|$(calls "$refs")|$(slept)" '1|1|')"
+check "git's words reach stderr" "$(contains "$err" "^fatal: repository '$remote/' not found$")"
+
+echo "case: git ls-remote answered 500 is tried again"
+git_github
+plan "$refs" 500 serve
+drive JOB_TIMEOUT_MINUTES=5 -- "gh_read git ls-remote $remote"
+check "lists the refs of the second request" "$(is "$status|$(calls "$refs")|$(contains "$out" "^$head_sha	refs/heads/main$")" '0|2|true')"
+
+echo "case: git ls-remote cut by its timeout is tried again"
+git_github
+plan "$refs" stall serve
+drive JOB_TIMEOUT_MINUTES=5 -- "gh_read timeout 3 git ls-remote $remote"
+check "lists the refs of the second request" "$(is "$status|$(calls "$refs")|$(contains "$out" "^$head_sha	refs/heads/main$")" '0|2|true')"
+
+echo "case: gh_read_git_answer reads a 404, a 401 and a missing ref as permanent, and a 500, a reset and a timeout as network"
+# Each stderr is the real git's against the stand-in. A 401 is read in both of git's words: with
+# no credential to offer (a job's token in an extraheader, no terminal) and with one refused; a
+# missing ref in both: a ref by its name, and a commit by its id.
+git_answer() {
+  git_github
+  [ "$1" = - ] || plan "$refs" "$1"
+  shift
+  drive -- "$* 2> \"\$PWD/git-error\"; gh_read_git_answer \"\$PWD/git-error\""
+  echo "$out"
+}
+answers=$(
+  git_answer 404 git ls-remote "$remote"
+  git_answer 401 git ls-remote "$remote"
+  git_answer 401 git ls-remote "http://x:y@github.localhost/o/r.git"
+  git_answer - git -C "$work/clone" fetch -q origin refs/heads/nowhere
+  git_answer - git -C "$work/clone" fetch -q origin 0123456789012345678901234567890123456789
+  git_answer 500 git ls-remote "$remote"
+  git_answer reset git ls-remote "$remote"
+  git_answer stall timeout 2 git ls-remote "$remote"
+)
+answers=${answers//$'\n'/ }
+check "permanent five times, then network three times ($answers)" \
+  "$(is "$answers" 'permanent permanent permanent permanent permanent network network network')"
+rm -f "$work/git-error"
+
+echo "case: git fetch answered 404 makes one request"
+git_github
+plan "$refs" 404
+drive_recording_sleep JOB_TIMEOUT_MINUTES=5 -- "gh_read git -C \"$work/clone\" fetch -q origin"
+check "fails after one request, with no sleep" "$(is "$status|$(calls "$refs")|$(slept)" '1|1|')"
+
+echo "case: git fetch answered 401 makes one request"
+git_github
+plan "$refs" 401
+drive_recording_sleep JOB_TIMEOUT_MINUTES=5 -- "gh_read git -C \"$work/clone\" fetch -q origin"
+check "fails after one request, with no sleep" "$(is "$status|$(calls "$refs")|$(slept)" '1|1|')"
+
+echo "case: git fetch of a missing ref makes one request"
+git_github
+drive_recording_sleep JOB_TIMEOUT_MINUTES=5 -- "gh_read git -C \"$work/clone\" fetch -q origin refs/heads/nowhere"
+check "fails after one request, with no sleep" "$(is "$status|$(calls "$refs")|$(slept)" '1|1|')"
+check "git's words reach stderr" "$(contains "$err" "couldn't find remote ref refs/heads/nowhere")"
+
+echo "case: git fetch answered 500 is tried again"
+git_github
+plan "$refs" 500 serve
+drive JOB_TIMEOUT_MINUTES=5 -- "gh_read git -C \"$work/clone\" fetch -q origin main:refs/remotes/origin/fetched && git -C \"$work/clone\" rev-parse refs/remotes/origin/fetched"
+check "fetches on the second request" "$(is "$status|$(calls "$refs")|$out" "0|2|$head_sha")"
+
+echo "case: a dropped git connection is tried again"
+git_github
+plan "$refs" drop serve
+drive JOB_TIMEOUT_MINUTES=5 -- "gh_read git -C \"$work/clone\" fetch -q origin"
+check "fetches on the second request" "$(is "$status|$(calls "$refs")" '0|2')"
+check "after git's words for the dropped one" "$(contains "$err" 'Empty reply from server')"
+
+echo "case: git fetch cut by its timeout is tried again"
+git_github
+plan "$refs" stall serve
+drive JOB_TIMEOUT_MINUTES=5 -- "gh_read timeout 3 git -C \"$work/clone\" fetch -q origin"
+check "fetches on the second request" "$(is "$status|$(calls "$refs")" '0|2')"
+
+echo "case: a git fetch answered 500 for 60 stand-in seconds and then served succeeds"
+git_github
+freeze_clock
+echo "60 500" > "$work/state/outage"
+drive_on_clock GH_RETRY_SECONDS=10 -- "gh_read git -C \"$work/clone\" fetch -q origin main:refs/remotes/origin/late && git -C \"$work/clone\" rev-parse refs/remotes/origin/late"
+check "fetches on the fifth request" "$(is "$status|$(calls "$refs")|$out" "0|5|$head_sha")"
+check "which came at 75 s, past the outage's 60 ($(requests_between "$refs" 1 5) s after the first)" \
+  "$(is "$(requests_between "$refs" 1 5)" 75)"
+
+echo "case: git clone after a cut attempt starts from an empty target"
+# The first clone's pack request stalls and its timeout KILLs it, as a step's limit or a lost
+# process does, so git leaves its half-made target; the second attempt empties it first, as
+# gh_read's header says a clone must. The same clone that does not empty it fails on what the cut
+# attempt left.
+git_github
+plan /o/r.git/git-upload-pack stall serve
+drive JOB_TIMEOUT_MINUTES=5 -- "gh_read bash -c 'rm -rf -- \"\$1\" && timeout -s KILL 3 git clone -q \"\$2\" \"\$1\"' _ \"\$PWD/target\" $remote && git -C target rev-parse HEAD"
+check "the second attempt clones the commit" "$(is "$status|$(calls "$refs")|$out" "0|2|$head_sha")"
+git_github
+plan /o/r.git/git-upload-pack stall serve
+drive JOB_TIMEOUT_MINUTES=5 -- "gh_read bash -c 'timeout -s KILL 3 git clone -q \"\$2\" \"\$1\"' _ \"\$PWD/target-kept\" $remote"
+check "and a clone that keeps the target fails on it" \
+  "$(is "$status|$(contains "$err" "destination path '.*target-kept' already exists and is not an empty directory")" '1|true')"
+rm -rf "$work/target" "$work/target-kept"
+
+echo 'case: a remote that does not appear to be a git repository makes one request'
+# No server answers a file:// remote; a git first on PATH counts the runs of git.
+rm -rf "$work/gitbin"
+mkdir -p "$work/gitbin"
+printf '%s\n' '#!/usr/bin/env bash' "echo \"\$*\" >> $(printf %q "$work/gitbin/calls")" \
+  "exec $(printf %q "$(command -v git)") \"\$@\"" > "$work/gitbin/git"
+chmod +x "$work/gitbin/git"
+github never
+drive_recording_sleep JOB_TIMEOUT_MINUTES=5 PATH="$work/gitbin:$work/sleepbin:$PATH" -- 'gh_read git ls-remote "file://$PWD/nowhere"'
+check "fails after one run of git, with no sleep" "$(is "$status|$(wc -l < "$work/gitbin/calls" | tr -d ' ')|$(slept)" '1|1|')"
+check "whose words name the remote" "$(contains "$err" "does not appear to be a git repository")"
+rm -rf "$work/gitbin"
+
+echo "case: git -C <dir> fetch is a read"
+git_github
+freeze_clock
+plan "$refs" 500
+drive_on_clock JOB_TIMEOUT_MINUTES=5 -- "gh_read git -C \"$work/clone\" fetch -q origin; echo \"\$?\"; gh_read_class git -C \"$work/clone\" fetch -q origin"
+check "the read ladder: six requests" "$(is "$(calls "$refs")|$out" '6|1
+read')"
+
+echo "case: git -c <name>=<value> ls-remote is a read"
+git_github
+freeze_clock
+plan "$refs" 500
+drive_on_clock JOB_TIMEOUT_MINUTES=5 -- "gh_read git -c protocol.version=2 ls-remote $remote; echo \"\$?\"; gh_read_class git -c protocol.version=2 ls-remote $remote"
+check "the read ladder: six requests" "$(is "$(calls "$refs")|$out" '6|1
+read')"
+
+echo "case: git -C <dir> push is a write"
+git_github
+plan "$refs" 500
+drive JOB_TIMEOUT_MINUTES=5 -- "gh_read git -C \"$work/clone\" push -q origin HEAD:refs/heads/pushed; echo \"\$?\"; gh_read_class git -C \"$work/clone\" push -q origin HEAD:refs/heads/pushed"
+check "the write ladder: three requests" "$(is "$(calls "$refs")|$out" '3|1
+write')"
+
+echo "case: every gh_read caller's command is classed as its file needs"
+# Each gh_read call of the scripts beside this file (test files and gh-read.sh aside), its words as
+# bash splits them, the variables left as they are written, and each call of a function that hands
+# gh_read its own arguments, after the ones it shifts off (cancel-started-act.sh's report_read),
+# run through gh_read_class. The writes are the four the header names, by their routes: the
+# check-run post of post-check-run.sh, the PATCH of ci-ok-reconcile.sh, and the label post and
+# delete of large-pr-lanes.sh. Every other call is a read.
+classed=$(python3 - "$script_dir" <<'PY'
+import pathlib
+import re
+import shlex
+import subprocess
+import sys
+
+scripts = pathlib.Path(sys.argv[1])
+WRITES = {
+    ("post-check-run.sh", "repos/$GITHUB_REPOSITORY/check-runs"),
+    ("ci-ok-reconcile.sh", "repos/$GITHUB_REPOSITORY/check-runs/$id"),
+    ("large-pr-lanes.sh", "repos/$GITHUB_REPOSITORY/issues/$number/labels"),
+    ("large-pr-lanes.sh", "repos/$GITHUB_REPOSITORY/issues/$number/labels/$LABEL"),
+}
+
+
+def words_at(lines, index, start):
+    """The words of the command that starts at lines[index][start:], to its first operator."""
+    text = lines[index][start:]
+    while True:
+        lexer = shlex.shlex(text, posix=True, punctuation_chars=";&|()<>")
+        lexer.whitespace_split = True
+        lexer.commenters = ""
+        try:
+            tokens = list(lexer)
+        except ValueError:  # a quote the next line closes
+            tokens = None
+        if tokens is not None and not text.rstrip().endswith("\\"):
+            break
+        index += 1
+        text += "\n" + lines[index]
+    words = []
+    for token in tokens:
+        if token and set(token) <= set(";&|()<>"):
+            if words and words[-1].isdigit():
+                words.pop()
+            break
+        words.append(token)
+    return [word for word in words if word != "\\\n" and word != "\n"]
+
+
+calls = []
+for path in sorted(scripts.glob("*.sh")):
+    if path.name.endswith(".test.sh") or path.name in ("gh-read.sh", "test-lib.sh"):
+        continue
+    lines = path.read_text().splitlines()
+    forwarders = {}
+    function, shifted = None, 0
+    for number, line in enumerate(lines):
+        found = re.match(r"^\s*([A-Za-z_]\w*)\(\)\s*\{", line)
+        if found:
+            function, shifted = found.group(1), 0
+        found = re.match(r"^\s*shift\s+(\d+)", line)
+        if found:
+            shifted = int(found.group(1))
+        if line.lstrip().startswith("#"):
+            continue
+        for found in re.finditer(r"(?<![\w-])gh_read\s", line):
+            words = words_at(lines, number, found.end())
+            if words[:1] == ["$@"]:
+                forwarders[function] = shifted
+            else:
+                calls.append((path.name, number + 1, words))
+    for name, skip in forwarders.items():
+        for number, line in enumerate(lines):
+            if line.lstrip().startswith("#") or re.match(rf"^\s*{name}\(\)", line):
+                continue
+            for found in re.finditer(rf"(?<![\w-]){name}\s", line):
+                calls.append((path.name, number + 1, words_at(lines, number, found.end())[skip:]))
+
+wrong = 0
+writes = 0
+for name, number, words in calls:
+    got = subprocess.run(["bash", "-c", 'source "$1"; shift; gh_read_class "$@"', "_", str(scripts / "gh-read.sh"), *words],
+                         capture_output=True, text=True).stdout.strip()
+    want = "write" if any((name, word) in WRITES for word in words) else "read"
+    writes += want == "write"
+    if got != want:
+        wrong += 1
+        print(f"{name}:{number}: {got}, not {want}: {shlex.join(words)}")
+print(f"{len(calls)} calls, {writes} writes, {wrong} classed wrong")
+PY
+)
+echo "$classed" | sed 's/^/  /'
+check "finds the four writes among the calls, and classes every call as its file needs" \
+  "$(contains "$classed" '^[0-9][0-9]* calls, 4 writes, 0 classed wrong$')"
 
 echo "case: on a GitHub runner, the job's start is read off the real Runner.Worker"
 if [ "${GITHUB_ACTIONS:-}" = true ]; then

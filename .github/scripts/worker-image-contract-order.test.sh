@@ -81,13 +81,17 @@ missing=$(git -C "$origin" rev-parse HEAD)
 
 # run_step <name> <sha>: clones origin one commit deep at <sha>, as actions/checkout does, and
 # runs the step there under the shell GitHub runs a `run:` step in. It leaves the step's exit
-# status in $status and what it wrote to $GITHUB_OUTPUT in $output.
+# status in $status and what it wrote to $GITHUB_OUTPUT in $output. The step fetches through
+# .github/scripts/gh-read.sh of the checkout, which the scratch repository does not hold, so the
+# clone gets this tree's copy beside its files, untracked.
 run_step() {
   local name=$1 sha=$2 clone="${scratch}/$1"
   git init -q "$clone"
   git -C "$clone" remote add origin "file://${origin}"
   git -C "$clone" fetch -q --depth=1 origin "$sha"
   git -C "$clone" checkout -q FETCH_HEAD
+  mkdir -p "${clone}/.github/scripts"
+  cp "${root}/.github/scripts/gh-read.sh" "${clone}/.github/scripts/gh-read.sh"
   : > "${scratch}/${name}.output"
   status=0
   (cd "$clone" && BUILT_SHA=$sha GITHUB_OUTPUT="${scratch}/${name}.output" \

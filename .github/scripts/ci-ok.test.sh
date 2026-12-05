@@ -634,9 +634,10 @@ for gate in envoy-go:envoy-go-legs:envoy-go daemon-go:daemon-go-legs:daemon-go \
 done
 
 echo "case: GitHub refuses the check runs of this head"
-# The read is tried three times and the verdict is reached without it: a read that did not
-# happen is no evidence that the platform killed anything, so the failure stands as a failure
-# and the warning says why the two could not be told apart.
+# The read is made on gh-read.sh's read ladder, six attempts for a 502 that never ends, and the
+# verdict is reached without it: a read that did not happen is no evidence that the platform
+# killed anything, so the failure stands as a failure and the warning says why the two could not
+# be told apart.
 rm -f "$work/check-runs"
 run_ci_ok "$(needs success "$selects" success typecheck=failure envoy-client=skipped worker-image=success docs=skipped)"
 check "fails" "$(is "$status" 1)"
