@@ -501,3 +501,44 @@ func TestAMoveOfTheTaskSetsTheRoleOfItsStep(t *testing.T) {
 		return nil
 	})
 }
+
+// A move to verifying is checked as a move to done (moveTask): record.PhaseAt derives no
+// verifying, so the place and state the move names must derive done. On a stored walk of
+// `implementer`, then Legion's retro and merge, the move to verifying of the task running at its
+// first step is refused with the error that names the phase that place runs as, and the copy
+// stands where it stood; the move to verifying of the task done at its merge, where it already
+// stands, is taken, and the copy stands in verifying. That move writes no task, but the read of
+// the copy's running steps after it reads the store, so the test runs on the package's rig.
+//
+// The faults it catches are a move to verifying checked as a phase no place derives (its control:
+// no mapping of verifying to done, which refuses the move at the merge) and a move to verifying
+// not checked at all (its control: no check, which takes the move at the first step).
+func TestAMoveToVerifyingIsCheckedAsAMoveToDone(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	engine := stepEngine(nil)
+	line := record.Line([]record.PlanStep{{Task: "a", Position: 1, Role: "implementer", Type: "implementation"}}, true)
+	merge := record.TaskPlace{Kind: record.PlaceMerge}
+	applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
+		running := TaskScope{issue: record.Issue{Key: "LEGION-208", Generation: 1, Phase: phase.Implementing},
+			walk: Walk{Stored: true, Task: "a", Line: line, Merges: true, State: record.TaskRunning, Place: stepPlace(1)}}
+		want := fmt.Sprintf("move task a of LEGION-208 to verifying at %+v: that place of its line %v runs as %q",
+			stepPlace(1), line, phase.Implementing)
+		if err := engine.moveTask(ctx, tx, &running, phase.Verifying, stepPlace(1), record.TaskRunning); err == nil || err.Error() != want {
+			t.Errorf("the move to verifying of the task running at its first step answered %v, want the refusal %q", err, want)
+		}
+		if running.issue.Phase != phase.Implementing {
+			t.Errorf("after the refused move to verifying the copy stands in %s, want implementing", running.issue.Phase)
+		}
+
+		done := TaskScope{issue: record.Issue{Key: "LEGION-208", Generation: 1, Phase: phase.Merging},
+			walk: Walk{Stored: true, Task: "a", Line: line, Merges: true, State: record.TaskDone, Place: merge}}
+		if err := engine.moveTask(ctx, tx, &done, phase.Verifying, merge, record.TaskDone); err != nil {
+			t.Errorf("the move to verifying of the task done at its merge: %v", err)
+		}
+		if done.issue.Phase != phase.Verifying {
+			t.Errorf("after the move to verifying of the task done at its merge the copy stands in %s, want verifying", done.issue.Phase)
+		}
+		return nil
+	})
+}

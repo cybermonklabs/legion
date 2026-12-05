@@ -900,10 +900,12 @@ func (e *Engine) closeOnChecks(ctx context.Context, tx pgx.Tx, issue record.Issu
 }
 
 // closeLingeringMember writes the close of the issue of s, its task that merges, a member of a
-// lingering tree, on row, the table's row out of verifying: the status done, the end of the step it
-// stood in, its task done where it stands (closeOnChecks), the issue written where its tasks put it
-// (putScope), and child-closed to the architect above a child. It retires nobody and suspends
-// nothing: the linger's own rows already did, and the tree's close retires every member's claims.
+// lingering tree, on row, the table's row out of verifying: the status done, the move's end named
+// at its task's own place (placeNamed), where no step ends, since an issue in verifying runs no
+// step and no reader reads that end (standingStep), its task done where it stands (closeOnChecks),
+// the issue written where its tasks put it (putScope), and child-closed to the architect above a
+// child. It retires nobody and suspends nothing: the linger's own rows already did, and the tree's
+// close retires every member's claims.
 func (e *Engine) closeLingeringMember(ctx context.Context, tx pgx.Tx, s TaskScope, row Row) error {
 	status := PhaseStatus(row.To)
 	if err := e.status(ctx, tx, s.issue, status, ""); err != nil {

@@ -61,11 +61,13 @@ type Snapshot struct {
 // FromPlace and ToPlace are where the task stands before and after the move, by the positions of
 // the line the row was built from (TableOf): a step at its place from 1, the retro and the merge at
 // place 0, admitted at no place, and done where the task stays: at the merge, or at the last step
-// of a line with no merge. Verifying, which the merge enters where the close waits, is at the merge
-// too, the task done there. A walk takes the row whose FromPlace is where its task stands, and a
-// walk with plan rows moves its task to the row's ToPlace, so two steps that run as one phase are
-// two rows; verifying's close moves a task that is done already, which stays where it stands
-// (closeOnChecks).
+// of a line with no merge. Verifying, which the merge enters where the close waits, is keyed at
+// the merge too, while the task in verifying stays where it stands, done: at its merge after a
+// merge, or where the end of a next change with no pull request left it (endChange), and Walk.row
+// reads verifying's row at the merge whatever place the task stays at. A walk takes the row whose
+// FromPlace is where its task stands, and a walk with plan rows moves its task to the row's
+// ToPlace, so two steps that run as one phase are two rows; verifying's close moves a task that is
+// done already, which stays where it stands (closeOnChecks).
 type Row struct {
 	From      phase.Phase
 	Trigger   TriggerKind
@@ -131,11 +133,13 @@ var stepRows = []struct {
 // (StoredTableOf), and a failed step with neither stops its task. Each row carries the places of
 // its two positions (placeAt), so a line that holds a phase at two places, two steps of roles the
 // deployment defines, has a row for each; the merge's two rows and verifying's close are each at
-// the merge, where the task stays, done. A row into accepting starts nobody, because accepting's
-// role is the tree's architect; every other row into a phase of the line starts its role, and a row
-// into done starts nobody. A row into verifying starts nobody either: no role works the wait. No
-// row carries a status of its own: every status a row writes is its target phase's, which
-// PhaseStatus holds.
+// the merge, where the merge leaves the task done. In verifying the task stays where it stands,
+// done: at its merge after a merge, or where the end of a next change with no pull request left
+// it (endChange); Walk.row reads verifying's close at the merge whatever place the task stays at.
+// A row into accepting starts nobody, because accepting's role is the tree's architect; every
+// other row into a phase of the line starts its role, and a row into done starts nobody. A row
+// into verifying starts nobody either: no role works the wait. No row carries a status of its
+// own: every status a row writes is its target phase's, which PhaseStatus holds.
 func TableOf(line []phase.Phase) []Row {
 	rows := []Row{{From: phase.Admitted, Trigger: TriggerGateOpened, Guard: allow, To: line[0], ToPlace: placeAt(line, 0),
 		Effects: effectsInto(line[0])}}
@@ -169,8 +173,10 @@ func TableOf(line []phase.Phase) []Row {
 	// waits for nothing (closeWaitsNot). Else the issue waits in verifying, on no slot and with no
 	// role, until the judge finds that the checks of its goal passed (judgeClose), which closes it
 	// out of verifying. A line with no merge never reaches verifying, so it holds none of the three.
-	// The task stays at its merge, done, through all three: each row is from the merge and to it
-	// (Walk.row reads an issue in verifying at the merge it waits on).
+	// Each of the three is from the merge and to it, where the merge leaves the task done. In
+	// verifying the task stays where it stands, done: at its merge after a merge, or where the end
+	// of a next change with no pull request left it (endChange); Walk.row reads an issue in
+	// verifying at the merge it waits on, whatever place the task stays at.
 	if slices.Contains(line, phase.Merging) {
 		merge := record.TaskPlace{Kind: record.PlaceMerge}
 		rows = append(rows,
