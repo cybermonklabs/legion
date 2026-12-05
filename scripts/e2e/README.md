@@ -4769,6 +4769,12 @@ A DOM observer rejects any not-delivered transition in the before-bound case.
 On the head only, a fresh unknown Oh My Pi slash is also sent as a positive prompt case.
 It must finish with one native user row, no card and a written receipt.
 After the native assistant turn finishes, the driver waits for the listener's `last_seen` to advance through a real heartbeat and rejects any stored reply to that slash.
+The head also sends Pi's `/whoami`, which completes without output.
+It requires a positive written receipt and a delivered notice before it kills the host.
+After SIGKILL and the listener's `gone` response, a browser reload must still show that command as delivered.
+The native transcript must contain no added user row or card, and Dispatch must contain no reply.
+Claude's `/rename <generated name>` probe requires its stored reply to remain visible after host death.
+Its records include `replyReportsNoOutput` and `replyReportsNotRun`, so the evidence states what the actual host answered.
 
 Run these two commands separately from the authoritative checkout; the pod already supplies `TMPDIR`, `LEGION_TEST_PG_DSN` and the model gateway's `ANTHROPIC_BASE_URL` and key file.
 No copy of a sessions database is needed.
@@ -4797,6 +4803,21 @@ The baseline is pinned to `2dcdc1fc374ac81ef626755519de2fc1f4b8cfa2`.
 That invocation uses `--build-from` **and** `--dispatch-from-build`, so the listeners, bridge, plugins, Dispatch server and web app really precede the fix.
 It requires the native Claude Send to appear as a user row and a card after stop/resume, and requires each accept/reply death window to remain accepted without a reply or failure past the same local bound.
 An unsupported route, failed import or zero selected tests fails the driver; none counts as a negative control.
+The added command cases also have narrow selectors:
+
+```sh
+cd -- "$LEGION_WORKSPACE" && GOMAXPROCS=2 bun scripts/e2e/envoy-session-recovery.ts head command-completion
+cd -- "$LEGION_WORKSPACE" && GOMAXPROCS=2 bun scripts/e2e/envoy-session-recovery.ts head silent-command
+cd -- "$LEGION_WORKSPACE" && GOMAXPROCS=2 bun scripts/e2e/envoy-session-recovery.ts receipt-baseline silent-command
+```
+
+`command-completion` runs Claude's reply probe and Pi's silent command case.
+`silent-command` runs only Pi's added case.
+Both selectors omit the earlier browser cases and final Codex check, which remain in the default `all` run.
+The `receipt-baseline` mode builds the complete served stack from `788189e8ec62ae94aeca69ce19c765d5a5eea303`.
+It records `/whoami` while live, then waits for the listener's `gone` response and Dispatch's unconfirmed outcome.
+It must exit nonzero at the final stays-delivered assertion, not at setup or a missing test.
+The original `baseline` mode and its pinned revision remain unchanged.
 
 The hybrid model forwards only the harness's initial subscription/role setup to the configured gateway, because Claude Code's deferred MCP tools need its real ToolSearch setup.
 Later responses are local, with the original held-step markers released by an explicit condition rather than a fixed readiness delay.
@@ -4817,8 +4838,15 @@ The harness passes the first two through `isolated_exec` to **both** listeners a
 These are run-local settings, not a second timeout: production defaults remain five minutes, one hour and one minute, and the harness's ordinary heartbeat remains `10000ms`.
 The deadline assertion waits for the persisted outcome; the baseline assertion observes accepted-without-word past acceptance plus 35 seconds.
 
-Codex's slash case runs after the browser closes:
-`DISPATCH_TEST_DATABASE_URL="$LEGION_TEST_PG_DSN" GOMAXPROCS=2 go test ./internal/dispatch/api -run '^TestCodexSlashProcessDeathExpiresAndRecoversItsRefusal$' -count=1 -timeout=180s -v` from `packages/envoy`.
+Codex's slash case runs after the browser closes.
+The driver sets `GOFLAGS=-p=1`, `GOMAXPROCS=1`, `GOGC=40` and `GOMEMLIMIT=768MiB` for that Go process and its compiler children.
+This serializes package compilation and sets a Go memory target while the served stack still runs.
+The equivalent narrow invocation from `packages/envoy` is:
+
+```sh
+DISPATCH_TEST_DATABASE_URL="$LEGION_TEST_PG_DSN" GOFLAGS=-p=1 GOMAXPROCS=1 GOGC=40 GOMEMLIMIT=768MiB go test ./internal/dispatch/api -run '^TestCodexSlashProcessDeathExpiresAndRecoversItsRefusal$' -count=1 -timeout=180s -v
+```
+
 That existing fixture starts the actual Codex router child against real registered Dispatch handlers and its isolated PostgreSQL database, holds the actual refusal request, kills the child, expires the stored record and recovers exactly one refusal.
 For the baseline only, the driver copies `lib/session_recovery_baseline_test.go` into the immutable archive's API test directory and runs `TestBaselineCodexSlashProcessDeathStaysAcceptedWithoutWord`.
 Its child, `lib/session-recovery-baseline-codex.ts`, imports the old router and HTTP client from that archive, calls its real slash `prepare` branch, and dies while the real baseline server's refusal request is held.

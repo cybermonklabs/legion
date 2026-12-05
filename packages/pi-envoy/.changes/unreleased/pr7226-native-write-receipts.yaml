@@ -3,6 +3,8 @@ body: |-
   Oh My Pi records acceptance separately from a tagged native user turn. After a resume it recovers accepted but unwritten Sends and confirms turns already present in the transcript without writing them again.
   Interrupted command replies are recovered from the session's durable command record.
   A successful slash input with no reply stays complete across heartbeat recovery and session changes, without a false interruption reply.
+  A slash command that ran and printed nothing now shows as delivered without adding a user row or reply.
+  Heartbeat and restart recovery retry its failed write receipt from a durable positive outcome, without running the command again.
 time: 2026-12-05T07:43:03Z
 custom:
     Issue: pr7226

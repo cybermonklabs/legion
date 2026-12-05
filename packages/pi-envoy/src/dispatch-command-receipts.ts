@@ -24,6 +24,11 @@ const markedReceipt = address.extend({
     "shell-too-late",
   ]),
 });
+const answeredReceipt = address.extend({
+  state: z.literal("answered"),
+  // A silent command ran without writing a user row or posting a reply.
+  written: z.literal(true),
+});
 const receipt = z.union([
   address.extend({
     state: z.literal("pending"),
@@ -31,6 +36,7 @@ const receipt = z.union([
     mode: z.enum(["aside", "steer"]),
     confirmed_at_ms: z.number().int().nonnegative(),
   }),
+  answeredReceipt,
   markedReceipt,
 ]);
 export type CommandAddress = z.infer<typeof address>;
@@ -53,9 +59,10 @@ export function commandReceipts(entries: readonly unknown[], session: string) {
   return receipts;
 }
 
-const lateReceipt = markedReceipt.extend({
-  state: z.enum(["refuse", "spent", "answered", "shell-too-late"]),
-});
+const lateReceipt = z.union([
+  answeredReceipt,
+  markedReceipt.extend({ state: z.enum(["refuse", "spent", "answered", "shell-too-late"]) }),
+]);
 
 // Moved or expired commands and their answers go to the addressed session's private state,
 // even if its transcript is open. Pi also writes spent and answered markers here when their

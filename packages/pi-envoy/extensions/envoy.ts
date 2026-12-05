@@ -1200,7 +1200,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         nativeReceipts.delete(key);
       })().catch((error: unknown) => {
         receipt.sending = false;
-        logger.warn("envoy: could not confirm a native transcript write", {
+        logger.warn("envoy: could not confirm a Dispatch delivery write", {
           error: messageFor(error),
         });
       });
@@ -1326,6 +1326,19 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       if (command.state === "answered") continue;
       const late = readLateCommandReceipt(process.env, command);
       if (late !== undefined) dispatchCommands.set(key, late);
+    }
+    for (const [key, command] of dispatchCommands) {
+      if (command.state !== "answered" || !("written" in command)) continue;
+      const receipt = nativeReceipts.get(key);
+      if (receipt !== undefined) receipt.seen = true;
+      else
+        nativeReceipts.set(key, {
+          session: command.session_id,
+          message: command.message_id,
+          attempt: command.attempt,
+          seen: true,
+          sending: false,
+        });
     }
     for (const { messageId, attempt } of writtenUserTurnAttempts(entries)) {
       const key = handledAttemptKey(messageId, attempt);
@@ -2313,6 +2326,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     const key = handledAttemptKey(delivery.id, delivery.attempt);
     // Keep the original command across session changes, which replace dispatchCommands.
     const command = dispatchCommands.get(key);
+    const nativeReceipt = nativeReceipts.get(key);
     if (images.length > 0) {
       typedPictures.admit(turn.messageId, {
         addresses: pictureAddresses,
@@ -2349,7 +2363,11 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
               typedPictures.withdraw(turn.messageId);
               void unwritten.turnHandled(turn.messageId);
             }
-            return { reply: typedInputReply(turn.body, result), submitted };
+            return {
+              reply: typedInputReply(turn.body, result),
+              submitted,
+              commandRan: result.handled === "command",
+            };
           },
           (error: unknown) => {
             dropInjectedUserTurn(noted, turn.messageId);
@@ -2358,16 +2376,30 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
             return {
               reply: typedInputReply(turn.body, { error: messageFor(error) }),
               submitted: false,
+              commandRan: false,
             };
           }
         )
-        .then(async ({ reply, submitted }) => {
+        .then(async ({ reply, submitted, commandRan }) => {
           // A `/model` or `/effort` has run by now: the viewer's header shows its result before
           // the reply that names it reaches the page.
           refreshAgentStreamSettings(hostSessionID());
+          if (commandRan && reply === undefined && command !== undefined && nativeReceipt) {
+            // Persist positive evidence before the asynchronous receipt. It must survive a
+            // failed post, process death or a command that opened another session.
+            rememberCommand(key, {
+              session_id: replySessionID,
+              message_id: delivery.id,
+              attempt: delivery.attempt,
+              state: "answered",
+              written: true,
+            });
+            nativeReceipt.seen = true;
+            flushNativeReceipts();
+            return;
+          }
           if (reply !== undefined) await postTypedInputReply(delivery, replySessionID, reply);
-          // "answered" also records successful inputs with nothing to reply. Do not settle a
-          // failed reply post, or mistake host completion for a native tagged transcript write.
+          // Prompt and skill completion proves no native write. A failed reply stays recoverable.
           if (command !== undefined) markCommand(command, "answered");
           if (!submitted) nativeReceipts.delete(key);
         })
@@ -2496,6 +2528,25 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
 
   const rememberCommand = (key: string, mark: CommandReceipt, privateReceipt = false): void => {
     const transcriptOpen = transcriptSessionID() === mark.session_id;
+    if (mark.state === "answered" && "written" in mark) {
+      // The host may not have flushed its transcript yet, or may have changed sessions.
+      // Store this positive outcome atomically before any receipt POST can start.
+      recordLateCommandReceipt(process.env, mark);
+      if (transcriptOpen) {
+        dispatchCommands.set(key, mark);
+        try {
+          pi.appendEntry(COMMAND_RECEIPT_ENTRY, mark);
+        } catch (error) {
+          // The private outcome is already durable. This redundant append cannot undo it.
+          logger.warn("envoy: could not append a saved command outcome to the transcript", {
+            attempt: mark.attempt,
+            error: messageFor(error),
+            messageID: mark.message_id,
+          });
+        }
+      }
+      return;
+    }
     // A relay can close before the host changes transcripts. Keep moved refusals and their
     // answers together in private state, regardless of which transcript is open.
     if (

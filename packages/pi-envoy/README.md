@@ -266,8 +266,9 @@ reads the `message.created` event and names that attempt first can prevent the p
 
 Acceptance reserves the attempt but does not prove that Pi wrote it.
 New plugins request optional write receipts.
-Only the native tagged `message_end`, or that exact tagged row read during restore, confirms a write.
+For a prompt or skill, only the native tagged `message_end`, or that exact tagged row read during restore, confirms a write.
 The pre-accept handled marker and a successful typed-input queue call do not confirm one.
+A slash command that ran and printed nothing confirms delivery without a native user row or reply.
 
 Dispatch first reconciles an unresolved reservation one hour after acceptance, using the listener's existing gone horizon.
 It never expires a live or unresponsive session during a long model step.
@@ -301,10 +302,15 @@ A restart also retries a missing slash-command reply without running the slash c
 It reports an unknown result when the process stopped after handoff.
 Dispatch returns an existing stored reply instead of posting a second one.
 
-A successful slash prompt, skill or local command with no output records a completed command receipt without posting a reply.
-That completion survives heartbeat recovery, restart and a command changing sessions; only the original session owns its receipt.
-It does not confirm a native write: prompt and skill trackers remain until the tagged row is written.
-A non-prompt input releases its native tracker only after its reply is stored, or after a successful completion with no reply to post.
+A successful slash prompt or skill with no reply records local completion without confirming a native write.
+Its tracker waits for the tagged row.
+A slash command that ran and printed nothing records an `answered` command receipt with `written: true`.
+Pi stores that positive outcome atomically in the original session's private state before it posts the write receipt.
+It also appends the marker to that session's transcript if the transcript is still open.
+Heartbeat and restart recovery retry the write receipt, never the command.
+Dispatch shows the command as delivered while the host lives and after the listener declares it gone.
+Completion belongs only to the original session, even when the command changes sessions.
+A non-prompt input with a reply releases its native tracker only after Dispatch stores that reply.
 A failed reply post keeps the command recoverable.
 
 The live view tags the person's message with its Dispatch id, read from the injected-user-turn

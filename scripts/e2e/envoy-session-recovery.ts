@@ -23,9 +23,20 @@ import { ownMessages } from "../../packages/pi-shared/test/omp-harness";
 import { until as waitFor } from "../../packages/test-fixtures/src/wait";
 
 const baseline = "2dcdc1fc374ac81ef626755519de2fc1f4b8cfa2";
-const [mode] = process.argv.slice(2);
-if (mode !== "head" && mode !== "baseline")
-  throw new Error("usage: bun scripts/e2e/envoy-session-recovery.ts head|baseline");
+const receiptBaseline = "788189e8ec62ae94aeca69ce19c765d5a5eea303";
+const [mode, selection = "all", ...extra] = process.argv.slice(2);
+if (
+  (mode !== "head" && mode !== "baseline" && mode !== "receipt-baseline") ||
+  !["all", "silent-command", "command-completion"].includes(selection) ||
+  extra.length > 0 ||
+  (mode === "receipt-baseline" && selection !== "silent-command") ||
+  (mode === "baseline" && selection !== "all")
+)
+  throw new Error(
+    "usage: bun scripts/e2e/envoy-session-recovery.ts head [all|silent-command|command-completion] | baseline | receipt-baseline silent-command"
+  );
+const buildFrom =
+  mode === "baseline" ? baseline : mode === "receipt-baseline" ? receiptBaseline : undefined;
 const root = resolve(import.meta.dir, "../..");
 const temporary = process.env.TMPDIR;
 const upstream = process.env.ANTHROPIC_BASE_URL;
@@ -41,7 +52,7 @@ const emit = (record: object) => {
   process.stdout.write(line);
 };
 const events = openSync(join(evidence, "proof.jsonl"), "a", 0o600);
-emit({ kind: "starting", mode, evidence });
+emit({ kind: "starting", mode, selection, buildFrom, evidence });
 const stack = join(evidence, "stack");
 mkdirSync(stack);
 for (const directory of ["model-events", "cache", "home", "screenshots"])
@@ -208,7 +219,7 @@ const harness = Bun.spawn(
     "-c",
     'cd -- "$LEGION_WORKSPACE" && exec bash scripts/e2e/envoy-session-delivery.sh --serve "$@"',
     "recovery",
-    ...(mode === "baseline" ? ["--build-from", baseline, "--dispatch-from-build"] : []),
+    ...(buildFrom === undefined ? [] : ["--build-from", buildFrom, "--dispatch-from-build"]),
   ],
   {
     cwd: root,
@@ -246,6 +257,7 @@ interface Stored {
   id: string;
   author: { kind: string; id: string };
   in_reply_to: string | null;
+  body: string;
   deliveries?: Attempt[];
 }
 let dispatch = "";
@@ -443,12 +455,14 @@ try {
   emit({
     kind: "stack-ready",
     mode,
-    baseline: mode === "baseline" ? baseline : undefined,
+    selection,
+    baseline: buildFrom,
     evidence,
     cdp: `http://127.0.0.1:${debugPort}`,
   });
 
-  for (const host of ["cc", "pi"] as const) {
+  const hosts = selection === "silent-command" ? (["pi"] as const) : (["cc", "pi"] as const);
+  for (const host of hosts) {
     let current = initialProcesses[host];
     const initial = current;
     const home = join(stack, "sessions", host);
@@ -476,6 +490,22 @@ try {
     const registry = async () => {
       const answer = await fetch(`${configs[host].envoy.url}/v1/registry/${session}`);
       return answer.ok && (await answer.json()).state === "live";
+    };
+    const lastSeen = async (): Promise<number> => {
+      const answer = await fetch(`${configs[host].envoy.url}/v1/registry/${session}`);
+      requireCondition(answer.ok, "the heartbeat registry read failed");
+      const row = await answer.json();
+      requireCondition(
+        row.state === "live" && Number.isFinite(row.last_seen),
+        "the heartbeat registry read has no live registration time"
+      );
+      return row.last_seen;
+    };
+    const gone = async () => {
+      const answer = await fetch(
+        `${configs[host].envoy.url}/v1/registry/${session}?include=unresponsive`
+      );
+      return answer.status === 404 && (await answer.json()).state === "gone";
     };
     const start = async (resume: boolean) => {
       const argv = [...initial.argv];
@@ -700,7 +730,7 @@ try {
       emit({ kind: "deadline-outcome", host, id, mode, receipt: await latest(id) });
     };
     await open();
-    if (host === "cc") {
+    if (host === "cc" && selection === "all") {
       const token = `recovery-${crypto.randomUUID()}`;
       const marker = `${token}-hold`;
       const first = await send(`hold-evidence-${marker}. Reply ok.`);
@@ -724,7 +754,7 @@ try {
         await waitFor("the Send published while stopped", () => counts(stoppedToken).users >= 1);
       }
     }
-    if (host === "pi" && mode === "head") {
+    if (host === "pi" && mode === "head" && selection === "all") {
       const token = `recovery-${crypto.randomUUID()}`;
       const id = await send(`/unknown-${token}. Reply ok.`);
       await once(id, token);
@@ -751,16 +781,6 @@ try {
           );
         })
       );
-      const lastSeen = async (): Promise<number> => {
-        const answer = await fetch(`${configs[host].envoy.url}/v1/registry/${session}`);
-        requireCondition(answer.ok, "Pi's heartbeat registry read failed");
-        const row = await answer.json();
-        requireCondition(
-          row.state === "live" && Number.isFinite(row.last_seen),
-          "Pi's heartbeat registry read has no live registration time"
-        );
-        return row.last_seen;
-      };
       const completedAtRegistration = await lastSeen();
       await waitFor(
         "Pi's heartbeat recovery after the unknown slash completed",
@@ -791,6 +811,174 @@ try {
         receipt,
       });
     }
+    if (host === "cc" && mode === "head") {
+      const token = `recovery-rename-${crypto.randomUUID()}`;
+      const id = await send(`/rename ${token}`);
+      await waitFor(
+        "Claude's actual /rename reply to commit",
+        async () => !!(await latest(id)).reply_id
+      );
+      const thread = await getThread(id);
+      const reply = thread.replies.find(
+        (row) => row.author.kind === "session" && row.author.id === session
+      );
+      if (reply === undefined)
+        throw new Error("the /rename reply is not from its addressed session");
+      await page.getByText(reply.body, { exact: true }).waitFor();
+      const metadata = {
+        native: counts(token),
+        replyReportsNoOutput: reply.body === "/rename ran in this session and printed nothing.",
+        replyReportsNotRun: reply.body.includes("was not run:"),
+      };
+      emit({
+        kind: "command-reply-live",
+        host,
+        session,
+        id,
+        ...metadata,
+        receipt: await latest(id),
+      });
+      await stopGroup(current, "SIGKILL");
+      await waitFor("the listener to declare the /rename host gone", gone);
+      await page.reload();
+      await page.getByText(reply.body, { exact: true }).waitFor();
+      const after = await getThread(id);
+      requireCondition(
+        after.replies.some((row) => row.id === reply.id) &&
+          (await latest(id)).reply_id === reply.id,
+        "the stored /rename reply disappeared after host death"
+      );
+      requireCondition(
+        (await page
+          .locator(`[data-message-id="dispatch:${id}"]`)
+          .getByText(/Not delivered:/)
+          .count()) === 0,
+        "the answered /rename command became not delivered"
+      );
+      await page.screenshot({ path: join(evidence, "screenshots", `cc-${id}-command-gone.png`) });
+      emit({
+        kind: "scenario-complete",
+        host,
+        scenario: "command-with-reply",
+        id,
+        ...metadata,
+        receipt: await latest(id),
+      });
+    }
+    if (host === "cc" && selection === "command-completion") continue;
+    if (host === "pi" && mode !== "baseline") {
+      const nativeUsers = () =>
+        transcriptFiles().reduce(
+          (total, file) =>
+            total +
+            readFileSync(file, "utf8")
+              .split("\n")
+              .slice(0, -1)
+              .filter((line) => {
+                const row = JSON.parse(line);
+                return row.type === "message" && row.message?.role === "user";
+              }).length,
+          0
+        );
+      const before = nativeUsers();
+      const id = await send("/whoami");
+      await waitFor("Pi's durable completion of the actual /whoami command", () =>
+        transcriptFiles().some((file) =>
+          readFileSync(file, "utf8")
+            .split("\n")
+            .slice(0, -1)
+            .some((line) => {
+              const row = JSON.parse(line);
+              return (
+                row.type === "custom" &&
+                row.customType === "envoy-dispatch-command-receipt" &&
+                row.data?.session_id === session &&
+                row.data?.message_id === id &&
+                row.data?.state === "answered"
+              );
+            })
+        )
+      );
+      const completedAtRegistration = await lastSeen();
+      await waitFor(
+        "a real heartbeat after /whoami completed",
+        async () => (await lastSeen()) > completedAtRegistration
+      );
+      await waitFor("the command's settled native consumer", () => drained(session));
+      const notice = page
+        .locator(`[data-message-id="dispatch:${id}"]`)
+        .getByTestId("agent-delivery-notice");
+      const delivered = async () =>
+        (await notice.filter({ hasText: "Delivered to the session's conversation." }).count()) ===
+        1;
+      const unchanged = async () => {
+        const receipt = await latest(id);
+        const thread = await getThread(id);
+        requireCondition(
+          nativeUsers() === before && counts(id).users === 0 && counts(id).cards === 0,
+          "/whoami fabricated a native user row or card"
+        );
+        requireCondition(
+          !receipt.reply_id && thread.replies.length === 0,
+          "/whoami fabricated a reply"
+        );
+        return receipt;
+      };
+      // The receipt-aware negative control must record its live outcome and its expiry before
+      // failing the same delivered assertion. It must not wait forever for a receipt it omits.
+      if (mode === "head") {
+        await waitFor(
+          "the successful silent command's positive receipt",
+          async () => (await latest(id)).write_receipt === "written"
+        );
+        await waitFor("the silent command's delivered live-view notice", delivered);
+      }
+      emit({
+        kind: "silent-command-live",
+        host,
+        session,
+        id,
+        mode,
+        nativeUserRowsAdded: nativeUsers() - before,
+        delivered: await delivered(),
+        receipt: await unchanged(),
+      });
+      await page.screenshot({ path: join(evidence, "screenshots", `pi-${id}-silent-live.png`) });
+      await stopGroup(current, "SIGKILL");
+      await waitFor("the listener to declare the silent command's host gone", gone);
+      if (mode === "receipt-baseline")
+        await waitFor(
+          "the previous receipt-aware head to mark /whoami unconfirmed",
+          async () => (await latest(id)).write_receipt === "unconfirmed"
+        );
+      await page.reload();
+      await page.getByTestId("agent-composer").waitFor();
+      if (mode === "head")
+        await waitFor("the silent command to stay delivered after death", delivered);
+      else
+        await notice
+          .filter({ hasText: /Not delivered:.*may still arrive if the session resumes/s })
+          .waitFor();
+      const receipt = await unchanged();
+      emit({
+        kind: "silent-command-gone",
+        host,
+        session,
+        id,
+        mode,
+        listenerState: "gone",
+        nativeUserRowsAdded: nativeUsers() - before,
+        delivered: await delivered(),
+        receipt,
+      });
+      await page.screenshot({ path: join(evidence, "screenshots", `pi-${id}-silent-gone.png`) });
+      requireCondition(
+        receipt.write_receipt === "written" && !!receipt.written_at && (await delivered()),
+        `silent command did not stay delivered after host death (${mode})`
+      );
+      emit({ kind: "scenario-complete", host, scenario: "silent-command", id, mode });
+    }
+    if (selection !== "all") continue;
     for (const scenario of [
       "accept-never",
       "slash-never",
@@ -885,52 +1073,59 @@ try {
   closeBus = undefined;
   await context.close();
   context = undefined;
-  // The head's Codex death test uses the real router child, registered Dispatch handlers and
-  // an isolated PostgreSQL fixture. The pre-fix archive needs a compatible test, not a zero-row run.
-  const source = mode === "baseline" ? join(stack, `tree-${baseline.slice(0, 12)}`) : root;
-  if (mode === "baseline") {
-    writeFileSync(
-      join(source, "packages/envoy/internal/dispatch/api/session_recovery_baseline_test.go"),
-      readFileSync(join(root, "scripts/e2e/lib/session_recovery_baseline_test.go"))
-    );
-  }
-  const testName =
-    mode === "head"
-      ? "TestCodexSlashProcessDeathExpiresAndRecoversItsRefusal"
-      : "TestBaselineCodexSlashProcessDeathStaysAcceptedWithoutWord";
-  const codex = Bun.spawn(
-    [
-      "bash",
-      "-c",
-      'cd -- "$LEGION_WORKSPACE" && cd -- "$RECOVERY_SOURCE/packages/envoy" && exec go test ./internal/dispatch/api -run "^$RECOVERY_TEST$" -count=1 -timeout=180s -v',
-    ],
-    {
-      cwd: root,
-      env: {
-        ...process.env,
-        LEGION_WORKSPACE: root,
-        DISPATCH_TEST_DATABASE_URL: process.env.LEGION_TEST_PG_DSN,
-        RECOVERY_SOURCE: source,
-        RECOVERY_TEST: testName,
-        RECOVERY_BASELINE_SOURCE: source,
-        RECOVERY_BASELINE_CODEX_DRIVER: join(
-          root,
-          "scripts/e2e/lib/session-recovery-baseline-codex.ts"
-        ),
-        GOMAXPROCS: "2",
-        GOCACHE: process.env.GOCACHE ?? join(evidence, "cache/go-build"),
-        GOMODCACHE: process.env.GOMODCACHE ?? join(evidence, "cache/go-mod"),
-      },
-      stdout: Bun.file(join(evidence, "codex.log")),
-      stderr: Bun.file(join(evidence, "codex-stderr.log")),
+  if (selection !== "all") {
+    emit({ kind: "selected-scenario-passed", mode, scenario: selection, evidence });
+  } else {
+    // The head's Codex death test uses the real router child, registered Dispatch handlers and
+    // an isolated PostgreSQL fixture. The pre-fix archive needs a compatible test, not a zero-row run.
+    const source = mode === "baseline" ? join(stack, `tree-${baseline.slice(0, 12)}`) : root;
+    if (mode === "baseline") {
+      writeFileSync(
+        join(source, "packages/envoy/internal/dispatch/api/session_recovery_baseline_test.go"),
+        readFileSync(join(root, "scripts/e2e/lib/session_recovery_baseline_test.go"))
+      );
     }
-  );
-  requireCondition((await codex.exited) === 0, `real Codex proof failed; evidence ${evidence}`);
-  requireCondition(
-    readFileSync(join(evidence, "codex.log"), "utf8").includes(`--- PASS: ${testName}`),
-    "the Codex check selected no test or did not pass"
-  );
-  emit({ kind: "all-scenarios-passed", mode, codex: testName, evidence });
+    const testName =
+      mode === "head"
+        ? "TestCodexSlashProcessDeathExpiresAndRecoversItsRefusal"
+        : "TestBaselineCodexSlashProcessDeathStaysAcceptedWithoutWord";
+    const codex = Bun.spawn(
+      [
+        "bash",
+        "-c",
+        'cd -- "$LEGION_WORKSPACE" && cd -- "$RECOVERY_SOURCE/packages/envoy" && exec go test ./internal/dispatch/api -run "^$RECOVERY_TEST$" -count=1 -timeout=180s -v',
+      ],
+      {
+        cwd: root,
+        env: {
+          ...process.env,
+          LEGION_WORKSPACE: root,
+          DISPATCH_TEST_DATABASE_URL: process.env.LEGION_TEST_PG_DSN,
+          RECOVERY_SOURCE: source,
+          RECOVERY_TEST: testName,
+          RECOVERY_BASELINE_SOURCE: source,
+          RECOVERY_BASELINE_CODEX_DRIVER: join(
+            root,
+            "scripts/e2e/lib/session-recovery-baseline-codex.ts"
+          ),
+          GOMAXPROCS: "1",
+          GOGC: "40",
+          GOMEMLIMIT: "768MiB",
+          GOFLAGS: "-p=1",
+          GOCACHE: process.env.GOCACHE ?? join(evidence, "cache/go-build"),
+          GOMODCACHE: process.env.GOMODCACHE ?? join(evidence, "cache/go-mod"),
+        },
+        stdout: Bun.file(join(evidence, "codex.log")),
+        stderr: Bun.file(join(evidence, "codex-stderr.log")),
+      }
+    );
+    requireCondition((await codex.exited) === 0, `real Codex proof failed; evidence ${evidence}`);
+    requireCondition(
+      readFileSync(join(evidence, "codex.log"), "utf8").includes(`--- PASS: ${testName}`),
+      "the Codex check selected no test or did not pass"
+    );
+    emit({ kind: "all-scenarios-passed", mode, codex: testName, evidence });
+  }
 } catch (error) {
   failures.push(error);
 } finally {

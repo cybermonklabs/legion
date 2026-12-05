@@ -50,7 +50,13 @@ Trust the plugin's hooks in `/hooks`, which records each hook's trusted hash, so
 An unreadable claim, rollout or process identity is not proof of loss and does not permit readmission.
 
 The focused native proof uses the published Codex 0.154.0 binary, an isolated installed plugin, a local model fixture, and a wrapper that can hold the shipped hook's control output after its durable claim.
-It checks two queued copies (one native row, one model request and one blocked admission), a host killed after claim but before the row and resumed idle with `resume --last` and no prompt at all (one native row, one model request and one positive receipt), and live hosts whose admission hook is missing, disabled, untrusted or turned off by a profile (no hook execution, no repeat queue and no receipt).
+With admission enabled, two queued copies produce one native user row, one model request and one blocked admission.
+The negative control removes only `UserPromptSubmit` from the installed plugin.
+Two queued copies must then produce two native user rows.
+Another case kills the host after its claim but before the row, then resumes it idle with `resume --last` and no prompt.
+Recovery must produce one native user row, one model request and one positive receipt.
+The controls also start live hosts with missing, disabled, untrusted or profile-disabled admission hooks.
+Those hosts run no admission hook, repeat no queue entry and confirm no receipt.
 The profile controls include an untrusted project's `hooks=true` colliding with a profile's `hooks=false`, and the two positive precedence cases: a trusted project and a host argument each overriding the profile.
 It also checks a host whose untrusted hook runs because it bypasses hook trust (one hook execution and one native row).
 Build outside the repository, then run:

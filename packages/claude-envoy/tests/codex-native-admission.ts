@@ -426,6 +426,36 @@ try {
   first.child.kill("SIGKILL")
   await first.child.exited
 
+  // Remove only admission, not queueing or the native host. Without the hook both copies
+  // must reach the rollout, so the one-row case above cannot pass through native queue dedupe.
+  const withoutHook = await prepare("duplicate-without-hook", true)
+  const unguarded = await start(withoutHook)
+  const unguardedId = "44444444-4444-4444-8444-444444444444"
+  const beforeUnguarded = requests.filter(
+    (request) => request.thread_id === unguarded.record.session_id,
+  ).length
+  await queue(withoutHook, unguarded.record.session_id, dispatchPrompt(unguardedId, "native-proof"))
+  await queue(withoutHook, unguarded.record.session_id, dispatchPrompt(unguardedId, "native-proof"))
+  await until(
+    () => (userCopies(unguarded.options.transcriptPath, unguardedId) === 2 ? true : undefined),
+    "both queued copies become native user rows without admission",
+  )
+  assert.equal(userCopies(unguarded.options.transcriptPath, unguardedId), 2)
+  assert.deepEqual(decisions(withoutHook), [])
+  console.log(
+    JSON.stringify({
+      case: "duplicate-native-queue-without-hook",
+      version,
+      nativeUserRows: userCopies(unguarded.options.transcriptPath, unguardedId),
+      modelPosts:
+        requests.filter((request) => request.thread_id === unguarded.record.session_id).length -
+        beforeUnguarded,
+      hookExecutions: decisions(withoutHook).length,
+    }),
+  )
+  unguarded.child.kill("SIGKILL")
+  await unguarded.child.exited
+
   const killed = await prepare("killed")
   const original = await start(killed)
   const messageId = "22222222-2222-4222-8222-222222222222"
