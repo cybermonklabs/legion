@@ -57,7 +57,7 @@ func projectTokens(t *testing.T, st *Store, project, order string) []claim.Token
 
 // The read of every claim of one project is one statement through claims_project, reading no
 // claim of another project, in each plan form, on the project fixture, whose other projects'
-// claims outnumber the project's four to one; it answers every claim of the project in token
+// claims outnumber the project's twelve to one; it answers every claim of the project in token
 // order, main's whole read filtered to the project. On a database holding one claim of another
 // project beside the project's, it is one statement that reads at most the project's claims and
 // that one claim, whichever path PostgreSQL takes. An empty project reads one statement and no row.
@@ -137,9 +137,11 @@ func TestEveryClaimOfAProjectIsOneStatementThroughItsIndex(t *testing.T) {
 }
 
 // The operator's page of claims is one statement through claims_project, with the project and the
-// page's token range in its condition, reading at most limit+1 rows, and says whether more follow;
-// its pages put end to end are every claim of the project in Go's byte order, which the operator's
-// list answers in, where the database's own collation could order them otherwise.
+// page's token range in its condition, reading no claim of another project and none at or before
+// the page's cursor (the first page reads limit+1 rows in order; a page near the project's end may
+// read the rest of it and sort, which PostgreSQL finds cheaper on 2,500 claims), and says whether
+// more follow; its pages put end to end are every claim of the project in Go's byte order, which
+// the operator's list answers in, where the database's own collation could order them otherwise.
 func TestTheOperatorsPageSaysWhetherMoreFollow(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -158,7 +160,7 @@ func TestTheOperatorsPageSaysWhetherMoreFollow(t *testing.T) {
 			t.Fatalf("page %d sent %d statements, want one", pages, len(statements))
 		}
 		pgplan.Require(t, "a page", statements[0], "claims",
-			scans(pgplan.Scan{Index: "claims_project", Key: []string{"project"}, Range: "token", Rows: ClaimsPageLimit + 1}))
+			scans(pgplan.Scan{Index: "claims_project", Key: []string{"project"}, Range: "token", Rows: int64(pgplan.ProjectLegion - len(all))}))
 		for _, measured := range statements[0].Measured {
 			for _, scan := range pgplan.IndexScans(t, measured.Plan, "claims") {
 				if !strings.Contains(scan.IndexCond, "token") {

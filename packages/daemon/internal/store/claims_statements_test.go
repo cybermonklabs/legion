@@ -59,6 +59,10 @@ const (
 	// planTreeLive is the live claims of the tree LEGION-5: its four issues' twenty, LEGION-44's
 	// suspended implementer and LEGION-45's two.
 	planTreeLive = 23
+	// planTreeClaims is every claim of the tree LEGION-5: its 23 live ones and LEGION-44's retired
+	// tester. A read that names the tree beside the issue or the session may read through
+	// claims_tree, which holds the tree's claims and no more.
+	planTreeClaims = planTreeLive + 1
 	// planProbed is the claims of every issue an issues row names, which a probe of the issues
 	// rows reads at most: LEGION-1 to LEGION-40's 200, and LEGION-41 to LEGION-47's ten.
 	planProbed = 210
@@ -176,6 +180,12 @@ func byTokenScan() pgplan.Scan {
 }
 func byIssueScan(rows int64) pgplan.Scan {
 	return pgplan.Scan{Index: "claims_issue", Key: []string{"issue", "project"}, Rows: rows}
+}
+
+// byTreeScan is a scan of claims_tree: the claims of one tree, which a read that names the tree
+// beside an issue or a session may read through instead of its own index.
+func byTreeScan(rows int64) pgplan.Scan {
+	return pgplan.Scan{Index: "claims_tree", Key: []string{"tree"}, Rows: rows}
 }
 func byToken() pgplan.Bound           { return scans(byTokenScan()) }
 func byIssue(rows int64) pgplan.Bound { return scans(byIssueScan(rows)) }
@@ -366,7 +376,7 @@ func fixtureRows() []planRow {
 			_, err := f.st.ClaimStatesIn(ctx, "legion", planIssue)
 			return err
 		}),
-		one("internal/store Store.GrantClaim 1", scans(byIssueScan(5), bySession(1)), func(ctx context.Context, f *planFixture) error {
+		one("internal/store Store.GrantClaim 1", scans(byIssueScan(5), bySession(1), byTreeScan(planTreeClaims)), func(ctx context.Context, f *planFixture) error {
 			_, _, err := f.st.GrantClaim(ctx, "legion", planIssue, planTree, "ses-32")
 			return err
 		}),
@@ -456,14 +466,24 @@ func fixtureRows() []planRow {
 				_, err := f.st.RecordClaimsTx(ctx, tx, "legion", []string{"LEGION-44", "LEGION-46"})
 				return err
 			})),
-		one("internal/store Store.ReleasedOwnersWithNoBackstop 1", liveOf(planLive), func(ctx context.Context, f *planFixture) error {
-			_, err := f.st.ReleasedOwnersWithNoBackstop(ctx, "legion")
-			return err
-		}),
-		one("internal/store Store.TakeDeliveryWake 1", byToken(), func(ctx context.Context, f *planFixture) error {
-			_, err := f.st.TakeDeliveryWake(ctx, "legion", planIssue, planToken, 1, at, 0)
-			return err
-		}),
+		// The live claims of the project, read through claims_live, or the claims of the issues the
+		// issues rows name, through claims_issue, where PostgreSQL drives the read from those rows:
+		// either is bounded by its key.
+		one("internal/store Store.ReleasedOwnersWithNoBackstop 1",
+			scans(pgplan.Scan{Index: "claims_live", Key: []string{"project"}, Rows: planLive}, byIssueScan(planProbed)),
+			func(ctx context.Context, f *planFixture) error {
+				_, err := f.st.ReleasedOwnersWithNoBackstop(ctx, "legion")
+				return err
+			}),
+		// The wake reads the stop of a pause first (StoppingPauseTx), then the claim by its token.
+		{
+			keys:   []string{"internal/store StoppingPauseTx 1", "internal/store Store.TakeDeliveryWake 1"},
+			bounds: []pgplan.Bound{byToken(), byToken()},
+			call: func(ctx context.Context, f *planFixture) error {
+				_, err := f.st.TakeDeliveryWake(ctx, "legion", planIssue, planToken, 1, at, 0)
+				return err
+			},
+		},
 		one("internal/store Store.TreeLiveClaims 1",
 			scans(pgplan.Scan{Index: "claims_live", Key: []string{"project", "tree"}, Rows: planTreeLive}),
 			func(ctx context.Context, f *planFixture) error {

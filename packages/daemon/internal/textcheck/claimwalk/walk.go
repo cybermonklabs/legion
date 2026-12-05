@@ -62,6 +62,48 @@ type Result struct {
 	Declarations []Declaration
 }
 
+// Matcher names the statements of a walk that a statement sent at run time can be: a test that
+// records what a store sends (a pgx tracer) holds each statement to its inventory line with it.
+type Matcher struct {
+	statements []Statement
+	patterns   []*regexp.Regexp
+}
+
+// unread is a part of a statement's text the walk could not read, as Statement.Text writes it.
+var unread = regexp.MustCompile(`\{[^{}]*\}`)
+
+// Matcher is a Matcher of r's statements.
+func (r Result) Matcher() *Matcher {
+	m := &Matcher{statements: r.Statements}
+	for _, statement := range r.Statements {
+		var pattern strings.Builder
+		pattern.WriteString("^")
+		last := 0
+		for _, at := range unread.FindAllStringIndex(statement.Text, -1) {
+			pattern.WriteString(regexp.QuoteMeta(statement.Text[last:at[0]]))
+			pattern.WriteString(".*?")
+			last = at[1]
+		}
+		pattern.WriteString(regexp.QuoteMeta(statement.Text[last:]))
+		pattern.WriteString("$")
+		m.patterns = append(m.patterns, regexp.MustCompile(pattern.String()))
+	}
+	return m
+}
+
+// Match is each statement whose text is the whole of sql once sql is flattened as the walk
+// flattens a text, each part the walk could not read standing for any text.
+func (m *Matcher) Match(sql string) []Statement {
+	flat := flatten(sql)
+	var found []Statement
+	for i, pattern := range m.patterns {
+		if pattern.MatchString(flat) {
+			found = append(found, m.statements[i])
+		}
+	}
+	return found
+}
+
 // Walk lists every statement of the non-test Go files under root that sends a fragment of table,
 // every call of a method named in methods, and every method declaration.
 func Walk(root, table string, methods ...string) (Result, error) {

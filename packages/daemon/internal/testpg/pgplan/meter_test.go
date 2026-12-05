@@ -545,8 +545,12 @@ func TestARunPlannedAgainFailsOnlyWhereItsPlanningReadClaims(t *testing.T) {
 	})
 }
 
+// parallelSettings make a plan parallel on a small table, with the leader out of the scan
+// (parallel_leader_participation off): on a busy runner a leader that scans can read every block
+// before its worker starts, and the test would then count no worker's rows.
 const parallelSettings = "set local parallel_setup_cost = 0; set local parallel_tuple_cost = 0; " +
 	"set local min_parallel_table_scan_size = 0; set local max_parallel_workers_per_gather = 1; " +
+	"set local parallel_leader_participation = off; " +
 	"set local enable_indexscan = off; set local enable_indexonlyscan = off; set local enable_bitmapscan = off"
 
 // Each parallel statement is named by ParallelNodes and counts its worker's rows, which the

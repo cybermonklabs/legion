@@ -107,11 +107,13 @@ func TestEveryRecordStatementThatReadsClaimsUsesItsIndex(t *testing.T) {
 	s := NewStore()
 	since := time.Now().Add(-time.Hour)
 	rows := []recordRow{
-		recordOne("internal/record Postgres.SessionClaimsTree 1", scansOf(sessionScan(1)), func(ctx context.Context, tx pgx.Tx) error {
+		// A read that names the tree beside the session may read through claims_tree, which holds
+		// the tree's claims and no more, where PostgreSQL finds it as cheap as claims_session.
+		recordOne("internal/record Postgres.SessionClaimsTree 1", scansOf(sessionScan(1), treeScan(recordTreeClaims)), func(ctx context.Context, tx pgx.Tx) error {
 			_, err := s.SessionClaimsTree(ctx, tx, "LEGION-5", "ses-30")
 			return err
 		}),
-		recordOne("internal/record Postgres.ArchitectIssueOfSession 1", scansOf(sessionScan(2)), func(ctx context.Context, tx pgx.Tx) error {
+		recordOne("internal/record Postgres.ArchitectIssueOfSession 1", scansOf(sessionScan(2), treeScan(1)), func(ctx context.Context, tx pgx.Tx) error {
 			_, _, err := s.ArchitectIssueOfSession(ctx, tx, "LEGION-42", "ses-shared")
 			return err
 		}),
@@ -139,22 +141,20 @@ func TestEveryRecordStatementThatReadsClaimsUsesItsIndex(t *testing.T) {
 			_, err := s.ArchitectLaunches(ctx, tx, "legion", []string{"LEGION-1", "LEGION-5"})
 			return err
 		}),
-		recordOne("internal/record Postgres.ArchitectServed 1", scansOf(issueAloneScan(5)), func(ctx context.Context, tx pgx.Tx) error {
+		recordOne("internal/record Postgres.ArchitectServed 1", scansOf(issueAloneScan(5), treeScan(recordTreeClaims)), func(ctx context.Context, tx pgx.Tx) error {
 			_, _, err := s.ArchitectServed(ctx, tx, "legion", "LEGION-5")
 			return err
 		}),
-		{
-			keys:   []string{"internal/record Postgres.ClaimKeptDecisions 1", "internal/record Postgres.ClaimKeptDecisions 2"},
-			bounds: []pgplan.Bound{scansOf(tokenScan), scansOf(tokenScan)},
-			call: func(ctx context.Context, tx pgx.Tx) error {
-				// No decision or approval of LEGION-5 is parked, so each claim of what the row names
-				// claims nothing and the call refuses it; its two statements were sent and measured.
-				_ = s.ClaimKeptDecisions(ctx, tx, "LEGION-5", KeptDecisions{
-					Decisions: []DecisionMark{{Ref: "r-1", At: since}}, KeptApproval: KeptApproval{Approved: 1, Latest: 2},
-				}, 1)
-				return nil
-			},
-		},
+		// The claim of the decisions refuses when it claims none, before the claim of the approval,
+		// so each statement is sent by a call of its own: the decisions alone, the approval alone.
+		recordOne("internal/record Postgres.ClaimKeptDecisions 1", scansOf(tokenScan), func(ctx context.Context, tx pgx.Tx) error {
+			_ = s.ClaimKeptDecisions(ctx, tx, "LEGION-5", KeptDecisions{Decisions: []DecisionMark{{Ref: "r-1", At: since}}}, 1)
+			return nil
+		}),
+		recordOne("internal/record Postgres.ClaimKeptDecisions 2", scansOf(tokenScan), func(ctx context.Context, tx pgx.Tx) error {
+			_ = s.ClaimKeptDecisions(ctx, tx, "LEGION-5", KeptDecisions{KeptApproval: KeptApproval{Approved: 1, Latest: 2}}, 1)
+			return nil
+		}),
 		{
 			keys:   []string{"internal/record parkedDecisions 1", "internal/record Postgres.UnclaimedKept 1"},
 			bounds: []pgplan.Bound{scansOf(tokenScan), scansOf(tokenScan)},

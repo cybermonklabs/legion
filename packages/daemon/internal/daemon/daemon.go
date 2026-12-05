@@ -246,6 +246,9 @@ type overrides struct {
 	// storeOpenRetry. A test of the ten attempts shortens the waits between them, so it waits out
 	// milliseconds rather than 95 s.
 	storeOpenRetry *bootprobe.Retry
+	// storeTracer sees each statement the boot's store sends (store.OpenTraced); nil is none, as in
+	// production. A test that holds the daemon to the claims reads it makes sets it.
+	storeTracer pgx.QueryTracer
 	// projectLockWait is the policy of the boot's tries of its project's hold
 	// (takeProjectHold); nil is the production projectLockWait. A test of a refusal gives it a
 	// try or two, milliseconds apart, so it waits out none of the production 92 s.
@@ -546,7 +549,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 	err = bootprobe.Run(store.WithTransactionTracking(ctx), "Postgres store", openRetry, log,
 		readinessAttempt(func(attempt context.Context) error {
 			var err error
-			st, err = store.Open(attempt, cfg.PostgresDSN)
+			st, err = store.OpenTraced(attempt, cfg.PostgresDSN, o.storeTracer)
 			return err
 		}, storeOpenAttempt, store.OpenRetryable))
 	if err != nil {

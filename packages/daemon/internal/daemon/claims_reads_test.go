@@ -16,8 +16,8 @@ import (
 )
 
 // stateClaimsSeed writes 2,500 claims of project legion on issues no issue row of the observed
-// seed names, the retired claims of closed trees among them, beside 10,000 claims of four other
-// projects whose tokens sort before and after legion's.
+// seed names, the retired claims of closed trees among them, beside 30,000 claims of 30 other
+// projects whose tokens sort before and after legion's, as pgplan.ProjectFixture holds them.
 const stateClaimsSeed = `insert into claims (token, project, tree, issue, role, generation, session, session_file, state,
 	launch_failures, prompt_failures, prompt_retires, uncertain_streak)
 select format('legion-legion-legion-%s-%s', 20001 + n / 5, r.role), 'legion',
@@ -29,14 +29,15 @@ insert into claims (token, project, tree, issue, role, generation, session, sess
 	launch_failures, prompt_failures, prompt_retires, uncertain_streak)
 select format('legion-%s-%s-%s-implementer', p.project, p.project, n), p.project, upper(p.project) || '-' || n,
 	upper(p.project) || '-' || n, 'implementer', 0, '', '', 'idle', 0, 0, 0, 0
-from generate_series(1, 2500) as n, (values ('alpha'), ('beta'), ('other'), ('zeta')) as p (project);
-analyze claims`
+from generate_series(1, 1000) as n, (select case when k = 0 then 'other' when k <= 15 then 'alpha' || k else 'zeta' || k end
+	from generate_series(0, 29) as k) as p (project);
+analyze`
 
 // The whole state and its view observed read every claim of the project in one statement, an index
 // scan of claims_project whose condition names the project, reading no claim of another project,
 // in each plan form; no statement either sends reads the whole table, and each answers every claim
 // of the project in token order, over 2,500 claims of the project, retired claims of closed trees
-// among them, beside 10,000 claims of four other projects (R1 of dispatch://INFRA-7786, cd-callers'
+// among them, beside 30,000 claims of four other projects (R1 of dispatch://INFRA-7786, cd-callers'
 // production reader of the whole state).
 func TestTheStateReadsEveryClaimOfTheProjectInOneStatement(t *testing.T) {
 	t.Parallel()

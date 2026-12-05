@@ -142,16 +142,19 @@ func TestTheOperatorClaimsRouteAnswersOneTokenOrOneIssue(t *testing.T) {
 		t.Errorf("token= of another project's claim answered %v, want none", got)
 	}
 	h.supervisor.claimsReads()
-	issue := listClaims(t, h, "?issue=LEGION-1000")
+	// LEGION-2000's retired claims sort after the 500 PoisonClaims poisons (LEGION-1000 to 1099).
+	issue := listClaims(t, h, "?issue=LEGION-2000")
 	if len(issue.Claims) != 5 {
-		t.Errorf("issue= of LEGION-1000 answered %d claims, want its five retired ones", len(issue.Claims))
+		t.Errorf("issue= of LEGION-2000 answered %d claims, want its five retired ones", len(issue.Claims))
 	}
-	if reads := h.supervisor.claimsReads(); !slices.Equal(reads, []string{"IssueClaims(LEGION-1000)"}) {
+	if reads := h.supervisor.claimsReads(); !slices.Equal(reads, []string{"IssueClaims(LEGION-2000)"}) {
 		t.Errorf("issue= made the claims reads %q, want one IssueClaims", reads)
 	}
-	page := listClaims(t, h, "?limit=10")
-	if len(page.Claims) != 10 || page.Next == "" {
-		t.Errorf("a page of 10 over the poisoned fixture answered %d claims, next %q", len(page.Claims), page.Next)
+	// A page reads one claim past its limit to say whether more follow, and decodes it: five claims
+	// of LEGION-1 and the first of LEGION-10 sort before the poisoned LEGION-1000.
+	page := listClaims(t, h, "?limit=5")
+	if len(page.Claims) != 5 || page.Next == "" {
+		t.Errorf("a page of 5 over the poisoned fixture answered %d claims, next %q", len(page.Claims), page.Next)
 	}
 	if reads := h.supervisor.claimsReads(); len(reads) != 1 || !strings.HasPrefix(reads[0], "ClaimsPage(") {
 		t.Errorf("a page made the claims reads %q, want one ClaimsPage", reads)

@@ -149,10 +149,11 @@ func TestALongSessionsWholeRowWriteStaysHOT(t *testing.T) {
 				working.State, working.SuspendedBy = supervise.StateWorking, ""
 				requireHOT(t, ctx, tx, "the resume", true, func() error { return st.PutClaim(ctx, working) })
 				requireHOT(t, ctx, tx, "the same text written as a new datum", false, func() error {
-					_, err := tx.Exec(ctx, c.control, string(stored.Token), stored.Session, stored.Tree)
+					args := []any{string(stored.Token), stored.Session}
 					if strings.Contains(c.control, "issue") {
-						_, err = tx.Exec(ctx, c.control, string(stored.Token), stored.Issue, stored.Tree)
+						args = []any{string(stored.Token), stored.Issue, stored.Tree}
 					}
+					_, err := tx.Exec(ctx, c.control, args...)
 					return err
 				})
 				return nil
