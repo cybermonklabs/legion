@@ -68,7 +68,7 @@ func TestIssueReadAnswerUnchangedInEveryForm(t *testing.T) {
 	}
 	cut := asof.CutAt(now)
 
-	atMain, twice := refstest.Main16d6d3e2Statement(t), refstest.BlockTuplesTwice(t)
+	atMain, twice := refstest.Main16d6d3e2Statement(t, refs.IssueOwnArtifactSQL), refstest.BlockTuplesTwice(t)
 	// read is the issue's read in one form, as reader, with the count's statement rewritten by
 	// rewrite where it is not nil.
 	read := func(reader model.Actor, target string, trees bool, rewrite refs.CountStatement) string {

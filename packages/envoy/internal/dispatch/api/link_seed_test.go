@@ -86,12 +86,21 @@ func writeLinkSeedIssues(t testing.TB, tx pgx.Tx, project string) linkSeedIssues
 //   - that document's own mention of the issue, which its blocks hold, and a document with no
 //     blocks whose mention stands;
 //   - a comment whose current block cites the issue and whose removed block does too, with the
-//     comment's own mention, which the current block holds; a comment with no blocks that only its
-//     author sees; a message and an ask held by their current blocks the same way; and a mention
-//     from a source kind this build cannot read;
+//     comment's own mention, which the current block holds; a comment with no blocks whose mention
+//     stands; a message and an ask held by their current blocks the same way; and a mention from a
+//     source kind this build cannot read;
 //   - the links of the issue's two open asks: CitedAsk cited by a comment, by a block of the
 //     document and by a comment's mention of its current part, replied to, and with a removed
 //     part also cited; and CitingAsk citing the issue from its current part and cited by nothing.
+//
+// The one source only its author sees is the private block. Main's seed also stored a node
+// reserved for its author for the comment with no blocks; this one stores none, because no store
+// holds such a comment: the store takes `author` on a constraint, a lens, a finding, a risk and an
+// interaction alone (refs/visibility.go:221-225), and refuses it on a comment with a
+// VisibilityNotAdmittedError (graphstore/comment.go:132-136), so the reads of refs bind no
+// predicate of a comment's (refs.authorOnlyGate). A comment's node reserved for its author, written
+// by SQL past that refusal, is one neither release can hold, and refs's count reads it as every
+// reader's.
 //
 // The rows are written as SQL, as refs's own fixture writes them, because the count is held to
 // what the tables hold, not to what a writer of today writes. They are a test file's, as that
@@ -257,15 +266,12 @@ func writeLinkSeed(t testing.TB, tx pgx.Tx, issues linkSeedIssues) linkSeed {
 	}
 	mention("comment", heldComment, "issue", issue)
 
-	// A comment with no blocks that only its author sees: its own mention stands, for its author.
-	privateComment := scan("create the private comment", `
-		insert into comments (issue_key, author, body) values ($1, $2::jsonb, 'only alice sees this') returning id::text
+	// A comment with no blocks: its own mention stands. Every reader sees it, since no store holds
+	// a comment reserved for its author (writeLinkSeed's comment says why).
+	blocklessComment := scan("create the comment with no blocks", `
+		insert into comments (issue_key, author, body) values ($1, $2::jsonb, 'no blocks') returning id::text
 	`, host, author)
-	exec("store the private comment's node", `
-		insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
-		values ('comment', $1, 'comment', 'author', 'live', now(), $2::jsonb, 0)
-	`, privateComment, author)
-	mention("comment", privateComment, "issue", issue)
+	mention("comment", blocklessComment, "issue", issue)
 
 	// A message held by its current block the same way.
 	message := scan("create the message", `

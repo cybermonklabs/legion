@@ -774,7 +774,7 @@ func TestGraphEdgesKeepsEveryRelationAcrossARollback(t *testing.T) {
 	// The stamped issue is born converted, so beside its spec it is made with its tree and its
 	// decisions query, each attached to it (part_of its issue), and the release before's document
 	// is a fourth artifact attached to it. Its tree and its decisions query are no backlinks of it
-	// (refs' issueOwnArtifact), so its count of attachments is its spec and that document.
+	// (refs.IssueOwnArtifactSQL), so its count of attachments is its spec and that document.
 	var issueArtifacts int
 	if err := database.Pool.QueryRow(ctx, `
 		select count(*) from artifacts where issue_key = $1 and `+model.DocumentOrTreeSQL("artifacts")+`

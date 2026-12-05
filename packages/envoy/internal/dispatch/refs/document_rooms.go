@@ -193,7 +193,7 @@ func DocumentRoomSQL(document string) string {
 // query node of query `decisions` (graphstore.QueryNode) and which no document_rooms row joins to
 // an issue room, whose versions render that query. No fragment of any room holds it, so no socket
 // opens on it (docs.Service.ServeHTTP), no upload or edit writes it (api's decisionsQueryRefusal),
-// and it is no backlink of its issue (issueOwnArtifact). It is the one SQL of that test, kept in
+// and it is no backlink of its issue (IssueOwnArtifactSQL). It is the one SQL of that test, kept in
 // refs, which docs and api both import, so that every reader of it reads this one. Its probe of
 // document_rooms ends in `offset 0`, which keeps it a probe of that table's key per row: without
 // it Postgres may read the probe as a hashed subplan over the whole table, as the issue's backlink

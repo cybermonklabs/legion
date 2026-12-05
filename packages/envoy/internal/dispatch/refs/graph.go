@@ -726,7 +726,7 @@ func readEdgeRows(ctx context.Context, q Queryer, who model.Actor, query Query) 
 		}
 		if query.Kind == graphstore.KindIssue {
 			// An issue's own tree and decisions query are no backlinks of it, as its count holds
-			// (issueOwnArtifact).
+			// (IssueOwnArtifactSQL).
 			own += ` and not ` + issueOwnAttachment("g", `(select `+id+`::text)`)
 		}
 		arms = `select g.kind, g.from_kind, ` + from + `, g.created_at, g.source_seq, null::text

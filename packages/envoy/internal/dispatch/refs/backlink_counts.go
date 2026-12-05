@@ -22,7 +22,7 @@ import (
 // has and the structural arms declared for that kind (backlinkArms) - and counts them in one
 // statement, each arm read through its own index, rather than leaving the planner the whole
 // 26-arm view on every call. The counts are the view's, arm for arm, but for an issue's own tree
-// and decisions query (issueOwnArtifact), which the view answers attached_to the issue and which
+// and decisions query (IssueOwnArtifactSQL), which the view answers attached_to the issue and which
 // neither the count nor the list behind it counts. A kind with no entry in the arm table is
 // refused rather than counted from the mention arms alone, so a count is never silently low.
 //
@@ -304,11 +304,15 @@ const backlinkSeen = "$3"
 //
 // It is the view the database holds, as this process last read it: cmd/dispatch sets it from the
 // view's definition before the process serves (graphcensus.ViewArmsGone), again about every minute
-// after (graphcensus.FollowViewArms), and once this boot's own step has deleted the arms. So a
-// process that boots after another process's step counts as the view answers from its first
-// request. A process that read the arms standing counts as the view did before the deletion until
-// its next read; what it counts then, and the one class of row it counts that the view no longer
-// answers, a row past the store's address bound written in that interval, FollowViewArms says.
+// after (graphcensus.FollowViewArms), and once this boot's own step has deleted the arms. The boot's
+// read waits for the locks of the tables the view reads only as long as a migration does
+// (cmd/dispatch's bootViewArmsGone, pgmigrate.LockTimeout); where that bound ends it, the flag stays
+// false and the process counts the four arms until FollowViewArms reads the view. So a process
+// that boots after another process's step counts as the view answers from its first request, but
+// for a boot whose read waited out its bound. A process that read the arms standing counts as the
+// view did before the deletion until its next read; what it counts then, and the one class of row
+// it counts that the view no longer answers, a row past the store's address bound written in that
+// interval, FollowViewArms says.
 var fourArmsDeleted atomic.Bool
 
 // SetFourArmsDeleted records whether graph_edges holds none of the four arms the boot step deletes
@@ -488,26 +492,28 @@ const attachedArtifactStands = `exists (
 				order by t.seq desc limit 1) newest where newest.asserted)
 			offset 0)`
 
-// issueOwnArtifact is true of the artifacts row aliased alias, an issue's, while it is a part of
+// IssueOwnArtifactSQL is true of the artifacts row aliased alias, an issue's, while it is a part of
 // the issue rather than a document anybody attached to it: the issue's tree, whose Yjs document
 // is the issue's room, or its decisions query node (DecisionsQuerySQL), a view over its decision
 // nodes. The view answers both attached_to the issue, as it answers every artifact the issue
 // holds, but neither is a backlink of the issue: the issue read's documents leave both out
 // (api's issueArtifactsStatement), and so do the issue's count, in its two attached_to arms
 // (backlinkArms), and its Referenced-by list (issueOwnAttachment), by this one test. Every other
-// artifact attached to the issue is a backlink of it.
-func issueOwnArtifact(alias string) string {
+// artifact attached to the issue is a backlink of it. It is exported for api's tests, which leave
+// the same artifacts out of main's count at 16d6d3e2 (refstest.Main16d6d3e2Statement): main wrote
+// neither, so its count never met one.
+func IssueOwnArtifactSQL(alias string) string {
 	return `(` + model.IssueTreeSQL(alias) + ` or ` + DecisionsQuerySQL(alias) + `)`
 }
 
 // issueOwnAttachment is the test that the graph_edges row aliased alias is the attached_to edge,
 // into the issue whose key the text SQL expression key names, of one of that issue's own artifacts
-// (issueOwnArtifact): an edge its Referenced-by list leaves out, as its count leaves it out. Both
+// (IssueOwnArtifactSQL): an edge its Referenced-by list leaves out, as its count leaves it out. Both
 // of the view's attached_to arms name the artifact by its uuid, read here through the issue's own
 // artifacts by artifacts_issue_key.
 func issueOwnAttachment(alias, key string) string {
 	return `(` + alias + `.kind = '` + TupleAttachedTo + `' and ` + alias + `.from_kind = '` + graphstore.KindArtifact + `'
-		and ` + alias + `.from_id in (select own.id::text from artifacts own where own.issue_key = ` + key + ` and ` + issueOwnArtifact("own") + `))`
+		and ` + alias + `.from_id in (select own.id::text from artifacts own where own.issue_key = ` + key + ` and ` + IssueOwnArtifactSQL("own") + `))`
 }
 
 // currentTuple is the test that the row alias names is the fact the store holds now: the newest
@@ -726,30 +732,32 @@ func (a backlinkArm) tupleSQL(target backlinkTarget, deleted bool) string {
 	}, where)
 }
 
-// storedSQL is an arm of the store alone (storedFrom): the current tuples of the arm's kind
-// pointing at the addresses bound as $1 out of a node of one of its kinds, read through
-// graph_tuples_as_of_in as tupleSQL reads them, with the view's two rules over the node each comes
-// from and no projection row to consult. A source is read under the kind the store keys it by
-// and counted under the kind the graph addresses it by (graphstore.AddressKindSQL), so a finding
-// of a lens, a block row whose id names its lens, counts as the lens_block the view's own arm
-// writes it as, and a block arm counts no finding. Every kind of storedFrom is one this build
-// resolves, so the count holds no edge whose node the list behind it cannot answer; and a source
-// is counted only while it is not gone and the acting person may see it, by its own kind's
-// predicate, bound through the gate over the kinds of storedFrom (liveVisibleNodeOf).
+// storedSQL is an arm of the store alone (storedFrom): the current relations of the arm's kind
+// pointing at the addresses bound as $1 out of a node of one of its kinds, read once for each
+// address as tupleSQL reads them (currentRelations, through currentTupleArm) and kept while their
+// newest tuple asserts, with the view's two rules over the node each comes from and no projection
+// row to consult. A source is read under the kind the store keys it by and counted under the kind
+// the graph addresses it by (graphstore.AddressKindSQL), so a finding of a lens, a block row whose
+// id names its lens, counts as the lens_block the view's own arm writes it as, and a block arm
+// counts no finding. Every kind of storedFrom is one this build resolves, so the count holds no
+// edge whose node the list behind it cannot answer; and a source is counted only while it is not
+// gone and the acting person may see it, by its own kind's predicate, bound through the gate over
+// the kinds of storedFrom (liveVisibleNodeOf). An exclusion of the arm's kind drops the whole arm
+// (backlinkTargetArms), so the read names no excluded kind of its own.
+//
+// A test of each tuple for its relation's newest would sort that relation's history once for each
+// tuple, in a subplan Postgres runs again for every tuple it reads
+// (TestBacklinkCountStatementReadsEveryArmThroughAnIndex), as blockTupleArm says.
 func (a backlinkArm) storedSQL(target backlinkTarget) string {
-	counted, join, keyed, _ := target.read(`tuple.to_id`)
-	addressed := graphstore.AddressKindSQL(`tuple.from_kind`, `tuple.from_id`)
 	stored := make([]string, 0, len(a.storedFrom))
 	for _, kind := range a.storedFrom {
 		if kind := StoredKindOf(kind); !slices.Contains(stored, kind) {
 			stored = append(stored, kind)
 		}
 	}
-	return `select ` + counted + ` from graph_tuples tuple` + join +
-		` where tuple.to_kind = '` + target.kind + `' and tuple.kind = '` + a.kind +
-		`' and tuple.from_kind in (` + store.QuoteLiterals(stored) + `) and ` + addressed + ` in (` + store.QuoteLiterals(a.storedFrom) + `)` +
-		` and ` + keyed + ` and ` + currentTuple("tuple") +
-		` and ` + liveVisibleNodeOf(NodeKinds{kinds: a.storedFrom}, `tuple.from_kind`, `tuple.from_id`)
+	return currentTupleArm(target, nil, `t.kind = '`+a.kind+`' and t.from_kind in (`+store.QuoteLiterals(stored)+`)`,
+		graphstore.AddressKindSQL(`r.from_kind`, `r.from_id`)+` in (`+store.QuoteLiterals(a.storedFrom)+`)
+		and `+liveVisibleNodeOf(NodeKinds{kinds: a.storedFrom}, `r.from_kind`, `r.from_id`))
 }
 
 // authoredByReasoning is the arm that counts, on a person's or a session's node, the authored_by
@@ -818,13 +826,13 @@ var backlinkArms = map[string][]backlinkArm{
 		{kind: "blocked_by", from: `issue_links l left join ` + store.IssueLinkNodeJoin, where: `l.kind = 'blocked_by'`, toID: `l.target_key`,
 			fromKind: "issue", fromID: `l.issue_key`, projected: `link_node.issue_key`, tupleKind: graphstore.TupleNeeds, projectedIn: "issue_links"},
 		// artifacts_issue_key, partial on issue_key is not null, over the rows that name no node,
-		// but for the issue's own tree and decisions query (issueOwnArtifact).
-		{kind: TupleAttachedTo, from: `artifacts a left join artifact_nodes artifact_node on artifact_node.artifact_id = a.id`, where: `a.issue_key is not null and not ` + issueOwnArtifact("a"), toID: `a.issue_key`,
+		// but for the issue's own tree and decisions query (IssueOwnArtifactSQL).
+		{kind: TupleAttachedTo, from: `artifacts a left join artifact_nodes artifact_node on artifact_node.artifact_id = a.id`, where: `a.issue_key is not null and not ` + IssueOwnArtifactSQL("a"), toID: `a.issue_key`,
 			fromKind: "artifact", fromID: `a.ref_key`, projected: `artifact_node.artifact_id`},
 		// The same index, over the rows that carry their node while its part_of to that issue
 		// stands: the view's arm of its own for them, which names the artifact by its uuid. It
 		// leaves out the issue's own tree and decisions query too.
-		{kind: TupleAttachedTo, from: `artifacts a`, where: `a.issue_key is not null and not ` + issueOwnArtifact("a") + ` and ` + attachedArtifactStands, toID: `a.issue_key`,
+		{kind: TupleAttachedTo, from: `artifacts a`, where: `a.issue_key is not null and not ` + IssueOwnArtifactSQL("a") + ` and ` + attachedArtifactStands, toID: `a.issue_key`,
 			fromKind: "artifact", fromID: `a.ref_key`},
 		// graph_tuples_as_of_in: a lens invoked on the issue, and a constraint written under it,
 		// each placed there by its part_of tuple (lensStandsOn).
@@ -1032,21 +1040,8 @@ func mentionBacklinkArms(target backlinkTarget, excludeKinds []string) []string 
 	}
 	arms := []string{
 		heldMentionsArm(target, exclude),
-		// The mentions of a document whose row names its node, in the store, read through
-		// graph_tuples_inbound: each current mentions tuple out of the document's node, joined to
-		// the artifacts row naming that node by its ref_key, counted only while the refs row of the
-		// pair stands, the document named by its uuid, as the view's tuple arm reads it
-		// (store.GraphEdgesArtifactRefs). A block of the document holding a link to the same target
-		// is counted in the mention's place, as the refs arm's heldByABlock says, of the document the
-		// row names; its own test of the document is the view's state rule and this registry's
-		// predicate made out of one read of the document's node row (liveVisibleNode).
-		arm(`graph_tuples r join artifacts mentioning on mentioning.ref_key = r.from_id join artifact_nodes mentioning_node on mentioning_node.artifact_id = mentioning.id`,
-			`r.from_kind = '`+graphstore.KindArtifact+`' and r.kind = '`+graphstore.TupleMentions+`' and `+currentTuple("r")+`
-			and exists (select 1 from refs projected
-				where projected.from_kind = r.from_kind and projected.from_id = mentioning.id::text
-					and projected.to_kind = r.to_kind and projected.to_id = r.to_id)
-			and not `+documentBlockHolds("r", "mentioning.id::text"),
-			liveVisibleNode(graphstore.KindArtifact, `r.from_id`)),
+		// The mentions of a document whose row names its node, in the store.
+		artifactMentionsArm(target, excludeKinds),
 	}
 	// block_refs_to_source (to_kind, to_id, (artifact_id::text)), by its first two columns,
 	// over the rows that name no node. The view's own arm lists a block[] pointer's row only
@@ -1087,7 +1082,7 @@ func mentionBacklinkArms(target backlinkTarget, excludeKinds []string) []string 
 // its node, and a far end past the store's bound. It counts every mention whose source is a node
 // kind this build reads, but the item mentions a block of that item holds, whose blocks' own edges
 // are counted in their place (heldByABlock). heldByABlock belongs on this arm and the store's
-// reading of the same mentions (mentionBacklinkArms) alone: it is gated on kind = 'mentions' and
+// reading of the same mentions (artifactMentionsArm) alone: it is gated on kind = 'mentions' and
 // from_kind in artifact, comment, message, ask, and those two are the only arms of the view that
 // can emit that pair, every other arm fixing from_kind as a literal that is none of the four. Its
 // exists probes carry no position filter, as the view's readers do not. The source-kind filter is
@@ -1096,20 +1091,54 @@ func mentionBacklinkArms(target backlinkTarget, excludeKinds []string) []string 
 // there. The visibility predicate of the source is bound through the gate over the kinds a refs
 // row's source can be (gatedEnd, refsSources).
 //
-// The rows a block holds are left out before the visibility predicate of their source is read,
-// in a subquery of their own that `offset 0` keeps the planner from merging into the arm: the
-// planner orders one filter's tests by their estimated cost, and it put the predicate's read of
-// the source's node first. On production that read ran for each of the 2,454 rows pointing at
-// one issue of 5,083 backlinks before heldByABlock dropped every one of them, a third of the time
-// of that issue's count. Leaving a held row out first counts the same rows, since a row the count
-// keeps passes both tests in either order.
+// The rows a block holds are left out first, in a subquery of their own that `offset 0` keeps the
+// planner from merging into the arm, and only the rows left are tested for the store's statement
+// of them (store.ReferenceNotStated) and for the visibility predicate of their source: the planner
+// orders one filter's tests by their estimated cost, and it put the predicate's read of the
+// source's node first. On production that read ran for each of the 2,454 rows pointing at one
+// issue of 5,083 backlinks before heldByABlock dropped every one of them, a third of the time of
+// that issue's count. The store's test reads the source's document and its artifact_nodes row, and
+// beside heldByABlock in the subquery the planner put it first too: on the seed of
+// TestIssueBacklinkCountReadsInProportionToItsSources, whose 2,500 document mentions blocks hold,
+// the count read 24,993 buffers under its custom plan and 43,842 under its generic one, about five
+// for each held row, where main's statement of #6389, which holds no test of the store, read 12,468
+// and 28,789 to 31,283. Leaving a held row out first counts the same rows, since a row the count
+// keeps passes every test in any order.
 func heldMentionsArm(target backlinkTarget, exclude string) string {
 	return target.readOnce(func(toIDIs string) string {
 		return `select r.to_id, r.from_kind, r.from_id from refs r
 			where r.to_kind = '` + target.kind + `' and r.to_id` + toIDIs + ` and r.from_kind = any($2)` + exclude + `
-			and ` + store.ReferenceNotStated + ` and not ` + heldByABlock("r") + `
+			and not ` + heldByABlock("r") + `
 			offset 0`
-	}, gatedEnd(refsSources, `r.from_kind`, `r.from_id`, false, backlinkSeen))
+	}, store.ReferenceNotStated+` and `+gatedEnd(refsSources, `r.from_kind`, `r.from_id`, false, backlinkSeen))
+}
+
+// artifactMentionsArm is the mentions of a document whose row names its node, in the store: each
+// current mentions relation out of the document's node pointing at the node, read once for it as
+// blockTupleArm reads a block's links (currentRelations, through currentTupleArm) and kept while
+// its newest tuple asserts, counted while the artifacts row naming that node by its ref_key carries
+// it (artifact_nodes) and the refs row of the pair stands, the document named by its uuid, as the
+// view's tuple arm reads it (store.GraphEdgesArtifactRefs). A block of the document holding a link
+// to the same target is counted in the mention's place, as the refs arm's heldByABlock says, of
+// the document the row names; its own test of the document is the view's state rule and this
+// registry's predicate made out of one read of the document's node row (liveVisibleNode).
+//
+// The document's rows are probed once for each current relation, by artifacts_ref_key_key and
+// artifact_nodes' primary key, in a subquery that `offset 0` keeps a probe rather than a join the
+// planner may answer by reading artifacts whole. A test of each tuple for its relation's newest
+// would sort that relation's history once for each tuple, in a subplan Postgres runs again for
+// every tuple it reads (TestBacklinkCountStatementReadsEveryArmThroughAnIndex).
+func artifactMentionsArm(target backlinkTarget, excludeKinds []string) string {
+	return currentTupleArm(target, excludeKinds, `t.from_kind = '`+graphstore.KindArtifact+`' and t.kind = '`+graphstore.TupleMentions+`'`,
+		`exists (select 1 from artifacts mentioning
+			join artifact_nodes mentioning_node on mentioning_node.artifact_id = mentioning.id
+			where mentioning.ref_key = r.from_id
+				and exists (select 1 from refs projected
+					where projected.from_kind = r.from_kind and projected.from_id = mentioning.id::text
+						and projected.to_kind = r.to_kind and projected.to_id = r.to_id)
+				and not `+documentBlockHolds("r", "mentioning.id::text")+`
+			offset 0)
+		and `+liveVisibleNode(graphstore.KindArtifact, `r.from_id`))
 }
 
 // blockTupleArm is the same links as the block_refs arm, in the store: every current relation a
@@ -1146,10 +1175,11 @@ func askShapedArm(target backlinkTarget, excludeKinds []string, deleted bool) st
 		blockLinkCarried(graphstore.KindAsk, "r", deleted)+` and `+liveVisibleNode(graphstore.KindAsk, `r.from_id`))
 }
 
-// currentTupleArm is the arm blockTupleArm and askShapedArm share: the current relations pointing
-// at the target node that pass relations, the caller's filter of the tuples, less the kinds
-// excludeKinds names, read once for the node (currentRelations), each kept while its newest tuple
-// asserts and where, the caller's own test of it, holds.
+// currentTupleArm is the arm every reading of the store's current relations into the target node
+// but tupleSQL's shares (blockTupleArm, askShapedArm, artifactMentionsArm and storedSQL): the
+// current relations pointing at the target node that pass relations, the caller's filter of the
+// tuples, less the kinds excludeKinds names, read once for the node (currentRelations), each kept
+// while its newest tuple asserts and where, the caller's own test of it, holds.
 func currentTupleArm(target backlinkTarget, excludeKinds []string, relations, where string) string {
 	exclude := ""
 	if len(excludeKinds) > 0 {

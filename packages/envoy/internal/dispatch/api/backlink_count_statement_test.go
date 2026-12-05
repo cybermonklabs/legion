@@ -36,7 +36,7 @@ func TestBacklinkCountEqualsTodaysStatement(t *testing.T) {
 		t.Fatalf("commit the seed: %v", err)
 	}
 	mainIssueCounts := map[string]int{}
-	atMain := refs.WithCountStatement(ctx, refstest.Main16d6d3e2Statement(t))
+	atMain := refs.WithCountStatement(ctx, refstest.Main16d6d3e2Statement(t, refs.IssueOwnArtifactSQL))
 	twice := refs.WithCountStatement(ctx, refstest.BlockTuplesTwice(t))
 	for _, reader := range []model.Actor{seed.Author, seed.Reader} {
 		for _, count := range []struct {

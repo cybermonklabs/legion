@@ -607,7 +607,10 @@ func TestAnAskWriteReadsItsQuestionsOnce(t *testing.T) {
 	if got := tx.reads(askScope + "::text from asks k"); got != 1 {
 		t.Errorf("the write read the document its text belongs to %d times; want once", got)
 	}
-	if got := tx.reads(`k.block_artifact_id = d.id and k.block_id is not null`); got != 1 {
+	// The question map reads a document's question blocks under the room the document is edited in
+	// (AsksOfDocumentSQL), where main's statement read them by the ask's block_artifact_id alone, so
+	// the read is matched by that predicate's text, as the read above is by askScope's.
+	if got := tx.reads(AsksOfDocumentSQL("k", "d.id") + ` and k.block_id is not null`); got != 1 {
 		t.Errorf("the write read the document's question blocks %d times; want once", got)
 	}
 	// Both texts resolved `#q1` against the one map the write read: the ask's own edge from its
