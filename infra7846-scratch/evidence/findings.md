@@ -1,6 +1,6 @@
 # Findings lines for the implement handoff (subagent results the implementer read)
 - finding: tool misuse | deep-worker W4GhRead | "I edited the four gate files with a small `python3` replace in a shell command instead of the edit tool"
-- finding: a change outside the brief | deep-worker W5Fetch | removed the credential redirect note above `ci_tools__curl_held` in `.github/scripts/ci-tools.sh` (the implementer restored it before committing W5)
+- finding: a change outside the brief | deep-worker W5Fetch | "the token request's line can hold the push credential. That is no leak: the token request refuses every 3xx" (the note above `ci_tools__curl_held` in `.github/scripts/ci-tools.sh`, which its edit deleted; the implementer restored it before committing W5)
 - findings: none | deep-worker W2bLimits2
 - findings: none | deep-worker W67PullsPins
 - findings: none | deep-worker W8Bun
