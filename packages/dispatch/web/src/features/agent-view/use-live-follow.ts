@@ -11,8 +11,8 @@
  *
  * Deliberately not `features/conversation/use-follow-latest.ts`, the issue page's hook: that one
  * scrolls the window with the newest turn pinned at the top under the composer, this one scrolls
- * an element with the newest turn at the bottom, and only a live session rebuilds its whole
- * transcript from a replay (rule: `replayCount`). One shared hook would be a flag per difference.
+ * an element with the newest turn at the bottom, and only the live view merges session replays
+ * and transcript pages. One shared hook would be a flag per difference.
  *
  * The reader's place belongs to the view's entry in `live-views.ts`, not to this hook: a view
  * that sleeps is unmounted, so the hook takes the place it is given (`initialPlace`) and reports
@@ -33,11 +33,46 @@ const TURN_SELECTOR = `[${TURN_ID_ATTRIBUTE}]`;
 const PROBE_STEPS = 5;
 const PROBE_STEP_PX = 8;
 
+interface ScrollLanding {
+  readonly kind: "settled" | "anchored" | "pending";
+  readonly padded: HTMLElement | null;
+}
+
+const NO_LANDING: ScrollLanding = { kind: "settled", padded: null };
+
+type Landing =
+  | ScrollLanding
+  | { readonly kind: "captured"; readonly place: LivePlace; readonly current: ScrollLanding };
+
+/** Supply the scroll range a short transcript needs to keep its old turn at the same pixel. */
+function padForLanding(
+  element: HTMLElement,
+  viewportTop: number,
+  delta: number
+): HTMLElement | null {
+  const content = element.firstElementChild;
+  if (!(content instanceof HTMLElement)) return null;
+  const existing = Number.parseFloat(content.style.paddingBottom) || 0;
+  const contentBottom = content.getBoundingClientRect().bottom - viewportTop;
+  const needed = Math.ceil(Math.max(0, delta + element.clientHeight - contentBottom + existing));
+  if (needed !== existing) content.style.paddingBottom = needed === 0 ? "" : `${needed}px`;
+  return needed === 0 ? null : content;
+}
+
+function scrollLanding(landing: Landing): ScrollLanding {
+  return landing.kind === "captured" ? landing.current : landing;
+}
+
+function replaceScrollLanding(landing: Landing, current: ScrollLanding): Landing {
+  return landing.kind === "captured" ? { ...landing, current } : current;
+}
+
 /** What the view renders its own scrolling from. */
 export interface LiveFollowControl {
   /** Whether the viewport is following the session's newest output. */
   atEnd: boolean;
   jumpToEnd: () => void;
+  keepPlaceForPrepend: () => void;
   /** Turns that have arrived since the reader stopped following. */
   newCount: number;
 }
@@ -110,7 +145,9 @@ function awaitingTurns(element: HTMLElement, place: LivePlace | null): boolean {
 
 export function useLiveFollow({
   contentIds,
+  earlierIds,
   front,
+  historyPages = 0,
   initialPlace,
   onPlace,
   ownSendCount,
@@ -120,6 +157,8 @@ export function useLiveFollow({
   /** Every turn in the transcript, in the order it is rendered, by the key the DOM carries in
    *  `data-message-id`. */
   contentIds: readonly string[];
+  /** Ids first seen in fetched history, not new turns from the session. */
+  earlierIds?: ReadonlySet<string> | undefined;
   /**
    * Whether this is the view the person is looking at.
    *
@@ -131,6 +170,7 @@ export function useLiveFollow({
    * back in front puts that place where the reader left it, in the box it has then.
    */
   front: boolean;
+  historyPages?: number | undefined;
   /** Where this session's reader was when the view last reported, from the view's entry in
    *  `live-views.ts`, or `null` for a reader who was following the live end. Read at the first
    *  render: the shell mounts one view per session (`MountedLiveViews` keys each by its
@@ -141,7 +181,7 @@ export function useLiveFollow({
   onPlace: (place: LivePlace | null) => void;
   /** Bumped once per message this viewer sent that the session accepted. */
   ownSendCount: number;
-  /** Bumped once per rebuild of the whole transcript from the session's replay. */
+  /** Bumped once per replay merged into the transcript. */
   replayCount: number;
   /** The scroller itself, not a ref holding it: the view renders it inside an error boundary,
    *  which replaces the node when a reset clears the error it held, and every listener below
@@ -153,7 +193,6 @@ export function useLiveFollow({
   const [newCount, setNewCount] = useState(0);
   const following = useRef(initialPlace === null);
   const lastScrollTop = useRef(0);
-  const lastScrollHeight = useRef(0);
   const seen = useRef<ReadonlySet<string>>(new Set<string>());
   // The transcript `seen` was built from, so `follow()` rebuilds the set only when the transcript
   // itself is a new array: it is called from every scroll event at the live end and from the
@@ -163,6 +202,8 @@ export function useLiveFollow({
   const remembered = useRef<LivePlace | null>(initialPlace);
   const previousSends = useRef(ownSendCount);
   const previousReplays = useRef(replayCount);
+  const previousPages = useRef(historyPages);
+  const landing = useRef<Landing>(NO_LANDING);
   // Whether the view is in front, as the listeners below read it: they outlive the render they
   // were made in, as `ids` does. `wasFront` is what the effect below tells a view coming back
   // in front by.
@@ -170,7 +211,7 @@ export function useLiveFollow({
   const wasFront = useRef(front);
   // A rebuild waiting for its turns to reach the DOM, with the ids that were on screen when it
   // arrived: the watcher below settles it as soon as they differ.
-  const pendingRebuild = useRef(false);
+  const pendingRebuild = useRef<"history" | "replay" | null>(null);
   const armedIds = useRef<readonly string[]>([]);
   const rebuildWatcher = useRef<MutationObserver | null>(null);
   // The scroll listener, the resize observer and the `jumpToEnd` the caller holds all outlive the
@@ -179,18 +220,19 @@ export function useLiveFollow({
   // several times a second while a turn streams. Declared first, so it is current by the time the
   // effects below read it in the same commit.
   const ids = useRef(contentIds);
+  const olderIds = useRef(earlierIds);
   // Where to report the place held: read from the commit that is current, never from the render
   // a listener was made in.
   const report = useRef(onPlace);
   useLayoutEffect(() => {
     ids.current = contentIds;
+    olderIds.current = earlierIds;
     inFront.current = front;
     report.current = onPlace;
   });
 
   const record = useCallback((element: HTMLElement) => {
     lastScrollTop.current = element.scrollTop;
-    lastScrollHeight.current = element.scrollHeight;
   }, []);
 
   /** The place the reader holds now, kept here and told to the store that holds it for this
@@ -224,13 +266,24 @@ export function useLiveFollow({
    *  the reader has not seen. `ids.current` is this render's `contentIds` by the time either
    *  caller runs, because the layout effect that assigns it is declared first. */
   const countUnseen = useCallback(() => {
-    setNewCount(ids.current.filter((id) => !seen.current.has(id)).length);
+    setNewCount(
+      ids.current.filter((id) => !seen.current.has(id) && !olderIds.current?.has(id)).length
+    );
   }, []);
+
+  const keepPlaceForPrepend = useCallback(() => {
+    const place = viewport !== null && inFront.current ? rememberTurn(viewport) : null;
+    const current = scrollLanding(landing.current);
+    landing.current = place === null ? current : { current, kind: "captured", place };
+  }, [viewport]);
 
   const jumpToEnd = useCallback(() => {
     if (viewport === null) {
       return;
     }
+    const { padded } = scrollLanding(landing.current);
+    if (padded !== null) padded.style.paddingBottom = "";
+    landing.current = NO_LANDING;
     putTheBoxAt(viewport, viewport.scrollHeight);
     record(viewport);
     follow();
@@ -247,18 +300,24 @@ export function useLiveFollow({
    */
   const observe = useCallback(
     (element: HTMLElement): boolean => {
-      const fell = lastScrollTop.current - element.scrollTop > END_TOLERANCE_PX;
+      const moved = element.scrollTop - lastScrollTop.current;
+      let current = scrollLanding(landing.current);
+      if (current.kind === "anchored" && Math.abs(moved) > END_TOLERANCE_PX) {
+        current = { ...current, kind: "settled" };
+        landing.current = replaceScrollLanding(landing.current, current);
+      }
       record(element);
       if (awaitingTurns(element, remembered.current)) {
         // Nothing drawn and a place held: the view is still waking. Not following, and nothing
         // for a caller to put back either - the commit that draws the turns answers both.
         return false;
       }
-      if (atLiveEnd(element)) {
-        follow();
+      if (atLiveEnd(element) && current.kind !== "anchored") {
+        if (current.padded === null) follow();
+        else jumpToEnd();
         return true;
       }
-      if (following.current && fell) {
+      if (following.current && moved < -END_TOLERANCE_PX) {
         following.current = false;
         remember(rememberTurn(element));
         setAtEnd(false);
@@ -269,7 +328,7 @@ export function useLiveFollow({
       // turn grows. A scroll event has nothing of its own to answer there.
       return following.current;
     },
-    [follow, record, remember]
+    [follow, jumpToEnd, record, remember]
   );
 
   /**
@@ -305,8 +364,20 @@ export function useLiveFollow({
       }
       // The turn survived: put it back where the reader had it, the compensation
       // `features/shell/ViewportAnchor.tsx` performs for the issue list.
-      const wanted = element.getBoundingClientRect().top + place.top;
-      moveTheBox(element, turn.getBoundingClientRect().top - wanted);
+      const viewportTop = element.getBoundingClientRect().top;
+      const delta = turn.getBoundingClientRect().top - viewportTop - place.top;
+      const current = scrollLanding(landing.current);
+      if (current.kind === "pending" || current.kind === "anchored") {
+        const target = element.scrollTop + delta;
+        const padded = padForLanding(element, viewportTop, delta);
+        putTheBoxAt(element, target);
+        const kind = atLiveEnd(element) ? "anchored" : "settled";
+        if (kind !== current.kind || padded !== current.padded) {
+          landing.current = replaceScrollLanding(landing.current, { kind, padded });
+        }
+      } else {
+        moveTheBox(element, delta);
+      }
       record(element);
       countUnseen();
     },
@@ -370,12 +441,17 @@ export function useLiveFollow({
       return;
     }
     const watcher = new MutationObserver(() => {
-      if (!pendingRebuild.current || showsIds(element, armedIds.current)) {
+      if (
+        !pendingRebuild.current ||
+        (pendingRebuild.current === "history"
+          ? !showsIds(element, ids.current)
+          : showsIds(element, armedIds.current))
+      ) {
         return;
       }
-      pendingRebuild.current = false;
+      pendingRebuild.current = null;
       watcher.disconnect();
-      settleRebuild(element);
+      if (inFront.current) settleRebuild(element);
     });
     rebuildWatcher.current = watcher;
     return () => {
@@ -395,6 +471,17 @@ export function useLiveFollow({
       if (!inFront.current) {
         return;
       }
+      const { kind } = scrollLanding(landing.current);
+      if (kind === "pending") return;
+      if (kind === "anchored") {
+        if (element.scrollTop === lastScrollTop.current) return;
+        // A resize can clamp the box before ResizeObserver runs. Unlike a reader scrolling
+        // back, a clamp lowers scrollTop but still leaves the box at its limit.
+        if (element.scrollTop < lastScrollTop.current && atLiveEnd(element)) {
+          if (pendingRebuild.current === null) settleRebuild(element);
+          return;
+        }
+      }
       // A scroll of a viewport with no turn in it says nothing about where a waking reader is,
       // and `rememberTurn` would answer it with the one place that loses theirs: none.
       if (awaitingTurns(element, remembered.current)) {
@@ -409,7 +496,7 @@ export function useLiveFollow({
     };
     element.addEventListener("scroll", onScroll, { passive: true });
     return () => element.removeEventListener("scroll", onScroll);
-  }, [observe, remember, viewport]);
+  }, [observe, remember, settleRebuild, viewport]);
 
   // Neither a turn's text growing as it streams nor the viewport's own height changing is a render
   // of this hook's: without the observer the newest line settles just below the fold and stays
@@ -422,8 +509,14 @@ export function useLiveFollow({
     const sizes = new ResizeObserver(() => {
       // A view behind the one in front resizes because the shell laid it out over the page, not
       // because its reader is there: it holds what it holds until it is in front again.
-      if (following.current && inFront.current) {
+      if (!inFront.current) return;
+      if (following.current) {
         jumpToEnd();
+      } else if (
+        scrollLanding(landing.current).kind === "anchored" &&
+        pendingRebuild.current === null
+      ) {
+        settleRebuild(element);
       }
     });
     sizes.observe(element);
@@ -432,7 +525,7 @@ export function useLiveFollow({
       sizes.observe(content);
     }
     return () => sizes.disconnect();
-  }, [jumpToEnd, viewport]);
+  }, [jumpToEnd, settleRebuild, viewport]);
 
   // One effect for all four inputs, for the reason `use-follow-latest.ts:72-79` documents: a
   // send's own callback and the refreshed transcript land in either order across renders, so an
@@ -448,9 +541,17 @@ export function useLiveFollow({
     previousSends.current = ownSendCount;
     const rebuilt = replayCount !== previousReplays.current;
     previousReplays.current = replayCount;
+    const prepended = historyPages !== previousPages.current;
+    previousPages.current = historyPages;
+    const captured = prepended && landing.current.kind === "captured" ? landing.current : null;
+    if (captured !== null) landing.current = captured.current;
     const cameToFront = front && !wasFront.current;
     wasFront.current = front;
     if (!front) {
+      const current = scrollLanding(landing.current);
+      if (current.kind === "pending") {
+        landing.current = replaceScrollLanding(landing.current, { ...current, kind: "settled" });
+      }
       // A view the reader is not looking at: whatever arrives for it is counted, and nothing
       // of its geometry is read, because the shell is laying it out over the page rather than
       // in it. It keeps its place until the reader comes back to it.
@@ -473,8 +574,20 @@ export function useLiveFollow({
       jumpToEnd();
       return;
     }
-    const follows = observe(element);
-    if (rebuilt) {
+    if (captured !== null) {
+      landing.current = { kind: "pending", padded: captured.current.padded };
+      following.current = false;
+      remember(captured.place);
+      setAtEnd(false);
+    }
+    const { kind: landingKind } = scrollLanding(landing.current);
+    const waitingForHistory =
+      prepended || landingKind === "pending" || pendingRebuild.current === "history";
+    // Gap pages have no top-prepend anchor. Restore the remembered turn or the live end.
+    // Do not mistake a clamp from removing the gap for the reader moving.
+    const follows =
+      !waitingForHistory && !(rebuilt && landingKind === "anchored") && observe(element);
+    if (rebuilt || waitingForHistory) {
       if (contentIds.length === 0) {
         // A rebuild carrying no turn at all: the transcript the reader's place was in is gone,
         // and no later commit will draw it, so the view follows the empty conversation rather
@@ -482,16 +595,17 @@ export function useLiveFollow({
         jumpToEnd();
         return;
       }
-      // A rebuild answers the replay newest-first inside a budget, so it routinely drops the
-      // oldest turns - exactly the ones a reader reading history sits on. It is the one event
-      // that may take the reader's place away, and only when that place is gone.
+      // assistant-ui can apply the new turn list after this commit.
       if (showsIds(element, contentIds)) {
+        pendingRebuild.current = null;
+        rebuildWatcher.current?.disconnect();
         settleRebuild(element);
         return;
       }
-      pendingRebuild.current = true;
-      armedIds.current = renderedIds(element);
+      pendingRebuild.current = waitingForHistory ? "history" : "replay";
+      if (!waitingForHistory) armedIds.current = renderedIds(element);
       rebuildWatcher.current?.observe(element, { childList: true, subtree: true });
+      if (waitingForHistory) return;
     }
     if (follows) {
       jumpToEnd();
@@ -504,14 +618,16 @@ export function useLiveFollow({
     contentIds,
     countUnseen,
     front,
+    historyPages,
     jumpToEnd,
     observe,
     ownSendCount,
+    remember,
     replayCount,
     restorePlace,
     settleRebuild,
     viewport,
   ]);
 
-  return { atEnd, jumpToEnd, newCount };
+  return { atEnd, jumpToEnd, keepPlaceForPrepend, newCount };
 }

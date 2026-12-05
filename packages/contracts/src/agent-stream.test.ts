@@ -2,6 +2,12 @@ import { expect, test } from "bun:test";
 
 import stop from "../fixtures/agent-stream-stop.json";
 import {
+  AGENT_STREAM_HISTORY_TIE_PATTERN,
+  AGENT_STREAM_LIMITS,
+  AGENT_STREAM_TRUNCATION_SUFFIX,
+  capAgentStreamText,
+  compareAgentStreamHistoryPosition,
+  isAgentStreamHistoryTie,
   isAgentStreamTurnFrame,
   isShellCommandReport,
   isTypableCommandName,
@@ -47,6 +53,45 @@ test("a turn's text is the report of the `!` message whose body it carries", () 
   );
   expect(isShellCommandReport("!ls\t\n\nThe command printed nothing.", "!ls\t")).toBe(true);
   expect(isShellCommandReport("!ls\n\nThe command printed nothing.", "!ls\t")).toBe(false);
+});
+
+test("the text cap does not split a surrogate pair", () => {
+  const { partChars: limit } = AGENT_STREAM_LIMITS;
+  const prefix = "x".repeat(limit - 2);
+  const suffix = AGENT_STREAM_TRUNCATION_SUFFIX;
+  expect(capAgentStreamText(`${prefix}😀`, limit)).toBe(`${prefix}😀`);
+  expect(capAgentStreamText(`${prefix}😀x`, limit)).toBe(`${prefix}😀${suffix}`);
+  expect(capAgentStreamText(`${prefix}x😀`, limit)).toBe(`${prefix}x${suffix}`);
+  expect(capAgentStreamText(`${prefix}xx😀`, limit)).toBe(`${prefix}xx${suffix}`);
+});
+
+test("a history tie is a canonical 43-character base64url digest", () => {
+  const canonical = `${"a".repeat(40)}-_A`;
+  expect(AGENT_STREAM_HISTORY_TIE_PATTERN.test(canonical)).toBe(true);
+  expect(isAgentStreamHistoryTie(canonical)).toBe(true);
+  for (const invalid of [
+    undefined,
+    42,
+    canonical.slice(1),
+    `${canonical}=`,
+    `${canonical}\n`,
+    `${canonical.slice(0, -1)}B`,
+    `+${canonical.slice(1)}`,
+  ]) {
+    expect(isAgentStreamHistoryTie(invalid)).toBe(false);
+  }
+});
+
+test("history positions compare the timestamp before the bytewise tie", () => {
+  const at = 10;
+  const first = { at, historyTie: `Z${"A".repeat(42)}` };
+  const second = { at, historyTie: `a${"A".repeat(42)}` };
+  const withoutTie = { at };
+  expect(compareAgentStreamHistoryPosition(first, second)).toBeLessThan(0);
+  expect(compareAgentStreamHistoryPosition(second, first)).toBeGreaterThan(0);
+  expect(compareAgentStreamHistoryPosition(first, { ...first })).toBe(0);
+  expect(compareAgentStreamHistoryPosition(second, withoutTie)).toBeLessThan(0);
+  expect(compareAgentStreamHistoryPosition(withoutTie, { ...first, at: at + 1 })).toBeLessThan(0);
 });
 
 // The Go readers use the same rows, including values at and just past the wire limits.

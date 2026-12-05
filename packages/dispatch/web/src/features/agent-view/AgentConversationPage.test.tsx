@@ -310,7 +310,7 @@ function answer(
         type: "agent",
         sub,
         event: "replay",
-        data: { frames, session_id: session, v: 1 },
+        data: { earlier: null, frames, session_id: session, v: 1 },
       });
     }
   });
@@ -1198,6 +1198,31 @@ function userFrame(seq: number, at: number, text: string, dispatchMessageId?: st
     v: 1,
   } as const satisfies AgentStreamFrame;
 }
+
+test("the first live turn shows a disabled earlier-turn control until the replay settles it", async () => {
+  const read = spyOn(api, "getAgentStreamHistory").mockRejectedValue(
+    new ApiError(409, { code: "AGENT_HISTORY_NO_ANSWER" })
+  );
+  spies.push(read);
+  const view = renderLiveView({
+    agentState: {},
+    messages: [],
+    putAgentState: answerAgentStates(),
+    responding: true,
+  });
+  const thread = within(await screen.findByTestId("agent-thread"));
+  expect(thread.queryByRole("button", { name: "Load earlier turns" })).toBeNull();
+
+  const live = userFrame(3, 3, "A turn before the replay");
+  view.frame(live);
+  const control = await thread.findByRole("button", { name: "Load earlier turns" });
+  expect(control).toHaveProperty("disabled", true);
+  expect(read).not.toHaveBeenCalled();
+
+  answer(sockets.latest(), [live]);
+  expect(thread.queryByRole("button", { name: "Load earlier turns" })).toBeNull();
+  expect(read).not.toHaveBeenCalled();
+});
 
 // A person's direct message becomes the session's own user turn, so the session streams it as a
 // user message tagged with its Dispatch id, and Dispatch stores it too. It shows once, where the
@@ -2145,11 +2170,9 @@ test("the live view connects, goes live on the session's answer, and reconnects 
   expect(agentSubscription(second)).toBe(agentSubscription(first));
 });
 
-// Dispatch rotates every socket once it reaches its age (4001): the page reopens at once and sends
-// the live view again, and the session answers with its replay, everything it still holds. The
-// transcript is rebuilt from that replay rather than layered over the old one, whose oldest turns
-// may be gone from the session's ring, and nothing about the relay reads as lost.
-test("a rotation rebuilds from the replay and keeps status live", async () => {
+// Dispatch rotates every socket once it reaches its age. The new replay adds turns without
+// taking back any turn this view already showed.
+test("a rotation keeps older turns while the replay adds new turns", async () => {
   renderLiveView({
     agentState: {},
     messages: [],
@@ -2171,10 +2194,48 @@ test("a rotation rebuilds from the replay and keeps status live", async () => {
 
   answer(second, [assistantFrame(2, Date.parse("2026-09-27T21:17:16Z"), "After the rotation.")]);
   await within(thread).findByText("After the rotation.");
-  await waitFor(() =>
-    expect(within(thread).queryByText("Before the rotation.")).not.toBeInTheDocument()
-  );
+  expect(within(thread).getByText("Before the rotation.")).toBeInTheDocument();
   expect(connectionStatus()).toEqual(["Live"]);
+});
+
+test("a gap shows before a streamed turn that borrowed its identically spelled stored key", async () => {
+  const body = "Where is the dashboard?";
+  const at = Date.parse("2026-09-27T21:16:16Z");
+  const tagged = userFrame(3, at, body, "m1");
+  const kept = "Before the rotation.";
+  renderLiveView({
+    agentState: {},
+    messages: [{ message: message("m1", body), replies: [] }],
+    putAgentState: answerAgentStates(),
+    replay: [userFrame(1, at - 2_000, kept)],
+  });
+  const thread = within(await screen.findByTestId("agent-thread"));
+  const row = (await thread.findByText(body)).closest("[data-message-id]");
+  expect(row).toHaveAttribute("data-message-id", "dispatch:m1");
+  expect(thread.queryByTestId("agent-history-gap")).toBeNull();
+
+  act(() => sockets.latest().drop(LIVE_SOCKET_MAX_AGE_CLOSE));
+  const second = sockets.latest();
+  act(() => {
+    second.open();
+    const sub = agentSubscription(second);
+    second.receive({ type: "agent", sub, event: "responder", data: { responding: true, v: 1 } });
+    second.receive({
+      type: "agent",
+      sub,
+      event: "replay",
+      data: {
+        frames: [{ ...tagged, message: { ...tagged.message, id: "dispatch:m1" } }],
+        session_id: SESSION,
+        v: 1,
+      },
+    });
+  });
+
+  const gap = await thread.findByTestId("agent-history-gap");
+  expect(gap).toHaveTextContent("Some turns may be missing.");
+  expect(gap.previousElementSibling).toBe(thread.getByText(kept).closest("[data-message-id]"));
+  expect(gap.nextElementSibling).toBe(row);
 });
 
 // Dispatch relays a session's conversation only to a credential holding the `person` scope, which

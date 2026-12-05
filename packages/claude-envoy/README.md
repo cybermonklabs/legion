@@ -593,6 +593,20 @@ the command it is and its output is the reply on Dispatch; `/model` and `/effort
 name; a BTW is answered off to the side and adds nothing to the conversation. Every other frame
 arrives as the rendered card that names its sender.
 
+The Agents page reads Claude Code history from the native transcript on the session's host.
+If the transcript read fails when the view opens, the view still shows recent live turns.
+**Load earlier turns** retries the read without reopening the view.
+
+The plugin keeps a private row-identity index at
+`<Claude config>/projects/.<native session id>.envoy-stream.jsonl`. It records row IDs, display
+timestamps, stream step IDs and visibility flags so a resumed session can match rows it showed
+before the restart. It contains no conversation text, provider request IDs or model inputs.
+The plugin only writes this file while the matching native transcript exists. Creating a
+transcript reader (for example, the next time a session starts with live view enabled) removes
+these index files when their matching transcripts are gone. If the plugin cannot read a project
+directory, it leaves all index files for the next reader to check. The sweep does not touch
+native transcripts or other files.
+
 The plugin reads one envoy.json: `$CLAUDE_CONFIG_DIR/envoy.json` when `CLAUDE_CONFIG_DIR` is set,
 else the file `ENVOY_CONFIG_FILE` names, else `${XDG_CONFIG_HOME:-~/.config}/legion/envoy.json`,
 with the `dispatch` section of a `<cwd>/.envoy/envoy.json` merged over it: its server only with the

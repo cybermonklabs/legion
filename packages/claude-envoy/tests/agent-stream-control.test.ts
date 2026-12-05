@@ -1,176 +1,28 @@
 import { expect, test } from "bun:test"
+import { mkdir, writeFile } from "node:fs/promises"
+import { join } from "node:path"
 import {
+  AGENT_STREAM_LIMITS,
   AGENT_STREAM_PROTOCOL,
-  type AgentStreamFrame,
-  type AgentStreamReplay,
   agentStreamControlSubject,
-  agentStreamFramesSubject,
 } from "@legion/contracts"
-import type { ModCallArguments, ModCallName, ModCallResults, ModEvent } from "../hooks/mod-protocol"
-import { type AgentStreamRunner, startAgentStream } from "../src/agent-stream-runner"
+import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import { sessionAdmission } from "../src/channel-connection"
-import type { ModLink } from "../src/mod-link"
+import {
+  CLEARED,
+  conversationFrames,
+  historyRequest,
+  prompt,
+  type Running,
+  replayRequest,
+  running,
+  SESSION,
+  settle,
+  watchRequest,
+} from "./agent-stream-harness"
 import { FakeNats, waitFor } from "./channel-session-harness"
 
-const SESSION = "0c3b6f6e-0000-4000-8000-000000000001"
-const CLEARED = "0c3b6f6e-0000-4000-8000-000000000002"
-
-const MODEL_ROW = {
-  isLocked: false,
-  key: "model",
-  kind: "choice",
-  label: "Model",
-  options: ["default", "sonnet", "opus"],
-  provider: { plugin: "engine", tier: "core" },
-  value: "Default (recommended)",
-} as const
-
-/** Let the pump's iterator, the link's reader and the mod's answers run. Nothing under test
- *  waits on a timer here — every hand-off is a promise — so draining the microtask queue is the
- *  whole wait, and the suite never pays the clock for it. */
-async function settle(): Promise<void> {
-  for (let pass = 0; pass < 50; pass += 1) await Promise.resolve()
-}
-
-interface LinkHarness {
-  readonly link: ModLink
-  readonly push: (...events: readonly ModEvent[]) => void
-  readonly moveSession: (sessionId: string) => void
-  readonly calls: ModCallName[]
-  readonly close: () => void
-}
-
-function fakeLink(): LinkHarness {
-  const queued: ModEvent[] = []
-  const listeners: ((sessionId: string) => void)[] = []
-  const calls: ModCallName[] = []
-  let waiter: PromiseWithResolvers<void> | undefined
-  let ended = false
-  let sessionId: string | undefined = SESSION
-
-  const events = (async function* (): AsyncGenerator<ModEvent> {
-    for (;;) {
-      const event = queued.shift()
-      if (event !== undefined) {
-        yield event
-        continue
-      }
-      if (ended) return
-      waiter = Promise.withResolvers<void>()
-      await waiter.promise
-    }
-  })()
-
-  const answers: { [N in ModCallName]?: ModCallResults[N] } = {
-    "command.list": [
-      { description: "Compact the conversation", name: "compact", source: "builtin" },
-      { description: "What Envoy knows", name: "claude-envoy:envoy", source: "plugin" },
-    ],
-    "config.list": [MODEL_ROW],
-    "session.model": "claude-sonnet-5",
-  }
-
-  const link: ModLink = {
-    close: async () => {
-      ended = true
-      waiter?.resolve()
-    },
-    connected: () => !ended,
-    events,
-    onSessionId: (listener) => void listeners.push(listener),
-    onConnected: () => undefined,
-    request: <N extends ModCallName>(
-      call: N,
-      _args: ModCallArguments[N],
-    ): Promise<ModCallResults[N]> => {
-      calls.push(call)
-      const answer = answers[call]
-      if (answer === undefined) return Promise.reject(new Error(`no answer for ${call}`))
-      return Promise.resolve(answer)
-    },
-    sessionId: () => sessionId,
-    socketPath: "/scratch/claude-envoy-test.sock",
-  }
-
-  return {
-    calls,
-    close: () => {
-      ended = true
-      waiter?.resolve()
-    },
-    link,
-    moveSession: (next) => {
-      sessionId = next
-      for (const listener of listeners) listener(next)
-    },
-    push: (...events_) => {
-      queued.push(...events_)
-      waiter?.resolve()
-    },
-  }
-}
-
-interface Running {
-  readonly nats: FakeNats
-  readonly mod: LinkHarness
-  readonly runner: AgentStreamRunner
-  readonly warnings: string[]
-  /** Every event the stream handed on, which is what the session behind it reads. */
-  readonly observed: ModEvent[]
-  readonly control: (session: string, body: unknown, reply?: string) => Promise<void>
-  readonly answered: (reply: string) => AgentStreamReplay | undefined
-  readonly frames: (session: string) => AgentStreamFrame[]
-}
-
-function running(admitted?: (session: string) => Promise<void>, sessionId = SESSION): Running {
-  const nats = new FakeNats()
-  const mod = fakeLink()
-  const warnings: string[] = []
-  const observed: ModEvent[] = []
-  const runner = startAgentStream({
-    connection: nats,
-    followsSessionId: true,
-    link: mod.link,
-    observe: (event) => void observed.push(event),
-    sessionId,
-    warn: (text) => void warnings.push(text),
-    ...(admitted === undefined ? {} : { admitted }),
-  })
-  return {
-    answered: (reply) => {
-      const sent = nats.published.filter((message) => message.subject === reply).at(-1)
-      return sent === undefined
-        ? undefined
-        : (JSON.parse(new TextDecoder().decode(sent.data)) as AgentStreamReplay)
-    },
-    control: async (session, body, reply) => {
-      nats.emit(agentStreamControlSubject(session), JSON.stringify(body), reply)
-      await settle()
-    },
-    frames: (session) =>
-      nats.published
-        .filter((message) => message.subject === agentStreamFramesSubject(session))
-        .map((message) => JSON.parse(new TextDecoder().decode(message.data)) as AgentStreamFrame),
-    mod,
-    nats,
-    observed,
-    runner,
-    warnings,
-  }
-}
-
-const replayRequest = { type: "replay", v: AGENT_STREAM_PROTOCOL } as const
-const watchRequest = { type: "watch", v: AGENT_STREAM_PROTOCOL } as const
-
-function prompt(uuid: string, text: string): ModEvent {
-  return {
-    door: "prompt",
-    kind: "append",
-    message: { content: [{ text, type: "text" }], role: "user", type: "user" },
-    origin: { kind: "unclassified" },
-    uuid,
-  }
-}
+const temp = temporaryDirectories("claude-live-control-")
 
 test("the session takes its control subject as it starts", () => {
   const live = running()
@@ -310,6 +162,79 @@ test("a clear moves the control subject, and the new id replays nothing from bef
     [{ text: "after the clear", type: "text" }],
   ])
   live.runner.stop()
+})
+
+test("a native clear announces an empty chain on a fixed route without waiting for a turn", async () => {
+  const configDir = temp()
+  const project = join(configDir, "projects", "-workspace")
+  const at = Date.parse("2026-01-01T00:00:00.000Z")
+  await mkdir(project, { recursive: true })
+  await writeFile(
+    join(project, `${SESSION}.jsonl`),
+    `${Array.from({ length: AGENT_STREAM_LIMITS.historyMessages + 1 }, (_, index) =>
+      JSON.stringify({
+        isSidechain: false,
+        message: { content: [{ text: `turn ${index}`, type: "text" }], role: "user" },
+        parentUuid: index === 0 ? null : `row-${index - 1}`,
+        sessionId: SESSION,
+        timestamp: new Date(at + index).toISOString(),
+        type: "user",
+        uuid: `row-${index}`,
+      }),
+    ).join("\n")}\n`,
+  )
+  let now = at + 1_000
+  const route = "0c3b6f6e-0000-4000-8000-000000000003"
+  const options = {
+    followsSessionId: false,
+    now: () => now,
+    transcript: { configDir, sessionId: SESSION },
+  }
+  const attachedReplay = async (live: Running, reply: string) => {
+    await live.control(route, watchRequest)
+    await live.control(route, replayRequest, reply)
+    await waitFor(async () => live.answered(reply) !== undefined, "the fixed route's replay")
+    const replay = live.answered(reply)
+    if (replay === undefined || !("conversation" in replay) || replay.conversation === undefined) {
+      throw new Error("Expected a conversation on the fixed route")
+    }
+    return { ...replay, conversation: replay.conversation }
+  }
+  const prior = running(undefined, route, options)
+  let id: string
+  try {
+    const replay = await attachedReplay(prior, "_INBOX.fixed-prior")
+    id = replay.conversation.id
+    expect(conversationFrames(replay.frames)).toHaveLength(AGENT_STREAM_LIMITS.historyMessages)
+  } finally {
+    prior.runner.stop()
+    prior.mod.close()
+  }
+
+  now += 1_000
+  const live = running(undefined, route, options)
+  try {
+    const resumed = await attachedReplay(live, "_INBOX.fixed-resumed")
+    expect(resumed.conversation.id).toBe(id)
+    if (typeof resumed.earlier !== "string") throw new Error("Expected the resumed cursor")
+    const subscriptions = live.nats.subscribes
+    live.mod.moveSession(CLEARED)
+    const notice = live
+      .frames(route)
+      .find((frame) => frame.kind === "conversation" && frame.changed)
+    if (notice?.kind !== "conversation") throw new Error("Expected the native clear notice")
+    expect(notice.id).not.toBe(id)
+    expect(live.nats.subscribes).toBe(subscriptions)
+    await live.control(route, historyRequest(resumed.earlier), "_INBOX.fixed-old")
+    const cleared = await attachedReplay(live, "_INBOX.fixed-cleared")
+    expect(cleared.conversation).toEqual(notice)
+    expect(cleared.earlier).toBeNull()
+    expect(conversationFrames(cleared.frames)).toEqual([])
+    expect(live.answered("_INBOX.fixed-old")).toBeUndefined()
+  } finally {
+    live.runner.stop()
+    live.mod.close()
+  }
 })
 
 // The link reports a `/clear` once, to the listeners it has then, and the live view starts only

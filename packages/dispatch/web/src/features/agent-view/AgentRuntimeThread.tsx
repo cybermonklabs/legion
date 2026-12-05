@@ -29,6 +29,7 @@ import {
 } from "./dispatch-marks";
 import { type LivePlace, useLiveViews } from "./live-views";
 import { storedMessages } from "./stored-messages";
+import type { AgentHistoryView, GapControl } from "./useAgentStream";
 
 /** Who wrote a stored message, when it was not the viewer: its author as Dispatch recorded it
  *  (a session's stamped title with it, for `AgentName` to name it by), and its issue if any. */
@@ -52,6 +53,11 @@ function streamId(rawId: string): string {
   return rawId.startsWith(DISPATCH_ID_PREFIX) || rawId.startsWith(STREAM_ID_PREFIX)
     ? `${STREAM_ID_PREFIX}${rawId}`
     : rawId;
+}
+
+/** History speaks in raw stream IDs, not in the keys assistant-ui renders. */
+function originalStreamId(id: string, renamed: ReadonlyMap<string, string>): string | undefined {
+  return renamed.get(id) ?? (id.startsWith(DISPATCH_ID_PREFIX) ? undefined : id);
 }
 
 /**
@@ -93,6 +99,7 @@ export function AgentRuntimeThread({
   conversation,
   empty,
   front,
+  history,
   modes,
   notice,
   onPickMode,
@@ -116,6 +123,7 @@ export function AgentRuntimeThread({
   /** Whether this is the view the person is looking at; the transcript's own scrolling reads
    *  it (`AgentThread`). */
   front: boolean;
+  history: AgentHistoryView;
   /** The delivery modes this session takes, which the `/` list offers beside its commands. */
   modes: readonly MessageDeliveryMode[];
   /** The line above a transcript that holds turns while the session is silent, by the relay's
@@ -132,8 +140,7 @@ export function AgentRuntimeThread({
    *  acts on them. */
   sends: SessionSends;
   placeholder: string;
-  /** Bumped once per rebuild of the whole transcript from the session's replay
-   *  (`useAgentStream`'s `replays`). */
+  /** Bumped once per replay merged into the transcript (`useAgentStream`'s `replays`). */
   replayCount: number;
   resetKey: string;
   sendAgain: SendAgainControl;
@@ -152,7 +159,8 @@ export function AgentRuntimeThread({
     readonly storedUsers: ReadonlySet<string>;
     readonly borrowed: ReadonlyMap<string, string>;
   } | null>(null);
-  const { rowKeys, messages } = useMemo(() => {
+  const { rowKeys, messages, renamedStreamIds } = useMemo(() => {
+    const renamed = new Map<string, string>();
     const previousKeys = committedKeys.current;
     const nextKeys = { storedUsers: new Set<string>(), borrowed: new Map<string, string>() };
     const transcript = { messages: streamedMessages, results };
@@ -215,11 +223,12 @@ export function AgentRuntimeThread({
       ) {
         borrowed = source.id;
       }
-      if (borrowed === undefined && source === undefined) {
-        return ownId === rawId ? message : { ...message, id: ownId };
-      }
       if (borrowed !== undefined) nextKeys.borrowed.set(rawId, borrowed);
       const id = borrowed === undefined ? ownId : dispatchId(borrowed);
+      if (borrowed !== undefined || id !== rawId) renamed.set(id, rawId);
+      if (borrowed === undefined && source === undefined) {
+        return id === rawId ? message : { ...message, id };
+      }
       return {
         ...message,
         id,
@@ -280,6 +289,7 @@ export function AgentRuntimeThread({
       });
     return {
       rowKeys: nextKeys,
+      renamedStreamIds: renamed,
       messages: [...streamed, ...dispatch].sort(
         (left, right) => (left.createdAt?.getTime() ?? 0) - (right.createdAt?.getTime() ?? 0)
       ),
@@ -360,15 +370,45 @@ export function AgentRuntimeThread({
     () => messages.map((message) => turnKey(message.metadata?.custom ?? {}, message.id)),
     [messages]
   );
+  const historyMessages = conversation.historyMessages;
+  const earlierIds = useMemo(() => {
+    if (historyMessages === undefined || historyMessages.size === 0) return undefined;
+    const ids = new Set<string>();
+    for (const [index, message] of messages.entries()) {
+      const key = contentIds[index];
+      const rawId = originalStreamId(message.id, renamedStreamIds);
+      if (rawId !== undefined && key !== undefined && historyMessages.has(rawId)) {
+        ids.add(key);
+      }
+    }
+    return ids;
+  }, [contentIds, historyMessages, messages, renamedStreamIds]);
+  const gapControls = useMemo(() => {
+    if (history.gaps.length === 0) return undefined;
+    const byStreamId = new Map(history.gaps.map((gap) => [gap.beforeMessageId, gap]));
+    const byTurn = new Map<string, GapControl>();
+    for (const [index, message] of messages.entries()) {
+      // Match by stream ID, then render at the same key as the turn (possibly a Dispatch ID).
+      const rawId = originalStreamId(message.id, renamedStreamIds);
+      const gap = rawId === undefined ? undefined : byStreamId.get(rawId);
+      const key = contentIds[index];
+      if (gap !== undefined && key !== undefined) byTurn.set(key, gap);
+    }
+    return byTurn;
+  }, [contentIds, history.gaps, messages, renamedStreamIds]);
 
   return (
     <AssistantRuntimeProvider runtime={runtime}>
       <AgentThread
         commands={commands}
         contentIds={contentIds}
+        earlierIds={earlierIds}
+        earlierTurns={history.control}
         empty={empty}
         front={front}
+        gapControls={gapControls}
         held={sendDisabled}
+        historyPages={history.pages}
         initialPlace={initialPlace}
         modes={modes}
         notice={notice}
