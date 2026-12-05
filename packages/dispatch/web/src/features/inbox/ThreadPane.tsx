@@ -2,12 +2,13 @@
  * The Inbox's reading column for a Reply or an Agent row: one body per shape the thread comes
  * in, each marked `data-inbox-pane-body`.
  *
- * A thread that needs no document is drawn whole under the frame's head (`ThreadBodyPane`); a
- * thread whose document the column can open is drawn in that document, at the block it belongs
- * to (`ThreadDocumentBody`) - a comment thread anchored to text of a document, an issue's or a
- * project's, below its block, a decision block's ask in the block itself. A document that cannot
- * be opened, and an anchor that cannot be placed, fall back to the thread alone with the text it
- * is anchored to.
+ * A thread that needs no document is drawn whole in its card, under the frame's head
+ * (`ThreadBodyPane`); a thread whose document the column can open is drawn in that document, at
+ * the block it belongs to (`ThreadDocumentBody`) - a comment thread anchored to text of a
+ * document, an issue's or a project's, below its block, a decision block's ask in the block
+ * itself. A document that cannot be opened, and an anchor that cannot be placed, fall back to the
+ * thread alone in that same card, with the text it is anchored to, in the column the document
+ * stood in.
  */
 
 import { inboxThreadRow } from "@legion/contracts/dispatch-api-constants";
@@ -72,22 +73,39 @@ function ThreadBodyContent({
   );
 }
 
-/** A thread that needs no document: a comment thread anchored to no text, an issue message
- *  conversation, an ask that is not a decision block, and a thread whose document the column
- *  could not open, which shows the quote the thread is anchored to in place of it.
+/** The thread's own card: its frame head - the kind, the issue line, **Dismiss** and the "⋯"
+ *  menu with **Open page** - over the thread, in the card's frame (the design's Part 2, 10.3
+ *  rows 1 and 2). */
+function ThreadPaneCard({
+  children,
+  thread,
+}: {
+  children: ReactNode;
+  thread: MyReplyRow;
+}): ReactNode {
+  return (
+    <article className={`relative w-full rounded-lg border ${dsCardFrame}`}>
+      <ThreadFrameHead thread={thread} />
+      <div className="px-4 pt-3 pb-4 max-md:px-3">{children}</div>
+    </article>
+  );
+}
+
+/** A thread that needs no document: a comment thread on an issue anchored to no text, an issue
+ *  message conversation, an ask that is not a decision block, an Agent row's thread, and a
+ *  project document's thread anchored to no text.
  *
- *  The thread stands in the card's own frame, under its head (the design's Part 2, 10.3 rows 1
- *  and 2), and nothing stands above that card: the loose "Open page ⧉ Dismiss" line the column
- *  drew was the pane's own head, which 9.4 takes away (step 9's review, fix 5). An ask's thread
- *  is the ask's own card, which carries its frame already, so this draws the head over it and
- *  no second frame around it. */
+ *  The thread stands in its card (`ThreadPaneCard`), and nothing stands above that card: the
+ *  loose "Open page ⧉ Dismiss" line the column drew was the pane's own head, which 9.4 takes
+ *  away (step 9's review, fix 5). An ask's thread is the ask's own card, which carries its frame
+ *  already, so this draws no second frame around it. */
 function ThreadBodyPane(pane: ThreadBodyProps): ReactNode {
   const body = <ThreadBodyContent {...pane} />;
   // An ask's thread is the ask's own card, which carries the frame and its head already, with
   // Dismiss in it (`ThreadBody.tsx`'s `AskThreadBody`): this draws no second head over it.
   // Until that read lands, and where it failed, the body is a skeleton or a line of its own
-  // with no card to carry a head, so the column draws its own over it: Open page and Dismiss
-  // stand there at every other body (the design's Part 2, 10.3 row 1).
+  // with no card to carry a head, so the column draws the thread's card around it: Open page
+  // and Dismiss stand there at every other body (the design's Part 2, 10.3 row 1).
   if (pane.carded === true) {
     return (
       <PaneFrame head={null} label="Selected thread">
@@ -97,10 +115,7 @@ function ThreadBodyPane(pane: ThreadBodyProps): ReactNode {
   }
   return (
     <PaneFrame head={null} label="Selected thread">
-      <article className={`relative w-full rounded-lg border ${dsCardFrame}`}>
-        <ThreadFrameHead thread={pane.thread} />
-        <div className="px-4 pt-3 pb-4 max-md:px-3">{body}</div>
-      </article>
+      <ThreadPaneCard thread={pane.thread}>{body}</ThreadPaneCard>
     </PaneFrame>
   );
 }
@@ -115,8 +130,14 @@ function ThreadBodyPane(pane: ThreadBodyProps): ReactNode {
  * because the block draws the question, its answer and its thread itself (`AskBlockCard`).
  *
  * It falls back to the thread alone, with its quote, when the document cannot be opened - and,
- * for a thread the column must place itself, when the document holds no such block: an orphaned
- * anchor, or one naming a block that has gone, leaves the thread nowhere to be drawn.
+ * for a thread the column must place itself, when the document holds no such block: one naming
+ * a block that has gone leaves the thread nowhere to be drawn. An anchor that names no block at
+ * all - orphaned, or a selection across blocks - reads no document and is that fall-back from
+ * the start (`blockId` undefined). A comment thread's fall-back is the thread's own card, frame
+ * head and all (`ThreadPaneCard`), drawn in the column the document stood in, so the reader keeps
+ * Dismiss and Open page over the thread. Both shapes are this one body, so a row that comes to
+ * say its anchor is orphaned while the reader reads the fall-back keeps the column, the card and
+ * the thread where they stand: React swaps nothing, and the thread does not open a second time.
  */
 function ThreadDocumentBody({
   anchoredThread,
@@ -128,6 +149,7 @@ function ThreadDocumentBody({
   issueKey,
   loadingName,
   questionDocument,
+  textChanged = false,
   thread,
 }: {
   anchoredThread: ProofDocumentProps["anchoredThread"];
@@ -135,7 +157,9 @@ function ThreadDocumentBody({
    *  which holds its question and answers it (`PaneDocument`'s `around`). */
   around?: (document: ReactNode, at: DocumentAtBlock) => ReactNode;
   artifactId: string;
-  blockId: string;
+  /** The block the column opens the document at; undefined where the anchor names none the
+   *  column can place the thread at, and the body is then its fall-back from the start. */
+  blockId: string | undefined;
   body: Extract<ThreadPaneBody, "ask" | "document">;
   /** The block whose card this column draws around the document, so the block draws none of
    *  its own. */
@@ -146,8 +170,14 @@ function ThreadDocumentBody({
   /** The issue document of a decision block's ask, which the head's **Open page** opens once
    *  the column shows it; undefined for every other thread. */
   questionDocument: QuestionDocument | undefined;
+  /** Whether the text the thread is anchored to is gone from its document, which the fall-back
+   *  says above the quote. */
+  textChanged?: boolean;
   thread: MyReplyThreadRow;
 }): ReactNode {
+  const alone = (
+    <ThreadBodyContent body={body} fallback quote textChanged={textChanged} thread={thread} />
+  );
   return (
     <DocumentPane
       anchoredThread={anchoredThread}
@@ -175,7 +205,9 @@ function ThreadDocumentBody({
       }
       artifactId={artifactId}
       blockId={blockId}
-      fallback={<ThreadBodyContent body={body} fallback quote thread={thread} />}
+      // A decision block's ask has landed its read (`AskThreadPane`), so its body is the ask's
+      // own card and carries its head; a comment thread's is drawn in the thread's card.
+      fallback={body === "ask" ? alone : <ThreadPaneCard thread={thread}>{alone}</ThreadPaneCard>}
       head={null}
       hostedBlockId={hostedBlockId}
       issueKey={issueKey}
@@ -255,26 +287,37 @@ export function ThreadPane({ thread }: { thread: MyReplyRow }): ReactNode {
     return <AskThreadPane thread={row} />;
   }
   const anchor = row.anchor;
-  const blockId = anchor?.block_id;
   // A comment anchored to text of a document opens in that document, whether the document is an
   // issue's (the row carries `issue`) or a project's (the row carries `document`).
-  const inDocument = row.kind === "comment" && anchor !== undefined;
-  if (inDocument && !anchor.orphaned && blockId !== null && blockId !== undefined) {
+  if (row.kind === "comment" && anchor !== undefined) {
+    // The block the column places the thread at. An anchor that names none - orphaned, a live
+    // selection across top-level blocks, or a legacy anchor waiting for its block backfill - is
+    // the document body falling back to the thread alone, with its quote, and reads no document.
+    // Only an orphaned anchor also gets the document page's sentence that the text changed, as
+    // the margin's card says "Text changed." only over one (`margin/ThreadCard.tsx`): the others'
+    // text still exists. Both are this one body, so a row read again that now says its anchor is
+    // orphaned changes what the fall-back the reader is reading says, and swaps no column for
+    // another.
+    const placed = anchor.orphaned || anchor.block_id === null ? undefined : anchor.block_id;
     return (
       <ThreadDocumentBody
-        anchoredThread={{
-          blockId,
-          // The column this thread is drawn in is the document's, which the pane places at the
-          // anchored block. So this thread does not open at its first unread message: bounded,
-          // the later of two writers would win, and the opening of the row would be decided by
-          // when its replies are drawn. A thread the pane shows on its own, and the fall-back
-          // it draws where the document holds no such block, open at theirs as they do today
-          // (`ThreadBodyContent`).
-          children: <ThreadBody thread={thread} />,
-          markId: anchor.mark_id,
-        }}
+        anchoredThread={
+          placed === undefined
+            ? undefined
+            : {
+                blockId: placed,
+                // The column this thread is drawn in is the document's, which the pane places at
+                // the anchored block. So this thread does not open at its first unread message:
+                // bounded, the later of two writers would win, and the opening of the row would
+                // be decided by when its replies are drawn. A thread the pane shows on its own,
+                // and the fall-back it draws where the document holds no such block, open at
+                // theirs as they do today (`ThreadBodyContent`).
+                children: <ThreadBody thread={thread} />,
+                markId: anchor.mark_id,
+              }
+        }
         artifactId={anchor.artifact_id}
-        blockId={blockId}
+        blockId={placed}
         body="document"
         // An issue's document is read with its issue, as the issue page reads it, so a closed
         // issue's document opens closed here too.
@@ -286,24 +329,20 @@ export function ThreadPane({ thread }: { thread: MyReplyRow }): ReactNode {
           (row.issue === undefined ? "the document" : `${row.issue.key}'s document`)
         }
         questionDocument={undefined}
+        textChanged={anchor.orphaned}
         thread={row}
       />
     );
   }
-  // A thread in a document whose anchor cannot be placed - orphaned, or naming no block - is the
-  // document body falling back to the thread alone, with its quote. It reads no document. Only an
-  // orphaned anchor also gets the document page's sentence that the text changed, as the margin
-  // says "Text changed." only over one (`ThreadCard`): an anchor that names no block and is not
-  // orphaned is a live selection across top-level blocks, or a legacy anchor waiting for its
-  // block backfill, whose text still exists. A project document's thread anchored to no text is
-  // drawn as that fall-back too, with no quote and no sentence, since no text of it changed.
-  const ofDocument = inDocument || row.document !== undefined;
+  // A project document's thread anchored to no text is drawn as the document body's fall-back,
+  // with no quote and no sentence, since no text of it changed; a comment on an issue anchored
+  // to no text, and an issue message conversation, are the issue's own.
+  const ofDocument = row.document !== undefined;
   return (
     <ThreadBodyPane
       body={ofDocument ? "document" : "issue"}
       fallback={ofDocument}
-      quote={inDocument}
-      textChanged={inDocument && anchor.orphaned}
+      quote={false}
       thread={row}
     />
   );

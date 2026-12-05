@@ -4,6 +4,7 @@
  *  approval it is marked against */
 import { type Browser, expect, test } from "@playwright/test";
 
+import { CHANGED_TEXT_SENTENCE } from "../web/src/features/doc/changed-text";
 import { createArtifactComment, editArtifact } from "./api";
 import { blockId } from "./editor";
 import { inboxList, inboxPane, openPageLink, selectedRow, selectRow } from "./inbox-pane";
@@ -335,13 +336,47 @@ async function keepsTheColumn(browser: Browser, run: QuestionRun): Promise<void>
         session
       );
       const firstUnread = pane.locator("[data-inbox-thread-first-unread]");
-      await expect(pane.locator("[data-inbox-pane-fallback]")).toBeVisible();
+      const fallback = pane.locator("[data-inbox-pane-fallback]");
+      await expect(fallback).toBeVisible();
+      // The block's section bar goes with the block: left beside the fall-back, it stood far
+      // below the thread and kept the document's old height as blank scroll under it.
+      await expect(pane.getByTestId("pane-section-bar")).toHaveCount(0);
+      // The fall-back is the thread's own card, under its frame head, which carries Dismiss as
+      // the pane head over the fall-back did before the card's frame took the head over.
+      const card = pane.locator("article", { has: page.locator("[data-inbox-pane-fallback]") });
+      const head = card.locator("[data-ask-card-head]");
+      await expect(head.getByRole("button", { name: /^Dismiss: / })).toBeVisible();
       await expect(firstUnread).toBeVisible();
       await expect(firstUnread).toContainText(THREAD_REPLY);
       await expect
         .poll(() => offsetInColumn(page, "[data-inbox-thread-first-unread]"))
         .toBeLessThanOrEqual(8);
       expect(await offsetInColumn(page, "[data-inbox-thread-first-unread]")).toBeGreaterThan(-8);
+
+      // The reader reads on down the thread. Then the Inbox's rows are read again, as a late
+      // read of them lands, and the row now says the anchor is orphaned: the pane says the text
+      // changed over the same card, in the same column, and opens the thread no second time, so
+      // what the reader is reading stays on the line it stood on.
+      await moveColumnTo(page, (await restingColumn(page)).top + 120);
+      await restingColumn(page);
+      const reading = await offsetInColumn(page, "[data-inbox-thread-first-unread]");
+      await focusAfterStaleness(page);
+      await expect(card.getByText(CHANGED_TEXT_SENTENCE)).toBeVisible();
+      await restingColumn(page);
+      const read = await offsetInColumn(page, "[data-inbox-thread-first-unread]");
+      expect(
+        Math.abs(read - reading),
+        `the first unread message stood ${reading} px down the column and stands ${read} px now`
+      ).toBeLessThanOrEqual(1);
+
+      // Open page, in the head's "⋯" menu, opens the thread on its own page. It is read last:
+      // the press brings the head into view, which moves the column.
+      await head.locator("[data-ask-more]").click();
+      await expect(head.getByRole("link", { exact: true, name: "Open page" })).toHaveAttribute(
+        "href",
+        new RegExp(`\\?comment=${threadId}$`)
+      );
+      await expect(head.getByRole("link", { exact: true, name: "Open page" })).toBeVisible();
     }
   } finally {
     await alice.close();

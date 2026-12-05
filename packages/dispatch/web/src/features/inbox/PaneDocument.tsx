@@ -15,6 +15,7 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useLayoutEffect,
   useRef,
   useState,
 } from "react";
@@ -265,7 +266,9 @@ function useDocumentAtBlock({
   markId,
 }: {
   artifactId: string;
-  blockId: string;
+  /** The block the column is opened at; undefined where there is none to place, which reads
+   *  no document and shows none, so the host draws its fall-back (`DocumentPane`). */
+  blockId: string | undefined;
   issueKey: string | null;
   item: string;
   /** The comment's own mark, for a thread anchored to text; null for a decision block. */
@@ -291,13 +294,21 @@ function useDocumentAtBlock({
     ...issueQuery(issueKey ?? undefined),
     enabled: issueKey !== null,
   });
-  const artifactQuery = useQuery({ ...artifactQueryOptions(artifactId), enabled: settled });
+  // Nothing is read for a column with no block to open the document at: it shows its fall-back.
+  const placeable = blockId !== undefined;
+  const artifactQuery = useQuery({
+    ...artifactQueryOptions(artifactId),
+    enabled: settled && placeable,
+  });
   // The read the document page's own editor is admitted by: the server answers it `409
   // DOC_SCHEMA` for a tree outside the Proof schema, and the page offers a repair or a rebuild
   // for what it says. A column beside a list offers neither, so it reads the text itself, under
   // the page's own key, and falls back to the card rather than mounting a document that cannot
   // open.
-  const textQuery = useQuery({ ...liveTextQueryOptions(artifactId), enabled: settled });
+  const textQuery = useQuery({
+    ...liveTextQueryOptions(artifactId),
+    enabled: settled && placeable,
+  });
 
   const artifact = artifactQuery.data;
   // A document whose own admission failed after this column's read succeeded falls back too: the
@@ -306,7 +317,7 @@ function useDocumentAtBlock({
   // document it is about, so selecting another row is not answered with the last one's failure.
   const [unavailable, setUnavailable] = useState<string | undefined>(undefined);
   const failed = artifactQuery.isError || textQuery.isError || unavailable === artifactId;
-  const showsDocument = !failed && artifact !== undefined;
+  const showsDocument = placeable && !failed && artifact !== undefined;
 
   // The editor draws its blocks after the socket syncs, and a diagram or a picture moves them
   // again afterwards, so the placement runs on every change of the drawn document: the scroll
@@ -318,7 +329,7 @@ function useDocumentAtBlock({
     setBlockFound(undefined);
     const column = scroller.current;
     const drawn = content.current;
-    if (column === null || drawn === null || !showsDocument) {
+    if (column === null || drawn === null || blockId === undefined || !showsDocument) {
       return;
     }
     // One scroll is never enough for a section deep in a document: the editor draws its blocks
@@ -345,9 +356,13 @@ function useDocumentAtBlock({
           return;
         }
         // The document stands drawn in the column, which is what the clocks are of, even where
-        // the block the column was opened at is not one of its blocks.
+        // the block the column was opened at is not one of its blocks. The bar goes with the
+        // block: it marked a section of a document the column no longer shows, and drawn beside
+        // the fall-back it stood far below the thread and kept the column's whole old height as
+        // blank scroll under it.
         hold?.drawing();
         setBlockFound(false);
+        setSectionBar(undefined);
         return;
       }
       hold?.drawing();
@@ -417,9 +432,22 @@ function useDocumentAtBlock({
     };
   }, [item]);
 
+  // An item with no block to place opens at the start of the column, as a pane of its own does:
+  // the scroller is one element that outlives the row, so its fall-back would otherwise open at
+  // the offset the row before it left. Written in the layout pass, so it lands before the
+  // thread's own opening scroll in that fall-back, a passive effect (`ThreadBody.tsx`). It is of
+  // the item alone, and reads the block as that item opens: a row read again that comes to name
+  // no block is the same item, whose column stays where the reader has it.
+  useLayoutEffect(() => {
+    const column = scroller.current;
+    if (column !== null && blockId === undefined) {
+      putTheBoxAt(column, 0);
+    }
+  }, [item]);
+
   const skipToBlock = useCallback(() => {
     const column = scroller.current;
-    if (column !== null) {
+    if (column !== null && blockId !== undefined) {
       // The reader's own placement: the column is theirs from here, so the section's is over.
       // The drawn document is what the skip's re-run watches, so a card, a picture or a font
       // drawing above the block puts the block back at the top rather than pushing it down the
@@ -532,9 +560,15 @@ export function DocumentPane({
    *  back to the block (`DocumentAtBlock`). */
   around?: (document: ReactNode, at: DocumentAtBlock) => ReactNode;
   artifactId: string;
-  blockId: string;
+  /** The block the column opens the document at; undefined where the host has none to place,
+   *  and the pane then reads no document and draws its fall-back: an anchor that names no block
+   *  (`ThreadPane.tsx`). */
+  blockId: string | undefined;
   /** What the column draws in this frame instead of the document: the question's own card, or
-   *  the thread alone with the text it is anchored to, marked as the host marks it. */
+   *  the thread alone with the text it is anchored to, marked as the host marks it. It is drawn
+   *  at the one place of the frame whatever it stands in for - a read that failed, a block the
+   *  document no longer holds, or no block at all - so a move between those keeps it mounted,
+   *  with the column it stands in. */
   fallback: ReactNode;
   /** The head above the document, given what the column found in it; none where the card's own
    *  frame head carries every control of the item (the design's Part 2, 9.4). */
@@ -568,7 +602,7 @@ export function DocumentPane({
   const { artifact, blockFound, failed, user } = document;
 
   const body = (): ReactNode => {
-    if (failed || (anchoredThread !== undefined && blockFound === false)) {
+    if (blockId === undefined || failed || (anchoredThread !== undefined && blockFound === false)) {
       return fallback;
     }
     const opened =
