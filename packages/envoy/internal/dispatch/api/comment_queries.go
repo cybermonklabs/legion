@@ -44,14 +44,19 @@ func (s *server) listComments(w http.ResponseWriter, r *http.Request) {
 //
 // The validator stands on the list's watermark: a counter per comment-list owner that three
 // deferred constraint triggers raise for every write of comments, comment_mentions and
-// comment_deliveries (migration 20261106020619). It cannot stand on the issue's last_seq the way
-// the feed's does, because a delivery claim and the resolution recorded before a send write a
-// delivery row and append no event at all (comment_delivery.go), and a reader whose list now
-// shows that attempt would be answered 304. Deferred to commit, the counter rises inside the
-// writing transaction, so a reader sees the new rows and the new counter together or neither.
+// comment_deliveries (migration 20261106020619), and that the index of a comment's or an ask's
+// blocks raises for the lists whose replies name one of those blocks (refs.ItemIndexing.Queue):
+// a reply carries the text of the block it answers, read from the blocks the index writes
+// (hydrateCommentReplyBlocks), and the block-index reconciliation and the restoration of a
+// decided ask's wording write them with no event and no row of the three tables. It cannot stand
+// on the issue's last_seq the way the feed's does, because a delivery claim and the resolution
+// recorded before a send write a delivery row and append no event at all (comment_delivery.go),
+// and a reader whose list now shows that attempt would be answered 304. Deferred to commit, the
+// triggers' counter rises inside the writing transaction, and the index raises it in its own, so
+// a reader sees the new rows and the new counter together or neither.
 //
-// last_seq is hashed in beside it for the one part of the answer those three tables do not
-// decide: a reply that answers a block carries that block's reference, built from the owner's
+// last_seq is hashed in beside it for the one part of the answer those writes do not decide: a
+// reply that answers a block carries that block's reference, built from the owner's
 // project key and the document's slug (refs.ReplyBlocks), and a rename of either moves the
 // owner's event sequence without touching a comment row. The owner and the ?artifact= scope are
 // in the hash too, and so is an issue's created_at, so no two lists of one deploy can be given

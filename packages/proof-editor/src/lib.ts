@@ -65,7 +65,6 @@ import {
   agentCursorPlugin,
 } from "proof-sdk-upstream/src/editor/plugins/agent-cursor";
 import { arrowCommentPlugin } from "proof-sdk-upstream/src/editor/plugins/arrow-comment";
-import { authoredTrackerPlugin } from "proof-sdk-upstream/src/editor/plugins/authored-tracker";
 import {
   collabCursorBuilder,
   collabSelectionBuilder,
@@ -118,6 +117,7 @@ import { dispatchMarkHandler, dispatchMarkPlugins } from "./dispatch-marks";
 import { registerPopoverHookInstance } from "./dispatch-popover-hook";
 import type { BlockMark, ChangeDecorations } from "./display-decorations";
 import { type DocumentJSON, documentFromJSON } from "./document-json";
+import { authoredTrackerPlugin } from "./editor/plugins/authored-tracker";
 import { BLOCK_ID_DOM_ATTR, blockIdOf } from "./editor/schema/block-ids";
 import { blockIdPlugins } from "./editor/schema/block-ids-plugin";
 import { withoutLeafMarks } from "./editor/schema/leaf-marks";
@@ -131,6 +131,7 @@ import {
   pulseHighlight,
   setActiveHighlights,
 } from "./editor-highlights";
+import { keptStoredMarksPlugin } from "./kept-stored-marks";
 import { configureListTab, listTabPlugin } from "./list-tab";
 import { mermaidCodeBlockPlugin } from "./mermaid-code-block-view";
 import type { MermaidDrawer } from "./mermaid-svg";
@@ -820,6 +821,9 @@ async function theConstruction(
     .use(caretAfterTypingPlugin)
     // The composer's own record-mark writes are never undo steps
     .use(recordMarkHistoryPlugin)
+    // A mark's input rule closes its mark for the text typed next, which a doc-changing transaction
+    // a plugin appends would undo (./kept-stored-marks.ts)
+    .use(keptStoredMarksPlugin)
     .use(editorHighlightsPlugin)
     .use(editorChangeDecorationsPlugin)
     .use(referenceDecorationsPlugin)

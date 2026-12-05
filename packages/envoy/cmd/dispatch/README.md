@@ -9135,6 +9135,12 @@ Each item below names a status and code, then its meaning.
   Such a replace was read as an empty `with`, which deleted the text its `find` matched, or applied beside a member it never read; `with: ""` still deletes the match on purpose.
   The message names the operation and each such member: `operation 1: replace names no with, which would delete the text find matches, and carries markdown, which replace does not take; …`.
 
+- `400 INSERT_DOES_NOT_FIT`
+
+  An `insert` writes markdown, or a `move` lands a block, that the typed block it lands in cannot hold where the anchor puts it: a `requirement`, a `check` or a `plan_task` holds paragraphs alone, and an `ask` the paragraphs of its question and then one bullet list of options; nothing in the batch is written.
+  An insert or a move anchored on a block inside a typed block, by the block's id or by a quote of its text, lands inside that typed block beside the block it names.
+  The message names the operation, the anchor, the block it lands in and its id, its rule and what breaks it, and the anchor on that block itself that lands the markdown or the moved block outside it instead: `operation 0: insert after "block:<id>" lands inside the requirement block "r1", whose content rule, paragraph+, cannot hold a heading there; …`, and for a `move` `operation 0: move after "block:<id>" lands inside the requirement block "r1", whose content rule, paragraph+, cannot hold a heading there; anchor the move on the requirement block itself (after: "block:r1") to land the block beside it`.
+
 - `400 TABLE_WIDTH`
 
   A table-row fragment holds text in a cell past its target table's width; blank cells there are dropped.

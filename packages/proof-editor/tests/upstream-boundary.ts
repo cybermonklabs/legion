@@ -16,13 +16,12 @@
  * pinned sources are stale, and stale declarations are a lie tsc cannot catch.
  */
 
-import type { setCurrentActor } from "proof-sdk-upstream/src/editor/actor";
+import type { getCurrentActor, setCurrentActor } from "proof-sdk-upstream/src/editor/actor";
 import type {
   agentCursorCtx,
   agentCursorPlugin,
 } from "proof-sdk-upstream/src/editor/plugins/agent-cursor";
 import type { arrowCommentPlugin } from "proof-sdk-upstream/src/editor/plugins/arrow-comment";
-import type { authoredTrackerPlugin } from "proof-sdk-upstream/src/editor/plugins/authored-tracker";
 import type {
   collabCursorBuilder,
   collabSelectionBuilder,
@@ -42,6 +41,7 @@ import type {
   deleteMark,
   getMarks,
   MarkRange,
+  marksPluginKey,
   marksPlugins,
   reject,
   reply,
@@ -74,11 +74,11 @@ type NotAny<T> = 0 extends 1 & T ? false : true;
 type Assert<T extends true> = T;
 
 export type UpstreamBoundaryIsTyped = [
+  Assert<NotAny<typeof getCurrentActor>>,
   Assert<NotAny<typeof setCurrentActor>>,
   Assert<NotAny<typeof agentCursorCtx>>,
   Assert<NotAny<typeof agentCursorPlugin>>,
   Assert<NotAny<typeof arrowCommentPlugin>>,
-  Assert<NotAny<typeof authoredTrackerPlugin>>,
   Assert<NotAny<typeof collabCursorBuilder>>,
   Assert<NotAny<typeof collabSelectionBuilder>>,
   Assert<NotAny<typeof findHighlightsPlugin>>,
@@ -97,6 +97,7 @@ export type UpstreamBoundaryIsTyped = [
   Assert<NotAny<typeof deleteMark>>,
   Assert<NotAny<typeof getMarks>>,
   Assert<NotAny<MarkRange>>,
+  Assert<NotAny<typeof marksPluginKey>>,
   Assert<NotAny<typeof marksPlugins>>,
   Assert<NotAny<typeof reject>>,
   Assert<NotAny<typeof reply>>,

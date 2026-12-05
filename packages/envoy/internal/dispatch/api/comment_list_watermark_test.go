@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync"
 	"testing"
@@ -10,17 +11,22 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // A comment list is answered under a validator read before its body is built: the watermark three
 // deferred constraint triggers raise for every write of comments, comment_mentions and
-// comment_deliveries (migration 20261106020619, answerCommentList). This file holds that bargain
-// to both of its sides - every write the list shows moves the validator, and a read that finds it
-// unmoved builds nothing - and to the two properties the triggers' shape turns on: a write held
-// open blocks no other write of the same list, and two writers committing at once each keep their
-// bump.
+// comment_deliveries (migration 20261106020619, answerCommentList), and that an index of a
+// comment's or an ask's blocks raises for the lists replying to them (refs.ItemIndexing.Queue).
+// This file holds that bargain to both of its sides - every write the list shows moves the
+// validator, and a read that finds it unmoved builds nothing - and to the two properties the
+// triggers' shape turns on: a write held open blocks no other write of the same list, and two
+// writers committing at once each keep their bump.
 
 // commentListOf is the route an issue's comment list is read at.
 func commentListOf(key string) string {
@@ -201,6 +207,249 @@ func TestAMentionWrittenAndRemovedEachMoveTheCommentListsValidator(t *testing.T)
 
 	if moved := issueLastSeq(t, database, issue.Key); moved != lastSeq {
 		t.Fatalf("the issue's last_seq moved from %d to %d; neither mention write appends an event", lastSeq, moved)
+	}
+}
+
+// The block index's re-index of an owed post moves the validator of the comment list showing a
+// reply that names one of its blocks, though it writes no row of comments, comment_mentions or
+// comment_deliveries and appends no event (refs.IndexOwedItemBlocks, INFRA-4345 R22). A reply
+// carries the text of the block it answers, read from the post's block rows (refs.ReplyBlocks):
+// a block of the comment it answers, or a part of the ask it was asked under. Each post is left
+// as an older build that cut its excerpts another way leaves it - the block's excerpt, and a sum
+// of what its blocks were read from that this build does not write - so the index rewrites the
+// excerpt, and nothing else writes between the two reads. Before the index raised the counter,
+// the list answered the first validator again, 304 to it, and the older text.
+func TestTheBlockIndexOfAnOwedPostMovesTheCommentListsValidator(t *testing.T) {
+	t.Parallel()
+	for _, post := range []struct {
+		name, project, blocks, state, item, text string
+		kind                                     refs.ItemKind
+		write                                    func(t *testing.T, handler http.Handler, key string) (string, map[string]any)
+	}{
+		{
+			name: "a block of the comment the reply answers", project: "REINDEXC",
+			blocks: "comment_blocks", state: "comment_block_state", item: "comment_id", kind: refs.ItemComment,
+			text: "Beta.",
+			write: func(t *testing.T, handler http.Handler, key string) (string, map[string]any) {
+				parent := createReferenceAPIComment(t, handler, key, "Alpha.\n\nBeta.")
+				return parent.ID, map[string]any{"body": "On beta.", "reply_to": parent.ID, "reply_to_block": "b2"}
+			},
+		},
+		{
+			name: "a part of the ask the reply was asked under", project: "REINDEXA",
+			blocks: "ask_blocks", state: "ask_block_state", item: "ask_id", kind: refs.ItemAsk,
+			text: "Monday — Ship at the start of the week.",
+			write: func(t *testing.T, handler http.Handler, key string) (string, map[string]any) {
+				ask := createPartAsk(t, handler, key, "Which day do we ship?",
+					map[string]string{"label": "Monday", "description": "Ship at the start of the week."},
+					map[string]string{"label": "Tuesday"})
+				return ask.ID, map[string]any{"body": "Monday works for us.", "ask_id": ask.ID, "reply_to_block": "b2"}
+			},
+		},
+	} {
+		t.Run(post.name, func(t *testing.T) {
+			t.Parallel()
+			const older = "As an older build cut it."
+			handler, database := newTestHandlerWithStore(t)
+			issue := createInteractionIssue(t, handler, post.project, "A re-indexed post", "A spec")
+			id, input := post.write(t, handler, issue.Key)
+			reply := createThreadComment(t, handler, issue.Key, input, "alice")
+			ctx := context.Background()
+			if tag, err := database.Pool.Exec(ctx, `update `+post.blocks+` set excerpt = $2 where `+post.item+` = $1::uuid and block_id = 'b2'`,
+				id, older); err != nil || tag.RowsAffected() != 1 {
+				t.Fatalf("write b2 of %s %s as an older build cut it: %s, %v", post.kind, id, tag, err)
+			}
+			if tag, err := database.Pool.Exec(ctx, `update `+post.state+` set body_sha256 = 'an older build''s sum', owed_at = now() where `+post.item+` = $1::uuid`,
+				id); err != nil || tag.RowsAffected() != 1 {
+				t.Fatalf("owe %s %s its block index, with the sum an older build wrote: %s, %v", post.kind, id, tag, err)
+			}
+			target := commentListOf(issue.Key)
+			first := listRead(t, handler, target, listReadOptions{trees: true})
+			before := listETagOf(t, first, "GET "+target+" before the block index")
+			requireReplyBlockText(t, first, reply.ID, older, "before the block index")
+			lastSeq := issueLastSeq(t, database, issue.Key)
+
+			if indexed, err := refs.IndexOwedItemBlocks(ctx, database.Pool, refs.OwedItemBlock{Kind: post.kind, ID: id}, testOrigins); err != nil || !indexed {
+				t.Fatalf("the block index indexed %s %s = %v (%v), want it indexed", post.kind, id, indexed, err)
+			}
+			if moved := issueLastSeq(t, database, issue.Key); moved != lastSeq {
+				t.Fatalf("the issue's last_seq moved from %d to %d; this case needs a write that appends no event", lastSeq, moved)
+			}
+			requireMovedValidator(t, handler, target, before, "the block index rewrote the block the reply names")
+			requireReplyBlockText(t, listRead(t, handler, target, listReadOptions{trees: true}), reply.ID, post.text, "after the block index")
+		})
+	}
+}
+
+// The boot's restoration of a decided ask's wording writes the ask's parts again with no event and
+// no row of comments, comment_mentions or comment_deliveries, and it indexes the asks of many
+// owners in one batch with no owner lock over them all, so the batch raises the comment lists
+// replying to those parts once, after every other statement it sends
+// (docs.Service.RestoreDecidedWordings, store.WriteBatch.QueueLast, INFRA-4345 R22). The ask is
+// left as a task of the release before LEGION-651 leaves it, reworded in its decided row, and the
+// reconciliation has indexed the rewording, which the list's reply to the question part shows
+// before the restoration.
+func TestARestoredDecidedWordingMovesTheCommentListsValidator(t *testing.T) {
+	t.Parallel()
+	var documentService *docs.Service
+	handler, database := newInteractionHandler(t, func(database *store.Store) docs.API {
+		documentService = docs.New(docs.Deps{Store: database, Origins: testOrigins, Settle: time.Hour})
+		t.Cleanup(func() { _ = documentService.Shutdown(context.Background()) })
+		return documentService
+	})
+	ctx := context.Background()
+	issue := createInteractionIssue(t, handler, "RESTOREW", "A restored wording", "A spec")
+	ask := createPartAsk(t, handler, issue.Key, "Ship on Monday?",
+		map[string]string{"label": "Yes", "description": "Monday."},
+		map[string]string{"label": "No", "description": "Later."})
+	reply := createThreadComment(t, handler, issue.Key, map[string]any{
+		"body": "On the question.", "ask_id": ask.ID, "reply_to_block": "b1",
+	}, "alice")
+	answerPartAsk(t, handler, ask, "alice", []string{"Yes"}, "")
+	rewordAsAnEarlierRelease(t, database, issue.Key, ask, "Ship on Tuesday?",
+		[]model.AskOption{{Label: "Tuesday", Description: "Ship it."}, {Label: "No", Description: "Later."}})
+	if indexed, err := refs.IndexOwedItemBlocks(ctx, database.Pool, refs.OwedItemBlock{Kind: refs.ItemAsk, ID: ask.ID}, testOrigins); err != nil || !indexed {
+		t.Fatalf("the reconciliation indexed the reworded ask = %v (%v), want it indexed", indexed, err)
+	}
+	target := commentListOf(issue.Key)
+	first := listRead(t, handler, target, listReadOptions{trees: true})
+	before := listETagOf(t, first, "GET "+target+" before the restoration")
+	requireReplyBlockText(t, first, reply.ID, "Ship on Tuesday?", "before the restoration")
+	lastSeq := issueLastSeq(t, database, issue.Key)
+
+	if restored, _, err := documentService.RestoreDecidedWordings(ctx); err != nil || restored != 1 {
+		t.Fatalf("the boot's restoration restored %d asks (%v), want the one ask", restored, err)
+	}
+	if moved := issueLastSeq(t, database, issue.Key); moved != lastSeq {
+		t.Fatalf("the issue's last_seq moved from %d to %d; the restoration appends no event", lastSeq, moved)
+	}
+	requireMovedValidator(t, handler, target, before, "the restoration wrote the question part the reply names")
+	requireReplyBlockText(t, listRead(t, handler, target, listReadOptions{trees: true}), reply.ID, "Ship on Monday?", "after the restoration")
+}
+
+// A batch that indexes two items raises the comment lists replying to their blocks after every
+// lock its other statements take (store.WriteBatch.QueueLast, refs.ItemIndexing.Queue, INFRA-4345
+// R22). The held transaction takes ask 2's ask_block_state row and writes a comment on ask 1's
+// issue, whose commit raises that list's counter. One batch then indexes ask 1's changed parts,
+// then ask 2's, and waits on ask 2's state row. Had the batch raised ask 1's list between the two
+// indexes, the held transaction's commit would wait on that counter row while the batch waits on
+// the held one, a deadlock Postgres ends by aborting one of them (40P01). Raised last, the batch
+// takes no counter row before the held transaction commits, and both commit.
+func TestARaiseRunsAfterEveryLockItsBatchTakes(t *testing.T) {
+	t.Parallel()
+	handler, database := newTestHandlerWithStore(t)
+	ctx := context.Background()
+	type side struct {
+		issue string
+		ask   model.Ask
+	}
+	sides := make([]side, 2)
+	for index, project := range []string{"RAISEA", "RAISEB"} {
+		issue := createInteractionIssue(t, handler, project, "A list a batch raises", "A spec")
+		ask := createPartAsk(t, handler, issue.Key, "Which day do we ship?",
+			map[string]string{"label": "Monday", "description": "Ship at the start of the week."},
+			map[string]string{"label": "Tuesday"})
+		createThreadComment(t, handler, issue.Key, map[string]any{
+			"body": "Monday works for us.", "ask_id": ask.ID, "reply_to_block": "b2",
+		}, "alice")
+		sides[index] = side{issue: issue.Key, ask: ask}
+	}
+	before := make([]string, len(sides))
+	for index, side := range sides {
+		target := commentListOf(side.issue)
+		before[index] = commentListValidator(t, handler, target, "GET "+target)
+	}
+
+	batch, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("open the batch's transaction: %v", err)
+	}
+	defer func() { _ = batch.Rollback(ctx) }()
+	indexings := make([]refs.ItemIndexing, len(sides))
+	for index, side := range sides {
+		held, err := refs.ReadItemIndex(ctx, batch, refs.ItemAsk, side.ask.ID)
+		if err != nil {
+			t.Fatalf("read the parts of ask %s: %v", side.ask.ID, err)
+		}
+		reworded := side.ask
+		reworded.Options = []model.AskOption{{Label: "Monday", Description: "Ship on Monday morning."}, {Label: "Tuesday"}}
+		reader := refs.NewReader(ctx, batch, side.ask.Author, "ask", side.ask.ID, testOrigins)
+		if indexings[index], err = refs.PlanAskParts(held, reader, reworded, time.Now()); err != nil {
+			t.Fatalf("plan the reworded parts of ask %s: %v", side.ask.ID, err)
+		}
+	}
+
+	held, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("open the held transaction: %v", err)
+	}
+	defer func() { _ = held.Rollback(ctx) }()
+	if _, err := held.Exec(ctx, `select 1 from ask_block_state where ask_id = $1::uuid for no key update`, sides[1].ask.ID); err != nil {
+		t.Fatalf("take ask 2's state row: %v", err)
+	}
+	if _, err := held.Exec(ctx, `
+		insert into comments (issue_key, author, body) values ($1, '{"kind":"user","id":"alice"}', 'A comment the held transaction writes.')
+	`, sides[0].issue); err != nil {
+		t.Fatalf("write a comment on ask 1's issue: %v", err)
+	}
+	sent := make(chan error, 1)
+	go func() {
+		sent <- func() error {
+			if err := store.RunWrite(ctx, batch, func(b *store.WriteBatch) error {
+				for _, indexing := range indexings {
+					indexing.Queue(b)
+				}
+				return nil
+			}); err != nil {
+				return err
+			}
+			return batch.Commit(ctx)
+		}()
+	}()
+	const atAsk2 = "%from ask_block_state where ask_id%for no key update%"
+	testwait.Until(t, "the batch to wait on a lock at ask 2's state row (the sessions waiting there)", func() (int, bool) {
+		select {
+		case err := <-sent:
+			t.Fatalf("the batch ended (%v) before it waited on ask 2's state row, so this test proves nothing", err)
+		default:
+		}
+		waiting, err := storetest.CountLockWaits(ctx, database, atAsk2)
+		if err != nil {
+			t.Fatalf("read the lock waits: %v", err)
+		}
+		return waiting, waiting > 0
+	})
+	if err := held.Commit(ctx); err != nil {
+		t.Fatalf("commit the held transaction: %v", err)
+	}
+	if err := <-sent; err != nil {
+		t.Fatalf("the batch that indexes both asks: %v", err)
+	}
+	for index, side := range sides {
+		requireMovedValidator(t, handler, commentListOf(side.issue), before[index], "the batch indexed the parts of ask "+side.ask.ID)
+	}
+}
+
+// requireReplyBlockText fails unless the comment list answered holds reply once, carrying text as
+// the text of the block it names.
+func requireReplyBlockText(t *testing.T, response *httptest.ResponseRecorder, reply, text, when string) {
+	t.Helper()
+	comments := decodeBody[[]struct {
+		ID         string            `json:"id"`
+		ReplyBlock *model.ReplyBlock `json:"reply_block"`
+	}](t, response)
+	found := 0
+	for _, comment := range comments {
+		if comment.ID != reply {
+			continue
+		}
+		found++
+		if comment.ReplyBlock == nil || comment.ReplyBlock.Text != text {
+			t.Errorf("%s, the list's reply %s names the block %+v, want the text %q", when, reply, comment.ReplyBlock, text)
+		}
+	}
+	if found != 1 {
+		t.Fatalf("%s, the list holds the reply %s %d times, want once: %s", when, reply, found, response.Body.String())
 	}
 }
 

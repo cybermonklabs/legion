@@ -31,7 +31,7 @@ type diffDump struct {
 	// by each revision's binary and a refusal's sentence is no contract.
 	Write string `json:"write,omitempty"`
 	// Render is Tree's rendering, the markdown the document is stored as, and ReadsBack whether
-	// Parse reads it back as Tree.
+	// Parse reads it back as Tree as the writer writes it (diffRender).
 	Render    *string `json:"render"`
 	RenderErr string  `json:"render_err,omitempty"`
 	ReadsBack bool    `json:"reads_back"`
@@ -39,7 +39,7 @@ type diffDump struct {
 	// document and writing it back gives back what was read.
 	FixedPoint bool `json:"fixed_point"`
 	// EngineRender is the rendering of the engine's reading of the document, the tree a browser
-	// holds, and EngineReadsBack whether Parse reads it back as that tree.
+	// holds, and EngineReadsBack whether Parse reads it back as that tree as the writer writes it.
 	EngineRender    *string `json:"engine_render"`
 	EngineRenderErr string  `json:"engine_render_err,omitempty"`
 	EngineReadsBack bool    `json:"engine_reads_back"`
@@ -234,7 +234,9 @@ func TestDifferentialDump(t *testing.T) {
 	}
 }
 
-// diffRender renders tree and reports whether Parse reads the rendering back as tree.
+// diffRender renders tree and reports whether Parse reads the rendering back as tree as the writer
+// writes it (asWritten), the tree the misread judge compares a read-back with: a hard break that
+// ends a textblock, which has no markdown form, is written as nothing (INFRA-4345 R23).
 func diffRender(dump *diffDump, name string, tree *Node) (*string, string, bool) {
 	var markdown string
 	if err := diffStep(dump, name, func() (err error) { markdown, err = Render(tree); return err }); err != nil {
@@ -244,5 +246,5 @@ func diffRender(dump *diffDump, name string, tree *Node) (*string, string, bool)
 	if err := diffStep(dump, name+" read back", func() (err error) { back, err = Parse(markdown); return err }); err != nil {
 		return &markdown, "", false
 	}
-	return &markdown, "", StripAnchorMarks(tree).Equal(back)
+	return &markdown, "", asWritten(tree).Equal(back)
 }

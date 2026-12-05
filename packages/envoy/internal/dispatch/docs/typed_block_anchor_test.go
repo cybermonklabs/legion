@@ -1,0 +1,415 @@
+package docs
+
+import (
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+)
+
+// typedBlockAnchorRepro is dispatch://INFRA-4345/artifact/typed-block-anchor-repro-md at version
+// 1: a paragraph O at the top level, then a requirement r-a holding paragraphs A and B.
+const typedBlockAnchorRepro = "# Repro: an anchor inside a typed block\n\nOutside paragraph O.\n\n:::requirement{#r-a}\nInner paragraph A.\n\nInner paragraph B.\n:::\n"
+
+// An anchor inside a typed block places the blocks there, whatever names it: an insert whose
+// before quotes a paragraph of a requirement, and a move whose anchor is that paragraph's id or a
+// quote of it, put the blocks in the requirement beside the paragraph; a move of a block already
+// just before the requirement moves it in, and changes the document; a move of a paragraph of the
+// requirement after a top-level block puts it at the top level; and an insert the requirement's
+// content rule cannot hold where its anchor lands is refused, naming why, with the document
+// unchanged (INFRA-4345 R13, from typed-block-anchor-repro-md versions 2 and 3, where each of
+// these answered Applied and left the blocks at the top level, or answered that it changed
+// nothing).
+func TestAnAnchorInsideATypedBlockPlacesTheBlocksThere(t *testing.T) {
+	t.Parallel()
+	const inside = ":::requirement{#r-a}\nInner paragraph A.\n\n"
+	for _, test := range []struct {
+		name string
+		op   func(t *testing.T, tree *pmdoc.Node) model.EditOp
+		want string
+	}{
+		{
+			name: "an insert whose before quotes B",
+			op: func(*testing.T, *pmdoc.Node) model.EditOp {
+				return model.EditOp{Op: "insert", Before: "Inner paragraph B.", Markdown: "Inserted paragraph Q."}
+			},
+			want: "# Repro: an anchor inside a typed block\n\nOutside paragraph O.\n\n" + inside + "Inserted paragraph Q.\n\nInner paragraph B.\n:::\n",
+		},
+		{
+			name: "a move of O before block:B",
+			op: func(t *testing.T, tree *pmdoc.Node) model.EditOp {
+				return model.EditOp{Op: "move", Block: blockIDOfText(t, tree, "Outside paragraph O."), Before: "block:" + blockIDOfText(t, tree, "Inner paragraph B.")}
+			},
+			want: "# Repro: an anchor inside a typed block\n\n" + inside + "Outside paragraph O.\n\nInner paragraph B.\n:::\n",
+		},
+		{
+			name: "a move of O whose before quotes B",
+			op: func(t *testing.T, tree *pmdoc.Node) model.EditOp {
+				return model.EditOp{Op: "move", Block: blockIDOfText(t, tree, "Outside paragraph O."), Before: "Inner paragraph B."}
+			},
+			want: "# Repro: an anchor inside a typed block\n\n" + inside + "Outside paragraph O.\n\nInner paragraph B.\n:::\n",
+		},
+		{
+			name: "a move of O after block:A, O standing just before the requirement",
+			op: func(t *testing.T, tree *pmdoc.Node) model.EditOp {
+				return model.EditOp{Op: "move", Block: blockIDOfText(t, tree, "Outside paragraph O."), After: "block:" + blockIDOfText(t, tree, "Inner paragraph A.")}
+			},
+			want: "# Repro: an anchor inside a typed block\n\n" + inside + "Outside paragraph O.\n\nInner paragraph B.\n:::\n",
+		},
+		{
+			name: "a move of B after the heading",
+			op: func(t *testing.T, tree *pmdoc.Node) model.EditOp {
+				return model.EditOp{Op: "move", Block: blockIDOfText(t, tree, "Inner paragraph B."), After: "Repro: an anchor inside a typed block"}
+			},
+			want: "# Repro: an anchor inside a typed block\n\nInner paragraph B.\n\nOutside paragraph O.\n\n:::requirement{#r-a}\nInner paragraph A.\n:::\n",
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			tree, err := parseInput(typedBlockAnchorRepro)
+			if err != nil {
+				t.Fatal(err)
+			}
+			next, err := applyAlone(tree, test.op(t, tree))
+			if err != nil {
+				t.Fatal(err)
+			}
+			markdown, err := renderTree(next)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if markdown != test.want {
+				t.Fatalf("the document reads\n%q\nwant\n%q", markdown, test.want)
+			}
+		})
+	}
+
+	t.Run("what the requirement cannot hold is refused", func(t *testing.T) {
+		for _, test := range []struct {
+			name string
+			op   func(t *testing.T, tree *pmdoc.Node) model.EditOp
+		}{
+			{name: "an insert of a heading whose before quotes B", op: func(*testing.T, *pmdoc.Node) model.EditOp {
+				return model.EditOp{Op: "insert", Before: "Inner paragraph B.", Markdown: "## A heading"}
+			}},
+			{name: "a move of the heading before block:B", op: func(t *testing.T, tree *pmdoc.Node) model.EditOp {
+				return model.EditOp{Op: "move", Block: blockIDOfText(t, tree, "Repro: an anchor inside a typed block"), Before: "block:" + blockIDOfText(t, tree, "Inner paragraph B.")}
+			}},
+		} {
+			t.Run(test.name, func(t *testing.T) {
+				tree, err := parseInput(typedBlockAnchorRepro)
+				if err != nil {
+					t.Fatal(err)
+				}
+				_, err = applyAlone(tree, test.op(t, tree))
+				// The refusal's type is held at the route (INSERT_DOES_NOT_FIT, INVALID_OP); here it
+				// is held by what it says, so this file reads the same at main, where the op is
+				// written outside the requirement and answers no error at all.
+				if err == nil {
+					t.Fatalf("the op answered no error, want a refusal")
+				}
+				t.Logf("refusal: %s", err)
+				if !strings.Contains(err.Error(), "a heading") || !strings.Contains(err.Error(), "paragraph+") {
+					t.Fatalf("the refusal %q names no rule and no heading", err)
+				}
+				if markdown, err := renderTree(tree); err != nil || markdown != typedBlockAnchorRepro {
+					t.Fatalf("the document reads %q (%v), want it unchanged", markdown, err)
+				}
+			})
+		}
+	})
+
+	t.Run("an ask that already breaks its rule takes a move as it takes an insert", func(t *testing.T) {
+		// A browser edit can leave an ask with a paragraph after its options. What the ask already
+		// broke is no reason to refuse an insert in front of its question (insertDoesNotFit), nor a
+		// move there: each lands beside the question, and the ask check the route runs on the batch
+		// (finishBatch) then weighs the ask each leaves alike. The move was refused
+		// INSERT_DOES_NOT_FIT, naming that paragraph.
+		const document = "Outside paragraph O.\n\n:::ask{#a1 urgency=\"med\" multiple=\"false\" state=\"open\"}\nWhich database?\n\n" +
+			"- Postgres\n- SQLite\n\nPick one by Friday.\n:::\n"
+		for _, test := range []struct {
+			name   string
+			op     func(t *testing.T, tree *pmdoc.Node) model.EditOp
+			landed string
+		}{
+			{name: "an insert whose before quotes the question", landed: "Inserted paragraph Q.", op: func(*testing.T, *pmdoc.Node) model.EditOp {
+				return model.EditOp{Op: "insert", Before: "Which database?", Markdown: "Inserted paragraph Q."}
+			}},
+			{name: "a move of O whose before quotes the question", landed: "Outside paragraph O.", op: func(t *testing.T, tree *pmdoc.Node) model.EditOp {
+				return model.EditOp{Op: "move", Block: blockIDOfText(t, tree, "Outside paragraph O."), Before: "Which database?"}
+			}},
+		} {
+			tree, err := parseInput(document)
+			if err != nil {
+				t.Fatal(err)
+			}
+			ask := tree.Children[1]
+			if _, broken := pmdoc.TypedContentBreak(ask, ask.Children); broken != "a paragraph after its options" {
+				t.Fatalf("the ask breaks its rule with %q, want a paragraph after its options", broken)
+			}
+			next, err := applyAlone(tree, test.op(t, tree))
+			if err != nil {
+				t.Fatalf("%s answered %v, want it applied", test.name, err)
+			}
+			want := []string{test.landed, "Which database?", "bullet_list", "Pick one by Friday."}
+			if shape := typedBlockShape(t, next, "ask"); !slices.Equal(shape, want) {
+				t.Fatalf("%s left the ask holding %q, want %q", test.name, shape, want)
+			}
+			pmdoc.EnsureBlockIDs(next)
+			if err := validateEditedAskBlocks(tree, next); err == nil || !strings.Contains(err.Error(), "holds a paragraph after its options") {
+				t.Fatalf("the ask check answered %v for %s, want its refusal of the paragraph after the options", err, test.name)
+			}
+		}
+	})
+
+	t.Run("an insert of a table into a check's body is refused", func(t *testing.T) {
+		const check = ":::check{#c-1 run=\"r\" when=\"before_merge\"}\nThe check body.\n:::\n"
+		tree, err := parseInput(check)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = applyAlone(tree, model.EditOp{Op: "insert", Before: "The check body.", Markdown: "| a |\n| - |\n| b |"})
+		if err == nil || !strings.Contains(err.Error(), "a table") || !strings.Contains(err.Error(), "paragraph+") {
+			t.Fatalf("the insert answered %v, want a refusal naming the table and the check's rule", err)
+		}
+		if markdown, err := renderTree(tree); err != nil || markdown != check {
+			t.Fatalf("the document reads %q (%v), want it unchanged", markdown, err)
+		}
+	})
+}
+
+// Every anchor R13 names inside a typed block puts the blocks beside it, inside the typed block,
+// for every typed block the installed schema declares, so a type added to blocks.json is held to
+// the rule with no edit here: an insert and a move, each before and after its anchor, each
+// anchored by block:<id> and by a quote, land in the typed block next to the anchor, the batch
+// answers that it changed the document, and a move's read-back names the block it moved; a move
+// out of the typed block puts the block where its top-level anchor names; and a heading lands
+// beside its anchor where the type's content rule holds one, and is refused naming the rule, with
+// the document unchanged, where it does not (INFRA-4345 R13). The anchors are the typed block's
+// first and last paragraphs and the blocks moved in stand just outside it: the places where main
+// wrote the blocks beside the typed block, or answered that nothing changed. The rows run the
+// batch as the edit route does (routeAnswer), which is where its Changed and its read-back are made;
+// TestDocumentEditReadBackNamesABlockMovedIntoOrOutOfATypedBlock holds the route that answers them.
+func TestEveryAnchorInsideATypedBlockLandsBesideIt(t *testing.T) {
+	t.Parallel()
+	const (
+		outside = "Outside paragraph O."
+		first   = "Inner paragraph A."
+		last    = "Inner paragraph B."
+		closing = "Closing paragraph Z."
+		added   = "Inserted paragraph Q."
+		typedID = "t-1"
+	)
+	for _, typ := range installedSchema(t).Types {
+		t.Run(typ.Name, func(t *testing.T) {
+			t.Parallel()
+			if typ.CreatableSince > pmdoc.SchemaVersion() {
+				t.Skipf("this build reads %s and creates it from schema version %d, above its own %d, so no edit can write one", typ.Name, typ.CreatableSince, pmdoc.SchemaVersion())
+			}
+			// The schema marks no attribute required: each attribute a block leaves out takes its
+			// default or is absent, so the block is written with its id alone. A rule that lets the
+			// paragraphs end with a list (an ask's options) gets that list, so the anchors stand
+			// where a real block of the type holds its paragraphs.
+			list, listShape := "", []string(nil)
+			switch typ.Content {
+			case pmdoc.BlockContentParagraphs, pmdoc.BlockContentBlocks:
+			case pmdoc.BlockContentParagraphsOptionalBulletList:
+				list, listShape = "\n- Option one.\n- Option two.\n", []string{"bullet_list"}
+			default:
+				t.Fatalf("%s's content rule %q is one this test builds no block for: give it the blocks the rule holds", typ.Name, typ.Content)
+			}
+			document := outside + "\n\n:::" + typ.Name + "{#" + typedID + "}\n" + first + "\n\n" + last + "\n" + list + ":::\n\n" + closing + "\n"
+			inner := func(blocks ...string) []string { return append(blocks, listShape...) }
+			movedInto := func(id string) string { return id + " paragraph: moved into " + typ.Name + " " + typedID }
+			movedAfter := func(id, previous string) string { return id + " paragraph: moved after " + previous }
+			for _, row := range []struct {
+				name string
+				// op is the operation on the document's tree, and the read-back line a move's
+				// answer names its block with ("" for an insert).
+				op         func(t *testing.T, tree *pmdoc.Node) (model.EditOp, string)
+				top, inner []string
+			}{
+				{
+					name: "an insert before block:A",
+					op: func(t *testing.T, tree *pmdoc.Node) (model.EditOp, string) {
+						return model.EditOp{Op: "insert", Before: "block:" + blockIDOfText(t, tree, first), Markdown: added}, ""
+					},
+					top: []string{outside, typ.Name, closing}, inner: inner(added, first, last),
+				},
+				{
+					name: "an insert whose before quotes A",
+					op: func(*testing.T, *pmdoc.Node) (model.EditOp, string) {
+						return model.EditOp{Op: "insert", Before: first, Markdown: added}, ""
+					},
+					top: []string{outside, typ.Name, closing}, inner: inner(added, first, last),
+				},
+				{
+					name: "an insert after block:B",
+					op: func(t *testing.T, tree *pmdoc.Node) (model.EditOp, string) {
+						return model.EditOp{Op: "insert", After: "block:" + blockIDOfText(t, tree, last), Markdown: added}, ""
+					},
+					top: []string{outside, typ.Name, closing}, inner: inner(first, last, added),
+				},
+				{
+					name: "an insert whose after quotes B",
+					op: func(*testing.T, *pmdoc.Node) (model.EditOp, string) {
+						return model.EditOp{Op: "insert", After: last, Markdown: added}, ""
+					},
+					top: []string{outside, typ.Name, closing}, inner: inner(first, last, added),
+				},
+				{
+					name: "a move of O, just before the typed block, before block:A",
+					op: func(t *testing.T, tree *pmdoc.Node) (model.EditOp, string) {
+						moved := blockIDOfText(t, tree, outside)
+						return model.EditOp{Op: "move", Block: moved, Before: "block:" + blockIDOfText(t, tree, first)}, movedInto(moved)
+					},
+					top: []string{typ.Name, closing}, inner: inner(outside, first, last),
+				},
+				{
+					name: "a move of O whose before quotes A",
+					op: func(t *testing.T, tree *pmdoc.Node) (model.EditOp, string) {
+						moved := blockIDOfText(t, tree, outside)
+						return model.EditOp{Op: "move", Block: moved, Before: first}, movedInto(moved)
+					},
+					top: []string{typ.Name, closing}, inner: inner(outside, first, last),
+				},
+				{
+					name: "a move of Z, just after the typed block, after block:B",
+					op: func(t *testing.T, tree *pmdoc.Node) (model.EditOp, string) {
+						moved := blockIDOfText(t, tree, closing)
+						return model.EditOp{Op: "move", Block: moved, After: "block:" + blockIDOfText(t, tree, last)}, movedInto(moved)
+					},
+					top: []string{outside, typ.Name}, inner: inner(first, last, closing),
+				},
+				{
+					name: "a move of Z whose after quotes B",
+					op: func(t *testing.T, tree *pmdoc.Node) (model.EditOp, string) {
+						moved := blockIDOfText(t, tree, closing)
+						return model.EditOp{Op: "move", Block: moved, After: last}, movedInto(moved)
+					},
+					top: []string{outside, typ.Name}, inner: inner(first, last, closing),
+				},
+				{
+					name: "a move of A out, after block:O",
+					op: func(t *testing.T, tree *pmdoc.Node) (model.EditOp, string) {
+						moved, anchor := blockIDOfText(t, tree, first), blockIDOfText(t, tree, outside)
+						return model.EditOp{Op: "move", Block: moved, After: "block:" + anchor}, movedAfter(moved, anchor)
+					},
+					top: []string{outside, first, typ.Name, closing}, inner: inner(last),
+				},
+				{
+					name: "a move of B out, whose before quotes Z",
+					op: func(t *testing.T, tree *pmdoc.Node) (model.EditOp, string) {
+						moved := blockIDOfText(t, tree, last)
+						return model.EditOp{Op: "move", Block: moved, Before: closing}, movedAfter(moved, typedID)
+					},
+					top: []string{outside, typ.Name, last, closing}, inner: inner(first),
+				},
+			} {
+				t.Run(row.name, func(t *testing.T) {
+					tree, err := parseInput(document)
+					if err != nil {
+						t.Fatal(err)
+					}
+					op, line := row.op(t, tree)
+					next, outcome, err := routeAnswer(tree, op)
+					if err != nil {
+						t.Fatalf("%+v answered %v", op, err)
+					}
+					if top, typed := blockShape(next), typedBlockShape(t, next, typ.Name); !slices.Equal(top, row.top) || !slices.Equal(typed, row.inner) {
+						t.Fatalf("%+v left the document's blocks %q and %s's %q, want %q and %q", op, top, typ.Name, typed, row.top, row.inner)
+					}
+					if !outcome.Changed {
+						t.Fatalf("%+v answered that it changed nothing", op)
+					}
+					want := line
+					if want == "" {
+						want = added
+					}
+					if !strings.Contains(outcome.Written, want) {
+						t.Fatalf("%+v read back %q, want it to hold %q", op, outcome.Written, want)
+					}
+				})
+			}
+
+			t.Run("an insert of a heading before block:A", func(t *testing.T) {
+				tree, err := parseInput(document)
+				if err != nil {
+					t.Fatal(err)
+				}
+				before, err := renderTree(tree)
+				if err != nil {
+					t.Fatal(err)
+				}
+				op := model.EditOp{Op: "insert", Before: "block:" + blockIDOfText(t, tree, first), Markdown: "## A heading"}
+				next, outcome, err := routeAnswer(tree, op)
+				if typ.Content == pmdoc.BlockContentBlocks {
+					if err != nil {
+						t.Fatalf("%s holds any block, and the heading answered %v", typ.Name, err)
+					}
+					if typed := typedBlockShape(t, next, typ.Name); !outcome.Changed || !slices.Equal(typed, inner("heading", first, last)) {
+						t.Fatalf("changed = %v and %s holds %q, want the heading before A", outcome.Changed, typ.Name, typed)
+					}
+					return
+				}
+				if err == nil {
+					t.Fatalf("the heading answered no error, want a refusal naming %s's rule %q", typ.Name, typ.Content)
+				}
+				if !strings.Contains(err.Error(), "a heading") || !strings.Contains(err.Error(), string(typ.Content)) {
+					t.Fatalf("the refusal %q names neither the heading nor %s's rule %q", err, typ.Name, typ.Content)
+				}
+				if after, err := renderTree(tree); err != nil || after != before {
+					t.Fatalf("the document reads %q (%v), want it unchanged", after, err)
+				}
+			})
+		})
+	}
+}
+
+// routeAnswer runs op on tree as the edit route runs a batch of one (finishBatch): the batch, the
+// block ids its tree still lacks, its verdict and, where it changed the document, its read-back.
+// It returns the tree the route would store.
+func routeAnswer(tree *pmdoc.Node, op model.EditOp) (*pmdoc.Node, EditOutcome, error) {
+	batch, err := applyBatch(newBatchTree(tree), []model.EditOp{op}, nil, "")
+	if err != nil {
+		return nil, EditOutcome{}, err
+	}
+	pmdoc.EnsureBlockIDs(batch.tree)
+	outcome, written, err := batch.outcome(1)
+	if err != nil {
+		return nil, EditOutcome{}, err
+	}
+	if outcome.Changed {
+		if outcome.Written, err = batch.readBack(written); err != nil {
+			return nil, EditOutcome{}, err
+		}
+	}
+	return written.Node(), outcome, nil
+}
+
+// blockShape names each block node holds: a paragraph by its text and any other block by its
+// type.
+func blockShape(node *pmdoc.Node) []string {
+	shape := make([]string, 0, len(node.Children))
+	for _, child := range node.Children {
+		if child.Type != "paragraph" {
+			shape = append(shape, child.Type)
+			continue
+		}
+		shape = append(shape, pmdoc.TextContent(child))
+	}
+	return shape
+}
+
+// typedBlockShape is the blockShape of the one block of type name among tree's own blocks.
+func typedBlockShape(t *testing.T, tree *pmdoc.Node, name string) []string {
+	t.Helper()
+	for _, child := range tree.Children {
+		if child.Type == name {
+			return blockShape(child)
+		}
+	}
+	t.Fatalf("the document holds no %s block", name)
+	return nil
+}

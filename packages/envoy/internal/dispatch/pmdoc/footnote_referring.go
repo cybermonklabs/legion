@@ -1,0 +1,130 @@
+package pmdoc
+
+import (
+	"slices"
+	"strings"
+)
+
+// An edit's markdown is parsed as a document of its own, which holds none of the footnote
+// definitions of the document it is written into, so a `[^label]` in it read as text and was
+// stored escaped, `\[^label]`, though the document, or the same batch, defined that label
+// (dispatch://INFRA-1134, INFRA-4345 R5). ParseFragmentReferring and ParseInlineReferring parse
+// that markdown with a definition for each such label written after it, which the parse then
+// drops, so the reference is read as one and refers to the document's own definition. A label no
+// definition outside the markdown names stays as the markdown alone reads it: a text main already
+// stores is not refused.
+
+// referringDefinition is the text of each definition written after an edit's markdown for a label
+// defined outside it, which no definition a writer sends holds.
+const referringDefinition = "pmdoc definition of a label defined outside this markdown"
+
+// DefinedFootnoteLabels is every footnote label markdown defines, each once, in order: the labels
+// of the footnote definitions its own parse holds, which are the labels an edit's insert or
+// replacement defines and the batch's other operations may refer to. A `[^label]:` line the
+// parser reads as no definition - in a fenced or an indented code block - defines nothing, where a
+// match of the line alone counted it, and a reference to it was written as a footnote reference
+// that no definition of the document answers (INFRA-4345 R5).
+//
+// The parse reads a front-matter block opening the markdown as front matter, as markdown written
+// where the document begins is read: of the two ways to be wrong where the markdown lands
+// elsewhere, a label missed leaves a reference to it the text main stores, and the other would
+// write a reference with no definition. Markdown the parse refuses defines nothing: the write that
+// sends it is refused, or reads it as text.
+func DefinedFootnoteLabels(markdown string) []string {
+	if !strings.Contains(markdown, "[^") {
+		return nil
+	}
+	doc, err := parseUnstamped(LineFeeds(markdown), fromStart, true, NewWriteBudget())
+	if err != nil {
+		return nil
+	}
+	return FootnoteLabelsOf(doc)
+}
+
+// FootnoteLabelsOf is every footnote label tree defines, each once, in document order.
+func FootnoteLabelsOf(tree *Node) []string {
+	var labels []string
+	Walk(tree, func(node *Node) bool {
+		if node.Type == "footnote_definition" {
+			if label, ok := node.Attrs["label"].(string); ok && !slices.Contains(labels, label) {
+				labels = append(labels, label)
+			}
+		}
+		return true
+	})
+	return labels
+}
+
+// referredLabels is each of labels, the labels defined outside markdown, that markdown writes a
+// reference to, compared as the parser compares labels (FootnoteLabelKey), and does not define
+// itself. What markdown defines takes a parse of it (DefinedFootnoteLabels), made only once some
+// label is referred to.
+func referredLabels(markdown string, labels []string) []string {
+	if len(labels) == 0 || !strings.Contains(markdown, "[^") {
+		return nil
+	}
+	key := FootnoteLabelKey(markdown)
+	var referred []string
+	for _, label := range labels {
+		if strings.Contains(key, FootnoteLabelKey("[^"+label+"]")) {
+			referred = append(referred, label)
+		}
+	}
+	if len(referred) == 0 {
+		return nil
+	}
+	own := DefinedFootnoteLabels(markdown)
+	return slices.DeleteFunc(referred, func(label string) bool { return slices.Contains(own, label) })
+}
+
+// ParseFragmentReferring is ParseFragmentHolding of markdown written into live in which a reference
+// to one of labels, the footnote labels the document or its batch defines outside markdown, is read
+// as a reference. The definitions written after markdown for them are dropped from the tree it
+// answers. Where they do not come back as definitions of their own at its end - markdown that
+// leaves a fence or a container open takes them in - the markdown is parsed alone, as
+// ParseFragmentHolding parses it.
+func ParseFragmentReferring(markdown string, opensDocument bool, labels []string, budget *WriteBudget, live *Node) (*Node, error) {
+	referred := referredLabels(markdown, labels)
+	if len(referred) == 0 {
+		return ParseFragmentHolding(markdown, opensDocument, budget, live)
+	}
+	var full strings.Builder
+	full.WriteString(markdown)
+	for _, label := range referred {
+		full.WriteString("\n\n[^" + escapeFootnoteLabel(label) + "]: " + referringDefinition)
+	}
+	doc, err := ParseFragmentHolding(full.String(), opensDocument, budget, live)
+	if err != nil {
+		return ParseFragmentHolding(markdown, opensDocument, budget, live)
+	}
+	kept := slices.DeleteFunc(slices.Clone(doc.Children), func(node *Node) bool {
+		label, _ := node.Attrs["label"].(string)
+		return node.Type == "footnote_definition" && slices.Contains(referred, label) && TextContent(node) == referringDefinition
+	})
+	if len(doc.Children)-len(kept) != len(referred) || len(kept) == 0 {
+		return ParseFragmentHolding(markdown, opensDocument, budget, live)
+	}
+	doc.Children = kept
+	return doc, nil
+}
+
+// ParseInlineReferring is ParseInline of markdown in which a reference to one of labels, the
+// footnote labels the document or its batch defines outside markdown, is read as a reference. The
+// markdown is held to ParseInline's refusals and budget first; the references are then read with a
+// definition for each label after it (parseInlineWithDefinitions), as the renderer reads a run it
+// wrote back.
+func ParseInlineReferring(markdown string, labels []string, budget *WriteBudget) ([]*Node, error) {
+	nodes, err := ParseInline(markdown, budget)
+	if err != nil || strings.ContainsRune(markdown, 0) {
+		return nodes, err
+	}
+	referred := referredLabels(markdown, labels)
+	if len(referred) == 0 {
+		return nodes, nil
+	}
+	referring, _, err := parseInlineWithDefinitions(markdown, referred, inlineMarkdown)
+	if err != nil {
+		return nodes, nil
+	}
+	return referring, nil
+}

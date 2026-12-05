@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { DISPATCH_TYPED_BLOCK_ID_SPELLINGS, fenceColonsReads } from "@legion/contracts";
 
 import { askBlocks, type NewAsk, newAskCount, newAsks, openingOf } from "../askgate-new-asks";
+import { typedOpenerAt } from "../typed-block-opener";
 
 /** A row of the Dispatch server's own table of inserted markdown and the ask blocks it adds. */
 interface DecisionBlockInsert {
@@ -371,6 +372,20 @@ describe("an id is read as the server reads attributes", () => {
 
   test("a backslash before another character is kept in the value", () => {
     expect(ids(askBlocks(':::ask{title="a\\q" #window}\nWhich?\n:::'))).toEqual(["window"]);
+  });
+
+  // pmdoc's escapeDirectiveAttribute writes a value's `&`, `<` and `>` as themselves where they
+  // start no character reference (INFRA-4345 R17), and an id's `&` as `&amp;`. The reader takes
+  // the value as the store writes it and decodes the id alone, so the line opens its block.
+  test("a value holding &&, < and > as the store writes them is read as written", () => {
+    const line = ':::ask{id="R&amp;D" answer="cd x && test a < b > c"}';
+    expect(typedOpenerAt(line, 0)?.attributes).toEqual([
+      { name: "id", text: 'id="R&amp;D"' },
+      { name: "answer", text: 'answer="cd x && test a < b > c"' },
+    ]);
+    expect(askBlocks(`${line}\nWhich?\n:::`)).toEqual([
+      { kind: "block", id: "R&D", text: "Which?", opening: "Which?" },
+    ]);
   });
 
   // Each id typedBlockIdAttribute writes, read back from its opening line: `#id` runs to the

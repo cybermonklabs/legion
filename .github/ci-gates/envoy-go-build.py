@@ -97,7 +97,16 @@ GATE = gate("envoy_go_build", "envoy-go-build", runs=[
     ("packages/proof-editor/src/**", f"{at('envoy-go-build', PMDOC_FIXTURES_STEP)}, "
                                     f"{at('envoy-go-build', PMDOC_DIFF_STEP)} and {at('envoy-go-build', PMDOC_TYPECHECK_STEP)}: "
                                     "gen/engine.ts imports the @legion/proof-editor headless entry point, "
-                                    "and gen/gen.ts imports @legion/proof-editor/reading"),
+                                    "gen/gen.ts imports @legion/proof-editor/reading, "
+                                    "and gen/shift-enter.ts imports src/editor/schema/block-ids and, through "
+                                    "tests/marks-editor.ts, src/lib"),
+    ("packages/proof-editor/tests/marks-editor.ts", f"{at('envoy-go-build', PMDOC_FIXTURES_STEP)} and "
+                                                   f"{at('envoy-go-build', PMDOC_TYPECHECK_STEP)}: gen/shift-enter.ts "
+                                                   "presses Shift-Enter in the editor's headless harness to answer "
+                                                   "the shift-enter question"),
+    ("packages/proof-editor/tests/dom-window.ts", f"{at('envoy-go-build', PMDOC_FIXTURES_STEP)} and "
+                                                 f"{at('envoy-go-build', PMDOC_TYPECHECK_STEP)}: tests/marks-editor.ts "
+                                                 "runs the harness in its happy-dom window"),
     # The web app's display-tree fixture, whose content the fixture step's --check compares the
     # trees it builds with, and whose existence the other test of WEB_FIXTURE_TESTS,
     # `packages/envoy/internal/dispatch/pmdoc/web_fixtures_test.go#TestTheWebFixtureFindsItsFilesFromAnyDirectory`, stats in

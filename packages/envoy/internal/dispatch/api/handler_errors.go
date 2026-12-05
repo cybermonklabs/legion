@@ -270,6 +270,11 @@ func (s *server) writeHandlerError(w http.ResponseWriter, r *http.Request, err e
 		writeError(w, r, apicode.TargetSpansBlocks, err.Error())
 		return
 	}
+	var doesNotFit *docs.ErrInsertDoesNotFit
+	if errors.As(err, &doesNotFit) {
+		writeError(w, r, apicode.InsertDoesNotFit, doesNotFit.Error())
+		return
+	}
 	if errors.Is(err, pmdoc.ErrTableWidth) {
 		writeError(w, r, apicode.TableWidth, err.Error())
 		return

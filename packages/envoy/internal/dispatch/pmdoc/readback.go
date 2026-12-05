@@ -252,13 +252,14 @@ func RefuseMisreadDocument(doc *Node) error {
 // RefuseMisreadWrite refuses a write into a document; see RefuseMisreadDocument. It reads both
 // documents back as renderSpanless writes them. An insert checks its write with it once for each
 // operation of a batch, and a batch holds as many as a request carries, where a budget of span
-// cells for each read-back would let one batch spend two for every operation. An insert writes
-// markdown, which carries no span, between document-level blocks, so it changes no table, and every
-// table reads back the same way before and after it under the same block ids: a table that reads
-// back otherwise does so in both, and NewMisread's filter of misreads before already held, which
-// keys on the block id, sets it aside either way. Spanless, a render writes no more than the cells
-// the tables hold, and its parse pads the rows a span leaves short on the read-back's own budget
-// (ParseRendering).
+// cells for each read-back would let one batch spend two for every operation. An insert of blocks
+// writes markdown, which carries no span, between blocks, so it changes no table, and every table
+// reads back the same way before and after it under the same block ids: a table that reads back
+// otherwise does so in both, and NewMisread's filter of misreads before already held, which keys on
+// the block id, sets it aside either way. A row insert changes the one table it writes rows into,
+// and its rows carry no span either (InsertTableRows), so only that table can read back otherwise
+// for the first time. Spanless, a render writes no more than the cells the tables hold, and its
+// parse pads the rows a span leaves short on the read-back's own budget (ParseRendering).
 func RefuseMisreadWrite(before, after *Node) error {
 	misread, err := newMisread(before, after, 0)
 	return refuseMisread(misread, nil, err)
@@ -515,16 +516,23 @@ func blockIDOf(node *Node) string {
 // ahead of the first block of a typed block whose schema opens with a paragraph
 // (opensWithAParagraph), which both parsers fill in again.
 func writtenChildren(node *Node) []*Node {
-	only := len(node.Children) == 1
-	fills := node.Type == "list_item" || opensWithAParagraph(node.Type)
 	written := make([]*Node, 0, len(node.Children))
 	for index, child := range node.Children {
-		readFirst := fills && index == 0 && len(node.Children) > 1 && node.Children[1].Type != "paragraph"
-		if only || readFirst || child.Type != "paragraph" || len(child.Children) != 0 {
+		if writesChild(node, index) {
 			written = append(written, child)
 		}
 	}
 	return written
+}
+
+// writesChild reports whether node's markdown writes its child at index (writtenChildren): any
+// child but an empty paragraph, an empty paragraph the parser fills in again, and the first
+// paragraph of a task item whose breaks asWritten keeps (keepsEndingBreaks).
+func writesChild(node *Node, index int) bool {
+	if len(node.Children) == 1 || !isEmptyParagraph(node.Children[index]) || index == 0 && keepsEndingBreaks(node) {
+		return true
+	}
+	return index == 0 && node.Children[1].Type != "paragraph" && (node.Type == "list_item" || opensWithAParagraph(node.Type))
 }
 
 // writtenIndexes maps each of doc's written document-level blocks to its index in doc.

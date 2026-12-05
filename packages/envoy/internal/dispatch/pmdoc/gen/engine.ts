@@ -14,9 +14,14 @@ export function createEngine(readOnly: boolean, blockId: BlockIdGenerator) {
   return createHeadlessProof({ blockSchema, readOnly, blockId });
 }
 
+/** The id of the `number`th block an answer mints, counted from 1: fixed, so answers repeat. */
+export function countedBlockId(number: number): string {
+  return `b-${String(number).padStart(6, "0")}`;
+}
+
 export async function createMarkdownReader(readOnly = false) {
   let blockNumber = 0;
-  const engine = await createEngine(readOnly, () => `b-${String(++blockNumber).padStart(6, "0")}`);
+  const engine = await createEngine(readOnly, () => countedBlockId(++blockNumber));
   return {
     schema: engine.schema,
     readMarkdown(markdown: string) {

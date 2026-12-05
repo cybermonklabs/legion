@@ -59,6 +59,32 @@ func TestCountTasksSkipsAnEmptyTaskItem(t *testing.T) {
 	}
 }
 
+// A task item holding only a hard break, which one Shift-Enter in an empty task item leaves, is
+// written as an empty task item, a plain item (INFRA-4345 R23), so the live tree counts it as its
+// stored markdown counts it: the two counts are equal, whatever the number.
+func TestCountTasksSkipsATaskItemHoldingOnlyAHardBreak(t *testing.T) {
+	t.Parallel()
+	doc := &Node{Type: "doc", Children: []*Node{{Type: "bullet_list", Attrs: Attrs{"spread": false}, Children: []*Node{
+		{Type: "list_item", Attrs: Attrs{"label": "•", "listType": "bullet", "checked": true, "spread": false}, Children: []*Node{
+			{Type: "paragraph", Children: []*Node{trailingHardBreak()}},
+		}},
+		{Type: "list_item", Attrs: Attrs{"label": "•", "listType": "bullet", "checked": false, "spread": false}, Children: []*Node{
+			{Type: "paragraph", Children: []*Node{{Type: "text", Text: "real"}}},
+		}},
+	}}}}
+	markdown, err := Render(doc)
+	if err != nil {
+		t.Fatalf("render: %v", err)
+	}
+	stored, err := CountTasksMarkdown(markdown)
+	if err != nil {
+		t.Fatalf("count the tasks of %q: %v", markdown, err)
+	}
+	if live := CountTasks(doc); live != stored {
+		t.Fatalf("CountTasks of the live tree = %+v, but of its rendering %q = %+v", live, markdown, stored)
+	}
+}
+
 // A stored version whose table the Proof schema refuses still has its task items counted. The
 // shape is LEGION-130's stored spec on the first deploy: a code span holding bare pipes in a row
 // of a two-column table, which goldmark reads as six cells, so ParseRendering refuses the whole
