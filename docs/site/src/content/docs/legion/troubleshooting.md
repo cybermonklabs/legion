@@ -1111,17 +1111,34 @@ waits.
 Each entry names the `claim`, its `issue` and `role`, the `kind` of wake (`launch`, a role
 process about to start; `plugin-refresh`, the relaunch of a session whose plugin speaks an
 earlier daemon contract, which the daemon replaces at that one wake and asks nothing of first;
-`catch-up`, the notice a start writes to an architect that is already running)
+`catch-up`, the notice a start writes to an architect that is already running; `launch-held`, a
+launch the daemon holds out of the pacing because its claim's launches failed
+`launch_failure_limit` times within the hour)
 and `dueAt`, the pacing's estimate, at the read, of the moment it lets that wake out, as the
-queues stand. A change to the queues or to the pace can move that moment earlier or later, so two
-reads can name two moments: for example, a wake ahead of it in its own queue that leaves moves it
-earlier, and a wake that joins and is let out ahead of it moves it later. The jitter alone, a
-random part of up to one interval for each turn, can make a wake with n wakes ahead of it run up
-to n intervals after its `dueAt`.
+queues stand. A `launch-held` wake holds no place in the queues, and its `dueAt` is no estimate:
+it is the moment the oldest of those failures is an hour old, when the daemon launches the claim
+again. The pacing's estimate counts each turn ahead at the pace the daemon really keeps, the
+interval plus the mean of the jitter, so a wake that nothing passes runs close to its `dueAt`; the
+jitter spreads a
+single wake around it, by about 4 intervals at 200 turns ahead. A change to the queues can move
+that moment earlier or later, so two reads can name two moments: for example, a wake ahead of it
+in its own queue that leaves moves it earlier, and a wake that joins the first queue while it
+waits in the second moves it later. The daemon logs both: the wake's own line when it runs,
+`supervise: wake ran`, names the `dueAtJoin` it was first given, how much `laterThanDue` it ran,
+and the wakes that went ahead of it (`passedBy`) or left ahead of it (`leftAhead`) meanwhile.
+To see why one claim waits, read its lines in the daemon's log: `supervise: this launch waits for
+its turn in the wake pacing` when it joined, with the turns and both queues ahead of it, and
+`supervise: the launch waiting for its turn in the wake pacing was dropped` with the `cause`, where
+a decision took it off the pacing rather than run it.
 An empty array says the wave has
 gone out; the latest `dueAt` in it is the pacing's estimate of when the last of the wave goes.
 A claim on that list needs
 nothing from you: its wake holds a place and it runs when the pacing lets that place out.
+A `launch-held` claim is the exception: its role failed to start that many times, and the
+workflow's own retries do not launch it inside the hour. Read the `cause` on its line,
+`supervise: this claim's launches failed launch_failure_limit times within the hour; …`, fix it,
+and retry the claim (`legion claims retry --claim <token>`): a retry by a person or the
+controller clears the count and launches the claim at once.
 To run one now: `legion claims retry --claim <token>` runs the launch of a claim that runs no
 process, `legion claims resume` that of a suspended one, and a task you send runs the launch over
 a process the claim still records. Each takes the waiting wake out of its queue, and the wakes
@@ -1674,6 +1691,16 @@ So a role sets no `user.name`, no `user.email`, none of the overlay's three temp
   outcome` for a prompt the agent refused, and `supervise: an event failed` with
   `event=supervise.StreamLateRefusal` for a late refusal. Nothing to do: the lines stop once the
   tree has closed.
+- **`supervise: this claim's launches failed launch_failure_limit times within the hour; it takes
+  no turn of the wake pacing and is launched again when the oldest of those failures is an hour
+  old`** (WARN) means a claim's role failed to start `launch_failure_limit` times within the last
+  hour, and a launch of it, most often the workflow's retry of the failed claim, was held. The line
+  carries `claim`, `failedLaunches`, `limit`, `until`, the moment the daemon launches the claim
+  again, and `cause`, the latest failure in the daemon's words. The claim waits `launching` with
+  no process, takes no turn of the wake pacing, and shows as a `launch-held` wake due at `until` in
+  `legion state`. The workflow's own retries start the launch budget over but do not clear the
+  hour; the agent's ready, or a retry by a person or the controller, does. Fix the `cause`, then
+  `legion claims retry --claim <token>` launches the claim at once.
 - **`supervise: the tree's cleanup is reserved and the retired process is stopped; suspending the
   claim for the tree's close`** means the tree's cleanup was reserved while a retirement was
   stopping the process. The claim is suspended by the daemon with no process, and the tree's close

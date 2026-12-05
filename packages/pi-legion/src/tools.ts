@@ -291,15 +291,19 @@ function p0Summary({ admission }: LegionState): string | undefined {
  * (`wakesWaiting`): how many, and after `next` the earliest moment any of them is due, which is
  * when the pacing lets the next one out. The state lists them in claim order, so the earliest is
  * searched for; it is compared as a time and printed as the daemon wrote it. `wakes waiting 0` is
- * a state outside every wave. A state that carries no such key has no such line, because it says
- * nothing of what waits, where a 0 would say that nothing does: the daemon leaves the key off the
- * state it serves a caller it reads as below the contract that added the key (`api.stateFor`,
- * `withoutWakesWaiting`; `LegionStateResponse` says which callers those are). The loop runs over
- * the state's own list, so each `dueAt` is read under `wakesWaiting`, the name
+ * a state outside every wave. A state that carries no such key says nothing of what waits, where
+ * a 0 would say that nothing does: the daemon leaves the key off the state it serves a caller it
+ * reads as below contract 53, the contract that added the key (`api.stateFor`,
+ * `withoutWakesWaiting`; `LegionStateResponse` says which callers those are). Its line says so
+ * and carries no count, because a summary with no such line was read to say that no wave held the
+ * starts while 166 wakes waited (dispatch://INFRA-8048/comment/5eb97988-2d63-48ba-97a5-e8e21ad3d134).
+ * The loop runs over the state's own list, so each `dueAt` is read under `wakesWaiting`, the name
  * `LEGION_ANSWER_READS` declares.
  */
-function wakesWaitingSummary(state: LegionState): string | undefined {
-  if (state.wakesWaiting === undefined) return undefined;
+function wakesWaitingSummary(state: LegionState): string {
+  if (state.wakesWaiting === undefined) {
+    return "wakes waiting unknown: the daemon left wakesWaiting off this state, as it does for a caller it reads as below contract 53";
+  }
   let next: string | undefined;
   let nextAt = Number.POSITIVE_INFINITY;
   for (const wake of state.wakesWaiting) {
@@ -317,14 +321,20 @@ function wakesWaitingSummary(state: LegionState): string | undefined {
  * intake gave up on that no replay or discard has closed. One line for each consumer with any
  * open, with how many and the newest stream sequence among them, which is the `throughSeq` of a
  * replay_give_up or discard_give_up of all of them; `intake give-ups (none)` while none is open.
- * A state that carries no such key has no such line, as with `wakesWaiting`: the daemon leaves
- * the key off the state it serves a caller it reads as below the contract that added it
- * (`api.stateFor`, `withoutIntakeGiveUps`). Each field is taken off the state's own
- * `intakeGiveUps` and the `consumers` under it, the names `LEGION_ANSWER_READS` declares.
+ * A state that carries no such key says nothing of what is open, where `(none)` would say that
+ * nothing is: the daemon leaves the key off the state it serves a caller it reads as below
+ * contract 228, the contract that added it (`api.stateFor`, `withoutIntakeGiveUps`). Its line
+ * says so and names no consumer, as the wakes line does for `wakesWaiting`
+ * (wakesWaitingSummary). Each field is taken off the state's own `intakeGiveUps` and the
+ * `consumers` under it, the names `LEGION_ANSWER_READS` declares.
  */
 function intakeGiveUpsSummary(state: LegionState): readonly string[] {
   const giveUps = state.intakeGiveUps;
-  if (giveUps === undefined) return [];
+  if (giveUps === undefined) {
+    return [
+      "intake give-ups unknown: the daemon left intakeGiveUps off this state, as it does for a caller it reads as below contract 228",
+    ];
+  }
   if (giveUps.consumers.length === 0) return ["intake give-ups (none)"];
   return giveUps.consumers.map(
     (consumer) =>
@@ -346,10 +356,11 @@ const SUMMARY_LEGEND =
   "while the daemon runs that stands; active/waiting/trees/blocked/held, trees <root>... naming the root of every " +
   "live tree and held <issue> <reason> [by <issue>...] one per issue the workflow holds that is " +
   "neither active nor waiting; wakes waiting <count> [next <earliest due time>], the " +
-  "wakes the daemon's pacing holds until their turn, 0 outside a wave; " +
+  "wakes the daemon's pacing holds until their turn, 0 outside a wave, or wakes waiting " +
+  "unknown: where the daemon served no count; " +
   "intake give-ups <consumer> open <count> newest seq <stream sequence>, one line for each " +
   "consumer with messages the daemon's intake gave up on and no replay or discard has closed, " +
-  "or intake give-ups (none); " +
+  "or intake give-ups (none), or intake give-ups unknown: where the daemon served none; " +
   "capability <name> <status> [detail] [config <legion.yaml line>]; " +
   "repository <repo> [(served as <name>)]: <why>, as `legion state` prints it, for each " +
   "repository the live records name that GitHub's last read did not name or a role App is not " +
@@ -417,8 +428,10 @@ function stateSummary(state: LegionState): string {
       lines.push(`held ${held.issue ?? "-"} ${held.reason ?? "-"}${by}`);
     }
   }
-  const wakesWaiting = wakesWaitingSummary(state);
-  if (wakesWaiting !== undefined) lines.push(wakesWaiting);
+  // Printed for every body, one without `wakesWaiting` or `intakeGiveUps` too, unlike the lines
+  // above: a summary with no wakes line was read to say that no wave held the starts
+  // (wakesWaitingSummary), and one with no give-ups line reads as none open.
+  lines.push(wakesWaitingSummary(state));
   lines.push(...intakeGiveUpsSummary(state));
   for (const capability of state.capabilities ?? []) {
     // A row that is not `present` is one someone acts on, so it keeps the fact its check found

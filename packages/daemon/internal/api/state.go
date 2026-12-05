@@ -2289,15 +2289,20 @@ func StrandedByMove(stranded []StrandedClaim, suspended Suspenders) map[Stranded
 // stand. A waiting wake holds a place in a queue and no moment of its own. A change to the queues
 // or to the pace can move that moment earlier or later, so two reads can name two moments: for
 // example, a wake ahead of it in its own queue that leaves moves it earlier, and a wake that joins
-// and is let out ahead of it moves it later. The kinds are the three lanes the daemon paces,
-// declared once where the machines take their places (supervise.WakeKind) and each named on the
-// wire as the line that wake writes names it (supervise's wakeRan, the outbox's):
+// and is let out ahead of it moves it later. The kinds are the three lanes the daemon paces and the
+// launch it holds out of them, declared once where the machines take their places
+// (supervise.WakeKind) and each named on the wire as the line that wake writes names it
+// (supervise's wakeRan, the outbox's):
 //
 //   - `launch`, a role process the daemon is about to start, held by the claim's machine;
 //   - `plugin-refresh`, the relaunch of a process whose plugin speaks an earlier contract than
 //     this daemon's, held by the claim's machine too;
 //   - `catch-up`, the notice a start writes to an architect already running in place of a launch,
-//     which waits on its own outbox row rather than in a machine.
+//     which waits on its own outbox row rather than in a machine;
+//   - `launch-held`, a launch the daemon holds out of the pacing because its claim's launches
+//     failed launch_failure_limit times within the hour (supervise.WakeLaunchHeld,
+//     dispatch://INFRA-8048 R3): its DueAt is the moment that hold ends and the launch is raised
+//     again, which no change to the queues moves, and it holds no place in either queue.
 //
 // The project controller's own claim is exempt from the pacing and never waits, so it never
 // appears. A wake over a claim whose process still runs appears like any other: it is a wake the

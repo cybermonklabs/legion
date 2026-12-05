@@ -46,6 +46,13 @@ type Limiter struct {
 	// tat is the theoretical arrival time: the moment the bucket is empty again, counting every
 	// wake reserved so far.
 	tat time.Time
+	// jitterDrawn and draws are the jitter this limiter has added to its paced releases and how
+	// many it has added it to, from which Pace reads what a turn of this limiter really costs.
+	// They are the draws themselves rather than an assumption about the caller's function,
+	// because the function is the caller's: a reader that assumed the daemon's own draw would be
+	// a second statement of the pace, and a wrong one for every other caller.
+	jitterDrawn time.Duration
+	draws       int
 }
 
 // New builds a limiter of rate wakes a minute in bursts of burst, spreading each paced release by
@@ -68,6 +75,26 @@ func New(rate, burst int, jitter func(interval time.Duration) time.Duration) *Li
 // Interval is what one wake costs at this limiter's rate, time.Minute / rate: the least spacing
 // between two releases at a burst of one, before jitter. Zero is the pacing off.
 func (l *Limiter) Interval() time.Duration { return l.interval }
+
+// Pace is what one turn of this limiter costs on average: the interval plus the mean of the
+// jitter it has drawn, which is the spacing a caller should expect between one paced release and
+// the next. A limiter with no jitter paces at its interval exactly, and so does one that has
+// drawn none yet.
+//
+// It is here, beside the arithmetic that spends it, because the pace is one fact: a caller that
+// estimates when a wake of a queue of n will run multiplies by this and is right whatever jitter
+// the operator's build draws (Pacer.Estimate). The daemon's jitter is a draw from [0, interval),
+// whose mean is half an interval, so a long wave at a burst of 1 runs at about two thirds of the
+// operator's rate — the figure the operator's docs give, and the one an estimate that counted
+// interval alone was a third short of.
+func (l *Limiter) Pace() time.Duration {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.draws == 0 {
+		return l.interval
+	}
+	return l.interval + l.jitterDrawn/time.Duration(l.draws)
+}
 
 // Reserve returns the moment this wake may run, given the caller's own now: now itself while the
 // rate is unspent — a fresh limiter, a burst still open, or a queue that has been idle long enough
@@ -98,7 +125,13 @@ func (l *Limiter) Reserve(now time.Time) time.Time {
 	if base := l.tat.Add(-time.Duration(l.burst-1) * l.interval); base.After(now) {
 		release = base
 		if l.jitter != nil {
-			release = release.Add(l.jitter(l.interval))
+			// The draw is counted here, where it is spent, so Pace reads the spacing this
+			// limiter really keeps rather than an assumption about the caller's function. A
+			// release the bucket lets out at once draws none and counts none: it pays no jitter,
+			// and counting a zero for it would read as a faster pace than a queue ever sees.
+			drawn := l.jitter(l.interval)
+			l.jitterDrawn, l.draws = l.jitterDrawn+drawn, l.draws+1
+			release = release.Add(drawn)
 		}
 		// A jitter is meant to draw from [0, interval), but the contract that no caller is sent
 		// into its own past is the limiter's to keep whatever a caller's jitter returns.

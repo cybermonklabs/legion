@@ -308,6 +308,7 @@ var rebuildFields = map[string]string{
 	"podPark":                "kept: settled by unlock against the rebuilt claim",
 	"refreshCredit":          "kept: settled by unlock against the rebuilt claim",
 	"queueTold":              "kept: settled by unlock against the rebuilt claim",
+	"parkedWake":             "kept: goes with queueTold, whose drop line unlock writes from it",
 	"previous":               "kept: a process this daemon let go still runs in this runtime, but for the row's own",
 	"stopUnconfirmed":        "kept: goes with previous",
 	"registration":           "kept: where the row records its process, whose shim sends no second hello",

@@ -95,6 +95,8 @@ var ClaimRecordFields = []RecordFieldDecision{
 		Reason: "where the claim stands in its life, which every decision about a worker starts from"},
 	{Field: "Budgets", Column: ColumnAgents, Keys: []string{"failure.attempts"},
 		Reason: "the four counts a failed claim failed with, read against the limits in `settings`; served inside the failure record, which is where a reader acts on them"},
+	{Field: "LaunchFailureTimes", Column: ColumnWithheld,
+		Reason: "the supervisor's own record of when the claim's launches failed within the hour, which its hold reads; the claim's `wake` names a held launch as `launch-held` with the moment the hold ends, which is where a reader acts on it"},
 	{Field: "Failure", Column: ColumnAgents, Keys: []string{"failure.detail"},
 		Reason: "the sentence the site that failed the claim wrote, which names what no one word can"},
 	{Field: "PodEnd", Column: ColumnWithheld,

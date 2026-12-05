@@ -1,0 +1,41 @@
+-- 20261205212853_claim_launch_failure_times.up.sql — the moments of a claim's failed launches
+-- within the last hour.
+--
+-- claims.launch_failure_times is supervise.Claim.LaunchFailureTimes: when each launch failure the
+-- launch budget counted (supervise's chargeLaunch) within the last hour was charged, oldest first,
+-- and at most launch_failure_limit of them (dispatch://INFRA-8048 R3). A claim whose column holds
+-- the limit within the hour is launched no more, and takes no turn of the wake pacing, until the
+-- oldest of them is an hour old. The agent's ready and a retry a person or the controller asks
+-- empty it; the workflow's own retry of a failed claim, which starts the launch budget over, leaves
+-- it. The column is what keeps that hour across a daemon restart: a daemon that read no such
+-- column would launch a claim held for its failed launches at once after a restart.
+--
+-- Every row the table already holds takes the default, the empty array, which counts no failed
+-- launch: the release before counted a claim's failed launches only in claims.launch_failures,
+-- which every retry set back to 0, so it kept no moment to fill the column from. A claim that was
+-- failing to launch at the upgrade is held from its next limit of failed launches within an hour.
+--
+-- The release before this one names each column it reads and writes (the claim store's
+-- claimSelect and upsertClaim), so it neither reads nor writes this one, and every row it inserts
+-- takes the default. A daemon of the release before, of any project on the database, runs on as it
+-- did; its writes of a claim leave the column as it stands, so a claim it retries keeps the
+-- moments this release recorded until this release reads them again.
+--
+-- There is no down file. This directory keeps none, so the way back is the transaction that ends
+-- this header, its last paragraph (migrations.WayBack). Run it with every project's daemon on that
+-- database stopped, in a rollback to a release that does not hold this migration, through
+-- psql '<postgres_dsn>' -X -v ON_ERROR_STOP=1. A rollback runs the ways back of the migrations it
+-- goes past newest first, so this one runs first of them. It touches only this column and this
+-- migration's schema_version row, which no other way back reads or writes, so it changes nothing
+-- any other way back depends on. The drop and the delete go together: the delete is what makes the
+-- version the store reports that release's own again, and the roll forward then runs this file
+-- again, which adds the column at its default. What the drop costs is the hour of each claim's
+-- failed launches: after the roll forward a claim held for its failed launches counts none, so a
+-- claim that keeps failing to start launches up to launch_failure_limit more times before the
+-- hold meets it again. Each statement runs again with no error.
+--
+-- begin;
+-- alter table claims drop column if exists launch_failure_times;
+-- delete from schema_version where version = 20261205212853;
+-- commit;
+alter table claims add column launch_failure_times timestamptz[] not null default '{}';

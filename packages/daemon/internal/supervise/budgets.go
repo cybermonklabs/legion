@@ -4,7 +4,9 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/wakepace"
 )
@@ -16,7 +18,11 @@ import (
 //     it was ready. Reset by the agent's ready: a registration alone proves nothing about the
 //     next launch. A report that finds an agent already up running, while the relaunch of the
 //     death it ends waits, drops that relaunch and resets the count as the relaunch's own ready
-//     would have (dropOutlivedRelaunch).
+//     would have (dropOutlivedRelaunch). Every retry starts it over too, the workflow's own
+//     included (retry), so the moments of the same failures are kept beside it
+//     (Claim.LaunchFailureTimes), and those only a ready or a retry a person or the controller
+//     asks clears: a claim the limit of whose launches failed within the hour waits out that hour
+//     whatever retried it (launchFailuresFull).
 //   - Deaths: processes that died after their agent was ready with work outstanding — a pending
 //     task, or a turn the agent had begun and not ended, whether or not a task was behind it
 //     (chargeDeath). The relaunch reaches ready again whatever killed the last process, so ready
@@ -256,13 +262,205 @@ func (m *Machine) deathLaunchFailureCharged(cause FailureCause) bool {
 // chargeLaunch counts one launch failure where the policy charges o (Charges), and reports whether
 // the launch budget is spent. It is the count both launch-budget sites make: a process that did not
 // survive (relaunchAfterFailure) and a launch the runtime refused (launchTries, which retries in
-// its own loop rather than relaunching).
+// its own loop rather than relaunching). Its moment goes into the claim's window beside the count
+// (recordLaunchFailure), so the failed launches a retry's fresh budget forgets still hold the
+// claim to launch_failure_limit within the hour (launchFailuresFull).
 func (m *Machine) chargeLaunch(o runtime.Outcome) bool {
 	if !Charges(o) {
 		return false
 	}
 	m.claim.Budgets.LaunchFailures++
+	m.recordLaunchFailure()
 	return m.launchBudgetSpent()
+}
+
+// launchFailureWindow is how long a failed launch counts against the claim's launches
+// (Claim.LaunchFailureTimes): the hour over which dispatch://INFRA-8048 R3 holds a claim to
+// launch_failure_limit failed launches.
+const launchFailureWindow = time.Hour
+
+// recordLaunchFailure keeps the moment of the launch failure chargeLaunch has just counted in the
+// claim's window (Claim.LaunchFailureTimes), dropping every moment the window has passed and all
+// but the newest launch_failure_limit, which are all that launchFailuresFull reads. The slice is
+// built anew, so it shares nothing with a claim handed out of the machine or written to the store.
+func (m *Machine) recordLaunchFailure() {
+	now := m.deps.Clock.Now()
+	kept := append(launchFailuresWithin(m.claim.LaunchFailureTimes, now), now)
+	if limit := m.deps.Limits.LaunchFailures; limit > 0 && len(kept) > limit {
+		kept = kept[len(kept)-limit:]
+	}
+	m.claim.LaunchFailureTimes = kept
+}
+
+// launchFailuresWithin is a new slice of the moments of times that lie within the window ending
+// at now, in their order. A moment exactly one window old is out of it.
+func launchFailuresWithin(times []time.Time, now time.Time) []time.Time {
+	since := now.Add(-launchFailureWindow)
+	var within []time.Time
+	for _, at := range times {
+		if at.After(since) {
+			within = append(within, at)
+		}
+	}
+	return within
+}
+
+// launchFailuresFull is whether launch_failure_limit of the claim's launches failed within the
+// hour that ends now (Claim.LaunchFailureTimes), and if so the moment the oldest of those is an
+// hour old, when the claim may launch again (dispatch://INFRA-8048 R3). A limit of 0 holds
+// nothing, as it spends no budget elsewhere (spentAt).
+//
+// The project controller's claim is never held. The pacing never holds it either (gatePaces), so
+// it takes no turn of the queues R3 protects; its keeper spaces its own retries out, up to half
+// an hour apart (internal/daemon's controllerKeeper); and no person can retry it
+// (Claim.KeeperRetries), so an hour's hold would leave the project with no controller and no way
+// to bring one back before the hour ends.
+func (m *Machine) launchFailuresFull() (time.Time, bool) {
+	limit := m.deps.Limits.LaunchFailures
+	if limit <= 0 || claim.IsController(m.claim.Role, m.claim.Issue, m.claim.Tree) {
+		return time.Time{}, false
+	}
+	within := launchFailuresWithin(m.claim.LaunchFailureTimes, m.deps.Clock.Now())
+	if len(within) < limit {
+		return time.Time{}, false
+	}
+	return within[len(within)-limit].Add(launchFailureWindow), true
+}
+
+// launchFailureHoldLine is the one line a launch held for its claim's failed launches writes
+// (waitOutLaunchFailures), at Warn: it is the line that says why a role that keeps failing to
+// start has stopped being launched, and when it will be launched again. It names the claim (the
+// machine's logger carries it), how many of its launches failed within the hour and the limit
+// that holds them, `until`, the moment TimerRelaunch raises the launch again, and `cause`, the
+// daemon's sentence for the latest of those failures (lastLaunchFailureCause), beside its word
+// (`pendingCause`) where a relaunch of a failure is in flight.
+const launchFailureHoldLine = "supervise: this claim's launches failed launch_failure_limit times within the hour; it takes no turn of the wake pacing and is launched again when the oldest of those failures is an hour old"
+
+// lastLaunchFailureCause is the daemon's sentence for the latest failure of the claim's launches
+// it records: its last death's (Claim.LastDeathCause) or its last refused start's
+// (Claim.LastStartFailure), whichever it recorded later, and "" where it records neither.
+func (c *Claim) lastLaunchFailureCause() string {
+	if c.LastStartFailure != "" && !c.LastStartFailureAt.Before(c.LastDeathAt) {
+		return c.LastStartFailure
+	}
+	return c.LastDeathCause
+}
+
+// waitOutLaunchFailures holds a launch of a claim whose launches failed launch_failure_limit times
+// within the hour (launchFailuresFull) until until, the moment the oldest of those is an hour old
+// (dispatch://INFRA-8048 R3). It is where that launch's turn would have come, so the launch takes
+// no place in either queue of the pacing in the meantime: a place would take a turn for a launch
+// that is not to run, and a relaunch of a role that cannot start is what took 30 % of INFRA's
+// turns on 2026-12-05.
+//
+// The claim keeps its state of the launch the hold replaces: the process it still records, the
+// one the launch was to replace (a death's, whose relaunch this is), is let go for cause as the
+// launch's own turn would let it go (letGo), and stopped once the claim's write records the hold,
+// as a failure stops one (fail); the claim then waits launching with no process, its task kept,
+// and nothing is failed, so its architect is told nothing more than the budget's own failure
+// tells it. At until the launch is raised again from the top (relaunchLater, relaunchAgain),
+// charged and exempt as it was, and takes its place in the pacing then; launchFailuresFull reads
+// the window again there, so a failure that came in between holds it again. The retry is an
+// ordinary launch's, WakeLaunch, and restores no stale-plugin intent, as a session store's wait is
+// (startWaitsForStore): a refresh credit held for an hour would stop the lane. The hold writes one
+// line (launchFailureHoldLine), and the claim's view names it as a waiting wake of its own kind,
+// due at until (WakeLaunchHeld, publish), so the state read shows when the claim runs again.
+//
+// What can end the hold first: a retry a person or the controller asks, which starts the count over
+// and launches the claim at once (retryHeldLaunch), a suspension, which is decided where it
+// arrives (holdSuspendUntilReady), and a stop or a close, whose let-go takes the retry with it
+// (letGo). A restart forgets the retry, and the boot's launch of the claim it finds launching with
+// no process meets the window again, which the store keeps.
+func (m *Machine) waitOutLaunchFailures(ctx context.Context, until time.Time, cause string, charged, exempt bool) error {
+	m.takePluginRelaunch()
+	loc := cloneLocator(m.claim.Locator)
+	after := m.letGo(ctx, cause)
+	if loc != nil {
+		after.stops = []processStop{{loc: loc}}
+	}
+	m.log.Warn(launchFailureHoldLine, "failedLaunches", len(launchFailuresWithin(m.claim.LaunchFailureTimes, m.deps.Clock.Now())),
+		"limit", m.deps.Limits.LaunchFailures, "window", launchFailureWindow, "until", until,
+		"cause", m.claim.lastLaunchFailureCause(), "pendingCause", string(m.claim.PendingCause),
+		"launchFailures", m.claim.Budgets.LaunchFailures)
+	m.relaunchLater(until.Sub(m.deps.Clock.Now()), WakeLaunch, func(ctx context.Context) error {
+		return m.launchAfter(ctx, charged, exempt, false, nil, noEnd)
+	})
+	m.relaunch.until = until
+	m.awaitRecord(after)
+	return m.persist(ctx)
+}
+
+// waitsOutLaunchFailures is whether the claim's launch is held for its failed launches
+// (waitOutLaunchFailures): the retry relaunchLater left waiting is that hold's.
+func (m *Machine) waitsOutLaunchFailures() bool {
+	return m.relaunch != nil && !m.relaunch.until.IsZero()
+}
+
+// retryHeldLaunch is a retry a person or the controller asks (RequestAskedRetry) reaching a claim
+// whose launch is held for its failed launches (waitOutLaunchFailures). The table answers a
+// launching claim's retry "the claim has not failed", but this claim launches nothing only
+// because its launches failed, and such a retry is the reset dispatch://INFRA-8048 R3 names: so it
+// is made here as it is made of a failed claim (askedRetry), which starts the budget and the
+// window over and launches the claim at once — unpaced for the operator, at the controller's own
+// turn for the controller (exemptWake) — in a new session where it asks for one. The hold is
+// taken off the machine first, and put back where the retry launched nothing: refused for its
+// source (askedBy), its session's hold (resumeRefusal) or its admission (revive), all of which
+// leave the claim as they found it. It answers whether it decided ev, and the retry's answer.
+func (m *Machine) retryHeldLaunch(ctx context.Context, ev Event) (bool, error) {
+	if _, asked := ev.(RequestAskedRetry); !asked || !m.waitsOutLaunchFailures() || m.claim.Locator != nil {
+		return false, nil
+	}
+	held := m.relaunch
+	m.relaunch = nil
+	m.disarm(TimerRelaunch)
+	m.log.Info("supervise: a retry a person or the controller asked reached a claim whose launch waits out its failed launches; the retry starts their count over",
+		"until", held.until, "by", ev.(RequestAskedRetry).By)
+	err := askedRetry(m, ctx, ev)
+	if _, full := m.launchFailuresFull(); full && m.refusal == nil && m.relaunch == nil && m.wake == nil &&
+		m.claim.Locator == nil && m.claim.State == StateLaunching {
+		m.relaunch = held
+		m.arm(TimerRelaunch, held.until.Sub(m.deps.Clock.Now()), "")
+	}
+	return true, err
+}
+
+// clearLaunchFailures empties the claim's window of failed launches (Claim.LaunchFailureTimes):
+// the agent's ready (ready, and the drop of a relaunch that stands in for one,
+// dropOutlivedRelaunch) and a retry a person or the controller asks (retry, ForgetLaunchFailures)
+// end the episode it counts.
+func (m *Machine) clearLaunchFailures() { m.claim.LaunchFailureTimes = nil }
+
+// ForgetLaunchFailures empties the claim's window of failed launches (Claim.LaunchFailureTimes)
+// for a retry a person or the controller asks that reaches the machine as the workflow's own: the
+// API's retry of a failed or retired phase worker starts the issue's phase again (internal/api's
+// retryStart), and the start that restart writes reaches the claim as a RequestRetry, which leaves
+// the window, so without this the retry a person asked would wait out the hour of the claim's
+// failed launches (dispatch://INFRA-8048 R3). The caller runs it before the restart, so the
+// start finds the window empty whenever it comes. by is who asked, which the line names.
+//
+// A claim that counts no failed launch is left as it stands and written nowhere. Where the
+// workflow's retry has held the claim's launch for the window since the caller read the claim
+// failed (waitOutLaunchFailures), the hold ends with the window: its retry is raised now, and
+// launches the claim at its turn of the pacing, as at the hour's end. It is a locked section of
+// its own and ends in unlock, as Retree is.
+func (m *Machine) ForgetLaunchFailures(ctx context.Context, by SuspendSource) error {
+	m.mu.Lock()
+	defer m.unlock()
+	if err := m.rereadWait(); err != nil {
+		return err
+	}
+	if len(m.claim.LaunchFailureTimes) == 0 {
+		return nil
+	}
+	m.log.Info("supervise: a retry a person or the controller asked starts the hour of the claim's failed launches over before the workflow's start reaches the claim",
+		"by", string(by), "failedLaunches", len(m.claim.LaunchFailureTimes), "state", m.claim.State)
+	m.clearLaunchFailures()
+	if m.waitsOutLaunchFailures() {
+		m.relaunch.until = time.Time{}
+		m.disarm(TimerRelaunch)
+		m.arm(TimerRelaunch, 0, "")
+	}
+	return m.persist(ctx)
 }
 
 func (m *Machine) launchBudgetSpent() bool {

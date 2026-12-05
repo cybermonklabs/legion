@@ -633,6 +633,41 @@ func TestAClaimsSessionAgentRoundTrips(t *testing.T) {
 	}
 }
 
+// The moments of a claim's failed launches within the hour (LaunchFailureTimes) are a column of
+// their own: a daemon restarted while a claim waits out the hour of its failed launches reads them
+// back, and with them when the claim may launch again (dispatch://INFRA-8048 R3). Two moments read
+// back as the same instants in their order, and a claim that counts none, which holds no slice,
+// is written as the empty array and reads back holding no slice again.
+func TestAClaimsLaunchFailureTimesRoundTrip(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store := migratedStore(t)
+	want := tmuxClaim("legion-LEGION-209-implementer")
+	want.State, want.Locator = supervise.StateLaunching, nil
+	want.LaunchFailureTimes = []time.Time{at(4), at(17)}
+	if err := store.PutClaim(ctx, want); err != nil {
+		t.Fatalf("put claim: %v", err)
+	}
+	got := onlyClaim(t, store)
+	if !slices.EqualFunc(got.LaunchFailureTimes, want.LaunchFailureTimes, time.Time.Equal) {
+		t.Fatalf("the claim read back the failed launches %v, want %v", got.LaunchFailureTimes, want.LaunchFailureTimes)
+	}
+	got.LaunchFailureTimes, want.LaunchFailureTimes = nil, nil
+	sameClaim(t, got, want)
+
+	if err := store.PutClaim(ctx, want); err != nil {
+		t.Fatalf("put claim with no failed launches: %v", err)
+	}
+	if stored := rowsAsText(t, store, `select launch_failure_times::text from claims where token = $1`, string(want.Token)); !slices.Equal(stored, []string{"{}"}) {
+		t.Fatalf("the column holds %q for a claim that counts no failed launch, want the empty array", stored)
+	}
+	got = onlyClaim(t, store)
+	if got.LaunchFailureTimes != nil {
+		t.Fatalf("a claim that counts no failed launch read back %#v, want no slice", got.LaunchFailureTimes)
+	}
+	sameClaim(t, got, want)
+}
+
 // The head a reviewer's launch gave it (ReviewLaunchHead) and that launch's generation
 // (ReviewLaunchGeneration) are columns of their own: a daemon restarted while the reviewer's
 // process runs reads them back, and with them where the reviewer's own clone stands, so the
