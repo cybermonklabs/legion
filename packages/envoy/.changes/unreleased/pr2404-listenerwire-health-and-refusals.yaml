@@ -8,9 +8,8 @@ body: |-
     starting pod answers, and `CodeIdentityUnchecked` is the code of the 503 an identity token the
     listener could not check gets. The uncaptured-topic warning is
     `listenerwire.UncapturedTopicWarning`. On the wire, the 503 for an unchecked identity token now
-    carries `code` (`CodeIdentityUnchecked`), and the uncaptured-topic warning carries new wording
-    (`packages/contracts`' `pr2404-uncaptured-topic-warning.yaml`). `Health` declares its fields in
-    the order in which `encoding/json` wrote the keys of the map it replaces.
+    carries `code` (`CodeIdentityUnchecked`). `Health` declares its fields in the order in which
+    `encoding/json` wrote the keys of the map it replaces.
 time: 2026-11-19T00:00:00.000000000Z
 custom:
     Issue: pr2404
