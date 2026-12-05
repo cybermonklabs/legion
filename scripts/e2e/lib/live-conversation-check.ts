@@ -2,6 +2,7 @@ import { isRenderableFrame } from "../../../packages/dispatch/web/src/features/a
 import {
   type AttachmentExpectation,
   type AttachmentReceipt,
+  containsWholePath,
   type ExpectedClaudeAttachment,
   expectedClaudeAttachment,
 } from "./live-conversation-attachments";
@@ -513,6 +514,17 @@ function problems(observed: Result, expected: Baseline): string[] {
   return failures;
 }
 
+/** Every string in a wire value, decoded, so a guard reads words rather than JSON escapes. */
+function stringLeaves(value: unknown): string {
+  if (typeof value === "string") return value;
+  const children = Array.isArray(value)
+    ? value
+    : value !== null && typeof value === "object"
+      ? Object.values(value)
+      : [];
+  return children.map(stringLeaves).join("\n");
+}
+
 export async function checkPhase({
   view,
   journal,
@@ -609,7 +621,9 @@ export async function checkPhase({
   const wireGuards = globalGuards.map((value) => JSON.stringify(value).slice(1, -1));
   const exposes = (id: string, value: string, event: boolean) =>
     excludedIds.has(id.slice(id.lastIndexOf(":") + 1)) ||
-    privateByUuid.get(id.slice(id.lastIndexOf(":") + 1))?.some((field) => value.includes(field)) ||
+    privateByUuid
+      .get(id.slice(id.lastIndexOf(":") + 1))
+      ?.some((field) => containsWholePath(value, field)) ||
     excludedMarkers.some((marker) => value.includes(marker)) ||
     (!event &&
       eventOnlyMarkers.some(
@@ -697,10 +711,11 @@ export async function checkPhase({
             const id = text(message.id);
             const raw = JSON.stringify(message);
             if (raw.includes(fixturePng) || raw.includes(piInstructionMarker)) return true;
+            const words = stringLeaves(message);
             if (
               privateByUuid
                 .get(id.slice(id.lastIndexOf(":") + 1))
-                ?.some((field) => raw.includes(JSON.stringify(field).slice(1, -1)))
+                ?.some((field) => containsWholePath(words, field))
             )
               return true;
             return message.role === "user" && exposes(id, raw, id.startsWith("e:"));

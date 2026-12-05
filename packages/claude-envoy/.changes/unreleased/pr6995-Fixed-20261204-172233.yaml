@@ -8,7 +8,8 @@ body: |-
     Hook headings name the public hook event. The view removes the renderer's hook-name prefix
     and keeps the hook's own words. Redaction skips a path that is only a root, such as `/` or
     `~`, so a working directory of `/` keeps the slashes and tildes in the row's links and
-    other words.
+    other words. It hides any other private path only where it stands as a whole path, so a
+    working directory of `/app` never changes words such as `src/app/main.ts`.
     File and directory context rows show relative mention names and safe file contents or listings.
     Pictures use placeholders. A request-prefix or system-prompt change shows a notice without its text.
     Claude Code poll events that enter the conversation appear in order with a notice that

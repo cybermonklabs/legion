@@ -890,6 +890,14 @@ test("Claude projects public attachment text once in live and replay order", asy
           ),
         ),
         native(
+          "env-short",
+          "environment",
+          { snapshot: { workingDirectory: "/app" } },
+          rendered(
+            'Working directory: /app\nEdit src/app/main.ts, see https://example.test/application, read /app/README.md and "/app", keep /app.old, end at /app. Last: /app',
+          ),
+        ),
+        native(
           "memory",
           "nested_memory",
           { content: { content: raw, path: memoryPath } },
@@ -1055,6 +1063,12 @@ test("Claude projects public attachment text once in live and replay order", asy
         "e:env-root",
         "Claude Code environment context:",
         `Working directory: /\nAdditional: ${local}\nRead https://example.test/a/b and docs/guide.md.`,
+      ],
+      [
+        1_000,
+        "e:env-short",
+        "Claude Code environment context:",
+        'Working directory: [local path]\nEdit src/app/main.ts, see https://example.test/application, read [local path]/README.md and "[local path]", keep /app.old, end at [local path]. Last: [local path]',
       ],
       [
         1_000,

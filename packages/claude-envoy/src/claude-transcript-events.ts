@@ -102,6 +102,8 @@ const HOOK_LABELS: Readonly<Record<string, string>> = {
 }
 const HOOK_EVENT_NAME = /^[A-Za-z][A-Za-z0-9]{0,63}$/
 const BARE_ROOT = /^(?:file:[\\/]*(?:[a-z]:[\\/]*)?|(?:~|[a-z]:)?[\\/]*)$/i
+// With `.`, these are the path-name characters that join a value to a longer name or word.
+const NAME_CHAR = /[A-Za-z0-9_-]/
 
 /** A guarded attachment sometimes also appears as a mod notice or delivery. */
 export function isSupplementalAttachment(name: string | undefined): boolean {
@@ -213,6 +215,29 @@ function items(value: unknown): readonly unknown[] {
   return Array.isArray(value) ? value : []
 }
 
+function replaceWholePath(text: string, value: string, replacement: string): string {
+  // A value that ends in a separator already ends where a child name starts.
+  const separated = value.endsWith("/") || value.endsWith("\\")
+  let sanitized = ""
+  let kept = 0
+  let at = text.indexOf(value)
+  while (at !== -1) {
+    const end = at + value.length
+    const before = text.charAt(at - 1)
+    const after = text.charAt(end)
+    if (
+      before !== "." &&
+      !NAME_CHAR.test(before) &&
+      (separated || !NAME_CHAR.test(after === "." ? text.charAt(end + 1) : after))
+    ) {
+      sanitized += text.slice(kept, at) + replacement
+      kept = end
+      at = text.indexOf(value, end)
+    } else at = text.indexOf(value, at + 1)
+  }
+  return sanitized + text.slice(kept)
+}
+
 function redactFields(
   text: string,
   values: readonly unknown[],
@@ -225,8 +250,10 @@ function redactFields(
   )
   // A working directory can also prefix an extra directory. Remove the whole path first.
   strings.sort((left, right) => right.length - left.length)
+  // Hide a value only as a whole path, not inside a name like `src/app/main.ts` or `/app.old`:
+  // no letter, digit, `.`, `_` or `-` may touch it, but a `.` that ends a sentence may follow.
   let sanitized = text
-  for (const value of strings) sanitized = sanitized.replaceAll(value, replacement)
+  for (const value of strings) sanitized = replaceWholePath(sanitized, value, replacement)
   return sanitized
 }
 

@@ -63,6 +63,51 @@ export function recordedAttachmentText(row: TranscriptRow): string | undefined {
 
 const list = (value: unknown): unknown[] => (Array.isArray(value) ? value : []);
 const BARE_ROOT = /^(?:file:[\\/]*(?:[a-z]:[\\/]*)?|(?:~|[a-z]:)?[\\/]*)$/i;
+// With `.`, these are the path-name characters that join a value to a longer name or word.
+const NAME_CHAR = /[A-Za-z0-9_-]/;
+
+/**
+ * No letter, digit, `.`, `_` or `-` touches the value; a sentence's closing `.` may follow it.
+ * A value that ends in `/` or `\` already ends where a child name starts.
+ */
+function standsWhole(text: string, at: number, value: string): boolean {
+  const before = text.charAt(at - 1);
+  const end = at + value.length;
+  const after = text.charAt(end);
+  return (
+    before !== "." &&
+    !NAME_CHAR.test(before) &&
+    (value.endsWith("/") ||
+      value.endsWith("\\") ||
+      !NAME_CHAR.test(after === "." ? text.charAt(end + 1) : after))
+  );
+}
+
+/** A private path shows only as a whole path, not inside a name like `src/app/main.ts`. */
+export function containsWholePath(text: string, value: string): boolean {
+  if (value === "") return false;
+  for (let at = text.indexOf(value); at !== -1; at = text.indexOf(value, at + 1)) {
+    if (standsWhole(text, at, value)) return true;
+  }
+  return false;
+}
+
+function replaceWholePath(text: string, value: string, replacement: string): string {
+  let replaced = "";
+  let kept = 0;
+  let at = text.indexOf(value);
+  while (at !== -1) {
+    const end = at + value.length;
+    if (standsWhole(text, at, value)) {
+      replaced += text.slice(kept, at) + replacement;
+      kept = end;
+      at = text.indexOf(value, end);
+    } else {
+      at = text.indexOf(value, at + 1);
+    }
+  }
+  return replaced + text.slice(kept);
+}
 
 /** Metadata interpolated by the fixture's native renderers, but not public conversation words. */
 function privateFields(attachment: Record<string, unknown>): unknown[] {
@@ -190,7 +235,7 @@ export function expectedClaudeAttachment(
     }
   }
   // A root alone would also match slashes, tildes, and drive or file: prefixes in unrelated words,
-  // so it is never redacted or guarded.
+  // so it is never redacted or guarded. Any other value is redacted only as a whole path.
   const privateValues = [...privateFields(attachment), ...(mention?.privateValues ?? [])]
     .filter(
       (value): value is string =>
@@ -199,7 +244,7 @@ export function expectedClaudeAttachment(
     .sort((a, b) => b.length - a.length);
   const replacement = check.kind.startsWith("hook_") ? "[hook metadata]" : "[local path]";
   if (!mention) {
-    for (const value of privateValues) uncapped = uncapped.replaceAll(value, replacement);
+    for (const value of privateValues) uncapped = replaceWholePath(uncapped, value, replacement);
   }
   const guarded =
     check.kind === "async_hook_response"
@@ -253,7 +298,7 @@ export function expectedClaudeAttachment(
   if (
     check.withholdsMetadata &&
     !removedHookPrefix &&
-    !privateValues.some((value) => recorded?.includes(value))
+    !privateValues.some((value) => recorded !== undefined && containsWholePath(recorded, value))
   ) {
     failures.push("native attachment did not exercise metadata withholding");
   }
