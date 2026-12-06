@@ -607,7 +607,79 @@ func addTestSettingCases(cases map[string]func(t *testing.T)) {
 			// into a document that holds none, is TestAProcessCreatesAStagedElementOnlyWhenTold,
 			// whose two process boots run beside the package's other tests.
 		},
+		"DISPATCH_TEST_RUM_INTAKE_ORIGIN": rumTestOriginReachesOnlyTheForward,
 	})
+}
+
+// rumTestOriginReachesOnlyTheForward is DISPATCH_TEST_RUM_INTAKE_ORIGIN's case: dispatchd-test
+// sends a local fixture's RUM batches to a loopback capture, behind the same fences as before, and
+// the browser never sees that origin. The production build refuses the setting by name
+// (TestTheProductionBuildRefusesEachTestSetting).
+func rumTestOriginReachesOnlyTheForward(t *testing.T) {
+	const origin = "http://127.0.0.1:7777"
+	const setting = "DISPATCH_TEST_RUM_INTAKE_ORIGIN"
+	values := rumFixtureSettings()
+	values[setting] = origin + "/"
+	values["DISPATCH_LISTEN_HOST"] = "127.0.0.1"
+	for _, fixture := range []struct {
+		name string
+		env  settingValues
+	}{
+		{"trusted_header", envGetter(headerIdentityEnvironment(values))},
+		{"dev_sign_in", devSignInEnvironment(values)},
+	} {
+		t.Run(fixture.name, func(t *testing.T) {
+			boot, err := resolveBootConfig(fixture.env)
+			if err != nil || boot.RUM == nil || boot.RUM.IntakeOrigin.String() != origin {
+				t.Fatal("the loopback test origin did not replace the intake origin")
+			}
+			got := rumShellConfig(t, boot)
+			if len(got) != 5 || got["proxy"] != "/api/v2/rum/forward" {
+				t.Fatal("the dashboard must still use the same-origin forward with a local intake")
+			}
+			for _, value := range got {
+				if strings.Contains(value, origin) {
+					t.Fatal("the loopback origin reached the browser configuration")
+				}
+			}
+		})
+	}
+	assertRUMRefusal(t, bootEnvironment(values), values, setting)
+	cookieWithoutOIDC := withOverrides(values, map[string]string{"DISPATCH_IDENTITY": "cookie"})
+	assertRUMRefusal(t, envGetter(headerIdentityEnvironment(cookieWithoutOIDC)), cookieWithoutOIDC, setting)
+	partial := withOverrides(values, map[string]string{
+		"DISPATCH_RUM_APPLICATION_ID": "",
+		"DISPATCH_RUM_CLIENT_TOKEN":   "",
+		"DISPATCH_RUM_SITE":           "datadog.example",
+	})
+	assertRUMRefusal(t, bootEnvironment(partial), partial, setting)
+	assertRUMDisabled(t, envGetter(headerIdentityEnvironment(partial)), partial,
+		[]string{"DISPATCH_RUM_APPLICATION_ID", "DISPATCH_RUM_CLIENT_TOKEN"}, "DISPATCH_RUM_SITE")
+	public := withOverrides(values, map[string]string{"DISPATCH_LISTEN_HOST": "0.0.0.0"})
+	assertRUMRefusal(t, envGetter(headerIdentityEnvironment(public)), public, setting)
+	if _, err := resolveBootConfig(devSignInEnvironment(public)); err == nil || !strings.Contains(err.Error(), "DISPATCH_LISTEN_HOST") {
+		t.Fatal("dev sign-in with a RUM capture did not refuse a non-loopback listener")
+	}
+	configuredKey := withOverrides(values, map[string]string{"DISPATCH_SIGNING_KEY": "production-cookie-key"})
+	assertRUMRefusal(t, devSignInEnvironment(configuredKey), values, "DISPATCH_SIGNING_KEY")
+	wrongPartial := withOverrides(partial, map[string]string{setting: origin + "/capture"})
+	assertRUMRefusal(t, envGetter(headerIdentityEnvironment(wrongPartial)), wrongPartial, setting)
+	for _, invalid := range []string{
+		"http://example.net:7777",
+		"https://127.0.0.1:7777",
+		"http://user:password@127.0.0.1:7777",
+		"http://127.0.0.1:7777/capture",
+		"http://127.0.0.1:7777/%2F",
+		"http://127.0.0.1:7777?",
+		"http://127.0.0.1:7777?query",
+		"http://127.0.0.1:7777#",
+		"http://127.0.0.1:7777#fragment",
+		"\t",
+	} {
+		wrong := withOverrides(values, map[string]string{setting: invalid})
+		assertRUMRefusal(t, envGetter(headerIdentityEnvironment(wrong)), wrong, setting)
+		assertRUMRefusal(t, devSignInEnvironment(wrong), wrong, setting)
+	}
 }
 
 // dispatchd-test's own rows of the settings table (testSettingRows, which its init appends), the

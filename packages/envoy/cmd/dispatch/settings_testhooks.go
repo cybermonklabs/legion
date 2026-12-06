@@ -3,12 +3,15 @@
 package main
 
 import (
+	"errors"
 	"fmt"
+	"net/url"
 	"strings"
 	"time"
 
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
+	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions"
 )
@@ -91,6 +94,8 @@ var testSettingRows = []setting{
 		Description: "How long before a counter's reset a test process's GitHub rate reading takes its before-reset pass, in place of the forty-five seconds a deployment leads by; a positive Go duration of at most `60s`, the last minute before a reset, since a pass due earlier than that marks no reset tried and the process would read GitHub again at once, for an end-to-end test that waits for the before-reset reading."},
 	{Name: "DISPATCH_TEST_OIDC_DISCOVERY_RETRY", Default: "`1s` first wait, `5s` spacing", Required: "no",
 		Description: "The first background wait and the minimum time between failed OIDC discovery attempts for both issuers, in place of a deployment's one-second wait and five-second spacing; a positive Go duration of at most `1s`, so an end-to-end test can watch discovery recover without lengthening either wait."},
+	{Name: "DISPATCH_TEST_RUM_INTAKE_ORIGIN", Required: "no",
+		Description: "Loopback HTTP origin of a local test's RUM capture. Do not include credentials, a path other than `/`, a query or a fragment. Dispatch accepts this setting only with a loopback listener and either trusted-header identity or fenced dev sign-in. A valid override applies only when all four RUM settings are present and the site is supported. The browser never receives the override."},
 }
 
 func init() {
@@ -203,6 +208,29 @@ func resolveTestSettings(env settingValues, boot *bootConfig) error {
 		testHookBool(env, setting.name, setting.target)
 	}
 	return nil
+}
+
+// rumIntakeOverride reads DISPATCH_TEST_RUM_INTAKE_ORIGIN, the loopback origin of a local test's
+// RUM capture, for resolveRUMConfig: the zero URL when it is unset. Only a local fixture
+// (localFixture: dev sign-in, or trusted-header identity on a loopback listener) may set it, and
+// only to a loopback HTTP origin; a refusal names the setting and never its value. The production
+// build's twin reads nothing: refuseTestSettings has refused the setting by then.
+func rumIntakeOverride(env settingValues, localFixture bool) (url.URL, error) {
+	const overrideSetting = "DISPATCH_TEST_RUM_INTAKE_ORIGIN"
+	override := env.get(overrideSetting)
+	if override == "" {
+		return url.URL{}, nil
+	}
+	if !localFixture {
+		return url.URL{}, errors.New(overrideSetting + " requires a loopback listener with trusted-header identity or fenced dev sign-in")
+	}
+	origin, err := url.Parse(strings.TrimSpace(override))
+	if err != nil || origin.Scheme != "http" || !routes.LoopbackName(origin.Hostname()) ||
+		origin.User != nil || origin.RawQuery != "" || origin.ForceQuery || strings.Contains(override, "#") ||
+		(origin.EscapedPath() != "" && origin.EscapedPath() != "/") {
+		return url.URL{}, errors.New(overrideSetting + " must be a loopback HTTP origin, with no credentials, path other than /, query or fragment")
+	}
+	return url.URL{Scheme: origin.Scheme, Host: origin.Host}, nil
 }
 
 // testHookDuration reads the test-only duration setting name into target, leaving target as it
