@@ -5,7 +5,9 @@ body: |-
   settler and the record watch move too), and once that time has passed with the record gone it
   reads the head from GitHub again; a head it takes up and writes no record of, where the bucket
   holds none, marks the issues that hold its pull request, so the settler withdraws a state
-  computed from a record that is gone. A head it gives up for good is marked so
+  computed from a record that is gone. The trigger `pull_request_heads_ci_record_expiry` clears that
+  time on each update that moves the row's head to another commit, a push the release before this
+  one writes included. A head the reconcile gives up for good is marked so
   (`pull_request_heads.ci_gave_up_sha`) and no pass reads it again at that commit, beside either
   listener, where beside a listener of a release before #6376 the round read it again once a
   round. No pass and no verify read asks GitHub about a former head of an open pull request: a read

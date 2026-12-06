@@ -778,12 +778,14 @@ type Carriage struct {
 //
 // The listener keys a record by the repository as each webhook spells it, so one head can have a
 // record under each spelling of its repository's name that differs in case alone. CarriesHead
-// reads every one of them (headKeys, then a KV Get of each), never only the key of the spelling
-// it was asked, and answers the latest put among those that carry the head, so an older record
-// under the asked spelling does not hide a newer one under another. It reads the bucket and never
-// a cache, so it answers from what the bucket holds rather than from this process's own writes:
-// the bucket's TTL expires a key under an unchanged head, and a record may be deleted, after which
-// the head must be read in full again. The scan and its reads are bounded by RecordWait.
+// reads every one of them (headKeys, then a read of each from the stream's leader, GetFromLeader),
+// never only the key of the spelling it was asked, and answers the latest put among those that
+// carry the head, so an older record under the asked spelling does not hide a newer one under
+// another. It reads the bucket and never a cache, so it answers from what the bucket holds rather
+// than from this process's own writes: the bucket's TTL expires a key under an unchanged head, and
+// a record may be deleted, after which the head must be read in full again. The scan and its reads
+// share one RecordWait, so a read the bucket does not answer ends with that wait's deadline rather
+// than the handle's RequestTimeout for each key.
 func (w *Writer) CarriesHead(owner, repo, number, sha string) (Carriage, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), RecordWait)
 	defer cancel()
@@ -794,7 +796,7 @@ func (w *Writer) CarriesHead(owner, repo, number, sha string) (Carriage, error) 
 	}
 	var carriage Carriage
 	for _, found := range scanned {
-		entry, err := kv.Get(found.Key())
+		entry, err := kv.GetFromLeader(ctx, found.Key())
 		if errors.Is(err, nats.ErrKeyNotFound) {
 			continue
 		}

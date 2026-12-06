@@ -510,7 +510,8 @@ at that release, and names itself and its release in its `User-Agent`
 Every `POST` and `PATCH` an agent makes through a named `dispatch` command is keyed: each write
 that a command other than `dispatch proxy` makes carries an `Idempotency-Key` header of its own,
 and the command asks again under that key when an attempt fails on the way, gets no answer for 20
-seconds while none of its body is going out, Dispatch answers 5xx, 408 or 429, or Dispatch is still
+seconds while none of its body is going out, Dispatch answers 5xx (but `503 CHECK_STATES_UNSETTLED`,
+below), 408 or 429, or Dispatch is still
 running an earlier attempt
 (`409 KEY_IN_FLIGHT`): at most five attempts, the last starting within 30 seconds of the first, and
 the whole command within 60. Once an attempt got no answer for 20 seconds or was told
@@ -538,8 +539,12 @@ untyped or non-JSON one; a bodiless 204 or 205 is one; not one without exactly i
 which Dispatch names back on every answer to a write), or on a final refusal that echoes exactly its
 request key: `Idempotency-Replayed: ?1` (also a recovery replay), `422 KEY_REUSED` (every attempt of
 one command sends the same bytes, so a key held for another request was never claimed by this one),
-or a fresh answer that has a stored 4xx other than 401, 408 or 429, and is none of `KEY_IN_FLIGHT`,
-`KEY_COMMITTED` or `KEY_REUSED`. This holds once every Dispatch replica runs `b1c42d1d7d`. Every
+or a fresh answer that has a stored 4xx other than 401, 408 or 429, or is
+`503 CHECK_STATES_UNSETTLED`, and is none of `KEY_IN_FLIGHT`, `KEY_COMMITTED` or `KEY_REUSED`.
+This holds once every Dispatch replica runs `b1c42d1d7d`. `503 CHECK_STATES_UNSETTLED` is a `test`
+handoff whose wait for its issue's check states ran out: Dispatch recorded nothing and keeps that
+refusal under the key, so the command never asks again under it, prints the refusal and exits 1,
+and a second command records the handoff under a new key. Every
 other ending, a last answer that is Dispatch's own 5xx among them (which it sends when a write fails,
 and can send after the write committed), says the write may or may not have taken effect: read it
 back before you run the command again, since a new command is a new key. A refusal Dispatch
@@ -564,8 +569,10 @@ passes, at most three sends within the command's deadline, and otherwise once mo
 Dispatch calls the token it presented dead. Its write (any method but `GET`) may or may not have
 taken effect too when it failed in transport after it went out, its answer's body broke off after
 the status came, the command's deadline ended it in flight or it got Dispatch's own 5xx other than
-`503 BROKER_UNAVAILABLE`, and the
-command says so: read what the write would have changed before you send it again. Its `GET` never
+`503 BROKER_UNAVAILABLE` and `503 CHECK_STATES_UNSETTLED`, and the
+command says so: read what the write would have changed before you send it again. A `test`
+handoff it sends that Dispatch answers `503 CHECK_STATES_UNSETTLED` recorded nothing, and the
+command prints that refusal with none of those words. Its `GET` never
 ends that way. The markdown round trip `dispatch artifact` asks before
 it uploads inline text, and the search `dispatch related` runs, are `POST`s that store nothing: they
 are keyed and asked again like a write, but a failure of either is told as a read's, with none of

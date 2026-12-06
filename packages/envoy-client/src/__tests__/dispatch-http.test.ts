@@ -1,6 +1,7 @@
 import { describe, expect, setSystemTime, test } from "bun:test";
 import {
   type ArchitectureSource,
+  CHECK_STATES_UNSETTLED,
   DISPATCH_ASKS_HEADER,
   type IssueSummary,
   type ItemBlocks,
@@ -26,6 +27,7 @@ import {
   type DispatchWriteRetry,
   DispatchWriteUnsettledError,
   type SearchOptions,
+  writeOutcomeUnknown,
 } from "../dispatch-http";
 import { fakeSearchResponse } from "./fake-search-response";
 
@@ -2873,11 +2875,41 @@ describe("DispatchClient waits out Retry-After", () => {
       expect(error.attempts).toBe(1);
       expect(error.key).toBeUndefined();
       expect(error.last).toMatchObject({ code: "DATABASE_BUSY", status: 503 });
+      expect(writeOutcomeUnknown(error)).toBe(true);
       expect(requests).toHaveLength(1);
       expect(keysOf(requests)).toEqual([undefined]);
       expect(state.waits).toEqual([]);
     }
   );
+
+  // A test handoff whose wait for its issue's check states ran out is answered
+  // 503 CHECK_STATES_UNSETTLED: Dispatch's verdict, after which it recorded nothing, and the one
+  // 5xx its keyed layer keeps as a key's answer (`isStoredKeyAnswer`). `dispatch api`'s write of
+  // the handoff (`sendRoute`), which carries no key, is refused with it as it came: sent once,
+  // with no wait, and no write whose outcome is unknown, unlike the 503 DATABASE_BUSY above.
+  test("sendRoute's POST answered 503 CHECK_STATES_UNSETTLED is not sent again and ends as Dispatch's refusal", async () => {
+    const { fetchImpl, requests } = fakeFetch([refusal(503, CHECK_STATES_UNSETTLED)]);
+    const { state, writeRetry } = fakeClock();
+    const client = retryClient(fetchImpl, writeRetry);
+
+    const error = await client
+      .sendRoute(
+        "POST",
+        "/api/v1/issues/DSP-1/handoffs/test",
+        JSON.stringify({ actor, body: "{}" })
+      )
+      .then(
+        () => undefined,
+        (caught: unknown) => caught
+      );
+    expect(error).toBeInstanceOf(DispatchServiceError);
+    expect(error).not.toBeInstanceOf(DispatchWriteUnsettledError);
+    expect(error).toMatchObject({ code: CHECK_STATES_UNSETTLED, status: 503, fromDispatch: true });
+    expect(writeOutcomeUnknown(error)).toBe(false);
+    expect(requests).toHaveLength(1);
+    expect(keysOf(requests)).toEqual([undefined]);
+    expect(state.waits).toEqual([]);
+  });
 
   // A write's 429 was answered before anything ran, so it is waited out and the write sent again;
   // a 503 to that resend can come after an earlier statement of the write committed, so the write

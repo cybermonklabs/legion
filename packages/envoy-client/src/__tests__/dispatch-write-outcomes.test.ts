@@ -44,6 +44,7 @@ import {
   DispatchWriteLandedError,
   type DispatchWriteRetry,
   DispatchWriteUnsettledError,
+  writeOutcomeUnknown,
 } from "../dispatch-http";
 
 const BASE = "http://dispatch.test";
@@ -1173,7 +1174,8 @@ test("a replayed handler 403 after a possibly landed answer settles as its refus
 // fresh one after a gateway page, when the write may already have landed, settles the write as
 // that refusal, and a write cut off for silence that polls its key, finds its first run in flight
 // and then gets the stored refusal ends on it, starting no other attempt that a later settle
-// could let through.
+// could let through. The refusal recorded nothing, so `writeOutcomeUnknown` reads it as a write
+// whose outcome is known, as it reads every refusal Dispatch's keyed layer keeps.
 test("503 CHECK_STATES_UNSETTLED settles as Dispatch refusal without retry", async () => {
   const fresh = kind("503 handler CHECK_STATES_UNSETTLED fresh exact echo");
   const replay = kind("503 handler CHECK_STATES_UNSETTLED replay");
@@ -1194,6 +1196,7 @@ test("503 CHECK_STATES_UNSETTLED settles as Dispatch refusal without retry", asy
     expect(error, path).toEqual(
       expect.objectContaining({ status: 503, code: CHECK_STATES_UNSETTLED, fromDispatch: true })
     );
+    expect(writeOutcomeUnknown(error), path).toBe(false);
   }
 });
 

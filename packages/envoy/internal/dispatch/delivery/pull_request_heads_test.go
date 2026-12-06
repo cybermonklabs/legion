@@ -1749,11 +1749,27 @@ func TestADelayedCanonicalEnvelopeDoesNotOverwriteANewerOldNameHead(t *testing.T
 	}
 }
 
+// previousReleaseHeadWrite is the head write of the release before 20261206090013 in the shape
+// that matters here: that release serves beside this one while a release rolls, and its upsert
+// names head_sha in its `do update set`, as every writer of the row names each column it knows,
+// and never names ci_record_expires_at, which it does not know. $1 is the repository, $2 the
+// pull request's number, $3 the head and $4 the event's time.
+const previousReleaseHeadWrite = `
+	insert into pull_request_heads as stored (repo, number, head_sha, head_ref, base_ref, state, event_at, checked_at)
+	values ($1, $2, $3, 'legion/work', 'main', 'open', $4, $4)
+	on conflict (repo, number) do update set
+		(head_sha, head_ref, base_ref, state, event_at, checked_at) =
+		(excluded.head_sha, excluded.head_ref, excluded.base_ref, excluded.state, excluded.event_at, excluded.checked_at)
+	where excluded.event_at >= stored.event_at`
+
 // A write that moves a pull request's head to another commit clears the time the CI record of its
 // head expires (ci_record_expires_at), since that time is of the commit the row no longer holds;
 // a write that keeps the head keeps it, a read of the same head and a same-second copy of the head
-// the row's push replaced alike, which keeps the row's head (upsertHeadReplaced). It fails where
-// the write leaves the time as it was over a push.
+// the row's push replaced alike, which keeps the row's head (upsertHeadReplaced). The trigger
+// pull_request_heads_ci_record_expiry clears it, so a write of the release before this one, which
+// names no ci_record_expires_at (previousReleaseHeadWrite), clears it over a push too and keeps it
+// over the same head. It fails where the write leaves the time as it was over a push: where Go's
+// own write cleared it alone, the previous release's push left the time of the head it replaced.
 func TestAWriteThatMovesTheHeadClearsItsCIRecordExpiry(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -1772,6 +1788,12 @@ func TestAWriteThatMovesTheHeadClearsItsCIRecordExpiry(t *testing.T) {
 		head.EventAt, head.FromEvent, head.Before = &at, fromEvent, before
 		if err := UpsertPullRequestHead(ctx, pool, nil, head); err != nil {
 			t.Fatalf("%s: write #%d: %v", step, number, err)
+		}
+	}
+	previous := func(step, commit string, at time.Time) {
+		t.Helper()
+		if _, err := pool.Exec(ctx, previousReleaseHeadWrite, deliveryRepo, number, commit, at); err != nil {
+			t.Fatalf("%s: write #%d as the previous release does: %v", step, number, err)
 		}
 	}
 	expect := func(step, head string, want *time.Time) {
@@ -1798,6 +1820,11 @@ func TestAWriteThatMovesTheHeadClearsItsCIRecordExpiry(t *testing.T) {
 	expect("a same-second copy of the head the push replaced", formerH2, &expiresAt)
 	write("push H2 to H3", formerH3, formerH2, formerHeadsAt(30), true)
 	expect("a push to H3", formerH3, nil)
+	stamp("at H3")
+	previous("the previous release's write of H3", formerH3, formerHeadsAt(40))
+	expect("the previous release's write of the same head", formerH3, &expiresAt)
+	previous("the previous release's push of H3 to H0", formerH0, formerHeadsAt(50))
+	expect("the previous release's push to H0", formerH0, nil)
 }
 
 // A rekey keeps the later cutoff of the two rows (check_states_rekey_former_heads): where the old

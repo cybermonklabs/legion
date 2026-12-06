@@ -62,6 +62,7 @@ go packages/envoy/internal/cistore ^TestAReaderFindsARecordUnderGitHubsCaseWitho
 go packages/envoy/internal/cistore ^TestAReaderTellsAnOverflowedRecordFromOneOfAnotherHead$ packages/envoy/internal/cistore/reader_test.go
 go packages/envoy/internal/cistore ^TestCarriesHeadAndSettlerUseLatestCreatedAcrossSpellings$ packages/envoy/internal/cistore/reader_test.go
 go packages/envoy/internal/cistore ^TestAReaderFindsARecordUnderARenamedRepositorysOldName$ packages/envoy/internal/cistore/reader_test.go
+go packages/envoy/internal/cistore ^TestCarriesHeadEndsItsReadsWithinOneRecordWait$ packages/envoy/internal/cistore/writer_test.go
 go packages/envoy/internal/dispatch/refs ^TestRepoAliasesAnswerTheOtherNameOfEachPairANameIsOf$ packages/envoy/internal/dispatch/refs/repos_test.go
 go packages/envoy/internal/dispatch/cireconcile ^TestBesideAnOlderListenerAGivenUpHeadIsNotReadAgainInTheRound$ packages/envoy/internal/dispatch/cireconcile/older_listener_test.go
 go packages/envoy/internal/dispatch/cireconcile ^TestPassRecoversExpiredStampedHeadsWithoutPollingHealthyOnes$ packages/envoy/internal/dispatch/cireconcile/pass_test.go packages/envoy/internal/dispatch/cireconcile/github_test.go packages/envoy/internal/dispatch/cireconcile/verify_test.go
@@ -74,6 +75,7 @@ bun packages/contracts does.not.retry.503.CHECK_STATES_UNSETTLED packages/contra
 bun packages/contracts parts.from.outage.on.409.KEY_IN_FLIGHT.and.503.CHECK_STATES_UNSETTLED packages/contracts/src/http-status.test.ts
 bun packages/envoy-client 503.CHECK_STATES_UNSETTLED.settles.as.Dispatch.refusal.without.retry packages/envoy-client/src/__tests__/dispatch-write-outcomes.test.ts
 bun packages/envoy-client handoff-write.reports.503.CHECK_STATES_UNSETTLED packages/envoy-client/src/__tests__/dispatch-cli.test.ts
+bun packages/envoy-client sendRoute.s.POST.answered.503.CHECK_STATES_UNSETTLED.is.not.sent.again.and.ends.as.Dispatch.s.refusal packages/envoy-client/src/__tests__/dispatch-http.test.ts
 bun packages/dispatch writeUnderKey.stops.after.one.attempt.on.503.CHECK_STATES_UNSETTLED packages/dispatch/web/src/features/writes/keyed-write.test.ts
 e2e scripts/e2e/check-states-publish.sh open-head scripts/e2e/check-states-publish.sh scripts/e2e/check-states-publish.ts
 e2e scripts/e2e/check-states-publish.sh former-head scripts/e2e/check-states-publish.sh scripts/e2e/check-states-publish.ts

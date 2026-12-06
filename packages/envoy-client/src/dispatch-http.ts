@@ -361,13 +361,14 @@ export class DispatchCredentialEchoError extends DispatchServiceError {
  * final refusal, so it may or may not have taken effect.
  * A final refusal names exactly this request's key back and is an answer marked
  * `Idempotency-Replayed: ?1` (including a recovery replay), `422 KEY_REUSED`, or a fresh answer
- * with a 4xx Dispatch stores (not 401, 408 or 429) and no keyed-layer code (`answerEvent`).
- * Everything else — a 5xx, a 401, a 408 or 429, `409 KEY_IN_FLIGHT`, a broken body, a 2xx that is
- * no answer of Dispatch's, a page, a 3xx, a refusal before the key claim, an answer naming another
- * key or none, a credential failure, a transport failure after the request went out, a silence
- * cut, the deadline or the caller's stop — ends here. A write of `#send`'s (a PUT, a DELETE or
- * `sendRoute`'s write), which carries no key and is sent again only after an answer that says
- * nothing of it ran (`waitsOut`'s 429s, a dead token, an old build's answer of no route), ends
+ * Dispatch stores, a 4xx (not 401, 408 or 429) or `503 CHECK_STATES_UNSETTLED`, with no
+ * keyed-layer code (`answerEvent`, `isStoredKeyAnswer`).
+ * Everything else — any other 5xx, a 401, a 408 or 429, `409 KEY_IN_FLIGHT`, a broken body, a 2xx
+ * that is no answer of Dispatch's, a page, a 3xx, a refusal before the key claim, an answer naming
+ * another key or none, a credential failure, a transport failure after the request went out, a
+ * silence cut, the deadline or the caller's stop — ends here. A write of `#send`'s (a PUT, a
+ * DELETE or `sendRoute`'s write), which carries no key and is sent again only after an answer that
+ * says nothing of it ran (`waitsOut`'s 429s, a dead token, an old build's answer of no route), ends
  * here too where `#send` says it may have taken effect. Dispatch's own 5xx is the reason itself,
  * since Dispatch sends one when a write fails, which can be after the write committed. This is
  * deliberately no `DispatchServiceError`, which a caller reads as a refusal Dispatch decided.
@@ -1339,7 +1340,10 @@ async function writeAnswer(response: Response, echoed: boolean): Promise<WriteAn
  *  wait that ran out, the one 5xx it keeps, so a repeat under the key is answered it again rather
  *  than writing the handoff after a later settle. An outage does reach it: `answerEvent` hands no
  *  text refusal to `retriesUnderKey`, whatever its status, and the keyed layer answers a text
- *  refusal with the key, as it answers every handler's answer to a keyed write. */
+ *  refusal with the key, as it answers every handler's answer to a keyed write. Such an answer of
+ *  Dispatch's own is its verdict, after which the write stored nothing, whether or not the write
+ *  carried a key: so `#send` throws it as the refusal it is, and `writeOutcomeUnknown` reads it as
+ *  a write whose outcome is known, `503 CHECK_STATES_UNSETTLED` among them. */
 function isStoredKeyAnswer(status: number, code: string | undefined): boolean {
   return (
     (status >= 400 && status < 500 && status !== 401 && !outage(status)) ||
@@ -1370,10 +1374,10 @@ function isStoredKeyAnswer(status: number, code: string | undefined): boolean {
  *   come after the handler committed (`storedStatus`, request_keys.go), so the write may have
  *   landed (`uncommitted-401`).
  * - Dispatch's 503 for a token it could not check yet (`tokenNotCheckedAnswer`) asks again later,
- *   as a 5xx, a 408 or a 429 does (`retriesUnderKey`), and `409 KEY_IN_FLIGHT` says an earlier
- *   attempt still runs. A refusal Dispatch marks as its refusal of a text for the text alone
- *   (`TEXT_REFUSAL_HEADER`) is its verdict on that text whatever its status, a 5xx among them:
- *   asking again gets the same answer, so it is never asked again.
+ *   as a 5xx other than `503 CHECK_STATES_UNSETTLED`, a 408 or a 429 does (`retriesUnderKey`), and
+ *   `409 KEY_IN_FLIGHT` says an earlier attempt still runs. A refusal Dispatch marks as its refusal
+ *   of a text for the text alone (`TEXT_REFUSAL_HEADER`) is its verdict on that text whatever its
+ *   status, a 5xx among them: asking again gets the same answer, so it is never asked again.
  * After those, a non-2xx is final (`judged`) only where it names exactly this request's key back,
  * as every answer of the keyed layer does, and:
  * - it carries `Idempotency-Replayed: ?1`, a stored replay or a recovery replay;
@@ -1807,17 +1811,24 @@ export function tokenNotChecked(error: unknown): error is DispatchServiceError {
  * whether it did: a `DispatchWriteUnsettledError`; a transport failure after an attempt that may
  * have reached Dispatch; a gateway's answer that may have come after the request reached Dispatch
  * (`mayHaveReachedDispatch`); or Dispatch's own 5xx, which can come after it committed, but for
- * its answer that it judged no token. A refusal Dispatch decided, a gateway's answer that never
- * reached it, a refusal Cipher's proxy wrote before anything of the write left it
- * (`DispatchProxyRefusalError`, which a write throws only while no attempt may have reached
- * Dispatch, its 5xx among them), and a failure before any request of the write went out (its
- * credential, a refused connection) stored nothing.
+ * its answer that it judged no token (`tokenNotChecked`) and for a 5xx its keyed layer keeps as the
+ * key's verdict (`isStoredKeyAnswer`: `503 CHECK_STATES_UNSETTLED`, a test handoff that recorded
+ * nothing). A refusal Dispatch decided, a gateway's answer that never reached it, a refusal
+ * Cipher's proxy wrote before anything of the write left it (`DispatchProxyRefusalError`, which a
+ * write throws only while no attempt may have reached Dispatch, its 5xx among them), and a failure
+ * before any request of the write went out (its credential, a refused connection) stored nothing.
  */
 export function writeOutcomeUnknown(error: unknown): boolean {
   if (error instanceof DispatchWriteUnsettledError) return true;
   if (error instanceof DispatchGatewayError) return error.mayHaveReachedDispatch;
   if (error instanceof DispatchProxyRefusalError) return false;
-  if (error instanceof DispatchServiceError) return error.status >= 500 && !tokenNotChecked(error);
+  if (error instanceof DispatchServiceError) {
+    return (
+      error.status >= 500 &&
+      !(error.fromDispatch && isStoredKeyAnswer(error.status, error.code)) &&
+      !tokenNotChecked(error)
+    );
+  }
   return false;
 }
 
@@ -3959,7 +3970,9 @@ export class DispatchClient {
    * it may have taken effect, are each a `DispatchWriteUnsettledError` of one attempt and no key:
    * Dispatch's own 5xx or 408 (`mayHaveReachedServer`), a 5xx being what it sends when a write
    * fails, which can come after the write committed, but for its answer that it judged no token
-   * (`tokenNotChecked`), which did nothing; no answer once the request went out (`#sendOnce`),
+   * (`tokenNotChecked`), which did nothing, and for a 5xx its keyed layer keeps as a key's verdict
+   * (`isStoredKeyAnswer`: `503 CHECK_STATES_UNSETTLED`, a test handoff that recorded nothing),
+   * which is thrown as the refusal it is; no answer once the request went out (`#sendOnce`),
    * where its transport failed after it went out or the call's deadline ended it in flight; and an
    * answer whose body broke off after its status came, or whose body the deadline ended, since
    * `#sendOnce` reads a write's body whole and the request reached whatever answered. A send
@@ -4046,6 +4059,7 @@ export class DispatchClient {
     if (
       refusal instanceof DispatchServiceError &&
       refusal.fromDispatch &&
+      !isStoredKeyAnswer(refusal.status, refusal.code) &&
       !tokenNotChecked(refusal)
     ) {
       throw new DispatchWriteUnsettledError(refusal, 1, undefined);

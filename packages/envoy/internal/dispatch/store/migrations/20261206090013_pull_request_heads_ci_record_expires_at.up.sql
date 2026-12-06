@@ -21,15 +21,29 @@
 -- current head, by deadline. A row leaves it when its pull request closes or merges, or when the
 -- reconcile gives its head up.
 --
--- No owe trigger watches either column (20261206090020_check_states_owe_pull_request_heads), so
--- the writes of the reconcile and of the settler that set them mark no issue.
+-- The trigger pull_request_heads_ci_record_expiry clears ci_record_expires_at on each update that
+-- moves head_sha to another commit, since the time is of a head the row no longer holds. Postgres
+-- runs it for every writer, so a push the release before this one writes clears it too: that
+-- release's head write names head_sha and never this column. An update that keeps the head keeps
+-- the time. Every head writer names head_sha on each write, a write of the same head included, so
+-- the trigger fires on `update of head_sha` only where its `when` finds the head moved. Postgres
+-- fires the BEFORE UPDATE triggers of pull_request_heads in the order of their names, so this one
+-- runs before pull_request_heads_older_read (20261130131126), which can skip the update: a skipped
+-- update writes nothing, the clear included.
 --
--- Two added nullable columns and an index: the release before this one neither reads nor writes
--- the columns and serves beside this one unchanged (cmd/dispatch/README.md, "Database
--- migrations"). The columns take no default, so the alter writes no row; the index is built in
--- the runner's one transaction over the open rows alone, under the ACCESS EXCLUSIVE lock the alter
--- holds to the commit, as 20261130021129 builds pull_request_heads_ci_unread. The census answers
--- 0: the migration refuses no row.
+-- No owe trigger watches either column (20261206090020_check_states_owe_pull_request_heads), so
+-- the writes of the reconcile and of the settler that set them mark no issue, and the trigger's
+-- clear adds no mark to the one the head's move itself makes.
+--
+-- Two added nullable columns, an index, a function and a trigger: the release before this one
+-- neither reads nor writes the columns, and a push it writes clears the time through the trigger,
+-- so it serves beside this one unchanged (cmd/dispatch/README.md, "Database migrations"). The
+-- columns take no default, so the alter writes no row; the index is built in the runner's one
+-- transaction over the open rows alone, under the ACCESS EXCLUSIVE lock the alter holds to the
+-- commit, as 20261130021129 builds pull_request_heads_ci_unread. `create function` locks no table,
+-- and `create trigger` takes SHARE ROW EXCLUSIVE on pull_request_heads, a weaker lock than the
+-- ACCESS EXCLUSIVE one the transaction already holds; neither reads a row. The census answers 0:
+-- the migration refuses no row.
 alter table pull_request_heads
   add column ci_record_expires_at timestamptz,
   add column ci_gave_up_sha text;
@@ -37,3 +51,13 @@ alter table pull_request_heads
 create index pull_request_heads_ci_expiry on pull_request_heads (ci_record_expires_at, repo, number)
     where state = 'open' and ci_gave_up_sha is distinct from head_sha
       and (ci_record_expires_at is not null or ci_read_sha = head_sha);
+
+create function pull_request_heads_ci_record_expiry() returns trigger language plpgsql as $$
+begin
+  new.ci_record_expires_at := null;
+  return new;
+end $$;
+
+create trigger pull_request_heads_ci_record_expiry before update of head_sha on pull_request_heads
+  for each row when (new.head_sha is distinct from old.head_sha)
+  execute function pull_request_heads_ci_record_expiry();

@@ -39,8 +39,9 @@ import (
 // One keyed path for every write (INFRA-258). A caller names the intent behind a write with an
 // Idempotency-Key header, the same on every retry of that intent (the IETF Idempotency-Key
 // draft; Google AIP-155): the dashboard mints one per press and the agents' client one per command,
-// and both retry a failed fetch, a timeout, a 5xx, a 408, a 429 and a 409 KEY_IN_FLIGHT under it
-// (retriesUnderKey in packages/contracts), none of which says whether the first attempt ran.
+// and both retry a failed fetch, a timeout, a 5xx but 503 CHECK_STATES_UNSETTLED, a 408, a 429 and
+// a 409 KEY_IN_FLIGHT under it (retriesUnderKey in packages/contracts), none of which says whether
+// the first attempt ran.
 // keyedWrites, which register wraps around every route keyedMethod keys - every POST and PATCH,
 // and every PUT and DELETE of a route the rules of /api/v2 bind (apiRoute.v2Bound) - makes that
 // retry safe with one request_keys row per key (migration 0137):
@@ -71,10 +72,11 @@ import (
 //     background wait, so a client that gives up and asks again waits on the first run rather than
 //     starting over. The lease is renewed until that bound and no further, so a handler that runs
 //     on past it holds its key a lease longer at most.
-//   - The handler runs on a writer that keeps its answer (keyedAnswer). A 2xx or a 4xx is stored and
-//     the row finished in one statement; a 5xx, a 401 (a session that lapsed mid-write), a 408, a 429
-//     and a panic release the key, so the next attempt runs the handler again - unless the request
-//     committed a write (below).
+//   - The handler runs on a writer that keeps its answer (keyedAnswer). A 2xx, a 4xx and the one
+//     5xx that is a verdict, 503 CHECK_STATES_UNSETTLED (storedAnswer), are stored and the row
+//     finished in one statement; any other 5xx, a 401 (a session that lapsed mid-write), a 408, a
+//     429 and a panic release the key, so the next attempt runs the handler again - unless the
+//     request committed a write (below).
 //   - Every transaction the handler commits marks the key committed in that same transaction, when
 //     it wrote anything (markRequestKeyCommitted, through the pool's store.WithBeforeCommit). A row
 //     whose holder never answered - its process died - can be taken over by a repeat past the
@@ -113,9 +115,9 @@ import (
 //     an answer (answerEvent, packages/envoy-client): a 2xx that names no key back, or another
 //     request's, is no answer of Dispatch's and leaves the write unsettled; an echoed 401 may
 //     follow a commit; and a non-2xx is final only where it echoes exactly its key - a replay, a
-//     409 KEY_COMMITTED, a 422 KEY_REUSED, or a fresh 4xx the handler stored. So a change that
-//     drops or moves the echo turns every stored write, and every such refusal, back into an
-//     unsettled one.
+//     409 KEY_COMMITTED, a 422 KEY_REUSED, or a fresh answer the handler stored, a 4xx or 503
+//     CHECK_STATES_UNSETTLED (isStoredKeyAnswer). So a change that drops or moves the echo turns
+//     every stored write, and every such refusal, back into an unsettled one.
 //
 // A write without the header runs as it always did, unkeyed, and is logged at DEBUG: a script, a
 // test and the Legion daemon's outbox send writes that name no intent, and are expected to. A write
@@ -1571,7 +1573,8 @@ func versionNumber(version any) (int64, bool) {
 // storedStatus reports whether an answer of this status is a key's answer. An outage
 // (httpoutage.Is: a 5xx, which says nothing of whether the write could succeed, a 408 or a 429)
 // and a 401 (a session that lapsed mid-write) say only that this attempt was not heard: each
-// leaves the next attempt to run the request again.
+// leaves the next attempt to run the request again. storedAnswer keeps one 5xx beside these, by
+// its code: 503 CHECK_STATES_UNSETTLED, a verdict rather than an outage.
 func storedStatus(status int) bool {
 	return !httpoutage.Is(status) && status != http.StatusUnauthorized
 }
