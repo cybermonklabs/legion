@@ -16,11 +16,11 @@ import (
 )
 
 // A document whose stored tree holds a task item whose first paragraph is empty and that holds a
-// block after it loads, the tree written straight into its stored history with no editor, as a tab
-// of an older build or a document stored before LINUX-2858 holds it: every read answers its text,
-// the item written as the plain item the browser editor's writer writes for it, and the blocks
-// under it and its sibling keep their text and their own boxes, before the room loads and after.
-// A tree the store still refuses, as a crafted client writes it, is still refused (LINUX-2858).
+// block after it loads, the tree written straight into its stored history with no editor, as a
+// document stored before LINUX-2858 holds it: every read answers its text, the item written as
+// the plain item, the same list with the emptied item's box removed, and the blocks under it and
+// its sibling keep their text and their own boxes, before the room loads and after. A tree the
+// store still refuses, as a crafted client writes it, is still refused.
 func TestAStoredEmptiedTaskHoldingABlockLoads(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

@@ -1062,17 +1062,16 @@ func TestRenderWritesAnEmptyTaskItemAsAnEmptyItem(t *testing.T) {
 
 // A task item whose first paragraph is empty and that holds a block after it - the item Tab,
 // Backspace over a task's words or a paste leaves in the browser editor - is written as the plain
-// item the browser editor's writer writes for it, checked or not: its empty paragraph as nothing,
-// the next block on its marker's line, and no box, since no markdown reads a box before anything
-// but words as a task. Its blocks and its sibling keep their text and their own boxes when the
-// markdown is read back, and every nearby shape keeps the bytes it was written with before
-// (LINUX-2858).
+// item, checked or not: the same list with the emptied item's box removed, its empty paragraph
+// written as nothing and the next block on its marker's line, since no markdown reads a box before
+// anything but words as a task. Its blocks and its sibling keep their text and their own boxes
+// when the markdown is read back, and every nearby shape keeps the bytes it was written with
+// before (LINUX-2858).
 func TestRenderWritesAnEmptiedTaskHoldingBlocksAsAPlainItem(t *testing.T) {
 	t.Parallel()
-	item := func(checked any, children ...*Node) *Node {
-		return &Node{Type: "list_item", Attrs: Attrs{"checked": checked, "label": "•", "listType": "bullet", "spread": false}, Children: children}
+	sublist := func() *Node {
+		return bulletList(false, taskItem(true, paragraph("C")), taskItem(false, paragraph("D")))
 	}
-	sublist := func() *Node { return bulletList(false, item(true, paragraph("C")), item(false, paragraph("D"))) }
 	code := func() *Node {
 		return &Node{Type: "code_block", Attrs: Attrs{"language": nil}, Children: []*Node{{Type: "text", Text: "x = 1"}}}
 	}
@@ -1080,8 +1079,8 @@ func TestRenderWritesAnEmptiedTaskHoldingBlocksAsAPlainItem(t *testing.T) {
 	// list is a list whose first item holds first and blocks, with a sibling S after it.
 	list := func(checked any, first string, blocks []*Node, sibling any) *Node {
 		return &Node{Type: "doc", Children: []*Node{bulletList(false,
-			item(checked, append([]*Node{paragraph(first)}, blocks...)...),
-			item(sibling, paragraph("S")),
+			taskItem(checked, append([]*Node{paragraph(first)}, blocks...)...),
+			taskItem(sibling, paragraph("S")),
 		)}}
 	}
 	for _, test := range []struct {
@@ -1102,8 +1101,7 @@ func TestRenderWritesAnEmptiedTaskHoldingBlocksAsAPlainItem(t *testing.T) {
 				if err != nil {
 					t.Fatalf("Render() = %v, want the plain item %q", err, test.want)
 				}
-				// The plain item is the same list with the emptied item's box gone, which is the
-				// list the browser editor's writer writes for it.
+				// The plain item: the same list with the emptied item's box removed.
 				plain := list(nil, "", test.blocks(), false)
 				if markdown != test.want || markdown != mustRender(t, plain) {
 					t.Fatalf("Render() = %q, want the plain item's bytes %q", markdown, test.want)
@@ -1118,7 +1116,7 @@ func TestRenderWritesAnEmptiedTaskHoldingBlocksAsAPlainItem(t *testing.T) {
 			})
 		}
 	}
-	// The shapes R1 does not name, at the bytes main cddf9aea writes for each.
+	// Every other shape near it keeps the bytes it was written with before LINUX-2858.
 	for _, test := range []struct {
 		name string
 		doc  *Node
@@ -1142,7 +1140,7 @@ func TestRenderWritesAnEmptiedTaskHoldingBlocksAsAPlainItem(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
 			if markdown := mustRender(t, test.doc); markdown != test.want {
-				t.Fatalf("Render() = %q, want main's bytes %q", markdown, test.want)
+				t.Fatalf("Render() = %q, want %q", markdown, test.want)
 			}
 		})
 	}

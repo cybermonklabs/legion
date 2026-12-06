@@ -1,17 +1,17 @@
 /** @stack real a task item emptied of its words over a block: the live document stores it and loads for every reader */
 import type { Browser, Locator, Page } from "@playwright/test";
 
-import { createIssue, createProject, dashboardOrigin, getArtifactText } from "./api";
-import { connectedDot, deleteEditorText, documentEditor, openSpec, placeCaret } from "./editor";
+import { createIssue, createProject, getArtifactText, injectEmptiedTask } from "./api";
+import { deleteEditorText, documentEditor, openSpec, placeCaret } from "./editor";
 import { expect, test } from "./test";
-import { asUser } from "./users";
+import { asUser, withAlice } from "./users";
 
 // The text route is read from Node while the live write lands, so the probe ladder is this file's
 // own: the default one first sees a fact true at 120 ms at 350 ms.
 const PROBE = { intervals: [50, 50, 100, 200, 500] };
 
-/** The list the document's stored text holds once the emptied item is stored: the plain item the
- *  browser editor's writer writes for it, with `B` under it keeping its box (LINUX-2858). */
+/** The list the document's stored text holds once the emptied item is stored: the plain item, the
+ *  same list with the emptied item's box removed, with `B` under it keeping its box (LINUX-2858). */
 const STORED_LIST = "- - [ ] B\n";
 
 /** The document's text as its text route answers it, or the route's refusal: a refused read is
@@ -79,9 +79,7 @@ test("Backspace over a task's words, then Tab, stores the plain item and the doc
     spec: "- [ ] P\n- [ ] B\n",
     title: "Emptied task, then Tab",
   });
-  const alice = await asUser(browser, "alice");
-  try {
-    const page = await alice.newPage();
+  await withAlice(browser, async (page) => {
     await openSpec(page, issue.key, "B");
     await placeCaret(page, "after", "P");
     await page.keyboard.press("Backspace");
@@ -98,9 +96,7 @@ test("Backspace over a task's words, then Tab, stores the plain item and the doc
 
     await expect.poll(() => storedText(issue.primary_artifact_id), PROBE).toBe(STORED_LIST);
     await expectSecondReaderLoads(browser, issue.key);
-  } finally {
-    await alice.close();
-  }
+  });
 });
 
 // SLOW(>=2s): a live document edited with one key, its stored text read back from Node, and a
@@ -114,22 +110,18 @@ test("Backspace over a checked task's words above its sublist stores the plain i
     spec: "- [x] P\n  - [ ] B\n",
     title: "Emptied checked task over a sublist",
   });
-  const alice = await asUser(browser, "alice");
-  try {
-    const page = await alice.newPage();
+  await withAlice(browser, async (page) => {
     await openSpec(page, issue.key, "B");
     // The word is selected first and then deleted with Backspace. At a caret after it, the same
-    // Backspace left `B` as the item's first paragraph in Chromium at main `cddf9aea`, with no
-    // emptied item for the store to write.
+    // Backspace left `B` as the item's first paragraph in Chromium, with no emptied item for the
+    // store to write.
     await deleteEditorText(page, "P");
     await expectEmptiedItemOverB(page);
     await expect(emptiedItem(page)).toHaveAttribute("data-checked", "true");
 
     await expect.poll(() => storedText(issue.primary_artifact_id), PROBE).toBe(STORED_LIST);
     await expectSecondReaderLoads(browser, issue.key);
-  } finally {
-    await alice.close();
-  }
+  });
 });
 
 // SLOW(>=2s): a stored tree written by the test hook, its text read from Node, and two readers'
@@ -143,28 +135,16 @@ test("a document whose stored tree already holds an emptied task over a list loa
     spec: "Intro.\n",
     title: "Stored emptied task",
   });
-  const alice = await asUser(browser, "alice");
-  try {
-    const page = await alice.newPage();
-    // `page.request` sends the page's session cookie and no `Origin`, and the server refuses a
-    // cookie-authenticated write whose `Origin` is not the dashboard's (enforceCookieOrigin).
-    const hook = await page.request.post(
-      `/api/v1/artifacts/${issue.primary_artifact_id}/_test/emptied-task`,
-      { headers: { Origin: dashboardOrigin } }
-    );
-    expect(hook.status(), await hook.text()).toBe(204);
-    const stored = `Intro.\n\n${STORED_LIST}`;
-    expect(await storedText(issue.primary_artifact_id)).toBe(stored);
+  await injectEmptiedTask(issue.primary_artifact_id);
+  const stored = `Intro.\n\n${STORED_LIST}`;
+  expect(await storedText(issue.primary_artifact_id)).toBe(stored);
 
-    await page.goto(`/issues/${issue.key}/spec`);
-    await expect(documentEditor(page)).toContainText("Intro.");
-    await expect(connectedDot(page)).toHaveText("connected");
+  await withAlice(browser, async (page) => {
+    await openSpec(page, issue.key, "Intro.");
     await expectEmptiedItemOverB(page);
     await expect(documentEditor(page).locator(":scope > p")).toHaveText("Intro.");
     expect(await storedText(issue.primary_artifact_id)).toBe(stored);
 
     await expectSecondReaderLoads(browser, issue.key);
-  } finally {
-    await alice.close();
-  }
+  });
 });

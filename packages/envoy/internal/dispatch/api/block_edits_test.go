@@ -249,8 +249,8 @@ func TestDocumentEditsEmptyingAContainersParagraphIsTaken(t *testing.T) {
 // A list item whose first paragraph is empty is written with its next block on the marker's line,
 // so a rule there is written `***`: `- ---` would be a thematic break at the list's level, and the
 // item and the list around it would be lost, here and in the browser editor. An edit that empties
-// a task item's first paragraph beside another block is taken, the item written as the plain item
-// the browser editor's writer writes for it, with no box (LINUX-2858).
+// a task item's first paragraph beside another block is taken, the item written as the plain item:
+// the same list with the emptied item's box removed (LINUX-2858).
 func TestDocumentEditsEmptyingAListItemsFirstParagraphKeepsTheItem(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)

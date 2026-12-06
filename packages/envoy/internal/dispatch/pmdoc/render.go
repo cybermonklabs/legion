@@ -582,11 +582,11 @@ func (r *renderer) list(n *Node, prefix string) {
 		}
 		marker := listItemMarker(n.Type == "ordered_list", start+index, other)
 		r.writeSyntax(marker)
-		// A task item whose first paragraph is empty is written as a plain item, as the browser
-		// editor's writer writes it, checked or not: no form of the marker alone reads back as a
-		// task, `- [ ]` reads back as an item holding the text `[ ]`, and a box before another block
-		// on the marker's line would read back as that block's text. The blocks after it keep their
-		// own boxes.
+		// A task item whose first paragraph is empty is written as the plain item, checked or not:
+		// the same list with the emptied item's box removed. No form of the marker alone reads back
+		// as a task, `- [ ]` reads back as an item holding the text `[ ]`, and a box before another
+		// block on the marker's line would read back as that block's text. The blocks after it keep
+		// their own boxes.
 		if checked, ok := item.Attrs["checked"].(bool); ok && !opensWithEmptyParagraph(item) {
 			if checked {
 				r.writeSyntax("[x] ")
@@ -647,7 +647,8 @@ func opensWithUnwrittenParagraph(item *Node) bool {
 // before other blocks: a task item that does is written as a plain item (list), so it counts as
 // no task (CountTasks).
 func opensWithEmptyParagraph(item *Node) bool {
-	return holdsOnlyAnEmptyParagraph(item) || opensWithUnwrittenParagraph(item)
+	children := item.Children
+	return len(children) > 0 && children[0].Type == "paragraph" && len(children[0].Children) == 0
 }
 
 // itemBlocks writes blocks the browser editor's parser reads as a list item's lines - the item's

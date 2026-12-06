@@ -484,8 +484,8 @@ func TestRejectSuggestionRefusesARemovalTheDocumentCannotHold(t *testing.T) {
 }
 
 // A reject whose removal empties a task item's first paragraph above a block of its own is taken:
-// the document stores the item as the plain item the browser editor's writer writes for it, the
-// block after it kept, and reads on (LINUX-2858).
+// the document stores the item as the plain item, the same list with the emptied item's box
+// removed, the block after it kept, and reads on (LINUX-2858).
 func TestRejectSuggestionEmptyingATaskAboveABlockStoresThePlainItem(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct{ name, spec, want string }{
@@ -493,6 +493,7 @@ func TestRejectSuggestionEmptyingATaskAboveABlockStoresThePlainItem(t *testing.T
 		{"before a second paragraph", "- [ ] QQ\n\n  more\n", "- more\n"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
 			service, artifactID := newTestService(t)
 			service.settle = time.Hour
 			seedServiceText(t, service, artifactID, test.spec)

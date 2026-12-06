@@ -53,10 +53,10 @@ func (s *Service) InjectUnknownElementForTest(ctx context.Context, artifactID st
 
 // InjectEmptiedTaskForTest appends to artifactID's live document, with no editor, a task list
 // whose one item's first paragraph is empty and holds a list after it, a task `B` under it: the
-// item Tab, Backspace over a task's words or a paste leaves in the browser editor, which a tab of
-// an older build still writes and a document stored before LINUX-2858 can hold. Each block it
-// writes carries an id, so a browser that opens the document stamps none and writes nothing. It
-// is mounted only through Dispatch's test-hook route.
+// item Tab, Backspace over a task's words or a paste leaves in the browser editor, written as a
+// document stored before LINUX-2858 holds it. Each block it writes carries an id, so a browser
+// that opens the document stamps none and writes nothing. It is mounted only through Dispatch's
+// test-hook route.
 func (s *Service) InjectEmptiedTaskForTest(ctx context.Context, artifactID string) error {
 	list := &pmdoc.Node{Type: "bullet_list", Attrs: pmdoc.Attrs{"spread": false}, Children: []*pmdoc.Node{{
 		Type:  "list_item",
@@ -71,20 +71,20 @@ func (s *Service) InjectEmptiedTaskForTest(ctx context.Context, artifactID strin
 		},
 	}}}
 	pmdoc.EnsureBlockIDs(list)
-	var written error
+	var writeErr error
 	err := s.srv.Apply(ctx, artifactID, func(doc *crdt.Doc, transact func(func(*crdt.Transaction))) {
 		fragment := doc.GetXmlFragment(fragmentName)
 		transact(func(transaction *crdt.Transaction) {
 			tree, err := pmdoc.ReadInTransaction(transaction, fragment)
 			if err != nil {
-				written = err
+				writeErr = err
 				return
 			}
 			tree.Children = append(tree.Children, list)
-			written = pmdoc.Update(transaction, fragment, tree)
+			writeErr = pmdoc.Update(transaction, fragment, tree)
 		})
 	})
-	return errors.Join(err, written)
+	return errors.Join(err, writeErr)
 }
 
 // AfterSettleLockForTest sets the hook every settlement runs once it holds its document's owner

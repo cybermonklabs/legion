@@ -64,12 +64,9 @@ func TestCountTasksSkipsAnEmptyTaskItem(t *testing.T) {
 // tasks it holds.
 func TestCountTasksSkipsAnEmptiedTaskHoldingBlocks(t *testing.T) {
 	t.Parallel()
-	item := func(checked any, children ...*Node) *Node {
-		return &Node{Type: "list_item", Attrs: Attrs{"checked": checked, "label": "•", "listType": "bullet", "spread": false}, Children: children}
-	}
 	doc := &Node{Type: "doc", Children: []*Node{bulletList(false,
-		item(true, paragraph(""), bulletList(false, item(true, paragraph("C")), item(false, paragraph("D")))),
-		item(false, paragraph("S")),
+		taskItem(true, paragraph(""), bulletList(false, taskItem(true, paragraph("C")), taskItem(false, paragraph("D")))),
+		taskItem(false, paragraph("S")),
 	)}}
 	want := TaskProgress{Done: 1, Total: 3}
 	if got := CountTasks(doc); got != want {
