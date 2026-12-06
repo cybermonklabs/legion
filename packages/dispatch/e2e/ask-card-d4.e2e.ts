@@ -654,9 +654,11 @@ const BYLINE_TITLES = [
 
 /** A one-line name's cut run as the page draws it: whether the run is cut, and each word whose
  *  part the line draws across the run's clip edge. A word drawn as text is clipped at that edge,
- *  and so is the line's first atomic box, which `text-overflow` clips rather than hides; a later
- *  atomic box across the edge is hidden whole, and the line draws "…" in its place (CSS
- *  Overflow 3). */
+ *  whether the run or an inline element inside it holds the text. `text-overflow` clips the
+ *  line's first character or atomic box rather than hiding it; later atomic boxes across the
+ *  edge are hidden whole, and the line draws "…" in their place (CSS Overflow 3). Hidden or
+ *  transparent words and words clipped to nothing (`clip-path: inset(50%)`, the clip of
+ *  `sr-only`) do not count as drawn. */
 async function wordsCutInside(name: Locator) {
   return name.evaluate((node) => {
     const run = node.querySelector("[data-name-cut]");
@@ -666,26 +668,42 @@ async function wordsCutInside(name: Locator) {
       rect.width > 0 && rect.left < edge - 1 && rect.right > edge + 1;
     const range = document.createRange();
     const inside: string[] = [];
-    let atomicBefore = false;
-    for (const child of run.childNodes) {
-      if (child.nodeType === Node.TEXT_NODE) {
-        const text = child.textContent ?? "";
-        for (const word of text.matchAll(/\S+/gu)) {
-          const start = word.index ?? 0;
-          range.setStart(child, start);
-          range.setEnd(child, start + word[0].length);
-          if ([...range.getClientRects()].some(across)) inside.push(word[0]);
+    let itemBefore = false;
+    // The line's parts in `parent`, in order: its text, its atomic boxes and the parts of each
+    // inline element it holds.
+    const readLine = (parent: Element): void => {
+      const drawn = parent.checkVisibility({ opacityProperty: true, visibilityProperty: true });
+      for (const child of parent.childNodes) {
+        if (child.nodeType === Node.TEXT_NODE) {
+          if (!drawn) continue;
+          const text = child.textContent ?? "";
+          for (const word of text.matchAll(/\S+/gu)) {
+            const start = word.index ?? 0;
+            range.setStart(child, start);
+            range.setEnd(child, start + word[0].length);
+            const rects = [...range.getClientRects()];
+            if (rects.some(across)) inside.push(word[0]);
+            if (rects.some((rect) => rect.width > 0 && rect.height > 0)) itemBefore = true;
+          }
+        } else if (child instanceof HTMLElement) {
+          const { clipPath, display } = getComputedStyle(child);
+          if (display === "inline-block") {
+            if (
+              !itemBefore &&
+              clipPath !== "inset(50%)" &&
+              child.checkVisibility({ opacityProperty: true, visibilityProperty: true }) &&
+              across(child.getBoundingClientRect())
+            ) {
+              inside.push(child.textContent ?? "");
+            }
+            itemBefore = true;
+          } else if (display === "inline" && clipPath !== "inset(50%)") {
+            readLine(child);
+          }
         }
-      } else if (
-        child instanceof HTMLElement &&
-        getComputedStyle(child).display === "inline-block"
-      ) {
-        if (!atomicBefore && across(child.getBoundingClientRect())) {
-          inside.push(child.textContent ?? "");
-        }
-        atomicBefore = true;
       }
-    }
+    };
+    readLine(run);
     return { cut: run.scrollWidth > run.clientWidth + 1, inside };
   });
 }
