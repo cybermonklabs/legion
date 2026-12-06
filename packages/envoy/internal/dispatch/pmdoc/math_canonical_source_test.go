@@ -14,10 +14,8 @@ import (
 	"github.com/reearth/ygo/crdt"
 )
 
-// mathPropertySources is the formula sources the source property is held for, inline and display
-// alike: fixed sources naming each way a source's ends, escapes, dollars, pipes, comments and
-// lines can go wrong, and 600 drawn with a fixed seed from an alphabet of the characters that make
-// them.
+// mathPropertySources holds fixed sources, 600 character draws, and 150 token draws with nested
+// groups and control words beside comments. Each family keeps its own fixed seed.
 func mathPropertySources() []string {
 	sources := []string{
 		"x", "x ", " x", " x ", "x\\", "x\\\\", "a$b", "$", "$$", "a\\$b", "a\\\\$b", "\\", " ", "\t",
@@ -47,6 +45,21 @@ func mathPropertySources() []string {
 		// since the property was first measured.
 		for step := 0; step < 1+random.Intn(8); step++ {
 			source.WriteString(alphabet[random.Intn(len(alphabet))])
+		}
+		sources = append(sources, source.String())
+	}
+	for _, row := range mathGroupedCanonicalRows() {
+		if row.Source != "\\text{\\LaTeX%c\n b}" && row.Source != `\verb|$|` {
+			sources = append(sources, row.Source)
+		}
+	}
+	random = rand.New(rand.NewSource(7244))
+	tokens := []string{`\text{`, `\textbf{`, "{", "}", "$", `\$`, `\{`, `\}`, `\alpha`, `\LaTeX`, "%c\nb", "a", " ", `\verb|%|`, `\verb|{|`, `\\`}
+	for range 150 {
+		var source strings.Builder
+		steps := 1 + random.Intn(16)
+		for range steps {
+			source.WriteString(tokens[random.Intn(len(tokens))])
 		}
 		sources = append(sources, source.String())
 	}
@@ -84,11 +97,20 @@ func holdBrowsersFile(t *testing.T, path string, value any) {
 	}
 }
 
-// The browser editor's test of the same property (proof-editor's
-// tests/math-canonical-source.test.ts) reads the sources from testdata/math-property-sources.json,
-// which holds them as mathPropertySources draws them, in order.
+// mathPropertyRow holds one property source and Go's canonical forms outside and inside a cell.
+type mathPropertyRow struct {
+	Source        string `json:"source"`
+	Canonical     string `json:"canonical"`
+	CellCanonical string `json:"cell_canonical"`
+}
+
+// The browser reads each property source and both of Go's canonical forms from this file.
 func TestMathPropertySourcesAreTheBrowsersToo(t *testing.T) {
-	holdBrowsersFile(t, filepath.Join("testdata", "math-property-sources.json"), mathPropertySources())
+	var rows []mathPropertyRow
+	for _, source := range mathPropertySources() {
+		rows = append(rows, mathPropertyRow{source, CanonicalInlineSource(source, false), CanonicalInlineSource(source, true)})
+	}
+	holdBrowsersFile(t, filepath.Join("testdata", "math-property-sources.json"), rows)
 }
 
 // mathCanonicalRow is a source, whether it stands in a table cell, and its canonical form
@@ -101,7 +123,7 @@ type mathCanonicalRow struct {
 
 // mathCanonicalRows is the rows TestMathCanonicalInlineSource holds CanonicalInlineSource to.
 func mathCanonicalRows() []mathCanonicalRow {
-	return []mathCanonicalRow{
+	return append([]mathCanonicalRow{
 		{"x", false, "x"},
 		{"x ", false, "x"},
 		{" x", false, "x"},
@@ -189,8 +211,7 @@ func mathCanonicalRows() []mathCanonicalRow {
 		{"\\text{a\\%b%c\nd}", false, "\\text{a\\%bd}"},
 		{"a\\\\%c\nb", false, "a\\\\b"},
 		{"\\text{a\\\\%c\nb}", false, "\\text{a\\\\b}"},
-		// The dollars no backslash escapes are paired from left to right, the last written `\$`
-		// where their number is odd.
+		// Dollars at the same brace depth in the same group pair from left to right.
 		{"a$b$c", false, "a\\(b\\)c"},
 		{"x+$y$", false, "x+\\(y\\)"},
 		{"$a$ $b$", false, "\\(a\\) \\(b\\)"},
@@ -198,9 +219,9 @@ func mathCanonicalRows() []mathCanonicalRow {
 		{"$a\\$b$", false, "\\(a\\$b\\)"},
 		{"a\\\\$b$", false, "a\\\\\\(b\\)"},
 		{"a$b\nc$d", false, "a\\(b c\\)d"},
-		{"\\text{if $x>0$}", false, "\\text{if \\(x>0\\)}"},
-		{"\\text{$a$ and $b$}", false, "\\text{\\(a\\) and \\(b\\)}"},
-		{"\\text{$a\\$b$}", false, "\\text{\\(a\\$b\\)}"},
+		{`\text{if $x>0$}`, false, `\text{if $x>0$}`},
+		{`\text{$a$ and $b$}`, false, `\text{$a$ and $b$}`},
+		{`\text{$a\$b$}`, false, `\text{$a\$b$}`},
 		{"\\|x\\|", false, "\\|x\\|"},
 		{"|x|", true, "|x|"},
 		{"\\|x\\|", true, "\\Vert x\\Vert"},
@@ -217,6 +238,58 @@ func mathCanonicalRows() []mathCanonicalRow {
 		{"|x| %c\n+1", true, "|x| +1"},
 		{"a\\|b % c\nd", true, "a\\Vert b d"},
 		{"a\\|%c\nb", true, "a\\Vert b"},
+	}, mathGroupedCanonicalRows()...)
+}
+
+// mathGroupedCanonicalRows holds nested groups, verb tokens and control words beside comments.
+func mathGroupedCanonicalRows() []mathCanonicalRow {
+	return []mathCanonicalRow{
+		{`\text{$\text{$b$}$}`, false, `\text{$\text{$b$}$}`},
+		{`\text{$a$ and $\text{$b$}$}`, false, `\text{$a$ and $\text{$b$}$}`},
+		{`\text{$\text{$b$}$ and $c$}`, false, `\text{$\text{$b$}$ and $c$}`},
+		{`\text{a $b$} + \text{$c$}`, false, `\text{a $b$} + \text{$c$}`},
+		{`\text{$\{x$ and $y\}$}`, false, `\text{$\{x$ and $y\}$}`},
+		{`\text{\$ and $x$}`, false, `\text{\$ and $x$}`},
+		{`\text{$a}$`, false, `\text{$a}\$`},
+		{`\text{$|x|$}`, true, `\text{$|x|$}`},
+		{`\textbf{$\textbf{$b$}$}`, false, `\textbf{\(\textbf{\(b\)}\)}`},
+		{`\mbox{if $x>0$}`, false, `\mbox{if \(x>0\)}`},
+		{`\textrm{$a$ and $b$}`, false, `\textrm{\(a\) and \(b\)}`},
+		{`\text {$x$}`, false, `\text {\(x\)}`},
+		{`{$x$}`, false, `{\(x\)}`},
+		{`\text{a\\}$x$`, false, `\text{a\\}\(x\)`},
+		{`$a\text{$b$}c$`, false, `\(a\text{$b$}c\)`},
+		{`\\text{$x$}`, false, `\\text{\(x\)}`},
+		{`\\\text{$x$}`, false, `\\\text{$x$}`},
+		{`$a{b$}c$`, false, `\(a{b\$}c\)`},
+		{`{$a}{$b}`, false, `{\$a}{\$b}`},
+		{`}$a$`, false, `}\(a\)`},
+		{`\verb|%|` + "\nx", false, `\verb|%| x`},
+		{`\verb*|%|` + "\nx", false, `\verb*|%| x`},
+		{`\verb%a%` + "\nx", false, `\verb%a% x`},
+		{"a\\verb|x|%c\nb", false, `a\verb|x|b`},
+		{`\\verb|%|` + "\nx", false, `\\verb|x`},
+		{`\\\verb|%|` + "\nx", false, `\\\verb|%| x`},
+		{`\verb|%|`, false, `\verb|%|`},
+		{`\text{\verb|{| $a$}`, false, `\text{\verb|{| \(a\)}`},
+		{`\verb*b\ab%c` + "\nd", false, `\verb*b\abd`},
+		{`\verb*b\ab%c` + "\n@d", false, `\verb*b\ab@d`},
+		{`\verb😀%😀` + "\nx", false, `\verb😀%😀 x`},
+		{`\verb*😀%😀` + "\nx", false, `\verb*😀%😀 x`},
+		{`\verb|%` + "\nx", false, `\verb|x`},
+		{`\verbx%c` + "\nb", false, `\verbx b`},
+		{`\verb|a` + "\u2028%|\nx", false, "\\verb|a\u2028x"},
+		{`\verb|a` + "\u2029%|\nx", false, "\\verb|a\u2029x"},
+		{"\\text{\\LaTeX%c\n b}", false, `\text{\LaTeX b}`},
+		{`\text{\verb|$| $a$}`, false, `\text{\verb|$| $a$}`},
+		{`\verb|$|`, false, `\verb|\$|`},
+		{`\text {if $x$}`, false, `\text {if \(x\)}`},
+		{`\textrm{if $x$}`, false, `\textrm{if \(x\)}`},
+		{`a\\text{b$c$}`, false, `a\\text{b\(c\)}`},
+		{`\text{\}$x$}`, false, `\text{\}$x$}`},
+		{`\text{a{b}$c$}`, false, `\text{a{b}$c$}`},
+		{`\text{a$b}`, false, `\text{a$b}`},
+		{`\text{a $b$`, false, `\text{a \(b\)`},
 	}
 }
 
@@ -438,15 +511,7 @@ func TestMathSourcePropertyReadsBackInEveryContainer(t *testing.T) {
 	}
 }
 
-// The canonical form of an inline source drops a `%` that no backslash escapes on a line that a
-// line ending follows, with the rest of that line, and keeps one on the last line; drops the
-// whitespace either end holds, the White_Space characters both parsers' dollar rules refuse beside
-// a dollar (unicode.IsSpace), and a backslash ending it that escapes nothing; writes each line
-// ending inside it, with the whitespace around it, as one space; pairs the `$` signs no backslash
-// escapes, writing each pair `\(` and `\)` and one left over `\$`; and, in a table cell, writes a
-// `|` after an odd run of backslashes, with the last of them, `\Vert`. It is its own canonical
-// form, and its whitespace is the whitespace Go's dollar rule refuses: a formula opens before any
-// other character, and its canonical source keeps it.
+// The shared rows and property sources hold the canonical form to its output and fixed point.
 func TestMathCanonicalInlineSource(t *testing.T) {
 	for _, row := range mathCanonicalRows() {
 		if got := CanonicalInlineSource(row.Source, row.Cell); got != row.Canonical {

@@ -42,61 +42,20 @@ const ending = (code: Code): boolean => code === null || code === -3 || code ===
 const controlWordLetter = /[A-Za-z@]/;
 
 /**
- * The one form of an inline formula's source: what the Markdown writer writes between its
- * dollars, and what Go's read of a document gives (pmdoc's CanonicalInlineSource holds the same
- * rule, and its testdata/math-canonical-source.json the rows both are held to); `cell` is whether
- * the formula stands in a table cell.
- *
- * A `%` no backslash escapes, after an even run of them or none, on a line that a line ending
- * follows inside the source, is dropped with the rest of that line and that line ending (a CRLF is
- * one), as TeX reads a comment: the next line's leading whitespace stays, and one space is written
- * where a control word (a backslash ending an odd run, then letters or `@`) would otherwise run
- * into a letter or `@` the next line starts with. A `%` on the last line, and so every `%` of a
- * source on one line, is kept. Then White_Space at either end is dropped, which the dollar rules
- * refuse beside a dollar; a control space that ends the source, a backslash ending an odd run and
- * then a space, a tab or a line ending, is written `\space`, which KaTeX draws as it draws that
- * control space; any other backslash that ends the source and escapes nothing, the last of an odd
- * run, is dropped, since it would escape the closing `$`; each other line ending inside it, LF or
- * CR (a CRLF is both), the line endings both parsers read, is written with the whitespace around
- * it as one space, since an inline formula's dollars hold one line; and the `$` signs no
- * backslash escapes, which would close the formula, are paired from left to right, each pair
- * written `\(` and `\)`, which KaTeX reads as it reads a pair of dollars inside `\text{…}`, and
- * the last, where their number is odd, written `\$`. In a table cell a `|` that ends an odd run of
- * backslashes is written, with that last backslash, `\Vert`, and a space after it where a letter
- * or `@` follows, which KaTeX reads into a control word: a cell writes each `|` of a source `\|`
- * and reads one backslash off each again, and `\\|` ends the cell in both parsers, so `\|` has no
- * other spelling there, and KaTeX draws `\Vert` as it draws `\|`. The rule is its own fixed point,
- * and a source whose canonical form is empty is an empty formula. The live editor keeps a source
- * as typed.
+ * Follows pmdoc's CanonicalInlineSource; its testdata/math-canonical-source.json holds the shared
+ * rows. The live editor keeps a source as typed.
  */
 export function canonicalInlineSource(source: string, cell = false): string {
-  const trimmed = trimInlineSource(withoutComments(source));
+  const trimmed = oneLineSource(trimInlineSource(withoutComments(source)));
   const dollars = unescapedDollars(trimmed);
-  // One pass, so that no run of backslashes or of whitespace is read twice.
   let canonical = "";
   let written = 0;
   let backslashes = 0;
   let paired = 0;
-  for (let index = 0; index < trimmed.length; ) {
+  for (let index = 0; index < trimmed.length; index++) {
     const char = trimmed.charAt(index);
-    if (whiteSpace.test(char)) {
-      let end = index;
-      let breaks = false;
-      while (end < trimmed.length && whiteSpace.test(trimmed.charAt(end))) {
-        breaks ||= trimmed.charAt(end) === "\n" || trimmed.charAt(end) === "\r";
-        end++;
-      }
-      if (breaks) {
-        canonical += `${trimmed.slice(written, index)} `;
-        written = end;
-      }
-      backslashes = 0;
-      index = end;
-      continue;
-    }
-    if (char === "$" && backslashes % 2 === 0) {
-      const dollar = paired % 2 === 1 ? "\\)" : paired + 1 < dollars ? "\\(" : "\\$";
-      canonical += `${trimmed.slice(written, index)}${dollar}`;
+    if (dollars[paired]?.at === index) {
+      canonical += `${trimmed.slice(written, index)}\\${dollars[paired].replacement}`;
       paired++;
       written = index + 1;
     } else if (char === "|" && cell && backslashes % 2 === 1) {
@@ -105,9 +64,33 @@ export function canonicalInlineSource(source: string, cell = false): string {
       written = index + 1;
     }
     backslashes = char === "\\" ? backslashes + 1 : 0;
-    index++;
   }
   return canonical === "" ? trimmed : canonical + trimmed.slice(written);
+}
+
+/** Folds each LF or CR, with its surrounding whitespace, into one space. */
+function oneLineSource(source: string): string {
+  if (!/[\n\r]/.test(source)) return source;
+  let line = "";
+  let written = 0;
+  for (let index = 0; index < source.length; ) {
+    if (!whiteSpace.test(source.charAt(index))) {
+      index++;
+      continue;
+    }
+    let end = index;
+    let breaks = false;
+    while (end < source.length && whiteSpace.test(source.charAt(end))) {
+      breaks ||= source.charAt(end) === "\n" || source.charAt(end) === "\r";
+      end++;
+    }
+    if (breaks) {
+      line += `${source.slice(written, index)} `;
+      written = end;
+    }
+    index = end;
+  }
+  return line + source.slice(written);
 }
 
 /** How many backslashes run right before `text[at]`. */
@@ -117,45 +100,169 @@ function backslashesBefore(text: string, at: number): number {
   return run;
 }
 
-/**
- * `source` with each `%` no backslash escapes, on a line that a line ending (LF, CR or CRLF)
- * follows, dropped with the rest of that line and that line ending, and a space written where a
- * control word would otherwise run into a letter the next line starts with. A `%` on the last line
- * is kept.
- */
+/** Drops comments outside verb regions and preserves control-word boundaries. */
 function withoutComments(source: string): string {
+  if (!source.includes("%")) return source;
+  const regions = verbRegions(source);
   let kept = "";
   let written = 0;
-  for (let index = source.indexOf("%"); index >= 0; index = source.indexOf("%", index + 1)) {
-    if (backslashesBefore(source, index) % 2 === 1) continue;
-    let next = index;
-    while (next < source.length && source[next] !== "\n" && source[next] !== "\r") next++;
-    if (next === source.length) break;
-    next += source.startsWith("\r\n", next) ? 2 : 1;
-    kept += source.slice(written, index);
-    if (controlWordLetter.test(source.charAt(next)) && endsInControlWord(kept)) kept += " ";
-    written = next;
-    index = next - 1;
+  let backslashes = 0;
+  let verbEnd = 0;
+  let word = false;
+  let escaped = false;
+  for (let index = 0; index < source.length; index++) {
+    verbEnd = regions?.get(index) ?? verbEnd;
+    const char = source.charAt(index);
+    if (index >= verbEnd && char === "%" && backslashes % 2 === 0) {
+      let next = index;
+      while (next < source.length && source[next] !== "\n" && source[next] !== "\r") next++;
+      if (next === source.length) break;
+      next += source.startsWith("\r\n", next) ? 2 : 1;
+      kept += source.slice(written, index);
+      if (word && controlWordLetter.test(source.charAt(next))) {
+        kept += " ";
+        word = false;
+      }
+      written = next;
+      index = next - 1;
+      backslashes = 0;
+      continue;
+    }
+    // Keep the output's lexer state as it is written, including across dropped comments.
+    if (index < verbEnd) {
+      word = false;
+      escaped = false;
+    } else if (char === "\\") {
+      word = false;
+      escaped = !escaped;
+    } else {
+      word = controlWordLetter.test(char) && (word || escaped);
+      escaped = false;
+    }
+    backslashes = char === "\\" ? backslashes + 1 : 0;
   }
   return written === 0 ? source : kept + source.slice(written);
 }
 
-/** Whether `text` ends in a control word: a backslash ending an odd run, then letters or `@`. */
-function endsInControlWord(text: string): boolean {
-  let start = text.length;
-  while (start > 0 && controlWordLetter.test(text.charAt(start - 1))) start--;
-  return start < text.length && backslashesBefore(text, start) % 2 === 1;
+/** Each verb token's start and exclusive end, measured in UTF-16 units. */
+function verbRegions(source: string): Map<number, number> | undefined {
+  if (!source.includes("\\verb")) return undefined;
+  const regions = new Map<number, number>();
+  const last = new Map<string, number>();
+  for (let line = 0; line < source.length; ) {
+    let end = line;
+    while (end < source.length && !/[\n\r\u2028\u2029]/.test(source.charAt(end))) end++;
+    if (source.slice(line, end).includes("\\verb")) {
+      last.clear();
+      let at = line;
+      for (const char of source.slice(line, end)) {
+        last.set(char, at);
+        at += char.length;
+      }
+      let backslashes = 0;
+      let verbEnd = 0;
+      for (let index = line; index < end; index++) {
+        if (index >= verbEnd && backslashes % 2 === 0 && source.startsWith("\\verb", index)) {
+          let at = index + "\\verb".length;
+          const star = at < end && source.charAt(at) === "*";
+          if (star) at++;
+          if (at < end) {
+            const code = source.codePointAt(at) as number;
+            const width = code > 0xffff ? 2 : 1;
+            const delimiter = source.slice(at, at + width);
+            if (
+              (star || (delimiter !== "*" && !/[A-Za-z]/.test(delimiter))) &&
+              (last.get(delimiter) ?? -1) > at
+            ) {
+              // Failed candidates never search the rest of the line; successful searches cover
+              // disjoint regions, so all delimiter searches are linear.
+              verbEnd = source.indexOf(delimiter, at + width) + width;
+              regions.set(index, verbEnd);
+            }
+          }
+        }
+        backslashes = source.charAt(index) === "\\" ? backslashes + 1 : 0;
+      }
+    }
+    line = end + 1;
+  }
+  return regions;
 }
 
-/** How many `$` of `source` no backslash escapes: those after an even run of them, or none. */
-function unescapedDollars(source: string): number {
-  let count = 0;
+/**
+ * Balanced `\text{…}` groups as Pandoc reads them, in UTF-16 units. Verb tokens do not affect
+ * this count: backslash runs and their following character alone escape braces.
+ */
+function heldTextGroups(source: string): Map<number, number> | undefined {
+  if (!source.includes("\\text{")) return undefined;
+  const groups = new Map<number, number>();
+  const pending: number[] = [];
+  let escaped = false;
+  for (let index = 0; index < source.length; ) {
+    const code = source.codePointAt(index) as number;
+    const width = code > 0xffff ? 2 : 1;
+    if (code === 92) {
+      escaped = true;
+    } else if (escaped) {
+      escaped = false;
+    } else if (code === 123) {
+      pending.push(index);
+    } else if (code === 125 && pending.length > 0) {
+      const open = pending.pop() as number;
+      if (open >= 5 && source.slice(open - 5, open) === "\\text") {
+        groups.set(open - 5, index + 1);
+      }
+    }
+    index += width;
+  }
+  return groups;
+}
+
+interface InlineDollar {
+  at: number;
+  replacement: string;
+}
+
+/** Locates dollars outside held text groups and pairs them at their brace depth. */
+function unescapedDollars(source: string): InlineDollar[] {
+  const dollars: InlineDollar[] = [];
+  if (!source.includes("$")) return dollars;
+  const regions = verbRegions(source);
+  const held = heldTextGroups(source);
+  const pending = [-1];
   let backslashes = 0;
-  for (const char of source) {
-    if (char === "$" && backslashes % 2 === 0) count++;
+  let verbEnd = 0;
+  for (let index = 0; index < source.length; index++) {
+    verbEnd = regions?.get(index) ?? verbEnd;
+    const char = source.charAt(index);
+    if (backslashes % 2 === 0) {
+      const end = held?.get(index);
+      if (index >= verbEnd && end !== undefined) {
+        index = end - 1;
+        backslashes = 0;
+        continue;
+      }
+      if (char === "$") {
+        dollars.push({ at: index, replacement: "$" });
+        if (index >= verbEnd) {
+          const depth = pending.length - 1;
+          const open = pending[depth];
+          if (open >= 0) {
+            dollars[open].replacement = "(";
+            dollars[dollars.length - 1].replacement = ")";
+            pending[depth] = -1;
+          } else {
+            pending[depth] = dollars.length - 1;
+          }
+        }
+      } else if (index >= verbEnd) {
+        if (char === "{") pending.push(-1);
+        else if (char === "}" && pending.length > 1) pending.pop();
+      }
+    }
     backslashes = char === "\\" ? backslashes + 1 : 0;
   }
-  return count;
+  return dollars;
 }
 
 /**

@@ -1,29 +1,8 @@
 import { expect, test } from "bun:test";
-import { readFileSync } from "node:fs";
 import { canonicalInlineSource } from "../src/math";
 import { renderFormula } from "../src/math-katex";
 import { withDomWindow } from "./dom-window";
-
-// The sources Go's property test draws (pmdoc's mathPropertySources), and the rows of its
-// TestMathCanonicalInlineSource, which Go writes to these files and holds them to.
-const sources = JSON.parse(
-  readFileSync(
-    new URL(
-      "../../envoy/internal/dispatch/pmdoc/testdata/math-property-sources.json",
-      import.meta.url
-    ),
-    "utf8"
-  )
-) as string[];
-const shared = JSON.parse(
-  readFileSync(
-    new URL(
-      "../../envoy/internal/dispatch/pmdoc/testdata/math-canonical-source.json",
-      import.meta.url
-    ),
-    "utf8"
-  )
-) as { canonical: { source: string; cell: boolean; canonical: string }[] };
+import { mathCanonicalData, mathPropertyRows } from "./math-testdata";
 
 /**
  * What KaTeX draws of `source` as the editor draws an inline formula (`renderFormula`, with its
@@ -40,22 +19,23 @@ function drawn(target: HTMLElement, source: string): string | null {
   return target.innerHTML;
 }
 
-// The one source whose canonical form draws otherwise: in a text group, a space on both sides of a
-// comment's line ending is one space in the canonical form, where KaTeX draws two and TeX one.
-const exception = "\\text{a %c\n b}";
+const exceptions = [
+  // A space on both sides of a comment's line ending draws twice in KaTeX, once in TeX.
+  "\\text{a %c\n b}",
+  // A control word before a comment and leading whitespace draws a space in KaTeX, none in TeX.
+  "\\text{\\LaTeX%c\n b}",
+  // A dollar inside a verb region gains a visible backslash so Markdown can hold it.
+  "\\verb|$|",
+];
 
-// KaTeX draws each canonical form as it draws the source, or draws a formula where the source was
-// an error: over every row of pmdoc's TestMathCanonicalInlineSource and every property source, in
-// a table cell and outside one, but for the exception above, which a row holds and which must
-// still draw otherwise. A cell row's source and canonical form are both formula sources, what a
-// cell's reader gives once it has taken one backslash off each `|` the writer escaped.
+// Compare every shared row and property source inside and outside a cell. Each named exception
+// must still draw otherwise, and every other source that draws must keep its drawing.
 test("KaTeX draws each canonical inline source as it draws the source, where the source draws", async () => {
   await withDomWindow((window) => {
     const target = window.document.createElement("span") as unknown as HTMLElement;
     const draw = (source: string) => drawn(target, source);
-    // The measured readings the rule rests on: a pair of dollars inside `\text{…}` draws as `\(`
-    // and `\)` do, a `%` comment ends with its line ending, one with no line ending after it is an
-    // error under `strict: "error"`, and `\space` draws as a control space does.
+    // Held text keeps its dollars, whose drawing matches `\(` and `\)` inside a text group.
+    expect(canonicalInlineSource("\\text{if $x>0$}")).toBe("\\text{if $x>0$}");
     expect(draw("\\text{if $x>0$}")).not.toBeNull();
     expect(draw("\\text{if $x>0$}")).toBe(draw("\\text{if \\(x>0\\)}"));
     expect(draw("a % note\nb")).not.toBeNull();
@@ -64,14 +44,13 @@ test("KaTeX draws each canonical inline source as it draws the source, where the
     expect(draw("a % note b")).toBeNull();
     expect(draw("x\\ ")).not.toBeNull();
     expect(draw("x\\ ")).toBe(draw("x\\space"));
-    const failures: string[] = [];
-    const cases: [string, boolean][] = [
-      ...shared.canonical.map(({ source, cell }): [string, boolean] => [source, cell]),
-      ...sources.flatMap((source): [string, boolean][] => [
+    const failures = new Set<string>();
+    const cases = [...mathCanonicalData.canonical, ...mathPropertyRows].flatMap(
+      ({ source }): [string, boolean][] => [
         [source, false],
         [source, true],
-      ]),
-    ];
+      ]
+    );
     const drawings = new Map<string, string | null>();
     let compared = 0;
     for (const [source, cell] of cases) {
@@ -82,13 +61,20 @@ test("KaTeX draws each canonical inline source as it draws the source, where the
       compared++;
       const after = draw(canonical);
       if (after !== before)
-        failures.push(
+        failures.add(
           `${JSON.stringify(source)}${cell ? " in a cell" : ""} as ${JSON.stringify(canonical)}: ${after === null ? "a KaTeX error" : "drawn otherwise"}`
         );
     }
-    expect(failures).toEqual([
-      `${JSON.stringify(exception)} as ${JSON.stringify("\\text{a  b}")}: drawn otherwise`,
-    ]);
+    expect([...failures].sort()).toEqual(
+      exceptions
+        .flatMap((source) =>
+          [false, true].map(
+            (cell) =>
+              `${JSON.stringify(source)}${cell ? " in a cell" : ""} as ${JSON.stringify(canonicalInlineSource(source, cell))}: drawn otherwise`
+          )
+        )
+        .sort()
+    );
     expect(compared).toBeGreaterThan(0);
   });
 });

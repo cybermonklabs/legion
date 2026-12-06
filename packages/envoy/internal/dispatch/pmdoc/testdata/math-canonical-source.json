@@ -433,17 +433,17 @@
     {
       "source": "\\text{if $x>0$}",
       "cell": false,
-      "canonical": "\\text{if \\(x>0\\)}"
+      "canonical": "\\text{if $x>0$}"
     },
     {
       "source": "\\text{$a$ and $b$}",
       "cell": false,
-      "canonical": "\\text{\\(a\\) and \\(b\\)}"
+      "canonical": "\\text{$a$ and $b$}"
     },
     {
       "source": "\\text{$a\\$b$}",
       "cell": false,
-      "canonical": "\\text{\\(a\\$b\\)}"
+      "canonical": "\\text{$a\\$b$}"
     },
     {
       "source": "\\|x\\|",
@@ -524,6 +524,236 @@
       "source": "a\\|%c\nb",
       "cell": true,
       "canonical": "a\\Vert b"
+    },
+    {
+      "source": "\\text{$\\text{$b$}$}",
+      "cell": false,
+      "canonical": "\\text{$\\text{$b$}$}"
+    },
+    {
+      "source": "\\text{$a$ and $\\text{$b$}$}",
+      "cell": false,
+      "canonical": "\\text{$a$ and $\\text{$b$}$}"
+    },
+    {
+      "source": "\\text{$\\text{$b$}$ and $c$}",
+      "cell": false,
+      "canonical": "\\text{$\\text{$b$}$ and $c$}"
+    },
+    {
+      "source": "\\text{a $b$} + \\text{$c$}",
+      "cell": false,
+      "canonical": "\\text{a $b$} + \\text{$c$}"
+    },
+    {
+      "source": "\\text{$\\{x$ and $y\\}$}",
+      "cell": false,
+      "canonical": "\\text{$\\{x$ and $y\\}$}"
+    },
+    {
+      "source": "\\text{\\$ and $x$}",
+      "cell": false,
+      "canonical": "\\text{\\$ and $x$}"
+    },
+    {
+      "source": "\\text{$a}$",
+      "cell": false,
+      "canonical": "\\text{$a}\\$"
+    },
+    {
+      "source": "\\text{$|x|$}",
+      "cell": true,
+      "canonical": "\\text{$|x|$}"
+    },
+    {
+      "source": "\\textbf{$\\textbf{$b$}$}",
+      "cell": false,
+      "canonical": "\\textbf{\\(\\textbf{\\(b\\)}\\)}"
+    },
+    {
+      "source": "\\mbox{if $x>0$}",
+      "cell": false,
+      "canonical": "\\mbox{if \\(x>0\\)}"
+    },
+    {
+      "source": "\\textrm{$a$ and $b$}",
+      "cell": false,
+      "canonical": "\\textrm{\\(a\\) and \\(b\\)}"
+    },
+    {
+      "source": "\\text {$x$}",
+      "cell": false,
+      "canonical": "\\text {\\(x\\)}"
+    },
+    {
+      "source": "{$x$}",
+      "cell": false,
+      "canonical": "{\\(x\\)}"
+    },
+    {
+      "source": "\\text{a\\\\}$x$",
+      "cell": false,
+      "canonical": "\\text{a\\\\}\\(x\\)"
+    },
+    {
+      "source": "$a\\text{$b$}c$",
+      "cell": false,
+      "canonical": "\\(a\\text{$b$}c\\)"
+    },
+    {
+      "source": "\\\\text{$x$}",
+      "cell": false,
+      "canonical": "\\\\text{\\(x\\)}"
+    },
+    {
+      "source": "\\\\\\text{$x$}",
+      "cell": false,
+      "canonical": "\\\\\\text{$x$}"
+    },
+    {
+      "source": "$a{b$}c$",
+      "cell": false,
+      "canonical": "\\(a{b\\$}c\\)"
+    },
+    {
+      "source": "{$a}{$b}",
+      "cell": false,
+      "canonical": "{\\$a}{\\$b}"
+    },
+    {
+      "source": "}$a$",
+      "cell": false,
+      "canonical": "}\\(a\\)"
+    },
+    {
+      "source": "\\verb|%|\nx",
+      "cell": false,
+      "canonical": "\\verb|%| x"
+    },
+    {
+      "source": "\\verb*|%|\nx",
+      "cell": false,
+      "canonical": "\\verb*|%| x"
+    },
+    {
+      "source": "\\verb%a%\nx",
+      "cell": false,
+      "canonical": "\\verb%a% x"
+    },
+    {
+      "source": "a\\verb|x|%c\nb",
+      "cell": false,
+      "canonical": "a\\verb|x|b"
+    },
+    {
+      "source": "\\\\verb|%|\nx",
+      "cell": false,
+      "canonical": "\\\\verb|x"
+    },
+    {
+      "source": "\\\\\\verb|%|\nx",
+      "cell": false,
+      "canonical": "\\\\\\verb|%| x"
+    },
+    {
+      "source": "\\verb|%|",
+      "cell": false,
+      "canonical": "\\verb|%|"
+    },
+    {
+      "source": "\\text{\\verb|{| $a$}",
+      "cell": false,
+      "canonical": "\\text{\\verb|{| \\(a\\)}"
+    },
+    {
+      "source": "\\verb*b\\ab%c\nd",
+      "cell": false,
+      "canonical": "\\verb*b\\abd"
+    },
+    {
+      "source": "\\verb*b\\ab%c\n@d",
+      "cell": false,
+      "canonical": "\\verb*b\\ab@d"
+    },
+    {
+      "source": "\\verb😀%😀\nx",
+      "cell": false,
+      "canonical": "\\verb😀%😀 x"
+    },
+    {
+      "source": "\\verb*😀%😀\nx",
+      "cell": false,
+      "canonical": "\\verb*😀%😀 x"
+    },
+    {
+      "source": "\\verb|%\nx",
+      "cell": false,
+      "canonical": "\\verb|x"
+    },
+    {
+      "source": "\\verbx%c\nb",
+      "cell": false,
+      "canonical": "\\verbx b"
+    },
+    {
+      "source": "\\verb|a\u2028%|\nx",
+      "cell": false,
+      "canonical": "\\verb|a\u2028x"
+    },
+    {
+      "source": "\\verb|a\u2029%|\nx",
+      "cell": false,
+      "canonical": "\\verb|a\u2029x"
+    },
+    {
+      "source": "\\text{\\LaTeX%c\n b}",
+      "cell": false,
+      "canonical": "\\text{\\LaTeX b}"
+    },
+    {
+      "source": "\\text{\\verb|$| $a$}",
+      "cell": false,
+      "canonical": "\\text{\\verb|$| $a$}"
+    },
+    {
+      "source": "\\verb|$|",
+      "cell": false,
+      "canonical": "\\verb|\\$|"
+    },
+    {
+      "source": "\\text {if $x$}",
+      "cell": false,
+      "canonical": "\\text {if \\(x\\)}"
+    },
+    {
+      "source": "\\textrm{if $x$}",
+      "cell": false,
+      "canonical": "\\textrm{if \\(x\\)}"
+    },
+    {
+      "source": "a\\\\text{b$c$}",
+      "cell": false,
+      "canonical": "a\\\\text{b\\(c\\)}"
+    },
+    {
+      "source": "\\text{\\}$x$}",
+      "cell": false,
+      "canonical": "\\text{\\}$x$}"
+    },
+    {
+      "source": "\\text{a{b}$c$}",
+      "cell": false,
+      "canonical": "\\text{a{b}$c$}"
+    },
+    {
+      "source": "\\text{a$b}",
+      "cell": false,
+      "canonical": "\\text{a$b}"
+    },
+    {
+      "source": "\\text{a $b$",
+      "cell": false,
+      "canonical": "\\text{a \\(b\\)"
     }
   ],
   "edges": [

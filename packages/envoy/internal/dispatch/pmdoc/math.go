@@ -261,28 +261,41 @@ func readDropsFormula(source string) bool {
 // rule (canonicalInlineSource), and testdata/math-canonical-source.json holds the rows both are
 // held to.
 //
-// A `%` that no backslash escapes, after an even run of them or none, on a line that a line
-// ending follows inside the source, is dropped with the rest of that line and that line ending (a
-// CRLF is one), as TeX reads a comment: the next line's leading whitespace stays, and one space is
-// written where a control word (a backslash ending an odd run, then letters or `@`) would
-// otherwise run into a letter or `@` the next line starts with. A `%` on the last line, and so
-// every `%` of a source on one line, is kept. Then whitespace at either end is dropped: the
-// White_Space characters (unicode.IsSpace) that both parsers' dollar rules refuse right after an
-// opening `$` and right before a closing one. A control space that ends the source, a backslash
-// ending an odd run and then a space, a tab or a line ending, is written `\space`, which KaTeX
-// draws as it draws that control space; any other backslash that ends the source and escapes
-// nothing, the last of an odd run, is dropped: it would escape the closing `$`. Each other line
-// ending inside it, LF or CR (a CRLF is both), the line endings both parsers read, is written with
-// the whitespace around it as one space: an inline formula's dollars hold one line. The `$` signs
-// that no backslash escapes would close the formula: they are paired from left to right, each
-// pair written `\(` and `\)`, which KaTeX reads as it reads a pair of dollars inside `\text{…}`,
-// and the last, where their number is odd, written `\$`. In a table cell a `|` that ends an odd
-// run of backslashes is written, with that last backslash, `\Vert`, and a space after it where a
-// letter or `@` follows, which KaTeX reads into a control word: a cell writes each `|` of a source
-// `\|` and reads one backslash off each again (unescapeTablePipes), and `\\|` ends the cell in
-// both parsers, so `\|` has no other spelling there, and KaTeX draws `\Vert` as it draws `\|`. The
-// rule is its own fixed point, and a source whose canonical form is empty is an empty formula
-// (emptyInlineSource).
+// A verb region is the token KaTeX reads from `\verb`, starting at a backslash that ends an odd
+// run, then an optional `*`, a delimiter code point, and content through the next occurrence of
+// that delimiter. Neither delimiter nor content may hold LF, CR, U+2028 or U+2029; without `*`,
+// the delimiter may not be `*` or an ASCII letter either. Without a closing delimiter there is no
+// region. A `%` inside such a region, its delimiters included, starts no comment.
+//
+// Elsewhere a `%` after an even run of backslashes, or none, on a line followed by LF, CR or CRLF
+// is dropped with the rest of that line and that line ending. The next line's leading whitespace
+// stays. One space is written only where a control word (an unescaped backslash, then ASCII
+// letters or `@`) would otherwise meet a letter or `@`. A verb region ends no control word. A `%`
+// on the last line is kept. Then White_Space (unicode.IsSpace) at either end is dropped, as both
+// parsers' dollar rules refuse it beside a dollar. An ending control space (an unescaped backslash
+// then space, tab, LF or CR) is written `\space`; any other ending unescaped backslash is dropped,
+// since it would escape the closing `$`. Each remaining LF or CR, with the whitespace around it,
+// is written as one space: an inline formula's dollars hold one line.
+//
+// On that one-line source an unescaped `\text{` whose group balances is kept whole, including
+// every dollar inside it. For this test, every `{` adds depth and every `}` takes one; a run of
+// backslashes and the character after it count nothing. The scan resumes after the held group's
+// closing brace. No other control word or spacing before `{` holds a group.
+//
+// Outside held groups each unescaped `$` is paired with the next one at the same brace depth in
+// the same group, and the pair is written `\(` and `\)`. An unescaped `{` opens a group; an
+// unescaped `}` closes the innermost group, leaving any pending dollar there unpaired. An
+// unmatched `}` changes nothing. Braces inside verb regions take no part; a held group is one
+// atom. Each unpaired dollar, and every unescaped dollar inside a verb region outside a held
+// group, is written `\$`: these literal dollars cannot stand between Markdown's dollars.
+// In a table cell an escaped `|`, with its last backslash, is written `\Vert`, followed by a space
+// where a letter or `@` follows. A cell escapes each remaining `|` and reads that backslash off
+// again (unescapeTablePipes); `\\|` would end the cell in both parsers.
+//
+// KaTeX draws a valid source and its canonical form alike, with three exceptions: inside
+// `\text{…}`, a space or a control word before a comment whose next line starts with whitespace
+// can lose a space; and a dollar inside `\verb` gains a visible backslash. The rule is its own
+// fixed point. A source whose canonical form is empty is an empty formula (emptyInlineSource).
 func CanonicalInlineSource(source string, cell bool) string {
 	source = canonicalLineSource(source)
 	if cell && strings.Contains(source, "|") {
@@ -319,98 +332,108 @@ func cellVerts(source string) string {
 
 // canonicalLineSource is CanonicalInlineSource outside a table cell.
 func canonicalLineSource(source string) string {
-	source = trimInlineSource(withoutComments(source))
+	source = oneLineSource(trimInlineSource(withoutComments(source)))
 	dollars := unescapedDollars(source)
+	if len(dollars) == 0 {
+		return source
+	}
 	var out strings.Builder
-	changed := false
-	written, backslashes, paired := 0, 0, 0
+	out.Grow(len(source) + len(dollars))
+	written := 0
+	for _, dollar := range dollars {
+		out.WriteString(source[written:dollar.at])
+		out.WriteByte('\\')
+		out.WriteByte(dollar.replacement)
+		written = dollar.at + 1
+	}
+	out.WriteString(source[written:])
+	return out.String()
+}
+
+// oneLineSource folds each LF or CR, with its surrounding whitespace, into one space.
+func oneLineSource(source string) string {
+	if !strings.ContainsAny(source, "\n\r") {
+		return source
+	}
+	var out strings.Builder
+	out.Grow(len(source))
+	written := 0
 	for index := 0; index < len(source); {
 		char, width := utf8.DecodeRuneInString(source[index:])
-		if unicode.IsSpace(char) {
-			end, breaks := index, false
-			for end < len(source) {
-				space, size := utf8.DecodeRuneInString(source[end:])
-				if !unicode.IsSpace(space) {
-					break
-				}
-				breaks = breaks || space == '\n' || space == '\r'
-				end += size
-			}
-			if breaks {
-				if !changed {
-					changed = true
-					out.Grow(len(source) + dollars)
-				}
-				out.WriteString(source[written:index])
-				out.WriteByte(' ')
-				written = end
-			}
-			index, backslashes = end, 0
+		if !unicode.IsSpace(char) {
+			index += width
 			continue
 		}
-		if char == '$' && backslashes%2 == 0 {
-			if !changed {
-				changed = true
-				out.Grow(len(source) + dollars)
+		end, breaks := index, false
+		for end < len(source) {
+			space, size := utf8.DecodeRuneInString(source[end:])
+			if !unicode.IsSpace(space) {
+				break
+			}
+			breaks = breaks || space == '\n' || space == '\r'
+			end += size
+		}
+		if breaks {
+			out.WriteString(source[written:index])
+			out.WriteByte(' ')
+			written = end
+		}
+		index = end
+	}
+	out.WriteString(source[written:])
+	return out.String()
+}
+
+// withoutComments drops comments outside verb regions and preserves control-word boundaries.
+func withoutComments(source string) string {
+	if !strings.Contains(source, "%") {
+		return source
+	}
+	regions := verbRegions(source)
+	var out strings.Builder
+	written, backslashes, verbEnd := 0, 0, 0
+	word, escaped := false, false
+	for index := 0; index < len(source); index++ {
+		if end := regions[index]; end > index {
+			verbEnd = end
+		}
+		char := source[index]
+		if index >= verbEnd && char == '%' && backslashes%2 == 0 {
+			end := strings.IndexAny(source[index:], "\n\r")
+			if end < 0 {
+				break
+			}
+			next := index + end + 1
+			if source[next-1] == '\r' && next < len(source) && source[next] == '\n' {
+				next++
+			}
+			if written == 0 {
+				out.Grow(len(source))
 			}
 			out.WriteString(source[written:index])
-			switch {
-			case paired%2 == 1:
-				out.WriteString(`\)`)
-			case paired+1 < dollars:
-				out.WriteString(`\(`)
-			default:
-				out.WriteString(`\$`)
+			if word && next < len(source) && controlWordLetter(source[next]) {
+				out.WriteByte(' ')
+				word = false
 			}
-			paired++
-			written = index + 1
+			written, index, backslashes = next, next-1, 0
+			continue
+		}
+		// Keep the output's lexer state as it is written, including across dropped comments.
+		if index < verbEnd {
+			word, escaped = false, false
+		} else if char == '\\' {
+			word, escaped = false, !escaped
+		} else {
+			word = controlWordLetter(char) && (word || escaped)
+			escaped = false
 		}
 		if char == '\\' {
 			backslashes++
 		} else {
 			backslashes = 0
 		}
-		index += width
 	}
-	if !changed {
-		return source
-	}
-	out.WriteString(source[written:])
-	return out.String()
-}
-
-// withoutComments is source with each `%` that no backslash escapes, on a line that a line ending
-// (LF, CR or CRLF) follows, dropped with the rest of that line and that line ending, and a space
-// written where a control word would otherwise run into a letter the next line starts with
-// (CanonicalInlineSource). A `%` on the last line is kept.
-func withoutComments(source string) string {
-	var out strings.Builder
-	changed := false
-	written := 0
-	for index := 0; index < len(source); index++ {
-		if source[index] != '%' || oddBackslashesBefore(source, index) {
-			continue
-		}
-		end := strings.IndexAny(source[index:], "\n\r")
-		if end < 0 {
-			break
-		}
-		next := index + end + 1
-		if source[next-1] == '\r' && next < len(source) && source[next] == '\n' {
-			next++
-		}
-		if !changed {
-			changed = true
-			out.Grow(len(source))
-		}
-		out.WriteString(source[written:index])
-		if next < len(source) && controlWordLetter(source[next]) && endsInControlWord(out.String()) {
-			out.WriteByte(' ')
-		}
-		written = next
-		index = next - 1
-	}
-	if !changed {
+	if written == 0 {
 		return source
 	}
 	out.WriteString(source[written:])
@@ -422,34 +445,151 @@ func controlWordLetter(char byte) bool {
 	return 'a' <= char && char <= 'z' || 'A' <= char && char <= 'Z' || char == '@'
 }
 
-// endsInControlWord reports whether text ends in a control word: a backslash that ends an odd run
-// of them, then one or more letters (controlWordLetter).
-func endsInControlWord(text string) bool {
-	start := len(text)
-	for start > 0 && controlWordLetter(text[start-1]) {
-		start--
+// verbRegions maps each verb token's start to its exclusive end, measured in bytes.
+func verbRegions(source string) map[int]int {
+	if !strings.Contains(source, `\verb`) {
+		return nil
 	}
-	return start < len(text) && oddBackslashesBefore(text, start)
+	var regions map[int]int
+	last := make(map[rune]int)
+	for line := 0; line < len(source); {
+		end := len(source)
+		if offset := strings.IndexAny(source[line:], "\n\r\u2028\u2029"); offset >= 0 {
+			end = line + offset
+		}
+		if strings.Contains(source[line:end], `\verb`) {
+			clear(last)
+			for offset, char := range source[line:end] {
+				last[char] = line + offset
+			}
+			backslashes, verbEnd := 0, 0
+			for index := line; index < end; index++ {
+				if index >= verbEnd && backslashes%2 == 0 && strings.HasPrefix(source[index:end], `\verb`) {
+					at := index + len(`\verb`)
+					star := at < end && source[at] == '*'
+					if star {
+						at++
+					}
+					if at < end {
+						delimiter, width := utf8.DecodeRuneInString(source[at:end])
+						letter := 'a' <= delimiter && delimiter <= 'z' || 'A' <= delimiter && delimiter <= 'Z'
+						if (star || delimiter != '*' && !letter) && last[delimiter] > at {
+							// A failed candidate never searches the rest of its line. Successful
+							// searches cover disjoint regions, so all delimiter searches are linear.
+							close := at + width + strings.IndexRune(source[at+width:end], delimiter)
+							verbEnd = close + width
+							if regions == nil {
+								regions = make(map[int]int)
+							}
+							regions[index] = verbEnd
+						}
+					}
+				}
+				if source[index] == '\\' {
+					backslashes++
+				} else {
+					backslashes = 0
+				}
+			}
+		}
+		line = end
+		if line < len(source) {
+			_, width := utf8.DecodeRuneInString(source[line:])
+			line += width
+		}
+	}
+	return regions
 }
 
-// unescapedDollars is how many `$` of source no backslash escapes: those after an even run of
-// backslashes, or none.
-func unescapedDollars(source string) int {
-	count, backslashes := 0, 0
-	for index := range len(source) {
-		switch source[index] {
-		case '$':
-			if backslashes%2 == 0 {
-				count++
+// heldTextGroups indexes balanced `\text{…}` groups as Pandoc reads them, in bytes. It deliberately
+// knows nothing of verb tokens: backslash runs and their following character alone escape braces.
+func heldTextGroups(source string) map[int]int {
+	if !strings.Contains(source, `\text{`) {
+		return nil
+	}
+	var groups map[int]int
+	var pending []int
+	escaped := false
+	for index, char := range source {
+		if char == '\\' {
+			escaped = true
+			continue
+		}
+		if escaped {
+			escaped = false
+			continue
+		}
+		switch char {
+		case '{':
+			pending = append(pending, index)
+		case '}':
+			if len(pending) == 0 {
+				continue
 			}
-			backslashes = 0
-		case '\\':
+			open := pending[len(pending)-1]
+			pending = pending[:len(pending)-1]
+			if open >= len(`\text`) && source[open-len(`\text`):open] == `\text` {
+				if groups == nil {
+					groups = make(map[int]int)
+				}
+				groups[open-len(`\text`)] = index + 1
+			}
+		}
+	}
+	return groups
+}
+
+type inlineDollar struct {
+	at          int
+	replacement byte
+}
+
+// unescapedDollars locates dollars outside held text groups and pairs them at their brace depth.
+func unescapedDollars(source string) []inlineDollar {
+	if !strings.Contains(source, "$") {
+		return nil
+	}
+	regions := verbRegions(source)
+	held := heldTextGroups(source)
+	var dollars []inlineDollar
+	pending := []int{-1}
+	backslashes, verbEnd := 0, 0
+	for index := 0; index < len(source); index++ {
+		if end := regions[index]; end > index {
+			verbEnd = end
+		}
+		char := source[index]
+		if backslashes%2 == 0 {
+			if end := held[index]; index >= verbEnd && end > index {
+				index, backslashes = end-1, 0
+				continue
+			}
+			switch {
+			case char == '$':
+				dollars = append(dollars, inlineDollar{index, '$'})
+				if index >= verbEnd {
+					depth := len(pending) - 1
+					if open := pending[depth]; open >= 0 {
+						dollars[open].replacement, dollars[len(dollars)-1].replacement = '(', ')'
+						pending[depth] = -1
+					} else {
+						pending[depth] = len(dollars) - 1
+					}
+				}
+			case index < verbEnd:
+			case char == '{':
+				pending = append(pending, -1)
+			case char == '}' && len(pending) > 1:
+				pending = pending[:len(pending)-1]
+			}
+		}
+		if char == '\\' {
 			backslashes++
-		default:
+		} else {
 			backslashes = 0
 		}
 	}
-	return count
+	return dollars
 }
 
 // trimInlineSource is source with the whitespace at either end and an ending backslash that
