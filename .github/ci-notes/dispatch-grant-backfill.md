@@ -19,7 +19,8 @@ the deployment repository is to read the document before it moves Dispatch to a 
 workflow gives those releases theirs: a person runs it on main, naming the oldest release to fill
 (`first`, a legion-envoy-vX.Y.Z tag), and each published release from that one to the newest that
 lacks the document gets it, rendered at the release's own commit, so each document says what that
-release's code grants, not what main's does. A draft gets nothing until it is published.
+release's code grants, not what main's does. A release that is a draft when the run reads it gets
+nothing until it is published.
 
 The workflow is kept. A person runs it once the first release that carries dispatch-grant.json is
 published, with `first` set to legion-envoy-v35.126.0, and again whenever a published release lacks
@@ -127,9 +128,10 @@ writes is checked against this repository's private-name rules, and uploads it w
 refuses one an upload took since gh read the release (already_exists), and add-asset then exits 3,
 for the step to compare the bytes as above. It creates no release and publishes no draft. Its read
 and its upload are two requests, so a release made a draft between them can still get the
-document, and stays a draft. A release refused for any of these reasons holds back no other
-release's document, and the step fails once every release has been tried; a failed upload ends the
-step at once.
+document, and stays a draft. A release that the step's own lookup refuses, or whose document's
+bytes differ, holds back no other release's document, and the step fails once every release has
+been tried. Any exit of add-asset other than 0 and 3 ends the step at once: a refusal from its own
+read of the release, the leak guard's refusal, or a failed upload.
 
 An asset can be added to a published release because this repository's releases are not immutable
 (`immutable: false` on each of the 9 from legion-envoy-v35.126.0 through v35.131.0, read on

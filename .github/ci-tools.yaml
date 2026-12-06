@@ -615,7 +615,7 @@ tools:
 # allowed by its entry and by nothing else; the gate refuses any other unnamed release asset.
 no_second_source:
   # gitleaks, the engine .github/scripts/release-push.sh runs this repository's own private-name
-  # rules with before each of its six writes to a public GitHub repository. The version is the one
+  # rules with before each of its seven writes to a public GitHub repository. The version is the one
   # packages/daemon/go.mod holds for github.com/zricethezav/gitleaks/v8, so the binary that lane
   # runs and the library the daemon links are one release.
   - # The URL exactly as the file that fetches it writes it.
