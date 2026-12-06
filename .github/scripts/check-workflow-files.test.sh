@@ -1159,9 +1159,8 @@ YAML
 run_check "$root"
 check "exits 0: each yields its required name where its condition fails, and so is no such job" "$(is "$status" 0)"
 
-# The jobs of private-names.yaml's shape (dispatch://INFRA-7988's guard-test rows G-required-independent,
-# G-unheld-job and G-name-drift): two jobs that wait for nothing, each named for a required check
-# under a condition of its own, the scan job's and the edit job's.
+# The jobs of private-names.yaml's shape: two jobs that wait for nothing, each named for a required
+# check under a condition of its own, the scan job's and the edit job's.
 same='github.event.pull_request.head.repo.id == github.event.pull_request.base.repo.id'
 text_edit='(github.event.changes.title || github.event.changes.body)'
 scan_if="$same && !$text_edit && (github.event.action != 'edited' || github.event.changes.base)"

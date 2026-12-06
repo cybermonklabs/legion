@@ -16,8 +16,7 @@
 # Each case writes workflows under a temporary directory and runs the check over that directory, so
 # the check under test is the file CI runs. The trusted scanner's cases start from the repository's
 # own private-names.yaml and change one thing in one named job, since its two jobs repeat many
-# lines, and the handler's from its own pr-title-repair.yaml. A case labelled G-<row> is that
-# guard-test row of dispatch://INFRA-7988's plan.
+# lines, and the handler's from its own pr-title-repair.yaml.
 #
 # Run from anywhere: .github/scripts/check-workflow-secrets.test.sh
 # CI runs it in ci.yaml's test job.
