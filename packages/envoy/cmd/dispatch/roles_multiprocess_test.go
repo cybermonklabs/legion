@@ -1897,6 +1897,9 @@ func workerGitHub(t *testing.T, architectureURL string, pulls *mergedPullRequest
 	return env, webhook
 }
 
+// workerAloneRow is one worker job's row of the worker-alone test. unitTests names the unit tests
+// of the job's work this rig cannot run: all of it in a row with no check, and the rest of it
+// beside one.
 type workerAloneRow struct {
 	job       jobID
 	wait      time.Duration
@@ -1943,7 +1946,12 @@ var workerAloneWork = []workerAloneRow{
 	{job: jobDisplayTreeFill, seed: (*workerAloneRig).seedDisplayTrees, check: (*workerAloneRig).checkDisplayTrees},
 	{job: jobEditNotices, seed: (*workerAloneRig).seedEditNotice, check: (*workerAloneRig).checkEditNotice},
 	{job: jobBlockIndexReconciliation, seed: (*workerAloneRig).seedBlockIndex, check: (*workerAloneRig).checkBlockIndex},
-	{job: jobDecisionStep, unitTests: []string{"TestACatchUpWhoseApplyFailsOnTheFinalPassIsAppliedOnTheNextTick"}},
+	// The step ticks every docs.BlockIndexReconcileInterval, and a tick that finds the seeded
+	// documents still owing their block index leaves them to the next one. This rig runs one
+	// build, so no process of another build appends what the second phase catches up, and that
+	// phase's unit test stays named.
+	{job: jobDecisionStep, wait: 2 * docs.BlockIndexReconcileInterval, seed: (*workerAloneRig).seedDecisionStep,
+		check: (*workerAloneRig).checkDecisionStep, unitTests: []string{"TestACatchUpWhoseApplyFailsOnTheFinalPassIsAppliedOnTheNextTick"}},
 	{job: jobRefsFormsReconciliation, seed: (*workerAloneRig).seedRefsForms, check: (*workerAloneRig).checkRefsForms},
 	{job: jobIssueAskRepair, wait: 2 * time.Second, after: (*workerAloneRig).seedAsk, check: workerAloneSQL(`select exists (
 		select from asks where issue_key = 'ACME-3' and state = 'resolved' and resolution->>'kind' = 'withdrawn')`)},
@@ -1982,8 +1990,8 @@ func TestEveryWorkerJobHasAWorkerAloneRow(t *testing.T) {
 	t.Parallel()
 	found := make(map[string]int)
 	for _, row := range workerAloneWork {
-		if (row.check == nil) == (len(row.unitTests) == 0) {
-			t.Errorf("worker-alone row %q: want either a result check or named unit tests", jobs[row.job].name)
+		if row.check == nil && len(row.unitTests) == 0 {
+			t.Errorf("worker-alone row %q: want a result check, named unit tests or both", jobs[row.job].name)
 		}
 		found[jobs[row.job].name]++
 	}
@@ -2066,7 +2074,9 @@ func TestAWorkerAloneDoesTheWorkOfEachLoop(t *testing.T) {
 	}
 	check := func(t *testing.T, row workerAloneRow) {
 		if len(row.unitTests) != 0 {
-			t.Logf("covered by %s", strings.Join(row.unitTests, ", "))
+			t.Logf("what this rig cannot run is covered by %s", strings.Join(row.unitTests, ", "))
+		}
+		if row.check == nil {
 			return
 		}
 		r := r.forRow(t, row.wait)
@@ -2340,6 +2350,50 @@ func (r *workerAloneRig) seedBlockIndex() {
 func (r *workerAloneRig) checkBlockIndex() {
 	r.waitSQL(`select exists (select from document_block_versions
 		where artifact_id = $1 and version = 1 and store_owed_at is null)`, r.blockIndex)
+}
+
+// seedDecisionStep leaves issue ACME-8 owing the decisions step's third phase what the release
+// before leaves an issue: a decisions document of one section that cites no ask, which the phase
+// converts into a decision of the spec, and an answered ask whose block version 2 of the spec took
+// out, which the phase writes back. No row names its node, so the boot's first phase states them,
+// the ask's answer among them, and each document's room holds its newest version, as a room the
+// release before wrote does.
+func (r *workerAloneRig) seedDecisionStep() {
+	const spec = "# Spec\n\nThe corpus is written once.\n"
+	const ask = ":::ask{#q-alone urgency=\"med\" multiple=\"false\"}\nWhich build writes the corpus?\n:::\n"
+	const decisions = "# Decisions\n\n## Files stay out of the corpus\n\nWe write no file beside the database.\n"
+	var issue textversionstest.WrittenIssue
+	textversionstest.Commit(r.t, r.db, func(tx pgx.Tx) {
+		issue = textversionstest.InsertIssue(r.t, tx, 8, "Decisions to convert", spec+"\n"+ask, spec)
+	})
+	var document string
+	r.scan(`insert into artifacts (issue_key, project_key, slug, name, kind, role, created_by)
+		values ('ACME-8', 'ACME', 'decisions-md', 'decisions.md', 'doc', 'decisions', `+workerAloneActor+`)
+		returning id::text`, nil, &document)
+	r.exec(`insert into artifact_versions (artifact_id, number, markdown, authors) values ($1, 1, $2, '[]')`, document, decisions)
+	r.seedUpdates(issue.Artifact, spec)
+	r.seedUpdates(document, decisions)
+	r.exec(`delete from doc_settlements_pending where artifact_id in ($1, $2)`, issue.Artifact, document)
+	r.exec(`insert into asks (issue_key, author, question, state, answer, block_id, block_artifact_id, created_at)
+		values ('ACME-8', `+workerAloneActor+`, 'Which build writes the corpus?', 'answered',
+			'{"user":"alice","selected":[],"text":"The base release.","at":"2026-11-01T01:00:00Z"}',
+			'q-alone', $1, '2026-11-01T00:00:00Z')`, issue.Artifact)
+}
+
+// checkDecisionStep reads the third phase's work as its pass leaves the store: ACME-8's decisions
+// document retired, with a moved_to from its section's heading and the decision that section became
+// among the spec's blocks, and the answered ask's block back among them. The spec's blocks are its
+// block index's, which reads the version the pass wrote.
+func (r *workerAloneRig) checkDecisionStep() {
+	r.waitSQL(`select exists (select from artifacts a join artifact_retirements r on r.artifact_id = a.id
+			where a.issue_key = 'ACME-8' and a.slug = 'decisions-md')
+		and exists (select from artifacts a join graph_tuples t on starts_with(t.from_id, a.ref_key || '#')
+			where a.issue_key = 'ACME-8' and a.slug = 'decisions-md'
+				and t.from_kind = 'block' and t.kind = 'moved_to' and t.asserted)
+		and exists (select from artifacts spec join document_blocks d on d.artifact_id = spec.id
+			where spec.issue_key = 'ACME-8' and spec.is_primary and d.type = 'decision')`)
+	r.waitSQL(`select exists (select from artifacts spec join document_blocks d on d.artifact_id = spec.id
+		where spec.issue_key = 'ACME-8' and spec.is_primary and d.type = 'ask' and d.block_id = 'q-alone')`)
 }
 
 func (r *workerAloneRig) seedRefsForms() {
