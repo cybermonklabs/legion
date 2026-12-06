@@ -16,10 +16,15 @@ import {
   IDEMPOTENCY_KEY_COMMITTED,
   legacyAgentSubject,
 } from "@legion/contracts"
+import { bearerCredential } from "@legion/envoy-client/bearer"
 import { deliverSubject } from "@legion/envoy-client/consumer-delivery"
-import type { DispatchDelivery, RenderInboundResult } from "@legion/envoy-client/delivery"
 import {
-  type DispatchClient,
+  type DispatchDelivery,
+  postDeliveryReply,
+  type RenderInboundResult,
+} from "@legion/envoy-client/delivery"
+import {
+  DispatchClient,
   DispatchProxyRefusalError,
   DispatchServiceError,
   DispatchWriteLandedError,
@@ -1020,6 +1025,144 @@ test("a resumed Codex accepted-but-unwritten Send is handed over once even after
   )
   await replay?.handoff()
   expect(queued).toBe(1)
+})
+
+// A Send a stopped process accepted and never wrote comes back through recovery. When the plugin's
+// hook cannot take it, its refusal goes to Dispatch's reply route as a frame's would, and Dispatch
+// decodes the reply's attempt as a number: a string there is refused, the person never reads why,
+// and every heartbeat posts the refusal again.
+test("a resumed Codex Send its hook cannot take is refused on Dispatch with its attempt as a number", async () => {
+  const token = fixtureSecret("dsp")
+  const posted: unknown[] = []
+  const server = Bun.serve({
+    port: 0,
+    fetch: keyedLayer(
+      async (request: Request) => {
+        const path = new URL(request.url).pathname
+        if (path === `/api/v1/messages/${MESSAGE}/deliveries/2/recover`) {
+          return Response.json({
+            message_id: MESSAGE,
+            body: "stored words",
+            delivery: "steer",
+            write_receipt: "pending",
+          })
+        }
+        if (path !== `/api/v1/messages/${MESSAGE}/reply`) {
+          return Response.json({ code: "NOT_FOUND", error: "no such route" }, { status: 404 })
+        }
+        const body = (await request.json()) as { readonly attempt?: unknown }
+        posted.push(body)
+        // Dispatch decodes the reply's attempt as an integer (`message_delivery.go`).
+        if (typeof body.attempt !== "number") {
+          return Response.json(
+            { code: "INVALID_JSON", error: "attempt is not a number" },
+            { status: 400 },
+          )
+        }
+        return Response.json({ reply: { id: "reply-1" } }, { status: 201 })
+      },
+      { judged: () => true },
+    ),
+  })
+  try {
+    const url = `http://127.0.0.1:${server.port}`
+    const stateFile = userTurnStateFile(directory, "recovered-refusal-reply")
+    const died = userTurnState(stateFile, await readUserTurnState(stateFile))
+    await died.handle(`${MESSAGE}#2`)
+    const state = userTurnState(stateFile, await readUserTurnState(stateFile))
+    const client = new DispatchClient(url, bearerCredential(token), fetch)
+    const router = createCodexUserTurnRouter({
+      sessionId: () => "s1",
+      state,
+      dispatch: async () => client,
+      nativeAdmission: { ready: () => false, held: () => false },
+      reply: (delivery, result) =>
+        postDeliveryReply({ url, credential: bearerCredential(token) }, "s1", delivery, result),
+      deliver: async () => {
+        throw new Error("a refused Send was queued")
+      },
+      expect: () => {
+        throw new Error("a refused Send expects no native row")
+      },
+      ask: async () => {
+        throw new Error("a plain Send has no side question")
+      },
+      warn: () => undefined,
+    })
+    await router.recover()
+    expect(posted).toEqual([
+      { actor: { kind: "session", id: "s1" }, attempt: 2, error: CODEX_ADMISSION_REFUSAL },
+    ])
+    expect(state.receiptAttempts()).toEqual([])
+    await router.recover()
+    expect(posted).toHaveLength(1)
+  } finally {
+    server.stop(true)
+  }
+})
+
+// Dispatch keeps the write receipt apart from the reply or host error that settled an attempt: a
+// redelivered frame of a Send Codex already wrote, whose receipt was lost, posts that write when
+// Dispatch answers the attempt as settled, so the turn shows as written and is not sent again.
+test("a redelivered Codex frame Dispatch answers as settled still posts the native write it holds", async () => {
+  const stateFile = userTurnStateFile(directory, "settled-native-frame")
+  const state = userTurnState(stateFile, await readUserTurnState(stateFile))
+  const key = `${MESSAGE}#1`
+  await state.handle(key)
+  await expect(
+    state.settleNativeWrite(key, async () => {
+      throw new Error("the first receipt was lost")
+    }),
+  ).rejects.toThrow("the first receipt was lost")
+  const requests: string[] = []
+  const stored = {
+    body: "stored words",
+    delivery: "steer",
+    message_id: MESSAGE,
+    write_receipt: "pending",
+    answered: true,
+  }
+  const router = createCodexUserTurnRouter({
+    nativeAdmission: { ready: () => true, held: () => false },
+    sessionId: () => "s1",
+    state,
+    dispatch: async () =>
+      ({
+        acceptMessageDelivery: async () => {
+          requests.push("accept")
+          throw new Error("a reserved attempt takes no fresh accept")
+        },
+        recoverMessageDelivery: async () => {
+          requests.push("recover")
+          return stored
+        },
+        confirmMessageDeliveryWritten: async () => {
+          requests.push("written")
+          return { ...stored, write_receipt: "written" }
+        },
+      }) as unknown as DispatchClient,
+    deliver: async () => {
+      throw new Error("a written Send was queued again")
+    },
+    expect: () => {
+      throw new Error("a written Send expects no native row")
+    },
+    reply: async () => {
+      throw new Error("a written Send has no reply")
+    },
+    ask: async () => {
+      throw new Error("a plain Send has no side question")
+    },
+    warn: () => undefined,
+  })
+  const prepared = await router.prepare(
+    frame("steer", "frame"),
+    () => undefined,
+    () => undefined,
+  )
+  await prepared?.handoff()
+  expect(requests).toEqual(["recover", "written"])
+  expect(state.receiptAttempts()).toEqual([])
 })
 
 test("equal untagged text never confirms a receipt-aware Codex Send", async () => {

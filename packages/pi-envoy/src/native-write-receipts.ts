@@ -221,7 +221,12 @@ export class NativeWriteReceipts {
         this.cancel(address);
         return;
       case "written":
+        receipt.state = "confirmed";
+        break;
       case "settled":
+        // Dispatch keeps the write receipt apart from the outcome that settled the attempt: a
+        // native write already seen stays for `send` to post, so the turn shows as written.
+        if (receipt.state === "written") return;
         receipt.state = "confirmed";
         break;
       case "unwritten":
@@ -345,7 +350,7 @@ export class NativeWriteReceipts {
         recovery: { kind: "native-only" },
         state: {
           receiptAttempts: () => [key],
-          receiptMode: () => this.cancel(receipt.address),
+          retireReservation: () => this.cancel(receipt.address),
           confirmReceipt: async () => {
             receipt.state = "confirmed";
             receipt.recoverNative = false;

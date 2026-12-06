@@ -73,7 +73,8 @@ function personSends(
 }
 
 /** A host as thin as the step allows: the record of handled attempts, the accept route's answer,
- *  and what it was asked, in the order it happened. */
+ *  and what it was asked, in the order it happened. It holds no reservation a frame could
+ *  recover, and retires none. */
 function host(
   input: {
     readonly accept?: (id: string, attempt: number) => unknown;
@@ -89,6 +90,7 @@ function host(
   const refusals: UserTurnRefusal[] = [];
   return {
     actorId: SESSION,
+    canRecover: (_key: string) => false,
     checkRecipient: () => undefined,
     dispatch:
       input.dispatch ??
@@ -109,6 +111,7 @@ function host(
       handled.add(key);
     },
     handled: (key: string) => handled.has(key),
+    retireReservation: (_key: string) => undefined,
     order,
     recorded: handled,
     refusals,
@@ -340,7 +343,7 @@ test("a handled reservation recovers only an existing accept and checks native r
   const accepted = await acceptUserTurn({
     ...session,
     dispatch: async () => client,
-    recoverHandled: true,
+    canRecover: () => true,
     rendered: renderInbound(personSends("frame"), SESSION, DIRECT),
   });
   expect(calls).toEqual(["recover"]);
@@ -393,9 +396,9 @@ test("a final accept refusal drops only its reservation and a forged repeat stay
         session.handle(key, delivery);
         reservations.add(key);
       },
-      recoverHandled: false,
-      receiptMode: (key: string, supported: boolean) => {
-        if (!supported) reservations.delete(key);
+      canRecover: (key: string) => reservations.has(key),
+      retireReservation: (key: string) => {
+        reservations.delete(key);
       },
     };
     expect(await acceptUserTurn(input)).toBeUndefined();
@@ -423,8 +426,8 @@ test("an ambiguous accept 404 stays recoverable until the recovery route proves 
       );
     },
   });
-  const receiptMode = (attempt: string, supported: boolean) => {
-    if (!supported) reservations.delete(attempt);
+  const retireReservation = (attempt: string) => {
+    reservations.delete(attempt);
   };
   const fresh = acceptUserTurn({
     ...session,
@@ -433,7 +436,7 @@ test("an ambiguous accept 404 stays recoverable until the recovery route proves 
       session.handle(attempt, delivery);
       reservations.add(attempt);
     },
-    receiptMode,
+    retireReservation,
   }).catch((error: unknown) => error);
   // While this process's accept of the attempt is open, Dispatch's "no acceptance" says nothing
   // of how that accept ends.
@@ -446,7 +449,7 @@ test("an ambiguous accept 404 stays recoverable until the recovery route proves 
   let accepts = 0;
   const state: UserTurnReservations = {
     receiptAttempts: () => [...reservations],
-    receiptMode,
+    retireReservation,
     nativeWritten: () => false,
     confirmReceipt: async () => {
       throw new Error("a refusal is not a positive write");
@@ -506,7 +509,7 @@ test("native-only recovery checks server outcomes but never hands an unwritten t
   let written = 0;
   const state: UserTurnReservations = {
     receiptAttempts: () => (pending ? [key] : []),
-    receiptMode: () => undefined,
+    retireReservation: () => undefined,
     nativeWritten: () => native,
     confirmReceipt: async () => {
       pending = false;
@@ -601,12 +604,10 @@ test("a confirmation refusal preserves its native reservation while a final reco
     let handoffs = 0;
     const state: UserTurnReservations = {
       receiptAttempts: () => [...reservations],
-      receiptMode: (attempt, supported) => {
-        if (!supported) {
-          retired.push(attempt);
-          reservations.delete(attempt);
-          native.delete(attempt);
-        }
+      retireReservation: (attempt) => {
+        retired.push(attempt);
+        reservations.delete(attempt);
+        native.delete(attempt);
       },
       confirmReceipt: async (attempt) => {
         reservations.delete(attempt);
@@ -673,11 +674,9 @@ test("configuration, persistence and handoff failures cannot masquerade as final
     let retirements = 0;
     const state: UserTurnReservations = {
       receiptAttempts: () => (pending ? [key] : []),
-      receiptMode: (_attempt, supported) => {
-        if (!supported) {
-          retirements++;
-          pending = false;
-        }
+      retireReservation: () => {
+        retirements++;
+        pending = false;
       },
       confirmReceipt: async () => {
         if (stage === "receipt persistence" && failing) throw failure;
@@ -733,20 +732,17 @@ test("configuration, persistence and handoff failures cannot masquerade as final
   }
 });
 
+// A server without write receipts leaves no receipt to recover, so its answer retires the
+// reservation: a failure to record that is this session's own, and leaves the frame unresolved.
 test("local receipt persistence cannot turn an accepted or recovered turn into a final refusal", async () => {
-  for (const recoverHandled of [false, true]) {
+  for (const recovering of [false, true]) {
     const key = `${MESSAGE}#1`;
-    const session = host({ handledAlready: recoverHandled ? [key] : [] });
+    const session = host({ handledAlready: recovering ? [key] : [] });
     const rendered = renderInbound(personSends("frame"), SESSION, DIRECT);
     if (rendered.delivery === undefined) throw new Error("the fixture has no direct delivery");
     const failure = new DispatchServiceError("ACCEPT_NOT_DIRECT", 409, "local persistence failed");
-    const modes: boolean[] = [];
-    const answer = {
-      message_id: MESSAGE,
-      body: "stored",
-      delivery: "steer",
-      write_receipt: "pending",
-    };
+    const retiring: string[] = [];
+    const answer = { message_id: MESSAGE, body: "stored", delivery: "steer" };
     const client = {
       acceptMessageDelivery: async () => answer,
       recoverMessageDelivery: async () => answer,
@@ -755,15 +751,15 @@ test("local receipt persistence cannot turn an accepted or recovered turn into a
       acceptUserTurn({
         ...session,
         rendered,
-        recoverHandled,
+        canRecover: () => recovering,
         dispatch: async () => client,
-        receiptMode: async (_attempt, supported) => {
-          modes.push(supported);
+        retireReservation: async (attempt) => {
+          retiring.push(attempt);
           throw failure;
         },
       })
     ).rejects.toBeInstanceOf(UserTurnAcceptanceUnresolvedError);
-    expect(modes).toEqual([true]);
+    expect(retiring).toEqual([key]);
     expect(session.recorded.has(key)).toBe(true);
     expect(session.refusals).toEqual([
       {
@@ -783,15 +779,15 @@ test("only a definite initial token refusal keeps a card, never uncertain writes
     "echoed-key"
   );
   const laterToken = new DispatchWriteUnsettledError(token, 2, "possibly-committed-key");
-  for (const [failure, recoverHandled, deferred] of [
+  for (const [failure, recovering, deferred] of [
     [token, false, false],
     [echoed, false, true],
     [laterToken, false, true],
     [token, true, true],
   ] as const) {
-    const session = host({ handledAlready: recoverHandled ? [`${MESSAGE}#1`] : [] });
+    const session = host({ handledAlready: recovering ? [`${MESSAGE}#1`] : [] });
     const calls: string[] = [];
-    const modes: boolean[] = [];
+    const retired: string[] = [];
     const client = {
       acceptMessageDelivery: async () => {
         calls.push("accept");
@@ -805,23 +801,23 @@ test("only a definite initial token refusal keeps a card, never uncertain writes
     const input = {
       ...session,
       rendered: renderInbound(personSends("frame"), SESSION, DIRECT),
-      recoverHandled,
+      canRecover: () => recovering,
       dispatch: async () => client,
-      receiptMode: (_key: string, supported: boolean) => {
-        modes.push(supported);
+      retireReservation: (key: string) => {
+        retired.push(key);
       },
     };
     const result = await acceptUserTurn(input).catch((error: unknown) => error);
     if (deferred) {
       expect(result).toBeInstanceOf(UserTurnAcceptanceUnresolvedError);
       expect((result as Error).cause).toBe(failure);
-      expect(modes).toEqual([]);
+      expect(retired).toEqual([]);
     } else {
       expect(result).toBeUndefined();
-      expect(modes).toEqual([false]);
+      expect(retired).toEqual([`${MESSAGE}#1`]);
       expect(await acceptUserTurn(input)).toBeUndefined();
     }
-    expect(calls).toEqual([recoverHandled ? "recover" : "accept"]);
+    expect(calls).toEqual([recovering ? "recover" : "accept"]);
     expect(session.recorded.has(`${MESSAGE}#1`)).toBe(true);
   }
 });
@@ -846,7 +842,7 @@ test("configuration and recipient failures during recovery defer without a fresh
       acceptUserTurn({
         ...session,
         rendered: renderInbound(personSends("frame"), SESSION, DIRECT),
-        recoverHandled: true,
+        canRecover: () => true,
         ...overrides,
       })
     ).rejects.toBeInstanceOf(UserTurnAcceptanceUnresolvedError);
@@ -872,7 +868,7 @@ test("a reservation whose bounded handled marker was pruned still uses recovery,
   const accepted = await acceptUserTurn({
     ...session,
     dispatch: async () => client,
-    recoverHandled: true,
+    canRecover: () => true,
     rendered: renderInbound(personSends("untrusted frame"), SESSION, DIRECT),
   });
   expect(calls).toEqual(["recover"]);
@@ -902,18 +898,16 @@ function acceptedAnswer(message: string, outcome: Record<string, unknown> = {}) 
 }
 
 /** A host's reservations in memory: a key stays in `reserved` until a receipt confirms it
- *  (`confirmed`) or a final refusal retires it (`retired`), and `modes` holds each receipt mode
- *  the host was told. No row that uses it has native evidence. */
+ *  (`confirmed`) or a final refusal retires it (`retired`). No row that uses it has native
+ *  evidence. */
 function memoryReservations(keys: readonly string[]) {
   const reserved = new Set(keys);
   const confirmed: string[] = [];
   const retired: string[] = [];
-  const modes: boolean[] = [];
   const state: UserTurnReservations = {
     receiptAttempts: () => [...reserved],
-    receiptMode: (key, supported) => {
-      modes.push(supported);
-      if (!supported && reserved.delete(key)) retired.push(key);
+    retireReservation: (key) => {
+      if (reserved.delete(key)) retired.push(key);
     },
     confirmReceipt: async (key) => {
       if (reserved.delete(key)) confirmed.push(key);
@@ -923,7 +917,7 @@ function memoryReservations(keys: readonly string[]) {
       throw new Error("no native write was made");
     },
   };
-  return { confirmed, modes, reserved, retired, state };
+  return { confirmed, reserved, retired, state };
 }
 
 /**
@@ -996,8 +990,8 @@ function reservedSession(input: {
           SESSION,
           DIRECT
         ),
-        recoverHandled: true,
-        receiptMode: reservations.state.receiptMode,
+        canRecover: () => true,
+        retireReservation: reservations.state.retireReservation,
       }),
   };
 }
@@ -1029,7 +1023,7 @@ test("a recovery pass leaves a reservation to this process's accept of its attem
       session.handle(attempt, delivery);
       reservations.reserved.add(attempt);
     },
-    receiptMode: reservations.state.receiptMode,
+    retireReservation: reservations.state.retireReservation,
   });
   try {
     await accepting.promise;
@@ -1051,7 +1045,6 @@ test("a recovery pass leaves a reservation to this process's accept of its attem
   expect((await fresh)?.turn.body).toBe("stored");
   expect(calls).toEqual(["accept", "recover"]);
   expect([...reservations.reserved]).toEqual([key]);
-  expect(reservations.modes).toEqual([true]);
 });
 
 test("with no accept of its attempt open, a pass makes one ordinary accept and settles its 200 as a recovery's", async () => {
@@ -1117,7 +1110,7 @@ test("a frame recovering an attempt whose accept is open in this process stays u
   const accepting = Promise.withResolvers<void>();
   const answered = Promise.withResolvers<void>();
   const calls: string[] = [];
-  const modes: boolean[] = [];
+  const retired: string[] = [];
   const client = {
     acceptMessageDelivery: async () => {
       calls.push("accept");
@@ -1134,24 +1127,24 @@ test("a frame recovering an attempt whose accept is open in this process stays u
   const input = {
     ...session,
     rendered: renderInbound(personSends("frame words"), SESSION, DIRECT),
-    receiptMode: (_key: string, supported: boolean) => {
-      modes.push(supported);
+    retireReservation: (key: string) => {
+      retired.push(key);
     },
   };
   const fresh = acceptUserTurn(input);
   try {
     await accepting.promise;
-    await expect(acceptUserTurn({ ...input, recoverHandled: true })).rejects.toBeInstanceOf(
+    await expect(acceptUserTurn({ ...input, canRecover: () => true })).rejects.toBeInstanceOf(
       UserTurnAcceptanceUnresolvedError
     );
     expect(calls).toEqual(["accept", "recover"]);
-    expect(modes).toEqual([]);
+    expect(retired).toEqual([]);
   } finally {
     answered.resolve();
   }
   expect((await fresh)?.turn.body).toBe("stored");
   expect(calls).toEqual(["accept", "recover"]);
-  expect(modes).toEqual([true]);
+  expect(retired).toEqual([]);
 });
 
 test("a frame recovering an attempt Dispatch holds no acceptance of, with none open here, makes one ordinary accept", async () => {
@@ -1177,7 +1170,6 @@ test("a frame recovering an attempt Dispatch holds no acceptance of, with none o
         turn: { body: "stored", messageId: message },
       });
       expect([...session.reserved]).toEqual([session.key]);
-      expect(session.modes).toEqual([true]);
     } else if (refusal === stale) {
       expect(result).toBeUndefined();
       expect(session.retired).toEqual([session.key]);
@@ -1187,7 +1179,7 @@ test("a frame recovering an attempt Dispatch holds no acceptance of, with none o
       expect(result).toBeInstanceOf(UserTurnAcceptanceUnresolvedError);
       expect((result as Error).cause).toBe(token);
       expect([...session.reserved]).toEqual([session.key]);
-      expect(session.modes).toEqual([]);
+      expect(session.retired).toEqual([]);
     }
   }
 });
@@ -1218,6 +1210,65 @@ test("Dispatch's word that another attempt of the message was accepted retires a
   expect(redelivered.calls).toEqual(["recover"]);
   expect(redelivered.retired).toEqual([redelivered.key]);
   expect(redelivered.refusals.map(({ reason }) => reason)).toEqual(["failed"]);
+});
+
+// Dispatch's final refusal is final whatever this session's record of it does: a reservation the
+// session cannot retire changes neither the frame's card nor what a recovery pass reports.
+test("a final recovery refusal keeps the frame's card, and a pass reports it, when the reservation cannot be retired", async () => {
+  const key = `${MESSAGE}#1`;
+  const failure = new Error("the receipt file could not be written");
+  const calls: string[] = [];
+  const client = {
+    recoverMessageDelivery: async () => {
+      calls.push("recover");
+      throw new DispatchServiceError(
+        "ACCEPT_ALREADY_ACCEPTED",
+        409,
+        "another attempt of this message was accepted"
+      );
+    },
+    acceptMessageDelivery: async () => {
+      calls.push("accept");
+      throw new Error("no accept follows a final recovery refusal");
+    },
+  } as unknown as DispatchClient;
+  const retireReservation = () => {
+    throw failure;
+  };
+  const session = host({ dispatch: async () => client, handledAlready: [key] });
+  expect(
+    await acceptUserTurn({
+      ...session,
+      rendered: renderInbound(personSends("frame words"), SESSION, DIRECT),
+      canRecover: () => true,
+      retireReservation,
+    })
+  ).toBeUndefined();
+  expect(
+    session.refusals.map((refusal) => [refusal.reason, "error" in refusal && refusal.error])
+  ).toEqual([["failed", failure]]);
+  const warnings: unknown[] = [];
+  await recoverReservations({
+    state: {
+      receiptAttempts: () => [key],
+      retireReservation,
+      nativeWritten: () => false,
+      confirmReceipt: async () => {
+        throw new Error("a refusal is not a positive write");
+      },
+      settleNativeWrite: async () => {
+        throw new Error("a refusal is not a native write");
+      },
+    },
+    actorId: SESSION,
+    dispatch: async () => client,
+    recovery: { kind: "native-only" },
+    warn: (_id, error) => {
+      warnings.push(error);
+    },
+  });
+  expect(warnings).toEqual([failure]);
+  expect(calls).toEqual(["recover", "recover"]);
 });
 
 test("once its unaccepted path is settled, neither heartbeat passes nor a frame ask Dispatch to recover the attempt again", async () => {
@@ -1259,8 +1310,8 @@ test("a settled unaccepted path still confirms its native write, retrying a fail
   const warnings: unknown[] = [];
   const state: UserTurnReservations = {
     receiptAttempts: () => [...reserved],
-    receiptMode: (attempt, supported) => {
-      if (!supported) reserved.delete(attempt);
+    retireReservation: (attempt) => {
+      reserved.delete(attempt);
     },
     confirmReceipt: async (attempt) => {
       reserved.delete(attempt);

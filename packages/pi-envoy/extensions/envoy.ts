@@ -2428,10 +2428,8 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         }
       },
       handled: (key) => handledDispatchAttempts.has(key),
-      recoverHandled: nativeWrites.recoverable(address),
-      receiptMode: (_key, supported) => {
-        if (!supported) nativeWrites.cancel(address);
-      },
+      canRecover: () => nativeWrites.recoverable(address),
+      retireReservation: () => nativeWrites.cancel(address),
       rendered,
       warn: (refusal) => {
         const fields = { attempt: refusal.delivery.attempt, messageID: refusal.delivery.id };

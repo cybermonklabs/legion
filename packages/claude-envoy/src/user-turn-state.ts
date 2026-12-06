@@ -104,7 +104,9 @@ export interface UserTurnState {
    *  a queued one and the file records that fact. A replay can retry the same first reply. */
   settleCommand(key: string, reply: () => Promise<boolean>): Promise<boolean>
   canRecover(key: string): boolean
-  receiptMode(key: string, supported: boolean): Promise<void>
+  /** Drops the reservation of the attempt `key` names: its frame keeps the card, Dispatch refused
+   *  the attempt for good, or a server without write receipts accepted it. */
+  retireReservation(key: string): Promise<void>
   hostQueued(key: string): boolean
   queuedAtHost(key: string): Promise<void>
   /** Modern reservations still needing reconciliation, even after their Envoy frame settled.
@@ -207,8 +209,8 @@ export function userTurnState(file: string, restored: UserTurnStateFile): UserTu
       return write()
     },
     canRecover: (key) => receipts.has(key),
-    receiptMode(key, supported) {
-      if (supported || !receipts.delete(key)) return writing
+    retireReservation(key) {
+      if (!receipts.delete(key)) return writing
       return write()
     },
     hostQueued: (key) => hostQueued.has(key),

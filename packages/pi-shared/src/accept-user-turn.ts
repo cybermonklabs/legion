@@ -1,5 +1,9 @@
 import type { AcceptedMessageDelivery } from "@legion/contracts";
-import type { DispatchDelivery, RenderInboundResult } from "@legion/envoy-client/delivery";
+import {
+  type DispatchDelivery,
+  messageDelivery,
+  type RenderInboundResult,
+} from "@legion/envoy-client/delivery";
 import {
   type DispatchClient,
   DispatchServiceError,
@@ -83,7 +87,12 @@ export type AcceptedUserTurnDelivery = {
 } & (
   | { readonly receipt: "legacy" }
   | { readonly receipt: "written" }
-  | { readonly receipt: "settled" }
+  | {
+      readonly receipt: "settled";
+      /** Posts a native write the host holds evidence of: Dispatch keeps the write receipt apart
+       *  from the reply or host error that settled the attempt (`settleReservation`). */
+      readonly confirmWrite: () => Promise<void>;
+    }
   | {
       readonly receipt: "unwritten";
       /** Confirms a native write, never a queue or a pre-accept handled marker. */
@@ -112,10 +121,12 @@ export interface UserTurnAcceptOptions {
   readonly checkRecipient: () => void;
   /** Where the host reports why acceptance supplied no turn. */
   readonly warn: (refusal: UserTurnRefusal) => void;
-  /** A host with native idempotent writes may reconcile a previously handled reservation. */
-  readonly recoverHandled?: boolean;
-  /** Records whether this server supports receipts, without upgrading legacy accepts. */
-  readonly receiptMode?: (key: string, supported: boolean) => void | Promise<void>;
+  /** Whether this session holds a reservation of the attempt `key` names that recovery may still
+   *  settle. A frame of such an attempt recovers it and never makes a fresh accept. */
+  readonly canRecover: (key: string) => boolean;
+  /** Drops the reservation of the attempt `key` names: its frame keeps the card, Dispatch refused
+   *  the attempt for good, or a server without write receipts accepted it. */
+  readonly retireReservation: (key: string) => void | Promise<void>;
 }
 
 /**
@@ -185,9 +196,21 @@ export async function confirmWrite(
 }
 
 /** Only Dispatch's definitive domain refusals end recovery; proxy/route/backend errors do not.
- *  Recovery's `RECOVER_NO_ACCEPTANCE` is none of them (`isNoAcceptance`). */
-export function isFinalUserTurnRefusal(error: unknown, operation: "accept" | "recover"): boolean {
+ *  Recovery's `RECOVER_NO_ACCEPTANCE` is none of them (`isNoAcceptance`). `operation` is the
+ *  request Dispatch refused: a frame's first accept of an attempt (`fresh-accept`), the
+ *  unaccepted path's accept (`accept`), or a recovery (`recover`). */
+export function isFinalUserTurnRefusal(
+  error: unknown,
+  operation: "fresh-accept" | "accept" | "recover"
+): boolean {
   if (!(error instanceof DispatchServiceError) || !error.fromDispatch) return false;
+  // Dispatch's token check answers before any handler runs: a first accept it refused accepted
+  // nothing, while on any later request it says nothing of an acceptance an earlier one made.
+  if (error.status === 401)
+    return (
+      operation === "fresh-accept" &&
+      (error.code === "UNAUTHORIZED" || error.code === "UNAUTHENTICATED")
+    );
   // Only the dedicated recovery route distinguishes a missing message from a backend read error.
   // Fresh accept retains its deployed ambiguous MESSAGE_NOT_FOUND for loadMessage errors.
   if (operation === "recover" && error.status === 404) return error.code === "MESSAGE_NOT_FOUND";
@@ -257,72 +280,132 @@ function acceptedDelivery(
   const turn = turnFromAccept(answer);
   if (turn === undefined || turn.messageId !== delivery.id) return undefined;
   const receipt = classifyUserTurnReceipt(answer);
-  return receipt === "unwritten"
-    ? {
-        delivery,
-        turn,
-        receipt,
-        confirmWrite: () => confirmWrite(dispatch, actorId, delivery.id, delivery.attempt),
-      }
-    : { delivery, turn, receipt };
+  if (receipt === "legacy" || receipt === "written") return { delivery, turn, receipt };
+  return {
+    delivery,
+    turn,
+    receipt,
+    confirmWrite: () => confirmWrite(dispatch, actorId, delivery.id, delivery.attempt),
+  };
 }
 
 /** The durable receipt operations shared hosts expose, without any host or filesystem types. */
 export interface UserTurnReservations {
   receiptAttempts(): readonly string[];
-  receiptMode(key: string, supported: boolean): void | Promise<void>;
+  /** Drops the reservation of the attempt `key` names, which leaves no receipt to recover. */
+  retireReservation(key: string): void | Promise<void>;
   confirmReceipt(key: string): Promise<void>;
   nativeWritten(key: string): boolean;
   settleNativeWrite(key: string, confirm: () => Promise<void>): Promise<void>;
 }
 
 /**
- * What Dispatch answers for a reservation: its recovery, or, after "no acceptance" while no
- * accept of the attempt is open in this process, the unaccepted path's one ordinary accept
- * (`unaccepted`). Undefined when a final refusal of either retired the reservation, or an open
- * accept still owns it.
+ * Ends a reservation whose attempt Dispatch already settled (`settled`: a stored reply or a host
+ * error) or already holds the native write of (`written`). Dispatch keeps the write receipt apart
+ * from the outcome that settled the attempt, so a native write the host holds evidence of is
+ * posted before the reservation is confirmed: a turn the agent has shows as written, not failed.
  */
-async function reservationAnswer(
-  client: DispatchClient,
-  state: UserTurnReservations,
+export async function settleReservation(
+  state: Pick<UserTurnReservations, "confirmReceipt" | "nativeWritten" | "settleNativeWrite">,
   key: string,
-  messageId: string,
-  attempt: number,
-  actorId: string
-): Promise<{ readonly answer: AcceptedMessageDelivery; readonly unaccepted: boolean } | undefined> {
-  const actor = { actor: { id: actorId, kind: "session" as const } };
-  try {
-    return {
-      answer: await client.recoverMessageDelivery(messageId, attempt, actor),
-      unaccepted: false,
-    };
-  } catch (error) {
-    if (!isNoAcceptance(error)) {
-      if (!isFinalUserTurnRefusal(error, "recover")) throw error;
-      await state.receiptMode(key, false);
-      return undefined;
+  accepted: Extract<AcceptedUserTurnDelivery, { receipt: "settled" | "written" }>
+): Promise<void> {
+  if (accepted.receipt === "settled" && state.nativeWritten(key))
+    await state.settleNativeWrite(key, accepted.confirmWrite);
+  else await state.confirmReceipt(key);
+}
+
+/** What the recovery of one reserved attempt came to (`recoverAttempt`). */
+type AttemptRecovery =
+  /** Dispatch recovered this session's acceptance of the attempt. */
+  | { readonly outcome: "recovered"; readonly answer: AcceptedMessageDelivery }
+  /** The unaccepted path's ordinary accept answered. Its caller adds the attempt to
+   *  `unacceptedPathsTaken` once it has handled the answer. */
+  | { readonly outcome: "unaccepted"; readonly answer: AcceptedMessageDelivery }
+  /** Dispatch holds no acceptance of the attempt while an accept of it is open in this process,
+   *  which can still commit one: the reservation is left to that accept. */
+  | { readonly outcome: "open-accept"; readonly error: unknown }
+  /** Dispatch refused the recovery or the unaccepted path's accept for good (`error`), and the
+   *  reservation is retired, or `retireFailure` says why it could not be: the refusal stays final
+   *  either way, so a frame keeps its card and a pass reports the failure. */
+  | { readonly outcome: "retired"; readonly error: unknown; readonly retireFailure?: unknown };
+
+/**
+ * The recovery of one reserved attempt, which both a frame of it (`recoveredUserTurn`) and a
+ * recovery pass (`recoverReservations`) run. It asks Dispatch to recover this session's
+ * acceptance; on Dispatch's "no acceptance" while no accept of the attempt is open in this
+ * process, it takes the unaccepted path: one ordinary accept, whose 200 is handled as a
+ * recovery's. An attempt whose unaccepted path this process already settled is never recovered
+ * again: a frame of it makes that accept directly, and a pass asks Dispatch nothing of it. A
+ * final refusal of either request retires the reservation, and a final refusal of the accept also
+ * settles the path; a failure to retire leaves the refusal final. Any other failure throws,
+ * leaving the reservation to the next frame or pass.
+ * `beforeFirstSend` is a frame's recipient check, run before each request's first POST.
+ */
+async function recoverAttempt(
+  reservations: Pick<UserTurnReservations, "retireReservation">,
+  request: {
+    readonly client: DispatchClient;
+    readonly key: string;
+    readonly messageId: string;
+    readonly attempt: number;
+    readonly actorId: string;
+    readonly beforeFirstSend?: () => void;
+  }
+): Promise<AttemptRecovery> {
+  const { client, key, messageId, attempt, beforeFirstSend } = request;
+  const actor = { actor: { id: request.actorId, kind: "session" as const } };
+  if (!unacceptedPathsTaken.has(key)) {
+    try {
+      const answer = await client.recoverMessageDelivery(messageId, attempt, actor, {
+        beforeFirstSend,
+      });
+      return { outcome: "recovered", answer };
+    } catch (error) {
+      if (!isNoAcceptance(error)) {
+        if (!isFinalUserTurnRefusal(error, "recover")) throw error;
+        return retiredAfter(reservations, key, error);
+      }
+      // An accept of the attempt still open here can commit after Dispatch answered.
+      if (openAccepts.has(key)) return { outcome: "open-accept", error };
     }
   }
-  if (openAccepts.has(key)) return undefined;
   try {
     const answer = await whileAcceptOpen(key, () =>
-      client.acceptMessageDelivery(messageId, attempt, actor, { writeReceipt: "required" })
+      client.acceptMessageDelivery(messageId, attempt, actor, {
+        beforeFirstSend,
+        writeReceipt: "required",
+      })
     );
-    return { answer, unaccepted: true };
+    return { outcome: "unaccepted", answer };
   } catch (error) {
+    // Never unwrap a keyed-write error: even a token refusal can follow a possible commit.
     if (writeOutcomeUnknown(error) || !isFinalUserTurnRefusal(error, "accept")) throw error;
-    await state.receiptMode(key, false);
     unacceptedPathsTaken.add(key);
-    return undefined;
+    return retiredAfter(reservations, key, error);
   }
 }
 
-/** Reconciles existing reservations only. Dispatch's "no acceptance" leaves a reservation to an
- *  accept of its attempt still open in this process; with none open, the reservation takes the
- *  unaccepted path (`reservationAnswer`), whose 200 is handled as a recovery's, and once that
- *  path is settled no pass asks for its recovery again: its native write, once seen, is confirmed
- *  directly. Only a final refusal, of the recovery or of that accept, retires one; configuration,
- *  persistence, confirmation and handoff failures leave it recoverable. */
+/** The `retired` outcome of Dispatch's final refusal `error` of the attempt `key` names, after
+ *  retiring its reservation. */
+async function retiredAfter(
+  reservations: Pick<UserTurnReservations, "retireReservation">,
+  key: string,
+  error: unknown
+): Promise<AttemptRecovery> {
+  try {
+    await reservations.retireReservation(key);
+    return { outcome: "retired", error };
+  } catch (retireFailure) {
+    return { outcome: "retired", error, retireFailure };
+  }
+}
+
+/** Reconciles existing reservations only, each through `recoverAttempt`. Once an attempt's
+ *  unaccepted path is settled no pass asks for its recovery again: its native write, once seen,
+ *  is confirmed directly. Only a final refusal, of the recovery or of the unaccepted path's
+ *  accept, retires a reservation; configuration, persistence, confirmation and handoff failures
+ *  leave it recoverable. */
 export async function recoverReservations(options: {
   readonly state: UserTurnReservations;
   readonly dispatch: () => Promise<DispatchClient | undefined>;
@@ -352,23 +435,24 @@ export async function recoverReservations(options: {
     try {
       const client = await dispatch();
       if (client === undefined) continue;
-      const recovered = await reservationAnswer(client, state, key, messageId, attempt, actorId);
-      if (recovered === undefined) continue;
-      const { answer } = recovered;
+      const recovery = await recoverAttempt(state, { client, key, messageId, attempt, actorId });
+      if (recovery.outcome === "retired") {
+        if (recovery.retireFailure !== undefined) options.warn(messageId, recovery.retireFailure);
+        continue;
+      }
+      if (recovery.outcome === "open-accept") continue;
+      const { answer } = recovery;
       if (answer.delivery !== "aside" && answer.delivery !== "steer")
         throw new Error("recovery answered with an invalid delivery mode");
       const accepted = acceptedDelivery(
         answer,
-        {
+        messageDelivery({
           id: messageId,
           attempt,
           mode: answer.delivery,
-          resource: "message",
           issueKey: null,
           body: answer.body,
-          replyPath: `/api/v1/messages/${encodeURIComponent(messageId)}/reply`,
-          replyFields: { attempt: String(attempt) },
-        },
+        }),
         dispatch,
         actorId
       );
@@ -376,17 +460,17 @@ export async function recoverReservations(options: {
         throw new Error("recovery answered without this message's stored body");
       switch (accepted.receipt) {
         case "legacy":
-          await state.receiptMode(key, false);
+          await state.retireReservation(key);
           break;
         case "settled":
         case "written":
-          await state.confirmReceipt(key);
+          await settleReservation(state, key, accepted);
           break;
         case "unwritten":
           if (state.nativeWritten(key)) await state.settleNativeWrite(key, accepted.confirmWrite);
           else if (options.recovery.kind === "handoff") await options.recovery.handoff(accepted);
       }
-      if (recovered.unaccepted) unacceptedPathsTaken.add(key);
+      if (recovery.outcome === "unaccepted") unacceptedPathsTaken.add(key);
     } catch (error) {
       options.warn(messageId, error);
     }
@@ -396,10 +480,8 @@ export async function recoverReservations(options: {
 /**
  * The stored turn, or undefined for a frame that keeps its card. Unresolved acceptance rejects
  * with UserTurnAcceptanceUnresolvedError: no card or native action, and no wait beyond this call.
- * A recovering frame takes the unaccepted path, one ordinary accept in place of recovery, when
- * Dispatch finds no acceptance of the attempt while no accept of it is open in this process, or
- * when this process already settled that path (`unacceptedPathsTaken`). That accept's answer
- * decides as a fresh accept's does, but for a token refusal, which leaves it unresolved.
+ * A frame of an attempt this session holds a reservation of recovers it (`recoveredUserTurn`);
+ * any other frame of an attempt not yet handled makes a fresh accept (`freshUserTurn`).
  */
 export async function acceptUserTurn(
   options: UserTurnAcceptOptions
@@ -411,111 +493,178 @@ export async function acceptUserTurn(
   const alreadyHandled = options.handled(key);
   // Reservations outlive bounded handled-marker histories. They authorize no fresh accept but
   // the unaccepted path's.
-  const recovering = options.recoverHandled === true;
-  if (alreadyHandled && !recovering) {
+  if (options.canRecover(key)) return recoveredUserTurn(options, delivery, key, alreadyHandled);
+  if (alreadyHandled) {
     options.warn({ delivery, reason: "handled" });
     return undefined;
   }
-  if (recovering) return takeUserTurn(options, delivery, key, alreadyHandled, true);
   // A fresh accept is open from before its handled marker is written until this call ends.
-  return whileAcceptOpen(key, () => takeUserTurn(options, delivery, key, alreadyHandled, false));
+  return whileAcceptOpen(key, () => freshUserTurn(options, delivery, key));
 }
 
-/** `acceptUserTurn` for a candidate frame it may accept or recover: records the attempt, then
- *  asks Dispatch. */
-async function takeUserTurn(
+/**
+ * A frame's first accept of an attempt: it records the attempt, then asks Dispatch to accept it
+ * once. A failure before any request can have reached Dispatch, and Dispatch's final refusal,
+ * keep the frame's card and retire its reservation; any other failure leaves it unresolved.
+ */
+async function freshUserTurn(
+  options: UserTurnAcceptOptions,
+  delivery: DispatchDelivery,
+  key: string
+): Promise<AcceptedUserTurnDelivery | undefined> {
+  await options.handle(key, delivery);
+  let client: DispatchClient | undefined;
+  try {
+    options.checkRecipient();
+    client = await options.dispatch();
+    if (client !== undefined) options.checkRecipient();
+  } catch (error) {
+    return keptCard(options, delivery, key, error);
+  }
+  // A session with no Dispatch has nothing to accept with, and says nothing.
+  if (client === undefined) return keptCard(options, delivery, key);
+  let recipientMoved = false;
+  let answer: AcceptedMessageDelivery;
+  try {
+    answer = await client.acceptMessageDelivery(
+      delivery.id,
+      delivery.attempt,
+      { actor: { id: options.actorId, kind: "session" } },
+      {
+        // Runs before the first POST: a recipient that moved by then sent Dispatch nothing.
+        beforeFirstSend: () => {
+          try {
+            options.checkRecipient();
+          } catch (error) {
+            recipientMoved = true;
+            throw error;
+          }
+        },
+        writeReceipt: "required",
+      }
+    );
+  } catch (error) {
+    // Never unwrap a keyed-write error: even a token refusal can follow a possible commit.
+    if (
+      !writeOutcomeUnknown(error) &&
+      (recipientMoved || isFinalUserTurnRefusal(error, "fresh-accept"))
+    )
+      return keptCard(options, delivery, key, error);
+    return unresolved(options, delivery, error);
+  }
+  return answeredTurn(options, delivery, key, answer);
+}
+
+/**
+ * A frame of an attempt this session holds a reservation of: it recovers the attempt
+ * (`recoverAttempt`) and never makes a fresh accept. An attempt whose handled marker the bounded
+ * history dropped is recorded again first. Anything short of an answer or a final refusal leaves
+ * the frame unresolved.
+ */
+async function recoveredUserTurn(
   options: UserTurnAcceptOptions,
   delivery: DispatchDelivery,
   key: string,
-  alreadyHandled: boolean,
-  recovering: boolean
+  alreadyHandled: boolean
 ): Promise<AcceptedUserTurnDelivery | undefined> {
   if (!alreadyHandled) await options.handle(key, delivery);
-  let unresolved = recovering;
-  const checkRecipient = (): void => {
-    try {
-      options.checkRecipient();
-    } catch (error) {
-      // beforeFirstSend runs only before any POST can reach Dispatch.
-      if (!recovering) unresolved = false;
-      throw error;
-    }
-  };
+  let recovery: AttemptRecovery;
   try {
-    let dispatch: DispatchClient | undefined;
-    try {
-      checkRecipient();
-      dispatch = await options.dispatch();
-      if (dispatch === undefined) {
-        if (recovering) throw new Error("Dispatch is not configured for acceptance recovery");
-        return undefined;
-      }
-      checkRecipient();
-      unresolved = true;
-    } finally {
-      // A fresh attempt that cannot reach Dispatch keeps only its handled-card marker.
-      if (!unresolved) await options.receiptMode?.(key, false);
-    }
-    const actor = { actor: { id: options.actorId, kind: "session" as const } };
-    const accept = (): Promise<AcceptedMessageDelivery> =>
-      dispatch.acceptMessageDelivery(delivery.id, delivery.attempt, actor, {
-        beforeFirstSend: checkRecipient,
-        writeReceipt: "required",
-      });
-    let unaccepted = recovering && unacceptedPathsTaken.has(key);
-    let accepted: AcceptedMessageDelivery;
-    try {
-      if (!recovering) accepted = await accept();
-      else if (unaccepted) accepted = await whileAcceptOpen(key, accept);
-      else {
-        try {
-          accepted = await dispatch.recoverMessageDelivery(delivery.id, delivery.attempt, actor, {
-            beforeFirstSend: checkRecipient,
-          });
-        } catch (error) {
-          // An accept of the attempt still open here can commit after Dispatch answered.
-          if (!isNoAcceptance(error) || openAccepts.has(key)) throw error;
-          unaccepted = true;
-          accepted = await whileAcceptOpen(key, accept);
-        }
-      }
-    } catch (error) {
-      // Never unwrap a keyed-write error: even a token refusal can follow a possible commit.
-      if (
-        !writeOutcomeUnknown(error) &&
-        (!unresolved ||
-          isFinalUserTurnRefusal(error, recovering && !unaccepted ? "recover" : "accept") ||
-          (!recovering &&
-            error instanceof DispatchServiceError &&
-            error.fromDispatch &&
-            error.status === 401 &&
-            (error.code === "UNAUTHORIZED" || error.code === "UNAUTHENTICATED")))
-      ) {
-        unresolved = false;
-        await options.receiptMode?.(key, false);
-        if (unaccepted) unacceptedPathsTaken.add(key);
-      }
-      throw error;
-    }
-    const result = acceptedDelivery(accepted, delivery, options.dispatch, options.actorId);
-    if (result === undefined) {
-      options.warn({ delivery, reason: "no-body" });
-      throw new UserTurnAcceptanceUnresolvedError(
-        delivery,
-        new Error("acceptance answered without this message's stored body and mode")
-      );
-    }
-    await options.receiptMode?.(key, accepted.write_receipt != null);
-    if (unaccepted) unacceptedPathsTaken.add(key);
-    return result;
+    options.checkRecipient();
+    const client = await options.dispatch();
+    if (client === undefined) throw new Error("Dispatch is not configured for acceptance recovery");
+    options.checkRecipient();
+    recovery = await recoverAttempt(options, {
+      client,
+      key,
+      messageId: delivery.id,
+      attempt: delivery.attempt,
+      actorId: options.actorId,
+      beforeFirstSend: options.checkRecipient,
+    });
   } catch (error) {
-    if (error instanceof UserTurnAcceptanceUnresolvedError) throw error;
-    options.warn(
-      error instanceof DispatchWriteLandedError
-        ? { delivery, error, reason: "landed" }
-        : { delivery, error, reason: "failed" }
-    );
-    if (unresolved) throw new UserTurnAcceptanceUnresolvedError(delivery, error);
-    return undefined;
+    return unresolved(options, delivery, error);
   }
+  switch (recovery.outcome) {
+    case "open-accept":
+      return unresolved(options, delivery, recovery.error);
+    case "retired":
+      warnUnaccepted(options, delivery, recovery.retireFailure ?? recovery.error);
+      return undefined;
+    case "recovered":
+    case "unaccepted": {
+      const accepted = await answeredTurn(options, delivery, key, recovery.answer);
+      if (recovery.outcome === "unaccepted") unacceptedPathsTaken.add(key);
+      return accepted;
+    }
+  }
+}
+
+/** The turn an accept's or a recovery's 200 says to inject. An answer without the stored body
+ *  leaves the frame unresolved; one from a server without write receipts retires the
+ *  reservation, since no receipt of it can be recovered. */
+async function answeredTurn(
+  options: UserTurnAcceptOptions,
+  delivery: DispatchDelivery,
+  key: string,
+  answer: AcceptedMessageDelivery
+): Promise<AcceptedUserTurnDelivery> {
+  const accepted = acceptedDelivery(answer, delivery, options.dispatch, options.actorId);
+  if (accepted === undefined) {
+    options.warn({ delivery, reason: "no-body" });
+    throw new UserTurnAcceptanceUnresolvedError(
+      delivery,
+      new Error("acceptance answered without this message's stored body and mode")
+    );
+  }
+  if (answer.write_receipt == null) {
+    try {
+      await options.retireReservation(key);
+    } catch (error) {
+      return unresolved(options, delivery, error);
+    }
+  }
+  return accepted;
+}
+
+/** Keeps the frame's card: retires its reservation and reports `error`, or the failure to retire
+ *  it. */
+async function keptCard(
+  options: UserTurnAcceptOptions,
+  delivery: DispatchDelivery,
+  key: string,
+  error?: unknown
+): Promise<undefined> {
+  let failure = error;
+  try {
+    await options.retireReservation(key);
+  } catch (retiring) {
+    failure = retiring;
+  }
+  if (failure !== undefined) warnUnaccepted(options, delivery, failure);
+  return undefined;
+}
+
+/** Reports `error` and leaves the frame for recovery. */
+function unresolved(
+  options: UserTurnAcceptOptions,
+  delivery: DispatchDelivery,
+  error: unknown
+): never {
+  warnUnaccepted(options, delivery, error);
+  throw new UserTurnAcceptanceUnresolvedError(delivery, error);
+}
+
+/** Reports why `error` left the frame without a turn: an accept Dispatch recorded with no copy of
+ *  its answer (`landed`), or any other failure or refusal. */
+function warnUnaccepted(
+  options: UserTurnAcceptOptions,
+  delivery: DispatchDelivery,
+  error: unknown
+): void {
+  options.warn(
+    error instanceof DispatchWriteLandedError
+      ? { delivery, error, reason: "landed" }
+      : { delivery, error, reason: "failed" }
+  );
 }

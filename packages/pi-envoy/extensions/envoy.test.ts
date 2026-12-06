@@ -16549,6 +16549,97 @@ console.log(JSON.stringify(args));
       expect(host.sends).toEqual([]);
     });
 
+    // Dispatch keeps the write receipt apart from the reply or host error that settled an
+    // attempt: a redelivered frame Dispatch answers as settled leaves the native write the session
+    // already saw to the confirmation queue, so the turn the agent has shows as written.
+    test("a settled answer to a redelivered frame still posts the native write the session saw", async () => {
+      const written: string[] = [];
+      const recovered: string[] = [];
+      const inbox = "_INBOX.settled-native-write";
+      const answered = Promise.withResolvers<string>();
+      const host = await bootDirectSession("settled-native-write", {
+        entries: [
+          {
+            type: "custom",
+            customType: HANDLED_ATTEMPT_ENTRY,
+            data: { message_id: DIRECT_MESSAGE_ID, attempt: 1 },
+          },
+          {
+            type: "custom",
+            customType: WRITE_RESERVATION_ENTRY,
+            data: { message_id: DIRECT_MESSAGE_ID, attempt: 1, requested: true },
+          },
+          {
+            type: "custom",
+            customType: NATIVE_WRITE_RECEIPT_ENTRY,
+            data: {
+              session_id: "ses_delivery",
+              message_id: DIRECT_MESSAGE_ID,
+              attempt: 1,
+              state: "written",
+            },
+          },
+        ],
+        dispatch: (url, init) => {
+          if (url.pathname.endsWith("/recover")) {
+            recovered.push(url.pathname);
+            // An older sender stored its listener's failure on the receipt-aware acceptance.
+            return keyedLayer(
+              () =>
+                Response.json({
+                  ...storedAttempt(1, "steer"),
+                  accepted_as: "user_turn",
+                  body: DIRECT_MESSAGE_BODY,
+                  write_receipt: "pending",
+                  answered: true,
+                  error: "the listener could not deliver it",
+                }),
+              { judged: () => true }
+            )(url, init);
+          }
+          if (!url.pathname.endsWith("/written")) return undefined;
+          written.push(url.pathname);
+          // The first receipt is lost before Dispatch stores it.
+          return keyedLayer(
+            () =>
+              acceptResponse(
+                1,
+                written.length === 1
+                  ? { status: 409, code: "WRITE_NOT_STORED" }
+                  : { accepted: true, writeReceipt: "written" }
+              ),
+            { judged: () => true }
+          )(url, init);
+        },
+      });
+      await until("the first receipt to be refused", () => written.length === 1);
+      await settle();
+      natsState.onPublish = (subject) => {
+        if (subject !== inbox) return;
+        const reply = new TextDecoder().decode(natsState.published.at(-1)?.data);
+        if (reply !== "received") answered.resolve(reply);
+      };
+      host.agent.push(directDispatchEnvelope("steer", "settled-native-write"), inbox);
+      expect(await settled("the settled frame's disposition", answered.promise)).toBe("done");
+      expect(recovered).toEqual([`/api/v1/messages/${DIRECT_MESSAGE_ID}/deliveries/1/recover`]);
+      await host.heartbeat();
+      await until("the receipt to be confirmed", () =>
+        host.fixture.entries.some(
+          ({ customType, data }) =>
+            customType === NATIVE_WRITE_RECEIPT_ENTRY &&
+            typeof data === "object" &&
+            data !== null &&
+            "state" in data &&
+            data.state === "confirmed"
+        )
+      );
+      const path = `/api/v1/messages/${DIRECT_MESSAGE_ID}/deliveries/1/written`;
+      expect(written).toEqual([path, path]);
+      expect(host.accepts).toEqual([]);
+      expect(host.inputs).toEqual([]);
+      expect(host.sends).toEqual([]);
+    });
+
     test("a resumed Pi accepted-but-unwritten Send reaches the host once after unconfirmed expiry", async () => {
       const { agent, delivered, inputs } = await bootDirectSession("resume-unwritten-receipt", {
         entries: [

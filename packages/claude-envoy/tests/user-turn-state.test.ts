@@ -163,7 +163,7 @@ test("a known durable Codex queue item remains distinct from a native write afte
   expect(resumed.hostQueued("message#1")).toBe(true)
   expect(resumed.messageOf("message")).toBeUndefined()
   expect(resumed.canRecover("message#1")).toBe(true)
-  await resumed.receiptMode("message#1", false)
+  await resumed.retireReservation("message#1")
   expect(userTurnState(file, await readUserTurnState(file)).canRecover("message#1")).toBe(false)
 })
 
@@ -197,7 +197,7 @@ test("later Sends never drop a reservation whose positive receipt is still missi
     HANDLED_ATTEMPTS_MAX,
   )
   // A reservation a legacy host downgrades leaves too, and never returns as unresolved work.
-  await resumed.receiptMode("unconfirmed#1", false)
+  await resumed.retireReservation("unconfirmed#1")
   expect(userTurnState(file, await readUserTurnState(file)).receiptAttempts()).toEqual([])
 })
 
@@ -270,7 +270,7 @@ test("native confirmation shares pending work, retries a failure and leaves lega
     throw new Error("a successful confirmation posted after restart")
   })
   await restored.handle("legacy#1")
-  await restored.receiptMode("legacy#1", false)
+  await restored.retireReservation("legacy#1")
   await restored.settleNativeWrite("legacy#1", async () => {
     throw new Error("legacy metadata gained a native receipt")
   })

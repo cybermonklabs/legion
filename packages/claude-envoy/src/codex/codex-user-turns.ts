@@ -7,6 +7,7 @@ import {
   acceptUserTurn,
   isUserTurnCandidate,
   recoverReservations,
+  settleReservation,
 } from "@legion/pi-shared/accept-user-turn"
 import { handledAttemptKey, typedInputReply } from "@legion/pi-shared/dispatch-user-turn"
 import {
@@ -106,17 +107,13 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): UserTu
   }
 
   const handoff = async (
-    accepted: AcceptedUserTurnDelivery,
+    accepted: Extract<AcceptedUserTurnDelivery, { receipt: "legacy" | "unwritten" }>,
     check: () => void,
     eventId?: string,
   ): Promise<void> => {
     check()
     const { delivery, turn } = accepted
     const key = handledAttemptKey(delivery.id, delivery.attempt)
-    if (accepted.receipt === "written" || accepted.receipt === "settled") {
-      await state.confirmReceipt(key)
-      return
-    }
     if (
       accepted.receipt === "unwritten" &&
       (state.nativeWritten(key) || options.wasWritten?.(turn.messageId) === true)
@@ -246,18 +243,15 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): UserTu
           }
         }
       }
-      const recoveringAttempt =
-        rendered.delivery !== undefined &&
-        state.canRecover(handledAttemptKey(rendered.delivery.id, rendered.delivery.attempt))
       const accepted = await acceptUserTurn({
         actorId,
+        canRecover: state.canRecover,
         checkRecipient: check,
         dispatch: () => options.dispatch(ACCEPT_TIMEOUT_MS),
         handle: state.handle,
         handled: state.handled,
-        recoverHandled: recoveringAttempt,
-        receiptMode: state.receiptMode,
         rendered,
+        retireReservation: state.retireReservation,
         warn: (refusal) => {
           if (refusal.reason === "landed") {
             warn(acceptLanded(refusal.delivery.id, refusal.error))
@@ -274,7 +268,7 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): UserTu
       if (accepted === undefined) return undefined
       const { delivery, turn } = accepted
       if (accepted.receipt === "settled" || accepted.receipt === "written") {
-        await state.confirmReceipt(handledAttemptKey(delivery.id, delivery.attempt))
+        await settleReservation(state, handledAttemptKey(delivery.id, delivery.attempt), accepted)
         return { handoff: startHandoff }
       }
       if (turn.body.startsWith("/")) {

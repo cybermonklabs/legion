@@ -143,6 +143,21 @@ function dispatchReplyPath(resource: DispatchDelivery["resource"], id: string): 
   return `/api/v1/${collection}/${encodeURIComponent(id)}/reply`;
 }
 
+/** The delivery of attempt `attempt` of the Dispatch message `id`: its reply posts to the
+ *  message's reply route with no field beyond the actor and the attempt `postDeliveryReply` sends.
+ *  A frame's message delivery and a delivery a recovery rebuilds from Dispatch's answer are both
+ *  this one. */
+export function messageDelivery(
+  message: Omit<DispatchDelivery, "resource" | "replyPath" | "replyFields">
+): DispatchDelivery {
+  return {
+    resource: "message",
+    ...message,
+    replyPath: dispatchReplyPath("message", message.id),
+    replyFields: {},
+  };
+}
+
 /**
  * Answers a targeted Dispatch delivery on the sender's behalf: the reply body when the
  * host delivered it, or the error when it could not (so the sender sees the attempt fail
@@ -1534,20 +1549,17 @@ export function renderInbound(
           const message = DispatchTargetedMessagePayloadSchema.safeParse(frame.event.payload);
           const requested = frame.delivery;
           if (message.success && requested !== undefined && !isCommentTargetedDelivery(requested)) {
-            delivery = {
-              resource: "message",
+            delivery = messageDelivery({
               id: message.data.id,
               attempt: requested.attempt,
               mode: requested.mode,
-              replyPath: dispatchReplyPath("message", message.data.id),
-              replyFields: {},
               issueKey: frame.event.issue_key,
               body: message.data.body,
               ...(message.data.body_truncated === true ? { bodyTruncated: true } : {}),
               ...(typeof message.data.broadcast_id === "string"
                 ? { broadcastId: message.data.broadcast_id }
                 : {}),
-            };
+            });
             // A human's direct message to this session carries no issue key, and
             // `dispatch message` answers it with `--in-reply-to` alone; every other targeted
             // message names the issue the reply posts into.

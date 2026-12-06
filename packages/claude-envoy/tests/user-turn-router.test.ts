@@ -1278,12 +1278,19 @@ for (const appendFirst of [false, true]) {
   })
 }
 
-for (const [outcome, answer] of [
-  ["legacy metadata", {}],
-  ["null receipt metadata", { write_receipt: null }],
-  ["an existing write", { write_receipt: "written" }],
-  ["a stored reply", { write_receipt: "pending", reply_id: "stored-reply" }],
-  ["a host error", { write_receipt: "pending", answered: true }],
+// Dispatch keeps the write receipt apart from the reply or host error that settled an attempt, so
+// recovery posts the native write Claude holds evidence of before it confirms a settled one: the
+// turn the agent has shows as written, not as failed.
+for (const [outcome, answer, requests] of [
+  ["legacy metadata", {}, ["recover"]],
+  ["null receipt metadata", { write_receipt: null }, ["recover"]],
+  ["an existing write", { write_receipt: "written" }, ["recover"]],
+  [
+    "a stored reply",
+    { write_receipt: "pending", reply_id: "stored-reply" },
+    ["recover", "written"],
+  ],
+  ["a host error", { write_receipt: "pending", answered: true }, ["recover", "written"]],
 ] as const) {
   test(`Claude native receipt recovery preserves ${outcome}`, async () => {
     const modes: string[] = []
@@ -1297,6 +1304,10 @@ for (const [outcome, answer] of [
             modes.push("recover")
             return { ...accepted("stored words"), ...answer }
           },
+          confirmMessageDeliveryWritten: async () => {
+            modes.push("written")
+            return { ...accepted("stored words"), ...answer, write_receipt: "written" }
+          },
         }) as unknown as DispatchClient,
     })
     const key = `${MESSAGE}#1`
@@ -1307,12 +1318,55 @@ for (const [outcome, answer] of [
       }),
     ).rejects.toThrow("the first receipt was lost")
     await session.recover()
-    expect(modes).toEqual(["recover"])
+    expect(modes).toEqual([...requests])
     expect(session.state.receiptAttempts()).toEqual([])
     expect(session.replies).toEqual([])
     expect(mod.calls).toEqual([])
     await session.recover()
-    expect(modes).toEqual(["recover"])
+    expect(modes).toEqual([...requests])
+  })
+}
+
+// The same rule on the frame path: a redelivered frame of a reserved attempt whose native write
+// Claude holds evidence of posts that write when Dispatch answers the attempt as settled.
+for (const [outcome, answer] of [
+  ["a stored reply", { write_receipt: "pending", reply_id: "stored-reply" }],
+  ["a host error", { write_receipt: "pending", answered: true }],
+] as const) {
+  test(`a redelivered frame Dispatch answers with ${outcome} still posts the native write Claude holds`, async () => {
+    const requests: string[] = []
+    const mod = fakeMod()
+    const session = await harness({
+      directory: receiptDirectories(),
+      link: mod.link,
+      dispatch: async () =>
+        ({
+          acceptMessageDelivery: async () => {
+            requests.push("accept")
+            throw new Error("a reserved attempt takes no fresh accept")
+          },
+          recoverMessageDelivery: async () => {
+            requests.push("recover")
+            return { ...accepted("stored words"), ...answer }
+          },
+          confirmMessageDeliveryWritten: async () => {
+            requests.push("written")
+            return { ...accepted("stored words"), ...answer, write_receipt: "written" }
+          },
+        }) as unknown as DispatchClient,
+    })
+    const key = `${MESSAGE}#1`
+    await session.state.handle(key)
+    await expect(
+      session.state.settleNativeWrite(key, async () => {
+        throw new Error("the first receipt was lost")
+      }),
+    ).rejects.toThrow("the first receipt was lost")
+    expect(await session.router.route(frame(personSends("frame words")))).toBe(true)
+    expect(requests).toEqual(["recover", "written"])
+    expect(session.state.receiptAttempts()).toEqual([])
+    expect(session.replies).toEqual([])
+    expect(mod.calls).toEqual([])
   })
 }
 

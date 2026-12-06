@@ -31,6 +31,7 @@ import {
   type AcceptedUserTurnDelivery,
   acceptUserTurn,
   recoverReservations,
+  settleReservation,
 } from "@legion/pi-shared/accept-user-turn"
 import { withDeliveredPictures } from "@legion/pi-shared/delivery-pictures"
 import {
@@ -327,15 +328,13 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
   ): Promise<AcceptedUserTurnDelivery | undefined> =>
     acceptUserTurn({
       actorId: options.sessionId(),
+      canRecover: state.canRecover,
       checkRecipient,
       dispatch: () => options.dispatch(ACCEPT_TIMEOUT_MS),
       handle: state.handle,
       handled: state.handled,
       rendered,
-      recoverHandled:
-        rendered.delivery !== undefined &&
-        state.canRecover(handledAttemptKey(rendered.delivery.id, rendered.delivery.attempt)),
-      receiptMode: state.receiptMode,
+      retireReservation: state.retireReservation,
       warn: (refusal) => {
         const { delivery } = refusal
         if (refusal.reason === "handled") {
@@ -581,8 +580,9 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
       const accept = await accepted(rendered, checkRecipient)
       if (accept === undefined) return undefined
       const { delivery, turn } = accept
+      const key = handledAttemptKey(delivery.id, delivery.attempt)
       if (accept.receipt === "settled" || accept.receipt === "written") {
-        await state.confirmReceipt(handledAttemptKey(delivery.id, delivery.attempt))
+        await settleReservation(state, key, accept)
         return { handoff: startHandoff }
       }
       if (turn.body.startsWith("/")) {
@@ -596,7 +596,6 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
           },
         }
       }
-      const key = handledAttemptKey(delivery.id, delivery.attempt)
       const written =
         accept.receipt === "unwritten"
           ? () => state.settleNativeWrite(key, accept.confirmWrite)

@@ -11,6 +11,8 @@ body: |-
   Claude Code, Codex and Pi share the acceptance certainty decision, preserving definite token-refusal card boundaries and legacy successful accepts.
   Overlapping recovery no longer discards receipts for accepted user turns.
   Recovery treats Dispatch's no-acceptance answer as unresolved only while this process's accept of that attempt is open; otherwise it makes one ordinary accept, which gives the turn, or the card when Dispatch refuses it, on Codex as on Claude Code; another accepted attempt stays final.
+  A Codex refusal posted for a Send recovered after a restart, such as the one for an untrusted hook, now reaches Dispatch once; it was refused 400 and posted again on every heartbeat.
+  When Dispatch answers that a reply or a host error already settled a Send, Claude Code and Codex still post a native write they hold, so a turn the agent has shows as written.
 time: 2026-12-05T07:43:03Z
 custom:
     Issue: pr7226
