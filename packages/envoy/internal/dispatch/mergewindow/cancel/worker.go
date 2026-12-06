@@ -320,23 +320,42 @@ func (p *pass) stopping() bool {
 	return p.process.Err() != nil
 }
 
-// result is what a pass's work of an event came to: a decision (outcome), or the time the event is
-// next due, with the snapshots to persist either way; or a pass that lost its claim (stopped); or
-// a pass that leaves its claim to lapse (lapse).
+// disposition is how finish records a pass's work of its event: every result has exactly one.
+type disposition int
+
+const (
+	// dispositionWait leaves the event waiting for its next due time (result.next) under the
+	// pass's claim, which lasts the claim span past that time, for the pass's worker (Wait).
+	dispositionWait disposition = iota
+	// dispositionDecide decides the event (result.outcome).
+	dispositionDecide
+	// dispositionLost is a pass whose claim expired as it last confirmed it, or that another pass
+	// took: it makes no further request, and finish releases the claim only where no other pass
+	// holds it.
+	dispositionLost
+	// dispositionRelease is a pass whose process is stopping (shutdown): it releases the event at
+	// result.next, due at once, rather than leave it waiting for its worker.
+	dispositionRelease
+	// dispositionLapse is a pass that could not settle a force-cancel row left attempting, its own
+	// or a taken-over pass's (lapse), even while its process stops: it neither releases nor
+	// decides the event, either of which would forget its owner token, nor leaves it waiting,
+	// which would let its own worker take it back as no takeover; so the next claim, once the
+	// claim's expiry and request deadline have passed, is a takeover whose MarkUnknown marks that
+	// row unknown.
+	dispositionLapse
+)
+
+// result is what a pass's work of an event came to: its disposition, which alone chooses how
+// finish records it, and the progress the pass made, which finish persists or names whatever the
+// disposition.
 type result struct {
+	disposition disposition
+	// outcome is the decision of a pass that decides (dispositionDecide), and why the reason
+	// finish's line gives.
 	outcome Outcome
 	why     string
-	next    time.Time
-	stopped bool
-	// release is a pass whose process is stopping (shutdown): it releases the event at next, due
-	// at once, rather than leave it waiting for its worker.
-	release bool
-	// lapse is a pass that could not settle a force-cancel row left attempting, its own or a
-	// taken-over pass's: it neither releases nor decides the event, either of which would forget
-	// its owner token, nor leaves it waiting, which would let its own worker take it back as no
-	// takeover; so the next claim, once the claim's expiry and request deadline have passed, is a
-	// takeover whose MarkUnknown marks that row unknown.
-	lapse bool
+	// next is the time the event is next due, where the pass leaves it waiting or releases it.
+	next time.Time
 	// first and second are the event's snapshots, persisted where the event does not hold them
 	// yet; last is a read of the branch alone that is no snapshot, kept for the outcome line.
 	first, second, last *RefSnapshot
@@ -365,28 +384,29 @@ func (w *Worker) work(ctx context.Context, claimed Claimed) {
 	p.owner, p.name, _ = strings.Cut(ev.Repo, "/")
 	tagged := githubrate.WithCaller(ctx, caller)
 	p.hold = p.startHold(tagged)
-	var r result
 	if claimed.PreviousOwner != "" {
-		r = p.takeOver(ctx, claimed.PreviousOwner)
+		if r, ended := p.takeOver(ctx, claimed.PreviousOwner); ended {
+			p.finish(ctx, r)
+			return
+		}
 	}
-	if !r.stopped && !r.lapse {
-		r = p.run(p.hold.ctx)
-	}
-	p.finish(ctx, r)
+	p.finish(ctx, p.run(p.hold.ctx))
 }
 
 // takeOver marks unknown each force-cancel the pass whose claim this one took over left
 // attempting (MarkUnknown): whether GitHub took it is not known, so the decision's call of that
-// run reads the run before it asks again (act). Where the mark fails, the pass leaves its claim to
-// lapse (lapse), so the next claim takes the event over again and marks those rows.
-func (p *pass) takeOver(ctx context.Context, previous string) result {
+// run reads the run before it asks again (act). It answers true, with the result finish records,
+// where the pass ends there: its claim lost, or the mark failed, where the pass leaves its claim
+// to lapse (lapse), so the next claim takes the event over again and marks those rows. It answers
+// false where the pass goes on to work the event (run).
+func (p *pass) takeOver(ctx context.Context, previous string) (result, bool) {
 	calls, err := MarkUnknown(ctx, p.w.DB, p.ev.ID, p.token)
 	switch {
 	case errors.Is(err, ErrNotOwner):
-		return result{stopped: true}
+		return result{disposition: dispositionLost}, true
 	case err != nil:
 		p.log.Error("dispatch: merge group cancel: mark the force-cancels a taken-over pass left attempting unknown", "error", err)
-		return p.lapse(result{}, "the force-cancels the taken-over pass left attempting could not be marked unknown")
+		return p.lapse(result{}, "the force-cancels the taken-over pass left attempting could not be marked unknown"), true
 	}
 	p.log.Info("dispatch: merge group cancel: took the event over from a pass whose claim and request deadline had passed",
 		"previous_owner", previous, "unknown_attempts", len(calls))
@@ -394,31 +414,32 @@ func (p *pass) takeOver(ctx context.Context, previous string) result {
 		p.log.Warn("dispatch: merge group cancel: the earlier force-cancel's result is unknown; the run is read before it is asked again",
 			"run_id", call.RunID, "attempted_at", call.AttemptedAt, "attempt_owner", call.Owner)
 	}
-	return result{}
+	return result{}, false
 }
 
 // run works the event by its action.
 func (p *pass) run(ctx context.Context) result {
 	switch {
 	case !p.w.listed(p.ev):
-		return result{outcome: OutcomeHandedOff, why: "no DISPATCH_MERGE_GROUP_CANCELS entry names the event's repository and workflow"}
+		return result{disposition: dispositionDecide, outcome: OutcomeHandedOff, why: "no DISPATCH_MERGE_GROUP_CANCELS entry names the event's repository and workflow"}
 	case p.owner == "" || p.name == "":
-		return result{outcome: OutcomeHandedOff, why: "the event's repository is no owner/name"}
+		return result{disposition: dispositionDecide, outcome: OutcomeHandedOff, why: "the event's repository is no owner/name"}
 	case p.ev.Action == ChecksRequested:
 		return p.started(ctx)
 	case p.ev.Action == Destroyed:
 		return p.removed(ctx)
 	}
-	return result{outcome: OutcomeHandedOff, why: fmt.Sprintf("the cancel acts on no %q event", p.ev.Action)}
+	return result{disposition: dispositionDecide, outcome: OutcomeHandedOff, why: fmt.Sprintf("the cancel acts on no %q event", p.ev.Action)}
 }
 
-// finish records r: the decision; or the progress and the event left waiting for its next due
-// time under the pass's claim, which lasts the claim span past that time, for the pass's worker
-// (Wait); or, where the process is stopping, the progress and the release of the claim. It writes
-// the event's outcome line or its progress line. Its writes outlast the pass's context, bounded
-// by recordTimeout, so a pass its process's shutdown ends still releases its event at once. A pass
-// that leaves its claim to lapse persists the snapshots it took, which keeps its owner token, and
-// neither releases, decides nor leaves waiting the event.
+// finish records r by its disposition: the decision; or the progress and the event left waiting
+// for its next due time under the pass's claim, which lasts the claim span past that time, for
+// the pass's worker (Wait); or, where the process is stopping, the progress and the release of
+// the claim; or, where the claim was lost, its release, which a pass that took the event refuses.
+// It writes the event's outcome line or its progress line. Its writes outlast the pass's context,
+// bounded by recordTimeout, so a pass its process's shutdown ends still releases its event at
+// once. A pass that leaves its claim to lapse persists the snapshots it took, which keeps its
+// owner token, and neither releases, decides nor leaves waiting the event.
 func (p *pass) finish(ctx context.Context, r result) {
 	p.hold.stop()
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), recordTimeout)
@@ -433,8 +454,8 @@ func (p *pass) finish(ctx context.Context, r result) {
 			"first_snapshot", snapshotAttr(r.first), "second_snapshot", snapshotAttr(r.second), "last_read", snapshotAttr(r.last))
 	}
 	var err error
-	switch {
-	case r.lapse:
+	switch r.disposition {
+	case dispositionLapse:
 		if r.first != nil || r.second != nil {
 			if err := persist(now); err != nil {
 				p.log.Error("dispatch: merge group cancel: persist the snapshots of an event whose claim is left to lapse", "error", err)
@@ -443,13 +464,13 @@ func (p *pass) finish(ctx context.Context, r result) {
 		p.log.Warn("dispatch: merge group cancel: the claim is left to lapse, with the event neither released nor decided, so the pass that takes it over once the claim and its request deadline have passed marks the force-cancels left attempting unknown",
 			"why", r.why, "claim_expires_at", p.hold.expiry(), "answers", r.answers)
 		return
-	case r.stopped:
+	case dispositionLost:
 		if err := Release(ctx, p.w.DB, p.ev.ID, p.token); err != nil && !errors.Is(err, ErrNotOwner) {
 			p.log.Error("dispatch: merge group cancel: release an event whose claim was lost", "error", err)
 		}
 		p.outcomeLine(r, "stopped", "the pass's claim expired or another pass took the event, so it makes no further request")
 		return
-	case r.outcome != "":
+	case dispositionDecide:
 		if r.first != nil || r.second != nil {
 			err = persist(now)
 		}
@@ -460,7 +481,7 @@ func (p *pass) finish(ctx context.Context, r result) {
 			p.outcomeLine(r, string(r.outcome), r.why)
 			return
 		}
-	case r.release:
+	case dispositionRelease:
 		if err = persist(r.next); err == nil {
 			err = Release(ctx, p.w.DB, p.ev.ID, p.token)
 		}
@@ -468,7 +489,7 @@ func (p *pass) finish(ctx context.Context, r result) {
 			waits()
 			return
 		}
-	default:
+	case dispositionWait:
 		if err = Wait(ctx, p.w.DB, p.ev.ID, p.token, p.w.identity(), progress(r.next), r.next.Add(p.w.span())); err == nil {
 			waits()
 			return

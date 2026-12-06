@@ -32,7 +32,7 @@ func (p *pass) started(ctx context.Context) result {
 	start := p.clock.Now()
 	bound := p.ev.ReceivedAt.Add(askingBound)
 	if start.After(bound) {
-		return result{outcome: OutcomeHandedOff, why: "the asking run's three-minute bound passed before this pass could read; CI's own act cancels the older groups"}
+		return result{disposition: dispositionDecide, outcome: OutcomeHandedOff, why: "the asking run's three-minute bound passed before this pass could read; CI's own act cancels the older groups"}
 	}
 	if err := p.readToken(ctx); err != nil {
 		return p.failed(err, result{})
@@ -47,9 +47,9 @@ func (p *pass) started(ctx context.Context) result {
 		if next.After(bound) {
 			p.log.Warn("dispatch: merge group cancel: no merge_group run of the group's branch and head was listed by the three-minute bound; the event is handed to CI's own act",
 				"branch", branch, "bound", bound)
-			return result{outcome: OutcomeHandedOff, why: "the asking run was not listed by the three-minute bound; CI's own act cancels the older groups"}
+			return result{disposition: dispositionDecide, outcome: OutcomeHandedOff, why: "the asking run was not listed by the three-minute bound; CI's own act cancels the older groups"}
 		}
-		return result{next: next, why: "the asking run is not listed yet"}
+		return result{disposition: dispositionWait, next: next, why: "the asking run is not listed yet"}
 	}
 	r := result{asking: &runSeen{ID: asking.ID, CreatedAt: asking.CreatedAt}}
 	listed, err := p.activeRuns(ctx)
@@ -146,12 +146,12 @@ func (p *pass) resolveNamed(ctx context.Context, runs []mergegroupcancel.Run) ([
 // cancels nothing where a snapshot read no base.
 func (p *pass) removed(ctx context.Context) result {
 	if p.ev.Reason == "merged" {
-		return result{outcome: OutcomeKept, why: "the destroyed group merged, so its runs tested the tree that landed and no run is read or cancelled"}
+		return result{disposition: dispositionDecide, outcome: OutcomeKept, why: "the destroyed group merged, so its runs tested the tree that landed and no run is read or cancelled"}
 	}
 	branch := strings.TrimPrefix(p.ev.HeadRef, "refs/heads/")
 	base := strings.TrimPrefix(p.ev.BaseRef, "refs/heads/")
 	if base == "" {
-		return result{outcome: OutcomeHandedOff, why: "the event names no base ref, so no snapshot can establish a ref change"}
+		return result{disposition: dispositionDecide, outcome: OutcomeHandedOff, why: "the event names no base ref, so no snapshot can establish a ref change"}
 	}
 	r := result{first: p.ev.First, second: p.ev.Second}
 	if r.first == nil {
@@ -165,22 +165,22 @@ func (p *pass) removed(ctx context.Context) result {
 		if read.Branch == p.ev.HeadSHA {
 			r.last = &read
 			if read.At.Add(refEvery).After(p.ev.ReceivedAt.Add(refBound)) {
-				r.outcome, r.why = OutcomeKept, "the branch still named the destroyed head when the 60 s bound came, so the queue may still hold the group"
+				r.disposition, r.outcome, r.why = dispositionDecide, OutcomeKept, "the branch still named the destroyed head when the 60 s bound came, so the queue may still hold the group"
 				return r
 			}
-			r.next, r.why = read.At.Add(refEvery), "the branch still names the destroyed head"
+			r.disposition, r.next, r.why = dispositionWait, read.At.Add(refEvery), "the branch still names the destroyed head"
 			return r
 		}
 		if read.Base, err = p.readBase(ctx, base); err != nil {
 			return p.failed(err, r)
 		}
 		r.first = &read
-		r.next, r.why = read.At.Add(snapshotGap), "the first snapshot no longer names the destroyed head; the second follows ten seconds after it"
+		r.disposition, r.next, r.why = dispositionWait, read.At.Add(snapshotGap), "the first snapshot no longer names the destroyed head; the second follows ten seconds after it"
 		return r
 	}
 	if r.second == nil {
 		if due := r.first.At.Add(snapshotGap); p.clock.Now().Before(due) {
-			r.next, r.why = due, "the second snapshot is not due yet"
+			r.disposition, r.next, r.why = dispositionWait, due, "the second snapshot is not due yet"
 			return r
 		}
 	}
@@ -230,7 +230,7 @@ func (p *pass) removed(ctx context.Context) result {
 	if decision.Unknown {
 		p.logDecision(decision)
 		p.log.Warn("dispatch: merge group cancel: a snapshot read no base, so no ref change is established and no run is cancelled; the event is handed to CI's own act")
-		r.outcome, r.why = OutcomeHandedOff, "a snapshot read no base, so the decision is unknown and no run is cancelled"
+		r.disposition, r.outcome, r.why = dispositionDecide, OutcomeHandedOff, "a snapshot read no base, so the decision is unknown and no run is cancelled"
 		return r
 	}
 	return p.act(ctx, decision, r)
@@ -263,7 +263,7 @@ func unfinishedHeads(runs []mergegroupcancel.Run, branch string) []string {
 func (p *pass) act(ctx context.Context, decision mergegroupcancel.Decision, r result) result {
 	p.logDecision(decision)
 	if len(decision.Cancels) == 0 {
-		r.outcome, r.why = OutcomeKept, "the decision cancels no run"
+		r.disposition, r.outcome, r.why = dispositionDecide, OutcomeKept, "the decision cancels no run"
 		return r
 	}
 	ids := make([]int64, len(decision.Cancels))
@@ -289,7 +289,7 @@ func (p *pass) act(ctx context.Context, decision mergegroupcancel.Decision, r re
 		}
 	}
 	if len(todo) == 0 {
-		r.outcome, r.why = OutcomeCancelled, "every run the decision cancels has its force-cancel accepted or has completed"
+		r.disposition, r.outcome, r.why = dispositionDecide, OutcomeCancelled, "every run the decision cancels has its force-cancel accepted or has completed"
 		return r
 	}
 	if err := p.writeToken(ctx); err != nil {
@@ -297,7 +297,7 @@ func (p *pass) act(ctx context.Context, decision mergegroupcancel.Decision, r re
 		if errors.As(err, &grant) {
 			p.log.Warn("dispatch: merge group cancel: the cancel App's installation lacks actions: write, so no run is force-cancelled; the event is handed to CI's own act",
 				"installation", grant.InstallationID, "runs", todo)
-			r.outcome, r.why = OutcomeHandedOff, "the cancel App's installation lacks actions: write"
+			r.disposition, r.outcome, r.why = dispositionDecide, OutcomeHandedOff, "the cancel App's installation lacks actions: write"
 			return r
 		}
 		return p.failed(err, r)
@@ -312,7 +312,7 @@ runs:
 			}
 			call, attempting, err := RecordAttempt(ctx, p.w.DB, p.ev.ID, p.token, id, observed, now)
 			if errors.Is(err, ErrNotOwner) {
-				r.stopped = true
+				r.disposition = dispositionLost
 				return r
 			}
 			if err != nil {
@@ -330,13 +330,13 @@ runs:
 			if call.State == CallAttempting {
 				p.log.Info("dispatch: merge group cancel: another delivery's pass is force-cancelling the run; this event looks again",
 					"run_id", id, "by_delivery_guid", call.GUID)
-				r.next, r.why = now.Add(storeRetry), fmt.Sprintf("another delivery's pass is force-cancelling run %d", id)
+				r.disposition, r.next, r.why = dispositionWait, now.Add(storeRetry), fmt.Sprintf("another delivery's pass is force-cancelling run %d", id)
 				return r
 			}
 			if tries == attemptTries {
 				p.log.Info("dispatch: merge group cancel: the run's force-cancel record changed again before this pass could record its attempt; this event looks again",
 					"run_id", id, "state", call.State, "attempt_owner", call.Owner, "attempted_at", call.AttemptedAt)
-				r.next, r.why = now.Add(storeRetry), fmt.Sprintf("run %d's force-cancel record kept changing as this pass recorded its attempt", id)
+				r.disposition, r.next, r.why = dispositionWait, now.Add(storeRetry), fmt.Sprintf("run %d's force-cancel record kept changing as this pass recorded its attempt", id)
 				return r
 			}
 			// The row is not as this pass read it: another pass changed it since. It is judged
@@ -372,10 +372,10 @@ runs:
 		failed = failed || !accepted
 	}
 	if failed {
-		r.outcome, r.why = OutcomeFailed, "a force-cancel had an answer other than 202 or 409, or none; a repeated delivery tries it again"
+		r.disposition, r.outcome, r.why = dispositionDecide, OutcomeFailed, "a force-cancel had an answer other than 202 or 409, or none; a repeated delivery tries it again"
 		return r
 	}
-	r.outcome, r.why = OutcomeCancelled, "every force-cancel the decision gives was accepted"
+	r.disposition, r.outcome, r.why = dispositionDecide, OutcomeCancelled, "every force-cancel the decision gives was accepted"
 	return r
 }
 
@@ -483,19 +483,19 @@ func (p *pass) failed(err error, r result) result {
 	case p.stopping():
 		return p.shutdown(err, r)
 	case errors.Is(err, errStopped):
-		r.stopped = true
+		r.disposition = dispositionLost
 	case isLimit:
 		until := p.clock.Now().Add(limited.Wait)
 		if until.After(p.deadline) {
 			p.log.Warn("dispatch: merge group cancel: a GitHub rate limit holds the cancel's requests past the event's deadline; the event is handed to CI's own act",
 				"scope", limited.Scope, "wait", limited.Wait, "deadline", p.deadline, "error", err)
-			r.outcome, r.why = OutcomeHandedOff, "a GitHub rate limit holds the cancel's requests past the event's deadline"
+			r.disposition, r.outcome, r.why = dispositionDecide, OutcomeHandedOff, "a GitHub rate limit holds the cancel's requests past the event's deadline"
 			return r
 		}
-		r.next, r.why = until, "a GitHub rate limit holds the cancel's requests"
+		r.disposition, r.next, r.why = dispositionWait, until, "a GitHub rate limit holds the cancel's requests"
 	default:
 		p.log.Warn("dispatch: merge group cancel: the event could not be decided on complete reads; it is handed to CI's own act", "error", err)
-		r.outcome, r.why = OutcomeHandedOff, err.Error()
+		r.disposition, r.outcome, r.why = dispositionDecide, OutcomeHandedOff, err.Error()
 	}
 	return r
 }
@@ -508,23 +508,23 @@ func (p *pass) storeFailed(err error, r result) result {
 		return p.shutdown(err, r)
 	}
 	p.log.Error("dispatch: merge group cancel: a store statement failed; the event is looked at again", "error", err)
-	r.next, r.why = p.clock.Now().Add(storeRetry), "a store statement failed"
+	r.disposition, r.next, r.why = dispositionWait, p.clock.Now().Add(storeRetry), "a store statement failed"
 	return r
 }
 
 // shutdown is r once err ended the pass while its process is stopping: nothing read so far decides
-// the event. finish persists the snapshots r holds and releases the event (result.release), due
-// at once, and Release's notification wakes another process to resume it.
+// the event. finish persists the snapshots r holds and releases the event (dispositionRelease),
+// due at once, and Release's notification wakes another process to resume it.
 func (p *pass) shutdown(err error, r result) result {
 	p.log.Info("dispatch: merge group cancel: the process is stopping; the event is released, due at once, for another process to resume", "error", err)
-	r.next, r.why, r.release = p.clock.Now(), "the process is stopping; another process resumes the event", true
+	r.disposition, r.next, r.why = dispositionRelease, p.clock.Now(), "the process is stopping; another process resumes the event"
 	return r
 }
 
 // lapse is r once the pass cannot settle a force-cancel row left attempting, for the reason why
-// (result.lapse): the pass makes no further request, and finish leaves its claim to lapse.
+// (dispositionLapse): the pass makes no further request, and finish leaves its claim to lapse.
 func (p *pass) lapse(r result, why string) result {
-	r.lapse, r.why = true, why
+	r.disposition, r.why = dispositionLapse, why
 	return r
 }
 
