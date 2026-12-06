@@ -62,6 +62,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testenvoy"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 // The gateway a run's panes take their turns from when the run takes it (rigModelGateway): the
@@ -115,6 +116,19 @@ type rigOptions struct {
 	// stand-in unless the proof points it there before it boots (cfg.DispatchURL,
 	// cfg.DispatchTokenFile).
 	dispatch bool
+	// scripted puts the scripted stand-in in front of the stand-in's answers (scriptedStandin,
+	// busy_relaunch_live_test.go), so a step answers a turn with a tool call, an `async` bash job
+	// or a `task` subagent, or holds a request open (r.scripted); false leaves the plain stand-in.
+	// It changes nothing of a run that takes the gateway, which has no stand-in.
+	scripted bool
+	// daemonFront tells every pane the daemon's API at a front of the rig's own (rigDaemonFront,
+	// r.daemonFront), which keeps each claim's registration answer in memory, so a step posts as
+	// that claim's session, and can leave a claim's activity reports unanswered; false tells every
+	// pane the daemon's own address.
+	daemonFront bool
+	// observeEvery is the period of the runtime's observation sweep (localRuntime.observeEvery);
+	// zero leaves localObserveInterval.
+	observeEvery time.Duration
 }
 
 // rig is one run of the rig.
@@ -131,8 +145,12 @@ type rig struct {
 	// which never answers, and the token the rig gave the daemon.
 	listenerURL, listenerToken string
 	front                      *rigFront
+	daemonFront                *rigDaemonFront
 	scratch                    *scratchDispatch
 	standin                    *paneStandin
+	// scripted is the scripted stand-in where the proof asked for one (rigOptions.scripted): it
+	// answers every turn standin answers that no step scripted, and standin is its own.
+	scripted *scriptedStandin
 	// choice is the model the run takes (rigModelFor), and model the selector every pane's turns
 	// go to.
 	choice   rigModel
@@ -257,6 +275,11 @@ func startRig(t *testing.T, opts rigOptions) *rig {
 	r.relay = newRigRelay(t)
 	local := newLocalRuntime(t, r.cfg.StateDir, r.legion, omp, r.home, r.profile)
 	local.daemonURL, local.envoyURL, local.natsURLs = r.cfg.DaemonURL, r.front.url, r.cfg.NatsURLs
+	if opts.daemonFront {
+		r.daemonFront = newRigDaemonFront(t, r.cfg.DaemonURL)
+		local.daemonURL = r.daemonFront.url
+	}
+	local.observeEvery = opts.observeEvery
 	if r.scratch != nil {
 		// Panes reach the rig's own Dispatch where the rig runs one, as a pod's roles reach the
 		// deployment's (DISPATCH_URL, DISPATCH_TOKEN_FILE); the stand-in the daemon reads otherwise
@@ -351,7 +374,12 @@ func (r *rig) writeProfile(in rigModelInputs) {
 	var provider string
 	switch in.choice {
 	case rigModelStandin:
-		r.standin = newPaneStandin(t, rigModelProvider)
+		if r.opts.scripted {
+			r.scripted = newScriptedStandin(t, rigModelProvider, deepWorkerSystemLine(t, proofCheckoutRoot(t)))
+			r.standin = r.scripted.paneStandin
+		} else {
+			r.standin = newPaneStandin(t, rigModelProvider)
+		}
 		r.model = standinModel(rigModelProvider)
 		provider = fmt.Sprintf("  %s:\n    baseUrl: %s\n    api: anthropic-messages\n    apiKey: a-literal-key-no-endpoint-checks\n"+
 			"    models:\n      - id: %s\n        name: %s\n        input: [text]\n        contextWindow: 200000\n        maxTokens: 8192\n",
@@ -400,18 +428,22 @@ func (r *rig) listenerHealth() map[string]any {
 
 // rigSeed is one issue a proof seeds, with the worker of its phase mid-launch and the task that
 // phase's start left pending on its claim: the state admission's repair of a slotted worker
-// passes over (provider_error_retry_live_test.go's seed says why).
+// passes over (provider_error_retry_live_test.go's seed says why). others are further roles of the
+// same issue, each with a claim of its own seeded the same way, mid-launch with the same task
+// pending, on the issue's one record, admission slot and lifecycle, so a proof drives two claims
+// of one issue; nil seeds role's alone.
 type rigSeed struct {
-	issue string
-	phase phase.Phase
-	role  claim.Role
-	task  string
+	issue  string
+	phase  phase.Phase
+	role   claim.Role
+	task   string
+	others []claim.Role
 }
 
 // seed records issues as the daemon holds them at its boot, before it boots: each a root handed to
 // Legion in its phase, holding its tree's admission slot with its lifecycle open, its worker's
 // claim mid-launch, which the boot launches again, and the task that phase's start left pending on
-// the claim.
+// the claim; and the claim of each other role the seed names beside it, in the same state.
 func (r *rig) seed(seeds ...rigSeed) {
 	t := r.t
 	t.Helper()
@@ -439,24 +471,65 @@ func (r *rig) seed(seeds ...rigSeed) {
 		if _, err := r.st.OpenTreeLifecycle(ctx, r.project, s.issue, treelifecycle.AuthorityWorkflow); err != nil {
 			t.Fatalf("open the lifecycle of %s: %v", s.issue, err)
 		}
-		token := r.token(s.issue, s.role)
-		if _, err := r.st.AdmitClaim(ctx, supervise.Claim{
-			Token: token, Project: r.project, Tree: s.issue, Issue: s.issue, Role: s.role,
-			Generation: 1, State: supervise.StateLaunching,
-			BootTokenHash: supervise.HashBootToken("interrupted-" + randomSuffix(t)), ServingGeneration: 1,
-		}); err != nil {
-			t.Fatalf("record the unfinished launch of %s: %v", token, err)
+		for _, role := range append([]claim.Role{s.role}, s.others...) {
+			token := r.token(s.issue, role)
+			if _, err := r.st.AdmitClaim(ctx, supervise.Claim{
+				Token: token, Project: r.project, Tree: s.issue, Issue: s.issue, Role: role,
+				Generation: 1, State: supervise.StateLaunching,
+				BootTokenHash: supervise.HashBootToken("interrupted-" + randomSuffix(t)), ServingGeneration: 1,
+			}); err != nil {
+				t.Fatalf("record the unfinished launch of %s: %v", token, err)
+			}
+			// Unconfirmed and unread: the launch this seed interrupts never put the task in front of
+			// an agent, so the relaunched pane is sent it once it reports ready.
+			if err := r.st.PutDelivery(ctx, token, supervise.Delivery{
+				ID: "seeded-start-" + randomSuffix(t), Task: s.task, Generation: 1, Phase: s.phase, QueuedAt: time.Now(),
+			}); err != nil {
+				t.Fatalf("record the task %s's start left pending: %v", token, err)
+			}
+			writePrompt(t, r.cfg, token)
+			r.note("seeded %s (%s, %s), its claim %s mid-launch with its start's task pending", s.issue, s.phase, role, token)
 		}
-		// Unconfirmed and unread: the launch this seed interrupts never put the task in front of an
-		// agent, so the relaunched pane is sent it once it reports ready.
-		if err := r.st.PutDelivery(ctx, token, supervise.Delivery{
-			ID: "seeded-start-" + randomSuffix(t), Task: s.task, Generation: 1, Phase: s.phase, QueuedAt: time.Now(),
-		}); err != nil {
-			t.Fatalf("record the task %s's start left pending: %v", token, err)
-		}
-		writePrompt(t, r.cfg, token)
-		r.note("seeded %s (%s, %s), its claim %s mid-launch with its start's task pending", s.issue, s.phase, s.role, token)
 	}
+}
+
+// queuePhaseTask queues a phase task for role's claim of issue after the boot, as the workflow
+// queues a phase's start (workflow.StartOrOwe): a start row of the issue's phase and generation
+// carrying task, which the outbox runs and hands the claim as its pending delivery, phase and all.
+// So the send adopts the working copy (supervise's adopts) and meets every hold a phase task meets,
+// where a seed's task is the one a boot finds already pending. A proof queues it once what is to
+// hold it is in place. It answers the delivery's id once the claim holds a task carrying task, and
+// only then may a proof queue another: a start of the issue queued before the outbox ran this one
+// takes its place, whichever role it names (record's EnqueueStart). A start row written from
+// outside the daemon wakes no lane of the outbox, whose sweep (outboxLease) runs it, so the wait
+// is 2 minutes.
+func (r *rig) queuePhaseTask(issue string, role claim.Role, task string) string {
+	r.t.Helper()
+	ctx := context.Background()
+	token := r.token(issue, role)
+	if err := store.Transact(ctx, r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		recorded, err := r.records.Issue(ctx, tx, issue)
+		if err != nil {
+			return err
+		}
+		if recorded == nil {
+			return fmt.Errorf("the record holds no issue %s", issue)
+		}
+		return workflow.StartOrOwe(ctx, tx, r.records, issue, record.SuperviseRequest{Op: "start", Tree: recorded.Tree,
+			Role: role, Claim: token, Task: task, Generation: recorded.Generation, Phase: recorded.Phase}, time.Now())
+	}); err != nil {
+		r.t.Fatalf("queue the phase task of %s: %v", token, err)
+	}
+	var id string
+	r.await(fmt.Sprintf("%s to hold the phase task it was queued", token), 2*time.Minute, func() bool {
+		if pending := r.claim(token).Pending; pending != nil && strings.Contains(pending.Task, task) {
+			id = pending.ID
+			return true
+		}
+		return false
+	})
+	r.note("%s holds the phase task queued for it, delivery %s", token, id)
+	return id
 }
 
 // token is the claim token of role on key, as the daemon spells it.

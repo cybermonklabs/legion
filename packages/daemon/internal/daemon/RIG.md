@@ -255,6 +255,7 @@ Every seam of a launch among them goes on `localRuntime.launch`, the one launch 
 | The relay's hold of the daemon's prompts to a claim's shims | dispatch://INFRA-6995 |
 | The front's hold of every request unanswered and its answer of them, its hang of a session's next registration, and the record of each registration as it reached the front | dispatch://INFRA-6997 |
 | The session plugin's heartbeat stopped after a time, and its registration watchdog shortened, which is production plugin code (`packages/pi-envoy`) | dispatch://INFRA-6997 |
+| Several roles of one issue on one record and slot, a phase task queued through the workflow once the proof says so (`rig.queuePhaseTask`), the observation period with a count of the observations each claim was handed, a front on the daemon's API that keeps each claim's registration answer in memory and can leave one claim's activity reports unanswered, and the relay's record of each turn and each prompt's delivery | the background-hold proof (`background_hold_live_test.go`) |
 
 ## The controls
 

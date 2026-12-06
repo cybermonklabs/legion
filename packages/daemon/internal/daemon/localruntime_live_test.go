@@ -163,6 +163,10 @@ type localRuntime struct {
 	// under it once the pane's process group has ended (endRoleProcesses). The rig keeps one for
 	// each claim (rigRoleStateHome).
 	stateHome func(stateDir string, token claim.Token) string
+	// observeEvery is the observation sweep's period (Observe), zero for localObserveInterval. A
+	// proof that must show no sweep decided a claim within a window sets it past that window, as
+	// it sets the daemon's own probe interval (config.Config.ProbeInterval).
+	observeEvery time.Duration
 
 	mu      sync.Mutex
 	panes   map[claim.Token]*localPane
@@ -174,6 +178,11 @@ type localRuntime struct {
 	// panes rather than on one, because what it holds back is everything this runtime would say
 	// about the claim, and a pane that has been killed under it says the most.
 	held map[claim.Token]*localHold
+	// reported and probed count, by claim, the observations this runtime handed the daemon (report:
+	// the sweep's and each Wait goroutine's that reached the channel, not one it dropped) and the
+	// reads of a process the daemon asked of it (Probe), each from the runtime's start: what a step
+	// reads before and after a window to say whether anything of the runtime's reached the claim.
+	reported, probed map[claim.Token]int
 }
 
 // newLocalRuntime builds the runtime and registers the cleanup that kills every process group it
@@ -193,7 +202,7 @@ func newLocalRuntime(t *testing.T, stateDir, legion, omp, home, profile string) 
 		t: t, stateDir: stateDir, legion: legion, omp: omp, home: home, profile: profile,
 		overlays: func(claim.Token) []string { return nil },
 		paneLogs: logs, panes: map[claim.Token]*localPane{}, obs: make(chan runtime.Observation, 256),
-		held: map[claim.Token]*localHold{},
+		held: map[claim.Token]*localHold{}, reported: map[claim.Token]int{}, probed: map[claim.Token]int{},
 	}
 	t.Cleanup(r.killEverything)
 	return r
@@ -701,7 +710,19 @@ func (r *localRuntime) forget(token claim.Token) {
 }
 
 func (r *localRuntime) Probe(_ context.Context, loc runtime.Locator) (runtime.Observation, error) {
+	r.mu.Lock()
+	r.probed[loc.Claim]++
+	r.mu.Unlock()
 	return r.observation(loc), nil
+}
+
+// observations is how many observations of token's process this runtime has handed the daemon
+// (reported) and how many reads of it the daemon has asked of it (probed), each from the
+// runtime's start.
+func (r *localRuntime) observations(token claim.Token) (reported, probed int) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.reported[token], r.probed[token]
 }
 
 // observation is what this runtime can say about loc now: the process it recorded running, gone,
@@ -747,11 +768,16 @@ func (r *localRuntime) observation(loc runtime.Locator) runtime.Observation {
 	}
 }
 
-// Observe is the periodic sweep: every tracked process reported every interval, plus the Gone each
-// Wait goroutine reports the moment its child ends.
+// Observe is the periodic sweep: every tracked process reported every interval (observeEvery, or
+// localObserveInterval where the proof sets none), plus the Gone each Wait goroutine reports the
+// moment its child ends.
 func (r *localRuntime) Observe(ctx context.Context) (<-chan runtime.Observation, error) {
+	every := r.observeEvery
+	if every <= 0 {
+		every = localObserveInterval
+	}
 	go func() {
-		ticker := time.NewTicker(localObserveInterval)
+		ticker := time.NewTicker(every)
 		defer ticker.Stop()
 		for {
 			select {
@@ -794,6 +820,9 @@ func (r *localRuntime) report(o runtime.Observation) {
 	}
 	select {
 	case r.obs <- o:
+		r.mu.Lock()
+		r.reported[o.Locator.Claim]++
+		r.mu.Unlock()
 	default:
 	}
 }

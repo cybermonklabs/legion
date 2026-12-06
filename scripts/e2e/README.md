@@ -481,6 +481,16 @@ Each item below names a script, then what it proves.
   and the run's teardown read names the rig's processes, of which a killed process group leaves none.
   Needs an Oh My Pi (`LEGION_OMP_PATH`), `git`, `jj` 0.38 or later and `bun`; no cluster, no container and no tmux, so a Legion pod runs it, on the model gateway or on the stand-in, and `e2e.yaml`'s hosted runner runs it on the stand-in
 
+- `background-hold.sh`
+
+  a phase task a claim's reported background work holds is named on the held claim's record, the holder is told once for each hold, and a report that says no background work runs makes each claim it held decide its task at once, driven on the rig `live-rig-smoke.sh` proves, each pane answered by the driver's own scripted stand-in, which has it start a real `async` bash job or a real `task` subagent:
+  `hold-named` reads the hold through the plugin's own daemon client, its holder's role, kinds and report time, gone once the holder's report says nothing runs while another turn holds the task, and served without the hold to the client of the contract before the hold's entry;
+  `holder-told` reads one plain message on the holder's role topic for each hold, none more for a later decision, a daemon restart or a refreshed report, one more for new kinds and for a hold that comes back, and none for a turn whose report is owed;
+  `clear-resends` posts each report as the claim's session, with no turn, observation sweep or probe in the window, and reads one decision line within 5 s of the clearing report's receipt, naming each claim it held, each of which is sent its task or logged held by the gate that still holds it.
+  With no argument it runs every case and each case's negative control, the same driver over the tree of the commit before the change, which must fail at each case's first row.
+  The daemon runs inside the driver's process and its runtime adopts no working copy, so the proof claims nothing about jj's adoption of the shared working copy.
+  Needs an Oh My Pi (`LEGION_OMP_PATH`), `git`, `jj` 0.38 or later and `bun`; no cluster, no container and no tmux, so a Legion pod and `e2e.yaml`'s hosted runner both run it
+
 - `handoff-records.sh`
 
   a phase's handoff is a record on its Dispatch issue (sjawhar/legion#2354), driven against the real Dispatch server this checkout builds, on a database of its own, and the whole daemon booted with `dispatch_url` at it, over a PostgreSQL the caller names and a `nats-server` of the run's own, through the real `dispatch` CLI and `POST /legion/v1/handoff/complete`:
@@ -721,7 +731,7 @@ Each item below names a script, then what it proves.
 [`.github/workflows/e2e.yaml`](../../.github/workflows/e2e.yaml) runs one proof per job on `ubuntu-24.04`, against a Postgres service.
 Every script the `hosted` list of `.github/e2e-scripts.json` names runs there, and the `daemon-go` job of `ci.yaml` also runs `stage1-skeleton.sh`.
 A proof whose row sets `omp` gets the Oh My Pi `.omp-pin` names, installed by `.github/actions/install-omp` and named to the script as `LEGION_OMP_PATH`:
-`role-prompt-rule.sh`, `late-completion.sh`, `claim-compaction.sh`, `provider-error-retry.sh` and `live-rig-smoke.sh` run their panes on it, each pane answered by a model stand-in of its driver's own, so they need no model route.
+`role-prompt-rule.sh`, `late-completion.sh`, `claim-compaction.sh`, `provider-error-retry.sh`, `live-rig-smoke.sh` and `background-hold.sh` run their panes on it, each pane answered by a model stand-in of its driver's own, so they need no model route.
 None of them needs a secret, and none there may:
 No API key goes into this repository, and a smoke test which calls a model runs in the deployment repository on workload identity federation.
 The workflow refuses every other script by name with that row's `needs` text.
@@ -748,6 +758,8 @@ gh run download <run id>    # every evidence directory the run uploaded
 
 Each job writes its evidence to one directory and uploads it as `e2e-<script>-<run id>-<run attempt>`, on a pass and on a failure.
 The job sets the evidence variable of the script it runs, as `.github/e2e-scripts.json` names each, so that script writes its transcript and its logs there:
+
+- `BACKGROUND_HOLD_EVIDENCE_DIR`
 
 - `BEHIND_ENTRY_FENCE_EVIDENCE_DIR`
 
@@ -3301,6 +3313,90 @@ GitHub is the REST stand-in the whole-daemon drivers share, the daemon's own Dis
 The daemon, its store, the shims, the Oh My Pi sessions with their plugins, the listener, the nats-server with its grants, and the scratch Dispatch are the real ones.
 `LIVE_RIG_SMOKE_EVIDENCE_DIR` keeps what [`lib/live-rig.sh`](#liblive-rigsh) lists, with the fifth step's stored message as `stored-role-message.json`;
 the run's work directory, the listener and the driver among it, is under `TMPDIR` too, since a pod's own disk is small and its `TMPDIR` names the issue's volume.
+
+## background-hold.sh
+
+```sh
+LEGION_OMP_PATH=/opt/omp/bin/omp \
+  LEGION_TEST_PG_DSN=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable \
+  bash scripts/e2e/background-hold.sh     # → "background hold e2e: PASS in <n>s (evidence: <dir>)", exit 0
+```
+
+The live proof that a phase task a claim's reported background work holds is named on the held claim's record, that the holder is told once for each hold, and that a report saying no background work runs makes each claim it held decide its task at once.
+It runs on the rig [`RIG.md`](../../packages/daemon/internal/daemon/RIG.md) describes, the one `live-rig-smoke.sh` proves, with the drivers of `internal/daemon/background_hold_live_test.go` (`-tags e2e`), one test for each case, every pane's turns answered by the driver's own scripted stand-in (`rigModelStandin`), which has a pane start a real `async` bash job or a real `task` subagent.
+Each held task is a real phase task, queued through `workflow.StartOrOwe` once the work that is to hold it is reported, so its send adopts the working copy and meets the hold.
+State and record are read through [`background-hold-client.ts`](background-hold-client.ts), the plugin's own daemon client (`createLegionDaemonClient`) and its own parsers, so a field the parser drops is a field the proof does not see.
+
+The proof's boundary: the daemon is `run`, the function `legion start` calls, inside the driver's process, and the rig's runtime adopts no working copy (`localRuntime.AdoptWorkingCopy` is nothing to do).
+So the proof reads the hold, the holder's message and the clear's decision, and claims nothing about jj's adoption of the working copy an issue's roles share.
+
+Its inputs are `live-rig-smoke.sh`'s, with `BACKGROUND_HOLD_EVIDENCE_DIR` for the evidence directory, and no model key: every pane takes the stand-in, and [`lib/live-rig.sh`](#liblive-rigsh) refuses a stand-in run that names a key.
+It needs `git`, `jj` 0.38 or later, `awk`, `tar`, `python3` and `bun` (after `bun install --frozen-lockfile` at the checkout's root) beside `go`; no cluster, no container and no tmux.
+The hosted runner runs it, and this starts one run of its row at a branch's head:
+
+```sh
+gh workflow run e2e.yaml -R cybermonklabs/legion --ref <branch> -f script=background-hold
+```
+
+Its row's 60-minute limit is provisional until a hosted run measures the six runs it makes.
+
+With no argument the script runs itself again, in a child process with an evidence directory of its own under `BACKGROUND_HOLD_EVIDENCE_DIR`, once for each case on the checkout and once for each case's negative control.
+It prints `ok <case>` for each case whose run passed and `ok <case>-control` for each control that failed where it must, and its last line is `background hold e2e: PASS …` only when all six hold.
+`--case <case>` runs one case on the checkout, and `--case <case> --control-commit <sha>` that case's control.
+
+A control takes the tree of `213d0c339d6b936cf04434e3537654369fa8be38`, the commit before the change, fetched one commit deep as `lib/live-rig.sh`'s `live_rig_fetch` fetches a pin, with its own `bun install --frozen-lockfile`.
+Over it the script lays the drivers, the rig files they change, the untagged reader `rig_role_message_test.go`, the client, `lib/live-rig-grants.go`, and every file but the changelog fragment of the rig's pin companion (`internal/testenvoy/pinned.go` and `listener.go`, `rig_live_test.go`, `RIG.md`, `live-rig-smoke.sh` and this README), so the control checks the listener and the grants this checkout pins.
+No production file of the change is laid: the daemon, `legion` and both plugins are that commit's.
+The driver names no symbol the change adds, reading it only as wire JSON, log records and stored messages, so it builds there.
+A control's own run expects its driver to fail, so its last line says only that the driver ran.
+The run with no argument then reads the control's `proof.log`: the driver ran its test, unskipped, and failed; its first step began, and failed first at the assertion below, whose own line stands inside that step's output; and `listener.txt` names this checkout's pins.
+A control that stops at a build, a pin check, a sign-in, a skip, a pattern that matched no test, its setup or any other assertion fails the run.
+
+| case | first step | its control fails at |
+| :--- | :--- | :--- |
+| `hold-named` | `the-testers-async-job-is-named-on-the-implementers-task` | `pending-hold`: the implementer's pendingTask names no hold |
+| `holder-told` | `the-testers-async-job-tells-the-tester-once` | `one-message`: no message for the hold reaches any role topic |
+| `clear-resends` | `a-clearing-report-sends-the-held-task` | `decision-line`: no decision line comes within the window |
+
+Each case's first step reads the daemon's line that its task holds on background activity before its own assertion, so a task that never reached the hold fails at `gate`, which no control may.
+
+`hold-named` seeds an implementer and a tester of one issue and an implementer of another.
+
+| step | read back as |
+| :--- | :--- |
+| `the-testers-async-job-is-named-on-the-implementers-task` | the tester's job is reported, the implementer's phase task meets the hold (`gate`), and through the client's `read_state` (`pending-hold`) and `read_record` (`record-hold`) its pendingTask's `backgroundHold` names `tester`, `[async-job]` and the stored report's time |
+| `the-implementers-own-subagent-is-named-on-its-own-task` | the other implementer's own subagent holds its own task (`gate`), and both reads name `implementer` and `[subagent]` (`own-hold`) |
+| `a-cleared-hold-leaves-the-task-to-another-turn` | the job ends, its result's turn of Oh My Pi's own is held, the tester's report that nothing runs is stored (`cleared-report`), the task stays pending (`still-pending`) with no hold in it (`hold-gone`), and goes after that turn ends (`sent-after-turn`) |
+| `an-older-client-is-served-the-task-without-the-hold` | with the second hold standing (`hold-stands`), the client of the base commit's tree, `BACKGROUND_HOLD_OLDER_CLIENT_ROOT`, states a contract below the daemon's (`older-contract`), parses both reads (`older-parse`), and the body served it holds the pendingTask without `backgroundHold` (`older-served`) |
+
+`holder-told` seeds an implementer and a tester of a first issue, an implementer of a second, and an implementer and a tester of a third.
+Each step first reads the live holder of the role it reads (`role-holder`), and then the plain messages the listener stored for that session (`storedFor`, read with the untagged `roleMessageIn`), counting those published to the role's topic about the issue.
+
+| step | read back as |
+| :--- | :--- |
+| `the-testers-async-job-tells-the-tester-once` | the task meets the hold (`gate`); one message comes, and no second in 30 s (`one-message`), opening `Your background work (async-job) holds the implementer's implementing task of <issue> since ` and ending with what ends the wait (`message-words`); its stored bytes are kept as `stored-background-hold-message.json` |
+| `later-decisions-and-a-restart-tell-nothing-more` | three more observations reach the daemon (`decided-again`), the daemon restarts and decides the task again (`decided-after-restart`), and no message comes (`no-second-message`) |
+| `a-refreshed-report-tells-nothing-more` | a turn of the tester's stores a newer report of the same kinds (`refreshed`), and no message comes (`no-second-message`) |
+| `new-kinds-tell-the-holder-once-more` | the tester's subagent joins its job, and one message names `async-job, subagent` (`new-kinds-message`) |
+| `a-hold-that-clears-and-comes-back-tells-once-more` | under the turn the job's result starts, the hold leaves the task (`hold-gone`); that turn starts a second job (`returned`), and one new message comes (`one-new-message`) |
+| `the-implementers-own-subagent-tells-it-its-own-work-holds-its-own-task` | one message to the implementer opens `Your own background work (subagent) holds your own implementing task of <issue> since ` (`own-message`) |
+| `a-turn-whose-report-is-owed-holds-for-the-grace-and-tells-nothing` | the daemon's front leaves the tester's reports unanswered over a turn's end; the task holds for `waiting for activity after a turn` (`awaiting-gate`) with no hold recorded (`no-record`), goes once the grace has passed (`sent-after-grace`), and no message comes (`no-message`) |
+
+`clear-resends` seeds an implementer, a tester and a reviewer of one issue, and an implementer and a tester of another, sets the runtime's observation period and the daemon's probe interval to 2 hours, and has each holder run a real job for the whole run, so a turn a hold's notice starts reports work as the posted report did.
+Every report that holds or clears is posted by the driver as the claim's session, through the client's `activity`, with the registration answer the daemon's front keeps in memory alone, once every worker is idle and past its last turn's report grace.
+Each window, from the clearing report to what the step reads, holds no turn's start or end on the relay, no observation or probe of the issue's claims, and no claim route a pane posted (`quiet-window`).
+
+| step | read back as |
+| :--- | :--- |
+| `a-clearing-report-sends-the-held-task` | the tester's posted report holds the implementer's task (`gate`); within 5 s of the clearing report's receipt one decision line names the tester, the receipt and the implementer (`decision-line`), and the task is sent within 5 s of the receipt (`sent-within`), after the line (`decision-before-send`) |
+| `one-clearing-report-decides-both-claims-it-held` | the implementer's posted report holds its own task and the tester's (`gate`); one decision line names both (`both-named`), and within 5 s each is sent or logged held by the other's turn or send (`each-decided`) |
+| `a-clear-under-another-turn-decides-and-the-task-goes-at-its-end` | with the reviewer's turn held open, the decision line names the implementer (`decision-line`), the daemon logs the turn holding the task and sends nothing (`not-sent`), and the task goes once that turn ends (`sent-at-turn-end`) |
+| `a-report-of-a-claim-that-held-nothing-decides-nothing` | the implementer's own report that nothing runs logs no decision line in 6 s (`no-decision`), sends no claim anything and leaves the hold (`nothing-decided`) |
+
+The rig seams these drivers add, each an option that leaves the rig as it was where a proof sets none: the scripted stand-in (`rigOptions.scripted`), the daemon's front (`rigOptions.daemonFront`, `rigDaemonFront`), the runtime's observation period with its counts of observations and probes (`rigOptions.observeEvery`, `localRuntime.observations`), a seed of several roles of one issue (`rigSeed.others`) with a phase task queued after the boot (`rig.queuePhaseTask`), and the relay's record of each turn's start and end and of each prompt's delivery.
+`BACKGROUND_HOLD_EVIDENCE_DIR` keeps one directory for each run, `hold-named` to `clear-resends-control`, each with what [`lib/live-rig.sh`](#liblive-rigsh) lists, the tree's fetch and install logs, and `run.log`, its whole output.
+`holder-told`'s directory holds `stored-background-hold-message.json`, the listener's stored bytes of the first hold message, which the fixture-backed test of `roleMessageIn` reads.
+No secret, registration answer or session credential is printed or kept: the front prints a registration as its claim and generation alone.
 
 ## handoff-records.sh
 
