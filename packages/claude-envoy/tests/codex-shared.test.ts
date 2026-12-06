@@ -15,6 +15,7 @@ import {
   mkdirSync,
   readdirSync,
   readFileSync,
+  rmdirSync,
   writeFileSync,
 } from "node:fs"
 import { join, resolve } from "node:path"
@@ -171,6 +172,19 @@ async function startSharedAppServer(
     `#!/bin/sh\n{ for arg in "$@"; do printf '%s\\0' "$arg"; done; printf '\\n--end--\\n'; } >> '${queuedLog}'\n`,
   )
   chmodSync(codex, 0o755)
+  const env = {
+    PATH: process.env["PATH"] ?? "",
+    HOME: root,
+    ENVOY_NATS_URL: hub.url,
+    ENVOY_URL: `http://127.0.0.1:${listener.port}`,
+    PLUGIN_DATA: state,
+    XDG_RUNTIME_DIR: root,
+    // One process serves every thread, so its environment's title names none of them.
+    ENVOY_SESSION_TITLE: "the shared app server's own title",
+    TMUX: "/tmp/tmux-test/default,1,0",
+    TMUX_PANE: "%999",
+    ...NO_TRANSPILER_CACHE,
+  }
   // `sh -c <script> app-server …`: the arguments after the script start with `app-server`, which
   // is what names Codex's shared app server. `exec 3<&0` keeps the shell's standard input for the
   // servers, since a background job's own is /dev/null.
@@ -188,19 +202,7 @@ async function startSharedAppServer(
     ],
     {
       cwd: state,
-      env: {
-        PATH: process.env["PATH"] ?? "",
-        HOME: root,
-        ENVOY_NATS_URL: hub.url,
-        ENVOY_URL: `http://127.0.0.1:${listener.port}`,
-        PLUGIN_DATA: state,
-        XDG_RUNTIME_DIR: root,
-        // One process serves every thread, so its environment's title names none of them.
-        ENVOY_SESSION_TITLE: "the shared app server's own title",
-        TMUX: "/tmp/tmux-test/default,1,0",
-        TMUX_PANE: "%999",
-        ...NO_TRANSPILER_CACHE,
-      },
+      env,
       stdin: "pipe",
       stdout: "ignore",
       stderr: "pipe",
@@ -319,6 +321,22 @@ async function startSharedAppServer(
   /** Thread `thread`'s session is registered and its relay subject subscribed. */
   const live = (thread: string): boolean =>
     relaySubscribed(thread) && registrations.some((each) => each.session === thread)
+  /** Starts a separate standby for this app server outside it, with the command and environment
+   *  the shell's `--codex-standby` uses: for a row whose app server has already exited. */
+  const spawnStandby = () => {
+    const standby = Bun.spawn(
+      [process.execPath, channelEntry, "--codex-standby", String(app.pid), started],
+      { cwd: state, env, stdin: "ignore", stdout: "ignore", stderr: "pipe" },
+    )
+    void (async () => {
+      for await (const chunk of standby.stderr.pipeThrough(new TextDecoderStream())) stderr += chunk
+    })()
+    stops.push(async () => {
+      if (standby.exitCode === null && standby.signalCode === null) standby.kill("SIGKILL")
+      await standby.exited
+    })
+    return standby
+  }
   return {
     app,
     deregistrations,
@@ -336,6 +354,7 @@ async function startSharedAppServer(
     send,
     serversDirectory,
     serversInOrder,
+    spawnStandby,
     startStandby: () => app.stdin.write(`${started}\n`),
   }
 }
@@ -691,6 +710,30 @@ describe("under Codex's shared app server", () => {
     run.app.stdin.end()
     await until(run, () => run.app.exitCode !== null, "the app server's exit")
     // No process outlives the app server to deregister A: the owner did, before it stopped.
+    expect(run.deregistrations).toEqual([{ instance: instanceOfA ?? null, session: A }])
+  })
+
+  test("a separate standby that starts after its app server exited deregisters the thread a killed owner left registered", async () => {
+    const run = await startSharedAppServer(1)
+    await until(run, () => run.serversInOrder().length === 1, "the server's entry")
+    const [owner] = run.serversInOrder()
+    if (owner === undefined) throw new Error("the owner has no entry")
+    // A directory where the standby's log goes fails the owner's own standby starts.
+    const log = codexStandbyLogFile(run.serversDirectory)
+    mkdirSync(log)
+    await run.record(A, "alpha")
+    await until(run, () => run.live(A), "thread A registered, with its relay subject")
+    const instanceOfA = run.registrations.find((each) => each.session === A)?.instance
+    // Codex's group SIGKILL ends the owner before it deregisters A, and the stand-in app server,
+    // whose only server it was, exits with it.
+    process.kill(owner, "SIGKILL")
+    await until(run, () => run.app.exitCode !== null, "the app server's exit")
+    expect(run.deregistrations).toEqual([])
+    // The stop overtook the standby's start: the standby starts only now.
+    rmdirSync(log)
+    const standby = run.spawnStandby()
+    await until(run, () => standby.exitCode !== null, "the standby's exit")
+    expect(standby.exitCode).toBe(0)
     expect(run.deregistrations).toEqual([{ instance: instanceOfA ?? null, session: A }])
   })
 

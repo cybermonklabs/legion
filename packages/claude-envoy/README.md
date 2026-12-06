@@ -356,6 +356,7 @@ and does not register.
   A thread's own plugin server stops with the app server, so only the separate standby deregisters the threads after a stop.
   When Codex stops the app server, the standby first deregisters every thread of that app server, including the threads an owner kept registered for it, but only once it reads that the app server exited.
   A standby that cannot read whether the app server exited leaves those registrations and writes a warning.
+  A separate standby that starts after its app server has exited also deletes that app server's recorded registrations, as it does after an exit it watched.
   Failed standby starts retry after one second, doubling the delay up to one minute.
   Publishing the standby's ownership entry resets this delay. Spawning a process alone does not.
   During shutdown, one successor attempt bypasses this delay after any current provision operation finishes.

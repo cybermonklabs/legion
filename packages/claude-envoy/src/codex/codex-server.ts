@@ -476,13 +476,7 @@ export async function runCodexEnvoyStandby(
   appServerStart: string,
   fromHook: boolean,
 ): Promise<void> {
-  if (
-    !Number.isSafeInteger(codexPid) ||
-    codexPid <= 1 ||
-    processStarted(codexPid) !== appServerStart ||
-    !sharedAppServer(codexPid)
-  )
-    return
+  if (!Number.isSafeInteger(codexPid) || codexPid <= 1) return
 
   const pluginRoot = process.cwd()
   const stateDirectory = stateDirectoryFor(pluginRoot)
@@ -494,11 +488,20 @@ export async function runCodexEnvoyStandby(
     bundlePath: resolve(pluginRoot, process.argv[1] ?? ""),
     warn: (text) => void process.stderr.write(`envoy-channel: ${text}\n`),
   }
+  if (processStarted(codexPid) !== appServerStart || !sharedAppServer(codexPid)) {
+    // A stop can overtake a standby's start: the app server unloaded every thread, and the owner
+    // may not have lived to deregister them.
+    await deregisterAfterAppServerExit(options, appServerStart)
+    return
+  }
   if (fromHook) {
     // SessionStart can run while Codex is still starting its normal MCP server.
     await delay(RECORD_POLL_MS)
     if ((await acceptingCodexOwner(serversDirectory)) !== undefined) return
-    if (processStarted(codexPid) !== appServerStart || !sharedAppServer(codexPid)) return
+    if (processStarted(codexPid) !== appServerStart || !sharedAppServer(codexPid)) {
+      await deregisterAfterAppServerExit(options, appServerStart)
+      return
+    }
   }
   const stopping = new AbortController()
   const stop = (): void => stopping.abort()
@@ -563,30 +566,38 @@ export async function runCodexEnvoyStandby(
     clearInterval(lifetime)
     for (const signal of signals) process.off(signal, stop)
     if (entry !== undefined) await unregisterServer(serversDirectory, entry).catch(() => undefined)
-    // A stopped app server unloaded every thread. An owner that stopped while it still ran kept
-    // its loaded threads' registrations for this standby, and the standby is the only process
-    // that outlives the app server: one guarded DELETE each, as a runtime's own shutdown sends.
-    // A standby that stops while the app server runs, or cannot read whether it exited, leaves
-    // them: the threads may still be loaded.
-    const appServer = sharedAppServerExit(codexPid, appServerStart)
-    if (appServer === "unknown")
-      options.warn(
-        `could not read whether Codex app server ${codexPid} exited; its threads' registrations stay`,
+    await deregisterAfterAppServerExit(options, appServerStart)
+  }
+}
+
+/** A stopped app server unloaded every thread. An owner that stopped while it still ran kept its
+ *  loaded threads' registrations for the standby, and the standby is the only process that
+ *  outlives the app server: one guarded DELETE each, as a runtime's own shutdown sends. A standby
+ *  whose app server still runs, or that cannot read whether it exited, leaves them: the threads
+ *  may still be loaded. */
+async function deregisterAfterAppServerExit(
+  options: CodexRuntimeOptions,
+  appServerStart: string,
+): Promise<void> {
+  const { stateDirectory, codexPid } = options
+  const appServer = sharedAppServerExit(codexPid, appServerStart)
+  if (appServer === "unknown")
+    options.warn(
+      `could not read whether Codex app server ${codexPid} exited; its threads' registrations stay`,
+    )
+  if (appServer === "exited") {
+    const state = await readSharedCodexState(stateDirectory, codexPid, appServerStart).catch(
+      (error: unknown) => {
+        options.warn(`could not read Codex thread records: ${messageFor(error)}`)
+        return undefined
+      },
+    )
+    if (state !== undefined)
+      await cleanEndedSharedRegistrations(
+        [...state.liveRegistrations, ...state.endedRegistrations],
+        options,
+        new ThreadStartBackoff(),
       )
-    if (appServer === "exited") {
-      const state = await readSharedCodexState(stateDirectory, codexPid, appServerStart).catch(
-        (error: unknown) => {
-          options.warn(`could not read Codex thread records: ${messageFor(error)}`)
-          return undefined
-        },
-      )
-      if (state !== undefined)
-        await cleanEndedSharedRegistrations(
-          [...state.liveRegistrations, ...state.endedRegistrations],
-          options,
-          new ThreadStartBackoff(),
-        )
-    }
   }
 }
 
