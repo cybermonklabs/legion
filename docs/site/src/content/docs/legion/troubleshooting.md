@@ -1415,7 +1415,8 @@ A root's architect that fails at its acceptance is started again the same way, a
 Two trailers in a commit's message name the session and the role that made the commit: `Omp-Session: <session id>` and `Legion-Role: <role>`.
 Each role process writes them from its own environment, so the workspace that the roles of an issue share does not mix them up.
 A jj commit gets them from the role's jj overlay: the `omp-attribution-<session id>.toml` file that the role's harness plugin writes and puts at the end of `JJ_CONFIG`.
-The overlay sets `templates.commit_trailers`, `templates.revert_description` and `templates.duplicate_description`, so a `jj revert` and a `jj duplicate` get the two lines too.
+The overlay sets `templates.commit_trailers`, `templates.revert_description` and `templates.duplicate_description`, so a `jj revert` gets the two lines too.
+So does a `jj duplicate` of a commit that already carries an `Omp-Session` or a `Legion-Role` line, or whose author is the role's own identity, the `JJ_EMAIL` of the role's process.
 A `git commit` gets them from the git wrapper first on the role's `PATH`, which hands the commit to `legion git`: the image's `/opt/legion/bin/git` in a pod, and under tmux the `git` in the state directory's `bin/`, or the image's wrapper where that is the first git on the daemon's `PATH`.
 `Omp-Session` holds the role's session id, and `Legion-Role` holds the role process's `LEGION_ROLE`.
 Read the two lines of each commit on a branch with this template:
@@ -1430,6 +1431,9 @@ jj log --no-graph -r 'trunk()..<branch>@origin' -T '
 Nothing adds the two lines to these commits:
 
 - A commit that a process with no overlay made outside a role's shell.
+
+- A `jj duplicate` of a commit that carries neither line and whose author is not the role's own identity, such as a contributor's pull request commit or a person's commit from `main`.
+  The duplicate keeps the description and the author of the commit it copies, and with no `Legion-Role` trailer it keeps that author through the push.
 
 - A commit that a git command other than `git commit` made: a merge, a revert, a cherry-pick or a rebase.
 

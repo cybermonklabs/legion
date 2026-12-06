@@ -913,7 +913,7 @@ function unscopedTable(role?: string): string {
     "duplicate_description = '''",
     "concat(",
     "  description,",
-    "  if(description, concat(",
+    '  if(description && trailers.any(|t| t.key() == "Omp-Session" || t.key() == "Legion-Role"), concat(',
     `    if(!trailers, "\\n"),`,
     `    if(!trailers.any(|t| t.key() == "Omp-Session" && t.value() == "s-1"), "Omp-Session: s-1\\n"),`,
     ...(withRole

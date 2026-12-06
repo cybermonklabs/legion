@@ -10,9 +10,15 @@
 // gives the pair to `jj commit`, `jj describe` and `jj split`. `jj revert` and
 // `jj duplicate` write their descriptions from `templates.revert_description`
 // and `templates.duplicate_description` and read no trailer template, so the
-// overlay sets those two to jj's own text with the pair added. Attribution
-// rides the commit itself; no worker compliance and no host-specific jj config
-// needed.
+// overlay sets those two to jj's own text with the pair added. A duplicate
+// takes the pair only where the commit it copies is Legion's: one holding an
+// `Omp-Session` or a `Legion-Role` line, or one whose author is the pane's own
+// identity, `JJ_EMAIL`. A duplicate of anyone else's commit, such as a
+// contributor's pull request commit, keeps its source's description as it is:
+// before each push `legion jj` gives a commit the author of the role its first
+// `Legion-Role` line names (packages/daemon/cmd/legion/jj.go), so a line added
+// there would push that person's work as the role's. Attribution rides the
+// commit itself; no worker compliance and no host-specific jj config needed.
 //
 // JJ_CONFIG replaces jj's default config lookup, so an existing JJ_CONFIG (or
 // jj's own `config path --user` output, chained in printed order) must come
@@ -59,7 +65,7 @@
 // `templates.commit_trailers` replaces the key rather than adding to it: a
 // scope carrying the issue line alone would drop the pair from every commit
 // it stamps. The scope sets no other template, so inside it `jj revert` and
-// `jj duplicate` use the unscoped two, which write the pair and no issue key.
+// `jj duplicate` use the unscoped two, which never write the issue key.
 //
 // jj matches the scope against the real path of the repository it loaded,
 // as a path prefix on whole path components, so the path written must be the
@@ -88,6 +94,12 @@ const ATTRIBUTION_OVERLAY = /^omp-attribution-.*\.toml$/;
  * inside a TOML literal, so a quote, a backslash or a newline would write a template jj cannot
  * parse and break every `jj describe` in the pane. */
 const ISSUE_KEY = /^[A-Z][A-Z0-9]{1,9}-[0-9]+$/;
+/** A `JJ_EMAIL` the duplicate template may compare a source's author with: an address holding an
+ * `@` and no whitespace, control character, double or single quote, or backslash. The match is
+ * containment, as the issue key's is: the value is interpolated into a jj string inside a TOML
+ * `'''` literal, where a `"` or a `\` would end or escape the jj string, and a `'` or a control
+ * character could end the literal or make it one TOML refuses. */
+const PANE_EMAIL = /^[^\s\p{Cc}"'\\]+@[^\s\p{Cc}"'\\]+$/u;
 /** The first code point a TOML basic string carries raw, and the one it cannot: every control
  * character below the space, and the DEL. */
 const FIRST_RAW_CODE = 0x20;
@@ -167,17 +179,25 @@ function commitTrailers(trailers: readonly Trailer[]): string {
 }
 
 /** The unscoped `[templates]` table: the three templates that give `pair` to `jj commit`,
- * `jj describe`, `jj split`, `jj revert` and `jj duplicate`. The two multi-line templates are TOML
- * `'''` literals, because jj's own revert text holds `'`. */
-function templatesTable(pair: readonly Trailer[]): string {
+ * `jj describe`, `jj split`, `jj revert`, and `jj duplicate` of a commit of Legion's: one holding
+ * an `Omp-Session` or a `Legion-Role` trailer, whatever its value, or, given `email` (a
+ * `PANE_EMAIL`: the pane's own identity), one whose author's email is `email`. The two multi-line
+ * templates are TOML `'''` literals, because jj's own revert text holds `'`. */
+function templatesTable(pair: readonly Trailer[], email: string | undefined): string {
   const revert = [
     ...JJ_REVERT_PARTS,
     `"\\n"`,
     ...pair.map(([key, value]) => `"${key}: ${value}\\n"`),
   ];
-  // A duplicate keeps the description of its source and adds each line of the pair that no
-  // trailer of the source holds with the same key and value. A description with no trailer holds
-  // no line of the pair, so it takes a blank line before them. An empty description stays empty.
+  // A duplicate of a commit of Legion's keeps the description of its source and adds each line of
+  // the pair that no trailer of the source holds with the same key and value. A description with
+  // no trailer holds no line of the pair, so it takes a blank line before them. A duplicate of
+  // anyone else's commit keeps its source's description as it is: the push sets a commit's author
+  // from its first Legion-Role line, so a line added here would push that person's work as the
+  // role's. An empty description stays empty.
+  const heldPair = `trailers.any(|t| t.key() == "Omp-Session" || t.key() == "Legion-Role")`;
+  const legionSource =
+    email === undefined ? heldPair : `(${heldPair} || author.email() == "${email}")`;
   const missing = pair.map(([key, value]) => {
     const held = `trailers.any(|t| t.key() == "${key}" && t.value() == "${value}")`;
     return `    if(!${held}, "${key}: ${value}\\n"),\n`;
@@ -186,7 +206,7 @@ function templatesTable(pair: readonly Trailer[]): string {
     "[templates]\n" +
     commitTrailers(pair) +
     `revert_description = '''\nconcat(\n${revert.map((part) => `  ${part},\n`).join("")})\n'''\n` +
-    "duplicate_description = '''\nconcat(\n  description,\n  if(description, concat(\n" +
+    `duplicate_description = '''\nconcat(\n  description,\n  if(description && ${legionSource}, concat(\n` +
     `    if(!trailers, "\\n"),\n${missing.join("")}  )),\n)\n'''\n`
   );
 }
@@ -298,7 +318,10 @@ export interface PaneAttribution {
  * commit may carry (`isTrailerRole`). `options.issueKey` and `options.repository` add the
  * `Dispatch:` line, scoped to the workspaces of that repository, only when the key's whole value
  * is a key and the path is one a TOML basic string can carry; `options.repository` is the resolved
- * path (`resolvedRepository`), which is what jj matches a scope against. */
+ * path (`resolvedRepository`), which is what jj matches a scope against. `env.JJ_EMAIL`, the
+ * identity jj stamps on the pane's commits (the daemon sets it in every pane), gives the pair to
+ * a `jj duplicate` of a commit of that author too, only when it is a `PANE_EMAIL`; without one, a
+ * duplicate takes the pair only where its source holds an `Omp-Session` or a `Legion-Role` line. */
 export async function exportJjSessionAttribution(
   sessionId: string,
   stateDir: string,
@@ -326,7 +349,11 @@ export async function exportJjSessionAttribution(
   // because the value reaches a jj template inside a TOML literal.
   const pair: Trailer[] = [["Omp-Session", sessionId]];
   if (isTrailerRole(role)) pair.push(["Legion-Role", role]);
-  const contents = templatesTable(pair) + scopeTable(pair, issueKey, repository);
+  // The pane's own identity, checked as the role is, for the same reason: a duplicate of a commit
+  // of that author takes the pair, as one of a commit holding a line of a pair does.
+  const jjEmail = env["JJ_EMAIL"];
+  const email = jjEmail !== undefined && PANE_EMAIL.test(jjEmail) ? jjEmail : undefined;
+  const contents = templatesTable(pair, email) + scopeTable(pair, issueKey, repository);
   try {
     await mkdir(stateDir, { recursive: true });
     const tmp = `${overlay}.${process.pid}.tmp`;

@@ -21,6 +21,8 @@ const ROOT_TRANSCRIPT =
 const ROOT_ID = "01a050c7-b4a9-7000-a539-240e20271441";
 /** Another session's id, for a commit that already carries that session's pair. */
 const OTHER_ID = ROOT_ID.replace("b4a9", "dead");
+/** The duplicate template's test for a source that holds a line of a pair, whatever its value. */
+const LEGION_SOURCE = 'trailers.any(|t| t.key() == "Omp-Session" || t.key() == "Legion-Role")';
 /** The real jj on PATH, if any, and whether this run is on GitHub Actions (`GITHUB_ACTIONS`, not
  * `CI`, which agent harnesses on the devbox export), as `ompNatsGuard` reads them. */
 const JJ = Bun.which("jj");
@@ -84,7 +86,8 @@ describe("exportJjSessionAttribution", () => {
   }
   /** Checks that the overlay under `dir` gives the session line alone: each of the three templates
    * holds the session line, the `commit_trailers` line holds nothing more, no line names
-   * `Legion-Role` or `Dispatch`, and there is no scope. */
+   * `Legion-Role` or `Dispatch` other than the duplicate template's test of its source
+   * (`LEGION_SOURCE`), and there is no scope. */
   async function expectSessionLineAlone(dir: string): Promise<void> {
     const [unscoped, scope] = await overlayTables(dir);
     expect(scope).toBeUndefined();
@@ -94,7 +97,7 @@ describe("exportJjSessionAttribution", () => {
     expect(lines).toContain(
       `    if(!trailers.any(|t| t.key() == "Omp-Session" && t.value() == "${ROOT_ID}"), "Omp-Session: ${ROOT_ID}\\n"),`
     );
-    expect(unscoped).not.toContain("Legion-Role");
+    expect(unscoped.replace(LEGION_SOURCE, "")).not.toContain("Legion-Role");
     expect(unscoped).not.toContain("Dispatch");
   }
   /** A real directory named `name`, as its real path, under a scratch directory the afterEach
@@ -145,7 +148,7 @@ describe("exportJjSessionAttribution", () => {
         "duplicate_description = '''",
         "concat(",
         "  description,",
-        "  if(description, concat(",
+        `  if(description && ${LEGION_SOURCE}, concat(`,
         `    if(!trailers, "\\n"),`,
         `    if(!trailers.any(|t| t.key() == "Omp-Session" && t.value() == "${ROOT_ID}"), "Omp-Session: ${ROOT_ID}\\n"),`,
         `    if(!trailers.any(|t| t.key() == "Legion-Role" && t.value() == "tester"), "Legion-Role: tester\\n"),`,
@@ -154,6 +157,49 @@ describe("exportJjSessionAttribution", () => {
         "'''",
         "",
       ].join("\n")
+    );
+  });
+
+  // A duplicate takes the pair only where its source is Legion's commit: one holding a line of a
+  // pair, or one whose author is the pane's own identity, JJ_EMAIL. That value reaches a jj string
+  // inside a TOML `'''` literal, so a value that could break either is no identity, and the
+  // trailer rule alone decides.
+  it.each([
+    ["absent", undefined],
+    ["empty", ""],
+    ["holding a double quote", 'pane"x@example.invalid'],
+    ["holding a backslash", "pane\\x@example.invalid"],
+    ["holding a single quote", "pane'x@example.invalid"],
+    ["holding a space", "pane x@example.invalid"],
+    ["holding a newline", "pane@example.invalid\nx"],
+    ["holding a DEL", "pane\u007f@example.invalid"],
+    ["holding no @", "pane.example.invalid"],
+  ])(
+    "writes no author clause into the duplicate template for a JJ_EMAIL %s",
+    async (_name, email) => {
+      const dir = await stateDir();
+      await exportJjSessionAttribution(ROOT_ID, dir, {
+        role: "tester",
+        env: email === undefined ? {} : { JJ_EMAIL: email },
+        resolveBase: async () => "/u/base.toml",
+      });
+      const text = await overlayText(dir);
+      expect(text.split("\n")).toContain(`  if(description && ${LEGION_SOURCE}, concat(`);
+      expect(text).not.toContain("author.email()");
+    }
+  );
+
+  // The daemon's identity of a role, as `GitIdentity.Env` sets it in every pane.
+  it("compares a duplicate's author with the pane's JJ_EMAIL", async () => {
+    const dir = await stateDir();
+    const email = "1+legion-implementer[bot]@users.noreply.github.com";
+    await exportJjSessionAttribution(ROOT_ID, dir, {
+      role: "tester",
+      env: { JJ_EMAIL: email },
+      resolveBase: async () => "/u/base.toml",
+    });
+    expect((await overlayText(dir)).split("\n")).toContain(
+      `  if(description && (${LEGION_SOURCE} || author.email() == "${email}"), concat(`
     );
   });
 
@@ -487,7 +533,7 @@ describe("exportJjSessionAttribution", () => {
   /** The jj commands the templates row below runs. The row checks the commands it ran (`ran`)
    *  against this count. A command added past the count fails the row naming that command. A
    *  command lost fails the count check at the row's end. */
-  const TEMPLATE_ROW_JJ_COMMANDS = 34;
+  const TEMPLATE_ROW_JJ_COMMANDS = 55;
   /** Runs real jj in `cwd` under `env` and returns its standard output. `ran` counts the
    *  commands. A command past `limit` or one that exits with a nonzero code throws, naming it. */
   function countedJj(jj: string, env: NodeJS.ProcessEnv, limit: number) {
@@ -576,20 +622,31 @@ describe("exportJjSessionAttribution", () => {
       );
 
       // Each source is made with no trailer template, so its description is the one given, and
-      // its duplicate is the one commit the duplicate adds.
+      // its duplicate is the one commit the duplicate adds. A source given an `author` is the
+      // commit of a person outside Legion, as a contributor's pull request commit or a person's
+      // commit from main is, and the row reads that the duplicate keeps that author.
       const changes = async () =>
         (await jj("log", "--no-graph", "-r", "all()", "-T", 'change_id ++ "\\n"'))
           .split("\n")
           .filter(Boolean);
-      const duplicateOf = async (message: string | undefined): Promise<string> => {
+      const duplicateOf = async (message: string | undefined, author?: string): Promise<string> => {
         const given = message === undefined ? [] : ["-m", message];
-        await jj("new", "--config", 'templates.commit_trailers=""', ...given, "root()");
+        const by =
+          author === undefined
+            ? []
+            : ["--config", 'user.name="Outside Author"', "--config", `user.email="${author}"`];
+        await jj("new", ...by, "--config", 'templates.commit_trailers=""', ...given, "root()");
         expect(await description("@")).toBe(message === undefined ? "" : `${message}\n`);
         const before = new Set(await changes());
         await jj("duplicate", "@");
         const [duplicate, ...more] = (await changes()).filter((change) => !before.has(change));
         expect(more).toEqual([]);
         if (duplicate === undefined) throw new Error("jj duplicate added no commit");
+        if (author !== undefined) {
+          expect(await jj("log", "--no-graph", "-r", duplicate, "-T", "author.email()")).toBe(
+            author
+          );
+        }
         return await description(duplicate);
       };
       const other = `Omp-Session: ${OTHER_ID}\nLegion-Role: implementer\n`;
@@ -601,6 +658,17 @@ describe("exportJjSessionAttribution", () => {
         `the running pair\n\n${pair}`
       );
       expect(await duplicateOf(undefined)).toBe("");
+      // A commit of a person outside Legion that holds no line of a pair keeps its description
+      // whole, so the push, which sets the author of a commit from its first Legion-Role line,
+      // keeps its author too (packages/daemon/cmd/legion/jj.go). One that holds another session's
+      // pair is Legion's, and takes the running pair after it.
+      const outside = "outside@example.invalid";
+      expect(await duplicateOf("outside, no trailer", outside)).toBe("outside, no trailer\n");
+      const signedOff = `outside, signed off\n\nSigned-off-by: Outside Author <${outside}>`;
+      expect(await duplicateOf(signedOff, outside)).toBe(`${signedOff}\n`);
+      expect(await duplicateOf(`outside, another pair\n\n${other.trimEnd()}`, outside)).toBe(
+        `outside, another pair\n\n${other}${pair}`
+      );
       // A command lost from the row fails this check. One added past the count failed at its call.
       expect(counted.ran()).toBe(TEMPLATE_ROW_JJ_COMMANDS);
     }
