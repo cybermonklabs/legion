@@ -8,7 +8,7 @@ import (
 )
 
 // The live order that reaches a take whose finish is owed while a report of the run the daemon
-// gave it says that run was not its own (plan v99): the take is given a run of the host's own, G,
+// gave it says that run was not its own: the take is given a run of the host's own, G,
 // whose start and end the daemon sees; the take's own turn, T, runs, and its report naming the
 // number comes ahead of T's start frame, and the store refuses its finish (Machine.finishOwed);
 // then G's report, naming no task, arrives late, of the turn the daemon gave the take, with no
@@ -64,7 +64,7 @@ func TestTakeWhoseFinishIsOwedIsNotPutBackByTheLateReportOfItsGivenRun(t *testin
 // nothing back: the report that came decides. The take's own turn, replayed behind the hello, is
 // no second run of the task — one start line names it, of the turn the daemon gave the take — and
 // the end-frame bound makes the finish once the store answers, once. The anchor stands in one of
-// two ways (plan v104):
+// two ways:
 //
 //   - its given run running at the restart, whose report arrives first saying the take's text was
 //     held through it, kept for the hello: the take's own report, of the turn the anchor gave it,

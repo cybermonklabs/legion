@@ -157,7 +157,7 @@ func reportOwedHeldBeforeTheBound(t *testing.T, rig *podUpdateRig) {
 //     report still owed: the pod is replaced there, and the bound's own line names the implementer
 //     among the roles whose report was owed (reporting), apart from the turns that ran and the
 //     claims that had not answered, of which there were none. A pod deleted at the deadline with
-//     the report owed is decision 8's accepted case, as a turn the round cuts is.
+//     the report owed is an accepted case, as a turn the round cuts is.
 //
 // Each holds for a Claude Code claim as for an Oh My Pi one.
 //
