@@ -1364,7 +1364,7 @@ Each item below names a check, then what it holds.
 
   while a prompt runs `sleep 45` in the bash tool, a pick of the second model.
   The session answers within 30 s, while `get_state` still says the turn is streaming.
-  The run's request that was already running is on the first model, and each request started after the answer is on the second.
+  Oh My Pi chooses the route that serves a run once, at the run boundary, so every request of that run is on the first model, each request started after the answer included, and at least one request starts after the answer.
   The next composer prompt runs on the second model
 
 - `picker-refusal`
