@@ -1739,7 +1739,7 @@ async function claudeCommandAfterStop(proof: Proof): Promise<void> {
         .filter({ has: proof.page.getByText(/^\/context$/u) });
       expect(
         (await shown.count()) === 1 &&
-          (await shown.getAttribute("data-message-id")) === `dispatch:${sent.id}`,
+          (await shown.getAttribute("data-dispatch-turn")) === `dispatch:${sent.id}`,
         "The page did not show exactly the stored /context message without its native echo"
       );
     }
