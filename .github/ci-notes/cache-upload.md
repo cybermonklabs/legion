@@ -1,0 +1,72 @@
+# Notes for the cache upload's workflow
+
+The derivations of `.github/workflows/cache-upload.yaml`, which points into this file. Each `# why:`
+line of that workflow names the section below that holds what its trigger, its concurrency, its job
+or its step rests on. In the text here, "the upload" is that workflow's one job, and "the program"
+is `bazel-cache upload` (`tools/bazelci/cmd/bazel-cache/upload.go`).
+
+## When the upload runs, and the one copy it runs
+
+The upload writes each run of ci.yaml into the remote cache's bucket after the run
+(dispatch://INFRA-7803, R3 and R4). It runs on `workflow_run` of `CI` with `types: [completed]`, so
+once for each attempt of each run, and on `workflow_dispatch` with the run's id and attempt as its
+only inputs, which is the route of `.github/workflows/cache-sweep.yaml` for an upload that did not
+reach the bucket. GitHub starts a `workflow_run` workflow from the default branch's copy alone, so
+the upload of a pull request's run is main's, whatever the pull request changes.
+
+Its checkout is main's head (the default ref of both events on main), sparse to `tools/` and the
+root's files, with no credential kept, and it builds `bazel-cache` from that checkout. No step
+checks out, builds or runs a file of the run it uploads, whose artifacts the program reads as data.
+
+`run-name` names the run and the attempt, so the sweep finds an upload by its title. The
+concurrency group is that run and attempt, with no cancellation of a running upload, so two uploads
+of one attempt do not overlap. No ruleset requires the upload, so no merge waits on it.
+
+## What the upload writes, in which order
+
+The program reads the run, the attempt and the artifacts from GitHub's API, takes only runs of
+`.github/workflows/ci.yaml`, writes nothing for a fork's run, and refuses, writing nothing, a
+dispatched upload of a missing attempt, of an attempt that has not ended, of another workflow's run
+or of a fork's run. It pairs each `bazel-results-*` artifact with its `bazel-cache-*` partner of the
+same attempt, by name and by the time GitHub made it, and refuses an orphan cache payload or a
+partner whose `invocation-id.txt` is not the results' Bazel UUID.
+
+It writes the failure records first: each digest whose test failed on any try of any attempt, a
+Playwright row that failed on its retry included, over any entry. Then, on a first attempt alone,
+the blobs and the pass entries of the spawns the compact log shows executed, each pass a
+conditional create, so it never replaces a failure. Then one index row per executed test spawn, and
+last its marker. A merge group's run and a run on main take every entry; a pull request's run and
+any other run of a branch's own code take the entries of test actions alone; a drill's dispatched
+run of a `scratch/` branch writes under the bucket's `scratch/` prefix.
+
+It tries each write again, waiting 1 s doubling to 30 s, until its own deadline of 15 minutes, and
+then fails naming the run; the job's 20 minutes cover that deadline, the build and the sign-in.
+
+## The upload's identity, its names and its request record
+
+The job's write credential comes from its GitHub ID token, through google-github-actions/auth and
+the writer provider, as an access token that lives one hour. The bucket's trust condition gives
+write access to this workflow on main alone, for both events, which is why the job holds
+`id-token: write` beside the `actions: read` that reads the run and its artifacts.
+
+The bucket, the provider and the account are the Actions secrets `LEGION_CACHE_BUCKET`,
+`LEGION_CACHE_WRITER_PROVIDER` and `LEGION_CACHE_WRITER_ACCOUNT`, so no file of this public
+repository and no line of its public logs names them: GitHub masks a secret's value wherever a log
+would print it. None of them is a credential. Each is a name, and a sign-in with them still needs
+the job's own GitHub ID token, which only a job with `id-token: write` gets, and the writer
+provider's condition, which admits this workflow on main alone; a step that read them could sign
+in as nothing. So no step echoes or masks them. Where one is empty, the first step finds it, one
+line says that no writer signs in and nothing is written, no later step runs, and the job succeeds.
+
+The job reads the three names in one place, its `env:` block, and every step reads them from
+there, so moving them between Environment secrets, repository secrets and variables is an edit of
+that block alone. `.github/scripts/check-workflow-secrets.py` refuses these reads today: it holds
+that no repository secret exists, that each secret lives in an Environment that admits main
+alone, and that no job `workflow_run` starts reads one. Where the names live is a person's choice,
+open while this is written.
+
+The program prints the ID token's issuer, audience and expiry and the access token's expiry, never
+either value. It records every request it sends the bucket, each try included
+(`bucket.RequestRecord`: the time, the method, the path, the status, the bytes each way, and each
+write's object, generation and size), and the job keeps that record as the artifact
+`cache-upload-requests-<run>-<attempt>` for 30 days, for the cost reading.

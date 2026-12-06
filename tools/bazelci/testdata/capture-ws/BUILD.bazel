@@ -41,6 +41,16 @@ sh_test(
     srcs = ["reports_test.sh"],
 )
 
+# A browser-style target whose Playwright runner retried a row inside the one Bazel action: it
+# exits 0, so Bazel records a pass, and it writes the real Playwright JSON report of a row that
+# failed and passed on its retry (playwright-retry-report.json, a byte copy of
+# ../playwright/report.json) as $TEST_UNDECLARED_OUTPUTS_DIR/playwright-report.json.
+sh_test(
+    name = "browser_retry_test",
+    srcs = ["browser_retry_test.sh"],
+    data = ["playwright-retry-report.json"],
+)
+
 genrule(
     name = "gen",
     outs = ["gen.txt"],

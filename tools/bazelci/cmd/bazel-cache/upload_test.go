@@ -1,0 +1,742 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/legion/tools/bazelci/bucket"
+)
+
+// The fixture pairs the cases read, by their set and name.
+const (
+	artifacts = "artifacts"
+	uploads   = "uploads"
+)
+
+// A merge group's run takes every first-attempt entry: the genrule's entry and its blob, beside
+// the test's own entry and its test.xml generation's.
+func TestUploadMergeGroupWritesEveryEntry(t *testing.T) {
+	h := newHarness(t)
+	h.gh.addRun(runSpec{id: 101, event: "merge_group", branch: "gh-readonly-queue/main/pr-1-" + strings.Repeat("a", 40), attempts: oneAttempt("success")})
+	s := stage(t, uploads, "build", 101, 1)
+	h.gh.addPair(101, s, t0.Add(10*time.Minute))
+	h.upload(101, 1, "workflow_run").require(t, 0, "takes every first-attempt entry")
+
+	gen := executedDigest(t, uploads, "build", "//:gen", "Genrule")
+	h.requirePass(bucket.Shared.AC(gen), cacheEntry(t, s.cache, "ac", gen))
+	h.object(bucket.Shared.CAS(blobOf(t, s.cache, gen)))
+	for _, d := range []string{digestOf(t, uploads, "build", "//:pass_test"), xmlDigestOf(t, uploads, "build", "//:pass_test")} {
+		h.requirePass(bucket.Shared.AC(d), cacheEntry(t, s.cache, "ac", d))
+	}
+}
+
+// A pull request's run takes only the entries of test actions and the blobs they name: the
+// genrule's entry is refused and named, its blob not written, and an entry with a test's outputs
+// planted under the genrule's digest is refused too (c-pr-tests-only).
+func TestUploadPullRequestWritesOnlyTestEntries(t *testing.T) {
+	h := newHarness(t)
+	h.gh.addRun(runSpec{id: 102, event: "pull_request", branch: "legion/ACME-1", attempts: oneAttempt("success")})
+	s := stage(t, uploads, "build", 102, 1)
+	h.gh.addPair(102, s, t0.Add(10*time.Minute))
+	executed := stage(t, artifacts, "executed", 102, 1)
+	h.gh.addPair(102, executed, t0.Add(11*time.Minute))
+	h.upload(102, 1, "workflow_run").require(t, 0, "takes test entries only")
+
+	gen := executedDigest(t, uploads, "build", "//:gen", "Genrule")
+	h.absent(bucket.Shared.AC(gen))
+	h.absent(bucket.Shared.CAS(blobOf(t, s.cache, gen)))
+	test := digestOf(t, uploads, "build", "//:pass_test")
+	for _, d := range []string{test, xmlDigestOf(t, uploads, "build", "//:pass_test")} {
+		h.requirePass(bucket.Shared.AC(d), cacheEntry(t, s.cache, "ac", d))
+	}
+	// A test's entry with output files (its own test.xml, its undeclared outputs and their
+	// manifest) is a test entry too.
+	reports := digestOf(t, artifacts, "executed", "//:reports_test")
+	if a, err := bucket.ParseActionResult(cacheEntry(t, executed.cache, "ac", reports)); err != nil || len(a.Files) == 0 || len(a.Directories) == 0 {
+		t.Fatalf("the reports_test entry holds %+v (%v), want output files and a directory", a, err)
+	}
+	h.requirePass(bucket.Shared.AC(reports), cacheEntry(t, executed.cache, "ac", reports))
+
+	// The plant: the test's entry under the genrule's digest, in a second pull request's run.
+	h.gh.addRun(runSpec{id: 103, event: "pull_request", branch: "legion/ACME-2", attempts: oneAttempt("success")})
+	planted := stage(t, uploads, "build", 103, 1)
+	if err := os.WriteFile(filepath.Join(planted.cache, "bazel-new", "ac", gen[:2], gen), cacheEntry(t, s.cache, "ac", test), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	h.gh.addPair(103, planted, t0.Add(10*time.Minute))
+	h.upload(103, 1, "workflow_run").require(t, 0, "refused "+bucket.Shared.AC(gen)+" of //:gen (Genrule)")
+	h.absent(bucket.Shared.AC(gen))
+}
+
+// Any other run of a branch's own code takes test entries alone too: a dispatched run of a branch
+// other than main and scratch/ writes into the shared namespace, and not the genrule's entry.
+func TestUploadDispatchOfABranchWritesOnlyTestEntries(t *testing.T) {
+	h := newHarness(t)
+	h.gh.addRun(runSpec{id: 104, event: "workflow_dispatch", branch: "legion/ACME-8", attempts: oneAttempt("success")})
+	s := stage(t, uploads, "build", 104, 1)
+	h.gh.addPair(104, s, t0.Add(10*time.Minute))
+	gen := executedDigest(t, uploads, "build", "//:gen", "Genrule")
+	h.upload(104, 1, "workflow_run").require(t, 0, "namespace shared", "takes test entries only", "refused "+bucket.Shared.AC(gen)+" of //:gen (Genrule)")
+	h.absent(bucket.Shared.AC(gen))
+	test := digestOf(t, uploads, "build", "//:pass_test")
+	h.requirePass(bucket.Shared.AC(test), cacheEntry(t, s.cache, "ac", test))
+}
+
+// A dispatched run of a scratch/ branch writes every first-attempt entry under scratch/, its
+// failure records too, and R5 holds there: the shared namespace gets nothing of it, and a pass
+// after the failure does not restore the digest.
+func TestUploadScratchNamespaceHoldsItsOwnFailures(t *testing.T) {
+	h := newHarness(t)
+	d := digestOf(t, uploads, "flip-pass", "//:flaky_test")
+	for i, name := range []string{"flip-pass", "flip-fail", "flip-pass"} {
+		id := int64(111 + i)
+		h.gh.addRun(runSpec{id: id, event: "workflow_dispatch", branch: "scratch/digest", attempts: oneAttempt("success")})
+		h.gh.addPair(id, stage(t, uploads, name, id, 1), t0.Add(10*time.Minute))
+		h.upload(id, 1, "workflow_run").require(t, 0, "namespace scratch/")
+		switch i {
+		case 0:
+			h.requirePass(bucket.Scratch.AC(d), cacheEntry(t, testdata(uploads, name, "cache"), "ac", d))
+		default:
+			h.requireFailure(bucket.Scratch.AC(d))
+		}
+	}
+	gen := executedDigest(t, uploads, "build", "//:gen", "Genrule")
+	h.gh.addRun(runSpec{id: 114, event: "workflow_dispatch", branch: "scratch/build", attempts: oneAttempt("success")})
+	h.gh.addPair(114, stage(t, uploads, "build", 114, 1), t0.Add(10*time.Minute))
+	h.upload(114, 1, "workflow_run").require(t, 0)
+	h.object(bucket.Scratch.AC(gen))
+	for _, name := range h.fake.Names() {
+		if !strings.HasPrefix(name, string(bucket.Scratch)) {
+			t.Errorf("a scratch run wrote %s, outside scratch/", name)
+		}
+	}
+	if !slices.ContainsFunc(h.fake.Names(), func(n string) bool { return strings.HasPrefix(n, string(bucket.Scratch)+"index/v1/") }) {
+		t.Errorf("the scratch runs wrote no index row under scratch/index/v1/: %v", h.fake.Names())
+	}
+
+	// A pull request's failure of the same digest is the shared namespace's alone.
+	h.gh.addRun(runSpec{id: 115, event: "pull_request", branch: "legion/ACME-3", attempts: oneAttempt("failure")})
+	h.gh.addPair(115, stage(t, uploads, "flip-fail", 115, 1), t0.Add(10*time.Minute))
+	h.upload(115, 1, "workflow_run").require(t, 0, "namespace shared")
+	h.requireFailure(bucket.Shared.AC(d))
+}
+
+// A later attempt takes no pass and no other entry: an executed result of attempt 2 writes its
+// index row and nothing else; attempt 1 of the same results writes the entries.
+func TestUploadTakesEntriesFromAttemptOneOnly(t *testing.T) {
+	h := newHarness(t)
+	h.gh.addRun(runSpec{id: 121, event: "merge_group", branch: "gh-readonly-queue/main/pr-2-" + strings.Repeat("b", 40), attempts: twoAttempts("failure", "success")})
+	h.gh.addPair(121, stage(t, artifacts, "executed", 121, 2), t0.Add(2*time.Hour+10*time.Minute))
+	h.upload(121, 2, "workflow_run").require(t, 0, "failures only")
+	for _, w := range h.fake.Writes() {
+		if w.Kind != string(bucket.KindRow) && w.Kind != string(bucket.KindMarker) {
+			t.Errorf("attempt 2's upload wrote %s (%s), and a later attempt writes rows and its marker alone", w.Name, w.Kind)
+		}
+	}
+	pass := digestOf(t, artifacts, "executed", "//:pass_test")
+	h.absent(bucket.Shared.AC(pass))
+	h.object(bucket.Shared.Marker(121, 2))
+
+	h.gh.addPair(121, stage(t, artifacts, "executed", 121, 1), t0.Add(10*time.Minute))
+	h.upload(121, 1, "workflow_run").require(t, 0)
+	h.requirePass(bucket.Shared.AC(pass), cacheEntry(t, testdata(artifacts, "executed", "cache"), "ac", pass))
+}
+
+// Each attempt's artifacts are the ones GitHub made within that attempt's run, by time: the
+// upload of attempt 1 downloads attempt 1's pair alone, and attempt 2's its own.
+func TestUploadAssignsArtifactsToAttemptsByTime(t *testing.T) {
+	h := newHarness(t)
+	h.gh.addRun(runSpec{id: 131, event: "merge_group", branch: "gh-readonly-queue/main/pr-3-" + strings.Repeat("c", 40), attempts: twoAttempts("failure", "success")})
+	first := stage(t, artifacts, "executed", 131, 1)
+	second := stage(t, uploads, "flip-fail", 131, 2)
+	h.gh.addPair(131, first, t0.Add(59*time.Minute))
+	h.gh.addPair(131, second, t0.Add(2*time.Hour+time.Minute))
+
+	h.upload(131, 2, "workflow_run").require(t, 0)
+	if got := h.gh.Downloads(); !slices.Equal(got, []string{second.resultsName()}) {
+		t.Errorf("attempt 2's upload downloaded %v, want its results artifact %s alone", got, second.resultsName())
+	}
+	h.requireFailure(bucket.Shared.AC(digestOf(t, uploads, "flip-fail", "//:flaky_test")))
+
+	h.upload(131, 1, "workflow_run").require(t, 0)
+	if got := h.gh.Downloads()[1:]; !slices.Equal(got, []string{first.resultsName(), first.cacheName()}) {
+		t.Errorf("attempt 1's upload downloaded %v, want %s and %s", got, first.resultsName(), first.cacheName())
+	}
+	pass := digestOf(t, artifacts, "executed", "//:pass_test")
+	row := rowsOf(t, h, bucket.Shared, pass)
+	if len(row) != 1 || row[0].Attempt != 1 {
+		t.Errorf("the index rows of %s are %+v, want one of attempt 1", pass, row)
+	}
+}
+
+// A failure of attempt 2 counts, and so does one of attempt 1 (R3, R5).
+func TestUploadRecordsFailuresFromEveryAttempt(t *testing.T) {
+	d := digestOf(t, uploads, "flip-fail", "//:flaky_test")
+	for _, attempt := range []int{1, 2} {
+		h := newHarness(t)
+		h.gh.addRun(runSpec{id: 141, event: "pull_request", branch: "legion/ACME-4", attempts: twoAttempts("failure", "failure")})
+		created := t0.Add(10 * time.Minute)
+		if attempt == 2 {
+			created = t0.Add(2*time.Hour + 10*time.Minute)
+		}
+		h.gh.addPair(141, stage(t, uploads, "flip-fail", 141, attempt), created)
+		h.upload(141, attempt, "workflow_run").require(t, 0, "failure "+bucket.Shared.AC(d))
+		h.requireFailure(bucket.Shared.AC(d))
+	}
+}
+
+// A fork's run writes nothing: the upload reads no artifact of it, sends the bucket nothing and
+// succeeds.
+func TestUploadForkRunWritesNothing(t *testing.T) {
+	h := newHarness(t)
+	h.gh.addRun(runSpec{id: 151, event: "pull_request", branch: "contribution", fork: true, attempts: oneAttempt("success")})
+	h.gh.addPair(151, stage(t, artifacts, "executed", 151, 1), t0.Add(10*time.Minute))
+	h.upload(151, 1, "workflow_run").require(t, 0, "a fork's run (head repository a-contributor/legion): nothing to upload")
+	h.requireNoRequest()
+	for _, r := range h.gh.Requests() {
+		if strings.Contains(r, "/artifacts") {
+			t.Errorf("the upload of a fork's run read %s", r)
+		}
+	}
+}
+
+// The upload runs nothing of an artifact: an executable script and a BUILD file in the cache
+// artifact are neither run nor written, a blob no entry names is not written, and every file it
+// extracts is left without an execute bit.
+func TestUploadRunsNothingFromTheArtifacts(t *testing.T) {
+	h := newHarness(t)
+	h.gh.addRun(runSpec{id: 161, event: "merge_group", branch: "gh-readonly-queue/main/pr-4-" + strings.Repeat("d", 40), attempts: oneAttempt("success")})
+	s := stage(t, artifacts, "executed", 161, 1)
+	ran := filepath.Join(t.TempDir(), "ran")
+	script := []byte("#!/bin/sh\ntouch " + ran + "\n")
+	hash := sha256Hex(script)
+	for _, f := range []struct {
+		path string
+		data []byte
+	}{
+		{"run-me.sh", script},
+		{"BUILD", []byte("sh_binary(name = \"run-me\", srcs = [\"run-me.sh\"])\n")},
+		{filepath.Join("bazel-new", "cas", hash[:2], hash), script},
+		{filepath.Join("bazel-new", "run-me.sh"), script},
+	} {
+		path := filepath.Join(s.cache, f.path)
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, f.data, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	h.gh.addPair(161, s, t0.Add(10*time.Minute))
+	h.upload(161, 1, "workflow_run").require(t, 0)
+	if _, err := os.Stat(ran); err == nil {
+		t.Errorf("the planted script ran")
+	}
+	h.absent(bucket.Shared.CAS(hash))
+	for _, name := range h.fake.Names() {
+		if o, _ := h.fake.Object(name); bytes.Equal(o.Data, script) {
+			t.Errorf("the bucket holds the planted script's bytes at %s", name)
+		}
+	}
+	h.requirePass(bucket.Shared.AC(digestOf(t, artifacts, "executed", "//:pass_test")), cacheEntry(t, s.cache, "ac", digestOf(t, artifacts, "executed", "//:pass_test")))
+}
+
+// An entry in the cache artifact that no spawn of the invocation's compact log executed with that
+// digest is not copied, though its blobs are all there.
+func TestUploadCopiesOnlyEntriesTheLogNames(t *testing.T) {
+	h := newHarness(t)
+	h.gh.addRun(runSpec{id: 171, event: "merge_group", branch: "gh-readonly-queue/main/pr-5-" + strings.Repeat("e", 40), attempts: oneAttempt("success")})
+	s := stage(t, artifacts, "executed", 171, 1)
+	pass := digestOf(t, artifacts, "executed", "//:pass_test")
+	forged := strings.Repeat("f0", 32)
+	if err := os.MkdirAll(filepath.Join(s.cache, "bazel-new", "ac", forged[:2]), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(s.cache, "bazel-new", "ac", forged[:2], forged), cacheEntry(t, s.cache, "ac", pass), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	h.gh.addPair(171, s, t0.Add(10*time.Minute))
+	h.upload(171, 1, "workflow_run").require(t, 0)
+	h.absent(bucket.Shared.AC(forged))
+	h.requirePass(bucket.Shared.AC(pass), cacheEntry(t, s.cache, "ac", pass))
+}
+
+// A blob whose bytes do not hash to its name is not written, and neither is the entry that names
+// it; the other entries are.
+func TestUploadRefusesABlobWhoseBytesDoNotMatchItsName(t *testing.T) {
+	h := newHarness(t)
+	h.gh.addRun(runSpec{id: 181, event: "merge_group", branch: "gh-readonly-queue/main/pr-6-" + strings.Repeat("f", 40), attempts: oneAttempt("success")})
+	s := stage(t, artifacts, "executed", 181, 1)
+	pass := digestOf(t, artifacts, "executed", "//:pass_test")
+	a, err := bucket.ParseActionResult(cacheEntry(t, s.cache, "ac", pass))
+	if err != nil {
+		t.Fatal(err)
+	}
+	stdout := a.StdoutDigest.Hash
+	if err := os.WriteFile(filepath.Join(s.cache, "bazel-new", "cas", stdout[:2], stdout), []byte("other bytes\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	h.gh.addPair(181, s, t0.Add(10*time.Minute))
+	h.upload(181, 1, "workflow_run").require(t, 0, "refused "+bucket.Shared.AC(pass), "SHA-256")
+	h.absent(bucket.Shared.CAS(stdout))
+	h.absent(bucket.Shared.AC(pass))
+	xml := xmlDigestOf(t, artifacts, "executed", "//:pass_test")
+	h.requirePass(bucket.Shared.AC(xml), cacheEntry(t, s.cache, "ac", xml))
+}
+
+// A dispatched upload takes the run and the attempt alone and reads the rest from the API: here
+// the API's event, a merge group, makes it take every entry.
+func TestDispatchedUploadReadsTheRunFromTheAPI(t *testing.T) {
+	h := newHarness(t)
+	h.gh.addRun(runSpec{id: 191, event: "merge_group", branch: "gh-readonly-queue/main/pr-7-" + strings.Repeat("1", 40), attempts: oneAttempt("success")})
+	s := stage(t, uploads, "build", 191, 1)
+	h.gh.addPair(191, s, t0.Add(10*time.Minute))
+	h.upload(191, 1, "workflow_dispatch").require(t, 0, "merge_group on gh-readonly-queue/main/pr-7-", "takes every first-attempt entry")
+	want := []string{"/repos/" + testRepo + "/actions/runs/191", "/repos/" + testRepo + "/actions/runs/191/attempts/1"}
+	if got := h.gh.Requests(); len(got) < 2 || !slices.Equal(got[:2], want) {
+		t.Errorf("the dispatched upload's first GitHub requests are %v, want %v", got, want)
+	}
+	h.object(bucket.Shared.AC(executedDigest(t, uploads, "build", "//:gen", "Genrule")))
+}
+
+// A dispatched upload of an attempt the run does not have fails, names it and writes nothing.
+func TestDispatchedUploadRefusesAMissingAttempt(t *testing.T) {
+	h := newHarness(t)
+	h.gh.addRun(runSpec{id: 201, event: "pull_request", branch: "legion/ACME-5", attempts: oneAttempt("success")})
+	h.gh.addPair(201, stage(t, artifacts, "executed", 201, 1), t0.Add(10*time.Minute))
+	h.upload(201, 3, "workflow_dispatch").require(t, 1, "run 201 has no attempt 3", "nothing written")
+	h.requireNoRequest()
+}
+
+// A dispatched upload of another workflow's run fails, names the workflow and writes nothing.
+func TestDispatchedUploadRefusesAnotherWorkflowsRun(t *testing.T) {
+	h := newHarness(t)
+	h.gh.addRun(runSpec{id: 211, event: "pull_request", branch: "legion/ACME-6", path: ".github/workflows/large-pr-label.yaml", attempts: oneAttempt("success")})
+	h.gh.addPair(211, stage(t, artifacts, "executed", 211, 1), t0.Add(10*time.Minute))
+	h.upload(211, 1, "workflow_dispatch").require(t, 1, "run 211 is a run of .github/workflows/large-pr-label.yaml", "nothing written")
+	h.requireNoRequest()
+}
+
+// A dispatched upload of a fork's run fails, names the fork and writes nothing.
+func TestDispatchedUploadRefusesAForkRun(t *testing.T) {
+	h := newHarness(t)
+	h.gh.addRun(runSpec{id: 221, event: "pull_request", branch: "contribution", fork: true, attempts: oneAttempt("success")})
+	h.gh.addPair(221, stage(t, artifacts, "executed", 221, 1), t0.Add(10*time.Minute))
+	h.upload(221, 1, "workflow_dispatch").require(t, 1, "a fork's run (head repository a-contributor/legion)", "nothing written")
+	h.requireNoRequest()
+	if got := h.gh.Downloads(); len(got) != 0 {
+		t.Errorf("the upload downloaded %v of a fork's run", got)
+	}
+}
+
+// A dispatched upload of an attempt that has not ended fails, names it and writes nothing: its
+// artifacts are not all there yet, and its conclusion decides what a missing cache payload means.
+func TestDispatchedUploadRefusesAnAttemptThatHasNotEnded(t *testing.T) {
+	h := newHarness(t)
+	h.gh.addRun(runSpec{id: 225, event: "merge_group", branch: "gh-readonly-queue/main/pr-22-" + strings.Repeat("a", 40), attempts: oneAttempt("success"), inProgress: true})
+	h.gh.addPair(225, stage(t, artifacts, "executed", 225, 1), t0.Add(10*time.Minute))
+	h.upload(225, 1, "workflow_dispatch").require(t, 1, "attempt 1 of run 225 is in_progress, not completed", "nothing written")
+	h.requireNoRequest()
+	if got := h.gh.Downloads(); len(got) != 0 {
+		t.Errorf("the upload downloaded %v of an attempt that has not ended", got)
+	}
+}
+
+// The real sharded pair: an entry and an index row for each shard, each row with its shard.
+func TestUploadReadsAShardArtifact(t *testing.T) {
+	h := newHarness(t)
+	h.gh.addRun(runSpec{id: 231, event: "merge_group", branch: "gh-readonly-queue/main/pr-8-" + strings.Repeat("2", 40), attempts: oneAttempt("success")})
+	s := stage(t, artifacts, "sharded", 231, 1)
+	h.gh.addPair(231, s, t0.Add(10*time.Minute))
+	h.upload(231, 1, "workflow_run").require(t, 0)
+	a := fixture(t, artifacts, "sharded")
+	spawns := a.Log.TestSpawns("//:sharded_test")
+	if len(spawns) != 2 {
+		t.Fatalf("the sharded fixture has %d test spawns", len(spawns))
+	}
+	shards := map[int32]bool{}
+	for _, sp := range spawns {
+		h.requirePass(bucket.Shared.AC(sp.Digest.Hash), cacheEntry(t, s.cache, "ac", sp.Digest.Hash))
+		for _, r := range rowsOf(t, h, bucket.Shared, sp.Digest.Hash) {
+			shards[r.Shard] = true
+			if r.Status != statusPass || r.Target != "//:sharded_test" || r.Run != 231 || r.Attempt != 1 {
+				t.Errorf("row %+v", r)
+			}
+		}
+	}
+	if !shards[1] || !shards[2] {
+		t.Errorf("the rows name the shards %v, want 1 and 2", shards)
+	}
+}
+
+// A cache artifact with no results partner supplies no pass: the upload names it and fails.
+func TestUploadRejectsMissingResultsPair(t *testing.T) {
+	h := newHarness(t)
+	h.gh.addRun(runSpec{id: 241, event: "merge_group", branch: "gh-readonly-queue/main/pr-9-" + strings.Repeat("3", 40), attempts: oneAttempt("success")})
+	s := stage(t, artifacts, "executed", 241, 1)
+	h.gh.addArtifact(241, s.cacheName(), t0.Add(10*time.Minute), s.cache)
+	h.upload(241, 1, "workflow_run").require(t, 1, "the cache artifact "+s.cacheName(), "has no results artifact "+s.resultsName())
+	for _, name := range h.fake.Names() {
+		if o, _ := h.fake.Object(name); o.Metadata[bucket.MetaKind] == string(bucket.KindPass) || o.Metadata[bucket.MetaKind] == string(bucket.KindBlob) {
+			t.Errorf("the orphan cache artifact wrote %s", name)
+		}
+	}
+}
+
+// A cache artifact whose invocation-id.txt is not its results' Bazel UUID supplies no pass; the
+// results' facts are still written.
+func TestUploadRejectsMismatchedArtifactPair(t *testing.T) {
+	h := newHarness(t)
+	h.gh.addRun(runSpec{id: 251, event: "merge_group", branch: "gh-readonly-queue/main/pr-10-" + strings.Repeat("4", 40), attempts: oneAttempt("success")})
+	s := stage(t, artifacts, "executed", 251, 1)
+	if err := os.WriteFile(filepath.Join(s.cache, "invocation-id.txt"), []byte("00000000-0000-4000-8000-000000000000\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	h.gh.addPair(251, s, t0.Add(10*time.Minute))
+	h.upload(251, 1, "workflow_run").require(t, 1, "the cache artifact "+s.cacheName()+" names the invocation 00000000-0000-4000-8000-000000000000")
+	pass := digestOf(t, artifacts, "executed", "//:pass_test")
+	h.absent(bucket.Shared.AC(pass))
+	if len(rowsOf(t, h, bucket.Shared, pass)) != 1 {
+		t.Errorf("the results' index row of %s was not written", pass)
+	}
+	h.absent(bucket.Shared.Marker(251, 1))
+}
+
+// Both members must belong to the selected attempt: a cache artifact named for attempt 1 that
+// GitHub made during attempt 2 is refused, its results' failure is still written, and no pass
+// comes from it.
+func TestUploadPairsOnlyArtifactsOfTheSelectedAttempt(t *testing.T) {
+	h := newHarness(t)
+	h.gh.addRun(runSpec{id: 261, event: "merge_group", branch: "gh-readonly-queue/main/pr-11-" + strings.Repeat("5", 40), attempts: twoAttempts("failure", "success")})
+	s := stage(t, uploads, "browser-retry", 261, 1)
+	h.gh.addArtifact(261, s.resultsName(), t0.Add(10*time.Minute), s.results)
+	h.gh.addArtifact(261, s.cacheName(), t0.Add(2*time.Hour+10*time.Minute), s.cache)
+	h.upload(261, 1, "workflow_run").require(t, 1, "artifact "+s.cacheName(), "outside that attempt's run")
+	browser := digestOf(t, uploads, "browser-retry", "//:browser_retry_test")
+	h.requireFailure(bucket.Shared.AC(browser))
+	h.absent(bucket.Shared.AC(xmlDigestOf(t, uploads, "browser-retry", "//:browser_retry_test")))
+	if slices.Contains(h.gh.Downloads(), s.cacheName()) {
+		t.Errorf("the upload downloaded the refused cache artifact")
+	}
+}
+
+// Known failures come from validated results before cache blobs are needed: with no cache
+// payload, a source attempt that failed ends the upload in success with the summary, and one that
+// succeeded fails it after its failure writes; neither writes a pass.
+func TestUploadWritesFailuresWhenCachePayloadIsMissing(t *testing.T) {
+	d := digestOf(t, uploads, "flip-fail", "//:flaky_test")
+	for _, conclusion := range []string{"failure", "cancelled", "timed_out", "success"} {
+		t.Run(conclusion, func(t *testing.T) {
+			h := newHarness(t)
+			h.gh.addRun(runSpec{id: 271, event: "merge_group", branch: "gh-readonly-queue/main/pr-12-" + strings.Repeat("6", 40), attempts: oneAttempt(conclusion)})
+			s := stage(t, uploads, "flip-fail", 271, 1)
+			h.gh.addArtifact(271, s.resultsName(), t0.Add(10*time.Minute), s.results)
+			if conclusion == "success" {
+				h.upload(271, 1, "workflow_run").require(t, 1, "the results artifact "+s.resultsName()+" has no cache artifact")
+				h.absent(bucket.Shared.Marker(271, 1))
+			} else {
+				h.upload(271, 1, "workflow_run").require(t, 0, "failure records complete; source cache payload missing; no pass entries uploaded")
+				h.object(bucket.Shared.Marker(271, 1))
+			}
+			h.requireFailure(bucket.Shared.AC(d))
+			if len(rowsOf(t, h, bucket.Shared, d)) != 1 {
+				t.Errorf("the failure's index row was not written")
+			}
+			for _, w := range h.fake.Writes() {
+				if w.Kind == string(bucket.KindPass) || w.Kind == string(bucket.KindBlob) {
+					t.Errorf("the upload wrote %s (%s) with no cache payload", w.Name, w.Kind)
+				}
+			}
+		})
+	}
+}
+
+// The order of writes: every failure record before any blob, pass, row or marker (R20).
+func TestUploadWritesFailuresFirst(t *testing.T) {
+	h := newHarness(t)
+	h.gh.addRun(runSpec{id: 281, event: "merge_group", branch: "gh-readonly-queue/main/pr-13-" + strings.Repeat("7", 40), attempts: oneAttempt("failure")})
+	h.gh.addPair(281, stage(t, artifacts, "executed", 281, 1), t0.Add(10*time.Minute))
+	h.gh.addPair(281, stage(t, uploads, "flip-fail", 281, 1), t0.Add(11*time.Minute))
+	h.gh.addPair(281, stage(t, uploads, "browser-retry", 281, 1), t0.Add(12*time.Minute))
+	h.upload(281, 1, "workflow_run").require(t, 0)
+	kinds := h.kinds()
+	failures := 0
+	for failures < len(kinds) && kinds[failures] == string(bucket.KindFailure) {
+		failures++
+	}
+	if failures != 2 || slices.Contains(kinds[failures:], string(bucket.KindFailure)) {
+		t.Errorf("the write log's kinds are %v, want the two failure records first and no failure after them", kinds)
+	}
+	if last := kinds[len(kinds)-1]; last != string(bucket.KindMarker) {
+		t.Errorf("the last write is a %s, want the marker", last)
+	}
+}
+
+// A bucket that does not answer for a while costs a wait: each write is tried again until it
+// answers, and the upload completes (R20).
+func TestUploadRetriesUntilTheBucketAnswers(t *testing.T) {
+	h := newHarness(t)
+	h.gh.addRun(runSpec{id: 291, event: "merge_group", branch: "gh-readonly-queue/main/pr-14-" + strings.Repeat("8", 40), attempts: oneAttempt("failure")})
+	h.gh.addPair(291, stage(t, uploads, "flip-fail", 291, 1), t0.Add(10*time.Minute))
+	h.fake.StopAnswering(1500 * time.Millisecond)
+	r := h.upload(291, 1, "workflow_run", "--try-timeout", "300ms")
+	r.require(t, 0, "tried again")
+	h.requireFailure(bucket.Shared.AC(digestOf(t, uploads, "flip-fail", "//:flaky_test")))
+	h.object(bucket.Shared.Marker(291, 1))
+}
+
+// A bucket that answers no write before the deadline: the upload fails, names the run and the
+// attempt, and writes nothing (R20).
+func TestUploadUnreachableBucketFailsNamingTheRun(t *testing.T) {
+	h := newHarness(t)
+	h.gh.addRun(runSpec{id: 301, event: "merge_group", branch: "gh-readonly-queue/main/pr-15-" + strings.Repeat("9", 40), attempts: oneAttempt("failure")})
+	h.gh.addPair(301, stage(t, uploads, "flip-fail", 301, 1), t0.Add(10*time.Minute))
+	h.fake.StopAnswering(time.Hour)
+	h.upload(301, 1, "workflow_run", "--deadline", "2s", "--try-timeout", "300ms").require(t, 1, "upload of run 301 attempt 1 did not reach the bucket")
+	if w := h.fake.Writes(); len(w) != 0 {
+		t.Errorf("the bucket was written: %+v", w)
+	}
+	if names := h.fake.Names(); len(names) != 0 {
+		t.Errorf("the bucket holds %v", names)
+	}
+}
+
+// A blob that a pass entry names and that the bucket already holds gets its customTime moved
+// forward, in place, so no entry outlives a blob it names (R5).
+func TestUploadMovesBlobCustomTimeForward(t *testing.T) {
+	h := newHarness(t)
+	h.gh.addRun(runSpec{id: 311, event: "merge_group", branch: "gh-readonly-queue/main/pr-16-" + strings.Repeat("a", 40), attempts: oneAttempt("success")})
+	s := stage(t, artifacts, "executed", 311, 1)
+	pass := digestOf(t, artifacts, "executed", "//:pass_test")
+	a, err := bucket.ParseActionResult(cacheEntry(t, s.cache, "ac", pass))
+	if err != nil {
+		t.Fatal(err)
+	}
+	stdout := a.StdoutDigest.Hash
+	old := time.Now().Add(-20 * 24 * time.Hour).UTC().Truncate(time.Second)
+	generation := h.fake.Put(bucket.Shared.CAS(stdout), cacheEntry(t, s.cache, "cas", stdout), bucket.Meta{Kind: bucket.KindBlob, Run: 1, Attempt: 1}.Metadata(), old)
+	h.gh.addPair(311, s, t0.Add(10*time.Minute))
+	h.upload(311, 1, "workflow_run").require(t, 0)
+	blob := h.object(bucket.Shared.CAS(stdout))
+	if !blob.CustomTime.After(old.Add(19*24*time.Hour)) || blob.Generation != generation {
+		t.Errorf("the blob's customTime is %s at generation %d, want it moved forward from %s at generation %d", blob.CustomTime, blob.Generation, old, generation)
+	}
+	entry := h.requirePass(bucket.Shared.AC(pass), cacheEntry(t, s.cache, "ac", pass))
+	if blob.CustomTime.Before(entry.CustomTime) {
+		t.Errorf("the blob's customTime %s is before its entry's %s", blob.CustomTime, entry.CustomTime)
+	}
+}
+
+// The real Playwright report of one row that failed and passed on its retry names that row, and
+// a report whose rows passed names none.
+func TestUploadRecordsARetriedRowAsAFailure(t *testing.T) {
+	report, err := os.ReadFile(testdata("playwright", "report.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows, err := retriedRows(report)
+	if err != nil || len(rows) != 1 || !strings.Contains(rows[0], "passes once its marker exists (failed on try 1)") {
+		t.Errorf("the retried report names %q (%v), want its one row, failed on try 1", rows, err)
+	}
+	passed, err := os.ReadFile(testdata("artifacts", "executed", "results", "testlogs", "d000003", "test.outputs", "playwright-report.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rows, err := retriedRows(passed); err != nil || len(rows) != 0 {
+		t.Errorf("a report whose rows passed names %q (%v)", rows, err)
+	}
+	if _, err := retriedRows([]byte(`{"config": {}}`)); err == nil {
+		t.Errorf("a report with no suites reads as one with no failed row")
+	}
+}
+
+// End to end: a browser-style target exits 0, and its Playwright report holds a row that failed
+// and passed on its retry, so the upload records a failure for its digest and writes no pass for
+// it (R5).
+func TestUploadRecordsARetriedBrowserRowAsAFailure(t *testing.T) {
+	h := newHarness(t)
+	h.gh.addRun(runSpec{id: 321, event: "merge_group", branch: "gh-readonly-queue/main/pr-17-" + strings.Repeat("b", 40), attempts: oneAttempt("success")})
+	s := stage(t, uploads, "browser-retry", 321, 1)
+	h.gh.addPair(321, s, t0.Add(10*time.Minute))
+	d := digestOf(t, uploads, "browser-retry", "//:browser_retry_test")
+	if _, err := os.Stat(filepath.Join(s.cache, "bazel-new", "ac", d[:2], d)); err != nil {
+		t.Fatalf("the fixture's cache artifact holds no pass for %s, so the case proves nothing: %v", d, err)
+	}
+	h.upload(321, 1, "workflow_run").require(t, 0, "failure "+bucket.Shared.AC(d), "passes once its marker exists (failed on try 1)")
+	h.requireFailure(bucket.Shared.AC(d))
+	for _, w := range h.fake.Writes() {
+		if w.Name == bucket.Shared.AC(d) && w.Kind != string(bucket.KindFailure) {
+			t.Errorf("the upload wrote a %s at %s", w.Kind, w.Name)
+		}
+	}
+	rows := rowsOf(t, h, bucket.Shared, d)
+	if len(rows) != 1 || rows[0].Status != statusFailure {
+		t.Errorf("the index rows of %s are %+v, want one failure", d, rows)
+	}
+}
+
+// Under --flaky_test_attempts=2, a test that failed and then passed is a failure of its digest:
+// the passing try's entry in the cache artifact is not written (R5).
+func TestPassOnALaterTryIsAFailure(t *testing.T) {
+	h := newHarness(t)
+	h.gh.addRun(runSpec{id: 331, event: "merge_group", branch: "gh-readonly-queue/main/pr-18-" + strings.Repeat("c", 40), attempts: oneAttempt("success")})
+	s := stage(t, artifacts, "retry", 331, 1)
+	h.gh.addPair(331, s, t0.Add(10*time.Minute))
+	d := digestOf(t, artifacts, "retry", "//:flaky_test")
+	if a, err := bucket.ParseActionResult(cacheEntry(t, s.cache, "ac", d)); err != nil || a.ExitCode != 0 {
+		t.Fatalf("the fixture's cache artifact holds no pass of the second try for %s: %v", d, err)
+	}
+	h.upload(331, 1, "workflow_run").require(t, 0, "failure "+bucket.Shared.AC(d))
+	h.requireFailure(bucket.Shared.AC(d))
+}
+
+// The audit mode's failure, whose spawn has no digest, takes its digest from the index by its
+// input key, so the pass the cache held for that digest becomes a failure; the audit run writes
+// no index row (R7).
+func TestUploadRecordsADailyFailureByKey(t *testing.T) {
+	h := newHarness(t)
+	d := digestOf(t, uploads, "flip-pass", "//:flaky_test")
+	h.gh.addRun(runSpec{id: 341, event: "merge_group", branch: "gh-readonly-queue/main/pr-19-" + strings.Repeat("d", 40), attempts: oneAttempt("success")})
+	h.gh.addPair(341, stage(t, uploads, "flip-pass", 341, 1), t0.Add(10*time.Minute))
+	h.upload(341, 1, "workflow_run").require(t, 0)
+	h.requirePass(bucket.Shared.AC(d), cacheEntry(t, testdata(uploads, "flip-pass", "cache"), "ac", d))
+	rows := len(rowsOf(t, h, bucket.Shared, d))
+
+	h.gh.addRun(runSpec{id: 342, event: "schedule", branch: "main", attempts: oneAttempt("failure")})
+	h.gh.addPair(342, stage(t, uploads, "daily-fail", 342, 1), t0.Add(10*time.Minute))
+	h.upload(342, 1, "workflow_run").require(t, 0, "failure "+bucket.Shared.AC(d))
+	h.requireFailure(bucket.Shared.AC(d))
+	if got := len(rowsOf(t, h, bucket.Shared, d)); got != rows {
+		t.Errorf("the audit run wrote %d index rows for %s", got-rows, d)
+	}
+}
+
+// A run with no invocation artifact (any run before the reuse pull request) prints so, writes
+// nothing and succeeds.
+func TestUploadOfARunWithNoInvocationArtifactsWritesNothing(t *testing.T) {
+	h := newHarness(t)
+	h.gh.addRun(runSpec{id: 351, event: "pull_request", branch: "legion/ACME-7", attempts: oneAttempt("success")})
+	h.gh.addArtifact(351, "go-test-events-1", t0.Add(10*time.Minute), testdata("github"))
+	h.upload(351, 1, "workflow_run").require(t, 0, "no invocation artifacts")
+	h.requireNoRequest()
+}
+
+// The program's record of every request it sent the bucket is the stand-in's own log of what it
+// received: method, path, status, the bytes each way, and each write's object, generation and size.
+func TestUploadRecordsEveryBucketRequest(t *testing.T) {
+	h := newHarness(t)
+	h.gh.addRun(runSpec{id: 361, event: "merge_group", branch: "gh-readonly-queue/main/pr-20-" + strings.Repeat("e", 40), attempts: oneAttempt("failure")})
+	h.gh.addPair(361, stage(t, artifacts, "executed", 361, 1), t0.Add(10*time.Minute))
+	h.gh.addPair(361, stage(t, uploads, "flip-fail", 361, 1), t0.Add(11*time.Minute))
+	h.upload(361, 1, "workflow_run", "--writers", "1").require(t, 0)
+	recorded, err := bucket.ReadRecords(h.record)
+	if err != nil {
+		t.Fatal(err)
+	}
+	served := h.fake.Requests()
+	if len(recorded) == 0 || len(recorded) != len(served) {
+		t.Fatalf("the program recorded %d requests and the stand-in served %d", len(recorded), len(served))
+	}
+	writes := 0
+	for i := range recorded {
+		got, want := recorded[i], served[i]
+		if got.Time.IsZero() || got.Time.After(want.Time.Add(time.Second)) {
+			t.Errorf("request %d left at %s, and the stand-in got it at %s", i, got.Time, want.Time)
+		}
+		got.Time, want.Time = time.Time{}, time.Time{}
+		if got != want {
+			t.Errorf("request %d: recorded %+v, served %+v", i, got, want)
+		}
+		if got.Method == "POST" && got.Status == 200 {
+			writes++
+			if got.Object == "" || got.Generation == 0 || got.Size == 0 {
+				t.Errorf("the write %+v names no object, generation or size", got)
+			}
+		}
+	}
+	if writes == 0 {
+		t.Errorf("the record holds no write")
+	}
+}
+
+// The program prints the GitHub ID token's issuer, audience and expiry and the access token's
+// expiry, for c-writers, and never either token's value.
+func TestUploadPrintsTheCredentialsClaimsAndNoToken(t *testing.T) {
+	h := newHarness(t)
+	h.gh.addRun(runSpec{id: 371, event: "merge_group", branch: "gh-readonly-queue/main/pr-21-" + strings.Repeat("f", 40), attempts: oneAttempt("success")})
+	h.gh.addPair(371, stage(t, artifacts, "executed", 371, 1), t0.Add(10*time.Minute))
+	idExpiry := time.Date(2026, 12, 5, 23, 0, 0, 0, time.UTC)
+	accessExpiry := time.Date(2026, 12, 6, 0, 0, 0, 0, time.UTC)
+	tokens := credentialServers(t, "https://iam.googleapis.com/example-provider", idExpiry, accessExpiry)
+	r := h.upload(371, 1, "workflow_run", "--id-token-audience", "https://iam.googleapis.com/example-provider", "--tokeninfo-url", tokens.tokeninfo)
+	r.require(t, 0,
+		"GitHub ID token: issuer https://token.actions.githubusercontent.com, audience https://iam.googleapis.com/example-provider, expires 2026-12-05T23:00:00Z",
+		"Google access token: expires 2026-12-06T00:00:00Z")
+	for _, secret := range []string{tokens.idToken, tokens.access, tokens.request} {
+		if strings.Contains(r.out, secret) {
+			t.Errorf("the output holds a token's value %q", secret)
+		}
+	}
+}
+
+// executedDigest is the action digest of the first executed spawn of label with the mnemonic given.
+func executedDigest(t *testing.T, set, name, label, mnemonic string) string {
+	t.Helper()
+	a := fixture(t, set, name)
+	for i := range a.Log.Spawns {
+		if s := &a.Log.Spawns[i]; s.TargetLabel == label && s.Mnemonic == mnemonic && !s.CacheHit && s.Digest != nil {
+			return s.Digest.Hash
+		}
+	}
+	t.Fatalf("%s/%s has no executed %s spawn of %s", set, name, mnemonic, label)
+	return ""
+}
+
+// blobOf is the digest of the one output file of the entry of hash in a cache artifact.
+func blobOf(t *testing.T, cache, hash string) string {
+	t.Helper()
+	a, err := bucket.ParseActionResult(cacheEntry(t, cache, "ac", hash))
+	if err != nil || len(a.Files) != 1 {
+		t.Fatalf("the entry %s holds %d output files (%v), want one", hash, len(a.Files), err)
+	}
+	return a.Files[0].Digest.Hash
+}
+
+// rowsOf reads the index rows of the digest in the namespace.
+func rowsOf(t *testing.T, h *harness, ns bucket.Namespace, digest string) []row {
+	t.Helper()
+	var rows []row
+	for _, name := range h.fake.Names() {
+		if strings.HasPrefix(name, string(ns)+"index/v1/") && strings.Contains(name, "/"+digest+"/") {
+			o, _ := h.fake.Object(name)
+			r, err := decodeRow(o.Data)
+			if err != nil {
+				t.Fatalf("%s: %v", name, err)
+			}
+			rows = append(rows, r)
+		}
+	}
+	return rows
+}
+
+// gcsOf is a Cloud Storage client of the harness's stand-in.
+func gcsOf(t *testing.T) *bucket.GCS {
+	t.Helper()
+	rec, err := bucket.NewRecorder(filepath.Join(t.TempDir(), "reads.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = rec.Close() })
+	g, err := bucket.NewGCS(context.Background(), testBucket, "", rec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = g.Close() })
+	return g
+}

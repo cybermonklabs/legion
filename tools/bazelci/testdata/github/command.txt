@@ -1,0 +1,10 @@
+# GitHub's REST API answers of cybermonklabs/legion's runs, each saved whole on 2026-12-06, read-only, with gh api.
+gh api repos/cybermonklabs/legion/actions/runs/47573041552 > run-pull-request.json
+gh api repos/cybermonklabs/legion/actions/runs/47573041552/attempts/1 > run-pull-request-attempt-1.json
+gh api repos/cybermonklabs/legion/actions/runs/47573041552/attempts/2 > run-pull-request-attempt-2.json
+gh api repos/cybermonklabs/legion/actions/runs/47573041552/attempts/3 > run-pull-request-attempt-3.json
+gh api 'repos/cybermonklabs/legion/actions/runs/47573041552/artifacts?per_page=100' > run-pull-request-artifacts.json
+gh api repos/cybermonklabs/legion/actions/runs/47579031385 > run-merge-group.json
+gh api repos/cybermonklabs/legion/actions/runs/47447270607 > run-schedule.json
+gh api repos/cybermonklabs/legion/actions/runs/47569279272 > run-dispatch.json
+gh api 'repos/cybermonklabs/legion/actions/workflows/ci.yaml/runs?status=cancelled&per_page=5' > workflow-runs-cancelled.json

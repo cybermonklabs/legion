@@ -1,6 +1,6 @@
 # tools/bazelci/testdata
 
-The fixtures of `tools/bazelci/execlog` and `tools/bazelci/bep`, each captured from the real program by `tools/bazelci/cmd/bazel-capture`.
+The fixtures of `tools/bazelci/execlog`, `tools/bazelci/bep`, `tools/bazelci/bucket` and `tools/bazelci/cmd/bazel-cache`, each captured from the real program by `tools/bazelci/cmd/bazel-capture`, or, for GitHub's API (`github/`), saved whole from `gh api`.
 No fixture is written by hand.
 Each fixture directory holds `command.txt`, the exact commands that made it, setup commands included; the sections below list every command.
 
@@ -8,7 +8,7 @@ Each fixture directory holds `command.txt`, the exact commands that made it, set
 
 | Directory | What it is |
 | --- | --- |
-| `capture-ws/` | A Bazel workspace of its own (`MODULE.bazel`, `.bazelversion` 8.9.0; it also builds under 9.3.3): `pass_test`, `fail_test`, `timeout_test` (sleeps past `--test_timeout=3`), `sharded_test` (`shard_count = 2`), `flaky_test` (fails on its first try and passes on its second), `reports_test` (writes its own `test.xml` and `playwright-report.json` into `$TEST_UNDECLARED_OUTPUTS_DIR`, the path the browser targets' Playwright JSON report takes), the `genrule` `gen`, and `inputs_test`, which holds each kind of typed input (a source file, a data directory, an unresolved symlink, a runfiles symlink, optionally an empty directory and an empty file, arguments, `exec_properties`), its values in `variant.bzl` and its rules in `defs.bzl`. |
+| `capture-ws/` | A Bazel workspace of its own (`MODULE.bazel`, `.bazelversion` 8.9.0; it also builds under 9.3.3): `pass_test`, `fail_test`, `timeout_test` (sleeps past `--test_timeout=3`), `sharded_test` (`shard_count = 2`), `flaky_test` (fails on its first try and passes on its second), `reports_test` (writes its own `test.xml` and `playwright-report.json` into `$TEST_UNDECLARED_OUTPUTS_DIR`, the path the browser targets' Playwright JSON report takes), `browser_retry_test` (exits 0 and writes `playwright-retry-report.json`, a byte copy of `playwright/report.json` that `bazel-capture uploads` checks, as its `playwright-report.json`: a browser target whose Playwright runner retried a row), the `genrule` `gen`, and `inputs_test`, which holds each kind of typed input (a source file, a data directory, an unresolved symlink, a runfiles symlink, optionally an empty directory and an empty file, arguments, `exec_properties`), its values in `variant.bzl` and its rules in `defs.bzl`. |
 | `capture-ext/` | The module `ext`, which `capture-ws` takes by `local_path_override`: its `ext_test` has a runfiles tree with no file of `capture-ws`, so the compact log gives it a `_main/.runfile` input with no digest. |
 | `capture-playwright/` | One Playwright spec that needs no browser: it fails while its marker file is absent, writes it, and so passes on its retry (`retries: 1`). |
 
@@ -30,9 +30,24 @@ go -C tools run ./bazelci/cmd/bazel-capture playwright --scratch=/legion/scratch
 go -C tools run ./bazelci/cmd/bazel-capture bazel --scratch=/legion/scratch/tmp/infra-7803/capture --bazel=/legion/scratch/tmp/infra-7803/bin/bazelisk --bazelisk-home=/legion/scratch/tmp/infra-7803/bazelisk --output-user-root=/legion/scratch/tmp/infra-7803/bazel-root --bazel-remote=/legion/scratch/tmp/infra-7803/bin/bazel-remote
 go -C tools run ./bazelci/cmd/bazel-capture bazel --bazel-version=9.3.3 --scratch=/legion/scratch/tmp/infra-7803/capture --bazel=/legion/scratch/tmp/infra-7803/bin/bazelisk --bazelisk-home=/legion/scratch/tmp/infra-7803/bazelisk --output-user-root=/legion/scratch/tmp/infra-7803/bazel-root-9 --bazel-remote=/legion/scratch/tmp/infra-7803/bin/bazel-remote
 go -C tools run ./bazelci/cmd/bazel-capture artifact --head-sha=d679cfeb6efb6d31582c7a8b5ec4502cc63be8fd --scratch=/legion/scratch/tmp/infra-7803/capture --bazel=/legion/scratch/tmp/infra-7803/bin/bazelisk --bazelisk-home=/legion/scratch/tmp/infra-7803/bazelisk --output-user-root=/legion/scratch/tmp/infra-7803/bazel-root --bazel-remote=/legion/scratch/tmp/infra-7803/bin/bazel-remote
+go -C tools run ./bazelci/cmd/bazel-capture uploads --head-sha=d679cfeb6efb6d31582c7a8b5ec4502cc63be8fd --scratch=/legion/scratch/tmp/infra-7803/capture --bazel=/legion/scratch/tmp/infra-7803/bin/bazelisk --bazelisk-home=/legion/scratch/tmp/infra-7803/bazelisk --output-user-root=/legion/scratch/tmp/infra-7803/bazel-root --bazel-remote=/legion/scratch/tmp/infra-7803/bin/bazel-remote
 ```
 
-The exact line of every command each capture ran, in order, is in `playwright/command.txt`, `bazel/command.txt` and `artifacts/command.txt`, and each fixture directory's own `command.txt` holds the lines that made it.
+The GitHub API answers are each one read-only request, saved whole (`gh api <path> > <file>`):
+
+```sh
+gh api repos/cybermonklabs/legion/actions/runs/47573041552 > github/run-pull-request.json
+gh api repos/cybermonklabs/legion/actions/runs/47573041552/attempts/1 > github/run-pull-request-attempt-1.json
+gh api repos/cybermonklabs/legion/actions/runs/47573041552/attempts/2 > github/run-pull-request-attempt-2.json
+gh api repos/cybermonklabs/legion/actions/runs/47573041552/attempts/3 > github/run-pull-request-attempt-3.json
+gh api 'repos/cybermonklabs/legion/actions/runs/47573041552/artifacts?per_page=100' > github/run-pull-request-artifacts.json
+gh api repos/cybermonklabs/legion/actions/runs/47579031385 > github/run-merge-group.json
+gh api repos/cybermonklabs/legion/actions/runs/47447270607 > github/run-schedule.json
+gh api repos/cybermonklabs/legion/actions/runs/47569279272 > github/run-dispatch.json
+gh api 'repos/cybermonklabs/legion/actions/workflows/ci.yaml/runs?status=cancelled&per_page=5' > github/workflow-runs-cancelled.json
+```
+
+The exact line of every command each capture ran, in order, is in `playwright/command.txt`, `bazel/command.txt`, `artifacts/command.txt` and `uploads/command.txt`, and each fixture directory's own `command.txt` holds the lines that made it.
 What each one ran, after the common flags below (`<cache>` is a CI job's cache flags):
 
 | Fixture | Commands |
@@ -58,8 +73,13 @@ What each one ran, after the common flags below (`<cache>` is a CI job's cache f
 | `artifacts/sharded` | `bazel test <cache> //:sharded_test` with a new disk cache; `bep.Bundle` |
 | `artifacts/retry` | the marker directory emptied; `bazel test <cache> --flaky_test_attempts=2 --test_env=CAPTURE_MARKER_DIR=<it> --sandbox_writable_path=<it> //:flaky_test` with a new disk cache; `bep.Bundle` |
 | `artifacts/audit` | `bazel clean`; `bazel test --nocache_test_results --noremote_accept_cached //:pass_test //:reports_test @ext//:ext_test` with no remote and no disk cache; `bep.Bundle` with no disk cache |
+| `uploads/build` | `bazel clean`; `bazel test <cache> //:gen //:pass_test` with a new disk cache; `bep.Bundle` |
+| `uploads/browser-retry` | `bazel clean`; `bazel test <cache> //:browser_retry_test` with a new disk cache; `bep.Bundle` |
+| `uploads/flip-pass` | `bazel clean`; the marker directory emptied and `flaky_test.tried` written in it; `bazel test <cache> --test_env=CAPTURE_MARKER_DIR=<it> --sandbox_writable_path=<it> //:flaky_test` with a new disk cache (it passes); `bep.Bundle` |
+| `uploads/flip-fail` | `bazel clean`; the marker directory emptied; the flip-pass command with a new disk cache (it fails, exit 3, for the same digest); `bep.Bundle` |
+| `uploads/daily-fail` | `bazel clean`; the marker directory emptied; the flip-pass command with `--nocache_test_results --noremote_accept_cached` and a new disk cache (it fails with no action digest and the same input key); `bep.Bundle` |
 
-Both `bazel` and `artifact` end with `bazel shutdown`.
+`bazel`, `artifact` and `uploads` end with `bazel shutdown`.
 
 Without `--bazel` and `--bazel-remote` the command runs `go run github.com/bazelbuild/bazelisk@v1.31.0` and `go run github.com/buchgr/bazel-remote/v2@v2.6.4` itself.
 Every Bazel command has the pod's startup flags (`--output_user_root=… --host_jvm_args=-Xmx1536m`), `USE_BAZEL_VERSION=8.9.0` (9.3.3 for `bazel-9.3.3/`), and an environment of `PATH`, `HOME`, `USER` and `TMPDIR` alone, because Bazel writes its client's whole environment into the build events (`--client_env` in the unstructured command line).
@@ -81,6 +101,8 @@ A CI job's cache flags are `--disk_cache=<new directory> --remote_cache=grpc://1
 | `bazel-remote-bucket/` | `bazel` | Each object that bazel-remote `--storage_mode=uncompressed --http_proxy.url=…` PUT to a recording stand-in of its HTTP backend (bazel-capture's own Go server) for one build's results: `objects/<name>`, `objects.json` (name, length, SHA-256) and `requests.txt`. |
 | `artifacts/<case>/results/`, `artifacts/<case>/cache/` | `artifact` | Paired invocation artifacts that `bep.Bundle` wrote after real invocations: `executed`, `served` (a remote hit of the executed run's results, which reach bazel-remote through its HTTP API the way the uploader puts `bazel-new` into the bucket), `sharded`, `retry` and `audit` (no remote and no disk cache, so no action digest, and a cache artifact of `invocation-id.txt` alone). |
 | `artifacts/served-proof.txt` | `artifact` | The served-download proof: each report the served run names, against the executed run's copy, by bytes and SHA-256. |
+| `uploads/<case>/results/`, `uploads/<case>/cache/` | `uploads` | The upload harness's paired artifacts (`tools/bazelci/cmd/bazel-cache`): `build` (a genrule's entry beside a test's), `browser-retry` (a target that passed whose Playwright report holds a row that failed and passed on its retry), and one digest of `//:flaky_test` passed (`flip-pass`), failed (`flip-fail`) and failed in the daily audit mode with no digest and the same input key (`daily-fail`); the capture checks the digests and keys. |
+| `github/*.json` | `gh api` | GitHub's own answers for a pull request's run of `ci.yaml` with two attempts, each attempt, an attempt it does not have (404) and its artifacts, for a merge group's, a scheduled and a dispatched run, and for a list of a workflow's runs (`workflow-runs-cancelled.json`); the upload's and the sweep's harness fakes the API in their shapes, the sweep's upload runs from that list's run with the upload workflow's name, path and title. No fork's run is saved: the one fork pull request's run names its author, so the harness makes a fork's run by giving the pull request's run another head repository. No answer with an expired artifact is saved either: none of the runs read held one, so the harness sets `expired` on an artifact of the captured list. A dispatch is a write, so its answer (204, no body, as GitHub's documentation gives it) is not captured. |
 
 Git keeps no empty directory, so the testlogs copies and the artifacts' `testlogs/` hold no `test.raw_splitlogs/`; nothing reads one.
 `.gitignore` here re-includes the `*.log` reports that the repository's root `.gitignore` drops.

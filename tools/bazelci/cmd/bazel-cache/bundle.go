@@ -1,0 +1,63 @@
+package main
+
+import (
+	"fmt"
+	"io"
+	"os"
+	"strconv"
+
+	"github.com/spf13/cobra"
+
+	"github.com/sjawhar/legion/tools/bazelci/bep"
+)
+
+// bundle exposes bep.Bundle, the collector each CI job runs after each invocation: it writes the
+// invocation's results/ and cache/ directories, which the job uploads as
+// bazel-results-<job>-<invocation>-<attempt> and bazel-cache-<job>-<invocation>-<attempt>.
+// The origin's GitHub fields default to the job's own variables.
+func newBundle(stdout io.Writer) *cobra.Command {
+	var in bep.BundleInput
+	envInt := func(name string) int64 {
+		n, _ := strconv.ParseInt(os.Getenv(name), 10, 64)
+		return n
+	}
+	var attempt int64
+	cmd := &cobra.Command{
+		Use:   "bundle",
+		Short: "Collect one invocation's build events, compact log, reports and disk cache into its results and cache artifact directories",
+		Args:  usageArgs(cobra.NoArgs),
+		RunE: func(*cobra.Command, []string) error {
+			in.Origin.Attempt = int(attempt)
+			m, err := bep.Bundle(in)
+			if err != nil {
+				return err
+			}
+			reports := 0
+			for _, r := range m.Results {
+				reports += len(r.Reports)
+			}
+			fmt.Fprintf(stdout, "bundled invocation %s (%s %s): %d test results, %d reports in %d directories into %s; cache into %s\n",
+				m.Origin.BazelUUID, m.Origin.Job, m.Origin.Invocation, len(m.Results), reports, len(m.Directories), in.Results, in.Cache)
+			return nil
+		},
+	}
+	f := cmd.Flags()
+	f.StringVar(&in.BEP, "bep", "", "the invocation's --build_event_json_file")
+	f.StringVar(&in.ExecLog, "exec-log", "", "the invocation's --execution_log_compact_file")
+	f.StringVar(&in.DiskCache, "disk-cache", "", "the job's --disk_cache directory (none: the cache artifact holds invocation-id.txt alone)")
+	f.StringVar(&in.Results, "results", "", "the results directory to write (missing or empty)")
+	f.StringVar(&in.Cache, "cache", "", "the cache directory to write (missing or empty)")
+	f.StringVar(&in.Origin.Repository, "repository", os.Getenv("GITHUB_REPOSITORY"), "the repository (owner/name)")
+	f.StringVar(&in.Origin.HeadSHA, "head-sha", os.Getenv("GITHUB_SHA"), "the commit the job tested")
+	f.StringVar(&in.Origin.Event, "event", os.Getenv("GITHUB_EVENT_NAME"), "the run's event")
+	f.Int64Var(&in.Origin.RunID, "run-id", envInt("GITHUB_RUN_ID"), "the run's id")
+	f.Int64Var(&attempt, "attempt", envInt("GITHUB_RUN_ATTEMPT"), "the run's attempt")
+	f.StringVar(&in.Origin.Job, "job", "", "the job token: the job and its matrix identity (shard-x64-0)")
+	f.StringVar(&in.Origin.Invocation, "invocation", "", "the invocation token: the configuration group and the command's ordinal (ci-0000)")
+	f.StringVar(&in.Origin.Architecture, "architecture", "", "the runner's architecture (x64, arm64)")
+	f.StringVar(&in.Origin.Command, "command", "", "the Bazel command (build, test, run)")
+	for _, required := range []string{"bep", "exec-log", "results", "cache", "job", "invocation", "architecture", "command"} {
+		_ = cmd.MarkFlagRequired(required)
+	}
+	return cmd
+}

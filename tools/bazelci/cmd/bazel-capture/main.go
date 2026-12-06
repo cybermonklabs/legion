@@ -97,7 +97,7 @@ func newRoot(stdout, stderr io.Writer) *cobra.Command {
 	flags.IntVar(&opts.grpcPort, "grpc-port", 19092, "the 127.0.0.1 port of bazel-remote's gRPC listener")
 	flags.IntVar(&opts.httpPort, "http-port", 19093, "the 127.0.0.1 port of bazel-remote's HTTP listener")
 	flags.StringVar(&opts.bazelVersion, "bazel-version", defaultBazelVersion, "USE_BAZEL_VERSION; another version than "+defaultBazelVersion+" captures the shapes cold, disk-hit, audit and expanded into bazel-<version>/")
-	root.AddCommand(newBazel(opts, stdout, stderr), newPlaywright(opts, stdout, stderr), newArtifact(opts, stdout, stderr))
+	root.AddCommand(newBazel(opts, stdout, stderr), newPlaywright(opts, stdout, stderr), newArtifact(opts, stdout, stderr), newUploads(opts, stdout, stderr))
 	return root
 }
 
