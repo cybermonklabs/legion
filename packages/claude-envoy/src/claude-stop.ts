@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto"
 import { messageFor } from "@legion/envoy-client/errors"
+import type { ModWithdrawal } from "../hooks/mod-protocol"
 import { type BridgeStopOutcome, type BridgeTurn, stopTurn, watchTurns } from "./legion-inbox"
 import type { ModStopSession } from "./mod-session"
 import type { TmuxPaneInput } from "./session-title"
@@ -132,6 +133,13 @@ export function createClaudeStop(host: ClaudeStopOptions): ClaudeStop {
   }
 }
 
+/** A committed withdrawal's answer: the error that kept its note out, or the ids it withdrew. */
+function withdrawalOutcome(stop: ModWithdrawal): ClaudeStopOutcome {
+  return stop.error === undefined
+    ? { outcome: "stopped", withdrawn: stop.withdrawn }
+    : { outcome: "cannot_stop", reason: stop.error }
+}
+
 function tmuxStop(host: ClaudeStopOptions, tmux: NonNullable<ClaudeStopHost["tmux"]>): ClaudeStop {
   const { mod, pane } = tmux
   const inFlight = new Map<string, Promise<ClaudeStopOutcome>>()
@@ -216,10 +224,8 @@ function tmuxStop(host: ClaudeStopOptions, tmux: NonNullable<ClaudeStopHost["tmu
       ended = true
       if (!keyAttempted || event.stopReason !== "aborted" || event.stop?.token !== token) {
         completion.resolve({ outcome: "nothing" })
-      } else if (event.stop.error !== undefined) {
-        completion.resolve({ outcome: "cannot_stop", reason: event.stop.error })
       } else {
-        completion.resolve({ outcome: "stopped", withdrawn: event.stop.withdrawn })
+        completion.resolve(withdrawalOutcome(event.stop))
       }
     })
     const stillCurrent = (): boolean =>
@@ -271,11 +277,7 @@ function tmuxStop(host: ClaudeStopOptions, tmux: NonNullable<ClaudeStopHost["tmu
     // answer's bound leaves the outcome as it stands.
     if (outcome.outcome !== "stopped" && armRequested) {
       const committed = await mod.cancelStop(token, Math.max(1, answerBy - Date.now()))
-      if (committed?.error !== undefined) {
-        outcome = { outcome: "cannot_stop", reason: committed.error }
-      } else if (committed !== undefined) {
-        outcome = { outcome: "stopped", withdrawn: committed.withdrawn }
-      }
+      if (committed !== undefined) outcome = withdrawalOutcome(committed)
     }
     const waiting = marked.finish(outcome.outcome === "stopped" ? outcome.withdrawn : undefined)
     if (outcome.outcome === "stopped") {
