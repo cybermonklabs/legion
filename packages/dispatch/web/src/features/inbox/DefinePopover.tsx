@@ -408,6 +408,8 @@ export function DefinePopover({
             )}
           </p>
           {agent.state === "answered" ? (
+            // The session's answer in its own words, as the characters it gave: the reading
+            // list's `define-agent-answer`.
             <p className={`mt-1 ${prose}`}>{agent.answer}</p>
           ) : (
             <span aria-label="Asking the agent" className="mt-2 flex gap-1" role="status">

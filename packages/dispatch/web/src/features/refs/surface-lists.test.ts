@@ -2237,12 +2237,6 @@ const NOT_STORED_TEXTS: readonly { file: string; written: string; holds: string 
     written: "live.text",
   },
   {
-    file: `${FEATURES}/ask-body/AskBody.tsx`,
-    holds:
-      "the page's own word for an answer, or for saving a changed answer, the label of the ask form's answer button (`ASK_FORM_WORDS`)",
-    written: "answerLabel",
-  },
-  {
     file: `${FEATURES}/ask-body/AskHandOn.tsx`,
     holds: "the waiting-on badge's text colour, a class of the theme's badge tone",
     written: "tone.text",

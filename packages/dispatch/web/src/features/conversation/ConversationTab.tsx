@@ -388,7 +388,9 @@ function TurnPin({ onPin, pinned }: { onPin: () => void; pinned: boolean }): Rea
   return <PinButton label={pinned ? "Unpin" : "Pin"} onClick={onPin} pinned={pinned} quiet />;
 }
 
-/** A message's text and quote target, shared by ordinary and targeted message turns. */
+/** A message's text and quote target, shared by ordinary and targeted message turns. Each kind
+ *  is a row of the reading list, which a mount names in its own `surface` as written, so each
+ *  kind has its mount. */
 function MessageTurnText({
   issueKey,
   item,
@@ -399,6 +401,7 @@ function MessageTurnText({
   onQuoteReply: QuoteReply | undefined;
 }): ReactNode {
   const deleted = postDeletion(item.root);
+  const source = textSourceOf("message", item.root.id, issueKey);
   return (
     <QuotableText
       onQuote={
@@ -407,13 +410,23 @@ function MessageTurnText({
           : (blocks) => onQuoteReply(replyTargetFor(item.root, item, issueKey), blocks)
       }
     >
-      <PostBody
-        deleted={deleted}
-        markdown={item.root.body}
-        source={textSourceOf("message", item.root.id, issueKey)}
-        surface={item.kind === "message" ? "conversation-message" : "conversation-targeted-message"}
-        tree={item.root.body_tree}
-      />
+      {item.kind === "message" ? (
+        <PostBody
+          deleted={deleted}
+          markdown={item.root.body}
+          source={source}
+          surface="conversation-message"
+          tree={item.root.body_tree}
+        />
+      ) : (
+        <PostBody
+          deleted={deleted}
+          markdown={item.root.body}
+          source={source}
+          surface="conversation-targeted-message"
+          tree={item.root.body_tree}
+        />
+      )}
     </QuotableText>
   );
 }
