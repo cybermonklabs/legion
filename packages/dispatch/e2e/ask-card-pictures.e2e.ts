@@ -690,11 +690,15 @@ test("the design's 25 pictures, taken from the build beside the demo's", async (
       picture(DESKTOP, async (page, shoot) => {
         await open(page, "/issues/PANE-5/spec", documentEditor(page));
         await expect(connectedDot(page)).toBeVisible();
-        // The words stand in the middle of the viewport, so the editor's bar and Define's answer
-        // are drawn whole beside them. Left at the page's foot, past its edge, the bar was placed
-        // again during the screenshot, 112 px away from them.
-        const words = documentEditor(page).getByText("Flip audit").first();
-        await words.evaluate((element) => element.scrollIntoView({ block: "center" }));
+        if (name === "ask-card-11-define-document-edit-bar") {
+          // The words stand in the middle of the viewport, so the editor's bar is drawn whole
+          // above them. Left at the page's foot, past its edge, the bar was placed again during
+          // the screenshot, 112 px away from them. Picture 12 keeps the words where the page
+          // opens: scrolled, Define's answer closed during the screenshot, as it closes when its
+          // words leave the view.
+          const words = documentEditor(page).getByText("Flip audit").first();
+          await words.evaluate((element) => element.scrollIntoView({ block: "center" }));
+        }
         await selectTextIn(page, documentEditor(page), "Flip audit");
         if (name === "ask-card-11-define-document-edit-bar") {
           const bar = page.locator(".dispatch-action-bar").filter({ visible: true });
@@ -720,10 +724,13 @@ test("the design's 25 pictures, taken from the build beside the demo's", async (
         }
         // The editor's own key for Define: Ctrl+Alt+Y, Cmd+Alt+Y on a Mac.
         await page.keyboard.press("Control+Alt+y");
-        await expect(page.locator("[data-define-popover]")).toContainText(FLIP_AUDIT.meaning);
+        const popover = page.locator("[data-define-popover]");
+        await expect(popover).toContainText(FLIP_AUDIT.meaning);
         // The popover opens with a short transition; the picture waits for it to stand still.
         await page.waitForTimeout(300);
         await shoot(name);
+        // The answer still stands in the page the picture was taken of.
+        await expect(popover).toContainText(FLIP_AUDIT.meaning);
       })
     );
   }
