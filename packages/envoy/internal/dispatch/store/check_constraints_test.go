@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/cireconcile"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
@@ -93,6 +94,7 @@ var checkKinds = map[string]checkClass{
 	"people.people_member_kind_check":                                          words("model.MemberKinds", goWords(&model.MemberKinds), false),
 	"project_access.project_access_principal_kind_check":                       words("access.PrincipalKinds", goWords(&access.PrincipalKinds), false),
 	"projects.projects_gated_steps_check":                                      reserving(words("model.GatedStepsKnown", goWords(&model.GatedStepsKnown), false), "Project lists can retain 'decisions' until the decisions step rewrites them.", "decisions"), // kept for one release: check-narrowings
+	"projects.projects_rank_order_check":                                       words("deliveryrank.Settings", goWords(&deliveryrank.Settings), true),
 	"projects.projects_visibility_check":                                       words("model.ProjectVisibilities", goWords(&model.ProjectVisibilities), false),
 	"pull_request_closes.pull_request_closes_rule_check":                       words("prclose.Rules", goWords(&prclose.Rules), false),
 	"pull_request_heads.pull_request_heads_state_check":                        words("delivery.PullRequestHeadStates", delivery.PullRequestHeadStates, false),
@@ -118,6 +120,9 @@ var checkKinds = map[string]checkClass{
 	"comment_mentions.comment_mentions_delivery_check":         testedIn("api.validDelivery", "api.TestTheCheckRowsAgreeWithValidDelivery"),
 	"deploys.deploys_commit_sha_check":                         testedIn("api.resultCommitSHA", "api.TestTheCheckRowsAgreeWithResultCommitSHA"),
 	"deploys.deploys_program_check":                            testedIn("api.deployProgram", "api.TestTheCheckRowsAgreeWithDeployProgram"),
+	"deploys.deploys_config_fingerprint_check":                 testedIn("api.validDeployFingerprint", "api.TestTheCheckRowsAgreeWithDeployInput"),
+	"deploys.deploys_generation_check":                         testedIn("api.validDeployGeneration", "api.TestTheCheckRowsAgreeWithDeployInput"),
+	"deploys.deploys_image_digest_check":                       testedIn("api.deployImageDigest", "api.TestTheCheckRowsAgreeWithDeployInput"),
 	"github_read_attempts.github_read_attempts_cause_fits":     testedBy("githubreads.Cause", causeLengthRows),
 	"handoffs.handoffs_phase_check":                            testedBy("contracts.HandoffPhasePattern", handoffPhaseRows),
 	"issues.issues_priority_check":                             testedIn("api.parseIssuePriority", "api.TestTheCheckRowsAgreeWithParseIssuePriority"),
@@ -135,7 +140,8 @@ var checkKinds = map[string]checkClass{
 		rows: resultRoleRows, unmirroredClause: "role = ''",
 		clauseReason: "resultRoleOf produces an empty role inline when it cannot take a session's held role",
 	},
-	"issue_role_holders.issue_role_holders_role_check": testedBy("legionclaim.IsRole", issueRoleRows),
+	"issue_role_holders.issue_role_holders_role_check":                 testedBy("legionclaim.IsRole", issueRoleRows),
+	"issue_role_session_holders.issue_role_session_holders_role_check": testedBy("legionclaim.IsRole", issueRoleRows),
 	"projects.projects_slack_channels_check": {
 		kind: predicate, reason: "access.slackChannel for each element and MaxSlackChannels for the count", internalTest: "access.TestTheCheckRowsAgreeWithSlackChannel",
 		listed:       "one element that holds a comma, such as C12345678,G87654321, which the comma-joined match admits and slackChannel refuses",
@@ -200,6 +206,7 @@ var checkKinds = map[string]checkClass{
 	"issue_links.issue_links_check":                                                   rowInvariant,
 	"issue_links.issue_links_kind_check":                                              onlySQL("replaceBlockers writes the SQL literal blocked_by, not a Go enum"),
 	"issue_role_holders.issue_role_holders_session_check":                             canonicalText,
+	"issue_role_session_holders.issue_role_session_holders_session_check":             canonicalText,
 	"issue_resolved_fill.issue_resolved_fill_singleton_check":                         singleton,
 	"issue_sessions_fill.issue_sessions_fill_singleton_check":                         singleton,
 	"issues.issues_claim_complete":                                                    rowInvariant,
@@ -267,6 +274,7 @@ var checkKinds = map[string]checkClass{
 	"search_records.search_records_check1":                                            rowInvariant,
 	"search_term_queue.search_term_queue_kind_check":                                  onlySQL("search term triggers write the queue; Go reads and drains it"),
 	"search_text_versions_fill.search_text_versions_fill_id_check":                    singleton,
+	"search_text_versions_spec.search_text_versions_spec_spec_vector_check":           onlySQL("the keyword fill's statement (textversions/specvectors.go) decides row or version in SQL; no Go value is stored"),
 	"session_owners.session_owners_login_check":                                       canonicalText,
 	"session_owners.session_owners_session_id_check":                                  canonicalText,
 	"session_projects.session_projects_project_key_check":                             canonicalText,

@@ -3,6 +3,7 @@ package api
 import (
 	"encoding/json"
 	"fmt"
+	"math"
 	"strconv"
 	"strings"
 	"testing"
@@ -25,6 +26,22 @@ func TestTheCheckRowsAgreeWithDeployProgram(t *testing.T) {
 	t.Parallel()
 	holdStringCheckRows(t, storetest.Open(t), "deploys_program_check", "program", deployProgram.MatchString,
 		"", "a", "-", "0", "qa-2", strings.Repeat("a", 64), strings.Repeat("a", 65), "Qa", "qa_2", "qa/2", "qa\n")
+}
+
+func TestTheCheckRowsAgreeWithDeployInput(t *testing.T) {
+	t.Parallel()
+	db := storetest.Open(t)
+	generations := []storetest.CheckRow{{Name: "null", Values: map[string]any{"generation": nil}, Go: true}}
+	for _, generation := range []int64{math.MinInt64, -1, 0, 1, 2, math.MaxInt64} {
+		generations = append(generations, storetest.CheckRow{Name: strconv.FormatInt(generation, 10), Values: map[string]any{"generation": generation}, Go: validDeployGeneration(generation)})
+	}
+	storetest.HoldCheckRows(t, db, "deploys_generation_check", generations)
+	digest := strings.Repeat("a", 64)
+	holdStringCheckRows(t, db, "deploys_image_digest_check", "image_digest", deployImageDigest.MatchString,
+		"sha256:"+digest, "sha256:"+digest[1:], "sha256:"+digest+"a", "sha256:"+strings.ToUpper(digest), "sha512:"+digest, digest, "", "sha256:"+digest+"\n")
+	holdStringCheckRows(t, db, "deploys_config_fingerprint_check", "config_fingerprint", validDeployFingerprint,
+		"", " ", "a", strings.Repeat("a", deployFingerprintMax), strings.Repeat("a", deployFingerprintMax+1),
+		strings.Repeat("é", deployFingerprintMax), strings.Repeat("é", deployFingerprintMax+1))
 }
 
 func TestTheCheckRowsAgreeWithValidDelivery(t *testing.T) {

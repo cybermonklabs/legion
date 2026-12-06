@@ -862,6 +862,70 @@ func TestAPrunedMergeGroupDoesNotOpenAgain(t *testing.T) {
 	}
 }
 
+// Every row keeps group-7, the built entry's live group older than an hour, and young, recorded
+// within the hour, open.
+//
+// Five negative controls must fail: blocking pruning for every headless entry fails both
+// positive rows. Exempting only QUEUED fails the UNMERGEABLE positive row. Exempting every state
+// except AWAITING_CHECKS, MERGEABLE and LOCKED, while retaining the pull-request gate, fails the
+// unknown-state row. Exempting UNMERGEABLE with an unread pull request fails the unread-UNMERGEABLE
+// row. Removing the SQL head exclusion destroys group-7 and fails the positive rows.
+func TestTheQueueReadPrunesGroupsPastQueuedEntries(t *testing.T) {
+	t.Parallel()
+	checksRequested := func(head string) string {
+		return fmt.Sprintf(`{"kind":"merge_group","action":"checks_requested","repo":"acme/widgets","head_sha":%q,"head_ref":"queue","base_sha":"base"}`, head)
+	}
+	entry := func(group any, number int, head, state string, position int) map[string]any {
+		pull := any(nil)
+		if number != 0 {
+			pull = map[string]any{"number": number, "headRefOid": head}
+		}
+		return map[string]any{"headCommit": group, "pullRequest": pull, "state": state, "position": position}
+	}
+	for _, row := range []struct {
+		name   string
+		second any // the queue's second entry, behind #7's built one
+		want   []string
+	}{
+		{"a QUEUED entry whose pull request the read names", entry(nil, 8, "head-8", "QUEUED", 2), []string{"group-7", "young"}},
+		{"an UNMERGEABLE entry whose pull request the read names", entry(nil, 8, "head-8", "UNMERGEABLE", 2), []string{"group-7", "young"}},
+		{"an AWAITING_CHECKS entry with no head commit", entry(nil, 8, "head-8", "AWAITING_CHECKS", 2), []string{"group-7", "stale", "young"}},
+		{"an unknown-state entry with no head commit", entry(nil, 8, "head-8", "A_STATE_GITHUB_ADDS_LATER", 2), []string{"group-7", "stale", "young"}},
+		{"a QUEUED entry the read could not read", entry(nil, 0, "", "QUEUED", 2), []string{"group-7", "stale", "young"}},
+		{"an UNMERGEABLE entry the read could not read", entry(nil, 0, "", "UNMERGEABLE", 2), []string{"group-7", "stale", "young"}},
+		{"a null entry", nil, []string{"group-7", "stale", "young"}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
+			seedWindowHead(t, t.Context(), r.pool, "acme/widgets", 8, "main")
+			for _, head := range []string{"stale", "group-7", "young"} {
+				if _, err := RecordWindowEnvelope(t.Context(), r.pool, []string{"acme/widgets"}, checksRequested(head)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if _, err := r.pool.Exec(t.Context(), `
+				update merge_window_merge_groups set received_at = now() - interval '2 hours' where head_sha <> 'young'`); err != nil {
+				t.Fatal(err)
+			}
+			fake.mu.Lock()
+			fake.pulls = append(fake.pulls, windowTestPull(8, "main"))
+			fake.queue = []any{entry(map[string]any{"oid": "group-7"}, 7, "head-7", "AWAITING_CHECKS", 1), row.second}
+			fake.mu.Unlock()
+			if err := r.Pass(t.Context()); err != nil {
+				t.Fatalf("Pass: %v", err)
+			}
+			read, err := ReadWindow(t.Context(), r.pool, "acme/widgets")
+			if err != nil {
+				t.Fatalf("ReadWindow: %v", err)
+			}
+			if !slices.Equal(read.MergeGroups, row.want) {
+				t.Fatalf("the open merge groups after the queue read = %v, want %v", read.MergeGroups, row.want)
+			}
+		})
+	}
+}
+
 // A pull request whose opinionated reviews run past windowReviewPages pages is not read to their
 // end: its reviews are marked unread after that many pages, and the pass reads the rest of the
 // repository. #7's review event came before the pass, so #7 has the facts row the pass marks.
