@@ -16,10 +16,10 @@ on:
         description: >-
           all runs every job. bazel runs the Bazel fills alone: bazel-units, bazel-repository (the
           repository and repository contents caches), go-modules (the Go module cache), bun-cache
-          (Bun's install cache), bazel (each job's disk cache), and bazel-superseded and
-          input-fills-superseded, as the fill of a branch before a measured run of ci.yaml there
-          asks: that run must restore the go-*, architecture-check and spec-check entries
-          from main, as a merge group does, so the fill saves none of them on the branch.
+          (Bun's install cache), and bazel-superseded and input-fills-superseded, as the fill of a
+          branch before a measured run of ci.yaml there asks: that run must restore the go-*,
+          architecture-check and spec-check entries from main, as a merge group does, so the fill
+          saves none of them on the branch.
         type: choice
         options: [all, bazel]
         default: all
@@ -357,15 +357,15 @@ jobs:
         with:
           allow-empty: 'true'
 
-  # The Bazel caches each job of ci.yaml restores through .github/actions/setup-bazel: one shared
-  # repository cache per OS and architecture (platforms), and one disk cache per job and
-  # architecture (matrix), read from the units the workflows write.
+  # The repository cache each job of ci.yaml restores through .github/actions/setup-bazel: one
+  # shared entry per OS and architecture (platforms), read from the units the workflows write. No
+  # fill saves a job's disk cache: a job reads the remote cache instead, and its disk cache holds
+  # only what its own actions make.
   # why: .github/ci-notes/ci-caches.md#the-bazel-caches
   bazel-units:
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 5
     outputs:
-      matrix: ${{ steps.units.outputs.matrix }}
       platforms: ${{ steps.units.outputs.platforms }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -375,15 +375,11 @@ jobs:
             bazel
           persist-credentials: false
       - id: units
-        run: |
-          echo "matrix=$(bazel/cache-fill.sh matrix)" >> "$GITHUB_OUTPUT"
-          echo "platforms=$(bazel/cache-fill.sh platforms)" >> "$GITHUB_OUTPUT"
+        run: echo "platforms=$(bazel/cache-fill.sh platforms)" >> "$GITHUB_OUTPUT"
 
   # One shared repository cache and repository contents cache per OS and architecture, analysed
   # with --nobuild over //... and every configuration a job on that platform runs, then kept to
-  # what this fill used and saved under this commit (bazel/cache-fill.sh says how). Runs before
-  # bazel so the disk-cache legs restore this commit's caches rather than downloading in parallel
-  # on a cold fill or a dependency bump.
+  # what this fill used and saved under this commit (bazel/cache-fill.sh says how).
   # why: .github/ci-notes/ci-caches.md#the-bazel-caches
   bazel-repository:
     needs: bazel-units
@@ -433,63 +429,12 @@ jobs:
             /tmp/legion-bazel/repo-contents-cache
           key: bazel-repository-${{ runner.os }}-${{ runner.arch }}-${{ github.sha }}
 
-  # For each (job, architecture) pair that restores a disk cache, a build with no test of what the
-  # job runs with Bazel there, on the shared repository cache and the newest entry of its disk
-  # cache, which is then kept to what this build read or wrote and saved under this commit
-  # (bazel/cache-fill.sh says how). `!cancelled()` lets the disk fills still run on main's previous
-  # repository cache if one platform of bazel-repository failed.
-  bazel:
-    needs: [bazel-units, bazel-repository]
-    if: ${{ !cancelled() && needs.bazel-units.result == 'success' }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include: ${{ fromJSON(needs.bazel-units.outputs.matrix) }}
-    runs-on: ${{ matrix.runner }}
-    # Not measured: a first fill builds every target of the job from nothing (envoy-go's legs,
-    # the race units), on one runner where the job's legs build their shares on several, and
-    # tests nothing; a later one mostly reads its restored entry. 45, the most a new job may
-    # hold: cold, the longest step that built and tested one unit's leg took 32.6 min
-    # (dispatch-two-builds-go, its tests the most of it). A fill this limit cancels saves nothing,
-    # so the restore keeps main's last good fill, as it does after a fill that fails.
-    timeout-minutes: 45
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      # bazel-superseded names this leg's entry by the matrix's OS and architecture, and the
-      # restore and the save below by the runner's: the two must be one.
-      - name: Check the runner is the OS and architecture the matrix names
-        env:
-          OS: ${{ matrix.os }}
-          ARCH: ${{ matrix.arch }}
-          RUNNER_LABEL: ${{ matrix.runner }}
-        run: |
-          if [ "$RUNNER_OS" != "$OS" ] || [ "$RUNNER_ARCH" != "$ARCH" ]; then
-            echo "::error::bazel/cache-fill.sh matrix names $OS $ARCH for $RUNNER_LABEL, which runs $RUNNER_OS $RUNNER_ARCH" >&2
-            exit 1
-          fi
-      - uses: ./.github/actions/setup-bazel
-        with:
-          job: ${{ matrix.job }}
-      - name: Build what the job runs with Bazel, with no test, and keep what the build used
-        env:
-          JOB: ${{ matrix.job }}
-          RUNNER_LABEL: ${{ matrix.runner }}
-          DISK_CACHE: /tmp/legion-bazel/disk-cache
-        run: bazel/cache-fill.sh build "$JOB" "$RUNNER_LABEL"
-      # setup-bazel's path, outside the work directory, as bazel-repository's save says.
-      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: /tmp/legion-bazel/disk-cache
-          key: bazel-disk-${{ runner.os }}-${{ runner.arch }}-[${{ matrix.job }}]-${{ github.sha }}
-
-  # The Bazel entries of this ref that the fills above superseded, each deleted once its platform's
-  # or job's new entry is saved, in a job of its own so the token that may delete caches is in no
-  # job that builds code. A platform or pair whose fill saved nothing keeps its old entries
+  # The repository cache entries of this ref that the fill above superseded, each deleted once its
+  # platform's new entry is saved, in a job of its own so the token that may delete caches is in no
+  # job that builds code. A platform whose fill saved nothing keeps its old entries
   # (cache-superseded.sh).
   bazel-superseded:
-    needs: [bazel-units, bazel-repository, bazel]
+    needs: [bazel-units, bazel-repository]
     if: ${{ !cancelled() && needs.bazel-units.result == 'success' }}
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 15
@@ -504,20 +449,17 @@ jobs:
         with:
           sparse-checkout: .github
           persist-credentials: false
-      - name: Delete this ref's Bazel entries of each platform and pair that its new ones supersede
+      - name: Delete this ref's repository cache entries of each platform that its new one supersedes
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          MATRIX: ${{ needs.bazel-units.outputs.matrix }}
           PLATFORMS: ${{ needs.bazel-units.outputs.platforms }}
           SHA: ${{ github.sha }}
           REF: ${{ github.ref }}
         run: |
           set -euo pipefail
-          {
-            jq -r '.[] | "bazel-repository-\(.os)-\(.arch)"' <<<"$PLATFORMS"
-            jq -r '.[] | "bazel-disk-\(.os)-\(.arch)-[\(.job)]"' <<<"$MATRIX"
-          } | .github/scripts/cache-superseded.sh commit-batch bazel-
+          jq -r '.[] | "bazel-repository-\(.os)-\(.arch)"' <<<"$PLATFORMS" |
+            .github/scripts/cache-superseded.sh commit-batch bazel-repository-
 
   # go-modules: the Go module cache setup-bazel restores into each Bazel job, one entry for both
   # architectures (a module's files are the same on each), filled from nothing on a key no entry

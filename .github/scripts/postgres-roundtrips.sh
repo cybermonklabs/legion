@@ -30,6 +30,21 @@ idle() {
     "${localhost_urls[i]}" "${container_urls[i]}" || error "$kind burst failed for ${services[i]}"
 }
 
+# container_address <container>: the one address the service container has on the runner's Docker
+# network, the probe's second path. The tests reach each service at its published localhost port,
+# a fixed string in every run, and this path measures what that port's proxy costs them.
+container_address() {
+  local out addresses=()
+  out=$(docker inspect -f '{{range .NetworkSettings.Networks}}{{if .IPAddress}}{{println .IPAddress}}{{end}}{{end}}' "$1") ||
+    error "docker inspect failed for the service container $1"
+  if [[ -n $out ]]; then
+    mapfile -t addresses <<<"$out"
+  fi
+  (( ${#addresses[@]} == 1 )) ||
+    error "docker reports ${#addresses[@]} addresses for the service container $1 (${addresses[*]:-none}); want one"
+  printf '%s\n' "${addresses[0]}"
+}
+
 add_delay() {
   local service=$1 container=$2 delay=$3 iflink links index link veth='' qdisc
   iflink=$(docker exec "$container" cat /sys/class/net/eth0/iflink) || error "could not read iflink for $service"
@@ -91,8 +106,8 @@ start() {
 
   go -C "$root/packages/envoy" build -o "$bin" ./internal/testpg/roundtrips
   for i in "${!services[@]}"; do
-    address=$("$script_dir/postgres-service-address.sh" "${containers[i]}") || exit 1
-    container_urls[i]="container=postgres://postgres:ci@${address#address=}:5432/postgres?sslmode=disable"
+    address=$(container_address "${containers[i]}") || exit 1
+    container_urls[i]="container=postgres://postgres:ci@$address:5432/postgres?sslmode=disable"
     idle "$i" idle
   done
   if [[ -n $delay ]]; then

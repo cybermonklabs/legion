@@ -604,7 +604,6 @@ job_steps_test(
         ":action_setup_bazel",
         ":pg_connection_ceiling",
         "//.github/scripts:go-tagged-tests.sh",
-        "//.github/scripts:postgres-service-address.sh",
         "//packages/envoy:go.mod",
     ],
 )
@@ -702,7 +701,7 @@ job_steps_test(
 # envoy-go: .github/workflows/ci-job-envoy-go.yaml. Its Postgres jobs' step "Time round trips to
 # the idle service and start the round-trip probe" runs .github/scripts/postgres-roundtrips.sh,
 # which builds packages/envoy's internal/testpg/roundtrips with the host go under the root Go
-# workspace, and reads each service's address with postgres-service-address.sh.
+# workspace, and reads each service's address on the runner's Docker network itself.
 go_srcs(
     name = "envoy_go_roundtrips_go_srcs",
     deps = ["//packages/envoy/internal/testpg/roundtrips"],
@@ -725,7 +724,6 @@ job_steps_test(
         "//.github/scripts:go-cpu-exec.py",
         "//.github/scripts:go-tagged-tests.sh",
         "//.github/scripts:postgres-roundtrips.sh",
-        "//.github/scripts:postgres-service-address.sh",
         "//:go_work",
         "//packages/envoy:go.mod",
         "//packages/envoy/internal/testnats:nats.go",

@@ -3589,3 +3589,79 @@ and its axioms), `//packages/dispatch:e2e_builds` (dispatch-two-builds' contract
 server builds), and lint's `//.github/scripts:ci_citations_check`, `:bun_lock_check`,
 `:biome_tree_check` and `:image_build_inputs_check`. The manual ones (`differential`,
 `e2e_builds` and lint's four) are run by name, by the step that ran them before.
+
+## The remote cache each Bazel job reads
+
+`.github/actions/setup-bazel` gives each job that builds or tests a remote cache, so a target whose inputs a run already built or tested is served from the cache and does not run again (R1 of dispatch://INFRA-7803/spec).
+The job only reads it: the upload job after the run copies the job's new entries to the bucket.
+
+Which job reads it:
+
+- A job reads it when it builds or tests (neither `restore-cache` nor `restore-disk-cache` is `'false'`), its run is no fork's (the pull request's head repository is this repository, or the run has no pull request), and its environment holds `LEGION_CACHE_BUCKET`.
+
+- The caller's workflow sets `LEGION_CACHE_BUCKET` once, in its top-level `env:`, from the repository's secret of that name: it is the one value of the cache a job reads, so a move of it from a secret to a variable is one edit there.
+
+- A fork's run gets no secret, and a job whose environment leaves the value empty, a fork's among them, prints one line, `setup-bazel: no remote cache: <why>`, starts nothing, writes no remote line and fails no step: every target it asks for runs.
+
+- `.github/actions/setup-bazel/remote-cache.sh decide` makes that choice, and `remote-cache.test.sh` beside it holds each case.
+
+How it reads it:
+
+- setup-bazel fetches bazel-remote from the `bazel-remote` row of `.github/ci-tools.yaml` (`bazel-remote-aarch64` on an arm64 runner), held to the row's digest as bazelisk is, and starts it with `--dir=$RUNNER_TEMP/bazel-remote --max_size=20 --storage_mode=uncompressed --grpc_address=127.0.0.1:9092 --http_address=127.0.0.1:9093 --num_uploaders=0`.
+
+- `--storage_mode=uncompressed` keeps each entry as Bazel sent it, and `--num_uploaders=0` makes the job's bazel-remote write nothing to the bucket.
+
+- The sign-in to the bucket and bazel-remote's flags for the bucket's provider go in the place `remote-cache.sh start` marks, and the issue's spec gives the provider's setup.
+  Until they land, bazel-remote serves the job from its own directory alone, empty at the job's start, so every target runs.
+
+- A credentials file that sign-in writes stays out of the workspace: the root package's `glob(["**"])` would hold it under a new name in each run, and every target that holds `//:tree` would miss.
+
+- The step waits up to 30 s for the gRPC port to answer and fails, naming the cause, when it does not: something already answers on the port, bazel-remote exited (its log is printed), or the port did not answer in time.
+
+- It then prints `setup-bazel: remote cache bazel-remote <version> at grpc://127.0.0.1:9092 …`, the line a job's log shows the cache by; bazel-remote's own log is `$RUNNER_TEMP/bazel-remote.log`, and its process id is in `$RUNNER_TEMP/bazel-remote.pid`.
+
+The lines it adds to `~/.bazelrc`, each `common` so every command that takes it reads it:
+
+| Line | Why |
+| --- | --- |
+| `--remote_cache=grpc://127.0.0.1:9092` | the job's own bazel-remote |
+| `--remote_upload_local_results=false` | the job writes nothing to the cache; the upload job does |
+| `--remote_download_minimal` | a served action's outputs stay in the cache unless a later action reads them |
+| `--remote_download_regex=.*testlogs/.*` | a served test's reports (`test.log`, `test.xml` and its undeclared outputs) still land under bazel-testlogs, where the job's steps read them |
+| `--remote_timeout=10s` | a read the bucket does not answer ends within it; Bazel 8.9.0's default is 60 s |
+| `--remote_retries=1` | one retry of a read; the default is 5 |
+| `--remote_retry_max_delay=1s` | the wait before that retry |
+| `--experimental_circuit_breaker_strategy=failure` | past the threshold, Bazel stops reading the cache for the rest of the invocation, so an outage costs seconds and not 10 s an action |
+| `--experimental_remote_failure_rate_threshold=10` | the share of failed calls, in percent, that opens the breaker |
+| `--experimental_remote_failure_window_interval=60s` | the window that share is counted over |
+
+The last six are R20's values: when the bucket does not answer, a read is a miss and the action runs, so the job takes about as long as a full miss and fails nothing for it.
+A step that reads an action's output from `bazel-bin` after its build finds it only where the job built it: `--remote_download_minimal` leaves a served output in the cache, so such a step asks Bazel for it on its own command (`--remote_download_outputs=toplevel`, or a `--remote_download_regex` of its own).
+
+What every job's `~/.bazelrc` holds, whether it reads the remote cache or not:
+
+- `common --disk_cache=$RUNNER_TEMP/bazel-new`: empty at the job's start, it holds what this job's own actions made, the entries the job keeps for the upload job.
+  No step restores a disk cache from the Actions cache any more, and `.github/workflows/ci-caches.yaml` saves none (`.github/ci-notes/ci-caches.md#the-bazel-caches`).
+
+- `build:ci --build_event_json_file=$RUNNER_TEMP/bazel-invocation/bep.json` and `build:ci --execution_log_compact_file=$RUNNER_TEMP/bazel-invocation/execution-log.binpb.zst`: each build, test and run invocation under `--config=ci` writes its build events and its compact execution log there, and replaces the last invocation's, so the step that runs an invocation reads the two before the next one starts.
+  A `--config=ci` cquery or info reads build lines too and rewrites the two files, which the step has read by then.
+
+- The two lines are setup-bazel's and not `.bazelrc`'s because Bazel 8.9.0 creates neither file's directory: in a pod on 2026-12-06, an invocation whose directory was missing printed `Unable to write to '…/bep.json'. Omitting --build_event_json_file.`, and one whose log's directory was missing failed with `Error initializing execution log: … (No such file or directory)`.
+  setup-bazel makes `$RUNNER_TEMP/bazel-invocation` before it names it, and a `--config=ci` command outside CI writes neither file.
+
+- A `--build_event_json_file` on a command line replaces the rc's: `.github/actions/bazel-test` passes its own, so its invocations' `bep.json` is in its own directory, and the shared directory holds their execution log alone, until that action reads the shared directory.
+
+What `.bazelrc`'s ci configuration holds for the cache:
+
+- No `--nocache_test_results`: a test whose inputs are those of a run that passed it is served that result.
+
+- The daily audit mode is `--config=audit`, with `--config=ci`: `build:audit --noremote_accept_cached` and `test:audit --nocache_test_results`, so every action runs again and the run compares what it gets with what the cache holds for the same inputs.
+
+- `test:ci --test_env=LEGION_RUN_FUZZ_ITERS=2000` and `test:ci --test_env=LEGION_KEPT_PROPERTY_RUNS=8`: a value that differs by the kind of run gives a target a new key in each kind, so it never hits, and these are the counts a pull request ran with.
+  `.github/workflows/ci-job-daemon-go.yaml` still sets the two by lane and names them in its own `--test_env` flags; they leave with that workflow.
+
+Each service a test reaches is at a fixed address, `localhost` and the port its job publishes, such as `postgres://postgres:ci@localhost:5432/postgres?sslmode=disable`, since an address that changes between runs gives each test that reads it a new key in every run.
+dispatch-memory reached its Postgres at the container's own address on the runner's Docker network, read at run time; it now publishes 5432 as the other jobs do, and the script that read that address is gone.
+The cost of the published port was measured before (dispatch://INFRA-5962, scratch run 46055613107, three runs each way): go test's package time for `./cmd/dispatch` had a median of 547.8 s through the published port and 460.6 s at the container's address, with the port's proxy, docker-proxy, at 6.8 to 6.9 % of the machine's CPU.
+A run that serves the suite from the cache pays neither, and a run that misses pays the proxy.
+envoy-go's round-trip probe, `.github/scripts/postgres-roundtrips.sh`, still measures both paths, reading each container's address itself, so that cost stays measured.
