@@ -2,10 +2,12 @@ package workspace
 
 import (
 	"context"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
 	"io/fs"
+	"math/bits"
 	"os"
 	"path/filepath"
 	"slices"
@@ -215,23 +217,25 @@ const oldReviewStagingPrefix = ".review-"
 
 // ProvisionReviewClone makes the reviewer's own clone at request.Dir, or brings the one there to
 // the head. A new one starts empty (`git init`), with origin the shared clone's file:// URL, the
-// clone's own remote.origin.uploadpack set to reviewUploadPack and its one fetch refspec the
-// default branch's record at origin (restoreSharedOrigin), and takes each object it holds from
-// there through git's transport. Over file:// git takes each object it reads through
-// upload-pack and checks it against its name, rather than copying or linking the shared clone's
-// files (a clone from a plain path hard-links them, and ignores --filter), so the review clone
-// shares no object file with a clone another role writes to, and no objects/info/alternates the
-// shared clone holds names a store it reads; a new clone that holds one all the same is refused
+// clone's own remote.origin.uploadpack set to reviewUploadPack, its one fetch refspec the default
+// branch's record at origin and its core.abbrev the length git abbreviates object ids to in the
+// shared clone (restoreSharedOrigin), and takes each object it holds from there through git's
+// transport. Over file:// git takes each object it reads through upload-pack and checks it
+// against its name, rather than copying or linking the shared clone's files (a clone from a plain
+// path hard-links them, and ignores --filter), so the review clone shares no object file with a
+// clone another role writes to, and no objects/info/alternates the shared clone holds names a
+// store it reads; a new clone that holds one all the same is refused
 // (refuseAlternates). The review clone holds a bounded history of commits alone, with no tree
 // (--filter=tree:0): origin's branches as the shared clone records them (its refs/remotes/origin)
 // and the head, each tip fetched alone, and below them the history the review reads, fetched
 // deeper until it is whole: the merge bases the review's reads compute, every commit on a path
 // from the head or the default branch down to them, and the parents of each merge base of the
 // head and the default branch (boundReviewHistory). Below that, git and jj read the history as
-// stopping at the clone's shallow roots (.git/shallow). `git fetch --deepen=<n> origin` in the
-// clone fetches from the shared clone the default branch's tip, by the clone's one refspec, and n
-// more commits below each shallow root, which jj reads after `jj debug reindex`: jj keeps each
-// shallow root it imported as a root until then. No clone of a large repository's whole history
+// stopping at the clone's shallow roots (.git/shallow): a read below them stops there, the clone
+// takes no more history, and a reviewer reads older history from GitHub. git's own `git fetch
+// --deepen=<n>` is no way to more of it: it marks each commit n below an old root as a root
+// whether or not the clone holds that commit's parents through another path, so it can cut
+// history the clone holds. No clone of a large repository's whole history
 // fits beside a pod's other roles: a clone of every commit and tree (--filter=blob:none) of a
 // repository of 15 million objects peaked above 3.9 GB and the pod's memory guard ended it, and
 // on a synthetic history of 1.1 million commits a clone of the commits alone (--filter=tree:0)
@@ -259,9 +263,10 @@ const oldReviewStagingPrefix = ".review-"
 // a reviewer never starts on the head its clone was first made at: the git lock files a reviewer's
 // git killed mid-write left in it are removed, since its only writer is the reviewer, which is not
 // running while its next launch provisions; origin is set again to the shared clone, its
-// upload-pack and its one refspec (restoreSharedOrigin); origin's branches and the head are
-// fetched again from the shared clone, with no network, and the clone's history is bounded as a
-// new clone's is (boundReviewHistory); the trees jj's reads of the review need (fetchReviewTrees)
+// upload-pack and its one refspec, and core.abbrev to the shared clone's length
+// (restoreSharedOrigin); origin's branches and the head are fetched again from the shared clone,
+// with no network, and the clone's history is bounded as a new clone's is (boundReviewHistory);
+// the trees jj's reads of the review need (fetchReviewTrees)
 // and the blobs of the head's tree that the clone lacks are fetched, each in one transfer, since jj
 // reads no object a partial clone lacks and fetches none; jj's index is built again (`jj debug
 // reindex`), since jj reads no history that a fetch added below a root it imported; a working copy
@@ -381,10 +386,11 @@ func sharedCloneURL(clone string) string { return "file://" + clone }
 
 // makeReviewClone makes a new review clone (ProvisionReviewClone) under a temporary sibling of
 // request.Dir and renames it into place once whole: an empty repository (`git init`) whose origin
-// is the shared clone's file:// URL with reviewUploadPack and the default branch's refspec
-// (restoreSharedOrigin), then, under the shared clone's store lock, its history bounded
-// (boundReviewHistory, with at most commitBound commits), which reads the head; GitHub's remote,
-// origin's HEAD and the commits whose trees jj's reads of the review need (reviewTreeCommits);
+// is the shared clone's file:// URL with reviewUploadPack and the default branch's refspec, and
+// whose core.abbrev is the shared clone's length (restoreSharedOrigin), then, under the shared
+// clone's store lock, its history bounded (boundReviewHistory, with at most commitBound commits),
+// which reads the head; GitHub's remote, origin's HEAD and the commits whose trees jj's reads of
+// the review need (reviewTreeCommits);
 // then, in a checkout place, those trees (fetchReviewTrees), the head's checkout, which fetches
 // the head's blobs, and jj colocated with it. With replace, the clone already at Dir is removed
 // (RemoveReviewClone) only then, once the new one stands on the head, so a new clone that cannot
@@ -422,7 +428,7 @@ func makeReviewClone(ctx context.Context, run Runner, request ReviewRequest, rep
 	if _, err := RunChecked(ctx, run, []string{"git", "init", "--quiet", temporary}, reviewProvisionEnv, parent); err != nil {
 		return err
 	}
-	if err := restoreSharedOrigin(ctx, run, temporary, request.Clone, request.DefaultBranch); err != nil {
+	if err := restoreSharedOrigin(ctx, run, temporary, request.Clone, request.DefaultBranch, request.Log); err != nil {
 		return err
 	}
 	head, err := func() (string, error) {
@@ -499,10 +505,11 @@ var errStaleWorkingCopy = errors.New("jj could not update the review clone's sta
 
 // refreshReviewClone brings the review clone at request.Dir to the head (ProvisionReviewClone):
 // the stale locks under its git directory removed, origin set again to the shared clone, its
-// upload-pack and its refspec (restoreSharedOrigin), and, under the shared clone's store lock, its
-// history bounded again (boundReviewHistory, with at most commitBound commits), which fetches
-// origin's branches and the head again from the shared clone; then the commits whose trees jj's
-// reads of the review need (reviewTreeCommits), and, in a checkout place, those trees
+// upload-pack and its refspec, and core.abbrev to the shared clone's length (restoreSharedOrigin),
+// and, under the shared clone's store lock, its history bounded again (boundReviewHistory, with at
+// most commitBound commits), which fetches origin's branches and the head again from the shared
+// clone; then the commits whose trees jj's reads of the review need (reviewTreeCommits), and, in a
+// checkout place, those trees
 // (fetchReviewTrees) and the head's blobs the clone lacks, each fetched in one transfer, jj's index
 // built again (`jj debug reindex`), the working copy updated where jj finds it stale (`jj workspace
 // update-stale`), and `jj new <head>` in the clone. A clone that holds more than commitBound
@@ -522,7 +529,7 @@ func refreshReviewClone(ctx context.Context, run Runner, request ReviewRequest, 
 		store := &storeLock{locker: request.StoreLock}
 		store.lock()
 		defer store.unlock()
-		if err := restoreSharedOrigin(ctx, run, request.Dir, request.Clone, request.DefaultBranch); err != nil {
+		if err := restoreSharedOrigin(ctx, run, request.Dir, request.Clone, request.DefaultBranch, log); err != nil {
 			return "", err
 		}
 		return boundReviewHistory(ctx, run, request, request.Dir, false, commitBound)
@@ -576,24 +583,36 @@ func refreshReviewClone(ctx context.Context, run Runner, request ReviewRequest, 
 
 // restoreSharedOrigin sets the review clone's origin at dir to the shared clone's file:// URL, its
 // upload-pack to reviewUploadPack and, where defaultBranch is not empty, its one fetch refspec to
-// that branch's record at origin (+refs/remotes/origin/<defaultBranch> to the same ref), each as
-// the one value of its key. makeReviewClone sets them on the new clone, and a refresh sets them
-// again: it fetches from origin by its name, the partial clone's promisor remote, from which the
-// reviewer's git fetches each tree and blob it first reads, and the reviewer's own git, which on
-// the tmux runtime runs as every pane's user, may have written any of them since; a clone of an
-// earlier release, to which `git clone` gave the refspec +refs/heads/*:refs/remotes/origin/*,
-// takes the same refspec as a new one. By that refspec a bare `git fetch [--deepen=<n>] origin` in
-// the clone fetches the shared clone's record of the default branch, whose history passes through
-// the default branch the clone holds, and deepens each shallow root. With none it would fetch the
+// that branch's record at origin (+refs/remotes/origin/<defaultBranch> to the same ref), and its
+// core.abbrev to the length git abbreviates object ids to by itself in the shared clone at clone
+// (reviewAbbrev of sharedCloneObjects, which tells log, which may be nil, each pack index it
+// skips), each as the one value of its key. makeReviewClone sets them on the new clone, and a
+// refresh sets them again: it fetches from origin by its name, the partial clone's promisor
+// remote, from which the reviewer's git fetches each tree and blob it first reads, and the
+// reviewer's own git, which on the tmux runtime runs as every pane's user, may have written any of
+// them since; a clone of an earlier release, to which `git clone` gave the refspec
+// +refs/heads/*:refs/remotes/origin/*, takes the same refspec as a new one. By that refspec a bare
+// `git fetch origin` in the clone fetches only the shared clone's record of the default branch,
+// whose history passes through the default branch the clone holds. With none it would fetch the
 // shared clone's HEAD, a local branch of the issue's workspace, which can stand below the clone's
-// shallow roots, and a fetch into a shallow clone of a tip whose history passes through no commit
-// the clone holds above its shallow roots sends that tip's whole history. No fetch of a provision
-// changes with it: each names its refspec or its ids on the command line, and a configured
-// refspec only adds git's update of the ref it names where a fetch brings that ref, which
-// fetchBranches' own refspec writes alike.
-func restoreSharedOrigin(ctx context.Context, run Runner, dir, clone, defaultBranch string) error {
+// shallow roots, with that commit's whole history: a fetch into a shallow clone of a tip whose
+// history passes through no commit the clone holds above its shallow roots sends it all. No fetch
+// of a provision changes with it: each names its refspec or its ids on the command line, and a
+// configured refspec only adds git's update of the ref it names where a fetch brings that ref,
+// which fetchBranches' own refspec writes alike. core.abbrev is set because the review clone
+// holds a bounded history: the length git takes by itself from the clone's own count of objects
+// would be shorter than the one a clone of the whole repository prints, and a reviewer's `git
+// log`, `git show` and `git show --remerge-diff` would print other ids than that clone's.
+func restoreSharedOrigin(ctx context.Context, run Runner, dir, clone, defaultBranch string, log func(string)) error {
+	if log == nil {
+		log = func(string) {}
+	}
 	gitDir := "--git-dir=" + filepath.Join(dir, ".git")
-	pairs := [][2]string{{"remote.origin.url", sharedCloneURL(clone)}, {"remote.origin.uploadpack", reviewUploadPack}}
+	pairs := [][2]string{
+		{"remote.origin.url", sharedCloneURL(clone)},
+		{"remote.origin.uploadpack", reviewUploadPack},
+		{"core.abbrev", strconv.Itoa(reviewAbbrev(sharedCloneObjects(clone, log)))},
+	}
 	if defaultBranch != "" {
 		branch := "refs/remotes/origin/" + defaultBranch
 		pairs = append(pairs, [2]string{"remote.origin.fetch", "+" + branch + ":" + branch})
@@ -604,6 +623,84 @@ func restoreSharedOrigin(ctx context.Context, run Runner, dir, clone, defaultBra
 		}
 	}
 	return nil
+}
+
+// reviewAbbrev is the length to which git abbreviates an object id by itself (core.abbrev unset)
+// in a repository whose packs hold count objects, as git 2.53's repo_find_unique_abbrev_r computes
+// it from repo_approximate_object_count: the index of count's highest set bit plus one, halved and
+// rounded up, and no less than 7 (FALLBACK_DEFAULT_ABBREV). A shared clone of 15.5 million objects
+// gets 12, where a review clone's own few objects got 9. git still lengthens an abbreviation
+// past it where it would name two objects.
+func reviewAbbrev(count uint64) int {
+	return max((bits.Len64(count)+1)/2, 7)
+}
+
+// sharedCloneObjects is the number of objects the pack indexes of the shared clone at clone hold,
+// each `.idx` file of its git directory's objects/pack (packIndexObjects), read without running git
+// there. Loose objects are left out, as git's own count (repo_approximate_object_count) leaves
+// them out. An index that a repack removed since the directory was read counts nothing, its
+// objects being in the pack that replaced it; each other index it cannot read, and a pack directory
+// it cannot read, it tells log, naming it and why, and counts nothing of, so the length reviewAbbrev
+// makes of the count can come out shorter than git's, never longer.
+func sharedCloneObjects(clone string, log func(string)) uint64 {
+	const skipped = "; its objects are left out of the count the review clone's core.abbrev is set from"
+	pack := filepath.Join(clone, ".git", "objects", "pack")
+	entries, err := os.ReadDir(pack)
+	if err != nil {
+		if !errors.Is(err, fs.ErrNotExist) {
+			log(fmt.Sprintf("read the shared clone's pack directory: %v%s", err, skipped))
+		}
+		return 0
+	}
+	var count uint64
+	for _, entry := range entries {
+		if !strings.HasSuffix(entry.Name(), ".idx") {
+			continue
+		}
+		objects, err := packIndexObjects(filepath.Join(pack, entry.Name()))
+		switch {
+		case errors.Is(err, fs.ErrNotExist):
+		case err != nil:
+			log(err.Error() + skipped)
+		default:
+			count += uint64(objects)
+		}
+	}
+	return count
+}
+
+// packIndexSignature opens a pack index of version 2 or later (git's PACK_IDX_SIGNATURE); one of
+// version 1 opens with its fanout table.
+const packIndexSignature = "\xfftOc"
+
+// packIndexObjects is the number of objects the pack index at index holds: the last of the 256
+// big-endian entries of the fanout table that follows a version-2 index's signature and version
+// (git's gitformat-pack). An index of any other version is refused, naming it and its version:
+// git writes version 2 by default (pack.indexVersion) and reads no version past it. Any role can
+// write the shared clone, so it opens no index that is a link and never waits on one that is no
+// regular file, and refuses either.
+func packIndexObjects(index string) (uint32, error) {
+	file, err := os.OpenFile(index, os.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK, 0)
+	if err != nil {
+		return 0, fmt.Errorf("open the shared clone's pack index: %w", err)
+	}
+	defer func() { _ = file.Close() }()
+	if info, err := file.Stat(); err != nil {
+		return 0, fmt.Errorf("read the shared clone's pack index %s: %w", index, err)
+	} else if !info.Mode().IsRegular() {
+		return 0, fmt.Errorf("the shared clone's pack index %s is no regular file", index)
+	}
+	var header [8 + 256*4]byte
+	if _, err := io.ReadFull(file, header[:]); err != nil {
+		return 0, fmt.Errorf("read the signature, version and fanout table of the shared clone's pack index %s: %w", index, err)
+	}
+	if string(header[:4]) != packIndexSignature {
+		return 0, fmt.Errorf("the shared clone's pack index %s is of version 1, not 2", index)
+	}
+	if version := binary.BigEndian.Uint32(header[4:8]); version != 2 {
+		return 0, fmt.Errorf("the shared clone's pack index %s is of version %d, not 2", index, version)
+	}
+	return binary.BigEndian.Uint32(header[len(header)-4:]), nil
 }
 
 // addGitHubRemote adds the review clone's remote of repository on GitHub (ReviewGitHubRemote) to

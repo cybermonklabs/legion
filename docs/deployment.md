@@ -1445,6 +1445,12 @@ and its `pack-objects` reuses no object from the shared clone's packs and search
 `pack-objects` that reuses objects builds the reverse index of the pack it reuses from, and on a
 copy of a shared clone of 15.5 million objects, whose one large pack has no `.rev` file, that cost
 at least about 500 MiB whatever the fetch sent, where the trees of a head took 22 MiB without it.
+The clone's own `core.abbrev` is set at every launch to the length git abbreviates object ids to
+by itself in the shared clone, read from the object counts of the shared clone's pack indexes
+(loose objects left out, as git's own count leaves them out): the review clone holds a bounded
+history, so git's own length there would be shorter than the one a clone of the whole repository
+prints, 9 hex digits where that clone printed 12 on a shared clone of 15.5 million objects, and
+the reviewer's `git log`, `git show` and `git show --remerge-diff` would print other ids.
 The review clone holds a bounded history of commits alone
 (`--filter=tree:0`): origin's branches as the shared clone records them and the head, each tip
 fetched alone (`--depth=1`), and below them, fetched deeper by each shallow root's id until it
@@ -1452,12 +1458,15 @@ is whole, the history the review reads: the head's merge bases with the default 
 common ancestors jj merges for each of those that is a merge and for each merge from them to the
 head, every commit on a path from the head or the default branch down to those, and the parents
 of each of the head's merge bases. git and jj read the history as stopping at the clone's
-shallow roots (`.git/shallow`). `git fetch --deepen=<n> origin` in the clone fetches from the
-shared clone the default branch's tip, by the clone's one refspec, and n more commits below each
-shallow root, which jj reads after `jj debug reindex`: jj keeps each shallow root it imported as a
-root until then. No whole history of a large repository fits beside a pod's other roles: a clone
-of every commit and tree (`--filter=blob:none`) of a repository of 15 million
-objects peaked above 3.9 GB and the pod's memory guard ended it, and on a synthetic history of
+shallow roots (`.git/shallow`): a read below them stops there, the clone takes no more history,
+and the reviewer reads older history from GitHub. git's own `git fetch --deepen=<n>` is no way to
+more of it: it marks each commit n below an old shallow root as a root whether or not the clone
+holds that commit's parents through another path, so it can cut history the clone holds. The
+clone's one fetch refspec makes a bare `git fetch origin` in it fetch only the shared clone's
+record of the default branch, never the shared clone's HEAD, a local branch of the issue's
+workspace, with that commit's whole history. No whole history of a large repository fits beside
+a pod's other roles: a clone of every commit and tree (`--filter=blob:none`) of a repository of
+15 million objects peaked above 3.9 GB and the pod's memory guard ended it, and on a synthetic history of
 1.1 million commits a clone of the commits alone peaked at 1112 MiB and jj's import of them at
 1947 MiB, about 1.8 KiB a commit. So a review clone holds at most 100,000 commits, about 180 MiB
 of jj's import: a new clone whose history needs more is refused, naming its count and the bound,

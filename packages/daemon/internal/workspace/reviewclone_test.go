@@ -2,6 +2,7 @@ package workspace
 
 import (
 	"context"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -1045,16 +1046,15 @@ func TestAReviewCloneOfABranchOffATrunkFarAheadHoldsLittleMoreThanItsHistoryNeed
 	}
 }
 
-// A bare `git fetch --deepen=<n> origin` in a review clone, as a reviewer runs it to read more of
-// the history below the clone's shallow roots, fetches by the clone's one refspec, the default
-// branch's record at origin: the default branch's tip, whose history passes through the commits
-// the clone holds, and n more commits below each root. With no refspec it would fetch the shared
-// clone's HEAD, a local branch of the issue's workspace: here an old commit of main, below the
-// clone's roots, as `git symbolic-ref HEAD` and `git update-ref` in the shared clone set it, whose
-// whole history a fetch into a shallow clone sends. The fetch, run with the reviewer's git
-// environment, exits 0, adds to the clone's object store at least one commit and at most n for
-// each root the clone listed, and leaves base, the first commit of main, far below the old commit,
-// absent.
+// A fetch from origin in a review clone takes, by the clone's one refspec, the shared clone's
+// record of the default branch, and never the shared clone's HEAD, a local branch of the issue's
+// workspace: here an old commit of main, below the clone's roots, as `git symbolic-ref HEAD` and
+// `git update-ref` in the shared clone set it, whose whole history a fetch into a shallow clone
+// sends. No reviewer is told to deepen its clone, since git's deepen can cut history the clone
+// holds (ProvisionReviewClone), but the fetch here deepens by n so that it brings commits at all,
+// the default branch not having moved: run with the reviewer's git environment, it exits 0, adds
+// to the clone's object store at least one commit and at most n for each root the clone listed,
+// and leaves base, the first commit of main, far below the old commit, absent.
 func TestADeepenFetchInAReviewCloneBringsNoHistoryOfTheSharedClonesHEAD(t *testing.T) {
 	t.Parallel()
 	const n = 3
@@ -1628,9 +1628,10 @@ func TestAReviewCloneIsBroughtToTheCurrentHeadAtEachProvision(t *testing.T) {
 // stale, as `jj status` then says. The next provision, at a third head, stands the clone on that
 // head with a working copy jj no longer finds stale. In the first row @ moves onto the first head,
 // whose files the clone holds, and the refresh updates the working copy. In the second it moves
-// onto the default branch's commit, whose file the clone lacks and jj never fetches, so jj cannot
-// update the working copy, and the clone is made again, with a log line naming the stale working
-// copy.
+// onto the default branch's commit, whose file the clone lacks and jj never fetches, as git's
+// `rev-list --missing=print` of that commit shows before the next provision (a row whose commit
+// holds no blob the clone lacks would test nothing), so jj cannot update the working copy, and
+// the clone is made again, with a log line naming the stale working copy.
 func TestAReviewCloneWhoseJJWorkingCopyIsStaleIsBroughtToTheNextHead(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -1664,6 +1665,18 @@ func TestAReviewCloneWhoseJJWorkingCopyIsStaleIsBroughtToTheNextHead(t *testing.
 			if status, err := jj.Try(review, f.jj, "status", "--color=never", "-R", review); err == nil || !strings.Contains(status, "The working copy is stale") {
 				t.Fatalf("jj status in the review clone, after a jj that ignored its working copy moved @ = %v\n%s\nwant the stale working copy, else this test made no stale clone", err, status)
 			}
+			if tc.remade {
+				listed := f.setup.With("GIT_NO_LAZY_FETCH=1").Run(review, f.git, "rev-list", "--objects", "--no-walk", "--missing=print", onto)
+				lacked := false
+				for _, line := range strings.Split(listed, "\n") {
+					if id, missing := strings.CutPrefix(line, "?"); missing && f.setup.Run(f.origin, f.git, "cat-file", "-t", id) == "blob" {
+						lacked = true
+					}
+				}
+				if !lacked {
+					t.Fatalf("git rev-list --objects --no-walk --missing=print %s in the review clone lists no blob the clone lacks:\n%s\nso this row's stale commit holds none, and the row tests no lacking blob", onto, listed)
+				}
+			}
 
 			f.request.Head = f.commit(t, "base\nfirst\nsecond\nthird\n")
 			f.setup.Run(f.request.Clone, f.git, "fetch", "--quiet", "origin")
@@ -1684,6 +1697,134 @@ func TestAReviewCloneWhoseJJWorkingCopyIsStaleIsBroughtToTheNextHead(t *testing.
 				t.Errorf("the provision logged %q, want a line saying the clone is made again for its stale working copy: %t", logged, tc.remade)
 			}
 		})
+	}
+}
+
+// A review clone prints each object id abbreviated as a clone of the whole repository prints it:
+// its core.abbrev is the length git abbreviates ids to by itself in the shared clone, which git
+// takes from the count of the shared clone's packed objects, where git's own length in the review
+// clone, which holds a bounded history, comes from the review clone's few objects. Here the shared
+// clone fetches, in one pack, a branch of 20,000 commits that change nothing, so git abbreviates
+// its ids to 8 hex digits, and the review clone holds only that branch's tip, so git's own length
+// there is 7; the test fails where it is not shorter, since it would then test nothing. The review
+// clone's core.abbrev is then the length of the head's id as the shared clone abbreviates it, and
+// `git log --oneline -1` in the review clone prints that id; and after the reviewer adds a value
+// of its own to core.abbrev, the next provision sets it back to that one value.
+func TestAReviewClonePrintsIdsAbbreviatedAsTheSharedClonePrintsThem(t *testing.T) {
+	t.Parallel()
+	f := newReviewFixture(t)
+	f.setup.Run(f.origin, f.git, "checkout", "--quiet", "-b", "padding")
+	f.pad(t, 20000)
+	f.setup.Run(f.origin, f.git, "checkout", "--quiet", Bookmark(f.request.Issue))
+	f.setup.Run(f.request.Clone, f.git, "fetch", "--quiet", "origin")
+	short := f.setup.Run(f.request.Clone, f.git, "rev-parse", "--short", f.first)
+	review := f.request.Dir
+	f.provision(t, f.request)
+	if own := f.setup.Run(review, f.git, "-c", "core.abbrev=auto", "rev-parse", "--short", "HEAD"); len(own) >= len(short) {
+		t.Fatalf("git abbreviates the head to %s by itself in the review clone and to %s in the shared clone, want it shorter in the review clone, else this test tests nothing", own, short)
+	}
+	prints := func(when string) {
+		t.Helper()
+		if abbrev, err := f.setup.Try(review, f.git, "config", "--get-all", "core.abbrev"); err != nil || strings.TrimSpace(abbrev) != strconv.Itoa(len(short)) {
+			t.Errorf("%s, the review clone's core.abbrev = %q (%v), want %d, the length of %s, the head as the shared clone abbreviates it", when, abbrev, err, len(short), short)
+		}
+		if line := f.setup.Run(review, f.git, "log", "--oneline", "-1"); !strings.HasPrefix(line, short+" ") {
+			t.Errorf("%s, git log --oneline -1 in the review clone prints %q, want the head's id as the shared clone abbreviates it, %s", when, line, short)
+		}
+	}
+	prints("in a new review clone")
+	f.setup.Run(review, f.git, "config", "--add", "core.abbrev", "auto")
+	f.provision(t, f.request)
+	prints("after the reviewer added core.abbrev=auto and the clone was provisioned again")
+}
+
+// The count a review clone's core.abbrev is set from is the number of objects the shared clone's
+// pack indexes hold, as git counts them (`git count-objects -v`, in-pack), read from each
+// version-2 index without running git. An index of version 1, which git index-pack writes here of
+// the shared clone's pack, and one of version 3, one too short to hold its fanout table, a link
+// and a FIFO are each left out, with a line to log naming it and why, and the read of the FIFO
+// waits on no writer. git reads none of them, since none has a pack beside it.
+func TestAReviewClonesAbbreviationCountsTheSharedClonesPackedObjects(t *testing.T) {
+	t.Parallel()
+	f := newReviewFixture(t)
+	f.setup.Run(f.request.Clone, f.git, "repack", "--quiet", "-a", "-d")
+	var packed uint64
+	for line := range strings.SplitSeq(f.setup.Run(f.request.Clone, f.git, "count-objects", "-v"), "\n") {
+		if count, ok := strings.CutPrefix(line, "in-pack: "); ok {
+			var err error
+			if packed, err = strconv.ParseUint(count, 10, 64); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	pack := filepath.Join(f.request.Clone, ".git", "objects", "pack")
+	indexes, err := filepath.Glob(filepath.Join(pack, "pack-*.idx"))
+	if err != nil || len(indexes) != 1 || packed == 0 {
+		t.Fatalf("the repacked shared clone holds the pack indexes %q (%v) and %d packed objects, want one index of them", indexes, err, packed)
+	}
+	f.setup.Run(pack, f.git, "index-pack", "--index-version=1", "-o", filepath.Join(pack, "pack-v1.idx"), strings.TrimSuffix(indexes[0], ".idx")+".pack")
+	fanout := make([]byte, 256*4)
+	binary.BigEndian.PutUint32(fanout[len(fanout)-4:], 1<<20)
+	for name, body := range map[string][]byte{
+		"pack-v3.idx":    slices.Concat([]byte("\xfftOc\x00\x00\x00\x03"), fanout),
+		"pack-short.idx": []byte("\xfftOc\x00\x00\x00\x02"),
+	} {
+		if err := os.WriteFile(filepath.Join(pack, name), body, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink(indexes[0], filepath.Join(pack, "pack-link.idx")); err != nil {
+		t.Fatal(err)
+	}
+	if err := syscall.Mkfifo(filepath.Join(pack, "pack-fifo.idx"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var logged []string
+	if count := sharedCloneObjects(f.request.Clone, func(line string) { logged = append(logged, line) }); count != packed {
+		t.Errorf("the shared clone's pack indexes hold %d objects by sharedCloneObjects, want git's count of its packed objects, %d", count, packed)
+	}
+	for name, why := range map[string]string{
+		"pack-v1.idx":    "is of version 1, not 2",
+		"pack-v3.idx":    "is of version 3, not 2",
+		"pack-short.idx": "fanout table",
+		"pack-link.idx":  "too many levels of symbolic links",
+		"pack-fifo.idx":  "is no regular file",
+	} {
+		index := filepath.Join(pack, name)
+		if !slices.ContainsFunc(logged, func(line string) bool {
+			return strings.Contains(line, index) && strings.Contains(line, why) && strings.Contains(line, "left out of the count")
+		}) {
+			t.Errorf("sharedCloneObjects logged %q, want a line saying %s %s and is left out of the count", logged, index, why)
+		}
+	}
+	if len(logged) != 5 {
+		t.Errorf("sharedCloneObjects logged %d lines, want one for each of the 5 indexes it leaves out: %q", len(logged), logged)
+	}
+}
+
+// A review clone's core.abbrev is the length git 2.53 abbreviates an object id to by itself for
+// the count of a repository's packed objects (repo_find_unique_abbrev_r): the index of the count's
+// highest set bit plus one, halved and rounded up, and at least 7. So it is 7 below 2^14 objects,
+// one digit more at each power of 4 from there, and 12 for the 15.48 million objects of a large
+// shared clone.
+func TestAReviewClonesAbbreviationIsGitsLengthForTheSharedClonesCount(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		count uint64
+		want  int
+	}{
+		{0, 7}, {1, 7}, {1 << 13, 7}, {1<<14 - 1, 7},
+		{1 << 14, 8}, {1 << 15, 8}, {1<<16 - 1, 8},
+		{1 << 16, 9}, {1<<18 - 1, 9},
+		{1 << 18, 10}, {1<<20 - 1, 10},
+		{1 << 20, 11}, {1<<22 - 1, 11},
+		{1 << 22, 12}, {15_480_000, 12}, {1<<24 - 1, 12},
+		{1 << 24, 13},
+		{1<<32 - 1, 16}, {1 << 32, 17},
+	} {
+		if got := reviewAbbrev(row.count); got != row.want {
+			t.Errorf("reviewAbbrev(%d) = %d, want %d", row.count, got, row.want)
+		}
 	}
 }
 
