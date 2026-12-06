@@ -11,13 +11,11 @@
 # A fixture holds every file CI's reach names, because the check fails on a reach file that is
 # gone.
 #
-# NO CASE REACHES THE NETWORK. The check reads the package through CI_IMAGES_MANIFEST_HEAD:
-# when that variable is set, it runs the command it names once per row and reads what the
-# command prints — the HTTP status code of the manifest HEAD, and after it the
-# legion.browser-image.source-sha256 label of the image at that digest, where the stand-in
-# answers for one. Every case here sets it to `head.sh` below, which answers 200 for every
-# digest but the ones MISSING names, 404 for those, and the label LABELS pairs with a digest.
-# So the two checks that read ghcr.io are driven by a case, and nothing is pulled.
+# NO CASE REACHES THE NETWORK. Most cases use CI_IMAGES_MANIFEST_HEAD, whose command prints
+# the manifest's HTTP status and, after it, the legion.browser-image.source-sha256 label.
+# head.sh answers 200 for every digest but the ones MISSING names, 404 for those, and the label
+# LABELS pairs with a digest. The retry cases replace urllib's network read with an in-process
+# stand-in so real timeout and connection exceptions reach the check's handler.
 #
 # EVERY CASE NAMES ITS MODE. The check takes one mode: `tree` runs the checks that read the
 # files of the tree, and `package` runs the two that read ghcr.io. Each case runs under the
@@ -114,6 +112,7 @@ fixture() {
   ln -s "$check_script" "$root/.github/scripts/check-ci-images.sh"
   ln -s "$script_dir/workflow_paths.py" "$root/.github/scripts/workflow_paths.py"
   ln -s "$script_dir/ci_images.py" "$root/.github/scripts/ci_images.py"
+  ln -s "$script_dir/gh-read.sh" "$root/.github/scripts/gh-read.sh"
   echo "1.3.14" > "$root/.bun-version"
   cat > "$root/.github/ci-images.yaml" <<YAML
 registry: $REGISTRY
@@ -806,6 +805,155 @@ check "and says what copies it" "$(contains "$out" "ci.yaml's ci-images job copi
 root=$(fixture published)
 MISSING=$UNKNOWN run_check package "$root"
 check "a 404 on a digest no row holds changes nothing" "$(is "$status" 0)"
+
+# Drive urllib itself so a timeout is a Python exception, not a stand-in status string.
+# Only the first row is faulted; every other row answers 200. Replacing urlopen here keeps the
+# request, exception handling and package verdict in the real script under test.
+network_fixture() {
+  root=$(fixture "$1")
+  cat > "$root/.github/scripts/sitecustomize.py" <<'PY'
+import io
+import os
+from pathlib import Path
+import time
+import urllib.error
+import urllib.request
+
+state = Path(os.environ["HEAD_STATE"])
+fault = os.environ["HEAD_FAULT"]
+attempt = 0
+clock = time.time
+
+
+def urlopen(request, timeout):
+    global attempt
+    if isinstance(request, str):
+        assert request.startswith("https://ghcr.io/token?")
+        return io.BytesIO(b'{"token":"test-pull-token"}')
+    assert request.method == "HEAD", request.method
+    assert request.get_header("Authorization") == "Bearer test-pull-token"
+    assert "application/vnd.oci.image.manifest.v1+json" in request.get_header("Accept")
+    assert 0 < timeout <= 30, timeout
+    answer = io.BytesIO()
+    answer.status = 200
+    if not request.full_url.endswith(os.environ["HEAD_DIGEST"]):
+        return answer
+    attempt += 1
+    with (state / "attempts").open("a") as log:
+        print(attempt, file=log)
+    if fault.endswith("-once") and attempt > 1:
+        return answer
+    kind = fault.removesuffix("-once")
+    if kind == "timeout-then-404":
+        kind = "timeout" if attempt == 1 else "404"
+    if kind == "certificate":
+        import ssl
+        raise urllib.error.URLError(ssl.SSLCertVerificationError("certificate verify failed"))
+    if kind == "deadline":
+        time.time = lambda: clock() + 1800
+        kind = "timeout"
+    if kind == "timeout":
+        raise TimeoutError(f"read timed out ({attempt})")
+    if kind == "connection":
+        raise urllib.error.URLError(ConnectionResetError(f"connection reset ({attempt})"))
+    if kind == "dns":
+        import socket
+        raise urllib.error.URLError(socket.gaierror(socket.EAI_AGAIN, "name lookup failed"))
+    if kind == "unexpected":
+        raise ValueError("invalid request")
+    raise urllib.error.HTTPError(request.full_url, int(kind), "registry answer", {}, None)
+
+
+def sleep(seconds):
+    with (state / "sleeps").open("a") as log:
+        print(seconds, file=log)
+
+
+urllib.request.urlopen = urlopen
+time.sleep = sleep
+PY
+  mkdir "$root/state"
+}
+
+network_check() {
+  local fault=$1
+  shift
+  : > "$root/state/attempts"
+  : > "$root/state/sleeps"
+  set +e
+  out=$(env -u JOB_TIMEOUT_MINUTES -u STEP_TIMEOUT_MINUTES CI_IMAGES_MANIFEST_HEAD= \
+    HEAD_STATE="$root/state" HEAD_DIGEST="$NATS" HEAD_FAULT="$fault" \
+    "$@" "$root/.github/scripts/check-ci-images.sh" package 2>&1)
+  status=$?
+  set -e
+}
+
+echo "case: rule 9 — a transient manifest HEAD failure recovers"
+for fault in timeout connection dns 429 500 599; do
+  network_fixture "head-$fault-once"
+  network_check "$fault-once"
+  check "$fault followed by 200 passes" "$(is "$status" 0)"
+  check "$fault made exactly two HEAD attempts" "$(is "$(cat "$root/state/attempts")" $'1\n2')"
+  check "$fault backs off before the next HEAD" "$(is "$(cat "$root/state/sleeps")" 1)"
+done
+
+echo "case: rule 9 — exhausted manifest HEAD timeouts name every attempt"
+network_fixture head-timeouts
+network_check timeout
+check "exhausted timeouts fail" "$(is "$status" 1)"
+check "the timeout ladder stops after three attempts" \
+  "$(is "$(cat "$root/state/attempts")" $'1\n2\n3')"
+check "the backoff increases between attempts" "$(is "$(cat "$root/state/sleeps")" $'1\n2')"
+for attempt in 1 2 3; do
+  check "the refusal names timeout attempt $attempt and its error" \
+    "$(contains "$out" "attempt $attempt: TimeoutError: read timed out ($attempt)")"
+done
+
+echo "case: rule 9 — a definite manifest answer is never retried"
+for code in 404 403; do
+  network_fixture "head-$code"
+  network_check "$code"
+  check "$code fails" "$(is "$status" 1)"
+  check "$code keeps the existing missing-package message" \
+    "$(contains "$out" "is not in the package: a manifest HEAD answered ${code}[.]")"
+  check "$code makes just one HEAD attempt" "$(is "$(cat "$root/state/attempts")" 1)"
+  check "$code never sleeps" "$(is "$(cat "$root/state/sleeps")" '')"
+done
+
+echo "case: rule 9 — a timeout followed by 404 retains both failed attempts"
+network_fixture head-timeout-then-404
+network_check timeout-then-404
+check "a missing row after a timeout fails" "$(is "$status" 1)"
+check "the 404 stops the attempts" "$(is "$(cat "$root/state/attempts")" $'1\n2')"
+check "the refusal retains the timeout" \
+  "$(contains "$out" 'attempt 1: TimeoutError: read timed out (1)')"
+check "and names the definite answer" "$(contains "$out" 'attempt 2: 404')"
+
+echo "case: rule 9 — an invalid TLS certificate is a definite refusal"
+network_fixture head-certificate
+network_check certificate
+check "a certificate refusal fails" "$(is "$status" 1)"
+check "without retrying" "$(is "$(cat "$root/state/attempts")" 1)"
+check "and names the certificate error" "$(contains "$out" 'certificate verify failed')"
+
+echo "case: rule 9 — an unexpected exception is not a transient failure"
+network_fixture head-unexpected
+network_check unexpected
+check "an invalid request fails" "$(is "$status" 1)"
+check "naming its error" "$(contains "$out" 'ValueError: invalid request')"
+check "without retrying" "$(is "$(cat "$root/state/attempts")" 1)"
+
+echo "case: rule 9 — a retry cannot outlive the job"
+network_fixture head-deadline
+# gh-read.sh reads the real Runner.Worker's start. This private bash stands in for it.
+cp "$(command -v bash)" "$work/Runner.Worker"
+network_check deadline env JOB_TIMEOUT_MINUTES=25 "$work/Runner.Worker" \
+  -c '"$@"; exit $?' worker
+check "a timeout at the job limit fails" "$(is "$status" 1)"
+check "the exhausted job starts no second HEAD" "$(is "$(cat "$root/state/attempts")" 1)"
+check "the exhausted job never sleeps" "$(is "$(cat "$root/state/sleeps")" '')"
+check "the refusal keeps the first error" "$(contains "$out" 'attempt 1: TimeoutError: read timed out (1)')"
+check "and names the job limit" "$(contains "$out" 'job.*limit')"
 
 echo "case: a docker command whose image this check cannot read"
 root=$(fixture opaque-docker)
