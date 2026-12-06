@@ -430,6 +430,7 @@ packages/envoy:
       - internal/stacktest
       - internal/redact
       - natsgrant
+      - envoybus
       - awsbody
       - internal/oauthrefusal
       - internal/pgmigrate/pgmigratetest
@@ -545,6 +546,7 @@ packages/envoy:
       - internal/dispatch/delivery/citebody     # 1 s
       - internal/dispatch/delivery/deliveryseed
       - internal/dispatch/delivery/deliverytest
+      - internal/dispatch/delivery/linearhistory
       - internal/dispatch/store/cmd/connections
       - internal/dispatch/store/searchtest
       - internal/dispatch/store/storetest/lockstep
@@ -565,9 +567,9 @@ packages/envoy:
   # why: .github/ci-notes/ci-job-envoy-go-race-api.md#why-the-apis-tests-run-in-three-legs
   envoy-go-race-api:
     1:
-      - internal/dispatch/api: 1                # 935 tests, 357 s modelled
+      - internal/dispatch/api: 1                # 934 tests, 357 s modelled
     2:
-      - internal/dispatch/api: 2                # 937 tests, 357 s modelled
+      - internal/dispatch/api: 2                # 939 tests, 364 s modelled (one at its issue pod time, the groups file says)
     3:
       - internal/dispatch/api: 3                # 1,028 tests, 357 s modelled
   # envoy-go-race-docs (job envoy-go-race-docs-legs): one package, internal/dispatch/docs, in

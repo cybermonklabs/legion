@@ -986,10 +986,18 @@ For a claim the daemon records as working it reads that claim's process at the r
 moment of the request, rather than the daemon's memory of an older report, which a daemon restart
 forgets, and that read records what it finds as the sweep's report of the process would: where
 it finds the process running and clears a death charge, it writes the claim as the daemon holds
-it, as that report's write does, and it stops, suspends, forgets, takes back and starts nothing.
+it, as that report's write does.
+Where it finds the process alive over a compaction a false death dropped whose end already came,
+the read also does what that compaction's end would have done — giving the claim back and sending
+the task it owes, running what was held for that end (a stale-plugin relaunch, whose ready then
+sends the task, or a suspension held after the door read the claim), or leaving the claim working
+for a turn that started under the compaction; otherwise it stops, suspends, forgets, takes back
+and starts nothing, and the refusal it answers does none of those either way.
 A process that read finds running is refused
 `CLAIM_IN_A_TURN`, because Oh My Pi refuses a handoff in a turn, and that turn may be the one
-ending the run of refusals. A claim whose session is being compacted takes that code too. A
+ending the run of refusals. A claim whose session is being compacted takes that code too.
+A claim no longer stored working after that read, as one the read gave back can be, still takes
+`CLAIM_IN_A_TURN`, with a sentence that says it is no longer stored working and names its state. A
 claim whose process the runtime would not answer for, and a claim that records no process to
 read, are refused `CLAIM_UNSETTLED` instead, each left exactly as the request found it, since
 nobody read whether a turn of it runs. A claim stored working that no process stands behind is
@@ -1417,7 +1425,8 @@ A root's architect that fails at its acceptance is started again the same way, a
 Two trailers in a commit's message name the session and the role that made the commit: `Omp-Session: <session id>` and `Legion-Role: <role>`.
 Each role process writes them from its own environment, so the workspace that the roles of an issue share does not mix them up.
 A jj commit gets them from the role's jj overlay: the `omp-attribution-<session id>.toml` file that the role's harness plugin writes and puts at the end of `JJ_CONFIG`.
-The overlay sets `templates.commit_trailers`, `templates.revert_description` and `templates.duplicate_description`, so a `jj revert` and a `jj duplicate` get the two lines too.
+The overlay sets `templates.commit_trailers`, `templates.revert_description` and `templates.duplicate_description`, so a `jj revert` gets the two lines too.
+So does a `jj duplicate` of a commit that already carries a `Legion-Role` line, or whose author is the role's own identity, the `JJ_EMAIL` of the role's process.
 A `git commit` gets them from the git wrapper first on the role's `PATH`, which hands the commit to `legion git`: the image's `/opt/legion/bin/git` in a pod, and under tmux the `git` in the state directory's `bin/`, or the image's wrapper where that is the first git on the daemon's `PATH`.
 `Omp-Session` holds the role's session id, and `Legion-Role` holds the role process's `LEGION_ROLE`.
 Read the two lines of each commit on a branch with this template:
@@ -1432,6 +1441,10 @@ jj log --no-graph -r 'trunk()..<branch>@origin' -T '
 Nothing adds the two lines to these commits:
 
 - A commit that a process with no overlay made outside a role's shell.
+
+- A `jj duplicate` of a commit that carries no `Legion-Role` line and whose author is not the role's own identity, such as a contributor's pull request commit or a person's commit from `main`.
+  That commit may carry an `Omp-Session` line alone, as a commit from a person's own session does.
+  The duplicate keeps the description and the author of the commit it copies, and with no `Legion-Role` trailer it keeps that author through the push.
 
 - A commit that a git command other than `git commit` made: a merge, a revert, a cherry-pick or a rebase.
 

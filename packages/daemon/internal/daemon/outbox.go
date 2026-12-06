@@ -107,7 +107,11 @@ type outbox struct {
 	handlers   []intake.Handler
 	// Only a broker-enabled outbox may claim or send controller publications.
 	putProjectController func(context.Context, string, *string, int64) (dispatch.ProjectControllerRecord, error)
-	project              string
+	// controllerP0 is `controller_p0` (config.Config.ControllerP0): a controller publication sends
+	// the registered session only while it is on, and null otherwise, which clears the binding
+	// Dispatch grants the controller its P0 writes by (publishProjectController).
+	controllerP0 bool
+	project      string
 	// dispatchProject is the Dispatch project whose issues' rows this outbox claims: the database
 	// is shared, and another project's rows are another daemon's.
 	dispatchProject string
@@ -1847,7 +1851,10 @@ func (r *outbox) publishGatedSteps(ctx context.Context, payload record.GatedStep
 
 // publishProjectController reads the session and revision on every attempt, including retries of
 // a publication queued before a later registration or mint. Dispatch orders the effects by
-// revision even if this runner has lost the lease by the time the request arrives.
+// revision even if this runner has lost the lease by the time the request arrives. With
+// controller_p0 off it sends null in place of the session, at the same revision: Dispatch then
+// holds no controller session, and refuses the controller a P0 write as it refuses every other
+// role, and a binding an earlier boot published with the setting on is cleared at the next boot.
 func (r *outbox) publishProjectController(ctx context.Context, project string) error {
 	if r.putProjectController == nil {
 		return errors.New("project controller publication requires a broker-enabled Dispatch client")
@@ -1865,7 +1872,7 @@ func (r *outbox) publishProjectController(ctx context.Context, project string) e
 		return err
 	}
 	var controller *string
-	if session != "" {
+	if session != "" && r.controllerP0 {
 		controller = &session
 	}
 	stored, err := r.putProjectController(ctx, project, controller, revision)

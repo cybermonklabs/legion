@@ -1341,6 +1341,9 @@ func main() {
 		// board rank or issue link changes.
 		mergeWindowWakes = []<-chan struct{}{listenerHub.Wake(mergewindow.MergeWindowChannel), listenerHub.Wake(api.EventsChannel)}
 	}
+	// The deploy fan-out's wake: a deploy write that owes deploy.recorded events signals it at
+	// its commit, and each process's worker takes the deploys that owe them (delivery.RunDeployFanOut).
+	deployFanOutWake := listenerHub.Wake(delivery.DeployFanOutChannel)
 	// The keyword fill's own wakes (textversions.Run): a commit that wrote an event wakes its
 	// holder's next pass, and a hold's release its standby's next try for the hold. A Wake is a
 	// channel of its own with one buffered signal, which one reader takes, so the fill registers
@@ -1676,6 +1679,9 @@ func main() {
 		reconcile.TickEvery(boot.DeliveryReconcileInterval)
 	}
 	go reconcile.Run(ctx, deliveryReconcileLeases)
+	// Every process announces the recorded deploys on their open issues, in batches after each
+	// deploy's own write commits; the route, the intake and the reconcile write deploys alike.
+	go delivery.RunDeployFanOut(ctx, database.Pool, broker, deployFanOutWake)
 	// waitIntakes waits for the three intakes to stop once ctx is cancelled: the two delivery
 	// intakes and the Legion state intake. StartIntakes and legion.StartIntake each return their
 	// stop as a function a second call of which returns once the first has, so a second call of
@@ -2915,7 +2921,16 @@ const searchFillDeferredLine = "dispatch: the keyword fill is deferred; this pro
 
 // searchFillTables are the tables the keyword fill writes: search_text_versions, the keyword
 // table, and search_text_versions_fill, its cursor. searchFillTableHoldsRow writes their names into
-// SQL, so they are fixed here and never read from input.
+// SQL, so they are fixed here and never read from input. The fill's process also writes
+// search_text_versions_spec, through the fill's background pass, whose rows the boot line does not
+// report: the line reports whether the keyword table and its cursor hold a row, and a mark says
+// nothing about whether the fill wrote, since a mark can outlive the row it names. A fill of an
+// earlier build, which knows no mark, empties the keyword table of a reset log, writes the cursor
+// row again and leaves the marks. Each mark carries the token of the cursor row it was written
+// under, and the cursor row written again takes a new one, so the keyword relation
+// (store.TextVersions) reads each such mark as none; the first sweep of the next hold of this
+// build's pass deletes them, and the restore (envoy-dispatch keyword-versions-restore) deletes
+// them and writes no row. A reset of this build's fill deletes every mark.
 var searchFillTables = [...]string{"search_text_versions", "search_text_versions_fill"}
 
 // searchFillReadBounds are the three bounds of each read of searchFillTableRows. Each read sets

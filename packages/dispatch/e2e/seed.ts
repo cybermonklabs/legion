@@ -35,6 +35,14 @@ const tables = [
   "delivery_run_jobs",
   "delivery_runs",
   "delivery_pull_requests",
+  // The deploys a fixture records and each pull request's attribution to one
+  // (pull_request_deploys, which references deploys), and the effects of each GitHub delivery the
+  // intake applied (applied_deliveries): no foreign key reaches them from the tables above, and a
+  // row a scenario left would ship the next scenario's pull request of the same number, or skip a
+  // delivery the next scenario sends again.
+  "pull_request_deploys",
+  "deploys",
+  "applied_deliveries",
   // pull_request_heads and check_results are reached by the cascade below (both carry a
   // foreign key into issues); branch_commits carries none, so it is named here.
   "branch_commits",
@@ -96,12 +104,14 @@ const tables = [
   // the issue key the next row's issue takes again.
   "workflow_tuples",
   "workflow_nodes",
-  // The keyword table of each past version of the searchable text, and its fill's cursor row
-  // (the `search_text_versions` migration). No foreign key reaches either table, so the closure
-  // below does not find them: a row's versions would otherwise answer the next row's search at a
-  // past time, under the issue keys the next row's issues take again, and the fill's cursor would
-  // name a position in the log this reset emptied.
+  // The keyword table of each past version of the searchable text, the marks of its background
+  // pass, and its fill's cursor row (the `search_text_versions` and `search_text_versions_spec`
+  // migrations). No foreign key reaches any of them, so the closure below does not find them: a
+  // row's versions would otherwise answer the next row's search at a past time, under the issue
+  // keys the next row's issues take again, a mark would name an issue version of the next row by
+  // its key and seq, and the fill's cursor would name a position in the log this reset emptied.
   "search_text_versions",
+  "search_text_versions_spec",
   "search_text_versions_fill",
   "user_sessions",
   // The stored projections, queues and memos of the rows above, keyed by an issue key, a
