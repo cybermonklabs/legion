@@ -244,8 +244,8 @@ export interface LegionDaemonClient {
    * `legion claims suspend` runs for an operator, held for a turn's end; the suspension is the
    * controller's own (`controller`), which holds against the daemon's rules and which its own
    * `resume_agent` lifts. Refused for an agent the operator's own suspension holds
-   * (`SUSPENDED_BY_OPERATOR`). The answer is the claim's state after the suspension, with who
-   * holds the suspension. */
+   * (`SUSPENDED_BY_OPERATOR`). The answer is the claim's state after the suspension and
+   * `suspensionHeld` while it waits for a turn. Only the operator's routes identify its source. */
   readonly suspendAgent: (
     input: z.input<typeof LegionClaimRequest>
   ) => Promise<z.output<typeof LegionAgentActionResponse>>;

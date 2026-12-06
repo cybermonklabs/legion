@@ -485,7 +485,7 @@
       "workers": {
         "implementer": {
           "claim": {
-            "state": "idle"
+            "state": "registered"
           }
         },
         "reviewer": {

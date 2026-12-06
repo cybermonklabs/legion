@@ -1,0 +1,14 @@
+{
+  "answers": [
+    {
+      "answer": "agent-action",
+      "removeKeyPaths": [
+        "suspendedBy",
+        "suspensionHeldBy"
+      ]
+    }
+  ],
+  "routes": [],
+  "answerRows": [],
+  "enumeratedRows": []
+}

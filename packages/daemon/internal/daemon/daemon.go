@@ -2454,6 +2454,26 @@ func (s *supervision) waitingWakes() []supervise.WaitingWake {
 	return waiting
 }
 
+// registrationWatches is every registration deadline this daemon's machines watch a process by,
+// as each machine last published itself (supervise.Machine.RegistrationWatch), which the state
+// lays over the stored claims of the same incarnation (api.WithRegistrations, source.State). It
+// reads the published view as waitingWakes does, so the read never waits on a decision in flight,
+// takes the four values of each watch and no claim, and allocates nothing while no machine
+// watches a launch, which is every moment no claim is coming up. It reads memory alone: no store
+// holds a registration deadline, and a restart arms each one again from its own boot.
+func (s *supervision) registrationWatches() []supervise.RegistrationWatch {
+	if s.supervisor == nil {
+		return nil
+	}
+	var watched []supervise.RegistrationWatch
+	for _, m := range s.supervisor.supervised() {
+		if watch, watching := m.RegistrationWatch(); watching {
+			watched = append(watched, watch)
+		}
+	}
+	return watched
+}
+
 // pacedCatchUps is every catch-up the wake pacing is still holding, as the state names them beside
 // the machines' own wakes (api.State.WakesWaiting): the notice a start writes to an architect
 // already running in place of a launch waits on its row's next_at rather than in a machine
@@ -3875,6 +3895,11 @@ type source struct {
 	// (supervision.waitingWakes); nil for a daemon that supervises nothing.
 	wakes    func() []supervise.WaitingWake
 	catchUps *catchUpPacing
+	// registrations is every registration deadline the daemon's machines watch a process by, as
+	// each machine last published it (supervision.registrationWatches), which State lays over the
+	// stored claims of the same incarnation (api.WithRegistrations); nil for a daemon that
+	// supervises nothing, whose state shows no deadline.
+	registrations func() []supervise.RegistrationWatch
 	// repositories is the repository state the workflow fills, empty for a daemon with no
 	// workflow, whose state serves no repository.
 	repositories *repositories
@@ -3918,13 +3943,13 @@ type source struct {
 // over st and the records the route reads (records, the workflow's own where it runs one): the
 // configuration's project, runtime, cap, gated steps, experiments and settings; the boot's
 // start, clock and broker login (p); the supervision's deployment, capability reports, waiting
-// wakes and repository caches (s); p's repository state; the session the daemon's own Dispatch
-// calls run under and the Sandbox runtime's Dispatch token counts, under dispatch_token_broker
-// alone (dispatchTokensOf); architectStalls, nil without a workflow; catchUps, the workflow's
-// place of each held catch-up in the wake pacing, nil without a workflow (pacedCatchUps); and
-// stateRun, the id of this daemon run that every state message it publishes carries, empty without
-// a workflow (workflowRuntime.stateRun). It is the one place a source of a running daemon is
-// built, so the state fixtures, which build theirs with it
+// wakes, registration deadlines and repository caches (s); p's repository state; the session the
+// daemon's own Dispatch calls run under and the Sandbox runtime's Dispatch token counts, under
+// dispatch_token_broker alone (dispatchTokensOf); architectStalls, nil without a workflow;
+// catchUps, the workflow's place of each held catch-up in the wake pacing, nil without a workflow
+// (pacedCatchUps); and stateRun, the id of this daemon run that every state message it publishes
+// carries, empty without a workflow (workflowRuntime.stateRun). It is the one place a source of a
+// running daemon is built, so the state fixtures, which build theirs with it
 // (TestTheStateFixturesAreTheDaemonsCompositionOfTheirSeeds), are what a daemon of the same
 // configuration and memory serves.
 func stateSource(cfg config.Config, st *store.Store, records record.Store, startedAt time.Time, s *supervision, p plan,
@@ -3932,25 +3957,26 @@ func stateSource(cfg config.Config, st *store.Store, records record.Store, start
 	stateRun string,
 ) *source {
 	return &source{
-		store:        st,
-		records:      records,
-		project:      cfg.Project,
-		projectToken: p.project,
-		runtime:      cfg.Runtime.Name,
-		admissionCap: cfg.AdmissionCap,
-		p0Bound:      cfg.AdmissionP0Bound,
-		startedAt:    startedAt,
-		now:          p.clock.Now,
-		secretsLogin: p.secretsLogin,
-		deployment:   s.deploymentWith,
-		reports:      s.capabilityReports,
-		wakes:        s.waitingWakes,
-		catchUps:     catchUps,
-		repositories: p.repositories,
-		caches:       s.cacheStatuses,
-		gatedSteps:   cfg.Gates.Steps(),
-		experiments:  cfg.ExperimentsDeclared(),
-		settings:     api.SettingsOf(cfg),
+		store:         st,
+		records:       records,
+		project:       cfg.Project,
+		projectToken:  p.project,
+		runtime:       cfg.Runtime.Name,
+		admissionCap:  cfg.AdmissionCap,
+		p0Bound:       cfg.AdmissionP0Bound,
+		startedAt:     startedAt,
+		now:           p.clock.Now,
+		secretsLogin:  p.secretsLogin,
+		deployment:    s.deploymentWith,
+		reports:       s.capabilityReports,
+		wakes:         s.waitingWakes,
+		catchUps:      catchUps,
+		registrations: s.registrationWatches,
+		repositories:  p.repositories,
+		caches:        s.cacheStatuses,
+		gatedSteps:    cfg.Gates.Steps(),
+		experiments:   cfg.ExperimentsDeclared(),
+		settings:      api.SettingsOf(cfg),
 		// The same rule the lane itself reads, over the same configuration, so the count the state
 		// serves and the claims the pass posts are one set (refreshStalePlugins, and serve's
 		// NoPluginInstall option).
@@ -4492,6 +4518,16 @@ func (s *source) State(ctx context.Context, tx pgx.Tx) (api.State, []supervise.C
 		return api.State{}, nil, err
 	}
 	state.StrandedClaims = api.StrandedClaimsOf(stranded)
+	// The registration deadline each machine watches its claim's process by, laid over the stored
+	// claim it watches: the store keeps no deadline, since a restart arms each one again, so the
+	// view takes it from the machines' memory, and only where the stored claim records the
+	// incarnation the deadline watches, so a deadline of another launch of the claim never shows
+	// over this one (api.WithRegistrations). The failed launches beside it are the stored claim's.
+	// The issue record is a member of this body (issueRecordRoute), so it shows the same deadline.
+	// The observed view carries each claim's state alone, so ObservedState reads none of it.
+	if s.registrations != nil {
+		state = api.WithRegistrations(state, claims, s.registrations())
+	}
 	// Which arms of the architect-stalled reading hold for each root, read in the same snapshot
 	// by the reading the admission pass wakes the controller from (admit's ArchitectStallArms),
 	// and served on each root's own view whether or not the controller was told. It is the
@@ -4692,10 +4728,24 @@ func dispatchTokensOf(cfg config.Config, rt runtime.Runtime) func() sandbox.Disp
 	return nil
 }
 
-// callerPodOf is rt's pod at an address when rt is the Sandbox runtime, the one runtime that runs
-// pods, and nil under any other (api's Options.CallerPod).
+// callerPods is what the API asks a runtime that runs pods about a caller's address: the uid of the
+// project's pod that holds it, and false for an address no pod of the project holds (api's
+// Options.CallerPod). The Sandbox runtime answers from the pods its informer syncs
+// (sandbox.Runtime.PodAt), and the fake runtime answers the pods a test scripts at addresses
+// (fake.Runtime.ScriptPodAt), so a booted daemon places a caller by its pod through the one
+// adapter below under either. A runtime that runs no pods implements none of it.
+type callerPods interface {
+	PodAt(addr netip.Addr) (string, bool)
+}
+
+// Without it, a sandbox.Runtime whose PodAt changed shape would fail the rt.(callerPods) check
+// with no error, and every caller would be served this daemon's own body.
+var _ callerPods = (*sandbox.Runtime)(nil)
+
+// callerPodOf is rt's pod at an address when rt answers it (callerPods), and nil under a runtime
+// that runs no pods, whose callers the API places in none (api's Options.CallerPod).
 func callerPodOf(rt runtime.Runtime) func(netip.Addr) (string, bool) {
-	if pods, ok := rt.(*sandbox.Runtime); ok {
+	if pods, ok := rt.(callerPods); ok {
 		return pods.PodAt
 	}
 	return nil

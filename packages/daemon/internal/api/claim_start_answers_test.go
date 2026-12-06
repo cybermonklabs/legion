@@ -620,7 +620,7 @@ func TestTheControllersResumeOfASuspendedArchitectAnswersWhileItsStartRuns(t *te
 	}
 	h.ready(architectToken, "ses_architect", 1)
 	wantAgentActionAnswer(t, askAgentAction(t, h, "/legion/v1/agents/suspend", "LEGION-208", claim.RoleArchitect),
-		http.StatusOK, AgentActionResponse{State: "suspended", SuspendedBy: "controller"})
+		http.StatusOK, AgentActionResponse{State: "suspended"})
 	hung := hangStarts(t, h, nil)
 
 	recorder := answerWithin(t, "the controller's resume of the suspended architect", func() *httptest.ResponseRecorder {

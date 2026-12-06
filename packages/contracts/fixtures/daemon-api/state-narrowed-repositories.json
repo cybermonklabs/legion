@@ -773,7 +773,7 @@
         "implementer": {
           "claim": {
             "session": "ses_implementer_219",
-            "state": "idle",
+            "state": "registered",
             "locator": {
               "runtime": "sandbox",
               "claim": "legion-legion-legion-219-implementer",

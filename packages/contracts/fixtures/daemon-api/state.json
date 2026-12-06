@@ -93,11 +93,11 @@
       "cap": 7,
       "p0": 1,
       "working": {
-        "count": 2
+        "count": 3
       },
       "stopped": {
-        "count": 4,
-        "oldest": "2126-09-19T10:20:00Z"
+        "count": 3,
+        "oldest": "2126-09-22T08:40:00Z"
       },
       "person": {
         "count": 0
@@ -119,7 +119,7 @@
         "count": 7,
         "first": "LEGION-211"
       },
-      "line": "slots: 8 of 7 in use (1 P0): 2 working, 4 stopped (oldest 2126-09-19T10:20Z), 0 person, 0 issue, 2 idle (oldest 2126-09-22T07:58Z). Started work without a slot: 0 wait only for a slot, 0 in all. 7 holders rank below LEGION-211, which waits for a slot."
+      "line": "slots: 8 of 7 in use (1 P0): 3 working, 3 stopped (oldest 2126-09-22T08:40Z), 0 person, 0 issue, 2 idle (oldest 2126-09-22T07:58Z). Started work without a slot: 0 wait only for a slot, 0 in all. 7 holders rank below LEGION-211, which waits for a slot."
     }
   },
   "issues": {
@@ -898,7 +898,7 @@
         "implementer": {
           "claim": {
             "session": "ses_implementer_219",
-            "state": "idle",
+            "state": "registered",
             "locator": {
               "runtime": "sandbox",
               "claim": "legion-legion-legion-219-implementer",
@@ -912,7 +912,10 @@
               }
             },
             "pluginContract": 46,
-            "updateState": "none"
+            "updateState": "none",
+            "registrationDeadline": "2126-09-22T09:24:00Z",
+            "launchFailures": 1,
+            "launchFailureLimit": 4
           },
           "handoffCommit": "0f5a7c2e9b48d1630a7f2c8e4b6d0915a3c7e284",
           "pass": 2,
@@ -969,8 +972,7 @@
       "slot": {
         "index": 4,
         "admittedAt": "2126-09-19T10:27:44Z",
-        "state": "stopped",
-        "since": "2126-09-19T10:20:00Z"
+        "state": "working"
       },
       "why": {
         "state": "claim_stopped",

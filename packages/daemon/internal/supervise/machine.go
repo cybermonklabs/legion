@@ -3503,6 +3503,35 @@ func (m *Machine) WaitingWake() *WaitingWake {
 	return &WaitingWake{Claim: p.Token, Issue: p.Issue, Role: p.Role, Kind: p.WakeWaiting.Kind, At: p.due()}
 }
 
+// RegistrationWatch is the registration deadline a machine watches its claim's process by, as the
+// reader of every claim takes it (Machine.RegistrationWatch): the claim, the incarnation of the
+// process the deadline watches, the moment the deadline retires and relaunches that process if its
+// agent has not registered and said it is ready by then (TimerRegistration's due, armRegistration),
+// and the launch-failure limit the claim's failed launches are counted against
+// (Limits.LaunchFailures). It is armed from a launch, with the runtime's provisioning bound while
+// the claim is launching, again at the shim's first hello on the base bound alone (helloed), and
+// at the agent's registration (register), and it ends at the agent's ready, at the let-go of the
+// process and while a launch waits for its turn or for its pod's start (waitOnMachine, which
+// takes the deadline off the process that launch replaces). A reader lays it over a claim read
+// elsewhere only where that claim records the same incarnation: a watch of another process says
+// nothing of that claim's.
+type RegistrationWatch struct {
+	Claim              claim.Token
+	Incarnation        string
+	Deadline           time.Time
+	LaunchFailureLimit int
+}
+
+// RegistrationWatch is the registration deadline the machine watches its claim's process by, as
+// it last published the claim, and false while none is armed over a process the claim records. It
+// never waits on the decision in flight, as View does not, and it copies no claim: publish builds
+// the watch beside the view it stores, so the reader of every claim the state route is (the
+// daemon's registrationWatches) reads the four values and nothing else of the claim.
+func (m *Machine) RegistrationWatch() (RegistrationWatch, bool) {
+	p := m.view.Load()
+	return p.registration, p.watching
+}
+
 // AwaitsPod is the live pod the claim's launch waits on as the machine last published it
 // (Claim.AwaitsPod), nil for none, and when that wait began (Claim.AwaitsPodSince), zero for none.
 // Both are read from one load of the view, so a publish between two reads cannot pair a pod with
@@ -3588,7 +3617,8 @@ func StoredClaim(c Claim) Claim {
 }
 
 // publish makes the claim as the machine holds it now the one View reports, with the wake the
-// pacing holds over it, if any: a fresh value each time, since the view is read without mu. The
+// pacing holds over it, if any, and the registration deadline it watches the claim's process by,
+// if any (RegistrationWatch): a fresh value each time, since the view is read without mu. The
 // wake is published with its kind and its place (publishedView.place), and no moment: its moment
 // is read from the pacer when the view is read (publishedView.due), since a let-out, a join, a
 // mark or a leave elsewhere in the queues moves it, and each turn's jitter moves every place
@@ -3596,12 +3626,18 @@ func StoredClaim(c Claim) Claim {
 // launch the project pause's gate holds is no such wake: it has no moment to run and waits in no
 // pacing (wake.pause), so it is published as none. Nor is a launch waiting for its issue pod's
 // start (wake.park): it has no moment either, and the daemon's state does not show that wait
-// (dispatch://INFRA-5297's decision; the start and load-end lines are its record). The caller
-// holds mu.
+// (dispatch://INFRA-5297's decision; the start and load-end lines are its record). The
+// registration deadline is published only over a process the claim records, and with that
+// process's incarnation: a claim restored launching with no process arms the deadline with no
+// process to watch, and no reader may read it as one. The caller holds mu.
 func (m *Machine) publish() {
 	view := &publishedView{ClaimView: ClaimView{Claim: m.current(), Stopping: m.stopping, SendInFlight: m.send != nil}}
 	if w := m.pacedWake(); w != nil {
 		view.place, view.WakeWaiting = w.place, &WakeWaiting{Kind: w.kind}
+	}
+	if a, watching := m.timers[TimerRegistration]; watching && m.claim.Locator != nil {
+		view.registration, view.watching = RegistrationWatch{Claim: m.claim.Token, Incarnation: m.claim.Locator.Incarnation,
+			Deadline: a.due, LaunchFailureLimit: m.deps.Limits.LaunchFailures}, true
 	}
 	m.view.Store(view)
 }
@@ -3618,10 +3654,13 @@ func (m *Machine) pacedWake() *wake {
 
 // publishedView is the view publish stores: the claim's view, and for a wake the pacing holds, its
 // kind (ClaimView.WakeWaiting, which holds no moment here) and its place, nil for a wake that
-// holds none (wake.place).
+// holds none (wake.place); and the registration deadline the machine watches the claim's process
+// by, where watching says one is armed (RegistrationWatch).
 type publishedView struct {
 	ClaimView
-	place *wakepace.Place
+	place        *wakepace.Place
+	registration RegistrationWatch
+	watching     bool
 }
 
 // due is the moment of the waiting wake this view names, read from the pacer now, and the zero

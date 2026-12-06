@@ -68,8 +68,9 @@ func ownBody() placement {
 	return placement{restore: own, strip: own}
 }
 
-// contractsFor is the placement of the caller of r: restore, the contract whose removed keys are
-// written back into its answer, and strip, the contract whose later keys are left out of it.
+// contractsFor is the placement of the caller of r for every answer but the agent actions'
+// (contractsForAnswer): restore, the contract whose removed keys are written back into its
+// answer, and strip, the contract whose later keys are left out of it.
 //
 // A caller that states a contract (pluginContractHeader) decides both numbers itself. A caller
 // that states none keeps today's reading of its pod: restore is the lowest contract the claims
@@ -105,6 +106,20 @@ func ownBody() placement {
 // What the shaping takes off the body is written to the log after it is applied, by
 // writeAnswerFrom, from the placement this returns and what the shaping reports (recordShaping).
 func (s *server) contractsFor(r *http.Request, claims []supervise.Claim) placement {
+	return s.contractsForAnswer(r, claims, AnswerState)
+}
+
+// contractsForAnswer is contractsFor for the answer id, with the one difference the agent
+// actions' answer makes: a caller that states no contract and asks for one of the controller's
+// stop, retry, suspend or resume is placed by every claim of its pod that records a contract,
+// those at shapedAnswersContract and above included (podContractsFor). Those routes arrived
+// after that contract, so with its cutoff no caller of them is ever placed by its pod, and a
+// headerless process of a pod below the suspender-removal entry would read a body whose
+// `suspendedBy` and `suspensionHeldBy` it requires were left out. The stated header still decides
+// alone, the pod's identity and recordsContract are read as for every answer, the lowest restores
+// (`unknown` at the two removed keys) and the highest strips (`phaseNotRestarted` below the claim
+// start entry). The state, the issue record and every other answer keep the cutoff.
+func (s *server) contractsForAnswer(r *http.Request, claims []supervise.Claim, id AnswerID) placement {
 	if stated, ok := statedContract(r); ok {
 		restore, strip := s.servedContracts(r, stated, stated, "")
 		return placement{restore: restore, strip: strip, contract: stated}
@@ -133,7 +148,7 @@ func (s *server) contractsFor(r *http.Request, claims []supervise.Claim) placeme
 	if !inPod {
 		return ownBody()
 	}
-	lowest, highest, recorded := podContracts(claims, pod)
+	lowest, highest, recorded := podContractsFor(claims, pod, id == AnswerAgentAction)
 	if lowest == 0 {
 		return ownBody()
 	}
@@ -258,8 +273,14 @@ func recordedContractAtOrBelow(n int) int {
 //
 // The agent actions' row takes off `phaseNotRestarted`, the one key the claim start entry
 // (contract_20261127094305_claim-start.go) added to the controller's agent actions' answer, below
-// that entry's number (entryNumber(claimStartContract)). It follows strip, and placedByPod places
-// the caller of an answer that carries the key by its pod.
+// that entry's number (entryNumber(claimStartContract)), following strip. Below the
+// suspender-removal entry (entryNumber(agentActionSuspenderRemovalContract)) it writes back the
+// two keys that entry removed, following restore, each where the answer carried it before:
+// `suspendedBy` over a suspended claim and `suspensionHeldBy` over a held suspension, each as the
+// stand-in `unknown` (legacyAgentAction), so no reader learns who suspended the agent. placedByPod
+// places the caller of an answer that carries `phaseNotRestarted`, a suspended state or a held
+// suspension by its pod, and that answer's pod reading counts every claim of the pod that records
+// a contract (contractsForAnswer).
 //
 // On the other side, a caller below fixAttemptsContract is served the two keys that contract
 // removed, each as a stand-in, the one row of the numbered entries' stand-ins (standIns). A
@@ -360,6 +381,16 @@ func shapeAnswer(id AnswerID, body any, restore, strip int) (any, tookOff) {
 		if strip < entryNumber(claimStartContract) {
 			action.PhaseNotRestarted = ""
 		}
+		if restore < entryNumber(agentActionSuspenderRemovalContract) && (action.State == string(supervise.StateSuspended) || action.SuspensionHeld) {
+			legacy := legacyAgentAction{AgentActionResponse: action}
+			if action.State == string(supervise.StateSuspended) {
+				legacy.SuspendedBy = string(supervise.SuspendedByUnknown)
+			}
+			if action.SuspensionHeld {
+				legacy.SuspensionHeldBy = string(supervise.SuspendedByUnknown)
+			}
+			return legacy, took
+		}
 		return action, took
 	case answerUnparsed:
 		// The identity too, and for a reason of its own: no plugin parses these bodies, so no
@@ -371,6 +402,15 @@ func shapeAnswer(id AnswerID, body any, restore, strip int) (any, tookOff) {
 		}
 		panic("api: shapeAnswer has no row for the answer " + string(id))
 	}
+}
+
+// legacyAgentAction exists only for readers below the suspender-removal entry. Its two strings
+// are filled with unknown, never a machine's suspension sources. Current response types have
+// neither key.
+type legacyAgentAction struct {
+	AgentActionResponse
+	SuspendedBy      string `json:"suspendedBy,omitempty"`
+	SuspensionHeldBy string `json:"suspensionHeldBy,omitempty"`
 }
 
 // identityAnswer is whether shapeAnswer serves id's body to every contract as this daemon writes
@@ -1786,9 +1826,21 @@ func recordsContract(c supervise.Claim) bool {
 // Every role of a pod is served by the plugin that pod runs, so the lowest is the contract whose
 // removed keys every counted process there can read, and the highest the contract whose later
 // keys the pod's newest counted process requires (contractsFor says why the two halves differ).
+// The agent actions' answer reads the pod through podContractsFor with the cutoff off, for the
+// reason contractsForAnswer gives.
 func podContracts(claims []supervise.Claim, pod string) (lowest, highest int, recorded claim.Token) {
+	return podContractsFor(claims, pod, false)
+}
+
+// podContractsFor is podContracts with the cutoff at shapedAnswersContract on, as every answer
+// but the agent actions' reads the pod, or off (includeNewer), as the agent actions' answer
+// reads it (contractsForAnswer): the routes of that answer arrived after the cutoff, so every
+// process that calls them records a contract at it or above, and a reading with the cutoff
+// would place none of them. The claim's eligibility (recordsContract), the pod's identity and
+// the lowest and highest it answers are the same either way.
+func podContractsFor(claims []supervise.Claim, pod string, includeNewer bool) (lowest, highest int, recorded claim.Token) {
 	for _, c := range claims {
-		if !recordsContract(c) || c.Locator.Sandbox.PodUID != pod || c.PluginContract >= shapedAnswersContract {
+		if !recordsContract(c) || c.Locator.Sandbox.PodUID != pod || (!includeNewer && c.PluginContract >= shapedAnswersContract) {
 			continue
 		}
 		if lowest == 0 || c.PluginContract < lowest {
@@ -2618,16 +2670,19 @@ func (s *server) writeAnswer(w http.ResponseWriter, r *http.Request, id AnswerID
 // by the claims of its pod: true for the release records, for a refusal whose body is a
 // PauseFailure or a PlanRefusal, for a registration, a role's or the controller's, that carries
 // `replaces`, for the controller's registration that carries `watchedWorkflows`, and for an agent
-// action's answer that carries `phaseNotRestarted`, and false for every other answer. Those
-// answers' shapes moved at pauseContract, at OwnerPlanContract, at the replaces entry, at the
-// claim start entry and at the watched-workflows entry, and their writers answer from no
-// snapshot of their own, so writeAnswer reads the claims for them (placingClaims). A registration
-// that carries no such key is the same body at every contract, so it reads none. Every other
-// answer writeAnswer writes is the identity at every contract, and so is a plain refusal (a
-// claim.Refusal or a Failure), so a read of the claims for one of them would decide nothing. A
-// serving-down added to one of them reaches the caller of a pod only once this answers true for
-// it. The state and the record are no question for it: their routes hand in their own snapshot's
-// claims (writeAnswerFrom).
+// action's answer that carries `phaseNotRestarted`, a claim in state `suspended` or a held
+// suspension, and false for every other answer. Those answers' shapes moved at pauseContract, at
+// OwnerPlanContract, at the replaces entry, at the claim start entry, at the watched-workflows
+// entry and at the suspender-removal entry, and their writers answer from no snapshot of their
+// own, so writeAnswer reads the claims for them (placingClaims). The agent actions' answer is read
+// here before it is shaped, and the current body carries no suspender: so the predicate reads the
+// state and the hold that the stand-ins below that entry follow (shapeAnswer's agent actions' row).
+// A registration that carries no such key is the same body at every contract, so it reads none.
+// Every other answer writeAnswer writes is the identity at every contract, and so is a plain
+// refusal (a claim.Refusal or a Failure), so a read of the claims for one of them would decide
+// nothing. A serving-down added to one of them reaches the caller of a pod only once this answers
+// true for it. The state and the record are no question for it: their routes hand in their own
+// snapshot's claims (writeAnswerFrom).
 func placedByPod(id AnswerID, body any) bool {
 	switch id {
 	case AnswerReleaseRecords:
@@ -2647,7 +2702,7 @@ func placedByPod(id AnswerID, body any) bool {
 		return isRegistration && (registration.Replaces != "" || len(registration.WatchedWorkflows) > 0)
 	case AnswerAgentAction:
 		action, isAction := body.(AgentActionResponse)
-		return isAction && action.PhaseNotRestarted != ""
+		return isAction && (action.PhaseNotRestarted != "" || action.State == string(supervise.StateSuspended) || action.SuspensionHeld)
 	default:
 		return false
 	}
@@ -2682,8 +2737,9 @@ func (s *server) placingClaims(r *http.Request) []supervise.Claim {
 // the record hand in the project's claims as the body being answered holds them, which each route
 // reads through the transaction it projected that body in, and writeAnswer hands in what
 // placingClaims reads for an answer placedByPod names, and none for any other. It places the
-// caller (contractsFor), shapes the body once (shapeAnswer), and writes to the log what that
-// shaping reported it took off (recordShaping) before it writes the body.
+// caller for the answer it writes (contractsForAnswer), shapes the body once (shapeAnswer), and
+// writes to the log what that shaping reported it took off (recordShaping) before it writes the
+// body.
 //
 // It is the one writer of a response body in this package: the encoding and the write are its
 // own, and no other function of the package writes a body, so a body written around it is one
@@ -2697,7 +2753,7 @@ func (s *server) writeAnswerFrom(w http.ResponseWriter, r *http.Request, id Answ
 	if answerWritten != nil {
 		answerWritten(r.Pattern, id)
 	}
-	at := s.contractsFor(r, claims)
+	at := s.contractsForAnswer(r, claims, id)
 	shaped, took := shapeAnswer(id, body, at.restore, at.strip)
 	s.recordShaping(r, id, at, took)
 	encoded, err := json.Marshal(shaped)

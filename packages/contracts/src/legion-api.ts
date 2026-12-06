@@ -395,6 +395,13 @@ const legionClaimView = z.object({
    * with no such key at all (the daemon's `withoutLeakCheckCause`), so every reader takes it as
    * optional. */
   leakCheckCause: nonEmptyString.optional(),
+  /** The live registration timer for this stored incarnation. Provisioning extends the first
+   * bound; the first shim hello moves it to the base bound. All three keys are absent while no
+   * timer is armed, including pacing and pod-start waits, and below the claim-registration-view
+   * contract entry. The count comes from the stored claim and includes zero. */
+  registrationDeadline: timestamp.optional(),
+  launchFailures: z.number().int().nonnegative().optional(),
+  launchFailureLimit: z.number().int().positive().optional(),
 });
 
 /** `api.HandoffRecordView` — the Dispatch handoff record a worker's completion of its current
@@ -782,11 +789,9 @@ const legionPendingStatusWrite = z.object({
  * (`openFrom` in the daemon's `enumerated-fields.json` rows), so a role the deployment defines
  * reaches this build, and a caller below the entry is served no entry of such a role.
  *
- * Who suspended a suspended one is not here and must never be added: a session parses this body
- * with the schema of the contract its plugin was built at, and a Kubernetes deployment relaunches
- * no stale session, so a key added here refuses the whole state in every pod still on an image
- * whose plugin predates INFRA-1048, where the answer side still refused a key it did not name.
- * The operator claim routes serve it, and no plugin calls them
+ * Only the operator's claim routes identify who suspended a claim or asked for a suspension
+ * that waits. Neither this state nor issue records nor current agent-action responses include
+ * either source key. Older action contracts receive only `unknown` stand-ins
  * ("no session-facing response carries suspendedBy" in legion-api.test.ts). */
 const legionStrandedClaim = z.object({
   issue: issueKey.optional(),
@@ -2517,7 +2522,8 @@ const legionDeliveryView = z.object({
  * before migration 0038; `released` is one whose idle issue pod the daemon released, which keeps
  * the claim's phase and its pending task until the next wake for its role; an `operator` and a
  * `controller` one hold against the daemon's rules, ranked in that order: the controller's
- * `resume_agent` lifts its own and never the operator's (the agent-actions contract). */
+ * `resume_agent` lifts its own and never the operator's (the agent-actions contract). Only the
+ * operator's claim routes read it. */
 const legionSuspendedBy = z.enum([
   "unknown",
   "operator",
@@ -2535,17 +2541,13 @@ const legionSuspendedBy = z.enum([
  * suspension that landed, and still `working` or `launching` with
  * `suspensionHeld` after one held for the agent's turn or its ready; `launching` after a resume or
  * a retry the claim's machine ran; and still `failed` or `retired` after a retry of a phase worker
- * whose start its issue's phase queued. `suspendedBy` (while the claim is suspended) and
- * `suspensionHeldBy` (while one is held) say who holds the suspension: `controller` for the
- * controller's own, which its `resume_agent` and the operator's resume lift; and `operator` for
- * the operator's, which only the operator lifts. These
- * routes are the one session-facing surface that names a suspender, since no plugin below
- * the agent-actions contract calls them; the state does not ("no session-facing response carries suspendedBy"
- * in legion-api.test.ts). The `legion` tool hands the answer to its agent whole, which is no
- * read, so the reader takes every field as optional (`LEGION_ANSWER_READS`), `state` among them,
- * though the daemon always writes it. The three enumerations are the entry's enumerated rows
- * (`enumeratedRows` of `contracts/20261125182642_agent-actions.json`), each whole at the
- * agent-actions contract. `phaseNotRestarted` (the claim-start entry, dispatch://INFRA-5649) is
+ * whose start its issue's phase queued. Only the operator's claim routes identify who holds a
+ * suspension. The agent-action-suspender-removal contract entry took `suspendedBy` and
+ * `suspensionHeldBy` off this answer; a caller below that entry is served each where the answer
+ * carried it before, with the value `unknown` alone, which its older enumeration admits. The
+ * `SUSPENDED_BY_OPERATOR` refusal still identifies the operator's hold. The tool passes this answer
+ * through without reading its fields, so each is optional (`LEGION_ANSWER_READS`).
+ * `phaseNotRestarted` (the claim-start entry) is
  * what the controller's `retry` did that the state cannot say: the retry of a failed or retired
  * phase worker whose phase's start waits for its issue's admission slot, which the issue does not
  * hold, so the claim stays `failed` or `retired` until the slot comes; the sentence names the
@@ -2553,9 +2555,7 @@ const legionSuspendedBy = z.enum([
  * caller below that entry is served the answer without it. */
 export const LegionAgentActionResponse = z.object({
   state: z.enum(LEGION_CLAIM_STATES).optional(),
-  suspendedBy: legionSuspendedBy.optional(),
   suspensionHeld: z.literal(true).optional(),
-  suspensionHeldBy: legionSuspendedBy.optional(),
   phaseNotRestarted: z.string().optional(),
 });
 

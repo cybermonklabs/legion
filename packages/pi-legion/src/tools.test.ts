@@ -3308,12 +3308,12 @@ test("the controller reads the state without a grant and sets an issue's status 
 
 test("the controller stops, retries, suspends and resumes an agent it names by issue and role", async () => {
   const minted: string[] = [];
-  // What the daemon answers each action (agent-*.json): the claim's state after it, and who
-  // holds a suspension over the agent.
+  // What the daemon answers each action (agent-*.json): the claim's state after it,
+  // without identifying who holds a suspension.
   const answers = {
     stopAgent: { state: "retired" },
     retryAgent: { state: "launching" },
-    suspendAgent: { state: "suspended", suspendedBy: "controller" },
+    suspendAgent: { state: "suspended" },
     resumeAgent: { state: "launching" },
   };
   const { calls, daemon } = recordingDaemon({ answers });

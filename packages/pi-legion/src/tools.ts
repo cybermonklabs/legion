@@ -193,8 +193,8 @@ async function agentAction(
       // refused the restart that would have handed it one.
       return jsonSuccess(await client.freshSession(request));
     // Four of the six agent actions (stop, retry, suspend, resume_agent) answer the claim's state
-    // after the action, with who holds a suspension over the agent, so the caller reads whether its
-    // own resume_agent lifts it.
+    // after the action and whether a suspension waits for a turn; only the operator's claim routes
+    // say who holds a suspension, and SUSPENDED_BY_OPERATOR refuses an action past the operator's.
     case "stop":
       return jsonSuccess(await client.stopAgent(request));
     case "retry":
@@ -1189,8 +1189,8 @@ export function createLegionTool(deps: {
         "stop, retry, suspend and resume_agent (issue, role), with fresh_session and compact, are the actions on an agent, " +
         "each naming one agent by its issue and role; the four " +
         "are the operator's own. Each answers " +
-        "the claim's state after it, with who holds a suspension over it: suspendedBy while the claim is " +
-        "suspended, and suspensionHeld with suspensionHeldBy while a suspension waits for a turn to end. " +
+        "the claim's state after it, with suspensionHeld while a suspension waits for a turn to end. " +
+        "Only the operator's claim routes identify who holds a suspension. " +
         "stop ends the agent: the daemon stops it at once, also in a turn, which loses that turn, and " +
         "retires it with its session kept on record. Only retry, or a start of its issue's phase, runs " +
         "it again. The daemon refuses stop for a tree's root architect, which ends only with its tree: suspend " +

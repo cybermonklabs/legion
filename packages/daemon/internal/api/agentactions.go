@@ -14,15 +14,16 @@ import (
 // the claim's state after the request, read from its machine's published view as every operator
 // request on an agent reads it (claimRequest).
 //
-// SuspendedBy and SuspensionHeldBy say who holds a suspension over the agent: `controller` for
-// one the controller placed, which its own resume lifts, and `operator` for the operator's, which
-// only the operator lifts (suspendedByOperator). These four routes are the one session-facing
-// surface that names a suspender. The state does not, and must not: a session parses the state
-// with the schema of its own plugin's contract, and a key added there refuses the whole state in
-// every pod whose plugin predates the stranded-claim reading (StrandedClaim). Only a plugin at the
-// contract that added these routes calls them, so no reader of this body predates the keys that
-// contract gave it; `phaseNotRestarted` came later, with the claim start entry, and a plugin below
-// that entry is served the body without it (shapeAnswer).
+// Who suspended the agent, and who asked for a suspension that waits, are named by the operator's
+// claim routes alone (OperatorClaim), which only the operator's bearer opens. This answer carries
+// the state and whether a suspension waits, and never its source: the suspender-removal entry
+// (contract_20261206164851_agent-action-suspender-removal.go) took `suspendedBy` and
+// `suspensionHeldBy` off it. A caller below that entry, by the contract it states or by its pod,
+// is served each key where the answer carried it before, with the stand-in `unknown` alone
+// (shapeAnswer, legacyAgentAction). The controller still learns that the operator holds an agent
+// from the refusal SUSPENDED_BY_OPERATOR (suspendedByOperator), and answerAgentAction logs the
+// sources the machine's view holds. `phaseNotRestarted` came with the claim start entry, and a
+// caller below that entry is served the body without it (shapeAnswer).
 type AgentActionResponse struct {
 	// State is the claim's state after the request: retired after a stop; suspended after a
 	// suspension that landed, and still working or launching after one held for the agent's
@@ -31,13 +32,8 @@ type AgentActionResponse struct {
 	// still failed or retired after a retry of a phase worker, whose start the issue's phase
 	// queued and runs once that start comes (the 202 answer, retryStart).
 	State string `json:"state"`
-	// SuspendedBy is who suspended the agent while its claim is suspended — operator, controller,
-	// daemon, exit, released or unknown (supervise.SuspendSource) — and absent otherwise.
-	SuspendedBy string `json:"suspendedBy,omitempty"`
-	// SuspensionHeld is a suspension held for the agent's turn or ready, and SuspensionHeldBy who
-	// asked for it; both are absent when none is held.
-	SuspensionHeld   bool   `json:"suspensionHeld,omitempty"`
-	SuspensionHeldBy string `json:"suspensionHeldBy,omitempty"`
+	// SuspensionHeld is a suspension held for the agent's turn or ready, absent when none is held.
+	SuspensionHeld bool `json:"suspensionHeld,omitempty"`
 	// PhaseNotRestarted is what the controller's retry did that the state cannot say, and absent
 	// everywhere else: the retry of a failed or retired phase worker whose phase's start the
 	// workflow queued behind its issue's admission slot, which the issue does not hold, so the
@@ -330,20 +326,23 @@ func (s *server) refuseClaimInATurn(w http.ResponseWriter, r *http.Request, toke
 // answerAgentAction writes the claim's state after the caller's action (AgentActionResponse) under
 // status, with the retry's sentence where it has one (notRestarted), as the answer the agent
 // actions' row of the table names (AnswerAgentAction), and logs what the caller did to which agent,
-// as the caller named it.
+// as the caller named it. The log line names who holds a suspension over the agent, read from the
+// machine's view as the answer once carried it — the source of a landed suspension while the claim
+// is suspended, and the source of a held one — which only the daemon's log and the operator's claim
+// routes carry.
 func (s *server) answerAgentAction(w http.ResponseWriter, r *http.Request, target claimTarget, did string, status int, notRestarted string) {
 	view := target.machine.View().Claim
 	answer := AgentActionResponse{
 		State:             string(view.State),
 		SuspensionHeld:    view.SuspensionHeld,
-		SuspensionHeldBy:  string(view.SuspensionHeldBy),
 		PhaseNotRestarted: notRestarted,
 	}
+	suspendedBy := supervise.SuspendSource("")
 	if view.State == supervise.StateSuspended {
-		answer.SuspendedBy = string(view.SuspendedBy)
+		suspendedBy = view.SuspendedBy
 	}
 	s.log.Info("api: "+callerName(target.by)+" "+did+" an agent", "claim", target.token, "issue", target.issue, "role", target.role,
-		"state", answer.State, "suspendedBy", answer.SuspendedBy, "suspensionHeldBy", answer.SuspensionHeldBy, "status", status,
+		"state", answer.State, "suspendedBy", string(suspendedBy), "suspensionHeldBy", string(view.SuspensionHeldBy), "status", status,
 		"phaseNotRestarted", notRestarted)
 	s.writeAnswer(w, r, AnswerAgentAction, status, answer)
 }
