@@ -369,7 +369,10 @@ const plannerAnswer = (ids: IdMap) => {
       replyBody: "layout-rule-broadcast-reply",
       delivery: BROADCAST.delivery,
       broadcast: ids.broadcast,
-      envelope: null,
+      // The Planner's copy of the broadcast, the third recipient of `layout-rule-broadcasts.ts`,
+      // keeps the envelope its send returned, since the seed replies only once every copy's send
+      // has settled (`seedWorkspace`).
+      envelope: "envelope-3",
       sent: at("17:56:29.53906"),
       replied: at("17:56:29.547203"),
     }),
