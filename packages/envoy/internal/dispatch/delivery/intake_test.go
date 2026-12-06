@@ -98,6 +98,7 @@ func copyTuning(from *intakeTuning) *intakeTuning {
 	to.stopArmed.Store(from.stopArmed.Load())
 	to.beforeRelease.Store(from.beforeRelease.Load())
 	to.attempted.Store(from.attempted.Load())
+	to.recordWatchAttached.Store(from.recordWatchAttached.Load())
 	return to
 }
 

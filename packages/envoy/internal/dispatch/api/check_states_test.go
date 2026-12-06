@@ -20,6 +20,7 @@
 package api
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -150,10 +151,16 @@ type checkStatesRig struct {
 // checkStatesRigOptions are what a rig is built with beyond its Verification document: rename
 // pairs, which both servers are given and repo_projects holds, as a boot reads them from there,
 // so the store's own functions (check_states_repo_spellings) read the pairs the servers do; and
-// whether the settler's process runs no CI reconcile pass.
+// whether the settler's process runs no CI reconcile pass; and the CI bucket's MaxAge, an hour
+// where it is zero; and whether the listener's store asks Dispatch to verify a settlement
+// (cistore.WithVerify). noSummaryLoop is the settlement rig's (newCISettlementRigWith): the
+// listener runs no summary loop, so a test makes the listener's claims and settlements itself.
 type checkStatesRigOptions struct {
 	pairs             []store.RepoRename
 	currentHeadExpiry bool
+	ciTTL             time.Duration
+	ciVerify          bool
+	noSummaryLoop     bool
 }
 
 func newCheckStatesRig(t *testing.T, verification string) *checkStatesRig {
@@ -164,7 +171,7 @@ func newCheckStatesRig(t *testing.T, verification string) *checkStatesRig {
 // newCheckStatesRigWith is newCheckStatesRig with options.
 func newCheckStatesRigWith(t *testing.T, verification string, options checkStatesRigOptions) *checkStatesRig {
 	t.Helper()
-	ci := newCIRecordRig(t)
+	ci := newCIRecordRigOf(t, cmp.Or(options.ciTTL, time.Hour), options.ciVerify)
 	renames := refs.NewRenames(options.pairs)
 	handler, database, _ := newTestServer(t, testServerOptions{renames: renames})
 	// The settler's reader of the record reads each head under its repository's other names too,

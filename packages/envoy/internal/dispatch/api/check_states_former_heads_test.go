@@ -10,9 +10,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // check_states_former_heads_test.go holds the former heads of an issue's open pull requests
@@ -603,9 +605,26 @@ func wantNoStateAt(t *testing.T, what string, database *store.Store, issue, repo
 // record as it was, since H1 is no open pull request's head. It fails at main, where no settler
 // keeps a former head.
 //
-// The settlement of a pull request's checks that marks the issue for the third case's run at H2
-// is the intake's (W5); here the test marks the issue itself with check_states_owe. The cases of
-// the trace that need the record watch (3b, 4, 5a, 5b) are W5's.
+// With the delivery intake and the listener running, the rows after them hold the CI reconcile to
+// the former head too:
+//
+//   - 3, with verification on: the move reaches the intake, a read request of H1 is written after
+//     it, and the listener's settlement of the verified success at H2 marks ACME-1. One pass and
+//     the verify passes delete the read request unread, ask neither stand-in anything about H1
+//     and leave its record as it was, and k3 at H2 is yes while k3 at H1 stays no.
+//   - 3b: a move that commits while a pass reads another head it listed before H1 (i), or while a
+//     pass's, a read request's or a verify request's read of H1 waits on GitHub (ii), leaves H1's
+//     record as it was and H1 unverified; a move that comes while the pass writes what it read of
+//     H1 waits for that write to end (iii).
+//   - 4: H1's record holds job A's run in progress and no run of job B, whose success only GitHub
+//     holds, when #70 moves. Job A's late success at H1 is published yes, with verification off
+//     (the listener's settlement marks ACME-1) and on (the verify pass marks ACME-1 and deletes the
+//     request, verifying nothing), while k4 stays no, absent, with no request about H1.
+//   - 5a: the record of the former head H1, published yes, expires with no other write: the mark
+//     the settler scheduled at its expiry plus a second publishes k3 at H1 unknown for read_failed.
+//   - 5b: #70, moved away from H1, holds k3's success there in a key that expires before the key of
+//     #71, open at H1, which holds another job: the settler schedules a mark at #70's key's expiry,
+//     and once it expires k3 at H1 is no longer yes.
 func TestAFormerHeadOfAnOpenPullRequestKeepsItsStates(t *testing.T) {
 	t.Parallel()
 	t.Run("a fail at the tested head after a move", func(t *testing.T) {
@@ -701,6 +720,184 @@ func TestAFormerHeadOfAnOpenPullRequestKeepsItsStates(t *testing.T) {
 		rig.owe(t, rig.issue)
 		if at := eventsAt(settleOwed(t, rig), ciJobRepository, eachHeadH1); len(at) != 0 {
 			t.Fatalf("after the CI reconcile's pass, H1 published %v, want nothing", eventLines(at))
+		}
+	})
+	t.Run("3 a run at the tested head that never ends after a move, with verification on and a read request", func(t *testing.T) {
+		t.Parallel()
+		rig := newCISettlementRigWith(t, checkStatesWithCI, checkStatesRigOptions{ciVerify: true})
+		standIn, client := newReconcileStandIn(t)
+		rig.record(70, eachHeadH1, checkStatesJob, 701, "in_progress", "")
+		writeHead(t, rig.database, ciJobRepository, 70, eachHeadH1, "open", rig.issue)
+		rig.ageHead(t, 70)
+		rig.startIntake(t, rig.issue)
+		rig.awaitAcked(t, rig.pushed(t, 70, eachHeadH1, eachHeadH2, rig.issue, time.Now()), "the intake acknowledging the move to H2")
+		settleOwed(t, rig.checkStatesRig)
+		h1 := rig.ci.revision(ciSettlementOwner, ciSettlementName, 70, eachHeadH1)
+		read := rig.readRequest(t, 70, eachHeadH1)
+		standIn.concluded(eachHeadH2, 702, "success")
+		rig.record(70, eachHeadH2, checkStatesJob, 702, "completed", "success")
+		reconciler := rig.reconciler(t, client, nil)
+		reconciler.Pass(t.Context())
+		verifyRead(t, reconciler, standIn, eachHeadH2, 0)
+		testwait.Until(t, "the read request of H1 deleted", func() (bool, bool) {
+			reconciler.Verify(t.Context())
+			gone := !rig.ci.holds(read)
+			return gone, gone
+		})
+		rig.awaitSettlement(t, 70, 1)
+		wantCISuccess(t, "the verified run at H2", eventsOfCheck(settleOwed(t, rig.checkStatesRig), "k3", eachHeadH2), eachHeadH2)
+		if asked := standIn.askedAbout(eachHeadH1); asked != 0 {
+			t.Fatalf("the reconcile's stand-in was asked %d times about H1, which no open pull request is at", asked)
+		}
+		if after := rig.ci.revision(ciSettlementOwner, ciSettlementName, 70, eachHeadH1); after != h1 {
+			t.Fatalf("the CI reconcile wrote H1's record (revision %d to %d), want it as it was", h1, after)
+		}
+		if row, held := publishedRow(t, rig.database, rig.issue, ciJobRepository, eachHeadH1, "k3"); !held || row.state != "no" || row.ciCase != ciCaseNotCompleted {
+			t.Fatalf("k3 at H1 is %s/%s (held %v), want no for %s", row.state, row.ciCase, held, ciCaseNotCompleted)
+		}
+	})
+	t.Run("3b(i) a move while the pass reads a head it listed before H1", func(t *testing.T) {
+		t.Parallel()
+		rig, standIn, client := formerHeadsRig(t, checkStatesRigOptions{})
+		writeHead(t, rig.database, ciJobRepository, 69, settledH7, "open", "")
+		rig.exec(t, `update pull_request_heads set event_at = now() - interval '1 hour' where repo = $1 and number in (69, 70)`, ciJobRepository)
+		arrived, release := standIn.hold(settledH7)
+		done := goPass(rig.reconciler(t, client, nil))
+		awaitClosed(t, "the pass's read of #69", arrived)
+		rig.awaitAcked(t, rig.pushed(t, 70, eachHeadH1, eachHeadH2, rig.issue, time.Now()), "the intake acknowledging the move to H2")
+		release()
+		awaitClosed(t, "the pass to end", done)
+		if asked := standIn.askedAbout(eachHeadH1); asked != 0 {
+			t.Fatalf("the pass asked GitHub %d times about H1 after the move, want none", asked)
+		}
+		wantNoRecord(t, rig, 70, eachHeadH1)
+	})
+	for _, read := range []string{"the pass's", "a read request's", "a verify request's"} {
+		t.Run("3b(ii) a move while "+read+" read of H1 waits on GitHub", func(t *testing.T) {
+			t.Parallel()
+			verify := read == "a verify request's"
+			rig, standIn, client := formerHeadsRig(t, checkStatesRigOptions{ciVerify: verify})
+			reconciler := rig.reconciler(t, client, nil)
+			arrived, release := standIn.hold(eachHeadH1)
+			var done <-chan struct{}
+			switch read {
+			case "the pass's":
+				done = goPass(reconciler)
+			case "a read request's":
+				rig.readRequest(t, 70, eachHeadH1)
+				done = goVerify(t, reconciler, arrived)
+			default:
+				rig.record(70, eachHeadH1, checkStatesJob, 701, "completed", "success")
+				done = goVerify(t, reconciler, arrived)
+			}
+			awaitClosed(t, read+" read of H1", arrived)
+			rig.awaitAcked(t, rig.pushed(t, 70, eachHeadH1, eachHeadH2, rig.issue, time.Now()), "the intake acknowledging the move to H2")
+			release()
+			awaitClosed(t, "the read to end", done)
+			if !verify {
+				wantNoRecord(t, rig, 70, eachHeadH1)
+				return
+			}
+			if st := rig.ci.state(ciSettlementOwner, ciSettlementName, 70, eachHeadH1); st.VerifiedRev != 0 || st.SettledEmitted {
+				t.Fatalf("the verify read of H1 the move overtook left it verified at %d, settled %v; want neither", st.VerifiedRev, st.SettledEmitted)
+			}
+		})
+	}
+	t.Run("3b(iii) a move while the pass writes what it read of H1", func(t *testing.T) {
+		t.Parallel()
+		rig, _, client := formerHeadsRig(t, checkStatesRigOptions{})
+		gate := &gatedWriter{entered: make(chan struct{}), release: make(chan struct{})}
+		done := goPass(rig.reconciler(t, client, gate.wrap))
+		awaitClosed(t, "the pass's write of H1's record", gate.entered)
+		moved := rig.pushed(t, 70, eachHeadH1, eachHeadH2, rig.issue, time.Now())
+		testwait.Until(t, "the move waiting on the lock of #70's head", func() (int, bool) {
+			waiting := rig.countRows(t, `select count(*) from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock'`)
+			return waiting, waiting > 0
+		})
+		if head := rig.headOf(t, 70); head != eachHeadH1 {
+			t.Fatalf("#70 is at %.7s while the pass writes what it read of H1, want H1: the move did not wait", head)
+		}
+		close(gate.release)
+		awaitClosed(t, "the pass to end", done)
+		rig.awaitAcked(t, moved, "the intake acknowledging the move to H2")
+		if head := rig.headOf(t, 70); head != eachHeadH2 {
+			t.Fatalf("#70 is at %.7s after the move, want H2", head)
+		}
+		if st := rig.ci.state(ciSettlementOwner, ciSettlementName, 70, eachHeadH1); len(st.Checks) == 0 {
+			t.Fatalf("the pass's write of H1, made before the move committed, left no record: %+v", st)
+		}
+	})
+	for _, verify := range []bool{false, true} {
+		name := "4 job A's late success at a former head, beside job B's run GitHub alone holds"
+		if verify {
+			name += ", with verification on"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			rig := newCISettlementRigWith(t, checkStatesWithTwoJobs, checkStatesRigOptions{ciVerify: verify})
+			standIn, client := newReconcileStandIn(t)
+			standIn.set(eachHeadH1, checkRunAnswer(eachHeadH1, checkStatesJob, 901, "completed", "success"),
+				checkRunAnswer(eachHeadH1, checkStatesJobB, 902, "completed", "success"))
+			rig.record(70, eachHeadH1, checkStatesJob, 901, "in_progress", "")
+			writeHead(t, rig.database, ciJobRepository, 70, eachHeadH1, "open", rig.issue)
+			rig.ageHead(t, 70)
+			rig.startIntake(t, rig.issue)
+			rig.awaitAcked(t, rig.pushed(t, 70, eachHeadH1, eachHeadH2, rig.issue, time.Now()), "the intake acknowledging the move to H2")
+			settleOwed(t, rig.checkStatesRig)
+			rig.record(70, eachHeadH1, checkStatesJob, 901, "completed", "success")
+			if verify {
+				reconciler := rig.reconciler(t, client, nil)
+				verifyKey := "verify." + cistore.Key(ciSettlementOwner, ciSettlementName, "70", eachHeadH1)
+				testwait.Until(t, "a verify pass marking "+rig.issue+" for the former head H1", func() (int, bool) {
+					reconciler.Verify(t.Context())
+					marks := dueMarksHeld(t, rig.database, rig.issue)
+					return marks, marks > 0 && !rig.ci.holds(verifyKey)
+				})
+				if st := rig.ci.state(ciSettlementOwner, ciSettlementName, 70, eachHeadH1); st.VerifiedRev != 0 {
+					t.Fatalf("the verify pass marked the former head H1 verified at %d, want it never verified", st.VerifiedRev)
+				}
+			} else {
+				rig.awaitSettlement(t, 70, 1)
+			}
+			events := settleOwed(t, rig.checkStatesRig)
+			wantCISuccess(t, "job A's late success at H1", eventsOfCheck(events, "k3", eachHeadH1), eachHeadH1)
+			if k4 := eventsOfCheck(events, "k4", eachHeadH1); len(k4) != 0 {
+				t.Fatalf("job A's success published k4 at H1: %v, want k4 unchanged", eventLines(k4))
+			}
+			if row, held := publishedRow(t, rig.database, rig.issue, ciJobRepository, eachHeadH1, "k4"); !held || row.state != "no" || row.ciCase != "absent" {
+				t.Fatalf("k4 at H1 is published %+v (held %v), want no with CI case absent", row, held)
+			}
+			if asked := standIn.askedAbout(eachHeadH1); asked != 0 {
+				t.Fatalf("the reconcile's stand-in was asked %d times about the former head H1, want none", asked)
+			}
+		})
+	}
+	t.Run("5a the record of a published former head expires with no other write", func(t *testing.T) {
+		t.Parallel()
+		rig := newCheckStatesRigWith(t, checkStatesWithCI, checkStatesRigOptions{ciTTL: ciShortTTL})
+		rig.ci.webhook(ciSettlementOwner, ciSettlementName, 70, eachHeadH1, checkStatesJob, 701, "completed", "success", ciRunCompletedAt)
+		pushHead(t, rig.database, ciJobRepository, 70, "", eachHeadH1, rig.issue, formerSecond(0))
+		wantCISuccess(t, "k3 at H1", eventsOfCheck(settleOwed(t, rig), "k3", eachHeadH1), eachHeadH1)
+		pushHead(t, rig.database, ciJobRepository, 70, eachHeadH1, eachHeadH2, rig.issue, formerSecond(10))
+		settleOwed(t, rig)
+		wantFutureMark(t, rig, rig.ci.expiresAt(ciSettlementOwner, ciSettlementName, 70, eachHeadH1).Add(time.Second))
+		wantEvents(t, "the former head H1 once its record expired", eventsOfCheck(settleWhenDue(t, rig), "k3", eachHeadH1),
+			stateWant{"k3", eachHeadH1, "unknown", "read_failed"})
+	})
+	t.Run("5b a former pull request's key expires beside an open one's at the same head", func(t *testing.T) {
+		t.Parallel()
+		rig := newCheckStatesRigWith(t, checkStatesWithCI, checkStatesRigOptions{ciTTL: ciShortTTL})
+		rig.ci.webhook(ciSettlementOwner, ciSettlementName, 70, eachHeadH1, checkStatesJob, 701, "completed", "success", ciRunCompletedAt)
+		awaitPutsApart(t, rig.ci, ciSettlementOwner, ciSettlementName, 70, eachHeadH1)
+		rig.ci.webhook(ciSettlementOwner, ciSettlementName, 71, eachHeadH1, "other-job", 702, "completed", "success", ciRunCompletedAt)
+		pushHead(t, rig.database, ciJobRepository, 70, "", eachHeadH1, rig.issue, formerSecond(0))
+		pushHead(t, rig.database, ciJobRepository, 70, eachHeadH1, eachHeadH2, rig.issue, formerSecond(10))
+		pushHead(t, rig.database, ciJobRepository, 71, "", eachHeadH1, rig.issue, formerSecond(20))
+		wantCISuccess(t, "k3 at H1 from #70's key", eventsOfCheck(settleOwed(t, rig), "k3", eachHeadH1), eachHeadH1)
+		wantFutureMark(t, rig, rig.ci.expiresAt(ciSettlementOwner, ciSettlementName, 70, eachHeadH1).Add(time.Second))
+		at := eventsOfCheck(settleWhenDue(t, rig), "k3", eachHeadH1)
+		if len(at) != 1 || at[0].state() == "yes" {
+			t.Fatalf("k3 at H1 once #70's key expired: %v, want one event that is not yes", eventLines(at))
 		}
 	})
 }
