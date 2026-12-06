@@ -58,16 +58,19 @@ func planSearch(ctx context.Context, scale float64) (searchPlan, error) {
 	}
 
 	// Hold open asks until deliveries can add their answers. A decline adds no part.
-	openAsks := make(map[int]askText)
+	openAsks := make(map[int]askRow)
 	for index, ask := range r.plan.asks {
 		if err := ctx.Err(); err != nil {
 			return searchPlan{}, err
 		}
-		drawn := r.drawAsk(index)
+		drawn, err := r.drawAsk(index)
+		if err != nil {
+			return searchPlan{}, err
+		}
 		if ask.State == "open" && ask.BlockDoc < 0 {
-			openAsks[index] = drawn.askText
+			openAsks[index] = drawn
 		} else {
-			counts.Kinds[askKind] += askWindowCount(drawn.askText)
+			counts.Kinds[askKind] += askWindowCount(drawn)
 		}
 	}
 
@@ -111,7 +114,7 @@ func documentWindowCount(document drawnDocument) int {
 	return countEmbeddingWindows(refs.DocumentWindows(document.title, document.latest, document.blocks))
 }
 
-func askWindowCount(ask askText) int {
+func askWindowCount(ask askRow) int {
 	parts := refs.AskParts(model.Ask{Question: ask.question, Options: ask.options, Answer: ask.answer})
 	return itemWindowCount(ask.question, parts)
 }
