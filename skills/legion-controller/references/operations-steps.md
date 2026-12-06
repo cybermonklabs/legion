@@ -5,8 +5,10 @@ Read this when `skill://legion-controller/references/operations.md` sends you he
 ## A `wakes waiting unknown:` line
 
 1. Read the agent's claim token: its `locator.claim` in `read_state` with `issues: ["<KEY>"]`.
-2. Read the first line of the daemon's log: `kubectl -n <namespace> logs -l '<daemon label>' --tail=-1 | head -n 1`. When its time is later than the start you raised, the log no longer holds that start: the node keeps only its newest part. Then, or when `kubectl` fails or your deployment instructions give no daemon label, open a finding ask for the operator to read the claim in `wakesWaiting` of `legion state --json`, and ask for nothing again before the answer.
-3. Read the claim's lines in the log: `kubectl -n <namespace> logs -l '<daemon label>' --tail=-1 | grep '<claim>'`. The start still waits when a `supervise: this launch waits for its turn in the wake pacing` line has neither a `supervise: wake ran` line nor a `supervise: the launch waiting for its turn in the wake pacing was dropped` line after it: ask for nothing again. Otherwise it waits for no turn.
+2. Save the daemon's log once, and read only that copy in the steps below: `log=$(mktemp) && kubectl -n <namespace> logs -l '<daemon label>' --tail=-1 > "$log"`. Two reads of the live log can see two different logs, because the node rotates it.
+3. Read the copy's first line: `head -n 1 "$log"`. When its time is later than the start you raised, the copy does not hold that start.
+4. Open a finding ask in these cases: the copy does not hold the start, `kubectl` fails, or your deployment instructions give no daemon label. Ask the operator to read the claim in `wakesWaiting` of `legion state --json`. Ask for nothing again before the answer.
+5. Read the claim's lines in the copy: `grep '<claim>' "$log"`. The start still waits when a `supervise: this launch waits for its turn in the wake pacing` line has neither a `supervise: wake ran` line nor a `supervise: the launch waiting for its turn in the wake pacing was dropped` line after it: ask for nothing again. Otherwise it waits for no turn. Remove the copy: `rm -f "$log"`.
 
 ## A restart of your project's daemon
 
