@@ -36,6 +36,7 @@ import {
   pagedItems,
   type Read,
   type RequestFunction,
+  ROUTES,
   totalOf,
 } from "./read";
 
@@ -130,12 +131,6 @@ const SUBJECT_OPEN_ASKS = 60;
  *  lasts at most this long (see `countDayEvents`). */
 const TRANSACTION_BOUND_MS = 86_400_000;
 
-const EVENTS = "/api/v2/events";
-const ARTIFACTS = "/api/v2/issues/{key}/artifacts";
-const ASKS = "/api/v2/issues/{key}/asks";
-const COMMENTS = "/api/v2/issues/{key}/comments";
-const MESSAGES = "/api/v2/issues/{key}/messages";
-
 /** A UTC time to the second, as `taken_at` is written. */
 const UTC_SECOND = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/;
 
@@ -181,7 +176,7 @@ export interface Census {
  *  `GET /api/v2/deploys`, which answers one row for each program (`select distinct on (program)`,
  *  `delivery/deploys.go:33-35`). Any other number of `dispatch` rows is refused by its number. */
 async function readReleaseCommit(request: RequestFunction): Promise<string> {
-  const path = "/api/v2/deploys";
+  const path = ROUTES.deploys;
   const answer = await request("GET", path, { repo: REPOSITORY });
   const rows = listIn(answer, "items", path);
   const total = countIn(answer, "total", path);
@@ -203,14 +198,14 @@ async function readReleaseCommit(request: RequestFunction): Promise<string> {
 
 /** Each project's issues and open issues, the largest first. */
 async function readProjects(request: RequestFunction): Promise<{ issues: number; open: number }[]> {
-  const { items } = await pagedItems(request, "/api/v2/projects", {}, LIST_PAGE);
+  const { items } = await pagedItems(request, ROUTES.projects, {}, LIST_PAGE);
   if (items.length === 0) throw new Error("GET /api/v2/projects answered no project");
   const projects: { issues: number; open: number }[] = [];
   for (const project of items) {
     const key = member(project, "key");
     if (typeof key !== "string")
       throw new Error("GET /api/v2/projects answered a project with no key");
-    const path = "/api/v2/projects/{key}/issues";
+    const path = ROUTES.projectIssues;
     projects.push({
       issues: await totalOf(request, path, { limit: 1 }, { key }),
       open: await totalOf(request, path, { limit: 1, open: true }, { key }),
@@ -223,7 +218,7 @@ async function readProjects(request: RequestFunction): Promise<{ issues: number;
  *  person whose answer an ask waits for (`api/ask_rows.go:118`). An ask's `waiting_on` names
  *  whose turn it is, `human` or `agent`, and no person. */
 async function readOpenAsks(request: RequestFunction): Promise<{ total: number; inbox: number }> {
-  const { items, total } = await pagedItems(request, "/api/v2/asks", { state: "open" }, LIST_PAGE);
+  const { items, total } = await pagedItems(request, ROUTES.asks, { state: "open" }, LIST_PAGE);
   const waiting = new Map<string, number>();
   for (const ask of items) {
     const person = member(ask, "waiting_on_person");
@@ -257,33 +252,40 @@ export async function countDayEvents(
     boundMs,
   }: { readonly start: number; readonly end: number; readonly boundMs: number }
 ): Promise<number> {
-  const [newest] = listIn(await request("GET", EVENTS, { limit: 1, sort: "-id" }), "items", EVENTS);
+  const [newest] = listIn(
+    await request("GET", ROUTES.events, { limit: 1, sort: "-id" }),
+    "items",
+    ROUTES.events
+  );
   if (newest === undefined) return 0;
   let low = 0;
-  let high = countIn(newest, "id", EVENTS);
+  let high = countIn(newest, "id", ROUTES.events);
   let from = 0;
   while (high - low > 1) {
     const middle = Math.floor((low + high) / 2);
-    const answer = await request("GET", EVENTS, { after: idValue(middle), limit: 1 });
-    const [event] = listIn(answer, "items", EVENTS);
+    const answer = await request("GET", ROUTES.events, { after: idValue(middle), limit: 1 });
+    const [event] = listIn(answer, "items", ROUTES.events);
     if (event === undefined || eventTime(event) >= start - boundMs) {
       high = middle;
     } else {
-      from = countIn(event, "id", EVENTS);
+      from = countIn(event, "id", ROUTES.events);
       low = from;
     }
   }
   let count = 0;
   for (let after = from; ; ) {
-    const answer = await request("GET", EVENTS, { after: idValue(after), limit: EVENT_PAGE });
-    const page = listIn(answer, "items", EVENTS);
+    const answer = await request("GET", ROUTES.events, {
+      after: idValue(after),
+      limit: EVENT_PAGE,
+    });
+    const page = listIn(answer, "items", ROUTES.events);
     if (page.length === 0) return count;
     for (const event of page) {
       const time = eventTime(event);
       if (time >= end + boundMs) return count;
       if (time >= start && time < end) count += 1;
     }
-    after = countIn(page.at(-1), "id", EVENTS);
+    after = countIn(page.at(-1), "id", ROUTES.events);
   }
 }
 
@@ -308,9 +310,11 @@ async function readLargestIssue(
   // The sections of its decisions.md, where it holds one, are decisions beside the spec's
   // decision blocks: every section the route lists, a replaced one included.
   const decisionsMd = documents.some((document) => member(document, "role") === "decisions")
-    ? await totalOf(request, "/api/v2/issues/{key}/decisions", { limit: 1 }, { key })
+    ? await totalOf(request, ROUTES.issueDecisions, { limit: 1 }, { key })
     : 0;
-  const { items: comments } = await pagedItems(request, COMMENTS, {}, LIST_PAGE, { key });
+  const { items: comments } = await pagedItems(request, ROUTES.issueComments, {}, LIST_PAGE, {
+    key,
+  });
   const { posts, replies, text_comments: textComments } = commentKinds(comments);
   return {
     requirements: spec.get("requirement") ?? 0,
@@ -319,16 +323,26 @@ async function readLargestIssue(
     headings: spec.get("heading") ?? 0,
     paragraphs: spec.get("paragraph") ?? 0,
     tables: spec.get("table") ?? 0,
-    checks: await totalOf(request, "/api/v2/issues/{key}/checks", { limit: 1 }, { key }),
+    checks: await totalOf(request, ROUTES.issueChecks, { limit: 1 }, { key }),
     plan_tasks: plan.get("plan_task") ?? 0,
-    children: await totalOf(request, "/api/v2/issues", { limit: 1, parent: keyValue(key) }),
-    asks: await totalOf(request, ASKS, { limit: 1, state: "all" }, { key }),
-    answered_asks: await totalOf(request, ASKS, { limit: 1, state: "answered" }, { key }),
-    resolved_asks: await totalOf(request, ASKS, { limit: 1, state: "resolved" }, { key }),
+    children: await totalOf(request, ROUTES.issues, { limit: 1, parent: keyValue(key) }),
+    asks: await totalOf(request, ROUTES.issueAsks, { limit: 1, state: "all" }, { key }),
+    answered_asks: await totalOf(
+      request,
+      ROUTES.issueAsks,
+      { limit: 1, state: "answered" },
+      { key }
+    ),
+    resolved_asks: await totalOf(
+      request,
+      ROUTES.issueAsks,
+      { limit: 1, state: "resolved" },
+      { key }
+    ),
     posts,
     replies,
     text_comments: textComments,
-    messages: await totalOf(request, MESSAGES, { limit: 1 }, { key }),
+    messages: await totalOf(request, ROUTES.issueMessages, { limit: 1 }, { key }),
   };
 }
 
@@ -336,13 +350,13 @@ async function readLargestIssue(
  *  documents among them, and its files are its artifacts of kind `file` or `image`, both uploads
  *  (`object_node_removable_test.go:120`). */
 async function readCopy(request: RequestFunction, key: string): Promise<Record<CopyKind, number>> {
-  const comments = await totalOf(request, COMMENTS, { limit: 1 }, { key });
-  const asks = await totalOf(request, ASKS, { limit: 1, state: "all" }, { key });
-  const messages = await totalOf(request, MESSAGES, { limit: 1 }, { key });
+  const comments = await totalOf(request, ROUTES.issueComments, { limit: 1 }, { key });
+  const asks = await totalOf(request, ROUTES.issueAsks, { limit: 1, state: "all" }, { key });
+  const messages = await totalOf(request, ROUTES.issueMessages, { limit: 1 }, { key });
   const artifacts = await artifactsOf(request, key);
   const blocks = artifacts
     .filter((artifact) => member(artifact, "kind") === "doc")
-    .map((document) => listIn(document, "blocks", ARTIFACTS).length);
+    .map((document) => listIn(document, "blocks", ROUTES.issueArtifacts).length);
   return {
     comments,
     asks,
@@ -364,8 +378,11 @@ function keptSubjectIssue(): Census["subject_issue"] {
     SUBJECT_ISSUE_KINDS.map((kind) => {
       const entry = member(subject, kind);
       const faults = entryFaults(entry, `subject_issue.${kind}`);
-      if (faults.length > 0) throw new Error(`the committed census.json: ${faults.join("; ")}`);
-      return [kind, entry as Entry];
+      // `entryFaults` finds a fault wherever `isEntry` fails, so the message names each.
+      if (faults.length > 0 || !isEntry(entry)) {
+        throw new Error(`the committed census.json: ${faults.join("; ")}`);
+      }
+      return [kind, entry];
     })
   );
   return kept as Census["subject_issue"];
@@ -416,7 +433,7 @@ export async function takeCensus(reader: DispatchReader, takenAt: Date): Promise
     ),
   }));
 
-  const agents = await totalOf(request, "/api/v2/agents", { limit: 1 });
+  const agents = await totalOf(request, ROUTES.agents, { limit: 1 });
   const agentsRead = `GET /api/v2/agents?limit=1, total ${agents}, the sessions of the roster`;
   const rosterAgents =
     agents < ROSTER_FLOOR
@@ -447,7 +464,7 @@ export async function takeCensus(reader: DispatchReader, takenAt: Date): Promise
   const day = new Date(start).toISOString().slice(0, 10);
   const dayEvents = await countDayEvents(request, { boundMs: TRANSACTION_BOUND_MS, end, start });
 
-  const priorities = await totalOf(request, "/api/v2/priorities", { limit: 1 });
+  const priorities = await totalOf(request, ROUTES.priorities, { limit: 1 });
 
   const largestIssue = await readLargestIssue(request, LARGEST_ISSUE);
   const copies: Record<string, Record<CopyKind, number>> = {};
@@ -549,6 +566,16 @@ function entryFaults(entry: unknown, path: string): string[] {
     faults.push(`${path} holds the source ${JSON.stringify(source)}`);
   }
   return faults;
+}
+
+/** Whether `entry` holds each field of an `Entry`: a number `count`, and a string `date` and
+ *  `source`. */
+function isEntry(entry: unknown): entry is Entry {
+  return (
+    typeof member(entry, "count") === "number" &&
+    typeof member(entry, "date") === "string" &&
+    typeof member(entry, "source") === "string"
+  );
 }
 
 /** Throws, naming each fault, unless `census` is a census file R1 allows: a census time, a

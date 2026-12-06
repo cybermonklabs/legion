@@ -115,8 +115,24 @@ export const LIST_PAGE = 200;
 export const ARTIFACT_PAGE = 20;
 export const EVENT_PAGE = 1_000;
 
-const EVENTS = "/api/v2/events";
-const ARTIFACTS = "/api/v2/issues/{key}/artifacts";
+/** Each route the census and `shapes:verify` read, by the pattern its reads record, each pattern
+ *  written here alone. A `{key}` of a pattern is filled from the request's `params`. */
+export const ROUTES = {
+  agents: "/api/v2/agents",
+  asks: "/api/v2/asks",
+  deploys: "/api/v2/deploys",
+  events: "/api/v2/events",
+  issues: "/api/v2/issues",
+  issueArtifacts: "/api/v2/issues/{key}/artifacts",
+  issueAsks: "/api/v2/issues/{key}/asks",
+  issueChecks: "/api/v2/issues/{key}/checks",
+  issueComments: "/api/v2/issues/{key}/comments",
+  issueDecisions: "/api/v2/issues/{key}/decisions",
+  issueMessages: "/api/v2/issues/{key}/messages",
+  priorities: "/api/v2/priorities",
+  projects: "/api/v2/projects",
+  projectIssues: "/api/v2/projects/{key}/issues",
+} as const;
 
 /** `value[name]` where `value` is an object, else undefined. */
 export function member(value: unknown, name: string): unknown {
@@ -150,14 +166,15 @@ export async function totalOf(
 }
 
 /** Every item of a paged list, read `size` at a time by `offset` until a page comes back empty or
- *  the items reach the page's `total`, with the `total` the first page answered. */
+ *  the items reach the page's `total`, with the `total` the first page answered. Each page's
+ *  `items` and `total` are read by `listIn` and `countIn`, and the answer's type is theirs. */
 export async function pagedItems(
   request: RequestFunction,
   path: string,
   query: Query,
   size: number,
   params: Readonly<Record<string, string>> = {}
-): Promise<{ items: unknown[]; total: number }> {
+) {
   const items: unknown[] = [];
   let total: number | undefined;
   for (;;) {
@@ -185,7 +202,9 @@ export function eventTime(event: unknown): number {
       ? Date.parse(createdAt.replace(/(\.\d{3})\d+/, "$1"))
       : Number.NaN;
   if (Number.isNaN(time)) {
-    throw new Error(`${EVENTS} answered an event with no time: ${JSON.stringify(createdAt)}`);
+    throw new Error(
+      `${ROUTES.events} answered an event with no time: ${JSON.stringify(createdAt)}`
+    );
   }
   return time;
 }
@@ -194,7 +213,7 @@ export function eventTime(event: unknown): number {
  *  files, any other kind refused, and a document that answers no blocks refused. */
 export async function artifactsOf(request: RequestFunction, key: string): Promise<unknown[]> {
   const query = { include: "blocks" };
-  const { items } = await pagedItems(request, ARTIFACTS, query, ARTIFACT_PAGE, { key });
+  const { items } = await pagedItems(request, ROUTES.issueArtifacts, query, ARTIFACT_PAGE, { key });
   for (const artifact of items) {
     const kind = member(artifact, "kind");
     if (kind !== "doc" && kind !== "file" && kind !== "image") {
@@ -210,7 +229,7 @@ export async function artifactsOf(request: RequestFunction, key: string): Promis
 /** How many blocks of each type the document holds. */
 export function blockTypes(document: unknown): Map<string, number> {
   const types = new Map<string, number>();
-  for (const block of listIn(document, "blocks", ARTIFACTS)) {
+  for (const block of listIn(document, "blocks", ROUTES.issueArtifacts)) {
     const type = String(member(block, "type"));
     types.set(type, (types.get(type) ?? 0) + 1);
   }

@@ -40,6 +40,7 @@ import {
   pagedItems,
   type Query,
   type RequestFunction,
+  ROUTES,
   totalOf,
 } from "./read";
 
@@ -47,16 +48,6 @@ import {
  *  `DISPATCH_AGENT_TOKEN` (`e2eAgentToken` of `e2e/api.ts`). That module is not imported here: it
  *  fixes the server's address the first time it is imported, before the stack has a port. */
 export const harnessAgentToken = "e2e-token";
-
-const ASKS = "/api/v2/asks";
-const EVENTS = "/api/v2/events";
-const ISSUES = "/api/v2/issues";
-const PROJECTS = "/api/v2/projects";
-const PROJECT_ISSUES = "/api/v2/projects/{key}/issues";
-const ISSUE_ARTIFACTS = "/api/v2/issues/{key}/artifacts";
-const ISSUE_ASKS = "/api/v2/issues/{key}/asks";
-const ISSUE_COMMENTS = "/api/v2/issues/{key}/comments";
-const ISSUE_MESSAGES = "/api/v2/issues/{key}/messages";
 
 /** A `#` candidate as #7051's `shapeCommentBody` writes one: `#` and a question block's id
  *  (`see #q1 for the decision.`) or an issue number (`the fix landed in #6225.`). */
@@ -174,11 +165,11 @@ export async function countRosterDayEvents(
     const page = listIn(
       await request(
         "GET",
-        EVENTS,
+        ROUTES.events,
         before === undefined ? query : { ...query, before: idValue(before) }
       ),
       "items",
-      EVENTS
+      ROUTES.events
     );
     if (page.length === 0) return count;
     for (const event of page) {
@@ -187,7 +178,7 @@ export async function countRosterDayEvents(
       if (!isRosterSession(member(event, "actor"), sessions)) return count;
       count += 1;
     }
-    before = countIn(page.at(-1), "id", EVENTS);
+    before = countIn(page.at(-1), "id", ROUTES.events);
   }
 }
 
@@ -202,12 +193,12 @@ async function readSubjectIssue(
 ): Promise<Record<string, number>> {
   const key = subjects.subject_issue;
   const reads = rowReads(request, key);
-  const comments = await reads.items(ISSUE_COMMENTS, {}, LIST_PAGE);
-  const asks = await reads.total(ISSUE_ASKS, { limit: 1, state: "all" });
+  const comments = await reads.items(ROUTES.issueComments, {}, LIST_PAGE);
+  const asks = await reads.total(ROUTES.issueAsks, { limit: 1, state: "all" });
   const blockAsks =
     subjects.spec_artifact_id === ""
       ? 0
-      : await totalOf(request, ASKS, {
+      : await totalOf(request, ROUTES.asks, {
           limit: 1,
           source: `artifact:${subjects.spec_artifact_id}`,
         });
@@ -217,12 +208,12 @@ async function readSubjectIssue(
       : listIn(
           await request(
             "GET",
-            ISSUE_ARTIFACTS,
+            ROUTES.issueArtifacts,
             { include: "text", slug: subjects.spec_slug },
             { key }
           ),
           "items",
-          ISSUE_ARTIFACTS
+          ROUTES.issueArtifacts
         ).filter(
           (artifact) =>
             member(artifact, "kind") === "doc" && member(artifact, "slug") === subjects.spec_slug
@@ -263,13 +254,13 @@ async function readLargestIssue(
   // The sections of its decisions.md, read as the Decisions view reads them, beside the spec's
   // decision blocks.
   const decisionsMd = documents.some((document) => member(document, "role") === "decisions")
-    ? await reads.total("/api/v2/issues/{key}/decisions", { limit: 1 })
+    ? await reads.total(ROUTES.issueDecisions, { limit: 1 })
     : 0;
-  const { items: comments } = await reads.items(ISSUE_COMMENTS, {}, LIST_PAGE);
+  const { items: comments } = await reads.items(ROUTES.issueComments, {}, LIST_PAGE);
   const { posts, replies, text_comments: textComments } = commentKinds(comments);
-  const asks = await reads.total(ISSUE_ASKS, { limit: 1, state: "all" });
-  const answered = await reads.total(ISSUE_ASKS, { limit: 1, state: "answered" });
-  const resolved = await reads.total(ISSUE_ASKS, { limit: 1, state: "resolved" });
+  const asks = await reads.total(ROUTES.issueAsks, { limit: 1, state: "all" });
+  const answered = await reads.total(ROUTES.issueAsks, { limit: 1, state: "answered" });
+  const resolved = await reads.total(ROUTES.issueAsks, { limit: 1, state: "resolved" });
   return {
     requirements: spec.get("requirement") ?? 0,
     decisions: (spec.get("decision") ?? 0) + decisionsMd,
@@ -277,16 +268,16 @@ async function readLargestIssue(
     headings: spec.get("heading") ?? 0,
     paragraphs: spec.get("paragraph") ?? 0,
     tables: spec.get("table") ?? 0,
-    checks: await reads.total("/api/v2/issues/{key}/checks", { limit: 1 }),
+    checks: await reads.total(ROUTES.issueChecks, { limit: 1 }),
     plan_tasks: plan.get("plan_task") ?? 0,
-    children: await reads.total(ISSUES, { limit: 1, parent: keyValue(key) }),
+    children: await reads.total(ROUTES.issues, { limit: 1, parent: keyValue(key) }),
     asks,
     answered_asks: answered,
     resolved_asks: resolved,
     posts,
     replies,
     text_comments: textComments,
-    messages: await reads.total(ISSUE_MESSAGES, { limit: 1 }),
+    messages: await reads.total(ROUTES.issueMessages, { limit: 1 }),
     open_asks: asks - answered - resolved,
   };
 }
@@ -303,25 +294,25 @@ async function readCopy(
   roster: ReadonlySet<string>
 ): Promise<Record<string, number>> {
   const reads = rowReads(request, key);
-  const comments = await reads.items(ISSUE_COMMENTS, {}, LIST_PAGE);
+  const comments = await reads.items(ROUTES.issueComments, {}, LIST_PAGE);
   const oldest = member(comments.items[0], "id");
-  const messages = await reads.items(ISSUE_MESSAGES, {}, LIST_PAGE);
+  const messages = await reads.items(ROUTES.issueMessages, {}, LIST_PAGE);
   const threads = messages.items.filter((message) =>
     isRosterSession(member(message, "author"), roster)
   ).length;
   const artifacts = await reads.artifacts();
   const blocks = artifacts
     .filter((artifact) => member(artifact, "kind") === "doc")
-    .map((document) => listIn(document, "blocks", ISSUE_ARTIFACTS).length);
+    .map((document) => listIn(document, "blocks", ROUTES.issueArtifacts).length);
   return {
     comments: comments.total,
-    asks: await reads.total(ISSUE_ASKS, { limit: 1, state: "all" }),
+    asks: await reads.total(ROUTES.issueAsks, { limit: 1, state: "all" }),
     messages: messages.total - threads,
     documents: blocks.length,
     document_blocks: blocks.reduce((sum, count) => sum + count, 0),
     largest_document_blocks: Math.max(0, ...blocks),
     files: artifacts.filter((artifact) => member(artifact, "kind") !== "doc").length,
-    children: await reads.total(ISSUES, { limit: 1, parent: keyValue(key) }),
+    children: await reads.total(ROUTES.issues, { limit: 1, parent: keyValue(key) }),
     replies: comments.items.filter(
       (comment) => typeof oldest === "string" && member(comment, "reply_to") === oldest
     ).length,
@@ -358,12 +349,12 @@ export async function readShape(
   const projectCounts = async (key: string) => {
     const reads = rowReads(request, key);
     return {
-      issues: await reads.total(PROJECT_ISSUES, { limit: 1 }),
-      open_issues: await reads.total(PROJECT_ISSUES, { limit: 1, open: true }),
+      issues: await reads.total(ROUTES.projectIssues, { limit: 1 }),
+      open_issues: await reads.total(ROUTES.projectIssues, { limit: 1, open: true }),
     };
   };
 
-  reading.push(["projects", await totalOf(request, PROJECTS, { limit: LIST_PAGE })]);
+  reading.push(["projects", await totalOf(request, ROUTES.projects, { limit: LIST_PAGE })]);
   const project = await projectCounts(subjects.project);
   reading.push(["project_issues", project.issues], ["project_open_issues", project.open_issues]);
   const others = subjects.projects.filter(
@@ -379,11 +370,16 @@ export async function readShape(
       (key) => key !== ""
     )
   );
-  const open = await pagedItems(request, ASKS, { state: "open" }, LIST_PAGE);
+  const open = await pagedItems(request, ROUTES.asks, { state: "open" }, LIST_PAGE);
   const waiting =
     subjects.reader === ""
       ? { items: [], total: 0 }
-      : await pagedItems(request, ASKS, { state: "open", waiting_on: subjects.reader }, LIST_PAGE);
+      : await pagedItems(
+          request,
+          ROUTES.asks,
+          { state: "open", waiting_on: subjects.reader },
+          LIST_PAGE
+        );
   reading.push(
     ["inbox_open_asks", open.total],
     [
@@ -394,7 +390,7 @@ export async function readShape(
       }).length,
     ],
     ["reader_waiting_asks", waiting.total],
-    ["roster_agents", await totalOf(request, "/api/v2/agents", { limit: 1 })],
+    ["roster_agents", await totalOf(request, ROUTES.agents, { limit: 1 })],
     [
       "day_events",
       await countRosterDayEvents(request, {
@@ -402,7 +398,7 @@ export async function readShape(
         roster: subjects.roster_sessions,
       }),
     ],
-    ["priorities", await totalOf(request, "/api/v2/priorities", { limit: 1 })]
+    ["priorities", await totalOf(request, ROUTES.priorities, { limit: 1 })]
   );
 
   add("largest_issue.", await readLargestIssue(request, subjects.largest_issue));
