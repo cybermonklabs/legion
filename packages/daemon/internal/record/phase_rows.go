@@ -127,6 +127,42 @@ func (p PhaseRow) RaisedAfter(other PhaseRow) bool {
 	return p.EntryRaisedAt.After(other.EntryRaisedAt) || p.EntryRaisedAt.Equal(other.EntryRaisedAt) && p.Entry > other.Entry
 }
 
+// AnotherAgentsReview is the commit another agent's review on row's task read, which the task of a
+// review step of a role of the deployment or of the plan names where its own row holds no commit
+// (reviewround.AnotherAgentsSentence, workflow's namingTheReviewRound), among rows: where row holds
+// no commit of its own (ReviewedHead "") and names a step (StepTask), the commit held by the row
+// of row's role on row's task at the nearest earlier place, from 1, whose agent is another than
+// row's and whose review read one. An empty Claim names the role's own claim, as WorkerClaimOfRow
+// reads it; it is the same agent as an explicit token of that role's own claim. "" for every other
+// row: one that holds a commit, one that names no step, and one with no such row before it. A row
+// holds no commit while its agent has no review of its own on the task, so such an agent reads the
+// whole change and is told what another agent's review read, so it can see what changed since.
+func AnotherAgentsReview(rows []PhaseRow, row PhaseRow) string {
+	if row.ReviewedHead != "" || row.StepTask == "" {
+		return ""
+	}
+	commit, nearest := "", 0
+	for _, other := range rows {
+		if other.Role != row.Role || other.StepTask != row.StepTask || other.StepPlace <= nearest || other.StepPlace >= row.StepPlace ||
+			other.ReviewedHead == "" {
+			continue
+		}
+		same := other.Claim == row.Claim
+		if !same && (other.Claim == "" || row.Claim == "") {
+			named := other.Claim
+			if named == "" {
+				named = row.Claim
+			}
+			agent, ok := named.Slot()
+			same = ok && agent == claim.RoleAgentName(row.Role)
+		}
+		if !same {
+			commit, nearest = other.ReviewedHead, other.StepPlace
+		}
+	}
+	return commit
+}
+
 // rolePlace is role's place nearest at (nearest), in line order, among its places in a task whose
 // steps are steps: its steps, and where merges is true the retro, the implementer's
 // (phase.RoleFor), and the merge, the merger's; a step's position from 1, 0 for the retro and the

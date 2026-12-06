@@ -167,12 +167,13 @@
 #
 # The base is the newest commit that carries none of the head's news marks: the first parent of
 # the first commit, in HEAD's history, that adds a news mark to packages/daemon/internal/prompts
-# (news_base). The news marks are the sentences part two's driver reads a pane's prompt for to
-# tell the arms apart, every sessions…Mark constant of its file, and this script reads them from
-# there and keeps no copy of them. The base was `git merge-base HEAD origin/main` until #3995
-# merged: that change brought the news marks to main, so the merge base of a branch merged forward
-# past it carries #3995's own sentences, part two's driver refuses a base arm whose prompts carry
-# the head's mark, and part one's control passes there, so the merge base is no control. The base
+# (news_base). The news marks are the sentences news_base finds the base by, every sessions…Mark
+# constant of part two's driver, and this script reads them from there and keeps no copy of them.
+# Part two's driver refuses a base arm whose pane's prompt holds the mark of the part it reads.
+# The base was `git merge-base HEAD origin/main` until #3995 merged: that change brought the news
+# marks to main, so the merge base of a branch merged forward past it carries #3995's own
+# sentences, part two's driver refuses a base arm whose prompts carry them, and part one's control
+# passes there, so the merge base is no control. The base
 # no longer moves with main, so it differs from the head by main's later changes as well. The
 # driver compiles there, and its registeredStep refuses nothing A2 needs, since A2 registers its
 # spec alone. Each tree's root names its repository as its own. The base's Dispatch accepts it too,

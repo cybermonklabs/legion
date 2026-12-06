@@ -1545,7 +1545,7 @@ Under `postgres` the image probe's container is told `OMP_SESSION_SQL_DSN_FILE` 
 under `cloudsql-iam` the probe's pod mounts no session key and is told no pointer at all (`sessionDSNPointer`, `manifest.go`).
 
 A resumed Oh My Pi session runs the model its launch names, not the one it last used.
-Every launch of a pod's Oh My Pi names one with `--model`: `@default` (`agentArgv`, `internal/runtime/sandbox/manifest.go`).
+Every launch of a pod's Oh My Pi names one with `--model`: the role's own model, the `model` of a role of `roles` or of a role an issue's plan defines, or `@default` where the role names none (`agentArgv`, `internal/runtime/sandbox/manifest.go`).
 The Oh My Pi `.omp-pin` names restores a session's saved model only for a launch that names none (`TestAResumeNamingItsModelOutlivesADroppedSavedModel`, `internal/runtime/sandbox/model_omp_test.go`, measures both on that build).
 Only such a launch is refused, in `--mode rpc`, when the profile no longer has that model (`Could not restore model <provider>/<model>`, exit 1).
 So a change to the pods' model route (`runtime.kubernetes.pod`, `provider_keys`) that drops a model a session last used fails none of its resumes.
@@ -3076,7 +3076,18 @@ So a rollback runs the way back while no daemon of the database runs, then start
 
 2. Run, in this order, each way back below that the store needs:
 
-   - On a store that recorded `20261205170634_claim_role_entries`, first run its [way back](rollbacks/20261205170634_claim_role_entries.md#rolling-back-the-entries-of-the-other-roles-a-claim-works) in one `PGPASSFILE=<pgpass file> psql '<postgres_url>' -X -v ON_ERROR_STOP=1` session, with the database as [Reaching the daemon's database by hand](#reaching-the-daemons-database-by-hand) gives it, since the ways back of a rollback run newest shipped first.
+   - On a store that recorded `20261205150818_merge_forward_own`, first run the way back in the header of `20261205150818_merge_forward_own.up.sql` ([`docs/rollbacks/20261205150818_merge_forward_own.md`](rollbacks/20261205150818_merge_forward_own.md)), the last paragraph of that header, in one `PGPASSFILE=<pgpass file> psql '<postgres_url>' -X -v ON_ERROR_STOP=1` session, with the database as [Reaching the daemon's database by hand](#reaching-the-daemons-database-by-hand) gives it, since the ways back of a rollback run newest shipped first.
+     Its first statement deletes each queued `merge_forward` ask or withdrawal to a role none of Legion's six, and each queued `phase_ended` row whose dropped merge forward names such a role, which the release before refuses at every attempt and would retry for ever; each deleted row costs its agent that message.
+     Its second clears `pull_requests.merge_forward` of each pull request that has not merged where the ask it records names such a role and is an ask of the head the pull request stands at, neither landed nor withdrawn: on an open pull request, and on a closed one once it reopens, since a close and a reopen keep the ask, the release before queues that ask again at each ready of the role's claim and refuses it, so the ready fails, and while the ask is owed it asks no other role for the head and holds the worker the ask's hold reaches.
+     It keeps such a role's landed, withdrawn and older head's asks, which the release before neither asks again nor refuses, so a queued `landed` or `hold` row of that pull request and the merger's sentence that a landed merge forward needs no new review stay as they were; it keeps the ask of a merged pull request too, which the release before never reopens.
+     The clear costs all the column records of the pull request's merge forwards, the ask and the merge forwards that landed before it: the release before neither asks that role again nor holds a worker for it, no longer refuses a completion at a head one of those merge forwards replaced, and ends undelivered a queued `hold` or `landed` row of that pull request.
+     At the next read that finds the head still conflicting, or at the task's next move, the release before decides the conflict by its own rule: it asks the implementer before merging, or the merger in merging, only where the task's steps name the implementer at or before where the task stands, and where it asks nobody it tells the conflict to the worker of the phase the issue stands in, or to the owning architect in accepting and at a step of a role the deployment defines.
+     Its third deletes that migration's version row alone, so that the roll-forward marks again each merge-forward ask recorded in implementing in between.
+
+   - On a store that recorded `20261205150814_plan_roles`, next run the way back in the header of `20261205150814_plan_roles.up.sql` ([`docs/rollbacks/20261205150814_plan_roles.md`](rollbacks/20261205150814_plan_roles.md)), the last paragraph of that header, in the same session, or, where step 2 has run nothing yet, in one such session.
+     It drops the table `plan_roles`, which takes away every role a plan defines, and deletes that migration's version row.
+
+   - On a store that recorded `20261205170634_claim_role_entries`, next run its [way back](rollbacks/20261205170634_claim_role_entries.md#rolling-back-the-entries-of-the-other-roles-a-claim-works) in the same session, or, where step 2 has run nothing yet, in one such session.
      It drops `claims.role_entries` and `pending_task_deliveries.role` and deletes that migration's version row.
 
    - On a store that recorded `20261204223521_plan_added`, next run the way back in the header of `20261204223521_plan_added.up.sql` ([`docs/rollbacks/20261204223521_plan_added.md`](rollbacks/20261204223521_plan_added.md)), the last paragraph of that header, in the same session, or, where step 2 has run nothing yet, in one such session.
@@ -3705,47 +3716,51 @@ Where the rollback also crosses the following releases, run their ways back befo
 Newest means the newest to reach main, not the largest migration stamp.
 Run them in this order, the release that reached main last first, whatever its migration stamps:
 
-1. `20261205170634_claim_role_entries.up.sql` ([its rollback page](rollbacks/20261205170634_claim_role_entries.md#rolling-back-the-entries-of-the-other-roles-a-claim-works)).
+1. `20261205150818_merge_forward_own.up.sql` ([its rollback page](rollbacks/20261205150818_merge_forward_own.md)).
 
-2. `20261204223521_plan_added.up.sql` ([its rollback page](rollbacks/20261204223521_plan_added.md)).
+2. `20261205150814_plan_roles.up.sql` ([its rollback page](rollbacks/20261205150814_plan_roles.md)).
 
-3. `20261204140411_claim_start_plan_task.up.sql` ([its rollback page](rollbacks/20261204140411_claim_start_plan_task.md#rolling-back-the-task-of-an-unfinished-claim-start)).
+3. `20261205170634_claim_role_entries.up.sql` ([its rollback page](rollbacks/20261205170634_claim_role_entries.md#rolling-back-the-entries-of-the-other-roles-a-claim-works)).
 
-4. `20261204104442_task_pull_request_kinds.up.sql` ([its rollback page](rollbacks/20261204104442_task_pull_request_kinds.md)).
+4. `20261204223521_plan_added.up.sql` ([its rollback page](rollbacks/20261204223521_plan_added.md)).
 
-5. `20261204062900_join_wait.up.sql` ([its rollback page](rollbacks/20261204062900_join_wait.md)).
+5. `20261204140411_claim_start_plan_task.up.sql` ([its rollback page](rollbacks/20261204140411_claim_start_plan_task.md#rolling-back-the-task-of-an-unfinished-claim-start)).
 
-6. `20261128145838_idle_decline_claim.up.sql` (the way back in its migration header).
+6. `20261204104442_task_pull_request_kinds.up.sql` ([its rollback page](rollbacks/20261204104442_task_pull_request_kinds.md)).
 
-7. `20261128145835_pod_wake_backstop_claim.up.sql` (the way back in its migration header).
+7. `20261204062900_join_wait.up.sql` ([its rollback page](rollbacks/20261204062900_join_wait.md)).
 
-8. [The release that marks a release's claims by their tokens](rollbacks/20261203182606_release_suspends_claims.md#rolling-back-the-release-that-marks-a-releases-claims-by-their-tokens).
+8. `20261128145838_idle_decline_claim.up.sql` (the way back in its migration header).
 
-9. [The release that keys a pod resume by its claim](rollbacks/20261203182604_pod_resume_claim.md#rolling-back-the-release-that-keys-a-pod-resume-by-its-claim).
+9. `20261128145835_pod_wake_backstop_claim.up.sql` (the way back in its migration header).
 
-10. [The release that marks a claim's step suspension and records a delivery's agent](rollbacks/20261203131223_step_suspension_and_delivery_agent.md#rolling-back-the-release-that-marks-a-claims-step-suspension-and-records-a-deliverys-agent).
+10. [The release that marks a release's claims by their tokens](rollbacks/20261203182606_release_suspends_claims.md#rolling-back-the-release-that-marks-a-releases-claims-by-their-tokens).
 
-11. `20261205154717_claim_starting_since.up.sql` ([its rollback page](rollbacks/20261205154717_claim_starting_since.md)).
+11. [The release that keys a pod resume by its claim](rollbacks/20261203182604_pod_resume_claim.md#rolling-back-the-release-that-keys-a-pod-resume-by-its-claim).
 
-12. [The release that keeps the cap's prompt for its agent](rollbacks/20261204085751_cap_prompt.md#rolling-back-the-release-that-keeps-the-caps-prompt-for-its-agent), which deletes queued `cap_prompt` rows, then that kind's row of `outbox_kinds`, then its version row.
+12. [The release that marks a claim's step suspension and records a delivery's agent](rollbacks/20261203131223_step_suspension_and_delivery_agent.md#rolling-back-the-release-that-marks-a-claims-step-suspension-and-records-a-deliverys-agent).
 
-13. `20261205174728_release_cyber_policy_holds.up.sql` ([its rollback page](rollbacks/20261205174728_release_cyber_policy_holds.md)), which deletes that version's row alone.
+13. `20261205154717_claim_starting_since.up.sql` ([its rollback page](rollbacks/20261205154717_claim_starting_since.md)).
 
-14. [The release that clears stacked merge snapshots](rollbacks/20261204000500_stacked_merge_snapshots.md#rolling-back-the-release-that-clears-stacked-merge-snapshots).
+14. [The release that keeps the cap's prompt for its agent](rollbacks/20261204085751_cap_prompt.md#rolling-back-the-release-that-keeps-the-caps-prompt-for-its-agent), which deletes queued `cap_prompt` rows, then that kind's row of `outbox_kinds`, then its version row.
 
-15. [The release that reads the tree's run](rollbacks/20261204000400_tree_run.md#rolling-back-the-release-that-reads-the-trees-run).
+15. `20261205174728_release_cyber_policy_holds.up.sql` ([its rollback page](rollbacks/20261205174728_release_cyber_policy_holds.md)), which deletes that version's row alone.
 
-16. `20261204000300_delivery_branch.up.sql` ([its rollback page](rollbacks/20261204000300_delivery_branch.md)).
+16. [The release that clears stacked merge snapshots](rollbacks/20261204000500_stacked_merge_snapshots.md#rolling-back-the-release-that-clears-stacked-merge-snapshots).
 
-17. `20261204000201_waited_starts.up.sql` ([its rollback page](rollbacks/20261204000201_waited_starts.md)).
+17. [The release that reads the tree's run](rollbacks/20261204000400_tree_run.md#rolling-back-the-release-that-reads-the-trees-run).
 
-18. `20261204000200_step_wait.up.sql` ([its rollback page](rollbacks/20261204000200_step_wait.md)).
+18. `20261204000300_delivery_branch.up.sql` ([its rollback page](rollbacks/20261204000300_delivery_branch.md)).
 
-19. `20261204000100_task_held.up.sql` ([its rollback page](rollbacks/20261204000100_task_held.md)).
+19. `20261204000201_waited_starts.up.sql` ([its rollback page](rollbacks/20261204000201_waited_starts.md)).
 
-20. [The release that records the agent of a claim's session](rollbacks/20261203110224_claim_session_agent.md#rolling-back-the-release-that-records-the-agent-of-a-claims-session).
+20. `20261204000200_step_wait.up.sql` ([its rollback page](rollbacks/20261204000200_step_wait.md)).
 
-21. [The release that keys a phases row by its step](rollbacks/20261203085337_phase_step_key.md#rolling-back-the-release-that-keys-a-phases-row-by-its-step).
+21. `20261204000100_task_held.up.sql` ([its rollback page](rollbacks/20261204000100_task_held.md)).
+
+22. [The release that records the agent of a claim's session](rollbacks/20261203110224_claim_session_agent.md#rolling-back-the-release-that-records-the-agent-of-a-claims-session).
+
+23. [The release that keys a phases row by its step](rollbacks/20261203085337_phase_step_key.md#rolling-back-the-release-that-keys-a-phases-row-by-its-step).
 
 Each way back is in its migration's header.
 The witness reads the implementer's pass from one phases row, in a subquery that takes at most one row, and while that key stands the implementer of every issue with plan rows has two rows once its retro is entered: its step's row and its retro's, at place 0.
@@ -3985,8 +4000,9 @@ An earlier release serves `holdReason` as the record holds it, and its plugin re
 
 At the rollback, with every project's daemon on that database stopped and before the earlier image is pinned, run the way back below in one `PGPASSFILE=<pgpass file> psql '<postgres_url>' -X -v ON_ERROR_STOP=1` session, with `<PROJECT>` the key of the project whose daemon rolls back.
 A rollback undoes the newest release first, whatever its migration stamps.
-Run the ways back of [`20261205170634_claim_role_entries`](rollbacks/20261205170634_claim_role_entries.md#rolling-back-the-entries-of-the-other-roles-a-claim-works), [`20261204223521_plan_added`](rollbacks/20261204223521_plan_added.md), [`20261204140411_claim_start_plan_task`](rollbacks/20261204140411_claim_start_plan_task.md#rolling-back-the-task-of-an-unfinished-claim-start), `20261204104442_task_pull_request_kinds`, `20261204062900_join_wait`, `20261128145838_idle_decline_claim`, `20261128145835_pod_wake_backstop_claim`, `20261203182606_release_suspends_claims`, `20261203182604_pod_resume_claim`, `20261203131223_step_suspension_and_delivery_agent`, `20261205154717_claim_starting_since`, `20261204085751_cap_prompt`, `20261205174728_release_cyber_policy_holds`, `20261204000500_stacked_merge_snapshots`, `20261204000400_tree_run`, [`20261204000300_delivery_branch`](rollbacks/20261204000300_delivery_branch.md), `20261204000201_waited_starts`, `20261204000200_step_wait` and `20261204000100_task_held` in that order, then [the claim session agent's way back](rollbacks/20261203110224_claim_session_agent.md#rolling-back-the-release-that-records-the-agent-of-a-claims-session), then [the phase step key's way back](rollbacks/20261203085337_phase_step_key.md#rolling-back-the-release-that-keys-a-phases-row-by-its-step), then the remaining ways back described here and this release's block last.
-On a store that recorded `20261205170634_claim_role_entries`, first run [its way back](rollbacks/20261205170634_claim_role_entries.md#rolling-back-the-entries-of-the-other-roles-a-claim-works) in that session:
+Run the ways back of [`20261205150818_merge_forward_own`](rollbacks/20261205150818_merge_forward_own.md), [`20261205150814_plan_roles`](rollbacks/20261205150814_plan_roles.md), [`20261205170634_claim_role_entries`](rollbacks/20261205170634_claim_role_entries.md#rolling-back-the-entries-of-the-other-roles-a-claim-works), [`20261204223521_plan_added`](rollbacks/20261204223521_plan_added.md), [`20261204140411_claim_start_plan_task`](rollbacks/20261204140411_claim_start_plan_task.md#rolling-back-the-task-of-an-unfinished-claim-start), `20261204104442_task_pull_request_kinds`, `20261204062900_join_wait`, `20261128145838_idle_decline_claim`, `20261128145835_pod_wake_backstop_claim`, `20261203182606_release_suspends_claims`, `20261203182604_pod_resume_claim`, `20261203131223_step_suspension_and_delivery_agent`, `20261205154717_claim_starting_since`, `20261204085751_cap_prompt`, `20261205174728_release_cyber_policy_holds`, `20261204000500_stacked_merge_snapshots`, `20261204000400_tree_run`, [`20261204000300_delivery_branch`](rollbacks/20261204000300_delivery_branch.md), `20261204000201_waited_starts`, `20261204000200_step_wait` and `20261204000100_task_held` in that order, then [the claim session agent's way back](rollbacks/20261203110224_claim_session_agent.md#rolling-back-the-release-that-records-the-agent-of-a-claims-session), then [the phase step key's way back](rollbacks/20261203085337_phase_step_key.md#rolling-back-the-release-that-keys-a-phases-row-by-its-step), then the remaining ways back described here and this release's block last.
+On a store that the plan roles' release of dispatch://INFRA-4380 or a later one migrated, run the ways back of `20261205150818_merge_forward_own` and then `20261205150814_plan_roles` in that session, first: the first deletes each queued `merge_forward` ask or withdrawal to a role none of Legion's six, and each queued `phase_ended` row whose dropped merge forward names such a role, which the earlier release refuses at every attempt, then clears each `pull_requests.merge_forward` ask of such a role of the head of a pull request that has not merged, neither landed nor withdrawn, which that release queues again and refuses at each ready of the role's claim once the pull request is open, and then deletes its version row, and the second drops `plan_roles`, whose foreign key stands on `issue_plans`, and deletes its version row.
+On a store that recorded `20261205170634_claim_role_entries`, next run [its way back](rollbacks/20261205170634_claim_role_entries.md#rolling-back-the-entries-of-the-other-roles-a-claim-works) in that session:
 it drops `claims.role_entries` and `pending_task_deliveries.role` and deletes that migration's version row.
 On a store that the several-tasks release of dispatch://INFRA-4113 or a later one migrated, run the way back in the header of `20261204223521_plan_added.up.sql`, the last paragraph of that header, in that session.
 It drops `issue_plans.added`, the tasks each version of an owner's plan added, which the earlier release names in no statement, and deletes that migration's version row, so the roll-forward's `Migrate` adds the column again, with no version adding a task:
@@ -4091,6 +4107,7 @@ the notices and the controller notices of the three kinds, the `step_stop` rows,
 The outbox and the issue records are shared by every project's daemon on the database, so each of those deletes and the update take the rows of the project that rolls back alone (`split_part(issue, '-', 1)` and `split_part(key, '-', 1)` are a row's project, since a project key holds no hyphen).
 The tables and the columns are the database's, so every project's daemon on it rolls back too:
 a daemon of this release left running fails every write of an issue once the tables are gone, since each write reads the issue's plan (`WriteIssue` in `workflow/line.go`), and makes them again at its next boot.
+A rollback that also goes past `20261205150814_plan_roles` runs that migration's way back ([`docs/rollbacks/20261205150814_plan_roles.md`](rollbacks/20261205150814_plan_roles.md)) before this block, since the `plan_roles` table it adds has a foreign key on `issue_plans`, and the drop of `issue_plans` is refused while that table stands.
 Run the block once for each project, and a later run drops nothing again and deletes that project's rows.
 
 ```sql
@@ -4202,7 +4219,8 @@ A `merge-unread` notice tells of a merge read that ended unread or stopped, so a
 The column says that a person confirmed that the issue's work never merged.
 An earlier release knows none of the three, and it decodes an outbox row strictly (`DisallowUnknownFields` in `record/outbox.go`).
 
-On a database that recorded `20261205170634_claim_role_entries`, run [its way back](rollbacks/20261205170634_claim_role_entries.md#rolling-back-the-entries-of-the-other-roles-a-claim-works) first, since it stands above this one and every other way back below, the ways back of a rollback running newest shipped first: it drops `claims.role_entries` and `pending_task_deliveries.role` and deletes that migration's version row.
+On a database that recorded `20261205150818_merge_forward_own` or `20261205150814_plan_roles`, run the way back in the header of each it recorded, newest first ([`docs/rollbacks/20261205150818_merge_forward_own.md`](rollbacks/20261205150818_merge_forward_own.md), then [`docs/rollbacks/20261205150814_plan_roles.md`](rollbacks/20261205150814_plan_roles.md)), the last paragraph of that header, first of all, since they stand above this one and every other way back below, the ways back of a rollback running newest shipped first: the first deletes each queued `merge_forward` ask or withdrawal to a role none of Legion's six, and each queued `phase_ended` row whose dropped merge forward names such a role, which the earlier release refuses at every attempt, then clears each `pull_requests.merge_forward` ask of such a role of the head of a pull request that has not merged, neither landed nor withdrawn, which that release queues again and refuses at each ready of the role's claim once the pull request is open, and then deletes its version row, and the second drops `plan_roles` and deletes its version row.
+On a database that recorded `20261205170634_claim_role_entries`, next run [its way back](rollbacks/20261205170634_claim_role_entries.md#rolling-back-the-entries-of-the-other-roles-a-claim-works), since it stands above this one and every other way back below: it drops `claims.role_entries` and `pending_task_deliveries.role` and deletes that migration's version row.
 On a database that recorded `20261204223521_plan_added`, next run the way back in the header of `20261204223521_plan_added.up.sql` ([`docs/rollbacks/20261204223521_plan_added.md`](rollbacks/20261204223521_plan_added.md)), the last paragraph of that header, since it stands above this one: it drops `issue_plans.added` and deletes that migration's version row.
 On a database that recorded `20261204140411_claim_start_plan_task`, next run its [way back](rollbacks/20261204140411_claim_start_plan_task.md#rolling-back-the-task-of-an-unfinished-claim-start), since it stands above this one and every other way back below: it drops `claims.start_plan_task` and deletes that migration's version row, leaving the saved phase and generation and any delivery intact.
 On a database that recorded `20261204104442_task_pull_request_kinds`, next run the way back in the header of `20261204104442_task_pull_request_kinds.up.sql` ([`docs/rollbacks/20261204104442_task_pull_request_kinds.md`](rollbacks/20261204104442_task_pull_request_kinds.md)), the last paragraph of that header, since it stands above this one and every other way back below: it deletes each queued `task_pull_requests_close` and `task_copy_remove` row, takes the two kinds out of `outbox_kinds` and deletes that migration's version row.
@@ -5698,7 +5716,9 @@ A rollback of a store that the release that removes the project merge holds migr
 it writes the outbox's kind check again with `merge_holds_changed` and deletes that version's row ([Rolling back the release that removes the project merge holds](#rolling-back-the-release-that-removes-the-project-merge-holds)).
 For the following rollback entries, stop every daemon of the database and run each required way back in this order.
 Newest means the newest to reach main, not the largest migration stamp.
-The way back in the header of [`20261205170634_claim_role_entries.up.sql`](rollbacks/20261205170634_claim_role_entries.md#rolling-back-the-entries-of-the-other-roles-a-claim-works) runs first:
+The ways back in the headers of [`20261205150818_merge_forward_own.up.sql`](rollbacks/20261205150818_merge_forward_own.md) and then [`20261205150814_plan_roles.up.sql`](rollbacks/20261205150814_plan_roles.md), of the plan roles' release of dispatch://INFRA-4380, run first:
+the first deletes each queued `merge_forward` ask or withdrawal to a role none of Legion's six, and each queued `phase_ended` row whose dropped merge forward names such a role, which the earlier release refuses at every attempt, then clears each `pull_requests.merge_forward` ask of such a role of the head of a pull request that has not merged, neither landed nor withdrawn, which that release queues again and refuses at each ready of the role's claim once the pull request is open, and then deletes its version row, and the second drops `plan_roles`, which takes away every role a plan defines, and deletes its version row.
+The way back in the header of [`20261205170634_claim_role_entries.up.sql`](rollbacks/20261205170634_claim_role_entries.md#rolling-back-the-entries-of-the-other-roles-a-claim-works) runs next:
 it drops `claims.role_entries` and `pending_task_deliveries.role` and deletes that version's row.
 The way back in the header of [`20261204223521_plan_added.up.sql`](rollbacks/20261204223521_plan_added.md) runs next:
 it drops `issue_plans.added` and deletes that version's row.
@@ -5758,7 +5778,7 @@ A rollback of a store that the release with `20261129151407_pod_replacement_paus
 #4194's release still adds one statement to such a rollback, which changes no schema version:
 it strips the `wakeDetail` key from each queued start, which the earlier release refuses, after #4194's daemon stops and before the earlier image starts ([Rolling back idle release](#rolling-back-idle-release)).
 A rollback of a store that the release that runs a closed issue's retro after its close migrated begins with the ways back above, where the store recorded them and the destination release does not hold them, in this order:
-`20261205170634_claim_role_entries`, `20261204223521_plan_added`, `20261204140411_claim_start_plan_task`, `20261204104442_task_pull_request_kinds`, `20261204062900_join_wait`, `20261128145838_idle_decline_claim`, `20261128145835_pod_wake_backstop_claim`, `20261203182606_release_suspends_claims`, `20261203182604_pod_resume_claim`, `20261203131223_step_suspension_and_delivery_agent`, `20261205154717_claim_starting_since`, `20261204085751_cap_prompt`, `20261205174728_release_cyber_policy_holds`, `20261204000500_stacked_merge_snapshots`, `20261204000400_tree_run`, `20261204000300_delivery_branch`, `20261204000201_waited_starts`, `20261204000200_step_wait`, `20261204000100_task_held`, `20261203110224_claim_session_agent`, `20261203085337_phase_step_key`, the outbox kinds, stacked merges, branch refusals and the task copies' ways back in their listed order.
+`20261205150818_merge_forward_own`, `20261205150814_plan_roles`, `20261205170634_claim_role_entries`, `20261204223521_plan_added`, `20261204140411_claim_start_plan_task`, `20261204104442_task_pull_request_kinds`, `20261204062900_join_wait`, `20261128145838_idle_decline_claim`, `20261128145835_pod_wake_backstop_claim`, `20261203182606_release_suspends_claims`, `20261203182604_pod_resume_claim`, `20261203131223_step_suspension_and_delivery_agent`, `20261205154717_claim_starting_since`, `20261204085751_cap_prompt`, `20261205174728_release_cyber_policy_holds`, `20261204000500_stacked_merge_snapshots`, `20261204000400_tree_run`, `20261204000300_delivery_branch`, `20261204000201_waited_starts`, `20261204000200_step_wait`, `20261204000100_task_held`, `20261203110224_claim_session_agent`, `20261203085337_phase_step_key`, the outbox kinds, stacked merges, branch refusals and the task copies' ways back in their listed order.
 The cap prompt's way back deletes queued `cap_prompt` rows, then that kind's row of `outbox_kinds`, and its version row.
 Next delete any pending `project_controller_publish` rows per **Rolling back or recovering controller publication** below where `20261201022639_project_controller_publish` migrated the store, then run the ways back for the removal of project merge holds and the count of each step's models.
 With every daemon of the database stopped, run [Rolling back the release that runs a closed issue's retro after its close](#rolling-back-the-release-that-runs-a-closed-issues-retro-after-its-close), which deletes the queued rows the release before cannot decode, drops `run_retros`, `claims.serving_retro_run` and `pending_task_deliveries.retro_run` and deletes that version's row.
@@ -5904,7 +5924,7 @@ That statement was run on 2026-11-26 at 01:26Z against PostgreSQL 18.7, on a scr
 20261128145835_pod_wake_backstop_claim adds `pod_wake_backstops.claim` and keys open backstops by project, issue, role and claim; an empty claim means the role's own claim, so existing backstops keep working and a daemon of the previous release can still arm backstops for different roles of the same issue on the same database; the migration touches none of the phase-entry block's six tables; stop all daemons that use the database before running the way back in the migration header; the way back keeps only the newest open backstop of each role, restores the role index, and removes the column and version row.
 20261128145838_idle_decline_claim adds `idle_release_declines.claim` to record the recipient of a workspace decline; an empty claim means the role's own claim, so the upgrade keeps existing declines and a later read of the same work for that claim does not send another notice; the migration touches none of the phase-entry block's six tables; with all daemons that use the database stopped, run the way back in the header, which drops the column and version row and keeps the work and hold; when rolling back both migrations, run this way back before `20261128145835_pod_wake_backstop_claim`.
 20261128211638_step_owner_told adds `step_starts.owner_told_launch`, `step_starts.owner_told_session` and `step_starts.owner_notice_ended_at`, 0, the empty string and null on every row it finds, and touches none of the six, so the block holds over it; a rollback to a release before it runs the statement of its own section for each project that rolls back, which deletes the queued `owner-step` notices the release before refuses as a kind it does not know, and then the way back in its own header with every daemon of the database stopped, which drops the three columns and deletes its version row ([Rolling back below the release whose owner does a step](#rolling-back-below-the-release-whose-owner-does-a-step)).
-20261129041016_drop_merge_holds, of dispatch://INFRA-6534, deletes the queued `merge_holds_changed` rows and the queued `notice` rows of the kind `merge-holds-changed`, writes the outbox's kind check again after 20261126164240_run_retros does, with `merge_holds_changed` taken out of that migration's list, and touches none of the six, so the block holds over it; before its way back, undo the following migrations the store recorded, in order: `20261205170634_claim_role_entries`, `20261204223521_plan_added`, `20261204140411_claim_start_plan_task`, `20261204104442_task_pull_request_kinds`, `20261204062900_join_wait`, `20261128145838_idle_decline_claim`, `20261128145835_pod_wake_backstop_claim`, `20261203182606_release_suspends_claims`, `20261203182604_pod_resume_claim`, `20261203131223_step_suspension_and_delivery_agent`, `20261205154717_claim_starting_since`, `20261204085751_cap_prompt`, `20261205174728_release_cyber_policy_holds`, `20261204000500_stacked_merge_snapshots`, `20261204000400_tree_run`, `20261204000300_delivery_branch`, `20261204000201_waited_starts`, `20261204000200_step_wait`, `20261204000100_task_held`, `20261203110224_claim_session_agent`, `20261203085337_phase_step_key`, `20261203030347_outbox_kinds`, `20261203030000_merged_into_issue_base`, `20261202160500_branch_refusals`, `20261202072700_pull_requests_by_task`, `20261202072600_task_copies`, `20261201223438_merged_new_work` and `20261201223437_done_by_checks`; each runs only where the destination release does not hold it; with every daemon of the database stopped, run the way back in the header of `20261129041016_drop_merge_holds`, which writes the check again with `merge_holds_changed` and deletes its version row ([Rolling back the release that removes the project merge holds](#rolling-back-the-release-that-removes-the-project-merge-holds)).
+20261129041016_drop_merge_holds, of dispatch://INFRA-6534, deletes the queued `merge_holds_changed` rows and the queued `notice` rows of the kind `merge-holds-changed`, writes the outbox's kind check again after 20261126164240_run_retros does, with `merge_holds_changed` taken out of that migration's list, and touches none of the six, so the block holds over it; before its way back, undo the following migrations the store recorded, in order: `20261205150818_merge_forward_own`, `20261205150814_plan_roles`, `20261205170634_claim_role_entries`, `20261204223521_plan_added`, `20261204140411_claim_start_plan_task`, `20261204104442_task_pull_request_kinds`, `20261204062900_join_wait`, `20261128145838_idle_decline_claim`, `20261128145835_pod_wake_backstop_claim`, `20261203182606_release_suspends_claims`, `20261203182604_pod_resume_claim`, `20261203131223_step_suspension_and_delivery_agent`, `20261205154717_claim_starting_since`, `20261204085751_cap_prompt`, `20261205174728_release_cyber_policy_holds`, `20261204000500_stacked_merge_snapshots`, `20261204000400_tree_run`, `20261204000300_delivery_branch`, `20261204000201_waited_starts`, `20261204000200_step_wait`, `20261204000100_task_held`, `20261203110224_claim_session_agent`, `20261203085337_phase_step_key`, `20261203030347_outbox_kinds`, `20261203030000_merged_into_issue_base`, `20261202160500_branch_refusals`, `20261202072700_pull_requests_by_task`, `20261202072600_task_copies`, `20261201223438_merged_new_work` and `20261201223437_done_by_checks`; each runs only where the destination release does not hold it; with every daemon of the database stopped, run the way back in the header of `20261129041016_drop_merge_holds`, which writes the check again with `merge_holds_changed` and deletes its version row ([Rolling back the release that removes the project merge holds](#rolling-back-the-release-that-removes-the-project-merge-holds)).
 20261129140936_pull_request_conflict_notice adds `pull_requests.conflict_notice`, null on existing rows.
 The phase entry block does not touch the column.
 To return to a release before the notice, run this migration's way back first with every daemon stopped.
@@ -6562,6 +6582,7 @@ Where the floor rises above the contract its pod was made under first, the updat
 A plugin-contract change for a Claude Code role in a pod is answered by a new image, never by an install, and `legion config check`, which prints the line under `runtime: kubernetes` alone, says so after its plugin line, naming each role this deployment runs on Claude Code:
 `Claude Code runs <roles>, whose plugin is the worker image's: a plugin-contract
 change for such a role is answered by a new image, not by an install.`
+A role the plan in force of an issue defines runs on Oh My Pi on that issue whatever `worker_backends` names for a role of the deployment of its name: it loads both plugins, and a stale-plugin relaunch of its claim installs both, as for any other Oh My Pi role.
 
 The pair the install uses is `runtime.kubernetes.plugins: { pi_legion: <exact version | absolute
 tarball path | http(s) URL>, pi_envoy: <same> }` (both keys together;
@@ -7050,6 +7071,7 @@ runtime.kubernetes.pod.volumes[0].name state-implementer-2 has the form state-<s
 ```
 
 A name no agent can take collides with no slot and gets no warning: `gh-cache` where no role is `cache`, or `state-implementer-1`, since an agent's number starts at 2.
+`register_plan` refuses, with `409 PLAN_REFUSED`, each plan that defines a role whose agent, named for the role, would hold a volume of such a name in its slot, such as a role `cache` beside a volume `gh-cache` (`the role <role> has the agent <agent>, whose slot would hold the volume <volume>, the name of a volume of the operator's pods (runtime.kubernetes.pod.volumes); Kubernetes refuses a pod with two volumes of one name.`).
 Rename each volume that the warning names: give it a name of another form in `volumes`, and in each `volume_mounts` entry whose `volume` names it.
 
 A `secret` or `config_map` volume may set `default_mode`, the mode of every file it projects, in octal digits after a leading `0` or `0o`, from 0 to 0777:
@@ -7073,7 +7095,7 @@ the Hawk model gateway, keyed by a projected ServiceAccount token, with a `model
 the operator keeps their own copies of the two files in a directory of their own ([Operator configuration](#operator-configuration)), and the Stage 4a proof runs on the example with its own copy of its ConfigMap.
 
 **A Claude Code role's model route is the operator's too.**
-A phase worker `worker_backends` puts on `claude` runs Claude Code in its pod, and Claude Code reads its route from its own environment:
+A phase worker `worker_backends` puts on `claude` runs Claude Code in its pod (a role the plan in force of an issue defines runs on Oh My Pi on that issue, whatever `worker_backends` names for its name), and Claude Code reads its route from its own environment:
 `ANTHROPIC_API_KEY`, and `ANTHROPIC_BASE_URL` and `ANTHROPIC_MODEL` for a gateway.
 Legion adds no key and no settings file for it.
 The credential goes in `provider_keys` (`ANTHROPIC_API_KEY: <the providers Secret's key>`), which the shim exports into the agent's environment and nowhere else;
@@ -8737,7 +8759,7 @@ The bundle holds one directory per owner the role's App is installed on, one mor
 A directory is named for its owner's login, lowercased, and takes every login GitHub serves an account under: up to 39 letters, digits, hyphens and underscores, beginning with a letter or digit, so a managed user's login, which ends in `_<shortcode>` (`mona-cat_octo`), names one too.
 So the login of every owner a repository can be configured or recorded under is a directory's name, the issue's own owner among them.
 A login GitHub lists that is no such name is left out the same way: no lease is asked for it, it is said once on the daemon's stderr naming it, and only where it is the owner a controller's bundle is asked for does it fail the bundle instead.
-Every directory's token is the role's own App's: the implement App's for the implementer and the merger, the review App's for every other role.
+Every directory's token is the App's the role acts as on the issue: the implement App's for the implementer, the merger and a role of the issue's plan of the type implementation, the App its `github_app` names for a role of the deployment that the issue's plan does not define, and the review App's for every other role, `acceptance` and each other role of a plan among them.
 Each one is the installation lease of the owner its directory is named for, minted at the role's own permissions — the implement App's write set, the review App's review set — cut to what that owner's installation is granted (below).
 No directory holds a reading lease of another owner, and each token reaches every repository its own installation holds.
 A role's Secret therefore holds tokens to push to, open a pull request in and review a pull request of every repository its App reaches on an owner whose directory the bundle holds, as far as that owner's installation grants: a token is read-only where it grants reads alone, and an owner the bundle leaves out is minted no new token, so any token it held expires within the hour.
@@ -8773,7 +8795,7 @@ The daemon keeps one record per project of what its mints found refused, and the
 A repository added under an owner the pod already projects is no drift either: the pod keeps running until something else replaces it.
 Until then it works that repository through that owner's directory, whose token reaches every repository that owner's installation holds, the new one included.
 Both role Apps are public GitHub Apps, so any GitHub account can install them, and a daemon that mints with its own App key counts every installation: it keeps no list of owners.
-An account that installs the implement App gets a directory with that App's write token in the Secret of every implementer and merger, from the next bundle the daemon builds, and an install of the review App gives every other role's Secret that App's token the same way and the controller's its read-only one.
+An account that installs the implement App gets a directory with that App's write token in the Secret of every role that acts as that App (above), from the next bundle the daemon builds, and an install of the review App gives the Secret of every role that acts as the review App that App's token the same way and the controller's its read-only one.
 The account's name joins the owners that each later launch of that App's roles is told in its `Legion addressing` line.
 An issue pod keeps running without the account's directory once both role Apps are installed on the account, as said above, and until that pod ends, at its idle release for one, the new directory is in its roles' Secrets and in no pod.
 The controller's pod runs the review App alone and no round covers it: after the review App's install it is replaced at its next launch.
@@ -13313,7 +13335,7 @@ Four prerequisites and caveats the configuration cannot check for you:
 ### Operator configuration
 
 The Go coordinator's.
-Legion holds no provider or route, and no model but the `model` a role of `roles` names.
+Legion holds no provider or route, and names a model only where `legion.yaml` or an issue's plan names one (`models`, `roles.<name>.model`, a role block's `model`).
 Everything a pod's Oh My Pi needs to reach a model is the operator's, and the daemon hands the same pieces to every pod it runs:
 each issue's pod (every role of it alike) and the image probe's.
 
@@ -13440,7 +13462,7 @@ each issue's pod (every role of it alike) and the image probe's.
   `legion model-token` is a model `apiKey` command that signs a pod in to Cognito with its projected service-account token and prints the access token;
   the [operator route README](../deploy/kubernetes/operator-route/README.md) shows the line and what the command does.
 
-- **The model of each of Legion's six roles** is the operator's:
+- **Each role's model** is the operator's, but for a role whose settings or plan name a model (`models`, below):
   the `models.yml` and `overlay.yml` they keep in a directory of their own (for example `~/.local/state/legion-model-config`), which `deploy/kubernetes/operator-route/apply.sh --context <kube context> <directory>` writes into the ConfigMap `legion-operator-route` in namespace `legion`, with a server-side apply under its own field manager that forces conflicts:
   it takes the two keys over from any tool that wrote them before and names that tool's field manager on stderr.
   A tool that still declares the ConfigMap acts at its own next apply:
@@ -13448,12 +13470,32 @@ each issue's pod (every role of it alike) and the image probe's.
   either way, stop it declaring the ConfigMap first.
   To change the model of one of Oh My Pi's model roles (`default`, `review`, `smol` and the rest), edit its line under `modelRoles` in that `overlay.yml` and run the same command again.
   Pods started after that use it; a running pod keeps the files it started with until it restarts, since both are mounted by `subPath`, which the kubelet never refreshes.
-  A role of `roles` that names a `model` runs on that `model` in `legion.yaml`, in place of the `default` line.
+  `modelRoles.default` is the model of every Legion role that names none of its own, whose launch names `--model @default`.
+  A role whose `roles.<name>.model` in `legion.yaml` or whose plan's role block names a `model` runs on that model (`--model <model>`), in place of the `default` line.
   The example overlay also turns `retry.modelFallback` on (a failed model call is retried on another model;
   which model is the repository's `retry.fallbackChains` to name):
   the probe pod reads the effective value under the operator's configuration (`omp config get retry.modelFallback`) onto its OK line's `model-fallback` mark (`unread` when it could not read it:
   the probe pod's log says why), and the daemon reports the `model-fallback` capability open while a deployment's copy turns it off or the probe could not read it
   — a report, not a refusal; a `capabilities.decided.model-fallback: "<reason>"` line in `legion.yaml` records a decision to keep it off ([The deployment's capability report](#the-deployments-capability-report)).
+
+- **`models`**, a top-level `legion.yaml` key, lists the models a role of an owner's plan may name, in the order the owner is told them: `models: [<model>, …]`.
+  The listed models are `models`, then each model a role of `roles` names that `models` lacks, so a role of the deployment's model is listed whether or not `models` names it.
+  Every architect is told them in its `Legion addressing` line, right after the sentence every launch is told and before the design gate steps and the production check (`The models of this deployment, which a role of your plan can name: <m1>, <m2>.`, or `This deployment lists no model, so a role of your plan names none and starts on the default model.`).
+  `legion config check` prints them on one line right after the project lines (`models: <m1>, <m2>`, or `models: none` where none is named).
+  The served settings carry them as `settings.models`, absent where none is named.
+  The daemon reads them when it boots, so a change to `models` takes effect when the daemon restarts.
+  The loader refuses a value that is not a list (`models must be a list of model names, e.g. [anthropic/claude-sonnet-4]; got <v>`, where `<v>` is a scalar quoted, `a mapping`, `an alias` or `null`: `models:`, `models: ~` and `models: null` are each refused, and only a file without the key lists no models of its own), an entry that is not a string (`models[<i>] must be a model's name`), an empty entry (`models[<i>] is empty`), an entry that holds white space (`models[<i>] is "<m>", which holds white space: a model's name is one word`, a missing comma among them: `[m-a m-b]` is one entry) and a model named twice (`models names <m> twice`), each index counted from 0, at boot and at `legion config check` alike.
+  No such value is taken with a warning first: the release before refuses the key itself, and a load that left a bad entry out would list fewer models, so its boot would stop the tasks below.
+  `register_plan` refuses a plan that defines a role whose `model` is not listed (`… the deployment does not list; it lists <m1>, <m2>.`, or `… it lists none.`).
+  A role of a plan keeps its model with the version that defines it, into each later generation of its issue, so a model you take out of the listed models stops, at the daemon's next boot, each task whose remaining steps name a role of the issue's plan on that model, running or waiting:
+  the task stops where it stands, as `stop_task` stops it, a running step's worker is stopped, the issue is held `task-stopped`, and the owner is told once, in a `task-stopped` notice that names the role, with the reason `task <t> of <KEY> was stopped: step <n> names the role <role>, whose model <m> the deployment no longer lists; it lists <m1>, <m2>` (or `it lists none`).
+  A root that waits on a person before its first step is stopped when it moves into a step of such a role.
+  A parent that waits in `awaiting_children` is stopped when its return out of `awaiting_children` moves its task onto a step of such a role, or at its later move onto one.
+  A task of an issue that stands out of the workflow at the boot, in `triage`, `icebox` or `backlog`, is stopped when it moves onto a step of such a role once the issue is back in the workflow.
+  The owner's next version of the plan, on a listed model, starts the task again, as listing the model again and setting the root back to `todo` does.
+  A rollback past the release that adds `models` removes the key from `legion.yaml` first: the release before refuses it at load (`unknown key models`; [Pinning a release that drops what a running pod still uses](#pinning-a-release-that-drops-what-a-running-pod-still-uses)).
+  Give a role of the deployment its model in the settings, as `roles.<name>.model`: Legion lists that model, and compares the `model` of a role block with the listed models.
+  A model that only a role's Oh My Pi overlay names is neither compared nor listed; the step record shows the model that each session ran.
 
 - **The pace of the wakes the daemon causes** is the operator's, as two top-level `legion.yaml` keys:
   `worker_wakes_per_minute` (8 by default) and `worker_wake_burst` (1 by default), a token bucket over the role processes the daemon starts and the tasks and notices it queues to wake a session that already runs (`internal/wakepace`), as [The daemon's Kubernetes request rate](#the-daemons-kubernetes-request-rate) is one over its requests to the API server.
@@ -14130,7 +14172,7 @@ each issue's pod (every role of it alike) and the image probe's.
   The image probe runs every provider key command the agents' models need, at every boot.
   A command that fails is "no working credentials", whether the cause is a revoked token or a network blip:
   the gate cannot tell the two apart, and passing on a failed key is the fallback the gate exists to stop.
-  Nothing restarts the Go daemon on its own: it runs off the cluster, and whoever started it starts it again.
+  The daemon then exits, and whatever started it starts it again: its Deployment in the cluster, or the operator for a daemon off the cluster.
 
 #### The Dispatch identity the broker can issue
 

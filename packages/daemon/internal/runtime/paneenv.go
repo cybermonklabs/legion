@@ -55,7 +55,9 @@ const SessionExclusiveValue = "1"
 // be refused at every launch the day the daemon names one. LEGION_PRIVATE_NAME_RULES is
 // leakguard.RulesSecret, written out so that this package does not import the leak guard and the
 // rule engine behind it for one name; internal/daemon's
-// TestEveryLaunchSecretsPointerIsRefusedAsAPaneVariable holds the two spellings together.
+// TestEveryLaunchSecretsPointerIsRefusedAsAPaneVariable holds the two spellings together. The
+// tmux runtime writes each a launch carries to a file of the launch's claim in SecretsDir, named
+// for it lowercased (claimFiles).
 var launchSecrets = []string{"ENVOY_TOKEN", "LEGION_PRIVATE_NAME_RULES", "NATS_NKEY_SEED"}
 
 // urlPassword is a URL whose userinfo carries a password, `scheme://user:password@`, anywhere in

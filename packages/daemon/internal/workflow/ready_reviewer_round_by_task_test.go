@@ -87,7 +87,7 @@ func oneQueuedStart(t *testing.T, rows []record.OutboxRow) record.SuperviseReque
 // The ready of a reviewer level with its entry is given its phase's resume task naming the round of
 // its own step's task (readyWorkerTask): where claims go by task, at the phase the copy of that task
 // stands in, with the reviewer's row where that task stands (taskReviewer), as a reviewer's start
-// queued without its round names it (ReviewerTask); never at the phase the issue stands in, the
+// queued without its round names it (RoundTask); never at the phase the issue stands in, the
 // phase of whichever running task comes first in today's order. On roundKey's plan (roundIssue),
 // a's reviewer reviewed head-a at entry 1, which its claim was given, and b's reviewer-2 head-b at
 // entry 2. With both tasks at their reviewer's step the ready of a's reviewer names head-a and

@@ -124,7 +124,7 @@ export interface HandoffReportInput {
   readonly phase: LegionPhase;
   /** The claim's step, its phase, working copy and branch, when the Legion tool found it. */
   readonly step?: StepCopy;
-  /** The session's claim role: one of Legion's six, or a role of the deployment. */
+  /** The session's claim role: one of Legion's six, a role of the deployment or a role of the issue's plan. */
   readonly role: LegionStepRole;
   /** The pane's environment: `LEGION_WORKSPACE` and `LEGION_ISSUE`. */
   readonly env: NodeJS.ProcessEnv;

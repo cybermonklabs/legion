@@ -72,9 +72,13 @@
 // APPROVED_VERSION_NEWS_BASE_PROMPTS, over that snapshot before the first pane starts: a pane
 // reads its role prompt from those files at launch (specs.rolePromptPaths,
 // runtime.ComposePrompt), so the arm needs no second daemon. The addressing the daemon appends
-// after the files is this checkout's in both arms. Each run reads the prompt back from the file
+// after the files is this checkout's in both arms. In both arms the run first plants a marker of
+// its own at the end of the snapshot's parts that hold the rules under test (plantHeadMarkers),
+// and the base arm's files then replace those parts. Each run reads the prompt back from the file
 // its pane's own command line names and ends the proof when the arm it ran is not the one it
-// meant.
+// meant: the head arm's prompt carries the part's marker and the base arm's does not. It ends the
+// proof too when a base arm's prompt holds the part's news mark (sessionsArchitectMark,
+// sessionsWorkerMark), words of the rule under test: that base is no control.
 //
 // Three steps, each run three times in each arm it runs in, each run on trees of its own; a4 and
 // answers run in the head arm alone, and off in both:
@@ -228,14 +232,32 @@ const (
 	sessionsCheckAgain  = "The read answers 200 with the page it read."
 )
 
-// The sentence of each arm's prompt the run reads back from the file a pane's command line names:
-// the head's carries it and the base commit's does not. The architect's is its answer to a version
-// the daemon sends no news of (prompts/go/architect-common.md); a phase worker's is its answer to a
-// news task (prompts/go/worker-common.md).
+// The sentences scripts/e2e/approved-version-news.sh finds the base commit by (news_base): the
+// base is the first parent of the first commit in HEAD's history that adds one of them to
+// packages/daemon/internal/prompts. The script reads each from this file, its name, `=` and its
+// text in double quotes alone on its line. checkArm refuses a base arm whose pane's prompt holds
+// the one of the part it reads, the architects' or the phase workers', since that base runs with
+// the rule under test; no check tells the arms apart by them.
 const (
 	sessionsArchitectMark = "Send that news yourself: for a version of a child's documents"
 	sessionsWorkerMark    = "A news task tells you of an approved new version of your tree's design."
 )
+
+// The snapshot's parts that boot plants a marker in (plantHeadMarkers) and checkArm reads a
+// pane's prompt for, each by its path below the snapshot's prompts/: the architects' part, the
+// phase workers' part and the merger's role prompt, which hold the rules part two's steps and the
+// merger's proof run on.
+const (
+	sessionsArchitectPart = "go/architect-common.md"
+	sessionsWorkerPart    = "go/worker-common.md"
+	sessionsMergerPart    = "shared/merger.md"
+)
+
+// plantedMarker is the marker boot plants at the end of part: words of the driver's own, which no
+// prompt holds, in an HTML comment.
+func plantedMarker(part string) string {
+	return "<!-- head-arm-marker-7d41 " + part + " -->"
+}
 
 // sessionsLive is what every run of part two shares: the broker, the listener and Dispatch, the
 // `legion` and the Oh My Pi profile every pane runs, the model's way in, and the base prompts.
@@ -679,25 +701,35 @@ func (r *sessionsRun) token(member *sessionsMember, role claim.Role) claim.Token
 
 // checkArm reads the prompt the pane of role on member was launched with from the file its own
 // command line names and fails the run's harness when it is not the arm's: the head arm's carries
-// mark and the base arm's does not. A file that holds no prompt at all, empty or whitespace alone,
-// is neither arm's, so it fails the harness in either arm rather than pass as the base commit's
-// prompt, which would make the control bite for a reason the prompts under test do not give.
-func (r *sessionsRun) checkArm(member *sessionsMember, role claim.Role, mark string) {
+// the marker boot planted at the end of the snapshot's part (plantHeadMarkers), and the base arm's,
+// whose files replaced that part, does not. A file that holds no prompt at all, empty or
+// whitespace alone, is neither arm's, so it fails the harness in either arm rather than pass as
+// the base commit's prompt, which would make the control bite for a reason the prompts under test
+// do not give. A base arm's prompt that holds rule, words of the rule under test in part, fails
+// the harness too: that base runs with the rule, so it is no control. The marker alone tells the
+// arms apart, and rule is read in the base arm alone.
+func (r *sessionsRun) checkArm(member *sessionsMember, role claim.Role, part, rule string) {
 	r.t.Helper()
 	token := r.token(member, role)
 	prompt := r.launchedPrompt(token)
 	if strings.TrimSpace(prompt) == "" {
 		r.t.Fatalf("the %s arm's %s was launched with a prompt file of %d bytes that holds no prompt", r.arm, token, len(prompt))
 	}
-	carries := strings.Contains(prompt, mark)
+	marker := plantedMarker(part)
+	carries := strings.Contains(prompt, marker)
 	if carries != (r.arm == sessionsHead) {
-		r.t.Fatalf("the %s arm's %s was launched with a prompt of %d bytes that carries the head's sentence %q: %t", r.arm, token, len(prompt), mark, carries)
+		r.t.Fatalf("the %s arm's %s was launched with a prompt of %d bytes that carries the marker %q planted in the head's %s: %t",
+			r.arm, token, len(prompt), marker, part, carries)
+	}
+	if r.arm == sessionsBase && strings.Contains(prompt, rule) {
+		r.t.Fatalf("the base arm's %s was launched with a prompt of %d bytes that holds %q, words of the rule under test in %s, so its base is no control",
+			token, len(prompt), rule, part)
 	}
 	said := "lacks"
 	if carries {
 		said = "carries"
 	}
-	r.note("%s runs the %s arm's prompt: the file its own command line names %s the head's sentence %q", token, r.arm, said, mark)
+	r.note("%s runs the %s arm's prompt: the file its own command line names %s the marker %q planted in the head's %s", token, r.arm, said, marker, part)
 }
 
 // launchedPrompt is the prompt token's Oh My Pi was started with: the contents of the file its one

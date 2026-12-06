@@ -441,7 +441,7 @@ func TestATaskOfAnIssueWithNoPlanRowsIsTodaysTextWithItsWorkingCopy(t *testing.T
 
 // wordsPlan is textPlan of tasks, each task's steps as words gives them, as an owner writes them in
 // `steps` (plan.ParseSteps), each step of the type its role has among Legion's own roles
-// (planSteps on record.BuiltinDeployment).
+// (planSteps on record.BuiltinDeployment.Roles).
 func wordsPlan(t *testing.T, words map[string]string, tasks ...textTask) *record.StoredPlan {
 	t.Helper()
 	stored := textPlan(tasks...)
@@ -450,7 +450,7 @@ func wordsPlan(t *testing.T, words map[string]string, tasks ...textTask) *record
 		if err != nil {
 			t.Fatal(err)
 		}
-		stored.Steps[task.id] = planSteps(record.BuiltinDeployment, joinTextKey, 1, task.id, steps)
+		stored.Steps[task.id] = planSteps(record.BuiltinDeployment.Roles, joinTextKey, 1, task.id, steps)
 	}
 	return stored
 }
@@ -663,7 +663,7 @@ func TestAStepsTaskPlacesTheOwnersTextLastInsideAFence(t *testing.T) {
 		"a resume": resumeText(issue, at),
 	} {
 		t.Run(name, func(t *testing.T) {
-			told := namingTheReviewRound(composed, claim.RoleReviewer, phase.Reviewing, reviewer)
+			told := namingTheReviewRound(composed, claim.RoleReviewer, phase.Reviewing, nil, reviewer, nil)
 			if !strings.HasSuffix(told, round) {
 				t.Fatalf("the reviewer's task %q does not end with the daemon's round %q", told, round)
 			}
@@ -728,7 +728,7 @@ func TestAStoredTaskTakesALaterTextInPlaceOfItsOwnersPart(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		return namingTheReviewRound(compose(issue, at), RoleFor(p), p, reviewer)
+		return namingTheReviewRound(compose(issue, at), RoleFor(p), p, nil, reviewer, nil)
 	}
 	start := func(issue record.Issue, at Standing) string {
 		return task(issue, at, handoff, reason)

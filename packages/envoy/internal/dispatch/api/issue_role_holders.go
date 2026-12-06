@@ -126,7 +126,8 @@ type issueRoleHolderRecord struct {
 
 // issueRoleHolders is the stored set the /api/v1 and role-holder-set routes answer: the issue and its holders, one
 // session per role, Legion's six in the order of legionclaim.Roles, the order of the default steps,
-// then every role the deployment defines by name. An issue where no session holds a role answers [].
+// then every other role, a role the deployment or the issue's plan defines, by name. An issue where
+// no session holds a role answers [].
 type issueRoleHolders struct {
 	Issue   string                  `json:"issue"`
 	Holders []issueRoleHolderRecord `json:"holders"`
@@ -539,14 +540,14 @@ func foldRoleHolders(records []issueRoleHolderSetRecord) []issueRoleHolderRecord
 // daemon's own, written on the fold's rows; the answer does not carry the mark.
 //
 // The body is checked whole before the transaction opens: each role is a role of an issue
-// (legionclaim.IsRole: one of Legion's six or a role the deployment defines); where the shape folds
-// to one session per role (shape.oneSessionPerRole, the /api/v1 and role-holder-set routes), each
-// role once; each session is a session id (text.IsSessionID) of at most maxRoleHolderSessionBytes,
-// once; each claim a body names is a claim token of the issue, once; and works_step needs a claim.
-// A body that fails is 400 INVALID_ROLE_HOLDER and stores nothing. On a project whose proven_sessions
-// is on, a write whose credential does not prove its actor's session (isIssueDaemon) is 403
-// ROLE_HOLDER_NOT_PROVEN, after those refusals; a write the route takes marks the issue's project in
-// its transaction (project_role_holder_marks).
+// (legionclaim.IsRole: one of Legion's six, a role the deployment defines or a role the issue's plan
+// defines); where the shape folds to one session per role (shape.oneSessionPerRole, the /api/v1 and
+// role-holder-set routes), each role once; each session is a session id (text.IsSessionID) of at
+// most maxRoleHolderSessionBytes, once; each claim a body names is a claim token of the issue, once;
+// and works_step needs a claim. A body that fails is 400 INVALID_ROLE_HOLDER and stores nothing. On
+// a project whose proven_sessions is on, a write whose credential does not prove its actor's session
+// (isIssueDaemon) is 403 ROLE_HOLDER_NOT_PROVEN, after those refusals; a write the route takes marks
+// the issue's project in its transaction (project_role_holder_marks).
 //
 // When checkUnchanged is set (the /api/v2 routes), roleHolderSetUnchanged is asked of the stored set
 // once the body has passed every check: an unchanged set answers the fold or the set it read and
@@ -598,7 +599,7 @@ func putIssueRoleHoldersFrom[A any](
 	for index, holder := range entries {
 		if !legionclaim.IsRole(holder.Role) {
 			writeError(w, r, apicode.InvalidRoleHolder, fmt.Sprintf(
-				"%s is no role of an issue. A role is a name of %s other than controller: one of %s, or a role the deployment defines.",
+				"%s is no role of an issue. A role is a name of %s other than controller: one of %s, a role the deployment defines, or a role the issue's plan defines.",
 				holder.Role, legionclaim.RolePattern, strings.Join(legionclaim.Roles, ", ")))
 			return
 		}

@@ -85,7 +85,7 @@ func roundIssue(t *testing.T, aAt, bAt int) (record.Issue, *record.StoredPlan) {
 }
 
 // A start of the reviewer that names no round of its own (a wake, a start for news) is told the
-// round of its own task (ReviewerTask): where claims go by task, the reviewed commit and the entry
+// round of its own task (RoundTask): where claims go by task, the reviewed commit and the entry
 // of the reviewer's row where that task stands, at the phase that task stands in; never the
 // reviewer's row now, which is the row of whichever task's reviewer entered last, nor the phase
 // the issue stands in, which is the phase of whichever running task comes first in today's order.
@@ -100,7 +100,7 @@ func roundIssue(t *testing.T, aAt, bAt int) (record.Issue, *record.StoredPlan) {
 // one task, whose reviewer's row now is the row of a step a later version took off a's line.
 //
 // The fault it catches is the round read off the reviewer's row now at the issue's phase (its
-// control: reviewerTaskOnPlan's `if record.ClaimsByTask(stored) {` read as `if false {`, under
+// control: roundTaskOnPlan's `if record.ClaimsByTask(stored) {` read as `if false {`, under
 // which a's wake and a's start for news name head-b and entry 2, and a's wake while b tests names
 // none).
 func TestAReviewersStartNamesTheRoundOfItsOwnTask(t *testing.T) {
@@ -132,9 +132,9 @@ func TestAReviewersStartNamesTheRoundOfItsOwnTask(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			issue, stored := roundIssue(t, tc.aAt, tc.bAt)
-			got, err := ReviewerTask(context.Background(), nil, taskRecords{issue: &issue, plan: stored, rows: rows}, roundKey, &tc.start)
+			got, err := RoundTask(context.Background(), nil, taskRecords{issue: &issue, plan: stored, rows: rows}, roundKey, &tc.start)
 			if err != nil {
-				t.Fatalf("ReviewerTask: %v", err)
+				t.Fatalf("RoundTask: %v", err)
 			}
 			if want := tc.start.Task + tc.round; got != want {
 				t.Errorf("the reviewer of %s standing in %s is told %q, want %q", roundKey, issue.Phase, got, want)
@@ -163,9 +163,9 @@ func TestAReviewersStartNamesTheRoundOfItsOwnTask(t *testing.T) {
 				running = []pods.RunningRow{{Task: "a", Kind: record.PlaceStep, Position: 3, Role: "reviewer", Agent: "reviewer", At: 3}}
 			}
 			issue.Running = record.RunningOf(issue, tc.stored != nil, running)
-			got, err := ReviewerTask(context.Background(), nil, taskRecords{issue: &issue, plan: tc.stored, rows: tc.rows}, roundKey, &own)
+			got, err := RoundTask(context.Background(), nil, taskRecords{issue: &issue, plan: tc.stored, rows: tc.rows}, roundKey, &own)
 			if err != nil {
-				t.Fatalf("ReviewerTask: %v", err)
+				t.Fatalf("RoundTask: %v", err)
 			}
 			if want := wake + tc.round; got != want {
 				t.Errorf("the reviewer of %s is told %q, want %q, as before", roundKey, got, want)

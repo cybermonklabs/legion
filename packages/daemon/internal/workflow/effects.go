@@ -231,25 +231,25 @@ func (e *Engine) enqueueAt(ctx context.Context, tx pgx.Tx, issue string, payload
 
 // queuedRow builds an outbox row. A worker start passes through startRowOnPlan here or through
 // startOrOwe, which already has the started task's plan. Both paths give the worker its branch and,
-// for the reviewer, name the review round in its task when the text does not already name it.
-// The reviewer's task ends with the daemon's two sentences of the review round
-// (namingTheReviewRound) in each phase, so a kind of task added later cannot be queued
-// without them.
+// for the reviewer and a role of the deployment or of the plan (NamesTheRound), name the review
+// round in its task when the text does not already name it. The reviewer's task ends with the
+// daemon's two sentences of the review round (namingTheReviewRound) in each phase, and a review
+// step of a role of the deployment or of the plan with its sentence of the commit, so a kind of
+// task added later cannot be queued without them.
 //
-// Only a start of the reviewer that carries a task and does not hold the sentences already is
-// named, so no other row reads the record for them. Such a start reads the phase and the
-// reviewer's row of its own task as tx holds them (ReviewerTask: of the issue, for a plan of one
-// task and a run with no plan rows), which is the row's commit and entry at the moment the task is
-// queued, and it then carries the typed fact that its task ends with the daemon's sentences
-// (record.SuperviseRequest.RoundNamed), which the claim's send reads, so it adds none.
-// A start whose task holds the sentences already comes with that fact, and is queued as it is
-// before any read. Two kinds do: the stored task of its entry - the start of the transition that
-// raised the entry, whose task enter stored through namingTheReviewRound in the same
-// transaction, the promoted worker's and the owed entry's - and the reviewer's resume task that a
-// ready worker's catch-up and the send of an owed entry whose row stores no task name from the
-// reviewer's row their caller read (readyWorkerTask, sendOwedEntry). That is a fact the start
-// carries and never a reading of the task's text, which can quote either sentence, a retry's
-// reason among it.
+// Only a start of such a role that carries a task and does not hold the sentences already is
+// named, so no other row reads the record for them. Such a start reads the phase and the role's
+// row of its own task as tx holds them (RoundTask: of the issue, for a plan of one task and a run
+// with no plan rows), which is the row's commit and entry at the moment the task is queued, and it
+// then carries the typed fact that its task ends with the daemon's sentences
+// (record.SuperviseRequest.RoundNamed), which the claim's send reads, so it adds none. A start
+// whose task holds the sentences already comes with that fact, and is queued as it is before any
+// read. Two kinds do: the stored task of its entry - the start of the transition that raised the
+// entry, whose task enter stored through namingTheReviewRound in the same transaction, the
+// promoted worker's and the owed entry's - and the resume task that a ready worker's catch-up and
+// the send of an owed entry whose row stores no task name from the role's row their caller read
+// (readyWorkerTask, sendOwedEntry). That is a fact the start carries and never a reading of the
+// task's text, which can quote either sentence, a retry's reason among it.
 func queuedRow(ctx context.Context, tx pgx.Tx, store record.Store, issue string, payload record.OutboxPayload, at time.Time) (record.OutboxRow, error) {
 	start, ok := payload.(record.SuperviseRequest)
 	if !ok {
@@ -273,8 +273,8 @@ func startRowOnPlan(ctx context.Context, tx pgx.Tx, store record.Store, issue st
 			return record.OutboxRow{}, err
 		}
 	}
-	if start.Task != "" && start.Role == claim.RoleReviewer && !start.RoundNamed {
-		named, err := reviewerTaskOnPlan(ctx, tx, store, issue, &start, stored)
+	if start.Task != "" && NamesTheRound(start.Role) && !start.RoundNamed {
+		named, err := roundTaskOnPlan(ctx, tx, store, issue, &start, stored)
 		if err != nil {
 			return record.OutboxRow{}, err
 		}
@@ -283,42 +283,45 @@ func startRowOnPlan(ctx context.Context, tx pgx.Tx, store record.Store, issue st
 	return record.NewOutboxRow(issue, start, at)
 }
 
-// ReviewerTask is the task of start, a start of the reviewer of issue, as the reviewer is given it
-// now: its task followed by the daemon's two sentences of its review round (namingTheReviewRound),
-// read from a phase and the reviewer's phases row as tx holds them, and from the plan of issue's
-// run, which it reads where the issue says claims go by task (record.Issue.ClaimsByTask, which the
-// record reads with the issue by record.ClaimsByTask's rule: more than one task of the plan at its
-// generation). Where claims go by task (record.ClaimsByTask: a plan of several tasks) they are the
-// phase the copy of the start's own task stands in and the reviewer's row where that task stands
-// (startTaskScope, taskReviewer): the reviewer's row now is the row of whichever task's reviewer
-// entered last, and the issue stands at the phase of whichever running task comes first in today's
-// order. Otherwise, and for a start that reaches no task, they are the phase the issue stands in
-// and the reviewer's row now (record.PhaseRowOf), as for a plan of one task and a run with no plan
-// rows. The queue names each reviewer's start it queues through it (queuedRow, on the plan its
-// caller read: reviewerTaskOnPlan), and the daemon's start executor names a start of the reviewer
-// queued for news alone through it, which carries no task for the queue to name and is composed
-// only when it runs (the daemon's newsForStart).
-func ReviewerTask(ctx context.Context, tx pgx.Tx, store record.Store, issue string, start *record.SuperviseRequest) (string, error) {
-	return reviewerTaskOnPlan(ctx, tx, store, issue, start, nil)
+// RoundTask is the task of start, a start of issue's role start.Role, the reviewer or a role of the
+// deployment or of the plan (NamesTheRound), as that role is given it now: its task followed by
+// the daemon's sentences of its review round (namingTheReviewRound), read from a phase and the
+// role's phases row as tx holds them, with the issue's other rows, which the commit of another
+// agent's review on the task is read from, and the plan of issue's run, which gives the step of
+// the row its type. It reads that plan where the issue says claims go by task
+// (record.Issue.ClaimsByTask, which the record reads with the issue by record.ClaimsByTask's rule:
+// more than one task of the plan at its generation), and where the step's type decides a sentence
+// (stepTypeNamesTheRound). Where claims go by task (record.ClaimsByTask: a plan of several tasks)
+// they are the phase the copy of the start's own task stands in and the role's row where that task
+// stands (startTaskScope, phaseRowIn, as taskReviewer reads the reviewer's): the role's row now is
+// the row of whichever task's step of the role entered last, and the issue stands at the phase of
+// whichever running task comes first in today's order. Otherwise, and for a start that reaches no
+// task, they are the phase the issue stands in and the role's row now (record.PhaseRowOf), as for
+// a plan of one task and a run with no plan rows. The queue names each such start it queues
+// through it (queuedRow, on the plan its caller read: roundTaskOnPlan), and the daemon's start
+// executor names such a start queued for news alone through it, which carries no task for the
+// queue to name and is composed only when it runs (the daemon's newsForStart).
+func RoundTask(ctx context.Context, tx pgx.Tx, store record.Store, issue string, start *record.SuperviseRequest) (string, error) {
+	return roundTaskOnPlan(ctx, tx, store, issue, start, nil)
 }
 
-// reviewerTaskOnPlan is ReviewerTask on stored, the plan of issue's run where the caller already
-// read it (startRowOnPlan), nil to read it as ReviewerTask does.
-func reviewerTaskOnPlan(ctx context.Context, tx pgx.Tx, store record.Store, issue string, start *record.SuperviseRequest, stored *record.StoredPlan) (string, error) {
+// roundTaskOnPlan is RoundTask on stored, the plan of issue's run where the caller already read it
+// (startRowOnPlan), nil to read it as RoundTask does.
+func roundTaskOnPlan(ctx context.Context, tx pgx.Tx, store record.Store, issue string, start *record.SuperviseRequest, stored *record.StoredPlan) (string, error) {
 	standing, err := store.Issue(ctx, tx, issue)
 	if err != nil {
 		return "", err
 	}
-	// An issue the record does not hold stands in no phase and holds no row, so its reviewer's
-	// task names neither a commit nor an entry.
+	// An issue the record does not hold stands in no phase and holds no row, so the task names
+	// neither a commit nor an entry.
 	var standsIn phase.Phase
 	var row record.PhaseRow
+	var rows []record.PhaseRow
 	if standing != nil {
-		rows, err := store.Phases(ctx, tx, issue)
-		if err != nil {
+		if rows, err = store.Phases(ctx, tx, issue); err != nil {
 			return "", err
 		}
-		if stored == nil && standing.ClaimsByTask {
+		if stored == nil && (standing.ClaimsByTask || stepTypeNamesTheRound(start.Role, standing.Phase)) {
 			if stored, err = store.Plan(ctx, tx, issue, standing.Generation); err != nil {
 				return "", err
 			}
@@ -331,12 +334,12 @@ func reviewerTaskOnPlan(ctx context.Context, tx pgx.Tx, store record.Store, issu
 			}
 		}
 		if own {
-			standsIn, row = taskReviewer(s, rows)
+			standsIn, row = s.issue.Phase, phaseRowIn(rows, s.issue, s.walk, start.Role)
 		} else {
-			standsIn, row = standing.Phase, record.PhaseRowOf(rows, claim.RoleReviewer)
+			standsIn, row = standing.Phase, record.PhaseRowOf(rows, start.Role)
 		}
 	}
-	return namingTheReviewRound(start.Task, claim.RoleReviewer, standsIn, row), nil
+	return namingTheReviewRound(start.Task, start.Role, standsIn, stored, row, rows), nil
 }
 
 // startTaskScope is the scope of the task whose step start, a start of a phase worker of issue, is
@@ -1069,23 +1072,30 @@ func (e *Engine) sendOwedEntry(ctx context.Context, tx pgx.Tx, s TaskScope, role
 		if work, err = e.resumeTaskFrom(ctx, tx, s, workers); err != nil {
 			return err
 		}
-		// The reviewer's resume task names its round from row, the reviewer's row of s's task,
-		// which every caller reads on that task's step and whose entry the start carries, at the
-		// phase roundPhaseOf reads.
-		if role == claim.RoleReviewer {
+		// The resume task of the reviewer, and of a review step of a role of the deployment or of
+		// the plan, names its round from row, the role's row of s's task, which every caller reads
+		// on that task's step and whose entry the start carries, as the queue would name it from a
+		// read of its own (queuedRow, RoundTask): at the phase roundPhaseOf reads, with the type the
+		// plan of s, the plan in force, gives row's step, and the issue's phases rows, read once,
+		// for another agent's commit (roundRows).
+		if NamesTheRound(role) {
 			at, err := e.roundPhaseOf(ctx, tx, s)
 			if err != nil {
 				return err
 			}
-			work, marks.roundNamed = namingTheReviewRound(work, role, at, row), true
+			rows, err := e.roundRows(ctx, tx, s.issue.Key, role, workers)
+			if err != nil {
+				return err
+			}
+			work, marks.roundNamed = namingTheReviewRound(work, role, at, s.plan, row, rows), true
 		}
 	}
 	marks.workers = workers
 	return e.started(ctx, tx, s, role, work, row.Entry, marks)
 }
 
-// roundPhaseOf is the phase the resume task sendOwedEntry gives the reviewer of s's task names its
-// round at, as the queue would name it from a read of its own (queuedRow, ReviewerTask). Where
+// roundPhaseOf is the phase the resume task sendOwedEntry gives the role of s's task names its
+// round at, as the queue would name it from a read of its own (queuedRow, RoundTask). Where
 // claims go by task it is the phase the copy of s's task stands in, read on the issue as the
 // record holds it (scopeOn, the copy startTaskScope reads for a start that names its plan task, and
 // taskReviewer's phase), since the issue stands at the phase of whichever running task comes first
@@ -1106,6 +1116,20 @@ func (e *Engine) roundPhaseOf(ctx context.Context, tx pgx.Tx, s TaskScope) (phas
 		return standing.Phase, nil
 	}
 	return own.issue.Phase, nil
+}
+
+// roundRows is the issue's phases rows sendOwedEntry names role's round from
+// (namingTheReviewRound), for another agent's commit: workers' rows where the caller read them in
+// this fact, none for the reviewer, whose round names no other agent's commit, and issue's rows
+// read in tx for a role of the deployment or of the plan.
+func (e *Engine) roundRows(ctx context.Context, tx pgx.Tx, issue string, role claim.Role, workers *stepWorkers) ([]record.PhaseRow, error) {
+	switch {
+	case workers != nil:
+		return workers.rows, nil
+	case role == claim.RoleReviewer:
+		return nil, nil
+	}
+	return e.store.Phases(ctx, tx, issue)
 }
 
 // entryWork is the task the worker of row's entry was given for it, as it was composed, before the
@@ -1334,7 +1358,7 @@ func startRequest(s TaskScope, role claim.Role, worker claim.Token, task string,
 	issue := s.issue
 	return record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: role, Claim: worker, Task: task, PlanTask: s.pullRequestTask(),
 		Generation: issue.GenerationOf("start", role), Phase: issue.Phase, Entry: entry, ResendEntry: marks.resend,
-		ResumeTask: marks.resumeTask, RoundNamed: marks.roundNamed && role == claim.RoleReviewer, RuleResume: marks.ruleResume,
+		ResumeTask: marks.resumeTask, RoundNamed: marks.roundNamed && NamesTheRound(role), RuleResume: marks.ruleResume,
 		FreshSession: marks.freshSession, Agent: stepAgent(s.walk, issue)}
 }
 
@@ -1689,10 +1713,11 @@ func (e *Engine) enter(ctx context.Context, tx pgx.Tx, s *TaskScope, role claim.
 	}
 	// The entry's sentence is named only while the row holds the task of that entry, as the row
 	// written here does: raised is that row, read for the sentences alone, and the row is given its
-	// task once, the text the worker is sent.
+	// task once, the text the worker is sent. The step's type is read from the plan of s, the plan in
+	// force as the entry is raised.
 	raised := row
 	raised.EntryTask = sent
-	row.EntryTask = namingTheReviewRound(sent, role, issue.Phase, raised)
+	row.EntryTask = namingTheReviewRound(sent, role, issue.Phase, s.plan, raised, rows)
 	if err := e.store.PutPhase(ctx, tx, row); err != nil {
 		return 0, "", err
 	}

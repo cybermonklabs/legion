@@ -1,5 +1,6 @@
 import {
   DESIGN_GATE_STEPS,
+  isLegionRole,
   LEGION_ROLES,
   type LegionRole,
   tokenAgent,
@@ -503,7 +504,10 @@ function stateSummary(state: LegionState): string {
     }
     const claims: Array<readonly [string, SummaryClaim]> = [];
     if (issue.architect !== undefined) claims.push(["architect", issue.architect]);
-    for (const role of LEGION_ROLES) {
+    // Each worker of the issue's map: Legion's six in the order of the default steps, then each
+    // other role, of the deployment or of the issue's plan, in the map's order.
+    const others = Object.keys(issue.workers ?? {}).filter((role) => !isLegionRole(role));
+    for (const role of [...LEGION_ROLES, ...others]) {
       const claim = issue.workers?.[role]?.claim;
       if (claim !== undefined) claims.push([role, claim]);
     }
@@ -984,7 +988,10 @@ export function createLegionTool(deps: {
         "register_plan (issue, artifactId, version) gives Legion the plan of an issue you own: a document on that issue, by its id, slug " +
         "or filename as a dispatch command's --artifact takes it, at a version Dispatch has. Each of its `plan_task` blocks is a task, " +
         "and names in `steps` the steps that task runs, in the order they run: some of `planner implementer tester reviewer " +
-        "acceptance:owner`, with `implementer` before each `tester`, `reviewer` or `acceptance:owner` step, and in it where the task " +
+        "acceptance:owner` and, from Dispatch's block schema version 16 on, which writes the block (versions 13 to 15 only read one " +
+        "already stored), of the roles a `plan_role` block of the document defines, whose id is the role's name, whose `type` and " +
+        "`model` are its type and its model and whose text is its prompt, with `implementer` before each `tester`, `reviewer` or " +
+        "`acceptance:owner` step and after each step of a role of the plan of the type implementation, and in it where the task " +
         "needs no task: a task that needs other tasks may leave it out where no step of it is of the type implementation, and its " +
         "steps then read the pull request Legion opens for that task; a step may " +
         "carry a key after its role, as in `implementer:a tester reviewer`, of lowercase letters, digits and hyphens, starting " +
@@ -1013,9 +1020,9 @@ export function createLegionTool(deps: {
         "that is for it now. Legion records nothing when it refuses a " +
         "plan it does not carry out, with a reason for each cause, the first reasons of each kind and one more that counts the rest of " +
         "that kind (PLAN_REFUSED, which also refuses a need of no task of the plan or of another issue, a task that needs itself, " +
-        "more than one task that no task needs, a version that removes a running task, changes more of it than its text, moves the " +
-        "base of its pull request or makes another task need the running task that no task needs: stop it with stop_task first; " +
-        "and a plan of an issue " +
+        "more than one task that no task needs, a version that removes a running task, changes more of it than its text, changes a " +
+        "role its steps name, moves the base of its pull request or makes another task need the running task that no task needs: " +
+        "stop it with stop_task first; and a plan of an issue " +
         "that started its work before Legion took plans), a version Dispatch does " +
         "not have (VERSION_NOT_IN_DISPATCH), a version below the plan in force (PLAN_VERSION_OLD; the plan in force given " +
         "again is answered as taken, and adds you to its givers), another document than the plan " +

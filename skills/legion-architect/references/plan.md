@@ -25,32 +25,15 @@ writes it for them. For each step, a fresh agent or the agent of an earlier step
 - Give the block `size`, the task's estimate: its expected working time, in minutes or hours (`45m`, `2h`, `1h30m`), never in days.
   A change of `size` alone changes no task.
 
-- Before you list a task's repository guides, put a key after a step's role or choose a fresh or an earlier agent for a step, read `skill://legion-architect/references/plan-task-fields.md`.
-
-## Several tasks
-
-A task's `needs` names each task it needs, separated by spaces, each as a reference to that task's block: `dispatch://<KEY>/artifact/plan-md#b-<id>`.
-Legion starts each task with no `needs` when the issue's work starts, so tasks that need nothing of each other run at one time.
-It starts each other task once every task it needs is done, from their joined work, which its first step is told.
-Exactly one task is needed by no task: Legion runs the retro and the merge in that task alone, and its pull request carries the work of every task to the default branch.
-Each other task is done when its last step passes.
-
-Each other task with one need has its pull request against that need's branch, and one with several against its join branch, where Legion joins their work.
-The implementer's completion of such a task is refused (`HANDOFF_PULL_REQUEST_BASE`) while its pull request is against another base, so never ask for another base in such a task's text.
-Work that must build on unmerged work of the same issue is a task that `needs` the task that does it.
-
-Task b, on the work of task a:
-
-```markdown
-:::plan_task{#b needs="dispatch://<KEY>/artifact/plan-md#b-a" steps="implementer reviewer" size="2h"}
-What task b must deliver.
-:::
-```
+- Before you name the tasks a task needs, list its repository guides, put a key after a step's role or choose a fresh or an earlier agent for a step, read `skill://legion-architect/references/plan-task-fields.md`.
 
 ## The roles and their order
 
 Name the steps in `steps` in the order they run.
+A step names one of Legion's roles in the table below, or a role your plan defines (its rules and refusals: `skill://legion-architect/references/plan-roles.md`).
 A `planner` step may stand at any place, and `implementer` stands before each `tester`, `reviewer` and `acceptance:owner` step of its task, since each of them reads the pull request the implementer opens: a plan that names one of them before its task's `implementer` step is refused with a reason that ends `This release of Legion does not carry it out yet.`
+A role your plan defines runs at the phase `step` and reports pass or fail with the commit it read, as a role of the deployment does.
+It reads no pull request, so it may stand anywhere too, but a role of the type implementation stands before every `implementer` step.
 A task that needs other tasks may have no `implementer` step where no step of it is of the type implementation: its `tester`, `reviewer` and `acceptance:owner` steps then read the pull request that Legion opens for that task, which holds the work of the tasks it needs.
 A task that needs no task and has no `implementer` step is refused, since its steps have no work to read.
 The table lists the steps in the order of the default steps:
@@ -73,8 +56,8 @@ So on a task with no tester, reviewer or `acceptance:owner` step, a check with n
 `register_plan` answers `409 PLAN_REFUSED` with `reasons: [{task, reason}]`, a reason for each cause, its `task` empty for a cause of the whole plan.
 Past the first reasons of one kind, it counts the rest of that kind in one more reason, of the whole plan.
 Give each task block an id of lowercase letters, digits and hyphens, starting with a letter or a digit, at most 64 bytes: Legion refuses any other id, since Dispatch records no step of such a task.
+A step that names a role neither the deployment nor the plan defines is refused (`step <n> of task <t> names the role <role>, which neither the deployment nor the plan defines.`), and no release takes it.
 Fix each reason and give a new version; the next refusal names what is left.
-A need that names no task of the plan, a need of a task of another issue (an issue waits for another issue by a `blocked_by` link between the two), a task that needs itself through other tasks, and more than one task that no task needs are each refused with a reason of its own.
 A reason that ends `This release of Legion does not carry it out yet.` names a plan a later release takes: write it again within the table above.
 
 An issue whose experiment's group runs the project's default steps takes no plan: give it none, and it runs the default steps.

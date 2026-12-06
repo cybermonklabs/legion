@@ -1,6 +1,6 @@
 20261205170634_claim_role_entries, of dispatch://INFRA-4113, adds `claims.role_entries`, `{}` on existing claims, and `pending_task_deliveries.role`, blank on existing deliveries.
 The phase-entry rollback does not touch the columns.
-When rolling back past this migration, drop the two columns and delete its version row as [Rolling back the entries of the other roles a claim works](#rolling-back-the-entries-of-the-other-roles-a-claim-works) describes, before the way back of `20261204223521_plan_added` where the store recorded it and before the way back of each older migration.
+When rolling back past this migration, drop the two columns and delete its version row as [Rolling back the entries of the other roles a claim works](#rolling-back-the-entries-of-the-other-roles-a-claim-works) describes, after the ways back of `20261205150818_merge_forward_own` and `20261205150814_plan_roles`, in that order where the store recorded them, before the way back of `20261204223521_plan_added` where the store recorded it and before the way back of each older migration.
 
 # Rolling back the entries of the other roles a claim works
 

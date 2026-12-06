@@ -320,6 +320,91 @@ func TestTheStallBackstopEndsAStalledTurnAndTellsTheOwnerOnce(t *testing.T) {
 	}
 }
 
+// A role the plan in force of its issue defines is the plan's role, even where the deployment
+// defines a role of that name, and it takes none of that role's own settings: the deployment
+// switches the backstop of its prober off (`worker_stall_backstop_hours` names 0 for it), and
+// LEGION-43's plan defines prober. LEGION-43's prober runs under the bound of a role the file
+// names no bound for, so its turn, silent past that bound, is ended and its session brought back.
+// LEGION-44's prober is the deployment's, whose backstop is off, and is left alone. The plan is
+// read for the name the file gives a bound of its own and for no role of Legion's.
+func TestARoleOfAPlanRunsUnderTheBackstopOfARoleTheFileNamesNoBoundFor(t *testing.T) {
+	t.Parallel()
+	rig := newBackstopRig(t)
+	rig.s.cfg.WorkerStallBackstops["prober"] = 0
+	silent := 3 * time.Hour
+	if bound := rig.s.cfg.StallBackstopFor("ghost"); bound <= 0 || bound >= silent {
+		t.Fatalf("the bound of a role the file names none for = %s, want one above 0 and below the %s the claims are silent", bound, silent)
+	}
+	var asked []string
+	rig.s.planRole = func(_ context.Context, issue string, role claim.Role) (record.PlanRole, bool, error) {
+		asked = append(asked, issue+"/"+string(role))
+		return record.PlanRole{}, issue == "LEGION-43" && role == "prober", nil
+	}
+	planned := rig.claim("prober", "LEGION-43", silent, true)
+	deployed := rig.claim("prober", "LEGION-44", silent, true)
+	working := rig.claim(claim.RoleTester, "LEGION-45", time.Minute, true)
+	claims := rig.supervising(planned, deployed, working)
+
+	rig.sweep(claims)
+
+	rig.awaitResumed(planned.Token, 1)
+	rig.settled(deployed)
+	if resumed := rig.resumes(deployed.Token); len(resumed) != 0 {
+		t.Errorf("the deployment's prober, whose backstop is off, was brought back %d times, want none", len(resumed))
+	}
+	if want := []string{"LEGION-43/prober", "LEGION-44/prober"}; !slices.Equal(asked, want) {
+		t.Errorf("the sweep read the plans of %v, want %v", asked, want)
+	}
+}
+
+// A read of the plan the stall backstop makes that fails while the daemon runs is the store's
+// fault, and one line names it. A read that fails because the sweep's context ended, the daemon
+// stopping, says nothing of the store, and the backstop writes no line for it, as no other reader
+// of that read does (refreshStalePlugins, supervise's staleRegistration, internal/api's
+// staleClaim). The stop comes during the read, so the backstop reads the plan and the read fails
+// for the stop.
+func TestTheStallBackstopLogsAFailedPlanReadOnlyWhileTheDaemonRuns(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name     string
+		stopping bool
+		lines    int
+	}{
+		{"while the daemon runs", false, 1},
+		{"once the daemon is stopping", true, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rig := newBackstopRig(t)
+			rig.s.cfg.WorkerStallBackstops["prober"] = 0
+			logs := &syncBuffer{}
+			rig.s.log = jsonLogger(logs)
+			ctx, stop := context.WithCancel(context.Background())
+			defer stop()
+			reads := 0
+			rig.s.planRole = func(ctx context.Context, issue string, role claim.Role) (record.PlanRole, bool, error) {
+				reads++
+				if tc.stopping {
+					stop()
+				}
+				if err := ctx.Err(); err != nil {
+					return record.PlanRole{}, false, fmt.Errorf("the role %s of the plan of %s: %w", role, issue, err)
+				}
+				return record.PlanRole{}, false, errors.New("the role " + string(role) + " of the plan of " + issue + ": connection refused")
+			}
+			prober := rig.claim("prober", "LEGION-43", 3*time.Hour, true)
+
+			rig.s.backstopStalledTurns(ctx, rig.supervising(prober))
+
+			if reads != 1 {
+				t.Fatalf("the backstop read the plan %d times, want once", reads)
+			}
+			if lines := loggedLines(t, logs.String(), "supervision: the stall backstop could not read the plan of the claim's issue"); len(lines) != tc.lines {
+				t.Fatalf("the backstop wrote %d lines of a failed read, want %d; it logged:\n%s", len(lines), tc.lines, logs.String())
+			}
+		})
+	}
+}
+
 // A claim whose agent has sent nothing since its turn began is judged from that turn's start,
 // which is the only moment its record holds.
 func TestTheStallBackstopJudgesAClaimWithNoCallFromItsTurnsStart(t *testing.T) {

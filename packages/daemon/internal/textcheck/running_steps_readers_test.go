@@ -108,6 +108,8 @@ var runningStepsReaders = map[readerSite]inventoryReader{
 		"TestTwoTaskAgentsOfOneIssueEachGetTheApprovedDesignNews"}},
 	{file: "internal/record/news_holders.go", fn: "PhaseHolder"}: {calls: 1, tests: []string{
 		"TestOnlyAPhaseWorkerHoldsAMembersPhase", "TestTwoTaskAgentsOfOneIssueEachGetTheApprovedDesignNews"}},
+	{file: "internal/record/outbox.go", fn: "MergeForwardOwedAt"}: {calls: 1, tests: []string{
+		"TestAMergeForwardAtTheImplementationStepAsksItsAgentAlone", "TestAnAskAtTheImplementationStepIsAskedAgainOnceTheTaskMovesOn"}},
 	{file: "internal/record/outbox.go", fn: "MergeForwardWorker"}: {calls: 1, tests: []string{
 		"TestMergeForwardHoldsTheRoleOfTheRunningStepAtStep", "TestAHoldOrALandedGoesToTheWorkerOfThePhaseItNames"}},
 	// The step the claim's agent runs, whose task's copy of the issue and pull request the claim's
@@ -153,7 +155,7 @@ var runningStepsReaders = map[readerSite]inventoryReader{
 		"TestEachRepairStartsTheStepOfItsOwnClaimAndRow", "TestThePhaseWorkerOwedTurnIsReadOffItsStepsRow"}},
 	{file: "internal/workflow/engine.go", fn: "backwardRefusal"}: {calls: 1, tests: []string{"TestArchitectUnchangedByABackwardMoveFromAdmitted"}},
 	// The task a start of a phase worker that names no plan task is of: the running step of its
-	// claim's agent, whose round a reviewer's start names (ReviewerTask).
+	// claim's agent, whose round a reviewer's start names (RoundTask).
 	{file: "internal/workflow/effects.go", fn: "startTaskScope"}: {calls: 1, tests: []string{
 		"TestAReviewersStartNamesTheRoundOfItsOwnTask"}},
 	// The start whose step waited for its agent and starts now, which reads the issue's running steps

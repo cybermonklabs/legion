@@ -2,6 +2,7 @@ package api
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"log/slog"
@@ -536,7 +537,7 @@ func TestACheckerWhoseLaunchInstallsNoPluginIsRefusedNamingAPodImage(t *testing.
 	for _, relaunchable := range []bool{true, false} {
 		t.Run(fmt.Sprintf("relaunchable %t", relaunchable), func(t *testing.T) {
 			h := newCheckerHarnessInstallingNothing(t, relaunchable,
-				func(c supervise.Claim) bool { return c.Role == "checker" })
+				func(_ context.Context, c supervise.Claim) (bool, error) { return c.Role == "checker", nil })
 			token, answer := checkerRegistered(t, h, contract)
 			wantRefusal(t, answer, http.StatusConflict, fmt.Sprintf("the role checker is one this "+
 				"deployment defines, and the plugin speaks daemon API contract %d, which reads a claim's "+
