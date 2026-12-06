@@ -3,7 +3,11 @@ import type { EditorView } from "@milkdown/kit/prose/view";
 import { $prose } from "@milkdown/kit/utils";
 import { getRelativeSelection, type ProsemirrorBinding, ySyncPluginKey } from "y-prosemirror";
 import type * as Y from "yjs";
-import { canReadTheCaret, proseMirrorTakesThePagesSelection } from "./progressive-build";
+import {
+  canReadTheCaret,
+  proseMirrorTakesThePagesSelection,
+  unreadPageSelection,
+} from "./progressive-build";
 
 /** The members of y-prosemirror's sync plugin state that `holdThePagesSelection` reads: the
  *  binding, and the snapshots it draws in place of the document, if any. y-prosemirror types
@@ -80,31 +84,19 @@ export function caretThroughTheirChangesPlugin(ydoc: Y.Doc) {
  * Yjs transaction under way, where the page's selection is one ProseMirror has not read yet
  * (`caretThroughTheirChangesPlugin` says when, and why).
  *
- * Each end is read with the bias ProseMirror's own reading of the page uses (`selectionFromDOM`),
- * so a selection ProseMirror has read compares equal to the one it holds, and a caret's one point
- * is read once, as there. An end that maps to no position (-1) ends the read, as it does there:
- * `resolve` would throw, and a throw here would leave the Yjs document's transaction open for
- * good, since `transact` emits `beforeTransaction` before the `try` that closes it.
+ * The page's selection is read as `unreadPageSelection` reads it, which answers no end that maps
+ * to no position: `resolve` would throw on one, and a throw here would leave the Yjs document's
+ * transaction open for good, since `transact` emits `beforeTransaction` before the `try` that
+ * closes it.
  */
 function holdThePagesSelection(view: EditorView): void {
   if (!canReadTheCaret(view)) return;
   const sync: SyncState | undefined = ySyncPluginKey.getState(view.state);
   if (sync === undefined || sync.snapshot != null || sync.prevSnapshot != null) return;
-  const page = view.dom.ownerDocument.getSelection();
-  if (page === null) return;
-  const { anchorNode, anchorOffset, focusNode, focusOffset } = page;
-  if (anchorNode === null || !view.dom.contains(anchorNode)) return;
-  if (focusNode === null || !view.dom.contains(focusNode)) return;
-  const anchor = view.posAtDOM(anchorNode, anchorOffset, 1);
-  const head =
-    anchorNode === focusNode && anchorOffset === focusOffset
-      ? anchor
-      : view.posAtDOM(focusNode, focusOffset, 1);
-  if (anchor < 0 || head < 0) return;
-  const { doc, selection } = view.state;
-  if (anchor === selection.anchor && head === selection.head) return;
-  if (!proseMirrorTakesThePagesSelection(view)) return;
-  const pageSelection = TextSelection.between(doc.resolve(anchor), doc.resolve(head));
+  const unread = unreadPageSelection(view);
+  if (unread === undefined || !proseMirrorTakesThePagesSelection(view)) return;
+  const { doc } = view.state;
+  const pageSelection = TextSelection.between(doc.resolve(unread.anchor), doc.resolve(unread.head));
   sync.binding.beforeTransactionSelection = getRelativeSelection(
     sync.binding,
     EditorState.create({ doc, selection: pageSelection })

@@ -196,6 +196,8 @@ Biome formats, lints and organizes the copies as it does every file of `src/`, a
 
 65. `src/lib.ts` installs `caretThroughTheirChangesPlugin` from `./caret-through-their-changes`.
 
+66. `src/lib.ts` installs `caretBeforeEnterPlugin` from `./caret-before-enter`.
+
 ## The two micromark copies
 
 `src/directive-factories.ts` and `src/html-flow.ts` have no counterpart in the fork.

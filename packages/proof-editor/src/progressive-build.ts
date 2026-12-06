@@ -400,6 +400,35 @@ export function proseMirrorTakesThePagesSelection(view: EditorView): boolean {
   return !read.eq(Selection.near(doc.resolve(0), 1));
 }
 
+/**
+ * The page's selection, where it is not the one ProseMirror holds: its two ends as positions of
+ * `view`'s document. Undefined where the page holds no selection with both ends in the editable,
+ * where an end maps to no position, and where the ends are those of `view.state.selection`.
+ *
+ * Each end is read with the bias ProseMirror's own reading of the page uses (`selectionFromDOM`),
+ * so a selection ProseMirror has read compares equal to the one it holds, and a caret's one point
+ * is read once, as there. An end that maps to no position (-1) ends the read, as it does there,
+ * so a caller may resolve both ends.
+ */
+export function unreadPageSelection(
+  view: EditorView
+): { anchor: number; head: number } | undefined {
+  const page = view.dom.ownerDocument.getSelection();
+  if (page === null) return undefined;
+  const { anchorNode, anchorOffset, focusNode, focusOffset } = page;
+  if (anchorNode === null || !view.dom.contains(anchorNode)) return undefined;
+  if (focusNode === null || !view.dom.contains(focusNode)) return undefined;
+  const anchor = view.posAtDOM(anchorNode, anchorOffset, 1);
+  const head =
+    anchorNode === focusNode && anchorOffset === focusOffset
+      ? anchor
+      : view.posAtDOM(focusNode, focusOffset, 1);
+  if (anchor < 0 || head < 0) return undefined;
+  const { selection } = view.state;
+  if (anchor === selection.anchor && head === selection.head) return undefined;
+  return { anchor, head };
+}
+
 /** How long `afterTheComposition` waits for a `compositionend` before it reads `composing`
  *  again. ProseMirror also ends a composition with no such event - on Android after 5 s without
  *  input (`timeoutComposition`), and where a transaction brings stored marks

@@ -11,9 +11,11 @@ The keydown flush of 1.43.0: upstream commit 1e889aaf9c, "Fully flush the DOM se
 mutations on keydown" (https://code.haverbeke.berlin/prosemirror/prosemirror-view/commit/1e889aaf9c).
 Before a key's handlers run, ProseMirror reads a caret move whose `selectionchange` has not reached
 it yet, so a key it handles itself, such as Backspace or Enter at a paragraph's start, acts where
-the browser's caret stands and not at ProseMirror's older selection. Upstream's
-`forceFlush(always)` calls `flush(true)`; 1.42.3's `flush()` takes no argument and always reads
-the DOM selection, which is what `flush(true)` does, so the patch calls `flush()`.
+the browser's caret stands and not at ProseMirror's older selection. On iOS, iPadOS and Android
+Chrome, Enter is handled before this flush, and `packages/proof-editor/src/caret-before-enter.ts`
+reads the caret for it. Upstream's `forceFlush(always)` calls `flush(true)`; 1.42.3's `flush()`
+takes no argument and always reads the DOM selection, which is what `flush(true)` does, so the
+patch calls `flush()`.
 
 1.42.9 and later need prosemirror-model ^1.25.12, whose attribute check refuses Milkdown 7.22.1's
 image with no title, so the repository stays on 1.42.3 and takes these changes alone. Delete this
