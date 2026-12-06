@@ -8,8 +8,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 )
 
-// The test rows of the merge-window-waits entry (contract_20261130042026_merge-window-waits.go,
-// dispatch://INFRA-6597). The entry adds no route and no answer, only the whole state's
+// The test rows of the merge-window-waits entry (contract_20261130042026_merge-window-waits.go).
+// The entry adds no route and no answer, only the whole state's
 // `mergeWaits` and `mergeWaitsUnread`, which the route writes from its own read of Dispatch, after
 // the source's state: a state the source answers with either is served with the route's own. So
 // the state servers of these tests read the merge waits a state body carries from a Dispatch that

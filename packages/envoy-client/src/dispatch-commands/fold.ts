@@ -39,8 +39,8 @@ function sameList(left: readonly string[], right: readonly string[]): boolean {
 }
 
 /**
- * `dispatch fold`: fold the issue the call names into the carrier (`into`) and close it
- * (dispatch://INFRA-6597/artifact/plan-md, "Lifecycle cycles and folds"). The carrier is resolved
+ * `dispatch fold`: fold the issue the call names into the carrier (`into`) and close it.
+ * The carrier is resolved
  * to its key as the issue is, so an `owner/repo#n` reference names the same issue as its key. A
  * folded issue that is already closed is refused before any write: its close released each issue
  * that waited on it, so there is nothing to carry. An open folded issue is folded in three steps:

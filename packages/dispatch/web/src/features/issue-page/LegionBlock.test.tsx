@@ -116,7 +116,7 @@ test("Q1: while the first answer is out the block draws nothing", async () => {
   expect(screen.queryByText(ANSWER_LINES.legion_unreadable)).toBeNull();
 });
 
-// The issue's merge waits (dispatch://INFRA-6597) are Dispatch's own receipts, read whatever the
+// The issue's merge waits are Dispatch's own receipts, read whatever the
 // daemon records: a project that names no daemon still draws the block for them, with each
 // predecessor linked and why it holds the merge, and who lends the issue their rank.
 test("the block draws the merge waits of an issue whose project names no daemon", async () => {

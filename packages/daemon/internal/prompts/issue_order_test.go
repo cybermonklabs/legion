@@ -6,7 +6,7 @@ import (
 	"testing"
 )
 
-// dispatch://INFRA-6597's guidance, with dispatch://INFRA-7889's default for the merge window that
+// The architects' guidance on waits between issues, with the default for the merge window that
 // enforces merge order: an architect records each wait between issues by what it holds. A child
 // that needs a sibling's finished work to start waits with --blocked-by. One that only has to merge
 // after a sibling, and needs nothing from it to start, waits with --merge-after first; after one

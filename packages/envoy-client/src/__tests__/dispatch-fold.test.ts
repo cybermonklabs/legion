@@ -7,7 +7,7 @@ import { runDispatchCli } from "../dispatch-cli";
 import { resetAdviceMemory } from "../dispatch-execute";
 import { asksWhoami, WHOAMI_NO_CUT } from "./whoami-stand-in";
 
-// `dispatch fold` (dispatch://INFRA-6597): the carrier takes the folded issue's merge orders
+// `dispatch fold`: the carrier takes the folded issue's merge orders
 // (its merge_after, never its own blocked_by), each open issue that waits on the folded issue
 // waits on the carrier instead in the same list, a closed one keeps its link, unrelated links
 // stay, a write the issue's change refused is read and sent again, and a refused write leaves the

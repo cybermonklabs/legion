@@ -348,8 +348,8 @@ export const InheritedRankSchema = z
 
 /**
  * `issue.merge_wait_changed`: the merge window posted a verdict whose receipt for this issue
- * differs from the one it replaces at that head (`delivery.RecordIssueMergeReceipts`,
- * dispatch://INFRA-6597). It names the post (repository, head and check run) and the issue's
+ * differs from the one it replaces at that head (`delivery.RecordIssueMergeReceipts`).
+ * It names the post (repository, head and check run) and the issue's
  * waits and inherited rank as that post recorded them. Its actor is the system actor
  * `merge-window`. Quiet: it wakes nobody, and the window's check settlement stays the only merger
  * wake; a page reloads the issue's Legion view on it. Strict: the Go writer

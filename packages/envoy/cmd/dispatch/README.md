@@ -3200,8 +3200,8 @@ Replacing the check holds `issue_links` `ACCESS EXCLUSIVE` while it reads the ta
 Its census answers `0`.
 
 A nonempty `merge_after` is written only for an issue whose repository `DISPATCH_MERGE_WINDOW_REPOS` names and whose merge window's rules observation is enforced (`mergewindow.CoverageOf`): a known read of the window's exact trunk, at most 15 minutes old, requiring `merge-window` bound to the App the window's active check writer posts as.
-Anything less is `409 MERGE_ORDER_UNAVAILABLE`, which changes neither list; a change of an issue's repository or parent, or of its project's default repository, that moves an issue holding an order to such a repository is refused the same way.
-The observation is `merge_window_rules_observations`, one row per repository the window names, which a build that carries dispatch://INFRA-7889 writes and reads; a build before it writes none and wires no source, so every repository reads unread there and every nonempty merge order is refused.
+Anything less is `409 MERGE_ORDER_UNAVAILABLE`, which changes neither list; a change of an issue's repository or parent, or of its project's default repository, that moves an open issue holding an order to such a repository is refused the same way, and a closed issue's order, which holds no merge, refuses no move.
+The observation is `merge_window_rules_observations`, one row per repository the window names; a build before that table writes none and wires no source, so every repository reads unread there and every nonempty merge order is refused.
 Where `DISPATCH_MERGE_WINDOW_REPOS` names a repository, the boot wires `delivery.WindowRulesSource` into the API (`api.DepsInput.MergeWindowRules`, `MergeWindowTrunks`), whose check reads it in the write's own transaction, and into the evaluator's `Load`, which judges each pass's coverage by it (`mergewindow.Snapshot.Coverage`); with none named it wires none.
 The window's reconcile writes the rules half at each read of the trunk's rules: `trunk`, the ref read (`refs/heads/` and the default branch the read was of); `known`, whether the read answered, and `unread`, what a read that did not answer met; `required_check`, whether an active `required_status_checks` rule there requires `merge-window`; `integration_id`, the App that rule binds it to, 0 for none (of several such rules, the writer's App where one binds it, else the first App bound); and `observed_at`, the read's time.
 A read that fails writes `known` false and clears the three facts, so no older fact stays current, and a `304 Not Modified` keeps them and moves `observed_at`; a read that changes the facts notifies `dispatch_merge_window`.
@@ -3209,7 +3209,7 @@ The window's evaluator writes the writer half at each pass of the repository: `w
 The source answers a writer half older than 15 minutes with no build (`no_writer`) and a row with no writer half with no App (`wrong_app`), and the window's trunk as `refs/heads/` and `merge_window_repositories.default_branch`.
 `GET /api/v1/merge-window/rules` answers each repository the window names, sorted, with its row (`observation`, null before one is written), the trunk the row is held to (`window_trunk`) and its `coverage` at the server's clock, the judgement a `merge_after` write is held to, for any signed-in caller, as the project's `merge-window/issue-waits` read is; `dispatch api --path /api/v1/merge-window/rules` reads it.
 
-Migration `20261205212215_merge_window_rules_observations` creates `merge_window_rules_observations` (dispatch://INFRA-7889): a new table, which the release before neither reads nor writes, so the two roll side by side, and rolling back past it is an image rollback alone.
+Migration `20261205212215_merge_window_rules_observations` creates `merge_window_rules_observations`: a new table, which the release before neither reads nor writes, so the two roll side by side, and rolling back past it is an image rollback alone.
 It carries no `merge_window_notify` trigger: the evaluator writes its half at every pass and must not wake itself, and the reconcile's write notifies the evaluator itself where the facts change.
 Its census answers `0`.
 
@@ -3221,7 +3221,7 @@ A reader (`delivery.ReadIssueMergeWaits`) takes a receipt as `current` only whil
 A post that changes an issue's receipt appends the quiet `issue.merge_wait_changed`, which wakes nobody; the live hub marks the issue's `legion_issue` view on it, and on `issue.updated` and `issue.pull_request_attribution_changed`, which can turn a receipt stale.
 `merge_order_attention` is the outbox of the one notice an abnormal wait gets, keyed by the dependent, the predecessor, the link's generation and the reason, with the message id reserved on insert.
 The merge window's evaluator writes both in the transaction that records each post (`mergewindow.Evaluator.Receipts`, which this command sets to `delivery.RecordMergeOrderPost`): each order hold, `Unenforced` entry and unread predecessor of the posted verdict becomes a wait, and `delivery.ReserveMergeOrderAttention` reserves `closed_unmerged`, `parked` and `coverage_lost` beside the notices of the waits.
-The maintenance sweep (`api.Background.RunMergeOrderAttention`) stores each due row once under that id: a targeted message to the nearest published architect of the dependent or an issue above it, else to the dependent's claim session, else an open ask on the dependent waiting on its assignee or its project's default assignee, which is what reaches a person's Inbox.
+The maintenance sweep (`api.Background.RunMergeOrderAttention`) stores each due row once under that id: a targeted message to the nearest daemon-proven architect of the dependent or of an issue above it in the dependent's own project, else to the dependent's claim session, else an open ask on the dependent waiting on its assignee or its project's default assignee, which is what reaches a person's Inbox.
 A row no destination takes stays due with its tries and the reason, and a notice already stored under the id completes its row with nothing more.
 A row on a dependent that has closed ends with why and stores nothing, since that issue merges nothing more; a pass takes due rows by fewest tries and then oldest, so rows that keep failing never keep a newer one out of its pass.
 The tables' three foreign keys to `issues` take `SHARE ROW EXCLUSIVE` on `issues` for the migration's short transaction, so an issue write waits behind it while an issue read does not.
@@ -6694,7 +6694,7 @@ Each item below names a path with its method and identity, then its purpose.
 
 - `/healthz` (GET; none)
 
-  The readiness probe: `200` while this process can serve requests, which is while Postgres answers within `store.healthProbeTimeout` (two seconds) on the health pool
+  The readiness probe: `200` while this process can serve requests, which is while Postgres answers within `store.HealthProbeTimeout` (two seconds) on the health pool
   — a dedicated one-connection pool, never the shared one — and `ok` says the same.
   A database that stops answering is `503` with `db: false` inside that bound, never silence, and the reason is logged.
   It is not a liveness check (`/livez` is):
@@ -7467,9 +7467,12 @@ Each item below names a path with its method and identity, then its purpose.
 
   Everyone who worked the issue, running or not, as `{issue_key, people, agents, legion_registry}`.
   `people` (`kind: "user"`, one per lowercase login): the assignee, everyone who claimed it, posted a comment, message, ask or document version on it or its documents, or answered one of its asks.
-  `agents` (`kind: "session"`, one per session id): the same writers that are agent sessions (the Legion daemon's `legion-daemon:<PROJECT>` writer left out), merged with every session the listener's Legion agent registry records for the issue, which adds `legion: {role, role_token, started_at, replaced_by, replaced_at}` and the registry's `title`.
-  Each row carries `reasons` (`assignee`, `claimed`, `posted`, `answered`) and `last_at`; no running state.
-  When the listener is not configured or does not answer, `legion_registry` is `"unavailable"` and the rest still answers; `404 NOT_FOUND` for an unknown issue.
+  `agents` (`kind: "session"`, one per session id): the same writers that are agent sessions (the Legion daemon's `legion-daemon:<PROJECT>` writer left out), merged with every session that holds or held a role of the issue, which adds `legion: {role, role_token, started_at, replaced_by, replaced_at}`.
+  Those sessions are Dispatch's own records: each pair of a role and a session that the issue's stored role holders (`issue_role_holders`) or one of its `issue.role_holders_changed` events names, `started_at` being the first time Dispatch recorded the pair, `role_token` `legion-<project>-<issue>-<role>` lower-cased; within a role the session the stored set names is the current one and stands last, whatever the times, the others before it in the order of each pair's newest recorded time, then session id, and `replaced_by`/`replaced_at` name the session that comes after it and the first time that session took the role after this one's last hold, `null` for the role's last session.
+  A session that held more than one role is one row carrying the entry of the role the stored set names for it, or where the stored set names none, the pair it took last (newest recorded time, ties in role order), standing where that entry stands.
+  Each row carries `reasons` (`assignee`, `claimed`, `posted`, `answered`), `last_at` and the newest title the session stamped on what it wrote; no running state.
+  The route asks no listener, so `legion_registry` is `"ok"`; a server of an earlier release answers `"unavailable"` when its listener does not answer, with only the sessions the events name.
+  `404 NOT_FOUND` for an unknown issue.
 
 - `/api/v1/references?to=|from=&kind=&since=` (GET; cookie, trusted header, or bearer)
 
@@ -8358,7 +8361,7 @@ Each item below names a path with its method and identity, then its purpose.
   The session is a session id (`text.IsSessionID`) of at most 256 bytes: it holds no whitespace, no control character, no backtick and none of `/?#<>"'[]|`.
   The body is the whole set of the issue, and `[]` is an issue where no session holds a role.
   The write replaces the stored set, so a session that the body does not name holds no role of the issue.
-  A pair that did not change keeps its `recorded_at`.
+  A pair that did not change keeps its `recorded_at`; a new pair's `recorded_at` is the clock the write reads once it holds the issue's lock, not its transaction's start, so two writes of one issue record their pairs in the order they stored their sets.
   The session `legion-daemon:<project>`, the key up to its first `-`, is the session that the daemon of the issue's project writes as.
   With `DISPATCH_LEGION_STATUS_SCOPE` on, only a credential that holds `legion-status` can publish, and it must prove this session.
   The daemon of another project can publish too: its broker token holds `legion-status`, names its project `P` and proves its session `legion-daemon:<P>`.

@@ -40,7 +40,7 @@ const mergeOrderWriterApp = 4242
 // every repository, and an error a test makes every read fail with. A repository it holds no
 // observation of answers the zero observation, as a producer that has not read it does. It proves
 // the API's consumer of the contract only: activation on a repository needs the producer's own
-// captured observation (t-accept-order).
+// captured observation.
 type mergeOrderRules struct {
 	mu           sync.Mutex
 	observations map[string]mergewindow.RulesObservation
@@ -528,6 +528,49 @@ func TestMergeOrderRequiresEnforcedWindow(t *testing.T) {
 		}
 		if response := rig.patch(t, dependent.Key, map[string]any{"title": "Dependent, retitled"}); response.Code != http.StatusOK {
 			t.Fatalf("a retitle of an ordered issue after coverage was lost: status=%d body=%s", response.Code, response.Body.String())
+		}
+	})
+
+	// A closed issue merges nothing more, and its relation lists take no write (409
+	// ISSUE_CLOSED), so a move that carries a closed holder of an order away from the enforcing
+	// window is taken, and its links stand as they were. While the holder is open, the same move
+	// is refused.
+	t.Run("a move above a closed holder", func(t *testing.T) {
+		t.Parallel()
+		rig := newMergeOrderRig(t, mergeOrderRepo, "acme/elsewhere")
+		rig.observe(t, enforcedCoverage(mergeOrderRepo))
+		predecessor := rig.create(t, "CORE", "Predecessor", nil)
+		parent := rig.create(t, "CORE", "An open parent", nil)
+		holder := rig.create(t, "CORE", "A child holding an order", map[string]any{
+			"parent": parent.Key, "merge_after": []string{predecessor.Key},
+		})
+		refusedWithCode(t, "a move of the parent above an open holder", rig.patch(t, parent.Key, map[string]any{"repo": "acme/elsewhere"}),
+			http.StatusConflict, "MERGE_ORDER_UNAVAILABLE")
+		closeIssue(t, rig.handler, holder.Key)
+		if response := rig.patch(t, parent.Key, map[string]any{"repo": "acme/elsewhere"}); response.Code != http.StatusOK {
+			t.Fatalf("a move of the open parent above a done holder: status=%d body=%s", response.Code, response.Body.String())
+		}
+		if read := rig.read(t, holder.Key); len(read.BlockedBy) != 0 || !slices.Equal(read.MergeAfter, []string{predecessor.Key}) {
+			t.Fatalf("after the move the done holder has %s, want no blocked_by and merge_after=[%s]", read.both(), predecessor.Key)
+		}
+	})
+
+	// The same for a change of the project's default that a closed holder inherits.
+	t.Run("a change of the project's default under a closed holder", func(t *testing.T) {
+		t.Parallel()
+		rig := newMergeOrderRig(t, mergeOrderRepo, "acme/elsewhere")
+		rig.observe(t, enforcedCoverage(mergeOrderRepo))
+		predecessor := rig.create(t, "SIDE", "Predecessor", nil)
+		holder := rig.create(t, "SIDE", "An issue holding an order", map[string]any{"merge_after": []string{predecessor.Key}})
+		change := map[string]any{"repo": "acme/elsewhere"}
+		refusedWithCode(t, "a change of the default under an open holder", rig.send(t, http.MethodPut, "/api/v1/projects/SIDE/default-repository", change),
+			http.StatusConflict, "MERGE_ORDER_UNAVAILABLE")
+		closeIssue(t, rig.handler, holder.Key)
+		if response := rig.send(t, http.MethodPut, "/api/v1/projects/SIDE/default-repository", change); response.Code != http.StatusOK {
+			t.Fatalf("a change of the default under a done holder: status=%d body=%s", response.Code, response.Body.String())
+		}
+		if read := rig.read(t, holder.Key); len(read.BlockedBy) != 0 || !slices.Equal(read.MergeAfter, []string{predecessor.Key}) {
+			t.Fatalf("after the change the done holder has %s, want no blocked_by and merge_after=[%s]", read.both(), predecessor.Key)
 		}
 	})
 }

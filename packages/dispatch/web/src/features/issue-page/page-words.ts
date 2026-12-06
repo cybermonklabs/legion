@@ -1081,7 +1081,7 @@ export const CONTROL_LABELS = joinWords("CONTROL_LABELS", {
     not_started: "Not started",
     read_at: "Read from Legion at",
     read_failed: { before: "Legion's read at", after: "failed" },
-    /** The issue's merge waits, the merge window's last receipt of it (dispatch://INFRA-6597):
+    /** The issue's merge waits, the merge window's last receipt of it:
      *  "Merges after" and each predecessor with why it holds the merge; "Ranks with" and the
      *  issues lending their rank; or why the receipt is not current, for an issue that holds a
      *  merge order. */

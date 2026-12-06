@@ -1,13 +1,14 @@
 package api
 
-// merge_order_notice.go sends the one notice an abnormal merge wait gets
-// (dispatch://INFRA-6597, "Receipt reads and one architect notice"). The merge window's posting
+// merge_order_notice.go sends the one notice an abnormal merge wait gets.
+// The merge window's posting
 // transaction reserves each notice as a merge_order_attention row with a message id of its own
 // (delivery.RecordIssueMergeReceipts); this sweep stores each due row once, under that id, to the
 // first destination that exists:
 //
-//  1. the closest published architect (issue_role_holders, role architect) of the dependent or of
-//     the nearest issue above it that has one, as a targeted message to that session;
+//  1. the closest daemon-proven architect (issue_role_holders, role architect, daemon_proven) of
+//     the dependent or of the nearest issue above it in the dependent's own project that has one
+//     (mergeOrderNoticeSession), as a targeted message to that session;
 //  2. else the session that holds the dependent's claim, the same way;
 //  3. else the person the dependent's asks wait on (its assignee, else its project's default
 //     assignee, askedOfPersonExpression), as an open ask on the dependent: a message can target
@@ -160,21 +161,19 @@ func mergeOrderNoticeMoot(ctx context.Context, q queryer, dependent string) (str
 	return "", nil
 }
 
-// mergeOrderNoticeSession is the session a notice on dependent goes to: the closest published
-// architect of the dependent or of an issue above it, else the session that holds its claim; ""
-// for neither.
+// mergeOrderNoticeSession is the session a notice on dependent goes to: the closest architect of
+// the dependent or of an issue above it, else the session that holds its claim; "" for neither.
+// The architect is the dependent's as owningArchitectSQL decides it: the chain is issueChainSQL's
+// from the dependent's own row, which stays in the dependent's project and stops at parentDepthCap
+// links, so the architect of an issue of another project is told nothing of the dependent, and a
+// holder counts only where a daemon's own token published it (daemon_proven).
 func mergeOrderNoticeSession(ctx context.Context, q queryer, dependent string) (string, error) {
 	var session string
 	err := q.QueryRow(ctx, `
-		with recursive chain as (
-			select key, parent_key, 0 as depth from issues where key = $1
-			union all
-			select i.key, i.parent_key, c.depth + 1 from issues i join chain c on i.key = c.parent_key
-			where c.depth < `+parentDepthCapSQL+`
-		)
+		with recursive `+issueChainSQL(`select key, parent_key, labels, project_key, 0 as depth from issues where key = $1`)+`
 		select session from (
 			select h.session, c.depth as rank from chain c
-			join issue_role_holders h on h.issue_key = c.key and h.role = 'architect'
+			join issue_role_holders h on h.issue_key = c.key and h.role = 'architect' and h.daemon_proven
 			union all
 			select i.claimed_by->>'id', `+parentDepthCapSQL+` + 1 from issues i
 			where i.key = $1 and i.claimed_by->>'kind' = 'session'

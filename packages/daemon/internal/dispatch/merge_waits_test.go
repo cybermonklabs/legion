@@ -13,7 +13,7 @@ import (
 // mergeWaitsRoute is the route the read asks, for project ACME.
 const mergeWaitsRoute = "/api/v1/projects/ACME/merge-window/issue-waits"
 
-// mergeWaitsBody is a project read as Dispatch answers it (dispatch://INFRA-6597's route): one
+// mergeWaitsBody is a project read as Dispatch answers it: one
 // issue whose receipt is current, waiting on one predecessor and holding a rank another issue lent
 // it, and one whose receipt is stale, which Dispatch answers unknown with no wait.
 const mergeWaitsBody = `{"project": "ACME", "issues": [

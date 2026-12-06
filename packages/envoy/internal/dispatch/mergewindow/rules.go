@@ -1,12 +1,11 @@
-// rules.go is the typed contract of a window repository's rules observation
-// (dispatch://INFRA-6597/artifact/plan-md, "Rules observation contract"): whether GitHub requires
-// the merge-window check on the window's exact trunk, bound to the App that posts it. Dispatch
-// keeps it in merge_window_rules_observations: the merge window's reconcile writes the rules half
-// at each rules read (delivery.WindowReconcile) and the evaluator the writer half at each pass
-// (Evaluator), and delivery.WindowRulesSource answers it (dispatch://INFRA-7889). Its consumers are
-// the API's check before a merge order is written, the window's snapshot (Snapshot.Coverage) and
-// the activation gate. A consumer reads it only through RulesSource and judges it only by
-// CoverageOf, through CoverageAt.
+// rules.go is the typed contract of a window repository's rules observation: whether GitHub
+// requires the merge-window check on the window's exact trunk, bound to the App that posts it.
+// Dispatch keeps it in merge_window_rules_observations: the merge window's reconcile writes the
+// rules half at each rules read (delivery.WindowReconcile) and the evaluator the writer half at each
+// pass (Evaluator), and delivery.WindowRulesSource answers it. Its consumers are the API's check
+// before a merge order is written, the window's snapshot (Snapshot.Coverage) and the activation
+// gate. A consumer reads it only through RulesSource and judges it only by CoverageOf, through
+// CoverageAt.
 
 package mergewindow
 
@@ -25,7 +24,7 @@ type TrunkSource interface {
 
 // CoverageFresh is how old an observation may be and still enforce: the window keeps a
 // repository's facts for 15 minutes after its reconcile last read it, and judges it unread after
-// that (dispatch://INFRA-6534/artifact/plan-window-md@v20, Decision 8).
+// that.
 const CoverageFresh = 15 * time.Minute
 
 // RulesObservation is one read of a window repository's rules for one exact trunk.

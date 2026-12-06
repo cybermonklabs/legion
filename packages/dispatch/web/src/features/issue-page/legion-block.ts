@@ -241,7 +241,7 @@ export interface LegionMergeWaits {
 }
 
 /**
- * What the block draws of `answer`'s merge waits (dispatch://INFRA-6597), the merge window's last
+ * What the block draws of `answer`'s merge waits, the merge window's last
  * receipt of the issue, which the Legion read carries whatever the daemon records; null where it
  * draws none. A current receipt draws each predecessor with why, and the issues lending their
  * rank, and nothing where it holds neither. A receipt that is not current draws why, but only

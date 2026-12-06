@@ -1,7 +1,7 @@
 package delivery
 
-// merge_order_receipts.go owns what the merge window last posted about each issue's merge order
-// (dispatch://INFRA-6597, "Receipt reads and one architect notice"): the per-issue projection of a
+// merge_order_receipts.go owns what the merge window last posted about each issue's merge order:
+// the per-issue projection of a
 // posted verdict (merge_window_issue_receipts), the one notice an abnormal wait gets
 // (merge_order_attention), and the reads that tell a current receipt from a stale one. It is a
 // projection, never a second evaluator: the window's successful-post recording transaction is its

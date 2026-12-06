@@ -8,7 +8,7 @@ import { commandFlags, fieldFlag } from "../dispatch-command";
 import { resetAdviceMemory } from "../dispatch-execute";
 import { asksWhoami, WHOAMI_NO_CUT } from "./whoami-stand-in";
 
-// An issue's merge order on the `dispatch` command (dispatch://INFRA-6597): `--merge-after`,
+// An issue's merge order on the `dispatch` command: `--merge-after`,
 // repeated, and `--clear-merge-after`, derived from the `merge_after` field of the tool specs, and
 // `--expected-sequence`, the precondition a conversion of a start prerequisite into a merge order
 // sends so Dispatch refuses the whole write when the issue changed after the caller's read. One

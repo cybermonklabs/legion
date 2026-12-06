@@ -40,7 +40,7 @@ import { CONTROL_LABELS } from "./page-words";
 import { useIssueHeaderWrites } from "./useIssueHeaderWrites";
 
 /**
- * An issue's merge order on its page (dispatch://INFRA-6597): the issues whose merge must
+ * An issue's merge order on its page: the issues whose merge must
  * complete before its merge enters the merge queue (`merge_after`), which hold no start, apart
  * from the issues it waits on to start (`blocked_by`). Details draws and edits the order in a row
  * of its own on every issue, as it does Blocked by, and Add offers it where the issue holds none

@@ -104,13 +104,15 @@ func (s *server) putProjectDefaultRepository(w http.ResponseWriter, r *http.Requ
 // read, under the name renamedRepo gives it. The caller takes lockProjectMergeOrderMove first: a
 // change of the default moves each issue of the project that inherits it to another repository,
 // and one holding a merge order the new repository's window does not enforce refuses the write
-// (refuseUnenforcedMove).
+// (refuseUnenforcedMove). The issues read for that are the project's open ones alone, as
+// readMergeOrderMove reads them: a closed issue merges nothing more, and its relation lists take
+// no write, so no refusal names one.
 func (s *server) writeProjectDefaultRepository(ctx context.Context, tx pgx.Tx, actor model.Actor, key string, repo *string) (model.Project, *model.Event, error) {
 	var ordered []string
 	if err := tx.QueryRow(ctx, `
 		select coalesce(array_agg(distinct l.issue_key), '{}')
 		from issue_links l join issues i on i.key = l.issue_key
-		where l.kind = 'merge_after' and i.project_key = $1
+		where l.kind = 'merge_after' and i.project_key = $1 and i.closed_at is null
 	`, key).Scan(&ordered); err != nil {
 		return model.Project{}, nil, err
 	}

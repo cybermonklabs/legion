@@ -3856,7 +3856,7 @@ test("a reader at contract 152 parses the repositories block served below 202", 
   // serves each issue without its `startWaitsForPod` (`withoutStartWaitsForPod`); the roles of a
   // deployment's, entry 20261202111020's (`deploymentRolesContract`), which serves the state
   // golden's issues at step and its claims of a role of the deployment as a caller below that entry
-  // reads them (`belowDeploymentRoles`); the merge-window waits' (dispatch://INFRA-6597), entry
+  // reads them (`belowDeploymentRoles`); the merge-window waits', entry
   // 20261130042026's, which serves the state without `mergeWaits` and `mergeWaitsUnread`
   // (`withoutMergeWindowWaits`); and the slots-reading entry's, which takes off
   // `admission.slots`, `rank`, `rootRank`, and each slot's `state` and `since`.

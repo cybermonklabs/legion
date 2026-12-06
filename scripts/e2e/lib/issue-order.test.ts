@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { join } from "node:path";
 
-// lib/issue-order.sh is dispatch://INFRA-6597's issue-order cases, sourced by a host driver (the
+// lib/issue-order.sh is the issue-order cases, sourced by a host driver (the
 // release run's host drives them through the SMOKE deployment's daemon). One of its parts decides
 // what a run touches before any case runs: which cases ISSUE_ORDER_CASES selects. It is run here
 // from the file itself, sourced as a host sources it, over a stub of the host's fail.
