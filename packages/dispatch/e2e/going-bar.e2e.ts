@@ -349,12 +349,15 @@ test("the bar opened on a project page that has not settled survives that page's
     );
 
     await page.goto("/projects/CORE");
+    // The request comes from the authenticated page, so its keymap is ready for `/`.
+    // The page still draws nothing while the request is held.
+    const heldRoute = await sources.held;
     await page.locator("body").focus();
     await openBar(page, ["/"]);
     const box = page.getByRole("combobox", { name: "Search" });
     await expect(box).toBeVisible();
 
-    await (await sources.held).continue();
+    await heldRoute.continue();
     await expect(page).toHaveURL(/\/projects\/CORE\/issues$/);
 
     // The redirect has landed and the bar is still there, and still the same box to type in:
