@@ -41,10 +41,28 @@ import (
 // A restart whose start waits for the issue's admission slot started nothing: started is false,
 // and the sentence names the wait (slotWait.stays), for a caller at claimStartContract or above
 // (waitNamed). Every other start that ran reports started.
+//
+// The phase's start reaches the claim as the workflow's own retry (supervise.RequestRetry), which
+// leaves the hour of the claim's failed launches as it stands (supervise.Claim.LaunchFailureTimes),
+// while this retry is the reset a person or the controller asks. So a
+// phase worker's window is emptied first (supervise's Machine.ForgetLaunchFailures), before the
+// restart writes the start that could reach the claim at once: a phase worker whose launches
+// failed launch_failure_limit times within the hour, retried here, launches at that start rather
+// than waiting out the hour. A retry that reaches the machine itself (machineRetry) is that reset
+// there (supervise.RequestAskedRetry).
 func (s *server) retryStart(w http.ResponseWriter, r *http.Request, m *supervise.Machine, token claim.Token, fresh bool,
 	forgot string, by supervise.SuspendSource) (status int, notRestarted string, started, ok bool) {
 	c := m.Claim()
 	if supervise.FailedOrRetired(c.State) {
+		if isPhaseWorker(c.Role) {
+			ctx, decided := s.decision(r, token)
+			err := m.ForgetLaunchFailures(ctx, by)
+			decided()
+			if err != nil {
+				s.operationFailure(w, r, by, "retry", token, failedAfterTheForget(err, token, forgot))
+				return 0, "", false, false
+			}
+		}
 		if status, refusal, waits, restarted := s.restartWorkedPhase(r, token, c, fresh); restarted {
 			switch {
 			case refusal != "" && status == http.StatusInternalServerError:
@@ -135,7 +153,7 @@ func (s *server) restartWorkedPhase(r *http.Request, token claim.Token, c superv
 	if !works {
 		return 0, "", nil, false
 	}
-	working := recorded.WorkingPhase()
+	working := record.StandsAt(*recorded)
 	if heldOfRole {
 		working = held.From
 	}
@@ -162,7 +180,7 @@ func (s *server) restartWorkedPhase(r *http.Request, token claim.Token, c superv
 	if after != nil && after.Phase == phase.AwaitingChildren && after.ChildrenWait != nil {
 		back := "the daemon goes back to that start by itself"
 		if record.ReturnsPastImplementing(after.ChildrenWait.Start) {
-			back = "the daemon takes it back by itself to the first step of its walk after implementing, where that step stands at or before that start (testing on today's line), or to that start where the walk holds none or its pull request merged during the wait,"
+			back = "the daemon takes it back by itself to the first step of its walk after implementing, where that step stands at or before that start (testing on today's line), or to that start where the walk holds none or its pull request merged during the wait (a merge into another issue's branch is no merge of it),"
 		}
 		return http.StatusConflict, fmt.Sprintf("%s waits on its open children after the retry of its phase %s, so no phase of it was started for %s: the retry moved it to awaiting_children, holding the start of %s (%s), and %s once no Dispatch child of %s is open",
 			c.Issue, working, token, after.ChildrenWait.Start, after.ChildrenWait.Reason, back, c.Issue), nil, true
@@ -176,8 +194,8 @@ func (s *server) restartWorkedPhase(r *http.Request, token claim.Token, c superv
 	return http.StatusAccepted, "", nil, true
 }
 
-// worksPhase says whether role works a step of recorded at the phase it works
-// (record.Issue.WorkingPhase), by the workflow's rule (record.WorksAt): a running step of the
+// worksPhase says whether role works a step of recorded at the phase it stands at
+// (record.StandsAt), by the workflow's rule (record.WorksAt): a running step of the
 // role stands there, held or not (record.Issue.RunsAt), or the issue is held there for its stopped
 // task and the step the stop ended is the role's (record.Store.StoppedStep). The stop's step is
 // read in a short read-only transaction of its own, and only for an issue held for its stopped
@@ -187,7 +205,7 @@ func (s *server) worksPhase(ctx context.Context, recorded *record.Issue, role cl
 	if recorded == nil {
 		return false, nil
 	}
-	if recorded.RunsAt(recorded.WorkingPhase(), role) {
+	if recorded.RunsAt(record.StandsAt(*recorded), role) {
 		return true, nil
 	}
 	if !record.HeldFor(*recorded, record.HoldTaskStopped) {
@@ -196,7 +214,7 @@ func (s *server) worksPhase(ctx context.Context, recorded *record.Issue, role cl
 	var works bool
 	err := store.TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
-		works, err = record.WorksAt(ctx, s.records, tx, *recorded, recorded.WorkingPhase(), role)
+		works, err = record.WorksAt(ctx, s.records, tx, *recorded, record.StandsAt(*recorded), role)
 		return err
 	})
 	return works, err

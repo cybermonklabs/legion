@@ -1,3 +1,4 @@
+/** @stack real reads the decoration's DOM inside the live editor */
 import { createComment, createIssue, createProject } from "./api";
 import { documentEditor, markSpan } from "./editor";
 import { expect, test } from "./test";

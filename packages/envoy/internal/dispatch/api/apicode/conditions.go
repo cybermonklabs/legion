@@ -64,6 +64,9 @@ var (
 	// /api/v2/search-records/{id}/opened-hits) that names no record: no search made it, or the
 	// search's record is not stored yet, which a hit opened before that store ends meets.
 	SearchRecordMissing = Condition{"search record missing"}
+	// SourceMapMissing is the {file} of GET /api/v2/source-maps/{file} that names no source map
+	// a build stored: a name that is no chunk's map (`<chunk>.js.map`), or one no build stored.
+	SourceMapMissing = Condition{"source map missing"}
 )
 
 // The conditions of a path value written in no form the object it names takes.
@@ -75,7 +78,11 @@ var (
 	// whitespace, a control character or <>"'`[]| (text.IsSessionID).
 	SessionIDMalformed = Condition{"session id malformed"}
 	// SessionIDBlank is a {session_id} of a session's conversations that is blank.
-	SessionIDBlank = Condition{"session id blank"}
+	SessionIDBlank          = Condition{"session id blank"}
+	InterruptSessionNotUUID = Condition{"interrupt session id is not a uuid"}
+	InterruptTurnInvalid    = Condition{"interrupt turn id missing, empty or over its length limit"}
+	InterruptUnanswered     = Condition{"session absent, silent or returned an invalid stop answer"}
+	InterruptUnavailable    = Condition{"agent stream relay unavailable or control request failed"}
 )
 
 // The conditions of what the object a request's path names is, where the route serves another.
@@ -140,6 +147,9 @@ var (
 var (
 	// ValuePastBound is a request value longer, or holding more items, than its bound.
 	ValuePastBound = Condition{"value past its bound"}
+	// DeliveryRankBodyInvalid is a delivery rank read missing an array, naming a non-key or a key
+	// twice, or naming a waiting key that is not a key of its line.
+	DeliveryRankBodyInvalid = Condition{"delivery rank body invalid"}
 	// BodyHoldsDecisionBlock is a post's body that holds a decision block.
 	BodyHoldsDecisionBlock = Condition{"decision block in a body"}
 	// CommentInvalid is a comment's body or thread members the write refuses: no body, a reply
@@ -170,7 +180,7 @@ var (
 	// UploadKindMismatch is an upload under the name of an artifact of another kind.
 	UploadKindMismatch = Condition{"upload of another kind than its artifact"}
 	// RoleDocumentName is a file, or a document with no content, under the name of an issue's
-	// plan, Verification document or decisions document, or a title giving another document one.
+	// plan or Verification document, or a title giving another document one.
 	RoleDocumentName = Condition{"name of a role document"}
 	// ArtifactNameInvalid is a title that is empty or past its bound.
 	ArtifactNameInvalid = Condition{"artifact name invalid"}
@@ -217,7 +227,9 @@ var (
 	// SnoozeInvalid is an ask mark's snoozed_until left out or not in the future.
 	SnoozeInvalid = Condition{"snooze invalid"}
 	// RoleHoldersInvalid is a role-holder set the write refuses: holders left out,
-	// a session that is no session id, a role or a session named twice.
+	// a session that is no session id, a session or a claim named twice, a claim that is no claim
+	// token of the issue, works_step with no claim, or a role named twice where the route folds to
+	// one session per role.
 	RoleHoldersInvalid = Condition{"role holders invalid"}
 )
 
@@ -383,6 +395,15 @@ var (
 	QuoteSpansBlocks = Condition{"quote spans blocks"}
 	// TableRowsTooWide is table rows an edit inserts that hold more cells than the table is wide.
 	TableRowsTooWide = Condition{"table rows too wide"}
+	// FindCrossesMarkedSpan is an edit's find that crosses a marked span's edge without spelling
+	// the span's markup, that would leave a bold or italic span ending or starting on a space beside
+	// the written text, or that spells a link with another URL or title where the edit removes the
+	// link whole.
+	FindCrossesMarkedSpan = Condition{"find crosses a marked span"}
+	// InsertParentCannotHold is an edit's insert whose markdown, or a move whose block, the content
+	// rule of its anchor's parent, the innermost typed block, list item or blockquote holding the
+	// anchor, cannot hold there.
+	InsertParentCannotHold = Condition{"insert its parent cannot hold"}
 	// EditPreconditionMalformed is an edit's precondition that names neither or both of document
 	// and blocks, a block without its id or token or twice, or no token for a block or a quote
 	// spanning blocks that its operations resolve.
@@ -453,15 +474,18 @@ var (
 	ResultInputInvalid     = Condition{"result input invalid"}
 	ResultCountsContradict = Condition{"result counts contradict its verdict"}
 	ResultOfCICheck        = Condition{"result of a check CI proves"}
-	CheckReworded          = Condition{"check reworded while its result was written"}
-	ResultRetractedBefore  = Condition{"result retracted before"}
-	RetractionByOther      = Condition{"retraction by a caller the result is not open to"}
-	RetractionReasonBlank  = Condition{"retraction reason blank"}
-	StepInputInvalid       = Condition{"step input invalid"}
-	StepOfAnotherIssue     = Condition{"step of another issue"}
-	StepWriterNotTheDaemon = Condition{"step or plan written by another than the project's daemon"}
-	PlanInputInvalid       = Condition{"plan input invalid"}
-	PlanOfAnotherIssue     = Condition{"plan of another issue"}
+	// ResultPassWithoutNegativeControl is a pass of a before_merge check whose negative_control is
+	// absent, empty or whitespace alone.
+	ResultPassWithoutNegativeControl = Condition{"pass of a before_merge check with no negative control"}
+	CheckReworded                    = Condition{"check reworded while its result was written"}
+	ResultRetractedBefore            = Condition{"result retracted before"}
+	RetractionByOther                = Condition{"retraction by a caller the result is not open to"}
+	RetractionReasonBlank            = Condition{"retraction reason blank"}
+	StepInputInvalid                 = Condition{"step input invalid"}
+	StepOfAnotherIssue               = Condition{"step of another issue"}
+	StepWriterNotTheDaemon           = Condition{"step or plan written by another than the project's daemon"}
+	PlanInputInvalid                 = Condition{"plan input invalid"}
+	PlanOfAnotherIssue               = Condition{"plan of another issue"}
 )
 
 // The conditions of an ask's write: its reword, its answer, its decline and resolution, its
@@ -656,6 +680,10 @@ var (
 	DocumentNewerContent = Condition{"document holds newer content"}
 	// DocumentOutsideSchema is a document whose tree is outside the Proof schema.
 	DocumentOutsideSchema = Condition{"document outside the schema"}
+	// SourceMapReadsAtCapacity is a source map read (GET /api/v2/source-maps/{file}) that took none
+	// of the slots of the reads one process runs at once within its wait, or whose read of the
+	// store, in a slot, did not end within its bound while its caller still waited.
+	SourceMapReadsAtCapacity = Condition{"source map reads at capacity"}
 )
 
 // The conditions many v2 routes share (R4, R5 and R7 of dispatch://INFRA-4071/spec).
@@ -703,6 +731,8 @@ var (
 	// project's write: PATCH /api/v2/projects/{key}'s default_repository. A row whose whole write
 	// belongs to the deployment is refused the same code in front of its handler, from its class.
 	DeploymentMemberScoped = Condition{"deployment member written under a project scope"}
+	// AdmissionBlocksScoped is the list of every project's admission blocks under a project scope.
+	AdmissionBlocksScoped = Condition{"admission blocks requested under a project scope"}
 )
 
 // The conditions of who wrote what a request's path names.

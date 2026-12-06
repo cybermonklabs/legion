@@ -149,6 +149,8 @@ From the repository root, run `bash .github/actions/install-model-tools/install.
 Add the directory of the printed `QUINT` to `PATH` and export the printed `QUINT_HOME`.
 The tests fail if Quint or its evaluator is missing.
 
+`internal/dispatch/api`'s `TestAPastTimeSearchAnswersTheSameWithTheSpecVectorStoredOnce` runs a `pg_dump` and a `pg_restore` of the server's major version or later, from `PATH` or from `/usr/lib/postgresql/<major>/bin` (`postgresql-client-18` on a Debian host), and fails without them.
+
 Set `LEGION_TEST_MODEL_TRACE_CACHE` to an absolute directory owned by one test run to share
 Quint traces across replay packages and fault trees. An entry is keyed by the pinned Quint and
 evaluator versions, the contents of both executables, every run option, every `QUINT_` variable
@@ -193,10 +195,13 @@ promisor remote. If the batch fetch fails, each question fetches its own commits
 origin no longer serves then fails only the questions that name it. The worker merges
 with `git merge-tree` and checks out no tree. Every git it runs ignores the system and global
 configuration and its HOME, so no merge driver, hook or filter that a pull request's tree names
-can run. After every 256 fetches, comparisons and forward-merge answers it repacks a clone's
-fetched objects into one pack, deletes the loose objects its merges wrote, and keeps the 1,024
-fetched refs of the latest fetches, ordered by fetch time, never by a commit's own dates. The
-method needs git 2.43 or later.
+can run. After every 32,768 fetches, comparisons and forward-merge answers it runs a maintenance
+pass beside the questions: it rolls a clone's small promisor packs into one, choosing them as
+git's geometric repack does, and keeps the 1,024 fetched refs of the latest fetches, ordered by
+fetch time, never by a commit's own dates. The landings and merges it keeps for a base, and the
+loose objects they name, stay until the first request at a base that the recorded one does not
+descend from (a newer base, the first base, or a base after a force-push), which clears them and
+moves those loose objects aside for the next pass to delete. The method needs git 2.43 or later.
 
 Each request carries the token the fetch uses, and git gets it only through its environment,
 lazy blob reads included: no argument, configuration file or answer holds it. The worker has

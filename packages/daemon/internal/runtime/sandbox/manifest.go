@@ -1,6 +1,7 @@
 package sandbox
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -99,7 +100,8 @@ var runtimeOwned = func() map[string]bool {
 		"LEGION_STATE_DIR": true, "LEGION_WORKSPACE": true, "ENVOY_NATS_URL": true, "ENVOY_URL": true,
 		"DISPATCH_URL": true, "GH_CONFIG_DIR": true, "GH_TOKEN": true, "GITHUB_TOKEN": true, "GH_HOST": true,
 		"LEGION_GH_OWNERS_DIR": true, "LEGION_GH_PATH": true,
-		"PATH": true, "PI_SHELL_PREFIX": true, "GIT_TERMINAL_PROMPT": true, leakguard.CheckVar: true, leakguard.CheckerVar: true,
+		ghconfig.SessionRESTBudgetVariable: true,
+		"PATH":                             true, "PI_SHELL_PREFIX": true, "GIT_TERMINAL_PROMPT": true, leakguard.CheckVar: true, leakguard.CheckerVar: true,
 		"XDG_CONFIG_HOME": true, "XDG_CACHE_HOME": true, "XDG_DATA_HOME": true, "XDG_STATE_HOME": true,
 		"TMPDIR": true, "GOCACHE": true, "GOMODCACHE": true, "BUN_INSTALL_CACHE_DIR": true,
 		"POD_UID": true, bootTokenKey + "_FILE": true, dispatchTokenKey + "_FILE": true,
@@ -160,6 +162,17 @@ var runtimeOwnedComposedExchangeOrBroker = func() map[string]bool {
 	maps.Copy(names, brokerOwned)
 	return names
 }()
+
+// launcherOwned are the variables the pod's launcher sets itself on every role it starts, and no
+// runtime does: leakguard.BytecodeCheckerVar, the bytecode pair of the shared leak check its
+// install built (internal/launcher's bytecodeCheckerEnv), which it sets over whatever a start
+// command or the container carried, and takes out where it built none. podVariables names each, so
+// CheckPod refuses it in runtime.kubernetes.pod.env and as a provider key, which the shim exports
+// into the agent's environment after the launcher's own and so would replace the launcher's
+// value. It stays out of runtimeOwned and specOwned, as probeOwned does, since no worker container
+// carries it as the runtime builds it; a spec's own value is taken out by the launcher before the
+// role starts.
+var launcherOwned = map[string]bool{leakguard.BytecodeCheckerVar: true}
 
 func (r *Runtime) specOwned() map[string]bool {
 	switch exchangeOf(r.agentSecrets, r.dispatch.Broker) {
@@ -1333,6 +1346,7 @@ func (r *Runtime) mainEnvironment(l launch) []corev1.EnvVar {
 		add("LEGION_DAEMON_URL", r.daemonURL)
 	}
 	add("LEGION_STATE_DIR", StateDir)
+	add(ghconfig.SessionRESTBudgetVariable, strconv.Itoa(cmp.Or(r.gitHubSessionRESTBudget, ghconfig.DefaultSessionRESTBudget)))
 	if len(r.natsURLs) > 0 {
 		add("ENVOY_NATS_URL", strings.Join(r.natsURLs, ","))
 	}
