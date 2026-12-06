@@ -7,16 +7,15 @@ import {
   wordsFormatting,
   wordsPieceUnder,
 } from "@legion/contracts/dispatch-mentions";
-import { documentFromJSON } from "@legion/proof-editor/document-json";
-import type { RawHtml, SoftBreaks } from "@legion/proof-editor/headless";
 import type {
-  Attrs,
-  DOMOutputSpec,
   DOMSerializer,
   Mark,
-  Node as ProseMirrorNode,
+  ProseMirrorNode,
+  RenderSpecWithAttrs,
   Schema,
-} from "prosemirror-model";
+} from "@legion/proof-editor/display";
+import { documentFromJSON } from "@legion/proof-editor/document-json";
+import type { RawHtml, SoftBreaks } from "@legion/proof-editor/headless";
 import { useLayoutEffect, useState } from "react";
 
 import type { DisplayTree } from "../../api/types";
@@ -52,21 +51,6 @@ import { rememberUpTo, type WorkerJob, WorkerQueue } from "./worker-queue";
  * message or reply body) draws it as nothing, as GitHub draws it.
  */
 export type { RawHtml, SoftBreaks };
-
-/**
- * `DOMSerializer.renderSpec` with the attribute object prosemirror-model's own serializer passes
- * it. Upstream's signature is `renderSpec(doc, structure, xmlNS = null, blockArraysIn)`, and
- * `blockArraysIn` is what makes it refuse a spec array that came out of an attribute object
- * (`suspiciousAttributes`), the guard a node's own `toDOM` is held to everywhere else.
- * prosemirror-model 1.25.11 declares only the first three in `dist/index.d.ts`, so the fourth is
- * passed through this one named type rather than at each call (sjawhar/legion#2519).
- */
-export type RenderSpecWithAttrs = (
-  doc: Document,
-  structure: DOMOutputSpec,
-  xmlNS: string | null,
-  blockArraysIn: Attrs
-) => { dom: HTMLElement; contentDOM?: HTMLElement };
 
 /**
  * The one headless Proof engine every Markdown-bearing surface parses with - `MarkdownBody` for a
@@ -551,8 +535,7 @@ export function renderWithEngine(
 
 /** `.dispatch-markdown` in styles.css overrides Tailwind Typography's fixed palette, heading
  * scale and font size, so a rendered body takes the surrounding text's size and colour. */
-export const markdownClassName =
-  "dispatch-markdown prose prose-sm prose-slate break-words dark:prose-invert";
+export const markdownClassName = "dispatch-markdown prose prose-sm break-words";
 
 /** What one reference a projected text writes resolved to, under its `dispatch://` reference
  *  (`MarkdownHeadline.addresses`): `name`, what the reference reads as standing on its own as its

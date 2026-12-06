@@ -57,14 +57,23 @@ function versionsOf(element: BlockElementVersions): { creatable: number; since: 
 
 // The page presents the manifest it was built with: its version V, and R, the highest `since`
 // among the elements it may create (`creatable_since` V or less), as Go's `pmdoc.SchemaCreatable`
-// computes it. The manifest reads `check.branches` from 15, `check.ci_repo` from 14, `plan_role`
-// from 13, and `decision`, `reading`, every attribute of `decision` and `ask.shaped` from 12. It
-// creates all of them from 16. It already creates `plan_task.merges`, `plan_task.owner`,
-// `plan_task.parent`, `check.subject` and `check.program`. R is `merges`'s `since`, the newest of
-// these attributes. Removing the newest created attribute drops R to the next one's `since`. At
-// version 16, `check.branches` sets R to 15. Without it, `check.ci_repo` sets R to 14; without
-// both, `plan_role` sets R to 13; and without all three, the remaining staged elements set R to 12.
-test("the compiled manifest creates plan and check attributes and stages new blocks and attributes", () => {
+// computes it. The manifest is at version 16. It reads the decision group - the decision and
+// reading blocks, every attribute of decision and the ask block's `shaped` - from V-4, the version
+// of the build that reads it first, and creates it from V-1, so the page writes it. It reads the
+// plan_role block from V-3, the check block's `ci_repo` from V-2 and the check block's `branches`
+// from V and creates each from V+1, so the page writes none of them. It creates `plan_task.merges`,
+// `plan_task.owner`, `plan_task.parent`, and `check.subject` and `check.program`, each read from
+// the version before the one it is created from, and created by V-4. At V-4, V-3 and V-2, whose
+// builds read the decision group and create none of it, R is `merges`'s `since`, the newest of
+// those attributes, and each counts toward R: removing the newest created attribute drops R to the
+// next one's `since`; there the new blocks, `ask.shaped`, `ci_repo` and `branches` leave R where
+// the same manifest without them has it. At V, R is the decision group's `since`, V-4, which
+// plan_role, `ci_repo` and `branches` leave where it is, and the manifest without the group has R
+// below V-4. In the manifest at V+1, `branches`, read from V, sets R; without `branches`,
+// `ci_repo`, read from V-2, sets it; without both, plan_role, read from V-3, sets it; and without
+// all three, the decision group holds R at V-4. Beside the manifest's version, the numbers come
+// from the manifest, never from a literal here.
+test("the compiled manifest is the page's own: it creates plan_task's merges, owner and parent and check's marks, creates the decision group from V-1 after reading it from V-4, and reads plan_role from V-3, check's ci_repo from V-2 and check's branches from V before creating them from V+1", () => {
   expect(compiledBlockSchema.nodes?.map(({ name }) => name)).toContain("paragraph");
   expect(compiledBlockSchema.types.map(({ name }) => name)).toEqual([
     "callout",
@@ -77,7 +86,7 @@ test("the compiled manifest creates plan and check attributes and stages new blo
     "plan_role",
   ]);
   const version = compiledBlockSchema.version;
-  expect(version).toBe(15);
+  expect(version).toBe(16);
   const task = compiledBlockSchema.types.find(({ name }) => name === "plan_task");
   const merges = task?.attributes.merges;
   const owner = task?.attributes.owner;
@@ -91,45 +100,18 @@ test("the compiled manifest creates plan and check attributes and stages new blo
   const subject = check?.attributes.subject;
   const program = check?.attributes.program;
   const ciRepo = check?.attributes.ci_repo;
+  const branches = check?.attributes.branches;
   if (
     check === undefined ||
     subject === undefined ||
     program === undefined ||
-    ciRepo === undefined
+    ciRepo === undefined ||
+    branches === undefined
   ) {
     throw new Error(
-      "the compiled manifest declares the check block's subject, program and ci_repo"
+      "the compiled manifest declares the check block's subject, program, ci_repo and branches"
     );
   }
-  expect(merges).toMatchObject({ choices: ["true", "false"], kind: "enum" });
-  expect(owner.kind).toBe("string");
-  expect(parent.kind).toBe("block[]");
-  expect(merges).toMatchObject({ creatable_since: 12, since: 11 });
-  expect(owner).toMatchObject({ creatable_since: 9, since: 8 });
-  expect(parent).toMatchObject({ creatable_since: 8, since: 7 });
-  expect(ciRepo.kind).toBe("string");
-  for (const attribute of [merges, owner, parent, subject, program]) {
-    const { creatable, since } = versionsOf(attribute);
-    expect(creatable).toBeLessThanOrEqual(version);
-    expect(since).toBe(creatable - 1);
-  }
-  expect(schemaCreatable(compiledBlockSchema)).toBe(versionsOf(merges).since);
-  const newestFirst = ["merges", "owner", "parent"];
-  const nextCreated = [owner, parent, subject];
-  for (const [index, name] of newestFirst.entries()) {
-    const creatable = schemaCreatable(
-      withoutAttributes(compiledBlockSchema, "plan_task", newestFirst.slice(0, index + 1))
-    );
-    expect(creatable).toBeLessThan(versionsOf(task.attributes[name]).since);
-    expect(creatable).toBe(versionsOf(nextCreated[index]).since);
-  }
-  expect(versionsOf(program).since).toBe(versionsOf(subject).since);
-  expect(check.attributes.branches).toMatchObject({
-    creatable_since: version + 1,
-    kind: "string",
-    since: version,
-  });
-
   const ask = compiledBlockSchema.types.find(({ name }) => name === "ask");
   const decision = compiledBlockSchema.types.find(({ name }) => name === "decision");
   const reading = compiledBlockSchema.types.find(({ name }) => name === "reading");
@@ -145,46 +127,80 @@ test("the compiled manifest creates plan and check attributes and stages new blo
       "the compiled manifest declares the decision, reading and plan_role blocks and the ask block's shaped"
     );
   }
-  expect(versionsOf(ciRepo)).toEqual({ creatable: version + 1, since: 14 });
-  expect(planRole.since).toBe(13);
-  expect(planRole.creatable_since).toBe(version + 1);
+
+  // The decision group is read from V-4 and created from V-1; plan_role is read from V-3, check's
+  // ci_repo from V-2 and check's branches from V, and each of those three is created from V+1.
   for (const element of [decision, reading, shaped, ...Object.values(decision.attributes)]) {
-    expect(element.since).toBe(12);
-    expect(element.creatable_since).toBe(version + 1);
+    expect(versionsOf(element)).toEqual({ creatable: version - 1, since: version - 4 });
   }
+  expect(versionsOf(planRole)).toEqual({ creatable: version + 1, since: version - 3 });
+  expect(versionsOf(ciRepo)).toEqual({ creatable: version + 1, since: version - 2 });
+  expect(versionsOf(branches)).toEqual({ creatable: version + 1, since: version });
+  const withoutBranches = (schema: BlockSchema): BlockSchema =>
+    withoutAttributes(schema, "check", ["branches"]);
   const withoutCIRepo = (schema: BlockSchema): BlockSchema =>
     withoutAttributes(schema, "check", ["ci_repo"]);
-  const withoutTheNewBlocks = (schema: BlockSchema): BlockSchema => {
+  const withoutTheGroup = (schema: BlockSchema): BlockSchema => {
     const withoutShaped = withoutAttributes(schema, "ask", ["shaped"]);
     return {
       ...withoutShaped,
-      types: withoutShaped.types.filter(
-        ({ name }) => name !== "decision" && name !== "reading" && name !== "plan_role"
-      ),
+      types: withoutShaped.types.filter(({ name }) => name !== "decision" && name !== "reading"),
     };
   };
-  const withoutBranches = withoutAttributes(compiledBlockSchema, "check", ["branches"]);
-  const withoutNewBlocks = withoutTheNewBlocks(compiledBlockSchema);
-  const withoutPlanRole = {
-    ...compiledBlockSchema,
-    types: compiledBlockSchema.types.filter(({ name }) => name !== "plan_role"),
-  };
-  const withoutBranchesOrCIRepo = withoutCIRepo(withoutBranches);
-  const withoutBranchesCIRepoOrPlanRole = withoutAttributes(
-    withoutCIRepo(withoutPlanRole),
-    "check",
-    ["branches"]
-  );
-  const withoutStaged = withoutTheNewBlocks(withoutBranchesOrCIRepo);
-  expect(schemaCreatable(compiledBlockSchema)).toBe(schemaCreatable(withoutStaged));
-  expect(schemaCreatable(compiledBlockSchema)).toBeLessThan(version);
-  expect(schemaCreatable(raisedByOne(compiledBlockSchema))).toBe(version);
-  expect(schemaCreatable(raisedByOne(withoutBranches))).toBe(14);
-  expect(schemaCreatable(raisedByOne(withoutBranchesOrCIRepo))).toBe(13);
-  expect(schemaCreatable(raisedByOne(withoutPlanRole))).toBe(version);
-  expect(schemaCreatable(raisedByOne(withoutBranchesCIRepoOrPlanRole))).toBe(12);
-  expect(schemaCreatable(raisedByOne(withoutNewBlocks))).toBe(version);
-  expect(schemaCreatable(raisedByOne(withoutStaged))).toBeLessThan(version);
+  const withoutPlanRole = (schema: BlockSchema): BlockSchema => ({
+    ...schema,
+    types: schema.types.filter(({ name }) => name !== "plan_role"),
+  });
+  const withoutTheStaged = (schema: BlockSchema): BlockSchema =>
+    withoutBranches(withoutCIRepo(withoutPlanRole(schema)));
+
+  expect(merges).toMatchObject({ choices: ["true", "false"], kind: "enum" });
+  expect(owner.kind).toBe("string");
+  expect(parent.kind).toBe("block[]");
+  expect(ciRepo.kind).toBe("string");
+  expect(branches.kind).toBe("string");
+  for (const attribute of [merges, owner, parent, subject, program]) {
+    const { creatable, since } = versionsOf(attribute);
+    expect(creatable).toBeLessThanOrEqual(version - 4);
+    expect(since).toBe(creatable - 1);
+  }
+  expect(versionsOf(program).since).toBe(versionsOf(subject).since);
+
+  // At V-4, the build that reads the decision group first, at V-3, the build that reads plan_role
+  // first, and at V-2, the build that reads `ci_repo` first, R is `merges`'s `since`, each created
+  // attribute counts toward it, and the new blocks, `ask.shaped`, `ci_repo` and `branches` count
+  // for nothing.
+  const newestFirst = ["merges", "owner", "parent"];
+  const nextCreated = [owner, parent, subject];
+  for (const reads of [version - 4, version - 3, version - 2]) {
+    const schema: BlockSchema = { ...compiledBlockSchema, version: reads };
+    expect(schemaCreatable(schema)).toBe(versionsOf(merges).since);
+    expect(schemaCreatable(schema)).toBeLessThan(version - 4);
+    for (const [index, name] of newestFirst.entries()) {
+      const creatable = schemaCreatable(
+        withoutAttributes(schema, "plan_task", newestFirst.slice(0, index + 1))
+      );
+      expect(creatable).toBeLessThan(versionsOf(task.attributes[name]).since);
+      expect(creatable).toBe(versionsOf(nextCreated[index]).since);
+    }
+    expect(schemaCreatable(schema)).toBe(
+      schemaCreatable(withoutTheStaged(withoutTheGroup(schema)))
+    );
+  }
+
+  // At V, the decision group sets R at V-4, and plan_role, `ci_repo` and `branches` count for
+  // nothing; without the group, R is `merges`'s `since`, below V-4.
+  expect(schemaCreatable(compiledBlockSchema)).toBe(version - 4);
+  expect(schemaCreatable(withoutTheStaged(compiledBlockSchema))).toBe(version - 4);
+  expect(schemaCreatable(withoutTheGroup(compiledBlockSchema))).toBe(versionsOf(merges).since);
+
+  // At V+1, `branches` sets R at V; without it, `ci_repo` sets R at V-2; without both, plan_role
+  // sets R at V-3; without all three, the decision group holds R at V-4.
+  const next = raisedByOne(compiledBlockSchema);
+  expect(schemaCreatable(next)).toBe(version);
+  expect(schemaCreatable(withoutBranches(next))).toBe(version - 2);
+  expect(schemaCreatable(withoutCIRepo(withoutBranches(next)))).toBe(version - 3);
+  expect(schemaCreatable(withoutTheStaged(next))).toBe(version - 4);
 });
 
 test("an element the page creates counts toward its creatable version, one it only reads does not", () => {

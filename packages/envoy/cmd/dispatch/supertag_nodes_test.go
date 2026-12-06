@@ -77,15 +77,15 @@ const backfillVersion = 20261121060636
 // first holds: a v34.11.x store meets it after its backfill all the same.
 var unreleasedVersionsBelowTheBackfill = []int{
 	20261110224508, 20261116015042, 20261116015056, 20261116015736, 20261116035709, 20261116081157,
-	20261116085957, 20261116094741, 20261116112354, 20261116232217, 20261117025900, 20261117025901,
-	20261117025902, 20261117025903, 20261117025904, 20261117025905, 20261117025906, 20261117025907,
-	20261117025908, 20261117025909, 20261117025910, 20261117100000, 20261117100001, 20261117100002,
-	20261117100003, 20261117100007, 20261117100008, 20261117100010, 20261117100015, 20261117100016,
-	20261117100019, 20261117100023, 20261118161237, 20261118181230, 20261118212431, 20261119020700,
-	20261119020800, 20261119020900, 20261119021000, 20261120004315, 20261120004316, 20261120004317,
-	20261120020130, 20261120023712, 20261120131444, 20261120140001, 20261120140002, 20261120140003,
-	20261120140004, 20261120140005, 20261120140006, 20261120140007, 20261120140008, 20261120150130,
-	20261120204136, 20261121043859,
+	20261116085957, 20261116094741, 20261116112354, 20261116232217, 20261117002006, 20261117002045,
+	20261117025900, 20261117025901, 20261117025902, 20261117025903, 20261117025904, 20261117025905,
+	20261117025906, 20261117025907, 20261117025908, 20261117025909, 20261117025910, 20261117093337,
+	20261117100000, 20261117100001, 20261117100002, 20261117100003, 20261117100007, 20261117100008,
+	20261117100010, 20261117100015, 20261117100016, 20261117100019, 20261117100023, 20261118161237,
+	20261118181230, 20261118212431, 20261119020700, 20261119020800, 20261119020900, 20261119021000,
+	20261120004315, 20261120004316, 20261120004317, 20261120020130, 20261120023712, 20261120131444,
+	20261120140001, 20261120140002, 20261120140003, 20261120140004, 20261120140005, 20261120140006,
+	20261120140007, 20261120140008, 20261120150130, 20261120204136, 20261121043859,
 }
 
 // releasedThroughTheBackfill is how many migrations each v34.11.x release holds, all of them
@@ -217,36 +217,42 @@ func requireTheStoreHoldsTheFilesSchemaAndTheBackfill(t *testing.T, ctx context.
 }
 
 // planRoleTypeMigration is the type migration that adds `plan_role` and moves every block type to
-// version 13, the schema version that first reads it. releaseBeforePlanRole is the newest
-// migration of the release before this one, which holds
-// 20261129151022_graph_supertags_decision_reading, the type migration that moved every block type
-// to 12, and meets planRoleTypeMigration as the first of its pending type migrations:
-// 20261201081635_graph_supertags_check_ci_repo, which moves every block type to 14, and
-// 20261201081636_graph_supertags_check_branches, which moves every block type to 15, run after it.
+// version 13, ciRepoTypeMigration the one after it, which adds `check`'s `ci_repo` and moves every
+// block type to version 14, and versionFifteenTypeMigration the one after that, which moves every
+// block type to version 15 and the creatable_since of `plan_role` and of `ci_repo` to 16.
+// releaseBeforePlanRole is the newest migration of the release before planRoleTypeMigration, which
+// holds 20261129151022_graph_supertags_decision_reading, the type migration that moves every block
+// type to 12, and meets those three as its pending type migrations.
+// 20261207001559_graph_supertags_check_branches, which adds `check`'s `branches` and moves every
+// block type to 16 and the creatable_since of `plan_role` and of `ci_repo` to 17, sorts above
+// 20261202010918_pull_request_link_reads (appliedBeforeLaterMigrations), so the release before
+// meets it in a later deploy step, and the runner applies it after the three.
 const (
-	planRoleTypeMigration = 20261201075933
-	releaseBeforePlanRole = 20261130131134
+	planRoleTypeMigration       = 20261201075933
+	ciRepoTypeMigration         = 20261201081635
+	versionFifteenTypeMigration = 20261201193844
+	releaseBeforePlanRole       = 20261130131134
 )
 
 // TestThePlanRoleTypeMigrationOverTheReleaseBeforeLeavesTheFilesSchema runs
-// 20261201075933_graph_supertags_plan_role over a backfilled store that the runner migrated through
-// releaseBeforePlanRole, 20261129151022_graph_supertags_decision_reading among them: the store of
-// the release before, which meets it as the first of its pending type migrations.
-// TestATypeMigrationAfterTheBackfillIsAdmittedAndLeavesTheFilesSchema runs it with every type
+// 20261201075933_graph_supertags_plan_role, 20261201081635_graph_supertags_check_ci_repo and
+// 20261201193844_graph_supertags_version_15 over a backfilled store that the runner migrated
+// through releaseBeforePlanRole, 20261129151022_graph_supertags_decision_reading among them: the
+// store of the release before, which meets the three as its pending type migrations.
+// TestATypeMigrationAfterTheBackfillIsAdmittedAndLeavesTheFilesSchema runs them with every type
 // migration after the backfill, in the steps a deployment meets them in (deploySteps), over a store
 // that holds none of them. The census over the store of the release before, at the one-byte limit
-// (censusLimit), must judge this migration alone among the type migrations numbered through it and
-// admit it for bounded writes of graph_nodes and graph_tuples. The runner then applies it and every
-// later migration in version order, and the store must build the file's schema and keep what the
-// backfill wrote, as in that test. A later type migration runs after this one, as it does on a
-// deployment, so the store ends at the file's version whatever the later one moves the types to.
-// The control is a plan_role migration that puts plan_role at version 6 and moves no other block
-// type: run over the store of the release before, it leaves plan_role at 6 and the seven other
-// types at 12, below the version that adds plan_role. The runner first applies the migrations
-// through planRoleTypeMigration and checks that every block type carries 13, so the control fails
-// there, before a later type migration moves the types again:
-// 20261201081635_graph_supertags_check_ci_repo and 20261201081636_graph_supertags_check_branches
-// each write every block type's whole attributes at their version, plan_role's among them.
+// (censusLimit), must judge these three alone among the type migrations numbered through the last
+// and admit each for bounded writes of graph_nodes and graph_tuples. The runner then applies the
+// migrations through planRoleTypeMigration, and every block type must carry 13, then those through
+// versionFifteenTypeMigration, and every block type must carry 15, then every later migration in
+// version order, 20261207001559_graph_supertags_check_branches among them, and the store must build
+// the file's schema and keep what the backfill wrote, as in that test. Each control fails at its own
+// check, before a later type migration moves the types again: a plan_role migration that puts
+// plan_role at version 6 and moves no other block type leaves plan_role at 6 and the seven other
+// types at 12, and 20261201193844 with one block type, check say, left at version 14 in its row and
+// in its tuple leaves check at 14; each check names the type it finds below its version
+// (requireEveryBlockTypeCarriesVersion).
 func TestThePlanRoleTypeMigrationOverTheReleaseBeforeLeavesTheFilesSchema(t *testing.T) {
 	t.Parallel()
 	database := openAtTheBackfill(t)
@@ -264,15 +270,20 @@ func TestThePlanRoleTypeMigrationOverTheReleaseBeforeLeavesTheFilesSchema(t *tes
 		t.Fatalf("load the store's migrations: %v", err)
 	}
 	over := fmt.Sprintf("the store of the release before, migrated through %d", releaseBeforePlanRole)
-	if judged := requireTheCensusAdmitsEachTypeMigrationAboveTheLimit(t, ctx, pool, migrations, planRoleTypeMigration); judged != 1 {
-		t.Fatalf("the census judged %d type migrations numbered through %d over %s; want %d alone, the one type migration the release before does not hold", judged, planRoleTypeMigration, over, planRoleTypeMigration)
+	if judged := requireTheCensusAdmitsEachTypeMigrationAboveTheLimit(t, ctx, pool, migrations, versionFifteenTypeMigration); judged != 3 {
+		t.Fatalf("the census judged %d type migrations numbered through %d over %s; want 3, %d, %d and %d, the three type migrations the release before does not hold",
+			judged, versionFifteenTypeMigration, over, planRoleTypeMigration, ciRepoTypeMigration, versionFifteenTypeMigration)
 	}
 	if err := database.MigrateThrough(ctx, planRoleTypeMigration); err != nil {
 		t.Fatalf("apply the migrations through %d over %s: %v", planRoleTypeMigration, over, err)
 	}
 	requireEveryBlockTypeCarriesVersion(t, ctx, pool, 13)
+	if err := database.MigrateThrough(ctx, versionFifteenTypeMigration); err != nil {
+		t.Fatalf("apply %d, %d and the migrations through %d over %s: %v", planRoleTypeMigration, ciRepoTypeMigration, versionFifteenTypeMigration, over, err)
+	}
+	requireEveryBlockTypeCarriesVersion(t, ctx, pool, 15)
 	if err := database.Migrate(ctx); err != nil {
-		t.Fatalf("apply %d and the migrations after it over %s: %v", planRoleTypeMigration, over, err)
+		t.Fatalf("apply the migrations after %d over %s: %v", versionFifteenTypeMigration, over, err)
 	}
 
 	requireTheStoreHoldsTheFilesSchemaAndTheBackfill(t, ctx, pool, backfilled)
@@ -475,25 +486,37 @@ func runTheDeploySteps(t *testing.T, ctx context.Context, database *store.Store,
 // with a `create sequence`, a statement off the census's keep-on list (pgmigrate's listedKind), so
 // it takes the size exemptions from every pending migration after it too, and the releases that
 // hold the type migrations 20261129151022_graph_supertags_decision_reading,
-// 20261201075933_graph_supertags_plan_role and 20261201081635_graph_supertags_check_ci_repo follow
-// legion-envoy-v35.69.0 (the change entries pr5542-block-schema-12, plan-role-reader and
-// INFRA-7154-Added-20261201-081635 of packages/envoy say so). A deployment meets each
-// type migration numbered above one of these over a store where it is applied already, and the
-// census judges it there (TestATypeMigrationAfterTheBackfillIsAdmittedAndLeavesTheFilesSchema).
-var appliedBeforeLaterMigrations = []int{20261125125703, 20261129073743}
+// 20261201075933_graph_supertags_plan_role, 20261201081635_graph_supertags_check_ci_repo and
+// 20261201193844_graph_supertags_version_15 follow legion-envoy-v35.69.0 (the change entries
+// pr5542-block-schema-12, plan-role-reader, INFRA-7154-Added-20261201-081635 and
+// pr4173-decisions-are-nodes of packages/envoy say so).
+// 20261202010918_pull_request_link_reads opens with a `create sequence` too, a statement off the
+// census's keep-on list (pgmigrate's listedKind), so it takes the size exemptions from every
+// pending migration after it, and a deployment applies it before any later migration that needs
+// them. 20261203165018_question_map_revisions creates triggers on graph_nodes and on graph_tuples,
+// statements on the keep-on list that take no size exemption, but touches of both tables with more
+// than bounded writes, so while it is pending the census admits no later pending migration for
+// bounded writes of either table (README, "Pre-deploy census": "no earlier pending migration may
+// touch the table with more than bounded writes"), and the release that holds
+// 20261207001559_graph_supertags_check_branches follows the release that holds it (the change
+// entry check-branches-Added-20261129-052317 of packages/envoy says so). A deployment meets each
+// migration numbered above one of these over a store where it is applied already, and the census
+// judges it there (TestATypeMigrationAfterTheBackfillIsAdmittedAndLeavesTheFilesSchema).
+var appliedBeforeLaterMigrations = []int{20261125125703, 20261129073743, 20261202010918, 20261203165018}
 
 // deploySteps is the newest version of each step in which a deployment meets the migrations
 // pending over the store, in order, the newest of this tree's migrations last. A step ends at each
-// pending migration of appliedBeforeLaterMigrations (see its comment). Each of them holds a
-// statement that takes the census's size exemption from every pending migration after it
-// (cmd/dispatch/README.md, "Pre-deploy census": "So does every statement that creates, alters,
-// renames or drops a type, a domain, a cast, a schema, an extension or a role", and "Every other
-// statement … takes the exemption from every later migration"), and the admission for bounded
-// writes with it ("neither the migration nor an earlier pending one may hold a statement whose
-// effect the census cannot read"). So a census that read a type migration pending after one of
-// them would refuse that type migration at any size, and its release ships before the type
-// migrations after it, as 20261125125703_btree_gin says of itself ("ships in a release before the
-// index"). The next release's census meets the migrations after it once the runner has applied
+// pending migration of appliedBeforeLaterMigrations (see its comment). Each of them but
+// 20261203165018 holds a statement that takes the census's size exemption from every pending
+// migration after it (cmd/dispatch/README.md, "Pre-deploy census": "So does every statement that
+// creates, alters, renames or drops a type, a domain, a cast, a schema, an extension or a role",
+// and "Every other statement … takes the exemption from every later migration"), and the admission
+// for bounded writes with it ("neither the migration nor an earlier pending one may hold a
+// statement whose effect the census cannot read"); 20261203165018 takes the admission for bounded
+// writes of graph_nodes and graph_tuples alone. So a census that read a type migration pending
+// after one of them would refuse that type migration at any size, and its release ships before the
+// type migrations after it, as 20261125125703_btree_gin says of itself ("ships in a release before
+// the index"). The next release's census meets the migrations after it once the runner has applied
 // it. One census over every migration pending after the backfill would read the migrations of
 // appliedBeforeLaterMigrations pending ahead of the type migrations numbered after them, which no
 // deployment's census reads.

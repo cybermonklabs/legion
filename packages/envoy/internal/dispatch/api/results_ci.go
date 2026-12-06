@@ -78,18 +78,13 @@ const ciObservedOutputRunes = 2000
 const ciUnreadDetailRunes = ciObservedOutputRunes
 
 // The cases that name why a check CI proves holds no derived result, beside the conclusions GitHub
-// writes. A conclusion is its own case: success is a pass; neutral, skipped and cancelled prove
-// nothing; failure, timed_out, action_required, startup_failure and stale are a fail, and so is
-// a conclusion this list does not name, as GitHub wrote it.
+// writes. A conclusion decides by its class (delivery.ProofOfCheckRun): a pass or a fail derives a
+// result, and every other conclusion is its own case, which proves nothing.
 const (
-	ciConclusionSuccess   = "success"
-	ciConclusionNeutral   = "neutral"
-	ciConclusionSkipped   = "skipped"
-	ciConclusionCancelled = "cancelled"
-	ciCaseNotCompleted    = "not_completed"
-	ciCaseAbsent          = "absent"
-	ciCaseNoHead          = "no_head"
-	ciCaseUnreadable      = "github_unreadable"
+	ciCaseNotCompleted = delivery.CICaseNotCompleted
+	ciCaseAbsent       = "absent"
+	ciCaseNoHead       = "no_head"
+	ciCaseUnreadable   = "github_unreadable"
 	// ciCaseNotDerivedAt is the no_result answer when a named commit does not match any of
 	// the heads read for the check. A run at another head is no answer at that commit.
 	ciCaseNotDerivedAt = "not_derived_at"
@@ -683,15 +678,16 @@ func ciAnswerOf(check model.CheckBlock, name string, head delivery.NewestHead, r
 		return ciUnconcluded(check, name, &head, model.CIStateNoResult, ciCaseNotCompleted,
 			fmt.Sprintf("CI run %s is %s at %s, and has not concluded.", run.name, run.status, at), words), nil
 	}
-	switch run.conclusion {
-	case ciConclusionNeutral, ciConclusionSkipped, ciConclusionCancelled:
-		return ciUnconcluded(check, name, &head, model.CIStateNoResult, run.conclusion,
+	proof := delivery.ProofOfCheckRun(run.conclusion)
+	switch {
+	case proof.Case == ciCaseNotCompleted:
+		return ciUnconcluded(check, name, &head, model.CIStateNoResult, ciCaseNotCompleted,
+			fmt.Sprintf("CI run %s completed at %s with the conclusion %q, which is none yet.", run.name, at, run.conclusion), words), nil
+	case proof.Verdict == "":
+		return ciUnconcluded(check, name, &head, model.CIStateNoResult, proof.Case,
 			fmt.Sprintf("CI run %s concluded %s at %s, which proves nothing.", run.name, run.conclusion, at), words), nil
 	}
-	verdict := model.CIStateFail
-	if run.conclusion == ciConclusionSuccess {
-		verdict = model.CIStatePass
-	}
+	verdict := proof.Verdict
 	result := model.CheckResult{
 		ID:       ciResultIDPrefix + strconv.FormatInt(run.id, 10),
 		IssueKey: check.IssueKey, CheckIssueKey: check.IssueKey,

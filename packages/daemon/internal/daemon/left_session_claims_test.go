@@ -414,10 +414,7 @@ func newLeftRig(t *testing.T) *leftRig {
 // keyed by its id.
 func (r *leftRig) apply(id string, fact intake.Fact) {
 	r.t.Helper()
-	result, err := intake.ApplyFact(r.ctx, r.pool, "test", id, fact, r.engine, r.admission)
-	if err != nil || result.Refusal != nil {
-		r.t.Fatalf("apply %s = %#v, %v", id, result, err)
-	}
+	applyFact(r.t, r.pool, "test", id, fact, r.engine, r.admission)
 }
 
 // admitPass is one admission pass, the controller's tick.
@@ -1556,25 +1553,6 @@ var leftPaths = []leftPath{
 		r.operator(token, "stop", nil, http.StatusOK)
 		r.must(token, supervise.RequestAskedRetry{Claim: token, FreshSession: true, By: supervise.SuspendedByOperator})
 		return token, "ses-asked"
-	}},
-	{"retry's fresh session, of a claim a daemon before this one held for OpenAI's cyber-policy refusal", func(r *leftRig) (claim.Token, string) {
-		// This daemon fails no claim for that refusal (supervise's classifyProviderError), so the
-		// claim and its held root stand as that daemon stored them.
-		token := r.token(leftRoot, claim.RoleImplementer)
-		r.put(record.Issue{Key: leftRoot, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION",
-			Tree: leftRoot, Title: "root", Phase: phase.Held, Hold: &record.Hold{From: phase.Implementing}, Generation: 1,
-			Status: "in_progress", Rank: "U", HandedOver: true, LastDispatchSeq: 5})
-		holdSlot(r.t, r.pool, leftRoot)
-		held := heldForCyberPolicy(supervise.Claim{Token: token, Project: "legion", Tree: leftRoot, Issue: leftRoot, Role: claim.RoleImplementer})
-		held.Session, held.SessionFile = "ses-cyber", leftSessionFile("ses-cyber")
-		r.seedClaim(held)
-		if got := r.machine(token).Claim(); !got.HeldForCyberPolicy() {
-			r.t.Fatalf("%s is %s under %q (%s), want it held for the cyber-policy refusal", token, got.State, got.FailureCause, got.Failure)
-		}
-		r.dispatch.takes(leftRoot, "ses-cyber")
-		r.apply("architect-retry", intake.RetryOrEscalate{Issue: leftRoot, Decision: intake.RetryDecision})
-		r.runStarts(leftRoot, claim.RoleImplementer)
-		return token, "ses-cyber"
 	}},
 	{"the table's forgetSession, from the operator's legion claims forget-session", func(r *leftRig) (claim.Token, string) {
 		token := r.implementing("ses-forgotten")

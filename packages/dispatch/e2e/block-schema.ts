@@ -182,8 +182,10 @@ export async function processStartTimes(): Promise<string> {
   );
 }
 
-/** The block type this build reads but does not create yet: blocks.json declares a later
- *  `creatable_since` than this build's version. */
+/** The block type this build reads and does not create yet: blocks.json declares `plan_role`
+ *  read from version 13 and created only from version 17, a version above this build's, and
+ *  migrations 20261201075933, 20261201081635, 20261201193844 and 20261207001559 write those
+ *  numbers on its type node, so a write that adds one is refused at this build. */
 const STAGED_TYPE = "plan_role";
 
 /** What this build's Dispatch says of a write that adds a `plan_role` block to a document that
@@ -197,7 +199,8 @@ function stagedCreatableSince(schema: BlockSchema): number | undefined {
   return staged === undefined ? undefined : (staged.creatable_since ?? 1);
 }
 
-/** The `creatable_since` that blocks.json declares for `plan_role`. */
+/** The creatable_since the store ships `plan_role` with: blocks.json's, which migration
+ *  20261207001559 writes onto the type's node. */
 export function shippedStagedCreatableSince(): number {
   const since = stagedCreatableSince(shippedSchema);
   if (since === undefined) {
@@ -217,10 +220,10 @@ async function writeStagedCreatableSince(version: number): Promise<void> {
   );
 }
 
-/** Gives the store this build's version as `plan_role`'s `creatable_since`, instead of the
- *  later version that blocks.json declares. The server still runs the same build. A caller
- *  waits for the server to serve the change (`servedStagedCreatableSince`) and puts it back
- *  with `restoreStagedType`. */
+/** Has the store create `plan_role` from this build's own version, where it ships creatable only
+ *  from a later one. This models a store whose manifest creates plan_role at version 16, not a
+ *  real version-17 build. A caller then waits for the server to serve it so
+ *  (`servedStagedCreatableSince`), and puts it back with `restoreStagedType`. */
 export async function makeStagedTypeCreatable(): Promise<void> {
   await writeStagedCreatableSince(builtSchemaVersion);
 }

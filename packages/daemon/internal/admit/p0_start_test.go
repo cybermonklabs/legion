@@ -43,9 +43,9 @@ func p0Queued(t *testing.T, pool *pgxpool.Pool, key, rank string, priority recor
 }
 
 // p0Tree records root as the running root of its own tree at priority: its lifecycle open, its
-// design gate approved when approved is true, and the root in accepting, which holds no slot, so
-// every slot of a case is a holder the case names. A tree whose gate is not approved has its
-// root at admitted, holding the row it took at its admission.
+// design gate approved when approved is true, and the root in accepting without a live binding.
+// That root takes no slot, so every slot of a case is a holder the case names. A tree whose
+// gate is not approved has its root at admitted, holding the row it took at its admission.
 func p0Tree(t *testing.T, pool *pgxpool.Pool, root, rank string, priority record.Priority, approved bool) {
 	t.Helper()
 	gate := record.DesignGate{Issue: root, ArtifactID: "artifact-" + root, LatestVersion: 1}
@@ -103,8 +103,8 @@ func TestAP0RootStartsAtAFullCapAndNoRootBelowP0Does(t *testing.T) {
 
 // Under a running tree's root of each priority, a released child of each priority waits for its
 // first phase at a cap two holders below P0 fill. Only the children whose own priority is P0 take a
-// slot: a P0 root makes none of its children P0 (it reads the child's own priority, never
-// record.PriorityOf's), and no child carries the legion label, which a child needs none of.
+// slot: a P0 root makes none of its children P0 (Issue.StartsNow reads the child's own priority,
+// never its tree root's), and no child carries the legion label, which a child needs none of.
 func TestOnlyAChildsOwnP0StartsItUnderARootOfEachPriority(t *testing.T) {
 	pool := migratedPool(t)
 	admission := quiet(t, 2)

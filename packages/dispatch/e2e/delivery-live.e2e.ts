@@ -1,3 +1,4 @@
+/** @stack real `sql` writes delivered as live frames */
 import { setTimeout as sleep } from "node:timers/promises";
 
 import { RECONNECT_SPREAD_MS } from "../web/src/api/live-socket";
@@ -6,6 +7,7 @@ import {
   seedDeliveryFixture,
   seededRunSha,
   seedPipelineFixture,
+  shipAsALinearHistory,
 } from "./delivery-seed";
 import { seedDeliveryReconcileGithub } from "./fake-github-helpers";
 import { isLiveSocketUrl } from "./live-socket-watch";
@@ -277,6 +279,10 @@ test("a production job's success shows the deploy before its run ends", async ({
        SET completed_at = now(), conclusion = 'success'
        WHERE repo = 'acme/widgets' AND run_id = 691 AND name = 'widgets-release / widgets-release'`
     );
+    // The production job's success is the deploy the delivery timeline records, and the
+    // reconcile's attribution step stores it as #691's deploy; this harness runs no reconcile
+    // against GitHub, so the row writes both as the fixture does.
+    await shipAsALinearHistory();
 
     await expect(page.getByRole("button", { name: "Open deploy run #691" })).toBeVisible();
     expect(
