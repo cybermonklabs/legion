@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, type Mock, spyOn } from "bun:test";
-import type { OpenAsksResponse } from "@legion/contracts";
+import type { OpenAsksThreadResponse } from "@legion/contracts";
 import type { QueryClient } from "@tanstack/react-query";
 
 import { graphNode } from "../../__tests__/graph-fixture";
@@ -254,10 +254,10 @@ export function answerOneRead(
  *  The page reads each row's Inbox ask fields alone (`openAsksQuery`), so the rows are answered as
  *  those, and a test comparing what the page cached with its fixture rows compares like with
  *  like. */
-export function openAsksAnswer(rows: readonly OpenAskRow[]): OpenAsksResponse {
+export function openAsksAnswer(rows: readonly OpenAskRow[]): OpenAsksThreadResponse {
   return {
     as_of: ONE_READ_AS_OF,
-    asks: [...rows] as OpenAsksResponse["asks"],
+    asks: [...rows] as OpenAsksThreadResponse["asks"],
     count: rows.length,
     opened_since: false,
     session_id: "",

@@ -633,8 +633,8 @@ test("live: a fresh page load opens the socket at the current head and stays wit
     "/auth/whoami",
     // The project sidebar's Needs-you count, the reader's own asks from the one read.
     "/api/v1/me/inbox?state=inbox",
-    // The margin's open asks, whose count of the issue's open asks it draws.
-    "/api/v1/asks/open",
+    // The margin's full card rows, whose count of the issue's open asks it draws.
+    "/api/v1/asks/open?thread=1",
     // The project sidebar's Pinned and Projects queries. This row runs on chromium alone, so
     // there is no drawer-closed phone case to leave them out for. The header's repository control
     // shares the Projects query for the project's default repository rather than fetching again.

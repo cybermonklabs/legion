@@ -481,7 +481,7 @@ test("the inbox renders the same page before and after the one read, but for the
           await read<{ asks: Record<string, unknown>[] | null }>(
             head,
             await signedIn(head, login),
-            `/api/v1/asks/open?waiting_on=${login}`
+            `/api/v1/asks/open?waiting_on=${login}&thread=1`
           )
         ).asks ?? [];
       const ids = (rows: readonly Record<string, unknown>[]) =>

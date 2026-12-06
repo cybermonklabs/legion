@@ -71,6 +71,7 @@ import type {
   MessageReplyInput,
   MessageReplyResult,
   OpenAsksResponse,
+  OpenAsksThreadResponse,
   PostHistoryRead,
   Priorities,
   Project,
@@ -2318,10 +2319,10 @@ export class DispatchClient {
     return this.#read(["api", "v1", "asks", "open"], { project }, read);
   }
 
-  /** Every open ask that waits on `waitingOn` (the person it was handed to, else its issue's
-   *  assignee, else its project's default assignee), across every project the caller reads. */
-  async openAsksWaitingOn(waitingOn: string, read: AsOfRead = {}): Promise<OpenAsksResponse> {
-    return this.#read(["api", "v1", "asks", "open"], { waiting_on: waitingOn }, read);
+  /** Every open ask's full card row that waits on `waitingOn` (the person it was handed to,
+   *  else its issue's assignee, else its project's default), across every project the caller reads. */
+  async openAsksWaitingOn(waitingOn: string, read: AsOfRead = {}): Promise<OpenAsksThreadResponse> {
+    return this.#read(["api", "v1", "asks", "open"], { waiting_on: waitingOn, thread: "1" }, read);
   }
 
   /** `GET /api/v1/priorities`: every live priority in rank order with the work under it, and the

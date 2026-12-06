@@ -791,7 +791,7 @@ function shownInboxRead(diff: SeededInboxDiff): string {
 /**
  * Reads the Inbox with `read` until it lists exactly the rows `declared`, and answers the pass
  * line, or throws a block that names every missing and every unexpected row once `boundMs` has
- * passed. `read` is ONE UNFILTERED read of the open asks (`GET /api/v1/asks/open` with no query):
+ * passed. `read` is ONE UNFILTERED read of the open asks (`GET /api/v1/asks/open?thread=1`):
  * the seed declares that set, and a narrowed read (`?waiting_on=bob`, say) holds another.
  *
  * Each declared row takes the first Inbox row it names that no declared row took before it; a

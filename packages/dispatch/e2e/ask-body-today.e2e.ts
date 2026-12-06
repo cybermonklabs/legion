@@ -1377,8 +1377,8 @@ function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string):
   const allowed = (path: string) => {
     const sent = new URL(path, "http://ask-body.test");
     if (shell.has(sent.pathname)) return true;
-    // openAsksQuery() reads every project's open asks without query parameters.
-    if (path === `${api}/asks/open`) return true;
+    // openAsksQuery() requests only the opted-in full rows across every project.
+    if (path === `${api}/asks/open?thread=1`) return true;
     if (sent.pathname === `${api}/me/inbox`) {
       // meInboxQuery, meInboxCountQuery and meInboxOwnerQuery in api/queries.ts:
       // the shell's rows and count, and only the seeded issue's bounded unread set.

@@ -51,9 +51,10 @@ export const openAsksKey = ["open-asks"] as const;
 /** The open asks the viewer can see (`GET /api/v1/asks/open`), as their rows: every one of every
  *  project by default, which the Inbox reads for every person's asks but the reader's own, and the
  *  margin, the Agents page and the Machines page read too; one project's (`project`) for its page.
- *  A Dispatch process of the release before refuses the read of every project, and while one
- *  serves, those rows are read as the page of that release read them
- *  (`openAsksOfTheReleaseBefore`); any other failure is the read's own, and nothing else is read.
+ *  A Dispatch process of the release before refuses the read of every project, or ignores
+ *  `thread=1` and answers compact rows for a scoped read. In either case those rows are read as
+ *  that release's page read them (`openAsksOfTheReleaseBefore`); any other failure is the read's
+ *  own, and nothing else is read.
  *  An Inbox card mounts its thread from these rows, so the read's requests count in the
  *  generations an ask event in flight marks (`ask-thread-freshness.ts`). */
 export const openAsksQuery = (project?: string) =>
@@ -65,7 +66,14 @@ export const openAsksQuery = (project?: string) =>
       let asks: OpenAskRow[] | undefined;
       try {
         asks = await api.listOpenAsks(query).then(
-          (answer) => answer.asks ?? [],
+          (answer) => {
+            const rows = answer.asks ?? [];
+            // kept for one release: open-asks-scopeless-fallback
+            // Older servers ignore thread=1 on scoped requests and still answer compact rows.
+            return rows.some((row) => row.thread === undefined)
+              ? api.openAsksOfTheReleaseBefore(query)
+              : rows;
+          },
           // kept for one release: open-asks-scopeless-fallback
           (refusal: unknown) => {
             if (!refusesOpenAsksWithNoNarrowing(refusal)) throw refusal;

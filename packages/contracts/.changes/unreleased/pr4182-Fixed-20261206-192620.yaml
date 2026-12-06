@@ -1,0 +1,5 @@
+kind: Fixed
+body: '`GET /api/v1/asks/open` keeps `OpenAsk` and `OpenAsksResponse` compact, with their original field order and no question display tree. `thread=1` opts into `OpenAskThreadRow` and `OpenAsksThreadResponse`, which carry the full card fields and thread. The response schema accepts either shape, including the empty list they share.'
+time: 2026-12-06T19:26:20Z
+custom:
+    Issue: pr4182

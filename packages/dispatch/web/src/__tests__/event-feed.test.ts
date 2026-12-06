@@ -1,5 +1,5 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
-import type { OpenAsksResponse } from "@legion/contracts";
+import type { OpenAsksThreadResponse } from "@legion/contracts";
 import { QueryClient, QueryClientProvider, type QueryKey } from "@tanstack/react-query";
 import { renderHook, waitFor } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
@@ -2510,7 +2510,7 @@ test("a claim that moves while the Inbox is in flight sends that issue's later c
     issue_key: "CORE-2",
   });
   const rows = [onIssue, sibling, elsewhere];
-  const inFlight = Promise.withResolvers<OpenAsksResponse>();
+  const inFlight = Promise.withResolvers<OpenAsksThreadResponse>();
   const listOpenAsks = spyOn(api, "listOpenAsks").mockImplementationOnce(() => inFlight.promise);
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   client.setQueryData(["whoami"], { kind: "user", login: "alice" });

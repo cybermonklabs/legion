@@ -404,6 +404,11 @@ describe("each read command with and without --as-of", () => {
       parts: [LEFT_OUT.unreadThreads, LEFT_OUT.credentialRequests, LEFT_OUT.snoozes],
       fields: ["snoozes", ...ASK_WORDING_FIELDS],
     });
+    expect(
+      past.calls.filter((call) => call.route === "GET /api/v1/asks/open").map((call) => call.text)
+    ).toEqual([
+      `GET /api/v1/asks/open?waiting_on=${encodeURIComponent(OWNER)}&thread=1&as_of=${encodeURIComponent(CUT)}`,
+    ]);
     const ask = (key: string, id: string, question = `Question of ${key}?`) =>
       `- ${key} · P1 · question · ${question} · dispatch://${key}/ask/${id}`;
     const human = ask("DSP-11", "11111111-1111-4111-8111-111111111111");

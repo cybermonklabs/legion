@@ -2,6 +2,7 @@ import {
   AGENT_STREAM_LIMITS,
   DISPATCH_ASKS_HEADER,
   type DispatchEvent,
+  type OpenAsksThreadResponse,
   type paths,
 } from "@legion/contracts";
 import type { Cookie } from "@playwright/test";
@@ -579,12 +580,17 @@ export function getPriorityHistory(id: string, options: ApiOptions = {}) {
 
 /** `GET /api/v1/asks/open`, the read the SPA's `openAsksQuery` makes: the open asks the caller
  *  may see, every project's with no `project` and one project's with it, each the row the Inbox
- *  draws of it; `waiting_on` keeps the asks that wait on that person. */
+ *  draws of it under `thread=1`; `waiting_on` keeps the asks that wait on that person. */
 export async function listOpenAsks(
   query: Query<"/api/v1/asks/open", "get"> = {},
   options: ApiOptions = {}
 ) {
-  return (await get("/api/v1/asks/open", { query }, options)).asks ?? [];
+  const answer = await getAnswering<OpenAsksThreadResponse, "/api/v1/asks/open">(
+    "/api/v1/asks/open",
+    { query: { ...query, thread: "1" } },
+    options
+  );
+  return answer.asks ?? [];
 }
 
 /** `GET /api/v1/me/inbox`, the one read, as the caller asks it: every node tied to their person,

@@ -1677,8 +1677,8 @@ func itemUnionTypes() []reflect.Type {
 
 // openAPIAnswer is one status of one operation while it is being built: every schema the route
 // answers at that status, and the content types its bytes are served as. anyOf marks a status
-// whose shapes may overlap, a refusal's richer body beside errorBody, which the status answers as
-// one of them or more rather than as exactly one.
+// whose shapes may overlap (routeAnswer.Overlaps or a refusal's rich body beside errorBody):
+// a body matches one of them or more rather than exactly one.
 type openAPIAnswer struct {
 	schemas     []map[string]any
 	description string
@@ -1743,6 +1743,9 @@ func (e *openAPIEmitter) responses(route apiRoute, shape routeShape) (*openapi31
 		success.opaque = append(success.opaque, shape.OpaqueContentTypes...)
 	}
 	for _, also := range shape.Also {
+		if also.Overlaps {
+			answer(also.Status).anyOf = true
+		}
 		if also.Advice == nil {
 			if err := add(also.Status, also.Body); err != nil {
 				return nil, err
@@ -1881,8 +1884,8 @@ func (a *openAPIAnswer) response(status int) (*openapi31.Response, error) {
 		for _, schema := range a.schemas {
 			shapes = append(shapes, schema)
 		}
-		// A refusal status's rich body carries code and error too, so it also reads as errorBody:
-		// the shapes overlap, and the body matches at least one of them, not exactly one.
+		// Overlapping alternatives must match at least one shape, not exactly one: a rich
+		// refusal also reads as errorBody, and compact and full lists can both be empty.
 		combinator := "oneOf"
 		if a.anyOf {
 			combinator = "anyOf"

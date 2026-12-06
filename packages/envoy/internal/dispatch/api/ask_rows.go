@@ -528,10 +528,10 @@ type askReach struct {
 	model.IssueRouteReach
 }
 
-// openAskRow is the row of an open ask that every read of open asks answers, built here and
+// openAskRow is the row that every full-card read of open asks answers, built here and
 // nowhere else: the ask rows of GET /api/v1/inbox (listInbox) and of GET /api/v1/me/inbox (an
-// Ask entry's row, readAsks and meInboxAsks), and the rows of GET /api/v1/asks/open
-// (listOpenAsks), which carry what that read has always carried beside it (openAsk). It is the
+// Ask entry's row, readAsks and meInboxAsks), and the rows of GET /api/v1/asks/open?thread=1
+// (listOpenAsks), which carry that read's extras beside it (openAskThreadRow). It is the
 // ask shaped for display, the issue or project document it stands on, the issue's priority and the
 // priority that issue resolves to, the newest reply in its thread, the reader's own snooze and the
 // thread a card renders. scanOpenAskRow reads one out of openAskRowColumns, and finishOpenAskRows

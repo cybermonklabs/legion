@@ -464,10 +464,11 @@ readonly caller_trees=(packages/dispatch/web/src packages/envoy-client/src packa
 # which names the kept reads it deletes and calls nothing.
 #
 # The three fallbacks of the release roll, each by its file and the one function that holds it,
-# each with its line in root-deletes.txt and a test that drives it against the refusal it answers:
+# each with its line in root-deletes.txt and a test that drives the refusal or answer it handles:
 # - the page's openAsksOfTheReleaseBefore (web/src/api/client.ts), which reads GET /api/v1/inbox
-#   and which openAsksQuery calls only where the read of every project's open asks is refused 400
-#   AUTHOR_SESSION_OR_PROJECT_REQUIRED, as a Dispatch process of the release before refuses it;
+#   and which openAsksQuery calls where the read of every project's open asks is refused 400
+#   AUTHOR_SESSION_OR_PROJECT_REQUIRED, or a scoped read answers nonempty compact rows without
+#   thread because a Dispatch process of the release before ignores thread=1;
 # - the page's inboxOfTheReleaseBefore (web/src/api/client.ts), which reads GET /api/v1/inbox and
 #   GET /api/v1/me/replies and which getMeInboxPage, the Inbox page's own reads of
 #   GET /api/v1/me/inbox, calls only where the server answers that read with no route, so that a
@@ -1050,7 +1051,8 @@ names_of() {
   done
   if [[ -n "${route:-}" ]]; then
     sed -nE 's/^[[:space:]]*Handler:[[:space:]]*\(\*server\)\.([A-Za-z0-9_]+),.*$/handler \1/p' "$route"
-    grep -E '^[[:space:]]*Shape:' "$route" | grep -oE '(Response|Params): *(\[\])?[A-Za-z0-9_]+' |
+    awk '/^[[:space:]]*Shape:/ {shape = 1} shape' "$route" |
+      grep -oE '(Response|Params|Body): *(\[\])?[A-Za-z0-9_]+' |
       sed -E 's/^[A-Za-z]+: *(\[\])?/shape /'
   fi
   operation="$(awk -v p="\"$path\": {" "$block"' !f && trimmed() == p {opened(); next}
@@ -1066,7 +1068,9 @@ names_of() {
         f {while (match($0, /components\["schemas"\]\["[A-Za-z0-9_]+"\]/)) {
           s = substr($0, RSTART + 23, RLENGTH - 25); print "contract-type " s; $0 = substr($0, RSTART + RLENGTH)}}' "$generated"
   done | sort -u
-  method="$(awk -v p="this.read(\"$path\"" '/^  [A-Za-z0-9_]+\(/ {m = $1; sub(/\(.*/, "", m)} index($0, p) {print m; exit}' "$web/client.ts")"
+  method="$(awk -v read="this.read(\"$path\"" -v url="routeUrl(\"$path\"" '
+      /^  [A-Za-z0-9_]+\(/ {m = $1; sub(/\(.*/, "", m)}
+      index($0, read) || index($0, url) {print m; exit}' "$web/client.ts")"
   [[ -z "$method" ]] || printf 'client-method %s\n' "$method"
   [[ -n "$method" ]] || return 0
   # The query whose queryFn calls the method, and the words of its key, a spread of a constant key

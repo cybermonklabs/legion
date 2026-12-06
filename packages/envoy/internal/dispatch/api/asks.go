@@ -808,13 +808,34 @@ type openAskOwner struct {
 	Document *askOwnerDocument `json:"document,omitempty"`
 }
 
-// openAsk is one row of GET /api/v1/asks/open: the open-ask row every read of open asks answers
-// (openAskRow, built once in ask_rows.go, which carries the priority its issue resolves to, the
-// read's order), and beside it what this read has carried from its first release - the ask's SPA
-// item route, its age, its owner, and whether a person has replied in its thread.
-// WaitingOn and WaitingOnPerson stand in front of the ask's own two, which a read of an ask may
-// leave out (model.Ask), because every row of this read has always carried both.
+// openAsk is the compact row GET /api/v1/asks/open has answered from its first release.
+// Its fields and their order stay unchanged for callers that do not ask for ?thread=1.
 type openAsk struct {
+	ID         string    `json:"id"`
+	Ref        string    `json:"ref"`
+	Question   string    `json:"question"`
+	Kind       string    `json:"kind"`
+	Urgency    string    `json:"urgency"`
+	CreatedAt  time.Time `json:"created_at"`
+	AgeSeconds int64     `json:"age_seconds"`
+	Priority   *int      `json:"priority"`
+	// ResolvedPriority and PriorityFrom are the ask's issue's (model.Issue's), null on a project
+	// document's ask, which has no issue.
+	ResolvedPriority *int                `json:"resolved_priority"`
+	PriorityFrom     *string             `json:"priority_from"`
+	Owner            openAskOwner        `json:"owner"`
+	HumanReplied     bool                `json:"human_replied"`
+	LastReply        *model.AskLastReply `json:"last_reply"`
+	WaitingOn        string              `json:"waiting_on"`
+	// WaitingOnPerson is the person the ask waits on (askedOfPersonExpression): the person it
+	// was handed to, else its issue's assignee, else its project's default assignee.
+	WaitingOnPerson string `json:"waiting_on_person"`
+}
+
+// openAskThreadRow is the full card row requested with ?thread=1: the shared openAskRow
+// and the open-asks read's ref, age, owner and human-reply flag.
+// WaitingOn and WaitingOnPerson always appear, as they do on the compact row.
+type openAskThreadRow struct {
 	openAskRow
 	Ref          string       `json:"ref"`
 	AgeSeconds   int64        `json:"age_seconds"`
@@ -834,6 +855,16 @@ type openAsksResponse struct {
 	WaitingOnHuman int       `json:"waiting_on_human"`
 	WaitingOnAgent int       `json:"waiting_on_agent"`
 	Asks           []openAsk `json:"asks"`
+}
+
+type openAsksThreadResponse struct {
+	SessionID      string             `json:"session_id"`
+	AsOf           string             `json:"as_of"`
+	OpenedSince    bool               `json:"opened_since"`
+	Count          int                `json:"count"`
+	WaitingOnHuman int                `json:"waiting_on_human"`
+	WaitingOnAgent int                `json:"waiting_on_agent"`
+	Asks           []openAskThreadRow `json:"asks"`
 }
 
 // openAsksWaitingOn turns ?waiting_on= into the login listOpenAsks binds: "" where the key is
@@ -879,12 +910,19 @@ func (s *server) openAsksWaitingOn(ctx context.Context, query url.Values) (strin
 // The read is two statements on the pool, sent as one batch, which runs them in order and each in
 // a snapshot and at a statement_timestamp() of its own: what the scope holds as of now - the moment
 // it answers in as_of, and whether an ask of it, in any state, opened at or after ?since= - and then
-// the rows, each an open-ask row (scanOpenAskRow) with this read's own fields beside it, finished
-// as every read of open asks on the pool finishes them (finishOpenAskRows). The moment is taken
-// first, so a caller that sends it back as its next ?since= is told of every ask opened after it.
+// the rows, compact by default or full card rows with ?thread=1 (scanOpenAskRow).
+// Only the full card rows read their details, threads and display trees (finishOpenAskRows);
+// the compact statement builds its own JSON rows without those reads or the full-card joins.
+// The moment is taken first, so a caller that sends it back as its next ?since= is told of
+// every ask opened after it.
 func (s *server) listOpenAsks(w http.ResponseWriter, r *http.Request) {
 	who, ok := s.actingReader(w, r)
 	if !ok {
+		return
+	}
+	withThread, err := parseAskListThread(r)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	query := r.URL.Query()
@@ -941,21 +979,20 @@ func (s *server) listOpenAsks(w http.ResponseWriter, r *http.Request) {
 	if atCut {
 		clock, args = `$5::timestamptz`, append(args, cut.Time())
 	}
-	// The argument bound after those (last): ?since= in the first statement, and in the second the
-	// login of the caller whose snooze a row carries - the person the credential acts for, and none
-	// for a credential that acts for nobody (openAskRowFrom). The caller's snoozes keep no history,
-	// so at a cut the rows join none, under the join's own alias, and each row leaves its snooze out
-	// (below), as the Inbox's rows do (listInbox).
+	// The argument bound after those (last): ?since= in the first statement, and, for full card
+	// rows in the second, the login of the caller whose snooze a row carries - the person the
+	// credential acts for, and none for a credential that acts for nobody (openAskRowFrom). The
+	// caller's snoozes keep no history, so at a cut the full rows join none, under the join's own
+	// alias, and each row leaves its snooze out (below), as the Inbox's rows do (listInbox).
 	last := "$" + strconv.Itoa(len(args)+1)
-	from := askReadFrom + `
-		left join (select null::timestamptz as snoozed_until) sn on true`
-	rowArgs := slices.Clip(args)
-	if !atCut {
-		snoozer, _ := actorPerson(who)
-		from, rowArgs = openAskRowFrom(last), append(rowArgs, snoozer)
-	}
-	response := openAsksResponse{SessionID: sessionID, Asks: []openAsk{}}
 	var asOf time.Time
+	var openedSince bool
+	var waitingOnHuman, waitingOnAgent int
+	asks := []openAsk{}
+	threadRows := []openAskThreadRow{}
+	// At a cut both shapes leave out waiting_on_person where it rests on a project default the
+	// records do not give (reason D); each row's wording is known because it is open at the cut.
+	at := elementsOf("/asks")
 	batch := &pgx.Batch{}
 	batch.Queue(`
 		select `+clock+`, `+last+`::timestamptz is not null and exists (
@@ -963,52 +1000,136 @@ func (s *server) listOpenAsks(w http.ResponseWriter, r *http.Request) {
 			where `+scope+` and a.created_at >= `+last+`
 		)
 	`, append(slices.Clip(args), since)...).QueryRow(func(row pgx.Row) error {
-		return row.Scan(&asOf, &response.OpenedSince)
+		return row.Scan(&asOf, &openedSince)
 	})
-	batch.Queue(`
-		with recursive subjects as (
-			select distinct i.key from asks a`+askedOfPersonJoins+`
-			where `+listedAsks+` and i.key is not null
-		), `+refs.IssuePriorityTerms+`
-		select `+openAskRowColumns+`,
-		       `+askItemRefExpression+`,
-		       greatest(0, floor(extract(epoch from (`+clock+` - a.created_at))))::bigint,
-		       exists (select 1 from comments c where c.ask_id = a.id and c.author->>'kind' = 'user')
-		`+from+`
-		`+refs.IssuePriorityJoin+`
-		where `+listedAsks+`
-		order by `+refs.IssuePriorityResolved+` asc nulls last, a.created_at asc, a.id
-	`, rowArgs...).Query(func(rows pgx.Rows) error {
-		for rows.Next() {
-			var ask openAsk
-			row, err := scanOpenAskRow(rows, &ask.Ref, &ask.AgeSeconds, &ask.HumanReplied)
-			if err != nil {
+	if withThread {
+		from := askReadFrom + `
+			left join (select null::timestamptz as snoozed_until) sn on true`
+		rowArgs := slices.Clip(args)
+		if !atCut {
+			snoozer, _ := actorPerson(who)
+			from, rowArgs = openAskRowFrom(last), append(rowArgs, snoozer)
+		}
+		batch.Queue(`
+			with recursive subjects as (
+				select distinct i.key from asks a`+askedOfPersonJoins+`
+				where `+listedAsks+` and i.key is not null
+			), `+refs.IssuePriorityTerms+`
+			select `+openAskRowColumns+`,
+			       `+askItemRefExpression+`,
+			       greatest(0, floor(extract(epoch from (`+clock+` - a.created_at))))::bigint,
+			       exists (select 1 from comments c where c.ask_id = a.id and c.author->>'kind' = 'user')
+			`+from+`
+			`+refs.IssuePriorityJoin+`
+			where `+listedAsks+`
+			order by `+refs.IssuePriorityResolved+` asc nulls last, a.created_at asc, a.id
+		`, rowArgs...).Query(func(rows pgx.Rows) error {
+			for rows.Next() {
+				var ref string
+				var ageSeconds int64
+				var humanReplied bool
+				row, err := scanOpenAskRow(rows, &ref, &ageSeconds, &humanReplied)
+				if err != nil {
+					return err
+				}
+				if atCut && row.WaitingOnPerson == "" {
+					leaveOut(r.Context(), at(len(threadRows))+"/waiting_on_person")
+				}
+				switch row.WaitingOn {
+				case "human":
+					waitingOnHuman++
+				case "agent":
+					waitingOnAgent++
+				default:
+					return fmt.Errorf("open ask %q has invalid waiting_on %q", row.ID, row.WaitingOn)
+				}
+				threadRows = append(threadRows, openAskThreadRow{
+					openAskRow: row, Ref: ref, AgeSeconds: ageSeconds,
+					Owner: openAskOwner{Issue: row.Issue, Document: row.Document}, HumanReplied: humanReplied,
+					WaitingOn: row.WaitingOn, WaitingOnPerson: row.WaitingOnPerson,
+				})
+			}
+			return rows.Err()
+		})
+	} else {
+		batch.Queue(`
+			with recursive subjects as (
+				select distinct i.key from asks a`+askedOfPersonJoins+`
+				where `+listedAsks+` and i.key is not null
+			), `+refs.IssuePriorityTerms+`, active as (
+				select
+					a.id::text,
+					`+askItemRefExpression+` as ref,
+					a.question,
+					a.kind,
+					a.urgency,
+					a.created_at,
+					greatest(0, floor(extract(epoch from (`+clock+` - a.created_at))))::bigint as age_seconds,
+					i.priority as priority,
+					`+refs.IssuePriorityResolved+` as resolved_priority,
+					`+refs.IssuePrioritySource+` as priority_from,
+					-- The issue's own assignee beside its key and title, which is not the person the
+					-- question reaches: a question on an issue nobody holds carries a null assignee
+					-- here and the project's default in waiting_on_person below. The Inbox's rows
+					-- carry the pair the same way (askOwnerIssue, api/ask_rows.go).
+					case
+						when i.key is not null then jsonb_build_object('issue', jsonb_build_object('key', i.key, 'title', i.title, 'assignee', i.assignee))
+						else jsonb_build_object('document', jsonb_build_object('project', ar.project_key, 'slug', ar.slug, 'name', ar.name))
+					end as owner,
+					exists (
+						select 1 from comments c
+						where c.ask_id = a.id and c.author->>'kind' = 'user'
+					) as human_replied,
+					case when lr.created_at is null then null else jsonb_build_object(
+						'author', lr.author,
+						'created_at', lr.created_at
+					) end as last_reply,
+					`+waitingOnExpression+` as waiting_on,
+					`+askedOfPersonExpression+` as waiting_on_person
+				from asks a`+askedOfPersonJoins+`
+				`+refs.IssuePriorityJoin+lastReplyJoin+`
+				where `+listedAsks+`
+			)
+			select coalesce((select jsonb_agg(to_jsonb(active) order by resolved_priority asc nulls last, created_at asc, id) from active), '[]'::jsonb)
+		`, args...).QueryRow(func(row pgx.Row) error {
+			var rawAsks []byte
+			if err := row.Scan(&rawAsks); err != nil {
 				return err
 			}
-			ask.openAskRow = row
-			ask.Owner = openAskOwner{Issue: row.Issue, Document: row.Document}
-			ask.WaitingOn, ask.WaitingOnPerson = row.WaitingOn, row.WaitingOnPerson
-			response.Asks = append(response.Asks, ask)
-		}
-		return rows.Err()
-	})
+			if err := json.Unmarshal(rawAsks, &asks); err != nil {
+				return fmt.Errorf("decode open asks: %w", err)
+			}
+			for index, ask := range asks {
+				if atCut && ask.WaitingOnPerson == "" {
+					leaveOut(r.Context(), at(index)+"/waiting_on_person")
+				}
+				switch ask.WaitingOn {
+				case "human":
+					waitingOnHuman++
+				case "agent":
+					waitingOnAgent++
+				default:
+					return fmt.Errorf("open ask %q has invalid waiting_on %q", ask.ID, ask.WaitingOn)
+				}
+			}
+			return nil
+		})
+	}
 	if err := s.deps.Store.Pool.SendBatch(r.Context(), batch).Close(); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	response.AsOf = timestampValue(asOf)
-	for _, ask := range response.Asks {
-		switch ask.WaitingOn {
-		case "human":
-			response.WaitingOnHuman++
-		case "agent":
-			response.WaitingOnAgent++
-		default:
-			s.writeHandlerError(w, r, fmt.Errorf("open ask %q has invalid waiting_on %q", ask.ID, ask.WaitingOn))
-			return
-		}
+	if !withThread {
+		WriteJSON(w, http.StatusOK, openAsksResponse{
+			SessionID: sessionID, AsOf: timestampValue(asOf), OpenedSince: openedSince,
+			Count: len(asks), WaitingOnHuman: waitingOnHuman, WaitingOnAgent: waitingOnAgent, Asks: asks,
+		})
+		return
 	}
-	response.Count = len(response.Asks)
+	response := openAsksThreadResponse{
+		SessionID: sessionID, AsOf: timestampValue(asOf), OpenedSince: openedSince,
+		Count: len(threadRows), WaitingOnHuman: waitingOnHuman, WaitingOnAgent: waitingOnAgent, Asks: threadRows,
+	}
 	listed := make([]*openAskRow, len(response.Asks))
 	for index := range response.Asks {
 		listed[index] = &response.Asks[index].openAskRow
@@ -1022,12 +1143,11 @@ func (s *server) listOpenAsks(w http.ResponseWriter, r *http.Request) {
 	reader.resolve()
 	// At a cut each row leaves out what a row of the Inbox leaves out (inboxAtTheCut): the
 	// caller's snooze, which keeps no history, the fields of askFieldsAtTheCut and of its thread
-	// what threadsAtTheCut names; and the answer what openAsksAtTheCut names.
+	// what threadsAtTheCut names. Waiting-person omissions were recorded while counting the rows above.
 	if atCut {
 		asks := make([]model.Ask, len(response.Asks))
 		threads := make([]*askThread, len(response.Asks))
 		places := make([]string, len(response.Asks))
-		at := elementsOf("/asks")
 		for index := range response.Asks {
 			asks[index] = response.Asks[index].Ask
 			leaveOut(r.Context(), at(index)+"/snoozed_until")
@@ -1042,7 +1162,6 @@ func (s *server) listOpenAsks(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	openAsksAtTheCut(r.Context(), response.Asks)
 	WriteJSON(w, http.StatusOK, response)
 }
 
@@ -1150,7 +1269,7 @@ func parseAskListState(r *http.Request) (string, error) {
 	return state, nil
 }
 
-// parseAskListThread reads ?thread=, which asks an issue's ask list to carry each ask's thread:
+// parseAskListThread reads ?thread=, which asks an ask list to carry each ask's thread:
 // absent is a row without one, `1` is a row with it. Any other value is a caller that meant
 // something this server does not read, refused rather than silently answered without the thread.
 func parseAskListThread(r *http.Request) (bool, error) {

@@ -1495,16 +1495,11 @@ func readOnlySession(t *testing.T, ctx context.Context, databaseURL string) stri
 // projection equality says nothing about this: both sides can agree and the answer a reader gets
 // still change.
 //
-// Every read but one must answer exactly what the older build answers. The one is GET
-// /api/v1/asks/open: this change makes it the Inbox's read of open asks, so each ask it lists now
-// carries the Inbox's ask row (contracts' OpenAskRow) and with it fields the older build's row did
-// not answer (openAskFieldsAdded). Each of its ask rows is held to every field the older build's
-// row answers, equal, and may carry beside them only the fields that list names; the rest of its
-// answer must be equal whole, as every other read's is. One field of those rows, age_seconds, is
-// the ask's age in whole seconds at the moment each build answered, so two reads a second apart
-// answer it a second apart: it is held to at least the older build's and at most that plus the
-// whole seconds measured from the start of the older build's read to the end of this build's, and
-// every other field strictly.
+// Every read must answer exactly what the older build answers, the default compact rows of GET
+// /api/v1/asks/open included. One field of those rows, age_seconds, is the ask's age in whole
+// seconds at the moment each build answered, so two reads a second apart answer it a second apart:
+// it is held to at least the older build's and at most that plus the whole seconds measured from
+// the start of the older build's read to the end of this build's, and every other field strictly.
 //
 // A read counts as compared only where the older build's answer holds something
 // (answerElements): two empty lists agree field for field and prove nothing, so each read that
@@ -1543,7 +1538,7 @@ func compareTheOldReadWithTheNew(t *testing.T, older, databaseURL string, now *d
 		{path: "/api/v1/artifacts/" + seeded.artifact + "/blocks"},
 		{path: "/api/v1/artifacts/" + seeded.artifact + "/references", lists: []string{"outgoing", "referenced_by"}},
 		{path: "/api/v1/projects/" + seeded.project + "/artifacts"},
-		{path: "/api/v1/asks/open?project=" + seeded.project, lists: []string{"asks"}, added: openAskFieldsAdded},
+		{path: "/api/v1/asks/open?project=" + seeded.project, lists: []string{"asks"}, added: []string{}},
 		{path: "/api/v1/inbox"},
 	}
 	compared, differing := 0, 0
@@ -1577,19 +1572,10 @@ func compareTheOldReadWithTheNew(t *testing.T, older, databaseURL string, now *d
 	requireADenominator(t, "the old read beside the new read", compared)
 }
 
-// openAskFieldsAdded are the fields of contracts' OpenAskRow that each ask of this build's GET
-// /api/v1/asks/open carries and the older build's did not answer: the read now carries the Inbox's
-// ask row (compareTheOldReadWithTheNew).
-var openAskFieldsAdded = []string{
-	"anchor", "answer", "artifact_id", "asked_of", "asked_of_at", "asked_of_by", "author", "block_id", "edited_at",
-	"issue", "issue_key", "multiple", "opened_event_id", "options", "referenced_by_count", "revision",
-	"snoozed_until", "state", "thread",
-}
-
 // answerDifferences names each way this build's answer is differs from the older build's was. A
-// read that may add no field (added nil) differs wherever the two are not equal whole. One that may
-// (added) differs, each named by its field, where a field of the answer's object or of a row listed
-// under lists that the older build answers is dropped or answered otherwise, where this build's
+// read with added nil differs wherever the two are not equal whole. One with added non-nil
+// compares each field of the answer's object or of a row listed under lists: it differs where a
+// field the older build answers is dropped or answered otherwise, where this build's
 // object carries a field the older build's does not, where a list holds another number of rows,
 // and where one of this build's rows carries a field the older build's row does not and added does
 // not name. A row's age_seconds is answered otherwise only where this build's is below the older
@@ -1656,7 +1642,7 @@ func answerDifferences(was, is any, lists, added []string, between int64) []stri
 			heldEqual(at, wasRow, isRow)
 			for name := range isRow {
 				if _, answered := wasRow[name]; !answered && !slices.Contains(added, name) {
-					found = append(found, at+name+" is added, which openAskFieldsAdded does not name")
+					found = append(found, at+name+" is added, which the read's added fields do not name")
 				}
 			}
 		}

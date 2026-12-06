@@ -2179,8 +2179,11 @@ So for each surface the two builds share, this is what build N+1 may change whil
   The release that reads a new value or token shape ships before the release that sends or mints it.
   A reader that meets a value it does not know answers without it where it can:
   `GET /api/v1/references?kind=` answers no edges of a kind this build does not emit and lists that kind in `unknown_kinds`.
-  This release crosses that order once: it both reads and sends the scopeless `GET /api/v1/asks/open`, with neither `author_session` nor `project`, which a pod of the release before refuses with `400 AUTHOR_SESSION_OR_PROJECT_REQUIRED`;
-  the page falls back on that refusal to the reads the scopeless form replaces.
+  This release both reads and sends the scopeless `GET /api/v1/asks/open`, with neither `author_session` nor `project`, and its `thread=1` full-card form.
+  The default response stays compact and keeps the earlier build's field order and values.
+  A process of the release before refuses the scopeless form with `400 AUTHOR_SESSION_OR_PROJECT_REQUIRED`, and ignores `thread=1` on scoped requests, returning compact rows without `thread`.
+  The page falls back to `GET /api/v1/inbox` under the same project on that refusal or on a nonempty compact answer, so every cached project scope still holds full card rows.
+  An empty answer needs no fallback, and neither case retries the open-asks request.
 
 - **Socket frames.**
   A new member is additive: the delivery socket (`/ws/delivery`) ignores a member a frame does not declare (`decodeSocketClientFrame`).
@@ -6629,7 +6632,8 @@ An answer names a member only when it leaves that member out.
 
 - `GET /api/v1/asks/{id}`: `/ask/referenced_by_count`, `/ask/revision`, `/ask/options/*/id`, `/ask/answer/id`, `/ask/waiting_on_person`, `/ask/approval/documents`, `/ask/question`, `/ask/options`, `/ask/multiple`, `/ask/urgency`, `/ask/question_tree`, `/route_status`, `/route_holder`, `/route_status_reason`, `/replies/*/body`, `/replies/*/reply_block/text`, `/replies/*/reply_block/removed`, `/replies/*/reply_block/text_tree`, `/replies/*/deliveries/*/state`, `/replies/*/deliveries/*/reply_id`, `/replies/*/deliveries/*/envelope_id`, `/replies/*/deliveries/*/resolve_error`, `/replies/*/deliveries/*/created_at`, `/replies/*/deliveries/*/delivery`, `/replies/*/deliveries/*/session_id`, `/replies/*/anchor/orphaned`, `/ask/anchor_block`, `/ask/anchor/block_id`, `/replies/*/anchor/block_id`.
 
-- `GET /api/v1/asks/open`: `/asks/*/snoozed_until`, `/asks/*/referenced_by_count`, `/asks/*/revision`, `/asks/*/options/*/id`, `/asks/*/answer/id`, `/asks/*/waiting_on_person`, `/asks/*/approval/documents`, `/asks/*/question`, `/asks/*/options`, `/asks/*/multiple`, `/asks/*/urgency`, `/asks/*/question_tree`, `/asks/*/thread/route_status`, `/asks/*/thread/route_holder`, `/asks/*/thread/route_status_reason`, `/asks/*/thread/replies/*/body`, `/asks/*/thread/replies/*/reply_block/text`, `/asks/*/thread/replies/*/reply_block/removed`, `/asks/*/thread/replies/*/reply_block/text_tree`, `/asks/*/thread/replies/*/deliveries/*/state`, `/asks/*/thread/replies/*/deliveries/*/reply_id`, `/asks/*/thread/replies/*/deliveries/*/envelope_id`, `/asks/*/thread/replies/*/deliveries/*/resolve_error`, `/asks/*/thread/replies/*/deliveries/*/created_at`, `/asks/*/thread/replies/*/deliveries/*/delivery`, `/asks/*/thread/replies/*/deliveries/*/session_id`, `/asks/*/thread/replies/*/anchor/orphaned`, `/asks/*/anchor/block_id`, `/asks/*/thread/replies/*/anchor/block_id`.
+- `GET /api/v1/asks/open` without `thread=1` can leave out only each row's `waiting_on_person`.
+  With `thread=1`: `/asks/*/snoozed_until`, `/asks/*/referenced_by_count`, `/asks/*/revision`, `/asks/*/options/*/id`, `/asks/*/answer/id`, `/asks/*/waiting_on_person`, `/asks/*/approval/documents`, `/asks/*/question`, `/asks/*/options`, `/asks/*/multiple`, `/asks/*/urgency`, `/asks/*/question_tree`, `/asks/*/thread/route_status`, `/asks/*/thread/route_holder`, `/asks/*/thread/route_status_reason`, `/asks/*/thread/replies/*/body`, `/asks/*/thread/replies/*/reply_block/text`, `/asks/*/thread/replies/*/reply_block/removed`, `/asks/*/thread/replies/*/reply_block/text_tree`, `/asks/*/thread/replies/*/deliveries/*/state`, `/asks/*/thread/replies/*/deliveries/*/reply_id`, `/asks/*/thread/replies/*/deliveries/*/envelope_id`, `/asks/*/thread/replies/*/deliveries/*/resolve_error`, `/asks/*/thread/replies/*/deliveries/*/created_at`, `/asks/*/thread/replies/*/deliveries/*/delivery`, `/asks/*/thread/replies/*/deliveries/*/session_id`, `/asks/*/thread/replies/*/anchor/orphaned`, `/asks/*/anchor/block_id`, `/asks/*/thread/replies/*/anchor/block_id`.
 
 - `GET /api/v1/inbox`: `/*/snoozed_until`, `/*/referenced_by_count`, `/*/revision`, `/*/options/*/id`, `/*/answer/id`, `/*/waiting_on_person`, `/*/approval/documents`, `/*/question`, `/*/options`, `/*/multiple`, `/*/urgency`, `/*/question_tree`, `/*/thread/route_status`, `/*/thread/route_holder`, `/*/thread/route_status_reason`, `/*/thread/replies/*/body`, `/*/thread/replies/*/reply_block/text`, `/*/thread/replies/*/reply_block/removed`, `/*/thread/replies/*/reply_block/text_tree`, `/*/thread/replies/*/deliveries/*/state`, `/*/thread/replies/*/deliveries/*/reply_id`, `/*/thread/replies/*/deliveries/*/envelope_id`, `/*/thread/replies/*/deliveries/*/resolve_error`, `/*/thread/replies/*/deliveries/*/created_at`, `/*/thread/replies/*/deliveries/*/delivery`, `/*/thread/replies/*/deliveries/*/session_id`, `/*/thread/replies/*/anchor/orphaned`, `/*/anchor/block_id`, `/*/thread/replies/*/anchor/block_id`.
 
@@ -6680,7 +6684,7 @@ The reasons, which `asof.AbsentFields` gives for each member:
   So these four are left out at a cut where the wording of the ask's newest event at the cut is not the wording just after it by the record: the previous wording of its next edit, the wording of its next other event, or the row's (`asof.AsksWordingUnknownStatement`).
   So is each member that an answer draws from that wording: the question's tree, which an answer carries for a request that sends `Dispatch-Trees: 1` (the trees of the options go out with the options), the question of the ask that an agent's answer is on, and the snippet of an ask hit of a search, with its tree.
   An event log's ask events keep their wording, which is each event's own record.
-  `GET /api/v1/asks/open` leaves out no wording: the restore writes only an ask decided before the edit that it undoes, so the record gives the wording of each ask open at the cut.
+  The compact `GET /api/v1/asks/open` leaves out no wording: the restore writes only an ask decided before the edit that it undoes, so the record gives the wording of each ask open at the cut.
 
 - A check's version and digest, and whether a check's words moved after a result, come from the block index, which can be written after the version is saved: a write leaves it to the block-index reconciliation for a version of more than 2,000 blocks or whose tree does not render as its markdown, and the reconciliation re-indexes a version in place.
   No record gives the time of that write, so an answer at any cut leaves out each check's `version` and `sha256` and each result's `check_words_moved`, whatever the block index holds.
@@ -7282,7 +7286,7 @@ Each item below names a path with its method and identity, then its purpose.
 
 - `/api/v1/inbox?project=&assignee=` (GET; cookie, trusted header, or bearer; needs the `person` scope)
 
-  Kept for one release, for a page or `dispatch` command of the release before: no page or command of this release calls it but the three fallbacks of a roll (Two builds at once, above), the page's read of every project's open asks (`openAsksOfTheReleaseBefore`), the Inbox page's reads of its rows (`getMeInboxPage` and `inboxOfTheReleaseBefore` in `web/src/api/client.ts`), which ask `GET /api/v1/me/inbox` once and read this route and `GET /api/v1/me/replies` where it has no route, and `dispatch inbox`'s (`inboxReadOfTheReleaseBefore`), and the Inbox reads `GET /api/v1/me/inbox`.
+  Kept for one release, for a page or `dispatch` command of the release before: no page or command of this release calls it but the three fallbacks of a roll (Two builds at once, above), the page's open asks at every project scope (`openAsksOfTheReleaseBefore`, when the earlier server refuses the scopeless form or answers compact rows), the Inbox page's reads of its rows (`getMeInboxPage` and `inboxOfTheReleaseBefore` in `web/src/api/client.ts`), which ask `GET /api/v1/me/inbox` once and read this route and `GET /api/v1/me/replies` where it has no route, and `dispatch inbox`'s (`inboxReadOfTheReleaseBefore`), and the Inbox reads `GET /api/v1/me/inbox`.
   List open asks newest-first, including their issue key, title, and assignee.
   `assignee=me|unassigned|<email>` filters on the person each ask waits on — whoever it was handed to, the assignee of its issue until somebody hands it on, and the default assignee of its project while the issue holds nobody — so it keeps the asks waiting on the caller or on that person, and `unassigned` keeps the asks that chain names nobody for, which every project naming a default assignee leaves none of;
   an email nobody has signed in with is `400 ASSIGNEE_NOT_ALLOWED`.
@@ -8174,7 +8178,7 @@ Each item below names a path with its method and identity, then its purpose.
   Each refusal is `400 INVALID_QUERY`, names the parameter and the values it takes, and answers no thread:
   `limit`, `before`, `author` or `person` without `order=activity`, an `order` other than `activity`, a `limit` that is not an integer from 1 to 100, a `before` that is not a position this API wrote, an empty `author`, a `person` value the route does not take, and any of `order`, `limit`, `before`, `author` and `person` given twice.
 
-- `/api/v1/asks/open?author_session=|project=&waiting_on=&since=` (GET; cookie, trusted header, or bearer)
+- `/api/v1/asks/open?author_session=|project=&waiting_on=&since=&thread=1` (GET; cookie, trusted header, or bearer)
 
   List open asks on open issues and project documents, by priority and then oldest first, with counts:
   `author_session` keeps one session's own, `project` every open ask on one project's issues and documents, and neither every open ask of every project.
@@ -8183,8 +8187,13 @@ Each item below names a path with its method and identity, then its purpose.
   `waiting_on` narrows to the asks that wait on one person, a login of a person who has signed in, compared with the `waiting_on_person` each row names: the person the ask was handed to, else its issue's assignee, else its project's default assignee;
   a blank value, a repeated key or a login nobody has signed in as is `400 INVALID_QUERY`.
   `since` (one RFC3339 time, else `400 INVALID_SINCE`) sets `opened_since` to whether an ask of the scope, in any state, opened at or after it, and `as_of` is the moment the read answers in, so a caller that sends it back as its next `since` is told of every ask opened after it.
-  Each row is the open-ask row an ask card draws, with `ref`, `age_seconds`, `owner`, `human_replied`, `waiting_on` (`human` or `agent`) and `waiting_on_person` beside it, and the answer is `{session_id, as_of, opened_since, count, waiting_on_human, waiting_on_agent, asks}`.
-  A pod of the release before refuses the form with neither `author_session` nor `project` with `400 AUTHOR_SESSION_OR_PROJECT_REQUIRED` (Two builds at once, above).
+  By default each row keeps the compact fields, in order: `id`, `ref`, `question`, `kind`, `urgency`, `created_at`, `age_seconds`, `priority`, `resolved_priority`, `priority_from`, `owner`, `human_replied`, `last_reply`, `waiting_on` (`human` or `agent`) and `waiting_on_person`.
+  Compact rows carry no `question_tree`, even under the display-trees header, and read no thread, reach, backlinks or other full-card details.
+  `thread=1` opts into the full card row: the ask, its issue or project document, priority, newest reply, the caller's snooze and the thread, with `ref`, `age_seconds`, `owner` and `human_replied` beside it.
+  Any other nonempty `thread` value is `400 INVALID_ASK_THREAD`.
+  Both forms answer `{session_id, as_of, opened_since, count, waiting_on_human, waiting_on_agent, asks}`; the contracts keep `OpenAsk` and `OpenAsksResponse` compact and name the full forms `OpenAskThreadRow` and `OpenAsksThreadResponse`.
+  A process of the release before refuses the scopeless form with `400 AUTHOR_SESSION_OR_PROJECT_REQUIRED`, and ignores `thread=1` on a scoped request.
+  The page recognizes nonempty compact rows without `thread` and reads full rows from the earlier Inbox route at that project scope (Two builds at once, above).
 
 - `/api/v1/asks/{id}` (GET; cookie, trusted header, or bearer)
 

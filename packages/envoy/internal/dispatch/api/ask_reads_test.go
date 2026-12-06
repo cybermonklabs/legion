@@ -468,14 +468,14 @@ func askIDsOf(rows []openAskRow) []string {
 	return ids
 }
 
-// openAskIDsOf is askIDsOf over the rows of GET /api/v1/asks/open, each the open-ask row it
-// carries.
+// openAskIDsOf is the compact open-ask rows' ids, sorted as askIDsOf sorts the full rows.
 func openAskIDsOf(rows []openAsk) []string {
-	listed := make([]openAskRow, len(rows))
+	ids := make([]string, len(rows))
 	for index, row := range rows {
-		listed[index] = row.openAskRow
+		ids[index] = row.ID
 	}
-	return askIDsOf(listed)
+	slices.Sort(ids)
+	return ids
 }
 
 // waitingOnFixture is three questions on two issues of one project, each waiting on one of the
@@ -596,9 +596,89 @@ func TestOpenAsksWithNeitherScopeAnswerEveryVisibleProjectAndNoInvisibleAsk(t *t
 	}
 }
 
+// The default shape keeps the original compact fields even when a reader asks for display
+// trees; only thread=1 opts into the full card row.
+func TestOpenAsksKeepCompactRowsUnlessThreadsAreRequested(t *testing.T) {
+	t.Parallel()
+	handler := newTestHandler(t)
+	issue := createInteractionIssue(t, handler, "TEST", "Compact open asks", "A spec")
+	askID := createIssueAsk(t, handler, issue.Key, "Which shape?")
+	want := []string{
+		"id", "ref", "question", "kind", "urgency", "created_at", "age_seconds", "priority",
+		"resolved_priority", "priority_from", "owner", "human_replied", "last_reply",
+		"waiting_on", "waiting_on_person",
+	}
+	for _, query := range []string{"project=TEST", "project=TEST&thread=1"} {
+		response := treesRequest(t, handler, "/api/v1/asks/open?"+query, true)
+		rows := decodeBody[struct {
+			Asks []map[string]json.RawMessage `json:"asks"`
+		}](t, response).Asks
+		if len(rows) != 1 || string(rows[0]["id"]) != `"`+askID+`"` {
+			t.Fatalf("%s answers %s, want only %s", query, response.Body.String(), askID)
+		}
+		if strings.Contains(query, "thread=1") {
+			for _, field := range []string{"thread", "question_tree", "snoozed_until", "author", "options", "opened_event_id"} {
+				if _, given := rows[0][field]; !given {
+					t.Errorf("opted-in row has no %s: %s", field, response.Body.String())
+				}
+			}
+		} else if got := slices.Sorted(maps.Keys(rows[0])); !slices.Equal(got, slices.Sorted(slices.Values(want))) {
+			t.Errorf("compact row carries %v, want %v", got, want)
+		}
+	}
+}
+
+func TestOpenAsksRejectAnInvalidThreadValue(t *testing.T) {
+	t.Parallel()
+	handler := newTestHandler(t)
+	for _, value := range []string{"0", "true", "2"} {
+		response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/asks/open?project=TEST&thread="+value, nil, "alice")
+		refusal := decodeBody[struct{ Code string }](t, response)
+		if response.Code != http.StatusBadRequest || refusal.Code != "INVALID_ASK_THREAD" {
+			t.Errorf("thread=%s answers %d %s, want 400 INVALID_ASK_THREAD", value, response.Code, response.Body.String())
+		}
+	}
+}
+
+// Compact rows spell last_reply.created_at as PostgreSQL's JSON text, the bytes main answers,
+// while full card rows keep the UTC-Z spelling.
+func TestCompactOpenAsksKeepTheLegacyLastReplyTimestamp(t *testing.T) {
+	t.Parallel()
+	handler, database := newTestHandlerWithStore(t)
+	issue := createInteractionIssue(t, handler, "TEST", "Compact reply timestamp", "A spec")
+	askID := createIssueAsk(t, handler, issue.Key, "When was the reply?")
+	reply := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments",
+		map[string]any{"body": "At this time.", "ask_id": askID}, "alice")
+	if reply.Code != http.StatusCreated {
+		t.Fatalf("reply to the ask: status=%d body=%s", reply.Code, reply.Body.String())
+	}
+	var original []byte
+	if err := database.Pool.QueryRow(t.Context(), `
+		select jsonb_build_object('author', author, 'created_at', created_at)
+		from comments where ask_id = $1
+	`, askID).Scan(&original); err != nil {
+		t.Fatalf("read the original compact timestamp encoding: %v", err)
+	}
+	want := decodeJSONBytes[model.AskLastReply](t, original)
+	instant, err := time.Parse(time.RFC3339Nano, want.CreatedAt)
+	if err != nil {
+		t.Fatalf("parse the fixture's PostgreSQL timestamp %q: %v", want.CreatedAt, err)
+	}
+	if want.CreatedAt == timestampValue(instant) {
+		t.Fatalf("the fixture's PostgreSQL timestamp %q does not distinguish the full-card UTC-Z encoding", want.CreatedAt)
+	}
+	rows := openAsksRows(t, handler, url.Values{"project": {"TEST"}}, "alice")
+	if len(rows) != 1 || rows[0].ID != askID || rows[0].LastReply == nil {
+		t.Fatalf("compact asks hold %v, want %s with its reply", rows, askID)
+	}
+	if got := rows[0].LastReply.CreatedAt; got != want.CreatedAt {
+		t.Errorf("compact last_reply.created_at = %q, want the original PostgreSQL JSON text %q", got, want.CreatedAt)
+	}
+}
+
 // One ask, read through the three reads that answer its row - GET /api/v1/inbox, the Ask entry of
-// GET /api/v1/me/inbox and GET /api/v1/asks/open - answers the same row in each, field for field:
-// the row is built once (openAskRow), and the open-asks read only adds its own four fields beside
+// GET /api/v1/me/inbox and GET /api/v1/asks/open?thread=1 - answers the same row in each, field
+// for field: the row is built once (openAskRow), and the opted-in open-asks read adds four fields beside
 // it. The ask carries a reply in its thread and the reader's snooze, so the row is not mostly
 // nulls.
 func TestTheOpenAskRowOfTheThreeReadsIsBuiltOnce(t *testing.T) {
@@ -649,7 +729,7 @@ func TestTheOpenAskRowOfTheThreeReadsIsBuiltOnce(t *testing.T) {
 	one := rowOf("GET /api/v1/me/inbox", entries)
 	open := rowOf("GET /api/v1/asks/open", decodeJSONBytes[struct {
 		Asks []map[string]json.RawMessage `json:"asks"`
-	}](t, read("/api/v1/asks/open?waiting_on=alice")).Asks)
+	}](t, read("/api/v1/asks/open?waiting_on=alice&thread=1")).Asks)
 
 	if string(inbox["snoozed_until"]) == "null" || string(inbox["last_reply"]) == "null" {
 		t.Fatalf("the Inbox's row carries snoozed_until %s and last_reply %s, want both set", inbox["snoozed_until"], inbox["last_reply"])

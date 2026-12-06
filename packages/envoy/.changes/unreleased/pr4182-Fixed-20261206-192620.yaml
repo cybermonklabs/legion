@@ -1,0 +1,5 @@
+kind: Fixed
+body: Open-ask lists keep the existing compact response unless the caller sends `thread=1`. Compact reads skip full-card hydration and at a past-time cut name only compact fields absent; opted-in reads retain the full card and thread. Invalid thread values are refused with `INVALID_ASK_THREAD`.
+time: 2026-12-06T19:26:20Z
+custom:
+    Issue: pr4182

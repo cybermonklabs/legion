@@ -903,6 +903,9 @@ function answerFor(
     case "GET /api/v1/agents/{session_id}/answers":
       return Response.json({ session_id: params.session_id, since: AT, total: 0, items: [] });
     case "GET /api/v1/asks/open":
+      if (query.has("waiting_on") && query.get("thread") !== "1") {
+        return refusal(400, "INVALID_ASK_THREAD", "the Inbox requires thread=1");
+      }
       return Response.json(OPEN_ASKS);
     case "GET /api/v1/references":
       return Response.json({

@@ -4,6 +4,7 @@ import type {
   CommentThreadPage,
   IdempotencyLandedCode,
   MessageThreadPage,
+  OpenAsksThreadResponse,
 } from "@legion/contracts";
 import {
   AUTH_NO_IDENTITY,
@@ -1260,8 +1261,8 @@ export class DispatchApiClient {
    *  this client with (`Dispatch-Trees`, in `answered`) included: the route table names each
    *  shaped read, so the trees are part of the body the document holds. A read states a response
    *  shape of its own only where the document cannot hold it, each saying beside it what that
-   *  is: `getIssueEvents` and `listIssueAskThreads`, which go through `json` with `routeUrl`, and
-   *  `getIssueReferences`, which a build older than the document answers with less. */
+   *  is: `getIssueEvents`, `listIssueAskThreads` and `listOpenAsks`, which go through `json` with
+   *  `routeUrl`, and `getIssueReferences`, which an older build answers with less. */
   private async read<P extends PathsOf<"get">>(
     pattern: P,
     params: PathParams<Op<P, "get">>,
@@ -1580,19 +1581,21 @@ export class DispatchApiClient {
 
   /** `GET /api/v1/asks/open`: the open asks the caller may see, by priority and then oldest
    *  first, with their counts - every project's with no narrowing, one project's under `project`,
-   *  and only those that wait on one person under `waiting_on`. Each row carries the ask's thread
-   *  and the fields an Inbox row draws. */
-  listOpenAsks(query: Query<"/api/v1/asks/open", "get"> = {}) {
-    return this.read("/api/v1/asks/open", {}, query);
+   *  and only those that wait on one person under `waiting_on`. Always asks for `thread=1`,
+   *  the full card rows rather than the compact default; like `listIssueAskThreads`, this read
+   *  names the opted-in answer instead of the route's default answer. */
+  listOpenAsks(query: Query<"/api/v1/asks/open", "get"> = {}): Promise<OpenAsksThreadResponse> {
+    return this.json<OpenAsksThreadResponse>(
+      routeUrl("/api/v1/asks/open", {}, { ...query, thread: "1" })
+    );
   }
 
   /**
    * The open asks under `query`, read as the page of the release before read them, from
-   * `GET /api/v1/inbox` under the same `project`. `openAsksQuery` reads it only where a Dispatch
-   * process of the release before refused `listOpenAsks` (`refusesOpenAsksWithNoNarrowing`): such
-   * a process takes `GET /api/v1/asks/open` only with `project` or `author_session`. So every
-   * page that draws every project's open asks still loads while such a process serves, during a
-   * roll or after a rollback.
+   * `GET /api/v1/inbox` under the same `project`. `openAsksQuery` reads it when a Dispatch
+   * process of the release before refuses the scopeless form (`refusesOpenAsksWithNoNarrowing`)
+   * or ignores `thread=1` and answers nonempty compact rows without `thread`.
+   * Every project scope therefore keeps full card rows during a roll or after a rollback.
    * kept for one release: open-asks-scopeless-fallback
    */
   openAsksOfTheReleaseBefore(query: { readonly project?: string }) {

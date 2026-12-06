@@ -619,8 +619,8 @@ function inboxAskRows(when: When) {
   return rows.map((row) => presentOnly(row, when, ["snoozed_until"]));
 }
 
-/** `GET /api/v1/asks/open?waiting_on=...`: the caller's open asks, read at a cut by
- *  `dispatch inbox --as-of`. */
+/** `GET /api/v1/asks/open?waiting_on=...&thread=1`: the caller's full ask rows, read at a cut
+ *  by `dispatch inbox --as-of`. */
 function inboxOpenAsks(when: When): Answered {
   const asks = inboxAskRows(when);
   return {
@@ -727,7 +727,10 @@ function answerFor(
     case "GET /api/v1/agents/{session_id}/answers":
       return answers(when);
     case "GET /api/v1/asks/open":
-      return query.has("waiting_on") ? inboxOpenAsks(when) : openAsks(when);
+      if (query.has("waiting_on")) {
+        return query.get("thread") === "1" ? inboxOpenAsks(when) : undefined;
+      }
+      return openAsks(when);
     case "GET /api/v1/references":
       return {
         body: {

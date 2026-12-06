@@ -18,6 +18,9 @@ import (
 type routeAnswer struct {
 	Status int
 	Body   any
+	// Overlaps permits a body to match another answer at this status too (anyOf rather than
+	// oneOf). Compact and full open-ask lists, for example, both answer the same empty list.
+	Overlaps bool
 	// Advice and OtherAdvice are the advice shapes this answer carries beside Body, as
 	// routeShape's are for the success answer: nil for an answer that carries none.
 	Advice      any
@@ -61,9 +64,10 @@ type routeShape struct {
 	// a shape of the answer rather than a second answer: OpenAPI keys a response on its status,
 	// and both arms are the same status.
 	Nullable bool
-	// Also are the route's other answers, each at a status of its own: the second success of a
-	// route that answers 200 or 201 by state, and the 304 of a /api/v1 conditional read. The
-	// emitter declares the 304 of each /api/v2 read the conditional-read layer serves itself
+	// Also are the route's other answers: a second shape at the same status, the second success
+	// of a route that answers 200 or 201 by state, and the 304 of a /api/v1 conditional read.
+	// Overlapping shapes at one status mark routeAnswer.Overlaps.
+	// The emitter declares the 304 of each /api/v2 read the conditional-read layer serves itself
 	// (apiRoute.tagsItsAnswers), so no /api/v2 row names one here.
 	Also []routeAnswer
 	// Request is a zero value of the request body's Go type, nil for a route that takes none.
@@ -696,6 +700,8 @@ type openAsksQuery struct {
 	WaitingOn string `query:"waiting_on"`
 	// Since lists the asks opened at or after this one RFC3339 time.
 	Since string `query:"since"`
+	// Thread, `1`, adds the full card fields and thread; absent keeps the compact row.
+	Thread string `query:"thread" enum:"1"`
 	// AsOf is the cut the route answers as of (asOfQuery). At a cut the answer's as_of is the
 	// cut, and each ask's age_seconds counts from the cut.
 	AsOf string `query:"as_of"`
