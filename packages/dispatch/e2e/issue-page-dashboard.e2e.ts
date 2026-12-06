@@ -1090,7 +1090,7 @@ test("every text Dashboard draws carries one mark, the page's on its labels and 
         chrome: [
           ...labels,
           ASK_KIND_WORDS.question,
-          ASK_LINE_WORDS.urgency.high,
+          URGENCY_LABELS.high,
           ASK_LINE_WORDS.waiting_on,
           ASK_FORM_WORDS.answer,
           ...authorLine.chrome,

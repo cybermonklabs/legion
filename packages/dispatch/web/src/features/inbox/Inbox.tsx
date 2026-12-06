@@ -197,7 +197,7 @@ import {
   InboxGroupedByContext,
   RowApprovalMark,
   RowAvatar,
-  RowPriorityMark,
+  RowPriorityTag,
   RowStatusMark,
   RowUrgencyColumn,
 } from "./RowMarks";
@@ -480,7 +480,7 @@ function ShortRowFrame({
             ) : (
               <ShortensAway line="one">{title}</ShortensAway>
             )}
-            <RowPriorityMark priority={rowPriority(row)} />
+            <RowPriorityTag compact priority={rowPriority(row)} />
             <RowUrgencyColumn urgency={rowUrgency(row)} />
           </div>
           <div

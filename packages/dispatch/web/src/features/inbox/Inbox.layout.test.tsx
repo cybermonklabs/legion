@@ -134,7 +134,7 @@ test("on the phone layout a row holds, in order, its checkbox, who wrote, its st
     total: 2,
   });
   // Grouped by nothing, so every row wears its own priority: a list grouped by priority says it
-  // in its bands (`RowPriorityMark`).
+  // in its bands (`RowPriorityTag`).
   const { unmount } = renderInbox("/?group=none");
 
   // Each part of a row, by what draws it; a row without the part has none.

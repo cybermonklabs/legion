@@ -67,13 +67,11 @@ function Body({
   ask,
   frame = "card",
   renderText = markdownText,
-  urgencyWord = false,
 }: {
   agentNames?: AgentNames;
   ask: Ask;
   frame?: "block" | "card";
   renderText?: AskTextRenderer;
-  urgencyWord?: boolean;
 }): ReactNode {
   const form = useAskAnswerForm({
     answer: refuse,
@@ -91,7 +89,6 @@ function Body({
       form={form}
       frame={frame}
       renderText={renderText}
-      urgencyWord={urgencyWord}
     />
   );
 }
@@ -515,9 +512,7 @@ test("the ask body sends no request", async () => {
   const request = spyOn(globalThis, "fetch").mockRejectedValue(
     new Error("the ask body sent a request")
   );
-  const view = draw(
-    <Body agentNames="cache" ask={approvalAsk()} renderText={plainText} urgencyWord />
-  );
+  const view = draw(<Body agentNames="cache" ask={approvalAsk()} renderText={plainText} />);
   try {
     const body = within(bodyOf(view.container));
     expect(await body.findByRole("radio", { name: "Approve" })).toBeTruthy();
@@ -535,33 +530,14 @@ test("the ask body sends no request", async () => {
   }
 });
 
-test("the urgency word stands beside the kind where the caller sets it, and nowhere else", async () => {
-  const set = draw(<Body ask={openAsk({ urgency: "high" })} urgencyWord />);
+// The card's head says the urgency (`inbox/AskFrameHead.tsx`), so the body's first line never does.
+test("the first line draws no urgency word beside the kind", async () => {
+  const view = draw(<Body ask={openAsk({ urgency: "high" })} />);
   try {
-    const body = bodyOf(set.container);
-    const kind = await within(body).findByText("question", { exact: true });
-    const high = within(body).getByText("High", { exact: true });
-    // The urgency word, then the mark between them, then the kind: side by side on one line.
-    expect(high.parentElement).toBe(kind.parentElement);
-    expect(high.nextElementSibling?.nextElementSibling).toBe(kind);
-  } finally {
-    set.unmount();
-  }
-  const unset = draw(<Body ask={openAsk({ urgency: "high" })} />);
-  try {
-    const body = bodyOf(unset.container);
+    const body = bodyOf(view.container);
     await within(body).findByText("question", { exact: true });
     expect(within(body).queryByText("High", { exact: true })).toBe(null);
   } finally {
-    unset.unmount();
-  }
-  // An ask of urgency med or low carries no word, wherever it is set.
-  const med = draw(<Body ask={openAsk({ urgency: "med" })} urgencyWord />);
-  try {
-    const body = bodyOf(med.container);
-    await within(body).findByText("question", { exact: true });
-    expect(within(body).queryByText("Medium", { exact: true })).toBe(null);
-  } finally {
-    med.unmount();
+    view.unmount();
   }
 });

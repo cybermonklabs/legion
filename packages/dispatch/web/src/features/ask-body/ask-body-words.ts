@@ -62,10 +62,9 @@ export const ASK_KIND_WORDS = Object.freeze({
   question: "Question",
 } as const);
 
-/** The body's first line and the line under it: the kind of every ask, the urgency word a
- *  caller that sets `urgencyWord` has drawn beside it, who asked, the label of where the ask
- *  stands, and whose turn it is. The header draws the same asker and label on a record and on a
- *  decision block's own header (`AskHeader.tsx`). */
+/** The body's first line and the line under it: the kind of every ask, who asked, the label of
+ *  where the ask stands, and whose turn it is. The header draws the same asker and label on a
+ *  record and on a decision block's own header (`AskHeader.tsx`). */
 export const ASK_LINE_WORDS = Object.freeze({
   /** The asker of a block ask the server indexed with no author. */
   asked: "asked",
@@ -83,13 +82,6 @@ export const ASK_LINE_WORDS = Object.freeze({
     closed: "Closed",
     open: "Open",
     resolved: ASK_RESOLUTION_WORDS.resolved,
-  } as const),
-  /** The urgency words the first line draws beside the kind (R17), only for an ask so urgent it
-   *  carries one: the card's notch's words for those urgencies (`URGENCY_LABELS`). An ask of
-   *  urgency `low` or `med` draws none. */
-  urgency: Object.freeze({
-    blocking: URGENCY_LABELS.blocking,
-    high: URGENCY_LABELS.high,
   } as const),
   waiting_on: "Waiting on",
   /** Whom the ask waits on, where that is the reader. */

@@ -121,32 +121,6 @@ export function RowStatusMark({ status }: { status: string | undefined }): React
   );
 }
 
-/** The issue's priority in Part 3's form, its bars - the exclamation square for P0 - and its
- *  label, "P1", in a 36 px column that a row with no priority keeps empty, so the urgency after
- *  it stands at one x on every row (the panels design, 18.2 and 18.6's K1). A list grouped by
- *  priority says it in the band over the rows and draws the column empty
- *  (`InboxGroupedByContext`). An inherited priority says where it comes from in its name and its
- *  tooltip, "P0, from ACME-1" (`inheritedPriorityWords`), as the tag did. */
-export function RowPriorityMark({ priority }: { priority: PriorityView }): ReactNode {
-  const { from, level } = priority;
-  const groupedBy = useContext(InboxGroupedByContext);
-  const words = level === null || from === null ? undefined : inheritedPriorityWords(level, from);
-  return (
-    <span className="flex w-9 shrink-0 items-center" data-inbox-priority-column="">
-      {level === null || groupedBy === "priority" ? null : (
-        <span
-          className={`inline-flex items-center gap-1 text-xs font-semibold whitespace-nowrap ${textPrimaryOnSurface}`}
-          data-inbox-priority={`P${level}`}
-          {...(words === undefined ? {} : { "aria-label": words, role: "img", title: words })}
-        >
-          {level === 0 ? <UrgentSquare /> : <PriorityBars priority={level} />}
-          {`P${level}`}
-        </span>
-      )}
-    </span>
-  );
-}
-
 /** The urgency's word in its `row` place (`UrgencyWord`) in a fixed 64 px column beside the
  *  priority's, kept empty on a row with none, so every row's urgency stands at one x. The
  *  architect approved 64 px at both layouts instead of the mock's 56 px: Blocking measures
@@ -252,27 +226,63 @@ export function ThreadKindLabel({ type }: { type: InboxRowType }): ReactNode {
   );
 }
 
-/** The owning issue's priority, as the coloured tag the board and the issue header use; a row
- *  whose issue has none, and every row with no issue at all, wears nothing. The tag draws the
- *  level the issue works at. A row has no room for the link the board and the issue page draw
- *  beside an inherited one, so the tag says where it comes from in its name and its tooltip
- *  instead: "P0, from ACME-1" (`inheritedPriorityWords`).
+/** The owning issue's priority; a row whose issue has none, and every row with no issue at all,
+ *  wears no tag. The tag draws the level the issue works at. A row has no room for the link the
+ *  board and the issue page draw beside an inherited one, so the tag says where it comes from in
+ *  its name and its tooltip instead: "P0, from ACME-1" (`inheritedPriorityWords`).
  *
  *  A list grouped by priority says it in the band over the rows, so no row of it repeats the
- *  tag (`InboxGroupedByContext`; the design's Part 2, 10.1 row 2; step 9's review, fix 16). */
-export function RowPriorityTag({ priority }: { priority: PriorityView }): ReactNode {
+ *  tag (`InboxGroupedByContext`; the design's Part 2, 10.1 row 2; step 9's review, fix 16).
+ *
+ *  Each face keeps the place it is drawn in:
+ *
+ *  - by default, a thread's card (`ThreadRowCard.tsx`): the coloured tag the board and the issue
+ *    header use, and nothing at all where the row wears no tag;
+ *  - `compact`, the compact row beside the reading pane and the phone's row: Part 3's form, its
+ *    bars - the exclamation square for P0 - and its label, "P1", in a 36 px column that a row
+ *    wearing no tag keeps empty, so the urgency after it stands at one x on every row (the
+ *    panels design, 18.2 and 18.6's K1). */
+export function RowPriorityTag({
+  compact = false,
+  priority,
+}: {
+  compact?: boolean;
+  priority: PriorityView;
+}): ReactNode {
   const { from, level } = priority;
   const groupedBy = useContext(InboxGroupedByContext);
-  if (level === null || groupedBy === "priority") return null;
-  const tone = priorityBadge[level];
-  const words = from === null ? undefined : inheritedPriorityWords(level, from);
+  let tag: ReactNode = null;
+  if (level !== null && groupedBy !== "priority") {
+    const words = from === null ? undefined : inheritedPriorityWords(level, from);
+    const named = words === undefined ? {} : { "aria-label": words, role: "img", title: words };
+    if (compact) {
+      tag = (
+        <span
+          className={`inline-flex items-center gap-1 text-xs font-semibold whitespace-nowrap ${textPrimaryOnSurface}`}
+          data-inbox-priority={`P${level}`}
+          {...named}
+        >
+          {level === 0 ? <UrgentSquare /> : <PriorityBars priority={level} />}
+          {`P${level}`}
+        </span>
+      );
+    } else {
+      const tone = priorityBadge[level];
+      tag = (
+        <span
+          className={`inline-flex h-5 shrink-0 items-center rounded-sm px-1 text-xs font-semibold whitespace-nowrap ${tone.bg} ${tone.text}`}
+          data-inbox-priority={`P${level}`}
+          {...named}
+        >
+          P{level}
+        </span>
+      );
+    }
+  }
+  if (!compact) return tag;
   return (
-    <span
-      className={`inline-flex h-5 shrink-0 items-center rounded-sm px-1 text-xs font-semibold whitespace-nowrap ${tone.bg} ${tone.text}`}
-      data-inbox-priority={`P${level}`}
-      {...(words === undefined ? {} : { "aria-label": words, role: "img", title: words })}
-    >
-      P{level}
+    <span className="flex w-9 shrink-0 items-center" data-inbox-priority-column="">
+      {tag}
     </span>
   );
 }

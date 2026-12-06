@@ -23,7 +23,7 @@ import {
   threadOwner,
 } from "./list-row";
 import { AnsweredMarkCheckbox, AskMarkCheckbox, ThreadMarkCheckbox } from "./MarkCheckbox";
-import { RowApprovalMark, RowPriorityMark, RowStatusMark, RowUrgencyColumn } from "./RowMarks";
+import { RowApprovalMark, RowPriorityTag, RowStatusMark, RowUrgencyColumn } from "./RowMarks";
 import {
   AnsweredQuestion,
   ownerPlace,
@@ -118,7 +118,7 @@ function PhoneRowFrame({
           {place === null ? null : (
             <PhoneRowKey onOpen={() => onSelect(rowId(row))} place={place} />
           )}
-          <RowPriorityMark priority={rowPriority(row)} />
+          <RowPriorityTag compact priority={rowPriority(row)} />
           <RowUrgencyColumn urgency={rowUrgency(row)} />
         </div>
         <div className="flex h-4 min-w-0 items-center gap-2 pl-6 text-xs" data-inbox-row-line="two">

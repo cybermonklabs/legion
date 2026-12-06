@@ -363,7 +363,6 @@ export function AskCard({
       record={record}
       renderText={markdownText}
       threadWithBox={completed === null ? threadWithBox : undefined}
-      urgencyWord={false}
     />
   );
 

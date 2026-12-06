@@ -45,7 +45,7 @@ test("a row wears its marks without overlap, shows its issue key whole, and the 
   const { rows } = scene;
   // The list opens grouped by priority, and a list grouped by priority says the priority in the
   // band over its rows, so no row of it repeats the tag (the design's Part 2, 10.1 row 2; step
-  // 9's review, fix 16; `RowPriorityMark`). Every row wears its own priority in the list grouped
+  // 9's review, fix 16; `RowPriorityTag`). Every row wears its own priority in the list grouped
   // by nothing, so the marks are read there, each beside the others.
   await page.goto(`${INBOX}&group=none`);
   await expect(page.locator("[data-inbox-row]")).toHaveCount(rows.length);
