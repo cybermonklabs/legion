@@ -130,6 +130,7 @@ export type DispatchReadingSurface =
   | "delivery-production-jobs"
   | "delivery-population-authors"
   | "delivery-excluded-repos"
+  | "eval-answer"
   | "eval-chart-heading"
   | "eval-reading-reason"
   | "eval-reading-note"
@@ -278,6 +279,9 @@ const EDITOR_REASON =
  *  eval's chart on the Evals tab say. */
 const EVAL_CHART_REASON =
   "A declared chart draws the words its definition and its readings give - a chart's heading, a reading's reason and note, a cell's line - as plain text inside the chart's own layout (an SVG `<text>`, a cell of its table, a lane's end), where a block of markdown has no place, so each goes in as the characters it is. They are no record of the reference graph: an eval's definition and its readings are none of the four kinds a `TextSource` names (an artifact, an ask, a comment, a message), so a `#id` in them declares nothing and names nothing.";
+
+const EVAL_ANSWER_REASON =
+  "The registry stores an eval's answer in its versioned definition. The server sends that text without a display tree. The Evals tab and the cross-project Evals page draw it as plain text. References stay as written, without links or target names. Eval definitions are outside the reference graph, so a `#id` declares and names nothing.";
 
 export const DISPATCH_READING_SURFACES: readonly DispatchReadingSurfaceRow[] = [
   // An issue's Activity tab: one event's body, which is an ask's question, its answer, its
@@ -1430,6 +1434,18 @@ export const DISPATCH_READING_SURFACES: readonly DispatchReadingSurfaceRow[] = [
     record: false,
     rendered: false,
     surface: "delivery-excluded-repos",
+  },
+  {
+    files: [
+      "packages/dispatch/web/src/features/evals/DeclaredEval.tsx",
+      "packages/dispatch/web/src/features/evals/EvalsAcrossProjects.tsx",
+    ],
+    reach:
+      "/projects/<PROJECT>/evals, each eval's answer beside its charts, and /evals, each project's eval answers beside their charts",
+    reason: EVAL_ANSWER_REASON,
+    record: false,
+    rendered: false,
+    surface: "eval-answer",
   },
   // A project's Evals tab, a declared eval's charts: the words a chart's definition and its
   // readings give, drawn inside the chart's own layout.

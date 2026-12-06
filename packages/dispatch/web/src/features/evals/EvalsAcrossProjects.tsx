@@ -61,6 +61,7 @@ function ProjectEval({
           </p>
         ) : (
           <p className={`text-sm @min-[36rem]:w-2/5 ${textPrimaryOnSurface}`} data-answer>
+            {/* Its definition's words, drawn as plain text: `eval-answer` */}
             {written}
           </p>
         )}

@@ -1,0 +1,4 @@
+kind: Fixed
+body: |-
+  The reading-surface inventory includes the plain-text eval answer on project and
+  cross-project Evals pages. Rendered answers and reference behavior are unchanged.

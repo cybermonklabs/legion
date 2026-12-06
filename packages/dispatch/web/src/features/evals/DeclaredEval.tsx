@@ -521,6 +521,7 @@ export function DeclaredEval({
       </span>
       {answerText === "" ? null : (
         <p className={`text-sm ${textPrimaryOnSurface}`} data-answer>
+          {/* Its definition's words, drawn as plain text: `eval-answer` */}
           {answerText}
         </p>
       )}
