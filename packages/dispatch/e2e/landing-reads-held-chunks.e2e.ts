@@ -44,7 +44,8 @@ import { once } from "node:events";
 import { baseUrl } from "./api";
 import { expectTimeout } from "./expect-timeout";
 import { isLanding } from "./landing";
-import { type Landing, landingsOf, openLanding, PAGES, seedWorld } from "./landing-reads-seed";
+import { type Landing, landingsOf, openLanding, PAGES } from "./landing-reads-seed";
+import { seedWorld } from "./landing-reads-world";
 import { isServerPath, type Read, recordReads, stamp, waterfall, wavesOf } from "./landing-waves";
 import {
   type Browser,

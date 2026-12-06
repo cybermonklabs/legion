@@ -31,8 +31,8 @@
  * A page drawn from one wave asks for everything at once; a page drawn from five asks four
  * questions whose answers it already had the means to ask for.
  *
- * What the row drives. Fifteen cold landings, each named in `PAGES` and seeded in
- * `e2e/landing-reads-seed.ts`:
+ * What the row drives. Fifteen cold landings, each named in `PAGES` (`e2e/landing-reads-seed.ts`)
+ * and seeded in `e2e/landing-reads-world.ts`:
  *
  * - an issue page, the board, the inbox opened on an open question written as a decision block of
  *   an issue's spec (`InboxAsk`), and the same inbox below the reading column's width
@@ -97,6 +97,7 @@
 import { once } from "node:events";
 
 import { LANDING_PATH } from "./landing";
+import { type Landing, landingsOf, openLanding, PAGES, type Read } from "./landing-reads-seed";
 import {
   conversationTabSeed,
   documentAskSeed,
@@ -104,16 +105,11 @@ import {
   documentSeed,
   inboxSeed,
   inboxThreadSeed,
-  type Landing,
-  landingsOf,
-  openLanding,
   outlineSeed,
   outlineTabSeed,
-  PAGES,
   planTabSeed,
-  type Read,
-  seedWorld,
-} from "./landing-reads-seed";
+} from "./landing-reads-seed-checks";
+import { seedWorld } from "./landing-reads-world";
 import { WAVE_BOUND, wavesOf } from "./landing-waves";
 import { type Browser, expect, type Page, type Request, test } from "./test";
 
