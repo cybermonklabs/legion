@@ -9,9 +9,12 @@ body: |-
     a start was written with, and the final head of each task's merged pull request) in a new
     optional `mergedHeads` field of the `workspace-work` frame, and the read leaves each head and
     its ancestors out, in jj and in the Git-only refs of the pause read. A commit or a change on
-    top of a merged head still counts. A shim or launcher built before the field ignores it and
-    reads as before. The log line of a declined release, its hold record and the log line of an
-    update round that keeps a pod name the work commits, their count and the merged heads sent.
+    top of a merged head still counts. A shim or launcher built before the field ignores it, so a
+    pod made below the new contract entry `workspace-merged-heads` whose issue's record names a
+    merged head gets the drift kind `merged_heads`, which breaks: one update round asks its roles
+    to push and replaces it. The log line of a declined release, its hold record and the log line
+    of an update round that keeps a pod name the work commits, their count and the merged heads
+    sent.
 time: 2026-12-05T22:45:31Z
 custom:
     Issue: INFRA-8057

@@ -12,6 +12,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -30,10 +31,11 @@ import (
 // the roles of the deployment it was built without) keeps working, however old, until a release of
 // it (dispatch://INFRA-4754). For a kind that breaks it — the account, the enrollment, the
 // exchange identity, the session store, a gh layout from before contract 152, an unreadable shape
-// record, a contract below the floor — and for a start or a claim of a role the pod was built
-// without, or a start on a task's own branch where the pod lacks task-branch adoption, which waits
-// on the pod (runtime.DriftKind's StartWaits, waitingStartDrift), the daemon opens a round over
-// the pod instead — each
+// record, a contract below the floor, a pod made below the workspace-merged-heads entry whose
+// issue's record names a merged head (mergedHeadsDrift) — and for a start or a claim of a role
+// the pod was built without, or a start on a task's own branch where the pod lacks task-branch
+// adoption, which waits on the pod (runtime.DriftKind's StartWaits, waitingStartDrift), the
+// daemon opens a round over the pod instead — each
 // role the round asks (roundAsks) is asked, on its own Envoy topic, to do the steps of the update
 // message and answer (supervise.UpdateTask holds those steps; openPodUpdate, record.UpdateAsk,
 // api's claims/ready-for-update) — and replaces the pod once each of them has answered
@@ -3013,7 +3015,9 @@ func (s *supervision) bootReadingAtLaunch(ctx context.Context, issue string, gro
 // (runtime.IssuePodDriftReader), with the drift the daemon decides itself, as the by-claim reading
 // adds it (groupDrift): a reason for each start of waiting, the starts that wait for the pod, of a
 // role the pod lacks or on a task's branch it cannot adopt (waitingStartDrift, of
-// runtime.DriftRoles, which a start waits on), and
+// runtime.DriftRoles, which a start waits on), a pod made below the workspace-merged-heads entry
+// whose issue's record names a merged head (mergedHeadsDrift, of runtime.DriftMergedHeads, which
+// breaks; a read of the heads that fails is the reading's error), and
 // the repository the pod was built from read against the repository the issue's record holds now
 // (repositoryReason, of runtime.DriftRepository, which breaks). The repository the pod was built
 // from is the one the round recorded at its open (roundRepository), since a reading by the issue
@@ -3033,6 +3037,11 @@ func (s *supervision) bootIssuePodDrift(ctx context.Context, reader runtime.Issu
 	}
 	reasons = reasons.Union(slotReasons...)
 	reasons = reasons.Union(s.waitingStartDrift(issue, pod, waiting)...)
+	merged, err := s.mergedHeadsDrift(ctx, issue, pod)
+	if err != nil {
+		return nil, err
+	}
+	reasons = reasons.Union(merged...)
 	built := roundRepository(group, round)
 	recorded, read := s.recordedLeft(ctx, issue, built)
 	if !read && !reasons.OpensRound() {
@@ -4347,7 +4356,10 @@ type podDrift struct {
 // each reason with its kind, in the claims' own order and without repeats
 // (runtime.DriftReasons.Union), then a reason for each start of waiting, the starts that wait for
 // the issue's pod, of a role that pod lacks or on a task's branch it cannot adopt
-// (waitingStartDrift, a reason of runtime.DriftRoles),
+// (waitingStartDrift, a reason of runtime.DriftRoles), a reason for a pod made below the
+// workspace-merged-heads entry whose issue's record names a merged head (mergedHeadsDrift, a
+// reason of runtime.DriftMergedHeads, which breaks; a read of the heads that fails reads
+// podUnread),
 // and then the repository the pod was built from read against the repository the issue's record
 // holds now (repositoryDrift, a reason of runtime.DriftRepository), with the reading that says
 // what the reasons are worth (podReading). A claim's awaited pod is asked about as the pod of a
@@ -4418,6 +4430,15 @@ func (s *supervision) groupDrift(ctx context.Context, issue string, group []supe
 	}
 	reasons = reasons.Union(slotReasons...)
 	reasons = reasons.Union(s.waitingStartDrift(issue, pod, waiting)...)
+	merged, err := s.mergedHeadsDrift(ctx, issue, pod)
+	if err != nil {
+		if ctx.Err() == nil {
+			s.log.Error("supervise: read the merged heads of this issue's record for its pod made below the workspace-merged-heads entry",
+				"issue", issue, "pod", pod, "error", err)
+		}
+		return podDrift{reading: podUnread}
+	}
+	reasons = reasons.Union(merged...)
 	repository, err := podRepository(ctx, s.runtime, slices.Values(group))
 	if err != nil {
 		if ctx.Err() == nil {
@@ -4470,9 +4491,10 @@ func (s *supervision) startsWaitingForPod(ctx context.Context) (map[string][]rec
 
 // waitingStartDrift is every reason the starts of waiting, the starts that wait for issue's pod
 // (startsWaitingForPod), wait on pod (waitReasons), each of runtime.DriftRoles, the kind a start
-// waits on. It is one of the two reasons the daemon decides itself (repositoryDrift is the
-// other): such a start makes no claim, so no PodDrift of a claim reads the pod for its slot, its
-// role or its task branch (the runtime reads a pod against the roles it is read for, rolesDrift).
+// waits on. It is one of the reasons the daemon decides itself (repositoryDrift and
+// mergedHeadsDrift are the others): such a start makes no claim, so no PodDrift of a claim reads
+// the pod for its slot, its role or its task branch (the runtime reads a pod against the roles it
+// is read for, rolesDrift).
 // Its kind drains, since every role the pod was built with keeps working in it, and opens a round
 // at once (runtime.DriftReasons.OpensRound): the round asks each role to push first, and its read
 // of the workspace keeps a pod that holds work that origin does not hold (roundKeeps). A start
@@ -4563,9 +4585,44 @@ func waitingTaskBranchReason(role claim.Role, branch, pod string) string {
 	return "start of " + string(role) + " on " + branch + " waits for pod " + pod + ", built without task-branch adoption"
 }
 
-// repositoryDrift is one of the two reasons the runtime cannot state itself (waitingStartDrift is
-// the other): the pod was built from one repository, and the issue's record names another now,
-// because Dispatch moved the issue and the daemon's record followed it
+// mergedHeadsDrift is the reason the daemon gives pod, the issue's pod, for a shim and a launcher
+// that ignore a workspace read's merged heads: where the runtime still says the issue's live pod
+// is pod and records a maker below the workspace-merged-heads entry, or none
+// (runtime.IssuePodMergedHeads), and the issue's record names a merged head
+// (store.Store.MergedHeads), one reason of runtime.DriftMergedHeads, which breaks. Such a pod's
+// read counts a squash-merged pull request's final head as work that origin does not hold, so
+// every read of it, the idle release's and a round's, keeps it for ever; a round over a kind that
+// breaks replaces the pod whatever its read finds (roundKeeps), and the pod made in its place
+// reads the heads. The heads are read only for a pod that lacks the entry, so a pod at or above
+// it costs no store read. A runtime with no pods, another live pod or none, a pod at or above the
+// entry and a record that names no merged head add none. A read of the heads that fails is
+// returned, and the caller reads the pod as unread, as it reads any failed drift read.
+func (s *supervision) mergedHeadsDrift(ctx context.Context, issue, pod string) (runtime.DriftReasons, error) {
+	reader, ok := s.runtime.(runtime.IssuePodMergedHeads)
+	if !ok || pod == "" {
+		return nil, nil
+	}
+	if live, lacks := reader.PodLacksMergedHeads(issue); !lacks || live != pod {
+		return nil, nil
+	}
+	heads, err := s.supervisor.store.MergedHeads(ctx, s.plan.project, issue)
+	if err != nil || len(heads) == 0 {
+		return nil, err
+	}
+	return runtime.DriftReasons{{Kind: runtime.DriftMergedHeads, Text: mergedHeadsReason(pod, len(heads))}}, nil
+}
+
+// mergedHeadsReason is the text of the reason mergedHeadsDrift adds to a round, as the round's ask
+// states it to each role and as an operator reads it: the pod, the entry it was made below with
+// that entry's number in this build, and how many merged heads the issue's record names.
+func mergedHeadsReason(pod string, heads int) string {
+	return fmt.Sprintf("pod %s was made before workspace-merged-heads (contract %d), and the issue's record names %d merged head(s)",
+		pod, api.DaemonAPIWorkspaceMergedHeads(), heads)
+}
+
+// repositoryDrift is one of the reasons the runtime cannot state itself (waitingStartDrift and
+// mergedHeadsDrift are the others): the pod was built from one repository, and the issue's record
+// names another now, because Dispatch moved the issue and the daemon's record followed it
 // (record.Store.CorrectIssueRepository). The pod clones its repository into the issue's workspace
 // once, at its creation, and holds the gh directories and the token of that repository's owner for
 // its whole life, so the issue works the repository it has left until the pod is replaced.

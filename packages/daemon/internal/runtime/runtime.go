@@ -265,9 +265,11 @@ var ErrSessionLookupUnavailable = errors.New("the pod's launcher cannot look a s
 // exchange identity only where a launch into the pod is refused until its round replaces it (spec
 // v26 of #5285, DriftExchangeIdentity; any other drift of it, DriftExchangeIdentityServed, drains),
 // the enrollment, the session store, the two gh layouts from before contract 152, a recorded shape
-// that cannot be read, a pod below the floor, and a pod built from a repository the issue's record
+// that cannot be read, a pod below the floor, a pod built from a repository the issue's record
 // has left (DriftRepository, which the daemon decides itself: internal/daemon's repositoryDrift,
-// R3 of #3712). The daemon opens an update round over a pod at once for such a kind, and for the
+// R3 of #3712), and a pod whose shim and launcher ignore a workspace read's merged heads where the
+// issue's record names one (DriftMergedHeads, which the daemon decides too: internal/daemon's
+// mergedHeadsDrift). The daemon opens an update round over a pod at once for such a kind, and for the
 // one kind a start waits on, a role the pod was built without whose start or claim waits for the
 // pod, or the task-branch adoption it was built without, for which a start on a task's own branch
 // waits (DriftRoles, DriftKind.StartWaits): that kind drains, so its reason carries no mark. A round
@@ -568,6 +570,16 @@ type PlanSlotsDrift interface {
 // nothing. A runtime with no pods (tmux) does not implement it.
 type IssuePodTaskBranches interface {
 	PodLacksTaskBranch(issue string) (pod string, lacks bool)
+}
+
+// IssuePodMergedHeads answers whether the issue's Sandbox holds a live pod whose shim and launcher
+// ignore the merged heads of a workspace read (WorkspaceWork.MergedHeads), since the pod records a
+// maker below the first contract whose shim and launcher leave them out, or records none, and that
+// pod's uid; the image the pod runs decides nothing. The daemon gives such a pod a reason of
+// DriftMergedHeads where the issue's record names a merged head. A runtime with no pods (tmux)
+// does not implement it.
+type IssuePodMergedHeads interface {
+	PodLacksMergedHeads(issue string) (pod string, lacks bool)
 }
 
 // IssuePodDriftReader reads the drift of the pod issue's Sandbox holds, asked by the issue alone,
