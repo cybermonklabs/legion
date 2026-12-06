@@ -288,8 +288,9 @@ export function changeWrite(issueKey: string, documentId: string, ref: string) {
   };
 }
 
-/** The press a Change's kept request body (`changeCommentInput`) was made of, which its Send
- *  posts again as a new comment; `undefined` for a body that is no Change's. */
+/** The press a Change's kept request body (`changeCommentInput`) was made of; `undefined` for a
+ *  body that is no Change's. Its callers read only the words (`body`): a kept Change's Send posts
+ *  them again as a new comment, under an anchor read anew (`readChangeAnchor`). */
 export function changeInputOf(body: unknown): ChangeInput | undefined {
   const input = body as CreateCommentInput | undefined;
   const quote = input?.anchor?.quote;

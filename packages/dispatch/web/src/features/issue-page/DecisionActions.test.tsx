@@ -169,18 +169,24 @@ const DOCUMENT_TEXT = `# Spec of CORE-1\n\n## Decisions\n\n${decision.text}`;
 /** The spy on the spec's text read, which a Change's send makes. */
 type DocumentTextSpy = Mock<typeof api.getArtifactText>;
 
+/** The spec's text read's answer (`api.getArtifactText`) for the document `markdown` holds, with
+ *  the reading the server sends of it. */
+function artifactTextOf(markdown: string): ArtifactText {
+  return {
+    markdown,
+    markdown_tree: displayTree(markdown),
+    token: "token",
+    version: 1,
+    unsettled: false,
+  };
+}
+
 /** Answers the spec's text read (`api.getArtifactText`) with the document `markdown` holds and
  *  the reading the server sends of it, or refuses it. */
 function spyDocumentText(markdown: string | Error): DocumentTextSpy {
   return spyOn(api, "getArtifactText").mockImplementation(async (): Promise<ArtifactText> => {
     if (markdown instanceof Error) throw markdown;
-    return {
-      markdown,
-      markdown_tree: displayTree(markdown),
-      token: "token",
-      version: 1,
-      unsettled: false,
-    };
+    return artifactTextOf(markdown);
   });
 }
 
@@ -991,6 +997,141 @@ test("unknown outcome: a Change a reload interrupted after its request went out 
       );
       expect(screen.queryByTestId("pending-writes")).toBeNull();
       expect(writes.rows()).toEqual([]);
+    } finally {
+      second.unmount();
+      writes.clear();
+    }
+  } finally {
+    decisions.mockRestore();
+    documentText.mockRestore();
+  }
+});
+
+// A kept Change's Send is a new comment, anchored as every Send of a Change is: over the
+// document as it is at the press, read again then, and not as it was when the first press went
+// out. The decision's sentence comes to stand in a paragraph above its `## Decisions` part too,
+// so the decision's own copy is the sentence's second place. Every Send holds while that read is
+// out, the open form's too, and the comment goes once it answers.
+test("unknown outcome: a kept Change's Send reads the decision's anchor again over the document as it is now", async () => {
+  const posted = answerIssueComments().mockImplementation(() => new Promise<never>(() => {}));
+  const decisions = spyOn(api, "getIssueDecisions").mockResolvedValue(read);
+  const documentText = spyDocumentText(DOCUMENT_TEXT);
+  try {
+    // Page 1: the Change goes out anchored to the sentence's one place, and Dispatch never
+    // answers it.
+    const before = signedInClient();
+    before.setQueryData(["decisions", KEY], read);
+    const first = render(changePage(before));
+    let key = "";
+    let kept: Record<string, unknown> = {};
+    try {
+      await sendChange(CHANGE_INPUT.body);
+      await waitFor(() => expect(posted).toHaveBeenCalledTimes(1));
+      expect(posted.mock.calls[0]?.[1]).toEqual(CHANGE_INPUT);
+      key = posted.mock.calls[0]?.[2].key ?? "";
+      kept = keptWriteOf(key);
+    } finally {
+      first.unmount();
+      writesOf(before).clear();
+    }
+
+    // Page 2, after the reload: the form open beside the kept Change's line.
+    const { client, writes } = reloadWith(key, kept);
+    client.setQueryData(["decisions", KEY], read);
+    const second = render(changePage(client));
+    try {
+      const user = userEvent.setup();
+      const note = await screen.findByText(ANSWER_LINES.change_not_confirmed);
+      const line = note.parentElement as HTMLElement;
+      await user.click(screen.getByRole("button", { name: CONTROL_LABELS.change_decision }));
+      await user.type(screen.getByLabelText(CONTROL_LABELS.your_change), "Say where.");
+      const form = screen.getByRole("form");
+      const formSend = within(form).getByRole("button", { name: CONTROL_LABELS.send_change });
+      expect(formSend).not.toHaveAttribute("aria-disabled");
+
+      // The spec now holds the decision's sentence in a paragraph above `## Decisions` too, and
+      // its read answers once the row says so.
+      const quotedAbove = DOCUMENT_TEXT.replace(
+        "## Decisions",
+        `${CHANGE_INPUT.anchor.quote}\n\n## Decisions`
+      );
+      const reread = Promise.withResolvers<ArtifactText>();
+      documentText.mockImplementation(() => reread.promise);
+      await user.click(within(line).getByRole("button", { name: CONTROL_LABELS.send_change }));
+      await waitFor(() => expect(formSend).toHaveAttribute("aria-disabled", "true"));
+      expect(
+        posted.mock.calls[1]?.[1],
+        "the kept Change's Send posted before it read the document again"
+      ).toBeUndefined();
+
+      await act(async () => reread.resolve(artifactTextOf(quotedAbove)));
+      await waitFor(() => expect(posted).toHaveBeenCalledTimes(2));
+      expect(posted.mock.calls[1]?.[1]).toEqual({
+        ...CHANGE_INPUT,
+        anchor: { ...CHANGE_INPUT.anchor, occurrence: 1 },
+      });
+      expect(posted.mock.calls[1]?.[2].key).not.toBe(key);
+    } finally {
+      second.unmount();
+      writes.clear();
+    }
+  } finally {
+    decisions.mockRestore();
+    documentText.mockRestore();
+  }
+});
+
+// The form's Send reads the document before its comment goes out, and a kept Change's Send holds
+// while it does, as every Send of the decision holds while any of them is out: the reader cannot
+// post the kept Change beside the form's, and only the form's words go out.
+test("unknown outcome: the form's Send reading its anchor holds a kept Change's Send", async () => {
+  const posted = answerIssueComments().mockImplementation(() => new Promise<never>(() => {}));
+  const decisions = spyOn(api, "getIssueDecisions").mockResolvedValue(read);
+  const documentText = spyDocumentText(DOCUMENT_TEXT);
+  try {
+    // Page 1: the Change goes out, and Dispatch never answers it.
+    const before = signedInClient();
+    before.setQueryData(["decisions", KEY], read);
+    const first = render(changePage(before));
+    let key = "";
+    let kept: Record<string, unknown> = {};
+    try {
+      await sendChange(CHANGE_INPUT.body);
+      await waitFor(() => expect(posted).toHaveBeenCalledTimes(1));
+      key = posted.mock.calls[0]?.[2].key ?? "";
+      kept = keptWriteOf(key);
+    } finally {
+      first.unmount();
+      writesOf(before).clear();
+    }
+
+    // Page 2, after the reload: the form's Send pressed beside the kept Change's line, while the
+    // spec's text read is held.
+    const { client, writes } = reloadWith(key, kept);
+    client.setQueryData(["decisions", KEY], read);
+    const second = render(changePage(client));
+    try {
+      const user = userEvent.setup();
+      const note = await screen.findByText(ANSWER_LINES.change_not_confirmed);
+      const line = note.parentElement as HTMLElement;
+      const keptSend = within(line).getByRole("button", { name: CONTROL_LABELS.send_change });
+      await user.click(screen.getByRole("button", { name: CONTROL_LABELS.change_decision }));
+      await user.type(screen.getByLabelText(CONTROL_LABELS.your_change), "Say where.");
+      expect(keptSend).toBeEnabled();
+
+      const reread = Promise.withResolvers<ArtifactText>();
+      documentText.mockImplementation(() => reread.promise);
+      const form = screen.getByRole("form");
+      await user.click(within(form).getByRole("button", { name: CONTROL_LABELS.send_change }));
+      await waitFor(() => expect(keptSend).toBeDisabled());
+      expect(
+        posted.mock.calls[1]?.[1],
+        "the form's Send posted before it read the document"
+      ).toBeUndefined();
+
+      await act(async () => reread.resolve(artifactTextOf(DOCUMENT_TEXT)));
+      await waitFor(() => expect(posted).toHaveBeenCalledTimes(2));
+      expect(posted.mock.calls[1]?.[1]).toEqual({ ...CHANGE_INPUT, body: "Say where." });
     } finally {
       second.unmount();
       writes.clear();

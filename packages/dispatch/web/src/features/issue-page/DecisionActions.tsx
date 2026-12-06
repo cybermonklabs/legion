@@ -34,7 +34,6 @@ import { MentionField, type MentionFieldHandle } from "../conversation/MentionFi
 import {
   anchorBlock,
   anchorQuote,
-  type ChangeInput,
   changeInputOf,
   changeSubject,
   changeWrite,
@@ -283,16 +282,33 @@ function DecisionControls({
     },
   });
   const { kept } = send;
-  // What a kept Change carried, read back from the request it was kept as, which its Send posts
-  // again; none where that request is not a Change's.
+  // What a kept Change carried, read back from the request it was kept as; none where that
+  // request is not a Change's. Its Send posts the words again under an anchor read anew.
   const keptInput = kept === undefined ? undefined : changeInputOf(kept.body);
-  // Holds every Send while this surface's press or any kept Change of this decision is out
-  // (`keptPending`).
-  const pending = send.isPending || send.keptPending;
-  /** Posts `input` as a Change; `sent` runs once it lands. */
-  const sendChange = (input: ChangeInput, sent?: () => void) => {
-    send.mutate(input, sent === undefined ? undefined : { onSuccess: sent });
-  };
+  // Whether a Send is reading the text of the document the decision's block stands in, which it
+  // does before its comment goes out (`sendChange`).
+  const [reading, setReading] = useState(false);
+  // Holds every Send while a Send's read, this surface's press or any kept Change of this
+  // decision is out (`keptPending`).
+  const pending = reading || send.isPending || send.keptPending;
+  /**
+   * Posts `body` as a Change; `sent` runs once it lands. Which of the quote's places in the
+   * document is the decision's own is counted at the send, over the document's reading, read once
+   * then (`readChangeAnchor`), so no render of a row pays for it (decision 92). With no reading -
+   * the read failed - the anchor names no place: Dispatch takes it where the quote stands once and
+   * refuses it where the quote stands more than once, which the form says with the draft kept.
+   * `undefined` for a decision with no words to anchor on (`quote`), which draws no Change.
+   */
+  const sendChange =
+    quote === undefined
+      ? undefined
+      : (body: string, sent?: () => void) => {
+          setReading(true);
+          void readChangeAnchor(queryClient, decision, documentId, quote).then((anchor) => {
+            setReading(false);
+            send.mutate({ anchor, body }, sent === undefined ? undefined : { onSuccess: sent });
+          });
+        };
   // Opens or closes the form. A form the reader closes takes the outcome of the Change it sent
   // with it, as a form drawn anew holds none; one still out keeps it, and says it once it ends.
   const change = (open: boolean) => {
@@ -364,15 +380,16 @@ function DecisionControls({
             <button className={lineButton} onClick={kept.retry} type="button" {...pageChrome}>
               {CONTROL_LABELS.retry}
             </button>
-          ) : keptInput === undefined ? null : (
+          ) : keptInput === undefined || sendChange === undefined ? null : (
             <button
               className={lineButton}
               disabled={pending}
               onClick={() => {
-                // The new comment stands for the kept one, which goes as it is sent; how the
-                // send ends is the form's to say, as its own send's is.
+                // The new comment stands for the kept one, which goes as it is sent, and is
+                // anchored over the document as it is now, as the form's is; how the send ends
+                // is the form's to say, as its own send's is.
                 kept.discard();
-                sendChange(keptInput);
+                sendChange(keptInput.body);
               }}
               type="button"
               {...pageChrome}
@@ -385,11 +402,10 @@ function DecisionControls({
           </button>
         </div>
       ) : null}
-      {changing && quote !== undefined ? (
+      {changing && quote !== undefined && sendChange !== undefined ? (
         <ChangeComposer
           block={block}
           decision={decision}
-          documentId={documentId}
           error={send.error}
           issueKey={issueKey}
           focusField={!restored}
@@ -412,7 +428,6 @@ function DecisionControls({
 function ChangeComposer({
   block,
   decision,
-  documentId,
   error,
   focusField,
   issueKey,
@@ -426,7 +441,6 @@ function ChangeComposer({
   /** The block the change is anchored to (`anchorBlock`), whose words the form quotes. */
   block: DisplayTree | undefined;
   decision: DecisionEntry;
-  documentId: string;
   /** How the decision's last Change ended, where Dispatch refused it or the reader stopped it:
    *  the form says so, once, for every Send of the decision's (`DecisionControls`). */
   error: Error | null;
@@ -438,10 +452,11 @@ function ChangeComposer({
    *  after. */
   name: string;
   onDone: () => void;
-  /** Posts the Change through the decision's one write (`DecisionControls`); `sent` runs once it
-   *  lands. */
-  onSend: (input: ChangeInput, sent: () => void) => void;
-  /** Whether a Change of the decision is out, which holds Send. */
+  /** Posts `body` as a Change through the decision's one write, which reads its anchor first
+   *  (`DecisionControls`'s `sendChange`); `sent` runs once it lands. */
+  onSend: (body: string, sent: () => void) => void;
+  /** Whether a Send of the decision is reading its anchor or a Change of the decision is out,
+   *  which holds Send. */
   pending: boolean;
   /** The words of `block` as the document the decision's block stands in holds them, which the
    *  change is anchored to (`anchorQuote`). */
@@ -461,12 +476,8 @@ function ChangeComposer({
   const drafts = useContext(ChangeDrafts);
   // The words the reader typed before the body last closed, if it did.
   const [body, setBody] = useState(() => drafts?.get(decision.ref) ?? "");
-  const queryClient = useQueryClient();
   const tones = TONES[useTooltips() ? "main" : "page"];
   const field = useRef<MentionFieldHandle | null>(null);
-  // Whether the send is reading the text of the document the decision's block stands in, which it
-  // does before the comment goes out: Send is held while it does, as it is while the comment is out.
-  const [reading, setReading] = useState(false);
   // The one place inside a row that takes the tab order, and only while it is open: this is a
   // form a reader is typing in, so Tab walks its field, Send change and Cancel as it does in
   // every other form of the app. At rest - no form open - the tree is still one tab stop (R9).
@@ -488,27 +499,18 @@ function ChangeComposer({
       className="flex min-w-0 flex-col gap-1"
       onSubmit={(event) => {
         event.preventDefault();
-        if (body.trim() === "" || reading || pending) return;
-        // Send is held while the send reads the document and while a Change of the decision is
-        // out, and this sends nothing then; the form goes once the comment lands. The draft goes
-        // while the send is out: a body that closes then comes back with Change closed, and the
-        // shell's pending-writes indicator holds the send, so a second press cannot write the
-        // change twice. A refusal gives the words back to the draft (`DecisionControls`).
+        if (body.trim() === "" || pending) return;
+        // Send is held while a Send of the decision reads the document and while a Change of the
+        // decision is out (`pending`), and this sends nothing then; the form goes once the
+        // comment lands. The draft goes while the send is out: a body that closes then comes back
+        // with Change closed, and the shell's pending-writes indicator holds the send, so a
+        // second press cannot write the change twice. A refusal gives the words back to the
+        // draft (`DecisionControls`).
         keepFocusOnRow(event.currentTarget);
         drafts?.delete(decision.ref);
-        // Which of the quote's places in the document is this decision's own, counted here, at the
-        // send, over the document's own reading, which the send reads once now: `changeAnchor`
-        // walks the document's reading down to the decision's block, which no render of a row
-        // pays for (decision 92). With no reading - the read failed - the anchor names no place:
-        // Dispatch takes it where the quote stands once, and refuses it where the quote stands
-        // more than once, which the form says in the page's words with the draft kept.
-        setReading(true);
-        void readChangeAnchor(queryClient, decision, documentId, quote).then((anchor) => {
-          setReading(false);
-          onSend({ anchor, body }, () => {
-            setBody("");
-            onDone();
-          });
+        onSend(body, () => {
+          setBody("");
+          onDone();
         });
       }}
     >
@@ -548,12 +550,12 @@ function ChangeComposer({
         </p>
       )}
       <p className="flex min-w-0 flex-wrap items-baseline gap-2">
-        {/* The document read and the comment are both this press's own send, so Send is held
-            while either is out, or while any Change of the decision is (`pending`), never
-            disabled: it keeps the focus the press gave it (`heldPress`), and the form's submit
-            sends nothing then. Only an empty field, which has nothing to send, disables it. */}
+        {/* Send is held while a Send of the decision reads the document or a Change of the
+            decision is out (`pending`), never disabled: it keeps the focus the press gave it
+            (`heldPress`), and the form's submit sends nothing then. Only an empty field, which
+            has nothing to send, disables it. */}
         <button
-          aria-disabled={reading || pending || undefined}
+          aria-disabled={pending || undefined}
           className={lineButtonOf(tones)}
           disabled={body.trim() === ""}
           type="submit"
