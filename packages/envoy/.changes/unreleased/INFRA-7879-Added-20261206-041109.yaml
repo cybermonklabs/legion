@@ -1,0 +1,23 @@
+kind: Added
+body: |-
+  `envoy-infra:gcp:Dispatch` takes `mergeGroupCancels`, `cancelAppClientId`, `cancelAppId`,
+  `cancelAppPrivateKeySecretName` and `cancelAppPrivateKeySecretKey`, which turn on Dispatch's
+  merge-group cancel together. Each entry of `mergeGroupCancels` is
+  `<owner>/<repo>/<workflow file>`, such as `acme/widgets/ci.yaml`, rendered in order and joined
+  with commas as `DISPATCH_MERGE_GROUP_CANCELS`. The cancel runs under a GitHub App of its own,
+  never the App of `appClientId`: `DISPATCH_CANCEL_APP_CLIENT_ID` and `DISPATCH_CANCEL_APP_ID` are
+  plain values, and `DISPATCH_CANCEL_APP_PEM_B64` is a `secretKeyRef` to the key
+  `cancelAppPrivateKeySecretKey` of the existing Kubernetes Secret
+  `cancelAppPrivateKeySecretName`, so the key never enters Pulumi config, an output or the state.
+  The four variables follow the App's on the app's `envoy-dispatch` container alone, and render
+  only when the inputs are set: a stack that sets none renders what it rendered before. The
+  component refuses, naming the input, an entry that is blank, that is not
+  `<owner>/<repo>/<workflow file>`, whose repository `mergeWindowRepos` would refuse, whose
+  workflow is no file name ending in `.yaml` or `.yml`, or that repeats an entry before it; a list
+  without all four cancel App inputs; a cancel App input without a list, a credential nothing
+  would use; a `cancelAppId`, `cancelAppPrivateKeySecretName` or `cancelAppPrivateKeySecretKey`
+  that breaks the rule the App's own input keeps; an nkey seed in any of the five; and each of the
+  five with `clusterOnly`.
+time: 2026-12-06T04:11:09Z
+custom:
+  Issue: INFRA-7879
