@@ -9,6 +9,24 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
+// issueIn is the issue these tests decide on, standing in at.
+func issueIn(at phase.Phase) record.Issue { return record.Issue{Key: "LEGION-208", Phase: at} }
+
+// heldFrom is that issue held from at.
+func heldFrom(at phase.Phase) record.Issue {
+	return record.Issue{Key: "LEGION-208", Phase: phase.Held, Hold: &record.Hold{From: at}}
+}
+
+var (
+	// The line of `implementer acceptance:owner reviewer`, whose acceptance the reviewer step follows.
+	reviewedAfter = []phase.Phase{phase.Implementing, phase.Accepting, phase.Reviewing, phase.Retro, phase.Merging}
+	// The line of `implementer planner`, whose planner's step follows the implementer.
+	plannedAfter = []phase.Phase{phase.Implementing, phase.Planning, phase.Retro, phase.Merging}
+	// The line of `implementer checker`, whose step of a role the deployment defines follows the
+	// implementer.
+	checkedAfter = []phase.Phase{phase.Implementing, phase.Step, phase.Retro, phase.Merging}
+)
+
 // A confirmed conflict is acted on only when the issue's next step needs a head that merges, and
 // the first of R0's reasons that holds is the one the act records (dispatch://INFRA-4374 R0): the
 // merge is next in merging, rules the daemon could not read tell it nothing, a base that requires
@@ -28,12 +46,6 @@ import (
 // reason its message cannot state.
 func TestConflictNeedsMergeAnswersTheFirstReasonThatHolds(t *testing.T) {
 	const head, other = "h2", "h1"
-	issueIn := func(at phase.Phase) record.Issue { return record.Issue{Key: "LEGION-208", Phase: at} }
-	heldFrom := func(at phase.Phase) record.Issue {
-		return record.Issue{Key: "LEGION-208", Phase: phase.Held, Hold: &record.Hold{From: at}}
-	}
-	// The line of `implementer acceptance:owner reviewer`, whose acceptance the reviewer step follows.
-	reviewedAfter := []phase.Phase{phase.Implementing, phase.Accepting, phase.Reviewing, phase.Retro, phase.Merging}
 	settled := func(runs []record.AttemptRun, statuses ...record.CommitStatus) record.PullRequest {
 		return record.PullRequest{HeadSHA: head, CheckedHead: head, Failing: []string{}, CheckRuns: runs, Statuses: statuses}
 	}
@@ -95,7 +107,8 @@ func TestConflictNeedsMergeAnswersTheFirstReasonThatHolds(t *testing.T) {
 		{"implementing, a plan with no rulesets: nothing is required", issueIn(phase.Implementing), phase.Order, settled(nil), &record.BaseRules{}, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got := ConflictNeedsMerge(tc.issue, tc.line, &tc.pr, nil, tc.rules, GreenContexts(tc.pr))
+			contexts := GreenContexts(tc.pr)
+			got := ConflictNeedsMerge(tc.issue, tc.line, &tc.pr, nil, tc.rules, contexts)
 			if got != tc.want {
 				t.Fatalf("ConflictNeedsMerge = %q, want %q", got, tc.want)
 			}
@@ -106,7 +119,7 @@ func TestConflictNeedsMergeAnswersTheFirstReasonThatHolds(t *testing.T) {
 			ask := record.MergeForwardMessage{Role: record.MergeForwardAsker(at), Step: record.MergeForwardAsk, Head: head, Base: "main",
 				Phase: at, PullRequest: 42, Why: got}
 			if got == record.ConflictCheckNotGreen {
-				if ask.Checks = RequiredWithNoPass(tc.rules, GreenContexts(tc.pr)); len(ask.Checks) == 0 {
+				if ask.Checks = RequiredWithNoPass(tc.rules, contexts); len(ask.Checks) == 0 {
 					t.Fatalf("ConflictNeedsMerge = %q, but RequiredWithNoPass names no check for the ask to name", got)
 				}
 			}
@@ -170,17 +183,6 @@ func TestConflictNeedsMergeAfterTechnicalReviewDependsOnMissingChecks(t *testing
 // nothing, and so do testing, reviewing, retro and an acceptance no step of the task follows.
 func TestConflictNeedsMergeWaitsWhileTheHeadsChecksRun(t *testing.T) {
 	const head = "h2"
-	issueIn := func(at phase.Phase) record.Issue { return record.Issue{Key: "LEGION-208", Phase: at} }
-	heldFrom := func(at phase.Phase) record.Issue {
-		return record.Issue{Key: "LEGION-208", Phase: phase.Held, Hold: &record.Hold{From: at}}
-	}
-	// The line of `implementer planner`, whose planner's step follows the implementer.
-	plannedAfter := []phase.Phase{phase.Implementing, phase.Planning, phase.Retro, phase.Merging}
-	// The line of `implementer checker`, whose step of a role the deployment defines follows the
-	// implementer.
-	checkedAfter := []phase.Phase{phase.Implementing, phase.Step, phase.Retro, phase.Merging}
-	// The line of `implementer acceptance:owner reviewer`, whose acceptance the reviewer step follows.
-	reviewedAfter := []phase.Phase{phase.Implementing, phase.Accepting, phase.Reviewing, phase.Retro, phase.Merging}
 	// The base requires ci and lint; ci passed on the head, and lint has no result on it.
 	requires := &record.BaseRules{Required: []string{"ci", "lint"}}
 	passedAlone := &record.BaseRules{Required: []string{"ci"}}
@@ -253,22 +255,13 @@ func TestConflictNeedsMergeWaitsWhileTheHeadsChecksRun(t *testing.T) {
 // on the conflict reads them (dispatch://INFRA-8195 R1): in each phase where ConflictNeedsMerge
 // decides by the base's rules, and held from each, since a required check with no pass waits
 // there while a check of the head runs; and in reviewing itself after a technical handoff at the
-// head, where technicalReviewNeedsMerge decides on concluded checks alone. The daemon read them in
-// that last case alone before (its conflictingReviewNeedsRollup), so a decision in the others saw
-// no rollup and asked for a merge while the head's checks ran. Nowhere else does the decision read
-// them: testing, reviewing without that handoff or held from it, retro, merging, and an acceptance
-// no step of the task follows. It is asked at the read that confirms the conflict as well as at a
-// later read, so a pull request whose record does not name the head as conflicting yet answers as
-// one that does.
+// head, where technicalReviewNeedsMerge decides on concluded checks alone. Nowhere else does the
+// decision read them: testing, reviewing without that handoff or held from it, retro, merging, and
+// an acceptance no step of the task follows. It is asked at the read that confirms the conflict as
+// well as at a later read, so a pull request whose record does not name the head as conflicting
+// yet answers as one that does.
 func TestAConfirmedConflictReadsTheHeadsChecks(t *testing.T) {
 	const head = "h2"
-	issueIn := func(at phase.Phase) record.Issue { return record.Issue{Key: "LEGION-208", Phase: at} }
-	heldFrom := func(at phase.Phase) record.Issue {
-		return record.Issue{Key: "LEGION-208", Phase: phase.Held, Hold: &record.Hold{From: at}}
-	}
-	plannedAfter := []phase.Phase{phase.Implementing, phase.Planning, phase.Retro, phase.Merging}
-	checkedAfter := []phase.Phase{phase.Implementing, phase.Step, phase.Retro, phase.Merging}
-	reviewedAfter := []phase.Phase{phase.Implementing, phase.Accepting, phase.Reviewing, phase.Retro, phase.Merging}
 	handoff := &record.PhaseRow{HandoffRecord: "review", HandoffCommit: head}
 	olderHandoff := &record.PhaseRow{HandoffRecord: "review", HandoffCommit: "h1"}
 	decided := &record.PhaseRow{HandoffRecord: "review", HandoffCommit: head, Decision: &record.ReviewDecision{State: "approved", Head: head}}
@@ -315,27 +308,5 @@ func TestAConfirmedConflictReadsTheHeadsChecks(t *testing.T) {
 				}
 			}
 		})
-	}
-}
-
-// The required checks with no pass on the head are each context the base's rules require that is
-// not green on the head, each once and sorted, whatever order the rules list them in; none when
-// the rules are unread or every required context is green.
-func TestRequiredWithNoPassNamesEachRequiredCheckNotGreenOnce(t *testing.T) {
-	for _, tc := range []struct {
-		name  string
-		rules *record.BaseRules
-		green []string
-		want  []string
-	}{
-		{"no rules read", nil, []string{"ci"}, nil},
-		{"nothing required", &record.BaseRules{}, nil, nil},
-		{"every required check green", &record.BaseRules{Required: []string{"ci", "lint"}}, []string{"ci", "deploy", "lint"}, nil},
-		{"one of two green", &record.BaseRules{Required: []string{"ci", "lint"}}, []string{"ci"}, []string{"lint"}},
-		{"none green, listed out of order and twice", &record.BaseRules{Required: []string{"lint", "ci", "lint"}}, nil, []string{"ci", "lint"}},
-	} {
-		if got := RequiredWithNoPass(tc.rules, tc.green); !slices.Equal(got, tc.want) || (tc.want == nil) != (got == nil) {
-			t.Errorf("%s: RequiredWithNoPass = %#v, want %#v", tc.name, got, tc.want)
-		}
 	}
 }

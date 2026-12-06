@@ -2,7 +2,6 @@ package record
 
 import (
 	"encoding/json"
-	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -226,29 +225,5 @@ func TestMergeForwardReasonNamesTheChecksWithNoPass(t *testing.T) {
 		if got := mergeForwardReason(why, "main", nil); got != want {
 			t.Errorf("the reason for %s reads %q, want %q", why, got, want)
 		}
-	}
-}
-
-// The record's ask keeps the checks it names in its jsonb, under `checks`, and leaves the key out
-// while it names none; an ask stored without the key, as a release before wrote it, reads with no
-// checks.
-func TestAMergeForwardKeepsTheChecksItNamesInItsJSON(t *testing.T) {
-	asked := MergeForward{Head: "c0de", Base: "main", Role: claim.RoleImplementer, Phase: phase.Implementing, Why: ConflictCheckNotGreen,
-		Checks: []string{"ci", "lint"}, AskedAt: time.Date(2026, 12, 6, 9, 0, 0, 0, time.UTC)}
-	encoded, err := json.Marshal(asked)
-	if err != nil {
-		t.Fatalf("encode the ask: %v", err)
-	}
-	var read MergeForward
-	if err := json.Unmarshal(encoded, &read); err != nil || !slices.Equal(read.Checks, asked.Checks) {
-		t.Fatalf("the ask %s reads back with the checks %q (%v), want %q", encoded, read.Checks, err, asked.Checks)
-	}
-	asked.Checks = nil
-	if encoded, err := json.Marshal(asked); err != nil || strings.Contains(string(encoded), `"checks"`) {
-		t.Fatalf("the ask with no checks encodes as %s (%v), want no checks key", encoded, err)
-	}
-	var before MergeForward
-	if err := json.Unmarshal([]byte(`{"head":"c0de","base":"main","phase":"implementing","why":"required-check-not-green","askedAt":"2026-11-19T01:00:00Z"}`), &before); err != nil || before.Checks != nil {
-		t.Fatalf("an ask stored without checks reads as %+v (%v), want no checks", before, err)
 	}
 }

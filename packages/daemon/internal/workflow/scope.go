@@ -231,17 +231,18 @@ func standingScopeOn(issue record.Issue, stored *record.StoredPlan) (TaskScope, 
 	return mergingScopeOn(issue, stored)
 }
 
-// pullRequestScope is the scope a fact of pr, a pull request of issue, is read on: the task whose
-// branch pr is on (pullRequestScopeOn), whatever task its row was recorded under, so a fact of one
-// task's pull request moves that task and no other, and one of a done or left task's moves none, its
-// copy standing in done; else the task that merges (mergingScopeOn), whose pull request is the
-// issue's own where no one task holds the branch. A run with no plan rows is its issue, whatever
-// branch the pull request is on. Every handler of a fact of a pull request reads its task here,
-// never the phase the issue's tasks derive: the opened (pullRequestOpened, on the plan it read,
+// pullRequestScope is the scope a fact of pr, a pull request of issue, is read on, from the plan
+// of issue's run at its generation as store holds it in tx: the task whose branch pr is on
+// (pullRequestScopeOn), whatever task its row was recorded under, so a fact of one task's pull
+// request moves that task and no other, and one of a done or left task's moves none, its copy
+// standing in done; else the task that merges (mergingScopeOn), whose pull request is the issue's
+// own where no one task holds the branch. A run with no plan rows is its issue, whatever branch
+// the pull request is on. Every handler of a fact of a pull request reads its task here, never the
+// phase the issue's tasks derive: the opened (pullRequestOpened, on the plan it read,
 // pullRequestScopeIn), and through issueOfPullRequest the synchronize, the push, the merge state's
 // read and its failed read, the review, the merge and the close.
-func (e *Engine) pullRequestScope(ctx context.Context, tx pgx.Tx, issue record.Issue, pr record.PullRequest) (TaskScope, error) {
-	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
+func pullRequestScope(ctx context.Context, store record.Store, tx pgx.Tx, issue record.Issue, pr record.PullRequest) (TaskScope, error) {
+	stored, err := store.Plan(ctx, tx, issue.Key, issue.Generation)
 	if err != nil {
 		return noPlanScope(issue), err
 	}
@@ -272,9 +273,9 @@ func pullRequestScopeOn(issue record.Issue, stored *record.StoredPlan, pr record
 	return scopeOn(issue, stored, task)
 }
 
-// issueOfPullRequest is the issue pr is recorded for, read on pr's scope (pullRequestScope): what
-// each handler of a fact of the pull request acts on. ok is false where the record holds no such
-// issue.
+// issueOfPullRequest is the issue pr is recorded for, read through the engine's store on pr's
+// scope (pullRequestIssueScope, pullRequestScope): what each handler of a fact of the pull request
+// acts on. ok is false where the record holds no such issue.
 func (e *Engine) issueOfPullRequest(ctx context.Context, tx pgx.Tx, pr record.PullRequest) (TaskScope, bool, error) {
 	return pullRequestIssueScope(ctx, e.store, tx, pr)
 }
@@ -297,18 +298,14 @@ func StandingOfPullRequest(ctx context.Context, store record.Store, tx pgx.Tx, p
 }
 
 // pullRequestIssueScope is the scope of the issue pr is recorded for, read through store in tx on
-// the plan of its run at its generation (pullRequestScopeIn), the one body of issueOfPullRequest
-// and StandingOfPullRequest. ok is false where the record holds no such issue.
+// pr's scope (pullRequestScope), the one body of issueOfPullRequest and StandingOfPullRequest. ok
+// is false where the record holds no such issue.
 func pullRequestIssueScope(ctx context.Context, store record.Store, tx pgx.Tx, pr record.PullRequest) (TaskScope, bool, error) {
 	issue, err := store.Issue(ctx, tx, pr.Issue)
 	if err != nil || issue == nil {
 		return TaskScope{}, false, err
 	}
-	stored, err := store.Plan(ctx, tx, issue.Key, issue.Generation)
-	if err != nil {
-		return noPlanScope(*issue), false, err
-	}
-	s, err := pullRequestScopeIn(*issue, stored, pr)
+	s, err := pullRequestScope(ctx, store, tx, *issue, pr)
 	return s, err == nil, err
 }
 

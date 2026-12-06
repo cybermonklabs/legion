@@ -28,10 +28,6 @@ import (
 // as they ended: one ask of required-check-not-green that names the required check that failed,
 // and not the one that passed, on the record's ask and on its row, whose message names it (R3);
 // and nothing where every required check passed.
-//
-// The control the reviewer relies on is a settlement that owes no read outside reviewing, as on
-// main: `cause == causeHeadSettled && issue.Phase == phase.Reviewing &&` in mergeStateOwed's
-// settlement clause, under which every row fails at the settlement's read.
 func TestAConflictPutOffForRunningChecksIsAskedOnceTheyEnd(t *testing.T) {
 	t.Parallel()
 	// The base requires ci and lint. While the head's checks run, no settlement stands for it, so
@@ -103,8 +99,7 @@ func TestAConflictPutOffForRunningChecksIsAskedOnceTheyEnd(t *testing.T) {
 					}
 					return
 				}
-				want := record.MergeForwardMessage{Role: claim.RoleImplementer, Step: record.MergeForwardAsk, Head: conflictHead, Base: "main",
-					Phase: place.at, PullRequest: 42, Why: record.ConflictCheckNotGreen, Checks: ended.checks}
+				want := withChecks(implementerAsked(place.at, record.ConflictCheckNotGreen), ended.checks...)
 				if !reflect.DeepEqual(messages, []record.MergeForwardMessage{want}) {
 					t.Fatalf("the merge-forward messages are %+v, want the one ask %+v", messages, want)
 				}

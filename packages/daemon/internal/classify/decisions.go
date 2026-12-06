@@ -1560,9 +1560,10 @@ func MergeStateReadOnce(issue record.Issue) bool {
 //   - Every other phase (conflictDecidedByBaseRules) needs a head that merges:
 //     record.ConflictRulesUnread when the base's rules are unread, record.ConflictRequiresCurrent
 //     when a rule requires the head to be current with the base, whatever the head's checks;
-//     then, where a required context is not in green (RequiredWithNoPass), empty while the read
-//     showed a check of the head still running (record.HeadChecksRunning) and
-//     record.ConflictCheckNotGreen otherwise; and empty when every required context is in green.
+//     then, where a required context is not in green (notGreen; RequiredWithNoPass names each),
+//     empty while the read showed a check of the head still running (record.HeadChecksRunning)
+//     and record.ConflictCheckNotGreen otherwise; and empty when every required context is in
+//     green.
 //
 // A run of the head's checks that started before the head came to conflict with its base goes
 // on, and a merge pushed onto the head while it runs cancels it. So a required check with no pass
@@ -1582,24 +1583,28 @@ func ConflictNeedsMerge(issue record.Issue, line []phase.Phase, pr *record.PullR
 		return record.ConflictRulesUnread
 	case rules.Strict:
 		return record.ConflictRequiresCurrent
-	case len(RequiredWithNoPass(rules, green)) == 0:
-		return ""
-	case pr != nil && pr.HeadChecks == record.HeadChecksRunning:
-		return ""
 	}
-	return record.ConflictCheckNotGreen
+	for _, required := range rules.Required {
+		if notGreen(green, required) {
+			if pr != nil && pr.HeadChecks == record.HeadChecksRunning {
+				return ""
+			}
+			return record.ConflictCheckNotGreen
+		}
+	}
+	return ""
 }
 
 // conflictDecidedByBaseRules says whether the issue stands where ConflictNeedsMerge decides a
-// confirmed conflict by the base's rules: not in merging (record.ConflictMergeNext), not in the
-// tester's or the reviewer's round (ConflictDefersForRound), and not where the merge comes next
-// before merging (MergeComesNext), a hold counting as the phase it is held from
+// confirmed conflict by the base's rules: not in the tester's or the reviewer's round
+// (ConflictDefersForRound), and not where the merge comes next (MergeComesNext), which covers
+// merging (record.ConflictMergeNext), a hold counting as the phase it is held from
 // (record.StandsAt). On the default steps that is implementing; a planner's step after the
 // implementer, a step of a role the deployment defines, and an acceptance a step of the task
 // follows are others. ConflictReadsHeadChecks answers true wherever it holds, so the read that
 // confirms a conflict there gives the rollup the decision waits on.
 func conflictDecidedByBaseRules(issue record.Issue, line []phase.Phase) bool {
-	return !record.StandsIn(issue, phase.Merging) && !ConflictDefersForRound(issue) && !MergeComesNext(issue, line)
+	return !ConflictDefersForRound(issue) && !MergeComesNext(issue, line)
 }
 
 // ConflictReadsHeadChecks says whether a merge-state read that finds pr's head conflicting with
@@ -1630,29 +1635,30 @@ func ConflictReadsHeadChecks(issue record.Issue, line []phase.Phase, reviewer *r
 
 // RequiredWithNoPass is each context the base's rules require (record.BaseRules.Required) that
 // is not in green, the contexts green on the head, sorted (GreenContexts): the required checks
-// with no pass on the head, each once and sorted, and nil when rules is nil or every required
-// context is in green. Where ConflictNeedsMerge decides a confirmed conflict by the base's rules
-// (conflictDecidedByBaseRules), it answers record.ConflictCheckNotGreen on these unless the read
-// showed a check of the head still running, and the ask names them
-// (record.MergeForwardMessage.Checks).
+// with no pass on the head, in the order of rules.Required, which holds each once and sorted, and
+// nil when rules is nil or every required context is in green. Where ConflictNeedsMerge decides a
+// confirmed conflict by the base's rules (conflictDecidedByBaseRules), it answers
+// record.ConflictCheckNotGreen on these unless the read showed a check of the head still running,
+// and the ask names them (record.MergeForwardMessage.Checks).
 func RequiredWithNoPass(rules *record.BaseRules, green []string) []string {
 	if rules == nil {
 		return nil
 	}
 	var missing []string
 	for _, required := range rules.Required {
-		if at := sort.SearchStrings(green, required); at == len(green) || green[at] != required {
+		if notGreen(green, required) {
 			missing = append(missing, required)
 		}
 	}
-	sort.Strings(missing)
-	once := missing[:0]
-	for _, name := range missing {
-		if len(once) == 0 || once[len(once)-1] != name {
-			once = append(once, name)
-		}
-	}
-	return once
+	return missing
+}
+
+// notGreen says whether context is not in green, the contexts green on the head, sorted
+// (GreenContexts): the one test of a required context with no pass on the head, which
+// ConflictNeedsMerge and RequiredWithNoPass read.
+func notGreen(green []string, context string) bool {
+	at := sort.SearchStrings(green, context)
+	return at == len(green) || green[at] != context
 }
 
 // technicalReviewNeedsMerge is ConflictNeedsMerge's answer in reviewing after a technical handoff
