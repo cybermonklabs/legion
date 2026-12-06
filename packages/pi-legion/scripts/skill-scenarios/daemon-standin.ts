@@ -159,21 +159,21 @@
  * refused 409 BACKWARD_REFUSED, in the engine's own sentence, for a phase no backward row of the
  * issue's phase serves — any but an earlier one of the workflow's line (phase.go's `Order`) —
  * and for a role that does not run the issue's phase (phase.go's `RoleFor`). Then, where the
- * label's workflow holds the refusals (`REASON_REFUSALS`), the move's reason is held to the
+ * label's workflow holds the refusals (`REASON_DECISION`), the move's reason is held to the
  * message the move posts on the issue, its sentence (`backwardMoveReason`) read by Dispatch's
  * own reader as the daemon reads it (effects.go's `backwardReasonRefusal`, through the label's
  * own build: daemon-pane.ts's `postRefusal`), and refused 409 BACKWARD_REASON_DECISION_BLOCK for
- * a message holding a decision block and 409 BACKWARD_REASON_TOO_LONG for one past Dispatch's
- * bounds, each in the engine's sentence and moving nothing. Taken, it answers `{}` and moves the
- * issue to that phase, clearing the completion of the role the move starts there (engine.go's
- * `transition` and `clearHandoff`), so every later read of the record and every later completion
- * read the phase it moved to, and it posts its sentence on the run's Dispatch (`enter`); it
- * answered `{}` for any `to` and moved nothing, a success the daemon gives no move it refuses,
- * and then took a reason the daemon refuses and posted nothing. The tree's linger
- * (`TREE_LINGERING`) is not modelled. Unreachable: a tree lingers only once it has left the
- * workflow, done or closed, and no move of this stand-in reaches either (`enter`'s moves are the
- * round's and a worker's back), nor does any scenario boot the merger whose merge would (rig.sh's
- * worker_boots).
+ * a message holding an ask block and 409 BACKWARD_REASON_TOO_LONG for one past Dispatch's
+ * bounds, each in the engine's sentence as the label's workflow words it, and moving nothing.
+ * Taken, it answers `{}` and moves the issue to that phase, clearing the completion of the role
+ * the move starts there (engine.go's `transition` and `clearHandoff`), so every later read of the
+ * record and every later completion read the phase it moved to, and it posts its sentence on the
+ * run's Dispatch (`enter`); it answered `{}` for any `to` and moved nothing, a success the daemon
+ * gives no move it refuses, and then took a reason the daemon refuses and posted nothing. The
+ * tree's linger (`TREE_LINGERING`) is not modelled. Unreachable: a tree lingers only once it has
+ * left the workflow, done or closed, and no move of this stand-in reaches either (`enter`'s moves
+ * are the round's and a worker's back), nor does any scenario boot the merger whose merge would
+ * (rig.sh's worker_boots).
  *
  * The state document's record of the issue is production's (standin-record.ts, which says what
  * each member is): the tree's architect and a row for each role the world's history ran and
@@ -570,28 +570,39 @@ const RETIRES_READY = SHAPES.retiresReady;
  * (standin-record.ts's `stateBody`). */
 const REPOSITORIES_LIVE = SHAPES.repositoriesLive;
 /** The engine's refusals of a backward move whose posted sentence Dispatch would refuse
- * (effects.go's `backwardReasonRefusal`): a decision block, and a message past Dispatch's bounds,
- * each filled with Dispatch's own sentence for it. */
-const REASON_DECISION = {
-  code: "BACKWARD_REASON_DECISION_BLOCK",
-  format:
-    "the reason holds a decision block, and the move posts the reason on the issue as a message, where nobody can answer one: %s; the move was not applied, so ask again with a reason that states what is wrong rather than asking a question",
-} as const;
+ * (effects.go's `backwardReasonRefusal`): an ask block, and a message past Dispatch's bounds,
+ * each filled with Dispatch's own sentence for it. The first names the block as the label's
+ * workflow names it: `a decision block` in main's from #4309 until #4173, and `an ask block` in
+ * main's since #4173 (e8ab76189), whose Dispatch draws the decision of an `:::ask` block as a node
+ * of the spec. */
+const REASON_DECISION_CODE = "BACKWARD_REASON_DECISION_BLOCK";
+const REASON_DECISION_FORMATS = [
+  "the reason holds an ask block, and the move posts the reason on the issue as a message, where nobody can answer one: %s; the move was not applied, so ask again with a reason that states what is wrong rather than asking a question",
+  "the reason holds a decision block, and the move posts the reason on the issue as a message, where nobody can answer one: %s; the move was not applied, so ask again with a reason that states what is wrong rather than asking a question",
+] as const;
 const REASON_TOO_LONG = {
   code: "BACKWARD_REASON_TOO_LONG",
   format:
     "the reason makes a message Dispatch refuses: %s; the move was not applied, so ask again with a shorter reason",
 } as const;
-/** Whether the label's workflow refuses a backward move's reason (main's since #4309). It reads
- * the sentence the move posts, so a workflow of that shape posts the sentence too: a source that
- * refuses and posts none is of no shape `labelShapes` reads. */
-const REASON_REFUSALS = bootRead(() =>
-  labelWords(
-    SHAPES.refusesReason,
-    [REASON_DECISION.code, REASON_DECISION.format, REASON_TOO_LONG.format],
-    "refuses a backward move's reason"
-  )
-);
+/** The refusal of a backward move's reason holding an ask block in the label's workflow's words,
+ * or undefined for a workflow that refuses no reason (main's before #4309). It reads the sentence
+ * the move posts, so a workflow of that shape posts the sentence too: a source that refuses and
+ * posts none is of no shape `labelShapes` reads. A workflow that refuses a reason and holds
+ * neither wording of the first refusal, or both, fails the boot, naming them. */
+const REASON_DECISION = bootRead(() => {
+  const what = "refuses a backward move's reason";
+  if (!labelWords(SHAPES.refusesReason, [REASON_DECISION_CODE, REASON_TOO_LONG.format], what))
+    return undefined;
+  const held = REASON_DECISION_FORMATS.filter((format) =>
+    WORKFLOW_SOURCE.includes(JSON.stringify(format))
+  );
+  if (held.length !== 1)
+    throw new Error(
+      `the workflow of ${CHECKOUT} ${what} and holds ${held.length} of the ${REASON_DECISION_FORMATS.length} wordings this stand-in refuses a reason holding an ask block in (${REASON_DECISION_FORMATS.map((format) => JSON.stringify(format)).join(", ")}), where it answers in exactly one`
+    );
+  return { code: REASON_DECISION_CODE, format: held[0] };
+});
 /** The answer of a claim refusal read at boot, in the daemon's shape (claim.Refusal marshals as
  * `{error}`). */
 function refuse(refusal: { status: number; message: string }): Response {
@@ -2620,7 +2631,7 @@ async function handle(
       // moves the issue to the phase it names, counts the move on the implementer's row and
       // starts the role that works that phase, clearing its completion (`enter`), so that role's
       // next completion is of that phase. The move posts its sentence on the issue, so where the
-      // label's workflow refuses a reason (`REASON_REFUSALS`) the sentence is read by Dispatch's
+      // label's workflow refuses a reason (`REASON_DECISION`) the sentence is read by Dispatch's
       // own reader through the label's own build, and a sentence Dispatch would refuse is refused
       // before anything moves (effects.go's `backwardReasonRefusal`).
       const { to, reason } = parsed.data;
@@ -2630,7 +2641,7 @@ async function handle(
       const posted = POSTS_BACKWARD ? backwardMoveReason(from, to, reason) : "";
       let over: PostRefusal | undefined;
       try {
-        over = REASON_REFUSALS ? postRefusal(CHECKOUT, posted) : undefined;
+        over = REASON_DECISION !== undefined ? postRefusal(CHECKOUT, posted) : undefined;
       } catch (error) {
         // The label's own reading did not answer: a rig that cannot read the reason never
         // answers the move as some other daemon would.
@@ -2640,7 +2651,7 @@ async function handle(
           }),
         };
       }
-      if (over !== undefined) {
+      if (over !== undefined && REASON_DECISION !== undefined) {
         const refusal = over.decision ? REASON_DECISION : REASON_TOO_LONG;
         return {
           response: failure(409, refusal.code, filled(refusal.format, over.sentence)),

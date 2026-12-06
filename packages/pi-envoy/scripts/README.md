@@ -2497,11 +2497,13 @@ writes follow the daemon the same way: a backward move the workflow has no row f
 not running the
 issue's phase, is refused `BACKWARD_REFUSED` in the engine's sentence; one whose sentence, the
 message the move posts on the issue, Dispatch would refuse is refused before anything moves,
-`BACKWARD_REASON_DECISION_BLOCK` for a decision block in it and `BACKWARD_REASON_TOO_LONG` for one
+`BACKWARD_REASON_DECISION_BLOCK` for an ask block in it and `BACKWARD_REASON_TOO_LONG` for one
 past Dispatch's bounds, in the engine's sentence around Dispatch's own, as the label's daemon
 reads it: the longest post its outbox could make of the sentence, read by the label's own
 Dispatch reader through the label's build of `daemon-pane.go` (`post-check`), and only where the
-label's workflow source holds those refusals; and one it takes moves the issue and posts its
+label's workflow source holds those refusals, whose first names the block `a decision block`
+(main's from #4309 until #4173) or `an ask block` (main's since #4173), as that source words it;
+and one it takes moves the issue and posts its
 sentence (above). A request of a route the label's daemon does not register is answered as its
 catch-all answers it, 404 `{"error":"no route"}`. The stand-in serves only the routes an agent's
 plugin calls: the daemon's `GET /healthz`, `GET /readyz` and `GET /legion/v1/operator/claims`,

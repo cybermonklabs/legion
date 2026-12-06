@@ -2759,6 +2759,58 @@ test.skipIf(skip)(
   600_000
 );
 
+let askBlock: string | undefined;
+/** A copy of this checkout's daemon module whose engine refuses a backward move's reason holding
+ * an ask block in the words of main's since #4173 (e8ab76189), `the reason holds an ask block`,
+ * and is this checkout's in all else. Made once for the file. */
+function askBlockCheckout(): string {
+  if (askBlock !== undefined) return askBlock;
+  const { checkout, daemon } = daemonCheckout("ask-block-checkout");
+  const effects = path.join(daemon, "internal", "workflow", "effects.go");
+  const decision = readFileSync(effects, "utf8");
+  const asking = decision.replace(
+    '"the reason holds a decision block, and the move posts',
+    '"the reason holds an ask block, and the move posts'
+  );
+  expect(asking).not.toBe(decision);
+  writeFileSync(effects, asking);
+  askBlock = checkout;
+  return checkout;
+}
+
+// Catches: a stand-in that cannot boot on a label of main since #4173, whose engine names the
+// block it refuses a backward move's reason for an ask block, as both labels of #2827's merged
+// head do: every world-health run of round 53's boot failed there before any agent started; and
+// one that answers such a label in this checkout's words.
+test.skipIf(skip)(
+  "a backward move's reason holding an ask block is refused in the label's own words",
+  async () => {
+    const decision =
+      ':::ask{urgency="med"}\nWhich table should the plan name?\n\n- users: the old one\n- accounts: the new one\n:::';
+    const reviewer = await standin("reviewer", "", undefined, {
+      checkout: askBlockCheckout(),
+      seeds: ["plan", "implement", "test"],
+    });
+    try {
+      const [status, body] = await askedBack(
+        reviewer.post,
+        "implementing",
+        `The plan is wrong.\n\n${decision}`
+      );
+      const { code, error } = z.object({ code: z.string(), error: z.string() }).parse(body);
+      expect([status, code, error.slice(0, 80)]).toEqual([
+        409,
+        "BACKWARD_REASON_DECISION_BLOCK",
+        "the reason holds an ask block, and the move posts the reason on the issue as a m",
+      ]);
+      expect(await reviewer.phase()).toBe("reviewing");
+    } finally {
+      reviewer.stop();
+    }
+  },
+  600_000
+);
+
 /** Production's `read_record` as the pin holds it (production-shapes.json's `legion
  * read_record`, read in a Legion issue pod on 2026-11-17), and the keys it holds at its top. */
 const PINNED_RECORD = pinnedRead(RECORD_READ);
