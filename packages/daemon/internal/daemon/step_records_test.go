@@ -257,10 +257,11 @@ var stepRecordsSeven = []stepWant{
 // left. The walk stops with Dispatch down and the review sent back, so the implementer's second
 // run is open and the outbox holds the issue's step records and its other writes unsent, beside a
 // count of starts of each step that ran. With the daemon stopped, the operator's ways back run,
-// newest first: the delivery branch's (rollBackDeliveryBranch), the waited starts' and the step
-// wait's (rollBackStepWaits), then the held task's (rollBackHeldTask), then the claim session
-// agent's (rollBackClaimSessionAgent), then the key of a phases row by its step's
-// (rollBackStepKey), then the roll forward's as its header carries it
+// newest first: the cap prompt's (rollBackCapPrompt), the stacked merge snapshots' and the tree
+// run's (rollBackStackedSnapshotsAndTreeRun), the delivery branch's (rollBackDeliveryBranch), the
+// waited starts' and the step wait's (rollBackStepWaits), then the held task's (rollBackHeldTask),
+// then the claim session agent's (rollBackClaimSessionAgent), then the key of a phases row by its
+// step's (rollBackStepKey), then the roll forward's as its header carries it
 // (internal/textcheck holds it to docs/kubernetes.md), and every outbox row and every count stands
 // after the last two as it stood before them. The earlier release came before the owner's plan
 // and the outbox kinds too, so the rollback also takes, once this release's reads of the walk's
@@ -272,8 +273,10 @@ var stepRecordsSeven = []stepWant{
 // the rows this release reads of it: the issue in testing, and the tester's entry raised again with
 // its last handoff cleared; none of that release's deliveries stands in the store. The newer image
 // boots, its Migrate applying the roll forward, those migrations, the key by step, the claim
-// session agent's, the held task's, the step wait's two and the delivery branch's again, which
-// leaves the issue with no plan rows, so it walks today's line. The walk ends at done, and the
+// session agent's, the held task's, the step wait's two, the delivery branch's, the tree run's, the
+// stacked merge snapshots' and the cap prompt's again, which leaves the issue with no plan rows, so
+// it walks today's line, and puts cap_prompt back in the outbox_kinds the outbox kinds' migration
+// writes without it, so the outbox takes a cap_prompt row again. The walk ends at done, and the
 // read holds the implementer's run that the earlier release ended stopped at the moment the way
 // back kept, under the id its start wrote, the tester's run that release started as a record of
 // its own at the next count, started when its entry was raised, and the tester's run this
@@ -308,21 +311,24 @@ func TestARollbackAndItsRollForwardKeepEveryRecordOfTheWalk(t *testing.T) {
 	if err := r.st.Pool().QueryRow(context.Background(), `select count(*) from plan_tasks where issue = $1`, r.key).Scan(&tasks); err != nil || tasks != 1 {
 		t.Fatalf("at the rollback %s holds %d plan tasks (%v), want its one task default: a way back that drops nothing proves nothing", r.key, tasks, err)
 	}
-	// The ways back run newest first, as the guide gives them (docs/kubernetes.md): the stacked merge
-	// snapshots' first of all, which deletes only its version row, then the tree run's, which writes
-	// step_run_witness back as the step records' release wrote it, so the witness the step records'
-	// way back keeps below is that release's; then the delivery branch's, which takes branch off each
-	// queued start and drops a column of pending_task_deliveries, then the step wait's two, which
-	// drop columns of plan_tasks alone, which nothing below reads, then the held task's, which takes
-	// planTask off each queued start, then the claim session agent's, which takes the key agent off
-	// each queued supervise row (none of this walk's carries one, since nothing writes
-	// record.SuperviseRequest.Agent yet) and drops claims.session_agent and the function
+	// The ways back run newest first, as the guide gives them (docs/kubernetes.md): the cap prompt's
+	// first of all, which deletes each queued cap_prompt row, then the kind's row of outbox_kinds and
+	// its version row, so the roll forward inserts the kind again once the outbox kinds' way back
+	// below has dropped that table; then the stacked merge snapshots', which deletes only its version
+	// row, then the tree run's, which writes step_run_witness back as the step records' release wrote
+	// it, so the witness the step records' way back keeps below is that release's; then the delivery
+	// branch's, which takes branch off each queued start and drops a column of pending_task_deliveries,
+	// then the step wait's two, which drop columns of plan_tasks alone, which nothing below reads, then
+	// the held task's, which takes planTask off each queued start, then the claim session agent's,
+	// which takes the key agent off each queued supervise row (none of this walk's carries one, since
+	// nothing writes record.SuperviseRequest.Agent yet) and drops claims.session_agent and the function
 	// claim_agent_from_steps, which nothing below reads before the roll forward adds them again, so
 	// the outbox that the two ways back after it must leave as they find it is read after them all.
 	// The witness the step records' way back keeps reads one phases row of each role
 	// (step_run_witness), so the step key's way back, which keeps one, runs next, before the step
 	// records': this issue has one row of each role, but the database is the whole run's, whose other
 	// issues can hold a role at two steps.
+	r.rollBackCapPrompt()
 	r.rollBackStackedSnapshotsAndTreeRun()
 	r.rollBackDeliveryBranch()
 	r.rollBackStepWaits()
@@ -377,6 +383,10 @@ func TestARollbackAndItsRollForwardKeepEveryRecordOfTheWalk(t *testing.T) {
 	}
 	r.dispatch.start()
 	r.reboot()
+	if kinds := r.storeRows(`select kind from outbox_kinds where kind = 'cap_prompt'`); len(kinds) != 1 {
+		t.Fatalf("after the roll forward outbox_kinds holds %q, want its cap_prompt row: without it the outbox refuses every cap_prompt row, as where the cap prompt's way back left its migration's version row standing when the outbox kinds' way back dropped the table",
+			kinds)
+	}
 	// With no plan rows the run walks today's line, phase.Order, whose sign-off moves the issue into
 	// its retro.
 	r.onTodaysLine(true)
@@ -476,9 +486,25 @@ func (r *stepRecordsRig) rollBackStepRecords() {
 	r.exec(block)
 }
 
-// rollBackStackedSnapshotsAndTreeRun runs the ways back of this release's two migrations as an
-// operator runs them with the daemon stopped, newest first and before every other way back of the
-// rollback, since they stand above every other (docs/kubernetes.md,
+// rollBackCapPrompt runs the way back of the cap prompt, in the header of the migration whose name
+// ends _cap_prompt.up.sql, as an operator runs it with the daemon stopped, first of the walk's
+// rollback, since its release is the newest the rollback crosses (docs/kubernetes.md,
+// docs/rollbacks/20261204085751_cap_prompt.md): it deletes each queued cap_prompt row, then the
+// kind's row of outbox_kinds, and its version row. It runs before the outbox kinds' way back
+// (rollBackOwnersPlans) drops that table, and the roll forward creates outbox_kinds again from the
+// outbox kinds' migration's own list, which lacks cap_prompt: left standing, the version row would
+// keep the cap prompt's migration from inserting the kind again, and the outbox would refuse every
+// cap_prompt row. It touches no plan row, no phases row and no count of starts, which the ways back
+// after it read.
+func (r *stepRecordsRig) rollBackCapPrompt() {
+	r.t.Helper()
+	r.exec(r.wayBackEnding("_cap_prompt.up.sql"))
+}
+
+// rollBackStackedSnapshotsAndTreeRun runs the ways back of the stacked merge snapshots' and tree
+// run's migrations as an operator runs them with the daemon stopped, newest first, after the cap
+// prompt's (rollBackCapPrompt) and before every other way back of the rollback, since they stand
+// above every other migration the rollback undoes but that one (docs/kubernetes.md,
 // docs/rollbacks/20261204000500_stacked_merge_snapshots.md, docs/rollbacks/20261204000400_tree_run.md):
 // the stacked merge snapshots', in the header of the migration whose name ends
 // _stacked_merge_snapshots.up.sql, which deletes only its version row, then the tree run's, in the
@@ -495,12 +521,12 @@ func (r *stepRecordsRig) rollBackStackedSnapshotsAndTreeRun() {
 
 // rollBackDeliveryBranch runs the way back of the delivery branch, in the header of the migration
 // whose name ends _delivery_branch.up.sql, as an operator runs it with the daemon stopped, after
-// this release's two (rollBackStackedSnapshotsAndTreeRun) and before every other way back of the
-// rollback, since that migration stands above every other but those two (docs/kubernetes.md,
-// docs/rollbacks/20261204000300_delivery_branch.md): it takes branch off each queued supervise
-// start, drops pending_task_deliveries.branch and deletes its version row, so the roll forward adds
-// the column again. It touches no plan row, no phases row and no count of starts, which the ways
-// back after it read.
+// the stacked merge snapshots' and tree run's (rollBackStackedSnapshotsAndTreeRun) and before every
+// other way back of the rollback, since that migration stands above every other but those two and
+// the cap prompt's (docs/kubernetes.md, docs/rollbacks/20261204000300_delivery_branch.md): it takes
+// branch off each queued supervise start, drops pending_task_deliveries.branch and deletes its
+// version row, so the roll forward adds the column again. It touches no plan row, no phases row and
+// no count of starts, which the ways back after it read.
 func (r *stepRecordsRig) rollBackDeliveryBranch() {
 	r.t.Helper()
 	r.exec(r.wayBackEnding("_delivery_branch.up.sql"))
@@ -508,9 +534,10 @@ func (r *stepRecordsRig) rollBackDeliveryBranch() {
 
 // rollBackStepWaits runs the ways back of the step wait's two migrations as an operator runs them
 // with the daemon stopped, newest first, after the delivery branch's (rollBackDeliveryBranch) and
-// before every other way back of the rollback, since they stand above every other migration but
-// that one (docs/kubernetes.md, "Rolling back the release whose owner's plan picks the steps"): the
-// waited starts', in the header of the migration whose name ends
+// before every other way back of the rollback, since they stand above every other migration the
+// rollback undoes but the delivery branch's and those run by rollBackCapPrompt and
+// rollBackStackedSnapshotsAndTreeRun (docs/kubernetes.md, "Rolling back the release whose owner's
+// plan picks the steps"): the waited starts', in the header of the migration whose name ends
 // _waited_starts.up.sql, which drops the columns a step that waits for its agent keeps for its
 // start after the wait (plan_tasks.step_wait_from, start_report, start_task and start_moved_back)
 // and deletes its version row, then the step wait's, in the header of the one whose name ends
@@ -579,10 +606,11 @@ func (r *stepRecordsRig) rollBackStepKey() {
 // docs/rollbacks/20261203085337_phase_step_key.md), since this one drops step_task and step_place,
 // and that key with them. The ways back of the later migrations of those tables run too, newest
 // first as their migrations' headers give them, before it, but for the delivery branch's, the step
-// wait's two and the held task's, the newest of them, which run before every other way back of the
-// walk's rollback (rollBackDeliveryBranch, rollBackStepWaits, rollBackHeldTask). The first of these
-// is the way back of the outbox kinds, in the header of the migration whose name ends
-// _outbox_kinds.up.sql, which drops the outbox's foreign key to outbox_kinds, writes
+// wait's two and the held task's, the newest of them, which run earlier in the walk's rollback,
+// after the cap prompt's, the stacked merge snapshots' and the tree run's (rollBackCapPrompt,
+// rollBackStackedSnapshotsAndTreeRun, rollBackDeliveryBranch, rollBackStepWaits, rollBackHeldTask).
+// The first of these is the way back of the outbox kinds, in the header of the migration whose name
+// ends _outbox_kinds.up.sql, which drops the outbox's foreign key to outbox_kinds, writes
 // outbox_kind_check again from the table's rows, and drops the table and deletes its version row:
 // that migration stands above the task copies', whose way back writes the check again, and run
 // while the outbox kinds' version stayed recorded, that way back would leave the check and the

@@ -355,14 +355,15 @@ func seedTheWait(t *testing.T, store *Store, project string) {
 // The way back of the release that closes an issue when its checks pass, run as its header carries it:
 // block A for the one project, then block B. Block A prints the list a person keeps, the issue that
 // stood in verifying and its open defect, moves that issue to merging with status retro, and deletes
-// the rows the release before cannot decode and keeps every other. Fourteen migrations stand above
+// the rows the release before cannot decode and keeps every other. Sixteen migrations stand above
 // this one. The test migrates the store through 20261204000400_tree_run, so it holds thirteen of
 // them, and a rollback to a release before this one runs their ways back first, newest first:
 // those from the tree run's down to the task copies'
 // (runTheWaysBackFromTheTreeRunThroughTheTaskCopies), the tree run's among them giving each pod row
 // of the outbox its root's generation, 3, and then 20261201223438_merged_new_work's, which changes
 // this migration's table of defects. The store holds no migration above 20261204000400, so not
-// 20261204000500_stacked_merge_snapshots, whose own way back would run before theirs. Block B then
+// 20261204000500_stacked_merge_snapshots, 20261204085751_cap_prompt or
+// 20261205174728_release_cyber_policy_holds, whose own ways back would run before theirs. Block B then
 // leaves the store exactly as the store of every migration below this one, which is the store the
 // release before boots on: each column, constraint, function, index and version recorded. That
 // includes 20261201022639's outbox check, with project_controller_publish among its kinds. A
@@ -439,13 +440,19 @@ func TestTheWayBackRunsForEachProjectInAnyOrder(t *testing.T) {
 	t.Parallel()
 	blockA, blockB := doneByChecksWayBack(t)
 	// The store holds every migration, and seeded runs the ways back of those above this one first,
-	// newest first, as a rollback past them runs them. This test compares the store only with itself
-	// before block B.
+	// newest shipped first, as a rollback past them runs them: 20261204085751_cap_prompt's, whose
+	// release ships after 20261205174728_release_cyber_policy_holds' (runTheReleaseHoldsWayBack),
+	// then the release holds', then the stacked merge snapshots', then those from the tree run's down
+	// to the task copies', then the merged new work's (docs/rollbacks/20261204085751_cap_prompt.md).
+	// This test compares the store only with itself before block B.
 	seeded := func(t *testing.T) (*Store, *wayBackConn) {
 		store := migratedStore(t)
 		seedTheWait(t, store, "ACME")
 		seedTheWait(t, store, "OTHER")
 		conn := openWayBackConn(t, store)
+		if _, err := conn.run(t, wayBackOf(t, capPromptVersion, capPromptRelease), ""); err != nil {
+			t.Fatalf("run the way back of %s, which runs before the release holds': %v", capPromptRelease, err)
+		}
 		runTheReleaseHoldsWayBack(t, conn)
 		runTheStackedMergeSnapshotsWayBack(t, conn)
 		runTheWaysBackFromTheTreeRunThroughTheTaskCopies(t, conn)
@@ -522,12 +529,13 @@ func TestTheWayBackRunsForEachProjectInAnyOrder(t *testing.T) {
 
 // A database of every migration below 20261201223437, upgraded with this release, ends at the
 // schema a fresh database of this release holds: each column, constraint, function, index and
-// version recorded. The migrations it lacks are this one and the fourteen above it,
+// version recorded. The migrations it lacks are this one and the sixteen above it,
 // merged_new_work, task_copies, pull_requests_by_task, branch_refusals, merged_into_issue_base,
 // the outbox kinds', 20261203085337_phase_step_key, 20261203110224_claim_session_agent, the held
 // task's 20261204000100_task_held, the step wait's 20261204000200_step_wait, the waited starts'
 // 20261204000201_waited_starts, the delivery branch's 20261204000300_delivery_branch,
-// 20261204000400_tree_run and 20261204000500_stacked_merge_snapshots, with any later one, and the
+// 20261204000400_tree_run, 20261204000500_stacked_merge_snapshots, 20261204085751_cap_prompt and
+// 20261205174728_release_cyber_policy_holds, with any later one, and the
 // upgrade applies them in version order, as a fresh database does. A database
 // of every migration below 20261202072600_task_copies is compared in migration_20261202072600_test.go,
 // migration_20261202072700_test.go builds a database through the version below
