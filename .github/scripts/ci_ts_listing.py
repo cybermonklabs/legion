@@ -46,7 +46,7 @@ RENDERED = {
 
 # The compiler a program is listed with: tsc, the one every typecheck job runs, unless the run says
 # otherwise. The changes job's generation sets tsgo (check-ci-filters.sh, in generate mode);
-# .github/ci-notes/ci.md#the-changes-job-computes-its-filters-when-it-runs says why, with the
+# .github/ci-notes/ci-job-changes.md#the-changes-job-computes-its-filters-when-it-runs says why, with the
 # numbers.
 COMPILER = "tsc"
 

@@ -1,7 +1,7 @@
 name: Dispatch browser suite
 
 # why: dispatch-browser.md#the-suite-its-two-lanes-and-the-budget-rule-every-job-follows
-# why: dispatch-browser.md#the-third-lane-references
+# why: ci-job-dispatch-references.md#the-third-lane-references
 on:
   workflow_call:
     inputs:

@@ -786,7 +786,7 @@ for path in targets:
             f"GitHub starts no run at all for a workflow file this size, and signals it only as a "
             f"run with no jobs in it. It is above this check's limit of {LIMIT:,} bytes as well. "
             f"Move each longer shell body into a script under .github/scripts/ and each derivation "
-            f"into the workflow's notes file, as {RULE} says.",
+            f"into the note assigned by {RULE}.",
         )
     elif size > LIMIT:
         problem(
@@ -795,8 +795,8 @@ for path in targets:
             f"no run at all for a workflow file above its own cap of {GITHUB_CAP:,} bytes (500 "
             f"KB), and signals it only as a run with no jobs in it, so this limit keeps every file "
             f"far enough below the cap that no edit crosses it unseen. Move each longer shell body "
-            f"into a script under .github/scripts/ and each derivation into the workflow's notes "
-            f"file, as {RULE} says.",
+            f"into a script under .github/scripts/ and each derivation into the note assigned by "
+            f"{RULE}.",
         )
 
     node, error = composed(path)

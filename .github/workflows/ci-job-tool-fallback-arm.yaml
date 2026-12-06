@@ -3,7 +3,7 @@ name: CI job tool-fallback-arm
 # The steps of `.github/workflows/ci.yaml#tool-fallback-arm` job, in a file of its own.
 # ci.yaml's job of the same id calls this file, and that caller keeps `needs: [changes, ci-images]`
 # and the whole `if:` that decides whether these steps run, so this file carries no `if:` of its
-# own. .github/ci-notes/ci.md#the-arm64-half-of-the-tool-fallback-proof, which that job's `# why:`
+# own. ci-job-tool-fallback-arm.md#the-arm64-half-of-the-tool-fallback-proof, which that job's `# why:`
 # line names, says what the arm64 half proves and why it needs both jobs.
 #
 # The split is for the filters. The tool_fallback filter names this file beside ci.yaml and the

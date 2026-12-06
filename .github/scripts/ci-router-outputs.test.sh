@@ -226,7 +226,7 @@ broken=$(caller_with "$work/lane-test-back" test "$test_formula" \
 check "the real caller remains skipped" "$(is "$(caller_starts "$repo/.github/workflows/ci.yaml" test --event pull_request --label lane:test)" false)"
 check "the mutated caller starts" "$(is "$(caller_starts "$broken" test --event pull_request --label lane:test)" true)"
 # The changes job's step "Say what decided each slow suite on this run" prints one line for each
-# gated output (.github/ci-notes/ci.md#the-changes-job-says-what-decided-each-slow-suite). Whether a
+# gated output (.github/ci-notes/ci-job-changes.md#the-changes-job-says-what-decided-each-slow-suite). Whether a
 # line says its suite runs is the output's own expression, evaluated over what the step is handed,
 # so these cases hand .github/scripts/lane-verdicts.py the env a workflow's step evaluates to
 # (--step-env), and hold every line - all sixteen suites, not one - to the output it is about, on a
@@ -618,7 +618,7 @@ check "a pull request: neither input, so the API's file list" "$(is "$(filter_st
 check "an approval's run: neither input, so the API's file list" "$(is "$(filter_step --event pull_request_review)" "runs=true base= ref= ")"
 
 # A dispatch that names two-builds-previous runs the two-build job alone
-# (.github/ci-notes/ci.md#a-dispatch-that-names-a-previous-build-runs-the-two-build-job-alone):
+# (.github/ci-notes/ci-job-dispatch-two-builds.md#a-dispatch-that-names-a-previous-build-runs-the-two-build-job-alone):
 # release-envoy-listener.yaml's at a release's tag, and one of a branch, whichever way the filters
 # would say. The scope step exits 1 on main and refuses it beside job.
 echo "case: a dispatch that names two-builds-previous selects the two-build job and its Go step alone"
@@ -663,7 +663,7 @@ fi
 
 echo "case: the filter generation measures a change against the commit it lands onto"
 # The generation holds a change to how the filters are computed against the base tree's filters
-# only when it is handed a base (.github/ci-notes/ci.md#the-changes-job-computes-its-filters-when-it-runs):
+# only when it is handed a base (.github/ci-notes/ci-job-changes.md#the-changes-job-computes-its-filters-when-it-runs):
 # a branch's dispatch handed none would select by its own engine alone, where its merge group does not.
 # A pull request's base is the first parent of its merge commit, which the base step finds, and never
 # the event's base.sha; a merge group's is main's commit under it, which the base step finds too, and

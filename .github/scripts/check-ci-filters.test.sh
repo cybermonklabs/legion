@@ -3528,7 +3528,7 @@ check "naming the gated caller" \
 check "and not the EXCLUDED one" "$(is "$(contains "$out" 'which job preview calls')" false)"
 
 # ci.yaml's dispatch-references runs only where the run's full lane does not
-# (.github/ci-notes/ci.md#the-reference-rows-preview-job): its if: also tests the gated caller's
+# (.github/ci-notes/ci-job-dispatch-references.md#the-reference-rows-preview-job): its if: also tests the gated caller's
 # output for not being 'true'. That term holds the job back where the other filter selected its
 # own job; it reads none of that filter's paths, so it gates the job on no filter of its own and
 # the EXCLUDED caller still hands its skip to the jobs it runs. Read as a gate, the term would make

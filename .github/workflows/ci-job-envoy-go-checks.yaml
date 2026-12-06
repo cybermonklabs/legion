@@ -67,7 +67,7 @@ jobs:
           go-download-base-url: https://go.dev/dl
           token: ''
           cache: false
-      # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
+      # why: ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -75,7 +75,7 @@ jobs:
             ~/.cache/go-build
           key: go-envoy-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
           restore-keys: ${{ format('go-envoy-{0}-{1}-', runner.os, runner.arch) }}
-      # why: .github/ci-notes/ci.md#the-cpu-time-of-each-envoy-go-test-binary
+      # why: ci-job-envoy-go.md#the-cpu-time-of-each-envoy-go-test-binary
       - name: Record the runner's facts and start its CPU sample
         continue-on-error: true
         timeout-minutes: 1
@@ -450,7 +450,7 @@ jobs:
         with:
           check-run-id: ${{ job.check_run_id }}
       # The usage line alone: this job runs no go test, and has no Postgres to read.
-      # why: .github/ci-notes/ci.md#the-cpu-time-of-each-envoy-go-test-binary
+      # why: ci-job-envoy-go.md#the-cpu-time-of-each-envoy-go-test-binary
       - name: Report the CPU time of each test binary
         if: always()
         continue-on-error: true

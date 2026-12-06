@@ -108,7 +108,7 @@ PROGRAMS = [
 
 # envoy's Go build, vet, format, generated-code and migration checks, the half of the old
 # envoy-go-checks job a pull request runs
-# (.github/ci-notes/ci.md#envoy-go-build-envoys-go-build-vet-format-generated-code-and-migration-checks
+# (.github/ci-notes/ci-job-envoy-go-build.md#envoy-go-build-envoys-go-build-vet-format-generated-code-and-migration-checks
 # says what it holds), with the tests of the
 # architecture-note and spec-file rules and their commands, the note check over this
 # repository's notes through the composite action, the spec-file check over its spec

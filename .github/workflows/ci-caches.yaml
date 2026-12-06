@@ -1,11 +1,11 @@
 name: CI caches
 
-# why: .github/ci-notes/ci-caches.md#why-a-workflow-of-its-own-fills-the-caches-on-a-push-to-main
-# why: .github/ci-notes/ci-caches.md#the-go-families-their-readers-and-their-runners
+# why: ci-caches.md#why-a-workflow-of-its-own-fills-the-caches-on-a-push-to-main
+# why: ci-caches.md#the-go-families-their-readers-and-their-runners
 
 # A push to main writes the default branch's cache scope; a dispatch fills by hand, or, with
 # `only: dispatch-builds`, the Dispatch builds alone after a release. No `paths:`.
-# why: .github/ci-notes/ci-caches.md#when-the-workflow-runs-and-why-it-has-no-paths
+# why: ci-caches.md#when-the-workflow-runs-and-why-it-has-no-paths
 on:
   push:
     branches: [main]
@@ -20,13 +20,13 @@ on:
         default: all
 
 # One running fill per ref and `only` value, never cut short: a cancelled run saves nothing.
-# why: .github/ci-notes/ci-caches.md#one-fill-at-a-time-per-ref-and-no-cancellation
+# why: ci-caches.md#one-fill-at-a-time-per-ref-and-no-cancellation
 concurrency:
   group: ci-caches-${{ github.ref }}-${{ inputs.only || 'all' }}
   cancel-in-progress: false
 
 # Read-only, but for the three *-superseded jobs, which take `actions: write` to delete entries.
-# why: .github/ci-notes/ci-caches.md#why-three-jobs-alone-may-delete-entries
+# why: ci-caches.md#why-three-jobs-alone-may-delete-entries
 permissions:
   contents: read
 
@@ -37,7 +37,7 @@ env:
 
 jobs:
   # go-daemon: typecheck's build on both legs, daemon-go's on the x86_64 leg.
-  # why: .github/ci-notes/ci-caches.md#what-the-go-daemon-fill-builds-on-each-leg
+  # why: ci-caches.md#what-the-go-daemon-fill-builds-on-each-leg
   daemon:
     if: inputs.only != 'dispatch-builds'
     strategy:
@@ -67,9 +67,9 @@ jobs:
           cache: false
 
       # The newest entry of the family, which the builds below compile on.
-      # why: .github/ci-notes/ci-caches.md#the-go-families-their-readers-and-their-runners
-      # why: .github/ci-notes/ci-caches.md#why-each-fill-builds-on-the-newest-entry-of-its-family
-      # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
+      # why: ci-caches.md#the-go-families-their-readers-and-their-runners
+      # why: ci-caches.md#why-each-fill-builds-on-the-newest-entry-of-its-family
+      # why: ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
       - id: go-daemon
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -79,7 +79,7 @@ jobs:
           key: go-daemon-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
           restore-keys: go-daemon-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}-
 
-      # why: .github/ci-notes/ci-caches.md#why-each-fill-keeps-only-what-its-own-build-used
+      # why: ci-caches.md#why-each-fill-keeps-only-what-its-own-build-used
       - name: Mark the restored build cache's entries unused until the builds use them
         run: .github/scripts/go-cache-working-set.sh begin "$RUNNER_TEMP/go-daemon-working-set"
 
@@ -97,7 +97,7 @@ jobs:
           go test -c -o /dev/null -race ./internal/daemon/ ./internal/sessionproxy/ ./internal/launcher/ ./internal/intake/ ./internal/shimwire/
         working-directory: packages/daemon
 
-      # why: .github/ci-notes/ci-caches.md#why-the-fills-delete-the-module-zips
+      # why: ci-caches.md#why-the-fills-delete-the-module-zips
       - name: Delete the build cache's entries the builds did not use, and the module zips
         run: .github/scripts/go-cache-working-set.sh end "$RUNNER_TEMP/go-daemon-working-set"
 
@@ -117,7 +117,7 @@ jobs:
         run: echo "go-daemon-${RUNNER_ARCH,,}=$KEY" >>"$GITHUB_OUTPUT"
 
   # go-notices: lint's notices step, on lint's runner, its key naming the architecture first.
-  # why: .github/ci-notes/ci-caches.md#what-the-go-notices-fill-builds
+  # why: ci-job-lint.md#what-the-go-notices-fill-builds
   notices:
     if: inputs.only != 'dispatch-builds'
     runs-on: ubuntu-24.04-arm
@@ -142,7 +142,7 @@ jobs:
 
       # The newest entry of the family, which the script below builds on, found as the daemon
       # job's restore finds its own.
-      # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
+      # why: ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
       - id: go-notices
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -180,7 +180,7 @@ jobs:
         run: echo "go-notices-${RUNNER_ARCH,,}=$KEY" >>"$GITHUB_OUTPUT"
 
   # go-envoy: the listener and natsd, one leg per runner its readers use.
-  # why: .github/ci-notes/ci-caches.md#what-the-go-envoy-fill-builds-and-why-it-runs-no-vet
+  # why: ci-caches.md#what-the-go-envoy-fill-builds-and-why-it-runs-no-vet
   envoy:
     if: inputs.only != 'dispatch-builds'
     strategy:
@@ -208,7 +208,7 @@ jobs:
           cache: false
 
       # The newest entry of the family, found as the daemon job's restore finds its own.
-      # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
+      # why: ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
       - id: go-envoy
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -247,7 +247,7 @@ jobs:
 
   # go-envoy-test, on go-envoy's Go and runners, in a job of its own: its restore comes before
   # every build that writes what it restores.
-  # why: .github/ci-notes/ci-caches.md#why-go-envoy-test-is-filled-in-a-job-of-its-own
+  # why: ci-caches.md#why-go-envoy-test-is-filled-in-a-job-of-its-own
   envoy-test:
     if: inputs.only != 'dispatch-builds'
     strategy:
@@ -276,7 +276,7 @@ jobs:
           cache: false
 
       # The newest entry of the family, found as the daemon job's restore finds its own.
-      # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
+      # why: ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
       - id: go-envoy-test
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -298,7 +298,7 @@ jobs:
 
       # envoy-go's set, its natslive step's five packages among it, each binary built and started
       # as envoy-go's go test does; `-run '^$'` runs no test, so no Postgres or image is needed.
-      # why: .github/ci-notes/ci-caches.md#why-the-go-envoy-test-fill-starts-each-test-binary
+      # why: ci-caches.md#why-the-go-envoy-test-fill-starts-each-test-binary
       - name: Build and start the test binary of every package of the envoy module, running no test
         run: |
           go test -count=1 -run '^$' ./...
@@ -311,7 +311,7 @@ jobs:
       # store, read off the `//go:build !cipher_no_<id>` line of each registry file. The arm64 leg
       # alone builds them, since the envoy-go jobs that run those tests run there. The assignment
       # is a line of its own, so that under bash -e a failed read fails the step.
-      # why: .github/ci-notes/ci-caches.md#why-the-go-envoy-test-fill-builds-agent-secrets
+      # why: ci-job-envoy-go.md#why-the-go-envoy-test-fill-builds-agent-secrets
       - name: Build agent-secrets as cmd/cipher's tests build it
         if: runner.arch == 'ARM64'
         run: |
@@ -344,7 +344,7 @@ jobs:
   # go-envoy-smoke: what ci.yaml's envoy-smoke compiles, on ubuntu-24.04, its one runner - the
   # smoke test in packages/envoy's own workspace, and envoy-infra's host live tests and plugin in
   # the infra module's go.work.
-  # why: .github/ci-notes/ci-caches.md#the-envoy-smoke-family
+  # why: ci-job-envoy-smoke.md#the-envoy-smoke-family
   envoy-smoke:
     if: inputs.only != 'dispatch-builds'
     runs-on: ubuntu-24.04
@@ -368,7 +368,7 @@ jobs:
           cache: false
 
       # The newest entry of the family, found as the daemon job's restore finds its own.
-      # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
+      # why: ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
       - id: go-envoy-smoke
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -384,7 +384,7 @@ jobs:
       # envoy-smoke's three go commands, each in its own directory and workspace: the two test
       # binaries started as that job's go test starts them, running no test, and the plugin's
       # packages, built without the job's `-ldflags`.
-      # why: .github/ci-notes/ci-caches.md#the-envoy-smoke-family
+      # why: ci-job-envoy-smoke.md#the-envoy-smoke-family
       - name: Build and start the smoke and live test binaries, running no test, and build the plugin
         run: |
           (cd packages/envoy && go test -count=1 -run '^$' -tags smoke ./internal/smoke/)
@@ -409,7 +409,7 @@ jobs:
 
   # go-envoy-race: the race build of envoy's race lane (ci_job_reads.py's ENVOY_RACE_LANE) and the
   # program pg-connection-ceiling.sh runs, on ubuntu-24.04-arm, the lane's runner.
-  # why: .github/ci-notes/ci-caches.md#the-envoy-race-lanes-family
+  # why: ci-caches.md#the-envoy-race-lanes-family
   envoy-race:
     if: inputs.only != 'dispatch-builds'
     runs-on: ubuntu-24.04-arm
@@ -430,7 +430,7 @@ jobs:
           token: ''
           cache: false
 
-      # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
+      # why: ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
       - id: go-envoy-race
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -469,7 +469,7 @@ jobs:
 
   # go-envoy-darwin-vet: envoy-go-build's darwin vet, in a build cache directory of its own, on
   # ubuntu-24.04, envoy-go-build's runner.
-  # why: .github/ci-notes/ci-caches.md#what-the-go-envoy-darwin-vet-fill-builds
+  # why: ci-job-envoy-go-build.md#what-the-go-envoy-darwin-vet-fill-builds
   envoy-darwin-vet:
     if: inputs.only != 'dispatch-builds'
     runs-on: ubuntu-24.04
@@ -493,7 +493,7 @@ jobs:
           cache: false
 
       # The module cache the vet reads, from go-envoy's newest entry, as envoy-go-build has it.
-      # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
+      # why: ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -503,7 +503,7 @@ jobs:
           restore-keys: go-envoy-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}-
 
       # The newest entry of the family, found as the daemon job's restore finds its own.
-      # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
+      # why: ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
       - id: go-envoy-darwin-vet
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -547,7 +547,7 @@ jobs:
         run: echo "go-envoy-darwin-vet-${RUNNER_ARCH,,}=$KEY" >>"$GITHUB_OUTPUT"
 
   # go-browser-binaries: what dispatch-browser.yaml's binaries job compiles, and nothing else.
-  # why: .github/ci-notes/ci-caches.md#the-go-browser-binaries-family
+  # why: ci-caches.md#the-go-browser-binaries-family
   browser-binaries:
     if: inputs.only != 'dispatch-builds'
     runs-on: ubuntu-24.04
@@ -574,7 +574,7 @@ jobs:
           token: ''
           cache: false
 
-      # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
+      # why: ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
       - id: go-browser-binaries
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -621,7 +621,7 @@ jobs:
 
   # The entries of each refilled family that the fills above replaced, deleted once each fill has
   # saved its new one.
-  # why: .github/ci-notes/ci-caches.md#what-the-refill-superseded-job-deletes-and-why-it-is-a-job-of-its-own
+  # why: ci-caches.md#what-the-refill-superseded-job-deletes-and-why-it-is-a-job-of-its-own
   refill-superseded:
     needs: [daemon, notices, envoy, envoy-test, envoy-smoke, envoy-race, envoy-darwin-vet, browser-binaries]
     if: ${{ !cancelled() && inputs.only != 'dispatch-builds' }}
@@ -666,7 +666,7 @@ jobs:
         run: .github/scripts/cache-superseded.sh commit "$FAMILY"
 
   # architecture-check-<os>-<arch>-go<version>-<hash>: the action restores and saves it itself.
-  # why: .github/ci-notes/ci-caches.md#the-architecture-check-and-spec-check-families
+  # why: ci-caches.md#the-architecture-check-and-spec-check-families
   architecture-check:
     if: inputs.only != 'dispatch-builds'
     runs-on: ubuntu-24.04
@@ -682,7 +682,7 @@ jobs:
         uses: ./.github/actions/architecture-check
 
   # spec-check-<os>-<arch>-go<version>-<hash>, filled as architecture-check fills its own.
-  # why: .github/ci-notes/ci-caches.md#the-architecture-check-and-spec-check-families
+  # why: ci-caches.md#the-architecture-check-and-spec-check-families
   spec-check:
     if: inputs.only != 'dispatch-builds'
     runs-on: ubuntu-24.04
@@ -699,7 +699,7 @@ jobs:
 
   # go-envoy-infra, on the infra module's Go, one leg per runner, its key carrying the hash of the
   # module files it builds from.
-  # why: .github/ci-notes/ci-caches.md#the-go-envoy-infra-fill-and-the-hash-in-its-key
+  # why: ci-caches.md#the-go-envoy-infra-fill-and-the-hash-in-its-key
   envoy-infra:
     if: inputs.only != 'dispatch-builds'
     strategy:
@@ -774,7 +774,7 @@ jobs:
 
       # Under the key the lookup computed, not a hashFiles() taken again: the build above can add
       # checksums to the module files that key hashes.
-      # why: .github/ci-notes/ci-caches.md#why-a-lookups-save-takes-the-lookups-key
+      # why: ci-caches.md#why-a-lookups-save-takes-the-lookups-key
       - if: steps.go-envoy-infra.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -784,7 +784,7 @@ jobs:
           key: ${{ steps.go-envoy-infra.outputs.cache-primary-key }}
 
   # The go-envoy-infra entries the fill above superseded, deleted once it has saved the new one.
-  # why: .github/ci-notes/ci-caches.md#what-envoy-infra-superseded-deletes
+  # why: ci-caches.md#what-envoy-infra-superseded-deletes
   envoy-infra-superseded:
     needs: envoy-infra
     if: needs.envoy-infra.outputs.filled-x64 == 'true' || needs.envoy-infra.outputs.filled-arm64 == 'true'
@@ -816,7 +816,7 @@ jobs:
         run: .github/scripts/cache-superseded.sh hash go-envoy-infra
 
   # The two earlier Dispatch builds dispatch-two-builds restores, filled in main's scope.
-  # why: .github/ci-notes/ci-caches.md#the-two-dispatch-builds
+  # why: ci-caches.md#the-two-dispatch-builds
   dispatch-builds:
     # Main alone: a dispatched run on another branch would save the builds in that branch's scope,
     # which only that branch's runs read.
@@ -909,7 +909,7 @@ jobs:
           key: ${{ steps.dispatch-first-rollout.outputs.cache-primary-key }}
 
   # The entries of the two Dispatch builds this repository keeps no more.
-  # why: .github/ci-notes/ci-caches.md#what-dispatch-builds-superseded-deletes
+  # why: ci-caches.md#what-dispatch-builds-superseded-deletes
   dispatch-builds-superseded:
     needs: dispatch-builds
     if: ${{ !cancelled() && github.ref == 'refs/heads/main' }}
@@ -941,7 +941,7 @@ jobs:
         run: .github/scripts/cache-superseded.sh build
 
   # The elan home airlock-lean restores, keyed on the content of the lean-toolchain the model names.
-  # why: .github/ci-notes/ci-caches.md#the-elan-home
+  # why: ci-job-airlock-lean.md#the-elan-home
   elan:
     if: inputs.only != 'dispatch-builds'
     runs-on: ubuntu-24.04-arm

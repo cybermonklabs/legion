@@ -6,7 +6,7 @@ RELEASE_BUILD_LEGION = ".github/scripts/release-build-legion.sh"
 # lint's boundary step: golangci-lint, at the version the quality report installs
 # (`tools/quality/internal/tools/golangci.go#GolangciVersion`, the one pin), with the envoy
 # module's boundary configuration, over Dispatch's server
-# (.github/ci-notes/ci.md#dispatch-reaches-envoy-through-public-packages). Its version read, its
+# (.github/ci-notes/ci-job-lint.md#dispatch-reaches-envoy-through-public-packages). Its version read, its
 # install and its run are outside the simple form, so .github/ci-gates/lint.go_notices.py pins the
 # step whole. The install names a version, so go builds golangci-lint outside the workspace and
 # reads no file of this repository. It installs into the directory the quality report later in
@@ -35,7 +35,7 @@ QUALITY_BUILD_STEP = "Build the quality report"
 # install and run are outside the simple form. Its Run stands for what golangci-lint loads, a build
 # of Dispatch's server: its packages without their tests, which run.tests false leaves out, nothing
 # run. The gate reads the configuration and the pin file the step reads, so a change to either
-# selects it (.github/ci-notes/ci.md#dispatch-reaches-envoy-through-public-packages).
+# selects it (.github/ci-notes/ci-job-lint.md#dispatch-reaches-envoy-through-public-packages).
 GATE = gate("go_notices", "lint", step=NOTICES_STEP, runs=go_notices_runs() + [
     step_run("lint", QUALITY_BUILD_STEP, "go -C tools/quality/cmd/quality build .", "tools/quality/cmd/quality", ["."], mode="build"),
 ], exact=[

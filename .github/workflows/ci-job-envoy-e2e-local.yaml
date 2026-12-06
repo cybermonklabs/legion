@@ -62,7 +62,7 @@ jobs:
           token: ''
           cache: false
       # go-envoy: the listener and natsd e2e-local.sh builds.
-      # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
+      # why: ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -94,7 +94,7 @@ jobs:
           changes: ${{ inputs.ci-ok-changes }}
           job-status: ${{ job.status }}
 
-  # The refill live proof (.github/ci-notes/ci.md#what-the-refill-live-proof-shows).
+  # The refill live proof (.github/ci-notes/ci-job-envoy-refill.md#what-the-refill-live-proof-shows).
   envoy-refill:
     if: inputs.job == 'envoy-refill'
     runs-on: ubuntu-24.04-arm

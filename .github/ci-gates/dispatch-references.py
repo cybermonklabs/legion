@@ -4,7 +4,7 @@
 # reads on purpose, and the dispatch_browser gate, whose full lane the merge queue runs, holds every
 # read of those rows. Rule 24 of .github/scripts/check-ci-filters.sh holds it to the spec files the
 # references lane runs.
-# why: .github/ci-notes/ci.md#dispatch_references-the-reference-rows-preview-dispatch-references-the-eleven-spec-files
+# why: .github/ci-notes/ci-job-dispatch-references.md#dispatch_references-the-reference-rows-preview-dispatch-references-the-eleven-spec-files
 # Rule 24 reads the lane binding here, beside the filter whose patterns it holds.
 REFERENCES_LANES = {
     "dispatch_references": (
@@ -14,7 +14,7 @@ REFERENCES_LANES = {
 }
 
 EXCLUDED = excluded('dispatch_references', "gates ci.yaml's dispatch-references job, a pull-request preview of the reference rows that is outside ci-ok (its key-line marker) and so gates no merge; its filter names the eleven spec files and what they test, less than the job reads on purpose, and the dispatch_browser gate, whose full lane the merge queue runs, holds every read of those rows", [
-    # why: .github/ci-notes/ci.md#dispatch_references-the-workflow-that-holds-the-lanes-jobs-and-the-script-that-holds-its-spec-files
+    # why: .github/ci-notes/ci-job-dispatch-references.md#dispatch_references-the-workflow-that-holds-the-lanes-jobs-and-the-script-that-holds-its-spec-files
     '.github/workflows/dispatch-browser.yaml',
     '.github/scripts/dispatch-browser-shard-suite.sh',
     '.github/scripts/dispatch-browser-reading-rows.sh',
@@ -22,7 +22,7 @@ EXCLUDED = excluded('dispatch_references', "gates ci.yaml's dispatch-references 
     '.github/scripts/dispatch-browser-fetch-artifact.sh',
     # The dashboard job of dispatch-browser.yaml runs this script in every lane.
     '.github/scripts/install-frozen-bun.sh',
-    # why: .github/ci-notes/ci.md#dispatch_references-the-eleven-spec-files-and-the-helpers-only-they-share
+    # why: .github/ci-notes/ci-job-dispatch-references.md#dispatch_references-the-eleven-spec-files-and-the-helpers-only-they-share
     'packages/dispatch/e2e/bare-references.e2e.ts',
     'packages/dispatch/e2e/btw.e2e.ts',
     'packages/dispatch/e2e/mention-composer.e2e.ts',
@@ -71,7 +71,7 @@ EXCLUDED = excluded('dispatch_references', "gates ci.yaml's dispatch-references 
     'packages/contracts/src/github-addresses.ts',
     'packages/contracts/src/dispatch-writing-boxes.ts',
     'packages/contracts/src/dispatch-reading-surfaces.ts',
-    # why: .github/ci-notes/ci.md#dispatch_references-the-server-side-of-references
+    # why: .github/ci-notes/ci-job-dispatch-references.md#dispatch_references-the-server-side-of-references
     'packages/envoy/internal/dispatch/text/**',
     'packages/envoy/internal/dispatch/refs/**',
     'packages/envoy/internal/dispatch/pmdoc/**',
@@ -81,6 +81,6 @@ EXCLUDED = excluded('dispatch_references', "gates ci.yaml's dispatch-references 
     'packages/envoy/internal/dispatch/api/replies*.go',
     'packages/envoy/internal/dispatch/api/reply*.go',
     'packages/envoy/internal/dispatch/api/agents_known*.go',
-    # why: .github/ci-notes/ci.md#dispatch_references-no-browser-row-compiles-a-go-test-file
+    # why: .github/ci-notes/ci-job-dispatch-references.md#dispatch_references-no-browser-row-compiles-a-go-test-file
     '!packages/envoy/internal/dispatch/**/*_test.go',
 ])

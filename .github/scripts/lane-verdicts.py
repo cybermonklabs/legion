@@ -12,7 +12,7 @@ suite, that the filter dorny read was widened to every path, or that the suite's
 line that would contradict the output (paths matched on a merge group and the output false, or the
 output true on a pull-request push) is written as an `::error::` naming both, as is an output the
 evaluator cannot read. Apart from those it writes no annotation: ci-ok's notice names the suites a
-run held back (.github/ci-notes/ci.md#the-changes-job-says-what-decided-each-slow-suite).
+run held back (.github/ci-notes/ci-job-changes.md#the-changes-job-says-what-decided-each-slow-suite).
 
 Whether a filter was widened is read from the first line of the file the paths-filter step read,
 which must be, as a whole line, one of the four ci-filters-generate.sh writes (FAIL_OPEN,

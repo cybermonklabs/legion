@@ -103,19 +103,19 @@ jobs:
         run: '[ "$GITHUB_EVENT_NAME" != schedule ] || echo every_job=true >> "$GITHUB_OUTPUT"'
       # Main's objects, one commit deep, as a push to main left them: the checkout then fetches only
       # what this run's commit adds to them.
-      # why: ci-caches.md#the-two-entries-the-changes-job-restores
+      # why: ci-job-changes.md#the-two-entries-the-changes-job-restores
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         timeout-minutes: 3
         with:
           path: .git
           key: changes-git-${{ runner.os }}-${{ runner.arch }}
-      # why: ci.md#the-changes-job-computes-its-filters-when-it-runs
+      # why: ci-job-changes.md#the-changes-job-computes-its-filters-when-it-runs
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         timeout-minutes: 3
         with:
           persist-credentials: false
-      # why: ci.md#what-a-dispatched-run-selects-one-job-off-main-and-the-mode-table
-      # why: ci.md#a-dispatch-that-names-a-previous-build-runs-the-two-build-job-alone
+      # why: ci-job-changes.md#what-a-dispatched-run-selects-one-job-off-main-and-the-mode-table
+      # why: ci-job-dispatch-two-builds.md#a-dispatch-that-names-a-previous-build-runs-the-two-build-job-alone
       # why: ci.md#the-daily-run-every-job-a-merge-group-can-run-at-mains-tip
       - name: Read what a scheduled run or a dispatch selects
         id: scope
@@ -131,7 +131,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           STEP_TIMEOUT_MINUTES: 5 # this step's timeout-minutes, for gh-read.sh's wait
         run: .github/scripts/ci-scope.sh
-      # why: ci.md#the-changes-job-computes-its-filters-when-it-runs (no Go cache)
+      # why: ci-job-changes.md#the-changes-job-computes-its-filters-when-it-runs (no Go cache)
       - name: Install the Go packages/daemon/go.mod names
         continue-on-error: true
         timeout-minutes: 3
@@ -154,7 +154,7 @@ jobs:
           echo "sha=$sha" >> "$GITHUB_OUTPUT"
       # The base's filters as the push of that commit to main computed them, which the generation
       # reads rather than generating the base tree again.
-      # why: ci-caches.md#the-two-entries-the-changes-job-restores
+      # why: ci-job-changes.md#the-two-entries-the-changes-job-restores
       - if: steps.base.outputs.sha
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         timeout-minutes: 3
@@ -175,7 +175,7 @@ jobs:
           name: ci-filters
           path: ${{ runner.temp }}/ci-filters.computed.yaml
           retention-days: 7
-      # why: ci.md#what-the-filter-step-diffs-on-a-dispatched-run
+      # why: ci-job-changes.md#what-the-filter-step-diffs-on-a-dispatched-run
       - uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
         id: filter
         timeout-minutes: 3
@@ -184,7 +184,7 @@ jobs:
           predicate-quantifier: some-with-excludes
           filters: ${{ runner.temp }}/ci-filters.yaml
           base: ${{ github.event_name == 'merge_group' && steps.base.outputs.sha || '' }}
-      # why: ci.md#the-changes-job-says-what-decided-each-slow-suite
+      # why: ci-job-changes.md#the-changes-job-says-what-decided-each-slow-suite
       - name: Say what decided each slow suite on this run
         if: ${{ !steps.scope.outputs.two_builds_alone && !steps.scope.outputs.requested_jobs }}
         continue-on-error: true

@@ -34,7 +34,7 @@ approval of a large pull request, a `workflow_dispatch` request naming `dispatch
 daily run and the nightly run pay for the rest,
 each of which has the wall time for them. A third lane, `references`, is a preview of the
 reference rows on a pull request that gates nothing
-([its section](#the-third-lane-references)).
+([its section](ci-job-dispatch-references.md#the-third-lane-references)).
 
 A reusable workflow, not a composite action, for the reason docs-site.yaml's head comment
 gives: `services:` is a job-level key and a composite action's step keys do not include
@@ -84,23 +84,6 @@ those two calls turn on). ci.yaml's dispatch-references job and dispatch-browser
 dispatch-browser job each declare the first two: neither call passes `ci-ok-changes`, so the
 report step skips there and no check is posted.
 
-## The third lane, references
-
-`references` runs the `chromium` project over every row of the eleven spec files the
-reference framework's Verification document names and the nine of the reading list's walk,
-with main's parse-count walk beside them, on the shard machines and the merge job alone,
-so a pull request that changes the reference framework gets those rows from CI at its head
-rather than from a run by hand. It runs only where its run does not run the full lane, whose
-`chromium` project already holds every one of those rows, and it gates nothing:
-.github/ci-notes/ci.md#the-reference-rows-preview-job
-says why. The lane's spec files are written in one place, the `references)` arm of
-.github/scripts/dispatch-browser-shard-suite.sh, the script the shard job's browser step runs.
-
-Its caller, ci.yaml's dispatch-references job, can share a workflow run with
-dispatch-browser-pr, on a pull request that selects both, and passes its own id as `job`, as
-every caller does: so its artifacts are `dispatch-references-…` beside `dispatch-browser-pr-…`,
-and each merge job reads only its own caller's legs.
-
 ## Why GOPROXY falls through to direct
 
 A `|` between proxy entries makes a go command fall through to the next source after ANY error,
@@ -133,8 +116,7 @@ instead of building it (packages/dispatch/e2e/run-server.sh's DISPATCH_E2E_SERVE
 run-signin-issuer.sh's DISPATCH_E2E_ISSUER_BIN and run-broker.sh's DISPATCH_E2E_BROKER_BIN_DIR).
 
 It carries no `if:` of its own, as no job of a reusable workflow needs one: the caller has
-already decided the call. ci.yaml's three callers hold the `dispatch_browser`,
-`dispatch_browser_pr` and `dispatch_references` outputs and the merge-group attempt term, and the
+already decided the call. ci.yaml's three callers hold the `dispatch_browser`, `dispatch_browser_pr` and `dispatch_references` selection expressions and the merge-group attempt term, and the
 nightly calls this file unconditionally, so a condition here could only hold back a run its
 caller had asked for.
 
@@ -1381,7 +1363,7 @@ production ran before this change, which `build-dispatch-build.sh --previous-rel
 prints without building it, so the restore after it can key the entry on its commit. It is the
 release the dispatch-two-builds job takes as its previous build on every run that names none. This
 job names no other: a dispatch that names another previous build runs the dispatch-two-builds job
-alone (.github/ci-notes/ci.md#a-dispatch-that-names-a-previous-build-runs-the-two-build-job-alone).
+alone (.github/ci-notes/ci-job-dispatch-two-builds.md#a-dispatch-that-names-a-previous-build-runs-the-two-build-job-alone).
 
 ## Why the two-process job restores the previous build, and builds it on a miss
 
@@ -2037,5 +2019,5 @@ input, so dispatch-browser and dispatch-browser-pr each report for themselves. T
 that posts for that call: it needs every other job of this workflow, and the step is its last,
 which is the shape .github/scripts/ci_filter_coverage.py's check_ci_ok holds a called workflow
 to. The nightly workflow passes no `ci-ok-changes`, and the step skips; nor does ci.yaml's
-dispatch-references job, which is outside ci-ok on purpose (CI_OK_EXEMPT), and which
+dispatch-references job, which is outside ci-ok on purpose (its job-key exemption marker), and which
 check_ci_ok refuses to let report.

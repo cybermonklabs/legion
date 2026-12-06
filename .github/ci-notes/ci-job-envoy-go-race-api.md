@@ -1,3 +1,6 @@
+[References in passages copied from ci.md: “this file” / “this workflow” → ci.yaml](ci.md#notes-for-the-ci-router-and-its-filters)
+[Source context for “The race lane: what it runs, why it is three jobs, and what is not in it” copied from ci.md](ci.md#the-race-lane-what-it-runs-why-it-is-three-jobs-and-what-is-not-in-it)
+
 # Notes for the envoy-go-race-api job's steps
 
 The derivations and the history of `.github/workflows/ci-job-envoy-go-race-api.yaml`, which points
@@ -59,3 +62,33 @@ fail these legs: every leg warns, and envoy-go's last leg runs the package, once
 that removes or renames a package the entry still names does fail them: `go_legs.py` refuses a
 name `go list ./...` no longer prints, in every leg of every job that reads the entry, until the
 line goes with the package.
+
+## envoy_go_race_api: The API race job. Not packages/envoy/**, as envoy_go_race has: that
+
+The API race job. Not packages/envoy/**, as envoy_go_race has: that root was here
+because internal/dispatch/api's lock_level_test.go, event_insert_guard_test.go,
+issue_route_writer_guard_test.go, review_write_guard_test.go and spec_form_guard_test.go
+walk every non-test .go file of the module, and those source guards carry
+`//go:build !race`, so the race build compiles none of them and the text-check job
+runs their tests instead. one_expression_guard_test.go walks the module the same way
+and is on that side of the tag for the same reason,
+so no module-wide walk is left in this job's build (dispatch://INFRA-1413). What is
+left is the closure of `go test -race ./internal/dispatch/api/` (`go list -deps
+-test -race` in packages/envoy), one pattern per directory, with what those
+packages embed and the testdata of the package whose tests this job runs: a
+dependency's testdata is read by that package's own tests, which run in a job of
+their own.
+
+## envoy_go_race_api: The API's CI-reconcile passes route reads cireconcile's
+
+The API's CI-reconcile passes route reads cireconcile's own record, so the race
+build of ./internal/dispatch/api compiles that package too. Its testdata is not
+here, for the reason this filter's header gives: a dependency's testdata is read
+by that package's own tests, which run in a job of their own.
+
+## The race lane: what it runs, why it is three jobs, and what is not in it
+api sits apart, on a runner of its own, because isolation is what made it fast: sharing a
+runner, the race binaries contended for the four vCPUs, and alone api fell from 1099.487 s to
+746.718 s. envoy-go-race-api's tests drive the Dispatch store, so its job carries the lane's Postgres
+service.
+

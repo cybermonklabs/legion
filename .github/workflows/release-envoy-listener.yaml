@@ -5,7 +5,7 @@ on:
     branches: [main]
     # Every file the image and the binaries build from; check-image-trigger-paths.sh fails the build
     # when this list misses a file the image build reads.
-    # why: .github/ci-notes/release-envoy-listener.md#what-the-push-paths-list-and-why
+    # why: release-envoy-listener.md#what-the-push-paths-list-and-why
     paths:
       - "packages/envoy/**"
       - "!packages/envoy/infra/**"
@@ -41,7 +41,7 @@ on:
         type: number
         default: 0
 
-# why: .github/ci-notes/release-envoy-listener.md#why-only-the-newest-waiting-push-builds-and-why-a-dispatch-is-never-replaced
+# why: release-envoy-listener.md#why-only-the-newest-waiting-push-builds-and-why-a-dispatch-is-never-replaced
 concurrency:
   group: release-envoy-listener-${{ github.event_name == 'workflow_dispatch' && github.run_id || github.ref }}
   cancel-in-progress: false
@@ -49,12 +49,12 @@ concurrency:
 # Every job declares its own permissions. The build jobs hold no write scope and no secret, and end
 # in a tripwire; the push, index and attestation jobs and release_publish hold the credentials and
 # run no dependency code.
-# why: .github/ci-notes/release-envoy-listener.md#why-the-workflow-level-permissions-are-empty-and-the-three-kinds-of-job
+# why: release-envoy-listener.md#why-the-workflow-level-permissions-are-empty-and-the-three-kinds-of-job
 permissions: {}
 
 env:
   # The one version computation's arguments, shared by release_build and release_publish.
-  # why: .github/ci-notes/release-envoy-listener.md#the-arguments-of-the-one-version-computation
+  # why: release-envoy-listener.md#the-arguments-of-the-one-version-computation
   LEGION_ENVOY_VERSION_ARGS: >-
     --patch-path scripts/third-party-notices.ts --patch-path scripts/go-third-party-notices.sh
     --patch-path scripts/assemble-third-party-notices.sh --patch-path .github/go-release-targets.json
@@ -64,11 +64,11 @@ env:
     .github/go-release-targets.json .github/agent-secrets-client-targets.json
 
 
-  # why: .github/ci-notes/release.md#why-goproxy-falls-through-to-direct
+  # why: release.md#why-goproxy-falls-through-to-direct
   GOPROXY: https://proxy.golang.org|direct
 
 jobs:
-  # why: .github/ci-notes/release.md#why-the-ref-job-and-not-githubref-decides-main
+  # why: release.md#why-the-ref-job-and-not-githubref-decides-main
   ref:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -84,7 +84,7 @@ jobs:
   # The archives' architectures, and the image docker_push, image_index, attest, release_publish
   # and the worker's merge_window_push, merge_window_index and merge_window_attest use, derived here
   # because the jobs holding credentials may run no script to derive it.
-  # why: .github/ci-notes/release-envoy-listener.md#what-the-targets-job-reads-and-derives-and-why-it-is-a-build-job
+  # why: release-envoy-listener.md#what-the-targets-job-reads-and-derives-and-why-it-is-a-build-job
   targets:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -140,7 +140,7 @@ jobs:
         working-directory: packages/contracts
       # The archive holds envoy-listener and its THIRD_PARTY_NOTICES. The binary carries this run's
       # commit, and the step reads it back.
-      # why: .github/ci-notes/release-envoy-listener.md#what-the-envoy-archive-holds-and-why-the-binary-is-stamped
+      # why: release-envoy-listener.md#what-the-envoy-archive-holds-and-why-the-binary-is-stamped
       - name: Build envoy binary
         env:
           SHA: ${{ github.sha }}
@@ -163,7 +163,7 @@ jobs:
 
   # One leg per platform, on a runner of its architecture; each builds and smoke-tests its image and
   # hands it over as an OCI archive, which docker_push pushes on main.
-  # why: .github/ci-notes/release-envoy-listener.md#why-the-image-is-built-one-leg-per-platform
+  # why: release-envoy-listener.md#why-the-image-is-built-one-leg-per-platform
   docker:
     name: docker (${{ matrix.arch }})
     needs: build
@@ -199,7 +199,7 @@ jobs:
         with:
           # provenance-add-gha=false keeps the GitHub event out of every build's provenance; image=
           # is the driver's default BuildKit image, as copied into ghcr (.github/ci-images.yaml).
-          # why: .github/ci-notes/release-envoy-listener.md#why-the-builder-sets-provenance-add-gha-to-false-and-its-image
+          # why: release-envoy-listener.md#why-the-builder-sets-provenance-add-gha-to-false-and-its-image
           driver-opts: |
             provenance-add-gha=false
             image=ghcr.io/cybermonklabs/legion/ci@sha256:cec9f139f45e93c5c69c60f8b07cfad9f43f4ef6b6a6cd917527fea5ff2e3dea
@@ -218,7 +218,7 @@ jobs:
         working-directory: packages/contracts
       # A step of its own, so a slow build fails nothing TestSmoke asserts; the publish step reuses
       # its layers.
-      # why: .github/ci-notes/release-envoy-listener.md#why-the-smoke-image-is-built-in-a-step-of-its-own
+      # why: release-envoy-listener.md#why-the-smoke-image-is-built-in-a-step-of-its-own
       - name: Build the listener image the smoke test runs against
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         env:
@@ -236,7 +236,7 @@ jobs:
           tags: ${{ env.ENVOY_SMOKE_IMAGE }}
       # 5m bounds the containers' start, the asserts and an unretried NATS pull; it is no build
       # budget.
-      # why: .github/ci-notes/release-envoy-listener.md#what-the-smoke-tests-5-minute-bound-covers
+      # why: release-envoy-listener.md#what-the-smoke-tests-5-minute-bound-covers
       - name: Container smoke test (testcontainers)
         run: go test -tags smoke -v -timeout 5m ./internal/smoke/
         working-directory: packages/envoy
@@ -245,12 +245,12 @@ jobs:
         env:
           # mode=min attaches the SLSA provenance the deployment reads to map a digest to its
           # commit.
-          # why: .github/ci-notes/release-envoy-listener.md#what-modemin-provenance-attaches-and-what-the-two-env-settings-drop
+          # why: release-envoy-listener.md#what-modemin-provenance-attaches-and-what-the-two-env-settings-drop
           BUILDX_METADATA_PROVENANCE: disabled
           DOCKER_BUILD_SUMMARY: "false"
         # No BuildKit layer cache across runs: each commit rebuilds the build stage, and a registry
         # cache could feed main's attested build (GHSA-f2v9-hprr-32q3).
-        # why: .github/ci-notes/release-envoy-listener.md#why-the-image-build-keeps-no-layer-cache
+        # why: release-envoy-listener.md#why-the-image-build-keeps-no-layer-cache
         with:
           context: .
           file: packages/envoy/docker/Dockerfile
@@ -264,7 +264,7 @@ jobs:
           # Dockerfile refuses anything but a full sha.
           build-args: |
             LEGION_COMMIT=${{ github.sha }}
-      # why: .github/ci-notes/release-envoy-listener.md#why-the-image-is-pushed-by-a-job-of-its-own-and-only-on-main
+      # why: release-envoy-listener.md#why-the-image-is-pushed-by-a-job-of-its-own-and-only-on-main
       - &record_archive_digest
         name: Record the archive's digest
         env:
@@ -279,7 +279,7 @@ jobs:
           touch "$RUNNER_TEMP/digests/${digest#sha256:}"
       # Neither artifact is named legion-envoy-*, which release_publish downloads into the release's
       # assets.
-      # why: .github/ci-notes/release-envoy-listener.md#why-the-digest-artifact-is-not-named-legion-envoy
+      # why: release-envoy-listener.md#why-the-digest-artifact-is-not-named-legion-envoy
       - &upload_archive_digest
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
@@ -299,7 +299,7 @@ jobs:
   # Pushes each leg's archive by its digest, with no tag, on main alone: the legs that built it ran
   # dependency code and hold no write scope, and this job runs none. A branch's image is pushed by
   # image-candidate.yaml once its run has ended.
-  # why: .github/ci-notes/release-envoy-listener.md#why-the-image-is-pushed-by-a-job-of-its-own-and-only-on-main
+  # why: release-envoy-listener.md#why-the-image-is-pushed-by-a-job-of-its-own-and-only-on-main
   docker_push:
     name: docker push (${{ matrix.arch }})
     # targets and ref as well as docker: this job holds packages: write, so it runs no script to
@@ -426,7 +426,7 @@ jobs:
 
   # Joins the legs' images into the envoy:<sha> index. Its inputs come from the docker legs, which
   # ran dependency code, so it checks each digest it reads or writes.
-  # why: .github/ci-notes/release-envoy-listener.md#what-image_index-does-and-why-it-checks-each-digest
+  # why: release-envoy-listener.md#what-image_index-does-and-why-it-checks-each-digest
   image_index:
     # targets as well as docker_push: this job holds packages: write, so it runs no script of its
     # own to derive the image, and `needs` is not transitive.
@@ -496,7 +496,7 @@ jobs:
 
   # GitHub's attestation of the index. A consumer accepts only a certificate naming this file on
   # main, so the job stays here: in a called workflow, every consumer's check would refuse it.
-  # why: .github/ci-notes/release-envoy-listener.md#what-the-image-attestation-proves-and-why-attest-stays-in-this-file
+  # why: release-envoy-listener.md#what-the-image-attestation-proves-and-why-attest-stays-in-this-file
   attest:
     # targets as well as image_index: this job holds id-token and attestations: write, so it runs no
     # script to derive the image, and `needs` carries targets' output only to a direct need.
@@ -533,7 +533,7 @@ jobs:
 
   # The agent-secrets archives and the release's version, stamped into them; main alone, and with no
   # write scope or secret.
-  # why: .github/ci-notes/release-envoy-listener.md#what-release_build-builds-and-why-it-decides-the-version
+  # why: release-envoy-listener.md#what-release_build-builds-and-why-it-decides-the-version
   release_build:
     needs: ref
     if: needs.ref.outputs.main == 'true'
@@ -551,7 +551,7 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       # First, before setup-go: no dependency code has run when the tags are read.
-      # why: .github/ci-notes/release-envoy-listener.md#why-the-version-is-read-first-before-setup-go
+      # why: release-envoy-listener.md#why-the-version-is-read-first-before-setup-go
       - name: Determine next version
         id: version
         run: |
@@ -560,7 +560,7 @@ jobs:
       - uses: ./.github/actions/install-changie
         if: steps.version.outputs.skip != 'true'
       # This release's own changelog entries, for the GitHub release's body.
-      # why: .github/ci-notes/release-envoy-listener.md#which-changelog-entries-the-release-renders
+      # why: release-envoy-listener.md#which-changelog-entries-the-release-renders
       - name: Render this release's changelog entries
         id: notes
         if: steps.version.outputs.skip != 'true'
@@ -585,7 +585,7 @@ jobs:
           token: ''
       # CGO_ENABLED=0 for a static binary; each archive is wrapped in one agent-secrets directory,
       # which mise strips.
-      # why: .github/ci-notes/release-envoy-listener.md#why-the-agent-secrets-archives-are-static-and-wrapped-in-one-directory
+      # why: release-envoy-listener.md#why-the-agent-secrets-archives-are-static-and-wrapped-in-one-directory
       - name: Build agent-secrets binaries
         if: steps.version.outputs.skip != 'true'
         env:
@@ -641,7 +641,7 @@ jobs:
         run: .github/scripts/release-push.sh no-credential
 
   # The private-name check of the changelog entries release_publish writes into the release body.
-  # why: .github/ci-notes/release-envoy-listener.md#what-release_names-checks
+  # why: release-envoy-listener.md#what-release_names-checks
   release_names:
     needs: release_build
     if: always() && needs.release_build.result == 'success' && needs.release_build.outputs.skip != 'true'
@@ -664,11 +664,11 @@ jobs:
           artifact: envoy-release-notes
           private-name-terms: ${{ secrets.PRIVATE_NAME_TERMS }}
 
-  # why: .github/ci-notes/release-envoy-listener.md#what-release_publish-does-and-what-it-runs
+  # why: release-envoy-listener.md#what-release_publish-does-and-what-it-runs
   release_publish:
     # Only main moves `latest` or releases. targets too: this job runs no script to derive the
     # image, so it reads targets' output.
-    # why: .github/ci-notes/release-envoy-listener.md#what-release_publish-needs-and-when-it-runs
+    # why: release-envoy-listener.md#what-release_publish-needs-and-when-it-runs
     needs: [build, image_index, ref, release_build, release_names, targets]
     # On `always()`, so a skipped release_build does not skip this job; every job whose outputs
     # the `if:` or the steps below read has its result tested, targets' and ref's among them.
@@ -678,7 +678,7 @@ jobs:
       needs.targets.result == 'success'
     concurrency:
       # One run at a time, and every run's turn comes (`queue: max`).
-      # why: .github/ci-notes/release-envoy-listener.md#why-release_publish-queues-every-run
+      # why: release-envoy-listener.md#why-release_publish-queues-every-run
       group: release-envoy-listener
       cancel-in-progress: false
       queue: max
@@ -689,7 +689,7 @@ jobs:
       name: release
       deployment: false
     # Each scope serves named steps; the tag push uses the deploy key, which only Tag release holds.
-    # why: .github/ci-notes/release-envoy-listener.md#what-each-scope-of-release_publish-is-for
+    # why: release-envoy-listener.md#what-each-scope-of-release_publish-is-for
     permissions:
       contents: write
       packages: write
@@ -852,7 +852,7 @@ jobs:
 
       # The version computed again inside the group. If another run took it, nothing is published,
       # and on exit 4 release-push.sh restart sees to it that a run releases this commit.
-      # why: .github/ci-notes/release-envoy-listener.md#how-confirm-the-version-decides-and-what-a-lost-race-does
+      # why: release-envoy-listener.md#how-confirm-the-version-decides-and-what-a-lost-race-does
       - name: Confirm the version
         id: confirm
         if: needs.release_build.result == 'success' && needs.release_build.outputs.skip != 'true' && needs.release_names.result == 'success'
@@ -887,7 +887,7 @@ jobs:
           path: assets
       # Names the archives from the version and the target lists, checks the hand-over, and writes
       # SHA256SUMS.
-      # why: .github/ci-notes/release-envoy-listener.md#what-the-hand-over-check-names-and-writes
+      # why: release-envoy-listener.md#what-the-hand-over-check-names-and-writes
       - name: Check the hand-over and write SHA256SUMS
         id: assets
         if: steps.confirm.outputs.release == 'true'
@@ -933,7 +933,7 @@ jobs:
         run: |
           "$GITHUB_WORKSPACE/.github/scripts/release-push.sh" tag "$VERSION" "$TAG"
           "$GITHUB_WORKSPACE/.github/scripts/release-push.sh" push-tag "$TAG"
-      # why: .github/ci-notes/release-envoy-listener.md#why-release_publish-dispatches-the-dispatch-builds-of-ci-cachesyaml
+      # why: release-envoy-listener.md#why-release_publish-dispatches-the-dispatch-builds-of-ci-cachesyaml
       - name: Fill the cache of the earlier Dispatch builds with this release
         if: steps.confirm.outputs.release == 'true'
         env:
@@ -944,7 +944,7 @@ jobs:
             echo "::warning::ci-caches.yaml was not dispatched, so dispatch-two-builds builds this release until the next push to main fills it"
           fi
       # Provenance for the host binaries, after Tag release, so a refused tag leaves no attestation.
-      # why: .github/ci-notes/release-envoy-listener.md#what-the-host-binaries-attestation-proves-and-how-to-verify-it
+      # why: release-envoy-listener.md#what-the-host-binaries-attestation-proves-and-how-to-verify-it
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         if: steps.confirm.outputs.release == 'true'
         with:
@@ -975,7 +975,7 @@ jobs:
           name: envoy-release-notes
           path: ${{ runner.temp }}/release-notes
       # release_build's entries become the release body's one "## Changelog" section.
-      # why: .github/ci-notes/release-envoy-listener.md#how-the-changelog-is-written-into-the-release-body
+      # why: release-envoy-listener.md#how-the-changelog-is-written-into-the-release-body
       - name: Write the changelog into the release body
         if: steps.notes.outcome == 'success'
         env:
@@ -986,7 +986,7 @@ jobs:
             "$RUNNER_TEMP/release-notes/release-notes.md"
       # Asks ci.yaml to run its dispatch-two-builds job alone at this release's tag, with the
       # release before it as the previous build. Last, so a failure leaves the release whole.
-      # why: .github/ci-notes/release-envoy-listener.md#why-release_publish-dispatches-the-two-build-job-at-the-tag-it-pushed
+      # why: ci-job-dispatch-two-builds.md#why-release_publish-dispatches-the-two-build-job-at-the-tag-it-pushed
       - name: Run the two-build job at this release, beside the release before it
         if: ${{ !cancelled() && steps.release.outcome == 'success' }}
         env:

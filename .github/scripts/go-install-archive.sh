@@ -11,7 +11,7 @@
 # unpack ended 2.4 s into the step, "Successfully cached go" came at 6.5 s). This script took 2.1 s
 # on the same runner, the listing, the download, the digest and the unpack together (job
 # 139866053159, 11:07:40.38Z to its `go version` line at 11:07:42.46Z).
-# .github/ci-notes/ci.md#the-changes-job-computes-its-filters-when-it-runs says what the job needs
+# .github/ci-notes/ci-job-changes.md#the-changes-job-computes-its-filters-when-it-runs says what the job needs
 # it for.
 #
 # GOTOOLCHAIN=local is written first, before anything can fail, as setup-go writes it: a failed

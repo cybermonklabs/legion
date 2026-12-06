@@ -1,3 +1,5 @@
+[References in passages copied from ci.md: “this file” / “this workflow” → ci.yaml](ci.md#notes-for-the-ci-router-and-its-filters)
+
 # Notes for the dispatch-ui job's steps
 
 The derivations and the history of `.github/workflows/ci-job-dispatch-ui.yaml`, which points into
@@ -62,3 +64,58 @@ dashboard": "Check every TypeScript file is a root of exactly one program", the 
 packages/proof-editor to exactly one of the programs CI typechecks. It reads TypeScript's parse
 of each project file and compiles nothing: 0.36 s wall in an issue pod, against the 48 to 63 s
 the typecheck took in the readings above, so it leaves the balance above as it was.
+
+## dispatch_ui: The dashboard's and the proof editor's fast checks (dispatch-ui)
+
+The dashboard's and the proof editor's fast checks (dispatch-ui): what their lint,
+typecheck, unit tests and the dashboard's build and asset checks read. No Go and no
+Dispatch server: the job runs neither.
+
+## dispatch_ui: The script whose `references)` arm lists the references lane's spec files
+
+The script whose `references)` arm lists the references lane's spec files,
+.github/scripts/dispatch-browser-shard-suite.sh: packages/dispatch/e2e/__tests__/reading-walk.test.ts
+reads that list out of it and fails on a reading spec the lane does not name, so a change to
+that list runs the job that runs the test. packages/dispatch/e2e/__tests__/pull-request-lane.test.ts
+reads its `full)` and `pull-request)` arms too, and fails when the full lane, which replaces the
+pull-request lane on a run that selects it, would not run every row of the pull-request lane, so a
+change to either arm runs that test as well.
+
+## dispatch_ui: The one markdown fixture table, read through `web/src/__tests__/pmdoc-fixtures.ts`
+
+The one markdown fixture table, read through `web/src/__tests__/pmdoc-fixtures.ts`'s
+pmdocFixtures, whose path is that file's TABLE_PATH, by the three suites this job runs over it:
+features/refs/fixture-table-readings.test.ts,
+markdown-engine.test.ts and markdown-surfaces.test.tsx. The dispatch-browser job
+declares it too, for the browser rows that import the same module, but that job
+runs no unit test.
+
+## dispatch_ui: The dashboard's tsc program compiles @legion/envoy-client's
+
+The dashboard's tsc program compiles @legion/envoy-client's sources, and its e2e
+helpers' test/fake-dispatch with them, through the workspace's "bun" export
+condition, so check-ts-filters.sh holds this filter to both. The two suites of
+`e2e/__tests__` that import it, `packages/dispatch/e2e/__tests__/delivery-live-probe.test.ts#startFakeDispatch` and
+`packages/dispatch/e2e/__tests__/local-instance-support.test.ts#startFakeDispatch`, run in the
+step "Test dispatch harness" of .github/workflows/ci-job-dispatch-ui.yaml's dispatch-ui-harness
+job and in no other, so that read is this gate's (ci_job_reads.py's dispatch_ui).
+
+## The dashboard's and the proof editor's lint, typecheck, unit tests, build and
+
+The dashboard's and the proof editor's lint, typecheck, unit tests, build, asset checks and clone
+gate.
+They were split out of the browser suite (the dispatch-browser job), whose full lane - the one
+the merge queue, the nightly, a trusted approval of a large pull request and a requested
+`dispatch-browser` run execute - is a slow suite, while these checks must come back on every push.
+No Postgres service and no Go, but contracts is built
+before the suites: one case of the dashboard's harness lane spawns Playwright, whose own
+resolution reads contracts' built dist/ (the comment on the step "Build contracts for the
+suites that spawn Playwright" of .github/workflows/ci-job-dispatch-ui.yaml says what failed
+without it). tsc and
+bun read @legion/contracts through the workspace's "bun" export condition and the dashboard's
+Vite build reads its sources through the "browser" one, so that spawn is the whole of what the
+build is for.
+The checks run in two jobs of that file, at once, each on a runner of its own
+(.github/ci-notes/ci-job-dispatch-ui.md#why-the-checks-run-as-two-jobs says why and what each
+holds).
+

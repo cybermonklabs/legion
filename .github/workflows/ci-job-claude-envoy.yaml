@@ -24,7 +24,7 @@ on:
 jobs:
   claude-envoy:
     runs-on: ubuntu-24.04-arm
-    # why: .github/ci-notes/ci.md#the-claude-envoy-frozen-bun-install-budget
+    # why: ci-job-claude-envoy.md#the-claude-envoy-frozen-bun-install-budget
     timeout-minutes: 12 # 445 s + 60 s for Zsh + 2 × (90 s + 5 s) for Bun = 695 s < 720 s.
     env:
       JOB_TIMEOUT_MINUTES: 12 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
@@ -39,7 +39,7 @@ jobs:
       - uses: ./.github/actions/install-claude-code
       - name: Run bun install --frozen-lockfile
         run: .github/scripts/install-frozen-bun.sh 90
-      # why: .github/ci-notes/ci.md#why-every-biome-step-prints-every-warning-and-error
+      # why: ci.md#why-every-biome-step-prints-every-warning-and-error
       - name: Lint Claude Envoy plugin
         run: bun run lint --diagnostic-level=warn --max-diagnostics=none
         working-directory: packages/claude-envoy

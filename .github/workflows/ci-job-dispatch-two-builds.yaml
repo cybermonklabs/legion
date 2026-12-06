@@ -20,7 +20,7 @@ name: CI job dispatch-two-builds
 # against in place of the newest release in main's history. A run at a release's own tag needs it,
 # since that release is then the newest in its history: release-envoy-listener.yaml's
 # release_publish dispatches ci.yaml at each tag it pushes with the release before it
-# (.github/ci-notes/ci.md#a-dispatch-that-names-a-previous-build-runs-the-two-build-job-alone).
+# (.github/ci-notes/ci-job-dispatch-two-builds.md#a-dispatch-that-names-a-previous-build-runs-the-two-build-job-alone).
 #
 # The job's last step reports ci-ok for the caller: on a merge-group run this job's own result
 # decides, it posts the failing ci-ok at once (.github/actions/ci-ok-report), as every job of
@@ -188,7 +188,7 @@ jobs:
       - name: Install gotestsum
         if: inputs.dispatch_two_builds_go == 'true'
         uses: ./.github/actions/install-gotestsum
-      # why: ci.md#why-the-two-builds-jobs-restore-go-envoy-test
+      # why: ci-job-dispatch-two-builds.md#why-the-two-builds-jobs-restore-go-envoy-test
       # why: ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -500,7 +500,7 @@ jobs:
           cache: false
       - name: Install gotestsum
         uses: ./.github/actions/install-gotestsum
-      # why: ci.md#why-the-two-builds-jobs-restore-go-envoy-test
+      # why: ci-job-dispatch-two-builds.md#why-the-two-builds-jobs-restore-go-envoy-test
       # why: ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:

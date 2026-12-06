@@ -115,7 +115,7 @@ jobs:
       # go-daemon, shared with typecheck, daemon-go, step-models-chain and pi-legion: this step
       # compiles internal/daemon's test binary, with no race detector, on the dependencies that
       # entry holds.
-      # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
+      # why: ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -172,7 +172,7 @@ jobs:
   # -run. So internal/daemon's untagged tests run in "Test the concurrent packages under the race
   # detector", the step of the daemon-go-race-legs matrix, whose legs ci-ok reads through ci.yaml's
   # daemon-go (the TAG_RUNS entry of .github/ci-gates/step-models-chain.py)
-  # (.github/ci-notes/ci.md#why-the-step-models-chain-is-a-job-of-its-own).
+  # (.github/ci-notes/ci-job-step-models-chain.md#why-the-step-models-chain-is-a-job-of-its-own).
   step-models-chain:
     if: inputs.job == 'step-models-chain'
     # ubuntu-24.04, not arm64: the pinned Oh My Pi this job installs is built for linux-x64 alone
@@ -238,7 +238,7 @@ jobs:
       # internal/daemon's test binary under -tags e2e, with no -race. It reads the module cache and
       # the objects of the packages that binary imports, which the fill's build of every package's
       # test binary leaves (.github/ci-notes/ci-caches.md#what-the-go-daemon-fill-builds-on-each-leg).
-      # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
+      # why: ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |

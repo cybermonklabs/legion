@@ -2033,7 +2033,7 @@ BROWSER_SUITE_STEPS = (
 # and is the verdict on them; envoy-go-checks, the test job and envoy-session-stall each have one.
 HARNESS_POOL_WAIT_STEP = "Wait for the script harnesses and judge them"
 # The two steps that open and close a job's CPU record, in each Go job of ENVOY_GO_FILE and in
-# envoy-go-checks (.github/ci-notes/ci.md#the-cpu-time-of-each-envoy-go-test-binary).
+# envoy-go-checks (.github/ci-notes/ci-job-envoy-go.md#the-cpu-time-of-each-envoy-go-test-binary).
 GO_CPU_START = "Record the runner's facts and start its CPU sample"
 GO_CPU_REPORT = "Report the CPU time of each test binary"
 

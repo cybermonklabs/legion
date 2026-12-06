@@ -28,7 +28,7 @@ name: CI results
 # join of the tailnet. Rule 27 of .github/scripts/check-ci-filters.sh holds this file and its
 # caller to that and to the rest, letter by letter: their triggers, the call, the order and the
 # `if:` of each reporting step, the artifact's name, path and retention, and the go test lines.
-# why: .github/ci-notes/ci.md#why-the-ci-results-workflows-are-a-pair-and-why-their-jobs-hold-no-private-input
+# why: ci-results.md#why-the-ci-results-workflows-are-a-pair-and-why-their-jobs-hold-no-private-input
 on:
   workflow_call:
     inputs:
@@ -88,7 +88,7 @@ jobs:
           cache: false
       # go-envoy-test, the envoy module's test binaries, which ci-caches.yaml fills on main. Restore
       # only: no step of this file saves a cache (rule 27 (c)).
-      # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
+      # why: ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |

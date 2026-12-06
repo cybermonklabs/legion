@@ -46,7 +46,7 @@ on:
         type: string
         required: false
 
-      # why: ci.md#the-round-trips-of-each-envoy-go-jobs-postgres
+      # why: ci-job-envoy-go.md#the-round-trips-of-each-envoy-go-jobs-postgres
       round-trips:
         description: >-
           Envoy Postgres timing. default adds no control or delay and is used on pull requests,
@@ -57,7 +57,7 @@ on:
         options: [default, plain, delay-0.5ms, delay-1ms, sample-alone]
         default: default
 
-      # why: ci.md#a-dispatch-that-names-a-previous-build-runs-the-two-build-job-alone
+      # why: ci-job-dispatch-two-builds.md#a-dispatch-that-names-a-previous-build-runs-the-two-build-job-alone
       two-builds-previous:
         description: >-
           A commit or tag in this ref's history: run the dispatch-two-builds job alone, with it as
@@ -82,7 +82,7 @@ permissions:
   checks: write
 
 jobs:
-  # why: ci.md#the-lean-model-of-the-airlock-and-why-its-fuzz-run-is-two-minutes
+  # why: ci-job-airlock-lean.md#the-lean-model-of-the-airlock-and-why-its-fuzz-run-is-two-minutes
   airlock-lean:
     needs: changes
     if: (fromJSON(needs.changes.outputs.scope || '{}').airlock_lean && 'true' || fromJSON(needs.changes.outputs.filter_verdicts || '{}').airlock_lean) == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
@@ -107,7 +107,7 @@ jobs:
     with:
       ci-ok-changes: ${{ toJSON(needs.changes) }}
 
-  # why: ci.md#the-secrets-brokers-two-process-tests
+  # why: ci-job-broker-multiprocess.md#the-secrets-brokers-two-process-tests
   broker-multiprocess:
     needs: changes
     if: (fromJSON(needs.changes.outputs.scope || '{}').broker_multiprocess && 'true' || fromJSON(needs.changes.outputs.filter_verdicts || '{}').broker_multiprocess) == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
@@ -119,12 +119,12 @@ jobs:
     with:
       ci-ok-changes: ${{ toJSON(needs.changes) }}
 
-  # why: ci.md#why-the-browser-images-build-runs-on-a-merge-group-too
+  # why: ci-job-browser-image.md#why-the-browser-images-build-runs-on-a-merge-group-too
   browser-image:
     needs: changes
     if: (fromJSON(needs.changes.outputs.scope || '{}').browser_image && 'true' || fromJSON(needs.changes.outputs.filter_verdicts || '{}').browser_image) == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
     uses: ./.github/workflows/browser-image.yaml
-    # why: ci.md#why-the-browser-image-job-grants-every-scope-the-called-workflow-declares
+    # why: ci-job-browser-image.md#why-the-browser-image-job-grants-every-scope-the-called-workflow-declares
     permissions:
       contents: read
       packages: write
@@ -136,7 +136,7 @@ jobs:
       ci-ok-changes: ${{ toJSON(needs.changes) }}
       dispatch-job: ${{ github.event_name == 'workflow_dispatch' && inputs.job || '' }}
 
-  # why: ci.md#the-merge-queues-cancel-act-mains-queue-builds-each-group-on-top
+  # why: ci-job-cancel-started.md#the-merge-queues-cancel-act-mains-queue-builds-each-group-on-top
   cancel-started:  # ci-ok: outside its accounting
     if: ${{ github.event_name == 'merge_group' && github.run_attempt == '1' }}
     # arm64, as .github/ci-notes/ci.md#why-changes-pr-title-cancel-started-and-ci-ok-run-on-arm64 says.
@@ -147,7 +147,7 @@ jobs:
     permissions:
       actions: write
     steps:
-      # why: ci.md#what-the-cancel-started-job-checks-out
+      # why: ci-job-cancel-started.md#what-the-cancel-started-job-checks-out
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           sparse-checkout: .github
@@ -196,7 +196,7 @@ jobs:
       check: ${{ inputs.check }}
       two-builds-previous: ${{ inputs.two-builds-previous }}
 
-  # why: ci.md#what-the-ci-filters-job-holds-every-filter-and-every-workflow-file-to
+  # why: ci-job-ci-filters.md#what-the-ci-filters-job-holds-every-filter-and-every-workflow-file-to
   ci-filters:
     needs: changes
     if: (fromJSON(needs.changes.outputs.scope || '{}').ci_filters && 'true' || fromJSON(needs.changes.outputs.filter_verdicts || '{}').ci_filters) == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
@@ -210,11 +210,11 @@ jobs:
       job: ci-filters
       ci-ok-changes: ${{ toJSON(needs.changes) }}
 
-  # why: ci.md#what-the-ci-images-job-copies-and-why-the-order-is-the-point
+  # why: ci-job-ci-images.md#what-the-ci-images-job-copies-and-why-the-order-is-the-point
   ci-images:
     needs: changes
     if: (fromJSON(needs.changes.outputs.scope || '{}').ci_images && 'true' || fromJSON(needs.changes.outputs.filter_verdicts || '{}').ci_images) == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
-    # why: ci.md#why-the-ci-images-job-holds-packages-write
+    # why: ci-job-ci-images.md#why-the-ci-images-job-holds-packages-write
     permissions:
       contents: read
       packages: write
@@ -224,7 +224,7 @@ jobs:
     with:
       ci-ok-changes: ${{ toJSON(needs.changes) }}
 
-  # why: ci.md#the-verdict-one-of-the-checks-mains-ruleset-requires-of-this-router
+  # why: ci-job-ci-ok.md#the-verdict-one-of-the-checks-mains-ruleset-requires-of-this-router
   ci-ok:  # ci-ok: outside its accounting
     # why: ci.md#why-a-dispatched-run-off-main-reports-under-names-of-its-own
     name: ${{ github.event_name == 'workflow_dispatch' && needs.changes.outputs.ref_is_main != 'true' && 'ci-ok (dispatch)' || 'ci-ok' }}
@@ -346,20 +346,20 @@ jobs:
       actions: read
       checks: write
     steps:
-      # why: ci.md#the-job-reads-nothing-of-the-tree-but-ci-oksh-ci-okjq-ci-ok-classessh-and
+      # why: ci-job-ci-ok.md#the-job-reads-nothing-of-the-tree-but-ci-oksh-ci-okjq-ci-ok-classessh-and
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           sparse-checkout: .github
           persist-credentials: false
 
-      # why: ci.md#why-a-draft-pull-request-is-refused-in-a-step
+      # why: ci-job-ci-ok.md#why-a-draft-pull-request-is-refused-in-a-step
       - name: Refuse a draft pull request
         if: ${{ github.event.pull_request.draft }}
         run: |
           echo "::error::ci-ok is failure because this pull request is a draft: the jobs required by ci-ok did not run. Mark the pull request ready for review: that starts a run which selects by the same diff and concludes a real verdict over it."
           exit 1
 
-      # why: ci.md#why-a-re-run-attempt-of-a-merge-group-run-is-refused-in-a-step
+      # why: ci-job-ci-ok.md#why-a-re-run-attempt-of-a-merge-group-run-is-refused-in-a-step
       - name: Refuse a re-run attempt of a merge-group run
         if: ${{ github.event_name == 'merge_group' && github.run_attempt != '1' }}
         env:
@@ -374,7 +374,7 @@ jobs:
         timeout-minutes: 1
         run: .github/scripts/ci-ok-classes.sh .github/workflows/ci.yaml --outputs >> "$GITHUB_OUTPUT"
 
-      # why: ci.md#needs-is-tojsonneeds-changes-result-and-outputs-with-every-other-jobs-result
+      # why: ci-job-ci-ok.md#needs-is-tojsonneeds-changes-result-and-outputs-with-every-other-jobs-result
       - name: Judge every job of this run
         id: verdict
         timeout-minutes: 10
@@ -389,7 +389,7 @@ jobs:
           HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
         run: .github/scripts/ci-ok.sh
 
-      # why: ci.md#why-a-failing-verdict-of-a-group-behind-the-front-waits-for-the-front
+      # why: ci-job-ci-ok.md#why-a-failing-verdict-of-a-group-behind-the-front-waits-for-the-front
       - name: Hold a failing verdict until this group is the front of the queue
         if: ${{ !cancelled() && steps.verdict.outcome == 'failure' && github.event_name == 'merge_group' && github.run_attempt == '1' }}
         timeout-minutes: 175
@@ -404,7 +404,7 @@ jobs:
           CI_OK_HOLD_RUN_SECONDS: 3330
         run: .github/scripts/ci-ok-hold.sh
 
-      # why: ci.md#why-every-other-ci-ok-on-this-head-is-set-to-this-jobs-conclusion
+      # why: ci-job-ci-ok.md#why-every-other-ci-ok-on-this-head-is-set-to-this-jobs-conclusion
       - name: Set every other ci-ok on this head to this job's conclusion
         if: ${{ always() && (github.event_name != 'workflow_dispatch' || needs.changes.outputs.ref_is_main == 'true') && !(steps.verdict.outcome == 'failure' && github.event_name == 'merge_group' && github.run_attempt == '1') }}
         timeout-minutes: 10
@@ -449,7 +449,7 @@ jobs:
     with:
       ci-ok-changes: ${{ toJSON(needs.changes) }}
 
-  # why: ci.md#why-the-daemons-go-suite-is-a-job-of-its-own
+  # why: ci-job-daemon-go.md#why-the-daemons-go-suite-is-a-job-of-its-own
   daemon-go:
     needs: changes
     if: ${{ !cancelled() && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') && (github.event_name != 'workflow_dispatch' || needs.changes.result == 'success') && (needs.changes.result != 'success' || (fromJSON(needs.changes.outputs.scope || '{}').daemon_go_tests && 'true' || github.event_name != 'pull_request' && fromJSON(needs.changes.outputs.filter_verdicts || '{}').daemon_go_tests || 'false') == 'true') }}
@@ -493,7 +493,7 @@ jobs:
       job: dispatch-browser-pr
       ci-ok-changes: ${{ toJSON(needs.changes) }}
 
-  # why: ci.md#the-real-process-memory-tests-and-why-they-are-a-job-of-their-own
+  # why: ci-job-dispatch-memory.md#the-real-process-memory-tests-and-why-they-are-a-job-of-their-own
   dispatch-memory:
     needs: changes
     if: (fromJSON(needs.changes.outputs.scope || '{}').dispatch_memory && 'true' || github.event_name != 'pull_request' && fromJSON(needs.changes.outputs.filter_verdicts || '{}').dispatch_memory || 'false') == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
@@ -505,7 +505,7 @@ jobs:
     with:
       ci-ok-changes: ${{ toJSON(needs.changes) }}
 
-  # why: ci.md#the-dispatch-servers-two-process-tests
+  # why: ci-job-dispatch-multiprocess.md#the-dispatch-servers-two-process-tests
   dispatch-multiprocess:
     needs: changes
     if: (fromJSON(needs.changes.outputs.scope || '{}').dispatch_multiprocess && 'true' || github.event_name != 'pull_request' && fromJSON(needs.changes.outputs.filter_verdicts || '{}').dispatch_multiprocess || 'false') == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
@@ -517,7 +517,7 @@ jobs:
     with:
       ci-ok-changes: ${{ toJSON(needs.changes) }}
 
-  # why: ci.md#the-reference-rows-preview-job
+  # why: ci-job-dispatch-references.md#the-reference-rows-preview-job
   dispatch-references:  # ci-ok: outside its accounting
     needs: changes
     if: github.event_name == 'pull_request' && (fromJSON(needs.changes.outputs.scope || '{}').dispatch_references && 'true' || fromJSON(needs.changes.outputs.filter_verdicts || '{}').dispatch_references) == 'true' && fromJSON(needs.changes.outputs.scope || '{}').dispatch_browser != 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
@@ -529,7 +529,7 @@ jobs:
       lane: references
       job: dispatch-references
 
-  # why: ci.md#the-two-build-tests-packagesenvoycmddispatchtwobuild__testgo-each-row-starts
+  # why: ci-job-dispatch-two-builds.md#the-two-build-tests-packagesenvoycmddispatchtwobuild__testgo-each-row-starts
   dispatch-two-builds:  # ci-release-comparison: 3
     needs: changes
     if: (fromJSON(needs.changes.outputs.scope || '{}').dispatch_two_builds && 'true' || github.event_name != 'pull_request' && fromJSON(needs.changes.outputs.filter_verdicts || '{}').dispatch_two_builds || 'false') == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
@@ -544,7 +544,7 @@ jobs:
       previous: ${{ inputs.two-builds-previous }}
       request: ${{ needs.changes.outputs.requested_jobs }}
 
-  # why: ci.md#the-dashboards-and-the-proof-editors-lint-typecheck-unit-tests-build-and
+  # why: ci-job-dispatch-ui.md#the-dashboards-and-the-proof-editors-lint-typecheck-unit-tests-build-and
   dispatch-ui:
     needs: changes
     if: (fromJSON(needs.changes.outputs.scope || '{}').dispatch_ui && 'true' || fromJSON(needs.changes.outputs.filter_verdicts || '{}').dispatch_ui) == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
@@ -556,11 +556,11 @@ jobs:
     with:
       ci-ok-changes: ${{ toJSON(needs.changes) }}
 
-  # why: ci.md#what-the-docs-job-builds-and-why-it-declares-no-timeout-minutes
+  # why: ci-job-docs.md#what-the-docs-job-builds-and-why-it-declares-no-timeout-minutes
   docs:
     needs: changes
     if: (fromJSON(needs.changes.outputs.scope || '{}').docs && 'true' || fromJSON(needs.changes.outputs.filter_verdicts || '{}').docs) == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
-    # why: ci.md#why-the-docs-job-declares-the-scopes-the-called-workflow-needs
+    # why: ci-job-docs.md#why-the-docs-job-declares-the-scopes-the-called-workflow-needs
     permissions:
       contents: read
       actions: read
@@ -580,7 +580,7 @@ jobs:
     with:
       ci-ok-changes: ${{ toJSON(needs.changes) }}
 
-  # why: ci.md#what-the-local-end-to-end-job-runs
+  # why: ci-job-envoy-e2e-local.md#what-the-local-end-to-end-job-runs
   envoy-e2e-local:
     needs: changes
     if: (fromJSON(needs.changes.outputs.scope || '{}').envoy_e2e_local && 'true' || fromJSON(needs.changes.outputs.filter_verdicts || '{}').envoy_e2e_local) == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
@@ -594,7 +594,7 @@ jobs:
       job: envoy-e2e-local
       ci-ok-changes: ${{ toJSON(needs.changes) }}
 
-  # why: ci.md#what-the-envoy-go-job-runs
+  # why: ci-job-envoy-go.md#what-the-envoy-go-job-runs
   envoy-go:
     needs: changes
     if: (fromJSON(needs.changes.outputs.scope || '{}').envoy_go && 'true' || github.event_name != 'pull_request' && fromJSON(needs.changes.outputs.filter_verdicts || '{}').envoy_go || 'false') == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
@@ -607,7 +607,7 @@ jobs:
       ci-ok-changes: ${{ toJSON(needs.changes) }}
       round-trips: ${{ inputs.round-trips }}
 
-  # why: ci.md#envoy-go-build-envoys-go-build-vet-format-generated-code-and-migration-checks
+  # why: ci-job-envoy-go-build.md#envoy-go-build-envoys-go-build-vet-format-generated-code-and-migration-checks
   envoy-go-build:
     needs: changes
     if: (fromJSON(needs.changes.outputs.scope || '{}').envoy_go_build && 'true' || fromJSON(needs.changes.outputs.filter_verdicts || '{}').envoy_go_build) == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
@@ -620,7 +620,7 @@ jobs:
       ci-ok-changes: ${{ toJSON(needs.changes) }}
       migration-base: ${{ inputs.migration-base }}
 
-  # why: ci.md#envoy-go-checks-envoys-script-tests-in-the-merge-queue-only
+  # why: ci-job-envoy-go-checks.md#envoy-go-checks-envoys-script-tests-in-the-merge-queue-only
   envoy-go-checks:
     needs: changes
     if: (fromJSON(needs.changes.outputs.scope || '{}').envoy_go_checks && 'true' || github.event_name != 'pull_request' && fromJSON(needs.changes.outputs.filter_verdicts || '{}').envoy_go_checks || 'false') == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
@@ -632,7 +632,7 @@ jobs:
     with:
       ci-ok-changes: ${{ toJSON(needs.changes) }}
 
-  # why: ci.md#the-mention-senders-claim-model-alone-on-a-runner-of-its-own
+  # why: ci-job-envoy-go-claim-model.md#the-mention-senders-claim-model-alone-on-a-runner-of-its-own
   envoy-go-claim-model:
     needs: changes
     if: (fromJSON(needs.changes.outputs.scope || '{}').envoy_go_claim_model && 'true' || github.event_name != 'pull_request' && fromJSON(needs.changes.outputs.filter_verdicts || '{}').envoy_go_claim_model || 'false') == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
@@ -668,7 +668,7 @@ jobs:
     with:
       ci-ok-changes: ${{ toJSON(needs.changes) }}
 
-  # why: ci.md#why-the-document-service-runs-alone-under-the-race-detector
+  # why: ci-job-envoy-go-race-docs.md#why-the-document-service-runs-alone-under-the-race-detector
   envoy-go-race-docs:
     needs: changes
     if: (fromJSON(needs.changes.outputs.scope || '{}').envoy_go_race_docs && 'true' || github.event_name != 'pull_request' && fromJSON(needs.changes.outputs.filter_verdicts || '{}').envoy_go_race_docs || 'false') == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
@@ -709,7 +709,7 @@ jobs:
       job: envoy-infra-go
       ci-ok-changes: ${{ toJSON(needs.changes) }}
 
-  # why: ci.md#what-the-refill-live-proof-shows
+  # why: ci-job-envoy-refill.md#what-the-refill-live-proof-shows
   envoy-refill:
     needs: changes
     if: (fromJSON(needs.changes.outputs.scope || '{}').envoy_refill && 'true' || fromJSON(needs.changes.outputs.filter_verdicts || '{}').envoy_refill) == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
@@ -723,7 +723,7 @@ jobs:
       job: envoy-refill
       ci-ok-changes: ${{ toJSON(needs.changes) }}
 
-  # why: ci.md#the-session-stall-suites-the-session-state-rig-and-the-live-dispatch-stack
+  # why: ci-job-envoy-session-stall.md#the-session-stall-suites-the-session-state-rig-and-the-live-dispatch-stack
   envoy-session-stall:
     needs: changes
     if: (fromJSON(needs.changes.outputs.scope || '{}').envoy_session_stall && 'true' || fromJSON(needs.changes.outputs.filter_verdicts || '{}').envoy_session_stall) == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
@@ -735,7 +735,7 @@ jobs:
     with:
       ci-ok-changes: ${{ toJSON(needs.changes) }}
 
-  # why: ci.md#why-the-container-smoke-test-is-a-job-of-its-own
+  # why: ci-job-envoy-smoke.md#why-the-container-smoke-test-is-a-job-of-its-own
   envoy-smoke:
     needs: changes
     if: (fromJSON(needs.changes.outputs.scope || '{}').envoy_smoke && 'true' || github.event_name != 'pull_request' && fromJSON(needs.changes.outputs.filter_verdicts || '{}').envoy_smoke || 'false') == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
@@ -752,7 +752,7 @@ jobs:
   lint:  # ci-release-comparison: 1
     needs: changes
     if: ${{ !cancelled() && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') && (github.event_name != 'workflow_dispatch' || needs.changes.result == 'success' && (!needs.changes.outputs.requested_jobs || contains(needs.changes.outputs.requested_jobs, '"lint"'))) }}
-    # why: ci.md#why-the-lint-job-holds-each-of-its-scopes
+    # why: ci-job-lint.md#why-the-lint-job-holds-each-of-its-scopes
     permissions:
       contents: read
       actions: read
@@ -763,7 +763,7 @@ jobs:
       changes-result: ${{ needs.changes.result }}
       go_notices: ${{ fromJSON(needs.changes.outputs.scope || '{}').go_notices && 'true' || fromJSON(needs.changes.outputs.filter_verdicts || '{}').go_notices }}
 
-  # why: ci.md#the-server-change-soak
+  # why: ci-job-listener-server-change.md#the-server-change-soak
   listener-server-change:
     needs: changes
     if: (fromJSON(needs.changes.outputs.scope || '{}').listener_server_change && 'true' || fromJSON(needs.changes.outputs.filter_verdicts || '{}').listener_server_change) == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
@@ -775,7 +775,7 @@ jobs:
     with:
       ci-ok-changes: ${{ toJSON(needs.changes) }}
 
-  # why: ci.md#the-merge-window-workers-image-is-built-on-every-change-to-what-it-builds-from
+  # why: ci-job-merge-window-image.md#the-merge-window-workers-image-is-built-on-every-change-to-what-it-builds-from
   merge-window-image:
     needs: changes
     if: (fromJSON(needs.changes.outputs.scope || '{}').merge_window_image && 'true' || fromJSON(needs.changes.outputs.filter_verdicts || '{}').merge_window_image) == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
@@ -837,7 +837,7 @@ jobs:
     with:
       ci-ok-changes: ${{ toJSON(needs.changes) }}
 
-  # why: ci.md#why-the-three-plugin-pack-tests-are-a-job-of-their-own
+  # why: ci-job-plugin-pack.md#why-the-three-plugin-pack-tests-are-a-job-of-their-own
   plugin-pack:
     needs: changes
     if: ${{ !cancelled() && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') && (github.event_name != 'workflow_dispatch' || needs.changes.result == 'success') && (needs.changes.result != 'success' || (fromJSON(needs.changes.outputs.scope || '{}').plugin_pack && 'true' || fromJSON(needs.changes.outputs.filter_verdicts || '{}').plugin_pack) == 'true') }}
@@ -851,7 +851,7 @@ jobs:
       job: plugin-pack
       ci-ok-changes: ${{ toJSON(needs.changes) }}
 
-  # why: ci.md#the-pr-title-job-what-it-checks-and-why-it-posts-nothing
+  # why: ci-job-pr-title.md#the-pr-title-job-what-it-checks-and-why-it-posts-nothing
   pr-title:  # ci-ok: outside its accounting
     # why: ci.md#why-a-dispatched-run-off-main-reports-under-names-of-its-own
     # why: ci.md#the-daily-run-every-job-a-merge-group-can-run-at-mains-tip
@@ -863,13 +863,13 @@ jobs:
     timeout-minutes: 10
     env:
       JOB_TIMEOUT_MINUTES: 10 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
-    # why: ci.md#what-the-pr-title-jobs-scopes-are-for
+    # why: ci-job-pr-title.md#what-the-pr-title-jobs-scopes-are-for
     permissions:
       contents: read
       issues: read
       pull-requests: read
     steps:
-      # why: ci.md#why-pr-title-refuses-a-re-run-attempt-in-a-step-of-its-own
+      # why: ci-job-pr-title.md#why-pr-title-refuses-a-re-run-attempt-in-a-step-of-its-own
       - name: Refuse a re-run attempt of a merge-group run
         if: ${{ github.event_name == 'merge_group' && github.run_attempt != '1' }}
         env:
@@ -878,7 +878,7 @@ jobs:
           echo "::error::pr-title is failure on attempt $RUN_ATTEMPT of this merge-group run, whatever the pull request's text says: a merge group is tested once, the queue builds a new group rather than re-running one, and this attempt checks a tree the queue is no longer waiting on."
           exit 1
 
-      # why: ci.md#what-the-pr-title-job-checks-out
+      # why: ci-job-pr-title.md#what-the-pr-title-job-checks-out
       # why: ci.md#the-daily-run-every-job-a-merge-group-can-run-at-mains-tip
       - if: github.event_name != 'workflow_dispatch' && github.event_name != 'schedule'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -890,7 +890,7 @@ jobs:
       # entries ahead of the group's own among them, which merge-group-entries.sh lists with the
       # base script's fetch bounded by `.github/scripts/merge-group-entries.sh#base_seconds`, as the
       # changes job's base step is bounded. The step fails when any fails.
-      # why: ci.md#what-the-pr-title-check-step-maps-and-how-it-runs-its-scripts
+      # why: ci-job-pr-title.md#what-the-pr-title-check-step-maps-and-how-it-runs-its-scripts
       # why: ci.md#the-daily-run-every-job-a-merge-group-can-run-at-mains-tip
       - name: Check the pull request's title, body, branch name, commits, comments and reviews
         if: github.event_name != 'workflow_dispatch' && github.event_name != 'schedule'
@@ -901,7 +901,7 @@ jobs:
 
   # Runs on every non-draft run, also when `changes` failed; on a dispatch only after `changes`
   # succeeded, and on a request only when it names priority-conflicts.
-  # why: ci.md#why-a-change-that-conflicts-with-a-priority-pull-request-fails
+  # why: ci-job-priority-conflicts.md#why-a-change-that-conflicts-with-a-priority-pull-request-fails
   priority-conflicts:  # ci-release-comparison: 2
     needs: changes
     if: ${{ !cancelled() && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') && (github.event_name != 'workflow_dispatch' || needs.changes.result == 'success' && (!needs.changes.outputs.requested_jobs || contains(needs.changes.outputs.requested_jobs, '"priority-conflicts"'))) }}
@@ -910,7 +910,7 @@ jobs:
     timeout-minutes: 10
     env:
       JOB_TIMEOUT_MINUTES: 10 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
-    # why: ci.md#what-the-priority-conflicts-jobs-scopes-are-for
+    # why: ci-job-priority-conflicts.md#what-the-priority-conflicts-jobs-scopes-are-for
     permissions:
       contents: read
       pull-requests: read
@@ -940,7 +940,7 @@ jobs:
           changes: ${{ toJSON(needs.changes) }}
           job-status: ${{ job.status }}
 
-  # why: ci.md#the-private-names-job-on-a-merge-group
+  # why: ci-job-private-names.md#the-private-names-job-on-a-merge-group
   private-names:  # ci-ok: outside its accounting
     # why: ci.md#the-daily-run-every-job-a-merge-group-can-run-at-mains-tip
     name: ${{ github.event_name == 'merge_group' && github.run_attempt == '1' && 'private-names' || github.event_name == 'schedule' && 'private-names (schedule)' || 'private-names (not run)' }}
@@ -960,7 +960,7 @@ jobs:
         run: |
           "$GITHUB_WORKSPACE/.github/scripts/check-private-names.sh"
 
-  # why: ci.md#the-private-names-port-job-and-the-closure-it-took-off-the-test-filter
+  # why: ci-job-private-names-port.md#the-private-names-port-job-and-the-closure-it-took-off-the-test-filter
   private-names-port:
     needs: changes
     if: ${{ !cancelled() && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') && (github.event_name != 'workflow_dispatch' || needs.changes.result == 'success') && (needs.changes.result != 'success' || (fromJSON(needs.changes.outputs.scope || '{}').private_names_port && 'true' || fromJSON(needs.changes.outputs.filter_verdicts || '{}').private_names_port) == 'true') }}
@@ -972,7 +972,7 @@ jobs:
     with:
       ci-ok-changes: ${{ toJSON(needs.changes) }}
 
-  # why: ci.md#what-the-proof-editors-offline-proof-shows
+  # why: ci-job-proof-sdk-offline.md#what-the-proof-editors-offline-proof-shows
   proof-sdk-offline:
     needs: changes
     if: (fromJSON(needs.changes.outputs.scope || '{}').proof_sdk_offline && 'true' || fromJSON(needs.changes.outputs.filter_verdicts || '{}').proof_sdk_offline) == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
@@ -984,7 +984,7 @@ jobs:
     with:
       ci-ok-changes: ${{ toJSON(needs.changes) }}
 
-  # why: ci.md#why-the-session-message-wait-suite-carries-a-database-of-its-own
+  # why: ci-job-sessions-script.md#why-the-session-message-wait-suite-carries-a-database-of-its-own
   sessions-script:
     needs: changes
     if: ${{ !cancelled() && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') && (github.event_name != 'workflow_dispatch' || needs.changes.result == 'success') && (needs.changes.result != 'success' || (fromJSON(needs.changes.outputs.scope || '{}').sessions_script && 'true' || fromJSON(needs.changes.outputs.filter_verdicts || '{}').sessions_script) == 'true') }}
@@ -996,7 +996,7 @@ jobs:
     with:
       ci-ok-changes: ${{ toJSON(needs.changes) }}
 
-  # why: ci.md#why-the-step-models-chain-is-a-job-of-its-own
+  # why: ci-job-step-models-chain.md#why-the-step-models-chain-is-a-job-of-its-own
   step-models-chain:
     needs: changes
     if: ${{ !cancelled() && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') && (github.event_name != 'workflow_dispatch' || needs.changes.result == 'success') && (needs.changes.result != 'success' || (fromJSON(needs.changes.outputs.scope || '{}').step_models_chain && 'true' || github.event_name != 'pull_request' && fromJSON(needs.changes.outputs.filter_verdicts || '{}').step_models_chain || 'false') == 'true') }}
@@ -1010,7 +1010,7 @@ jobs:
       job: step-models-chain
       ci-ok-changes: ${{ toJSON(needs.changes) }}
 
-  # why: ci.md#what-the-test-job-runs-and-how-each-harness-step-is-gated
+  # why: ci-job-test.md#what-the-test-job-runs-and-how-each-harness-step-is-gated
   test:
     needs: changes
     if: ${{ !cancelled() && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') && (github.event_name != 'workflow_dispatch' || needs.changes.result == 'success') && (needs.changes.result != 'success' || (fromJSON(needs.changes.outputs.scope || '{}').test && 'true' || github.event_name != 'pull_request' && fromJSON(needs.changes.outputs.filter_verdicts || '{}').test || 'false') == 'true') }}
@@ -1039,7 +1039,7 @@ jobs:
     with:
       ci-ok-changes: ${{ toJSON(needs.changes) }}
 
-  # why: ci.md#the-checks-whose-subject-is-text-each-modules-internaltextcheck-package-the-dispatch
+  # why: ci-job-text-checks.md#the-checks-whose-subject-is-text-each-modules-internaltextcheck-package-the-dispatch
   text-checks:
     needs: changes
     if: ${{ !cancelled() && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') && (github.event_name != 'workflow_dispatch' || needs.changes.result == 'success') && (needs.changes.result != 'success' || (fromJSON(needs.changes.outputs.scope || '{}').text_checks && 'true' || fromJSON(needs.changes.outputs.filter_verdicts || '{}').text_checks) == 'true') }}
@@ -1052,14 +1052,14 @@ jobs:
       ci-ok-changes: ${{ toJSON(needs.changes) }}
       migration-base: ${{ inputs.migration-base }}
 
-  # why: ci.md#the-tool-fallback-proof-what-it-drives-what-it-only-reasons-about-and-how-to-read-it-when-it-is-red
+  # why: ci-job-tool-fallback.md#the-tool-fallback-proof-what-it-drives-what-it-only-reasons-about-and-how-to-read-it-when-it-is-red
   tool-fallback:
     needs:
       - changes
 
       - ci-images
     if: ${{ !cancelled() && ((fromJSON(needs.changes.outputs.scope || '{}').tool_fallback || fromJSON(needs.changes.outputs.schedule || '{}').every_job) && 'true' || fromJSON(needs.changes.outputs.filter_verdicts || '{}').tool_fallback) == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1') && (github.event_name != 'workflow_dispatch' || needs.changes.result == 'success' && (!needs.changes.outputs.requested_jobs || contains(needs.changes.outputs.requested_jobs, '"tool-fallback"'))) }}
-    # why: ci.md#why-the-tool-fallback-job-needs-no-packages-scope
+    # why: ci-job-tool-fallback.md#why-the-tool-fallback-job-needs-no-packages-scope
     permissions:
       contents: read
       actions: read
@@ -1068,14 +1068,14 @@ jobs:
     with:
       ci-ok-changes: ${{ toJSON(needs.changes) }}
 
-  # why: ci.md#the-arm64-half-of-the-tool-fallback-proof
+  # why: ci-job-tool-fallback-arm.md#the-arm64-half-of-the-tool-fallback-proof
   tool-fallback-arm:
     needs:
       - changes
 
       - ci-images
     if: ${{ !cancelled() && ((fromJSON(needs.changes.outputs.scope || '{}').tool_fallback || fromJSON(needs.changes.outputs.schedule || '{}').every_job) && 'true' || fromJSON(needs.changes.outputs.filter_verdicts || '{}').tool_fallback) == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1') && (github.event_name != 'workflow_dispatch' || needs.changes.result == 'success' && (!needs.changes.outputs.requested_jobs || contains(needs.changes.outputs.requested_jobs, '"tool-fallback-arm"'))) }}
-    # why: ci.md#why-the-tool-fallback-arm-job-needs-no-other-scope
+    # why: ci-job-tool-fallback-arm.md#why-the-tool-fallback-arm-job-needs-no-other-scope
     permissions:
       contents: read
       actions: read
@@ -1084,7 +1084,7 @@ jobs:
     with:
       ci-ok-changes: ${{ toJSON(needs.changes) }}
 
-  # why: ci.md#what-the-tooling-checks-job-runs
+  # why: ci-job-tooling-checks.md#what-the-tooling-checks-job-runs
   tooling-checks:
     needs: changes
     if: ${{ !cancelled() && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') && (github.event_name != 'workflow_dispatch' || needs.changes.result == 'success') && (needs.changes.result != 'success' || (fromJSON(needs.changes.outputs.scope || '{}').tooling_checks && 'true' || fromJSON(needs.changes.outputs.filter_verdicts || '{}').tooling_checks) == 'true') }}
@@ -1118,7 +1118,7 @@ jobs:
     needs: changes
     if: github.event_name == 'pull_request' && (fromJSON(needs.changes.outputs.scope || '{}').worker_image && 'true' || fromJSON(needs.changes.outputs.filter_verdicts || '{}').worker_image) == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
     uses: ./.github/workflows/worker-image.yaml
-    # why: ci.md#why-the-worker-image-job-grants-every-scope-the-called-workflow-declares
+    # why: ci-job-worker-image.md#why-the-worker-image-job-grants-every-scope-the-called-workflow-declares
     permissions:
       contents: read
       packages: write
