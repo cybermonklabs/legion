@@ -4,7 +4,10 @@
  *  to the whole name and scroll the table sideways. The issue is drawn as its status mark and its
  *  key, with its title in its accessible name alone, so its cell holds the mark and the key and
  *  no title. The layout rows let a table scroll inside its own box, so this row holds the table
- *  itself (dispatch://INFRA-5200). */
+ *  itself (dispatch://INFRA-5200).
+ *
+ *  @stack real the table is drawn in the live spec editor, and its width is read off the page; a
+ *  full-lane row, since the pull-request lane's budget is full */
 import { createIssue, createIssueArtifact, createProject } from "./api";
 import { pinFontFaces } from "./layout-check";
 import { expectIssueReference } from "./reference-surfaces";

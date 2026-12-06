@@ -8,6 +8,12 @@
  *  what only a browser against a server can say: that a write lands in the store and comes back
  *  after a reload, that a count moves with no reload at all, and that two pages agree about one
  *  relation.
+ *
+ *  @stack real every row reads what the server decides about a priority: the two faults are its own
+ *  queries over statuses and the `advances` tuples, a priority a child inherits is its walk down
+ *  the parent chain, each write is read back out of the store after a reload, the margin is the
+ *  history the server answers, the rail's count falls under an open page with no reload, and
+ *  another person's write of a priority reaches that open page as the server's event
  */
 import { readFileSync } from "node:fs";
 

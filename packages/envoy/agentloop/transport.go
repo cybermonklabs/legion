@@ -37,19 +37,19 @@ type modelTransport struct {
 	// never nil: newModelTransport puts slog.Default() in place of a nil one.
 	log *slog.Logger
 	// clock is what the retry's pause runs on and what the wait a response names is read
-	// against: the run's Request.Clock, and the wall clock for a decision.
+	// against: the run's Request.Clock, or the decision's DecideRequest.clock.
 	clock Clock
-	// end is the run's end on clock, which the retry's pause must come before (waitable), and
-	// zero for a decision, whose context reports its own deadline.
+	// end is the end of the run or the decision on clock, which the retry's pause must come
+	// before (waitable), and zero where a caller sets none, whose context reports its deadline.
 	end time.Time
 }
 
 // newModelTransport is the transport one Run or one Decide makes its model calls through, over
-// the default transport, for the endpoint whose protocol, token and query parameters it carries,
-// the run's Final, which a decision has none of, and log, the run's Request.Log, which a decision
-// passes as nil since its transport never warns. A nil log is slog.Default(), resolved here once
-// for both callers. c is the clock the run's waits run on and end the run's end on it; a decision
-// passes the wall clock and no end, since the context it calls on reports its deadline.
+// the default transport, which Run and Decide replace with the request's base where it names one,
+// for the endpoint whose protocol, token and query parameters it carries, the run's Final, which
+// a decision has none of, and log, the run's Request.Log, which a decision passes as nil since its
+// transport never warns. A nil log is slog.Default(), resolved here once for both callers. c is
+// the clock the waits of the run or the decision run on and end its end on that clock.
 func newModelTransport(endpoint Endpoint, final json.RawMessage, log *slog.Logger, c Clock, end time.Time) *modelTransport {
 	return &modelTransport{
 		base: http.DefaultTransport, kind: endpoint.Kind, token: endpoint.Token, query: endpoint.Query,

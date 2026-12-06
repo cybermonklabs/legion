@@ -1,4 +1,5 @@
-/** What each thread of an issue lists under is the server's decision: which threads a person wrote
+/** @stack real
+ *  What each thread of an issue lists under is the server's decision: which threads a person wrote
  *  in or no person wrote in (`person=`), each thread's last activity and its page position
  *  (`order=activity`, `before`, `remaining`), which threads the reader wrote in and has not read
  *  (`me/replies` and its read marks), the reader's last read of the issue and the event log past
