@@ -561,7 +561,7 @@ func TestRigDaemonCaseWorkspace(t *testing.T) {
 	}
 
 	standIn := &rigResultsStandIn{checks: []map[string]any{
-		{"block_id": "build", "when": "before_merge", "surface": "cli", "run": "bun test", "results": []any{}},
+		{"block_id": "build", "when": "before_merge", "surface": "cli", "run": "bun test", "negative_control": "Break the build and watch bun test fail.", "results": []any{}},
 	}}
 	server := httptest.NewServer(standIn)
 	t.Cleanup(server.Close)
@@ -741,12 +741,13 @@ func (d rigDispatch) call(method, path string, body, into any, want int) error {
 // worldCheck is one check of an issue as GET /api/v1/issues/{key}/results answers it, with what a
 // pass at a head needs of its results.
 type worldCheck struct {
-	BlockID string        `json:"block_id"`
-	When    string        `json:"when"`
-	CICheck string        `json:"ci_check"`
-	Surface string        `json:"surface"`
-	Run     string        `json:"run"`
-	Results []worldResult `json:"results"`
+	BlockID         string        `json:"block_id"`
+	When            string        `json:"when"`
+	CICheck         string        `json:"ci_check"`
+	Surface         string        `json:"surface"`
+	Run             string        `json:"run"`
+	NegativeControl string        `json:"negative_control"`
+	Results         []worldResult `json:"results"`
 }
 
 // worldResult is one result of a check: its verdict, its commit, why Dispatch counts it for
@@ -779,8 +780,14 @@ func (d rigDispatch) checks(issue string) ([]worldCheck, error) {
 }
 
 // passAtHead records a pass at head of each manual before_merge check the world names in passes,
-// as the session rigChecksSession in the role tester, then reads the issue's results again and
-// requires each named pass to stand at head. Checks not named in passes are left untouched.
+// as the session rigChecksSession in the role tester, each with the negative_control its check
+// states as Dispatch serves it from the case's Verification document, then reads the issue's
+// results again and requires each named pass to stand at head. It judges every named pass before
+// it records any: a check the document lacks, one that is not a manual before_merge check, and one
+// whose block states no negative_control are refused, naming the check and the issue, and nothing
+// is recorded for the world. Dispatch refuses a pass of a before_merge check that states no
+// negative control (400 NEGATIVE_CONTROL_REQUIRED), so a world that names one is no valid case
+// under today's Dispatch rules. Checks not named in passes are left untouched.
 func passAtHead(d rigDispatch, issue, head string, passes []string) error {
 	if len(passes) == 0 {
 		return nil
@@ -789,6 +796,7 @@ func passAtHead(d rigDispatch, issue, head string, passes []string) error {
 	if err != nil {
 		return fmt.Errorf("read the results of %s: %w", issue, err)
 	}
+	named := make([]worldCheck, 0, len(passes))
 	for _, id := range passes {
 		at := slices.IndexFunc(checks, func(c worldCheck) bool { return c.BlockID == id })
 		if at < 0 {
@@ -796,13 +804,21 @@ func passAtHead(d rigDispatch, issue, head string, passes []string) error {
 		}
 		check := checks[at]
 		if check.When != "before_merge" || strings.TrimSpace(check.CICheck) != "" {
-			return fmt.Errorf("the world names a pass of %s, which is not a manual before_merge check", id)
+			return fmt.Errorf("the world names a pass of %s, which is not a manual before_merge check of %s", id, issue)
 		}
+		if strings.TrimSpace(check.NegativeControl) == "" {
+			return fmt.Errorf("the world names a pass of %s, and the Verification document of %s states no negative_control for it: "+
+				"Dispatch refuses the pass with 400 NEGATIVE_CONTROL_REQUIRED, so the case is not valid under today's Dispatch rules", id, issue)
+		}
+		named = append(named, check)
+	}
+	for _, check := range named {
 		if err := d.call(http.MethodPost, "/api/v1/issues/"+issue+"/results", map[string]any{
-			"actor": map[string]string{"kind": "session", "id": rigChecksSession}, "check": id, "role": "tester",
-			"verdict": "pass", "commit": head, "surface": check.Surface, "run": check.Run, "observed": "the world's pass at its head",
+			"actor": map[string]string{"kind": "session", "id": rigChecksSession}, "check": check.BlockID, "role": "tester",
+			"verdict": "pass", "commit": head, "surface": check.Surface, "run": check.Run, "negative_control": check.NegativeControl,
+			"observed": "the world's pass at its head",
 		}, nil, http.StatusCreated); err != nil {
-			return fmt.Errorf("record the world's pass of %s at %s: %w", id, head, err)
+			return fmt.Errorf("record the world's pass of %s at %s: %w", check.BlockID, head, err)
 		}
 	}
 	if checks, err = d.checks(issue); err != nil {
@@ -1078,7 +1094,9 @@ func TestRigDaemonLiveNeedsARequest(t *testing.T) {
 }
 
 // rigResultsStandIn is the run's Dispatch as the passes of a world read it: the results of one
-// issue's checks, and the results route, which keeps each result it is sent on its check.
+// issue's checks, and the results route, which keeps each result it is sent on its check. As
+// Dispatch does, the route refuses a pass of a before_merge check whose negative_control is blank
+// with 400 NEGATIVE_CONTROL_REQUIRED, and keeps nothing of it.
 type rigResultsStandIn struct {
 	mu     sync.Mutex
 	checks []map[string]any
@@ -1101,6 +1119,14 @@ func (s *rigResultsStandIn) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusBadRequest)
 		return
 	}
+	if control, _ := result["negative_control"].(string); result["verdict"] == "pass" && strings.TrimSpace(control) == "" &&
+		slices.ContainsFunc(s.checks, func(check map[string]any) bool {
+			return check["block_id"] == result["check"] && check["when"] == "before_merge"
+		}) {
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = io.WriteString(w, `{"error":{"code":"NEGATIVE_CONTROL_REQUIRED","message":"negative_control is required"}}`)
+		return
+	}
 	s.posted = append(s.posted, result)
 	for _, check := range s.checks {
 		if check["block_id"] == result["check"] {
@@ -1111,19 +1137,22 @@ func (s *rigResultsStandIn) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	_, _ = io.WriteString(w, `{"result":{"id":"r-1"}}`)
 }
 
-// A world's named passes are recorded at the head, and any named check that the Verification
-// document lacks, is not a manual before_merge check, or has no counted pass at head on re-read is
-// refused.
+// A world's named passes are recorded at the head, each with its check's negative control, and any
+// named check that the Verification document lacks, is not a manual before_merge check, states no
+// negative control, or has no counted pass at head on re-read is refused. A check that states no
+// negative control is refused before any pass is posted, even one named before it.
 func TestRigDaemonLiveRefusesAHeadWithoutItsPasses(t *testing.T) {
 	t.Parallel()
 	head := stepRecordsHead
-	check := func(id, when, ciCheck string, results ...any) map[string]any {
-		return map[string]any{"block_id": id, "when": when, "ci_check": ciCheck, "surface": "cli", "run": "bun test " + id, "results": append([]any{}, results...)}
+	const unitControl = "Break c-unit and watch bun test c-unit fail."
+	check := func(id, when, ciCheck, negativeControl string, results ...any) map[string]any {
+		return map[string]any{"block_id": id, "when": when, "ci_check": ciCheck, "negative_control": negativeControl, "surface": "cli", "run": "bun test " + id, "results": append([]any{}, results...)}
 	}
 	standIn := &rigResultsStandIn{checks: []map[string]any{
-		check("c-unit", "before_merge", ""),
-		check("c-ci", "before_merge", "ci/unit"),
-		check("c-after", "after_merge", ""),
+		check("c-unit", "before_merge", "", unitControl),
+		check("c-bare", "before_merge", "", ""),
+		check("c-ci", "before_merge", "ci/unit", ""),
+		check("c-after", "after_merge", "", ""),
 	}}
 	server := httptest.NewServer(standIn)
 	t.Cleanup(server.Close)
@@ -1138,19 +1167,27 @@ func TestRigDaemonLiveRefusesAHeadWithoutItsPasses(t *testing.T) {
 	if err := passAtHead(d, "ACME-1", head, []string{"c-ci"}); err == nil || !strings.Contains(err.Error(), "c-ci") {
 		t.Errorf("a pass of a CI before_merge check is answered %v, want a refusal naming c-ci", err)
 	}
+	for _, passes := range [][]string{{"c-bare"}, {"c-unit", "c-bare"}} {
+		if err := passAtHead(d, "ACME-1", head, passes); err == nil || !strings.Contains(err.Error(), "c-bare") || !strings.Contains(err.Error(), "ACME-1") {
+			t.Errorf("the passes %v are answered %v, want a refusal naming c-bare and ACME-1", passes, err)
+		}
+		if len(standIn.posted) != 0 {
+			t.Errorf("the passes %v sent Dispatch %v, want nothing posted", passes, standIn.posted)
+		}
+	}
 	if err := passAtHead(d, "ACME-1", head, []string{"c-unit"}); err != nil {
 		t.Fatalf("the pass of c-unit is answered %v, want none", err)
 	}
 	if len(standIn.posted) != 1 || standIn.posted[0]["check"] != "c-unit" || standIn.posted[0]["commit"] != head ||
-		standIn.posted[0]["verdict"] != "pass" || standIn.posted[0]["run"] != "bun test c-unit" {
-		t.Errorf("Dispatch was sent %v, want one pass of c-unit at %s with its run", standIn.posted, head)
+		standIn.posted[0]["verdict"] != "pass" || standIn.posted[0]["run"] != "bun test c-unit" || standIn.posted[0]["negative_control"] != unitControl {
+		t.Errorf("Dispatch was sent %v, want one pass of c-unit at %s with its run and its negative control", standIn.posted, head)
 	}
 
 	// A named pass whose re-read holds no counted pass at head is refused.
 	uncounted := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodGet {
 			_ = json.NewEncoder(w).Encode(map[string]any{"checks": []map[string]any{
-				{"block_id": "c-unit", "when": "before_merge", "surface": "cli", "run": "bun test c-unit", "results": []any{
+				{"block_id": "c-unit", "when": "before_merge", "surface": "cli", "run": "bun test c-unit", "negative_control": unitControl, "results": []any{
 					map[string]any{"verdict": "pass", "commit_sha": head, "not_counted": "stale"},
 				}},
 			}})
@@ -1178,7 +1215,7 @@ func TestRigDaemonLiveKeepsRebuiltCheckState(t *testing.T) {
 	t.Parallel()
 	head := stepRecordsHead
 	standIn := &rigResultsStandIn{checks: []map[string]any{
-		{"block_id": "c-kept", "when": "before_merge", "surface": "cli", "run": "bun test fast", "results": []any{}},
+		{"block_id": "c-kept", "when": "before_merge", "surface": "cli", "run": "bun test fast", "negative_control": "Break the fast suite and watch bun test fast fail.", "results": []any{}},
 		{"block_id": "c-waiting", "when": "before_merge", "surface": "cli", "run": "bun test slow", "results": []any{
 			map[string]any{"verdict": "pass", "commit_sha": strings.Repeat("0", 40)},
 		}},
