@@ -46,7 +46,7 @@ const issueLegionKind = "legion_issue"
 // decision 1): the issue, its project, whether that project names a daemon, its state or null
 // where the daemon does not record it, the newest read of the project's daemon or null where none
 // was recorded, the runs' revision, and the issue's merge waits as the merge window last posted
-// them (dispatch://INFRA-6597), read from Dispatch's own receipts whatever the daemon says. A
+// them, read from Dispatch's own receipts whatever the daemon says. A
 // project that names no daemon is configured false, with a null state and a null read whatever an
 // earlier daemon left, and still the runs' revision and the merge waits.
 type wireLegionIssue struct {

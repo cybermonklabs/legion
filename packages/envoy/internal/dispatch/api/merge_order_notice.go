@@ -1,7 +1,7 @@
 package api
 
-// merge_order_notice.go sends the one notice an abnormal merge wait gets
-// (dispatch://INFRA-6597, "Receipt reads and one architect notice"). The merge window's posting
+// merge_order_notice.go sends the one notice an abnormal merge wait gets.
+// The merge window's posting
 // transaction reserves each notice as a merge_order_attention row with a message id of its own
 // (delivery.RecordIssueMergeReceipts); this sweep stores each due row once, under that id, to the
 // first destination that exists:

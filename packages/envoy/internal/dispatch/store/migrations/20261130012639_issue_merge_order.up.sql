@@ -1,6 +1,6 @@
 -- 20261130012639_issue_merge_order.up.sql
 --
--- An issue's merge order (dispatch://INFRA-6597): issue_links gains the kind merge_after, the
+-- An issue's merge order: issue_links gains the kind merge_after, the
 -- issues whose merge must complete before the dependent's merge enters the merge queue. It stands
 -- beside blocked_by, which holds the dependent's start: the Legion daemon admits an issue on its
 -- blocked_by alone, so an issue whose only wait is a merge order starts while it waits. A write

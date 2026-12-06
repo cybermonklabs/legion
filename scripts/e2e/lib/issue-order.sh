@@ -1,8 +1,8 @@
 # shellcheck shell=bash disable=SC2154 # the driver that sources this file sets every variable it reads
-# dispatch://INFRA-6597's issue-order cases (task t-accept; checks c-start-now and c-guidance-now):
+# The issue-order cases:
 # the independent half of an issue's start and merge order, on the host's smoke repository and
 # Dispatch project. This file is sourced, never run. The driver that sources it is its host: the
-# release run's host drives it through the SMOKE deployment's daemon (INFRA-6597's verification).
+# release run's host drives it through the SMOKE deployment's daemon.
 #
 # It calls these functions, which it does not define itself:
 #   begin, note, pass, fail (which exits), new_issue, set_status, dispatch_get, dispatch_human,
@@ -44,8 +44,8 @@
 # listed-order, real-prerequisite or architect-start, the cases that start them: a run with none
 # has nothing for those checks to read.
 # The activated half (merge order held by the merge window, its notices, rank inheritance, queued
-# work) is not here: it needs INFRA-6534's evaluator, conflict worker and an approved queue test
-# bed.
+# work) is not here: it needs the merge window's evaluator, conflict worker and an approved queue
+# test bed.
 
 issue_order_all_cases=(listed-order real-prerequisite order-unavailable stale-sequence architect-start)
 

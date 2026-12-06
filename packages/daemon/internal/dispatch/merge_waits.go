@@ -1,7 +1,7 @@
 package dispatch
 
-// This file holds the daemon's read of the merge window's per-issue receipts
-// (dispatch://INFRA-6597): GET /api/v1/projects/{key}/merge-window/issue-waits, which the whole
+// This file holds the daemon's read of the merge window's per-issue receipts:
+// GET /api/v1/projects/{key}/merge-window/issue-waits, which the whole
 // state shows beside the daemon's own facts (internal/api's state route). The read is display
 // only. Nothing of the workflow reads it, so it is no method of Client.
 

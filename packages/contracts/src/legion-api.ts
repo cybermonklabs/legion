@@ -1913,8 +1913,8 @@ export const LegionStateResponse = z.object({
   lowestPluginContract: z.number().int().positive().optional(),
   intakeGiveUps: legionIntakeGiveUps.optional(),
   // `mergeWaits` is the merge window's receipt of each open issue of the project that holds a
-  // merge order or has a receipt, as Dispatch reads them (entry 20261130042026 merge-window-waits,
-  // dispatch://INFRA-6597), and `mergeWaitsUnread` why the state carries none. The daemon shows
+  // merge order or has a receipt, as Dispatch reads them (entry 20261130042026 merge-window-waits),
+  // and `mergeWaitsUnread` why the state carries none. The daemon shows
   // them for display and decides nothing on them; no plugin code reads them, so both are optional
   // and a missing list reads as unknown, never as issues that wait on nothing.
   mergeWaits: z.array(legionIssueMergeWaits).optional(),

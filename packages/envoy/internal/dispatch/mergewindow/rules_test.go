@@ -8,7 +8,7 @@ import (
 // CoverageOf is enforced only for a known read of the window's exact trunk that requires
 // merge-window, binds it to the App the active writer posts as, names that writer's build, and is
 // at most 15 minutes old; anything else is unavailable with the first failing reason, in the
-// contract's order (dispatch://INFRA-6597/artifact/plan-md, "Rules observation contract").
+// contract's order.
 func TestCoverageOf(t *testing.T) {
 	t.Parallel()
 	now := time.Date(2026, 11, 30, 3, 0, 0, 0, time.UTC)

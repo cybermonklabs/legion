@@ -713,7 +713,7 @@ func passLegionQuietWindow(t *testing.T, rig *hubRig, hub string, from int, chan
 	rig.clock.Advance(viewQuiet)
 }
 
-// TestAMergeWaitChangeMovesTheIssuesLegionLiveView (dispatch://INFRA-6597): the merge waits an
+// TestAMergeWaitChangeMovesTheIssuesLegionLiveView: the merge waits an
 // issue's Legion view carries are Dispatch's own receipts, which no daemon read and no run's write
 // announces. So the hub marks the issue's legion_issue view on the events that move them: the
 // window's receipt (issue.merge_wait_changed, quiet), and a write of the issue that changes the

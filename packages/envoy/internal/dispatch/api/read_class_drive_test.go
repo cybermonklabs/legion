@@ -129,7 +129,7 @@ var readRowDrives = map[string]rowDrive{
 		statement: statementOf(`\bfrom\s+spec_check_results\s+where\s+project_key\b`)},
 	"GET /api/v1/projects/{key}/plans": {target: "/api/v1/projects/$project/plans",
 		statement: statementOf(`\bwith\s+finished\s+as\b`)},
-	// A project's merge waits, the merge window's receipts of its issues (dispatch://INFRA-6597).
+	// A project's merge waits, the merge window's receipts of its issues.
 	"GET /api/v1/projects/{key}/merge-window/issue-waits": {target: "/api/v1/projects/$project/merge-window/issue-waits",
 		statement: statementOf(`\bexists\s+\(select\s+1\s+from\s+merge_window_issue_receipts\s+r\b`)},
 	"GET /api/v1/settings/project-default-assignees": {target: "/api/v1/settings/project-default-assignees",

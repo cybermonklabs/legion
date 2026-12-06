@@ -85,7 +85,7 @@ export const PROPERTY_LABELS = freeze({
   focused_node: "The row you are on",
   labels: "Labels",
   /** The issues whose merge must complete before this one's merge enters the merge queue
-   *  (`merge_after`, dispatch://INFRA-6597): its merge order, which holds no start. */
+   *  (`merge_after`): its merge order, which holds no start. */
   merge_after: "Merges after",
   /** The issues whose merge order names this one: the other direction of `merge_after`, which
    *  the issue read answers as `merge_before`. */

@@ -342,7 +342,7 @@ describe("the block reads each state", () => {
   });
 });
 
-// The issue's merge waits (dispatch://INFRA-6597): the merge window's last receipt of the issue,
+// The issue's merge waits: the merge window's last receipt of the issue,
 // which the Legion read carries whatever the daemon records, so the block draws them for a project
 // that names no daemon too. A receipt that is current draws each predecessor and why, and the
 // issues lending their rank; one that is not current draws why it is unknown, but only for an

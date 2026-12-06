@@ -9,11 +9,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// dispatch://INFRA-6597 separates an issue's start from its merge: Dispatch's issue now carries
-// merge_after, the issues whose merge must complete before its own merge enters the queue, beside
-// blocked_by, the issues whose completion its start waits for. The daemon admits on blocked_by
-// alone. These are the daemon's half of the verification's c-start-now, run on the daemon's own
-// decoder and admission pass; the release check runs the same cases through a deployed daemon.
+// Dispatch separates an issue's start from its merge: the issue carries merge_after, the issues
+// whose merge must complete before its own merge enters the queue, beside blocked_by, the issues
+// whose completion its start waits for. The daemon admits on blocked_by alone. These cases run on
+// the daemon's own decoder and admission pass; the release check runs the same cases through a
+// deployed daemon.
 
 // orderEvent is the bytes of one issue.updated Dispatch sends for key, todo and labelled legion,
 // ranked rank, with the two relation lists given, decoded through the daemon's own decoder of

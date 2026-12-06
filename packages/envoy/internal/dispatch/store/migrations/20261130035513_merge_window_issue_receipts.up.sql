@@ -1,8 +1,8 @@
 -- 20261130035513_merge_window_issue_receipts.up.sql
 --
 -- What the merge window last posted about each issue's merge order, and the notices that order
--- needs a person or an architect to read (dispatch://INFRA-6597, "Receipt reads and one architect
--- notice"). Both are written only by the window's own posting transaction and its notice sweep:
+-- needs a person or an architect to read.
+-- Both are written only by the window's own posting transaction and its notice sweep:
 -- no second evaluator, no status write and no daemon hold reads them for a decision.
 --
 -- merge_window_issue_receipts is the posted verdict's projection, one row for each repository,

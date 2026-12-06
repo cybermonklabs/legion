@@ -6,7 +6,7 @@ import (
 	"testing"
 )
 
-// dispatch://INFRA-6597's guidance (the in-repository half of its verification's c-guidance-now):
+// The architects' guidance on waits between issues:
 // an architect records each wait between issues by what it holds, and no weaker than main while no
 // repository's merge window enforces merge order. A child that needs a sibling's finished work to
 // start waits with --blocked-by. One that only has to merge after a sibling waits with

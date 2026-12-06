@@ -188,7 +188,7 @@ type Deps struct {
 	MergeWindowRepos []string
 	// MergeWindowRules and MergeWindowTrunks are the merge window's rules observation of each of
 	// its repositories and that repository's window trunk, which the window's Dispatch reconcile
-	// produces (mergewindow.RulesObservation; INFRA-6534). Nil is a deployment whose window wires
+	// produces (mergewindow.RulesObservation). Nil is a deployment whose window wires
 	// no producer, where every repository's coverage is unread and every nonempty merge order is
 	// refused.
 	MergeWindowRules  mergewindow.RulesSource

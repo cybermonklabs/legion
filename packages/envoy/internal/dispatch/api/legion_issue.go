@@ -3,8 +3,8 @@
 // intake recorded (dispatch://INFRA-4869): whether the issue's project names a daemon, the issue's
 // phase, the claims of its roles, its slot, its place in the daemon's waiting line, what holds it
 // and what it waits on from a person, the newest read of the project's daemon, the revision of
-// the issue's runs, and its merge waits as the merge window last posted them
-// (dispatch://INFRA-6597). readLegionIssue computes that body from the key alone, so the `legion_issue`
+// the issue's runs, and its merge waits as the merge window last posted them.
+// readLegionIssue computes that body from the key alone, so the `legion_issue`
 // live view of the issue answers through the same function and sends the GET body byte for byte,
 // the hub's rule for every kind (live_frames.go), and the /api/v2 member is that body too, its
 // runs' revision the one the live view carries.

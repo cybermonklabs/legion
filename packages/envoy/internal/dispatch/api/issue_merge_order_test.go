@@ -40,7 +40,7 @@ const mergeOrderWriterApp = 4242
 // every repository, and an error a test makes every read fail with. A repository it holds no
 // observation of answers the zero observation, as a producer that has not read it does. It proves
 // the API's consumer of the contract only: activation on a repository needs the producer's own
-// captured observation (t-accept-order).
+// captured observation.
 type mergeOrderRules struct {
 	mu           sync.Mutex
 	observations map[string]mergewindow.RulesObservation

@@ -14,7 +14,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 )
 
-// The whole state shows the merge window's receipts of the project's issues (dispatch://INFRA-6597)
+// The whole state shows the merge window's receipts of the project's issues
 // beside the daemon's own facts: one read of Dispatch, after the state's snapshot, bounded to
 // mergeWaitsBound inside the route's own bound. These cases hold the read's answers, its bound,
 // its release, and the views and routes that make no read.

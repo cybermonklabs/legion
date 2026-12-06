@@ -144,8 +144,8 @@ type State struct {
 	// such key (shaping.go's withoutIntakeGiveUps, contract 228).
 	IntakeGiveUps IntakeGiveUpsView `json:"intakeGiveUps"`
 	// MergeWaits is the merge window's receipt of each issue of the project that has a merge_after
-	// link or a receipt (IssueMergeWaitsView), by issue key, as Dispatch reads them
-	// (dispatch://INFRA-6597). They are Dispatch's facts and not the daemon's: the state shows them
+	// link or a receipt (IssueMergeWaitsView), by issue key, as Dispatch reads them.
+	// They are Dispatch's facts and not the daemon's: the state shows them
 	// for display, and nothing of the daemon reads them. The state route reads them from Dispatch
 	// after the state's transaction commits, under mergeWaitsBound (stateRoute), and only for the
 	// whole state. A read that answered writes the list, `[]` for a project with no such issue; a

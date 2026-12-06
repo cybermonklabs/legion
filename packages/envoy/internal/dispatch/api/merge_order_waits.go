@@ -2,8 +2,8 @@ package api
 
 // merge_order_waits.go serves GET /api/v1/projects/{key}/merge-window/issue-waits: each issue of a
 // project that holds a merge order, as the merge window last posted it
-// (delivery.ReadProjectMergeWaits; dispatch://INFRA-6597, "Receipt reads and one architect
-// notice"). It reads PostgreSQL alone, never the window, GitHub or a daemon. Its one transport
+// (delivery.ReadProjectMergeWaits).
+// It reads PostgreSQL alone, never the window, GitHub or a daemon. Its one transport
 // consumer is the Legion daemon's whole state, which shows the waits for display and decides
 // nothing by them.
 
