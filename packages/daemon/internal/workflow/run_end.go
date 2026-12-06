@@ -60,6 +60,7 @@ type factRuns struct {
 	closed   map[string]bool
 	unrested []string
 	settled  bool
+	owesSlot bool
 }
 
 // factRunsKey is the context key of a fact's factRuns.
@@ -237,6 +238,28 @@ func (e *Engine) handOn(ctx context.Context, tx pgx.Tx, key, id string) error {
 	return e.start(ctx, tx, s, role, row.WaitedStart)
 }
 
+// SlotOwedInFact reports whether the fact may owe a slot since admission last accounted for
+// the project's owed marks. Admission still reads the binding, which another move may have ended.
+func SlotOwedInFact(ctx context.Context) bool {
+	runs, _ := factRunsOf(ctx)
+	return runs != nil && runs.owesSlot
+}
+
+// SlotOwedAccounted records that admission has checked the project's live issues and cleared
+// their owed marks. A later start of a held retro can set the flag again (noteSlotOwed).
+func SlotOwedAccounted(ctx context.Context) {
+	if runs, err := factRunsOf(ctx); err == nil {
+		runs.owesSlot = false
+	}
+}
+
+// noteSlotOwed records that admission should check for a slot owed by this fact at settle.
+func noteSlotOwed(ctx context.Context) {
+	if runs, err := factRunsOf(ctx); err == nil {
+		runs.owesSlot = true
+	}
+}
+
 // named is the key of each issue the fact named the end of a run of (nameEnd), in key order.
 func (runs *factRuns) named() []string {
 	keys := make([]string, 0, len(runs.ends))
@@ -248,10 +271,10 @@ func (runs *factRuns) named() []string {
 }
 
 // nameMoveEnd names the end of the run issue stands in on w, the walk of its run, that a move on
-// trigger into to ends: the table's own result for the trigger, the step the work returns to, and
-// the report handoff names (endOfTransition). The move names it on the issue as it stood, before
-// the write that moves it.
-func (e *Engine) nameMoveEnd(ctx context.Context, w Walk, issue record.Issue, trigger TriggerKind, to phase.Phase, handoff record.PhaseRow) error {
+// trigger into to, the place of the move's row, ends: the table's own result for the trigger, the
+// step the work returns to, and the report handoff names (endOfTransition). The move names it on
+// the issue as it stood, before the write that moves it.
+func (e *Engine) nameMoveEnd(ctx context.Context, w Walk, issue record.Issue, trigger TriggerKind, to stepSite, handoff record.PhaseRow) error {
 	step, ok := standingStep(w, issue)
 	if !ok {
 		return nil
@@ -410,10 +433,7 @@ func (e *Engine) settleRuns(ctx context.Context, tx pgx.Tx, runs *factRuns, keys
 		// end is written for the step of that run's plan, whichever run the issue stands in now:
 		// the walk of the run's task, read on its scope (scopeOrNoPlan).
 		stood.Generation = row.Generation
-		ran, onPlan, err := scopeOrNoPlan(stood, ranPlan, row.Place.Task)
-		if err != nil {
-			return err
-		}
+		ran, onPlan := scopeOrNoPlan(stood, ranPlan, row.Place.Task)
 		stood, w := ran.issue, ran.walk
 		stood.Hold = nil
 		var onWalk bool
@@ -426,12 +446,18 @@ func (e *Engine) settleRuns(ctx context.Context, tx pgx.Tx, runs *factRuns, keys
 			}
 			continue
 		}
-		if err := e.endStep(ctx, tx, stood, w, runs.endOf(run)); err != nil {
+		site := placeNamed(record.TaskPlace{Kind: row.Place.Kind, Position: row.Place.Place}, stood.Phase)
+		if err := e.endStep(ctx, tx, stood, w, site, runs.endOf(run)); err != nil {
 			return err
 		}
 	}
 	return nil
 }
+
+// offWalkEndedLine is the line endOffWalk logs. The tests that tell an end on no step of the walk
+// from an end of a step on it read this constant, so a change of the words changes what they read
+// and cannot leave them reading a line nothing logs.
+const offWalkEndedLine = "workflow: a run on no step of the walk of its run is ended"
 
 // endOffWalk ends row, an open run that is over and whose place no step of the walk of its own
 // generation holds: the plan rows that named its step are gone, as the way back of a rollback
@@ -450,7 +476,7 @@ func (e *Engine) endOffWalk(ctx context.Context, tx pgx.Tx, row record.IssueStep
 	if err != nil || !ended {
 		return err
 	}
-	e.logOnCommit(ctx, "workflow: a run on no step of the walk of its run is ended", "issue", row.Issue, "generation", row.Generation,
+	e.logOnCommit(ctx, offWalkEndedLine, "issue", row.Issue, "generation", row.Generation,
 		"task", row.Place.Task, "kind", row.Place.Kind, "place", row.Place.Place, "result", end.Result,
 		"reason", "no step of the walk of its run holds its place: the plan rows that named its step are gone")
 	return nil
@@ -498,10 +524,7 @@ func (e *Engine) runOverByStanding(ctx context.Context, tx pgx.Tx, runs *factRun
 	if now.Generation != run.generation {
 		return true, nil
 	}
-	s, onPlan, err := scopeOrNoPlan(now, stored, run.place.Task)
-	if err != nil {
-		return false, err
-	}
+	s, onPlan := scopeOrNoPlan(now, stored, run.place.Task)
 	view, w := s.issue, s.walk
 	if !onPlan {
 		return true, nil
@@ -603,12 +626,23 @@ func (e *Engine) mergeCanLand(ctx context.Context, tx pgx.Tx, runs *factRuns, me
 }
 
 // phaseAt is the phase whose step runs at place on w, the walk of the run: of its line (Walk.Line,
-// phase.Order for a run with no plan rows), the phase whose step (placeOnWalk) is at place.
+// phase.Order for a run with no plan rows), the phase of the position whose step (placeOnWalk) is
+// at place, so of two steps that run as step, each its own. The line of the retro beside the merge
+// (Walk.RetroBesideMerge) holds no retro, which runs beside the merge as a task of no phase at the
+// task's retro place (Walk.PlaceOf), so the retro is read there too: the end of its step row is its
+// step's end (endStep), as on every other line.
 func phaseAt(w Walk, place record.StepPlace) (phase.Phase, bool) {
-	for _, p := range w.Line {
-		if at, _, _, ok := placeOnWalk(w, p); ok && at == place {
+	at := func(stands record.TaskPlace, p phase.Phase) bool {
+		step, _, _, ok := placeOnWalk(w, placeNamed(stands, p))
+		return ok && step == place
+	}
+	for i, p := range w.Line {
+		if at(placeAt(w.Line, i), p) {
 			return p, true
 		}
+	}
+	if retro, ok := w.PlaceOf(phase.Retro); ok && w.RetroBesideMerge && at(retro, phase.Retro) {
+		return phase.Retro, true
 	}
 	return "", false
 }

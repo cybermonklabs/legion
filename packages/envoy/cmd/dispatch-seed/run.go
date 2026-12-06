@@ -43,6 +43,23 @@ type seedRun struct {
 	// that statement, the run's heaviest read, a second time.
 	embedded struct{ kinds, ids []string }
 
+	// searchItems, excerptFreshness and excerptOwed are whether the schema carries
+	// search_items_queue (20261201082432), reference_excerpt_freshness (20261204150510) and
+	// reference_excerpt_owed (20261205112557), read once from the catalogue before the run writes
+	// anything (schemaCarriesTable): the measurement protocol seeds with --no-migrate a database
+	// another commit migrated, which can predate any of them. A schema with no search_items_queue
+	// has neither the queue nor the search table it feeds, so nothing is owed there
+	// (settleOwedWork, checkNoOwedWork). One with no reference_excerpt_freshness records each
+	// document's excerpts with that release's statement (writeDocument,
+	// recordExcerptsBeforeFreshness), whatever else it carries, since both later statements name
+	// that table, and counts its stale mentions by that release's rule (checkNoOwedWork,
+	// staleExcerptCountsBeforeFreshness). One with reference_excerpt_freshness and no
+	// reference_excerpt_owed records them with the statement of the releases between the two
+	// migrations (writeDocument, recordExcerptsBeforeOwed), which writes the freshness and deletes
+	// no owed row, and counts its stale mentions by the rule of a schema with the freshness table
+	// (checkNoOwedWork, staleExcerptCounts), which reads no owed row.
+	searchItems, excerptFreshness, excerptOwed bool
+
 	// subjects are the named rows the measurements take: filled as the run writes them.
 	subject subjects
 }
@@ -83,6 +100,17 @@ func (r *seedRun) startDraw() {
 // project — and are written after the issues because the relations they take are stated on
 // issue keys.
 func (r *seedRun) do(ctx context.Context) error {
+	var err error
+	if r.searchItems, err = schemaCarriesTable(ctx, r.database, "search_items_queue"); err != nil {
+		return err
+	}
+	if r.excerptFreshness, err = schemaCarriesTable(ctx, r.database, "reference_excerpt_freshness"); err != nil {
+		return err
+	}
+	if r.excerptOwed, err = schemaCarriesTable(ctx, r.database, "reference_excerpt_owed"); err != nil {
+		return err
+	}
+
 	planned := time.Now()
 	r.startDraw()
 	fmt.Fprintf(r.out, "planned %d issues, %d documents, %d asks, %d comments and %d messages in %s\n",

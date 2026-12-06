@@ -289,6 +289,16 @@ type Deps struct {
 	// it empty, which is one identity for every such build and is why a deploy is what it is
 	// for rather than a key anything depends on being unique.
 	BuildCommit string
+	// QuestionMapETagKeys are the 32-byte AES-256 keys derived from DISPATCH_SIGNING_KEY under
+	// QuestionMapETagKeyInfo that seal and open GET /api/v1/references/questions ETags
+	// (question_map_etag.go): the first seals, and any opens during key rotation. Nil disables
+	// question-map ETags.
+	QuestionMapETagKeys [][]byte
+	// DashboardAssets is the store of the files every dashboard build published, its source maps
+	// among them, which GET /api/v2/source-maps/{file} reads (getSourceMap). routes.BuildAppContext
+	// adapts the router's asset store to it; nil, as in the Go test rigs that build no store,
+	// answers every map 404.
+	DashboardAssets DashboardAssets
 	// Clock is the clock these timers of this package run on: the heartbeat on which a socket
 	// resolves its caller again (whileCallerResolves), a live socket's age (serveLiveSocket), the
 	// delivery hub's moments and its one timer, which wakes its worker for a view's recompute, a
@@ -454,6 +464,10 @@ type DepsInput struct {
 	DashboardEntry string
 	// BuildCommit is the commit this process was built from; see Deps.BuildCommit.
 	BuildCommit string
+	// QuestionMapETagKeys are the derived AES-256 keys for question-map ETags; see Deps.QuestionMapETagKeys.
+	QuestionMapETagKeys [][]byte
+	// DashboardAssets is the store of every dashboard build's files; see Deps.DashboardAssets.
+	DashboardAssets DashboardAssets
 	// Clock is the clock the API's timers and the listener client's window run on, and the deploy
 	// routes' and every agent-state cutoff's now; see Deps.Clock. Nil is clock.Real().
 	Clock clock.Clock
@@ -564,6 +578,8 @@ func NewDeps(input DepsInput) (Deps, error) {
 		AnswersLatency:         input.AnswersLatency,
 		DashboardEntry:         input.DashboardEntry,
 		BuildCommit:            input.BuildCommit,
+		QuestionMapETagKeys:    input.QuestionMapETagKeys,
+		DashboardAssets:        input.DashboardAssets,
 		Clock:                  input.Clock,
 		ParentStatusRule:       input.ParentStatusRule,
 	}
@@ -615,6 +631,9 @@ type server struct {
 	// meaningSearchSlots makes it.
 	meaningSlots     meaningSlots
 	meaningSlotsOnce sync.Once
+	// sourceMapReads holds the source map reads this process runs at once to maxSourceMapReads
+	// (getSourceMap); register makes it.
+	sourceMapReads *semaphore.Weighted
 	// specReads keeps the check runs, the spec files and the jobs of the workflow files the
 	// results route (spec_results.go) reads of GitHub for the life of the process
 	// (specresults.Reads).
@@ -778,6 +797,9 @@ type server struct {
 	// liveKinds starts a live socket's subscriptions to the views beside the delivery views, by
 	// kind (live_subscriptions.go); a kind it does not hold is refused.
 	liveKinds map[string]liveKind
+
+	natsExit natsExitWait
+
 	// liveWriterBeforePick is each live socket's beforePick (live_socket.go): nil outside tests,
 	// and set by a test before the socket it drives opens.
 	liveWriterBeforePick func(socket *liveSocket, takesStream bool)
@@ -884,7 +906,16 @@ type server struct {
 	// priorityMembers is what this process has read of the fill of priority_members, which the
 	// priorities read reads its member issues from once the fill is done (priorityMembersFilled):
 	// a done read is kept for the process's life, a not-done one for a second.
-	priorityMembers priorityMembersRead
+	priorityMembers fillRecordRead
+	// priorityMembersFields is the same of the fill of the issue fields priority_members stores,
+	// which the priorities read takes from the table rather than from issues once that fill is
+	// done too (priorityMembersFieldsFilled).
+	priorityMembersFields fillRecordRead
+	// issueResolved is what this process has read of the fill of issue_resolved, which a listing
+	// that names an `advances` key reads each row's repository, priority and component owner from
+	// once the fill is done (issueResolvedFilled): a done read is kept for the process's life, a
+	// not-done one for a second.
+	issueResolved fillRecordRead
 	// branches is what the results reads last learned about each repository's default branch
 	// (delivery.Branches), held across requests so the Verification tab's refetch on every
 	// result.recorded does not spend one GET /repos/{owner}/{repo} apiece. It answers about
@@ -901,6 +932,16 @@ type server struct {
 	// caller's results read takes no claim here and only reads the writers' (Refuses), so it asks
 	// GitHub where a writer's read at that moment would and leaves the claims as it found them.
 	commitPulls delivery.CommitPullReads
+	// questionMapSeal seals and opens GET /api/v1/references/questions ETags from
+	// Deps.QuestionMapETagKeys (question_map_etag.go).
+	questionMapSeal questionMapETagSeal
+	// questionBlocksCache is the parsed-blocks cache the question-map reads keep version blocks in:
+	// refs.DefaultQuestionBlocksCache(), the process's own, or a test's own that isolates one
+	// server's cache counters.
+	questionBlocksCache *refs.QuestionBlocksCache
+	// questionMapHooks holds test-only synchronization hooks inside readSourceQuestionMap; nil in
+	// production.
+	questionMapHooks *questionMapReadHooks
 }
 
 // warnedProductionRun keys server.warnedUnmatchedRuns: one deploy run under one configured set of
@@ -976,6 +1017,8 @@ type RouteMux interface {
 // request (a broadcast's recipients) has settled, and until the hub, every live socket (and every
 // subscription it ran), the relay and the test hooks' listener have ended. Call it only after
 // lifetime has been cancelled and before the database pool closes.
+// ArmExit sets the deadline for agent subscriptions and queued publishes before the server
+// drains HTTP. Wait still joins the database work that prepares and settles delivery.
 //
 // Register panics when lifetime is nil: the hub, the relay and the test hooks' listener would run
 // on no context that ever ends, so they would outlive the process's shutdown, or the test that
@@ -983,8 +1026,14 @@ type RouteMux interface {
 // started the relay, or at once under the test hooks.
 func Register(mux RouteMux, lifetime context.Context, deps Deps) Background {
 	s := register(mux, lifetime, deps)
-	return Background{Wait: s.waitBackground, ResumeDeliveries: s.resumeOwedDeliveries, EventHead: s.eventFeedHead, EventHorizon: s.horizon,
-		PostSystemMessage: s.postSystemMessage}
+	return Background{
+		Wait:              s.waitBackground,
+		ArmExit:           s.natsExit.arm,
+		ResumeDeliveries:  s.resumeOwedDeliveries,
+		EventHead:         s.eventFeedHead,
+		EventHorizon:      s.horizon,
+		PostSystemMessage: s.postSystemMessage,
+	}
 }
 
 // Background is the work a registered server does beside answering its requests, for the process
@@ -992,6 +1041,9 @@ func Register(mux RouteMux, lifetime context.Context, deps Deps) Background {
 type Background struct {
 	// Wait is the wait Register describes, for shutdown.
 	Wait func()
+	// ArmExit starts the absolute deadline for any agent-stream join or queued publish.
+	// Call it once, before draining HTTP.
+	ArmExit func(time.Time)
 	// ResumeDeliveries is one pass of the delivery sweep (resumeOwedDeliveries): every delivery a
 	// process that died left owed is sent, once, under its own attempt number. The maintenance loop
 	// runs it (RunMaintenanceSweep).
@@ -1019,12 +1071,15 @@ type Background struct {
 // its client, then for every live socket and the subscriptions it ran, serving none that opens from
 // then on (liveSocketSet.wait), then for the hub's goroutines, the relay's and the test hooks'
 // listener. The detached work comes first because it is the only work lifetime does not stop: a
-// keyed handler is bounded by keyedHandlerLimit, a delivery by the listener client's receipt
-// timeout per recipient, and each reads and writes through the database pool this wait is holding
-// open for it.
+// keyed handler is bounded by keyedHandlerLimit, and each delivery's listener calls have a
+// receipt timeout. Queued publishes also have the NATS exit deadline, if supplied; no such
+// deadline changes the database work this wait holds the pool open for.
 func (s *server) waitBackground() {
 	s.detached.wait()
 	s.liveSockets.wait()
+	if count := s.natsExit.abandonedSubscriptions.Swap(0); count != 0 {
+		slog.Warn("dispatch: stopped waiting for agent-stream subscriptions at exit", "subscriptions", count)
+	}
 	s.deliveryHub.wait()
 	s.eventRelay.wait()
 	s.mentions.wait()
@@ -1200,7 +1255,9 @@ func register(mux RouteMux, lifetime context.Context, deps Deps) *server {
 	}
 	s := &server{deps: deps, lifetime: lifetime, listAnswers: newListAnswerCache(), rosters: rosterCache{
 		ttl: cmp.Or(deps.RouteRosterTTL, routeRosterTTL), silenceTTL: routeRosterSilenceTTL,
-	}}
+	}, questionMapSeal: newQuestionMapETagSeal(deps.QuestionMapETagKeys), questionBlocksCache: refs.DefaultQuestionBlocksCache()}
+	s.natsExit.ctx, s.natsExit.expire = context.WithCancel(context.Background())
+	s.sourceMapReads = semaphore.NewWeighted(maxSourceMapReads)
 	// The search log key, made once for this server: crypto/rand.Read answers no error, since it
 	// ends the process when the system's source fails.
 	s.searchLogKey = make([]byte, 32)
@@ -1433,13 +1490,21 @@ func (s *server) routeHandler(route apiRoute) http.HandlerFunc {
 	// (linkSuccessor), which answers nothing itself, so it records what every layer
 	// answered - a keyed replay, a refused login, an early answer the drain held - and the
 	// caller the first of them resolved. Compression sits just inside it, with nothing between
-	// them but the answers read's timing below, so every one of those answers is compressed for a
-	// caller that takes gzip and the line counts the bytes that went on the wire. The two
-	// websockets register mounts beside the table carry no compressed answer: the upgrade is not
-	// a body, and the frames after it are the socket's (compressAnswers). The route and its
-	// version are put on the request before any of them, so every layer that refuses answers for
-	// the version, and the code behind reads the route rather than the path (withMountedRoute).
+	// them but the conditional-read layer and the answers read's timing below, so every one of
+	// those answers is compressed for a caller that takes gzip and the line counts the bytes that
+	// went on the wire. The two websockets register mounts beside the table carry no compressed
+	// answer: the upgrade is not a body, and the frames after it are the socket's
+	// (compressAnswers). The route and its version are put on the request before any of them, so
+	// every layer that refuses answers for the version, and the code behind reads the route rather
+	// than the path (withMountedRoute).
 	served := compressAnswers(handler)
+	if route.tagsItsAnswers() {
+		// Just outside compression, so the ETag of a /api/v2 read's JSON answer is the hash of the
+		// bytes sent, one tag for each content coding (RFC 9110 §8.8.3.3), and inside the
+		// access-log line, so the line records the 304 a reader holding that tag is answered
+		// (conditional_reads.go).
+		served = tagAnswers(served)
+	}
 	if name := route.Method + " " + route.Pattern; (name == sessionAnswersRoute || name == sessionAnswersV2Route) && s.deps.AnswersLatency != nil {
 		// Just inside the access-log line, so the time of an answers read the keyword fill
 		// pauses on is the time the line records for it, every layer of the chain included. The
@@ -1618,12 +1683,8 @@ type apiError struct {
 	message        string
 	statusOverride int // ANSWER_NOT_KEPT uses the original answer's status.
 	// retryAfter is the Retry-After the answer carries, in whole seconds, and 0 for an answer
-	// that carries none. Only a refusal that knows when the caller may come back sets it:
-	// brokerTokenActor's 429 and its 503 BROKER_UNAVAILABLE where the broker's own 503
-	// named a wait, the results write's 409 CHECK_CONTENDED, both deletes' 409
-	// DELETE_CONTENDED, linkedReadRefusal's 502 for a linked repository's read GitHub
-	// rate-limited with a wait, admitInteractive's 503 SEARCH_BUSY, and the keyed layer's 409
-	// KEY_IN_FLIGHT (writeKeyInFlight, writeKeyFreed). writeHandlerError writes the header.
+	// that carries none. Only a refusal that knows when the caller may come back sets it.
+	// writeHandlerError writes the header.
 	retryAfter int
 	// scope is the OAuth scope a missing-scope refusal names, and is empty for every other
 	// refusal. Only missingScopeError sets it; writeHandlerError writes the challenge header

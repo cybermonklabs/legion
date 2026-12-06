@@ -7,7 +7,27 @@ with q as (select
          $4::text as term, $14::text[] as own_keys,
          $15::text as status_filter, $16::text as author_filter, $17::timestamptz as updated_since),
 meaning_issue_candidates as (
-  select i.key as issue_key, i.key as id, i.title as issue_title, i.status as issue_status, i.updated_at,
+  select e.id as issue_key, e.embedding <=> $9::vector as distance
+    from embeddings e
+   where e.kind = 'issue' and e.embedding is not null and e.model = $11 and e.project_key = any($2::text[])
+     and /* visibility predicate: issue */coalesce((select visible_node.visibility <> 'author' or coalesce(case
+		when coalesce(visible_node.made_by->>'owner', '') <> ''
+			then jsonb_build_object('kind', 'person', 'id', case when 'person' = 'person' then user_threads_login(visible_node.made_by->>'owner') else visible_node.made_by->>'owner' end)
+		when visible_node.made_by->>'kind' = 'user' and coalesce(visible_node.made_by->>'id', '') <> ''
+			then jsonb_build_object('kind', 'person', 'id', case when 'person' = 'person' then user_threads_login(visible_node.made_by->>'id') else visible_node.made_by->>'id' end)
+		when coalesce(visible_node.made_by->>'id', '') <> ''
+		     and (coalesce(visible_node.made_by->>'kind', '') <> 'session' or coalesce((visible_node.made_by->>'proven')::boolean, false))
+			then jsonb_build_object('kind', coalesce(visible_node.made_by->>'kind', ''), 'id', case when coalesce(visible_node.made_by->>'kind', '') = 'person' then user_threads_login(visible_node.made_by->>'id') else visible_node.made_by->>'id' end)
+		when coalesce(visible_node.made_by->>'service', '') <> ''
+			then jsonb_build_object('kind', 'service', 'id', case when 'service' = 'person' then user_threads_login(visible_node.made_by->>'service') else visible_node.made_by->>'service' end)
+	end = jsonb_build_object('kind', ($18::jsonb)->>'kind', 'id', case when ($18::jsonb)->>'kind' = 'person' then user_threads_login(($18::jsonb)->>'id') else ($18::jsonb)->>'id' end), false)
+		from graph_nodes visible_node where visible_node.kind = 'issue' and visible_node.id = e.id), true)
+     and (select q.status_filter = '' and q.author_filter = '' and q.updated_since is null from q)
+   order by distance
+   limit $7
+),
+meaning_issue_filtered_candidates as (
+  select i.key as issue_key, i.title as issue_title, i.status as issue_status, i.updated_at,
          e.embedding <=> $9::vector as distance
     from embeddings e
     join issues i on i.key = e.id, q
@@ -27,15 +47,24 @@ meaning_issue_candidates as (
      and (q.status_filter = '' or i.status = q.status_filter)
      and (q.author_filter = '' or i.created_by->>'id' = q.author_filter)
      and (q.updated_since is null or i.updated_at >= q.updated_since)
+     and (select not (q.status_filter = '' and q.author_filter = '' and q.updated_since is null) from q)
    order by distance
    limit $7
 ),
 meaning_issue as (
-  select 'issue' as kind, 'meaning' as list, issue_key, null::uuid as owner_artifact_id, null::uuid as artifact_id, id, null::text as block_id,
+  select 'issue' as kind, 'meaning' as list, i.key as issue_key, null::uuid as owner_artifact_id, null::uuid as artifact_id, i.key as id, null::text as block_id,
          null::text as window_id, null::text[] as covers,
-         issue_title, issue_status, null::text as owner_project, null::text as owner_slug, null::text as owner_name, updated_at,
+         i.title as issue_title, i.status as issue_status, null::text as owner_project, null::text as owner_slug, null::text as owner_name, i.updated_at,
          false as own, 1 - distance as r
-    from meaning_issue_candidates where 1 - distance >= $10
+    from meaning_issue_candidates
+    join issues i on i.key = meaning_issue_candidates.issue_key
+   where 1 - distance >= $10
+  union all
+  select 'issue', 'meaning', issue_key, null::uuid, null::uuid, issue_key, null::text,
+         null::text, null::text[],
+         issue_title, issue_status, null::text, null::text, null::text, updated_at,
+         false, 1 - distance
+    from meaning_issue_filtered_candidates where 1 - distance >= $10
 ),
 meaning_document_candidates as (
   select a.issue_key, a.id, e.id as window_id, e.covers, i.title as issue_title, i.status as issue_status, p.key as owner_project, a.slug as owner_slug, a.name as owner_name,

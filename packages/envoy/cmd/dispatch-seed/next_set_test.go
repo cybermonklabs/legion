@@ -108,7 +108,7 @@ func TestSeedWritesANextSetAtItsSizePartFilledWithAMove(t *testing.T) {
 	if moves != 1 || lackingRecorded != lacking {
 		t.Errorf("%d moves from the embeddings store's set to the next set are recorded, the newest with %d rows lacking; want one, with the %d its rows lack", moves, lackingRecorded, lacking)
 	}
-	assertNoOwedWork(t, database)
+	assertNoOwedWork(t, database, staleExcerptCounts)
 }
 
 // TestRunRefusesANextSetItCannotWrite holds the step's flags to their bounds: a size a set cannot
