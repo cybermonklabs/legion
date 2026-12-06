@@ -40,8 +40,8 @@ import (
 // where their grants do.
 const machineID = "dispatch"
 
-// asset is the document's shape: the two directions, in the order the document writes them.
-type asset struct {
+// grantDocument is the document's shape: the two directions, in the order the document writes them.
+type grantDocument struct {
 	Publish   direction `json:"publish"`
 	Subscribe direction `json:"subscribe"`
 }
@@ -64,14 +64,12 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 	document, err := render(natsgrant.Dispatch(machineID))
-	if err != nil {
-		fmt.Fprintf(stderr, "dispatch-grant: %v\n", err)
-		return 1
-	}
-	if len(args) == 1 {
-		err = os.WriteFile(args[0], document, 0o644)
-	} else {
-		_, err = stdout.Write(document)
+	if err == nil {
+		if len(args) == 1 {
+			err = os.WriteFile(args[0], document, 0o644)
+		} else {
+			_, err = stdout.Write(document)
+		}
 	}
 	if err != nil {
 		fmt.Fprintf(stderr, "dispatch-grant: %v\n", err)
@@ -82,7 +80,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 
 // render is grant's document, as the package comment describes it.
 func render(grant natsgrant.Permissions) ([]byte, error) {
-	document := asset{
+	document := grantDocument{
 		Publish:   direction{Allow: sorted(grant.Publish), Deny: sorted(grant.PublishDeny)},
 		Subscribe: direction{Allow: sorted(grant.Subscribe), Deny: sorted(grant.SubscribeDeny)},
 	}

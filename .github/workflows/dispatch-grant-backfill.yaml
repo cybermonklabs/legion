@@ -77,25 +77,26 @@ jobs:
           count=0
           while IFS= read -r tag; do
             # GitHub's route for a tag answers a published release alone, and 404 for a draft or none.
-            if has=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$tag" \
+            if ! has=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$tag" \
               --jq 'any(.assets[]; .name == "dispatch-grant.json")' 2> "$RUNNER_TEMP/gh-error"); then
-              if [ "$has" = true ]; then
-                echo "$tag carries dispatch-grant.json already"
-              else
-                count=$((count + 1))
-                # The bound, at the 51st: no later tag is asked about.
-                if [ "$count" -gt 50 ]; then
-                  echo "::error::$tag is the 51st release from $FIRST on that lacks dispatch-grant.json, more than the 50 one run renders; run this workflow naming a later first release, then this one again"
-                  exit 1
-                fi
-                echo "$tag" >> "$RUNNER_TEMP/releases"
+              if grep -qF '(HTTP 404)' "$RUNNER_TEMP/gh-error"; then
+                echo "$tag has no published release"
+                continue
               fi
-            elif grep -qF '(HTTP 404)' "$RUNNER_TEMP/gh-error"; then
-              echo "$tag has no published release"
-            else
               cat "$RUNNER_TEMP/gh-error" >&2
               exit 1
             fi
+            if [ "$has" = true ]; then
+              echo "$tag carries dispatch-grant.json already"
+              continue
+            fi
+            count=$((count + 1))
+            # The bound, at the 51st: no later tag is asked about.
+            if [ "$count" -gt 50 ]; then
+              echo "::error::$tag is the 51st release from $FIRST on that lacks dispatch-grant.json, more than the 50 one run renders; run this workflow naming a later first release, then this one again"
+              exit 1
+            fi
+            echo "$tag" >> "$RUNNER_TEMP/releases"
           done < "$RUNNER_TEMP/tags"
           echo "$count release(s) to render"
           echo "count=$count" >> "$GITHUB_OUTPUT"

@@ -103,7 +103,7 @@ BACKFILL=.github/workflows/dispatch-grant-backfill.yaml
 # the `release` Environment and scans the notes without running dependency code. The backfill: a
 # render job (contents: read, setup-go, `go run`, upload, tripwire) and an upload job
 # (`contents: write`, a sparse checkout, download, `gh release download` and `release-push.sh
-# release`) whose `if:` calls `always()` and tests render's result.
+# add-asset`) whose `if:` calls `always()` and tests render's result.
 # The promoter: one workflow_run job holding `packages: write` that checks out nothing, whose
 # `if:` admits only another branch's run of this repository from a dispatch,
 # and that downloads that run's archive, logs in, and pushes it with skopeo and imagetools.
@@ -471,7 +471,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release download legion-envoy-v1.0.0 --pattern dispatch-grant.json --dir "$RUNNER_TEMP/carried"
-          "$GITHUB_WORKSPACE/.github/scripts/release-push.sh" release --upload-to-published legion-envoy-v1.0.0 legion-envoy-v1.0.0 "$RUNNER_TEMP/grants/legion-envoy-v1.0.0/dispatch-grant.json"
+          "$GITHUB_WORKSPACE/.github/scripts/release-push.sh" add-asset legion-envoy-v1.0.0 "$RUNNER_TEMP/grants/legion-envoy-v1.0.0/dispatch-grant.json"
 YAML
   cat > "$dir/image-candidate.yaml" <<'YAML'
 name: Image Candidate

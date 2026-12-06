@@ -640,12 +640,12 @@ jobs:
       - name: Check this job holds no credential (tripwire)
         run: .github/scripts/release-push.sh no-credential
 
-  # Dispatch's NATS grant at this commit, the release's dispatch-grant.json; main alone, and with
-  # no write scope or secret.
+  # Dispatch's NATS grant at this commit, the release's dispatch-grant.json; only when release_build
+  # chooses a release, and with no write scope or secret.
   # why: .github/ci-notes/release-envoy-listener.md#what-dispatch_grant-renders-and-why-it-is-a-build-job-of-its-own
   dispatch_grant:
-    needs: ref
-    if: needs.ref.outputs.main == 'true'
+    needs: release_build
+    if: always() && needs.release_build.result == 'success' && needs.release_build.outputs.skip != 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:

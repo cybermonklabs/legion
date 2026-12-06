@@ -315,8 +315,11 @@ is inside the grant its broker gives that user.
 The document is the module's own code run, so dispatch_grant is a build job: contents: read alone,
 no secret, and the tripwire last. It is a job of its own rather than a step of release_build,
 whose 10-minute limit it would share: release_build took 2 min 6 s, 2 min 23 s and 6 min 56 s in
-main's runs 47651135877, 47642134779 and 47635154283 (2026-12-06), and dispatch_grant runs beside
-it. A published release that lacks the document gets it from
+main's runs 47651135877, 47642134779 and 47635154283 (2026-12-06). dispatch_grant runs after
+release_build succeeds and chooses a release, as release_names does, so a run that cuts no release
+renders no document. Its `if:` calls `always()` and tests release_build's result before reading
+its skip output, as check-release-credentials.sh's rule 5 requires with a skippable ancestor.
+A published release that lacks the document gets it from
 .github/workflows/dispatch-grant-backfill.yaml, rendered at its own commit
 (.github/ci-notes/dispatch-grant-backfill.md).
 

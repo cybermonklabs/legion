@@ -16,8 +16,8 @@ import (
 
 // The document is natsgrant.Dispatch(machineID) at this commit: exactly the keys publish and
 // subscribe, each with exactly the keys allow and deny, and each list holding the grant's own
-// list's entries, sorted. The test decodes the document into maps rather than through asset, so a
-// renamed, missing or extra key fails here.
+// list's entries, sorted. The test decodes the document into maps rather than through grantDocument,
+// so a renamed, missing or extra key fails here.
 func TestTheDocumentIsDispatchsGrant(t *testing.T) {
 	t.Parallel()
 	grant := natsgrant.Dispatch(machineID)
