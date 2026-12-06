@@ -522,6 +522,7 @@ func (c Claim) Gone() bool { return IsGone(c.State) }
 func (m *Machine) Retree(ctx context.Context, tree string) error {
 	m.mu.Lock()
 	defer m.unlock()
+	m.section = "Retree"
 	if err := m.rereadWait(); err != nil {
 		return err
 	}

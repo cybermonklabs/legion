@@ -55,33 +55,45 @@
 -- reads them again.
 --
 -- This release also names on each start a re-admission produces that re-admission
--- (record.SuperviseRequest's key `readmission`). The release before decodes an outbox payload
--- strictly (record.DecodeOutboxPayload, DisallowUnknownFields) and knows no such key, so a start left
--- queued with it would fail its decode at every attempt, and fail every read of its role's runs
--- (record.Store.RoleRuns decodes the queued supervise rows of each run it reads). This file writes
--- no queued row, so the key is the way back's to take off.
+-- (record.SuperviseRequest's key `readmission`), and on a catch-up notice the wake pacing held and
+-- let out after a wait in its queue the account of that wait (record.Notice's keys paced_due,
+-- paced_passed_by, paced_left_ahead and paced_late), which the let-out writes
+-- (record.ReleaseHeldCatchUp), the publish strips and a re-held copy keeps
+-- (record.Notice.WithPacingOf). The release before decodes an outbox payload strictly
+-- (record.DecodeOutboxPayload, DisallowUnknownFields) and knows none of these keys. So a start left
+-- queued with `readmission` would fail its decode at every attempt, and fail every read of its
+-- role's runs (record.Store.RoleRuns decodes the queued supervise rows of each run it reads), and a
+-- catch-up let out and left queued with the account of its wait would fail on its backoff for
+-- ever, with every later notice for its architect waiting behind it. This file writes no queued
+-- row, so the keys are the way back's to take off.
 --
 -- There is no down file. This directory keeps none, so the way back is the transaction that ends
 -- this header, its last paragraph (migrations.WayBack). Run it with every project's daemon on that
 -- database stopped, in a rollback to a release that does not hold this migration, through
 -- psql '<postgres_dsn>' -X -v ON_ERROR_STOP=1. A rollback runs the ways back of the migrations it
 -- goes past newest first, so this one runs first of them. It touches only these seven columns, the
--- key `readmission` of each queued supervise row and this migration's schema_version row, which no
--- other way back reads or writes (each that strips a key of the queued supervise rows strips its
--- own), so it changes nothing any other way back depends on. The update takes the key off each
--- queued supervise row that holds it and leaves every other key, and the release before then
--- starts the claim as it did, a re-admission's start leaving the hour of the claim's failed
--- launches as its every other start does. The drops and the delete go together: the delete is what
--- makes the version the store reports that release's own again, and the roll forward then runs this
--- file again, which adds the columns at their defaults. What the drops cost is the hour of each
--- claim's failed launches and the re-admissions on record: after the roll forward a claim held for
--- its failed launches counts none, so a claim that keeps failing to start launches up to
--- launch_failure_limit more times before the hold meets it again, and the first phase of an issue
--- re-admitted before the rollback, or a start a re-admission left waiting then, names no
--- re-admission. Each statement runs again with no error.
+-- key `readmission` of each queued supervise row, the keys paced_due, paced_passed_by,
+-- paced_left_ahead and paced_late of each queued notice and this migration's schema_version row,
+-- which no other way back reads or writes (each that strips a key of a queued row strips its own),
+-- so it changes nothing any other way back depends on. The first update takes `readmission` off
+-- each queued supervise row that holds it, and the second the four keys of a wait's account off
+-- each queued notice that holds any of them; each leaves every other key, and the release before
+-- then starts the claim as it did, a re-admission's start leaving the hour of the claim's failed
+-- launches as its every other start does, and publishes each catch-up as it did. The drops and the
+-- delete go together: the delete is what makes the version the store reports that release's own
+-- again, and the roll forward then runs this file again, which adds the columns at their defaults.
+-- What the drops cost is the hour of each claim's failed launches and the re-admissions on record:
+-- after the roll forward a claim held for its failed launches counts none, so a claim that keeps
+-- failing to start launches up to launch_failure_limit more times before the hold meets it again,
+-- and the first phase of an issue re-admitted before the rollback, or a start a re-admission left
+-- waiting then, names no re-admission. What the strip costs is the account of the wait in the
+-- `supervise: wake ran` line of each catch-up it strips, which the release before does not write
+-- anyway. Each statement runs again with no error.
 --
 -- begin;
 -- update outbox set payload = payload - 'readmission' where kind = 'supervise' and payload ? 'readmission';
+-- update outbox set payload = payload - 'paced_due' - 'paced_passed_by' - 'paced_left_ahead' - 'paced_late'
+-- where kind = 'notice' and (payload ? 'paced_due' or payload ? 'paced_passed_by' or payload ? 'paced_left_ahead' or payload ? 'paced_late');
 -- alter table claims drop column if exists launch_failure_times;
 -- alter table claims drop column if exists readmissions;
 -- alter table issues drop column if exists readmitted_generation;

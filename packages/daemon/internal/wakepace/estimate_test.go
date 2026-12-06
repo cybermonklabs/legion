@@ -39,8 +39,8 @@ func ranAfterItsEstimate(t *testing.T, p *Pacer, clock *paceClock, turnsAhead in
 		p.Join(Second)
 	}
 	pl := p.Join(Second)
-	if ahead, waiting := pl.TurnsAhead(); !waiting || ahead != turnsAhead {
-		t.Fatalf("the place sampled behind %d filler joins waits %d turns back (waiting %t), want %d", turnsAhead, ahead, waiting, turnsAhead)
+	if joined := pl.Joined(); !joined.Waited || joined.Ahead != turnsAhead {
+		t.Fatalf("the place sampled behind %d filler joins waits %d turns back (waiting %t), want %d", turnsAhead, joined.Ahead, joined.Waited, turnsAhead)
 	}
 	estimate := pl.Estimate()
 	var let Let

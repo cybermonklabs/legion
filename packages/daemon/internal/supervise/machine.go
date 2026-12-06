@@ -2424,6 +2424,11 @@ type Machine struct {
 	// has a lock of its own, held only to set, clear or read it, so a reader never waits on mu.
 	decidingMu sync.Mutex
 	deciding   Event
+	// section is the name of the locked section outside Handle that holds mu now, "" in a decision
+	// of Handle's and between sections: each such section names itself as it takes mu, and unlock
+	// clears it. A drop line written in such a section names it as its cause, since it decides no
+	// event (decisionCause).
+	section string
 	// turnsEnded counts the turns whose end this machine has recorded (turnEnded), whichever event
 	// ended them, for the daemon to read across a decision (TurnsEnded). It is atomic so that read
 	// never waits on mu.
@@ -2871,6 +2876,7 @@ var errOutsideRow = errors.New("outside the states its row names")
 func (m *Machine) ReleaseUncertainLaunch(ctx context.Context) (bool, error) {
 	m.mu.Lock()
 	defer m.unlock()
+	m.section = "ReleaseUncertainLaunch"
 	if err := m.rereadWait(); err != nil {
 		return false, err
 	}
@@ -3012,6 +3018,7 @@ func (m *Machine) PublishUpdateAsk(ctx context.Context, round string, publish fu
 		return 0, ErrMachineBusy
 	}
 	defer m.unlock()
+	m.section = "PublishUpdateAsk"
 	if err := m.askHeld(); err != nil {
 		return 0, err
 	}
@@ -3079,6 +3086,7 @@ func writesHeldUntil(at time.Time) error {
 func (m *Machine) markRound(ctx context.Context, round string, mark **time.Time) (bool, error) {
 	m.mu.Lock()
 	defer m.unlock()
+	m.section = "PodUpdateTold"
 	if err := m.rereadWait(); err != nil {
 		return false, err
 	}
@@ -3148,6 +3156,7 @@ func (c Claim) UnfinishedLaunch() bool {
 func (m *Machine) StartedBy(ctx context.Context, row int64, task *RequestDeliver) error {
 	m.mu.Lock()
 	defer m.unlock()
+	m.section = "StartedBy"
 	if err := m.rereadWait(); err != nil {
 		return err
 	}
@@ -3211,6 +3220,7 @@ func (m *Machine) releaseHeld(ctx context.Context, row int64, task *RequestDeliv
 func (m *Machine) EntryGiven(ctx context.Context, entry int64) error {
 	m.mu.Lock()
 	defer m.unlock()
+	m.section = "EntryGiven"
 	if err := m.rereadWait(); err != nil {
 		return err
 	}
@@ -3649,21 +3659,23 @@ func (m *Machine) stoppingProcess() func() {
 // booting, which gives its issue pod's start to the next role (endPodLoad), writes the drop line
 // of a launch whose join was logged and which the decision took off the machine without running it
 // (endLoggedWake), tells the daemon of a wait for the wake pacing that began or ended in the
-// decision (tellWakeQueue), publishes the claim, says the machine decides nothing, then releases
-// mu. While a read of the claim's row is owed after a refused claim write (Machine.rereadOwed), it
-// publishes nothing: memory holds what that decision left, and the view stays the one published
-// before it.
+// decision (tellWakeQueue), publishes the claim, says the machine decides nothing and that no
+// section holds mu, then releases mu. While a read of the claim's row is owed after a refused
+// claim write (Machine.rereadOwed), it publishes nothing: memory holds what that decision left, and
+// the view stays the one published before it.
 //
 // Every decision of a machine ends here, which is what makes it the place those are kept: every
 // locked section that can change the wake, the credit, the intent or the claim's process, or write
 // the claim, ends in unlock, and a section that takes mu without it reads the claim or counts
 // goroutines and changes none of them. The sections that defer it are Handle, which every event
 // and every timer of this package comes through, ReleaseUncertainLaunch, markRound
-// (PodUpdateTold), PublishUpdateAsk, StartedBy, EntryGiven, RetireStoppedTask, ReleaseNames,
-// ReadProcess, Retree, ForgetLaunchFailures, TakeReadmission and the refresh gate's
-// reclaimCredit; the sections that take mu without it are Claim, OnDurableState, Wait, compaction
-// and the two goroutine tails in delivery.go and secrets.go. It is that rule a section added later
-// has to keep, rather than this list of the sections there are now.
+// (PodUpdateTold), PublishUpdateAsk, StartedBy, EntryGiven, RetireStoppedTask, RetireLookTask,
+// ReleaseNames, ReadProcess, ReviewHeadHolds, Retree, ForgetLaunchFailures, TakeReadmission and
+// the refresh gate's reclaimCredit; each but Handle names itself as it takes mu (Machine.section),
+// so a wake it drops names it as the cause (decisionCause). The sections that take mu without it
+// are Claim, OnDurableState, Wait, compaction and the two goroutine tails in delivery.go and
+// secrets.go. It is that rule a section added later has to keep, rather than this list of the
+// sections there are now.
 func (m *Machine) unlock() {
 	if m.refusal != nil {
 		m.settleRefusal(m.worker())
@@ -3678,6 +3690,7 @@ func (m *Machine) unlock() {
 		m.publish()
 	}
 	m.decide(nil)
+	m.section = ""
 	m.mu.Unlock()
 }
 

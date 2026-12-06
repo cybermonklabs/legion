@@ -1836,6 +1836,7 @@ var ErrTaskSending = wait.New("the task is on its way to the agent")
 func (m *Machine) RetireStoppedTask(ctx context.Context, p phase.Phase, generation uint64, entry int64) (bool, error) {
 	m.mu.Lock()
 	defer m.unlock()
+	m.section = "RetireStoppedTask"
 	if err := m.rereadWait(); err != nil {
 		return false, err
 	}
@@ -1874,6 +1875,7 @@ func (m *Machine) RetireStoppedTask(ctx context.Context, p phase.Phase, generati
 func (m *Machine) RetireLookTask(ctx context.Context, look CheckLook, reported bool) (bool, error) {
 	m.mu.Lock()
 	defer m.unlock()
+	m.section = "RetireLookTask"
 
 	retire := false
 	if d := m.claim.Pending; d != nil && d.CheckLook.same(look) && d.ConfirmedAt.IsZero() {

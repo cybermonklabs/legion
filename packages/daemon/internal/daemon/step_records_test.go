@@ -439,7 +439,8 @@ func (r *stepRecordsRig) rollBackStepRecords() {
 // of the migration whose name ends _claim_launch_failure_times.up.sql, as an operator runs it with
 // the daemon stopped, first of every way back of the rollback, since that migration stands above
 // every other (docs/kubernetes.md, docs/rollbacks/20261205212853_claim_launch_failure_times.md): it
-// takes the key readmission off each queued supervise row, drops claims.launch_failure_times,
+// takes the key readmission off each queued supervise row and the keys paced_due, paced_passed_by,
+// paced_left_ahead and paced_late off each queued notice, drops claims.launch_failure_times,
 // claims.readmissions, issues.readmitted_generation, issues.readmitted_seq,
 // issues.children_wait_readmission, plan_tasks.children_wait_readmission and
 // plan_tasks.start_readmission and deletes its version row, so the roll forward adds the columns

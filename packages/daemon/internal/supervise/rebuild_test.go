@@ -285,6 +285,7 @@ var rebuildFields = map[string]string{
 	"idle":                   "kept: the waiters of that lock",
 	"decidingMu":             "kept: the lock of the decision's event",
 	"deciding":               "kept: the event of the decision that holds the lock",
+	"section":                "kept: the name of the section outside Handle that holds the lock",
 	"ctx":                    "kept: the value NewMachine was given",
 	"deps":                   "kept: the value NewMachine was given",
 	"log":                    "kept: the value NewMachine was given",

@@ -19,7 +19,6 @@ package supervise
 
 import (
 	"context"
-	"fmt"
 	"log/slog"
 	"slices"
 	"time"
@@ -196,6 +195,8 @@ type wake struct {
 	// much later the wait grew than the queues said it would when it began, which is the reading
 	// the estimate alone cannot give: nothing stores a due time, every read recomputes it, and a
 	// wake that is passed is passed with nothing written (wakeRan, dispatch://INFRA-8048).
+	// A wake moved to a place the boot took earlier takes the due time that place's join was given
+	// (takeEarlierPlace), so the line pairs a due time and the moves of one place.
 	dueAtJoin time.Time
 	kind      WakeKind
 	state     ClaimState
@@ -394,7 +395,7 @@ func (m *Machine) wakeQueued(w *wake, why string) {
 		return
 	}
 	if logged := m.parkedWake.wake; logged != nil && logged != w {
-		m.dropLoggedWake(logged, fmt.Sprintf("%T", m.Deciding()))
+		m.dropLoggedWake(logged, m.decisionCause())
 	}
 	joined := w.place.Joined()
 	w.dueAtJoin = joined.Due
@@ -428,11 +429,8 @@ type parkedWake struct {
 // dropLoggedWake writes the drop line of w, a launch that wrote its join line and is dropped
 // instead of run, where the machine still records that join (Machine.parkedWake), and forgets the
 // record, so the line is written once: the due time an operator or a state read was given for it
-// will never come (dispatch://INFRA-8048 R2). cause is what dropped it: the refusal a turn's
-// lifecycle recheck met (runWake), and otherwise the event the decision that dropped it handled,
-// named by its type, which tells a wake dropped by an operator's retry from one dropped by a stop,
-// a suspension, a rebuild of the claim after a refused write, or a launch that replaced it.
-func (m *Machine) dropLoggedWake(w *wake, cause any) {
+// will never come (dispatch://INFRA-8048 R2). cause is what dropped it (wakeDropCause).
+func (m *Machine) dropLoggedWake(w *wake, cause wakeDropCause) {
 	logged := m.parkedWake
 	if w == nil || logged.wake != w {
 		return
@@ -440,18 +438,36 @@ func (m *Machine) dropLoggedWake(w *wake, cause any) {
 	m.parkedWake = parkedWake{}
 	m.log.Info("supervise: the launch waiting for its turn in the wake pacing was dropped; the due time it was given will not come",
 		"kind", logged.kind, "queue", logged.queue.String(), "due", logged.due,
-		"waited", m.deps.Clock.Now().Sub(logged.joined), "cause", cause)
+		"waited", m.deps.Clock.Now().Sub(logged.joined), "cause", string(cause))
+}
+
+// wakeDropCause is what dropped a launch that wrote its join line instead of running it, as its
+// drop line names it (dropLoggedWake): the kind of the event whose decision dropped it (kindOf),
+// which names a timer by the timer's kind, so a wake dropped by an operator's retry reads apart from
+// one dropped by a stop, a suspension, the pause gate's own stop or a launch that replaced it; the
+// name of the locked section outside Handle that dropped it, which decides no event
+// (Machine.section); or the refusal a turn's lifecycle recheck met (runWake), which the event of
+// that turn's decision does not say.
+type wakeDropCause string
+
+// decisionCause is the cause of a drop in the locked section now running (wakeDropCause): the kind
+// of the event Handle decides, and otherwise the name of the section.
+func (m *Machine) decisionCause() wakeDropCause {
+	if ev := m.Deciding(); ev != nil {
+		return wakeDropCause(kindOf(ev))
+	}
+	return wakeDropCause(m.section)
 }
 
 // endLoggedWake is the end of every decision's account of a logged join (Machine.unlock, after a
 // refused write's rebuild, so it reads the claim the decision leaves): where the machine records a
 // join whose wake did not run in it (wakeRan forgets the record of one that did) and is no longer
 // the wake the machine holds, the decision dropped that wake, and its drop line is written, with
-// the decision's event as the cause. It is the one place every such drop passes, so a path added
-// later cannot drop a logged wake in silence.
+// the decision's event, or the section's name, as the cause (decisionCause). It is the one place
+// every such drop passes, so a path added later cannot drop a logged wake in silence.
 func (m *Machine) endLoggedWake() {
 	if w := m.parkedWake.wake; w != nil && w != m.wake {
-		m.dropLoggedWake(w, fmt.Sprintf("%T", m.Deciding()))
+		m.dropLoggedWake(w, m.decisionCause())
 	}
 }
 
@@ -682,7 +698,7 @@ func (m *Machine) runWake(ctx context.Context, waiting *wake, paced bool) error 
 		if err := m.checkLaunch(ctx); err != nil {
 			// The wake is dropped here instead of run, and its drop line names the refusal as the
 			// cause, which the event the decision's end would name (endLoggedWake) does not say.
-			m.dropLoggedWake(waiting, err)
+			m.dropLoggedWake(waiting, wakeDropCause(err.Error()))
 			m.watchAgain()
 			return m.relaunchRefused(ctx, waiting.kind, m.retryHolding(waiting.pluginMark, waiting.again), err)
 		}

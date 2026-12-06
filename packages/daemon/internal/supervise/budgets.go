@@ -585,6 +585,7 @@ func (m *Machine) takingReadmission(r Readmission) func() {
 func (m *Machine) TakeReadmission(ctx context.Context, r Readmission) error {
 	m.mu.Lock()
 	defer m.unlock()
+	m.section = "TakeReadmission"
 	if err := m.rereadWait(); err != nil {
 		return err
 	}
@@ -624,6 +625,7 @@ func (m *Machine) endLaunchFailureHold() {
 func (m *Machine) ForgetLaunchFailures(ctx context.Context, by SuspendSource) error {
 	m.mu.Lock()
 	defer m.unlock()
+	m.section = "ForgetLaunchFailures"
 	if err := m.rereadWait(); err != nil {
 		return err
 	}

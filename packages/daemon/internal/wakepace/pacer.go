@@ -515,20 +515,9 @@ func (pl *Place) Estimate() time.Time {
 	return p.dueAfter(n)
 }
 
-// TurnsAhead is how many turns the share rule, over the queues as they stand, lets out before
-// this place, and false for a place that no longer waits. It is what an estimate is made of, and
-// the daemon writes it in the line it logs where a wake begins to wait, so a reader of that line
-// sees the line the wake is in rather than a moment alone (supervise's wakeQueued).
-func (pl *Place) TurnsAhead() (int, bool) {
-	p := pl.pacer
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	return p.ahead(pl)
-}
-
 // Lengths is how many places each queue holds now, First then Second. The daemon writes both in
-// the line of a wake that begins to wait and in the line of one let out, so that two readings of
-// one wake say whether the wait grew because the queues did (supervise's wakeQueued, wakeRan).
+// the line of a wake that begins to wait (supervise's wakeQueued), so a reader of that line sees how
+// long each queue stood beside the turns ahead of the wake.
 func (p *Pacer) Lengths() (first, second int) {
 	p.mu.Lock()
 	defer p.mu.Unlock()

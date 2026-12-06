@@ -558,8 +558,8 @@ type Notice struct {
 	// (ReleaseHeldCatchUp) for a row that waited in the queue, and none of them for a row the
 	// pacer let out at its join, which was given no due time; they go where PacedAt goes: dropped
 	// at the publish, kept on a re-held copy. A release before these fields refuses a row that
-	// carries them (DisallowUnknownFields), so a rollback strips them first (docs/kubernetes.md,
-	// "Rolling back the release that names a paced wake's due time and its causes").
+	// carries them (DisallowUnknownFields), so the way back of
+	// 20261205212853_claim_launch_failure_times takes them off every notice.
 	PacedDue       time.Time     `json:"paced_due,omitzero"`
 	PacedPassedBy  int           `json:"paced_passed_by,omitempty"`
 	PacedLeftAhead int           `json:"paced_left_ahead,omitempty"`

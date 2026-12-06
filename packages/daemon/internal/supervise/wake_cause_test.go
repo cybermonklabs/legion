@@ -8,14 +8,15 @@ package supervise
 import (
 	"context"
 	"errors"
-	"fmt"
 	"log/slog"
 	"slices"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/wakepace"
 )
@@ -62,15 +63,21 @@ func (h *harness) oneLineOf(token claim.Token, what string, fields ...string) lo
 	return lines[0]
 }
 
-// ranLineOf is the one wake ran line of token (WakeRanMessage).
-func (h *harness) ranLineOf(token claim.Token) loggedRecord {
-	h.t.Helper()
+// ranLinesOf is every wake ran line of token (WakeRanMessage), in the order they were written.
+func (h *harness) ranLinesOf(token claim.Token) []loggedRecord {
 	var lines []loggedRecord
 	for _, r := range h.records.of(WakeRanMessage) {
 		if c, ok := r.attr("claim"); ok && c.String() == string(token) {
 			lines = append(lines, r)
 		}
 	}
+	return lines
+}
+
+// ranLineOf is the one wake ran line of token (WakeRanMessage).
+func (h *harness) ranLineOf(token claim.Token) loggedRecord {
+	h.t.Helper()
+	lines := h.ranLinesOf(token)
 	if len(lines) != 1 {
 		h.t.Fatalf("the wake ran lines of %s are %+v, want 1", token, lines)
 	}
@@ -98,6 +105,14 @@ func wantTime(t *testing.T, r loggedRecord, key string, want time.Time) {
 	t.Helper()
 	if got := field(t, r, key).Time(); !got.Equal(want) {
 		t.Fatalf("the line %q names %s=%s, want %s: %+v", r.message, key, got, want, r.attrs)
+	}
+}
+
+// wantCause fails the test unless the drop line r names want as its cause (wakeDropCause).
+func wantCause(t *testing.T, r loggedRecord, want string) {
+	t.Helper()
+	if got := field(t, r, "cause").String(); got != want {
+		t.Fatalf("the drop line names cause %q, want %q: %+v", got, want, r.attrs)
 	}
 }
 
@@ -147,10 +162,12 @@ func (h *harness) wantJoinLine(m *Machine, queue string, turnsAhead, passes, mes
 //     time and names none.
 //   - A waiting launch dropped by the project pause's stop, and one dropped by the lifecycle
 //     recheck its turn met, each write one line naming the due time they were given and the
-//     cause: the pause's stop by its event, and the recheck by the refusal it met.
+//     cause: the pause's stop by its event's kind (kindOf), and the recheck by the refusal it met.
 //
 // The negative control is the join line removed (wakeQueued), or the pass or leave count dropped
-// from the wake ran line (WakeRanFields): the test fails on the missing line or field.
+// from the wake ran line (WakeRanFields): the test fails on the missing line or field. A drop
+// line's cause named by the Go type of its event (fmt's %T) fails on the pause's stop, which then
+// names supervise.RequestSuspend rather than request_suspend.
 func TestAPacedWakeLogsEachCauseOfItsWait(t *testing.T) {
 	const (
 		pausedToken  claim.Token = "legion-LEGION-209-paused"
@@ -186,9 +203,7 @@ func TestAPacedWakeLogsEachCauseOfItsWait(t *testing.T) {
 	flag.set(0)
 	dropped := h.oneLineOf(pausedToken, "the drop line of the pause's stop", dropFields...)
 	wantTime(t, dropped, "due", field(t, pausedJoin, "due").Time())
-	if got, want := field(t, dropped, "cause").String(), fmt.Sprintf("%T", RequestSuspend{}); got != want {
-		t.Fatalf("the drop line of the pause's stop names cause %s, want %s: %+v", got, want, dropped.attrs)
-	}
+	wantCause(t, dropped, string(onSuspend))
 
 	// A waiting launch whose turn meets a refusal of the tree's lifecycle.
 	refused := h.machineFor(wakeClaim(refusedToken, StateQueued))
@@ -200,9 +215,9 @@ func TestAPacedWakeLogsEachCauseOfItsWait(t *testing.T) {
 	h.wantStarts(refusedToken, 0)
 	dropped = h.oneLineOf(refusedToken, "the drop line of the lifecycle refusal", dropFields...)
 	wantTime(t, dropped, "due", field(t, refusedJoin, "due").Time())
-	if cause, _ := field(t, dropped, "cause").Any().(error); !errors.Is(cause, treelifecycle.ErrCleanupReserved) {
-		t.Fatalf("the drop line of the lifecycle refusal names cause %v, want the refusal %v: %+v",
-			field(t, dropped, "cause"), treelifecycle.ErrCleanupReserved, dropped.attrs)
+	if cause := field(t, dropped, "cause").String(); !strings.Contains(cause, treelifecycle.ErrCleanupReserved.Error()) {
+		t.Fatalf("the drop line of the lifecycle refusal names cause %q, want the refusal %v: %+v",
+			cause, treelifecycle.ErrCleanupReserved, dropped.attrs)
 	}
 
 	// The other queue's launch joins; two of the message queue join after it, each passing it.
@@ -417,24 +432,30 @@ func TestAWakeRanLineReadsWhenItsWorkStarted(t *testing.T) {
 // are the ones the review of 80c3f5cb found writing none.
 //
 //   - A waiting launch whose turn meets the project's pause: the pause's gate holds it, and the
-//     gate's own stop then stops the claim, which abandons the launch.
+//     gate's own stop then stops the claim, which abandons the launch. The cause is that timer's
+//     kind, timer:pause.
 //   - A launch whose park the store refuses to write: the decision ends by building the machine
-//     again over the claim's row, which holds no wake.
+//     again over the claim's row, which holds no wake. The cause is the spawn's kind.
 //   - A launch whose join is replaced by a second launch's join before it runs: the second join
 //     writes the first one's drop line before its own (wakeQueued). No row of the table raises a
 //     second paced launch over a claim whose launch waits, so the case parks both wakes where a
-//     decision would (insideDecision).
+//     decision would (insideDecision), and the cause is that section's name.
+//   - A waiting launch whose claim a locked section outside Handle writes, and the store refuses
+//     the write: the section ends by building the machine again over the claim's row, which holds
+//     no wake. The section decides no event, and the cause is its name, EntryGiven.
 //
 // The negative control is the drop line written only where the daemon was told the launch waits
 // (Machine.queueTold), as at 80c3f5cb: the turn tells the daemon the wait ended before the pause's
 // gate holds the launch, and a refused park ends its decision before the daemon is told of the
 // wait, so neither writes a drop line. A record of the join that the second join overwrites
-// writes none for the first.
+// writes none for the first. A cause named by the Go type of the event in flight (fmt's %T) names
+// supervise.Timer for the pause's stop, and <nil> for the two drops outside Handle.
 func TestEveryLoggedJoinThatNeverRunsWritesOneDropLine(t *testing.T) {
 	const (
 		heldToken     claim.Token = "legion-LEGION-209-held-at-its-turn"
 		refusedToken  claim.Token = "legion-LEGION-209-park-refused"
 		replacedToken claim.Token = "legion-LEGION-209-join-replaced"
+		outsideToken  claim.Token = "legion-LEGION-209-dropped-outside-handle"
 		pause                     = 7
 	)
 	flag := &pauseFlag{}
@@ -457,6 +478,7 @@ func TestEveryLoggedJoinThatNeverRunsWritesOneDropLine(t *testing.T) {
 	}
 	dropped := h.oneLineOf(heldToken, "the drop line of the launch the pause's stop abandoned", dropFields...)
 	wantTime(t, dropped, "due", field(t, heldJoin, "due").Time())
+	wantCause(t, dropped, string(onPauseTimer))
 
 	// The store refuses the one write the park makes, the claim written launching (waitOnMachine).
 	refused := h.machineFor(wakeClaim(refusedToken, StateQueued))
@@ -476,9 +498,7 @@ func TestEveryLoggedJoinThatNeverRunsWritesOneDropLine(t *testing.T) {
 	refusedJoin := h.oneLineOf(refusedToken, "the join line of the refused park", joinFields...)
 	dropped = h.oneLineOf(refusedToken, "the drop line of the refused park", dropFields...)
 	wantTime(t, dropped, "due", field(t, refusedJoin, "due").Time())
-	if got, want := field(t, dropped, "cause").String(), fmt.Sprintf("%T", RequestSpawn{}); got != want {
-		t.Fatalf("the drop line of the refused park names cause %s, want %s: %+v", got, want, dropped.attrs)
-	}
+	wantCause(t, dropped, string(onSpawn))
 
 	replaced := h.machineFor(wakeClaim(replacedToken, StateQueued))
 	var firstDue time.Time
@@ -508,6 +528,26 @@ func TestEveryLoggedJoinThatNeverRunsWritesOneDropLine(t *testing.T) {
 	}
 	dropped = h.oneLineOf(replacedToken, "the drop line of the replaced join", dropFields...)
 	wantTime(t, dropped, "due", firstDue)
+	wantCause(t, dropped, "insideDecision")
+
+	outside := h.machineFor(wakeClaim(outsideToken, StateQueued))
+	h.mustPostTo(outside, RequestSpawn{Claim: outsideToken})
+	outsideJoin := h.oneLineOf(outsideToken, "the join line of the launch a section outside Handle drops", joinFields...)
+	refusingOutside := &refusingStore{memStore: h.store, err: checkRefusal()}
+	refusingOutside.refuseWhere(func(method string, c Claim) bool { return method == "PutClaim" })
+	outside.deps.Store = refusingOutside
+	if err := outside.EntryGiven(h.ctx, 1); err == nil {
+		t.Fatal("the entry whose claim write the store refused answered nil, want the refusal")
+	}
+	if calls := refusingOutside.since(0); !slices.Contains(calls, "PutClaim"+refusedCall) {
+		t.Fatalf("the store was asked %v, want the entry's claim write among them, refused", calls)
+	}
+	if w := outside.View().WakeWaiting; w != nil {
+		t.Fatalf("the claim whose entry's write was refused holds wake %+v, want none: the rebuilt claim holds no wake", w)
+	}
+	dropped = h.oneLineOf(outsideToken, "the drop line of the launch a section outside Handle dropped", dropFields...)
+	wantTime(t, dropped, "due", field(t, outsideJoin, "due").Time())
+	wantCause(t, dropped, "EntryGiven")
 }
 
 // TestAWakeTakenUpAgainAtItsPlaceWritesNoDropLine is the other half of the drop line: a launch
@@ -573,4 +613,59 @@ func TestAWakeTakenUpAgainAtItsPlaceWritesNoDropLine(t *testing.T) {
 	h.clock.Advance(waitingAt(t, gated).Sub(h.clock.Now()))
 	gated.Wait()
 	ranOnce(gatedToken, gatedJoin)
+}
+
+// TestARelaunchMovedToAnEarlierPlaceLogsThatPlacesWait is the run line of a wake that takes an
+// earlier place (takeEarlierPlace): a relaunch that a report of a recorded death parked at a place
+// of its own, and that the boot's replay moves to the place the boot took for it, runs from the
+// boot's place. Its wake ran line names the due time the boot's place's join was given beside what
+// moved the boot's place while the relaunch waited there, here one place ahead of it that left, so
+// the due time and the counts are of one join.
+//
+// The negative control is the move that keeps the due time of the place it gave up: the line then
+// names the report's own join's due time, later than the boot's place's, beside the boot's place's
+// counts.
+func TestARelaunchMovedToAnEarlierPlaceLogsThatPlacesWait(t *testing.T) {
+	h := pacedHarness(t, wakeRate)
+	h.reach(StateReady)
+	queueAhead(h, 1)
+	dead := h.locator()
+	h.observe(runtime.Gone)
+	h.restart()
+	pacer := h.deps.WakePace.Pacer
+	// The first launch after the restart takes the fresh bucket's one turn, so the places after it
+	// wait: one that leaves while the relaunch waits at the boot's place, the boot's place itself,
+	// and three the boot's pass took for other deaths, which the report's relaunch joins behind.
+	queueAhead(h, 1)
+	leaving := pacer.Join(wakepace.First)
+	boot := pacer.Join(wakepace.First)
+	firstAhead(pacer, 3)
+	h.must(RuntimeObservation{Observation: runtime.Observation{Locator: dead, Kind: runtime.Gone, At: h.clock.Now()}})
+	joins := h.linesOf(h.token, joinFields...)
+	if len(joins) == 0 {
+		t.Fatal("the report's relaunch wrote no join line, want one: it waits behind the boot's places")
+	}
+	reportDue, bootDue := field(t, joins[len(joins)-1], "due").Time(), boot.Joined().Due
+	if !bootDue.Before(reportDue) {
+		t.Fatalf("the boot's place was given %s at its join and the report's relaunch %s, want the boot's earlier", bootDue, reportDue)
+	}
+
+	h.must(RecordedDeath{Claim: h.token, Generation: h.claim().Generation, Place: boot})
+	leaving.Leave()
+	ranBefore := len(h.ranLinesOf(h.token))
+	h.advanceToTurn(h.m)
+	h.wantStarts(h.token, 2)
+
+	ranLines := h.ranLinesOf(h.token)
+	if len(ranLines) != ranBefore+1 {
+		t.Fatalf("the relaunch at the boot's place wrote %d wake ran lines, want 1: %+v", len(ranLines)-ranBefore, ranLines[ranBefore:])
+	}
+	ran := ranLines[len(ranLines)-1]
+	passed, left := boot.Waited()
+	if passed != 0 || left != 1 {
+		t.Fatalf("the boot's place was passed by %d and left ahead by %d, want 0 and the 1 place that left", passed, left)
+	}
+	wantTime(t, ran, "dueAtJoin", bootDue)
+	wantInt(t, ran, "passedBy", int64(passed))
+	wantInt(t, ran, "leftAhead", int64(left))
 }
