@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -325,6 +326,13 @@ func TestWhatADuplicateReadsOfTheKeptLane(t *testing.T) {
 	t.Parallel()
 	const copies = 60
 	rig, _ := newLateForwardRig(t)
+	// The routes this row calls arm their budgets on the rig's clock (listenerDeps.clock), here a
+	// held fake that nothing moves, so each waits for the bus's answer however late it comes. On
+	// the wall clock a bus that a loaded node slowed past the claim route's 3.5 s budget ended the
+	// late phase's claim with a 503, which says nothing of what a duplicate reads. A bus that never
+	// answers holds the row until go test's -timeout, whose panic names the call. The clock is set
+	// before the row's first request, so no route reads it while it is written.
+	rig.deps.clock = clocktest.Held()
 	const a, role = "ses_lateretry_cost_a", "lateretry-cost"
 	const message = "a message whose retry meets its forward as a duplicate"
 	rig.relayed(a, answerDone)
