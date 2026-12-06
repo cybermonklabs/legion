@@ -3,7 +3,7 @@ import { screen, waitFor, within } from "@testing-library/react";
 
 import { countEngineParses, displayTree } from "../../__tests__/display-trees";
 import { renderWithQueries } from "../../__tests__/query-provider";
-import type { ArtifactApprovalWithTrees, ArtifactWithTrees } from "../../api/types";
+import type { ArtifactApprovalWithTrees, ArtifactV2 } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { ApprovalSteps } from "./ApprovalSteps";
 import type { StepEntry } from "./gated-steps";
@@ -15,20 +15,24 @@ beforeAll(async () => {
 const SPEC_ID = "artifact-spec";
 const DECISIONS_ID = "artifact-decisions";
 
-function doc(id: string, name: string, approval?: ArtifactApprovalWithTrees): ArtifactWithTrees {
+function doc(id: string, name: string, approval?: ArtifactApprovalWithTrees): ArtifactV2 {
   return {
     created_at: "2026-09-09T00:00:00Z",
     created_by: { id: "alice", kind: "user" },
     id,
     issue_key: "CORE-1",
     kind: "doc",
+    latest_version: null,
+    latest_version_at: null,
+    latest_version_size: null,
     name,
     primary: id === SPEC_ID,
     project: "CORE",
     ref_key: `CORE-1/${name}`,
     session_id: null,
     slug: name.replace(".", "-"),
-    versions: [],
+    unsettled: null,
+    version_count: 0,
     ...(approval === undefined ? {} : { approval }),
   };
 }

@@ -27,6 +27,7 @@ import { api } from "../../api/client";
 import type { RequirementCoverage } from "../../api/types";
 import { MarginProvider } from "../margin/margin-context";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { referencesRead } from "../refs/reference-fixture";
 import { ProofDocument } from "./ProofDocument";
 import { DocumentRuntime } from "./runtime";
 
@@ -50,10 +51,9 @@ let getReferences: Mock<typeof api.getReferences>;
 
 beforeEach(() => {
   answerRequests(...documentSurfaceHandlers());
-  getReferences = spyOn(api, "getReferences").mockImplementation(async (reference) => ({
-    edges: [],
-    node: graphNode({ id: reference, kind: "block", ref: reference }),
-  }));
+  getReferences = spyOn(api, "getReferences").mockImplementation(async (reference) =>
+    referencesRead(graphNode({ id: reference, kind: "block", ref: reference }))
+  );
 });
 
 afterEach(() => {

@@ -149,7 +149,7 @@ async function seedPriorities(): Promise<Seeded> {
   ]);
 
   // Created one after another, because a priority takes the last place of the one order as it
-  // is written (`POST /api/v1/priorities`), and these three are read as #1, #2 and #3.
+  // is written (`POST /api/v2/priorities`), and these three are read as #1, #2 and #3.
   const first = await createPriority({
     description: FIRST_DESCRIPTION,
     owner: "alice",
@@ -947,7 +947,7 @@ test("with no priority the page reads the server's sentence, and writes the firs
 
     // The store's, not the page's: read back from the server, and from a page loaded again.
     await expect
-      .poll(async () => (await listPriorities()).priorities?.map((row) => row.title))
+      .poll(async () => (await listPriorities()).items.map((row) => row.title))
       .toEqual([added]);
     await page.reload();
     await expectRowOrder(section(page, "Priorities"), [`#1 ${added}`]);
@@ -984,7 +984,7 @@ test("a long title through the New priority form lands under its cut id", async 
     // An id the caller names is not cut: one character past the bound is refused, by the bound.
     // `page.request` sends the page's session cookie and no `Origin`, and the server refuses a
     // cookie-authenticated write whose `Origin` is not the dashboard's (enforceCookieOrigin).
-    const refused = await page.request.post("/api/v1/priorities", {
+    const refused = await page.request.post("/api/v2/priorities", {
       data: { id: "n".repeat(PRIORITY_ID_MAX + 1), title: "Name the id by hand" },
       headers: { Origin: dashboardOrigin },
     });
@@ -992,7 +992,7 @@ test("a long title through the New priority form lands under its cut id", async 
     const body = await refused.json();
     expect(body.code).toBe("PRIORITY_INPUT");
     expect(body.error).toContain(String(PRIORITY_ID_MAX));
-    expect((await listPriorities()).priorities?.map((stored) => stored.id)).toEqual([LONG_CASE.id]);
+    expect((await listPriorities()).items.map((stored) => stored.id)).toEqual([LONG_CASE.id]);
   } finally {
     await context.close();
   }
@@ -1101,7 +1101,7 @@ test("a priority row opens its description, its title its page, and what is writ
     // Each is the store's now, not the page's: read back from the server, and then from a page
     // that was loaded again, on the rows of the list.
     const stored = async (id: string) =>
-      (await listPriorities()).priorities?.find((row) => row.id === id);
+      (await listPriorities()).items.find((row) => row.id === id);
     await expect
       .poll(async () => {
         const second = await stored(seed.ids[1]);
@@ -1193,7 +1193,7 @@ test("a priority added through the form and a row dragged write the order, which
     // Both are the store's now, not the page's: read back from the server, and then from a page
     // that was loaded again.
     await expect
-      .poll(async () => (await listPriorities()).priorities?.map((row) => row.title))
+      .poll(async () => (await listPriorities()).items.map((row) => row.title))
       .toEqual([seed.titles[0], seed.titles[2], seed.titles[1], added]);
     await page.reload();
     await expectRowOrder(priorities, [
@@ -1437,8 +1437,7 @@ test("a priority's own page writes its title and description and lists only its 
     const described =
       "# Why\n\n* Every machine runs the daemon\n* Nothing waits on the old build\n" +
       "* The **roll-back** is written down\n";
-    const stored = async () =>
-      (await listPriorities()).priorities?.find((one) => one.id === seed.ids[0]);
+    const stored = async () => (await listPriorities()).items.find((one) => one.id === seed.ids[0]);
     await expect.poll(async () => (await stored())?.description ?? "").toContain("written down");
     await page.reload();
     await expect(titleHeading(page)).toHaveText(retitled);
@@ -2916,8 +2915,7 @@ test("what a reader types into a priority survives a reload made before the typi
     // its own timers, so its clock runs again once it has loaded.
     await page.clock.install();
     await page.goto(`/priorities/${seed.ids[0]}`);
-    const stored = async () =>
-      (await listPriorities()).priorities?.find((one) => one.id === seed.ids[0]);
+    const stored = async () => (await listPriorities()).items.find((one) => one.id === seed.ids[0]);
 
     // The title, typed and the page reloaded at once: inside the half second a write waits for
     // the typing to rest. Leaving by a reload or by closing the tab is leaving the field as much
@@ -3010,7 +3008,7 @@ test("a writer's keystroke on a description the editor cannot keep whole writes 
   const held = await createPriority({ description: withHtml, owner: "alice", title: "Holds HTML" });
   const kept = await createPriority({ description: plain, owner: "alice", title: "Plain plan" });
   const stored = async (id: string) =>
-    (await listPriorities()).priorities?.find((row) => row.id === id)?.description;
+    (await listPriorities()).items.find((row) => row.id === id)?.description;
   const context = await asUser(browser, "alice");
   try {
     const page = await context.newPage();
@@ -3087,7 +3085,7 @@ test("another person's description the editor cannot keep whole, landing while t
   const withHtml = "## Plan\n\n<div>held as HTML</div>\n\n- first host\n- second host";
   const raced = await createPriority({ description: plain, owner: "alice", title: "Raced plan" });
   const stored = async () =>
-    (await listPriorities()).priorities?.find((row) => row.id === raced.id)?.description;
+    (await listPriorities()).items.find((row) => row.id === raced.id)?.description;
   const context = await asUser(browser, "alice");
   try {
     const page = await context.newPage();
@@ -3141,8 +3139,7 @@ test("what a reader types into a priority's description is written as the tab cl
     await expect
       .poll(
         async () =>
-          (await listPriorities()).priorities?.find((one) => one.id === seed.ids[0])?.description ??
-          ""
+          (await listPriorities()).items.find((one) => one.id === seed.ids[0])?.description ?? ""
       )
       .toContain("Typed before the tab closed.");
   } finally {
@@ -3165,7 +3162,7 @@ test("a priority write another person's change refused leaves no 'Not saved' lin
     const refused: string[] = [];
     page.on("response", (answer) => {
       const sent = answer.request();
-      if (sent.method() === "PATCH" && sent.url().endsWith(`/api/v1/priorities/${seed.ids[0]}`)) {
+      if (sent.method() === "PATCH" && sent.url().endsWith(`/api/v2/priorities/${seed.ids[0]}`)) {
         if (answer.status() === 409) refused.push(sent.postData() ?? "");
       }
     });
@@ -3176,7 +3173,7 @@ test("a priority write another person's change refused leaves no 'Not saved' lin
 
     // Bob's rename lands after alice's edit began and before her write reaches the server.
     let first = true;
-    await page.route(`**/api/v1/priorities/${seed.ids[0]}`, async (route) => {
+    await page.route(`**/api/v2/priorities/${seed.ids[0]}`, async (route) => {
       if (route.request().method() === "PATCH" && first) {
         first = false;
         await patchPriority(seed.ids[0], { title: "Bob's rename" }, { login: "bob" });
@@ -3198,15 +3195,12 @@ test("a priority write another person's change refused leaves no 'Not saved' lin
     const used = page.waitForResponse(
       (answer) =>
         answer.request().method() === "PATCH" &&
-        answer.url().endsWith(`/api/v1/priorities/${seed.ids[0]}`)
+        answer.url().endsWith(`/api/v2/priorities/${seed.ids[0]}`)
     );
     await notice.getByRole("button", { name: "Use my text" }).click();
     await used;
     await expect
-      .poll(
-        async () =>
-          (await listPriorities()).priorities?.find((one) => one.id === seed.ids[0])?.title
-      )
+      .poll(async () => (await listPriorities()).items.find((one) => one.id === seed.ids[0])?.title)
       .toBe(`${seed.titles[0]} first`);
     // The page has taken Dispatch's answer to that write once the shell's line of pending
     // writes, which names the write from its press until its answer is taken, is gone: the
@@ -3217,12 +3211,12 @@ test("a priority write another person's change refused leaves no 'Not saved' lin
     // conflict on the shell's line - and no control on it sends the refused body again.
     await expect(page.getByText(/^Not saved/)).toHaveCount(0);
     await expect(page.getByRole("button", { name: "Retry" })).toHaveCount(0);
-    await page.unroute(`**/api/v1/priorities/${seed.ids[0]}`);
+    await page.unroute(`**/api/v2/priorities/${seed.ids[0]}`);
 
     // A write a reload cut off, resumed after Bob wrote again: refused 409. Whatever the page
     // offers then, it does not send that refused body a second time.
     let hold = true;
-    await page.route(`**/api/v1/priorities/${seed.ids[0]}`, async (route) => {
+    await page.route(`**/api/v2/priorities/${seed.ids[0]}`, async (route) => {
       if (route.request().method() === "PATCH" && hold) {
         hold = false;
         return;
@@ -3672,7 +3666,7 @@ interface LoggedWrite {
   answeredAt?: number;
 }
 
-/** One read of the priorities the page sent, `GET /api/v1/priorities`: when it went, and when the
+/** One read of the priorities the page sent, `GET /api/v2/priorities`: when it went, and when the
  *  page had its answer. */
 interface LoggedRead {
   readonly sentAt: number;
@@ -3715,14 +3709,14 @@ async function tableCell(page: Page, field: TableField, title: string): Promise<
   const sent = new Map<object, LoggedWrite>();
   const read = new Map<object, LoggedRead>();
   page.on("request", (request) => {
-    if (request.method() !== "GET" || new URL(request.url()).pathname !== "/api/v1/priorities")
+    if (request.method() !== "GET" || new URL(request.url()).pathname !== "/api/v2/priorities")
       return;
     const one: LoggedRead = { sentAt: Date.now() };
     cell.reads.push(one);
     read.set(request, one);
   });
   page.on("request", (request) => {
-    if (request.method() !== "PATCH" || !request.url().endsWith(`/api/v1/priorities/${made.id}`))
+    if (request.method() !== "PATCH" || !request.url().endsWith(`/api/v2/priorities/${made.id}`))
       return;
     const body = request.postDataJSON() as Record<string, unknown>;
     const named = (body.expected as Record<string, string | string[]> | undefined)?.[field];
@@ -3788,7 +3782,7 @@ async function typeAndLeave(cell: TableCell, suffix: string, editor?: Locator): 
 }
 
 async function tableStored(cell: TableCell): Promise<string> {
-  const row = (await listPriorities()).priorities?.find((one) => one.id === cell.id);
+  const row = (await listPriorities()).items.find((one) => one.id === cell.id);
   return (cell.field === "title" ? row?.title : row?.description) ?? "";
 }
 
@@ -3963,7 +3957,7 @@ async function checkNotLost(cell: TableCell, suffix: string): Promise<void> {
 async function holdTableWrites(cell: TableCell) {
   const release = Promise.withResolvers<void>();
   let held = 0;
-  await cell.page.route(`**/api/v1/priorities/${cell.id}`, async (route) => {
+  await cell.page.route(`**/api/v2/priorities/${cell.id}`, async (route) => {
     if (route.request().method() !== "PATCH") return route.fallback();
     held += 1;
     await release.promise;
@@ -3982,7 +3976,7 @@ async function holdTableWrites(cell: TableCell) {
 async function refuseTableWrites(cell: TableCell, reaches: boolean) {
   let first = true;
   let tried = 0;
-  await cell.page.route(`**/api/v1/priorities/${cell.id}`, async (route) => {
+  await cell.page.route(`**/api/v2/priorities/${cell.id}`, async (route) => {
     if (route.request().method() !== "PATCH") return route.fallback();
     if (first && reaches) {
       first = false;
@@ -3998,7 +3992,7 @@ async function refuseTableWrites(cell: TableCell, reaches: boolean) {
   return {
     stop: async () => {
       await lateThenStop(cell, () => tried);
-      await cell.page.unroute(`**/api/v1/priorities/${cell.id}`);
+      await cell.page.unroute(`**/api/v2/priorities/${cell.id}`);
     },
   };
 }
@@ -4013,24 +4007,29 @@ async function lateThenStop(cell: TableCell, tried: () => number): Promise<void>
   await stop.first().click();
 }
 
-/** Holds each read of the priorities the page sends, `GET /api/v1/priorities` with no query,
+/** Holds each read of the priorities the page sends, `GET /api/v2/priorities?include=fault_issues`,
  *  from her first write of the field until her next one leaves after `stopped`: the first write
  *  of the field the page sends once the row has said her write stopped. It stands for a live feed
  *  slow to tell the page of her stopped write, so her next write goes before the page has read
  *  what that write left on the server. A read with a query, as the rail's counts
- *  (`?summary=true`), and a read of one priority's history go on unheld. The page closes at the
+ *  (`?limit=0`), and a read of one priority's history go on unheld. The page closes at the
  *  end of every row, failed or not, and its close lets the held reads go too, so a row that fails
  *  leaves none held. Set before she types. */
 async function holdTableReads(cell: TableCell) {
   let armed = false;
   let stopped = false;
   const release = Promise.withResolvers<void>();
-  await cell.page.route("**/api/v1/priorities", async (route) => {
-    if (armed && route.request().method() === "GET") await release.promise;
-    return route.fallback();
-  });
+  await cell.page.route(
+    (url) =>
+      url.pathname === "/api/v2/priorities" &&
+      url.searchParams.getAll("include").includes("fault_issues"),
+    async (route) => {
+      if (armed && route.request().method() === "GET") await release.promise;
+      return route.fallback();
+    }
+  );
   cell.page.on("request", (request) => {
-    if (request.method() !== "PATCH" || !request.url().endsWith(`/api/v1/priorities/${cell.id}`))
+    if (request.method() !== "PATCH" || !request.url().endsWith(`/api/v2/priorities/${cell.id}`))
       return;
     if (stopped) release.resolve();
     else armed = true;
@@ -4050,7 +4049,7 @@ async function holdTableReads(cell: TableCell) {
  *  field's path leaves it standing. Set before she types. */
 async function olderDispatch(cell: TableCell): Promise<void> {
   await cell.page.route(
-    (url) => url.pathname === `/api/v1/priorities/${cell.id}`,
+    (url) => url.pathname === `/api/v2/priorities/${cell.id}`,
     async (route) => {
       if (route.request().method() !== "PATCH") return route.fallback();
       const body = route.request().postDataJSON() as Record<string, unknown>;
@@ -4501,8 +4500,7 @@ const tableCells: {
       await expect
         .poll(
           async () =>
-            (await listPriorities()).priorities?.find((one) => one.id === cell.id)?.description ??
-            "",
+            (await listPriorities()).items.find((one) => one.id === cell.id)?.description ?? "",
           { message: "her description landed", timeout: 15_000 }
         )
         .toContain(" eight-y");
@@ -4520,7 +4518,7 @@ const tableCells: {
     slow: true,
     run: async (cell) => {
       await cell.page.goto(PRIORITIES_PATH);
-      const title = (await listPriorities()).priorities?.find((one) => one.id === cell.id)?.title;
+      const title = (await listPriorities()).items.find((one) => one.id === cell.id)?.title;
       const named = (verb: string) =>
         cell.page.getByRole("button", {
           name: new RegExp(`^${verb} #\\d+ ${escapedForRegExp(title ?? "")}$`),
@@ -4632,7 +4630,7 @@ const tableCells: {
     run: async (cell) => {
       const late = Promise.withResolvers<void>();
       let tried = 0;
-      await cell.page.route(`**/api/v1/priorities/${cell.id}`, async (route) => {
+      await cell.page.route(`**/api/v2/priorities/${cell.id}`, async (route) => {
         if (route.request().method() !== "PATCH") return route.fallback();
         tried += 1;
         await late.promise;
@@ -4645,7 +4643,7 @@ const tableCells: {
       await lateThenStop(cell, () => tried);
       late.resolve();
       await expect.poll(() => tableStored(cell), { timeout: 15_000 }).toContain(" five-g");
-      await cell.page.unroute(`**/api/v1/priorities/${cell.id}`);
+      await cell.page.unroute(`**/api/v2/priorities/${cell.id}`);
       await typeAndLeave(cell, " five-h");
       await checkClean(cell, " five-g five-h");
     },
@@ -4657,7 +4655,7 @@ const tableCells: {
     run: async (cell) => {
       const late = Promise.withResolvers<void>();
       let tried = 0;
-      await cell.page.route(`**/api/v1/priorities/${cell.id}`, async (route) => {
+      await cell.page.route(`**/api/v2/priorities/${cell.id}`, async (route) => {
         if (route.request().method() !== "PATCH") return route.fallback();
         tried += 1;
         await late.promise;
@@ -4677,7 +4675,7 @@ const tableCells: {
       await lateThenStop(cell, () => tried);
       late.resolve();
       await expect.poll(() => tableStored(cell), { timeout: 15_000 }).toContain(" five-l");
-      await cell.page.unroute(`**/api/v1/priorities/${cell.id}`);
+      await cell.page.unroute(`**/api/v2/priorities/${cell.id}`);
       reads.stopped();
       await typeAndLeave(cell, " five-m");
       await checkClean(cell, " five-l five-m");

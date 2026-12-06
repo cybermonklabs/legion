@@ -8,11 +8,12 @@ import { MemoryRouter } from "react-router-dom";
 
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { graphNode } from "../../__tests__/graph-fixture";
-import { architectureTree } from "../../__tests__/search-fixture";
+import { architectureTree, issueCollaborators } from "../../__tests__/search-fixture";
 import { api } from "../../api/client";
-import type { Agent, Ask, AskRead, Comment, CreateCommentInput } from "../../api/types";
+import type { Agent, AskV2, AskWithThread, Comment, CreateCommentInput } from "../../api/types";
 import { ASK_FORM_WORDS } from "../ask-body/ask-body-words";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { askRow, referencesRead, withThread } from "../refs/reference-fixture";
 import { AskCard } from "./AskCard";
 import { AskReplyComposer } from "./AskThread";
 import { EMPTY_DRAFT_REFUSAL } from "./draft-store";
@@ -54,20 +55,16 @@ beforeEach(() => {
     kind: "user",
     login: "alice",
   });
-  getReferences = spyOn(api, "getReferences").mockResolvedValue({
-    edges: [],
-    node: graphNode({ id: "ask-1", kind: "ask" }),
-  });
+  getReferences = spyOn(api, "getReferences").mockResolvedValue(
+    referencesRead(graphNode({ id: "ask-1", kind: "ask" }))
+  );
   listAgents = spyOn(api, "listAgents").mockResolvedValue([planner]);
   getArchitecture = spyOn(api, "getArchitecture").mockResolvedValue(architectureTree());
   // The shared picker reads the issue's people, stopped roles and architecture components, and
   // everyone who has signed in.
-  getIssueCollaborators = spyOn(api, "getIssueCollaborators").mockResolvedValue({
-    agents: [],
-    issue_key: "CORE-1",
-    legion_registry: "ok",
-    people: [],
-  });
+  getIssueCollaborators = spyOn(api, "getIssueCollaborators").mockResolvedValue(
+    issueCollaborators()
+  );
   getIssueSubscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue([]);
   listUsers = spyOn(api, "listUsers").mockResolvedValue([]);
 });
@@ -82,18 +79,10 @@ afterEach(() => {
   listUsers.mockRestore();
 });
 
-function ask(overrides: Partial<Ask> = {}): Ask {
-  return {
-    anchor: null,
-    answer: null,
-    artifact_id: null,
-    asked_of: null,
-    asked_of_at: null,
-    asked_of_by: null,
-    block_id: null,
+function ask(overrides: Partial<AskV2> = {}): AskV2 {
+  return askRow({
     author: { id: "session-1", kind: "session" },
     created_at: "2026-10-08T00:00:00Z",
-    edited_at: null,
     id: "ask-1",
     issue_key: "CORE-1",
     kind: "question",
@@ -101,26 +90,17 @@ function ask(overrides: Partial<Ask> = {}): Ask {
     opened_event_id: 1,
     options: [],
     question: "Which release path?",
+    // A row that gives its ask another id keeps ask-1's reference unless it names its own.
+    ref: "dispatch://CORE-1/ask/ask-1",
     state: "open",
     urgency: "med",
     waiting_on: "human",
     ...overrides,
-  };
+  });
 }
 
-function thread(input: Ask, replies: Comment[] = []): AskRead {
-  return {
-    answers: input.answer === null ? [] : [input.answer],
-    ask: input,
-    claimant: null,
-    edits: [],
-    followers: [],
-    replies,
-    route: null,
-    route_holder: null,
-    route_status: null,
-    route_status_reason: null,
-  };
+function thread(input: AskV2, replies: Comment[] = []): AskWithThread {
+  return withThread(input, { replies });
 }
 
 function comment(overrides: Partial<Comment> = {}): Comment {

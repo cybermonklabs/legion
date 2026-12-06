@@ -11,11 +11,11 @@ import { Link } from "react-router-dom";
 import { askThreadQuery, myRepliesKey } from "../../api/queries";
 import type {
   Actor,
-  AskRead,
-  CommentRead,
+  AskWithThread,
+  CommentReadV2,
   CommentWithTrees,
   DisplayTree,
-  MessageRead,
+  MessageReadV2,
   MessageWithTrees,
   MyReplyRow,
 } from "../../api/types";
@@ -60,9 +60,9 @@ function threadTexts(
   return [root, ...(replies ?? []).map((reply) => reply.body)];
 }
 
-const askTexts = (read: AskRead) => threadTexts(read.ask.question, read.replies);
-const commentTexts = (read: CommentRead) => threadTexts(read.comment.body, read.replies);
-const messageTexts = (read: MessageRead) => threadTexts(read.message.body, read.replies);
+const askTexts = (read: AskWithThread) => threadTexts(read.question, read.thread.replies);
+const commentTexts = (read: CommentReadV2) => threadTexts(read.body, read.replies);
+const messageTexts = (read: MessageReadV2) => threadTexts(read.body, read.replies);
 
 /** A thread's own read as `useQueries` takes it: `Read` under `Key`, selected into the thread's
  *  texts, its key tagged with what it holds as `queryOptions` tags one. */
@@ -85,9 +85,9 @@ export function threadQuery(
   issueKey: string,
   row: Pick<MyReplyRow, "kind" | "thread_id">
 ):
-  | ThreadTextsRead<AskRead, string[]>
-  | ThreadTextsRead<MessageRead, (string | undefined)[]>
-  | ThreadTextsRead<CommentRead, (string | undefined)[]> {
+  | ThreadTextsRead<AskWithThread, string[]>
+  | ThreadTextsRead<MessageReadV2, (string | undefined)[]>
+  | ThreadTextsRead<CommentReadV2, (string | undefined)[]> {
   switch (row.kind) {
     case "ask":
       return { ...askThreadQuery(row.thread_id), select: askTexts };
@@ -164,7 +164,7 @@ function ThreadLink({ to }: { to: string }): ReactNode {
   );
 }
 
-/** The agents a reply's mentions offer, from the client's cache of `GET /api/v1/agents`: the read
+/** The agents a reply's mentions offer, from the client's cache of `GET /api/v2/agents`: the read
  *  is enabled only once the reader reaches for the reply control - by focus, pointer or touch -
  *  so drawing it sends none (R8). */
 function useReachedAgents(): { agents: typeof EMPTY_AGENTS; reach: () => void } {
@@ -287,7 +287,7 @@ function CommentThread({
 }): ReactNode {
   const read = useQuery({ ...commentQuery(row.thread_id), ...EVENT_FRESH }).data;
   if (read === undefined) return null;
-  const root = read.comment;
+  const root = read;
   return (
     <ReplyThread
       closed={closed}
@@ -316,7 +316,7 @@ function MessageThread({
 }): ReactNode {
   const read = useQuery({ ...messageQuery(issueKey, row.thread_id), ...EVENT_FRESH }).data;
   if (read === undefined) return null;
-  const root = read.message;
+  const root = read;
   const all = read.replies ?? [];
   // A reply into a targeted thread is delivered as the thread's newest attempt was, which is how
   // the Inbox's thread addresses one.
@@ -359,8 +359,8 @@ function AskThreadItem({
   // (`DashboardAskBody`), so the form reads no thread of its own and the ask it draws is this one.
   const read = useQuery(askThreadQuery(row.thread_id)).data;
   if (read === undefined) return null;
-  const ask = read.ask;
-  const replies = unreadEntries(row, read.replies ?? [], viewer);
+  const ask = read;
+  const replies = unreadEntries(row, read.thread.replies ?? [], viewer);
   return (
     // As `ReplyThread`'s: the ask body and the entries mark their own words.
     <div className="space-y-2" {...authorText}>

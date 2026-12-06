@@ -5,15 +5,12 @@ import { MemoryRouter } from "react-router-dom";
 
 import { api } from "../../../api/client";
 import { issueResultsQuery, referenceTargetsQuery } from "../../../api/queries";
-import type {
-  ArtifactBlock,
-  MyRepliesResponse,
-  MyReplyRow,
-  ReferenceTarget,
-} from "../../../api/types";
+import type { ArtifactBlock, MyReplyRow } from "../../../api/types";
+import type { WholeList } from "../../../api/whole-list";
 import { dashboardRepliesQuery } from "../../dashboard/useWaitingItems";
 import { decision, KEY } from "../../decision-card/decision-fixture";
 import { DESKTOP_WIDTH, stubViewport } from "../../margin/margin-fixture";
+import { pageOf, type ReferenceTargets } from "../../refs/reference-fixture";
 import { buildDispatchReference } from "../../refs/routes";
 import { KeymapProvider } from "../../shell/KeymapProvider";
 import { replyRow } from "../../threads/replies-fixture";
@@ -85,12 +82,12 @@ const NAMES_ALONE = PRESET_ORDER.map((preset) => PRESET_NAMES[preset]).join("");
 
 /** The replies read's answer (`dashboardRepliesQuery`): the reader's unread threads of the issue,
  *  `rows`, which the Threads control counts by Waiting on me's rule. */
-function unreadReplies(rows: readonly MyReplyRow[]): MyRepliesResponse {
+function unreadReplies(rows: readonly MyReplyRow[]): WholeList<"/api/v2/me/threads"> {
   return {
     as_of: "2026-10-12T00:00:00Z",
+    items: [...rows],
     limit: 0,
     offset: 0,
-    rows: [...rows],
     total: rows.length,
   };
 }
@@ -121,14 +118,24 @@ function answerReads() {
     comments: spyOn(api, "listComments").mockResolvedValue(TWO_THREADS as never),
     coverage: spyOn(api, "getIssueCoverage").mockResolvedValue({ requirements: [] } as never),
     decisions: spyOn(api, "getIssueDecisions").mockResolvedValue({
-      decisions: [],
       document: null,
+      items: [],
+      limit: 50,
+      offset: 0,
       open_questions: [],
-    } as never),
+      total: 0,
+    }),
     messages: spyOn(api, "listIssueMessages").mockResolvedValue([] as never),
-    names: spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] } as never),
-    replies: spyOn(api, "listMyReplies").mockResolvedValue(unreadReplies([])),
-    results: spyOn(api, "getIssueResults").mockResolvedValue({ checks: [] } as never),
+    names: spyOn(api, "getReferenceTargets").mockResolvedValue(pageOf([])),
+    replies: spyOn(api, "listEveryMyThread").mockResolvedValue(unreadReplies([])),
+    results: spyOn(api, "getIssueResults").mockResolvedValue({
+      issue: KEY,
+      items: [],
+      limit: 50,
+      offset: 0,
+      total: 0,
+      verification_artifact_id: "",
+    }),
     who: spyOn(api, "whoAmI").mockResolvedValue({ kind: "user", login: "alice" } as never),
   };
 }
@@ -365,7 +372,7 @@ test("under a words filter the view row draws no count while the names read is o
   // The spec holds a step too.
   reads.blocks.mockImplementation(blocksWithStep);
   // The names read, held out until the case answers it with the step's words.
-  const names = Promise.withResolvers<{ targets: ReferenceTarget[] }>();
+  const names = Promise.withResolvers<ReferenceTargets>();
   reads.names.mockReturnValue(names.promise as never);
   const view = renderViewRow(client, `${presetPath(KEY, "conversation")}?q=lanterns`);
   try {
@@ -379,9 +386,9 @@ test("under a words filter the view row draws no count while the names read is o
     ).toBe(NAMES_ALONE);
 
     await act(async () =>
-      names.resolve({
-        targets: [{ gone: false, kind: "block", name: "Hang the lanterns first.", ref: STEP }],
-      })
+      names.resolve(
+        pageOf([{ gone: false, kind: "block", name: "Hang the lanterns first.", ref: STEP }])
+      )
     );
     await waitFor(() =>
       expect(
@@ -412,9 +419,9 @@ test("under a words filter the view row keeps drawing its counts while the names
   reads.names.mockImplementation((refs: readonly string[]) =>
     refs.includes(cited)
       ? held.promise
-      : (Promise.resolve({
-          targets: [{ gone: false, kind: "block", name: "Hang the lanterns first.", ref: STEP }],
-        }) as never)
+      : (Promise.resolve(
+          pageOf([{ gone: false, kind: "block", name: "Hang the lanterns first.", ref: STEP }])
+        ) as never)
   );
   const view = renderViewRow(client, `${presetPath(KEY, "conversation")}?q=lanterns`);
   try {
@@ -463,16 +470,14 @@ test("under a words filter the view row draws Plan's count while the one more na
   // more read, of that issue alone, fails.
   reads.names.mockImplementation(async (refs: readonly string[]) => {
     if (!refs.includes(STEP)) throw new Error("the one more names read failed");
-    return {
-      targets: [
-        {
-          gone: false,
-          kind: "block",
-          name: `Hang the lanterns first, as ${cited} asks.`,
-          ref: STEP,
-        },
-      ],
-    } as never;
+    return pageOf([
+      {
+        gone: false,
+        kind: "block",
+        name: `Hang the lanterns first, as ${cited} asks.`,
+        ref: STEP,
+      },
+    ]) as never;
   });
   const view = renderViewRow(client, `${presetPath(KEY, "conversation")}?q=lanterns`);
   try {
@@ -507,7 +512,7 @@ test("under a words filter the view row of an issue that holds no node draws no 
   reads.comments.mockResolvedValue([] as never);
   const own = buildDispatchReference({ key: KEY, kind: "issue" });
   // The names read, held out until the case answers it with the issue's own name.
-  const names = Promise.withResolvers<{ targets: ReferenceTarget[] }>();
+  const names = Promise.withResolvers<ReferenceTargets>();
   reads.names.mockReturnValue(names.promise as never);
   const view = renderViewRow(client, `${presetPath(KEY, "conversation")}?q=lanterns`);
   try {
@@ -519,9 +524,7 @@ test("under a words filter the view row of an issue that holds no node draws no 
     expect(drawnCounts(view.container), "the row drew a count with the names read out").toEqual({});
 
     await act(async () =>
-      names.resolve({
-        targets: [{ gone: false, kind: "issue", name: issueDetails().title, ref: own }],
-      })
+      names.resolve(pageOf([{ gone: false, kind: "issue", name: issueDetails().title, ref: own }]))
     );
     await waitFor(() =>
       expect(

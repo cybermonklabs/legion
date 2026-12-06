@@ -3,7 +3,7 @@ import { type ReactNode, useState } from "react";
 import { useNavigate } from "react-router-dom";
 
 import { api, apiErrorMessage } from "../../api/client";
-import type { Artifact } from "../../api/types";
+import type { ListedArtifact } from "../../api/types";
 import type { BarActionProps, BarActionRefusal } from "../../components/BarAction";
 import { PLUS_GLYPH } from "../../components/bar-look";
 import { RefusableButton } from "../../components/RefusableButton";
@@ -48,7 +48,10 @@ function documentPath(owner: DocumentOwner, slug: string): string {
  * and prefers the one whose slug it is (`artifactByNameOrSlugSQL`), so this reads the same two
  * fields the same way rather than holding a second copy of the server's `model.ArtifactSlug` here.
  */
-function documentHolding(documents: readonly Artifact[], title: string): Artifact | undefined {
+function documentHolding(
+  documents: readonly ListedArtifact[],
+  title: string
+): ListedArtifact | undefined {
   return (
     documents.find((document) => document.slug === title) ??
     documents.find((document) => document.name === title)
@@ -85,20 +88,19 @@ function useDocumentCreate({
   refusal,
   refusalShownBy,
 }: {
-  readonly documents: readonly Artifact[];
+  readonly documents: readonly ListedArtifact[];
   readonly owner: DocumentOwner;
   readonly refusal: string | null;
   readonly refusalShownBy: string | undefined;
 }): DocumentCreate {
   const [creating, setCreating] = useState(false);
-  const [takenBy, setTakenBy] = useState<Artifact | undefined>();
+  const [takenBy, setTakenBy] = useState<ListedArtifact | undefined>();
   const queryClient = useQueryClient();
   const submitGuard = useSubmitGuard();
   const navigate = useNavigate();
   const create = useKeyedWrite({
     inline: true,
     label: (name: string) => `New document ${name}`,
-    method: "POST",
     write: (name: string, bounds) => api.uploadArtifact(owner, { name }, bounds),
     onSettled: () => submitGuard.release(),
     onSuccess: (made) => {
@@ -195,7 +197,7 @@ export function useNewDocument({
   owner,
   refusal,
 }: {
-  readonly documents: readonly Artifact[];
+  readonly documents: readonly ListedArtifact[];
   readonly opener: () => HTMLElement | null;
   readonly owner: DocumentOwner;
   /** The closed issue's refusal and the id of the line under the bar that shows it, or
@@ -227,7 +229,7 @@ export function CreateDocument({
   documents,
   owner,
 }: {
-  readonly documents: readonly Artifact[];
+  readonly documents: readonly ListedArtifact[];
   readonly owner: DocumentOwner;
 }): ReactNode {
   const create = useDocumentCreate({ documents, owner, refusal: null, refusalShownBy: undefined });

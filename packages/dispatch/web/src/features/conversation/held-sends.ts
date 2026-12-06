@@ -820,7 +820,6 @@ export class HeldSends {
       retry = held;
       this.#writes.supersede(held.id);
     }
-    const method = request.edit === undefined ? "POST" : "PATCH";
     const { owner } = request;
     this.#writes
       .run({
@@ -840,7 +839,7 @@ export class HeldSends {
           owner.kind === "session" && request.edit === undefined
             ? `session:${owner.sessionId}`
             : undefined,
-        ...(wire === undefined ? { method, write: sendAttempt(request) } : { request: wire }),
+        ...(wire === undefined ? { write: sendAttempt(request) } : { request: wire }),
       })
       .catch(() => {});
     return true;

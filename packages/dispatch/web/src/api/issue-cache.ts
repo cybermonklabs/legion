@@ -1,12 +1,26 @@
 import type { QueryClient } from "@tanstack/react-query";
 
-import type { Artifact, ArtifactWithTrees, DocumentRole, Issue, IssueDetails } from "./types";
+import type { Result } from "./paths";
+import type { ArtifactV2, DocumentRole, Issue, IssueDetails } from "./types";
+
+/** What `PATCH /api/v2/issues/{key}` answers: the issue as it stands after the write, or, for a
+ *  body that moves a status with the issues under or above it (`include_children`,
+ *  `include_parent`, `unlink_children`) or asks what it would change (`dry_run`),
+ *  `{changed, issue}`. */
+export type IssuePatchAnswer = Result<"/api/v2/issues/{key}", "patch">;
+
+/** The issue a PATCH of it answers: the answer itself, or the `issue` of a `{changed, issue}`
+ *  answer, which a body that moves a status with the issues under or above it, or asks what it
+ *  would change (`dry_run`), is answered with. */
+export function patchedIssue(answer: IssuePatchAnswer): Issue {
+  return "changed" in answer ? answer.issue : answer;
+}
 
 /** The issue's primary document (its spec), or undefined until the details have loaded. It is
  *  the details' own row, so its approval carries the tree of its review reason. */
 export function primarySpec(
   issue: Pick<IssueDetails, "artifacts" | "primary_artifact_id"> | undefined
-): ArtifactWithTrees | undefined {
+): ArtifactV2 | undefined {
   return issue?.artifacts?.find((artifact) => artifact.id === issue.primary_artifact_id);
 }
 
@@ -23,7 +37,7 @@ export function roleDocument(
       >
     | undefined,
   role: DocumentRole
-): ArtifactWithTrees | undefined {
+): ArtifactV2 | undefined {
   const ids: Record<DocumentRole, string | undefined> = {
     plan: issue?.plan_artifact_id,
     verification: issue?.verification_artifact_id,
@@ -47,7 +61,7 @@ export function roleDocument(
  *  resolve only the slug, so a block named through the name answers not-found and reads as its
  *  words, and a reference written through the name is no backlink of the document. The picker
  *  writes only the slug. Undefined until the list is read, and once it is read without it. */
-export function artifactAtAddress<T extends Pick<Artifact, "kind" | "name" | "slug">>(
+export function artifactAtAddress<T extends Pick<ArtifactV2, "kind" | "name" | "slug">>(
   artifacts: readonly T[] | null | undefined,
   address: string
 ): T | undefined {
@@ -61,8 +75,8 @@ export function artifactAtAddress<T extends Pick<Artifact, "kind" | "name" | "sl
 /**
  * Applies a PATCH response to the cached `IssueDetails` for its key. The response carries only
  * the `Issue` fields, so they are merged over the details-only fields until the next full fetch.
- * `route_status` is one of those, judged for the route the details were read with: a new route
- * clears it, its holder and its reason rather than wear the old route's, and the issue's own
+ * `reach` is one of those, judged for the route the details were read with: a new route clears
+ * its status, its holder and its reason rather than wear the old route's, and the issue's own
  * event refetches them.
  */
 export function mergeIssue(queryClient: QueryClient, next: Issue): void {
@@ -72,9 +86,9 @@ export function mergeIssue(queryClient: QueryClient, next: Issue): void {
     }
     const reach =
       current.route === next.route
-        ? {}
-        : { route_status: null, route_holder: null, route_status_reason: null };
-    return { ...current, ...next, ...reach };
+        ? current.reach
+        : { ...current.reach, route_holder: null, route_status: null, route_status_reason: null };
+    return { ...current, ...next, reach };
   });
 }
 
@@ -88,11 +102,15 @@ export function mergeIssue(queryClient: QueryClient, next: Issue): void {
  * page), so a field edited in Details and a field edited in the header leave the cache in the
  * same state.
  */
-export function landIssueWrite(queryClient: QueryClient, key: string, next: Issue | null): void {
+export function landIssueWrite(
+  queryClient: QueryClient,
+  key: string,
+  next: IssuePatchAnswer | null
+): void {
   if (next === null) {
     void queryClient.invalidateQueries({ queryKey: ["issue", key] });
   } else {
-    mergeIssue(queryClient, next);
+    mergeIssue(queryClient, patchedIssue(next));
   }
   void queryClient.invalidateQueries({ queryKey: ["issues"] });
 }

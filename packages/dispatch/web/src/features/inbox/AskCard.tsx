@@ -1,11 +1,11 @@
 import { Fragment, type ReactNode, useContext, useId, useState } from "react";
 
-import type { DeclineAskInput, WriteBounds } from "../../api/client";
+import type { AnswerAskInput, DeclineAskInput, WriteBounds } from "../../api/client";
 import type {
-  AnswerAskInput,
-  Ask,
-  AskRead,
   AskUrgency,
+  AskV2,
+  AskWithThread,
+  AskWriteV2,
   Comment,
   CreateCommentInput,
   OpenAskOwner,
@@ -35,14 +35,13 @@ import { askRepliesOwner, useMarkThreadRead } from "../threads/useMarkThreadRead
 import { AskRecipients } from "./AskRecipients";
 import { AskThread, askUploadOwner } from "./AskThread";
 import { AskThreadDisclosure } from "./AskThreadDisclosure";
-import type { OwnedAsk } from "./ask-name";
 import { askUrgency } from "./ask-urgency";
 import { ReadingViewSlotsContext } from "./reading-view-slots";
 import { useAskAnswerForm } from "./useAskAnswerForm";
 
 export interface AskCardProps {
   artifactSlug?: string;
-  ask: OwnedAsk;
+  ask: AskV2;
   /** The project document that owns an ask whose read lacks `document` (only Inbox rows carry
    *  it), so the card can still name the ask's `dispatch://` reference. */
   owner?: DocumentOwner;
@@ -58,12 +57,12 @@ export interface AskCardProps {
    *  so the card renders only what the block lacks — who asked and when, the exchange, and the
    *  composer or the record. */
   frame?: AskFrame;
-  answerAsk?: (id: string, input: AnswerAskInput, bounds: WriteBounds) => Promise<Ask>;
-  declineAsk?: (id: string, input: DeclineAskInput, bounds: WriteBounds) => Promise<Ask>;
+  answerAsk?: (id: string, input: AnswerAskInput, bounds: WriteBounds) => Promise<AskWriteV2>;
+  declineAsk?: (id: string, input: DeclineAskInput, bounds: WriteBounds) => Promise<AskWriteV2>;
   /** Reply-thread fetch/write seams for tests; default to the real API. */
-  getAskThread?: (id: string) => Promise<AskRead>;
+  getAskThread?: (id: string) => Promise<AskWithThread>;
   /** Data the Inbox response already hydrated for the first card render. */
-  initialThread?: AskRead;
+  initialThread?: AskWithThread;
   /** Timestamp of the Inbox snapshot that supplied initialThread. */
   initialThreadUpdatedAt?: number;
   createReply?: (
@@ -207,7 +206,7 @@ export function AskCard({
   // The thread's newest write the card shows, which the shared thread read mark watches and
   // reads through: the newest reply, unless the record's answer came after it (an answer is a
   // write like a reply).
-  const newestReply = (threadQuery.data?.replies ?? []).at(-1);
+  const newestReply = (threadQuery.data?.thread.replies ?? []).at(-1);
   const recordedAnswer = completed?.state === "answered" ? completed.answer : null;
   const answerIsNewest =
     recordedAnswer !== null &&
@@ -220,7 +219,7 @@ export function AskCard({
     newestShownAt: answerIsNewest ? recordedAnswer?.at : newestReply?.created_at,
     owner: askRepliesOwner(displayedAsk),
     threadId: displayedAsk.id,
-    writes: threadQuery.data?.replies ?? undefined,
+    writes: threadQuery.data?.thread.replies ?? undefined,
   });
   const markNewest = threadRead.ref;
   const unreadReplies = unread ?? threadRead.unread;
@@ -377,12 +376,12 @@ export function AskCard({
       {answerFirst ? [answerBlock, threadBlock] : [threadBlock, answerBlock]}
       <AskRecipients
         askId={displayedAsk.id}
-        claimant={threadQuery.data?.claimant ?? null}
-        followers={threadQuery.data?.followers ?? []}
+        claimant={threadQuery.data?.thread.claimant ?? null}
+        followers={threadQuery.data?.thread.followers ?? []}
         owner={displayedAsk}
-        route={threadQuery.data?.route ?? null}
-        routeHolder={threadQuery.data?.route_holder ?? null}
-        routeStatus={threadQuery.data?.route_status ?? null}
+        route={threadQuery.data?.thread.route ?? null}
+        routeHolder={threadQuery.data?.thread.route_holder ?? null}
+        routeStatus={threadQuery.data?.thread.route_status ?? null}
       />
     </article>
   );

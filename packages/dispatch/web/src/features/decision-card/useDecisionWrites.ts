@@ -3,7 +3,7 @@ import { useMemo, useState } from "react";
 
 import { api } from "../../api/client";
 import { replaceQueryData } from "../../api/query-client";
-import type { Decision, IssueDecisions } from "../../api/types";
+import type { Decision, IssueDecisionsV2 } from "../../api/types";
 import { issueDecisionsQuery } from "../doc/spec-marks";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
 import {
@@ -21,7 +21,7 @@ import { DECISION_ACT_WORDS } from "./decision-card-words";
  * card's caller hands them to it: the writes today's Decisions tab makes, which its comments
  * margin makes too (R19, R21).
  *
- * Keep is `POST /api/v1/artifacts/{id}/blocks/{block_id}/keep` with the sum of the text the card
+ * Keep is `PUT /api/v2/issues/{key}/decisions/{block_id}/state` with the sum of the text the card
  * showed, so a decision the agent changed since is refused (`409 DECISION_CHANGED`) rather than
  * agreed with. Its answer is written over any read of the decisions still out, which was asked
  * before the Keep and would put the decision back as waiting (`replaceQueryData`); every card
@@ -57,15 +57,16 @@ export function useDecisionWrites({
     issue: issueKey,
     // A write's label holds no markup: the reading list's `decision-heading-words`.
     label: () => `${DECISION_ACT_WORDS.keep} ${name}`,
-    method: "POST",
-    write: (id: string, bounds) =>
-      api.keepDecision(id, decision.block_id, decision.text_sha256, bounds),
+    // The keep is the issue's: the route names the issue, never the decisions.md that holds the
+    // decision.
+    write: (key: string, bounds) =>
+      api.keepDecision(key, decision.block_id, decision.text_sha256, bounds),
     onSuccess: (kept) => {
       if (kept === null) {
         void queryClient.invalidateQueries({ exact: true, queryKey: decisionsKey });
         return;
       }
-      replaceQueryData<IssueDecisions>(queryClient, decisionsKey, (view) =>
+      replaceQueryData<IssueDecisionsV2>(queryClient, decisionsKey, (view) =>
         keptDecisions(view, kept, decision.text_sha256)
       );
     },
@@ -75,7 +76,6 @@ export function useDecisionWrites({
     // A write's label holds no markup: the reading list's `decision-heading-words`. It names the
     // write as today's Decisions tab named it on `main`: "Change to <heading>".
     label: () => `${DECISION_ACT_WORDS.change_to} ${name}`,
-    method: "POST",
     write: (input: { anchor: ChangeAnchor; body: string }, bounds) =>
       api.createComment(issueKey, changeCommentInput(documentId, input), bounds),
   });
@@ -100,6 +100,6 @@ export function useDecisionWrites({
             pending: reading || send.isPending,
             quote,
           },
-    keep: { error: keep.error, keep: () => keep.mutate(documentId), pending: keep.isPending },
+    keep: { error: keep.error, keep: () => keep.mutate(issueKey), pending: keep.isPending },
   };
 }

@@ -1550,12 +1550,6 @@ func TestTheReadAnswersEachRecordedReadOfTheCommit(t *testing.T) {
 	words := func(run, attempt int64) string {
 		return fmt.Sprintf("run %d attempt %d: ci-results-push.yaml holds 2 jobs, and the caller holds one job, ci-results", run, attempt)
 	}
-	readOf := func(project, repository, commit string, run, attempt int64) specresults.RunRead {
-		return specresults.RunRead{
-			RunKey:  specresults.RunKey{Repository: repository, RunID: run, Attempt: attempt},
-			Project: project, WorkflowPath: pushWorkflow, Event: "push", HeadSHA: commit,
-		}
-	}
 	committed := func(write func(tx pgx.Tx)) {
 		t.Helper()
 		if err := pgx.BeginFunc(ctx, rig.database.Pool, func(tx pgx.Tx) error {
@@ -1567,7 +1561,7 @@ func TestTheReadAnswersEachRecordedReadOfTheCommit(t *testing.T) {
 	}
 
 	workflow := ".github/workflows/ci-results.yaml"
-	recorded := readOf(specResultsProject, specResultsRepository, specResultsCommit, 9, 1)
+	recorded := runReadOf(specResultsProject, specResultsRepository, specResultsCommit, 9, 1)
 	row := specresults.Row{
 		Project: specResultsProject, Check: probeCheck, ProcedureDigest: specCheckDigest(t, probeCheck), Job: "go-checks",
 		Run: oauthwire.Run{
@@ -1586,12 +1580,12 @@ func TestTheReadAnswersEachRecordedReadOfTheCommit(t *testing.T) {
 		written = results
 	})
 	refused := []specresults.RunRead{
-		readOf(specResultsProject, specResultsRepository, specResultsCommit, 3, 1),
-		readOf(specResultsProject, specResultsRepository, specResultsCommit, 8, 1),
-		readOf(specResultsProject, "Example-Org/Example-Repo", specResultsCommit, 8, 2),
+		runReadOf(specResultsProject, specResultsRepository, specResultsCommit, 3, 1),
+		runReadOf(specResultsProject, specResultsRepository, specResultsCommit, 8, 1),
+		runReadOf(specResultsProject, "Example-Org/Example-Repo", specResultsCommit, 8, 2),
 	}
-	elsewhere := readOf(specResultsProject, specResultsRepository, specResultsOtherCommit, 6, 1)
-	otherProjects := readOf("OTHER", specResultsRepository, specResultsCommit, 5, 1)
+	elsewhere := runReadOf(specResultsProject, specResultsRepository, specResultsOtherCommit, 6, 1)
+	otherProjects := runReadOf("OTHER", specResultsRepository, specResultsCommit, 5, 1)
 	committed(func(tx pgx.Tx) {
 		for _, read := range append(slices.Clone(refused), elsewhere, otherProjects) {
 			if alreadyRead, err := specresults.RefuseRead(ctx, tx, read, code, words(read.RunID, read.Attempt)); err != nil || alreadyRead {
@@ -1600,25 +1594,16 @@ func TestTheReadAnswersEachRecordedReadOfTheCommit(t *testing.T) {
 		}
 	})
 
-	setReadAt := func(read specresults.RunRead, at time.Time) {
-		t.Helper()
-		tag, err := rig.database.Pool.Exec(ctx,
-			`update spec_check_run_reads set read_at = $1 where repository = $2 and run_id = $3 and attempt = $4`,
-			at, strings.ToLower(read.Repository), read.RunID, read.Attempt)
-		if err != nil || tag.RowsAffected() != 1 {
-			t.Fatalf("set read_at of %+v: rows=%d err=%v, want 1 row updated", read.RunKey, tag.RowsAffected(), err)
-		}
-	}
 	recordedAt := time.Date(2026, 12, 3, 10, 0, 0, 500_000_000, time.UTC)
 	refusedAt := time.Date(2026, 12, 3, 10, 5, 0, 0, time.UTC)
 	elsewhereAt := time.Date(2026, 12, 3, 10, 10, 0, 0, time.UTC)
 	otherProjectsAt := time.Date(2026, 12, 3, 10, 15, 0, 0, time.UTC)
-	setReadAt(recorded, recordedAt)
+	setRunReadAt(t, rig, runReadSeed{recorded, recordedAt})
 	for _, read := range refused {
-		setReadAt(read, refusedAt)
+		setRunReadAt(t, rig, runReadSeed{read, refusedAt})
 	}
-	setReadAt(elsewhere, elsewhereAt)
-	setReadAt(otherProjects, otherProjectsAt)
+	setRunReadAt(t, rig, runReadSeed{elsewhere, elsewhereAt})
+	setRunReadAt(t, rig, runReadSeed{otherProjects, otherProjectsAt})
 
 	entry := func(read specresults.RunRead, outcome, reasonCode, reason string, results int, at time.Time) wireRunRead {
 		return wireRunRead{

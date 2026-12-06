@@ -1,4 +1,4 @@
-import type { Agent, UserAgentStates } from "../../api/types";
+import type { Agent, Marks } from "../../api/types";
 import { compareTimestamps, isTimestamp } from "../../lib/timestamps";
 import type { NeedsYouBySession } from "./ask-tally";
 import { orderAgents } from "./logic/agent-order";
@@ -78,7 +78,7 @@ export function groupAgents(
   agents: readonly Agent[],
   pinned: readonly string[],
   needsYou: NeedsYouBySession,
-  states: UserAgentStates,
+  states: Marks,
   now: number
 ): Record<AgentGroup, Agent[]> {
   const grouped: Record<AgentGroup, Agent[]> = {

@@ -10,7 +10,7 @@ import {
   createIssue,
   createProject,
   requestApproval,
-  resolveAsk,
+  retractAsk,
   withOpenedAsk,
 } from "./api";
 import { control } from "./filters";
@@ -27,6 +27,7 @@ import { replyRowId, seedCommentThread, THREAD_SESSION } from "./inbox-threads";
 import { drawnIds } from "./inbox-view";
 import { modKey } from "./keyboard-palette";
 import { keyboardFollowsFocus, PHONE_KEYBOARD } from "./phone-keyboard";
+import { inboxRead } from "./pick-writes";
 import { type BrowserContext, expect, type Locator, type Page, type TestInfo, test } from "./test";
 import { assertPageFits } from "./unclipped";
 import { asUser } from "./users";
@@ -51,8 +52,6 @@ const CONTENT_STARTS_BY = 56;
 const FROZEN_AT_MOST = 44;
 /** The opened item's one scroller, which moves its words and its box (`PANE_SCROLLER_SELECTOR`). */
 const ITEM_SCROLLER = '[data-testid="inbox-pane-scroller"]';
-/** The Inbox's one read, which the shell's count and the page share. */
-const INBOX_READ = /\/api\/v1\/inbox(\?|$)/;
 
 /** Where an element's edges are on the screen. */
 function edges(locator: Locator): Promise<{ bottom: number; top: number }> {
@@ -430,7 +429,7 @@ test("on a phone the navigation is one tap away while the Inbox loads and after 
   try {
     const page = await phonePage(alice);
     const failing = Promise.withResolvers<void>();
-    await page.route(INBOX_READ, async (route) => {
+    await page.route(inboxRead, async (route) => {
       await failing.promise;
       await route.fulfill({
         body: JSON.stringify({ code: "INTERNAL", error: "The Inbox is down." }),
@@ -752,7 +751,7 @@ test("on a phone a question withdrawn while the reader answers it keeps its plac
     const view = readingView(page);
     const card = view.getByTestId(`ask-${last}`);
     await card.locator("[data-ask-answer]").fill("Only on a cold start.");
-    await resolveAsk(last, { kind: "retracted", reason: "Answered on another issue." }, session);
+    await retractAsk(last, { reason: "Answered on another issue." }, session);
     await expect(card.getByTestId("ask-resolution-badge")).toBeVisible();
     await expect(view).toHaveAttribute("data-inbox-reading-row", last);
 

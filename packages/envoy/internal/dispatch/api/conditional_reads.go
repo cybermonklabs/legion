@@ -25,14 +25,17 @@ import (
 // route's data keeps, and it is worth that cost only where it saves the database read as well as
 // the transfer, which a hash cannot do: the answer is read and encoded before it is hashed. So a
 // 304 from this layer saves the bytes on the wire and the browser's parse, not the read. The routes
-// that keep a validator of their own are the five lists that answer their own 304
+// that keep a validator of their own are the eight lists that answer their own 304
 // (answerNotModified) and a file version. The comment lists of an issue and of a document and an
 // issue's event feed read theirs from metadata before they read their rows, so their 304 saves the
-// read as well. At a cut, in either version, they build no validator from metadata: once they have
-// read their rows they hash the cut and the bytes they send (writePastListAnswer), so a 304 there
-// saves no read. An issue's references and reference-targets hash their own answer once they have
-// read it, so theirs saves no read. On /api/v2 a file version's bytes and a document's Markdown
-// download carry a quoted tag of the stored hash, or of the Markdown, and the file name, and
+// read as well, and so does an issue's page of comment threads on /api/v2
+// (commentThreadsV2ETag). At a cut, in either version, the comment lists and the event feed build
+// no validator from metadata: once they have read their rows they hash the cut and the bytes they
+// send (writePastListAnswer), so a 304 there saves no read. An issue's references and
+// reference-targets, and its pages of message threads and ask threads on /api/v2
+// (writeThreadAnswerV2), hash their own answer once they have read it, so theirs saves no read. On
+// /api/v2 a file version's bytes and a document's Markdown download carry a quoted tag of the
+// stored hash, or of the Markdown, and the file name, and
 // answer their own 304 (versionETag); on /api/v1 a file version keeps its bare stored hash and
 // answers no 304 (serveFileVersion). The layer passes each of these through with its own tag: no
 // hash of the body replaces a validator a route chose.
@@ -83,8 +86,8 @@ func (route apiRoute) tagsItsAnswers() bool {
 //
 // It is the one reading of the field for every /api/v2 route: the layer's tags
 // (taggingWriter.finish), a file version's and a document's Markdown download's
-// (versionNotModified), and the validators the five lists read for themselves (answerNotModified).
-// On /api/v1 those five lists keep the exact match against the first field line
+// (versionNotModified), and the validators the eight lists read for themselves (answerNotModified).
+// On /api/v1 the five of those lists it serves keep the exact match against the first field line
 // (answerNotModified), and no other /api/v1 route reads the field.
 func ifNoneMatchMatches(values []string, tag string) bool {
 	if tag == "" {

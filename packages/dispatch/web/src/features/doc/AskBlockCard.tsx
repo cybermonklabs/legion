@@ -2,7 +2,7 @@ import { type ReactNode, useLayoutEffect } from "react";
 import { createPortal } from "react-dom";
 import { Link } from "react-router-dom";
 
-import type { Ask } from "../../api/types";
+import type { AskV2 } from "../../api/types";
 import { textPrimaryOnSurface } from "../../theme/classes";
 import { dangerText, surfaceBg, textMutedOnSurfaceMuted } from "../../theme/shell-classes";
 import { AskCompletionCard } from "../ask-body/AskCompletionCard";
@@ -22,7 +22,7 @@ import {
 
 export interface AskBlockCardProps {
   /** The indexed ask row for this block, once the server has created it. */
-  ask: Ask | undefined;
+  ask: AskV2 | undefined;
   /** The block stands in text no server reads - a comment, ask or message body - so nothing
    *  ever activates it: a malformed one is not told to fix its text to re-activate. */
   detached?: boolean;
@@ -252,7 +252,7 @@ function AttributeRecord({
   ask,
   facts,
 }: {
-  ask: Ask | undefined;
+  ask: AskV2 | undefined;
   facts: AskBlockFacts;
 }): ReactNode {
   const otherText =

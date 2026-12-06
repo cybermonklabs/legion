@@ -13,7 +13,7 @@ import { listOf, panelOf, pickNamed, textBoxes } from "../../__tests__/list-pick
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError } from "../../api/client";
-import type { CreateIssueInput, Issue, Project } from "../../api/types";
+import type { CreateIssueInput, Issue, ProjectV2 } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
@@ -25,7 +25,7 @@ beforeAll(async () => {
   await warmMarkdownRenderer();
 });
 
-const projects: Project[] = [
+const projects: ProjectV2[] = [
   {
     created_at: "2026-09-10T00:00:00Z",
     key: "CORE",
@@ -74,7 +74,7 @@ function renderDialog(
   create: (input: CreateIssueInput) => Promise<Issue>,
   path = "/",
   onClose = () => {},
-  readProjects: () => Promise<Project[]> = () => Promise.resolve(projects)
+  readProjects: () => Promise<ProjectV2[]> = () => Promise.resolve(projects)
 ) {
   const listProjects = spyOn(api, "listProjects").mockImplementation(readProjects);
   // Answer the dialog's related-item check here instead of reaching the network.
@@ -393,7 +393,7 @@ test("the Create issue dialog's Project list holds a text box that narrows the p
 // read the Project list says they are loading, and after the read failed that they could not be
 // loaded, and it never calls an unread list empty.
 test("the Create issue dialog's Project list says its projects are loading, then that they could not be loaded, and never that there are none", async () => {
-  const read = Promise.withResolvers<Project[]>();
+  const read = Promise.withResolvers<ProjectV2[]>();
   const view = renderDialog(
     userEvent.setup(),
     async (input) => issue(input, "CORE-9"),
@@ -427,7 +427,7 @@ test("the Create issue dialog's Project list says its projects are loading, then
 // own submit sends nothing.
 test("with no project picked, Create refuses and the dialog files nothing", async () => {
   for (const [state, readProjects] of [
-    ["still being read", () => new Promise<Project[]>(() => {})],
+    ["still being read", () => new Promise<ProjectV2[]>(() => {})],
     ["failed", () => Promise.reject(new Error("projects unreachable"))],
     ["empty", () => Promise.resolve([])],
   ] as const) {
@@ -532,7 +532,7 @@ test("Create anyway refused by a cleared title keeps focus, sends nothing and sa
 test("a create the reader stopped says Retry asks again under its key, not that it failed", async () => {
   jest.useFakeTimers();
   const view = renderDialog(userOnFakeClock(), () =>
-    Promise.reject(new NetworkError("/api/v1/issues", new TypeError("Failed to fetch")))
+    Promise.reject(new NetworkError("/api/v2/issues", new TypeError("Failed to fetch")))
   );
   try {
     await projectPicked();
@@ -544,7 +544,6 @@ test("a create the reader stopped says Retry asks again under its key, not that 
     // The alert's paragraph, without its Retry button's name.
     expect(screen.getByRole("alert").querySelector("p")?.textContent).toBe(
       stoppedWriteNote("the new issue", "made", {
-        method: "POST",
         stopped: new SendStoppedError(),
       })
     );

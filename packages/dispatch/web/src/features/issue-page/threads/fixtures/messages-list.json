@@ -1,0 +1,857 @@
+{
+  "items": [
+    {
+      "id": "52e1e775-9841-4d9e-9167-e2f543456eca",
+      "issue_key": "P45649706-1",
+      "author": { "kind": "user", "id": "alice", "proven": true },
+      "target": "role:planner",
+      "in_reply_to": null,
+      "broadcast_id": null,
+      "created_at": "2026-12-01T02:34:21.480812Z",
+      "edited_at": null,
+      "deleted_at": null,
+      "deleted_by": null,
+      "body": "Filler message 3 to the planner.",
+      "deliveries": [
+        {
+          "message_id": "52e1e775-9841-4d9e-9167-e2f543456eca",
+          "attempt": 1,
+          "delivery": "aside",
+          "session_id": "",
+          "envelope_id": null,
+          "duplicate": false,
+          "state": "failed",
+          "error": "no holder for role planner",
+          "reply_id": null,
+          "created_at": "2026-12-01T02:34:21.480812Z",
+          "requested_by": { "kind": "user", "id": "alice", "proven": true },
+          "accepted_at": null,
+          "accepted_as": null
+        }
+      ],
+      "reply_block": null,
+      "replies": []
+    },
+    {
+      "id": "a4ac7415-eb51-4f5c-8b78-df9056670a02",
+      "issue_key": "P45649706-1",
+      "author": { "kind": "user", "id": "alice", "proven": true },
+      "target": "role:planner",
+      "in_reply_to": null,
+      "broadcast_id": null,
+      "created_at": "2026-12-01T02:34:21.695702Z",
+      "edited_at": null,
+      "deleted_at": null,
+      "deleted_by": null,
+      "body": "Filler message 6 to the planner.",
+      "deliveries": [
+        {
+          "message_id": "a4ac7415-eb51-4f5c-8b78-df9056670a02",
+          "attempt": 1,
+          "delivery": "aside",
+          "session_id": "",
+          "envelope_id": null,
+          "duplicate": false,
+          "state": "failed",
+          "error": "no holder for role planner",
+          "reply_id": null,
+          "created_at": "2026-12-01T02:34:21.695702Z",
+          "requested_by": { "kind": "user", "id": "alice", "proven": true },
+          "accepted_at": null,
+          "accepted_as": null
+        }
+      ],
+      "reply_block": null,
+      "replies": []
+    },
+    {
+      "id": "b20d1ee3-4b30-496d-9960-0c57960a855d",
+      "issue_key": "P45649706-1",
+      "author": { "kind": "user", "id": "alice", "proven": true },
+      "target": "role:planner",
+      "in_reply_to": null,
+      "broadcast_id": null,
+      "created_at": "2026-12-01T02:34:21.85745Z",
+      "edited_at": null,
+      "deleted_at": null,
+      "deleted_by": null,
+      "body": "Filler message 9 to the planner.",
+      "deliveries": [
+        {
+          "message_id": "b20d1ee3-4b30-496d-9960-0c57960a855d",
+          "attempt": 1,
+          "delivery": "aside",
+          "session_id": "",
+          "envelope_id": null,
+          "duplicate": false,
+          "state": "failed",
+          "error": "no holder for role planner",
+          "reply_id": null,
+          "created_at": "2026-12-01T02:34:21.85745Z",
+          "requested_by": { "kind": "user", "id": "alice", "proven": true },
+          "accepted_at": null,
+          "accepted_as": null
+        }
+      ],
+      "reply_block": null,
+      "replies": []
+    },
+    {
+      "id": "18496ba1-40b2-4003-b89e-573254262e18",
+      "issue_key": "P45649706-1",
+      "author": { "kind": "user", "id": "alice", "proven": true },
+      "target": "role:planner",
+      "in_reply_to": null,
+      "broadcast_id": null,
+      "created_at": "2026-12-01T02:34:21.966375Z",
+      "edited_at": null,
+      "deleted_at": null,
+      "deleted_by": null,
+      "body": "Filler message 12 to the planner.",
+      "deliveries": [
+        {
+          "message_id": "18496ba1-40b2-4003-b89e-573254262e18",
+          "attempt": 1,
+          "delivery": "aside",
+          "session_id": "",
+          "envelope_id": null,
+          "duplicate": false,
+          "state": "failed",
+          "error": "no holder for role planner",
+          "reply_id": null,
+          "created_at": "2026-12-01T02:34:21.966375Z",
+          "requested_by": { "kind": "user", "id": "alice", "proven": true },
+          "accepted_at": null,
+          "accepted_as": null
+        }
+      ],
+      "reply_block": null,
+      "replies": []
+    },
+    {
+      "id": "e644e233-1d02-4c13-aa98-51eba79c0159",
+      "issue_key": "P45649706-1",
+      "author": { "kind": "user", "id": "alice", "proven": true },
+      "target": "role:planner",
+      "in_reply_to": null,
+      "broadcast_id": null,
+      "created_at": "2026-12-01T02:34:22.131593Z",
+      "edited_at": null,
+      "deleted_at": null,
+      "deleted_by": null,
+      "body": "Filler message 17 to the planner.",
+      "deliveries": [
+        {
+          "message_id": "e644e233-1d02-4c13-aa98-51eba79c0159",
+          "attempt": 1,
+          "delivery": "aside",
+          "session_id": "",
+          "envelope_id": null,
+          "duplicate": false,
+          "state": "failed",
+          "error": "no holder for role planner",
+          "reply_id": null,
+          "created_at": "2026-12-01T02:34:22.131593Z",
+          "requested_by": { "kind": "user", "id": "alice", "proven": true },
+          "accepted_at": null,
+          "accepted_as": null
+        }
+      ],
+      "reply_block": null,
+      "replies": []
+    },
+    {
+      "id": "4034fe78-51de-4988-b9b5-b155106940a8",
+      "issue_key": "P45649706-1",
+      "author": { "kind": "user", "id": "alice", "proven": true },
+      "target": "role:planner",
+      "in_reply_to": null,
+      "broadcast_id": null,
+      "created_at": "2026-12-01T02:34:22.18713Z",
+      "edited_at": null,
+      "deleted_at": null,
+      "deleted_by": null,
+      "body": "Filler message 20 to the planner.",
+      "deliveries": [
+        {
+          "message_id": "4034fe78-51de-4988-b9b5-b155106940a8",
+          "attempt": 1,
+          "delivery": "aside",
+          "session_id": "",
+          "envelope_id": null,
+          "duplicate": false,
+          "state": "failed",
+          "error": "no holder for role planner",
+          "reply_id": null,
+          "created_at": "2026-12-01T02:34:22.18713Z",
+          "requested_by": { "kind": "user", "id": "alice", "proven": true },
+          "accepted_at": null,
+          "accepted_as": null
+        }
+      ],
+      "reply_block": null,
+      "replies": []
+    },
+    {
+      "id": "9cec72c0-d99e-4e0c-9177-40e0ff19fb6b",
+      "issue_key": "P45649706-1",
+      "author": {
+        "kind": "session",
+        "id": "threads-planner",
+        "origin": { "session_title": "Planner (threads)" }
+      },
+      "target": null,
+      "in_reply_to": null,
+      "broadcast_id": null,
+      "created_at": "2026-12-01T02:34:22.199347Z",
+      "edited_at": null,
+      "deleted_at": null,
+      "deleted_by": null,
+      "body": "The planner reads the spec before it writes the plan.",
+      "deliveries": [],
+      "reply_block": null,
+      "replies": []
+    },
+    {
+      "id": "0b32853d-29ea-4911-8fe4-ce437653edf7",
+      "issue_key": "P45649706-1",
+      "author": {
+        "kind": "session",
+        "id": "threads-reviewer",
+        "origin": { "session_title": "Reviewer (threads)" }
+      },
+      "target": "session:threads-planner",
+      "in_reply_to": null,
+      "broadcast_id": null,
+      "created_at": "2026-12-01T02:34:22.226287Z",
+      "edited_at": null,
+      "deleted_at": null,
+      "deleted_by": null,
+      "body": "Which reads does the list send?",
+      "deliveries": [
+        {
+          "message_id": "0b32853d-29ea-4911-8fe4-ce437653edf7",
+          "attempt": 1,
+          "delivery": "aside",
+          "session_id": "threads-planner",
+          "envelope_id": "754ed977f2dfcba95d3ee11ac6456224",
+          "duplicate": false,
+          "state": "queued",
+          "error": null,
+          "reply_id": null,
+          "created_at": "2026-12-01T02:34:22.226287Z",
+          "requested_by": {
+            "kind": "session",
+            "id": "threads-reviewer",
+            "origin": { "session_title": "Reviewer (threads)" }
+          },
+          "accepted_at": null,
+          "accepted_as": null
+        }
+      ],
+      "reply_block": null,
+      "replies": [
+        {
+          "id": "997eab31-dbd6-40ed-9408-248d85697eaf",
+          "issue_key": "P45649706-1",
+          "author": {
+            "kind": "session",
+            "id": "threads-planner",
+            "origin": { "session_title": "Planner (threads)" }
+          },
+          "target": null,
+          "in_reply_to": "0b32853d-29ea-4911-8fe4-ce437653edf7",
+          "broadcast_id": null,
+          "created_at": "2026-12-01T02:34:22.492721Z",
+          "edited_at": null,
+          "deleted_at": null,
+          "deleted_by": null,
+          "body": "Three pages and the events.",
+          "deliveries": [],
+          "reply_block": null
+        }
+      ]
+    },
+    {
+      "id": "4e4d9109-5dcf-446c-a36f-7bfa79c67543",
+      "issue_key": "P45649706-1",
+      "author": { "kind": "user", "id": "bob", "proven": true },
+      "target": "role:planner",
+      "in_reply_to": null,
+      "broadcast_id": null,
+      "created_at": "2026-12-01T02:34:22.563083Z",
+      "edited_at": null,
+      "deleted_at": null,
+      "deleted_by": null,
+      "body": "Does Agents list the agents' notes?",
+      "deliveries": [
+        {
+          "message_id": "4e4d9109-5dcf-446c-a36f-7bfa79c67543",
+          "attempt": 1,
+          "delivery": "aside",
+          "session_id": "",
+          "envelope_id": null,
+          "duplicate": false,
+          "state": "failed",
+          "error": "no holder for role planner",
+          "reply_id": null,
+          "created_at": "2026-12-01T02:34:22.563083Z",
+          "requested_by": { "kind": "user", "id": "bob", "proven": true },
+          "accepted_at": null,
+          "accepted_as": null
+        }
+      ],
+      "reply_block": null,
+      "replies": [
+        {
+          "id": "cd8eeec5-3897-4539-9ae4-d487035a8893",
+          "issue_key": "P45649706-1",
+          "author": {
+            "kind": "session",
+            "id": "threads-planner",
+            "origin": { "session_title": "Planner (threads)" }
+          },
+          "target": null,
+          "in_reply_to": "4e4d9109-5dcf-446c-a36f-7bfa79c67543",
+          "broadcast_id": null,
+          "created_at": "2026-12-01T02:34:22.571231Z",
+          "edited_at": null,
+          "deleted_at": null,
+          "deleted_by": null,
+          "body": "No, only the threads between agents.",
+          "deliveries": [],
+          "reply_block": null
+        },
+        {
+          "id": "d6b98c83-015a-401c-b56d-b48ce152323b",
+          "issue_key": "P45649706-1",
+          "author": { "kind": "user", "id": "alice", "proven": true },
+          "target": "role:planner",
+          "in_reply_to": "cd8eeec5-3897-4539-9ae4-d487035a8893",
+          "broadcast_id": null,
+          "created_at": "2026-12-01T02:34:22.578758Z",
+          "edited_at": null,
+          "deleted_at": null,
+          "deleted_by": null,
+          "body": "Good, that keeps it short.",
+          "deliveries": [
+            {
+              "message_id": "d6b98c83-015a-401c-b56d-b48ce152323b",
+              "attempt": 1,
+              "delivery": "aside",
+              "session_id": "",
+              "envelope_id": null,
+              "duplicate": false,
+              "state": "failed",
+              "error": "no holder for role planner",
+              "reply_id": null,
+              "created_at": "2026-12-01T02:34:22.578758Z",
+              "requested_by": { "kind": "user", "id": "alice", "proven": true },
+              "accepted_at": null,
+              "accepted_as": null
+            }
+          ],
+          "reply_block": null
+        }
+      ]
+    },
+    {
+      "id": "ded250ff-f048-43bc-98ae-c77c742c7101",
+      "issue_key": "P45649706-1",
+      "author": { "kind": "user", "id": "alice", "proven": true },
+      "target": "role:planner",
+      "in_reply_to": null,
+      "broadcast_id": null,
+      "created_at": "2026-12-01T02:34:22.644021Z",
+      "edited_at": null,
+      "deleted_at": null,
+      "deleted_by": null,
+      "body": "Can the list show who is in each thread?",
+      "deliveries": [
+        {
+          "message_id": "ded250ff-f048-43bc-98ae-c77c742c7101",
+          "attempt": 1,
+          "delivery": "aside",
+          "session_id": "",
+          "envelope_id": null,
+          "duplicate": false,
+          "state": "failed",
+          "error": "no holder for role planner",
+          "reply_id": null,
+          "created_at": "2026-12-01T02:34:22.644021Z",
+          "requested_by": { "kind": "user", "id": "alice", "proven": true },
+          "accepted_at": null,
+          "accepted_as": null
+        }
+      ],
+      "reply_block": null,
+      "replies": [
+        {
+          "id": "2ef4aed7-b7c1-474e-8e63-5e285ea6f1a9",
+          "issue_key": "P45649706-1",
+          "author": {
+            "kind": "session",
+            "id": "threads-planner",
+            "origin": { "session_title": "Planner (threads)" }
+          },
+          "target": null,
+          "in_reply_to": "ded250ff-f048-43bc-98ae-c77c742c7101",
+          "broadcast_id": null,
+          "created_at": "2026-12-01T02:34:22.653815Z",
+          "edited_at": null,
+          "deleted_at": null,
+          "deleted_by": null,
+          "body": "Yes, each author once.",
+          "deliveries": [],
+          "reply_block": null
+        },
+        {
+          "id": "3c08834e-928f-4963-8a87-5406916b328f",
+          "issue_key": "P45649706-1",
+          "author": { "kind": "user", "id": "alice", "proven": true },
+          "target": "role:planner",
+          "in_reply_to": "2ef4aed7-b7c1-474e-8e63-5e285ea6f1a9",
+          "broadcast_id": null,
+          "created_at": "2026-12-01T02:34:22.660412Z",
+          "edited_at": null,
+          "deleted_at": null,
+          "deleted_by": null,
+          "body": "In the order they first wrote?",
+          "deliveries": [
+            {
+              "message_id": "3c08834e-928f-4963-8a87-5406916b328f",
+              "attempt": 1,
+              "delivery": "aside",
+              "session_id": "",
+              "envelope_id": null,
+              "duplicate": false,
+              "state": "failed",
+              "error": "no holder for role planner",
+              "reply_id": null,
+              "created_at": "2026-12-01T02:34:22.660412Z",
+              "requested_by": { "kind": "user", "id": "alice", "proven": true },
+              "accepted_at": null,
+              "accepted_as": null
+            }
+          ],
+          "reply_block": null
+        },
+        {
+          "id": "f5c6c82e-e0c7-4d6e-bb99-a0cfa5562cc3",
+          "issue_key": "P45649706-1",
+          "author": {
+            "kind": "session",
+            "id": "threads-planner",
+            "origin": { "session_title": "Planner (threads)" }
+          },
+          "target": null,
+          "in_reply_to": "3c08834e-928f-4963-8a87-5406916b328f",
+          "broadcast_id": null,
+          "created_at": "2026-12-01T02:34:22.887624Z",
+          "edited_at": null,
+          "deleted_at": null,
+          "deleted_by": null,
+          "body": "Yes, in that order.",
+          "deliveries": [],
+          "reply_block": null
+        },
+        {
+          "id": "a64dccd8-5e8f-4139-b95d-ecd1ae2a936d",
+          "issue_key": "P45649706-1",
+          "author": {
+            "kind": "session",
+            "id": "threads-planner",
+            "origin": { "session_title": "Planner (threads)" }
+          },
+          "target": null,
+          "in_reply_to": "3c08834e-928f-4963-8a87-5406916b328f",
+          "broadcast_id": null,
+          "created_at": "2026-12-01T02:34:22.893637Z",
+          "edited_at": null,
+          "deleted_at": null,
+          "deleted_by": null,
+          "body": "And each name once.",
+          "deliveries": [],
+          "reply_block": null
+        }
+      ]
+    },
+    {
+      "id": "4c352d51-bde2-4c09-9008-1e736848c4e4",
+      "issue_key": "P45649706-1",
+      "author": { "kind": "user", "id": "bob", "proven": true },
+      "target": "role:reviewer",
+      "in_reply_to": null,
+      "broadcast_id": null,
+      "created_at": "2026-12-01T02:34:22.698724Z",
+      "edited_at": null,
+      "deleted_at": null,
+      "deleted_by": null,
+      "body": "How many rows does a page draw?",
+      "deliveries": [
+        {
+          "message_id": "4c352d51-bde2-4c09-9008-1e736848c4e4",
+          "attempt": 1,
+          "delivery": "aside",
+          "session_id": "",
+          "envelope_id": null,
+          "duplicate": false,
+          "state": "failed",
+          "error": "no holder for role reviewer",
+          "reply_id": null,
+          "created_at": "2026-12-01T02:34:22.698724Z",
+          "requested_by": { "kind": "user", "id": "bob", "proven": true },
+          "accepted_at": null,
+          "accepted_as": null
+        }
+      ],
+      "reply_block": null,
+      "replies": [
+        {
+          "id": "8b202493-dda4-4ddb-b58c-816c190df6ff",
+          "issue_key": "P45649706-1",
+          "author": {
+            "kind": "session",
+            "id": "threads-reviewer",
+            "origin": { "session_title": "Reviewer (threads)" }
+          },
+          "target": null,
+          "in_reply_to": "4c352d51-bde2-4c09-9008-1e736848c4e4",
+          "broadcast_id": null,
+          "created_at": "2026-12-01T02:34:22.874679Z",
+          "edited_at": null,
+          "deleted_at": null,
+          "deleted_by": null,
+          "body": "Twenty rows.",
+          "deliveries": [],
+          "reply_block": null
+        }
+      ]
+    },
+    {
+      "id": "276c70f3-920a-4f6c-8283-38d57e1a1f77",
+      "issue_key": "P45649706-1",
+      "author": { "kind": "user", "id": "alice", "proven": true },
+      "target": "role:planner",
+      "in_reply_to": null,
+      "broadcast_id": null,
+      "created_at": "2026-12-01T02:34:22.757091Z",
+      "edited_at": null,
+      "deleted_at": null,
+      "deleted_by": null,
+      "body": "Filler message 23 to the planner.",
+      "deliveries": [
+        {
+          "message_id": "276c70f3-920a-4f6c-8283-38d57e1a1f77",
+          "attempt": 1,
+          "delivery": "aside",
+          "session_id": "",
+          "envelope_id": null,
+          "duplicate": false,
+          "state": "failed",
+          "error": "no holder for role planner",
+          "reply_id": null,
+          "created_at": "2026-12-01T02:34:22.757091Z",
+          "requested_by": { "kind": "user", "id": "alice", "proven": true },
+          "accepted_at": null,
+          "accepted_as": null
+        }
+      ],
+      "reply_block": null,
+      "replies": []
+    },
+    {
+      "id": "276354f9-7643-45b5-8a15-27113cb99275",
+      "issue_key": "P45649706-1",
+      "author": { "kind": "user", "id": "alice", "proven": true },
+      "target": "role:planner",
+      "in_reply_to": null,
+      "broadcast_id": null,
+      "created_at": "2026-12-01T02:34:22.808566Z",
+      "edited_at": null,
+      "deleted_at": null,
+      "deleted_by": null,
+      "body": "Filler message 27 to the planner.",
+      "deliveries": [
+        {
+          "message_id": "276354f9-7643-45b5-8a15-27113cb99275",
+          "attempt": 1,
+          "delivery": "aside",
+          "session_id": "",
+          "envelope_id": null,
+          "duplicate": false,
+          "state": "failed",
+          "error": "no holder for role planner",
+          "reply_id": null,
+          "created_at": "2026-12-01T02:34:22.808566Z",
+          "requested_by": { "kind": "user", "id": "alice", "proven": true },
+          "accepted_at": null,
+          "accepted_as": null
+        }
+      ],
+      "reply_block": null,
+      "replies": []
+    },
+    {
+      "id": "bf54e9ae-af7d-467e-8021-7a6700331673",
+      "issue_key": "P45649706-1",
+      "author": { "kind": "session", "id": "legion-daemon:P45649706" },
+      "target": null,
+      "in_reply_to": null,
+      "broadcast_id": null,
+      "created_at": "2026-12-01T02:34:22.899093Z",
+      "edited_at": null,
+      "deleted_at": null,
+      "deleted_by": null,
+      "body": "Planning started.",
+      "deliveries": [],
+      "reply_block": null,
+      "replies": [
+        {
+          "id": "0275ac3a-e93a-47e7-9f1c-536657fe45b3",
+          "issue_key": "P45649706-1",
+          "author": { "kind": "user", "id": "alice", "proven": true },
+          "target": null,
+          "in_reply_to": "bf54e9ae-af7d-467e-8021-7a6700331673",
+          "broadcast_id": null,
+          "created_at": "2026-12-01T02:34:22.903833Z",
+          "edited_at": null,
+          "deleted_at": null,
+          "deleted_by": null,
+          "body": "Thank you.",
+          "deliveries": [],
+          "reply_block": null
+        },
+        {
+          "id": "38d6d13f-c8fe-48c1-b86b-7045b2ade3e4",
+          "issue_key": "P45649706-1",
+          "author": {
+            "kind": "session",
+            "id": "threads-planner",
+            "origin": { "session_title": "Planner (threads)" }
+          },
+          "target": null,
+          "in_reply_to": "bf54e9ae-af7d-467e-8021-7a6700331673",
+          "broadcast_id": null,
+          "created_at": "2026-12-01T02:34:22.908778Z",
+          "edited_at": null,
+          "deleted_at": null,
+          "deleted_by": null,
+          "body": "The plan is on its way.",
+          "deliveries": [],
+          "reply_block": null
+        }
+      ]
+    },
+    {
+      "id": "af5d94aa-cd8a-4e0f-b35b-b543d64cb972",
+      "issue_key": "P45649706-1",
+      "author": { "kind": "user", "id": "alice", "proven": true },
+      "target": "role:reviewer",
+      "in_reply_to": null,
+      "broadcast_id": null,
+      "created_at": "2026-12-01T02:34:22.933218Z",
+      "edited_at": null,
+      "deleted_at": null,
+      "deleted_by": null,
+      "body": "This first line runs well past the width of any row the list can draw, because a row shows the first line of its root and cuts it at a word with an ellipsis where the line is longer than the row, so a reader sees where the words stop and that more of them follow in the thread.\n\nThe rest of the message.",
+      "deliveries": [
+        {
+          "message_id": "af5d94aa-cd8a-4e0f-b35b-b543d64cb972",
+          "attempt": 1,
+          "delivery": "aside",
+          "session_id": "",
+          "envelope_id": null,
+          "duplicate": false,
+          "state": "failed",
+          "error": "no holder for role reviewer",
+          "reply_id": null,
+          "created_at": "2026-12-01T02:34:22.933218Z",
+          "requested_by": { "kind": "user", "id": "alice", "proven": true },
+          "accepted_at": null,
+          "accepted_as": null
+        }
+      ],
+      "reply_block": null,
+      "replies": [
+        {
+          "id": "652411a0-01aa-4b00-bb41-b47e86be5d3f",
+          "issue_key": "P45649706-1",
+          "author": {
+            "kind": "session",
+            "id": "threads-reviewer",
+            "origin": { "session_title": "Reviewer (threads)" }
+          },
+          "target": null,
+          "in_reply_to": "af5d94aa-cd8a-4e0f-b35b-b543d64cb972",
+          "broadcast_id": null,
+          "created_at": "2026-12-01T02:34:22.940846Z",
+          "edited_at": null,
+          "deleted_at": null,
+          "deleted_by": null,
+          "body": "Agreed.",
+          "deliveries": [],
+          "reply_block": null
+        },
+        {
+          "id": "478ccd8a-d150-43cf-b908-f324a0c67e4d",
+          "issue_key": "P45649706-1",
+          "author": { "kind": "user", "id": "alice", "proven": true },
+          "target": "role:reviewer",
+          "in_reply_to": "652411a0-01aa-4b00-bb41-b47e86be5d3f",
+          "broadcast_id": null,
+          "created_at": "2026-12-01T02:34:22.946631Z",
+          "edited_at": null,
+          "deleted_at": null,
+          "deleted_by": null,
+          "body": "Then I will write it so.",
+          "deliveries": [
+            {
+              "message_id": "478ccd8a-d150-43cf-b908-f324a0c67e4d",
+              "attempt": 1,
+              "delivery": "aside",
+              "session_id": "",
+              "envelope_id": null,
+              "duplicate": false,
+              "state": "failed",
+              "error": "no holder for role reviewer",
+              "reply_id": null,
+              "created_at": "2026-12-01T02:34:22.946631Z",
+              "requested_by": { "kind": "user", "id": "alice", "proven": true },
+              "accepted_at": null,
+              "accepted_as": null
+            }
+          ],
+          "reply_block": null
+        }
+      ]
+    },
+    {
+      "id": "4debe278-18b3-47ad-8427-4055bd6497e8",
+      "issue_key": "P45649706-1",
+      "author": { "kind": "user", "id": "alice", "proven": true },
+      "target": "role:tester",
+      "in_reply_to": null,
+      "broadcast_id": null,
+      "created_at": "2026-12-01T02:34:22.955315Z",
+      "edited_at": null,
+      "deleted_at": null,
+      "deleted_by": null,
+      "body": "The row draws its first line.\n\nThe line is cut at a word with an ellipsis.",
+      "deliveries": [
+        {
+          "message_id": "4debe278-18b3-47ad-8427-4055bd6497e8",
+          "attempt": 1,
+          "delivery": "aside",
+          "session_id": "",
+          "envelope_id": null,
+          "duplicate": false,
+          "state": "failed",
+          "error": "no holder for role tester",
+          "reply_id": null,
+          "created_at": "2026-12-01T02:34:22.955315Z",
+          "requested_by": { "kind": "user", "id": "alice", "proven": true },
+          "accepted_at": null,
+          "accepted_as": null
+        }
+      ],
+      "reply_block": null,
+      "replies": [
+        {
+          "id": "d391f0f2-5b82-4fb4-9855-59358b17065e",
+          "issue_key": "P45649706-1",
+          "author": {
+            "kind": "session",
+            "id": "threads-tester",
+            "origin": { "session_title": "Tester (threads)" }
+          },
+          "target": null,
+          "in_reply_to": "4debe278-18b3-47ad-8427-4055bd6497e8",
+          "broadcast_id": null,
+          "created_at": "2026-12-01T02:34:22.963927Z",
+          "edited_at": null,
+          "deleted_at": null,
+          "deleted_by": null,
+          "body": "Cut where, at the row's edge?",
+          "deliveries": [],
+          "reply_block": {
+            "node": "message/4debe278-18b3-47ad-8427-4055bd6497e8#b2",
+            "ref": "dispatch://P45649706-1/message/4debe278-18b3-47ad-8427-4055bd6497e8#b-b2",
+            "block_id": "b2",
+            "text": "The line is cut at a word with an ellipsis.",
+            "removed": false,
+            "quote": "cut at a word",
+            "occurrence": 0
+          }
+        }
+      ]
+    },
+    {
+      "id": "3f6a90a4-642b-4add-bbae-001f730108e7",
+      "issue_key": "P45649706-1",
+      "author": { "kind": "user", "id": "alice", "proven": true },
+      "target": "role:planner",
+      "in_reply_to": null,
+      "broadcast_id": null,
+      "created_at": "2026-12-01T02:34:22.972156Z",
+      "edited_at": null,
+      "deleted_at": null,
+      "deleted_by": null,
+      "body": "Filler message 30 to the planner.",
+      "deliveries": [
+        {
+          "message_id": "3f6a90a4-642b-4add-bbae-001f730108e7",
+          "attempt": 1,
+          "delivery": "aside",
+          "session_id": "",
+          "envelope_id": null,
+          "duplicate": false,
+          "state": "failed",
+          "error": "no holder for role planner",
+          "reply_id": null,
+          "created_at": "2026-12-01T02:34:22.972156Z",
+          "requested_by": { "kind": "user", "id": "alice", "proven": true },
+          "accepted_at": null,
+          "accepted_as": null
+        }
+      ],
+      "reply_block": null,
+      "replies": []
+    },
+    {
+      "id": "a5dc9352-afb7-45c7-9ed6-c0f05bf6cc1a",
+      "issue_key": "P45649706-1",
+      "author": { "kind": "user", "id": "alice", "proven": true },
+      "target": "role:planner",
+      "in_reply_to": null,
+      "broadcast_id": null,
+      "created_at": "2026-12-01T02:34:23.053869Z",
+      "edited_at": null,
+      "deleted_at": null,
+      "deleted_by": null,
+      "body": "Filler message 35 to the planner.",
+      "deliveries": [
+        {
+          "message_id": "a5dc9352-afb7-45c7-9ed6-c0f05bf6cc1a",
+          "attempt": 1,
+          "delivery": "aside",
+          "session_id": "",
+          "envelope_id": null,
+          "duplicate": false,
+          "state": "failed",
+          "error": "no holder for role planner",
+          "reply_id": null,
+          "created_at": "2026-12-01T02:34:23.053869Z",
+          "requested_by": { "kind": "user", "id": "alice", "proven": true },
+          "accepted_at": null,
+          "accepted_as": null
+        }
+      ],
+      "reply_block": null,
+      "replies": []
+    }
+  ],
+  "total": 18,
+  "limit": 50,
+  "offset": 0
+}

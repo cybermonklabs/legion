@@ -6,14 +6,14 @@ import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
-import { ApiError, api } from "../api/client";
+import { type AnswerAskInput, ApiError, api } from "../api/client";
 import type {
-  AnswerAskInput,
-  Artifact,
-  ArtifactApproval,
-  Ask,
+  ArtifactApprovalWithTrees,
+  ArtifactV2,
   AskEdit,
-  AskRead,
+  AskThread,
+  AskV2,
+  AskWithThread,
   Comment,
   CreateCommentInput,
   InboxRow,
@@ -22,10 +22,10 @@ import { ApprovalChip } from "../features/doc/ApprovalChip";
 import { setFormRefusal } from "../features/doc/form-refusals";
 import { AskCard } from "../features/inbox/AskCard";
 import { AskReplyComposer } from "../features/inbox/AskThread";
-import type { OwnedAsk } from "../features/inbox/ask-name";
 import { Inbox } from "../features/inbox/Inbox";
 import { emulateChromiumFocusFixup } from "../features/issue-page/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../features/refs/markdown-engine";
+import { askRow, askWithThread, referencesRead } from "../features/refs/reference-fixture";
 import { commentDeliveryFields } from "./comment-fixture";
 import { realClock, tick } from "./fake-clock";
 import { graphNode } from "./graph-fixture";
@@ -41,48 +41,33 @@ beforeAll(async () => {
   await warmMarkdownRenderer();
 });
 
-const getReferences = spyOn(api, "getReferences").mockResolvedValue({
-  edges: [],
-  node: graphNode({ id: "ask-1", kind: "ask" }),
-});
+const getReferences = spyOn(api, "getReferences").mockResolvedValue(
+  referencesRead(graphNode({ id: "ask-1", kind: "ask" }))
+);
 
 afterAll(() => {
   getReferences.mockRestore();
 });
 
-function ask(overrides: Partial<OwnedAsk> = {}): OwnedAsk {
-  return {
-    anchor: null,
-    answer: null,
-    artifact_id: null,
-    asked_of: null,
-    asked_of_at: null,
-    asked_of_by: null,
+function ask(overrides: Partial<AskV2> = {}): AskV2 {
+  return askRow({
     author: { kind: "session", id: "session-1" },
-    block_id: null,
-    created_at: "2026-09-09T00:00:00Z",
-    edited_at: null,
     id: "ask-1",
-    issue_key: "CORE-1",
-    kind: "question",
-    multiple: false,
-    opened_event_id: 1,
-    options: [],
     question: "Which option should ship?",
-    state: "open",
+    // A row that gives its ask another id keeps ask-1's reference unless it names its own.
+    ref: "dispatch://CORE-1/ask/ask-1",
     waiting_on: "human",
-    urgency: "med",
     ...overrides,
-  };
+  });
 }
 
 /** `input` answered. `selected` is the answer as the route table carries it, so a submission
  *  this card made is passed straight in: a submission that picked nothing reads as no options. */
 function answered(
-  input: OwnedAsk,
+  input: AskV2,
   selected: string[] | null | undefined,
   text: string | null = null
-): OwnedAsk {
+): AskV2 {
   return {
     ...input,
     answer: { at: "2026-09-09T00:05:00Z", selected: selected ?? null, text, user: "alice" },
@@ -113,22 +98,17 @@ function reply(
   };
 }
 
+/** An ask's thread with nothing in it but `fields`. */
+function threadOf(fields: Partial<AskThread> = {}): AskThread {
+  return askWithThread({ id: "ask-1" }, fields).thread;
+}
+
 // Every test provides an explicit (usually empty) thread so mounting AskCard
 // never falls through to the default getAskThread, which would issue a real
-// fetch in this test environment.
-function emptyThread(input: Ask): () => Promise<AskRead> {
-  return async () => ({
-    ask: input,
-    answers: [],
-    claimant: null,
-    edits: [],
-    followers: [],
-    replies: [],
-    route: null,
-    route_status: null,
-    route_holder: null,
-    route_status_reason: null,
-  });
+// fetch in this test environment. The thread read answers the ask itself, flat, with its thread
+// under `thread` (`GET /api/v2/asks/{id}?include=thread`).
+function emptyThread(input: AskV2): () => Promise<AskWithThread> {
+  return async () => ({ ...input, thread: threadOf() });
 }
 
 function renderCard(node: ReactNode) {
@@ -150,8 +130,8 @@ function renderCard(node: ReactNode) {
 function reviewedDocument(document: {
   id: string;
   name: string;
-  approval: ArtifactApproval;
-}): Artifact {
+  approval: ArtifactApprovalWithTrees;
+}): ArtifactV2 {
   const slug = document.name.replaceAll(".", "-");
   return {
     approval: document.approval,
@@ -160,13 +140,17 @@ function reviewedDocument(document: {
     id: document.id,
     issue_key: "CORE-1",
     kind: "doc",
+    latest_version: null,
+    latest_version_at: null,
+    latest_version_size: null,
     name: document.name,
     primary: document.name === "spec.md",
     project: "CORE",
     ref_key: `CORE-1/${slug}`,
     session_id: null,
     slug,
-    versions: [],
+    unsettled: null,
+    version_count: 0,
   };
 }
 
@@ -330,7 +314,7 @@ test("AskCard omits a fragment for a legacy quote anchor without a block ID", as
       project: "CORE",
       slug: "spec",
     },
-  } as unknown as Ask;
+  } as unknown as AskV2;
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const view = render(
     <MemoryRouter>
@@ -574,21 +558,7 @@ test("AskCard shows every previous version of an edited question, oldest first",
     },
   ];
   const { view } = renderCard(
-    <AskCard
-      ask={input}
-      getAskThread={async () => ({
-        ask: input,
-        answers: [],
-        claimant: null,
-        edits,
-        followers: [],
-        replies: [],
-        route: null,
-        route_status: null,
-        route_holder: null,
-        route_status_reason: null,
-      })}
-    />
+    <AskCard ask={input} getAskThread={async () => ({ ...input, thread: threadOf({ edits }) })} />
   );
 
   try {
@@ -742,6 +712,14 @@ test("AskCard writes a picture pasted into its answer as an inline picture, and 
     await landed;
     return { artifact: { name: "shot.png", slug: "shot-png" }, version: { number: 1 } } as never;
   });
+  // The picture's markdown names a document of CORE-1, which the reference in the answer draws
+  // from the issue's own read (`issueSummaryQuery`, `GET /api/v2/issues/{key}`).
+  const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue({
+    artifacts: [{ id: "artifact-shot", kind: "image", name: "shot.png", slug: "shot-png" }],
+    key: "CORE-1",
+    status: "todo",
+    title: "Fix the thing",
+  } as never);
   const input = ask();
   const { queryClient, view } = renderCard(
     <AskCard
@@ -800,6 +778,7 @@ test("AskCard writes a picture pasted into its answer as an inline picture, and 
   } finally {
     realClock();
     view.unmount();
+    getIssueSummary.mockRestore();
     uploadArtifact.mockRestore();
   }
 });
@@ -1103,6 +1082,14 @@ test("the question-shaped pair waits for a picture still uploading", async () =>
     await landed;
     return { artifact: { name: "shot.png", slug: "shot-png" }, version: { number: 1 } } as never;
   });
+  // The picture's markdown names a document of CORE-1, which the reference in the answer draws
+  // from the issue's own read (`issueSummaryQuery`, `GET /api/v2/issues/{key}`).
+  const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue({
+    artifacts: [{ id: "artifact-shot", kind: "image", name: "shot.png", slug: "shot-png" }],
+    key: "CORE-1",
+    status: "todo",
+    title: "Fix the thing",
+  } as never);
   const input = ask();
   const { view } = renderCard(
     <AskCard
@@ -1167,6 +1154,7 @@ test("the question-shaped pair waits for a picture still uploading", async () =>
     );
   } finally {
     view.unmount();
+    getIssueSummary.mockRestore();
     uploadArtifact.mockRestore();
   }
 });
@@ -1513,7 +1501,7 @@ test("a form refusal keeps focus on the reason field when the reader moves there
     kind: "approval",
     options: [{ label: "Approve" }, { label: "Request changes" }],
   });
-  const refusal = Promise.withResolvers<Ask>();
+  const refusal = Promise.withResolvers<AskV2>();
   const answerAsk = jest.fn(() => refusal.promise);
   const { view } = renderCard(
     <AskCard answerAsk={answerAsk} ask={input} getAskThread={emptyThread(input)} />
@@ -1555,7 +1543,7 @@ for (const pressed of ["first", "second"] as const) {
       kind: "approval",
       options: [{ label: "Approve" }, { label: "Request changes" }],
     });
-    const answerAsk = async (): Promise<Ask> => {
+    const answerAsk = async (): Promise<AskV2> => {
       throw specFormRefusal();
     };
     const { view } = renderCard(
@@ -1647,7 +1635,9 @@ for (const pressed of ["header", "card"] as const) {
     const input = ask({
       approval: {
         artifact_id: "artifact-1",
-        documents: null,
+        documents: [
+          { artifact_id: "artifact-1", name: "spec.md", requested_version: 12, version: 12 },
+        ],
         name: "spec.md",
         requested_version: 12,
         version: 12,
@@ -1656,7 +1646,11 @@ for (const pressed of ["header", "card"] as const) {
       options: [{ label: "Approve" }, { label: "Request changes" }],
     });
     const document = reviewedDocument({
-      approval: { ask_id: "ask-1", latest_version: 12, state: "awaiting" } as ArtifactApproval,
+      approval: {
+        ask_id: "ask-1",
+        latest_version: 12,
+        state: "awaiting",
+      } as ArtifactApprovalWithTrees,
       id: "artifact-1",
       name: "spec.md",
     });
@@ -1712,7 +1706,7 @@ for (const pressed of ["header", "card"] as const) {
 /** A request of two documents, the spec at version 12 and the Verification document at
  *  `verification`, as Legion's architect requests them (`--include-verification`), and the
  *  Verification document's page that reads that request. */
-function twoDocumentRequest(verification: number): { input: OwnedAsk; document: Artifact } {
+function twoDocumentRequest(verification: number): { input: AskV2; document: ArtifactV2 } {
   const documents = [
     { artifact_id: "artifact-1", name: "spec.md", requested_version: 12, version: 12 },
     {
@@ -1740,7 +1734,7 @@ function twoDocumentRequest(verification: number): { input: OwnedAsk; document: 
         documents,
         latest_version: verification,
         state: "awaiting",
-      } as ArtifactApproval,
+      } as ArtifactApprovalWithTrees,
       id: "artifact-2",
       name: "verification.md",
     }),
@@ -1826,7 +1820,7 @@ test("a card of another request of the same document and version shows no form r
   const user = userEvent.setup();
   const approval = {
     artifact_id: "artifact-1",
-    documents: null,
+    documents: [{ artifact_id: "artifact-1", name: "spec.md", requested_version: 12, version: 12 }],
     name: "spec.md",
     requested_version: 12,
     version: 12,
@@ -1880,7 +1874,9 @@ test("a form refusal of the header's Approve with no request open does not reach
     ask({
       approval: {
         artifact_id: "artifact-1",
-        documents: null,
+        documents: [
+          { artifact_id: "artifact-1", name: "spec.md", requested_version: 12, version: 12 },
+        ],
         name: "spec.md",
         requested_version: 12,
         version: 12,
@@ -1897,7 +1893,7 @@ test("a form refusal of the header's Approve with no request open does not reach
       latest_version: 12,
       state: "changes_requested",
       version: 12,
-    } as ArtifactApproval,
+    } as ArtifactApprovalWithTrees,
     id: "artifact-1",
     name: "spec.md",
   });
@@ -1990,7 +1986,9 @@ test("a form refusal of Approve that lands after the card moves to another reque
   const first = ask({
     approval: {
       artifact_id: "artifact-1",
-      documents: null,
+      documents: [
+        { artifact_id: "artifact-1", name: "first.md", requested_version: 12, version: 12 },
+      ],
       name: "first.md",
       requested_version: 12,
       version: 12,
@@ -1999,11 +1997,13 @@ test("a form refusal of Approve that lands after the card moves to another reque
     options: [{ label: "Approve" }, { label: "Request changes" }],
     question: "Approve the first spec?",
   });
-  const next: OwnedAsk = {
+  const next: AskV2 = {
     ...first,
     approval: {
       artifact_id: "artifact-2",
-      documents: null,
+      documents: [
+        { artifact_id: "artifact-2", name: "second.md", requested_version: 3, version: 3 },
+      ],
       name: "second.md",
       requested_version: 3,
       version: 3,
@@ -2012,15 +2012,15 @@ test("a form refusal of Approve that lands after the card moves to another reque
     question: "Approve the second spec?",
   };
   const answered: string[] = [];
-  const refusal = Promise.withResolvers<Ask>();
-  const answerAsk = (id: string): Promise<Ask> => {
+  const refusal = Promise.withResolvers<AskV2>();
+  const answerAsk = (id: string): Promise<AskV2> => {
     answered.push(id);
     return refusal.promise;
   };
   const queryClient = new QueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
   });
-  const draw = (input: OwnedAsk) => (
+  const draw = (input: AskV2) => (
     <MemoryRouter>
       <QueryClientProvider client={queryClient}>
         <AskCard answerAsk={answerAsk} ask={input} getAskThread={emptyThread(input)} />
@@ -2245,7 +2245,7 @@ test("AskCard submits a selected single option with added context", async () => 
 test("AskCard restores its inbox entry if an optimistic answer fails", async () => {
   const user = userEvent.setup();
   let rejectAnswer: (reason?: unknown) => void = () => {};
-  const pendingAnswer = new Promise<Ask>((_resolve, reject) => {
+  const pendingAnswer = new Promise<AskV2>((_resolve, reject) => {
     rejectAnswer = reject;
   });
   const input = ask({ options: [{ label: "Ship" }] });
@@ -2254,22 +2254,8 @@ test("AskCard restores its inbox entry if an optimistic answer fails", async () 
   );
   const inboxInput: InboxRow = {
     ...input,
-    last_reply: null,
-    priority: null,
-    priority_from: null,
-    resolved_priority: null,
-    snoozed_until: null,
-    thread: {
-      answers: [],
-      claimant: null,
-      edits: [],
-      followers: [],
-      replies: [],
-      route: null,
-      route_status: null,
-      route_holder: null,
-      route_status_reason: null,
-    },
+    mark: { id: input.id, kind: "ask", snoozed_until: null },
+    thread: threadOf(),
   };
   queryClient.setQueryData<InboxRow[]>(["inbox"], [inboxInput]);
 
@@ -2306,18 +2292,7 @@ test("AskCard reloads a changed question, requires the human to reconfirm, and a
         }
         return answered(current, submission.selected);
       }}
-      getAskThread={async () => ({
-        ask: current,
-        answers: [],
-        edits: [],
-        claimant: null,
-        followers: [],
-        route: null,
-        route_status: null,
-        route_holder: null,
-        route_status_reason: null,
-        replies: [],
-      })}
+      getAskThread={async () => ({ ...current, thread: threadOf() })}
     />
   );
 
@@ -2489,16 +2464,8 @@ test("AskCard renders replies under the question without an open-ask thread comp
     <AskCard
       ask={input}
       getAskThread={async () => ({
-        ask: input,
-        answers: [],
-        edits: [],
-        claimant: null,
-        followers: [],
-        route: null,
-        route_status: null,
-        route_holder: null,
-        route_status_reason: null,
-        replies: [reply({ id: "comment-1", body: "Any update?" })],
+        ...input,
+        thread: threadOf({ replies: [reply({ id: "comment-1", body: "Any update?" })] }),
       })}
     />
   );
@@ -2551,7 +2518,7 @@ test("the thread composer appears only once an ask is no longer open", async () 
   const { view: answeredView } = renderCard(
     <AskCard ask={answeredAsk} getAskThread={emptyThread(answeredAsk)} />
   );
-  const resolvedAsk: OwnedAsk = {
+  const resolvedAsk: AskV2 = {
     ...ask({ id: "ask-resolved" }),
     resolution: {
       actor: { id: "session-1", kind: "session" },
@@ -2669,7 +2636,7 @@ test("a resolved ask keeps its question and options, carries a resolution badge,
       reason: "Superseded.",
     },
     state: "resolved",
-  } as unknown as Ask;
+  } as unknown as AskV2;
   // The resolution names its actor with a link to that agent's live conversation; `renderCard`
   // renders inside a router, as the app always does.
   const { view } = renderCard(<AskCard ask={input} getAskThread={emptyThread(input)} />);
@@ -2700,18 +2667,7 @@ test("AskCard shows the newest two replies, expands the earlier ones, and puts a
     reply({ body: "Newer reply", created_at: "2026-09-09T00:04:00Z", id: "comment-4" }),
     reply({ body: "Newest reply", created_at: "2026-09-09T00:05:00Z", id: "comment-5" }),
   ];
-  const thread = async () => ({
-    ask: input,
-    answers: [],
-    claimant: null,
-    edits: [],
-    followers: [],
-    replies,
-    route: null,
-    route_status: null,
-    route_holder: null,
-    route_status_reason: null,
-  });
+  const thread = async () => ({ ...input, thread: threadOf({ replies }) });
   const { view } = renderCard(
     <AskCard
       ask={input}
@@ -2780,16 +2736,8 @@ test("a compact answered ask's Write a reply reveals its composer as the next ke
     <AskCard
       ask={input}
       getAskThread={async () => ({
-        ask: input,
-        answers: [],
-        edits: [],
-        claimant: null,
-        followers: [],
-        route: null,
-        route_status: null,
-        route_holder: null,
-        route_status_reason: null,
-        replies: [reply({ body: "Earlier reply" })],
+        ...input,
+        thread: threadOf({ replies: [reply({ body: "Earlier reply" })] }),
       })}
       thread="collapsed"
     />
@@ -2828,18 +2776,7 @@ test("a reply arriving while the earlier replies are shown lands last and keeps 
   const { queryClient, view } = renderCard(
     <AskCard
       ask={input}
-      getAskThread={async () => ({
-        ask: input,
-        answers: [],
-        claimant: null,
-        edits: [],
-        followers: [],
-        replies,
-        route: null,
-        route_status: null,
-        route_holder: null,
-        route_status_reason: null,
-      })}
+      getAskThread={async () => ({ ...input, thread: threadOf({ replies }) })}
       thread="collapsed"
     />
   );
@@ -2891,18 +2828,7 @@ test("a link to a folded reply opens the fold and still lets the reader collapse
     <AskCard
       ask={input}
       currentReplyId="comment-1"
-      getAskThread={async () => ({
-        ask: input,
-        answers: [],
-        claimant: null,
-        edits: [],
-        followers: [],
-        replies,
-        route: null,
-        route_status: null,
-        route_holder: null,
-        route_status_reason: null,
-      })}
+      getAskThread={async () => ({ ...input, thread: threadOf({ replies }) })}
       thread="collapsed"
     />
   );
@@ -2949,7 +2875,7 @@ test("AskCard with no replies offers Write a reply only once the ask is not open
   const { view: answered } = renderCard(
     <AskCard ask={answeredInput} getAskThread={emptyThread(answeredInput)} thread="collapsed" />
   );
-  const resolvedInput: OwnedAsk = {
+  const resolvedInput: AskV2 = {
     ...ask({ id: "ask-resolved" }),
     resolution: {
       actor: { id: "session-1", kind: "session" },
@@ -2970,18 +2896,7 @@ test("AskCard with no replies offers Write a reply only once the ask is not open
       getAskThread={async () => {
         attempts += 1;
         if (attempts === 1) throw new Error("boom");
-        return {
-          ask: failedInput,
-          answers: [],
-          claimant: null,
-          edits: [],
-          followers: [],
-          replies: [],
-          route: null,
-          route_status: null,
-          route_holder: null,
-          route_status_reason: null,
-        };
+        return { ...failedInput, thread: threadOf() };
       }}
       thread="collapsed"
     />
@@ -3252,22 +3167,8 @@ test("a document ask links its project and document page", async () => {
   const getInbox = spyOn(api, "getInbox").mockResolvedValue([
     {
       ...input,
-      last_reply: null,
-      priority: null,
-      priority_from: null,
-      resolved_priority: null,
-      snoozed_until: null,
-      thread: {
-        answers: [],
-        claimant: null,
-        edits: [],
-        followers: [],
-        replies: [],
-        route: null,
-        route_status: null,
-        route_holder: null,
-        route_status_reason: null,
-      },
+      mark: { id: input.id, kind: "ask", snoozed_until: null },
+      thread: threadOf(),
     },
   ]);
   const whoAmI = spyOn(api, "whoAmI").mockResolvedValue({
@@ -3347,7 +3248,7 @@ test("the ask's @ picker says an answer waits for a Not running role and Ask bac
   const architecture = spyOn(api, "getArchitecture").mockResolvedValue(architectureTree());
   const collaborators = spyOn(api, "getIssueCollaborators").mockResolvedValue(
     issueCollaborators({
-      agents: [
+      items: [
         {
           kind: "session",
           last_at: null,
@@ -3605,14 +3506,14 @@ test("AskCard compact variant keeps an open note visible when a real option is p
 test("AskCard compact variant keeps the focus on Answer while its answer is out, and hands it to the row when the answer lands", async () => {
   const user = userEvent.setup();
   const input = ask({ options: [{ label: "Ship" }, { label: "Hold" }] });
-  let release: (value: Ask) => void = () => {};
+  let release: (value: AskV2) => void = () => {};
   let calls = 0;
   const { view } = renderCard(
     <div data-testid="row" tabIndex={-1}>
       <AskCard
         answerAsk={() => {
           calls += 1;
-          const held = Promise.withResolvers<Ask>();
+          const held = Promise.withResolvers<AskV2>();
           release = held.resolve;
           return held.promise;
         }}
@@ -3653,7 +3554,7 @@ test("while one of the card's writes is out, its other sends are held and send n
   const input = ask({ options: [{ label: "Ship" }, { label: "Hold" }] });
   const answers: AnswerAskInput[] = [];
   const questions: string[] = [];
-  const answerOut = Promise.withResolvers<Ask>();
+  const answerOut = Promise.withResolvers<AskV2>();
   const questionOut = Promise.withResolvers<Comment>();
   const { view } = renderCard(
     <AskCard
@@ -3713,6 +3614,14 @@ test("the compact card's Answer waits for a picture its box is still taking, wit
     await landed;
     return { artifact: { name: "shot.png", slug: "shot-png" }, version: { number: 1 } } as never;
   });
+  // The picture's markdown names a document of CORE-1, which the reference in the answer draws
+  // from the issue's own read (`issueSummaryQuery`, `GET /api/v2/issues/{key}`).
+  const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue({
+    artifacts: [{ id: "artifact-shot", kind: "image", name: "shot.png", slug: "shot-png" }],
+    key: "CORE-1",
+    status: "todo",
+    title: "Fix the thing",
+  } as never);
   const input = ask({ options: [{ label: "Ship" }, { label: "Hold" }] });
   const { view } = renderCard(
     <AskCard
@@ -3763,6 +3672,7 @@ test("the compact card's Answer waits for a picture its box is still taking, wit
     );
   } finally {
     view.unmount();
+    getIssueSummary.mockRestore();
     uploadArtifact.mockRestore();
   }
 });

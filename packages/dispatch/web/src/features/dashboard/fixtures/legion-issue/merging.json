@@ -4,7 +4,7 @@
   "configured": true,
   "state": {
     "phase": "merging",
-    "phase_since": "2026-11-25T14:04:55.484528Z",
+    "phase_since": "2026-12-01T05:17:48.683201Z",
     "phase_start_seen": false,
     "roles": [{ "role": "architect", "state": "working" }, { "role": "planner", "state": "idle" }],
     "slot": null,
@@ -12,6 +12,6 @@
     "blocked_by": [],
     "waiting_on": null
   },
-  "read": { "at": "2026-11-25T14:04:55.484528Z", "ok": true, "error": null },
+  "read": { "at": "2026-12-01T06:17:48.683201Z", "ok": true, "error": null },
   "runs_revision": 0
 }

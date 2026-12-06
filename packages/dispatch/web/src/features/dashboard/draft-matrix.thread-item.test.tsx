@@ -38,15 +38,15 @@ import {
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { sentRequest, stopSend } from "../../__tests__/stop-late-write";
 import { api } from "../../api/client";
-import type { IssueAskRow, IssueDetails, Message } from "../../api/types";
+import type { AskV2, IssueDetails, Message } from "../../api/types";
 import { answeredAsk, thread as askRead } from "../inbox/ask-card-fixture";
 import { NoTooltips } from "../issue-page/NoTooltips";
 import { AppProviders } from "../issue-page/slots/stage-fixtures";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { NOTHING_PUBLISHED } from "../refs/reference-names";
 import { replyRow } from "../threads/replies-fixture";
-import asksOpenBody from "./fixtures/asks-open.json";
-import issueBody from "./fixtures/issue.json";
+import asksOpenBody from "./fixtures/asks-open-v2.json";
+import issueBody from "./fixtures/issue-v2.json";
 import { replySendKey, threadQuery } from "./ThreadItem";
 import type { WaitingItem } from "./useWaitingItems";
 import { WAITING_STEP, WaitingList } from "./WaitingList";
@@ -72,7 +72,7 @@ function threadItem(kind: ThreadKind, id = `${kind}-root`): Thread {
 }
 
 function question(id: string): WaitingItem {
-  const base = asksOpenBody[0] as unknown as IssueAskRow;
+  const base = asksOpenBody.items[0] as unknown as AskV2;
   return { ask: { ...base, id, issue_key: ISSUE.key }, at: AT, id, kind: "question" };
 }
 
@@ -120,11 +120,11 @@ function serveThreads(beforeRead?: () => Promise<void> | undefined): void {
     spyOn(api, "listAgents").mockResolvedValue([]),
     spyOn(api, "getComment").mockImplementation(async (id) => {
       await beforeRead?.();
-      return { comment: comment(id), replies: [] };
+      return { ...comment(id), replies: [] };
     }),
-    spyOn(api, "getMessage").mockImplementation(async (_key, id) => {
+    spyOn(api, "getMessage").mockImplementation(async (id) => {
       await beforeRead?.();
-      return { message: message(id), replies: [] };
+      return { ...message(id), replies: [] };
     }),
     spyOn(api, "getAsk").mockImplementation(async (id) => {
       await beforeRead?.();
@@ -271,12 +271,14 @@ for (const kind of ["comment", "message"] as const) {
       act(() => {
         if (kind === "comment") {
           client.setQueryData(["comment", item.id], {
-            comment: { ...comment(item.id), ...deleted },
+            ...comment(item.id),
+            ...deleted,
             replies: [],
           });
         } else {
           client.setQueryData(["issue-message", ISSUE.key, item.id], {
-            message: { ...message(item.id), ...deleted },
+            ...message(item.id),
+            ...deleted,
             replies: [],
           });
         }

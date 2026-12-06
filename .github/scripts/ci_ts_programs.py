@@ -132,7 +132,9 @@ LISTED = [
      "their five programs import and what those import, and no other: the SPA build resolves each entry the dashboard imports "
      "through the package's own exports, whose `packages/contracts/package.json#browser` condition names the same sources, "
      "and the dashboard imports ./legion-api, which its tsc programs compile: the SPA's sources take its types alone, "
-     "and the e2e seed takes `packages/dispatch/e2e/dashboard-seed.ts#LEGION_CLAIM_STATES` as a value, which Playwright's Node run reads from dist/legion-api.js"),
+     "and the e2e seed takes `packages/dispatch/e2e/dashboard-seed.ts#LEGION_CLAIM_STATES` as a value, which Playwright's Node run reads from dist/legion-api.js, "
+     "and ./dispatch-api-v2, the `/api/v2` types entry, which its tsc programs compile with the generated module it re-exports: "
+     "the SPA's sources (web/src/api/paths.ts, web/src/api/types.ts) and the e2e helpers (e2e/api.ts) import it as types alone"),
     # The browser suite has no tsc program of its own. Its rows drive the SPA built from
     # packages/dispatch, which bundles the proof editor, and the Playwright config and the e2e
     # helpers it loads are packages/dispatch/e2e, which the dashboard's e2e program compiles: that
@@ -147,10 +149,13 @@ LISTED = [
     # (`packages/dispatch/e2e/__tests__/contracts-build-entries.test.ts` holds the script to every
     # one of them, ./legion-api among them, whose types the SPA's sources import and whose
     # `packages/dispatch/e2e/dashboard-seed.ts#LEGION_CLAIM_STATES` the e2e seed imports as a
-    # value, read from dist/legion-api.js by Playwright's Node run); the dashboard's tsc programs
-    # compile every one of them, and so the build compiles nothing outside dispatch_ui's set. A
-    # change that breaks the package's full `build` fails the contracts job's own
-    # `Build contracts` step, whose filter takes the whole tree.
+    # value, read from dist/legion-api.js by Playwright's Node run, and ./dispatch-api-v2, the
+    # `/api/v2` types entry, which the dashboard (packages/dispatch/web/src/api/paths.ts,
+    # web/src/api/types.ts) and the e2e helpers (e2e/api.ts) import as types alone, so its
+    # bundle is one no row loads); the dashboard's tsc programs compile every one of them, and
+    # so the build compiles nothing outside dispatch_ui's set. A change that breaks the
+    # package's full `build` fails the contracts job's own `Build contracts` step, whose filter
+    # takes the whole tree.
     ("dispatch_browser", "packages/contracts/src", ("dispatch_ui", "dispatch_two_builds_go"),
      "the browser suite runs the SPA built from packages/dispatch and the Playwright config and e2e helpers of "
      "packages/dispatch/e2e, which load the contracts modules dispatch_ui's programs compile, and its rows spawn "

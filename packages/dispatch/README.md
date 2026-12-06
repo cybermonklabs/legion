@@ -13,6 +13,39 @@ the Inbox at `/`, an issue workspace at `/issues/:key/*`, and the
 settings page at `/settings`; TanStack Query and the live socket's events
 feed keep the issue, Inbox, documents, and sidebar current.
 
+Every API request goes to `/api/v2`, through the paths and types `@legion/contracts/dispatch-api-v2`
+generates from `packages/contracts/schemas/dispatch-openapi-v2.json`. Every write sends an
+`Idempotency-Key` and retries under it, `PUT` and `DELETE` included, and a list the page shows whole
+is read page by page until it holds the list's `total` (`web/src/api/whole-list.ts`). A list that
+can change while it is read is read at one instant where its route answers `as_of` and a cut serves
+the read: the first page at the present, and every later page at the instant that answer names in
+`Dispatch-As-Of`; where the first answer names no instant, as a Dispatch that names none answers,
+every page is read at the present by key. Each of its rows is kept once by its key, and the read
+starts again, three times at most, when a key repeats, when a later page's `total` differs from the
+first page's, when the rows kept differ in number from `total`, or when a later page at the instant
+names in `Dispatch-As-Of-Absent` a member that the read's views draw or is refused its `as_of` (`400
+AS_OF_NOT_SERVED`, `400 INVALID_AS_OF`, or `400 QUERY_KEY_UNKNOWN` naming `as_of` in its `key`, as a
+Dispatch that takes no `as_of` refuses it); the read then takes the whole list again at the present
+with no `as_of`. After the third read again the page shows its read error with Retry. A
+`QUERY_KEY_UNKNOWN` that names another key is no such refusal. A page that leaves out only members
+no view of the read draws is kept. The census of reads at an instant
+(`web/src/api/whole-list-census.ts`) names those members for each read, and the type of the read's
+rows holds, of the members a cut can leave out, only the ones its entry names, so a view that starts
+to draw another fails `tsc` until the entry names it. A list whose cut leaves out a member the views
+draw of every row, as the issue list's `route_status`, is read by key at the present. The agents
+list is read by position on its session id (`after`) and sorted by the page. A Dispatch that takes
+no `after` answers a page that sends none, the first page among them, newest heartbeat first, and
+refuses an `after` (`400 QUERY_KEY_UNKNOWN` naming `after`), so the read checks each page: its
+session ids ascend, and the first id of each later page sorts after the `after` that page sent (a
+first page shorter than its `limit` holds the whole list, and needs no check). A page that fails the
+check, or whose `after` is refused, makes the read take the whole list again by offset at the
+present, keeping each session once by its key, and that read counts toward the three. The census of
+whole-list reads in `web/src/__tests__/client.test.ts` names each read's class. `/api/v1` is
+deprecated and ends at the instant a deployment sets in `DISPATCH_API_V1_END`. The one `/api/v1`
+request left replays a write a build before it saved, to the path it was first sent to and under its
+own key; once the deployment has ended `/api/v1`, that replay is answered `410`, dropped, and the
+page says the write was not saved.
+
 The desktop shell has a sidebar, issue content, and review margin. Issue content has Spec,
 Conversation, Children, Artifacts, and Activity tabs; the Conversation lists one card per
 conversation and the Activity tab holds the issue's whole event history. The Spec document
@@ -27,7 +60,7 @@ is coarse. A touch screen is a coarse pointer. With only a mouse, each control k
 by its own classes.
 
 An upload replaces whatever document the owner already holds under the name being uploaded, so it names the token of the version it replaces.
-It reads that document's token when the person chooses the file to upload (`GET /api/v1/issues/{key}/artifacts/{slug}/text`, which resolves a slug or a filename) and sends it as the upload's `precondition`, so a write landing between that choice and the upload is refused `409 PRECONDITION_FAILED` instead of writing over the text it left.
+It reads that document's token when the person chooses the file to upload, from the owner's list of documents read at that name (`GET /api/v2/issues/{key}/artifacts?include=text&slug=<name>` or, for a project's own document, `GET /api/v2/projects/{key}/artifacts?issue=none&include=text&slug=<name>`, whose `slug` takes a slug or a filename), and sends it as the upload's `precondition`, so a write landing between that choice and the upload is refused `409 PRECONDITION_FAILED` instead of writing over the text it left.
 That is the whole window the dashboard guards: a change made before the file was chosen is replaced without a refusal, since the upload names the token the document held at the choice.
 Every attempt of one press sends that one token, because the idempotency key covers the whole request body.
 A first upload of a name replaces no version and names no token, and neither does a document whose tree is outside the Proof schema: it renders no markdown and so has no token, and an upload is how it is repaired.
@@ -131,7 +164,7 @@ disabled NATS, and a private loopback fake Envoy with no token. `FAKE_ENVOY_PORT
 `ENVOY_IMAGE_TAG` are its only required inputs: the acceptance service derives its `ENVOY_URL`
 from `FAKE_ENVOY_PORT`, so it is the one harness port this recipe sets, and `e2e:deployed` starts
 the fake listener on it. Before any row runs,
-`e2e:deployed` puts a session in that fake and requires the server's `GET /api/v1/agents` to list
+`e2e:deployed` puts a session in that fake and requires the server's `GET /api/v2/agents` to list
 it, so a server reading another Envoy listener refuses the run instead of answering it from the
 wrong sessions (`e2e/global-setup.ts`). With `PLAYWRIGHT_BASE_URL` set that hook starts only the
 fake Envoy and the plain-HTTP proxy, the latter on a

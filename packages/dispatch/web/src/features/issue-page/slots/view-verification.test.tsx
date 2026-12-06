@@ -114,8 +114,11 @@ function answerVerificationReads(
   );
   spyOn(api, "getIssueResults").mockImplementation(() =>
     answer({
-      checks: [check({ block_id: CHECK })],
       issue: KEY,
+      items: [check({ block_id: CHECK })],
+      limit: 50,
+      offset: 0,
+      total: 1,
       verification_artifact_id: VERIFICATION_DOCUMENT.id,
     })
   );

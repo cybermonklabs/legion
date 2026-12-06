@@ -60,7 +60,7 @@ export interface HarnessProcess {
    *  `exitCode` and `signalCode` say how it ended. */
   readonly child: ChildProcess;
   /** The file its output goes to under `logDir`, or undefined when it goes to this process's
-   *  stderr. */
+   *  stderr alone. */
   readonly log: string | undefined;
   /** Settles once the process has closed its output and all of it is written. */
   readonly drained: Promise<void>;
@@ -103,6 +103,9 @@ export interface HarnessOptions {
   /** A directory for each process's output, as `<id>.log`; unset, it goes to this process's
    *  stderr. */
   readonly logDir?: string;
+  /** With `logDir`, each process's output goes to this process's stderr as well as to its file:
+   *  a run of one stack, whose reader has its servers' output there (`e2e/harness-pool.ts`). */
+  readonly stderrToo?: boolean;
   /** Aborting it while the harness starts stops every process started so far, and the start
    *  rejects with `Interrupted`. */
   readonly signal?: AbortSignal;
@@ -123,15 +126,25 @@ interface ManagedProcess {
   webDistOverride: string | undefined;
 }
 
-/** Copies the process's output to `logDir` or this process's stderr (`watchOutput`), and reads
- *  each line for the listener's report. */
-function watch(running: PipedRunning, listener: HarnessListener, logDir?: string): Watched {
+/** Copies the process's output to `logDir`, this process's stderr or both (`watchOutput`), and
+ *  reads each line for the listener's report. */
+function watch(
+  running: PipedRunning,
+  listener: HarnessListener,
+  logDir: string | undefined,
+  stderrToo: boolean
+): Watched {
   const log = logDir === undefined ? undefined : join(logDir, `${listener.id}.log`);
   let port: number | undefined;
-  const output = watchOutput(running, log, (line) => {
-    const match = port === undefined ? listener.report.exec(line) : null;
-    if (match !== null) port = Number(match[1]);
-  });
+  const output = watchOutput(
+    running,
+    log,
+    (line) => {
+      const match = port === undefined ? listener.report.exec(line) : null;
+      if (match !== null) port = Number(match[1]);
+    },
+    stderrToo
+  );
   return { ...output, listener, reported: () => port };
 }
 
@@ -235,6 +248,9 @@ export async function startHarness(options: HarnessOptions = {}): Promise<Harnes
   const given = harnessPorts(environment);
   const listeners = options.listeners ?? targetedListeners();
   if (options.logDir !== undefined) mkdirSync(options.logDir, { recursive: true });
+  // Each process's output goes where the options send it, whoever starts the process.
+  const watchListener = (running: PipedRunning, listener: HarnessListener): Watched =>
+    watch(running, listener, options.logDir, options.stderrToo === true);
   const supervisor = new Supervisor();
   const interrupt = () => supervisor.interrupt();
   options.signal?.addEventListener("abort", interrupt, { once: true });
@@ -271,7 +287,7 @@ export async function startHarness(options: HarnessOptions = {}): Promise<Harnes
         ...heldInputs,
       };
       const running = supervisor.startPiped(listener.name, listener.argv, dispatchPackage, baseEnv);
-      const watched = watch(running, listener, options.logDir);
+      const watched = watchListener(running, listener);
       processes.push(watched);
       env[harnessVariables[listener.key]] = String(
         await serving(watched, given[listener.key].port, supervisor)
@@ -301,7 +317,7 @@ export async function startHarness(options: HarnessOptions = {}): Promise<Harnes
           `http://127.0.0.1:${proxyPort}`,
           supervisor,
           processes,
-          options.logDir
+          watchListener
         )
       : undefined;
 
@@ -319,7 +335,7 @@ function createProcessControl(
   proxyOrigin: string,
   supervisor: Supervisor,
   processes: Watched[],
-  logDir: string | undefined
+  watchListener: (running: PipedRunning, listener: HarnessListener) => Watched
 ): HarnessProcessControl {
   let queue: Promise<void> = Promise.resolve();
   const serialized = <T>(work: () => Promise<T>): Promise<T> => {
@@ -381,7 +397,7 @@ function createProcessControl(
       dispatchPackage,
       startEnv
     );
-    const watched = watch(running, state.listener, logDir);
+    const watched = watchListener(running, state.listener);
     try {
       await serving(watched, state.givenPort, supervisor);
     } catch (error) {

@@ -12,6 +12,7 @@ import {
   useNavigate,
 } from "react-router-dom";
 
+import { emptyPage } from "../../../__tests__/network";
 import { ApiError, api } from "../../../api/client";
 import type { IssueDetails } from "../../../api/types";
 import { KEY } from "../../decision-card/decision-fixture";
@@ -262,21 +263,21 @@ export function stubReads(): { mockRestore(): void }[] {
       spec_artifact_id: "",
     }),
     spyOn(api, "getIssueDecisions").mockResolvedValue({
-      decisions: [],
+      ...emptyPage,
       document: null,
       open_questions: [],
     }),
     spyOn(api, "getIssueResults").mockResolvedValue({
-      checks: [],
+      ...emptyPage,
       issue: KEY,
       verification_artifact_id: "",
     }),
-    spyOn(api, "getIssueReferences").mockResolvedValue({ members: [], truncated: false }),
+    spyOn(api, "getIssueReferences").mockResolvedValue(emptyPage),
     spyOn(api, "listIssueAsks").mockResolvedValue([]),
     spyOn(api, "listComments").mockResolvedValue([]),
     spyOn(api, "listIssueMessages").mockResolvedValue([]),
     spyOn(api, "getArtifactBlocks").mockResolvedValue([]),
     spyOn(api, "whoAmI").mockResolvedValue({ event_head: "0", kind: "user", login: "alice" }),
-    spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] }),
+    spyOn(api, "getReferenceTargets").mockResolvedValue(emptyPage),
   ];
 }

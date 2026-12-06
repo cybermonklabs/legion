@@ -57,9 +57,10 @@ const listAnswerEntryBytes = 256
 // feed never share an entry, and the comment list of /api/v1, a bare array, and of /api/v2, one
 // page of an envelope, never answer for each other: each version's route is the key's own.
 const (
-	commentListRoute   = http.MethodGet + " /api/v1/issues/{key}/comments"
-	commentListV2Route = http.MethodGet + " /api/v2/issues/{key}/comments"
-	eventFeedRoute     = http.MethodGet + " /api/v1/issues/{key}/events"
+	commentListRoute      = http.MethodGet + " /api/v1/issues/{key}/comments"
+	commentListV2Route    = http.MethodGet + " /api/v2/issues/{key}/comments"
+	commentThreadsV2Route = http.MethodGet + " /api/v2/issues/{key}/comment-threads"
+	eventFeedRoute        = http.MethodGet + " /api/v1/issues/{key}/events"
 )
 
 // listAnswerKey is everything that decides one list answer's bytes. The ETag carries what the

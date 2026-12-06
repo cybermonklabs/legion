@@ -2,16 +2,26 @@ import { act } from "@testing-library/react";
 
 import { nextFrame } from "../../__tests__/frames";
 import { issue } from "../../__tests__/issue-picks";
-import type { Issue, IssueClaim, IssueDetails, UpdateIssueInput } from "../../api/types";
+import type { Issue, IssueClaim, IssueDetails, PatchIssueV2Input } from "../../api/types";
 
 // What tests of the issue's writes share: the server's answer to a PATCH of the issue
 // (`shared-writes.test.ts`, `IssueMargin.test.tsx`, `issue-writes.test.tsx`), the issue the
 // claim's tests claim and release, with the claims they put on it, and the wait the tests of
 // Details' focus make before they read where a hand-off left it.
 
-/** The server answers a PATCH with the narrow `Issue`: no artifacts, children or open asks. */
+/** The server answers a PATCH with the narrow `Issue`: its own fields, without what only the
+ *  issue page's read includes. */
 export function narrowIssue(details: IssueDetails): Issue {
-  const { artifacts: _artifacts, children: _children, open_asks: _openAsks, ...rest } = details;
+  const {
+    artifacts: _artifacts,
+    children: _children,
+    design_gates: _designGates,
+    open_asks: _openAsks,
+    progress: _progress,
+    reach: _reach,
+    referenced_by_count: _referencedBy,
+    ...rest
+  } = details;
   return rest;
 }
 
@@ -20,7 +30,7 @@ export function narrowIssue(details: IssueDetails): Issue {
  *  body names is written through, but for `rank`, `components` and `advances`: the body holds
  *  each in the request's own shape - the rank's neighbours, the components' input, a list of
  *  priority ids - which the answer states resolved instead, so each is left to the issue's own. */
-export function patchAnswer(issue: IssueDetails, input: UpdateIssueInput): Issue {
+export function patchAnswer(issue: IssueDetails, input: PatchIssueV2Input): Issue {
   const {
     rank: _rank,
     components: _components,
@@ -32,7 +42,9 @@ export function patchAnswer(issue: IssueDetails, input: UpdateIssueInput): Issue
   } = input;
   return narrowIssue({
     ...issue,
-    ...update,
+    // The document types the body's clearable fields (`assignee`, `parent`, `priority`, `repo`)
+    // as `unknown`: each is the value the write stores.
+    ...(update as Partial<IssueDetails>),
     status: status ?? issue.status,
     title: title ?? issue.title,
   });

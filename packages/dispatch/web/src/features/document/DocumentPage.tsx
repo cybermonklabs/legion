@@ -3,7 +3,7 @@ import { type ReactNode, useCallback, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 
 import { api, isSubscriberNotFound, removedEvenIfGone } from "../../api/client";
-import type { Artifact } from "../../api/types";
+import type { ArtifactV2 } from "../../api/types";
 import { QueryError } from "../../components/QueryError";
 import { dangerText } from "../../theme/shell-classes";
 import { ArtifactDocument } from "../artifacts/ArtifactDocument";
@@ -28,7 +28,7 @@ import { useProjectArtifact } from "./useProjectArtifact";
  * unsubscribe of its own, never under another document's refusal with that document's
  * unsubscribe as its Retry.
  */
-function DocumentSubscribers({ artifact }: { readonly artifact: Artifact }): ReactNode {
+function DocumentSubscribers({ artifact }: { readonly artifact: ArtifactV2 }): ReactNode {
   const queryClient = useQueryClient();
   const subscribers = useQuery({
     queryKey: ["subscribers", artifact.id],
@@ -43,7 +43,6 @@ function DocumentSubscribers({ artifact }: { readonly artifact: Artifact }): Rea
       `${agentText.sessionText(sessionId, subscribers.data?.find((row) => row.session_id === sessionId)?.title)} unsubscribed from ${name}`,
     // An unsubscribe made again after one that landed finds the session no longer subscribed
     // (`404 SUBSCRIBER_NOT_FOUND`), which is the unsubscribe done (`removedEvenIfGone`).
-    method: "DELETE",
     write: async ({ artifactId, sessionId }, bounds) => {
       await removedEvenIfGone(
         api.unsubscribeArtifactSession(artifactId, sessionId, bounds),

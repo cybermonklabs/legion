@@ -125,12 +125,22 @@ import { IPHONE_13 } from "./issue-page-p";
 import { TYPEFACE, typefaceAddress, typefaceStatuses } from "./issue-page-typeface";
 import { verificationCheck } from "./issue-page-v";
 import { settledScrollTop } from "./mermaid-helpers";
+import { isBlocksRead } from "./reads";
 import { expectIssueReference } from "./reference-surfaces";
 import { settledValue } from "./settled";
 import { expect, test } from "./test";
 import { type ApiRequests, expectLoadSettled, watchApiRequests } from "./traffic";
 import { assertPageFits } from "./unclipped";
 import { asUser } from "./users";
+
+/** The reads the Spec view's rows wait on, which a row holds or refuses: the blocks of the spec
+ *  document (`GET /api/v2/artifacts/{id}?include=blocks`) and the issue's coverage. */
+function isSpecRead(url: URL, seeded: { key: string; specArtifactId: string }): boolean {
+  return (
+    isBlocksRead(url, seeded.specArtifactId) ||
+    url.pathname === `/api/v2/issues/${seeded.key}/coverage`
+  );
+}
 
 /**
  * The Spec view's rows of the new issue page: the issue's three sentences, the Contents list and
@@ -956,13 +966,13 @@ test("a spec node shows the decisions that shaped it at every version", async ({
     const decisionsSlug = (await getArtifact(seeded.decisionsArtifactId)).slug;
     const decisionNode = (index: number) =>
       blockNodeId(decisionsSlug, seeded.decisions[index] ?? "");
-    const stored = (await getIssueDecisions(seeded.key)).decisions ?? [];
+    const stored = (await getIssueDecisions(seeded.key)).items ?? [];
     expect(
       stored.some((one) => one.kind === "person"),
       "the seed holds no decision the server reads as a person's"
     ).toBe(true);
     const answered = await getAsk(seeded.answeredAskId);
-    const answer = answered.ask.answer?.text ?? "";
+    const answer = answered.answer?.text ?? "";
     expect(answer, "the seeded ask holds no answer to quote").not.toBe("");
     const quote = firstLineOf(answer).line;
     // An agent's decision is quoted by its first block's line, as every one-line place cuts a
@@ -1003,7 +1013,7 @@ test("a spec node shows the decisions that shaped it at every version", async ({
     ).toEqual([statement(3), statement(4), statement(5)]);
     expect(mine[0]?.text).toContain(SPEC_WORDS.said_you);
     expect(mine[0]?.text).toContain(`“${quote}”`);
-    expect(mine[0]?.text).toContain(answered.ask.question);
+    expect(mine[0]?.text).toContain(answered.question);
     expect(mine[0]?.text).toContain("alice");
     await expect(
       yours.locator("[data-spec-whole]"),
@@ -1025,7 +1035,7 @@ test("a spec node shows the decisions that shaped it at every version", async ({
     // statement a second decision shaped names it after the first. The person's decision answers
     // a question, so its line gives that question's first sentence after "because:", then the
     // quote: the seeded question is one sentence, so its first sentence is the whole of it.
-    const question = answered.ask.question;
+    const question = answered.question;
     expect(question, "the seeded question is not one sentence").toMatch(/^[^.!?]+[.!?]$/u);
     // The lines are read again until every one of them holds what follows: a line is drawn from
     // the tree as well as from the decisions and asks reads, and a quote or a question names a
@@ -1168,7 +1178,7 @@ test("a spec node shows the decisions that shaped it at every version", async ({
     });
     /** The tie of the row's own decision to statement 7, as today's decisions read holds it. */
     const seventhTie = async () => {
-      const decisions = (await getIssueDecisions(seeded.key)).decisions ?? [];
+      const decisions = (await getIssueDecisions(seeded.key)).items ?? [];
       const made = decisions.find((one) => one.heading === LONG_DECISION);
       return made?.links?.find((link) => link.to.block_id === requirementBlockId(7));
     };
@@ -2002,14 +2012,10 @@ test("the Spec view opened at its address with its statements' reads refused put
 }) => {
   await phase(browser, seedNoChildren, async (page, seeded) => {
     await page.setViewportSize({ height: DESKTOP.height, width: DESKTOP.width });
-    const refused = new Set([
-      `/api/v1/artifacts/${seeded.specArtifactId}/blocks`,
-      `/api/v1/issues/${seeded.key}/coverage`,
-    ]);
     // Every read of the spec's blocks and of the coverage is refused, from the page's first load
     // on.
     await page.route(
-      (url) => refused.has(url.pathname),
+      (url) => isSpecRead(url, seeded),
       (route) =>
         route.fulfill({ json: { code: "INTERNAL", error: "read unavailable" }, status: 500 })
     );
@@ -2107,11 +2113,7 @@ test("an address on the Spec view lands on a statement, on a comment it draws an
     // A comment of the issue, with the coverage read and the spec's blocks read held until the
     // comment's row is drawn.
     const comment = body.locator(`[data-node-row][data-node-id="${seeded.commentId}"]`);
-    const heldPaths = new Set([
-      `/api/v1/artifacts/${seeded.specArtifactId}/blocks`,
-      `/api/v1/issues/${seeded.key}/coverage`,
-    ]);
-    const heldRead = (url: URL): boolean => heldPaths.has(url.pathname);
+    const heldRead = (url: URL): boolean => isSpecRead(url, seeded);
     const held = Promise.withResolvers<void>();
     await page.route(heldRead, async (route) => {
       await held.promise;
@@ -2202,11 +2204,7 @@ test("at 390 px the row a key left the reader on during the Spec view's load sta
     const body = issuePage(page).locator("[data-spec-body]");
     const statements = body.locator("[data-spec-statement]");
     const comment = body.locator(`[data-node-row][data-node-id="${seeded.commentId}"]`);
-    const heldPaths = new Set([
-      `/api/v1/artifacts/${seeded.specArtifactId}/blocks`,
-      `/api/v1/issues/${seeded.key}/coverage`,
-    ]);
-    const heldRead = (url: URL): boolean => heldPaths.has(url.pathname);
+    const heldRead = (url: URL): boolean => isSpecRead(url, seeded);
     for (const key of ["End", "ArrowDown"] as const) {
       const keyHeld = Promise.withResolvers<void>();
       await page.route(heldRead, async (route) => {
@@ -2479,7 +2477,7 @@ test("a press on Decisions before the counts arrive opens Decisions, and no cont
   test.setTimeout(120_000);
   await phase(browser, seedWholeIssue, async (page, seeded) => {
     const countPaths = new Set(
-      ["coverage", "decisions", "results"].map((read) => `/api/v1/issues/${seeded.key}/${read}`)
+      ["coverage", "decisions", "checks"].map((read) => `/api/v2/issues/${seeded.key}/${read}`)
     );
     const countRead = (url: URL): boolean => countPaths.has(url.pathname);
     /** Holds every read the counts come from, from now until the call it hands back. */

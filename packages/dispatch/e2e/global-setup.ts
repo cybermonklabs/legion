@@ -54,6 +54,7 @@ import { chromium, type FullConfig, type FullProject, firefox, webkit } from "@p
 import { resetFakeEnvoy, setLiveSessions } from "./agents";
 import { baseUrlOf, devSignInPath, listAgents, sessionCookieFrom } from "./api";
 import { busRunOf, stubProjectNames } from "./configurations";
+import { firstRolloutCommit } from "./first-rollout";
 import { type Stack, startStacks } from "./harness-pool";
 import { harnessPorts, refuseStackConflicts, stacksVariable } from "./harness-ports";
 import {
@@ -164,8 +165,15 @@ async function checkStack(stack: Stack, count: number): Promise<void> {
     title: "e2e preflight",
   };
   const fake = `the fake Envoy this run started on 127.0.0.1:${ports.fakeEnvoy.port} (${ports.fakeEnvoy.variable}${which})`;
+  // The first-rollout run's B is a build that serves no `/api/v2` (e2e/first-rollout.ts), so it
+  // has no `GET /api/v2/agents` to read: that run reads A's alone, and every other run reads each
+  // process's.
   const targets: readonly (DispatchProcess | undefined)[] =
-    harnessProcessCount === 2 ? dispatchProcesses : [undefined];
+    harnessProcessCount === 2
+      ? firstRolloutCommit === undefined
+        ? dispatchProcesses
+        : ["a"]
+      : [undefined];
   await setLiveSessions([sentinel], ports.fakeEnvoy.port);
   try {
     for (const target of targets) {

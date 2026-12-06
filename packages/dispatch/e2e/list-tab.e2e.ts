@@ -731,7 +731,7 @@ test("a priority description saves and reopens a renumbered sublist", async ({ p
   const saved = page.waitForResponse(
     (answer) =>
       answer.request().method() === "PATCH" &&
-      answer.url().endsWith(`/api/v1/priorities/${priority.id}`)
+      answer.url().endsWith(`/api/v2/priorities/${priority.id}`)
   );
   await page.keyboard.press("Tab");
   const nested: Item[] = [

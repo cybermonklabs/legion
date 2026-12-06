@@ -94,7 +94,7 @@ export async function seedControllerP0(file: string, project: string): Promise<v
   const week = monday.toISOString().slice(0, 10);
 
   await createProject({ key: project, name: "Document tools" }, OWNER);
-  await putProjectDefaultAssignee(project, { assignee: PERSON }, OWNER);
+  await putProjectDefaultAssignee(project, PERSON, OWNER);
   const issues: Issue[] = [];
   async function fileIssue(
     { part, title, spec }: IssueText,

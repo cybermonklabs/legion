@@ -98,15 +98,15 @@ type ReadPost = ReplyParent & { readonly id: string };
 export function replyParentOf(
   target: ReplyTarget | null,
   comments: readonly ReadPost[],
-  messages: readonly { readonly message: ReadPost; readonly replies: readonly ReadPost[] | null }[]
+  messages: readonly (ReadPost & { readonly replies: readonly ReadPost[] | null })[]
 ): ReplyParent | undefined {
   if (target === null) return undefined;
   if (target.parentKind === "comment") {
     return comments.find((comment) => comment.id === target.id);
   }
-  for (const read of messages) {
-    if (read.message.id === target.id) return read.message;
-    const reply = read.replies?.find((message) => message.id === target.id);
+  for (const message of messages) {
+    if (message.id === target.id) return message;
+    const reply = message.replies?.find((replied) => replied.id === target.id);
     if (reply !== undefined) return reply;
   }
   return undefined;

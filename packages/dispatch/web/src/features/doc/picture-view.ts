@@ -7,7 +7,6 @@ import {
   TextSelection,
 } from "@legion/proof-editor";
 
-import { artifactVersionPath } from "../../api/client";
 import { pictureClassName } from "../refs/DispatchPicture";
 import { isPlainClick, openPictureLightbox } from "../refs/picture-lightbox";
 import {
@@ -133,12 +132,10 @@ export function pictureView(
     img.setAttribute("src", src);
   };
   let stopWatching = () => {};
-  if (named === undefined) {
-    showLink();
-  } else if (named.version !== undefined) {
-    showPicture(artifactVersionPath(named.owner, named.slug, named.version));
-  } else {
-    showLink();
+  showLink();
+  if (named !== undefined) {
+    // `/api/v2` addresses a version's bytes by the document's id, which the reference names by
+    // its owner and slug, so a pinned version too is drawn once the document's summary is read.
     stopWatching = watchPicture(route, (src) => {
       if (src === shown) return;
       if (src === undefined) showLink();

@@ -1,5 +1,4 @@
 import { beforeAll, describe, expect, spyOn, test } from "bun:test";
-import type { MessageThreadPage } from "@legion/contracts";
 import type { QueryClient } from "@tanstack/react-query";
 import { act, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
@@ -8,32 +7,33 @@ import { newQueryClient, signedInAsReader } from "../../../__tests__/draft-matri
 import { pressAsInputMethod } from "../../../__tests__/input-method-keys";
 import { plannerAgent } from "../../../__tests__/search-fixture";
 import { api } from "../../../api/client";
-import type { Message } from "../../../api/types";
+import type { Message, MessageThreadPage } from "../../../api/types";
 import { agentsQuery } from "../../refs/agent-registry";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
 import { CONTROL_LABELS } from "../page-words";
 import messageCreatedBody from "./fixtures/message-created.json";
 import messagesInBody from "./fixtures/messages-in.json";
-import { answerThreads, drawThreads, KEY, stubWindow, threadsAt } from "./threads-view-fixture";
+import { KEY } from "./thread-fixtures";
+import { answerThreads, drawThreads, stubWindow, threadsAt } from "./threads-view-fixture";
 
 /**
  * The message boxes of an opened record (dispatch://INFRA-5704/spec#b-r-new-thread, R10, R15):
  * the box at the foot and the box under an entry say before the send that a send to a live party
  * that advertises no delivery mode records a failed attempt, as New thread's box says it
  * (`NewThread.test.tsx`), and the send goes as it would without the warning. The record is the
- * reader's message to the planner's role over the server's answers captured at the stack base
- * (`fixtures/README.md`). No capture holds the agent registry, so each case puts the registry's
- * answer in the cache before the record opens, as a page that read it earlier holds it, with the
- * planner as every picker's test draws it (`__tests__/search-fixture.ts`).
+ * reader's message to the planner's role over the server's answers captured (`fixtures/README.md`).
+ * No capture holds the agent registry, so each case puts the registry's answer in the cache
+ * before the record opens, as a page that read it earlier holds it, with the planner as every
+ * picker's test draws it (`__tests__/search-fixture.ts`).
  */
 
-const MESSAGES = (messagesInBody as unknown as MessageThreadPage).threads ?? [];
+const MESSAGES = (messagesInBody as unknown as MessageThreadPage).items ?? [];
 
 /** The root of the message thread of All's first page whose words begin with `words`. */
 function messageRoot(words: string) {
-  const found = MESSAGES.find((row) => row.message.body.startsWith(words));
+  const found = MESSAGES.find((row) => row.body.startsWith(words));
   if (found === undefined) throw new Error(`No message page of the fixtures holds "${words}".`);
-  return found.message;
+  return found;
 }
 
 /** The reader's message to the planner's role (`role:planner`), with the planner's replies. */

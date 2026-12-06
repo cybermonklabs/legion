@@ -11,6 +11,7 @@ import { api } from "../../api/client";
 import { useEventFeed } from "../../api/event-feed";
 import { whoAmIQuery } from "../../api/queries";
 import type { Comment, DispatchEvent, MessageWithTrees } from "../../api/types";
+import { marksOf } from "../agents/marks-fixture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { comment as commentFixture } from "./margin-fixture";
 import { PinnedTab } from "./PinnedTab";
@@ -379,17 +380,19 @@ function openPinnedTab(pins: readonly string[], events: readonly DispatchEvent[]
     };
   const stubs = [
     spyOn(api, "getInbox").mockResolvedValue([]),
-    spyOn(api, "getMyState").mockResolvedValue({
-      "CORE-1": {
-        dismissed: pins.map((pin) => `pinned_items:${pin}`),
-        last_read_seq: 0,
-        pinned: false,
-        seq: 1,
-      },
-    }),
+    spyOn(api, "getMyState").mockResolvedValue(
+      marksOf("issue", {
+        "CORE-1": {
+          last_read_seq: 0,
+          pinned: false,
+          pinned_items: pins.map((pin) => `pinned_items:${pin}`),
+          seq: 1,
+        },
+      })
+    ),
     spyOn(api, "listIssueAsks").mockResolvedValue([]),
     spyOn(api, "listComments").mockImplementation(refusing([pinnedComment])),
-    spyOn(api, "getMessage").mockImplementation(refusing({ message: pinnedMessage, replies: [] })),
+    spyOn(api, "getMessage").mockImplementation(refusing({ ...pinnedMessage, replies: [] })),
     spyOn(api, "getIssueEvents").mockImplementation(refusing([...events])),
   ];
   const client = new QueryClient({

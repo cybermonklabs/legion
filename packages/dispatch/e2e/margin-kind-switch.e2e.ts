@@ -1,7 +1,12 @@
 /** @stack real two readers in one live document room */
-import type { Comment } from "../web/src/api/types";
-
-import { createComment, createIssue, createProject, getAsk, listComments } from "./api";
+import {
+  createComment,
+  createIssue,
+  createProject,
+  getAsk,
+  type ListedComment,
+  listComments,
+} from "./api";
 import {
   barAction,
   composer,
@@ -127,13 +132,13 @@ test("switching an anchored composer from Comment to Ask retypes its mark and as
         throw new Error("The switched ask has no margin id.");
       }
       const ask = await getAsk(askId);
-      if (ask.ask.anchor === null) {
+      if (ask.anchor === null) {
         throw new Error("The switched ask has no anchor.");
       }
-      expect(ask.ask.anchor.quote).toBe("brown");
+      expect(ask.anchor.quote).toBe("brown");
       await Promise.all([
-        expectMark(alicePage, ask.ask.anchor.mark_id, "brown"),
-        expectMark(bobPage, ask.ask.anchor.mark_id, "brown"),
+        expectMark(alicePage, ask.anchor.mark_id, "brown"),
+        expectMark(bobPage, ask.anchor.mark_id, "brown"),
       ]);
       expect(await listComments(issueKey, artifactId)).toEqual([]);
     }
@@ -146,7 +151,7 @@ test("a send holds every suggestion control and restores its replacement on refu
   await withReaders(browser, "Held suggestion", async ({ alicePage }) => {
     await selectEditorText(alicePage, "quick");
     await barAction(alicePage, "Suggest");
-    const refusal = await refusePosts(alicePage, "**/api/v1/issues/*/comments");
+    const refusal = await refusePosts(alicePage, "**/api/v2/issues/*/comments");
     const form = composer(alicePage);
     const reason = form.getByLabel("Reason");
     const replacement = form.getByLabel("Replacement");
@@ -168,7 +173,7 @@ test("a send holds every ask control", async ({ browser }) => {
   await withReaders(browser, "Held ask", async ({ alicePage }) => {
     await selectEditorText(alicePage, "brown");
     await barAction(alicePage, "Ask");
-    const refusal = await refusePosts(alicePage, "**/api/v1/issues/*/asks");
+    const refusal = await refusePosts(alicePage, "**/api/v2/issues/*/asks");
     const form = composer(alicePage);
     const question = form.getByLabel("Question");
     await question.fill("Why brown?");
@@ -190,7 +195,7 @@ test("an Escape in Send's task cannot open a margin Discard prompt", async ({ br
   await withReaders(browser, "Held margin close", async ({ alicePage }) => {
     await selectEditorText(alicePage, "brown");
     await barAction(alicePage, "Comment");
-    const refusal = await refusePosts(alicePage, "**/api/v1/issues/*/comments");
+    const refusal = await refusePosts(alicePage, "**/api/v2/issues/*/comments");
     const form = composer(alicePage);
     const field = form.getByLabel("Comment");
     await field.fill("Keep this draft");
@@ -287,7 +292,7 @@ test("undo and redo after a switch write back no comment mark when a sent sugges
       await barAction(alicePage, "Suggest");
       await composer(alicePage).getByLabel("Replacement").fill("red");
       await composer(alicePage).getByRole("button", { exact: true, name: "Send" }).click();
-      let suggestion: Comment | undefined;
+      let suggestion: ListedComment | undefined;
       await expect
         .poll(async () => {
           [suggestion] = await listComments(issueKey, artifactId);

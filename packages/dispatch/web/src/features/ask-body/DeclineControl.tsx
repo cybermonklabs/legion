@@ -5,7 +5,7 @@ import { type ReactNode, useContext, useId, useRef, useState } from "react";
 
 import { apiErrorMessage, type DeclineAskInput, type WriteBounds } from "../../api/client";
 import { replaceQueryData } from "../../api/query-client";
-import type { Ask, AskRead } from "../../api/types";
+import type { AskWithThread, AskWriteV2 } from "../../api/types";
 import { heldPress } from "../../components/held-press";
 import { QueryError } from "../../components/QueryError";
 import { submitOnModifiedEnter } from "../../hooks/submitOnModifiedEnter";
@@ -285,8 +285,8 @@ export function DeclineControl({
   onDeclined,
   palette = "main",
 }: {
-  ask: Ask;
-  decline: (id: string, input: DeclineAskInput, bounds: WriteBounds) => Promise<Ask>;
+  ask: AskWriteV2;
+  decline: (id: string, input: DeclineAskInput, bounds: WriteBounds) => Promise<AskWriteV2>;
   marks?: TextMarks;
   /** Called once the server has recorded the decline, as an answer from this card calls it. */
   onDeclined?: (id: string) => void;
@@ -303,19 +303,19 @@ export function DeclineControl({
   // card is drawn for by then. Its label holds the question's plain-text projection, the words
   // the card draws: the reading list's `write-label` (`DISPATCH_READING_SURFACES`) says why. The
   // press carries that line as it reads at the press, so it names its own ask's question too.
-  const options: OutstandingAnswerWriteOptions<Ask, DeclinePress> = {
+  const options: OutstandingAnswerWriteOptions<AskWriteV2, DeclinePress> = {
     label: (press) => `Decline of “${press.questionWords}”`,
-    method: "POST",
     write: (press, bounds) => decline(press.ask.id, press.input, bounds),
     onSettled: () => submitGuard.release(),
     onSuccess: (declined, press) => {
       setOpen(false);
       // The card reads its ask from the thread, so the record it swaps to is this decline, over
       // any read of the thread still out, which was asked before it and would put back the open
-      // ask (`replaceQueryData`).
+      // ask (`replaceQueryData`). The write answers the ask without its thread, which stays the
+      // one the card holds.
       if (declined !== null) {
-        replaceQueryData<AskRead>(queryClient, ["ask-thread", press.ask.id], (current) =>
-          current === undefined ? undefined : { ...current, ask: declined }
+        replaceQueryData<AskWithThread>(queryClient, ["ask-thread", press.ask.id], (current) =>
+          current === undefined ? undefined : { ...current, ...declined, thread: current.thread }
         );
       }
       void queryClient.invalidateQueries({ queryKey: ["ask-thread", press.ask.id] });
@@ -335,7 +335,7 @@ export function DeclineControl({
 /** What `DeclineButton` draws from beside the write: the ask, the ask body's marks and palette,
  *  whether the dialog is open, and the guard that lets one press through at a time. */
 interface DeclineDrawn {
-  readonly ask: Ask;
+  readonly ask: AskWriteV2;
   readonly marks: TextMarks | undefined;
   readonly open: boolean;
   readonly palette: AskPalette;
@@ -348,7 +348,7 @@ interface DeclineDrawn {
 function OwnDeclineControl({
   options,
   ...drawn
-}: DeclineDrawn & { options: OutstandingAnswerWriteOptions<Ask, DeclinePress> }): ReactNode {
+}: DeclineDrawn & { options: OutstandingAnswerWriteOptions<AskWriteV2, DeclinePress> }): ReactNode {
   return <DeclineButton {...drawn} write={useOwnAnswerWrite(options)} />;
 }
 
@@ -388,7 +388,7 @@ function DeclineButton({
       {open ? (
         <DeclineDialog
           error={write.isError ? write.error : null}
-          initialNote={write.error === null ? "" : (write.variables?.input.note ?? "")}
+          initialNote={write.error === null ? "" : (write.variables?.input.reason ?? "")}
           issueKey={ask.issue_key ?? undefined}
           marks={marks}
           onClose={() => {
@@ -399,7 +399,7 @@ function DeclineButton({
             submitGuard.guard(() =>
               write.mutate({
                 ask,
-                input: note === "" ? {} : { note },
+                input: note === "" ? {} : { reason: note },
                 questionWords: question.line(),
               })
             )

@@ -1,5 +1,4 @@
 import { beforeAll, beforeEach, expect, jest, type Mock, spyOn, test } from "bun:test";
-import type { AgentConversationRead } from "@legion/contracts";
 import { RECEIPT_TIMEOUT_CAUSE } from "@legion/contracts/dispatch-api-constants";
 import { DISPATCH_LIVE_VIEW_MESSAGE_SOURCE } from "@legion/contracts/dispatch-api-limits";
 import {
@@ -38,19 +37,22 @@ import { userAgentStateQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
 import type {
   Agent,
+  AgentMessageV2,
   BroadcastCreated,
-  CreateBroadcastInput,
+  CreateBroadcastV2Input,
   InboxRow,
   IssueSummary,
+  Marks,
+  MarkV2,
   Message,
   MessageDelivery,
   MessageDeliveryMode,
-  UserAgentState,
-  UserAgentStates,
 } from "../../api/types";
 import { AuthGate } from "../../app";
 import type { BroadcastRequest } from "./broadcast-plan";
 import { messageDeliveryFields } from "./delivery-fixture";
+import { exchangeOf } from "./exchange-fixture";
+import { type MarkFields, markOf, marksOf } from "./marks-fixture";
 // The live view and the broadcast page are lazy routes of the app, and the margin a lazy part of
 // its shell (`MarginColumn.tsx`). No row here reads the margin or a broadcast page, and a load
 // that a row starts and ends before lands in a later row, where React's report of it is outside
@@ -184,6 +186,7 @@ beforeEach(() => {
     author: { id: "planner-session", kind: "session" },
     block_id: null,
     created_at: new Date(now - 60_000).toISOString(),
+    document: null,
     edited_at: null,
     id: `ask-${number}`,
     issue: { assignee: "alice", key: "CORE-1", title: "Core work" },
@@ -191,6 +194,7 @@ beforeEach(() => {
     waiting_on_person: "alice",
     kind: "question",
     last_reply: null,
+    mark: { id: `ask-${number}`, kind: "ask", snoozed_until: null },
     multiple: false,
     opened_event_id: number,
     options: [],
@@ -208,8 +212,8 @@ beforeEach(() => {
     priority: null,
     priority_from: null,
     resolved_priority: null,
-    snoozed_until: null,
     question: "What should happen next?",
+    ref: `dispatch://CORE-1/ask/ask-${number}`,
     state: "open",
     waiting_on: "human",
     urgency: "med",
@@ -244,8 +248,8 @@ function LocationProbe() {
 }
 
 /** The viewer's agent state of `session` as the page holds it. */
-function storedState(queryClient: QueryClient, session: string): UserAgentState | undefined {
-  return queryClient.getQueryData<UserAgentStates>(userAgentStateQuery().queryKey)?.[session];
+function storedState(queryClient: QueryClient, session: string): MarkV2 | undefined {
+  return queryClient.getQueryData<Marks>(userAgentStateQuery().queryKey)?.[session];
 }
 
 function renderAgents({
@@ -257,13 +261,13 @@ function renderAgents({
   messages = [],
   queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } }),
 }: {
-  agentState?: UserAgentStates;
+  agentState?: Readonly<Record<string, MarkFields>>;
   /** The inbox read's answer, or a promise a test resolves itself to hold that read out. */
   inboxRows?: InboxRow[] | Promise<InboxRow[]>;
   initialEntry?: string;
   listedAgents?: Agent[];
   issues?: IssueSummary[];
-  messages?: AgentConversationRead[];
+  messages?: AgentMessageV2[];
   /** The query client the page reads through, a plain one unless the case needs the app's own. */
   queryClient?: QueryClient;
 } = {}) {
@@ -342,11 +346,11 @@ function renderAgents({
   // cancelled (`replaceQueryData`) - answers the write. While a row holds the reads
   // (`holdAgentStateReads`), each waits, so what the page shows of a write is what it stored of
   // the write's own answer.
-  const served: UserAgentStates = { ...agentState };
+  const served: Record<string, MarkV2> = { ...marksOf("agent", agentState) };
   let heldReads: (() => void)[] | undefined;
   const getMyAgentState = spyOn(api, "getMyAgentState").mockImplementation(() => {
     if (heldReads === undefined) return Promise.resolve({ ...served });
-    const { promise, resolve } = Promise.withResolvers<UserAgentStates>();
+    const { promise, resolve } = Promise.withResolvers<Marks>();
     heldReads.push(() => resolve({ ...served }));
     return promise;
   });
@@ -357,13 +361,13 @@ function renderAgents({
     const { cleared_before: cleared, pinned, read_through: read } = input;
     const { pinned_at: held, ...rest } = served[session] ?? {};
     const pinnedAt = pinned == null ? held : pinned ? ANSWERED_PIN_AT : undefined;
-    const state = {
+    const state = markOf("agent", session, {
       ...rest,
       ...(cleared == null ? {} : { cleared_before: cleared }),
       ...(read == null ? {} : { read_through: read }),
       ...(pinnedAt === undefined ? {} : { pinned_at: pinnedAt }),
       unread_replies: 0,
-    };
+    });
     served[session] = state;
     return state;
   });
@@ -403,8 +407,8 @@ function renderAgents({
     putAgentState,
     queryClient,
     /** Changes what Dispatch holds of `session`, as another of the person's devices would. */
-    serveAgentState: (session: string, state: UserAgentState) => {
-      served[session] = state;
+    serveAgentState: (session: string, state: MarkFields) => {
+      served[session] = markOf("agent", session, state);
     },
     restore: () => {
       getBroadcast.mockRestore();
@@ -706,12 +710,20 @@ test("Agents counts a card's two numbers in their own right: the reader's own, a
       }),
       builderAsk({
         id: "builder-snoozed",
-        snoozed_until: new Date(now + 3 * 60 * 60 * 1000).toISOString(),
+        mark: {
+          id: "builder-snoozed",
+          kind: "ask",
+          snoozed_until: new Date(now + 3 * 60 * 60 * 1000).toISOString(),
+        },
       }),
       builderAsk({ id: "builder-agents", waiting_on: "agent" }),
       builderAsk({
         id: "builder-agents-snoozed",
-        snoozed_until: new Date(now + 3 * 60 * 60 * 1000).toISOString(),
+        mark: {
+          id: "builder-agents-snoozed",
+          kind: "ask",
+          snoozed_until: new Date(now + 3 * 60 * 60 * 1000).toISOString(),
+        },
         waiting_on: "agent",
       }),
     ],
@@ -1740,16 +1752,13 @@ test("Agents renders each targeted message and its reply beneath the matching ca
   });
   const page = renderAgents({
     messages: [
-      {
-        message: root,
-        replies: [
-          message("Yes, it can.", {
-            author: { id: "planner-session", kind: "session" },
-            id: "message-2",
-            in_reply_to: root.id,
-          }),
-        ],
-      },
+      exchangeOf(root, [
+        message("Yes, it can.", {
+          author: { id: "planner-session", kind: "session" },
+          id: "message-2",
+          in_reply_to: root.id,
+        }),
+      ]),
     ],
   });
 
@@ -1789,7 +1798,7 @@ test("Agents keeps an issue-attached legacy reply on its issue message route", a
       },
     ],
   });
-  const page = renderAgents({ messages: [{ message: root, replies: [] }] });
+  const page = renderAgents({ messages: [exchangeOf(root)] });
 
   try {
     const planner = card(await screen.findByRole("region", { name: "Agents" }), "Planner");
@@ -1853,7 +1862,7 @@ test("Agents retain targeted-message retries and attempt history", async () => {
   });
   const page = renderAgents({
     listedAgents: steerCapableAgents(),
-    messages: [{ message: root, replies: [] }],
+    messages: [exchangeOf(root)],
   });
 
   try {
@@ -1970,7 +1979,7 @@ test.each([
     const user = userEvent.setup();
     const page = renderAgents({
       listedAgents: steerCapableAgents(),
-      messages: [{ message: exchange.message, replies: [...exchange.replies] }],
+      messages: [exchangeOf(exchange.message, [...exchange.replies])],
       queryClient: new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } }),
     });
     // The retry's answer, held until the case moves the clock, so what it sets off runs in `act`.
@@ -2058,7 +2067,7 @@ test("Use Send instead is disabled when the target does not advertise steer", as
     deliveries: [failedAttempt("message-1", "btw")],
   });
   // The shared "planner" fixture advertises aside and btw, not steer.
-  const page = renderAgents({ messages: [{ message: root, replies: [] }] });
+  const page = renderAgents({ messages: [exchangeOf(root)] });
 
   try {
     const planner = card(await screen.findByRole("region", { name: "Agents" }), "Planner");
@@ -2106,38 +2115,37 @@ for (const [name, session, read, headline, retries] of [
   [
     "a person's direct Aside the session took as its own turn",
     "Planner",
-    {
-      message: message("Where is the dashboard?", {
+    exchangeOf(
+      message("Where is the dashboard?", {
         deliveries: [sentAttempt("message-1", "aside", accepted)],
-      }),
-      replies: [],
-    },
+      })
+    ),
     "Delivered to Planner's conversation (Aside)",
     0,
   ],
   [
     "a person's reply the session took as its own turn",
     "Planner",
-    {
-      message: message("Where is the dashboard?", {
+    exchangeOf(
+      message("Where is the dashboard?", {
         deliveries: [sentAttempt("message-1", "aside", accepted)],
       }),
-      replies: [
+      [
         message("And the logs?", {
           deliveries: [sentAttempt("message-2", "steer", accepted)],
           id: "message-2",
           in_reply_to: "message-1",
         }),
-      ],
-    },
+      ]
+    ),
     "Delivered to Planner's conversation (Send)",
     0,
   ],
   [
     "a turn the session took whose send the listener later recorded as failed",
     "Planner",
-    {
-      message: message("Where is the dashboard?", {
+    exchangeOf(
+      message("Where is the dashboard?", {
         deliveries: [
           sentAttempt("message-1", "aside", {
             ...accepted,
@@ -2146,52 +2154,44 @@ for (const [name, session, read, headline, retries] of [
             state: "failed",
           }),
         ],
-      }),
-      replies: [],
-    },
+      })
+    ),
     "Delivered to Planner's conversation (Aside)",
     0,
   ],
   [
     "a person's direct Aside the session did not accept",
     "Planner",
-    {
-      message: message("Where is the dashboard?", {
+    exchangeOf(
+      message("Where is the dashboard?", {
         deliveries: [sentAttempt("message-1", "aside")],
-      }),
-      replies: [],
-    },
+      })
+    ),
     "Sent to Planner (Aside)",
     1,
   ],
   [
     "an Aside an aside-only session got as a card",
     "Reviewer",
-    {
-      message: message("Where is the dashboard?", {
+    exchangeOf(
+      message("Where is the dashboard?", {
         deliveries: [sentAttempt("message-1", "aside", { session_id: "reviewer-session" })],
         target: "session:reviewer-session",
-      }),
-      replies: [],
-    },
+      })
+    ),
     "Sent to Reviewer (Aside)",
     1,
   ],
-] as const satisfies readonly (readonly [
-  string,
-  string,
-  AgentConversationRead,
-  string,
-  number,
-])[]) {
+] as const satisfies readonly (readonly [string, string, AgentMessageV2, string, number])[]) {
   test(`Agents shows ${name} as ${retries === 0 ? "delivered to the conversation" : "sent, awaiting a reply"}`, async () => {
     const user = userEvent.setup();
     // As a current Dispatch answers: a direct message no broadcast sent reads broadcast_id null.
     const page = renderAgents({
       messages: [
         {
-          message: { ...read.message, broadcast_id: null },
-          replies: read.replies.map((reply) => ({ ...reply, broadcast_id: null })),
+          ...read,
+          broadcast_id: null,
+          replies: (read.replies ?? []).map((reply) => ({ ...reply, broadcast_id: null })),
         },
       ],
     });
@@ -2216,23 +2216,22 @@ function exchange(
   body: string,
   createdAt: string,
   reply?: { body: string; createdAt: string; unread?: boolean }
-): AgentConversationRead {
+): AgentMessageV2 {
   const root = message(body, { created_at: createdAt, id });
-  return {
-    message: root,
-    unread: reply?.unread,
-    replies:
-      reply === undefined
-        ? []
-        : [
-            message(reply.body, {
-              author: { id: "planner-session", kind: "session" },
-              created_at: reply.createdAt,
-              id: `${id}-reply`,
-              in_reply_to: id,
-            }),
-          ],
-  };
+  return exchangeOf(
+    root,
+    reply === undefined
+      ? []
+      : [
+          message(reply.body, {
+            author: { id: "planner-session", kind: "session" },
+            created_at: reply.createdAt,
+            id: `${id}-reply`,
+            in_reply_to: id,
+          }),
+        ],
+    reply?.unread ?? false
+  );
 }
 
 test("Agents shows only the newest exchange and folds the rest behind Show N older", async () => {
@@ -2709,7 +2708,7 @@ test("a reply to an Aside-only agent after a refused Send goes as an Aside", asy
     ],
     target: "session:reviewer-session",
   });
-  const page = renderAgents({ messages: [{ message: root, replies: [] }] });
+  const page = renderAgents({ messages: [exchangeOf(root)] });
 
   try {
     const reviewer = card(await screen.findByRole("region", { name: "Agents" }), "Reviewer");
@@ -2758,16 +2757,13 @@ test("Agents replies to an issue-less exchange through the agent route, threaded
   });
   const page = renderAgents({
     messages: [
-      {
-        message: root,
-        replies: [
-          message("Yes, it can.", {
-            author: { id: "planner-session", kind: "session" },
-            id: "message-2",
-            in_reply_to: root.id,
-          }),
-        ],
-      },
+      exchangeOf(root, [
+        message("Yes, it can.", {
+          author: { id: "planner-session", kind: "session" },
+          id: "message-2",
+          in_reply_to: root.id,
+        }),
+      ]),
     ],
   });
 
@@ -2829,16 +2825,13 @@ test("a reply turn on the Agents page quotes its parent from the tree the exchan
   const root = message("Can **this** ship?");
   const page = renderAgents({
     messages: [
-      {
-        message: { ...root, body_tree: displayTree("Can **this** ship today?") },
-        replies: [
-          message("Yes, it can.", {
-            author: { id: "planner-session", kind: "session" },
-            id: "message-2",
-            in_reply_to: root.id,
-          }),
-        ],
-      },
+      exchangeOf({ ...root, body_tree: displayTree("Can **this** ship today?") }, [
+        message("Yes, it can.", {
+          author: { id: "planner-session", kind: "session" },
+          id: "message-2",
+          in_reply_to: root.id,
+        }),
+      ]),
     ],
   });
   try {
@@ -2933,16 +2926,13 @@ test("a reply inherits the mode of the exchange's newest attempt even within one
   });
   const page = renderAgents({
     messages: [
-      {
-        message: root,
-        replies: [
-          message("Yes, it can.", {
-            author: { id: "planner-session", kind: "session" },
-            id: "message-2",
-            in_reply_to: root.id,
-          }),
-        ],
-      },
+      exchangeOf(root, [
+        message("Yes, it can.", {
+          author: { id: "planner-session", kind: "session" },
+          id: "message-2",
+          in_reply_to: root.id,
+        }),
+      ]),
     ],
   });
 
@@ -3012,7 +3002,7 @@ test("a root targeted-message retry on the Agents page checks the role's current
   };
   const page = renderAgents({
     listedAgents: [newReviewer],
-    messages: [{ message: root, replies: [] }],
+    messages: [exchangeOf(root)],
   });
 
   try {
@@ -3093,7 +3083,7 @@ test("a reply's targeted-message retry on the Agents page checks the thread's cu
   };
   const page = renderAgents({
     listedAgents: [newReviewer],
-    messages: [{ message: root, replies: [sessionAnswer, userReply] }],
+    messages: [exchangeOf(root, [sessionAnswer, userReply])],
   });
 
   try {
@@ -3443,7 +3433,7 @@ interface BroadcastSpy {
 }
 
 /** The i-th request the page handed `api.createBroadcast`. */
-function posted(page: BroadcastSpy, index: number): CreateBroadcastInput {
+function posted(page: BroadcastSpy, index: number): CreateBroadcastV2Input {
   const call = page.createBroadcast.mock.calls[index];
   if (call === undefined) throw new Error(`no broadcast request ${index}`);
   return call[0];
@@ -4154,15 +4144,15 @@ test("a broadcast Dispatch has not confirmed is tried again under its key until 
   const page = renderAgents();
   const region = await screen.findByRole("region", { name: "Agents" });
   page.createBroadcast
-    .mockRejectedValueOnce(new NetworkError("/api/v1/broadcasts", new TypeError("Failed to fetch")))
-    .mockRejectedValueOnce(new RequestTimeoutError("/api/v1/broadcasts", KEYED_SEND_ATTEMPT_MS))
+    .mockRejectedValueOnce(new NetworkError("/api/v2/broadcasts", new TypeError("Failed to fetch")))
+    .mockRejectedValueOnce(new RequestTimeoutError("/api/v2/broadcasts", KEYED_SEND_ATTEMPT_MS))
     .mockRejectedValueOnce(new ApiError(503, { code: "UNAVAILABLE", error: "the server is down" }))
     .mockRejectedValueOnce(new ApiError(504, { error: "gateway timeout" }))
     .mockRejectedValueOnce(new ApiError(502, { error: "bad gateway" }))
     .mockRejectedValueOnce(
-      new NetworkError("/api/v1/broadcasts", new TypeError("Failed to fetch"))
+      new NetworkError("/api/v2/broadcasts", new TypeError("Failed to fetch"))
     );
-  jest.useFakeTimers();
+  jest.useFakeTimers({ now });
 
   try {
     await broadcastToPlanner(region, "Status?");
@@ -4205,7 +4195,7 @@ test("Stop trying ends a late broadcast, and Retry sends it again under the same
   page.createBroadcast.mockRejectedValue(
     new ApiError(503, { code: "UNAVAILABLE", error: "the server is down" })
   );
-  jest.useFakeTimers();
+  jest.useFakeTimers({ now });
   const user = userOnFakeClock();
 
   try {
@@ -4265,7 +4255,7 @@ test("a broadcast out or refused when the page reloads is there again after it",
   before.createBroadcast
     .mockImplementationOnce(refuseBroadcast)
     .mockReturnValueOnce(Promise.withResolvers<BroadcastCreated>().promise);
-  let out: CreateBroadcastInput | undefined;
+  let out: CreateBroadcastV2Input | undefined;
   try {
     const region = await screen.findByRole("region", { name: "Agents" });
     for (const body of ["Refused.", "Out."]) {
@@ -4336,7 +4326,7 @@ test("a live-view send out when the page reloads is sent again under its key and
     expect(within(held).getByText("Your message")).toBeTruthy();
     expect(within(held).getByText("Status please")).toBeTruthy();
     expect(within(held).getByRole("status").textContent).toBe("Sending…");
-    const path = `/api/v1/agents/${pressed?.[0]}/messages`;
+    const path = `/api/v2/agents/${pressed?.[0]}/messages`;
     expect(send.mock.calls.filter(([request]) => request.path === path)).toEqual([
       [
         { body: pressed?.[1], messageSource: pressed?.[3], method: "POST", path },
@@ -4656,7 +4646,7 @@ test("a refused send's row shows its message formatted on one line, with its who
 test("an open row a collapsed group hides marks nothing read, and opening the group reads it", async () => {
   // A body is Markdown (`MarkdownBody`), empty until the lazy Markdown engine loads in real time.
   await warmMarkdownRenderer();
-  jest.useFakeTimers();
+  jest.useFakeTimers({ now });
   const user = userOnFakeClock();
   const asked = exchange("m1", "Still there?", "2026-09-14T01:00:00Z");
   // The session's own question waits on the reader, so it is under Needs you before the reply
@@ -4690,7 +4680,9 @@ test("an open row a collapsed group hides marks nothing read, and opening the gr
         })),
       },
     ]);
-    page.getMyAgentState.mockResolvedValue({ "stale-session": { unread_replies: 1 } });
+    page.getMyAgentState.mockResolvedValue(
+      marksOf("agent", { "stale-session": { unread_replies: 1 } })
+    );
     await act(async () => {
       await page.queryClient.invalidateQueries();
     });
@@ -5492,7 +5484,7 @@ async function sendFromLiveView(user: UserEvent, body: string): Promise<void> {
 // reader stops it.
 test("a live-view send that keeps failing outlives the view, under one key, until Stop trying", async () => {
   const page = await renderPlannerLiveView();
-  jest.useFakeTimers();
+  jest.useFakeTimers({ now });
   const user = userOnFakeClock();
 
   try {
@@ -5559,7 +5551,7 @@ test("a live-view send that keeps failing outlives the view, under one key, unti
 // surfaces.
 test("the session's Agents row shows a live-view send as its own turn and can stop and retry it", async () => {
   const page = await renderPlannerLiveView();
-  jest.useFakeTimers();
+  jest.useFakeTimers({ now });
   const user = userOnFakeClock();
 
   try {
@@ -5618,7 +5610,7 @@ test("the Agents row's Retry of a live-view send re-sends it as it was", async (
   // The pick is made before the clock is held still, so a plain user makes it.
   await userEvent.setup().selectOptions(mode, "aside");
   await screen.findByPlaceholderText(/delivered as Aside/);
-  jest.useFakeTimers();
+  jest.useFakeTimers({ now });
   const user = userOnFakeClock();
 
   try {
@@ -5785,7 +5777,7 @@ test("a reply refused before a reload quotes no word of its message until the co
     in_reply_to: root.id,
     issue_key: "CORE-1",
   });
-  const before = renderAgents({ messages: [{ message: root, replies: [answer] }] });
+  const before = renderAgents({ messages: [exchangeOf(root, [answer])] });
   try {
     const planner = card(await screen.findByRole("region", { name: "Agents" }), "Planner");
     await expand(user, planner, "Planner");
@@ -5816,7 +5808,7 @@ test("a reply refused before a reload quotes no word of its message until the co
   reloadTab();
   const after = renderAgents();
   // The session's conversation is read only once the row opens, and that read is held.
-  const conversation = Promise.withResolvers<AgentConversationRead[]>();
+  const conversation = Promise.withResolvers<AgentMessageV2[]>();
   after.listAgentMessages.mockReturnValue(conversation.promise);
   try {
     const planner = card(await screen.findByRole("region", { name: "Agents" }), "Planner");
@@ -5830,17 +5822,14 @@ test("a reply refused before a reload quotes no word of its message until the co
     };
     await act(async () => {
       conversation.resolve([
-        {
-          message: root,
-          replies: [
-            {
-              ...answer,
-              body: "",
-              deleted_at: "2026-09-14T02:00:00Z",
-              deleted_by: { id: "planner-session", kind: "session" },
-            },
-          ],
-        },
+        exchangeOf(root, [
+          {
+            ...answer,
+            body: "",
+            deleted_at: "2026-09-14T02:00:00Z",
+            deleted_by: { id: "planner-session", kind: "session" },
+          },
+        ]),
       ]);
     });
     await waitFor(() => expect(quoteWords()).toContain("Deleted by"));
@@ -5929,9 +5918,9 @@ test("a send pressed offline goes late with Stop trying, and lands when the netw
   const online = onlineManager.isOnline();
   const page = await renderPlannerLiveView();
   page.createAgentMessage.mockRejectedValue(
-    new NetworkError("/api/v1/agents/planner-session/messages", new TypeError("Failed to fetch"))
+    new NetworkError("/api/v2/agents/planner-session/messages", new TypeError("Failed to fetch"))
   );
-  jest.useFakeTimers();
+  jest.useFakeTimers({ now });
   const user = userOnFakeClock();
 
   try {
@@ -5973,7 +5962,7 @@ test("the Agents page marks an edited message and reads a deleted one as deleted
     id: "reply-1",
     in_reply_to: "message-1",
   });
-  const page = renderAgents({ messages: [{ message: edited, replies: [deletedReply] }] });
+  const page = renderAgents({ messages: [exchangeOf(edited, [deletedReply])] });
 
   try {
     const planner = card(await screen.findByRole("region", { name: "Agents" }), "Planner");
@@ -6008,7 +5997,7 @@ test("the Agents page marks a reply's quote of an edited parent, and not of a st
     in_reply_to: "reply-1",
     issue_key: "CORE-1",
   });
-  const page = renderAgents({ messages: [{ message: root, replies: [answer, thanks] }] });
+  const page = renderAgents({ messages: [exchangeOf(root, [answer, thanks])] });
 
   try {
     const planner = card(await screen.findByRole("region", { name: "Agents" }), "Planner");
@@ -6048,7 +6037,7 @@ test("the Agents page offers no Reply on a deleted message, and a standing one k
     in_reply_to: "reply-1",
     issue_key: "CORE-1",
   });
-  const page = renderAgents({ messages: [{ message: root, replies: [answer, thanks] }] });
+  const page = renderAgents({ messages: [exchangeOf(root, [answer, thanks])] });
 
   try {
     const planner = card(await screen.findByRole("region", { name: "Agents" }), "Planner");

@@ -8,7 +8,7 @@ import type { InboxShow } from "../refs/routes";
 import type { InboxListRow } from "./list-row";
 import { useMotionHold } from "./motion-hold";
 
-/** The Inbox read's answer where it holds no thread, which the route sends as `rows: null`: one
+/** The Inbox read's answer where it holds no thread, which the route sends as `items: null`: one
  *  array, so the motion hold is handed the same one on every render. */
 const NO_THREADS: readonly MyReplyRow[] = [];
 
@@ -34,7 +34,7 @@ export interface InboxThreadRows {
   readonly ready: boolean;
   readonly rows: readonly InboxListRow[];
   /** Reads the next page of the Dismissed view, or undefined where there is none to read: the
-   *  Inbox's own list is unpaged, and the last dismissed page names no next cursor. */
+   *  Inbox's own list is unpaged, and a dismissed page shorter than its limit is the last. */
   readonly showMore: (() => void) | undefined;
   /** Whether the page **Show more** asks for is already on its way. */
   readonly showingMore: boolean;
@@ -46,7 +46,8 @@ export interface InboxThreadRows {
  *
  * A thread stays in the Inbox, read or not, until it is dismissed, so the Inbox read answers for
  * every row the list draws and reading one takes nothing away. The Dismissed read answers newest
- * dismissal first, `INBOX_DISMISSED_PAGE` rows at a time, and **Show more** follows its cursor.
+ * dismissal first, `INBOX_DISMISSED_PAGE` rows at a time, and **Show more** reads the rows
+ * dismissed before the last one it holds.
  */
 export function useInboxThreadRows({
   asksOnly,
@@ -76,15 +77,15 @@ export function useInboxThreadRows({
   const pages = dismissed.data?.pages;
   // One array per set of pages, and the same array until they change: the motion hold adopts what
   // it is given by identity (`motion-hold.ts`), so a fresh `flatMap` on every render would have it
-  // adopt - and so re-render - for ever. The Inbox read above hands over its own `rows`, which the
-  // query cache keeps for it. Either is undefined only while it has no answer.
-  const paged = useMemo(() => pages?.flatMap((page) => page.rows ?? []), [pages]);
+  // adopt - and so re-render - for ever. The Inbox read above hands over its own `items`, which
+  // the query cache keeps for it. Either is undefined only while it has no answer.
+  const paged = useMemo(() => pages?.flatMap((page) => page.items ?? []), [pages]);
   const read =
     show === "dismissed"
       ? paged
       : threads.data === undefined
         ? undefined
-        : (threads.data.rows ?? NO_THREADS);
+        : (threads.data.items ?? NO_THREADS);
   // A refetch can land while a pointer travels between rows; adopt it once that pointer settles.
   const adopted = useMotionHold(read, listRef);
   const listed = asksOnly ? [] : (adopted ?? []);
@@ -93,11 +94,11 @@ export function useInboxThreadRows({
   return {
     answered: asksOnly || adopted !== undefined,
     // The mark of the read these rows came from: the Dismissed view's is its first page's, the
-    // one snapshot its cursor walks on from.
+    // one snapshot its later pages walk on from.
     asOf: show === "dismissed" ? pages?.[0]?.as_of : threads.data?.as_of,
     // A settled read whose rows the hold still keeps back is not ready: the hold's first value
-    // is the `undefined` from before the read landed. A read that answered no rows at all (`rows:
-    // null`) has nothing to keep back.
+    // is the `undefined` from before the read landed. A read that answered no rows at all
+    // (`items: null`) has nothing to keep back.
     ready:
       !reads ||
       (shownRead.isFetched && (shownRead.isError || read === undefined || adopted !== undefined)),

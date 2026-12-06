@@ -19,7 +19,7 @@ import {
   useAgentRegistry,
 } from "./agent-registry";
 
-/** One live session, as `GET /api/v1/agents` lists it. */
+/** One live session, as `GET /api/v2/agents` lists it. */
 function listed(sessionId: string, title: string, lastSeen = Date.now() - 3 * 60_000): Agent {
   return {
     session_id: sessionId,

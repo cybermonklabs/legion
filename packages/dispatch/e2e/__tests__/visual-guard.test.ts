@@ -14,6 +14,7 @@ import {
   followServer,
   isSeededReadMark,
   liveFrame,
+  routeAmong,
   routeOf,
   unlistedShotReads,
   unlistedShotViews,
@@ -75,75 +76,55 @@ function updateOf(page: Y.Doc, change: (fragment: Y.XmlFragment) => void): Uint8
 
 test("a read mark passes only exactly as the seed wrote it", () => {
   const seeded = { agents: { "s-1": ["r-1", "r-2"] }, documents: { "d-1": 3 } };
-  expect(
-    isSeededReadMark("PUT", "/api/v1/me/agents/s-1/state", { read_replies: ["r-1"] }, seeded)
-  ).toBe(true);
-  expect(
-    isSeededReadMark("PUT", "/api/v1/me/agents/s-1/state", { read_replies: ["r-2", "r-1"] }, seeded)
-  ).toBe(true);
-  expect(isSeededReadMark("PUT", "/api/v1/me/documents/d-1/read", { version: 3 }, seeded)).toBe(
+  const agent = (session: string) => `/api/v2/me/marks/agent/${session}`;
+  const document = (id: string) => `/api/v2/me/marks/document/${id}`;
+  expect(isSeededReadMark("PATCH", agent("s-1"), { read_replies: ["r-1"] }, seeded)).toBe(true);
+  expect(isSeededReadMark("PATCH", agent("s-1"), { read_replies: ["r-2", "r-1"] }, seeded)).toBe(
     true
   );
+  expect(isSeededReadMark("PATCH", document("d-1"), { read_version: 3 }, seeded)).toBe(true);
 
   // A version the seed did not write: one back moves the read back, one ahead moves it on.
-  expect(isSeededReadMark("PUT", "/api/v1/me/documents/d-1/read", { version: 0 }, seeded)).toBe(
-    false
-  );
-  expect(isSeededReadMark("PUT", "/api/v1/me/documents/d-1/read", { version: 4 }, seeded)).toBe(
-    false
-  );
+  expect(isSeededReadMark("PATCH", document("d-1"), { read_version: 0 }, seeded)).toBe(false);
+  expect(isSeededReadMark("PATCH", document("d-1"), { read_version: 4 }, seeded)).toBe(false);
+  // The member the old route took is none of this route's.
+  expect(isSeededReadMark("PATCH", document("d-1"), { version: 3 }, seeded)).toBe(false);
   // A reply the seed did not mark, a session or a document it marked nothing of.
-  expect(
-    isSeededReadMark("PUT", "/api/v1/me/agents/s-1/state", { read_replies: ["r-1", "r-9"] }, seeded)
-  ).toBe(false);
-  expect(
-    isSeededReadMark("PUT", "/api/v1/me/agents/s-2/state", { read_replies: ["r-1"] }, seeded)
-  ).toBe(false);
-  expect(isSeededReadMark("PUT", "/api/v1/me/documents/d-2/read", { version: 3 }, seeded)).toBe(
+  expect(isSeededReadMark("PATCH", agent("s-1"), { read_replies: ["r-1", "r-9"] }, seeded)).toBe(
     false
   );
+  expect(isSeededReadMark("PATCH", agent("s-2"), { read_replies: ["r-1"] }, seeded)).toBe(false);
+  expect(isSeededReadMark("PATCH", document("d-2"), { read_version: 3 }, seeded)).toBe(false);
   // A pin, a clear, a read-through or nothing at all on the same route.
-  expect(isSeededReadMark("PUT", "/api/v1/me/agents/s-1/state", { pinned: true }, seeded)).toBe(
-    false
-  );
+  expect(isSeededReadMark("PATCH", agent("s-1"), { pinned: true }, seeded)).toBe(false);
   expect(
     isSeededReadMark(
-      "PUT",
-      "/api/v1/me/agents/s-1/state",
+      "PATCH",
+      agent("s-1"),
       { read_replies: ["r-1"], read_through: "2026-11-23T00:00:00Z" },
       seeded
     )
   ).toBe(false);
-  expect(isSeededReadMark("PUT", "/api/v1/me/agents/s-1/state", { read_replies: [] }, seeded)).toBe(
-    false
-  );
-  expect(isSeededReadMark("PUT", "/api/v1/me/agents/s-1/state", {}, seeded)).toBe(false);
+  expect(isSeededReadMark("PATCH", agent("s-1"), { read_replies: [] }, seeded)).toBe(false);
+  expect(isSeededReadMark("PATCH", agent("s-1"), {}, seeded)).toBe(false);
   // A path naming a property every object inherits names no session or document the seed marked.
-  expect(
-    isSeededReadMark(
-      "PUT",
-      "/api/v1/me/agents/constructor/state",
-      { read_replies: ["r-1"] },
-      seeded
-    )
-  ).toBe(false);
-  expect(
-    isSeededReadMark("PUT", "/api/v1/me/documents/constructor/read", { version: 3 }, seeded)
-  ).toBe(false);
-  expect(
-    isSeededReadMark("PUT", "/api/v1/me/documents/__proto__/read", { version: 3 }, seeded)
-  ).toBe(false);
-  // A sign-in route holds no mark the seed wrote.
-  expect(isSeededReadMark("PUT", "/auth/logout", { version: 3 }, seeded)).toBe(false);
-  // Another method, another route, or a body that is no object.
-  expect(isSeededReadMark("POST", "/api/v1/me/documents/d-1/read", { version: 3 }, seeded)).toBe(
+  expect(isSeededReadMark("PATCH", agent("constructor"), { read_replies: ["r-1"] }, seeded)).toBe(
     false
   );
+  expect(isSeededReadMark("PATCH", document("constructor"), { read_version: 3 }, seeded)).toBe(
+    false
+  );
+  expect(isSeededReadMark("PATCH", document("__proto__"), { read_version: 3 }, seeded)).toBe(false);
+  // A sign-in route holds no mark the seed wrote.
+  expect(isSeededReadMark("PATCH", "/auth/logout", { read_version: 3 }, seeded)).toBe(false);
+  // Another method, another route, or a body that is no object.
+  expect(isSeededReadMark("POST", document("d-1"), { read_version: 3 }, seeded)).toBe(false);
+  expect(isSeededReadMark("PUT", document("d-1"), { read_version: 3 }, seeded)).toBe(false);
   expect(
-    isSeededReadMark("PUT", "/api/v1/me/threads/t-1/read", { read_through: "x" }, seeded)
+    isSeededReadMark("PATCH", "/api/v2/me/marks/thread/t-1", { read_through: "x" }, seeded)
   ).toBe(false);
-  expect(isSeededReadMark("PUT", "/api/v1/me/documents/d-1/read", undefined, seeded)).toBe(false);
-  expect(isSeededReadMark("PUT", "/api/v1/me/documents/d-1/read", [3], seeded)).toBe(false);
+  expect(isSeededReadMark("PATCH", document("d-1"), undefined, seeded)).toBe(false);
+  expect(isSeededReadMark("PATCH", document("d-1"), [3], seeded)).toBe(false);
 });
 
 test("a typed edit is a write, as an update and inside a sync reply", () => {
@@ -234,45 +215,59 @@ test("a document frame the guard cannot read is reported rather than let through
 });
 
 test("a read's route is the table's most specific, a literal segment over a wildcard", () => {
-  expect(routeOf("/api/v1/asks/open")).toBe("/api/v1/asks/open");
-  expect(routeOf("/api/v1/asks/a1f68ce1-f7c0-4951-8b84-f1971debb00e")).toBe("/api/v1/asks/{id}");
-  expect(routeOf("/api/v1/issues/resolve")).toBe("/api/v1/issues/resolve");
-  expect(routeOf("/api/v1/issues/CORE-1")).toBe("/api/v1/issues/{key}");
-  expect(routeOf("/api/v1/issuesX")).toBeUndefined();
+  // The `/api/v2` table holds no pair of routes where one has a literal and the other a wildcard
+  // in one place, so the precedence is held on routes of this row's own.
+  const table = [
+    "/api/v2/asks/{id}",
+    "/api/v2/asks/open",
+    "/api/v2/issues/{key}",
+    "/api/v2/issues/resolve",
+  ].map((route) => route.split("/"));
+  expect(routeAmong(table, "/api/v2/asks/open")).toBe("/api/v2/asks/open");
+  expect(routeAmong(table, "/api/v2/asks/a1f68ce1-f7c0-4951-8b84-f1971debb00e")).toBe(
+    "/api/v2/asks/{id}"
+  );
+  expect(routeAmong(table, "/api/v2/issues/resolve")).toBe("/api/v2/issues/resolve");
+  expect(routeAmong(table, "/api/v2/issues/CORE-1")).toBe("/api/v2/issues/{key}");
+  expect(routeAmong(table, "/api/v2/issuesX")).toBeUndefined();
+  // And on the table the server's document names.
+  expect(routeOf("/api/v2/issues/CORE-1")).toBe("/api/v2/issues/{key}");
+  expect(routeOf("/api/v2/me/marks/document/d-1")).toBe("/api/v2/me/marks/{kind}/{id}");
+  expect(routeOf("/api/v2/issuesX")).toBeUndefined();
 });
 
 test("a read is listed only where the list names the route the table serves it by", () => {
   expect(
     unlistedShotReads(
       new Set([
-        "/api/v1/issues/CORE-1/asks",
-        "/api/v1/artifacts/7d432ff7-f1ea-4f39-8927-99fd01738306/text",
-        "/api/v1/projects/CORE/artifacts/runbook",
-        "/api/v1/issues",
+        "/api/v2/issues/CORE-1/asks",
+        "/api/v2/artifacts/7d432ff7-f1ea-4f39-8927-99fd01738306",
+        "/api/v2/projects/CORE/artifacts",
+        "/api/v2/issues",
       ])
     )
   ).toEqual([]);
   // A sign-in read the list names.
   expect(unlistedShotReads(new Set(["/auth/whoami"]))).toEqual([]);
-  // A route the list does not name, though a listed wildcard would match its path, a path no
+  // A route the list does not name, though a route under the same issue is named, a path no
   // route of the table serves, and a sign-in read the list does not name.
   expect(
     unlistedShotReads(
       new Set([
-        "/api/v1/asks/open",
-        "/api/v1/issues/resolve",
-        "/api/v1/search",
-        "/api/v1/issues/CORE-1/asks/extra",
-        "/api/v1/issuesX",
+        "/api/v2/dashboard-builds",
+        "/api/v2/issues/CORE-1/handoffs/bodies",
+        "/api/v2/search-results",
+        "/api/v2/issues/CORE-1/asks/extra",
+        "/api/v2/issuesX",
         "/auth/start",
       ])
     )
   ).toEqual([
-    "/api/v1/asks/open (/api/v1/asks/open)",
-    "/api/v1/issues/CORE-1/asks/extra (no route)",
-    "/api/v1/issues/resolve (/api/v1/issues/resolve)",
-    "/api/v1/issuesX (no route)",
-    "/api/v1/search (/api/v1/search)",
+    "/api/v2/dashboard-builds (/api/v2/dashboard-builds)",
+    "/api/v2/issues/CORE-1/asks/extra (no route)",
+    "/api/v2/issues/CORE-1/handoffs/bodies (/api/v2/issues/{key}/handoffs/bodies)",
+    "/api/v2/issuesX (no route)",
+    "/api/v2/search-results (/api/v2/search-results)",
     "/auth/start (sign-in read)",
   ]);
 });

@@ -1,7 +1,7 @@
 import { type ReactNode, useId, useState } from "react";
 
 import type { ArtifactOwner } from "../../api/client";
-import type { Ask } from "../../api/types";
+import type { AskWriteV2 } from "../../api/types";
 import { linkHoverText, linkText } from "../../theme/shell-classes";
 import type { DocumentOwner } from "../refs/routes";
 import type { DwellRef } from "../shell/useDwell";
@@ -18,7 +18,7 @@ import {
 } from "./AskThread";
 
 interface AskThreadDisclosureProps {
-  ask: Ask;
+  ask: AskWriteV2;
   thread: AskThreadQuery;
   createReply?: CreateReply;
   embedded?: boolean;
@@ -72,7 +72,7 @@ export function AskThreadDisclosure({
     );
   }
 
-  const replyCount = (thread.data?.replies ?? []).length;
+  const replyCount = (thread.data?.thread.replies ?? []).length;
   if (replyCount === 0 && !takesReply(ask) && unsentReply === "") return null;
 
   // The composer follows the control that reveals it, so the next Tab from the control lands in

@@ -93,7 +93,6 @@ export function CreateIssueDialog({
     // (`DISPATCH_READING_SURFACES`) says why.
     label: (input: CreateIssueInput) => `New issue “${input.title}”`,
     onSettled: () => submitGuard.release(),
-    method: "POST",
     write: create,
     onSuccess: (issue) => {
       void queryClient.invalidateQueries({ queryKey: ["issues"] });

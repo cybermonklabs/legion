@@ -1,12 +1,4 @@
 import { beforeAll, describe, expect, spyOn, test } from "bun:test";
-import type {
-  AskThreadPage,
-  AskThreadRow,
-  CommentThreadPage,
-  CommentThreadRow,
-  MessageThreadPage,
-  MessageThreadRow,
-} from "@legion/contracts";
 import { QueryClient } from "@tanstack/react-query";
 import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
@@ -18,7 +10,19 @@ import { api } from "../../../api/client";
 import { prependEventToLog } from "../../../api/event-feed";
 import { eventRefreshTargets } from "../../../api/event-refresh";
 import { refreshQueries } from "../../../api/query-refresh";
-import type { Actor, DispatchEvent, MyRepliesResponse, MyReplyRow } from "../../../api/types";
+import type {
+  Actor,
+  AskThreadPage,
+  AskThreadWithThread,
+  CommentThreadPage,
+  CommentThreadV2,
+  DispatchEvent,
+  EventsPage,
+  MessageThreadItemV2,
+  MessageThreadPage,
+  MyReplyRow,
+  MyThreadsV2,
+} from "../../../api/types";
 import { compareTimestamps } from "../../../lib/timestamps";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
 import {
@@ -40,13 +44,19 @@ import messagesInBody from "./fixtures/messages-in.json";
 import messagesNoneBody from "./fixtures/messages-none.json";
 import messagesNoneAuthorBody from "./fixtures/messages-none-author.json";
 import repliesUnreadBody from "./fixtures/replies-unread.json";
-import { answerThreads, drawThreads, stubWindow, threadsAt } from "./threads-view-fixture";
+import {
+  answerThreads,
+  drawThreads,
+  spyOnLookups,
+  stubWindow,
+  threadsAt,
+} from "./threads-view-fixture";
 
 /**
- * Live Threads (dispatch://INFRA-5704/spec#b-r-live, R14) over the server's answers captured at
- * the stack base (`fixtures/README.md`), with a query client: a write that lands while Threads is
- * open is drawn with no reload, in the list and in the open record, and the rows the reader paged
- * to stay drawn.
+ * Live Threads (dispatch://INFRA-5704/spec#b-r-live, R14) over the server's answers captured
+ * (`fixtures/README.md`), with a query client: a write that lands while Threads is open is drawn
+ * with no reload, in the list and in the open record, and the rows the reader paged to stay
+ * drawn.
  *
  * Each write is the server's captured answer moved as the write moves it on the server. Each
  * event reaches the page as the event feed hands it over (`useEventFeed`): prepended to the
@@ -66,42 +76,44 @@ const MESSAGES = messagesInBody as unknown as MessageThreadPage;
 const AGENTS_PAGE = messagesNoneBody as unknown as MessageThreadPage;
 /** The server's answer for a route that holds no thread. */
 const NO_THREAD = messagesNoneAuthorBody as unknown as MessageThreadPage;
-const EVENTS = eventsBody as unknown as DispatchEvent[];
-const REPLIES = repliesUnreadBody as unknown as MyRepliesResponse;
+/** The issue's events as `GET /api/v2/issues/{key}/events` answers them, a page, newest first. */
+const EVENTS_PAGE = eventsBody as unknown as EventsPage;
+const EVENTS = EVENTS_PAGE.items ?? [];
+const REPLIES = repliesUnreadBody as unknown as MyThreadsV2;
 
 /** The comment thread of All's first comment page whose root's id begins with `prefix`, as the
  *  fixtures' README and `thread-merge.test.ts` name them. */
-function commentThread(prefix: string): CommentThreadRow {
-  const found = (COMMENTS.threads ?? []).find((row) => row.comment.id.startsWith(prefix));
+function commentThread(prefix: string): CommentThreadV2 {
+  const found = (COMMENTS.items ?? []).find((row) => row.id.startsWith(prefix));
   if (found === undefined) throw new Error(`No comment page of the fixtures holds ${prefix}.`);
   return found;
 }
 
 /** The reader's comment on the spec's text, with the planner's and the reviewer's replies: a row
  *  of All's second page, and a thread of the reader's unread set, whose row counts 2. */
-const TEXT = commentThread("c1d04870");
+const TEXT = commentThread("5d7c54dd");
 /** The reader's filler comment 25, the first row of All's second page. */
-const FILLER = commentThread("678608f6");
+const FILLER = commentThread("6afcd73a");
 /** A comment of agents alone on the spec's words, which the reader did not write in, on All's
  *  second page with no mark. */
-const QUIET = commentThread("cc70d974");
+const QUIET = commentThread("3e0f8e76");
 /** The comments' second page, which no page of All holds until the reader pages to it: the
  *  reader's filler comment 1, with the reader's deleted reply, and the reader's post with the
  *  planner's reply that quotes it, a thread of the reader's unread set. */
-const [OLDEST, POST] = (COMMENTS_NEXT.threads ?? []) as [CommentThreadRow, CommentThreadRow];
+const [OLDEST, POST] = (COMMENTS_NEXT.items ?? []) as [CommentThreadV2, CommentThreadV2];
 /** A person's message to the reviewer's role, in whose shape a new thread is written. */
-const ASKED = (MESSAGES.threads ?? []).find((row) => row.message.id.startsWith("882e100d"));
+const ASKED = (MESSAGES.items ?? []).find((row) => row.id.startsWith("4c352d51"));
 /** The thread between agents, Agents' one row, which no page of All holds. */
-const AGENTS_ROW = AGENTS_PAGE.threads?.[0];
-const AGENTS = AGENTS_ROW?.message.id ?? "";
+const AGENTS_ROW = AGENTS_PAGE.items?.[0];
+const AGENTS = AGENTS_ROW?.id ?? "";
 
 /** The writers of the writes the cases land: the reader, the planner's session and a person. */
-const READER_ACTOR = TEXT.comment.author;
+const READER_ACTOR = TEXT.author;
 const PLANNER = TEXT.replies?.[0]?.author as Actor;
-const BOB = ASKED?.message.author as Actor;
+const BOB = ASKED?.author as Actor;
 
 /** The time each case's write lands, past every time the fixtures hold. */
-const LATER = "2026-11-26T12:00:00.000000Z";
+const LATER = "2026-12-01T03:00:00.000000Z";
 /** The ids the server gives the writes the cases land. */
 const OWN_REPLY = "5e1f0000-0000-4000-8000-000000000001";
 const AGENT_REPLY = "5e1f0000-0000-4000-8000-000000000002";
@@ -147,14 +159,17 @@ function nextEvent(
   } as DispatchEvent;
 }
 
-type Comment = CommentThreadRow["comment"];
+type Comment = NonNullable<CommentThreadV2["replies"]>[number];
+/** A reply of a message thread, as a page of the message-threads route holds it. */
+type MessageReply = NonNullable<MessageThreadItemV2["replies"]>[number];
 
 /** A reply of `author` to the head of `thread`, as the server stores it. */
-function commentReply(thread: CommentThreadRow, author: Actor, id: string, body: string): Comment {
+function commentReply(thread: CommentThreadV2, author: Actor, id: string, body: string): Comment {
+  const { last_activity_at: _activity, replies: _replies, with_person: _person, ...head } = thread;
   return {
-    ...thread.comment,
+    ...head,
     anchor: null,
-    answers: thread.comment.id,
+    answers: thread.id,
     author,
     body,
     created_at: LATER,
@@ -162,7 +177,7 @@ function commentReply(thread: CommentThreadRow, author: Actor, id: string, body:
     id,
     mentions: [],
     reply_block: null,
-    reply_to: thread.comment.id,
+    reply_to: thread.id,
   };
 }
 
@@ -179,13 +194,13 @@ function commentEvent(reply: Comment, logins: readonly string[]): DispatchEvent 
 }
 
 /** All's first comment page once `reply` landed in `thread`: that thread first, with the reply
- *  and its new last activity. Each case's thread stands on this page before the write and after
- *  it, so the page's `before` is the same. */
-function commentsWith(thread: CommentThreadRow, reply: Comment): CommentThreadPage {
-  const others = (COMMENTS.threads ?? []).filter((row) => row.comment.id !== thread.comment.id);
+ *  and its new last activity. Each case's thread stands on this page ahead of the write and after
+ *  it, so the `before` that reads the page below it is the same. */
+function commentsWith(thread: CommentThreadV2, reply: Comment): CommentThreadPage {
+  const others = (COMMENTS.items ?? []).filter((row) => row.id !== thread.id);
   return {
     ...COMMENTS,
-    threads: [
+    items: [
       { ...thread, last_activity_at: LATER, replies: [...(thread.replies ?? []), reply] },
       ...others,
     ],
@@ -194,35 +209,33 @@ function commentsWith(thread: CommentThreadRow, reply: Comment): CommentThreadPa
 
 /** All's message page with `thread` first, as the server answers it once `thread` is the
  *  newest. */
-function messagesWith(thread: MessageThreadRow): MessageThreadPage {
-  const others = (MESSAGES.threads ?? []).filter((row) => row.message.id !== thread.message.id);
-  return { ...MESSAGES, threads: [thread, ...others] };
+function messagesWith(thread: MessageThreadItemV2): MessageThreadPage {
+  const others = (MESSAGES.items ?? []).filter((row) => row.id !== thread.id);
+  return { ...MESSAGES, items: [thread, ...others] };
 }
 
 /** All's first comment page once `thread`, which stood on the second page, is the newest: that
  *  thread first, then the first page's threads but its last, which moves to the second page. Its
- *  `before` is the last thread's last activity and id, as the server writes a page's cursor
- *  (`comments-in.json`). */
-function commentsFirst(thread: CommentThreadRow): CommentThreadPage {
-  const kept = (COMMENTS.threads ?? []).slice(0, -1);
-  const last = kept.at(-1);
+ *  `total` stays, and the view reads the next page from the position of the page's last thread
+ *  (`positionBelow`). */
+function commentsFirst(thread: CommentThreadV2): CommentThreadPage {
+  const kept = (COMMENTS.items ?? []).slice(0, -1);
   return {
     ...COMMENTS,
-    before: last === undefined ? null : `${last.last_activity_at},${last.comment.id}`,
-    threads: [thread, ...kept],
+    items: [thread, ...kept],
   };
 }
 
 /** The reader's unread row of `thread` once `reply` landed in it, read through the reader's own
  *  last write there, in the shape of the server's row of the reader's post
  *  (`replies-unread.json`). */
-function unreadRow(thread: CommentThreadRow, reply: Comment): MyReplyRow {
-  const shape = (REPLIES.rows ?? []).find((row) => row.thread_id === POST.comment.id);
+function unreadRow(thread: CommentThreadV2, reply: Comment): MyReplyRow {
+  const shape = (REPLIES.items ?? []).find((row) => row.thread_id === POST.id);
   if (shape === undefined) throw new Error("The reader's unread threads hold no row of the post.");
   return {
     ...shape,
     read_through: thread.last_activity_at,
-    ref: shape.ref.replace(POST.comment.id, thread.comment.id),
+    ref: shape.ref.replace(POST.id, thread.id),
     reply: {
       ...shape.reply,
       author: reply.author,
@@ -230,14 +243,14 @@ function unreadRow(thread: CommentThreadRow, reply: Comment): MyReplyRow {
       first_line: reply.body,
       id: reply.id,
     },
-    subject: thread.comment.body,
-    thread_id: thread.comment.id,
+    subject: thread.body,
+    thread_id: thread.id,
     unread: true,
     unread_count: 1,
   };
 }
 
-/** A comment thread's own read (`GET /api/v1/comments/{id}`), as the server answers it, and what
+/** A comment thread's own read (`GET /api/v2/comments/{id}`), as the server answers it, and what
  *  its answer waits for, where a case holds it. */
 interface ThreadRead {
   readonly body: unknown;
@@ -258,7 +271,7 @@ interface Server {
   messagesHeld: Promise<void> | undefined;
   agents: MessageThreadPage;
   events: readonly DispatchEvent[];
-  replies: MyRepliesResponse;
+  replies: MyThreadsV2;
   /** Each comment thread's own read by its head's id, which Waiting on me sends for a row whose
    *  thread no page holds. */
   threads: Map<string, ThreadRead>;
@@ -279,34 +292,36 @@ function answerServer(start: Partial<Server>): Server {
     messages: MESSAGES,
     messagesHeld: undefined,
     replies: REPLIES,
-    threads: new Map([[POST.comment.id, { body: commentReplyToBody }]]),
+    threads: new Map([[POST.id, { body: commentReplyToBody }]]),
     threadReads: new Map(),
     ...start,
   };
   answerThreads();
   // Answered last, so each runs before Threads' own.
   answerRequests(
-    http.get("/api/v1/issues/:key/comments", async ({ request }) => {
+    http.get("/api/v2/issues/:key/comment-threads", async ({ request }) => {
       if (new URL(request.url).searchParams.has("before")) {
         return server.commentsNext === null ? Response.error() : Response.json(server.commentsNext);
       }
       await server.commentsHeld;
       return Response.json(server.comments);
     }),
-    http.get("/api/v1/issues/:key/messages", async ({ request }) => {
-      if (new URL(request.url).searchParams.get("person") === "none") {
+    http.get("/api/v2/issues/:key/message-threads", async ({ request }) => {
+      if (new URL(request.url).searchParams.get("with_person") === "false") {
         return Response.json(server.agents);
       }
       await server.messagesHeld;
       return Response.json(server.messages);
     }),
-    http.get("/api/v1/issues/:key/asks", () => Response.json(server.asks)),
-    http.get("/api/v1/issues/:key/events", () => Response.json(server.events)),
+    http.get("/api/v2/issues/:key/ask-threads", () => Response.json(server.asks)),
+    http.get("/api/v2/issues/:key/events", () =>
+      Response.json({ ...EVENTS_PAGE, items: server.events })
+    ),
     // The read mark's read, with `limit`, stays Threads' own.
-    http.get("/api/v1/me/replies", ({ request }) =>
+    http.get("/api/v2/me/threads", ({ request }) =>
       new URL(request.url).searchParams.has("limit") ? undefined : Response.json(server.replies)
     ),
-    http.get("/api/v1/comments/:id", async ({ params }) => {
+    http.get("/api/v2/comments/:id", async ({ params }) => {
       const id = String(params.id);
       const answer = server.threads.get(id);
       if (answer === undefined) return undefined;
@@ -415,34 +430,36 @@ describe("live updates (R14)", () => {
     const create = spyOn(api, "createComment").mockImplementation(async () => {
       // The server stores the reply. Its thread is the newest now, and the reader's own write
       // moves the reader's read mark of it past the reply, so it leaves the reader's unread
-      // threads (migration `0095_user_threads`).
+      // threads (migration `0095_user_threads`), and their total counts one thread fewer.
       drawn.server.comments = commentsWith(TEXT, own);
+      const unread = (REPLIES.items ?? []).filter((row) => row.thread_id !== TEXT.id);
       drawn.server.replies = {
         ...REPLIES,
-        rows: (REPLIES.rows ?? []).filter((row) => row.thread_id !== TEXT.comment.id),
+        items: unread,
+        total: (REPLIES.total ?? 0) - ((REPLIES.items ?? []).length - unread.length),
       };
       return own as never;
     });
     let watch: RowWatch | undefined;
     try {
       const paged = await pageAll(user);
-      expect(paged.indexOf(TEXT.comment.id), "the record is no row of All's second page").toBe(25);
-      expect(markOf(TEXT.comment.id), "the record's row draws no mark before the write").toBe("2");
-      const opened = await pressRow(user, TEXT.comment.id);
+      expect(paged.indexOf(TEXT.id), "the record is no row of All's second page").toBe(25);
+      expect(markOf(TEXT.id), "the record's row draws no mark before the write").toBe("2");
+      const opened = await pressRow(user, TEXT.id);
       watch = watchRows();
       await user.click(within(foot()).getByRole("textbox"));
       await user.paste("My own reply.");
       await user.click(within(foot()).getByRole("button", { name: CONTROL_LABELS.send }));
       await waitFor(() =>
-        expect(rowIds()[0], "the reader's reply did not move its row first").toBe(TEXT.comment.id)
+        expect(rowIds()[0], "the reader's reply did not move its row first").toBe(TEXT.id)
       );
       await waitFor(() => expect(entry(OWN_REPLY), "the open record draws no reply").toBeDefined());
       await waitFor(() =>
-        expect(markOf(TEXT.comment.id), "the reader's own write is counted").toBeUndefined()
+        expect(markOf(TEXT.id), "the reader's own write is counted").toBeUndefined()
       );
       expect(create).toHaveBeenCalledTimes(1);
       expect(record(), "the record was drawn anew").toBe(opened);
-      expect(drawn.address()).toBe(threadsAt(TEXT.comment.id));
+      expect(drawn.address()).toBe(threadsAt(TEXT.id));
       expect(new Set(rowIds()), "the list draws other rows than it was paged to").toEqual(
         new Set(paged)
       );
@@ -462,19 +479,17 @@ describe("live updates (R14)", () => {
     let watch: RowWatch | undefined;
     try {
       const paged = await pageAll(user);
-      expect(paged.indexOf(QUIET.comment.id), "the thread is no row of All's second page").toBe(28);
-      expect(markOf(QUIET.comment.id), "the thread's row draws a mark before the write").toBe(
-        undefined
-      );
+      expect(paged.indexOf(QUIET.id), "the thread is no row of All's second page").toBe(28);
+      expect(markOf(QUIET.id), "the thread's row draws a mark before the write").toBe(undefined);
       watch = watchRows();
       drawn.server.comments = commentsWith(QUIET, reply);
       drawn.server.events = [event, ...EVENTS];
       deliver(drawn.client, event);
       await waitFor(() =>
-        expect(rowIds()[0], "the thread of the new reply did not move first").toBe(QUIET.comment.id)
+        expect(rowIds()[0], "the thread of the new reply did not move first").toBe(QUIET.id)
       );
       await waitFor(() =>
-        expect(markOf(QUIET.comment.id), "the moved row draws no mark of its new write").toBe("1")
+        expect(markOf(QUIET.id), "the moved row draws no mark of its new write").toBe("1")
       );
       expect(new Set(rowIds()), "the list draws other rows than it was paged to").toEqual(
         new Set(paged)
@@ -489,7 +504,7 @@ describe("live updates (R14)", () => {
   test("a new thread that the reader has not read comes first with its mark, and the last row drawn moves into the number left", async () => {
     const drawn = drawAt(threadsAt());
     const root = {
-      ...(ASKED?.message as MessageThreadRow["message"]),
+      ...(ASKED as MessageThreadItemV2),
       body: "A new thread from a person.",
       created_at: LATER,
       deliveries: [],
@@ -505,7 +520,7 @@ describe("live updates (R14)", () => {
       await waitFor(() => expect(rows().length, "All drew no row").toBe(20));
       const before = rowIds();
       const leftBefore = left();
-      drawn.server.messages = messagesWith({ last_activity_at: LATER, message: root, replies: [] });
+      drawn.server.messages = messagesWith({ ...root, last_activity_at: LATER, replies: [] });
       drawn.server.events = [event, ...EVENTS];
       deliver(drawn.client, event);
       await waitFor(() =>
@@ -525,14 +540,10 @@ describe("live updates (R14)", () => {
   test("a person's reply in a thread between agents takes it out of Agents and into All, and its open record stays open through the move", async () => {
     const drawn = drawAt(threadsAt());
     const user = userEvent.setup();
-    const lookups = [
-      spyOn(api, "getAsk"),
-      spyOn(api, "getComment"),
-      spyOn(api, "getMessageThread"),
-    ];
+    const lookups = spyOnLookups();
     const joined = Promise.withResolvers<void>();
-    const reply: MessageThreadRow["message"] = {
-      ...(AGENTS_ROW?.replies?.[0] as MessageThreadRow["message"]),
+    const reply: MessageReply = {
+      ...(AGENTS_ROW?.replies?.[0] as MessageReply),
       author: BOB,
       body: "A person's word in the agents' thread.",
       created_at: LATER,
@@ -545,7 +556,7 @@ describe("live updates (R14)", () => {
       in_reply_to: AGENTS,
       reply_block: null,
       thread_logins: [BOB.id],
-      thread_target: AGENTS_ROW?.message.target,
+      thread_target: AGENTS_ROW?.target,
     });
     try {
       await waitFor(() => expect(rows().length, "All drew no row").toBe(20));
@@ -556,7 +567,7 @@ describe("live updates (R14)", () => {
       drawn.server.messagesHeld = joined.promise;
       drawn.server.agents = NO_THREAD;
       drawn.server.messages = messagesWith({
-        ...(AGENTS_ROW as MessageThreadRow),
+        ...(AGENTS_ROW as MessageThreadItemV2),
         last_activity_at: LATER,
         replies: [...(AGENTS_ROW?.replies ?? []), reply],
       });
@@ -573,15 +584,10 @@ describe("live updates (R14)", () => {
       );
       expect(record(), "the record went as All was turned on").toBe(opened);
       expect(drawn.address()).toBe(threadsAt(AGENTS));
-      for (const lookup of lookups) {
-        expect(
-          lookup,
-          "the record was looked up while a page that holds it was out"
-        ).not.toHaveBeenCalled();
-      }
+      lookups.expectNone("the record was looked up while a page that holds it was out");
     } finally {
       joined.resolve();
-      for (const lookup of lookups) lookup.mockRestore();
+      lookups.restore();
       drawn.done();
     }
   });
@@ -600,11 +606,11 @@ describe("live updates (R14)", () => {
     // message route fails with its 404's body under the status 503 each time it is read.
     let messageReads = 0;
     answerRequests(
-      http.get("/api/v1/asks/:id", () => Response.json(ask404Body, { status: 404 })),
-      http.get("/api/v1/comments/:id", ({ params }) =>
+      http.get("/api/v2/asks/:id", () => Response.json(ask404Body, { status: 404 })),
+      http.get("/api/v2/comments/:id", ({ params }) =>
         params.id === AGENTS ? Response.json(comment404Body, { status: 404 }) : undefined
       ),
-      http.get("/api/v1/messages/:id", () => {
+      http.get("/api/v2/messages/:id", () => {
         messageReads += 1;
         return Response.json(message404Body, { status: 503 });
       })
@@ -613,8 +619,8 @@ describe("live updates (R14)", () => {
     const user = userEvent.setup();
     const main = () => document.querySelector<HTMLElement>("[data-thread-main]");
     const joined = Promise.withResolvers<void>();
-    const reply: MessageThreadRow["message"] = {
-      ...(AGENTS_ROW?.replies?.[0] as MessageThreadRow["message"]),
+    const reply: MessageReply = {
+      ...(AGENTS_ROW?.replies?.[0] as MessageReply),
       author: BOB,
       body: "A person's word in the agents' thread.",
       created_at: LATER,
@@ -627,7 +633,7 @@ describe("live updates (R14)", () => {
       in_reply_to: AGENTS,
       reply_block: null,
       thread_logins: [BOB.id],
-      thread_target: AGENTS_ROW?.message.target,
+      thread_target: AGENTS_ROW?.target,
     });
     // The text of the main column at each moment of the move it drew the failed-read line, or
     // another record than the one open.
@@ -654,7 +660,7 @@ describe("live updates (R14)", () => {
       drawn.server.messagesHeld = joined.promise;
       drawn.server.agents = NO_THREAD;
       drawn.server.messages = messagesWith({
-        ...(AGENTS_ROW as MessageThreadRow),
+        ...(AGENTS_ROW as MessageThreadItemV2),
         last_activity_at: LATER,
         replies: [...(AGENTS_ROW?.replies ?? []), reply],
       });
@@ -686,20 +692,18 @@ describe("live updates (R14)", () => {
     let watch: RowWatch | undefined;
     try {
       const paged = await pageAll(user);
-      expect(paged.indexOf(FILLER.comment.id), "the record is no row of All's second page").toBe(
-        20
-      );
-      const opened = await pressRow(user, FILLER.comment.id);
+      expect(paged.indexOf(FILLER.id), "the record is no row of All's second page").toBe(20);
+      const opened = await pressRow(user, FILLER.id);
       watch = watchRows();
       drawn.server.comments = commentsWith(FILLER, reply);
       drawn.server.events = [event, ...EVENTS];
       deliver(drawn.client, event);
       await waitFor(() => expect(entry(AGENT_REPLY), "the record draws no reply").toBeDefined());
       await waitFor(() =>
-        expect(rowIds()[0], "the record's row did not move first").toBe(FILLER.comment.id)
+        expect(rowIds()[0], "the record's row did not move first").toBe(FILLER.id)
       );
       expect(record(), "the record was drawn anew").toBe(opened);
-      expect(drawn.address()).toBe(threadsAt(FILLER.comment.id));
+      expect(drawn.address()).toBe(threadsAt(FILLER.id));
       expectEachStayed(watch.seen, paged);
     } finally {
       watch?.stop();
@@ -717,6 +721,9 @@ describe("live updates (R14)", () => {
       last_activity_at: LATER,
       replies: [...(OLDEST.replies ?? []), reply],
     };
+    // The thread's own read (`GET /api/v2/comments/{id}`) is the thread without the two members
+    // only a page's row carries, as `thread-records.test.ts` strips them.
+    const { last_activity_at: _activity, with_person: _person, ...read } = joined;
     const threadRead = Promise.withResolvers<void>();
     const commentsRead = Promise.withResolvers<void>();
     let watch: RowWatch | undefined;
@@ -724,34 +731,30 @@ describe("live updates (R14)", () => {
       await waitFor(() => expect(rows().length, "All drew no row").toBe(20));
       await user.click(choice(THREADS_WORDS.choices.waiting));
       await waitFor(() =>
-        expect(rowIds(), "Waiting on me draws no row of the post no page holds").toContain(
-          POST.comment.id
-        )
+        expect(rowIds(), "Waiting on me draws no row of the post no page holds").toContain(POST.id)
       );
       const before = rowIds();
-      expect(before, "Waiting on me draws the thread before its write").not.toContain(
-        OLDEST.comment.id
-      );
+      expect(before, "Waiting on me draws the thread before its write").not.toContain(OLDEST.id);
       watch = watchRows();
       // The server stores the reply: the thread is the newest of the reader's unread threads and
       // of All's first comment page. That page's answer and the thread's own read are held, so
       // no page holds the thread while its read is out.
       drawn.server.commentsHeld = commentsRead.promise;
       drawn.server.comments = commentsFirst(joined);
-      drawn.server.threads.set(OLDEST.comment.id, {
-        body: { comment: joined.comment, replies: joined.replies },
+      drawn.server.threads.set(OLDEST.id, {
+        body: read,
         held: threadRead.promise,
       });
       drawn.server.replies = {
         ...REPLIES,
-        rows: [unreadRow(OLDEST, reply), ...(REPLIES.rows ?? [])],
-        total: REPLIES.total + 1,
+        items: [unreadRow(OLDEST, reply), ...(REPLIES.items ?? [])],
+        total: (REPLIES.total ?? 0) + 1,
       };
       drawn.server.events = [event, ...EVENTS];
       deliver(drawn.client, event);
       await waitFor(() =>
         expect(
-          drawn.server.threadReads.get(OLDEST.comment.id),
+          drawn.server.threadReads.get(OLDEST.id),
           "Waiting on me sent no read of the thread its new row names"
         ).toBe(1)
       );
@@ -760,19 +763,17 @@ describe("live updates (R14)", () => {
       );
       await act(async () => threadRead.resolve());
       await waitFor(() =>
-        expect(rowIds()[0], "the thread's row is not first once its read answered").toBe(
-          OLDEST.comment.id
-        )
+        expect(rowIds()[0], "the thread's row is not first once its read answered").toBe(OLDEST.id)
       );
       expect(rowIds(), "the page was not drawn whole with the new row").toEqual([
-        OLDEST.comment.id,
+        OLDEST.id,
         ...before,
       ]);
       expectEachStayed(watch.seen, before);
       await act(async () => commentsRead.resolve());
       await waitFor(() => expect(drawn.client.isFetching(), "a read is still out").toBe(0));
       expect(rowIds(), "the rows moved once All's page held the thread").toEqual([
-        OLDEST.comment.id,
+        OLDEST.id,
         ...before,
       ]);
     } finally {
@@ -809,9 +810,7 @@ describe("live updates (R14)", () => {
       expectEachStayed(watch.seen, paged);
       drawn.server.commentsNext = COMMENTS_NEXT;
       await user.click(screen.getByRole("button", { name: CONTROL_LABELS.retry }));
-      await waitFor(() =>
-        expect(rowIds()[0], "Retry did not read the pages again").toBe(QUIET.comment.id)
-      );
+      await waitFor(() => expect(rowIds()[0], "Retry did not read the pages again").toBe(QUIET.id));
       expect(screen.queryByText(ANSWER_LINES.threads_unreadable)).toBeNull();
       expect(new Set(rowIds())).toEqual(new Set(paged));
     } finally {
@@ -826,10 +825,10 @@ describe("Waiting on me's order (R6)", () => {
     // The open ask that waits on the reader, once its planner resolved it after the newest reply
     // in the reader's remark: its resolution is the newest write of either thread, while its own
     // newest reply, the planner's, is older than the remark's, so the route lists it below.
-    const remark = commentThread("73914aae");
-    const open = (ASKS.threads ?? []).find((row) => row.id.startsWith("4b7efdcf"));
+    const remark = commentThread("641167d9");
+    const open = (ASKS.items ?? []).find((row) => row.id.startsWith("6e895e6e"));
     const [readerReply, plannerReply] = open?.thread?.replies ?? [];
-    const shape = (REPLIES.rows ?? []).find((row) => row.thread_id === remark.comment.id);
+    const shape = (REPLIES.items ?? []).find((row) => row.thread_id === remark.id);
     if (
       open === undefined ||
       readerReply === undefined ||
@@ -838,7 +837,7 @@ describe("Waiting on me's order (R6)", () => {
     ) {
       throw new Error("The fixtures hold no open ask with two replies, or no row of the remark.");
     }
-    const resolved: AskThreadRow = {
+    const resolved: AskThreadWithThread = {
       ...open,
       last_activity_at: LATER,
       resolution: { actor: PLANNER, at: LATER, kind: "resolved", reason: "Settled in the remark." },
@@ -850,7 +849,7 @@ describe("Waiting on me's order (R6)", () => {
       ...shape,
       kind: "ask",
       read_through: readerReply.created_at,
-      ref: shape.ref.replace(`comments/${remark.comment.id}`, `asks/${open.id}`),
+      ref: shape.ref.replace(`comments/${remark.id}`, `asks/${open.id}`),
       reply: {
         ...shape.reply,
         author: plannerReply.author,
@@ -863,13 +862,13 @@ describe("Waiting on me's order (R6)", () => {
       thread_id: open.id,
       unread_count: 1,
     };
-    // `me/replies` lists the newest reply first (`myRepliesPageCut`).
-    const unread = [...(REPLIES.rows ?? []), askRow].sort((one, two) =>
+    // `me/threads` lists the newest reply first (`myRepliesPageCut`).
+    const unread = [...(REPLIES.items ?? []), askRow].sort((one, two) =>
       compareTimestamps(two.reply.created_at, one.reply.created_at)
     );
     const drawn = drawAt(threadsAt(), undefined, {
-      asks: { ...ASKS, threads: [resolved, ...(ASKS.threads ?? []).filter((ask) => ask !== open)] },
-      replies: { ...REPLIES, rows: unread, total: REPLIES.total + 1 },
+      asks: { ...ASKS, items: [resolved, ...(ASKS.items ?? []).filter((ask) => ask !== open)] },
+      replies: { ...REPLIES, items: unread, total: (REPLIES.total ?? 0) + 1 },
     });
     const user = userEvent.setup();
     try {
@@ -879,9 +878,9 @@ describe("Waiting on me's order (R6)", () => {
         expect(rowIds(), "Waiting on me draws no row of the resolved ask").toContain(open.id)
       );
       expect(
-        rowIds().filter((id) => id === remark.comment.id || id === open.id),
+        rowIds().filter((id) => id === remark.id || id === open.id),
         "Waiting on me draws the resolved ask above the reader's remark"
-      ).toEqual([remark.comment.id, open.id]);
+      ).toEqual([remark.id, open.id]);
     } finally {
       drawn.done();
     }

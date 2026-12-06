@@ -1,6 +1,6 @@
 import type { IssueStatus } from "@legion/contracts";
 import { ISSUE_STATUSES } from "@legion/contracts/dispatch-tools-constants";
-import type { IssuePriority, IssueSummary, UpdateIssueInput } from "../../api/types";
+import type { IssuePriority, IssueSummary, PatchIssueV2Input } from "../../api/types";
 import { issuePriority } from "../issue/issue-priority";
 
 /** The Go server's `model.IssueStatuses`, in lifecycle order: the board's columns. */
@@ -146,6 +146,18 @@ export function dropTarget(
     : { status: resolved.cell, insertionIndex: resolved.insertionIndex };
 }
 
+/** Which cards a move counts: the cards of the target cell, or the ones the board renders. */
+export type CardFilter = (issue: IssueSummary) => boolean;
+
+/** Every card: the filter of a column without lanes, and of a board no filter hides cards of. */
+export const EVERY_CARD: CardFilter = () => true;
+
+/** A card's move: the optimistic list to show while the server answers, and the PATCH body. */
+export interface IssueMove {
+  issues: IssueSummary[];
+  input: PatchIssueV2Input;
+}
+
 /**
  * Shared splice-and-rank logic for `moveIssue` and `moveIssueToLane`: groups `issues` by status,
  * places `active` at `insertionIndex` of the cell `cellPredicate` admits within the
@@ -159,10 +171,10 @@ function placeInColumn(
   active: IssueSummary,
   targetStatus: IssueStatus,
   insertionIndex: number,
-  cellPredicate: (issue: IssueSummary) => boolean,
+  cellPredicate: CardFilter,
   applyTarget: (issue: IssueSummary) => IssueSummary,
   isNoOp: (active: IssueSummary) => boolean,
-  isVisible: (issue: IssueSummary) => boolean
+  isVisible: CardFilter
 ): { issues: IssueSummary[]; rank: { before?: string; after?: string } } | undefined {
   const columns = groupIssuesByStatus(issues.filter((issue) => issue.key !== active.key));
   const target = columns.find((column) => column.status === targetStatus);
@@ -204,8 +216,8 @@ export function moveIssue(
   key: string,
   targetStatus: IssueStatus,
   insertionIndex: number,
-  isVisible: (issue: IssueSummary) => boolean = () => true
-): { issues: IssueSummary[]; input: UpdateIssueInput } | undefined {
+  isVisible: CardFilter = EVERY_CARD
+): IssueMove | undefined {
   const active = issues.find((issue) => issue.key === key);
   if (active === undefined) {
     return undefined;
@@ -215,7 +227,7 @@ export function moveIssue(
     active,
     targetStatus,
     insertionIndex,
-    () => true,
+    EVERY_CARD,
     (issue) => ({ ...issue, status: targetStatus }),
     (candidate) => candidate.status === targetStatus,
     isVisible
@@ -362,8 +374,8 @@ export function moveIssueToLane(
   targetStatus: IssueStatus,
   targetLane: PriorityLane,
   insertionIndex: number,
-  isVisible: (issue: IssueSummary) => boolean = () => true
-): { issues: IssueSummary[]; input: UpdateIssueInput } | undefined {
+  isVisible: CardFilter = EVERY_CARD
+): IssueMove | undefined {
   const active = issues.find((issue) => issue.key === key);
   if (active === undefined) {
     return undefined;

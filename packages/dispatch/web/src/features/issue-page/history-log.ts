@@ -15,6 +15,6 @@ export function historyLogKey(issueKey: string): readonly ["events", string, "hi
 export function issueUnreadBoundaryQuery(issueKey: string, lastReadSeq: number) {
   return queryOptions({
     queryKey: ["events", issueKey, "unread-boundary", lastReadSeq] as const,
-    queryFn: () => api.getIssueEvents(issueKey, { after: lastReadSeq, limit: 1 }),
+    queryFn: () => api.getIssueEvents(issueKey, { after: String(lastReadSeq), limit: 1 }),
   });
 }

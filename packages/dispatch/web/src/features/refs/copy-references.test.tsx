@@ -7,7 +7,7 @@ import { MemoryRouter } from "react-router-dom";
 import { displayTree } from "../../__tests__/display-trees";
 import { TEST_ORIGIN } from "../../__tests__/register-dom";
 import { ApiError, api } from "../../api/client";
-import type { CommentRead, IssueReferenceSummary } from "../../api/types";
+import type { CommentReadV2 } from "../../api/types";
 import { NoTooltips } from "../issue-page/NoTooltips";
 import { Publisher, publishedNames } from "../issue-page/projection-fixture";
 import { RowText } from "../issue-page/RowText";
@@ -15,6 +15,7 @@ import { MarkdownBody } from "./MarkdownBody";
 import { MarkdownPreview } from "./MarkdownPreview";
 import { warmMarkdownRenderer } from "./markdown-engine";
 import type { CitedPost } from "./post-citation";
+import { issueSummary } from "./reference-fixture";
 import { ReferenceNamesProvider } from "./reference-names";
 
 /**
@@ -46,42 +47,33 @@ const PERSON = "dispatch://person/dana@example.test";
 
 const COMMENT_BODY = "Hold the deploy until the mirror replays the whole ledger.";
 
-const CORE_1: IssueReferenceSummary = {
-  documents: [],
-  key: "CORE-1",
-  project: "CORE",
-  status: "in_progress",
-  title: "Replay the mirror",
-};
+const CORE_1 = issueSummary({ key: "CORE-1", status: "in_progress", title: "Replay the mirror" });
 
-function commentRead(): CommentRead {
+function commentRead(): CommentReadV2 {
   return {
-    comment: {
-      anchor: null,
-      answers: null,
-      artifact_id: null,
-      ask_id: null,
-      author: { id: "alice", kind: "user" },
-      body: COMMENT_BODY,
-      body_tree: displayTree(COMMENT_BODY),
-      created_at: "2026-11-01T00:00:00Z",
-      deleted_at: null,
-      deleted_by: null,
-      deliveries: [],
-      edited_at: null,
-      id: COMMENT_ID,
-      issue_key: "CORE-1",
-      mentions: [],
-      reply_block: null,
-      reply_to: null,
-      resolved: false,
-      resolved_at: null,
-      resolved_by: null,
-      suggestion: null,
-      turn: null,
-    },
-    replies: [],
-  } as unknown as CommentRead;
+    anchor: null,
+    answers: null,
+    artifact_id: null,
+    ask_id: null,
+    author: { id: "alice", kind: "user" },
+    body: COMMENT_BODY,
+    body_tree: displayTree(COMMENT_BODY),
+    created_at: "2026-11-01T00:00:00Z",
+    deleted_at: null,
+    deleted_by: null,
+    deliveries: [],
+    edited_at: null,
+    id: COMMENT_ID,
+    issue_key: "CORE-1",
+    mentions: [],
+    reply_block: null,
+    reply_to: null,
+    resolved: false,
+    resolved_at: null,
+    resolved_by: null,
+    suggestion: null,
+    turn: null,
+  } as unknown as CommentReadV2;
 }
 
 /** The spies a row put on the API client, taken off again once it ends. */

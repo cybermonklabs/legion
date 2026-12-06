@@ -36,7 +36,7 @@ function patchOf(page: Page, key: string) {
   return page.waitForResponse(
     (response) =>
       response.request().method() === "PATCH" &&
-      new URL(response.url()).pathname === `/api/v1/issues/${key}`
+      new URL(response.url()).pathname === `/api/v2/issues/${key}`
   );
 }
 
@@ -483,7 +483,7 @@ test("project list rows and board cards set an issue's priority in place", async
     const listPatch = page.waitForRequest(
       (request) =>
         request.method() === "PATCH" &&
-        new URL(request.url()).pathname === `/api/v1/issues/${issue.key}`
+        new URL(request.url()).pathname === `/api/v2/issues/${issue.key}`
     );
     await pickFromList(listControl, "P3");
     expect((await listPatch).postDataJSON()).toEqual({ priority: 3 });
@@ -498,7 +498,7 @@ test("project list rows and board cards set an issue's priority in place", async
     const cardPatch = page.waitForRequest(
       (request) =>
         request.method() === "PATCH" &&
-        new URL(request.url()).pathname === `/api/v1/issues/${issue.key}`
+        new URL(request.url()).pathname === `/api/v2/issues/${issue.key}`
     );
     await pickFromList(cardControl, "P2");
     expect((await cardPatch).postDataJSON()).toEqual({ priority: 2 });
@@ -517,7 +517,7 @@ test("project list rows and board cards set an issue's priority in place", async
     const unsetPatch = page.waitForRequest(
       (request) =>
         request.method() === "PATCH" &&
-        new URL(request.url()).pathname === `/api/v1/issues/${unset.key}`
+        new URL(request.url()).pathname === `/api/v2/issues/${unset.key}`
     );
     await pickFromList(listTrigger(unsetCard, `Priority of ${unset.key}`), "P0");
     expect((await unsetPatch).postDataJSON()).toEqual({ priority: 0 });
@@ -717,11 +717,14 @@ test("on the phone a finger drives the board: hold lifts, tap opens, swipes scro
 
   const context = await asUser(browser, "alice");
   const page = await context.newPage();
+  // The board's writes: a card's move or a badge's pick, each `PATCH /api/v2/issues/{key}`. The
+  // issue the tap below opens writes the reader's mark of its document as it is read (`PATCH
+  // /api/v2/me/marks/document/{id}`), which is no write of the board's.
   const patches: string[] = [];
   page.on("request", (request) => {
-    if (request.method() === "PATCH") {
-      patches.push(new URL(request.url()).pathname);
-    }
+    if (request.method() !== "PATCH") return;
+    const path = new URL(request.url()).pathname;
+    if (path.startsWith("/api/v2/issues/")) patches.push(path);
   });
   try {
     await page.goto("/projects/CORE");

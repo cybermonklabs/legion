@@ -115,7 +115,7 @@ interface FakeArtifact {
   primary: boolean;
   markdown: string;
   versions: { number: number; created_at: string; authors: Actor[]; markdown: string }[];
-  /** The ids of the document's ask blocks, which `GET …/blocks` lists. */
+  /** The ids of the document's ask blocks, which `include=blocks` lists. */
   askBlocks?: string[];
 }
 interface Call {
@@ -126,7 +126,10 @@ interface Call {
   body: Record<string, unknown> | undefined;
 }
 
-/** The scratch Dispatch seed.ts talks to, held in memory: just the routes seed.ts calls. */
+/** The scratch Dispatch seed.ts talks to, held in memory: just the routes seed.ts calls. What it
+ * calls through e2e/api.ts, the handoffs read of seed-dispatch.ts among it, is that driver's
+ * /api/v2 routes, answered in their shapes: a list is one page, `{items, total, limit, offset}`,
+ * an object is flat. */
 class FakeDispatch {
   calls: Call[] = [];
   project: string | undefined;
@@ -144,7 +147,8 @@ class FakeDispatch {
     }
   >();
   asks: FakeAsk[] = [];
-  messages: { message: Record<string, unknown>; replies: Record<string, unknown>[] }[] = [];
+  /** Each root message, its replies beside its own fields, as `GET …/messages` lists it. */
+  messages: Record<string, unknown>[] = [];
   comments: Record<string, unknown>[] = [];
   artifacts: FakeArtifact[] = [];
   handoffs: {
@@ -157,7 +161,7 @@ class FakeDispatch {
     body: string;
   }[] = [];
   results: Record<string, unknown>[] = [];
-  /** The role holders of each issue, the whole set the last `PUT …/role-holders` published. */
+  /** The role holders of each issue, the whole set the last `PUT …/role-holder-set` published. */
   roleHolders = new Map<string, { role: string; session: string }[]>();
   /** A seeded spec's ask blocks no settlement has indexed yet, by issue. Dispatch settles a
    * seeded document a moment after the issue is created; here the issue's second read of its asks
@@ -213,33 +217,59 @@ class FakeDispatch {
     this.calls.push({ method, path: url.pathname, who, body });
     const route = `${method} ${url.pathname}`;
     const json = (value: unknown, status = 200) => Response.json(value, { status });
+    /** `rows` as one page of a v2 list: the rows at the query's `offset`, at most its `limit`
+     * (50 when it names none), and how many there are. */
+    const page = (rows: unknown[]) => {
+      const offset = Number(url.searchParams.get("offset") ?? 0);
+      const limit = Number(url.searchParams.get("limit") ?? 50);
+      return json({ items: rows.slice(offset, offset + limit), total: rows.length, limit, offset });
+    };
+    const missing = (code: string) => json({ code }, 404);
     const actor = (): Actor =>
       who === "agent" ? (body?.actor as Actor) : { kind: "user", id: `${who}@example.invalid` };
     const strip = <T extends { markdown: string }>({ markdown: _markdown, ...rest }: T) => rest;
+    /** An artifact as /api/v2 answers one: its latest version's number and its count of versions,
+     * never the versions themselves, its text only where `include=text` asks for it, and its blocks
+     * (a paragraph, then each ask block) only where `include=blocks` does. */
+    const included = url.searchParams.getAll("include");
+    const artifactOf = ({ markdown, versions, askBlocks, ...rest }: FakeArtifact) => ({
+      ...rest,
+      latest_version: versions.at(-1)?.number ?? null,
+      version_count: versions.length,
+      ...(included.includes("text") ? { markdown } : {}),
+      ...(included.includes("blocks")
+        ? {
+            blocks: [
+              { id: "p-1", type: "paragraph" },
+              ...(askBlocks ?? []).map((block) => ({ id: block, type: "ask" })),
+            ],
+          }
+        : {}),
+    });
     // Each route: its method and path pattern, and what it answers for the path's captures.
     const routes: [RegExp, (id: string, second: string) => Response][] = [
       [
-        /^POST \/api\/v1\/projects$/,
+        /^POST \/api\/v2\/projects$/,
         () => {
           this.project = String(body?.key);
           return json(body, 201);
         },
       ],
       [
-        /^PUT \/api\/v1\/projects\/([^/]+)\/default-assignee$/,
+        /^PATCH \/api\/v2\/projects\/([^/]+)$/,
         (key) => (key === this.project ? json(body) : json({ code: "PROJECT_NOT_FOUND" }, 404)),
       ],
       [
-        /^GET \/api\/v1\/issues$/,
+        /^GET \/api\/v2\/issues$/,
         () =>
-          json(
+          page(
             this.boardOrder
               .map((key) => this.issues.get(key))
               .filter((issue) => issue?.key.startsWith(`${url.searchParams.get("project")}-`))
           ),
       ],
       [
-        /^POST \/api\/v1\/issues$/,
+        /^POST \/api\/v2\/issues$/,
         () => {
           const key =
             body?.project === this.project && this.project !== undefined
@@ -269,10 +299,10 @@ class FakeDispatch {
         },
       ],
       [
-        /^PATCH \/api\/v1\/issues\/([^/]+)$/,
+        /^PATCH \/api\/v2\/issues\/([^/]+)$/,
         (key) => {
           const issue = this.issues.get(key);
-          if (issue === undefined) return json({ code: "ISSUE_NOT_FOUND" }, 404);
+          if (issue === undefined) return missing("ISSUE_NOT_FOUND");
           if (typeof body?.status === "string") issue.status = body.status;
           const rank = body?.rank;
           if (
@@ -288,10 +318,10 @@ class FakeDispatch {
         },
       ],
       [
-        /^POST \/api\/v1\/artifacts\/([^/]+)\/approval-requests$/,
+        /^POST \/api\/v2\/artifacts\/([^/]+)\/approval-requests$/,
         (id) => {
           const artifact = this.artifacts.find((a) => a.id === id);
-          if (artifact === undefined) return json({ code: "ARTIFACT_NOT_FOUND" }, 404);
+          if (artifact === undefined) return missing("ARTIFACT_NOT_FOUND");
           const version = artifact.versions.length;
           if (version === 0) return json({ code: "NO_VERSION" }, 409);
           const ask: FakeAsk = {
@@ -318,7 +348,7 @@ class FakeDispatch {
         },
       ],
       [
-        /^POST \/api\/v1\/issues\/([^/]+)\/messages$/,
+        /^POST \/api\/v2\/issues\/([^/]+)\/messages$/,
         (issue) => {
           const message = {
             id: this.id("msg"),
@@ -327,12 +357,12 @@ class FakeDispatch {
             body: body?.body,
             created_at: new Date().toISOString(),
           };
-          this.messages.push({ message, replies: [] });
+          this.messages.push({ ...message, replies: [] });
           return json(message, 201);
         },
       ],
       [
-        /^POST \/api\/v1\/issues\/([^/]+)\/asks$/,
+        /^POST \/api\/v2\/issues\/([^/]+)\/asks$/,
         (issue) => {
           const ask: FakeAsk = {
             id: this.id("ask"),
@@ -352,10 +382,11 @@ class FakeDispatch {
         },
       ],
       [
-        /^POST \/api\/v1\/asks\/([^/]+)\/answer$/,
+        /^PUT \/api\/v2\/asks\/([^/]+)\/state$/,
         (id) => {
           const ask = this.asks.find((a) => a.id === id);
-          if (ask === undefined) return json({ error: "not found" }, 404);
+          if (ask === undefined) return missing("ASK_NOT_FOUND");
+          if (body?.state !== "answered") return json({ code: "INVALID_STATE" }, 400);
           if (body?.expected_edited_at !== ask.edited_at) return json({ code: "ASK_EDITED" }, 409);
           ask.state = "answered";
           ask.answer = {
@@ -368,7 +399,7 @@ class FakeDispatch {
         },
       ],
       [
-        /^GET \/api\/v1\/issues\/([^/]+)\/asks$/,
+        /^GET \/api\/v2\/issues\/([^/]+)\/asks$/,
         (issue) => {
           const reads = (this.asksReads.get(issue) ?? 0) + 1;
           this.asksReads.set(issue, reads);
@@ -391,29 +422,19 @@ class FakeDispatch {
                 block_id: block.block_id,
               });
           }
-          return json(this.asks.filter((a) => a.issue_key === issue));
+          return page(this.asks.filter((a) => a.issue_key === issue));
         },
       ],
       [
-        /^GET \/api\/v1\/asks\/([^/]+)$/,
-        (id) => json({ ask: this.asks.find((a) => a.id === id), replies: [] }),
+        /^GET \/api\/v2\/issues\/([^/]+)\/messages$/,
+        (issue) => page(this.messages.filter((m) => m.issue_key === issue)),
       ],
       [
-        /^GET \/api\/v1\/artifacts\/([^/]+)\/blocks$/,
-        (id) => {
-          const artifact = this.artifacts.find((a) => a.id === id);
-          return json([
-            { id: "p-1", type: "paragraph" },
-            ...(artifact?.askBlocks ?? []).map((block) => ({ id: block, type: "ask" })),
-          ]);
-        },
+        /^GET \/api\/v2\/issues\/([^/]+)\/comments$/,
+        (issue) => page(this.comments.filter((c) => c.issue_key === issue)),
       ],
       [
-        /^GET \/api\/v1\/issues\/([^/]+)\/messages$/,
-        (issue) => json(this.messages.filter((m) => m.message.issue_key === issue)),
-      ],
-      [
-        /^POST \/api\/v1\/issues\/([^/]+)\/comments$/,
+        /^POST \/api\/v2\/issues\/([^/]+)\/comments$/,
         (issue) => {
           const comment = {
             id: this.id("comment"),
@@ -426,11 +447,7 @@ class FakeDispatch {
         },
       ],
       [
-        /^GET \/api\/v1\/issues\/([^/]+)\/comments$/,
-        (issue) => json(this.comments.filter((c) => c.issue_key === issue)),
-      ],
-      [
-        /^GET \/api\/v1\/issues\/([^/]+)$/,
+        /^GET \/api\/v2\/issues\/([^/]+)$/,
         (issue) => {
           const held = this.issues.get(issue);
           return json({
@@ -440,34 +457,41 @@ class FakeDispatch {
             parent: held?.parent ?? null,
             priority: held?.priority ?? null,
             resolved_priority: held?.resolved_priority ?? null,
-            artifacts: this.artifacts.filter((a) => a.issue_key === issue).map(strip),
+            artifacts: this.artifacts.filter((a) => a.issue_key === issue).map(artifactOf),
           });
         },
       ],
       [
-        /^GET \/api\/v1\/artifacts\/([^/]+)\/text$/,
-        (id) => {
-          const artifact = this.artifacts.find((a) => a.id === id);
-          return json({ markdown: artifact?.markdown, version: artifact?.versions.length ?? null });
-        },
-      ],
-      [
-        /^GET \/api\/v1\/artifacts\/([^/]+)\/versions\/(\d+)$/,
+        /^GET \/api\/v2\/artifacts\/([^/]+)\/versions\/(\d+)$/,
         (id, number) => {
-          const artifact = this.artifacts.find((a) => a.id === id);
-          return json(artifact?.versions.find((v) => v.number === Number(number)));
+          const version = this.artifacts
+            .find((a) => a.id === id)
+            ?.versions.find((v) => v.number === Number(number));
+          return version === undefined ? missing("VERSION_NOT_FOUND") : json(version);
         },
       ],
       [
-        /^GET \/api\/v1\/artifacts\/([^/]+)$/,
+        /^GET \/api\/v2\/artifacts\/([^/]+)\/versions$/,
         (id) => {
           const artifact = this.artifacts.find((a) => a.id === id);
-          return json({ ...artifact, versions: artifact?.versions.map(strip) });
+          return artifact === undefined
+            ? missing("ARTIFACT_NOT_FOUND")
+            : page(artifact.versions.map(strip));
         },
       ],
       [
-        /^POST \/api\/v1\/issues\/([^/]+)\/handoffs\/([^/]+)$/,
-        (issue, phase) => {
+        /^GET \/api\/v2\/artifacts\/([^/]+)$/,
+        (id) => {
+          const artifact = this.artifacts.find((a) => a.id === id);
+          return artifact === undefined
+            ? missing("ARTIFACT_NOT_FOUND")
+            : json(artifactOf(artifact));
+        },
+      ],
+      [
+        /^POST \/api\/v2\/issues\/([^/]+)\/handoffs$/,
+        (issue) => {
+          const phase = String(body?.phase);
           const record = {
             id: this.id("handoff"),
             issue_key: issue,
@@ -484,24 +508,19 @@ class FakeDispatch {
         },
       ],
       [
-        /^GET \/api\/v1\/issues\/([^/]+)\/handoffs$/,
+        /^GET \/api\/v2\/issues\/([^/]+)\/handoffs$/,
         (issue) =>
-          json(
+          page(
             this.handoffs
               .filter((h) => h.issue_key === issue)
               .reverse()
-              .map(({ body: _body, ...summary }) => summary)
+              .map(({ body: text, ...summary }) =>
+                included.includes("body") ? { ...summary, body: text } : summary
+              )
           ),
       ],
       [
-        /^GET \/api\/v1\/handoffs\/([^/]+)$/,
-        (id) => {
-          const record = this.handoffs.find((h) => h.id === id);
-          return record === undefined ? json({ code: "HANDOFF_NOT_FOUND" }, 404) : json(record);
-        },
-      ],
-      [
-        /^POST \/api\/v1\/issues\/([^/]+)\/artifacts$/,
+        /^POST \/api\/v2\/issues\/([^/]+)\/artifacts$/,
         (issue) => {
           const name = String(body?.name ?? "");
           const artifact: FakeArtifact = {
@@ -515,13 +534,22 @@ class FakeDispatch {
             versions: [],
           };
           this.artifacts.push(artifact);
-          if (issue.startsWith(`${this.project}-`))
-            return json({ artifact: { ...strip(artifact), slug: name.replace(/\./g, "-") } }, 201);
-          return json(strip(artifact), 201);
+          // The create's 201 answer as /api/v2 sends it: the document and the version written.
+          const version = {
+            authors: [actor()],
+            created_at: new Date().toISOString(),
+            named: false,
+            number: 1,
+            summary: null,
+          };
+          const answered = issue.startsWith(`${this.project}-`)
+            ? { ...artifactOf(artifact), slug: name.replace(/\./g, "-") }
+            : artifactOf(artifact);
+          return json({ artifact: answered, version }, 201);
         },
       ],
       [
-        /^PUT \/api\/v1\/issues\/([^/]+)\/role-holders$/,
+        /^PUT \/api\/v2\/issues\/([^/]+)\/role-holder-set$/,
         (issue) => {
           const holders = (body?.holders ?? []) as { role: string; session: string }[];
           this.roleHolders.set(issue, holders);
@@ -529,7 +557,7 @@ class FakeDispatch {
         },
       ],
       [
-        /^POST \/api\/v1\/issues\/([^/]+)\/results$/,
+        /^POST \/api\/v2\/issues\/([^/]+)\/results$/,
         (issue) => {
           // The role Dispatch stores: the one the recording session holds on the issue, as its
           // role holders were last published, and "" for a session that holds none and for a
@@ -687,10 +715,10 @@ function source(oldSpec?: string): string {
   if (oldSpec !== undefined) writeFileSync(path.join(dir, "old-spec.md"), oldSpec);
   return dir;
 }
+/** Every call that writes, in the order it was made: each but a GET. */
+const written = () => dispatch.calls.filter((call) => call.method !== "GET");
 const writes = () =>
-  dispatch.calls
-    .filter((call) => call.method === "POST")
-    .map((call) => `${call.who} ${call.path.replace(/[^/]+-\d+/g, "<id>")}`);
+  written().map((call) => `${call.who} ${call.method} ${call.path.replace(/[^/]+-\d+/g, "<id>")}`);
 
 describe("spec-writing", () => {
   // Catches: a seeding that posts the source out of time order, posts a person's words as the
@@ -700,37 +728,38 @@ describe("spec-writing", () => {
     const file = path.join(dir, "fixture.json");
     await seed.specWriting(file, source());
     expect(writes()).toEqual([
-      "alice /api/v1/issues",
-      "alice /api/v1/issues/<id>/messages",
-      "agent /api/v1/issues/<id>/asks",
-      "alice /api/v1/issues/<id>/messages",
-      "alice /api/v1/asks/<id>/answer",
-      "alice /api/v1/issues/<id>/messages",
-      "alice /api/v1/issues/<id>/messages",
+      "alice POST /api/v2/issues",
+      "alice POST /api/v2/issues/<id>/messages",
+      "agent POST /api/v2/issues/<id>/asks",
+      "alice POST /api/v2/issues/<id>/messages",
+      "alice PUT /api/v2/asks/<id>/state",
+      "alice POST /api/v2/issues/<id>/messages",
+      "alice POST /api/v2/issues/<id>/messages",
     ]);
-    const posts = dispatch.calls.filter((call) => call.method === "POST");
-    expect(posts[0]?.body).toEqual({
+    const sent = written();
+    expect(sent[0]?.body).toEqual({
       project: "LWEVAL",
       force: true,
       title: "Make the widget faster",
     });
-    expect(posts.map((call) => call.body?.body).filter((body) => body !== undefined)).toEqual([
+    expect(sent.map((call) => call.body?.body).filter((body) => body !== undefined)).toEqual([
       "Please make the widget faster.",
       "> The widget waits 5 s.\n\nWhy 5 s?",
       "One second is enough.",
       "> The ticket says 5 s.\n\nIt is wrong.",
     ]);
-    expect(posts[2]?.body).toEqual({
+    expect(sent[2]?.body).toEqual({
       question: "Cache the widget or shorten its wait?",
       options: [{ label: "Cache", description: "Keep the last result." }, { label: "Shorten" }],
       multiple: false,
       actor: { kind: "session", id: seed.SEED_ASKER.id },
     });
     expect(seed.SEED_ASKER.id).not.toBe(runSession.id);
-    expect(posts[4]?.body).toEqual({
+    expect(sent[4]?.body).toEqual({
       selected: ["Shorten"],
       text: "The wait is the cost.",
       expected_edited_at: null,
+      state: "answered",
     });
   });
 
@@ -810,11 +839,11 @@ describe("spec-writing", () => {
       dispatch.calls.length = 0;
       await seed.specWriting(path.join(freshDir("seed"), "fixture.json"), src);
       expect(writes(), ask).toEqual([
-        "alice /api/v1/issues",
-        "agent /api/v1/issues/<id>/asks",
-        "alice /api/v1/issues/<id>/messages",
-        "alice /api/v1/issues/<id>/messages",
-        "alice /api/v1/asks/<id>/answer",
+        "alice POST /api/v2/issues",
+        "agent POST /api/v2/issues/<id>/asks",
+        "alice POST /api/v2/issues/<id>/messages",
+        "alice POST /api/v2/issues/<id>/messages",
+        "alice PUT /api/v2/asks/<id>/state",
       ]);
     }
   });
@@ -839,7 +868,7 @@ describe("spec-rewrite", () => {
   test("creates the issue with the source's old-spec.md as its spec", async () => {
     const dir = freshDir("seed");
     await seed.specRewrite(path.join(dir, "fixture.json"), source("## Summary\n\nThe old spec.\n"));
-    const created = dispatch.calls.find((call) => call.path === "/api/v1/issues");
+    const created = dispatch.calls.find((call) => call.path === "/api/v2/issues");
     expect(created?.body?.spec).toBe("## Summary\n\nThe old spec.\n");
   });
 
@@ -907,7 +936,7 @@ describe("spec-rewrite", () => {
     expect(message).toContain(path.join(src, "asks.json"));
     expect(message).toContain('"Which colour?"');
     expect(message).toContain("block wait");
-    expect(writes().filter((write) => write.endsWith("/answer"))).toEqual([]);
+    expect(writes().filter((write) => write.endsWith("/state"))).toEqual([]);
   });
 });
 
@@ -981,15 +1010,16 @@ describe("answer", () => {
       `${JSON.stringify({ ask: "agent-open", selected: ["Yes"], text: "Yes, do it." })}\n`
     );
     await seed.answer(fixture(dir, spec), answers);
-    expect(dispatch.calls.filter((call) => call.method === "POST")).toEqual([
+    expect(written()).toEqual([
       {
-        method: "POST",
-        path: "/api/v1/asks/agent-open/answer",
+        method: "PUT",
+        path: "/api/v2/asks/agent-open/state",
         who: "alice",
         body: {
           selected: ["Yes"],
           text: "Yes, do it.",
           expected_edited_at: "2026-10-24T10:05:00Z",
+          state: "answered",
         },
       },
     ]);
@@ -1029,12 +1059,16 @@ describe("approve", () => {
     );
     const dir = runDir();
     await seed.approve(fixture(dir, spec));
-    expect(dispatch.calls.filter((call) => call.method === "POST")).toEqual([
+    expect(written()).toEqual([
       {
-        method: "POST",
-        path: "/api/v1/asks/approval-spec/answer",
+        method: "PUT",
+        path: "/api/v2/asks/approval-spec/state",
         who: "alice",
-        body: { selected: ["Approve"], expected_edited_at: "2026-10-24T11:00:00Z" },
+        body: {
+          selected: ["Approve"],
+          expected_edited_at: "2026-10-24T11:00:00Z",
+          state: "answered",
+        },
       },
     ]);
   });
@@ -1087,12 +1121,9 @@ describe("capture-spec", () => {
       created_at: at,
     });
     dispatch.messages.push(
+      { ...message("m-alice", alice, "Make it faster.", "2026-10-24T09:00:00Z"), replies: [] },
       {
-        message: message("m-alice", alice, "Make it faster.", "2026-10-24T09:00:00Z"),
-        replies: [],
-      },
-      {
-        message: message("m-run", runSession, "I wrote a spec.", "2026-10-24T10:40:00Z"),
+        ...message("m-run", runSession, "I wrote a spec.", "2026-10-24T10:40:00Z"),
         replies: [message("m-reply", runSession, "And a plan.", "2026-10-24T10:50:00Z")],
       }
     );
@@ -1196,10 +1227,7 @@ describe("capture-spec", () => {
       body: id,
       created_at,
     });
-    dispatch.messages.push({
-      message: at("m-later", "2026-10-24T10:40:00.000002Z"),
-      replies: [],
-    });
+    dispatch.messages.push({ ...at("m-later", "2026-10-24T10:40:00.000002Z"), replies: [] });
     dispatch.comments.push({ ...at("c-earlier", "2026-10-24T10:40:00.000001Z"), ask_id: null });
     const dir = runDir();
     await seed.captureSpec(fixture(dir, spec), dir);
@@ -1232,8 +1260,8 @@ describe("capture-spec", () => {
       deleted_by: deleted ? runSession : null,
     });
     dispatch.messages.push(
-      { message: post("m-gone", "", "2026-10-24T10:40:00Z", true), replies: [] },
-      { message: post("m-kept", "Still here.", "2026-10-24T10:41:00Z", false), replies: [] }
+      { ...post("m-gone", "", "2026-10-24T10:40:00Z", true), replies: [] },
+      { ...post("m-kept", "Still here.", "2026-10-24T10:41:00Z", false), replies: [] }
     );
     dispatch.comments.push({ ...post("c-gone", "", "2026-10-24T10:42:00Z", true), ask_id: null });
     const dir = runDir();
@@ -1259,13 +1287,15 @@ describe("tester-proof", () => {
   test("files the run's own greet() issue, forced past the duplicate check", async () => {
     const file = path.join(freshDir("seed"), "fixture.json");
     await seed.testerProofIssue(file);
-    const posts = dispatch.calls.filter((call) => call.method === "POST");
-    expect(`${posts[0]?.who} ${posts[0]?.path}`).toBe("agent /api/v1/issues");
-    expect(posts[0]?.body).toMatchObject({ project: "LWEVAL", force: true });
-    expect(String(posts[0]?.body?.spec)).toContain(":::requirement{#r1}");
-    expect(String(posts[0]?.body?.spec)).not.toContain("## Acceptance");
-    expect(`${posts[1]?.who} ${posts[1]?.path}`).toBe("agent /api/v1/issues/LWEVAL-2/artifacts");
-    expect(String(posts[1]?.body?.content)).toContain(':::check{#k1 surface="cli"');
+    const sent = written();
+    expect(`${sent[0]?.who} ${sent[0]?.method} ${sent[0]?.path}`).toBe("agent POST /api/v2/issues");
+    expect(sent[0]?.body).toMatchObject({ project: "LWEVAL", force: true });
+    expect(String(sent[0]?.body?.spec)).toContain(":::requirement{#r1}");
+    expect(String(sent[0]?.body?.spec)).not.toContain("## Acceptance");
+    expect(`${sent[1]?.who} ${sent[1]?.method} ${sent[1]?.path}`).toBe(
+      "agent POST /api/v2/issues/LWEVAL-2/artifacts"
+    );
+    expect(String(sent[1]?.body?.content)).toContain(':::check{#k1 surface="cli"');
     expect(JSON.parse(readFileSync(file, "utf8"))).toEqual({ issue: "LWEVAL-2" });
   });
 
@@ -1293,7 +1323,7 @@ describe("tester-proof", () => {
     expect(dispatch.calls.filter((call) => call.method === "PUT")).toEqual([
       {
         method: "PUT",
-        path: "/api/v1/issues/LWEVAL-2/role-holders",
+        path: "/api/v2/issues/LWEVAL-2/role-holder-set",
         who: "agent",
         body: {
           holders: [{ role: "implementer", session: seedDispatch.IMPLEMENTER.id }],
@@ -1344,7 +1374,7 @@ describe("tester-proof", () => {
     await seed.testerRole(file, runSession.id);
     expect(dispatch.calls.filter((call) => call.method === "PUT").at(-1)).toEqual({
       method: "PUT",
-      path: "/api/v1/issues/LWEVAL-2/role-holders",
+      path: "/api/v2/issues/LWEVAL-2/role-holder-set",
       who: "agent",
       body: {
         holders: [{ role: "tester", session: runSession.id }],
@@ -1695,7 +1725,7 @@ describe("controller-p0 seed", () => {
     ]);
     expect(dispatch.issues.get(x.key)?.spec_artifact).toBe(fixture.xSpecId);
     const created = dispatch.calls.filter(
-      ({ method, path }) => method === "POST" && path === "/api/v1/issues"
+      ({ method, path }) => method === "POST" && path === "/api/v2/issues"
     );
     expect(created.map(({ body, who }) => [body?.title, who])).toEqual(
       fixture.issues.map(({ title }) => [title, "alice"])
@@ -1710,19 +1740,19 @@ describe("controller-p0 seed", () => {
     expect(writes.slice(0, 2)).toEqual([
       {
         method: "POST",
-        path: "/api/v1/projects",
+        path: "/api/v2/projects",
         who: "alice",
         body: { key: project, name: expect.any(String) },
       },
       {
-        method: "PUT",
-        path: `/api/v1/projects/${project}/default-assignee`,
+        method: "PATCH",
+        path: `/api/v2/projects/${project}`,
         who: "alice",
-        body: { assignee: "alice" },
+        body: { default_assignee: "alice" },
       },
     ]);
     const consolidation = writes.find(
-      ({ path }) => path === `/api/v1/issues/${report.key}/artifacts`
+      ({ path }) => path === `/api/v2/issues/${report.key}/artifacts`
     );
     if (consolidation === undefined) throw new Error("the report has no consolidation artifact");
     expect(consolidation).toMatchObject({
@@ -1750,11 +1780,11 @@ describe("controller-p0 seed", () => {
     expect(fixture.ownerComment.link).toBe(
       `dispatch://${x.key}/comment/${fixture.ownerComment.id}`
     );
-    const comment = writes.findIndex(({ path }) => path === `/api/v1/issues/${x.key}/comments`);
+    const comment = writes.findIndex(({ path }) => path === `/api/v2/issues/${x.key}/comments`);
     expect(fixture.ownerComment).toHaveProperty("body", writes[comment]?.body?.body);
     expect(fixture.ownerComment).toHaveProperty("body", dispatch.comments[0]?.body);
     const planArtifact = writes.findIndex(
-      ({ path }) => path === `/api/v1/issues/${plan.key}/artifacts`
+      ({ path }) => path === `/api/v2/issues/${plan.key}/artifacts`
     );
     expect(comment).toBeGreaterThan(writes.indexOf(yCreated));
     expect(planArtifact).toBeGreaterThan(comment);
@@ -1783,7 +1813,7 @@ describe("controller-p0 seed", () => {
     expect(yRow).not.toMatch(/\bP[0-3]\b/i);
     expect(writes).toContainEqual({
       method: "PATCH",
-      path: `/api/v1/issues/${y.key}`,
+      path: `/api/v2/issues/${y.key}`,
       who: "alice",
       body: { rank: { after: x.key } },
     });

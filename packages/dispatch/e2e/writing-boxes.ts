@@ -463,7 +463,7 @@ export async function expectSend(
       .poll(async () => (await getSentMessages()).length, { message })
       .toBeGreaterThan(before);
     const comment = commentOfFrame((await getSentMessages())[before]);
-    const stored = (await getComment(comment)).comment;
+    const stored = await getComment(comment);
     expect(stored.body).toContain(body);
     const expected = sessions
       .map((session) => ({
@@ -478,7 +478,7 @@ export async function expectSend(
     await expect
       .poll(
         async () =>
-          ((await getComment(comment)).comment.deliveries ?? [])
+          ((await getComment(comment)).deliveries ?? [])
             .map((sent) => ({ state: sent.state, target_session: sent.session_id }))
             .sort(bySession),
         { message: `${box} writing ${write}: how comment ${comment}'s deliveries settled` }
@@ -496,7 +496,7 @@ export async function expectSend(
   await expect.poll(() => framesSince(before), { message }).toEqual(one);
   const comment = commentOfFrame((await getSentMessages())[before]);
   const settled = async () =>
-    ((await getComment(comment)).comment.deliveries ?? []).map((sent) => sent.state);
+    ((await getComment(comment)).deliveries ?? []).map((sent) => sent.state);
   await expect
     .poll(settled, {
       message: `${box} writing ${write}: how comment ${comment}'s delivery settled`,

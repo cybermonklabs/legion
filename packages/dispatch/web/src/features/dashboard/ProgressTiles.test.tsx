@@ -4,17 +4,17 @@ import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 
-import type { IssueAskRow, IssueDetails } from "../../api/types";
+import type { AskV2, IssueDetails } from "../../api/types";
 import { DASHBOARD_WORDS, NODE_TYPE_NAMES } from "../issue-page/page-words";
 import { Publisher, publishedNames } from "../issue-page/projection-fixture";
 import { AppProviders } from "../issue-page/slots/stage-fixtures";
 import { buildDispatchReference } from "../refs/routes";
-import asksOpenBody from "./fixtures/asks-open.json";
-import issueBody from "./fixtures/issue.json";
+import asksOpenBody from "./fixtures/asks-open-v2.json";
+import issueBody from "./fixtures/issue-v2.json";
 import { Tiles } from "./ProgressTiles";
 
 const ISSUE: IssueDetails = issueBody as unknown as IssueDetails;
-const ASKS: readonly IssueAskRow[] = asksOpenBody as unknown as IssueAskRow[];
+const ASKS: readonly AskV2[] = asksOpenBody.items as unknown as AskV2[];
 const READER = "alice";
 
 /** The open asks the questions tile counts for the reader: those whose turn is not theirs. */
@@ -26,11 +26,11 @@ const COUNTED = ASKS.filter(
  *  `words(ask)` and citing it as one session's, and the questions tile pressed open: the words of
  *  each link of its list, read once `ready` holds of them. */
 async function questionsList(
-  words: (ask: IssueAskRow) => string,
+  words: (ask: AskV2) => string,
   ready: (drawn: readonly (string | null)[]) => void
 ): Promise<void> {
   const author = { id: "dashboard-planner", kind: "session" } as const;
-  const reference = (ask: IssueAskRow) =>
+  const reference = (ask: AskV2) =>
     buildDispatchReference({ id: ask.id, key: ISSUE.key, kind: "ask" });
   const published = publishedNames(new Map(COUNTED.map((ask) => [reference(ask), words(ask)])), {
     cited: new Map(COUNTED.map((ask) => [reference(ask), { author }])),

@@ -3,7 +3,7 @@ import { type ReactNode, useMemo } from "react";
 
 import { api } from "../../api/client";
 import { type EventPages, mergeEventPages } from "../../api/event-feed";
-import type { UserState } from "../../api/types";
+import type { Marks } from "../../api/types";
 import { heldPress } from "../../components/held-press";
 import { PinButton } from "../../components/PinButton";
 import { newDividerLine, textMutedOnCanvas } from "../../theme/classes";
@@ -15,7 +15,7 @@ import {
   secondaryButtonHoverBorder,
   secondaryButtonText,
 } from "../../theme/shell-classes";
-import { writePin } from "../issue/pin-write";
+import { toggleItemPin } from "../issue/pin-write";
 import { eventItemId, isPinnedEvent, stateForIssue } from "../issue/pins";
 import { AgentName, useAgentText } from "../refs/AgentName";
 import { Timestamp } from "../refs/Timestamp";
@@ -25,7 +25,7 @@ import { buildActivityItems, dateKey } from "./activity-model";
 
 interface ActivityTabProps {
   issueKey: string;
-  state: UserState | undefined;
+  state: Marks | undefined;
 }
 
 /**
@@ -42,7 +42,9 @@ export function ActivityTab({ issueKey, state }: ActivityTabProps): ReactNode {
     queryFn: ({ pageParam }) =>
       api.getIssueEvents(
         issueKey,
-        pageParam === null ? { limit: 200, order: "desc" } : { before: pageParam, limit: 200 }
+        pageParam === null
+          ? { limit: 200, sort: "-seq" }
+          : { before: String(pageParam), limit: 200 }
       ),
     // A page can hold more than the server's 200 once streamed events sit above a full response
     // (mergeEventPages, prependEventToLog); it is still a full page with older events beneath it.
@@ -75,10 +77,7 @@ export function ActivityTab({ issueKey, state }: ActivityTabProps): ReactNode {
   );
 
   const togglePin = (eventId: number) =>
-    writePin(queryClient, issueKey, (dismissed) => ({
-      id: eventItemId({ id: eventId }),
-      op: isPinnedEvent(dismissed, eventId) ? "unpin" : "pin",
-    }));
+    toggleItemPin(queryClient, issueKey, eventItemId({ id: eventId }));
 
   if (log.isPending) {
     return <p className={textMutedOnCanvas}>Loading activity…</p>;
@@ -121,7 +120,7 @@ export function ActivityTab({ issueKey, state }: ActivityTabProps): ReactNode {
           }
 
           const author = agentText.label(item.author);
-          const pinned = isPinnedEvent(issueState.dismissed ?? [], item.event.id);
+          const pinned = isPinnedEvent(issueState.pinned_items, item.event.id);
           return (
             <li
               className={`flex flex-wrap items-baseline gap-x-2 px-2 text-xs ${textMutedOnCanvas}`}

@@ -153,7 +153,7 @@ export function InboxOwnerLink({
 }): ReactNode {
   const key = askIssueKey(ask);
   const owner: OpenAskOwner | null =
-    ask.document !== undefined
+    ask.document !== null
       ? { document: ask.document }
       : key === null
         ? null

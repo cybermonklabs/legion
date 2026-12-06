@@ -19,10 +19,10 @@ import {
   createIssueArtifact,
   createPlanReview,
   createPriority,
-  getArtifact,
   getBroadcast,
   getIssue,
   getProjectArtifact,
+  listArtifactVersions,
   patchIssue,
   putAgentState,
   putDocumentRead,
@@ -395,7 +395,7 @@ const WORK = {
 type WorkName = keyof typeof WORK;
 
 /** The priorities this corpus writes, in the order they are written, which is the one order: a
- *  priority takes the last place of it as it is written (`POST /api/v1/priorities`). They are
+ *  priority takes the last place of it as it is written (`POST /api/v2/priorities`). They are
  *  shaped as production's thirteen are, so the shots read the pages a reader reads there: titles
  *  of 12 to 94 characters, a mix of short and long; owners of 5 to 43 characters, a person's
  *  login, a controller, a list of controllers and "None named"; and a description on every one,
@@ -658,10 +658,10 @@ async function markWhatTheShotPagesRead(
   if (specId === "") {
     throw new Error(`seedReviewRoutes: ${issue} has no spec for its Spec tab to read`);
   }
-  // The server lists a document's versions oldest first, and the Spec tab shows the one with the
-  // highest number (`versionsNewestFirst`, then the first): so the mark is the highest number, read
-  // from every version, and never the list's first, which is the newest only for a one-version spec.
-  const numbers = ((await getArtifact(specId)).versions ?? []).map((version) => version.number);
+  // The server lists a document's versions oldest first (`listArtifactVersions`), and the Spec tab
+  // shows the spec's latest (`useSpecMarks`): so the mark is the highest number, read from every
+  // version, and never the list's first, which is the newest only for a one-version spec.
+  const numbers = (await listArtifactVersions(specId)).map((version) => version.number);
   if (numbers.length === 0) {
     throw new Error(`seedReviewRoutes: ${issue}'s spec has no version for its Spec tab to read`);
   }

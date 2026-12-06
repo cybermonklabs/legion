@@ -5,11 +5,10 @@ import { MemoryRouter } from "react-router-dom";
 
 import { api } from "../../api/client";
 import type {
-  AskRead,
-  AskWithTrees,
-  CommentRead,
+  AskV2,
+  CommentReadV2,
   CommentWithTrees,
-  MessageRead,
+  MessageReadV2,
   MessageWithTrees,
   MyReplyRow,
   MyReplyThreadRow,
@@ -22,9 +21,10 @@ import { DASHBOARD_WORDS } from "../issue-page/page-words";
 import { AppProviders } from "../issue-page/slots/stage-fixtures";
 import { AgentRegistryPoller, agentsQuery } from "../refs/agent-registry";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { askWithThread } from "../refs/reference-fixture";
 import { replyRow } from "../threads/replies-fixture";
-import asksOpenBody from "./fixtures/asks-open.json";
-import changesBody from "./fixtures/changes.json";
+import asksOpenBody from "./fixtures/asks-open-v2.json";
+import changesBody from "./fixtures/changes-v2.json";
 import { replySendKey, ThreadItem } from "./ThreadItem";
 
 // A thread item of what waits (dispatch://INFRA-5702/spec#b-r-in-place): it reads its thread's
@@ -41,7 +41,7 @@ const PLANNER = { id: "dashboard-planner", kind: "session" } as const;
 const MARK = "2026-11-25T10:00:00Z";
 const BEFORE = "2026-11-25T09:00:00Z";
 const AFTER = "2026-11-25T11:00:00Z";
-const COMMENT_BASE = changesBody[0] as unknown as CommentWithTrees;
+const COMMENT_BASE = changesBody.items[0] as unknown as CommentWithTrees;
 
 function comment(id: string, body: string, at: string, author: CommentWithTrees["author"]) {
   return {
@@ -112,8 +112,8 @@ afterEach(() => {
 });
 
 test("a comment thread draws its root, the unread write and the reply box, reading its own route", async () => {
-  const read: CommentRead = {
-    comment: comment("c-root", "Does the count drop?", BEFORE, { id: READER, kind: "user" }),
+  const read: CommentReadV2 = {
+    ...comment("c-root", "Does the count drop?", BEFORE, { id: READER, kind: "user" }),
     replies: [
       comment("c-old", "An old reply.", BEFORE, PLANNER),
       comment("c-new", "It drops when the write lands.", AFTER, PLANNER),
@@ -142,9 +142,9 @@ test("a comment thread draws its root, the unread write and the reply box, readi
 
 test("a message thread draws its root and the unread write, and links the message", async () => {
   const read = {
-    message: message("m-root", "The tiles read the results.", BEFORE, PLANNER),
+    ...message("m-root", "The tiles read the results.", BEFORE, PLANNER),
     replies: [message("m-new", "The children from the issue read.", AFTER, PLANNER)],
-  } as unknown as MessageRead;
+  } as unknown as MessageReadV2;
   const getMessage = spyOn(api, "getMessage").mockResolvedValue(read);
   const listIssueMessages = spyOn(api, "listIssueMessages");
   spies.push(getMessage, listIssueMessages);
@@ -155,7 +155,7 @@ test("a message thread draws its root and the unread write, and links the messag
     expect(
       screen.getByRole("link", { name: DASHBOARD_WORDS.thread_link }).getAttribute("href")
     ).toBe(`/issues/${KEY}/messages/m-root`);
-    expect(getMessage).toHaveBeenCalledWith(KEY, "m-root");
+    expect(getMessage).toHaveBeenCalledWith("m-root");
     expect(listIssueMessages).not.toHaveBeenCalled();
   } finally {
     view.unmount();
@@ -163,11 +163,10 @@ test("a message thread draws its root and the unread write, and links the messag
 });
 
 test("an ask thread draws the ask body and the unread reply, and links the ask", async () => {
-  const ask = { ...asksOpenBody[0], issue_key: KEY } as unknown as AskWithTrees;
-  const read = {
-    ask,
+  const ask = { ...asksOpenBody.items[0], issue_key: KEY } as unknown as AskV2;
+  const read = askWithThread(ask, {
     replies: [comment("r-new", "Which thread do you mean?", AFTER, PLANNER)],
-  } as unknown as AskRead;
+  });
   const getAsk = spyOn(api, "getAsk").mockResolvedValue(read);
   spies.push(getAsk);
   const view = draw(row("ask", ask.id));
@@ -189,8 +188,8 @@ test("a thread whose root its author deleted draws no reply box, only a kept dra
     deleted_at: BEFORE,
     deleted_by: PLANNER,
   } as CommentWithTrees;
-  const read: CommentRead = {
-    comment: root,
+  const read: CommentReadV2 = {
+    ...root,
     replies: [comment("c-after", "A reply before the delete.", AFTER, PLANNER)],
   };
   spies.push(spyOn(api, "getComment").mockResolvedValue(read));
@@ -219,7 +218,7 @@ test("a reply kept for a deleted root names its author from the cache and reads 
     deleted_at: BEFORE,
     deleted_by: author,
   } as CommentWithTrees;
-  spies.push(spyOn(api, "getComment").mockResolvedValue({ comment: root, replies: [] }));
+  spies.push(spyOn(api, "getComment").mockResolvedValue({ ...root, replies: [] }));
   const listAgents = spyOn(api, "listAgents").mockResolvedValue([]);
   spies.push(listAgents);
   const typed = "Raise it to five.";
@@ -237,8 +236,8 @@ test("a reply kept for a deleted root names its author from the cache and reads 
 });
 
 test("the reply control sends no agents read until the reader reaches it", async () => {
-  const read: CommentRead = {
-    comment: comment("c-reach", "Root words.", BEFORE, PLANNER),
+  const read: CommentReadV2 = {
+    ...comment("c-reach", "Root words.", BEFORE, PLANNER),
     replies: [comment("c-reach-1", "A write to answer.", AFTER, PLANNER)],
   };
   spies.push(spyOn(api, "getComment").mockResolvedValue(read));

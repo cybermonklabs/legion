@@ -158,19 +158,23 @@ jobs:
       # same reason and carries a `Build contracts for dispatch e2e` step of its own, which that
       # file's shard job explains).
       # `build:dispatch` bundles only the contracts entries Dispatch imports - the package itself
-      # and each subpath packages/dispatch names. The SPA's sources import
+      # and each subpath packages/dispatch names. The SPA's sources and the e2e helpers import
+      # ./dispatch-api-v2, the `/api/v2` types entry, as types alone
+      # (packages/dispatch/web/src/api/paths.ts, packages/dispatch/web/src/api/types.ts and
+      # packages/dispatch/e2e/api.ts), so the SPA build removes the import and resolves no module
+      # for it, and its bundle is one no row loads. The SPA's sources import
       # ./legion-api as types only
       # (`packages/dispatch/web/src/features/dashboard/phase-track.ts#LegionPhase` and
       # `packages/dispatch/web/src/features/dashboard/role-words.ts#LegionClaimState`), so the
-      # SPA build removes the import and resolves no module for it. The e2e seed imports
+      # SPA build removes that import too and resolves no module for it. The e2e seed imports
       # `packages/dispatch/e2e/dashboard-seed.ts#LEGION_CLAIM_STATES` as a value, which
       # Playwright's Node run reads from dist/legion-api.js, and that is why the script builds
       # that entry too; packages/dispatch/e2e/__tests__/contracts-build-entries.test.ts holds
       # the script to every contracts subpath the dashboard and the proof editor import. The
-      # dashboard's tsc programs compile ./legion-api through those imports, so the build
-      # compiles no module outside the set the dashboard's tsc programs compile, which is what
-      # this job's filter lists. package.json allows no comment, so this is where the list is
-      # explained: a new import of a contracts subpath by packages/dispatch adds its entry to that
+      # dashboard's tsc programs compile ./legion-api and ./dispatch-api-v2 through those imports,
+      # so the build compiles no module outside the set the dashboard's tsc programs compile, which
+      # is what this job's filter lists. package.json allows no comment, so this is where the list
+      # is explained: a new import of a contracts subpath by packages/dispatch adds its entry to that
       # script, or Playwright's Node resolution fails on the missing dist/ file. This step runs
       # the build as the first command of packages/dispatch's `test` script (DISPATCH_TEST_BUILD,
       # `bun run build:contracts`, whose recipe is `bun run --filter @legion/contracts

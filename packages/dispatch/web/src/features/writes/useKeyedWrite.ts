@@ -10,12 +10,7 @@ import {
 } from "@tanstack/react-query";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 
-import {
-  apiErrorMessage,
-  type WriteBounds,
-  type WriteMethod,
-  type WriteRequest,
-} from "../../api/client";
+import { apiErrorMessage, type WriteBounds, type WriteRequest } from "../../api/client";
 import { type EndReadHold, holdBackReads, type ReadHold } from "../../api/query-client";
 import { newSendKey } from "../../lib/send-key";
 import {
@@ -71,25 +66,19 @@ export type KeyedWriteKind<TVariables, D, K> =
   | { readonly kind: WriteKind<D, K>; readonly detail: (variables: TVariables) => D };
 
 /** How a write is made: by an attempt of its own (`write`, under the bounds the store gives it:
- *  its key, its login and its deadline), with the `method` of the request it makes, which the
- *  write names because no attempt says it until it goes out (`WriteSpec.method`); or, on a line,
- *  from its request alone. Writes to one target - one issue's fields - go out in press order, so
- *  an older one never lands after a newer one; each names the request its client method's
- *  builder makes (`issuePatchRequest`), which is what goes out (`api.send`) and what a write
- *  waiting its turn is kept as for a reload, so the two can never differ, and nothing of it runs
- *  until its turn comes (`WriteSpec.request`). */
+ *  its key, its login and its deadline); or, on a line, from its request alone. Writes to one
+ *  target - one issue's fields - go out in press order, so an older one never lands after a newer
+ *  one; each names the request its client method's builder makes (`issuePatchRequest`), which is
+ *  what goes out (`api.send`) and what a write waiting its turn is kept as for a reload, so the
+ *  two can never differ, and nothing of it runs until its turn comes (`WriteSpec.request`). */
 export type KeyedWriteMade<TData, TVariables> =
   | {
       readonly write: (variables: TVariables, bounds: WriteBounds) => Promise<TData>;
-      /** The method of the request `write` makes, or, where a press's variables decide it, the
-       *  method of that press's. */
-      readonly method: WriteMethod | ((variables: TVariables) => WriteMethod);
       readonly target?: undefined;
       readonly request?: undefined;
     }
   | {
       readonly write?: undefined;
-      readonly method?: undefined;
       readonly target: (variables: TVariables) => string | undefined;
       readonly request: (variables: TVariables) => WriteRequest<TData>;
     };
@@ -145,10 +134,9 @@ export type KeyedWriteResult<TData, TVariables, TContext> = UseMutationResult<
   readonly forgetUnanswered: () => void;
   /** The surface's Retry of its newest press, the press its refusal is about. Where the reader
    *  stopped that press it is made again, under its key (`again`): it may have reached Dispatch,
-   *  which answers a `POST` or a `PATCH` under that key with what it did there, and a `PUT` or a
-   *  `DELETE`, which sends no key, is the same change made again. Where Dispatch refused it, the
-   *  Retry is a new press of the same variables under a new key, since Dispatch would answer the
-   *  old key with that refusal. Nothing where the hook has made no press. */
+   *  which answers that key with what it did there. Where Dispatch refused it, the Retry is a new
+   *  press of the same variables under a new key, since Dispatch would answer the old key with
+   *  that refusal. Nothing where the hook has made no press. */
   readonly retry: () => void;
   /** The press the reader stopped that `wanted` picks out by its variables, or `undefined` where
    *  the hook holds no stopped press that is that one. The hook holds every press that ended
@@ -166,33 +154,27 @@ export type KeyedWriteResult<TData, TVariables, TContext> = UseMutationResult<
    *  key, if the reader stops it again. A press the hook does not hold - out again already, or
    *  decided - is not made, and `again` returns `false`. */
   readonly again: (press: KeyedPress<TVariables>) => boolean;
-  /** The method of the newest press's request where the reader stopped that press, the press
-   *  `retry` makes again, so a surface's sentence of that Retry reads it here rather than stating
-   *  it a second time (`endedStopped`, `stoppedWriteNote`); `undefined` while the newest press did
-   *  not end stopped. */
-  readonly method: WriteMethod | undefined;
 };
 
 /** Whether the newest press of `write` ended with the reader's stop: its `error` is then that
- *  `SendStoppedError`, and its `method` the method of that press's request. */
-export function endedStopped<
-  W extends { readonly error: unknown; readonly method: WriteMethod | undefined },
->(write: W): write is W & { readonly error: SendStoppedError; readonly method: WriteMethod } {
-  return write.error instanceof SendStoppedError && write.method !== undefined;
+ *  `SendStoppedError`. */
+export function endedStopped<W extends { readonly error: unknown }>(
+  write: W
+): write is W & { readonly error: SendStoppedError } {
+  return write.error instanceof SendStoppedError;
 }
 
 /** The sentence a surface shows for its write where the reader stopped it, under the plain Retry
  *  the surface offers that makes that very press again (`stoppedWriteNote`, `retry`), or
  *  `undefined` where the newest press did not end stopped, so the surface shows its own text for
  *  the refusal instead. `what` is what Dispatch has not confirmed and `made` what the write does
- *  once it lands, as `stoppedWriteNote` takes them; the method the Retry's sentence reads is the
- *  write's own, so no site states it a second time (`KeyedWriteResult.method`). */
-export function stoppedNote<
-  W extends { readonly error: unknown; readonly method: WriteMethod | undefined },
->(write: W, what: string, made: string): string | undefined {
-  return endedStopped(write)
-    ? stoppedWriteNote(what, made, { method: write.method, stopped: write.error })
-    : undefined;
+ *  once it lands, as `stoppedWriteNote` takes them. */
+export function stoppedNote<W extends { readonly error: unknown }>(
+  write: W,
+  what: string,
+  made: string
+): string | undefined {
+  return endedStopped(write) ? stoppedWriteNote(what, made, { stopped: write.error }) : undefined;
 }
 
 /** The sentence a surface shows for its write Dispatch refused, naming the press it refused -
@@ -263,9 +245,8 @@ function pressCallbacks<TData, TVariables, TContext>(
  * `SendStoppedError` once the reader stops it, so the surface keeps its optimistic state until
  * then and rolls it back on anything but a landing.
  *
- * A press the reader stopped is no verdict: it may have reached Dispatch, which answers the key
- * of a `POST` or a `PATCH` with what it did there; a `PUT` or a `DELETE` sends no key, and is the
- * same change however often it is made. So the hook holds every press that ended stopped,
+ * A press the reader stopped is no verdict: it may have reached Dispatch, which answers its key,
+ * whatever its method, with what it did there. So the hook holds every press that ended stopped,
  * under its key, and that press belongs to the press that made it: the surface's own Retry
  * makes it again, through `retry` where the Retry is of the surface's newest press, or
  * through the handle `stopped` gives and `again` where more than one press is out at once. A
@@ -317,7 +298,6 @@ export function useKeyedWrite<TData, TVariables = void, TContext = unknown, D = 
   keyed,
   kind,
   label,
-  method,
   onError,
   onMutate,
   onSettled,
@@ -343,13 +323,6 @@ export function useKeyedWrite<TData, TVariables = void, TContext = unknown, D = 
     undefined
   );
   const forgetUnanswered = useCallback(() => setUnanswered(undefined), []);
-  /** The method of the request a press of `variables` makes. */
-  const methodOf = (variables: TVariables): WriteMethod =>
-    write === undefined
-      ? request(variables).method
-      : typeof method === "function"
-        ? method(variables)
-        : method;
   const mutation = useMutation<TData | null, DefaultError, Press<TVariables>, TContext>({
     ...options,
     mutationFn: (press) => {
@@ -375,7 +348,6 @@ export function useKeyedWrite<TData, TVariables = void, TContext = unknown, D = 
           ? writes.run({ ...spec, request: request(variables), target: target(variables) })
           : writes.run({
               ...spec,
-              method: methodOf(variables),
               write: (bounds) => write(variables, bounds),
             })
       ).then(
@@ -480,12 +452,6 @@ export function useKeyedWrite<TData, TVariables = void, TContext = unknown, D = 
     [makePress]
   );
   const newest = mutation.variables;
-  // Built only once the newest press ended stopped, when its request went out: a press whose
-  // request could not be built ended with that error instead, which building it here would throw.
-  const newestMethod =
-    newest !== undefined && mutation.error instanceof SendStoppedError
-      ? methodOf(newest.variables)
-      : undefined;
   const retry = useCallback(() => {
     if (newest !== undefined && !again(newest)) mutate(newest.variables);
   }, [again, mutate, newest]);
@@ -512,7 +478,6 @@ export function useKeyedWrite<TData, TVariables = void, TContext = unknown, D = 
     ...mutation,
     again,
     forgetUnanswered,
-    method: newestMethod,
     mutate,
     mutateAsync,
     retry,

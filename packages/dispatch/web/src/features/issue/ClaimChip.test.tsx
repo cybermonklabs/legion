@@ -13,6 +13,7 @@ import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError } from "../../api/client";
 import type { ClaimHolderLiveness, Issue, IssueDetails, Subscriber } from "../../api/types";
+import { markOf } from "../agents/marks-fixture";
 import { runningAgent } from "../credentials/agent-fixture";
 import { claimIssue as base, sessionClaim as claim } from "../issue-page/issue-fixtures";
 import { MarginProvider } from "../margin/margin-context";
@@ -35,14 +36,17 @@ function header(
   liveness: ClaimHolderLiveness = {}
 ): { client: QueryClient; unmount: () => void; user: UserEvent } {
   const details: IssueDetails = {
-    route_status: null,
-    route_holder: null,
-    route_status_reason: null,
-    holder_state: null,
-    last_seen: null,
-    takeable_at: null,
     ...issue,
-    ...liveness,
+    // The issue read carries the holder's liveness under `reach`, beside the route's.
+    reach: {
+      holder_state: null,
+      last_seen: null,
+      route_holder: null,
+      route_status: null,
+      route_status_reason: null,
+      takeable_at: null,
+      ...liveness,
+    },
     artifacts: [],
     children: [],
     design_gates: [],
@@ -402,9 +406,9 @@ test("claimIsTakeable follows the server's refusal: held inside the grace, takea
 
 /** A fetch that failed, which the write is tried again after: it goes late, for the reader to
  *  stop. */
-const dropped = () => new NetworkError("/api/v1/issues/CORE-1", new TypeError("Failed to fetch"));
+const dropped = () => new NetworkError("/api/v2/issues/CORE-1", new TypeError("Failed to fetch"));
 
-/** One removable subscriber of CORE-1, as `GET /api/v1/issues/{key}/subscribers` lists it. */
+/** One removable subscriber of CORE-1, as `GET /api/v2/issues/{key}/subscribers` lists it. */
 const planner: Subscriber = {
   last_seen: 1,
   live: true,
@@ -429,8 +433,8 @@ async function unsubscribePlanner(user: UserEvent, held: boolean) {
 }
 
 // A release, a pin or an unsubscribe the reader stopped may have been made: the header says so,
-// and that its Retry sends the same change again - a `PUT` or a `DELETE` sends no key - rather
-// than that it failed.
+// and that its Retry asks again under the same key - every write goes under its key, a `PUT` or a
+// `DELETE` too - rather than that it failed.
 test("a release the reader stopped says Retry sends it again, not that it failed", async () => {
   const subscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue([]);
   const agents = spyOn(api, "listAgents").mockResolvedValue([
@@ -446,7 +450,6 @@ test("a release the reader stopped says Retry sends it again, not that it failed
     // The alert's paragraph, without its Retry button's name.
     expect(screen.getByRole("alert").querySelector("p")?.textContent).toBe(
       stoppedWriteNote("the release of this claim", "made", {
-        method: "DELETE",
         stopped: new SendStoppedError(),
       })
     );
@@ -473,7 +476,6 @@ test("a pin the reader stopped says Retry sends it again, not that it failed", a
     await stopTheLateWrite(view.client);
     expect(screen.getByRole("alert").querySelector("p")?.textContent).toBe(
       stoppedWriteNote("the pin status", "saved", {
-        method: "PUT",
         stopped: new SendStoppedError(),
       })
     );
@@ -506,7 +508,9 @@ test("a stopped pin's line goes once the shell's Retry of it lands", async () =>
       "Dispatch has not confirmed the pin status"
     );
     const stoppedTries = pin.mock.calls.length;
-    pin.mockResolvedValue({ dismissed: [], last_read_seq: 0, pinned: true, seq: 1 });
+    pin.mockResolvedValue(
+      markOf("issue", "CORE-1", { last_read_seq: 0, pinned: true, pinned_items: [], seq: 1 })
+    );
     const [row] = writesOf(view.client).rows();
     act(() => writesOf(view.client).retry(row?.id ?? 0));
     await tick(1_000);
@@ -537,7 +541,6 @@ test("an unsubscribe the reader stopped says Retry sends it again, not that it f
     await stopTheLateWrite(view.client);
     expect(screen.getByRole("alert").querySelector("p")?.textContent).toBe(
       stoppedWriteNote("this agent's unsubscribe", "made", {
-        method: "DELETE",
         stopped: new SendStoppedError(),
       })
     );

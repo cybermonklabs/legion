@@ -8,7 +8,7 @@ import {
   useRef,
 } from "react";
 
-import { apiErrorMessage, NETWORK_ERROR_MESSAGE } from "../../api/client";
+import { apiErrorMessage, isApiV1Ended, NETWORK_ERROR_MESSAGE } from "../../api/client";
 import { ARM_ON_PRESS, causedByReader, inSightNow, outOfSight } from "../../components/focus-place";
 import { useCopyFeedback } from "../../hooks/useCopyFeedback";
 import {
@@ -26,12 +26,18 @@ import { StopTrying } from "./StopTrying";
 import { heldForSignOut, uploadedPercent, waitingToSend } from "./shown-writes";
 import { useWriteSelection, useWrites, type Write, writeDraft } from "./write-store";
 
+/** What the indicator says of a write a build older than `/api/v2` kept, which the deployment
+ *  refused because it has ended `/api/v1`: nothing of it was saved, and nothing can send it now. */
+export const API_V1_ENDED_REASON =
+  "this change was kept from before Dispatch was updated, and Dispatch no longer accepts it. Make it again.";
+
 /** Why `refusal` left a write unsaved, in the reader's words. One that ended without Dispatch's
  *  verdict - stopped, its key run out, or interrupted by a reload - may have landed, and what its
- *  Retry does is `retryNote`'s, by whether the write goes under its key (`keyed`, `Write.keyed`):
- *  a `PUT` or a `DELETE` sends none, so no Retry of one asks under a key. */
+ *  Retry does is `retryNote`'s, by whether the write goes under its key (`keyed`, `Write.keyed`).
+ *  A kept write the end of `/api/v1` refused can be sent nowhere (`API_V1_ENDED_REASON`). */
 function refusalReason(keyed: boolean, refusal: Error): string {
   if (!(refusal instanceof SendStoppedError)) {
+    if (isApiV1Ended(refusal)) return API_V1_ENDED_REASON;
     return apiErrorMessage(refusal, NETWORK_ERROR_MESSAGE);
   }
   const retry = retryNote(keyed, refusal, "saved");
@@ -298,7 +304,7 @@ export function PendingWritesIndicator(): ReactNode {
                         : null}
                     </span>
                     {draft === undefined ? null : <DraftToCopy text={draft} />}
-                    {conflict === undefined ? (
+                    {conflict === undefined && !isApiV1Ended(row.refusal) ? (
                       <button
                         className={secondaryButtonCompact}
                         onClick={() => writes.retry(row.id)}

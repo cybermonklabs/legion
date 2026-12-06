@@ -10,7 +10,8 @@ import type {
   Agent,
   Message,
   MessageDelivery,
-  MessageRead,
+  MessageDeliveryMode,
+  MessageThreadV2,
   MessageWithTrees,
 } from "../../api/types";
 import { compareTimestamps } from "../../lib/timestamps";
@@ -32,6 +33,17 @@ export function newestAttempt(
   return last;
 }
 
+/** The delivery a reply into a message thread inherits: the thread's `target`, in the mode of
+ *  the most recent attempt of `messages` - the root, then its replies (`newestAttempt`) - or
+ *  `steer` where none has one this dashboard knows. The conversation's thread and the outline's
+ *  both read it here. */
+export function inheritedDelivery(
+  target: string,
+  messages: readonly Pick<Message, "deliveries">[]
+): { readonly delivery: MessageDeliveryMode; readonly target: string } {
+  return { delivery: deliveryMode(newestAttempt(messages)?.delivery ?? "") ?? "steer", target };
+}
+
 /** The delivery a reply into this exchange inherits: the agent, in the mode of the exchange's
  *  most recent attempt across the root and every delivered reply. Where that is a Send the agent
  *  does not take, or there is none (a reply to the agent's own message), it is a Send where the
@@ -39,9 +51,9 @@ export function newestAttempt(
  *  that takes neither. */
 export function exchangeDelivery(
   agent: Agent,
-  read: MessageRead
+  read: MessageThreadV2
 ): NonNullable<ReplyTarget["thread"]> {
-  const last = newestAttempt([read.message, ...(read.replies ?? [])]);
+  const last = newestAttempt([read, ...(read.replies ?? [])]);
   const capabilities = agent.capabilities ?? [];
   const canSteer = capabilities.includes("steer");
   const fallback = canSteer
@@ -58,9 +70,13 @@ export function exchangeDelivery(
 
 /** What a reply to `node` in `read`'s exchange is addressed as: the quoted message, the
  *  conversation it belongs to (an issue, or none), and the delivery above. */
-export function agentReplyTo(agent: Agent, read: MessageRead, node: MessageWithTrees): AgentReply {
+export function agentReplyTo(
+  agent: Agent,
+  read: MessageThreadV2,
+  node: MessageWithTrees
+): AgentReply {
   return {
-    issueKey: read.message.issue_key,
+    issueKey: read.issue_key,
     target: {
       actor: node.author,
       excerpt: node.body,

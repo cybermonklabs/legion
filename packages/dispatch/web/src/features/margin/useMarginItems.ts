@@ -7,8 +7,8 @@ import { inboxQuery, userStateQuery } from "../../api/queries";
 import type {
   Actor,
   Anchor,
-  Artifact,
-  Ask,
+  ArtifactV2,
+  AskV2,
   Comment,
   CommentWithTrees,
   Decision,
@@ -25,6 +25,7 @@ import { useProjectArtifact } from "../document/useProjectArtifact";
 import {
   type ConversationPinKind,
   conversationItemId,
+  NO_PINS,
   pinnedConversations,
   pinnedEventIds,
 } from "../issue/pins";
@@ -91,7 +92,7 @@ export interface DecisionMarginItem {
   readonly kind: "decision";
 }
 export type MarginItem =
-  | { ask: Ask; kind: "ask" }
+  | { ask: AskV2; kind: "ask" }
   | { comment: ThreadComment; kind: "comment"; threadRootId: string }
   | DecisionMarginItem;
 
@@ -130,7 +131,7 @@ export interface PinnedConversationCard {
   readonly edited: string | null;
   /** The reading Go made of `body`, which the card draws (`MarkdownBody`). */
   readonly tree?: DisplayTree;
-  /** The `dismissed` id it is pinned under, which Unpin removes: `<kind>:<id>`. */
+  /** The `pinned_items` marker it is pinned under, which Unpin removes: `<kind>:<id>`. */
   readonly id: string;
   readonly kind: ConversationPinKind;
   /** The record's own id, without the kind the pin marker spells before it: what names the
@@ -140,11 +141,14 @@ export interface PinnedConversationCard {
   readonly issue: string | null;
 }
 
-const NO_PINS: string[] = [];
-
 const pinnedEventBatchSize = 50;
 
-type IssueEventsFetcher = (issueKey: string, options: { ids: string }) => Promise<DispatchEvent[]>;
+/** One read of an issue's events by id (`api.getIssueEvents`): the route takes at most 50 ids
+ *  in one read. */
+type IssueEventsFetcher = (
+  issueKey: string,
+  options: { ids: number[] }
+) => Promise<DispatchEvent[]>;
 
 export async function fetchPinnedEvents(
   listIssueEvents: IssueEventsFetcher,
@@ -156,7 +160,7 @@ export async function fetchPinnedEvents(
     batches.push(ids.slice(index, index + pinnedEventBatchSize));
   }
   const events = await Promise.all(
-    batches.map((batch) => listIssueEvents(issueKey, { ids: batch.join(",") }))
+    batches.map((batch) => listIssueEvents(issueKey, { ids: batch.map(Number) }))
   );
   return events.flat().sort((left, right) => left.seq - right.seq);
 }
@@ -234,7 +238,7 @@ function commentThreads(comments: Comment[]): Thread[] {
 /** The ask or comment a card shows. */
 export function marginItemRecord(
   item: Exclude<MarginItem, DecisionMarginItem>
-): Ask | ThreadComment {
+): AskV2 | ThreadComment {
   return item.kind === "ask" ? item.ask : item.comment;
 }
 
@@ -284,7 +288,7 @@ interface Placed {
 }
 
 function placedRecord(
-  record: Ask | ThreadComment,
+  record: AskV2 | ThreadComment,
   markPlacements: ReadonlyMap<string, MarkPlacement>,
   blockPlacements: ReadonlyMap<string, MarkPlacement>
 ): Placed {
@@ -327,7 +331,7 @@ const NO_PLACEMENTS: ReadonlyMap<string, boolean> = new Map();
 export function useMarginItems(
   owner: MarginOwner | undefined,
   tab: MarginTab,
-  visibleArtifact: Artifact | undefined,
+  visibleArtifact: ArtifactV2 | undefined,
   markPlacements: ReadonlyMap<string, MarkPlacement>,
   blockPlacements: ReadonlyMap<string, MarkPlacement>,
   blockFilterId: string | undefined,
@@ -386,9 +390,9 @@ export function useMarginItems(
     ...freshness,
   });
   const userState = useQuery({ ...userStateQuery(), enabled: owner?.kind === "issue" });
-  const dismissed =
-    owner?.kind === "issue" ? (userState.data?.[owner.key]?.dismissed ?? NO_PINS) : NO_PINS;
-  const pinnedIds = pinnedEventIds(dismissed);
+  const pinnedItems =
+    owner?.kind === "issue" ? (userState.data?.[owner.key]?.pinned_items ?? NO_PINS) : NO_PINS;
+  const pinnedIds = pinnedEventIds(pinnedItems);
   const pinned = useQuery({
     enabled: owner?.kind === "issue" && tab === "pinned" && pinnedIds.length > 0,
     queryKey: ["events", issueKey, "margin-pinned", pinnedIds],
@@ -403,7 +407,7 @@ export function useMarginItems(
   // A Conversation card is pinned under its own id (`features/issue/pins.ts`), so the Pinned tab
   // resolves it from the lists this margin already reads: the issue's asks and its comments.
   // Only a pinned message needs a read of its own, and only while the tab is open.
-  const pinnedMarkers = useMemo(() => pinnedConversations(dismissed), [dismissed]);
+  const pinnedMarkers = useMemo(() => pinnedConversations(pinnedItems), [pinnedItems]);
   const pinnedMessageIds = useMemo(
     () => pinnedMarkers.filter((marker) => marker.kind === "message").map((marker) => marker.id),
     [pinnedMarkers]
@@ -411,24 +415,18 @@ export function useMarginItems(
   const pinnedMessages = useQuery({
     enabled: owner?.kind === "issue" && tab === "pinned" && pinnedMessageIds.length > 0,
     queryKey: ["issue-messages", issueKey, "margin-pinned", pinnedMessageIds],
-    queryFn: () => {
-      if (owner?.kind !== "issue") {
-        throw new Error("Pinned margin messages require an issue owner.");
-      }
-      return Promise.all(pinnedMessageIds.map((id) => api.getMessage(owner.key, id)));
-    },
+    queryFn: () => Promise.all(pinnedMessageIds.map((id) => api.getMessage(id))),
   });
   const pinnedCards = useMemo<PinnedConversationCard[]>(() => {
     const asks = new Map(answeredAsks.all.map((ask) => [ask.id, ask]));
     const roots = new Map((comments.data ?? []).map((comment) => [comment.id, comment]));
-    const messages = new Map((pinnedMessages.data ?? []).map((read) => [read.message.id, read]));
+    const messages = new Map((pinnedMessages.data ?? []).map((message) => [message.id, message]));
     return pinnedMarkers.flatMap(({ id, kind }) => {
-      const record =
+      const row =
         kind === "ask" ? asks.get(id) : kind === "comment" ? roots.get(id) : messages.get(id);
-      if (record === undefined) {
+      if (row === undefined) {
         return [];
       }
-      const row = "message" in record ? record.message : record;
       const post = "question" in row ? undefined : row;
       return [
         {
@@ -447,7 +445,7 @@ export function useMarginItems(
     });
   }, [answeredAsks.all, comments.data, pinnedMarkers, pinnedMessages.data]);
   const needsYou = useMemo(() => {
-    const openAsks = new Map<string, Ask>(inboxOpenAsks.map((ask) => [ask.id, ask]));
+    const openAsks = new Map<string, AskV2>(inboxOpenAsks.map((ask) => [ask.id, ask]));
     for (const ask of answeredAsks.asks) {
       if (ask.state === "open") {
         openAsks.set(ask.id, ask);
@@ -527,7 +525,7 @@ export function useMarginItems(
   });
   const decisions = useMemo<DecisionMarginItem[]>(() => {
     if (!showsDecisions) return [];
-    const decisionItems = (decisionsView.data?.decisions ?? []).flatMap((decision) => {
+    const decisionItems = (decisionsView.data?.items ?? []).flatMap((decision) => {
       if (decision.replaced) return [];
       const blockIds = new Set(
         (decision.links ?? []).flatMap((link) =>

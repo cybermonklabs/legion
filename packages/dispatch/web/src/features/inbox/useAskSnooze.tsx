@@ -1,7 +1,7 @@
 import { type QueryClient, type QueryKey, useQueryClient } from "@tanstack/react-query";
 import { createContext, type ReactNode, useMemo, useState } from "react";
 
-import { api, askSnoozeRequest, type WriteMethod } from "../../api/client";
+import { api, askSnoozeRequest } from "../../api/client";
 import { inboxQuery } from "../../api/queries";
 import { holdBackReads } from "../../api/query-client";
 import type { InboxRow } from "../../api/types";
@@ -10,6 +10,7 @@ import { refusedByDispatch, SendStoppedError } from "../writes/keyed-write";
 import { stoppedNote } from "../writes/useKeyedWrite";
 import { plainWrite, useWrites } from "../writes/write-store";
 import { useAskWrites, useInboxWrites } from "./ask-writes";
+import { withSnooze } from "./snooze";
 
 export interface AskSnoozeWrite {
   /** The server's reason after a refused save, or what one the reader stopped may have done and
@@ -20,7 +21,7 @@ export interface AskSnoozeWrite {
   pending: boolean;
   /** What the in-flight write is doing, and `undefined` when none is: the moment a snooze is
    *  saving, or `null` for an un-snooze. The optimistic update has already moved the row by
-   *  the time it renders, so this - not the row's own `snoozed_until` - is what the reader
+   *  the time it renders, so this - not the row's own `mark.snoozed_until` - is what the reader
    *  just asked for. */
   pendingUntil: string | null | undefined;
   /** Repeats the failed save. */
@@ -33,11 +34,6 @@ export interface AskSnoozeWrite {
 interface AskSnoozePress {
   readonly askId: string;
   readonly until: string | null;
-}
-
-/** A snooze is a `PUT`, and bringing the row back a `DELETE`. */
-function snoozeMethod({ until }: AskSnoozePress): WriteMethod {
-  return until === null ? "DELETE" : "PUT";
 }
 
 /** The ask a press of a snooze is of. */
@@ -54,11 +50,9 @@ function putSnoozesBack(
   asks: ReadonlySet<string>
 ): void {
   for (const [key, data] of previous) {
-    const before = new Map((data ?? []).map((row) => [row.id, row.snoozed_until]));
+    const before = new Map((data ?? []).map((row) => [row.id, row.mark.snoozed_until]));
     queryClient.setQueryData<InboxRow[]>(key, (current) =>
-      current?.map((row) =>
-        asks.has(row.id) ? { ...row, snoozed_until: before.get(row.id) ?? null } : row
-      )
+      current?.map((row) => (asks.has(row.id) ? withSnooze(row, before.get(row.id) ?? null) : row))
     );
   }
 }
@@ -128,11 +122,10 @@ export function useAskSnoozeWrites(): AskSnoozeWrites {
   // before the press.
   const writes = useAskWrites(snoozeAsk, {
     holds: () => ({ endsOn: snoozeWritten, keys: [inboxKey] }),
-    method: snoozeMethod,
     write: (press: AskSnoozePress, bounds) =>
       press.until === null
         ? api.unsnoozeAsk(press.askId, bounds)
-        : api.snoozeAsk(press.askId, press.until, bounds).then(() => undefined),
+        : api.snoozeAsk(press.askId, press.until, bounds),
     // The row says why its snooze was refused, not the shell's pending-writes notice.
     inline: true,
     label: ({ until }) => (until === null ? "Ask brought back now" : "Ask snoozed"),
@@ -140,9 +133,7 @@ export function useAskSnoozeWrites(): AskSnoozeWrites {
       await queryClient.cancelQueries({ queryKey: inboxKey });
       const previous = queryClient.getQueriesData<InboxRow[]>({ queryKey: inboxKey });
       queryClient.setQueriesData<InboxRow[]>({ queryKey: inboxKey }, (current) =>
-        current?.map((row) =>
-          row.id === press.askId ? { ...row, snoozed_until: press.until } : row
-        )
+        current?.map((row) => (row.id === press.askId ? withSnooze(row, press.until) : row))
       );
       return previous;
     },
@@ -165,7 +156,7 @@ export function useAskSnoozeWrites(): AskSnoozeWrites {
             entry?.state !== "failed"
               ? undefined
               : (stoppedNote(
-                  { error: entry.failure, method: snoozeMethod(entry.press) },
+                  { error: entry.failure },
                   entry.press.until === null ? "the un-snooze" : "the snooze",
                   "saved"
                 ) ?? entry.failure.message),
@@ -244,7 +235,7 @@ export function useAskSnoozeMany(): AskSnoozeManyWrite {
         const previous = queryClient.getQueriesData<InboxRow[]>({ queryKey: inboxKey });
         const marked = new Set(ids);
         queryClient.setQueriesData<InboxRow[]>({ queryKey: inboxKey }, (current) =>
-          current?.map((row) => (marked.has(row.id) ? { ...row, snoozed_until: until } : row))
+          current?.map((row) => (marked.has(row.id) ? withSnooze(row, until) : row))
         );
         const results = await Promise.allSettled(
           writeOf.map(({ id, request }) =>

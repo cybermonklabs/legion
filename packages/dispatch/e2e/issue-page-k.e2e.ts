@@ -45,6 +45,7 @@ import {
   seedPlanMarks,
   stepLayouts,
 } from "./issue-page-k";
+import { isBlocksRead } from "./reads";
 import { expect, test } from "./test";
 import { assertPageFits } from "./unclipped";
 
@@ -155,10 +156,6 @@ async function expectPlainView(page: Page, where: string): Promise<void> {
   ).toEqual([]);
 }
 
-/** Every read of a document's blocks, which the tree's tasks and statements are built from
- *  (`useIssueTree.ts`). */
-const BLOCKS_READ = "**/api/v1/artifacts/*/blocks";
-
 /** Before the reads it needs answer: opened with every document's blocks read held, `path`
  *  draws no line saying the issue has no task and no switch, since a task is a block of the
  *  plan document and the plan holds none until that read answers (`slots/view-plan.tsx`, which
@@ -172,7 +169,7 @@ async function expectNothingBeforeTheBlocks(page: Page, path: string): Promise<v
     await held.promise;
     await route.continue();
   };
-  await page.route(BLOCKS_READ, hold);
+  await page.route(isBlocksRead, hold);
   try {
     await gotoIssue(page, path);
     await expect
@@ -197,7 +194,7 @@ async function expectNothingBeforeTheBlocks(page: Page, path: string): Promise<v
     planView(page, "chart"),
     "the view does not draw the chart once its blocks are read"
   ).toHaveAttribute("aria-pressed", "true");
-  await page.unroute(BLOCKS_READ, hold);
+  await page.unroute(isBlocksRead, hold);
 }
 
 /** What the view waits for (`slots/view-plan.tsx`): the blocks held, not the last read's
@@ -214,7 +211,7 @@ async function expectChartAfterAFailedRead(page: Page, seeded: WholeIssueSeed): 
     if (route.request().url().includes(seeded.planArtifactId)) failed += 1;
     await route.fulfill({ status: 500 });
   };
-  await page.route(BLOCKS_READ, fail);
+  await page.route(isBlocksRead, fail);
   try {
     await expect(async () => {
       const before = failed;
@@ -243,7 +240,7 @@ async function expectChartAfterAFailedRead(page: Page, seeded: WholeIssueSeed): 
       "the Plan view drawn again after a failed read of the plan's blocks draws no bar of the blocks held"
     ).toHaveCount(seeded.planTasks.length);
   } finally {
-    await page.unroute(BLOCKS_READ, fail);
+    await page.unroute(isBlocksRead, fail);
   }
 }
 
@@ -265,7 +262,7 @@ async function expectRetryAfterAFailedFirstRead(page: Page, seeded: WholeIssueSe
     }
     await route.continue();
   };
-  await page.route(BLOCKS_READ, refuse);
+  await page.route(isBlocksRead, refuse);
   try {
     await gotoIssue(page, `/issues/${seeded.key}/conversation`);
     await expectIssuePageDrawn(page);
@@ -346,7 +343,7 @@ async function expectRetryAfterAFailedFirstRead(page: Page, seeded: WholeIssueSe
       })
       .toBe(first);
   } finally {
-    await page.unroute(BLOCKS_READ, refuse);
+    await page.unroute(isBlocksRead, refuse);
   }
 }
 

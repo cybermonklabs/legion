@@ -6,7 +6,8 @@ import { useEffect, useMemo, useState } from "react";
 
 import { api, apiErrorMessage, isSourceNotFound } from "../../api/client";
 import { issueCollaboratorsQuery, usersQuery, whoAmIQuery } from "../../api/queries";
-import type { ArtifactWithTrees, GraphReferences, SearchResult } from "../../api/types";
+import type { ArtifactV2, SearchResult } from "../../api/types";
+import type { WholeList } from "../../api/whole-list";
 import { useAgents } from "../conversation/useAgents";
 import { readRecents } from "../search/recents";
 import { searchResultKind, stepActive } from "../search/search-model";
@@ -269,7 +270,12 @@ function partyRow(
  *  `document` row like an issue's or a project's, named by its file name and written as its own
  *  `dispatch://agent/<session>/artifact/<slug>` address. A file holds no blocks, so its row opens
  *  nothing. */
-function documentRows(artifacts: readonly ArtifactWithTrees[]): RefPickerRow[] {
+function documentRows(
+  artifacts: readonly Pick<
+    ArtifactV2,
+    "id" | "issue_key" | "kind" | "name" | "primary" | "project" | "session_id" | "slug"
+  >[]
+): RefPickerRow[] {
   return artifacts.map((artifact) => {
     const route = documentRoute(artifact);
     return {
@@ -310,12 +316,11 @@ function blockDetail(
 function blockRows(
   holder: Pick<RefPickerRow, "kind" | "label">,
   address: string,
-  references: GraphReferences
+  references: WholeList<"/api/v2/references">
 ): RefPickerRow[] {
   const route = parseNodeReference(address);
   if (route === undefined) return [];
-  // A node nothing points at is answered with `edges` null, which is the empty list: no blocks.
-  return (references.edges ?? []).flatMap((edge) => {
+  return references.items.flatMap((edge) => {
     const blockId = edge.node.block_id;
     if (edge.kind !== "part_of" || edge.node.kind !== "block" || blockId === undefined) return [];
     const blockRoute = withBlock(route, blockId);
@@ -472,7 +477,7 @@ export function useRefPicker({
     const stopped = live.current
       ? stoppedRoleOptions(
           live.agents,
-          collaborators.data?.agents ?? [],
+          collaborators.data?.items ?? [],
           agentText,
           words.stoppedRole
         )
@@ -490,7 +495,9 @@ export function useRefPicker({
       if (row !== undefined) (row.kind === "agent" ? agents : roles).push(row);
     }
     const logins = new Set([
-      ...(collaborators.data?.people ?? []).map((person) => person.login),
+      ...(collaborators.data?.items ?? []).flatMap((person) =>
+        person.kind === "user" && person.login !== undefined ? [person.login] : []
+      ),
       ...(users.data ?? []).map((user) => user.login),
     ]);
     // A person's reference costs no read to draw: their login is inside the address.
@@ -557,7 +564,7 @@ export function useRefPicker({
     return rankPickerRows(
       [
         ...(searching
-          ? searchRows(search.data?.results ?? []).map((row) =>
+          ? searchRows(search.data?.items ?? []).map((row) =>
               holdingSearchRows ? { ...row, held: true } : row
             )
           : []),

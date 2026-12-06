@@ -7,17 +7,20 @@ import { expect, type Page } from "./test";
 
 /** Holds a label save until Bob has closed the issue, so Dispatch refuses the save. The label
  *  write is kept and shown with Retry: it is not inline, and ISSUE_CLOSED is not a conflict that
- *  only the reader can settle (`CONFLICT_CODES`). The returned `saves` keeps recording attempts. */
+ *  only the reader can settle (`CONFLICT_CODES`). The returned `saves` keeps recording attempts.
+ *  The save is the issue's PATCH on the API the page speaks: `/api/v2/issues/{key}` on a page of
+ *  this tree, `/api/v1/issues/{key}` on a page of a release before /api/v2, as the previous
+ *  release's page that cross-build.multiprocess.e2e.ts draws is. */
 export async function refuseLabelSave(
   page: Page,
   issue: { key: string; title: string },
   options: { process?: DispatchProcess } = {}
 ) {
-  const path = `/api/v1/issues/${issue.key}`;
+  const path = new RegExp(`/api/v[12]/issues/${issue.key}$`);
   const label = "kept-through-retire";
   const saves = watchWrites(page, "PATCH", path);
   const answers = watchAnswers(page, "PATCH", path);
-  const { held } = await holdFirstRequest(page, new RegExp(`${path}$`), { method: "PATCH" });
+  const { held } = await holdFirstRequest(page, path, { method: "PATCH" });
   await navigateInApp(page, `/issues/${issue.key}`);
   await expect(page.getByRole("heading", { level: 1, name: issue.title })).toBeVisible();
   const editLabels = page.getByRole("button", { name: "Edit labels" });

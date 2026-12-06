@@ -36,12 +36,13 @@ import { useEventFeed } from "../../api/event-feed";
 import { eventRefreshTargets } from "../../api/event-refresh";
 import { whoAmIQuery } from "../../api/queries";
 import { refreshQueries } from "../../api/query-refresh";
-import type { IssueReferenceSummary, Project, SearchResponse, SearchResult } from "../../api/types";
+import type { ProjectV2, SearchResult, SearchResultsV2 } from "../../api/types";
 import { CONTROL } from "../../components/control-names";
 import { BLOCK_ID_ATTRIBUTE } from "../doc/block-id";
 import { thePageLeftItThere } from "../doc/readers-place";
 import { issue as issueFixture, specArtifact } from "../margin/margin-fixture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { issueSummary } from "../refs/reference-fixture";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { appKeymap } from "../shell/keymap";
 import { ANSWER_PREVIEW_CHARS } from "./AskHitStatus";
@@ -120,13 +121,7 @@ let getIssueSummary: Mock<typeof api.getIssueSummary>;
 
 beforeEach(() => {
   getIssueSummary = spyOn(api, "getIssueSummary").mockImplementation((key) =>
-    Promise.resolve({
-      documents: [],
-      key,
-      project: key.split("-")[0] ?? "",
-      status: "todo",
-      title: `Instrument ${key}`,
-    } satisfies IssueReferenceSummary)
+    Promise.resolve(issueSummary({ key, status: "todo", title: `Instrument ${key}` }))
   );
 });
 
@@ -919,7 +914,7 @@ test("a refetch that re-ranks the hits leaves the highlight on the hit the reade
 function bothTiers(
   words: SearchResult[],
   fused: SearchResult[]
-): (query: string, options?: { keywords_only?: boolean }) => Promise<SearchResponse> {
+): (query: string, options?: { keywords_only?: boolean }) => Promise<SearchResultsV2> {
   return (_query, options = {}) =>
     Promise.resolve(searchAnswer(options.keywords_only === true ? words : fused));
 }
@@ -1101,7 +1096,7 @@ test("while the search is in flight no action found inside its label is highligh
   const ran: string[] = [];
   const unregister = registerClose(ran);
   const hit = issueHit("LEGION-3");
-  const answer = Promise.withResolvers<SearchResponse>();
+  const answer = Promise.withResolvers<SearchResultsV2>();
   const search = spyOn(api, "search").mockReturnValue(answer.promise);
   const view = renderPaletteHost();
 
@@ -1168,7 +1163,7 @@ test("an arrow pressed before the search answers reaches no action found inside 
   const ran: string[] = [];
   const unregister = registerClose(ran);
   const hit = issueHit("LEGION-3");
-  const answer = Promise.withResolvers<SearchResponse>();
+  const answer = Promise.withResolvers<SearchResultsV2>();
   const search = spyOn(api, "search").mockReturnValue(answer.promise);
   const view = renderPaletteHost();
 
@@ -1259,7 +1254,7 @@ test("while the search is out the arrows walk only the actions the query starts,
     },
   ]);
   const hit = issueHit("LEGION-3");
-  const answer = Promise.withResolvers<SearchResponse>();
+  const answer = Promise.withResolvers<SearchResultsV2>();
   const search = spyOn(api, "search").mockReturnValue(answer.promise);
   const view = renderPaletteHost();
   const [report, triage] = [
@@ -1348,7 +1343,7 @@ test("a background refetch keeps the actions the query starts and the hits walka
   const view = renderPaletteHost();
   const report = "search-option-action-global-report";
   const refetchHeld = async (calls: number) => {
-    const answer = Promise.withResolvers<SearchResponse>();
+    const answer = Promise.withResolvers<SearchResultsV2>();
     search.mockReturnValue(answer.promise);
     act(() => {
       void view.queryClient.refetchQueries();
@@ -1593,10 +1588,10 @@ test("shows a retryable failure when the search request fails", async () => {
  *  search has sent, this one included, so a row can refuse a search's first requests and answer
  *  a later one. */
 function scriptedTiers(
-  words: (sent: number) => Promise<SearchResponse>,
-  fused: (sent: number) => Promise<SearchResponse>
+  words: (sent: number) => Promise<SearchResultsV2>,
+  fused: (sent: number) => Promise<SearchResultsV2>
 ): {
-  answer: (query: string, options?: { keywords_only?: boolean }) => Promise<SearchResponse>;
+  answer: (query: string, options?: { keywords_only?: boolean }) => Promise<SearchResultsV2>;
   sent: { fused: number; words: number };
 } {
   const sent = { fused: 0, words: 0 };
@@ -1614,7 +1609,7 @@ function scriptedTiers(
 }
 
 /** Dispatch's answer to a search whose statement ran past its bound. */
-function searchTimedOut(): Promise<SearchResponse> {
+function searchTimedOut(): Promise<SearchResultsV2> {
   return Promise.reject(
     new ApiError(503, {
       code: "SEARCH_TIMEOUT",
@@ -1626,7 +1621,7 @@ function searchTimedOut(): Promise<SearchResponse> {
 
 /** Dispatch's answer to a search its database was too busy to take, asking for a second's
  *  wait. */
-function searchRefusedBusy(): Promise<SearchResponse> {
+function searchRefusedBusy(): Promise<SearchResultsV2> {
   return Promise.reject(
     new ApiError(503, { code: "DATABASE_BUSY", error: "the database is busy" }, 1_000)
   );
@@ -1709,7 +1704,7 @@ function renderReopenablePalette(queryClient: QueryClient): {
 test("a keystroke's search answered 503 SEARCH_TIMEOUT is sent once, and the bar shows Search failed. with Retry", async () => {
   const user = userOnFakeClock();
   // The pause's search stays out, so the list is the keystroke's whatever the clock does.
-  const tiers = scriptedTiers(searchTimedOut, () => new Promise<SearchResponse>(() => {}));
+  const tiers = scriptedTiers(searchTimedOut, () => new Promise<SearchResultsV2>(() => {}));
   const search = spyOn(api, "search").mockImplementation(tiers.answer);
   const view = renderPalette({ queryClient: appQueryClient() });
 
@@ -1819,7 +1814,7 @@ test("a search whose refetch answered 503 SEARCH_TIMEOUT over its hits is sent a
   const answer = (
     query: string,
     options: { keywords_only?: boolean } = {}
-  ): Promise<SearchResponse> => {
+  ): Promise<SearchResultsV2> => {
     const counts = sent[query] ?? { fused: 0, words: 0 };
     sent[query] = counts;
     const tier = options.keywords_only === true ? "words" : "fused";
@@ -2146,13 +2141,15 @@ test("a project picked in the panel narrows the search and reads back as its chi
     await user.click(await screen.findByRole("button", { name: "Project" }));
     await user.click(await screen.findByRole("option", { name: "INFRA" }));
 
-    await waitFor(() =>
-      expect(search).toHaveBeenLastCalledWith(
+    // Each tier of the search carries the project, as the list route takes it.
+    await waitFor(() => {
+      expect(search).toHaveBeenCalledWith(
         "astrolabe",
-        { keywords_only: true, project: "INFRA" },
+        { keywords_only: true, project: ["INFRA"] },
         aborts
-      )
-    );
+      );
+      expect(search).toHaveBeenLastCalledWith("astrolabe", { project: ["INFRA"] }, aborts);
+    });
     expect(
       within(bar()).getByRole("button", { name: "Remove Project INFRA filter" })
     ).not.toBeNull();
@@ -2230,7 +2227,7 @@ test("the bar's Project and Status lists each hold a text box that narrows their
 // than "No projects yet", as the Agents composer's Issue list does.
 test("the bar's Project list says its projects are loading, then that they could not be loaded, and never that there are none", async () => {
   const user = userOnFakeClock();
-  const read = Promise.withResolvers<Project[]>();
+  const read = Promise.withResolvers<ProjectV2[]>();
   const listProjects = spyOn(api, "listProjects").mockReturnValue(read.promise);
   const view = renderPalette();
 
@@ -2574,7 +2571,7 @@ const [specHit, researchHit, discussionHit] = results;
 function recordedTiers(
   words: SearchResult[],
   fused: SearchResult[]
-): (query: string, options?: { keywords_only?: boolean }) => Promise<SearchResponse> {
+): (query: string, options?: { keywords_only?: boolean }) => Promise<SearchResultsV2> {
   return (_query, options = {}) => {
     const keystroke = options.keywords_only === true;
     return Promise.resolve({

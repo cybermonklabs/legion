@@ -6,14 +6,16 @@
 // From packages/dispatch, install Chromium if needed: bunx playwright install --only-shell chromium
 // Run this case alone: bunx playwright test e2e/acceptance/send-row.spec.ts --workers=1
 
-import type { AgentConversationRead, AgentStreamFrame } from "@legion/contracts";
+import type { AgentStreamFrame } from "@legion/contracts";
 import { IDEMPOTENCY_KEY_HEADER } from "@legion/contracts/dispatch-api-constants";
 import { expect, type Page, type Response, test } from "@playwright/test";
 
+import type { AgentMessageV2 } from "../../web/src/api/types";
+import type { WholePage } from "../../web/src/api/whole-list";
 import { SEND_DEADLINE_MS } from "../../web/src/features/writes/keyed-write";
 import { nextFrames } from "../frames";
 import { MESSAGE_REFUSED, refusePosts } from "../sends";
-import { contextOptions, input, origin } from "./live-stack";
+import { contextOptions, input, messagesPath, origin } from "./live-stack";
 
 test.use(contextOptions);
 
@@ -225,15 +227,16 @@ test("a live Send keeps its original row and text from the press to the stored m
     ["Oh My Pi", input("SEND_ROW_OMP")],
     ["Claude Code", input("SEND_ROW_CLAUDE")],
   ]) {
-    const path = `/api/v1/agents/${encodeURIComponent(session)}/messages`;
+    const path = messagesPath(session);
     const history = page.waitForResponse((response) => isReadFrom(response, path), {
       timeout: 30_000,
     });
     await page.goto(new URL(`/agents/${encodeURIComponent(session)}/live`, origin).href);
-    const historyRows: AgentConversationRead[] = await (await history).json();
+    // The first page of the view's read of the conversations, which it draws once every page is in.
+    const historyPage: WholePage<AgentMessageV2> = await (await history).json();
     const viewport = page.getByTestId("agent-thread");
     await expect(viewport).toBeVisible({ timeout: 30_000 });
-    const lastRoot = historyRows.at(-1)?.message;
+    const lastRoot = historyPage.items?.at(-1);
     if (lastRoot !== undefined) {
       await expect(viewport.locator(`[data-message-id="dispatch:${lastRoot.id}"]`)).toBeAttached();
     }
@@ -279,14 +282,14 @@ test("a live Send keeps its original row and text from the press to the stored m
           n === 1
             ? page.waitForResponse(async (response) => {
                 if (!isReadFrom(response, path)) return false;
-                const reads: AgentConversationRead[] = await response.json();
-                return reads.some(({ message }) => message.send_request_key === key);
+                const reads: WholePage<AgentMessageV2> = await response.json();
+                return (reads.items ?? []).some((root) => root.send_request_key === key);
               })
             : undefined;
         release();
         if (readBeforeAnswer !== undefined) {
-          const reads: AgentConversationRead[] = await (await readBeforeAnswer).json();
-          const id = reads.find(({ message }) => message.send_request_key === key)?.message.id;
+          const reads: WholePage<AgentMessageV2> = await (await readBeforeAnswer).json();
+          const id = reads.items?.find((root) => root.send_request_key === key)?.id;
           if (id === undefined) throw new Error("The matched conversation read has no stored ID");
           await expect(held.filter({ hasText: body })).toHaveAttribute(
             "data-dispatch-turn",
@@ -328,7 +331,7 @@ test("a live Send keeps its original row and text from the press to the stored m
   }
 
   const session = input("SEND_ROW_CLAUDE");
-  const path = `/api/v1/agents/${encodeURIComponent(session)}/messages`;
+  const path = messagesPath(session);
   const matcher = `**${path}`;
   const held = page.getByTestId("agent-send-held");
   const refusedText = `Refused Send row check. ${suffix}`;

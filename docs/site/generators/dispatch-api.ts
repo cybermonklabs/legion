@@ -77,6 +77,7 @@ const KINDS: Record<string, { label: string; meaning: string }> = {
 const POSITIONS: Record<string, string> = {
   integer: "an integer",
   "time,id": "a time and an id, `<RFC 3339 time>,<id>`",
+  text: "a text compared in byte order",
 };
 
 interface Route {

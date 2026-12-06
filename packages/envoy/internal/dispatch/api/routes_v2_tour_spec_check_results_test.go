@@ -109,7 +109,8 @@ func (tour *routeTour) specRun(t *testing.T, breaking map[string]int) tourSpecRu
 }
 
 // specCheckResultsTourSteps are the route tour's steps of the spec check results: a CI job's
-// write of one result under its run's results token, and the read of a commit's results.
+// write of one result under its run's results token, the read of a commit's results, and the read
+// of a commit's reads of CI-results runs, one of which each send records first.
 func specCheckResultsTourSteps() []tourStep {
 	projectMissing := func(as tourCaller) []tourMissing {
 		return []tourMissing{{Param: "key", Value: "NOPE", Code: apicode.ProjectNotFound, As: as}}
@@ -139,6 +140,23 @@ func specCheckResultsTourSteps() []tourStep {
 				run := tour.specRun(t, nil)
 				return tourRequest{
 					Path:  map[string]string{"key": run.project},
+					Query: url.Values{"commit": {tourSpecCommit}},
+					As:    tourPerson("alice"),
+				}
+			},
+			Missing: projectMissing(tourCaller{}),
+		},
+		{
+			Method: http.MethodGet, Pattern: "/projects/{key}/spec-check-run-reads", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				project := tour.project(t)
+				read := runReadOf(project, "tour/spec-"+uuid.NewString()[:8], tourSpecCommit, 1, 1)
+				if alreadyRead, err := specresults.RefuseRead(t.Context(), tour.database.Pool, read,
+					"CALLER_SHAPE_REFUSED", "ci-results-push.yaml is not the shape Dispatch takes"); err != nil || alreadyRead {
+					t.Fatalf("record a refused read of %s = already read %v, %v: want it recorded", read.Repository, alreadyRead, err)
+				}
+				return tourRequest{
+					Path:  map[string]string{"key": project},
 					Query: url.Values{"commit": {tourSpecCommit}},
 					As:    tourPerson("alice"),
 				}

@@ -2,8 +2,9 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useState } from "react";
 
 import { ApiError, issuePatchRequest } from "../../api/client";
+import type { IssuePatchAnswer } from "../../api/issue-cache";
 import { boardMoveMutationKey, projectIssuesQueryKey } from "../../api/queries";
-import type { Issue, IssueSummary, StatusChangeAnswer, UpdateIssueInput } from "../../api/types";
+import type { IssueSummary, PatchIssueV2Input, StatusChangeAnswer } from "../../api/types";
 import {
   cardHasParentOrOpenChild,
   isParentStatusConflict,
@@ -12,27 +13,31 @@ import {
 } from "../issue/parent-status/useParentStatusMove";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
-import { type IssueStatus, moveIssue, moveIssueToLane, type PriorityLane } from "./board-model";
+import {
+  type CardFilter,
+  EVERY_CARD,
+  type IssueMove,
+  type IssueStatus,
+  moveIssue,
+  moveIssueToLane,
+  type PriorityLane,
+} from "./board-model";
 
 export const staleBoardMessage =
   "The board changed while you were moving this card - refreshed, try again.";
 
-const everyIssue = () => true;
-
 /** What one board move sends: the issue (`key`) and its change (`input`). */
 export interface BoardMoveVariables {
-  readonly input: UpdateIssueInput;
+  readonly input: PatchIssueV2Input;
   readonly key: string;
 }
 
 /** A move as the board makes it of the list it reads: the list with the card placed, and the
  *  change the PATCH sends; undefined when the card is unknown or would not move. */
-type MovePlan = (
-  issues: readonly IssueSummary[]
-) => { issues: IssueSummary[]; input: UpdateIssueInput } | undefined;
+type MovePlan = (issues: readonly IssueSummary[]) => IssueMove | undefined;
 
 /** One PATCH of a move, made by a keyed write of the board's. */
-type MoveWrite = (variables: BoardMoveVariables) => Promise<Issue | null>;
+type MoveWrite = (variables: BoardMoveVariables) => Promise<IssuePatchAnswer | null>;
 
 /** Told each time a move places its card: in the call itself, before its PATCH goes out, for a
  *  card the board knows no parent or open child of (`cardHasParentOrOpenChild`), and at once for
@@ -108,7 +113,7 @@ function withStatusChange(
 export function useBoardMoves(
   project: string,
   labels: readonly string[] = [],
-  isVisible: (issue: IssueSummary) => boolean = everyIssue
+  isVisible: CardFilter = EVERY_CARD
 ): {
   error: string | undefined;
   moveCard: (

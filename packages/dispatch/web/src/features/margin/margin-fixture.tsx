@@ -2,35 +2,42 @@ import type { ReactNode } from "react";
 import { useNavigate } from "react-router-dom";
 
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
-import type { Artifact, Ask, Comment, IssueDetails } from "../../api/types";
+import type { ArtifactV2, Comment, IssueDetails } from "../../api/types";
 import { addressPath } from "../../lib/page-address";
 import { buildIssuePath } from "../refs/page-routes";
+import { askRow } from "../refs/reference-fixture";
 import { documentItemPath } from "../refs/routes";
 import { KEEPS_DETAILS_ATTRIBUTE } from "./Margin";
 import { type DocumentBridge, useMargin } from "./margin-context";
 
-export const specArtifact: Artifact = {
+export const specArtifact: ArtifactV2 = {
   created_at: "2026-09-09T00:00:00Z",
   created_by: { id: "alice", kind: "user" },
   id: "artifact-1",
   issue_key: "CORE-1",
   project: "CORE",
   kind: "doc",
+  latest_version: null,
+  latest_version_at: null,
+  latest_version_size: null,
   name: "spec.md",
   primary: true,
   ref_key: "CORE-1/spec",
   session_id: null,
   slug: "spec",
-  versions: [],
+  unsettled: null,
+  version_count: 0,
 };
 
 export const issue: IssueDetails = {
-  route_status: null,
-  route_holder: null,
-  route_status_reason: null,
-  holder_state: null,
-  last_seen: null,
-  takeable_at: null,
+  reach: {
+    holder_state: null,
+    last_seen: null,
+    route_holder: null,
+    route_status: null,
+    route_status_reason: null,
+    takeable_at: null,
+  },
   advances: [],
   advances_revision: 0,
   artifacts: [specArtifact],
@@ -95,7 +102,7 @@ export const comment: Comment = {
   ...commentDeliveryFields(),
 };
 
-export const anchoredAsk: Ask = {
+export const anchoredAsk = askRow({
   anchor: {
     artifact_id: "artifact-1",
     block_id: null,
@@ -104,25 +111,11 @@ export const anchoredAsk: Ask = {
     quote: "Review",
     version: 1,
   },
-  answer: null,
   author: { id: "session-1", kind: "session" },
-  artifact_id: null,
-  asked_of: null,
-  asked_of_at: null,
-  asked_of_by: null,
-  block_id: null,
-  created_at: "2026-09-09T00:00:00Z",
-  edited_at: null,
   id: "ask-1",
-  issue_key: "CORE-1",
-  kind: "question",
-  multiple: false,
-  opened_event_id: 1,
   options: [{ label: "Ship" }],
   question: "Should this ship?",
-  state: "open",
-  urgency: "med",
-};
+});
 
 /** The address a margin landing starts from beside its document on the new issue page: the
  *  address of the document the comment is anchored in, with the comment named by `?mark=`

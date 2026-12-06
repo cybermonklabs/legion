@@ -2,7 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useContext, useState } from "react";
 
 import { usersQuery } from "../../api/queries";
-import type { Ask } from "../../api/types";
+import type { AskWriteV2 } from "../../api/types";
 import { useHeldThroughAnswer } from "../../components/held-press";
 import { MultiSelect } from "../../components/MultiSelect";
 import { QueryError } from "../../components/QueryError";
@@ -81,7 +81,7 @@ export function AskHandOn({
   assignee,
   marks,
 }: {
-  ask: Ask;
+  ask: AskWriteV2;
   assignee: string | null;
   marks?: TextMarks;
 }): ReactNode {
@@ -99,7 +99,7 @@ function OwnAskHandOn({
   assignee,
   marks,
 }: {
-  ask: Ask;
+  ask: AskWriteV2;
   assignee: string | null;
   marks: TextMarks | undefined;
 }): ReactNode {
@@ -114,7 +114,7 @@ function HandOnControl({
   marks,
   write,
 }: {
-  ask: Ask;
+  ask: AskWriteV2;
   assignee: string | null;
   marks: TextMarks | undefined;
   write: AskHandOnWrite;

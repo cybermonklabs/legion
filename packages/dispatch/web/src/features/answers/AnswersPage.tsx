@@ -56,7 +56,7 @@ function ChangeAnswerCard({
   }
   return (
     <AskCard
-      ask={thread.data.ask}
+      ask={thread.data}
       initialThread={thread.data}
       mode="change"
       takeInitialChangeFocus={takeFocus}
@@ -66,7 +66,7 @@ function ChangeAnswerCard({
 
 /** Why a current answer offers no Change answer, or undefined when it can be changed: the
  *  server changes an answer only on an answered question, and never an approval's
- *  (`POST /api/v1/asks/{id}/answer`); a question open again takes a new answer instead. */
+ *  (`PUT /api/v2/asks/{id}/state`); a question open again takes a new answer instead. */
 function unchangeableReason(row: MyAnswerRow): string | undefined {
   if (row.ask_kind === "approval") return "An approval can't be changed";
   if (row.ask_state === "resolved") return "Closed, so it can't be changed";
@@ -203,7 +203,7 @@ function AnswerRow({
 }
 
 /** `/answers`: every answer the signed-in person gave and every reply they wrote on an ask,
- *  newest first, from one `GET /api/v1/me/answers`. A current, non-approval answer can be
+ *  newest first, from one `GET /api/v2/me/answers`. A current, non-approval answer can be
  *  changed in place: the card opens below its row and stays open across the refetch the change
  *  causes, which puts the new answer at the top and marks the old row "Changed since". */
 export function AnswersPage(): ReactNode {
@@ -237,7 +237,7 @@ export function AnswersPage(): ReactNode {
   if (answers.isError) {
     return <p className={dangerText}>Could not load your answers: {answers.error.message}</p>;
   }
-  const rows = answers.data.pages.flatMap((page) => page.rows ?? []);
+  const rows = answers.data.pages.flatMap((page) => page.items ?? []);
   // The card belongs to the ask, under the first answer row that names it: after a change that is
   // the new answer's row, so the card the person is looking at stays mounted where they are. A
   // reply the person wrote on the same ask can sort above it, and is never the card's row.

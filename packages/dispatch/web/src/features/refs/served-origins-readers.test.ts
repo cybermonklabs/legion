@@ -9,7 +9,7 @@ import { displayTree } from "../../__tests__/display-trees";
 import { graphNode } from "../../__tests__/graph-fixture";
 import { api } from "../../api/client";
 import { hereHref, setDispatchOrigins } from "../../api/origins";
-import type { IssueReferenceSummary } from "../../api/types";
+import type { IssueReadV2 } from "../../api/types";
 import { joinSplitLinks } from "../issue-page/joined-links";
 import { KeepNewIssuePage } from "../issue-page/new-page-parameter";
 import { RowText } from "../issue-page/RowText";
@@ -17,6 +17,7 @@ import { citedReferences as rowCitedReferences } from "../issue-page/row-referen
 import { headRefs } from "./head-refs";
 import { citedReferences, warmMarkdownRenderer } from "./markdown-engine";
 import { collectReferenceAnchors } from "./RefLink";
+import { issueSummary, referencesRead } from "./reference-fixture";
 import { useWholeRouteRead } from "./reference-target";
 import { nodeRouteFromHref, referenceRouteFromHref } from "./routes";
 import { readTextReferences } from "./text-references";
@@ -89,13 +90,11 @@ function linkPass(origin: string) {
 }
 
 /** CORE-1's summary read, which titles its card. */
-const coreSummary: IssueReferenceSummary = {
-  documents: [],
+const coreSummary: IssueReadV2 = issueSummary({
   key: "CORE-1",
-  project: "CORE",
   status: "testing",
   title: "Design decision",
-};
+});
 
 /** The card `Unfurl` shows under a body that is a link to CORE-1 at `origin`, by where it opens,
  *  and the issues it asked Dispatch about. A body that is no reference shows no card in the
@@ -131,14 +130,15 @@ const WHOLE_ID = "1a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d";
  *  short, once the graph read answered the comment under a reference written as an address at
  *  `origin`: the read's reference is read against the origins as every address is. */
 async function wholeRoute(origin: string) {
-  const getReferences = spyOn(api, "getReferences").mockResolvedValue({
-    edges: [],
-    node: graphNode({
-      id: WHOLE_ID,
-      kind: "comment",
-      ref: `${origin}/issues/CORE-1/comments/${WHOLE_ID}`,
-    }),
-  });
+  const getReferences = spyOn(api, "getReferences").mockResolvedValue(
+    referencesRead(
+      graphNode({
+        id: WHOLE_ID,
+        kind: "comment",
+        ref: `${origin}/issues/CORE-1/comments/${WHOLE_ID}`,
+      })
+    )
+  );
   const queryClient = newQueryClient();
   const hook = renderHook(
     () => useWholeRouteRead({ id: SHORT_ID, key: "CORE-1", kind: "comment" }),

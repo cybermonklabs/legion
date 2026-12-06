@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 
-import type { Artifact } from "../../../api/types";
+import type { ArtifactV2 } from "../../../api/types";
 import type { NodeChip, TreeNode } from "../issue-tree";
 import { BLOCK_ATTRIBUTE_LABELS, type NodeType } from "../page-words";
 import { blockNodeId } from "../statement-rules";
@@ -183,9 +183,9 @@ test("a node that is no plan task needs nothing and holds nothing up", () => {
 // The filter's view hands the tasks over grouped by the statement each one serves, which is the
 // spec's order, and the plan's own order is the one its document writes.
 test("tasks given grouped by statement come back in the order the plan writes them", () => {
-  const artifacts = new Map<string, Artifact>([
-    [PLAN, { id: "artifact-plan", slug: PLAN } as Artifact],
-    ["notes-md", { id: "artifact-notes", slug: "notes-md" } as Artifact],
+  const artifacts = new Map<string, ArtifactV2>([
+    [PLAN, { id: "artifact-plan", slug: PLAN } as ArtifactV2],
+    ["notes-md", { id: "artifact-notes", slug: "notes-md" } as ArtifactV2],
   ]);
   // A task of a document whose blocks read has not answered, which `written` leaves out: the
   // page holds no place for it.

@@ -15,8 +15,9 @@ import {
 } from "../../__tests__/proof-document";
 import { answerQuestionOf, NAMED_QUESTION } from "../../__tests__/question-answers";
 import { api } from "../../api/client";
-import type { Artifact, Ask, IssueAskRow } from "../../api/types";
+import type { ArtifactV2, AskV2 } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { withThread } from "../refs/reference-fixture";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
 // random order, so the file loads the engine before its first row, whichever row that is.
@@ -27,11 +28,11 @@ beforeAll(async () => {
 answerTextReadsWithTheSeededText();
 
 /**
- * What `GET /api/v1/issues/CORE-1/asks` answers for the rest of the test: the rows the test
+ * What `GET /api/v2/issues/CORE-1/asks` answers for the rest of the test: the rows the test
  * seeded into the asks cache, so the refetch a write sets off hands the block back the same ask
  * rather than dropping it. A test that spies `api.listIssueAsks` never reaches the handler.
  */
-let issueAskRows: IssueAskRow[] = [];
+let issueAskRows: AskV2[] = [];
 
 beforeEach(() => {
   issueAskRows = [];
@@ -84,7 +85,7 @@ function askNode(attrs: Record<string, unknown>): ProseMirrorNode {
   ]);
 }
 
-const blockAsk: Ask = {
+const blockAsk: AskV2 = {
   anchor: null,
   answer: null,
   author: { id: "01a086ad", kind: "session", origin: { session_title: "Architect for CORE-1" } },
@@ -95,14 +96,21 @@ const blockAsk: Ask = {
   block_artifact: { id: "artifact-1", primary: true, slug: "spec" },
   block_id: "b-1",
   created_at: new Date(Date.now() - 3 * 60_000).toISOString(),
+  document: null,
   edited_at: null,
   id: "ask-1",
+  issue: null,
   issue_key: "CORE-1",
   kind: "question",
+  last_reply: null,
   multiple: false,
   opened_event_id: 1,
   options: [{ description: "Release it", label: "Ship" }, { label: "Hold" }],
+  priority: null,
+  priority_from: null,
+  resolved_priority: null,
   question: "Should we ship?",
+  ref: "dispatch://CORE-1/ask/ask-1",
   state: "open",
   urgency: "high",
 };
@@ -111,23 +119,12 @@ test("ProofDocument hands its decision blocks the indexed ask; the hosted card a
   const user = userEvent.setup();
   const queryClient = createQueryClient();
   queryClient.setQueryData(["asks", "CORE-1"], [blockAsk]);
-  issueAskRows = [{ ...blockAsk, last_reply: null }];
+  issueAskRows = [blockAsk];
   queryClient.setQueryData(["artifact", "artifact-1", "text"], {
     markdown: "stale",
     unsettled: true,
   });
-  const getAsk = spyOn(api, "getAsk").mockResolvedValue({
-    ask: blockAsk,
-    answers: [],
-    edits: [],
-    claimant: null,
-    followers: [],
-    route: null,
-    route_status: null,
-    route_holder: null,
-    route_status_reason: null,
-    replies: [],
-  });
+  const getAsk = spyOn(api, "getAsk").mockResolvedValue(withThread(blockAsk));
   const answerAsk = spyOn(api, "answerAsk").mockResolvedValue({
     ...blockAsk,
     answer: { at: new Date().toISOString(), selected: ["Ship"], text: "Go.", user: "alice" },
@@ -189,30 +186,15 @@ test("ProofDocument hands its decision blocks the indexed ask; the hosted card a
 
 test("after Ask back on a decision block, the hosted card's turn label follows the refetched issue asks to the agent's turn", async () => {
   const user = userEvent.setup();
-  const openAsk: Ask = { ...blockAsk, waiting_on: "human" };
+  const openAsk: AskV2 = { ...blockAsk, waiting_on: "human" };
   // The list route answers rows: the ask plus its newest reply, and no thread unasked.
-  const handedOver: IssueAskRow = {
-    ...blockAsk,
-    last_reply: null,
-    waiting_on: "agent",
-  };
+  const handedOver: AskV2 = { ...blockAsk, waiting_on: "agent" };
   const queryClient = createQueryClient();
   queryClient.setQueryData(["asks", "CORE-1"], [openAsk]);
   // The owner's list is what the block reads; after the clarification the server says the
   // asker holds the turn.
   const listIssueAsks = spyOn(api, "listIssueAsks").mockResolvedValue([handedOver]);
-  const getAsk = spyOn(api, "getAsk").mockResolvedValue({
-    ask: openAsk,
-    answers: [],
-    edits: [],
-    claimant: null,
-    followers: [],
-    route: null,
-    route_status: null,
-    route_holder: null,
-    route_status_reason: null,
-    replies: [],
-  });
+  const getAsk = spyOn(api, "getAsk").mockResolvedValue(withThread(openAsk));
   const createComment = spyOn(api, "createComment").mockResolvedValue({
     anchor: null,
     ask_id: "ask-1",
@@ -269,7 +251,7 @@ test("after Ask back on a decision block, the hosted card's turn label follows t
 });
 
 test("a closed issue's current document shows a withdrawn block's record from its ask row; a saved version reads only its own attributes", async () => {
-  const withdrawn: Ask = {
+  const withdrawn: AskV2 = {
     ...blockAsk,
     resolution: {
       actor: { id: "alice", kind: "user" },
@@ -281,7 +263,7 @@ test("a closed issue's current document shows a withdrawn block's record from it
   };
   const queryClient = createQueryClient();
   queryClient.setQueryData(["asks", "CORE-1"], [withdrawn]);
-  issueAskRows = [{ ...withdrawn, last_reply: null }];
+  issueAskRows = [withdrawn];
   queryClient.setQueryData(["whoami"], { kind: "user", login: "alice" });
   queryClient.setQueryData(["artifact", "artifact-1", "version", 1], {
     authors: [{ id: "alice", kind: "user" }],
@@ -340,7 +322,7 @@ test("a closed issue's current document shows a withdrawn block's record from it
 
 test("a copy on a saved version that records no answer state finds its source as the live card does", async () => {
   // The source is on the issue's plan; the issue's asks list carries it under the same block id.
-  const source: Ask = {
+  const source: AskV2 = {
     ...blockAsk,
     answer: {
       at: new Date().toISOString(),
@@ -354,7 +336,7 @@ test("a copy on a saved version that records no answer state finds its source as
   };
   const queryClient = createQueryClient();
   queryClient.setQueryData(["asks", "CORE-1"], [source]);
-  issueAskRows = [{ ...source, last_reply: null }];
+  issueAskRows = [source];
   queryClient.setQueryData(["whoami"], { kind: "user", login: "alice" });
   // A version this release wrote: the copy's opening line records no state and no source.
   queryClient.setQueryData(["artifact", "artifact-1", "version", 1], {
@@ -434,7 +416,7 @@ test.each([
 ])(
   "a saved version of an answered ask draws who answered and the answer: $name",
   async ({ answer, attrs, chosen, opener }) => {
-    const answered: Ask = {
+    const answered: AskV2 = {
       ...blockAsk,
       answer: {
         at: "2026-11-16T09:00:00Z",
@@ -446,7 +428,7 @@ test.each([
     };
     const queryClient = createQueryClient();
     queryClient.setQueryData(["asks", "CORE-1"], [answered]);
-    issueAskRows = [{ ...answered, last_reply: null }];
+    issueAskRows = [answered];
     queryClient.setQueryData(["whoami"], { kind: "user", login: "alice" });
     queryClient.setQueryData(["artifact", "artifact-1", "version", 1], {
       authors: [{ id: "alice", kind: "user" }],
@@ -498,12 +480,10 @@ test.each([
 
 test("the open-decision link names its block as encodeBlockId writes it, in its href and in the hash it sets", async () => {
   const user = userEvent.setup();
-  const decision: Ask = { ...blockAsk, block_id: "ship_it" };
+  const decision: AskV2 = { ...blockAsk, block_id: "ship_it" };
   const queryClient = createQueryClient();
   queryClient.setQueryData(["asks", "CORE-1"], [decision]);
-  const listIssueAsks = spyOn(api, "listIssueAsks").mockResolvedValue([
-    { ...decision, last_reply: null },
-  ]);
+  const listIssueAsks = spyOn(api, "listIssueAsks").mockResolvedValue([decision]);
   const originalHash = window.location.hash;
   const { editors, sync, view } = renderProofDocument({ queryClient });
 
@@ -530,7 +510,7 @@ test("the open-decision link names its block as encodeBlockId writes it, in its 
 // is, the link would read `**Ship** dispatch://CORE-2 now?`.
 test("the open-decision link reads its question's plain-text projection", async () => {
   const question = "**Ship** dispatch://CORE-2 now?";
-  const decision: Ask = { ...blockAsk, question };
+  const decision: AskV2 = { ...blockAsk, question };
   const queryClient = createQueryClient();
   queryClient.setQueryData(["asks", "CORE-1"], [decision]);
   queryClient.setQueryData(["issue-summary", "CORE-2"], {
@@ -540,7 +520,7 @@ test("the open-decision link reads its question's plain-text projection", async 
     status: "in_progress",
     title: "Cut the release",
   });
-  issueAskRows = [{ ...decision, last_reply: null }];
+  issueAskRows = [decision];
   const { editors, sync, view } = renderProofDocument({ queryClient });
 
   try {
@@ -559,10 +539,10 @@ test("the open-decision link reads its question's plain-text projection", async 
 // the link keeps `#q2`.
 test("a #id in the open decision's question names the question of its document", async () => {
   const answers = answerQuestionOf("artifact", "artifact-1");
-  const decision: Ask = { ...blockAsk, question: "Decide #q2 now?" };
+  const decision: AskV2 = { ...blockAsk, question: "Decide #q2 now?" };
   const queryClient = createQueryClient();
   queryClient.setQueryData(["asks", "CORE-1"], [decision]);
-  issueAskRows = [{ ...decision, last_reply: null }];
+  issueAskRows = [decision];
   const { editors, sync, view } = renderProofDocument({ queryClient });
 
   try {
@@ -583,19 +563,8 @@ test("a pane's decision block hosts its answer form and tells its host which que
   const user = userEvent.setup();
   const queryClient = createQueryClient();
   queryClient.setQueryData(["asks", "CORE-1"], [blockAsk]);
-  issueAskRows = [{ ...blockAsk, last_reply: null }];
-  const getAsk = spyOn(api, "getAsk").mockResolvedValue({
-    ask: blockAsk,
-    answers: [],
-    edits: [],
-    claimant: null,
-    followers: [],
-    route: null,
-    route_status: null,
-    route_holder: null,
-    route_status_reason: null,
-    replies: [],
-  });
+  issueAskRows = [blockAsk];
+  const getAsk = spyOn(api, "getAsk").mockResolvedValue(withThread(blockAsk));
   const answerAsk = spyOn(api, "answerAsk").mockResolvedValue({
     ...blockAsk,
     answer: { at: new Date().toISOString(), selected: ["Ship"], text: null, user: "alice" },
@@ -676,7 +645,7 @@ test.each([
 ])(
   "a project document's copy of an ask on another of its project's documents shows its source's state and answer from $name",
   async ({ text }) => {
-    const notes: Artifact = {
+    const notes: ArtifactV2 = {
       ...artifact,
       id: "artifact-notes",
       issue_key: null,

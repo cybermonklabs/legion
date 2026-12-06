@@ -18,13 +18,14 @@ import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { type FocusMove, watchMoves } from "../../__tests__/laid-out-rows";
 import {
   answerAskSnoozes,
-  answerInboxDismisses,
   answerIssuePatches,
+  answerMarksPatches,
 } from "../../__tests__/send-answers";
 import { ApiError, api } from "../../api/client";
 import { myRepliesKey } from "../../api/queries";
-import type { Comment, InboxRow, Issue, MyRepliesResponse, MyReplyRow } from "../../api/types";
+import type { Comment, InboxRow, Issue, MyReplyRow } from "../../api/types";
 import { focusVisibleRing } from "../../theme/shell-classes";
+import { markOf } from "../agents/marks-fixture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { appKeymap } from "../shell/keymap";
 import { replyRow } from "../threads/replies-fixture";
@@ -43,6 +44,7 @@ import {
   shortRow,
   soon,
 } from "./inbox-page-fixture";
+import { withSnooze } from "./snooze";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
 // random order, so the file loads the engine before its first row, whichever row that is.
@@ -226,8 +228,8 @@ test("below 1280 px a snooze from the reading view's head reads the next row, an
   let served: InboxRow[] = rows;
   const getInbox = spyOn(api, "getInbox").mockImplementation(async () => served);
   const snoozeAsk = answerAskSnoozes().mockImplementation(async (id, { snoozed_until: until }) => {
-    served = served.map((row) => (row.id === id ? { ...row, snoozed_until: until } : row));
-    return { snoozed_until: until };
+    served = served.map((row) => (row.id === id ? withSnooze(row, until) : row));
+    return markOf("ask", id, until === null ? {} : { snoozed_until: until });
   });
   const getAsk = mockAskReads(rows);
   const getIssue = mockIssueReads();
@@ -399,8 +401,8 @@ function serveHeldSnoozes(rows: readonly InboxRow[]) {
   const getIssue = mockIssueReads();
   const snoozeAsk = answerAskSnoozes().mockImplementation(async (id, { snoozed_until: until }) => {
     await landed.promise;
-    served = served.map((row) => (row.id === id ? { ...row, snoozed_until: until } : row));
-    return { snoozed_until: until };
+    served = served.map((row) => (row.id === id ? withSnooze(row, until) : row));
+    return markOf("ask", id, until === null ? {} : { snoozed_until: until });
   });
   return {
     land: () =>
@@ -487,27 +489,30 @@ function rootComment(id: string, issueKey: string): Comment {
 function serveThreads(roots = false): { restore: () => Promise<void> } {
   const threads = ["c1", "c2", "c3"].map((id) => replyRow(id));
   const getInbox = spyOn(api, "getInbox").mockResolvedValue([]);
-  const listMyReplies = spyOn(api, "listMyReplies").mockResolvedValue({
+  const read = {
     as_of: "2026-10-12T00:00:00Z",
+    items: threads,
     limit: 200,
     offset: 0,
-    rows: threads,
     total: threads.length,
-  });
+  };
+  const listEveryMyThread = spyOn(api, "listEveryMyThread").mockResolvedValue(read);
+  const listMyThreads = spyOn(api, "listMyThreads").mockResolvedValue(read);
   const getIssue = mockIssueReads();
   const listComments = spyOn(api, "listComments").mockImplementation(async (issueKey) =>
     roots ? threads.map((thread) => rootComment(thread.thread_id, issueKey)) : []
   );
-  const settle = Promise.withResolvers<{ dismissed: number }>();
-  answerInboxDismisses().mockReturnValue(settle.promise);
+  const settle = Promise.withResolvers<{ updated: number }>();
+  answerMarksPatches().mockReturnValue(settle.promise);
   return {
     restore: async () => {
       await act(async () => {
-        settle.resolve({ dismissed: 1 });
+        settle.resolve({ updated: 1 });
       });
       listComments.mockRestore();
       getIssue.mockRestore();
-      listMyReplies.mockRestore();
+      listMyThreads.mockRestore();
+      listEveryMyThread.mockRestore();
       getInbox.mockRestore();
     },
   };
@@ -714,30 +719,33 @@ test("at 390 px, with the bar's Snooze of the open row out, an x on the view's s
  *  the Inbox's next read answers without it. */
 function serveHeldDismiss() {
   let inbox: MyReplyRow[] = ["c1", "c2", "c3"].map((id) => replyRow(id));
-  const read = (rows: readonly MyReplyRow[]): MyRepliesResponse => ({
+  const read = (rows: readonly MyReplyRow[]) => ({
     as_of: "2026-10-12T00:00:00Z",
+    items: [...rows],
     limit: 200,
     offset: 0,
-    rows: [...rows],
     total: rows.length,
   });
   const getInbox = spyOn(api, "getInbox").mockResolvedValue([]);
-  const listMyReplies = spyOn(api, "listMyReplies").mockImplementation(async (page) =>
-    read(page.state === "inbox" ? inbox : [])
+  const listEveryMyThread = spyOn(api, "listEveryMyThread").mockImplementation(async (query) =>
+    read(query.state === "dismissed" ? [] : inbox)
+  );
+  const listMyThreads = spyOn(api, "listMyThreads").mockImplementation(async (query) =>
+    read(query.state === "dismissed" ? [] : inbox)
   );
   const getIssue = mockIssueReads();
   const listComments = spyOn(api, "listComments").mockResolvedValue([]);
-  const answer = Promise.withResolvers<{ dismissed: number }>();
-  answerInboxDismisses().mockImplementation(async (body) => {
+  const answer = Promise.withResolvers<{ updated: number }>();
+  answerMarksPatches().mockImplementation(async (body) => {
     const taken = await answer.promise;
-    const named = new Set(body.threads);
-    inbox = inbox.filter((row) => !named.has(`reply:${row.thread_id}`));
+    const named = new Set((body.items ?? []).map((item) => item.id));
+    inbox = inbox.filter((row) => !named.has(row.thread_id));
     return taken;
   });
   return {
     land: () =>
       act(async () => {
-        answer.resolve({ dismissed: 2 });
+        answer.resolve({ updated: 2 });
         await answer.promise;
       }),
     refuse: () =>
@@ -748,7 +756,8 @@ function serveHeldDismiss() {
     restore: () => {
       listComments.mockRestore();
       getIssue.mockRestore();
-      listMyReplies.mockRestore();
+      listMyThreads.mockRestore();
+      listEveryMyThread.mockRestore();
       getInbox.mockRestore();
     },
     takeAway: (threadId: string) => {
@@ -1823,7 +1832,7 @@ test("below 1280 px the line saying the open row left is a live region that is a
 test("below 1280 px `h` on a snoozed row opens nothing, and leaves no Snooze for a later row to take the focus to", async () => {
   const user = userEvent.setup();
   const open = inboxIssue("ask-a", "CORE-1", "Which approach?");
-  const later = inboxIssue("ask-later", "CORE-2", "Which format?", { snoozed_until: soon() });
+  const later = withSnooze(inboxIssue("ask-later", "CORE-2", "Which format?"), soon());
   const rows = [open, later];
   const getInbox = spyOn(api, "getInbox").mockResolvedValue(rows);
   const getAsk = mockAskReads(rows);

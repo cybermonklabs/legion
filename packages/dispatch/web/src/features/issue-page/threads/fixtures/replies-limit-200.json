@@ -1,14 +1,16 @@
 {
-  "rows": [
+  "items": [
     {
-      "thread_id": "0d7bfef6-6402-404b-b715-17406e3bdee1",
+      "thread_id": "4debe278-18b3-47ad-8427-4055bd6497e8",
       "kind": "message",
-      "ref": "/issues/PDFD720CB-1/messages/0d7bfef6-6402-404b-b715-17406e3bdee1",
-      "issue": { "key": "PDFD720CB-1", "title": "Threads of one issue" },
-      "project": "PDFD720CB",
+      "ref": "/issues/P45649706-1/messages/4debe278-18b3-47ad-8427-4055bd6497e8",
+      "issue": { "key": "P45649706-1", "title": "Threads of one issue" },
+      "resolved_priority": null,
+      "priority_from": null,
+      "project": "P45649706",
       "subject": "The row draws its first line.",
       "reply": {
-        "id": "b788d337-a700-48fd-b900-da01fcec341d",
+        "id": "d391f0f2-5b82-4fb4-9855-59358b17065e",
         "kind": "reply",
         "author": {
           "kind": "session",
@@ -16,43 +18,47 @@
           "origin": { "session_title": "Tester (threads)" }
         },
         "first_line": "Cut where, at the row's edge?",
-        "created_at": "2026-11-26T11:38:06.618282Z"
+        "created_at": "2026-12-01T02:34:22.963927Z"
       },
       "root_author": { "kind": "user", "id": "alice", "proven": true },
-      "read_through": "2026-11-26T11:38:06.596439Z",
+      "read_through": "2026-12-01T02:34:22.955315Z",
       "unread": true,
       "unread_count": 1,
       "version": 1
     },
     {
-      "thread_id": "73914aae-2432-4b6c-83d5-626e8b326327",
+      "thread_id": "641167d9-0752-45f8-b7a5-15f821b4c6bd",
       "kind": "comment",
-      "ref": "/issues/PDFD720CB-1/comments/73914aae-2432-4b6c-83d5-626e8b326327",
-      "issue": { "key": "PDFD720CB-1", "title": "Threads of one issue" },
-      "project": "PDFD720CB",
+      "ref": "/issues/P45649706-1/comments/641167d9-0752-45f8-b7a5-15f821b4c6bd",
+      "issue": { "key": "P45649706-1", "title": "Threads of one issue" },
+      "resolved_priority": null,
+      "priority_from": null,
+      "project": "P45649706",
       "subject": "The list should name the daemon by its project.",
       "reply": {
-        "id": "f9c5aff5-f8f4-4756-83b7-5318ad1bd294",
+        "id": "9130317a-08df-4526-a94c-6cc16ff251bd",
         "kind": "reply",
-        "author": { "kind": "session", "id": "legion-daemon:PDFD720CB" },
+        "author": { "kind": "session", "id": "legion-daemon:P45649706" },
         "first_line": "Noted.",
-        "created_at": "2026-11-26T11:38:06.522662Z"
+        "created_at": "2026-12-01T02:34:22.928298Z"
       },
       "root_author": { "kind": "user", "id": "alice", "proven": true },
-      "read_through": "2026-11-26T11:38:06.47405Z",
+      "read_through": "2026-12-01T02:34:22.914179Z",
       "unread": true,
       "unread_count": 2,
       "version": 2
     },
     {
-      "thread_id": "83d287f7-8a23-467a-838f-61e709f6d7ae",
+      "thread_id": "bf54e9ae-af7d-467e-8021-7a6700331673",
       "kind": "message",
-      "ref": "/issues/PDFD720CB-1/messages/83d287f7-8a23-467a-838f-61e709f6d7ae",
-      "issue": { "key": "PDFD720CB-1", "title": "Threads of one issue" },
-      "project": "PDFD720CB",
+      "ref": "/issues/P45649706-1/messages/bf54e9ae-af7d-467e-8021-7a6700331673",
+      "issue": { "key": "P45649706-1", "title": "Threads of one issue" },
+      "resolved_priority": null,
+      "priority_from": null,
+      "project": "P45649706",
       "subject": "Planning started.",
       "reply": {
-        "id": "dd36556c-fdd8-4e2b-a589-b8b3bcac140f",
+        "id": "38d6d13f-c8fe-48c1-b86b-7045b2ade3e4",
         "kind": "reply",
         "author": {
           "kind": "session",
@@ -60,23 +66,25 @@
           "origin": { "session_title": "Planner (threads)" }
         },
         "first_line": "The plan is on its way.",
-        "created_at": "2026-11-26T11:38:06.456695Z"
+        "created_at": "2026-12-01T02:34:22.908778Z"
       },
-      "root_author": { "kind": "session", "id": "legion-daemon:PDFD720CB" },
-      "read_through": "2026-11-26T11:38:06.419876Z",
+      "root_author": { "kind": "session", "id": "legion-daemon:P45649706" },
+      "read_through": "2026-12-01T02:34:22.903833Z",
       "unread": true,
       "unread_count": 1,
       "version": 1
     },
     {
-      "thread_id": "2dc5b959-dc04-409f-953f-9462d75953ac",
+      "thread_id": "ded250ff-f048-43bc-98ae-c77c742c7101",
       "kind": "message",
-      "ref": "/issues/PDFD720CB-1/messages/2dc5b959-dc04-409f-953f-9462d75953ac",
-      "issue": { "key": "PDFD720CB-1", "title": "Threads of one issue" },
-      "project": "PDFD720CB",
+      "ref": "/issues/P45649706-1/messages/ded250ff-f048-43bc-98ae-c77c742c7101",
+      "issue": { "key": "P45649706-1", "title": "Threads of one issue" },
+      "resolved_priority": null,
+      "priority_from": null,
+      "project": "P45649706",
       "subject": "Can the list show who is in each thread?",
       "reply": {
-        "id": "ada59c63-6df4-485a-99e3-93623a9da3c1",
+        "id": "a64dccd8-5e8f-4139-b95d-ecd1ae2a936d",
         "kind": "reply",
         "author": {
           "kind": "session",
@@ -84,23 +92,25 @@
           "origin": { "session_title": "Planner (threads)" }
         },
         "first_line": "And each name once.",
-        "created_at": "2026-11-26T11:38:06.356844Z"
+        "created_at": "2026-12-01T02:34:22.893637Z"
       },
       "root_author": { "kind": "user", "id": "alice", "proven": true },
-      "read_through": "2026-11-26T11:38:05.899178Z",
+      "read_through": "2026-12-01T02:34:22.660412Z",
       "unread": true,
       "unread_count": 2,
       "version": 3
     },
     {
-      "thread_id": "c1d04870-9f68-462b-a03a-7fbb33090183",
+      "thread_id": "5d7c54dd-bb9b-4e81-b923-a37bec961a62",
       "kind": "comment",
-      "ref": "/issues/PDFD720CB-1/comments/c1d04870-9f68-462b-a03a-7fbb33090183",
-      "issue": { "key": "PDFD720CB-1", "title": "Threads of one issue" },
-      "project": "PDFD720CB",
+      "ref": "/issues/P45649706-1/comments/5d7c54dd-bb9b-4e81-b923-a37bec961a62",
+      "issue": { "key": "P45649706-1", "title": "Threads of one issue" },
+      "resolved_priority": null,
+      "priority_from": null,
+      "project": "P45649706",
       "subject": "Is a tie broken by the id?",
       "reply": {
-        "id": "b213f6e9-ecca-4486-88d4-f25458e0b49c",
+        "id": "9afa1580-29f8-4c53-af82-fbea034ff5a1",
         "kind": "reply",
         "author": {
           "kind": "session",
@@ -108,16 +118,16 @@
           "origin": { "session_title": "Reviewer (threads)" }
         },
         "first_line": "Which id, the root's?",
-        "created_at": "2026-11-26T11:38:05.818911Z"
+        "created_at": "2026-12-01T02:34:22.624681Z"
       },
       "root_author": { "kind": "user", "id": "alice", "proven": true },
-      "read_through": "2026-11-26T11:38:05.761533Z",
+      "read_through": "2026-12-01T02:34:22.595477Z",
       "unread": true,
       "unread_count": 2,
       "anchor": {
-        "artifact_id": "e48eae7b-04a2-4417-b7ad-69d5f08b9cc7",
-        "block_id": "6a86c7d7-7a9b-476e-87c6-819fc7259c8e",
-        "mark_id": "c1d04870-9f68-462b-a03a-7fbb33090183",
+        "artifact_id": "fc2472ff-f8a0-4326-9c92-38ea073067d9",
+        "block_id": "1dd54217-f24f-45c8-b791-351289da5b07",
+        "mark_id": "5d7c54dd-bb9b-4e81-b923-a37bec961a62",
         "version": 1,
         "quote": "merges them by last activity",
         "orphaned": false
@@ -125,14 +135,16 @@
       "version": 2
     },
     {
-      "thread_id": "18ddeb81-955f-4937-8dd0-71df6b4b8354",
+      "thread_id": "e16887a3-5418-429c-ba76-770a648bd224",
       "kind": "comment",
-      "ref": "/issues/PDFD720CB-1/comments/18ddeb81-955f-4937-8dd0-71df6b4b8354",
-      "issue": { "key": "PDFD720CB-1", "title": "Threads of one issue" },
-      "project": "PDFD720CB",
+      "ref": "/issues/P45649706-1/comments/e16887a3-5418-429c-ba76-770a648bd224",
+      "issue": { "key": "P45649706-1", "title": "Threads of one issue" },
+      "resolved_priority": null,
+      "priority_from": null,
+      "project": "P45649706",
       "subject": "The list reads three routes.",
       "reply": {
-        "id": "fa70efe5-c335-47d8-aa4d-0ef3e8dc7321",
+        "id": "3bc324c8-b652-45f9-a5d7-79ebaf7496cc",
         "kind": "reply",
         "author": {
           "kind": "session",
@@ -140,10 +152,10 @@
           "origin": { "session_title": "Reviewer (threads)" }
         },
         "first_line": "Fifty would not fit the first screen.",
-        "created_at": "2026-11-26T11:38:04.574451Z"
+        "created_at": "2026-12-01T02:34:21.304159Z"
       },
       "root_author": { "kind": "user", "id": "alice", "proven": true },
-      "read_through": "2026-11-26T11:38:04.521119Z",
+      "read_through": "2026-12-01T02:34:21.24701Z",
       "unread": true,
       "unread_count": 3,
       "version": 3
@@ -152,5 +164,5 @@
   "total": 6,
   "limit": 200,
   "offset": 0,
-  "as_of": "2026-11-26T11:39:08.000184Z"
+  "as_of": "2026-12-01T02:34:43.689943Z"
 }

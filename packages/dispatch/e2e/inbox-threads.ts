@@ -1,6 +1,6 @@
 import { expect, type Locator, type Page } from "@playwright/test";
 
-import type { Actor, InboxRow, Message } from "../web/src/api/types";
+import type { Actor, InboxRow, MarkItemV2, Message } from "../web/src/api/types";
 import { type FakeSession, setLiveSessions } from "./agents";
 import {
   acceptAgentDelivery,
@@ -297,6 +297,18 @@ export function agentRowId(messageId: string): string {
   return `${THREAD_ROW_PREFIX.agent}${messageId}`;
 }
 
+/** What a press of Dismiss or of Move to Inbox sends where it names its rows: each row as its own
+ *  mark's item. */
+export interface DismissBody {
+  readonly items?: MarkItemV2[];
+}
+
+/** The Inbox row a press's item names: a Reply row is its thread's mark, an Agent row the mark on
+ *  its root message. */
+export function rowOfItem(item: MarkItemV2): string {
+  return item.kind === "message" ? agentRowId(item.id) : replyRowId(item.id);
+}
+
 /** Whether a row the Inbox list holds is one of the reader's own threads rather than an ask.
  *  The list holds both (`web/src/features/inbox/list-row.ts`); an ask row's id is the bare ask
  *  id, under no prefix at all. */
@@ -305,13 +317,14 @@ export function isThreadRow(rowId: string): boolean {
 }
 
 /**
- * Holds every read mark the page writes - a thread's and an Agent row's session state - so a
- * thread drawn for a second keeps saying what it has that the reader has not read, and the fold
- * under it stays where the row put it. The marks themselves are the subject of
- * `inbox-read-state.e2e.ts` and `keyboard-inbox.e2e.ts`, not of the specs that hold them.
+ * Holds every read mark the page writes - a thread's and an Agent row's session state, each its
+ * own `PATCH /api/v2/me/marks/{kind}/{id}` - so a thread drawn for a second keeps saying what it
+ * has that the reader has not read, and the fold under it stays where the row put it. The marks
+ * themselves are the subject of `inbox-read-state.e2e.ts` and `keyboard-inbox.e2e.ts`, not of the
+ * specs that hold them.
  */
 export async function holdReadMarks(page: Page): Promise<void> {
-  for (const pattern of ["**/api/v1/me/threads/*/read", "**/api/v1/me/agents/*/state"]) {
+  for (const pattern of ["**/api/v2/me/marks/thread/*", "**/api/v2/me/marks/agent/*"]) {
     await page.route(pattern, (route) =>
       route.request().method() === "GET"
         ? route.fallback()

@@ -54,8 +54,8 @@ test("a pinned comment that quotes two paragraphs is drawn by the first paragrap
     <QueryClientProvider client={client}>
       <MemoryRouter>
         <IssuePins
-          dismissed={[pinnedItemMarker(conversationItemId("comment", id))]}
           issueKey={KEY}
+          pinnedItems={[pinnedItemMarker(conversationItemId("comment", id))]}
         />
       </MemoryRouter>
     </QueryClientProvider>

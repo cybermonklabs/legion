@@ -9,22 +9,15 @@ import {
   useRef,
   useState,
 } from "react";
-import { Link, Navigate, useLocation, useNavigate } from "react-router-dom";
+import { Navigate, useLocation, useNavigate } from "react-router-dom";
 
-import { ApiError } from "../../api/client";
 import { issueCoverageQuery } from "../../api/queries";
-import type { Artifact, IssuePriority } from "../../api/types";
+import type { ArtifactV2, IssuePriority } from "../../api/types";
 import { EmptyState } from "../../components/EmptyState";
 import { QueryError } from "../../components/QueryError";
 import { tabButtonId } from "../../components/Tabs";
 import { textMutedOnCanvas } from "../../theme/classes";
-import {
-  dangerText,
-  linkHoverText,
-  linkText,
-  textPrimaryOnCanvas,
-  textSecondaryOnCanvas,
-} from "../../theme/shell-classes";
+import { dangerText, textPrimaryOnCanvas } from "../../theme/shell-classes";
 import { ActivityTab } from "../activity/ActivityTab";
 import { ArtifactDocument } from "../artifacts/ArtifactDocument";
 import { ArtifactRoutePanel } from "../artifacts/ArtifactRoutePanel";
@@ -49,6 +42,7 @@ import { ChildrenTab } from "./ChildrenTab";
 import { CollaboratorsTab } from "./CollaboratorsTab";
 import { DecisionsPanel } from "./DecisionsPanel";
 import { IssueHeader, STATUS_TRIGGER_SELECTOR } from "./IssueHeader";
+import { IssueReadFailure } from "./IssueReadFailure";
 import { IssueTabs } from "./IssueTabs";
 import { ItemMatchList } from "./ItemMatchList";
 import { issuePriority } from "./issue-priority";
@@ -198,16 +192,16 @@ function RoleDocumentPanel({
   tab,
 }: {
   Tab: (props: {
-    artifact: Artifact | undefined;
+    artifact: ArtifactV2 | undefined;
     children?: ReactNode;
     issueKey: string;
   }) => ReactNode;
   activated: boolean;
   active: boolean;
-  artifact: Artifact | undefined;
+  artifact: ArtifactV2 | undefined;
   isClosed: boolean;
   issueKey: string;
-  onVersionChange: (artifact: Artifact, version: number | null) => void;
+  onVersionChange: (artifact: ArtifactV2, version: number | null) => void;
   tab: "verification" | "plan";
 }): ReactNode {
   return (
@@ -238,7 +232,7 @@ function RoleDocumentPanel({
 
 /**
  * The Spec panel's document: the spec, with the coverage read of its requirements
- * (`GET /api/v1/issues/{key}/coverage`), read once for each mount of the panel. While the panel
+ * (`GET /api/v2/issues/{key}/coverage`), read once for each mount of the panel. While the panel
  * draws the live spec, each requirement's block carries its own marks
  * (`features/doc/requirement-marks.tsx`), and one line under the document says when the read
  * failed or found no requirement. A past version draws neither, and nothing is drawn for the read
@@ -464,34 +458,15 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
   // issue to tell it which artifact an anchor names, so reading its pending state first turns a
   // 500 into "Loading issue…" for good.
   if (issue.isError || state.isError) {
-    const notFound = issue.error instanceof ApiError && issue.error.status === 404;
     return (
-      <section>
-        <h1 className={`text-xl font-semibold ${textPrimaryOnCanvas}`}>
-          {notFound ? "Issue not found" : "Couldn't load this issue"}
-        </h1>
-        {notFound ? (
-          <p className={`mt-2 text-sm ${textSecondaryOnCanvas}`}>
-            {route.key} doesn&apos;t exist, or you don&apos;t have access to it.
-          </p>
-        ) : (
-          <div className="mt-2">
-            <QueryError
-              message="Couldn't load this issue."
-              onRetry={() => {
-                void issue.refetch();
-                void state.refetch();
-              }}
-            />
-          </div>
-        )}
-        <Link
-          className={`mt-4 inline-block text-sm font-medium underline ${linkText} ${linkHoverText}`}
-          to="/"
-        >
-          Back to inbox
-        </Link>
-      </section>
+      <IssueReadFailure
+        error={issue.error ?? state.error}
+        issueKey={route.key}
+        onRetry={() => {
+          void issue.refetch();
+          void state.refetch();
+        }}
+      />
     );
   }
   if (issue.isPending || state.isPending || landing?.kind === "pending") {
@@ -523,7 +498,7 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
   const issueState = stateForIssue(state.data, issue.data.key);
   const isClosed = issue.data.closed_at !== null;
   const issueKey = issue.data.key;
-  const selectDocumentVersion = (artifact: Artifact, version: number | null) =>
+  const selectDocumentVersion = (artifact: ArtifactV2, version: number | null) =>
     navigate(buildReferencePath(documentRoute(artifact, version ?? undefined)));
 
   return (

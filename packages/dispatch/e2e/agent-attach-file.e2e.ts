@@ -16,7 +16,7 @@ test("Attach file adds a saved file to the live draft before Send delivers its r
 }, testInfo) => {
   const sessionId = "01a0e0c1-0000-7000-8000-00000000d334";
   await setLiveSessions([listedSession(sessionId, "Designer")]);
-  const messagePath = `/api/v1/agents/${sessionId}/messages`;
+  const messagePath = `/api/v2/agents/${sessionId}/messages`;
   let messagePosts = 0;
   page.on("request", (request) => {
     if (request.method() === "POST" && new URL(request.url()).pathname === messagePath) {
@@ -62,7 +62,7 @@ test("Attach file adds a saved file to the live draft before Send delivers its r
     .poll(getSentMessages)
     .toEqual([expect.objectContaining({ message: body, target_session: sessionId })]);
   await expect
-    .poll(async () => (await listAgentMessages(sessionId)).map(({ message }) => message.body))
+    .poll(async () => (await listAgentMessages(sessionId)).map((message) => message.body))
     .toEqual([body]);
   expect(messagePosts).toBe(1);
 });
@@ -73,9 +73,9 @@ test("reloading during a chosen attachment keeps the live draft without sending 
 }, testInfo) => {
   const sessionId = "01a0e0c1-0000-7000-8000-00000000d335";
   await setLiveSessions([listedSession(sessionId, "Designer")]);
-  const messages = watchWrites(page, "POST", `/api/v1/agents/${sessionId}/messages`);
+  const messages = watchWrites(page, "POST", `/api/v2/agents/${sessionId}/messages`);
   const held = Promise.withResolvers<void>();
-  await page.route(`**/api/v1/agents/${sessionId}/artifacts`, (route) => {
+  await page.route(`**/api/v2/agents/${sessionId}/artifacts`, (route) => {
     if (route.request().method() !== "POST") return route.fallback();
     // Leave the browser's multipart POST unanswered through the reload.
     held.resolve();

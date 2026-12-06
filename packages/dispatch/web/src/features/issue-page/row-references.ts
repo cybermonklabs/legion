@@ -23,7 +23,7 @@ import { documentWord } from "./node-row-chip";
  *
  * A row names every reference in its words by the one rule every plain line names one by
  * (`refs/plain-text.tsx`'s `useReferenceNames`): from the page's one batched read of what the
- * tree's references point at (`GET /api/v1/reference-targets`, `useIssueTree.ts`), which the
+ * tree's references point at (`GET /api/v2/reference-targets`, `useIssueTree.ts`), which the
  * page publishes (`refs/reference-names.tsx`) - an issue by its status mark and its key, with its
  * title in its accessible name, as a rendered body draws one (`RefLink.tsx`), anything else by
  * its target's own words - and a party, which that read is never asked for, by its own read. It

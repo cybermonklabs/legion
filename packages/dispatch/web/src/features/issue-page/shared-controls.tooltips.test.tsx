@@ -13,11 +13,10 @@ import { answerIssuePatches } from "../../__tests__/send-answers";
 import { ApiError, api } from "../../api/client";
 import type {
   Actor,
-  Artifact,
-  ArtifactApproval,
+  ArtifactApprovalWithTrees,
   ArtifactReview,
-  Ask,
-  Priorities,
+  ArtifactV2,
+  AskV2,
   Subscriber,
 } from "../../api/types";
 import { Chip } from "../../components/Chip";
@@ -66,6 +65,7 @@ import { SubscribedAgents } from "../issue/SubscribedAgents";
 import { IssuePriorityLine } from "../priorities/IssuePriorityLine";
 import { AgentName, AgentUnresponsiveNote } from "../refs/AgentName";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { referencesRead, withThread } from "../refs/reference-fixture";
 import { relativeTimeLabel } from "../refs/relative-time";
 import { Timestamp } from "../refs/Timestamp";
 import { AUTHOR_TEXT_ATTRIBUTE, PAGE_CHROME_ATTRIBUTE, PROPERTY_LABELS } from "./page-structure";
@@ -96,7 +96,6 @@ import {
   settleReads,
   specRequest,
   splitToken,
-  threadOf,
   tokens,
   undraw,
 } from "./shared-controls-fixture";
@@ -215,6 +214,7 @@ interface Stubs {
   readonly githubRest: Mock<typeof api.githubRest>;
   readonly listAgents: Mock<typeof api.listAgents>;
   readonly listArtifactReviews: Mock<typeof api.listArtifactReviews>;
+  readonly listArtifactVersions: Mock<typeof api.listArtifactVersions>;
   readonly listIssueAsks: Mock<typeof api.listIssueAsks>;
   readonly listIssues: Mock<typeof api.listIssues>;
   readonly listPriorities: Mock<typeof api.listPriorities>;
@@ -247,6 +247,7 @@ beforeEach(() => {
     githubRest: spyOn(api, "githubRest"),
     listAgents: spyOn(api, "listAgents"),
     listArtifactReviews: spyOn(api, "listArtifactReviews"),
+    listArtifactVersions: spyOn(api, "listArtifactVersions"),
     listIssueAsks: spyOn(api, "listIssueAsks"),
     listIssues: spyOn(api, "listIssues"),
     listPriorities: spyOn(api, "listPriorities"),
@@ -270,6 +271,8 @@ const originalClipboard = navigator.clipboard;
  *  answer sets it in its own `node` or `settle`, and the next mount starts from these again. */
 function answerDefaults(): void {
   stubs.getArchitecture.mockResolvedValue(architecture);
+  // The documents are their live text alone, with no stored version.
+  stubs.listArtifactVersions.mockResolvedValue([]);
   stubs.getArtifact.mockImplementation(async (id) =>
     id === specDocument.id ? specDocument : notes
   );
@@ -284,22 +287,22 @@ function answerDefaults(): void {
     },
   ]);
   stubs.getArtifactText.mockResolvedValue({
+    ...specDocument,
     markdown: "The live document",
     token: "sha256:spec-text",
-    version: null,
     unsettled: true,
   });
-  stubs.getDocumentRead.mockImplementation(async (id) => ({
-    artifact_id: id,
-    read_at: null,
-    version: null,
-  }));
-  stubs.getIssueDecisions.mockResolvedValue({ decisions: [], document: null, open_questions: [] });
-  stubs.getIssueSubscribers.mockResolvedValue([]);
-  stubs.getReferences.mockResolvedValue({
-    edges: [],
-    node: graphNode({ id: "ask-1", kind: "ask" }),
+  stubs.getDocumentRead.mockImplementation(async (id) => ({ id, kind: "document" }));
+  stubs.getIssueDecisions.mockResolvedValue({
+    document: null,
+    items: [],
+    limit: 50,
+    offset: 0,
+    open_questions: [],
+    total: 0,
   });
+  stubs.getIssueSubscribers.mockResolvedValue([]);
+  stubs.getReferences.mockResolvedValue(referencesRead(graphNode({ id: "ask-1", kind: "ask" })));
   stubs.githubRest.mockImplementation(async (path) => {
     if (path === "repos/owner/repository/pulls/7") {
       return githubAnswer({
@@ -333,9 +336,10 @@ function answerDefaults(): void {
   stubs.listProjects.mockResolvedValue([]);
   stubs.listUsers.mockResolvedValue([]);
   stubs.putDocumentRead.mockImplementation(async (id, version) => ({
-    artifact_id: id,
+    id,
+    kind: "document",
     read_at: "2026-09-09T00:00:00Z",
-    version,
+    read_version: version,
   }));
   stubs.whoAmI.mockResolvedValue({ event_head: "0", kind: "user", login: "alice" });
 }
@@ -347,7 +351,7 @@ function answerDefaults(): void {
 /** The document the approval chips speak for. */
 const notes = doc("artifact-notes", "notes.md");
 
-function notesWith(approval: ArtifactApproval): Artifact {
+function notesWith(approval: ArtifactApprovalWithTrees): ArtifactV2 {
   return { ...notes, approval };
 }
 
@@ -387,11 +391,13 @@ function stepEntries(
 }
 
 /** An open approval request (`AskCard.test.tsx`'s `approvalAsk`, as `ask-2` at high urgency). */
-function openApprovalAsk(): Ask {
+function openApprovalAsk(): AskV2 {
   return openAsk({
     approval: {
       artifact_id: "artifact-1",
-      documents: null,
+      documents: [
+        { artifact_id: "artifact-1", name: "spec.md", requested_version: 12, version: 12 },
+      ],
       name: "spec.md",
       requested_version: 12,
       version: 12,
@@ -406,7 +412,7 @@ function openApprovalAsk(): Ask {
 }
 
 /** Two open decisions in the spec, each its own block, which the page's navigator counts. */
-function blockAsk(id: string, blockId: string, question: string): Ask {
+function blockAsk(id: string, blockId: string, question: string): AskV2 {
   return openAsk({
     author: { id: LIVE_SESSION, kind: "session", origin: { session_title: "Architect" } },
     block_artifact: { id: specDocument.id, primary: true, slug: "spec" },
@@ -623,8 +629,8 @@ const MOUNTS: readonly Mount[] = [
     name: "ProofDocument, two open decisions and a block's references",
     node: () => {
       stubs.listIssueAsks.mockResolvedValue([
-        { ...blockAsk("ask-b1", "b-1", "Should we ship?"), last_reply: null },
-        { ...blockAsk("ask-b2", "b-2", "Which region?"), last_reply: null },
+        blockAsk("ask-b1", "b-1", "Should we ship?"),
+        blockAsk("ask-b2", "b-2", "Which region?"),
       ]);
       return proofDocument();
     },
@@ -654,7 +660,11 @@ const MOUNTS: readonly Mount[] = [
     node: () => {
       const ask = openAsk();
       return (
-        <AskCard ask={ask} getAskThread={async () => threadOf(ask)} initialThread={threadOf(ask)} />
+        <AskCard
+          ask={ask}
+          getAskThread={async () => withThread(ask)}
+          initialThread={withThread(ask)}
+        />
       );
     },
     outside: askCardChildren,
@@ -673,8 +683,8 @@ const MOUNTS: readonly Mount[] = [
       return (
         <AskCard
           ask={ask}
-          getAskThread={async () => threadOf(ask)}
-          initialThread={threadOf(ask)}
+          getAskThread={async () => withThread(ask)}
+          initialThread={withThread(ask)}
           variant="compact"
         />
       );
@@ -998,9 +1008,7 @@ function routeMarkers(nobody = "role:architect", unresponsive = "role:reviewer")
       <UnreachableRouteMarker
         issue={{
           route: nobody,
-          route_holder: null,
           route_status: "no_holder",
-          route_status_reason: null,
         }}
         showRoute
         testId="route-nobody"
@@ -1008,9 +1016,7 @@ function routeMarkers(nobody = "role:architect", unresponsive = "role:reviewer")
       <UnreachableRouteMarker
         issue={{
           route: `session:${GONE_SESSION}`,
-          route_holder: null,
           route_status: "no_holder",
-          route_status_reason: null,
         }}
         showRoute
         testId="route-not-running"
@@ -1072,9 +1078,13 @@ const pinWithTitle: Mount = {
 const personAsksForApproval: Mount = {
   name: "AskCard, an approval a person asked for, with Request changes picked",
   node: () => {
-    const ask: Ask = { ...openApprovalAsk(), author: { id: "alice", kind: "user" } };
+    const ask: AskV2 = { ...openApprovalAsk(), author: { id: "alice", kind: "user" } };
     return (
-      <AskCard ask={ask} getAskThread={async () => threadOf(ask)} initialThread={threadOf(ask)} />
+      <AskCard
+        ask={ask}
+        getAskThread={async () => withThread(ask)}
+        initialThread={withThread(ask)}
+      />
     );
   },
   outside: askCardChildren,
@@ -1202,7 +1212,7 @@ const priorityLineAtCap: Mount = {
 const priorityLineLoading: Mount = {
   name: "IssuePriorityLine, adding while its priorities are still read",
   node: () => {
-    stubs.listPriorities.mockReturnValue(new Promise<Priorities>(() => undefined));
+    stubs.listPriorities.mockReturnValue(new Promise<typeof priorities>(() => undefined));
     return (
       <IssuePriorityLine
         disabled={false}
@@ -1224,7 +1234,7 @@ const repoNothingResolved: Mount = {
     stubs.listProjects.mockResolvedValue([
       {
         created_at: "2026-10-01T00:00:00Z",
-        default_repo: "acme/api",
+        default_repository: "acme/api",
         gated_steps: [],
         key: "CORE",
         name: "Core",
@@ -1784,11 +1794,11 @@ function withLongReads(mount: Mount): Mount {
         listed(LIVE_SESSION, LONG.liveTitle),
         listed(STALLED_SESSION, LONG.stalledTitle, "unresponsive"),
       ]);
-      const rows = priorities.priorities;
+      const rows = priorities.items;
       if (rows === null) throw new Error("the fixture lists no priorities to lengthen");
       stubs.listPriorities.mockResolvedValue({
         ...priorities,
-        priorities: rows.map((row) => ({
+        items: rows.map((row) => ({
           ...row,
           title: `${row.title}-under-a-title-that-runs-on-past-its-row`,
         })),
@@ -1880,8 +1890,8 @@ const LONG_VALUES: ReadonlyMap<Mount, Mount> = new Map([
   withLongValues(mountNamed("ProofDocument, two open decisions and a block's references"), {
     node: () => {
       stubs.listIssueAsks.mockResolvedValue([
-        { ...blockAsk("ask-b1", "b-1", LONG.question), last_reply: null },
-        { ...blockAsk("ask-b2", "b-2", "Which region?"), last_reply: null },
+        blockAsk("ask-b1", "b-1", LONG.question),
+        blockAsk("ask-b2", "b-2", "Which region?"),
       ]);
       return proofDocument();
     },
@@ -1900,7 +1910,11 @@ const LONG_VALUES: ReadonlyMap<Mount, Mount> = new Map([
         waiting_on_person: LONG.login,
       });
       return (
-        <AskCard ask={ask} getAskThread={async () => threadOf(ask)} initialThread={threadOf(ask)} />
+        <AskCard
+          ask={ask}
+          getAskThread={async () => withThread(ask)}
+          initialThread={withThread(ask)}
+        />
       );
     },
     values: [LONG.login, LONG.handedOnBy, LONG.tmux],
@@ -3555,7 +3569,11 @@ test("inside NoTooltips a session nothing names reads as An agent, never by its 
     node: () => {
       const ask = openAsk({ author: actor });
       return (
-        <AskCard ask={ask} getAskThread={async () => threadOf(ask)} initialThread={threadOf(ask)} />
+        <AskCard
+          ask={ask}
+          getAskThread={async () => withThread(ask)}
+          initialThread={withThread(ask)}
+        />
       );
     },
     settle: async (view, user) => {

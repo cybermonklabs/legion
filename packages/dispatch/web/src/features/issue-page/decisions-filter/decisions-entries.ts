@@ -240,7 +240,7 @@ export function useDecisionsEntries({
       if (node.type === "decision") decided.push(node);
     }
     const answered = new Set(questions.keys());
-    const rows = new Map((decisions?.decisions ?? []).map((row) => [row.ref, row]));
+    const rows = new Map((decisions?.items ?? []).map((row) => [row.ref, row]));
     const found = new Map<string, ReadonlySet<string>>();
     for (const node of decided) {
       const row = rows.get(node.reference ?? "");

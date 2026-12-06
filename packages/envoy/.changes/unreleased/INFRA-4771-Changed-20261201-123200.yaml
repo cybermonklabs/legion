@@ -1,0 +1,17 @@
+kind: Changed
+body: |-
+  Dispatch's web app calls `/api/v2` alone, through the paths and types `@legion/contracts/dispatch-api-v2`
+  generates from `dispatch-openapi-v2.json`, and so does its browser-test driver. Every write the app
+  sends carries an `Idempotency-Key` and is retried under it, `PUT` and `DELETE` included. A list the
+  app shows whole is read page by page until it holds the list's `total`; a list whose rows can change
+  place or leave while it is read is read at one instant, the first page at the present and every
+  later page at the instant that answer names in `Dispatch-As-Of`.
+
+  The one `/api/v1` request left replays a write that an earlier build of the app saved: it goes to
+  the path it was first sent to, under its own key. Once a deployment has ended `/api/v1`
+  (`DISPATCH_API_V1_END`), such a replay is answered `410`, dropped, and the page says that the write
+  was not saved. A person page whose reader may not open the person shows its empty state, where
+  `/api/v1` answered `404`.
+time: 2026-12-01T12:32:00Z
+custom:
+    Issue: INFRA-4771

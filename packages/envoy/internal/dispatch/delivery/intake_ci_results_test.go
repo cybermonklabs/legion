@@ -141,7 +141,7 @@ func TestIntakeLogsAPendingOrFailedCIResultsReadAndAcknowledgesTheEnvelope(t *te
 			if !warned {
 				t.Errorf("no WARN \"dispatch delivery: process event\" for %s whose error holds %q; logged %v", topic, row.words, logs())
 			}
-			if reads, err := specresults.ReadsAt(t.Context(), pool, ciResultsProject, ciResultsHead); err != nil || len(reads) != 0 {
+			if reads, err := specresults.ReadsAt(t.Context(), pool, ciResultsProject, ciResultsHead, 0, 0); err != nil || len(reads) != 0 {
 				t.Fatalf("the %s recorded the reads %+v, %v; want none", row.name, reads, err)
 			}
 		})

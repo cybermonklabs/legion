@@ -54,7 +54,7 @@ var theInventorysV2Cuts = map[string]map[string]bool{
 	},
 	"GET /api/v2/artifacts/{id}/comments": {"limit": true, "offset": true, "as_of": true},
 	"GET /api/v2/artifacts/{id}/events": {
-		"limit": true, "offset": true, "after": true, "before": true, "ids": true, "sort": true, "as_of": true,
+		"limit": true, "offset": true, "after": true, "before": true, "ids": true, "exclude_types": true, "sort": true, "as_of": true,
 	},
 	"GET /api/v2/artifacts/{id}/versions/{number}": {"download": true, "include=blocks": true, "as_of": true},
 	"GET /api/v2/asks": {
@@ -102,7 +102,7 @@ var theInventorysV2Cuts = map[string]map[string]bool{
 	},
 	"GET /api/v2/issues/{key}/comments": {"limit": true, "offset": true, "artifact": true, "as_of": true},
 	"GET /api/v2/issues/{key}/events": {
-		"limit": true, "offset": true, "after": true, "before": true, "ids": true, "sort": true, "as_of": true,
+		"limit": true, "offset": true, "after": true, "before": true, "ids": true, "exclude_types": true, "sort": true, "as_of": true,
 	},
 	"GET /api/v2/issues/{key}/messages": {"limit": true, "offset": true, "as_of": true},
 	"GET /api/v2/messages/{id}": {
@@ -127,14 +127,16 @@ var theInventorysV2Cuts = map[string]map[string]bool{
 // or whose kind the plan names, and that do not answer at a cut, each with the kind it keeps: GET
 // /api/v2/projects/{key}/issues holds no history though its read class is GET /api/v1/issues's, GET
 // /api/v2/me names the cut a token carries as GET /api/v1/whoami does, and GET
-// /api/v2/issues/{key}/handoffs/bodies, GET /api/v2/artifacts/{id}/spec-form and GET
-// /api/v2/projects/{key}/spec-check-results hold no history, as their /api/v1 rows do.
+// /api/v2/issues/{key}/handoffs/bodies, GET /api/v2/artifacts/{id}/spec-form, GET
+// /api/v2/projects/{key}/spec-check-results and GET /api/v2/projects/{key}/spec-check-run-reads
+// hold no history, as their /api/v1 rows do.
 var theV2RoutesThatKeepTheirKind = map[string]asOfKind{
-	"GET /api/v2/projects/{key}/issues":             asOfNoHistory,
-	asOfCallerV2Row:                                 asOfCaller,
-	"GET /api/v2/issues/{key}/handoffs/bodies":      asOfNoHistory,
-	"GET /api/v2/artifacts/{id}/spec-form":          asOfNoHistory,
-	"GET /api/v2/projects/{key}/spec-check-results": asOfNoHistory,
+	"GET /api/v2/projects/{key}/issues":               asOfNoHistory,
+	asOfCallerV2Row:                                   asOfCaller,
+	"GET /api/v2/issues/{key}/handoffs/bodies":        asOfNoHistory,
+	"GET /api/v2/artifacts/{id}/spec-form":            asOfNoHistory,
+	"GET /api/v2/projects/{key}/spec-check-results":   asOfNoHistory,
+	"GET /api/v2/projects/{key}/spec-check-run-reads": asOfNoHistory,
 }
 
 // v2GETRows is every /api/v2 GET row of the table, by its mounted name ("GET /api/v2/..."), as its
@@ -537,8 +539,6 @@ var theAbsentFieldsOntoV2 = map[string]absentOntoV2{
 		{"", ""}, {"/route_status", "/reach/route_status"}, {"/route_holder", "/reach/route_holder"},
 		{"/route_status_reason", "/reach/route_status_reason"}, {"/holder_state", "/reach/holder_state"},
 		{"/last_seen", "/reach/last_seen"}, {"/takeable_at", "/reach/takeable_at"},
-	}, gone: map[string]string{
-		"/pull_request": "GET /api/v2/issues/{key} answers no pull request",
 	}},
 	"GET /api/v1/issues/{key}/artifacts":                 absentAsItems,
 	"GET /api/v1/issues/{key}/artifacts/{slug}":          absentAsOneItem,

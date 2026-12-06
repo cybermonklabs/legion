@@ -3,7 +3,7 @@ import { type UseQueryResult, useQuery } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 
 import { api } from "../../api/client";
-import type { SearchResponse } from "../../api/types";
+import type { SearchResultsV2 } from "../../api/types";
 import type { SearchRequest } from "./search-filters";
 
 /** How long the bar waits after a keystroke before it searches the words alone. Short enough
@@ -24,7 +24,7 @@ export interface TieredSearch {
    *  tier only ever replaces for the same words. The list's hits answer these words. */
   readonly asked: string;
   /** The one answer the list, what it says about itself and the highlight all read. */
-  readonly search: UseQueryResult<SearchResponse>;
+  readonly search: UseQueryResult<SearchResultsV2>;
   /** The pause tier's refusal for the current query, even when keyword rows are still shown. */
   readonly wholeError: Error | null;
   /** Whether the box has moved on from the words the answer in hand was asked for, so the hits
@@ -111,7 +111,7 @@ export function useTieredSearch({
     askedIn.current.words.add(words);
   }, [asksKeywords, holdWithin, words]);
   const keywordRequest: SearchRequest = { ...request, keywords_only: true };
-  const keywords = useQuery<SearchResponse>({
+  const keywords = useQuery<SearchResultsV2>({
     enabled: asksKeywords,
     // A new function on each render: React Query reuses a placeholder it already drew without
     // asking again while the function is the same one, which would carry an answer across a

@@ -97,12 +97,15 @@ sweep_writer_stop() {
 # made with (the browser session where it is given, else the token), and must get 200 with a list
 # of workflow runs. Without either, the sweep row reads UNKNOWN.
 sweep_proxy_control() {
-  local proxy_sha=0123456789abcdef0123456789abcdef01234567 proxy_repo='' can_fail blind='' name value each status answer as
+  local proxy_sha=0123456789abcdef0123456789abcdef01234567 proxy_repo='' can_fail blind='' name value each status answer as held spellings spelling
+  # A read is one line, or two spellings of one route joined by `|`: the runner's routes.txt is the
+  # deployment's own and names the version it was made at, /api/v1 or its /api/v2 successor, while
+  # both are served, so a can_fail line that names either holds the read.
   local proxy_reads='GET /api/github/rest/repos/{owner}/{repo}/pulls/{number}
 GET /api/github/rest/repos/{owner}/{repo}/issues/{number}
 GET /api/github/rest/repos/{owner}/{repo}/commits/{sha}/check-runs
 GET /api/github/rest/repos/{owner}/{repo}/actions/runs?head_sha={sha}
-GET /api/v1/github/app-installation/{owner}/{repo}'
+GET /api/v2/repositories/{owner}/{repo}/app-installation|GET /api/v1/github/app-installation/{owner}/{repo}'
   proxy_control=''
   proxy_control_problem=''
   as="browser session"
@@ -140,7 +143,14 @@ GET /api/v1/github/app-installation/{owner}/{repo}'
     *) proxy_control_problem="the sweep's fills name no owner/name repository: $proxy_repo" ;;
   esac
   while IFS= read -r each; do
-    case $can_fail in *"$newline$each$newline"*) ;; *) blind="${blind:+$blind, }$each" ;; esac
+    held=''
+    spellings=$each
+    while [ -n "$spellings" ]; do
+      spelling=${spellings%%|*}
+      case $can_fail in *"$newline$spelling$newline"*) held=1 ;; esac
+      case $spellings in *'|'*) spellings=${spellings#*|} ;; *) spellings='' ;; esac
+    done
+    [ -n "$held" ] || blind="${blind:+$blind, }${each//|/ or }"
   done <<EOF
 $proxy_reads
 EOF

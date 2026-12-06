@@ -222,8 +222,8 @@ interface OutcomeRow {
 /**
  * Each recipient's outcome, drawn where the form was, with Done first (`doneRef`, which the
  * dialog's hand-off focuses). It is read from the answer and then from the send's own read, which
- * delivery events refresh: `GET /api/v1/broadcasts/{id}` for a broadcast,
- * `GET /api/v1/messages/{id}` for a message to one session, and `GET /api/v1/comments/{id}` for
+ * delivery events refresh: `GET /api/v2/broadcasts/{id}` for a broadcast,
+ * `GET /api/v2/messages/{id}` for a message to one session, and `GET /api/v2/comments/{id}` for
  * the comment that mentions each recipient where an issue was picked, by session. A send
  * to one session or a comment is no broadcast, so it never reads left out. A read that fails keeps the
  * answer's outcomes and says so beside them.
@@ -245,7 +245,7 @@ function SentOutcomes({
   // session refreshes, so a delivery receipt redraws the outcome with no poll.
   const message = useQuery({
     enabled: messageId !== undefined,
-    queryFn: () => api.getMessageThread(messageId ?? ""),
+    queryFn: () => api.getMessage(messageId ?? ""),
     queryKey: [...agentMessagesQuery(one?.sessionId ?? "").queryKey, "message", messageId],
   });
   const comment = useQuery({ ...commentQuery(commentId), enabled: commentId !== undefined });
@@ -268,7 +268,7 @@ function SentOutcomes({
       return { outcome: attemptOutcome(recipient?.message.deliveries?.at(-1)), sessionId };
     });
   } else if (sent.kind === "comment") {
-    const deliveries = comment.data?.comment.deliveries ?? sent.answer?.deliveries ?? [];
+    const deliveries = comment.data?.deliveries ?? sent.answer?.deliveries ?? [];
     const latest = new Map<string, CommentDelivery>();
     for (const delivery of deliveries) latest.set(delivery.target, delivery);
     rows = sent.order.map((sessionId) => ({
@@ -276,7 +276,7 @@ function SentOutcomes({
       sessionId,
     }));
   } else {
-    const deliveries = message.data?.message.deliveries ?? sent.answer?.deliveries ?? [];
+    const deliveries = message.data?.deliveries ?? sent.answer?.deliveries ?? [];
     rows = [{ outcome: attemptOutcome(deliveries.at(-1)), sessionId: sent.sessionId }];
   }
   const read = [message, comment, broadcast].find((each) => each.isError);
@@ -351,9 +351,9 @@ const STATE_WORDS: Record<RecipientState, string> = {
  * message** and by `n`, through the same composers and requests as the Agents page. The
  * recipients come from the live registry (`agentsQuery()`) in the shared list with a text box. One
  * recipient is `AgentMessageComposer`, its Issue picker above its message box: no issue picked is
- * one `POST /api/v1/agents/{session_id}/messages`, an issue picked is the comment that mentions the
+ * one `POST /api/v2/agents/{session_id}/messages`, an issue picked is the comment that mentions the
  * session. Two or more are `BroadcastComposer`: when an issue is picked, one comment mentioning
- * every recipient, refused past `MAX_COMMENT_MENTIONS`; otherwise one `POST /api/v1/broadcasts`,
+ * every recipient, refused past `MAX_COMMENT_MENTIONS`; otherwise one `POST /api/v2/broadcasts`,
  * refused past `MAX_BROADCAST_RECIPIENTS`. The dialog keeps the issue and the message, so they
  * stay when a recipient is added or taken off, across one and two and back. Escape, Cancel or the
  * backdrop ask before they discard the message.
@@ -562,7 +562,6 @@ export function ComposeDialog({ onClose }: { onClose: () => void }): ReactNode {
         key: request.sendKey,
         kind: composerSend,
         label: "Message",
-        method: "POST",
         presentation: "composer",
         write: sendAttempt(request),
       })

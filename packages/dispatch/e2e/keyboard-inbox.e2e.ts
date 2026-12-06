@@ -32,8 +32,9 @@ import {
   distinctKeys,
   dropFirstAnswer,
   runClockUntil,
-  watchStoredPuts,
+  watchWrites,
 } from "./keyed-writes";
+import { inboxRead } from "./pick-writes";
 import { hasReadingPane } from "./reading-pane";
 import { expect, type Page, test } from "./test";
 import { asUser } from "./users";
@@ -46,11 +47,15 @@ import { asUser } from "./users";
  * `keyboard-inbox.stub.e2e.ts`.
  */
 
+/** Where a snooze is written: the ask's mark, `PATCH /api/v2/me/marks/ask/{id}`, of any ask. */
+const ANY_ASK_MARK = /^\/api\/v2\/me\/marks\/ask\/[^/]+$/u;
+
+/** The next write of `askId`'s snooze: its mark's `PATCH /api/v2/me/marks/ask/{id}`. */
 function snoozeRequest(page: Page, askId: string) {
   return page.waitForRequest(
     (request) =>
-      request.method() === "PUT" &&
-      new URL(request.url()).pathname === `/api/v1/me/asks/${askId}/snooze`
+      request.method() === "PATCH" &&
+      new URL(request.url()).pathname === `/api/v2/me/marks/ask/${askId}`
   );
 }
 
@@ -137,7 +142,7 @@ test.describe("inbox selection", () => {
       const rows = page.locator("[data-inbox-row]");
       const first = await askIdOf(page, 0);
 
-      await page.route(`**/api/v1/me/asks/${first}/snooze`, (route) =>
+      await page.route(`**/api/v2/me/marks/ask/${first}`, (route) =>
         route.fulfill({
           body: JSON.stringify({ code: "INVALID_SNOOZE", error: "snoozed_until must be a moment" }),
           contentType: "application/json",
@@ -183,7 +188,7 @@ test.describe("inbox selection", () => {
       const takenAsk = await askIdOf(page, 1);
       const held = Promise.withResolvers<void>();
       const requested = Promise.withResolvers<void>();
-      await page.route(`**/api/v1/me/asks/${refusedAsk}/snooze`, async (route) => {
+      await page.route(`**/api/v2/me/marks/ask/${refusedAsk}`, async (route) => {
         requested.resolve();
         await held.promise;
         return route.fulfill({
@@ -236,7 +241,7 @@ test.describe("inbox selection", () => {
       const page = await context.newPage();
       const held = Promise.withResolvers<void>();
       const requested = Promise.withResolvers<void>();
-      await page.route(`**/api/v1/me/asks/${refusedAsk.id}/snooze`, async (route) => {
+      await page.route(`**/api/v2/me/marks/ask/${refusedAsk.id}`, async (route) => {
         requested.resolve();
         await held.promise;
         return route.fulfill({
@@ -312,7 +317,7 @@ test.describe("inbox selection", () => {
       // carries: a snooze's event names no ask.
       const inboxReads: string[] = [];
       page.on("request", (request) => {
-        if (request.method() === "GET" && new URL(request.url()).pathname === "/api/v1/inbox") {
+        if (request.method() === "GET" && inboxRead(new URL(request.url()))) {
           inboxReads.push(request.url());
         }
       });
@@ -342,7 +347,7 @@ test.describe("inbox selection", () => {
       const held = new Promise<void>((resolve) => {
         refuse = resolve;
       });
-      await page.route(`**/api/v1/me/asks/${refusedAsk.id}/snooze`, async (route) => {
+      await page.route(`**/api/v2/me/marks/ask/${refusedAsk.id}`, async (route) => {
         await held;
         return route.fulfill({
           body: JSON.stringify({ code: "INVALID_SNOOZE", error: "snoozed_until must be a moment" }),
@@ -434,7 +439,7 @@ test.describe("inbox selection", () => {
       await expect(bar).toContainText("1 selected");
 
       // A pick the server refuses leaves the row where it was, marked, with the reason up.
-      await page.route("**/api/v1/me/asks/*/snooze", (route) =>
+      await page.route("**/api/v2/me/marks/ask/*", (route) =>
         route.fulfill({
           body: JSON.stringify({ code: "INVALID_SNOOZE", error: "snoozed_until must be a moment" }),
           contentType: "application/json",
@@ -476,7 +481,7 @@ test.describe("inbox selection", () => {
     const second = await createIssue({ project: "CORE", title: "Still open" });
     const live = await createAsk(second.key, { question: "Ship it?" }, session);
     const moment = async (askId: string) =>
-      (await getInbox()).find((row) => row.id === askId)?.snoozed_until ?? null;
+      (await getInbox()).find((row) => row.id === askId)?.mark.snoozed_until ?? null;
     const context = await asUser(browser, "alice");
     try {
       const page = await context.newPage();
@@ -484,10 +489,10 @@ test.describe("inbox selection", () => {
       await openInbox(page, 2);
       const rows = page.locator("[data-inbox-row]");
       const bar = page.getByRole("toolbar", { name: "Selected rows" });
-      const path = `/api/v1/me/asks/${live.id}/snooze`;
-      const firstAnswer = dropFirstAnswer(page, `**${path}`, "PUT");
+      const path = `/api/v2/me/marks/ask/${live.id}`;
+      const firstAnswer = dropFirstAnswer(page, `**${path}`, "PATCH");
       // Count writes to any ask, including one the reader did not pick.
-      const writes = await watchStoredPuts(page, "**/api/v1/me/asks/*/snooze");
+      const writes = watchWrites(page, "PATCH", ANY_ASK_MARK);
 
       await markFromKeyboard(page, 2);
       await expect(bar).toContainText("2 selected");
@@ -505,7 +510,7 @@ test.describe("inbox selection", () => {
       // own picker with it, so focus is back on the page and `h` is the bar's.
       await page.mouse.move(0, 0);
       await page.keyboard.press("h");
-      const retry = answerTo(page, "PUT", path);
+      const retry = answerTo(page, "PATCH", path);
       await pickFromList(listTrigger(bar, "Snooze selected asks"), "Next week");
       expect((await runClockUntil(page, retry)).status()).toBe(200);
       expect(await firstAnswer).toBe(200);
@@ -513,7 +518,7 @@ test.describe("inbox selection", () => {
 
       expect(await moment(deferred.id)).toBe(byHand);
       const keys = distinctKeys(writes);
-      // One PUT for the folded ask by hand, one for the live ask in bulk, and one retry of the live ask.
+      // One PATCH for the folded ask by hand, one for the live ask in bulk, and one retry of the live ask.
       expect(writes).toHaveLength(3);
       expect(keys).toEqual([expect.any(String), expect.any(String)]);
     } finally {
@@ -532,14 +537,14 @@ test.describe("inbox selection", () => {
       await page.clock.install();
       await openInbox(page);
       const held = Promise.withResolvers<void>();
-      const path = `/api/v1/me/asks/${await askIdOf(page, 0)}/snooze`;
-      const firstAnswer = dropFirstAnswer(page, `**${path}`, "PUT");
+      const path = `/api/v2/me/marks/ask/${await askIdOf(page, 0)}`;
+      const firstAnswer = dropFirstAnswer(page, `**${path}`, "PATCH");
       // The hold runs before the drop route, so neither write reaches Dispatch during the second pick.
-      await page.route("**/api/v1/me/asks/*/snooze", async (route) => {
+      await page.route("**/api/v2/me/marks/ask/*", async (route) => {
         await held.promise;
         return route.fallback();
       });
-      const writes = await watchStoredPuts(page, "**/api/v1/me/asks/*/snooze");
+      const writes = watchWrites(page, "PATCH", ANY_ASK_MARK);
 
       await markFromKeyboard(page, 2);
       const bar = page.getByRole("toolbar", { name: "Selected rows" });
@@ -559,16 +564,16 @@ test.describe("inbox selection", () => {
       await page.keyboard.press("ArrowDown");
       await expect(picker).toHaveAttribute("aria-expanded", "false");
       expect(distinctKeys(writes)).toHaveLength(2);
-      // One held PUT for each marked ask from the first pick; the second press sends nothing.
+      // One held PATCH for each marked ask from the first pick; the second press sends nothing.
       expect(writes).toHaveLength(2);
 
-      const retry = answerTo(page, "PUT", path);
+      const retry = answerTo(page, "PATCH", path);
       held.resolve();
       expect((await runClockUntil(page, retry)).status()).toBe(200);
       expect(await firstAnswer).toBe(200);
       await expect(bar).toHaveCount(0);
       const keys = distinctKeys(writes);
-      // The two original PUTs and one retry for the ask whose first answer was dropped.
+      // The two original PATCHes and one retry for the ask whose first answer was dropped.
       expect(writes).toHaveLength(3);
       expect(keys).toEqual([expect.any(String), expect.any(String)]);
     } finally {

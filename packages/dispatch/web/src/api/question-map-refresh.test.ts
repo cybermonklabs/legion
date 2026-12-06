@@ -1,9 +1,10 @@
 import { expect, test } from "bun:test";
 import { QueryClient, type QueryKey } from "@tanstack/react-query";
 
+import { askRow, questionsRead } from "../features/refs/reference-fixture";
 import { eventRefreshTargets, QUESTION_MAP_RULES, questionMapTargets } from "./event-refresh";
 import type { RefreshTarget } from "./query-refresh";
-import type { DispatchEvent, EventType, ReferenceQuestions } from "./types";
+import type { DispatchEvent, EventType } from "./types";
 
 /**
  * What refreshes the question maps a `#id` resolves against: the read of each text's source
@@ -53,14 +54,10 @@ function shapeOf(target: RefreshTarget): {
 /** Whether a target's test accepts a document map that holds `asks`; a target with no test
  *  accepts every answer. */
 function acceptsMapHolding(target: RefreshTarget, asks: readonly string[]): boolean {
-  const answer: ReferenceQuestions = {
-    document: "doc-e",
-    questions: asks.map((ask) => ({
-      ask,
-      block_id: "copy",
-      reference: `dispatch://CORE-1/ask/${ask}`,
-    })),
-  };
+  const answer = questionsRead(
+    asks.map((ask) => askRow({ block_id: "copy", id: ask })),
+    "doc-e"
+  );
   const client = new QueryClient();
   const query = client.getQueryCache().build<unknown, Error, unknown, QueryKey>(client, {
     queryKey: ["references", "questions", "artifact", "doc-e"],

@@ -1,11 +1,10 @@
-import { beforeAll, expect, type Mock, spyOn, test } from "bun:test";
+import { beforeAll, expect, spyOn, test } from "bun:test";
 import { hashKey, QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: the presses that end a title edit go inside one act, so React commits what they change after them as a browser does; user-event commits inside each event; and a key that ends an IME composition is marked as the input method's, which user-event has no form for
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
-
 import { settle } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import {
@@ -17,16 +16,11 @@ import {
 import { ALICE_DETAILS_KEY, openIssueDetails } from "../../__tests__/issue-details";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { answerIssuePatches } from "../../__tests__/send-answers";
-import { api, type WriteBounds } from "../../api/client";
+import { api } from "../../api/client";
 import { issueQuery, userStateQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
-import type {
-  Issue,
-  IssueDetails,
-  UpdateIssueInput,
-  UserIssueState,
-  UserState,
-} from "../../api/types";
+import type { Issue, IssueDetails, Marks, MarkV2 } from "../../api/types";
+import { markOf } from "../agents/marks-fixture";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { patchAnswer } from "../issue-page/issue-fixtures";
 import { MarginProvider } from "../margin/margin-context";
@@ -34,7 +28,7 @@ import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { dueDateControlName } from "./DueDateControl";
 import { idlePriorityWrite, mockHeaderReads } from "./header-fixture";
 import { IssueHeader } from "./IssueHeader";
-import { stateForIssue } from "./pins";
+import { type IssueState, stateForIssue } from "./pins";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
 // random order, so the file loads the engine before its first row, whichever row that is.
@@ -85,15 +79,17 @@ const details: IssueDetails = {
   artifacts: [],
   children: [],
   design_gates: [],
-  holder_state: null,
-  last_seen: null,
   open_asks: [],
   progress: { tasks: null, children: null },
+  reach: {
+    holder_state: null,
+    last_seen: null,
+    route_holder: null,
+    route_status: null,
+    route_status_reason: null,
+    takeable_at: null,
+  },
   referenced_by_count: 0,
-  route_holder: null,
-  route_status: null,
-  route_status_reason: null,
-  takeable_at: null,
 };
 
 /** The text of the page outside the header, which a reader can click on. */
@@ -106,7 +102,7 @@ const closedDetails: IssueDetails = {
   status: "done",
 };
 
-type Patches = Mock<(key: string, input: UpdateIssueInput, bounds: WriteBounds) => Promise<Issue>>;
+type Patches = ReturnType<typeof answerIssuePatches>;
 
 /** The header of the issue the cache holds, drawn again from each answer a write of it merges
  *  there, as `IssuePage` draws it. */
@@ -503,14 +499,22 @@ const issue: IssueDetails = {
 /** The viewer's state of `issue` before the pin: unpinned. */
 const unpinnedState = stateForIssue(undefined, issue.key);
 
-/** The viewer's state as Dispatch holds it before the pin. */
-const unpinned: UserState = { [issue.key]: unpinnedState };
+/** The viewer's mark of `issue` as Dispatch holds it before the pin. */
+const unpinnedMark = markOf("issue", issue.key, {
+  last_read_seq: 0,
+  pinned: false,
+  pinned_items: [],
+  seq: 0,
+});
 
-/** The pin's PUT's answer: Dispatch's state of the issue once it took the pin. */
-const pinnedState: UserIssueState = { ...unpinnedState, pinned: true, seq: 1 };
+/** The viewer's marks as Dispatch holds them before the pin. */
+const unpinned: Marks = { [issue.key]: unpinnedMark };
+
+/** The pin's PATCH's answer: Dispatch's mark of the issue once it took the pin. */
+const pinnedState: MarkV2 = { ...unpinnedMark, pinned: true, seq: 1 };
 
 /** The header given the viewer's state of `issue`. */
-function Header({ state }: { state: UserIssueState }): ReactNode {
+function Header({ state }: { state: IssueState }): ReactNode {
   return (
     <IssueHeader
       documentArtifact={undefined}
@@ -530,20 +534,20 @@ function PageHeader(): ReactNode {
 }
 
 /** `ui` on `client`, signed in as alice, with every read of the viewer's state (`getMyState`) and
- *  the pin's PUT (`pinSave`) held until the test answers it. The header's other reads find no
+ *  the pin's PATCH (`pinSave`) held until the test answers it. The header's other reads find no
  *  project default repository, architecture source or subscriber. */
 function renderHeader(client: QueryClient, ui: ReactNode) {
   client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
   const restoreReads = mockHeaderReads();
   const projects = spyOn(api, "listProjects").mockResolvedValue([]);
   const subscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue([]);
-  const reads: ReturnType<typeof Promise.withResolvers<UserState>>[] = [];
+  const reads: ReturnType<typeof Promise.withResolvers<Marks>>[] = [];
   const getMyState = spyOn(api, "getMyState").mockImplementation(() => {
-    const read = Promise.withResolvers<UserState>();
+    const read = Promise.withResolvers<Marks>();
     reads.push(read);
     return read.promise;
   });
-  const pinSave = Promise.withResolvers<UserIssueState>();
+  const pinSave = Promise.withResolvers<MarkV2>();
   const putIssueState = spyOn(api, "putIssueState").mockReturnValue(pinSave.promise);
   const view = render(ui, {
     wrapper: ({ children }: { children: ReactNode }) => (
@@ -572,10 +576,11 @@ function renderHeader(client: QueryClient, ui: ReactNode) {
   };
 }
 
-// The pin's answer went into the cache under a read of the viewer's state asked while the PUT was
-// out, and that read's answer, of the state from before Dispatch took the pin, landed over it: the
-// issue read as unpinned again wherever the state was next drawn. Nothing reads the state here,
-// as when the reader has left the page, so the pin's settling does not read it again over that.
+// The pin's answer went into the cache under a read of the viewer's state asked while the PATCH
+// was out, and that read's answer, of the state from before Dispatch took the pin, landed over
+// it: the issue read as unpinned again wherever the state was next drawn. Nothing reads the state
+// here, as when the reader has left the page, so the pin's settling does not read it again over
+// that.
 test("a read of the state asked while the header's pin is out does not put back the unpinned state its answer replaced", async () => {
   const client = new QueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
@@ -589,7 +594,7 @@ test("a read of the state asked while the header's pin is out does not put back 
     });
     await view.user.click(view.q.getByRole("button", { name: "Pin issue" }));
     await waitFor(() => expect(view.putIssueState).toHaveBeenCalledTimes(1));
-    // While the PUT is out the state is read again; Dispatch has not taken the pin yet.
+    // While the PATCH is out the state is read again; Dispatch has not taken the pin yet.
     act(() => {
       void client.refetchQueries({ queryKey: userStateQuery().queryKey });
     });
@@ -603,9 +608,7 @@ test("a read of the state asked while the header's pin is out does not put back 
       view.reads[1]?.resolve(unpinned);
       await settle();
     });
-    expect(client.getQueryData<UserState>(userStateQuery().queryKey)?.[issue.key]).toEqual(
-      pinnedState
-    );
+    expect(client.getQueryData<Marks>(userStateQuery().queryKey)?.[issue.key]).toEqual(pinnedState);
   } finally {
     view.unmount();
   }
@@ -627,7 +630,7 @@ test("a read of the state asked while the header's pin is out waits for its answ
   });
   const view = renderHeader(client, <PageHeader />);
   // Dispatch's state once it took the pin, with a read the reader made elsewhere since.
-  const after: UserIssueState = { ...pinnedState, last_read_seq: 7 };
+  const after: MarkV2 = { ...pinnedState, last_read_seq: 7 };
   try {
     await waitFor(() => expect(view.getMyState).toHaveBeenCalledTimes(1));
     await act(async () => {
@@ -663,7 +666,7 @@ test("a read of the state asked while the header's pin is out waits for its answ
       view.reads[1]?.resolve({ [issue.key]: after });
     });
     await waitFor(() =>
-      expect(client.getQueryData<UserState>(userStateQuery().queryKey)?.[issue.key]).toEqual(after)
+      expect(client.getQueryData<Marks>(userStateQuery().queryKey)?.[issue.key]).toEqual(after)
     );
     await waitFor(() => expect(client.isMutating()).toBe(0));
     const shown = view.q.getByRole("button", { name: "Unpin issue" });

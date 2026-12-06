@@ -2,7 +2,14 @@ import { hashKey, type QueryClient, useQueries, useQueryClient } from "@tanstack
 import type { ReactNode } from "react";
 
 import { ApiError, api, isSpecFormRefusal } from "../../api/client";
-import type { Artifact, Ask, AskApproval, AskApprovalDocument, InboxRow } from "../../api/types";
+import type {
+  ArtifactV2,
+  Ask,
+  AskApproval,
+  AskApprovalDocument,
+  AskWriteV2,
+  InboxRow,
+} from "../../api/types";
 import { heldPress } from "../../components/held-press";
 import { approvalPillClassName } from "../../components/Pill";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
@@ -159,11 +166,11 @@ function approvalFailureMessage(error: Error): string {
 
 /** Refresh the ask owner's reads and each reviewed document's reads once per key.
  *  Use the lead document's owner for any document that is not cached. */
-function invalidateRequestReviewReads(queryClient: QueryClient, ask: Ask, lead: Artifact): void {
+function invalidateRequestReviewReads(queryClient: QueryClient, ask: Ask, lead: ArtifactV2): void {
   const keys = ownerReadKeys(ask);
   for (const { artifact_id: id } of approvalDocuments(ask.approval)) {
     const document =
-      queryClient.getQueryData<Artifact>(["artifact", id]) ??
+      queryClient.getQueryData<ArtifactV2>(["artifact", id]) ??
       (id === lead.id ? lead : { id, issue_key: lead.issue_key, project: lead.project });
     keys.push(...reviewReadKeys(document));
   }
@@ -182,9 +189,10 @@ function invalidateRequestReviewReads(queryClient: QueryClient, ask: Ask, lead: 
  * each document it covers, with the version the request names and its own state, and Approve
  * while any of them waits on the reader's review.
  *
- * Approve answers the request as Dashboard's card answers it, `POST /api/v1/asks/{id}/answer`
- * with `expected_edited_at` at the revision of the request the column drew (`answerAskInput`).
- * Dispatch then reviews every document the request names, each at the version it names, in one
+ * Approve answers the request as Dashboard's card answers it, `PUT /api/v2/asks/{id}/state` to
+ * `answered` with `expected_edited_at` at the revision of the request the column drew
+ * (`answerAskInput`). Dispatch then reviews every document the request names, each at the version
+ * it names, in one
  * write, under its own rules of who may approve. A new version of any of them moves the request
  * and its revision, so an answer to the revision drawn is refused `ASK_EDITED` and stores no
  * review: the column says so, reads the Inbox again, and offers the request at its new versions.
@@ -205,7 +213,7 @@ export function ApprovalRequestReview({
   documents,
   onAnswered,
 }: {
-  artifact: Artifact;
+  artifact: ArtifactV2;
   ask: InboxRow;
   documents: readonly RequestDocument[];
   /** The reader's approval landed; the list selects the next row. */
@@ -219,30 +227,33 @@ export function ApprovalRequestReview({
   const formRefusal = useFormRefusal(formRefusalKey, versions);
   const chipRead = approvalRefusalRead(artifact);
   const chipShowsFormRefusal = chipRead.key === formRefusalKey && chipRead.versions === versions;
-  const approve = useOutstandingAnswerWrite<Ask, ApprovePress>(AskAnswerWritesContext, ask.id, {
-    label: (press) => `Approval of ${press.names}`,
-    method: "POST",
-    scope: "request-approval",
-    write: (press, bounds) =>
-      api.answerAsk(press.ask.id, answerAskInput(press.ask, ["Approve"], ""), bounds),
-    onError: (error, press) => {
-      if (isSpecFormRefusal(error)) {
-        setFormRefusal(requestRefusalKey(press.ask.id), { error, press: press.at });
-      }
-      if (error instanceof ApiError && error.code === "ASK_EDITED") {
-        // The write restores and refreshes the Inbox. Refresh the documents' approval states too.
-        for (const { artifact_id } of approvalDocuments(press.ask.approval)) {
-          void queryClient.invalidateQueries({ queryKey: ["artifact", artifact_id] });
+  const approve = useOutstandingAnswerWrite<AskWriteV2, ApprovePress>(
+    AskAnswerWritesContext,
+    ask.id,
+    {
+      label: (press) => `Approval of ${press.names}`,
+      scope: "request-approval",
+      write: (press, bounds) =>
+        api.answerAsk(press.ask.id, answerAskInput(press.ask, ["Approve"], ""), bounds),
+      onError: (error, press) => {
+        if (isSpecFormRefusal(error)) {
+          setFormRefusal(requestRefusalKey(press.ask.id), { error, press: press.at });
         }
-      }
-    },
-    onSettled: () => submitGuard.release(),
-    onSuccess: (_answered, press) => {
-      setFormRefusal(requestRefusalKey(press.ask.id), undefined);
-      onAnswered(press.ask.id);
-      invalidateRequestReviewReads(queryClient, press.ask, artifact);
-    },
-  });
+        if (error instanceof ApiError && error.code === "ASK_EDITED") {
+          // The write restores and refreshes the Inbox. Refresh the documents' approval states too.
+          for (const { artifact_id } of approvalDocuments(press.ask.approval)) {
+            void queryClient.invalidateQueries({ queryKey: ["artifact", artifact_id] });
+          }
+        }
+      },
+      onSettled: () => submitGuard.release(),
+      onSuccess: (_answered, press) => {
+        setFormRefusal(requestRefusalKey(press.ask.id), undefined);
+        onAnswered(press.ask.id);
+        invalidateRequestReviewReads(queryClient, press.ask, artifact);
+      },
+    }
+  );
   const refusal =
     approve.error !== null && approve.variables !== undefined && !isSpecFormRefusal(approve.error)
       ? approve.error

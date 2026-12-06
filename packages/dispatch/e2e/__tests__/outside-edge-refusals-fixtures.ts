@@ -68,7 +68,7 @@ export interface Line {
 export const refusalTable = [
   "tailnet-dispatch   GET  dispatch.edge.example dispatch.tailnet.example        /auth/whoami",
   "tailnet-secrets    POST secrets.edge.example  secrets.tailnet.example         /v1/oauth/token",
-  "cluster-dispatch   GET  dispatch.edge.example dispatch.app.svc.cluster.local  /api/v1",
+  "cluster-dispatch   GET  dispatch.edge.example dispatch.app.svc.cluster.local  /api/v2",
   "cluster-broker     POST secrets.edge.example  broker.app.svc.cluster.local    /v1/oauth/token",
   "cluster-listener   GET  envoy.edge.example    listener.app.svc.cluster.local  /v1/registry/x",
   "broker-enroll      POST secrets.edge.example  secrets.edge.example            /v1/enrollments",
@@ -78,7 +78,7 @@ export const refusalTable = [
   "broker-token-get   GET  secrets.edge.example  secrets.edge.example            /v1/oauth/token      405:broker",
   "broker-token-tail  POST secrets.edge.example  secrets.edge.example            /v1/oauth/token/x",
   "broker-healthz     GET  secrets.edge.example  secrets.edge.example            /healthz",
-  "broker-dispatch    GET  secrets.edge.example  secrets.edge.example            /api/v1/projects",
+  "broker-dispatch    GET  secrets.edge.example  secrets.edge.example            /api/v2/projects",
   "listener-metrics   GET  envoy.edge.example    envoy.edge.example              /metrics",
   "listener-healthz   GET  envoy.edge.example    envoy.edge.example              /healthz",
   "listener-webhook   POST envoy.edge.example    envoy.edge.example              /webhook/github",

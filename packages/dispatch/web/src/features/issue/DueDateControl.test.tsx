@@ -485,7 +485,7 @@ test("a day Dispatch refuses for another reason says Dispatch's words, with a Re
 test("a day whose save the reader stopped says what the stopped save may have done, naming the due date", async () => {
   const view = renderControl("today", { due_date: HELD });
   view.patchIssue.mockRejectedValue(
-    new NetworkError("/api/v1/issues/CORE-1", new TypeError("Failed to fetch"))
+    new NetworkError("/api/v2/issues/CORE-1", new TypeError("Failed to fetch"))
   );
   try {
     await openBox(view.user, "today", HELD);
@@ -497,7 +497,6 @@ test("a day whose save the reader stopped says what the stopped save may have do
     expect(
       within(alert).getByText(
         stoppedWriteNote(`the due date of ${KEY}`, "saved", {
-          method: "PATCH",
           stopped: new SendStoppedError(),
         })
       )

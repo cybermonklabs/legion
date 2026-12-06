@@ -1,1 +1,4 @@
-{ "code": "NOT_FOUND", "error": "not found" }
+{
+  "code": "COMMENT_NOT_FOUND",
+  "error": "no comment has the id 00000000-0000-4000-8000-000000000000"
+}

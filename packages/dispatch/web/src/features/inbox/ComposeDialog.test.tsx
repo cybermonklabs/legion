@@ -22,7 +22,7 @@ import type {
   Comment,
   Message,
   MessageDelivery,
-  MessageRead,
+  MessageReadV2,
 } from "../../api/types";
 import { useSending } from "../../hooks/useSending";
 import { switchMessageInput } from "../agent-view/use-session-switch";
@@ -55,7 +55,7 @@ beforeAll(async () => {
 
 // A draft pill's batched lookup can run after the dialog unmounts.
 beforeEach(() => {
-  knownRead = spyOn(api, "getKnownSessions").mockResolvedValue({ sessions: [] });
+  knownRead = spyOn(api, "getKnownSessions").mockResolvedValue([]);
 });
 
 afterEach(() => {
@@ -797,7 +797,7 @@ test("Discard clears a refused comment before Compose opens again", async () => 
   const createAgentMessage = spyOn(api, "createAgentMessage").mockImplementation(
     async (session, input) => message(session, input.body, [attempt(session, "sent")])
   );
-  const getMessageThread = spyOn(api, "getMessageThread").mockReturnValue(new Promise(() => {}));
+  const getMessage = spyOn(api, "getMessage").mockReturnValue(new Promise(() => {}));
   try {
     await pickRecipients(user, ["Planner"]);
     await pickIssue(user);
@@ -827,7 +827,7 @@ test("Discard clears a refused comment before Compose opens again", async () => 
     listIssues.mockRestore();
     createComment.mockRestore();
     createAgentMessage.mockRestore();
-    getMessageThread.mockRestore();
+    getMessage.mockRestore();
   }
 });
 
@@ -874,7 +874,7 @@ test.each(["broadcast", "two-recipient issue comment", "one-recipient issue comm
       expect(send).toHaveBeenCalledTimes(1);
       const [request, bounds] = send.mock.calls[0] ?? [];
       expect(request?.path).toBe(
-        kind === "broadcast" ? "/api/v1/broadcasts" : "/api/v1/issues/CORE-1/comments"
+        kind === "broadcast" ? "/api/v2/broadcasts" : "/api/v2/issues/CORE-1/comments"
       );
       const client = reloadAfterSend(dialog);
       reload = render(
@@ -963,7 +963,7 @@ test.each(["still out", "already refused"] as const)(
       await user.click(screen.getByRole("button", { name: "Send" }));
       await waitFor(() => expect(send).toHaveBeenCalledTimes(1));
       const [request, bounds] = send.mock.calls[0] ?? [];
-      expect(request?.path).toBe("/api/v1/agents/planner-session/messages");
+      expect(request?.path).toBe("/api/v2/agents/planner-session/messages");
 
       if (state === "already refused") {
         await act(async () => {
@@ -1049,9 +1049,9 @@ test.each(["still out", "already refused"] as const)(
 );
 
 // The outcomes are drawn from the answer first, and redrawn from the send's own read
-// once it answers a state the answer did not: a broadcast's from GET /api/v1/broadcasts/{id},
+// once it answers a state the answer did not: a broadcast's from GET /api/v2/broadcasts/{id},
 // where a copy taken reads sent, one stored reads stored for later, and one refused reads failed
-// with its error; and a message's to one session from GET /api/v1/messages/{id}, where a session
+// with its error; and a message's to one session from GET /api/v2/messages/{id}, where a session
 // the listener does not know reads failed with the listener's words and never left out.
 test("an outcome follows the delivery read after the answer", async () => {
   const user = userEvent.setup();
@@ -1098,8 +1098,8 @@ test("an outcome follows the delivery read after the answer", async () => {
   const createAgentMessage = spyOn(api, "createAgentMessage").mockImplementation(
     async (session, input) => message(session, input.body, [attempt(session, "queued")])
   );
-  const messageRead = Promise.withResolvers<MessageRead>();
-  const getMessageThread = spyOn(api, "getMessageThread").mockReturnValue(messageRead.promise);
+  const messageRead = Promise.withResolvers<MessageReadV2>();
+  const getMessage = spyOn(api, "getMessage").mockReturnValue(messageRead.promise);
   try {
     await pickRecipients(user, ["Planner"]);
     await write(user, "Comment", body);
@@ -1109,16 +1109,16 @@ test("an outcome follows the delivery read after the answer", async () => {
       "Stored for later: the session is stopped; it gets the message if it runs again within 72 hours"
     );
     messageRead.resolve({
-      message: message("planner-session", body, [attempt("planner-session", "failed", failure)]),
+      ...message("planner-session", body, [attempt("planner-session", "failed", failure)]),
       replies: [],
     });
     await waitFor(() => expect(outcomeOf("planner-session")).toContain(`Failed: ${failure}`));
     expect(outcomeOf("planner-session")).not.toContain("Left out");
     expect(outcomeOf("planner-session")).toContain("planner-session");
-    expect(getMessageThread).toHaveBeenCalledWith("message-planner-session");
+    expect(getMessage).toHaveBeenCalledWith("message-planner-session");
   } finally {
     createAgentMessage.mockRestore();
-    getMessageThread.mockRestore();
+    getMessage.mockRestore();
     single.restore();
   }
 });
@@ -1133,7 +1133,7 @@ test("a failed delivery read keeps the answer's outcomes", async () => {
   const createAgentMessage = spyOn(api, "createAgentMessage").mockImplementation(
     async (session, input) => message(session, input.body, [attempt(session, "queued")])
   );
-  const getMessageThread = spyOn(api, "getMessageThread").mockRejectedValue(broke);
+  const getMessage = spyOn(api, "getMessage").mockRejectedValue(broke);
   try {
     await pickRecipients(user, ["Planner"]);
     await write(user, "Comment", "Back in ten.");
@@ -1147,7 +1147,7 @@ test("a failed delivery read keeps the answer's outcomes", async () => {
     expect(dialog.onClose).toHaveBeenCalledTimes(1);
   } finally {
     createAgentMessage.mockRestore();
-    getMessageThread.mockRestore();
+    getMessage.mockRestore();
     dialog.restore();
   }
 
@@ -1292,7 +1292,7 @@ test.each(["a direct message", "an issue comment"] as const)(
       async (session, input) => message(session, input.body, [attempt(session, "sent")])
     );
     if (!onIssue) createAgentMessage.mockRejectedValueOnce(refusal);
-    const getMessageThread = spyOn(api, "getMessageThread").mockReturnValue(new Promise(() => {}));
+    const getMessage = spyOn(api, "getMessage").mockReturnValue(new Promise(() => {}));
     const listIssues = mockIssueList();
     const dialog = renderDialog();
     try {
@@ -1324,7 +1324,7 @@ test.each(["a direct message", "an issue comment"] as const)(
     } finally {
       createComment.mockRestore();
       createAgentMessage.mockRestore();
-      getMessageThread.mockRestore();
+      getMessage.mockRestore();
       listIssues.mockRestore();
       dialog.restore();
     }
@@ -1350,7 +1350,7 @@ test.each(["a direct message", "an issue comment"] as const)(
       })
       .mockReturnValueOnce(accepted.promise);
     const getComment = spyOn(api, "getComment").mockReturnValue(new Promise(() => {}));
-    const getMessageThread = spyOn(api, "getMessageThread").mockReturnValue(new Promise(() => {}));
+    const getMessage = spyOn(api, "getMessage").mockReturnValue(new Promise(() => {}));
     const listIssues = mockIssueList();
     const dialog = renderDialog();
     const view = renderRecovery(dialog.queryClient);
@@ -1377,7 +1377,7 @@ test.each(["a direct message", "an issue comment"] as const)(
       );
       expect(send).toHaveBeenCalledTimes(2);
       expect(send.mock.calls[1]?.[0].path).toBe(
-        onIssue ? "/api/v1/issues/CORE-1/comments" : "/api/v1/agents/planner-session/messages"
+        onIssue ? "/api/v2/issues/CORE-1/comments" : "/api/v2/agents/planner-session/messages"
       );
       expect(send.mock.calls[1]?.[0].body).toMatchObject({
         body: expect.stringContaining(edited),
@@ -1397,7 +1397,7 @@ test.each(["a direct message", "an issue comment"] as const)(
       view.unmount();
       dialog.restore();
       listIssues.mockRestore();
-      getMessageThread.mockRestore();
+      getMessage.mockRestore();
       getComment.mockRestore();
       send.mockRestore();
     }
@@ -1453,10 +1453,7 @@ test.each([
     bounds.sent?.(request);
     throw unavailable;
   });
-  const getMessageThread = spyOn(api, "getMessageThread").mockResolvedValue({
-    message: sent,
-    replies: [],
-  });
+  const getMessage = spyOn(api, "getMessage").mockResolvedValue({ ...sent, replies: [] });
   const dialog = renderDialog();
   jest.useFakeTimers();
   const user = userOnFakeClock();
@@ -1470,7 +1467,7 @@ test.each([
     const first = send.mock.calls[0];
     if (first === undefined) throw new Error("the original request did not go out");
     const [request, bounds] = first;
-    expect(request.path).toBe("/api/v1/agents/planner-session/messages");
+    expect(request.path).toBe("/api/v2/agents/planner-session/messages");
     expect(request.body).toEqual({ body, delivery: "aside" });
     await failToTheDeadline();
     await user.click(screen.getByRole("button", { name: "Stop trying" }));
@@ -1555,7 +1552,7 @@ test.each([
     sessionRow?.unmount();
     if (sessionRow === undefined) dialog.restore();
     send.mockRestore();
-    getMessageThread.mockRestore();
+    getMessage.mockRestore();
   }
 });
 
@@ -1565,7 +1562,7 @@ test("the recipients are held while a send to one is out", async () => {
   const user = userEvent.setup();
   const answer = Promise.withResolvers<Message>();
   const createAgentMessage = spyOn(api, "createAgentMessage").mockReturnValue(answer.promise);
-  const getMessageThread = spyOn(api, "getMessageThread").mockReturnValue(new Promise(() => {}));
+  const getMessage = spyOn(api, "getMessage").mockReturnValue(new Promise(() => {}));
   const dialog = renderDialog();
   try {
     await pickRecipients(user, ["Planner"]);
@@ -1586,7 +1583,7 @@ test("the recipients are held while a send to one is out", async () => {
     expect(screen.getByRole("button", { name: "Done" })).toHaveFocus();
   } finally {
     createAgentMessage.mockRestore();
-    getMessageThread.mockRestore();
+    getMessage.mockRestore();
     dialog.restore();
   }
 });
@@ -1775,7 +1772,7 @@ test.each([
     expect(wire).toMatchObject({
       body: { body: original, delivery: "steer" },
       method: "POST",
-      path: "/api/v1/issues/CORE-1/comments",
+      path: "/api/v2/issues/CORE-1/comments",
     });
     expect(pane.getByText(note)).toBeVisible();
     expect(field).toHaveValue(original);
@@ -1823,7 +1820,7 @@ test.each([
     expect(resent).toEqual({
       ...wire,
       body: { anchor: undefined, body: text, delivery: "steer" },
-      path: `/api/v1/issues/${destination}/comments`,
+      path: `/api/v2/issues/${destination}/comments`,
     });
     if (retry) expect(resentBounds.key).toBe(bounds.key);
     else expect(resentBounds.key).not.toBe(bounds.key);
@@ -1875,7 +1872,7 @@ test("an unchanged Compose resend after a 503 then 400 uses a new key and clears
       throw unavailable;
     });
   const listIssues = mockIssueList();
-  const getMessageThread = spyOn(api, "getMessageThread").mockReturnValue(new Promise(() => {}));
+  const getMessage = spyOn(api, "getMessage").mockReturnValue(new Promise(() => {}));
   const dialog = renderDialog();
   jest.useFakeTimers();
   const user = userOnFakeClock();
@@ -1893,7 +1890,7 @@ test("an unchanged Compose resend after a 503 then 400 uses a new key and clears
     expect(wire).toEqual({
       body: { body, delivery: "aside" },
       method: "POST",
-      path: "/api/v1/agents/planner-session/messages",
+      path: "/api/v2/agents/planner-session/messages",
     });
 
     await jump(1_000);
@@ -1925,7 +1922,7 @@ test("an unchanged Compose resend after a 503 then 400 uses a new key and clears
     dialog.restore();
     realClock();
     listIssues.mockRestore();
-    getMessageThread.mockRestore();
+    getMessage.mockRestore();
     send.mockRestore();
   }
 });
@@ -1948,7 +1945,7 @@ test.each([
     throw down;
   });
   const listIssues = mockIssueList();
-  const getMessageThread = spyOn(api, "getMessageThread").mockReturnValue(new Promise(() => {}));
+  const getMessage = spyOn(api, "getMessage").mockReturnValue(new Promise(() => {}));
   const dialog = renderDialog();
   const view = renderRecovery(dialog.queryClient);
   let resumed: RenderResult | undefined;
@@ -1965,7 +1962,7 @@ test.each([
     expect(pending()).not.toBeInTheDocument();
     const first = send.mock.calls[0];
     if (first === undefined) throw new Error("the comment was not attempted");
-    expect(first[0].path).toBe("/api/v1/issues/CORE-1/comments");
+    expect(first[0].path).toBe("/api/v2/issues/CORE-1/comments");
 
     if (exit === "reload") {
       const client = reloadAfterSend(dialog);
@@ -2074,7 +2071,7 @@ test.each([
     realClock();
     listIssues.mockRestore();
     send.mockRestore();
-    getMessageThread.mockRestore();
+    getMessage.mockRestore();
   }
 });
 
@@ -2131,7 +2128,7 @@ test("a returning recipient can send to another issue and still retry the origin
     expect(pane.queryByRole("button", { name: "Discard" })).not.toBeInTheDocument();
     const changed = send.mock.calls[changedAt];
     if (changed === undefined) throw new Error("the comment to the new issue was not attempted");
-    expect(changed[0].path).toBe("/api/v1/issues/CORE-2/comments");
+    expect(changed[0].path).toBe("/api/v2/issues/CORE-2/comments");
     expect(changed[1].key).not.toBe(first[1].key);
 
     await pickIssue(user);
@@ -2188,7 +2185,7 @@ test("resending a stopped send reuses its key and clears the newer refusal at th
     bounds.sent?.(request);
     throw down;
   });
-  const getMessageThread = spyOn(api, "getMessageThread").mockReturnValue(new Promise(() => {}));
+  const getMessage = spyOn(api, "getMessage").mockReturnValue(new Promise(() => {}));
   const dialog = renderDialog();
   jest.useFakeTimers();
   const user = userOnFakeClock();
@@ -2246,7 +2243,7 @@ test("resending a stopped send reuses its key and clears the newer refusal at th
     session?.unmount();
     dialog.restore();
     realClock();
-    getMessageThread.mockRestore();
+    getMessage.mockRestore();
     send.mockRestore();
   }
 });
@@ -2320,7 +2317,7 @@ test("an expired send still warns when Compose moves to another address", async 
     bounds.sent?.(request);
     throw down;
   });
-  const getMessageThread = spyOn(api, "getMessageThread").mockReturnValue(new Promise(() => {}));
+  const getMessage = spyOn(api, "getMessage").mockReturnValue(new Promise(() => {}));
   const listIssues = mockIssueList();
   const dialog = renderDialog();
   jest.useFakeTimers();
@@ -2356,7 +2353,7 @@ test("an expired send still warns when Compose moves to another address", async 
     dialog.restore();
     realClock();
     listIssues.mockRestore();
-    getMessageThread.mockRestore();
+    getMessage.mockRestore();
     send.mockRestore();
   }
 });
@@ -2371,7 +2368,7 @@ test("an expired Compose send warns that the same text can be delivered twice", 
     bounds.sent?.(request);
     throw down;
   });
-  const getMessageThread = spyOn(api, "getMessageThread").mockReturnValue(new Promise(() => {}));
+  const getMessage = spyOn(api, "getMessage").mockReturnValue(new Promise(() => {}));
   const dialog = renderDialog();
   jest.useFakeTimers();
   const user = userOnFakeClock();
@@ -2419,7 +2416,7 @@ test("an expired Compose send warns that the same text can be delivered twice", 
   } finally {
     dialog.restore();
     realClock();
-    getMessageThread.mockRestore();
+    getMessage.mockRestore();
     send.mockRestore();
   }
 });
@@ -2499,7 +2496,7 @@ test("Compose can stop the earlier session write that blocks its direct send", a
     if (input.body === older) throw down;
     return message(session, input.body, [attempt(session, "sent")]);
   });
-  const getMessageThread = spyOn(api, "getMessageThread").mockReturnValue(new Promise(() => {}));
+  const getMessage = spyOn(api, "getMessage").mockReturnValue(new Promise(() => {}));
   const client = new QueryClient();
   const session = renderSessionRow(planner, client);
   const row = within(session.container);
@@ -2532,7 +2529,7 @@ test("Compose can stop the earlier session write that blocks its direct send", a
     session.unmount();
     realClock();
     create.mockRestore();
-    getMessageThread.mockRestore();
+    getMessage.mockRestore();
   }
 });
 
@@ -2546,7 +2543,7 @@ test("Compose can stop an earlier model switch that blocks its direct send", asy
   });
   const answer = Promise.withResolvers<Message>();
   const create = spyOn(api, "createAgentMessage").mockReturnValue(answer.promise);
-  const getMessageThread = spyOn(api, "getMessageThread").mockReturnValue(new Promise(() => {}));
+  const getMessage = spyOn(api, "getMessage").mockReturnValue(new Promise(() => {}));
   const dialog = renderDialog();
   const writes = writesOf(dialog.queryClient);
   const pane = within(screen.getByRole("dialog", { name: "New message" }));
@@ -2599,7 +2596,7 @@ test("Compose can stop an earlier model switch that blocks its direct send", asy
   } finally {
     dialog.restore();
     realClock();
-    getMessageThread.mockRestore();
+    getMessage.mockRestore();
     create.mockRestore();
     send.mockRestore();
   }

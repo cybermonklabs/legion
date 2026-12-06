@@ -3,7 +3,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { type FormEvent, type ReactNode, useState } from "react";
 
 import { api, apiErrorMessage } from "../../api/client";
-import type { DecisionResponse, RecordResponse, StateResponse } from "../../api/types";
+import type { RecordResponse } from "../../api/types";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
 import { primaryButtonDisabled, textMutedOnCanvas } from "../../theme/classes";
 import {
@@ -129,7 +129,8 @@ interface ApprovalPress {
  * starts no agent session and reads no secret.
  *
  * A box-approve request starts unticked. Its approval adds the scope to an existing sign-in,
- * mints no credential, and uses the same v1 decision route as the other approvals.
+ * mints no credential, and uses the same decision route
+ * (`PUT /api/v2/credential-requests/{id}/state`) as the other approvals.
  */
 export function MachineLoginPage(): ReactNode {
   const [code, setCode] = useState("");
@@ -148,7 +149,6 @@ export function MachineLoginPage(): ReactNode {
       setTicked(
         (lookedUp === null ? null : signInScopes(lookedUp))?.filter(signInScopeStartsTicked) ?? []
       ),
-    method: "POST",
     write: (lookupCode, bounds) => api.lookupMachineCredential(lookupCode, bounds),
   });
   // A lookup Dispatch answered with nothing it kept shows nothing until it is looked up again.
@@ -160,8 +160,7 @@ export function MachineLoginPage(): ReactNode {
   // Each is typed by its answer, which its callbacks read.
   // An approval carries the record, the code and the scopes as they were when Approve was pressed
   // (`ApprovalPress`), so its request and the view of its answer are the press's own.
-  const approve = useKeyedWrite<DecisionResponse, ApprovalPress>({
-    method: "POST",
+  const approve = useKeyedWrite<RecordResponse, ApprovalPress>({
     write: (press, bounds) =>
       api.approveCredentialRecord(
         press.recordId,
@@ -200,10 +199,9 @@ export function MachineLoginPage(): ReactNode {
             : ticked.filter((scope) => askedScopes.includes(scope)),
       }),
   };
-  const deny = useKeyedWrite<StateResponse>({
-    method: "POST",
+  const deny = useKeyedWrite<RecordResponse>({
     write: (_variables, bounds) =>
-      api.denyCredentialRecord(record?.record_id ?? "", { code: lookedUpCode }, bounds),
+      api.denyCredentialRecord(record?.record_id ?? "", lookedUpCode, bounds),
     inline: true,
     label: () => "Denial of a machine login",
     onSettled: () => submitGuard.release(),
@@ -225,27 +223,15 @@ export function MachineLoginPage(): ReactNode {
       lookup.mutate(code);
     });
   };
-  // What a decision made on this page left: a machine login or Dispatch sign-in approval names
-  // the credential it minted. A box approval and every denial name none.
+  // What a decision made on this page left: the route answers the record as the broker left it,
+  // decided with the credential a machine login or Dispatch sign-in approval minted. A box
+  // approval and every denial name none.
   const approved = approve.data ?? undefined;
   const denied = deny.data ?? undefined;
-  const madeHere =
-    approved !== undefined
-      ? { credential_id: approved.credential_id, state: approved.state }
-      : denied === undefined
-        ? undefined
-        : { credential_id: null, state: denied.state };
   // The looked-up record and its decision as the page now knows them: a decision made here leaves
   // the record decided, with the credential an approval minted, if any.
-  const view =
-    record === undefined
-      ? undefined
-      : madeHere === undefined
-        ? { decided: record.decided, record }
-        : {
-            decided: { credential_id: madeHere.credential_id, event: madeHere.state },
-            record: { ...record, state: madeHere.state },
-          };
+  const shown = record === undefined ? undefined : (approved ?? denied ?? record);
+  const view = shown === undefined ? undefined : { decided: shown.decided, record: shown };
 
   return (
     // The page is as wide as the Settings page (`max-w-4xl`), which holds the machine logins list's

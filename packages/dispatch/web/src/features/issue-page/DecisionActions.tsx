@@ -11,7 +11,7 @@ import {
 } from "react";
 
 import { api } from "../../api/client";
-import type { Artifact, Decision, DisplayTree, IssueDecisions } from "../../api/types";
+import type { ArtifactV2, Decision, DisplayTree, IssueDecisionsV2 } from "../../api/types";
 import { heldPress } from "../../components/held-press";
 import { useTooltips } from "../../components/tooltips";
 import {
@@ -138,12 +138,12 @@ export function ChangeDraftsProvider({ children }: { children: ReactNode }): Rea
  * the focused row's and a row the reader pinned open, so the page offers one Keep and one
  * Change at a time, on the decision in front of the reader.
  *
- * Both writes are the ones that tab made, unchanged: Keep is
- * `POST /artifacts/{id}/blocks/{block}/keep` carrying the sum of the text this node drew, so a
- * decision the agent changed since is refused rather than agreed with, and Change is a comment
- * anchored to the words of the decision's first block (`anchorQuote`). They are read from the
- * decisions read the tree is already built from (`["decisions", <key>]`), so the node makes no
- * read of its own.
+ * Both writes are the ones that tab made, unchanged: Keep is the issue's
+ * `PUT /api/v2/issues/{key}/decisions/{block_id}/state` to `kept`, carrying the sum of the text
+ * this node drew, so a decision the agent changed since is refused rather than agreed with, and
+ * Change is a comment anchored to the words of the decision's first block (`anchorQuote`). They
+ * are read from the decisions read the tree is already built from (`["decisions", <key>]`), so
+ * the node makes no read of its own.
  */
 export function DecisionActions({
   document,
@@ -151,9 +151,10 @@ export function DecisionActions({
   nodeReference,
   tabStops = false,
 }: {
-  /** The decisions document this node is a block of, which the Keep writes against;
-   *  `undefined` for a decision whose document the issue read does not carry. */
-  document: Artifact | undefined;
+  /** The decisions document this node is a block of, which a Change is anchored to and whose
+   *  issue the Keep is written on; `undefined` for a decision whose document the issue read does
+   *  not carry. */
+  document: ArtifactV2 | undefined;
   isClosed: boolean;
   /** The node's own `dispatch://` address, which is the decision's own (`Decision.ref`). */
   nodeReference: string | undefined;
@@ -163,7 +164,7 @@ export function DecisionActions({
 }): ReactNode {
   const issueKey = document?.issue_key ?? "";
   const decisions = useQuery({ ...issueDecisionsQuery(issueKey, issueKey !== ""), ...EVENT_FRESH });
-  const decision = (decisions.data?.decisions ?? []).find((row) => row.ref === nodeReference);
+  const decision = (decisions.data?.items ?? []).find((row) => row.ref === nodeReference);
   if (decision === undefined || document === undefined || isClosed) return null;
   return (
     <DecisionControls
@@ -218,11 +219,12 @@ function DecisionControls({
     issue: issueKey,
     // A write's label holds no markup: the reading list's `decision-heading-words`.
     label: () => `${CONTROL_LABELS.keep_decision} ${name}`,
-    method: "POST",
     // The sum of the text this node showed: a decision the agent changed since is refused
-    // (`409 DECISION_CHANGED`), so a Keep never stands over words the reader did not see.
-    write: (id: string, bounds) =>
-      api.keepDecision(id, decision.block_id, decision.text_sha256, bounds),
+    // (`409 DECISION_CHANGED`), so a Keep never stands over words the reader did not see. The
+    // keep is the issue's (`PUT /api/v2/issues/{key}/decisions/{block_id}/state`): the route
+    // names the issue, never the decisions.md that holds the decision.
+    write: (key: string, bounds) =>
+      api.keepDecision(key, decision.block_id, decision.text_sha256, bounds),
     onSuccess: (kept) => {
       // The tree notes the node before the answer is drawn (`own-act.ts`).
       noteOwnAct(decision.ref);
@@ -232,7 +234,7 @@ function DecisionControls({
         return;
       }
       // The Keep is of the text this node showed, which the server took (`keptDecisions`).
-      queryClient.setQueryData<IssueDecisions>(decisionsKey, (view) =>
+      queryClient.setQueryData<IssueDecisionsV2>(decisionsKey, (view) =>
         keptDecisions(view, kept, decision.text_sha256)
       );
     },
@@ -250,7 +252,7 @@ function DecisionControls({
             className={`${DECISION_BUTTON} bg-page-decision text-page-paper`}
             {...heldPress(keep.isPending, () => {
               if (keepButton.current !== null) keepFocusOnRow(keepButton.current);
-              keep.mutate(documentId);
+              keep.mutate(issueKey);
             })}
             ref={keepButton}
             tabIndex={tabStops ? undefined : -1}
@@ -350,7 +352,6 @@ function ChangeComposer({
     issue: issueKey,
     // A write's label holds no markup: the reading list's `decision-heading-words`.
     label: () => `${CONTROL_LABELS.change_decision} ${name}`,
-    method: "POST",
     write: (input: { anchor: ChangeAnchor; body: string }, bounds) =>
       api.createComment(issueKey, changeCommentInput(documentId, input), bounds),
     // The change is a comment of the issue's, and the comments read is what tells the page a

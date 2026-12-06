@@ -3,7 +3,7 @@ import type { ReactNode } from "react";
 import { Link } from "react-router-dom";
 
 import { issueQuery } from "../../api/queries";
-import type { Artifact, DispatchEvent } from "../../api/types";
+import type { ArtifactV2, DispatchEvent } from "../../api/types";
 import { linkText } from "../../theme/shell-classes";
 import { buildIssuePath } from "../refs/page-routes";
 import { buildReferencePath, documentRoute } from "../refs/routes";
@@ -68,7 +68,7 @@ function SavedVersionLine({
   oneLine: boolean;
 }): ReactNode {
   const issue = useQuery(issueQuery(issueKey));
-  const artifact: Artifact | undefined = issue.data?.artifacts?.find(
+  const artifact: ArtifactV2 | undefined = issue.data?.artifacts?.find(
     ({ id }) => id === event.payload.artifact_id
   );
   if (artifact === undefined) {

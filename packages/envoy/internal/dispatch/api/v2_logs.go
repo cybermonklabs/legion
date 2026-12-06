@@ -63,12 +63,14 @@ var (
 // ownerLogText is what the descriptions of an issue's and a document's event log say alike: the
 // position, the filters, the order, the bounds and the refusal of a position.
 const ownerLogText = "Position: seq, each event's place in its owner's log. after=<seq> keeps the events above it and " +
-	"before=<seq> those below it, both together a window; ids=<id>,<id>... (event ids, at most 50) keeps those events alone. " +
+	"before=<seq> those below it, both together a window; ids=<id>,<id>... (event ids, at most 50) keeps those events alone; " +
+	"exclude_types=<type>,<type>... (at most 50 comma-separated event types) leaves those types out before limit counts the page, " +
+	"and a blank value leaves out none. " +
 	"sort=seq (the default, oldest first) or -seq; with no sort, a before alone reads down from it, newest first, so a before " +
 	"past the last seq answers the newest page. limit 1 to 200 (default 200) and offset; total " +
 	"the exact count of the events the filters keep. An after above the log's last seq, or an after or a before that is no " +
 	"integer from 0 to 2147483647 (the largest seq the store holds), is 400 POSITION_INVALID naming the parameter and " +
-	"seq; more than 50 ids is 400 INVALID_QUERY."
+	"seq; more than 50 ids, or an exclude_types with more than 50 values, an empty value or an unknown event type, is 400 INVALID_QUERY."
 
 // eventLogV2Query is GET /api/v2/events's query: one page of the whole event log, by id.
 type eventLogV2Query struct {
@@ -93,6 +95,10 @@ type ownerEventsV2Query struct {
 	Before *string `query:"before"`
 	// IDs keeps these events alone, by event id, at most maxEventIDs of them.
 	IDs []int64 `query:"ids,comma" min:"1"`
+	// ExcludeTypes is at most 50 comma-separated event types that the page leaves out before limit
+	// counts it; a blank value leaves out none, and an empty item or a type Dispatch does not
+	// write is refused 400 INVALID_QUERY (parseEventExcludeTypes).
+	ExcludeTypes *string `query:"exclude_types"`
 	// Sort is seq, oldest first, or -seq, newest first.
 	Sort querySort `query:"sort" enum:"seq" default:"seq"`
 	// AsOf is the cut the routes answer as of (asOfQuery, asOfGate).
@@ -293,16 +299,17 @@ func (s *server) listEventLogV2(w http.ResponseWriter, r *http.Request) {
 // ownerEventsRead is one read of an owner's event log, as an /api/v2 request names it.
 type ownerEventsRead struct {
 	logPositions
-	ids  []int64
-	sort querySort
-	page pageQuery
+	ids          []int64
+	excludeTypes []string
+	sort         querySort
+	page         pageQuery
 }
 
 // ownerEventsReadOf reads an owner's log's query: its positions against last, the log's last seq,
-// its ids, and its order. A seq is kept in an integer column (events.seq, fitsIntegerColumn), so
-// a position past that column's range is no position of any owner's log and is refused as any
-// position that is none, 400 POSITION_INVALID, before a query is made with it, where /api/v1's
-// lists refuse it 400 INVALID_QUERY (parseEventPosition).
+// its ids, its excluded event types, and its order. A seq is kept in an integer column
+// (events.seq, fitsIntegerColumn), so a position past that column's range is no position of any
+// owner's log and is refused as any position that is none, 400 POSITION_INVALID, before a query is
+// made with it, where /api/v1's lists refuse it 400 INVALID_QUERY (parseEventPosition).
 func ownerEventsReadOf(r *http.Request, query ownerEventsV2Query, last int64) (ownerEventsRead, error) {
 	positions, err := integerPositions(query.After, query.Before, seqPosition.Field, knownPosition(last))
 	if err != nil {
@@ -320,8 +327,15 @@ func ownerEventsReadOf(r *http.Request, query ownerEventsV2Query, last int64) (o
 	if len(query.IDs) > maxEventIDs {
 		return ownerEventsRead{}, errorf(apicode.InvalidQuery, "ids names %d events; it names at most %d", len(query.IDs), maxEventIDs)
 	}
+	var excludeTypes []string
+	if query.ExcludeTypes != nil {
+		excludeTypes, err = parseEventExcludeTypes(*query.ExcludeTypes)
+		if err != nil {
+			return ownerEventsRead{}, err
+		}
+	}
 	return ownerEventsRead{
-		logPositions: positions, ids: query.IDs,
+		logPositions: positions, ids: query.IDs, excludeTypes: excludeTypes,
 		sort: logOrder(r, query.Sort, seqPosition.Field, positions), page: query.pageQuery,
 	}, nil
 }
@@ -351,6 +365,9 @@ func (s *server) readOwnerEventsV2(ctx context.Context, who model.Actor, owner o
 	}
 	if len(read.ids) > 0 {
 		conditions = append(conditions, "e.id = any("+argument(read.ids)+")")
+	}
+	if len(read.excludeTypes) > 0 {
+		conditions = append(conditions, "not (e.type = any("+argument(read.excludeTypes)+"))")
 	}
 	where := strings.Join(conditions, " and ")
 	var total int
@@ -385,6 +402,9 @@ func (s *server) eventFeedV2ETag(lastSeq int, createdAt time.Time, read ownerEve
 		createdAt.UnixMicro(), lastSeq, position(read.after), position(read.before), read.sort.Descending, read.page.Limit, read.page.Offset)
 	for _, id := range read.ids {
 		_, _ = fmt.Fprintf(hash, "id=%d\n", id)
+	}
+	for _, kind := range read.excludeTypes {
+		_, _ = fmt.Fprintf(hash, "exclude_type=%s\n", kind)
 	}
 	return s.listETag(hash, trees)
 }

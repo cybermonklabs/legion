@@ -11,11 +11,10 @@ import {
   useState,
 } from "react";
 
-import type { WriteBounds, WriteMethod } from "../../api/client";
+import type { WriteBounds } from "../../api/client";
 import { inboxQuery } from "../../api/queries";
 import type { InboxRow } from "../../api/types";
 import { askWritten } from "../../api/write-events";
-import { SendStoppedError } from "../writes/keyed-write";
 import { type KeyedWriteOptions, useKeyedWrite } from "../writes/useKeyedWrite";
 import { type AskPress, pressAsk, useAskWrites } from "./ask-writes";
 
@@ -31,8 +30,6 @@ export interface OutstandingAnswerWriteOptions<TData, TVariables extends AskPres
   readonly scope?: string;
   /** What the shell's pending-writes indicator names this write, in the reader's words. */
   readonly label: (variables: TVariables) => string;
-  /** The method of the request `write` makes (`KeyedWriteMade`). */
-  readonly method: WriteMethod;
   readonly write: (variables: TVariables, bounds: WriteBounds) => Promise<TData>;
   /** Whether a press takes its ask's row out of the Inbox: false for one that leaves it alone.
    *  Read as each press goes - for its hold on the Inbox's reads, then for the removal, in the
@@ -52,8 +49,6 @@ export interface OutstandingAnswerWrite<TVariables> {
   readonly isError: boolean;
   readonly isPending: boolean;
   readonly isSuccess: boolean;
-  /** The method of the newest press's request where the reader stopped it, else undefined. */
-  readonly method: WriteMethod | undefined;
   readonly mutate: (variables: TVariables) => void;
   readonly reset: () => void;
   readonly retry: () => void;
@@ -87,7 +82,6 @@ function outstandingAnswerWrite<TData, TVariables extends AskPress>(
     }),
     inline: true,
     label: (press) => surfaceOf(press).label(press),
-    method: (press) => surfaceOf(press).method,
     write: (press, bounds) => surfaceOf(press).write(press, bounds),
     onMutate: async (press) => {
       if (!removes(press)) return undefined;
@@ -214,10 +208,6 @@ export function useOutstandingAnswerWrites(): OutstandingAnswerWrites {
           isError: failure !== undefined,
           isPending: entry?.state === "out",
           isSuccess: entry?.state === "landed",
-          method:
-            failure instanceof SendStoppedError && entry !== undefined
-              ? made.get(entry.press)?.current.method
-              : undefined,
           scope: entry === undefined ? undefined : made.get(entry.press)?.current.scope,
           submittedAt: entry?.at ?? 0,
           variables: entry?.press,

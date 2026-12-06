@@ -11,8 +11,8 @@ its `globalSetup`, starts one stack per worker (`e2e/harness-pool.ts`:
 the fakes, then `e2e/run-server.sh`, then the
 plain-HTTP proxy) unless `PLAYWRIGHT_BASE_URL` selects a deployed server, and
 `e2e/global-teardown.ts` stops them. It keeps the stacks' logs unless the run
-showed that it passed. A run of one stack writes none, since that stack's
-servers write to the run's own stderr.
+showed that it passed. Every stack writes its servers' output to a log
+directory of its own, and a run of one stack copies it to the run's stderr too.
 
 Playwright runs under Node, which reads `@legion/contracts` from that package's
 built `dist/`, and a fresh checkout has no `dist/`: `bun install` makes none.
@@ -24,6 +24,13 @@ package's other e2e scripts run `build:contracts` first, every CI job that runs
 the suite carries a `Build contracts for dispatch e2e` step
 (`.github/workflows/dispatch-browser.yaml`), and a Playwright command you type
 yourself needs `bun run build:contracts` once.
+The driver (`e2e/api.ts`, `e2e/seed.ts`), the specs and the acceptance drivers call
+`/api/v2` for every request they make themselves, the test hooks at `/api/v2/_test/…`, with two
+exceptions: the owner acts `e2e/acceptance/outside-agent-tailnet.sh` makes with a browser session in
+place of the owner's commands call `/api/v1/projects/{key}/access`, a route Dispatch serves only
+once INFRA-6170 adds it, and `e2e/job-token-live.ts` calls `/api/v1` through `dispatch api` until
+INFRA-4073 moves it. The stubbed recordings hold `/api/v2` answers checked against
+`dispatch-openapi-v2.json`.
 The hook refuses the run before it starts a
 harness or a Postgres when Playwright has not downloaded a browser the run
 needs, naming `bun run e2e:install` and how large that download is.
@@ -40,18 +47,22 @@ harness as `127.0.0.1:<port>`, never `localhost`: under that flag the router
 refuses any other `Host`. The server process has no caller Home or XDG
 directory and receives no inherited `DISPATCH_*`, `ENVOY_*` or `NATS_*`
 variable, so neither a shell setting nor `~/.config/legion/envoy.json` /
-`~/.local/share/dispatch` can redirect it. There are two ways in from outside.
+`~/.local/share/dispatch` can redirect it. There are three ways in from outside.
 One is the broker switch below: a URL in `DISPATCH_E2E_AGENT_SECRETS_URL`, with the token
 of a ServiceAccount that broker lists in
 `DISPATCH_E2E_AGENT_SECRETS_ACCOUNT_TOKEN_FILE`, points the server's credential
 requests at a broker the caller runs, as the secrets broker's docs rig
 (`docs/site/media/broker/rig.sh`) does with the token its local issuer
-(`packages/envoy/cmd/dev-oidc-issuer`) keeps. The other is
+(`packages/envoy/cmd/dev-oidc-issuer`) keeps. The second is
 `DISPATCH_E2E_NATS_URLS`: a NATS address there reaches the server as its
 `NATS_URLS` in place of `DISPATCH_NATS_DISABLED=1`, which turns the events
 publisher on for a driver that proves what a delivery writes. It is the rig's
 own variable because a shell's `NATS_URLS` is the Envoy listener's, and a server
 that took it would publish test notifications where real sessions receive them.
+The third is `DISPATCH_API_V1_END`, which reaches the server under its own name where it is set, so
+a stack started to prove the end of `/api/v1` (`DISPATCH_API_V1_END=<a past time> bun run
+dispatch:local`) answers every `/api/v1` path `410 API_V1_ENDED`; a run that names none starts a
+server with no end.
 
 `DATABASE_URL` is a one-stack run's input unless it names a Postgres of its own
 (stacks, below), and must name an isolated
@@ -323,6 +334,23 @@ B then runs that envoy-dispatch and serves that web dist (both paths absolute or
 That build must be `legion-envoy-v30.11.0` or later, which `build-dispatch-build.sh` refuses to go below: it writes the default assignee every project needs since migration `20261111210103`, it serves on the port the harness holds for it, as A does, and signs cookies with the run's shared key, so no run names a port for B and the run's global setup checks it like any other B.
 `e2e/cross-build.multiprocess.e2e.ts` splits each browser context, its page from one build and its API, sockets and `/auth` from the other.
 It refuses a `DISPATCH_E2E_WEB_DIST_B` other than A's dist without `DISPATCH_E2E_BINARY_B`, since it reads a page of B only from the build beside that binary.
+
+With B the release before this one, the spec also holds the rollout window: this build's page on
+B's server, where B knows no member, query key or route that this build's server adds. Each of
+its rows reads B's first answer and branches on it, so it keeps passing once that release carries
+them: Details' history reads with `exclude_types` and shows its read error with Retry where B
+answers `400 QUERY_KEY_UNKNOWN`; a Dispatch sign-in approved from the machine-login page is
+refused `400 SCOPES_REQUIRED` by the fake broker where B drops `scopes`, and a second press with
+the API pinned to A, under a key of its own, approves it (`e2e/fake-broker.ts` keeps each
+decision it received, which `fakeBrokerDecisions` reads); Threads shows its older-build line where
+B answers the thread routes `404 NO_ROUTE`. Where B serves what the row reads, the row holds the
+plain path instead.
+
+In the first-rollout run (`DISPATCH_E2E_FIRST_ROLLOUT_COMMIT`), B serves no `/api/v2` at all. The
+harness reads A's agents alone before the run and the proxy sends every `/_test/` call to A alone,
+and the direction in which this build's page uses B's server asserts what matters there: the page
+says a new release is in progress, and no `POST`, `PUT`, `PATCH` or `DELETE` of it reached B (the
+proxy's `/_proxy/requests`), and through A the database holds nothing written after the seed.
 
 The two-builds rows take B's web dist alone, served by this tree's server, as CI's multiprocess job gives them the previous release's:
 

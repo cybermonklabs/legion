@@ -708,6 +708,7 @@ var routesNoSeedAnswers = map[string]string{
 	"GET /api/v2/me/signins":                                   "the agent-secrets broker",
 	"GET /api/v2/artifacts/{id}/changes":                       "two stored versions of one document",
 	"GET /api/v2/projects/{key}/spec-check-results":            "a stored result of a spec check, which only a CI run's results token writes, and the commit it is read by (?commit=)",
+	"GET /api/v2/projects/{key}/spec-check-run-reads":          "a read Dispatch recorded of a CI-results run, which only its own read of the run writes, and the commit it is read by (?commit=)",
 }
 
 // routeProbeQueries are the queries the reads of each version that require one are sent, each

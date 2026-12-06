@@ -151,25 +151,26 @@ export async function routeLayoutSockets(page: Page, testInfo: TestInfo): Promis
 }
 
 /** Answers, on replay, one write the recording does not hold: the reader's read mark on an issue
- *  (`PUT /api/v1/me/issues/{key}/state`), with the server's `UserIssueState` - the fields the
- *  mark wrote over what a new reader holds. A replayed issue page sends it and the HAR holds no
+ *  (`PATCH /api/v2/me/marks/issue/{key}`), with the server's `MarkV2` - the fields the mark
+ *  wrote over what a new reader holds. A replayed issue page sends it and the HAR holds no
  *  answer, so the stub aborted it. A read mark is a kept write
  *  (`features/writes/write-storage.ts`): the page sent it again on each load and each retry - six
- *  times in one replayed `issue-conversation` row - and each is a request under `/api/v1/me/`,
+ *  times in one replayed `issue-conversation` row - and each is a request under `/api/v2/me/`,
  *  which the settle wait counts as moving the Inbox number (`e2e/review-routes.ts`). One of the
  *  six, sent as the row moved to its next load, was never answered, and the wait timed out on it.
  *  Answered here, the mark lands once and nothing is sent again. A recording run reaches the
  *  server, which answers it, so this does nothing there. */
 export async function answerIssueReadMarks(page: Page): Promise<void> {
   if (stubRecording()) return;
-  await page.route(/\/api\/v1\/me\/issues\/[^/]+\/state$/, async (route) => {
-    if (route.request().method() !== "PUT") {
+  await page.route(/\/api\/v2\/me\/marks\/issue\/[^/]+$/, async (route) => {
+    if (route.request().method() !== "PATCH") {
       await route.fallback();
       return;
     }
+    const key = decodeURIComponent(new URL(route.request().url()).pathname.split("/").at(-1) ?? "");
     const wrote = (route.request().postDataJSON() ?? {}) as Record<string, unknown>;
     await route.fulfill({
-      json: { dismissed: [], last_read_seq: 0, pinned: false, seq: 0, ...wrote },
+      json: { id: key, kind: "issue", last_read_seq: 0, pinned: false, seq: 0, ...wrote },
     });
   });
 }

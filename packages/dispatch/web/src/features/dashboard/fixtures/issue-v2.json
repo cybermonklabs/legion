@@ -5,6 +5,8 @@
   "title": "Dashboard on today's issue page",
   "status": "triage",
   "priority": null,
+  "resolved_priority": null,
+  "priority_from": null,
   "rank": "U",
   "labels": [],
   "parent": null,
@@ -23,38 +25,19 @@
   "external_links": [],
   "route": null,
   "repo": null,
-  "resolved_repo": "acme/dashboard-515448c6",
-  "created_by": {
-    "kind": "user",
-    "id": "alice",
-    "proven": true
-  },
-  "created_at": "2026-11-25T22:24:58.544458Z",
-  "updated_at": "2026-11-25T22:25:00.359982Z",
+  "resolved_repo": "acme/dashboard-c23f9219",
+  "created_by": { "kind": "user", "id": "alice", "proven": true },
+  "created_at": "2026-11-30T20:21:11.752219Z",
+  "updated_at": "2026-11-30T20:21:13.428916Z",
   "closed_at": null,
-  "primary_artifact_id": "90b617cf-54ed-4268-9e10-b2f79ed42a56",
-  "verification_artifact_id": "cb7db029-25f3-403f-bc93-fceb1c93d52d",
+  "primary_artifact_id": "d4aa5f43-1dd0-4eb5-bd7a-363fff8163f0",
+  "verification_artifact_id": "1097beb1-36dc-4301-b7b7-8ac0ffe3febd",
   "plan_artifact_id": "",
-  "decisions_artifact_id": "cffcd0c6-4a91-4ffc-9e1f-02f0789e37e4",
-  "last_seq": 47,
-  "blocks": [],
-  "route_status": null,
-  "route_holder": null,
-  "route_status_reason": null,
-  "holder_state": null,
-  "last_seen": null,
-  "takeable_at": null,
-  "progress": {
-    "tasks": null,
-    "children": {
-      "done": 3,
-      "total": 7
-    }
-  },
-  "comment_count": 5,
+  "decisions_artifact_id": "495f8f3f-2673-4cfb-b71c-26d41a484e0f",
+  "last_seq": 50,
   "artifacts": [
     {
-      "id": "90b617cf-54ed-4268-9e10-b2f79ed42a56",
+      "id": "d4aa5f43-1dd0-4eb5-bd7a-363fff8163f0",
       "issue_key": "ACME-1",
       "project": "ACME",
       "session_id": null,
@@ -63,71 +46,34 @@
       "name": "spec.md",
       "kind": "doc",
       "primary": true,
-      "created_by": {
-        "kind": "user",
-        "id": "alice",
-        "proven": true
-      },
-      "created_at": "2026-11-25T22:24:58.545478Z",
-      "versions": [
-        {
-          "number": 1,
-          "named": false,
-          "summary": null,
-          "authors": [
-            {
-              "kind": "user",
-              "id": "alice",
-              "proven": true
-            }
-          ],
-          "created_at": "2026-11-25T22:24:58.544458Z",
-          "size": 286
-        },
-        {
-          "number": 2,
-          "named": false,
-          "summary": null,
-          "authors": [
-            {
-              "kind": "session",
-              "id": "dashboard-planner",
-              "origin": {
-                "session_title": "Planner (dashboard)"
-              }
-            }
-          ],
-          "created_at": "2026-11-25T22:24:59.834107Z",
-          "size": 300
-        }
-      ],
+      "created_by": { "kind": "user", "id": "alice", "proven": true },
+      "created_at": "2026-11-30T20:21:11.753995Z",
+      "latest_version": 2,
+      "latest_version_at": "2026-11-30T20:21:13.021326Z",
+      "latest_version_size": 368,
+      "version_count": 2,
       "approval": {
         "state": "awaiting",
         "latest_version": 2,
         "version": 1,
-        "by": {
-          "kind": "user",
-          "id": "alice",
-          "proven": true
-        },
-        "at": "2026-11-25T22:24:59.818716Z",
+        "by": { "kind": "user", "id": "alice", "proven": true },
+        "at": "2026-11-30T20:21:13.011962Z",
         "seq": 29,
-        "ask_id": "a3ed67dd-c9d5-47a2-9ce7-8d32a9162a0b",
-        "content_sha256": "00ab938e39d45f92ff11544742236b1497ba87362c6119778617bd390b363828",
+        "ask_id": "c68202ea-0f45-4145-bcbb-01f9627a044d",
+        "content_sha256": "cb76607f0a2d1f057e9f5a07ca225be1f45967351b1259212b03e2986932c0f1",
         "content_sha256_source": "insert",
         "requested_by": {
           "kind": "session",
           "id": "dashboard-planner",
-          "origin": {
-            "session_title": "Planner (dashboard)"
-          }
+          "origin": { "session_title": "Planner (dashboard)" }
         },
         "waiting_on": "human",
         "kind": "person"
-      }
+      },
+      "unsettled": null
     },
     {
-      "id": "cffcd0c6-4a91-4ffc-9e1f-02f0789e37e4",
+      "id": "495f8f3f-2673-4cfb-b71c-26d41a484e0f",
       "issue_key": "ACME-1",
       "project": "ACME",
       "session_id": null,
@@ -140,52 +86,18 @@
       "created_by": {
         "kind": "session",
         "id": "dashboard-planner",
-        "origin": {
-          "session_title": "Planner (dashboard)"
-        }
+        "origin": { "session_title": "Planner (dashboard)" }
       },
-      "created_at": "2026-11-25T22:24:59.644808Z",
-      "versions": [
-        {
-          "number": 1,
-          "named": false,
-          "summary": null,
-          "authors": [
-            {
-              "kind": "session",
-              "id": "dashboard-planner",
-              "origin": {
-                "session_title": "Planner (dashboard)"
-              }
-            }
-          ],
-          "created_at": "2026-11-25T22:24:59.641148Z",
-          "size": 539
-        },
-        {
-          "number": 2,
-          "named": false,
-          "summary": null,
-          "authors": [
-            {
-              "kind": "session",
-              "id": "dashboard-planner",
-              "origin": {
-                "session_title": "Planner (dashboard)"
-              }
-            }
-          ],
-          "created_at": "2026-11-25T22:24:59.752272Z",
-          "size": 650
-        }
-      ],
-      "approval": {
-        "state": "draft",
-        "latest_version": 2
-      }
+      "created_at": "2026-11-30T20:21:12.890137Z",
+      "latest_version": 2,
+      "latest_version_at": "2026-11-30T20:21:12.972807Z",
+      "latest_version_size": 650,
+      "version_count": 2,
+      "approval": { "state": "draft", "latest_version": 2 },
+      "unsettled": null
     },
     {
-      "id": "cb7db029-25f3-403f-bc93-fceb1c93d52d",
+      "id": "1097beb1-36dc-4301-b7b7-8ac0ffe3febd",
       "issue_key": "ACME-1",
       "project": "ACME",
       "session_id": null,
@@ -198,74 +110,38 @@
       "created_by": {
         "kind": "session",
         "id": "dashboard-planner",
-        "origin": {
-          "session_title": "Planner (dashboard)"
-        }
+        "origin": { "session_title": "Planner (dashboard)" }
       },
-      "created_at": "2026-11-25T22:24:59.940281Z",
-      "versions": [
-        {
-          "number": 1,
-          "named": false,
-          "summary": null,
-          "authors": [
-            {
-              "kind": "session",
-              "id": "dashboard-planner",
-              "origin": {
-                "session_title": "Planner (dashboard)"
-              }
-            }
-          ],
-          "created_at": "2026-11-25T22:24:59.935735Z",
-          "size": 1270
-        },
-        {
-          "number": 2,
-          "named": false,
-          "summary": null,
-          "authors": [
-            {
-              "kind": "session",
-              "id": "dashboard-planner",
-              "origin": {
-                "session_title": "Planner (dashboard)"
-              }
-            }
-          ],
-          "created_at": "2026-11-25T22:25:00.123254Z",
-          "size": 1286
-        }
-      ],
+      "created_at": "2026-11-30T20:21:13.115035Z",
+      "latest_version": 2,
+      "latest_version_at": "2026-11-30T20:21:13.271192Z",
+      "latest_version_size": 1821,
+      "version_count": 2,
       "approval": {
         "state": "stale",
         "latest_version": 2,
         "version": 1,
-        "by": {
-          "kind": "user",
-          "id": "alice",
-          "proven": true
-        },
-        "at": "2026-11-25T22:24:59.977474Z",
+        "by": { "kind": "user", "id": "alice", "proven": true },
+        "at": "2026-11-30T20:21:13.14481Z",
         "seq": 33,
-        "content_sha256": "8de20dc6fb5bd30e600abd1ca16ad200b5e3236ae63d088cfb20ae1ca98f7c62",
+        "content_sha256": "354abd57992577360766c3b59d14506a8995ce9d926b10b48ba3aa104f147587",
         "content_sha256_source": "insert",
         "kind": "person"
-      }
+      },
+      "unsettled": null
     }
   ],
+  "progress": { "tasks": null, "children": { "done": 3, "total": 7 } },
   "open_asks": [
     {
-      "id": "d0df6bf1-6ae7-46aa-ab8f-9485aa38917b",
+      "id": "dab199ba-cb20-4a51-a7b4-84db86c7835d",
       "issue_key": "ACME-1",
       "artifact_id": null,
       "block_id": null,
       "author": {
         "kind": "session",
         "id": "dashboard-planner",
-        "origin": {
-          "session_title": "Planner (dashboard)"
-        }
+        "origin": { "session_title": "Planner (dashboard)" }
       },
       "kind": "question",
       "question": "Which reads does the first load send?",
@@ -273,8 +149,7 @@
       "urgency": "med",
       "anchor": null,
       "state": "open",
-      "opened_event_id": 35,
-      "created_at": "2026-11-25T22:24:59.400925Z",
+      "created_at": "2026-11-30T20:21:12.621499Z",
       "referenced_by_count": 0,
       "revision": 1,
       "edited_at": null,
@@ -288,37 +163,31 @@
         "content": [
           {
             "type": "paragraph",
-            "content": [
-              {
-                "type": "text",
-                "text": "Which reads does the first load send?"
-              }
-            ]
+            "content": [{ "type": "text", "text": "Which reads does the first load send?" }]
           }
         ]
       },
       "options": [],
       "answer": null,
+      "opened_event_id": 35,
+      "ref": "dispatch://ACME-1/ask/dab199ba-cb20-4a51-a7b4-84db86c7835d",
+      "issue": { "key": "ACME-1", "title": "Dashboard on today's issue page", "assignee": "alice" },
+      "document": null,
+      "priority": null,
       "last_reply": {
-        "author": {
-          "kind": "user",
-          "id": "alice",
-          "proven": true
-        },
-        "created_at": "2026-11-25T22:24:59.441297Z"
+        "author": { "kind": "user", "id": "alice", "proven": true },
+        "created_at": "2026-11-30T20:21:12.666088Z"
       }
     },
     {
-      "id": "d2e44219-ef4a-42d0-98da-5b0e9fcff393",
+      "id": "2a5c3593-224a-4561-a32a-ae3fa107c9ad",
       "issue_key": "ACME-1",
       "artifact_id": null,
       "block_id": null,
       "author": {
         "kind": "session",
         "id": "dashboard-planner",
-        "origin": {
-          "session_title": "Planner (dashboard)"
-        }
+        "origin": { "session_title": "Planner (dashboard)" }
       },
       "kind": "question",
       "question": "Who reviews the tile words?",
@@ -326,14 +195,13 @@
       "urgency": "med",
       "anchor": null,
       "state": "open",
-      "opened_event_id": 37,
-      "created_at": "2026-11-25T22:24:59.463695Z",
+      "created_at": "2026-11-30T20:21:12.686799Z",
       "referenced_by_count": 0,
       "revision": 1,
       "edited_at": null,
       "asked_of": "bob",
       "asked_of_by": "alice",
-      "asked_of_at": "2026-11-25T22:24:59.490752Z",
+      "asked_of_at": "2026-11-30T20:21:12.726478Z",
       "waiting_on": "human",
       "waiting_on_person": "bob",
       "question_tree": {
@@ -341,30 +209,28 @@
         "content": [
           {
             "type": "paragraph",
-            "content": [
-              {
-                "type": "text",
-                "text": "Who reviews the tile words?"
-              }
-            ]
+            "content": [{ "type": "text", "text": "Who reviews the tile words?" }]
           }
         ]
       },
       "options": [],
       "answer": null,
+      "opened_event_id": 37,
+      "ref": "dispatch://ACME-1/ask/2a5c3593-224a-4561-a32a-ae3fa107c9ad",
+      "issue": { "key": "ACME-1", "title": "Dashboard on today's issue page", "assignee": "alice" },
+      "document": null,
+      "priority": null,
       "last_reply": null
     },
     {
-      "id": "d2ce7af7-fb20-4bec-8154-f5c8cee30de9",
+      "id": "ffc98334-c0be-425d-b1ac-98b404c764a3",
       "issue_key": "ACME-1",
       "artifact_id": null,
       "block_id": null,
       "author": {
         "kind": "session",
         "id": "dashboard-planner",
-        "origin": {
-          "session_title": "Planner (dashboard)"
-        }
+        "origin": { "session_title": "Planner (dashboard)" }
       },
       "kind": "question",
       "question": "Which order does the list take?",
@@ -372,8 +238,7 @@
       "urgency": "high",
       "anchor": null,
       "state": "open",
-      "opened_event_id": 39,
-      "created_at": "2026-11-25T22:24:59.510501Z",
+      "created_at": "2026-11-30T20:21:12.739909Z",
       "referenced_by_count": 0,
       "revision": 1,
       "edited_at": null,
@@ -387,12 +252,7 @@
         "content": [
           {
             "type": "paragraph",
-            "content": [
-              {
-                "type": "text",
-                "text": "Which order does the list take?"
-              }
-            ]
+            "content": [{ "type": "text", "text": "Which order does the list take?" }]
           }
         ]
       },
@@ -404,29 +264,13 @@
           "label_tree": {
             "type": "doc",
             "content": [
-              {
-                "type": "paragraph",
-                "content": [
-                  {
-                    "type": "text",
-                    "text": "Newest first"
-                  }
-                ]
-              }
+              { "type": "paragraph", "content": [{ "type": "text", "text": "Newest first" }] }
             ]
           },
           "description_tree": {
             "type": "doc",
             "content": [
-              {
-                "type": "paragraph",
-                "content": [
-                  {
-                    "type": "text",
-                    "text": "Newest at the top."
-                  }
-                ]
-              }
+              { "type": "paragraph", "content": [{ "type": "text", "text": "Newest at the top." }] }
             ]
           }
         },
@@ -437,47 +281,34 @@
           "label_tree": {
             "type": "doc",
             "content": [
-              {
-                "type": "paragraph",
-                "content": [
-                  {
-                    "type": "text",
-                    "text": "Oldest first"
-                  }
-                ]
-              }
+              { "type": "paragraph", "content": [{ "type": "text", "text": "Oldest first" }] }
             ]
           },
           "description_tree": {
             "type": "doc",
             "content": [
-              {
-                "type": "paragraph",
-                "content": [
-                  {
-                    "type": "text",
-                    "text": "Oldest at the top."
-                  }
-                ]
-              }
+              { "type": "paragraph", "content": [{ "type": "text", "text": "Oldest at the top." }] }
             ]
           }
         }
       ],
       "answer": null,
+      "opened_event_id": 39,
+      "ref": "dispatch://ACME-1/ask/ffc98334-c0be-425d-b1ac-98b404c764a3",
+      "issue": { "key": "ACME-1", "title": "Dashboard on today's issue page", "assignee": "alice" },
+      "document": null,
+      "priority": null,
       "last_reply": null
     },
     {
-      "id": "1a3fc3ff-0755-41d7-8ff9-eb92c712de84",
+      "id": "82361e83-849e-49d8-8c4e-b6de4199d8dc",
       "issue_key": "ACME-1",
       "artifact_id": null,
       "block_id": null,
       "author": {
         "kind": "session",
         "id": "dashboard-planner",
-        "origin": {
-          "session_title": "Planner (dashboard)"
-        }
+        "origin": { "session_title": "Planner (dashboard)" }
       },
       "kind": "question",
       "question": "What does the line say when nothing waits?",
@@ -485,8 +316,7 @@
       "urgency": "med",
       "anchor": null,
       "state": "open",
-      "opened_event_id": 40,
-      "created_at": "2026-11-25T22:24:59.538939Z",
+      "created_at": "2026-11-30T20:21:12.788277Z",
       "referenced_by_count": 0,
       "revision": 1,
       "edited_at": null,
@@ -500,30 +330,28 @@
         "content": [
           {
             "type": "paragraph",
-            "content": [
-              {
-                "type": "text",
-                "text": "What does the line say when nothing waits?"
-              }
-            ]
+            "content": [{ "type": "text", "text": "What does the line say when nothing waits?" }]
           }
         ]
       },
       "options": [],
       "answer": null,
+      "opened_event_id": 40,
+      "ref": "dispatch://ACME-1/ask/82361e83-849e-49d8-8c4e-b6de4199d8dc",
+      "issue": { "key": "ACME-1", "title": "Dashboard on today's issue page", "assignee": "alice" },
+      "document": null,
+      "priority": null,
       "last_reply": null
     },
     {
-      "id": "b063388c-4df9-4db0-9cd5-414330fde25f",
+      "id": "9150e35e-19f6-4df2-84c2-f9d293f2bd6e",
       "issue_key": "ACME-1",
       "artifact_id": null,
       "block_id": null,
       "author": {
         "kind": "session",
         "id": "dashboard-planner",
-        "origin": {
-          "session_title": "Planner (dashboard)"
-        }
+        "origin": { "session_title": "Planner (dashboard)" }
       },
       "kind": "question",
       "question": "Does a reply from here mark the thread read?",
@@ -531,8 +359,7 @@
       "urgency": "med",
       "anchor": null,
       "state": "open",
-      "opened_event_id": 41,
-      "created_at": "2026-11-25T22:24:59.568038Z",
+      "created_at": "2026-11-30T20:21:12.819453Z",
       "referenced_by_count": 0,
       "revision": 1,
       "edited_at": null,
@@ -546,39 +373,35 @@
         "content": [
           {
             "type": "paragraph",
-            "content": [
-              {
-                "type": "text",
-                "text": "Does a reply from here mark the thread read?"
-              }
-            ]
+            "content": [{ "type": "text", "text": "Does a reply from here mark the thread read?" }]
           }
         ]
       },
       "options": [],
       "answer": null,
+      "opened_event_id": 41,
+      "ref": "dispatch://ACME-1/ask/9150e35e-19f6-4df2-84c2-f9d293f2bd6e",
+      "issue": { "key": "ACME-1", "title": "Dashboard on today's issue page", "assignee": "alice" },
+      "document": null,
+      "priority": null,
       "last_reply": {
         "author": {
           "kind": "session",
           "id": "dashboard-planner",
-          "origin": {
-            "session_title": "Planner (dashboard)"
-          }
+          "origin": { "session_title": "Planner (dashboard)" }
         },
-        "created_at": "2026-11-25T22:24:59.607578Z"
+        "created_at": "2026-11-30T20:21:12.865193Z"
       }
     },
     {
-      "id": "a3ed67dd-c9d5-47a2-9ce7-8d32a9162a0b",
+      "id": "c68202ea-0f45-4145-bcbb-01f9627a044d",
       "issue_key": "ACME-1",
       "artifact_id": null,
       "block_id": null,
       "author": {
         "kind": "session",
         "id": "dashboard-planner",
-        "origin": {
-          "session_title": "Planner (dashboard)"
-        }
+        "origin": { "session_title": "Planner (dashboard)" }
       },
       "kind": "approval",
       "question": "Approve spec.md (version 2)?",
@@ -586,28 +409,23 @@
       "urgency": "high",
       "anchor": null,
       "state": "open",
-      "opened_event_id": 50,
-      "created_at": "2026-11-25T22:24:59.873127Z",
+      "created_at": "2026-11-30T20:21:13.06092Z",
       "referenced_by_count": 0,
       "revision": 1,
       "edited_at": null,
       "approval": {
-        "artifact_id": "90b617cf-54ed-4268-9e10-b2f79ed42a56",
+        "artifact_id": "d4aa5f43-1dd0-4eb5-bd7a-363fff8163f0",
         "name": "spec.md",
         "version": 2,
         "requested_version": 2,
         "approved": {
           "version": 1,
-          "at": "2026-11-25T22:24:59.818716Z",
-          "by": {
-            "kind": "user",
-            "id": "alice",
-            "proven": true
-          }
+          "at": "2026-11-30T20:21:13.011962Z",
+          "by": { "kind": "user", "id": "alice", "proven": true }
         },
         "documents": [
           {
-            "artifact_id": "90b617cf-54ed-4268-9e10-b2f79ed42a56",
+            "artifact_id": "d4aa5f43-1dd0-4eb5-bd7a-363fff8163f0",
             "name": "spec.md",
             "version": 2,
             "requested_version": 2
@@ -630,12 +448,7 @@
         "content": [
           {
             "type": "paragraph",
-            "content": [
-              {
-                "type": "text",
-                "text": "Approve spec.md (version 2)?"
-              }
-            ]
+            "content": [{ "type": "text", "text": "Approve spec.md (version 2)?" }]
           }
         ]
       },
@@ -646,29 +459,14 @@
           "description": "Approve this version of the document.",
           "label_tree": {
             "type": "doc",
-            "content": [
-              {
-                "type": "paragraph",
-                "content": [
-                  {
-                    "type": "text",
-                    "text": "Approve"
-                  }
-                ]
-              }
-            ]
+            "content": [{ "type": "paragraph", "content": [{ "type": "text", "text": "Approve" }] }]
           },
           "description_tree": {
             "type": "doc",
             "content": [
               {
                 "type": "paragraph",
-                "content": [
-                  {
-                    "type": "text",
-                    "text": "Approve this version of the document."
-                  }
-                ]
+                "content": [{ "type": "text", "text": "Approve this version of the document." }]
               }
             ]
           }
@@ -680,15 +478,7 @@
           "label_tree": {
             "type": "doc",
             "content": [
-              {
-                "type": "paragraph",
-                "content": [
-                  {
-                    "type": "text",
-                    "text": "Request changes"
-                  }
-                ]
-              }
+              { "type": "paragraph", "content": [{ "type": "text", "text": "Request changes" }] }
             ]
           },
           "description_tree": {
@@ -697,10 +487,7 @@
               {
                 "type": "paragraph",
                 "content": [
-                  {
-                    "type": "text",
-                    "text": "Say what must change before it can be approved."
-                  }
+                  { "type": "text", "text": "Say what must change before it can be approved." }
                 ]
               }
             ]
@@ -708,6 +495,11 @@
         }
       ],
       "answer": null,
+      "opened_event_id": 50,
+      "ref": "dispatch://ACME-1/ask/c68202ea-0f45-4145-bcbb-01f9627a044d",
+      "issue": { "key": "ACME-1", "title": "Dashboard on today's issue page", "assignee": "alice" },
+      "document": null,
+      "priority": null,
       "last_reply": null
     }
   ],
@@ -718,7 +510,7 @@
       "status": "done",
       "subtree_done": 1,
       "subtree_total": 1,
-      "active_at": "2026-11-25T22:24:58.73819Z",
+      "active_at": "2026-11-30T20:21:12.27706Z",
       "external_links": []
     },
     {
@@ -727,7 +519,7 @@
       "status": "in_progress",
       "subtree_done": 0,
       "subtree_total": 1,
-      "active_at": "2026-11-25T22:24:58.873181Z",
+      "active_at": "2026-11-30T20:21:12.322269Z",
       "external_links": []
     },
     {
@@ -736,7 +528,7 @@
       "status": "done",
       "subtree_done": 1,
       "subtree_total": 1,
-      "active_at": "2026-11-25T22:24:58.964392Z",
+      "active_at": "2026-11-30T20:21:12.438636Z",
       "external_links": []
     },
     {
@@ -745,7 +537,7 @@
       "status": "todo",
       "subtree_done": 0,
       "subtree_total": 1,
-      "active_at": "2026-11-25T22:24:59.062296Z",
+      "active_at": "2026-11-30T20:21:12.376387Z",
       "external_links": []
     },
     {
@@ -754,7 +546,7 @@
       "status": "needs_review",
       "subtree_done": 0,
       "subtree_total": 1,
-      "active_at": "2026-11-25T22:24:59.130181Z",
+      "active_at": "2026-11-30T20:21:12.34978Z",
       "external_links": []
     },
     {
@@ -763,7 +555,7 @@
       "status": "done",
       "subtree_done": 1,
       "subtree_total": 1,
-      "active_at": "2026-11-25T22:24:59.217403Z",
+      "active_at": "2026-11-30T20:21:12.474393Z",
       "external_links": []
     },
     {
@@ -772,10 +564,18 @@
       "status": "backlog",
       "subtree_done": 0,
       "subtree_total": 1,
-      "active_at": "2026-11-25T22:24:59.274958Z",
+      "active_at": "2026-11-30T20:21:12.410132Z",
       "external_links": []
     }
   ],
   "design_gates": [],
+  "reach": {
+    "route_status": null,
+    "route_holder": null,
+    "route_status_reason": null,
+    "holder_state": null,
+    "last_seen": null,
+    "takeable_at": null
+  },
   "referenced_by_count": 10
 }

@@ -3,7 +3,7 @@
     "id": "0e9b6f1a-2c3d-4e5f-8a7b-000000000001",
     "issue_key": "ACME-1",
     "phase": "review",
-    "version": 11,
+    "version": 21,
     "author": {
       "kind": "session",
       "id": "0e9b6f1a-2c3d-4e5f-8a7b-0000000000a1",
@@ -14,7 +14,7 @@
         "session_title": "Legion reviewer · ACME-1"
       }
     },
-    "created_at": "2026-11-26T10:47:01.904417Z",
+    "created_at": "2026-11-28T02:09:16.859728Z",
     "body": "{\"head\":\"0123456789abcdef0123456789abcdef01234567\"}\n"
   },
   {
@@ -32,8 +32,8 @@
         "session_title": "Legion implementer · ACME-1"
       }
     },
-    "created_at": "2026-11-26T01:01:42.438779Z",
-    "body": "{\"head\":\"89abcdef0123456789abcdef0123456789abcdef\",\"note\":\"The round's checks are in dispatch://ACME-1/artifact/notes-md, and each of them passes at this head.\"}\n"
+    "created_at": "2026-11-26T17:30:09.456696Z",
+    "body": "{\"head\":\"56789abcdef0123456789abcdef0123456789abc\",\"note\":\"The round's checks are in dispatch://ACME-1/artifact/notes-md, and each of them passes at this head.\"}"
   },
   {
     "id": "0e9b6f1a-2c3d-4e5f-8a7b-000000000003",
@@ -50,8 +50,8 @@
         "session_title": "Legion tester · ACME-1"
       }
     },
-    "created_at": "2026-11-26T10:21:41.321579Z",
-    "body": "{\"head\":\"0123456789abcdef0123456789abcdef01234567\",\"implementerProof\":{\"verdict\":\"verified\",\"how\":\"Round 28 at 01234567: each check of the plan was run again by its command, and each passed.\"},\"failures\":[],\"failed\":0}\n"
+    "created_at": "2026-11-26T20:48:53.665923Z",
+    "body": "{\"head\":\"abcdef0123456789abcdef0123456789abcdef01\",\"implementerProof\":{\"verdict\":\"verified\",\"how\":\"Neutral words for how.\"},\"failures\":[],\"failed\":0}\n"
   },
   {
     "id": "0e9b6f1a-2c3d-4e5f-8a7b-000000000004",
@@ -68,14 +68,14 @@
         "session_title": "Legion reviewer · ACME-1"
       }
     },
-    "created_at": "2026-11-25T13:33:07.1336Z",
-    "body": "{\"schemaVersion\":1,\"phase\":\"review\",\"issue\":\"ACME-1\",\"head\":\"fedcba9876543210fedcba9876543210fedcba98\",\"decision\":\"changes_requested\",\"critical\":0,\"important\":0,\"minor\":2,\"keyFindings\":[{\"severity\":\"minor\",\"file\":\"packages/example/store/read.go\",\"description\":\"The read's comment says it records nothing, and it records one line.\"},{\"severity\":\"minor\",\"file\":\"packages/example/.changes/unreleased/note.yaml\",\"description\":\"Two places name the old limit, and the code holds the new one.\"}]}\n"
+    "created_at": "2026-11-22T03:33:43.40968Z",
+    "body": "{\"schemaVersion\":1,\"phase\":\"review\",\"issue\":\"ACME-1\",\"head\":\"f0123456789abcdef0123456789abcdef0123456\",\"decision\":\"changes_requested\",\"critical\":0,\"important\":2,\"minor\":4,\"keyFindings\":[{\"severity\":\"important\",\"file\":\"packages/example/store/read.go\",\"description\":\"Neutral words for key findings 1 description.\"},{\"severity\":\"important\",\"file\":\"packages/example/.changes/unreleased/note.yaml\",\"description\":\"Neutral words for key findings 2 description.\"},{\"severity\":\"minor\",\"file\":\"packages/example/store/write.go\",\"description\":\"Neutral words for key findings 3 description.\"}]}\n"
   },
   {
     "id": "0e9b6f1a-2c3d-4e5f-8a7b-000000000005",
     "issue_key": "ACME-2",
     "phase": "implement",
-    "version": 7,
+    "version": 11,
     "author": {
       "kind": "session",
       "id": "0e9b6f1a-2c3d-4e5f-8a7b-0000000000a5",
@@ -86,8 +86,8 @@
         "session_title": "Legion implementer · ACME-2"
       }
     },
-    "created_at": "2026-11-24T08:12:30.5Z",
-    "body": "{\"schemaVersion\":1,\"phase\":\"implement\",\"issue\":\"ACME-2\",\"filesChanged\":[\"Head 0123456789ab: the store writes each row once.\",\"This round answers the review's two findings.\",\"Three forward merges of the base keep the branch current.\"],\"For the root to delete\":[\"Nothing of this child is the root's to delete.\"],\"For dispatch://ACME-3 to delete\":[\"The four arms of the old view.\",\"The join that the new table replaces.\"],\"trickyParts\":[\"Every check of the round was run at its head.\",\"The second pass over the store found one more caller.\"],\"deviations\":[\"The seed writes one more type than the plan names.\"],\"openQuestions\":[],\"discoveredComplexity\":[\"The base's newest change makes each package build again.\"],\"classSearch\":[{\"finding\":\"a column moved outside the store\",\"class\":\"a column moved outside the store\",\"command\":\"grep -rn 'into rows' packages/example\",\"result\":\"No write outside the store.\"},{\"finding\":\"a key that leaves out its project\",\"class\":\"a key that leaves out its project\",\"command\":\"grep -n 'unique' packages/example/schema.sql\",\"result\":\"Both keys name the project.\"}],\"head\":\"0123456789abcdef0123456789abcdef01234567\"}\n"
+    "created_at": "2026-11-17T16:26:47.460029Z",
+    "body": "{\"schemaVersion\":1,\"phase\":\"implement\",\"issue\":\"ACME-2\",\"head\":\"456789abcdef0123456789abcdef0123456789ab\",\"pullRequest\":\"Neutral words for pull request.\",\"testCommands\":[\"Neutral words for test commands, item 1.\",\"Neutral words for test commands, item 2.\",\"Neutral words for test commands, item 3.\"],\"trickyParts\":[\"Neutral words for tricky parts, item 1.\",\"Neutral words for tricky parts, item 2.\",\"Neutral words for tricky parts, item 3.\"],\"deviations\":[\"Neutral words for deviations, item 1.\",\"Neutral words for deviations, item 2.\",\"Neutral words for deviations, item 3.\"],\"openQuestions\":[\"Neutral words for open questions, item 1.\"],\"discoveredComplexity\":[\"Neutral words for discovered complexity, item 1.\",\"Neutral words for discovered complexity, item 2.\",\"Neutral words for discovered complexity, item 3.\"],\"classSearch\":[{\"finding\":\"Neutral words for class search 1 finding.\",\"class\":\"Neutral words for class search 1 class.\",\"command\":\"Neutral words for class search 1 command.\",\"result\":\"Neutral words for class search 1 result.\"},{\"finding\":\"Neutral words for class search 2 finding.\",\"class\":\"Neutral words for class search 2 class.\",\"command\":\"Neutral words for class search 2 command.\",\"result\":\"Neutral words for class search 2 result.\"},{\"finding\":\"Neutral words for class search 3 finding.\",\"class\":\"Neutral words for class search 3 class.\",\"command\":\"Neutral words for class search 3 command.\",\"result\":\"Neutral words for class search 3 result.\"}],\"filesChanged\":[\"Neutral words for files changed, item 1.\",\"Neutral words for files changed, item 2.\",\"Neutral words for files changed, item 3.\"],\"round4\":{\"trigger\":\"Neutral words for trigger.\",\"factTable\":\"Neutral words for fact table.\",\"readerList\":\"Neutral words for reader list.\",\"fixes\":[\"Neutral words for fixes, item 1.\",\"Neutral words for fixes, item 2.\",\"Neutral words for fixes, item 3.\"],\"verification\":\"Neutral words for verification.\",\"leftForTheTester\":[\"Neutral words for left for the tester, item 1.\",\"Neutral words for left for the tester, item 2.\"]},\"round5\":{\"trigger\":\"Neutral words for trigger.\",\"commits\":[\"Neutral words for commits, item 1.\",\"Neutral words for commits, item 2.\",\"Neutral words for commits, item 3.\"],\"factTable\":\"Neutral words for fact table.\"},\"round6\":{\"trigger\":\"Neutral words for trigger.\",\"commits\":[\"Neutral words for commits, item 1.\",\"Neutral words for commits, item 2.\",\"Neutral words for commits, item 3.\"],\"placesChanged\":{\"Topic 1 of the round\":[\"Neutral words for  f1 what brings a retired child architect back (fresh_session; a plain retry reaches any retired claim), item 1.\",\"Neutral words for  f1 what brings a retired child architect back (fresh_session; a plain retry reaches any retired claim), item 2.\",\"Neutral words for  f1 what brings a retired child architect back (fresh_session; a plain retry reaches any retired claim), item 3.\"],\"Topic 2 of the round\":[\"Neutral words for  f2  reenter child's roles (a merged child's checking role is live only inside a look), item 1.\",\"Neutral words for  f2  reenter child's roles (a merged child's checking role is live only inside a look), item 2.\",\"Neutral words for  f2  reenter child's roles (a merged child's checking role is live only inside a look), item 3.\"],\"Topic 3 of the round\":[\"Neutral words for  f3 the window before a child architect holds its role, stated by the deciding function, item 1.\",\"Neutral words for  f3 the window before a child architect holds its role, stated by the deciding function, item 2.\",\"Neutral words for  f3 the window before a child architect holds its role, stated by the deciding function, item 3.\"],\"Topic 4 of the round\":[\"Neutral words for  f4 which session a start uses, stated once in supervise's  machine.forget session, item 1.\",\"Neutral words for  f4 which session a start uses, stated once in supervise's  machine.forget session, item 2.\",\"Neutral words for  f4 which session a start uses, stated once in supervise's  machine.forget session, item 3.\"]},\"filesChanged\":[\"Neutral words for files changed, item 1.\",\"Neutral words for files changed, item 2.\",\"Neutral words for files changed, item 3.\"],\"readings\":\"Neutral words for readings.\",\"factTable\":\"Neutral words for fact table.\"},\"round7\":{\"trigger\":\"Neutral words for trigger.\",\"findings\":[{\"finding\":\"Neutral words for findings 1 finding.\",\"commit\":\"Neutral words for findings 1 commit.\",\"change\":\"Neutral words for findings 1 change.\"},{\"finding\":\"Neutral words for findings 2 finding.\",\"commit\":\"Neutral words for findings 2 commit.\",\"change\":\"Neutral words for findings 2 change.\"},{\"finding\":\"Neutral words for findings 3 finding.\",\"commit\":\"Neutral words for findings 3 commit.\",\"change\":\"Neutral words for findings 3 change.\"}],\"simplify\":\"Neutral words for simplify.\",\"threads\":\"Neutral words for threads.\",\"commits\":[\"Neutral words for commits, item 1.\",\"Neutral words for commits, item 2.\",\"Neutral words for commits, item 3.\"],\"filesChanged\":[\"Neutral words for files changed, item 1.\",\"Neutral words for files changed, item 2.\",\"Neutral words for files changed, item 3.\"]},\"round8\":{\"trigger\":\"Neutral words for trigger.\",\"commit\":\"Neutral words for commit.\",\"change\":\"Neutral words for change.\",\"claimACorrection\":\"Neutral words for claim a correction.\",\"statusOnlySearch\":{\"command\":\"Neutral words for command.\",\"result\":\"Neutral words for result.\"},\"commits\":[\"Neutral words for commits, item 1.\",\"Neutral words for commits, item 2.\"],\"simplifyPass\":\"Neutral words for simplify pass.\",\"evidence\":[\"Neutral words for evidence, item 1.\",\"Neutral words for evidence, item 2.\"],\"k1RunNote\":\"Neutral words for k1 run note.\"},\"round9\":{\"trigger\":\"Neutral words for trigger.\",\"commit\":\"Neutral words for commit.\",\"changes\":[\"Neutral words for changes, item 1.\",\"Neutral words for changes, item 2.\",\"Neutral words for changes, item 3.\"],\"rewrap\":\"Neutral words for rewrap.\",\"noOtherAssertion\":\"Neutral words for no other assertion.\",\"simplifyPass\":\"Neutral words for simplify pass.\",\"threads\":[\"Neutral words for threads, item 1.\",\"Neutral words for threads, item 2.\",\"Neutral words for threads, item 3.\"],\"evidence\":\"Neutral words for evidence.\"},\"round10\":{\"trigger\":\"Neutral words for trigger.\",\"commits\":[],\"change\":\"Neutral words for change.\",\"evidence\":\"Neutral words for evidence.\",\"learningForRetro\":\"Neutral words for learning for retro.\"}}"
   },
   {
     "id": "0e9b6f1a-2c3d-4e5f-8a7b-000000000006",
@@ -104,7 +104,7 @@
         "session_title": "Legion planner · ACME-1"
       }
     },
-    "created_at": "2026-11-20T09:00:00.25Z",
-    "body": "{\"schemaVersion\":1,\"phase\":\"plan\",\"issue\":\"ACME-1\",\"head\":\"13579bdf13579bdf13579bdf13579bdf13579bdf\",\"plan\":{\"document\":\"dispatch://ACME-1/artifact/plan-md\",\"version\":6},\"requiredSkills\":{\"implement\":[\"worker: the plan's tasks in order\",\"ci: a new job of its own\"],\"test\":[\"worker: the checks, each by its command\"],\"review\":[\"worker: the range of the change\"]},\"gapAnalysis\":{\"findings\":[{\"finding\":\"A whole read in one line\",\"answer\":\"D2 and D3: one read, one line.\"},{\"finding\":\"Order and repeats\",\"answer\":\"D1: a new order of its own.\"}]},\"planReview\":{\"verdict\":\"approved\",\"rounds\":5,\"notes\":[\"Rounds 1 to 4 approved with notes.\",\"Round 5's notes are taken in.\"]},\"specDepartures\":[{\"spec\":\"Each event goes on one lane.\",\"plan\":\"One lane for each project.\",\"evidence\":\"Lanes for each issue run out of room.\",\"outcome\":{\"kind\":\"unchanged\"}}]}\n"
+    "created_at": "2026-11-17T02:00:06.903459Z",
+    "body": "{\"schemaVersion\":1,\"phase\":\"plan\",\"issue\":\"ACME-1\",\"head\":\"9abcdef0123456789abcdef0123456789abcdef0\",\"plan\":\"dispatch://ACME-1/artifact/plan-md, version 6\",\"requiredSkills\":{\"implement\":[\"Neutral words for implement, item 1.\",\"Neutral words for implement, item 2.\",\"Neutral words for implement, item 3.\"],\"test\":[\"Neutral words for test, item 1.\",\"Neutral words for test, item 2.\",\"Neutral words for test, item 3.\"],\"review\":[\"Neutral words for review, item 1.\",\"Neutral words for review, item 2.\",\"Neutral words for review, item 3.\"]},\"gapAnalysis\":{\"findings\":[{\"finding\":\"Neutral words for findings 1 finding.\",\"answer\":\"Neutral words for findings 1 answer.\"},{\"finding\":\"Neutral words for findings 2 finding.\",\"answer\":\"Neutral words for findings 2 answer.\"},{\"finding\":\"Neutral words for findings 3 finding.\",\"answer\":\"Neutral words for findings 3 answer.\"}]},\"planReview\":{\"verdict\":\"approved\",\"rounds\":9},\"specDepartures\":[{\"spec\":\"Neutral words for spec departures 1 spec.\",\"plan\":\"dispatch://ACME-1/artifact/plan-md, version 6\",\"evidence\":\"Neutral words for spec departures 1 evidence.\",\"outcome\":{\"kind\":\"unchanged\"}},{\"spec\":\"Neutral words for spec departures 2 spec.\",\"plan\":\"dispatch://ACME-1/artifact/plan-md, version 6\",\"evidence\":\"Neutral words for spec departures 2 evidence.\",\"outcome\":{\"kind\":\"unchanged\"}},{\"spec\":\"Neutral words for spec departures 3 spec.\",\"plan\":\"dispatch://ACME-1/artifact/plan-md, version 6\",\"evidence\":\"Neutral words for spec departures 3 evidence.\",\"outcome\":{\"kind\":\"unchanged\"}}],\"implementerNotes\":[\"Neutral words for implementer notes, item 1.\",\"Neutral words for implementer notes, item 2.\"]}"
   }
 ]

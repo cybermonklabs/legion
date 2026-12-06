@@ -4,7 +4,7 @@ import type { TrackStep } from "./phase-track";
 
 /**
  * The rounds the phase track draws on its counted steps:
- * the issue's handoffs (`GET /api/v1/issues/{key}/handoffs`, read under `["handoffs", key]`, the
+ * the issue's handoffs (`GET /api/v2/issues/{key}/handoffs`, read under `["handoffs", key]`, the
  * key `conversation/ConversationTab.tsx` reads them under) counted by phase, each count with the
  * id of its phase's newest handoff. Pure: it counts what the read holds and lists no handoff.
  */

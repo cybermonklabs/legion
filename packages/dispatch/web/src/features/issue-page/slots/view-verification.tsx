@@ -4,7 +4,7 @@ import { useLocation } from "react-router-dom";
 
 import { primarySpec } from "../../../api/issue-cache";
 import { artifactBlocksQuery, issueCoverageQuery, issueResultsQuery } from "../../../api/queries";
-import type { CheckBlock } from "../../../api/types";
+import type { CheckV2 } from "../../../api/types";
 import { EVENT_FRESH, standsFailed } from "../../refs/reference-target";
 import { useAddressTarget } from "../address-target";
 import { issueAddress } from "../issue-address";
@@ -111,7 +111,7 @@ export function ViewVerificationSlot({
  * read by their own options alone.
  */
 export function useVerificationReads(issueKey: string): {
-  checks: readonly CheckBlock[];
+  checks: readonly CheckV2[];
   /** The document whose blocks are read: none where the results read holds no check. */
   documentId: string | undefined;
   reads: VerificationReads;
@@ -125,7 +125,7 @@ export function useVerificationReads(issueKey: string): {
   // again by age and the view's reads cannot drift from the tree's.
   const coverage = useQuery({ ...issueCoverageQuery(issueKey), ...EVENT_FRESH });
   const results = useQuery({ ...issueResultsQuery(issueKey), ...EVENT_FRESH });
-  const checks = useMemo(() => results.data?.checks ?? [], [results.data]);
+  const checks = useMemo(() => results.data?.items ?? [], [results.data]);
   // The blocks read of the Verification document too: a check learns the statements it serves
   // from its block's `serves` pointer, which only that read carries (`tree-drafts.ts`). Drawn
   // before it answers, every check would stand at the table's foot as one that serves no

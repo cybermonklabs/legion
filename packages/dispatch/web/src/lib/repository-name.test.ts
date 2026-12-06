@@ -13,7 +13,7 @@ import { keyedAttempt } from "../__tests__/keyed-attempt";
 import { boxTakes, rowsAsTyped, serverTakes } from "../__tests__/repository-rows";
 import { api } from "../api/client";
 import { repoParams } from "../api/paths";
-import type { Project } from "../api/types";
+import type { ProjectV2 } from "../api/types";
 import { warmMarkdownRenderer } from "../features/refs/markdown-engine";
 import { ArchitectureSourcesSection } from "../features/settings/ArchitectureSourcesSection";
 import { NOT_OWNER_NAME } from "../features/settings/classes";
@@ -76,7 +76,7 @@ test("repoParams answers each accepted row's halves, and refuses each refused ro
 // when the box holds what the project holds already.
 test("the default-repository cell sends each row the server takes, and refuses each it refuses", async () => {
   const user = userEvent.setup();
-  let projects: Project[] = rowsAsTyped.map((_, index) => ({
+  let projects: ProjectV2[] = rowsAsTyped.map((_, index) => ({
     created_at: "2026-09-01T00:00:00Z",
     gated_steps: [],
     key: `R${index}`,
@@ -88,12 +88,14 @@ test("the default-repository cell sends each row the server takes, and refuses e
   const listDefaults = spyOn(api, "listProjectDefaultAssignees").mockResolvedValue([]);
   // The server stores the name lower-cased, as it answers.
   const put = spyOn(api, "putProjectDefaultRepository").mockImplementation(
-    async (project, { repo }) => {
+    async (project, repo) => {
       const stored = repo === null ? null : repo.toLowerCase();
       projects = projects.map((row) =>
-        row.key === project && stored !== null ? { ...row, default_repo: stored } : row
+        row.key === project && stored !== null ? { ...row, default_repository: stored } : row
       );
-      return { project, repo: stored };
+      const saved = projects.find((row) => row.key === project);
+      if (saved === undefined) throw new Error(`the project ${project} is unknown`);
+      return { ...saved };
     }
   );
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -133,7 +135,7 @@ test("the default-repository cell sends each row the server takes, and refuses e
         value,
         refusal: repository === null ? NOT_OWNER_NAME : null,
         // An emptied box clears the default, which the project does not hold: nothing is sent.
-        sent: repository === null || repository === "clear" ? [] : [{ repo: typed }],
+        sent: repository === null || repository === "clear" ? [] : [typed],
       }))
     );
     for (const call of put.mock.calls) expect(call[2]).toEqual(keyedAttempt);

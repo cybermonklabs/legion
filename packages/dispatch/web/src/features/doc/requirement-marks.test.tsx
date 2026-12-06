@@ -14,6 +14,7 @@ import { collectClassTokens } from "../../theme/classes-in-build-css";
 import { ruleDeclarations, topLevelBlocks, withoutComments } from "../../theme/css-source";
 import { isRawColorUtility } from "../../theme/raw-color-pattern";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { referencesRead } from "../refs/reference-fixture";
 import { installTypedBlocks, type RequirementBlockHost } from "./ask-block";
 import { RequirementMarks } from "./requirement-marks";
 import { compiledBlockSchema } from "./schema";
@@ -32,10 +33,9 @@ beforeAll(async () => {
 let getReferences: Mock<typeof api.getReferences>;
 
 beforeEach(() => {
-  getReferences = spyOn(api, "getReferences").mockImplementation(async (reference) => ({
-    edges: [],
-    node: graphNode({ id: reference, kind: "block", ref: reference }),
-  }));
+  getReferences = spyOn(api, "getReferences").mockImplementation(async (reference) =>
+    referencesRead(graphNode({ id: reference, kind: "block", ref: reference }))
+  );
 });
 
 afterEach(() => {

@@ -14,9 +14,11 @@ import { answerAskSnoozes } from "../../__tests__/send-answers";
 import { ApiError } from "../../api/client";
 import { whoAmIQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
+import { markOf } from "../agents/marks-fixture";
 import { replyRow } from "../threads/replies-fixture";
 import { issueAsk } from "./inbox-fixture";
 import { type InboxListRow, rowId } from "./list-row";
+import { withSnooze } from "./snooze";
 import { useInboxSelection } from "./useInboxSelection";
 
 const UNTIL = "2026-11-20T09:00:00Z";
@@ -169,7 +171,7 @@ test("contracting a range does not restore a successfully snoozed ask that stays
     if (id === refused.id) {
       throw new ApiError(400, { code: "SNOOZE_INPUT", error: "snoozed_until is too far" });
     }
-    return { snoozed_until: UNTIL };
+    return markOf("ask", id, { snoozed_until: UNTIL });
   });
   const { hook, marked } = renderSelection(list);
   try {
@@ -185,7 +187,7 @@ test("contracting a range does not restore a successfully snoozed ask that stays
     expect(marked()).toEqual(["c2", "c3", refused.id, "c4"]);
 
     // The row moves to Later without leaving the candidates.
-    list.listed[3] = { ask: { ...snoozed, snoozed_until: UNTIL }, kind: "ask" };
+    list.listed[3] = { ask: withSnooze(snoozed, UNTIL), kind: "ask" };
     list.drawn = [...list.drawn.filter((id) => id !== snoozed.id), snoozed.id];
     hook.rerender();
     act(() => hook.result.current.markRange(row("c3"), true));
@@ -204,7 +206,7 @@ test("a successfully snoozed anchor still drawn in Later cannot extend the next 
   const anchor = issueAsk({ id: "ask-1" });
   list.listed.splice(2, 0, { ask: anchor, kind: "ask" });
   list.drawn = list.listed.map(rowId);
-  answerAskSnoozes().mockResolvedValue({ snoozed_until: UNTIL });
+  answerAskSnoozes().mockResolvedValue(markOf("ask", anchor.id, { snoozed_until: UNTIL }));
   const { hook, marked } = renderSelection(list);
   try {
     act(() => hook.result.current.onMark(anchor.id));
@@ -212,7 +214,7 @@ test("a successfully snoozed anchor still drawn in Later cannot extend the next 
     expect(marked()).toEqual([anchor.id, "c3"]);
 
     await act(() => hook.result.current.snoozePick(UNTIL));
-    list.listed[2] = { ask: { ...anchor, snoozed_until: UNTIL }, kind: "ask" };
+    list.listed[2] = { ask: withSnooze(anchor, UNTIL), kind: "ask" };
     list.drawn = [...list.drawn.filter((id) => id !== anchor.id), anchor.id];
     hook.rerender();
     expect(marked()).toEqual(["c3"]);

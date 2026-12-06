@@ -446,7 +446,6 @@ async function drawPendingWrites(): Promise<void> {
           detail: null,
           kind: plainWrite,
           label,
-          method: "PATCH",
           presentation: "indicator",
           write,
         })
@@ -758,15 +757,17 @@ const CLAIMED: IssueDetails = {
   children: [],
   claim: { actor: { id: "alice", kind: "user" }, at: "2026-09-24T06:00:00Z" },
   design_gates: [],
-  holder_state: null,
-  last_seen: null,
   open_asks: [],
   progress: { tasks: null, children: null },
+  reach: {
+    holder_state: null,
+    last_seen: null,
+    route_holder: null,
+    route_status: null,
+    route_status_reason: null,
+    takeable_at: null,
+  },
   referenced_by_count: 0,
-  route_holder: null,
-  route_status: null,
-  route_status_reason: null,
-  takeable_at: null,
 };
 
 test("IssueHeader: Release arms the Attention group's hand-off", async () => {

@@ -157,7 +157,6 @@ function ExpiredRowLines({ row }: { row: CredentialPendingRow }): ReactNode {
         invalidateWaitingForPaused(queryClient, credentialPendingQuery().queryKey),
         press
       ),
-    method: "POST",
     write: ({ recordId }, bounds) => api.dismissCredentialRequest(recordId, bounds),
   });
 

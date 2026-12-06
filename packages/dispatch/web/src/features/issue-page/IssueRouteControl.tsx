@@ -5,6 +5,7 @@ import type { IssueDetails } from "../../api/types";
 import { focusVisibleRing, pageInkText, pageQuietText } from "../../theme/shell-classes";
 import {
   RouteReachUnknownMarker,
+  routedIssue,
   UnreachableRouteMarker,
   UnresponsiveRouteMarker,
 } from "../issue/RouteReach";
@@ -87,14 +88,15 @@ export function IssueRouteControl({
     );
   // A route whose reach is unknown says so; a listener refilling its agent list has not failed,
   // and says so rather than reading as a listener that did not answer.
-  const reachKnown = issue.route === null || issue.route_status !== "unknown";
-  const reachUnknown = reachKnown ? null : issue.route_status_reason === "refilling" ? (
+  const reachKnown = issue.route === null || issue.reach.route_status !== "unknown";
+  const reachUnknown = reachKnown ? null : issue.reach.route_status_reason === "refilling" ? (
     <span className={`shrink-0 text-xs ${pageQuietText}`} data-testid="issue-route-refilling">
       Route reach unknown: {AGENT_LIST_REFILLING}
     </span>
   ) : (
     <RouteReachUnknownMarker className="shrink-0" testId="issue-route-unknown" />
   );
+  const routed = routedIssue(issue);
   return (
     <>
       {editing ? null : routeSession === undefined ? (
@@ -112,8 +114,8 @@ export function IssueRouteControl({
           saved hides it until the next read judges it. */}
       {route === (issue.route ?? "") ? (
         <>
-          <UnreachableRouteMarker issue={issue} testId="issue-details-route-unreachable" />
-          <UnresponsiveRouteMarker issue={issue} />
+          <UnreachableRouteMarker issue={routed} testId="issue-details-route-unreachable" />
+          <UnresponsiveRouteMarker issue={routed} />
           {reachUnknown}
         </>
       ) : null}

@@ -11,7 +11,7 @@ import { DASHBOARD_WORDS, PHASE_WORDS } from "../issue-page/page-words";
 import { offPageColours, splitToken, tokens } from "../issue-page/shared-controls-fixture";
 import { AppProviders } from "../issue-page/slots/stage-fixtures";
 import { buildIssuePath } from "../refs/page-routes";
-import handoffsBody from "./fixtures/handoffs.json";
+import handoffsBody from "./fixtures/handoffs-v2.json";
 import configuredFalse from "./fixtures/legion-issue/configured-false.json";
 import done from "./fixtures/legion-issue/done.json";
 import planning from "./fixtures/legion-issue/planning.json";
@@ -142,10 +142,10 @@ function expectTrack(handoffs: readonly HandoffSummary[], linked: readonly Track
 }
 
 test("P1: each step is a link exactly where it counts a handoff, to its phase's newest", () => {
-  // The newest review row, version 4, is the one Reviewing's link opens.
-  const review = HANDOFFS.find((handoff) => handoff.id === "aab45e67-5596-4da8-af57-59e41e262cb7");
+  // The newest review row, version 13, is the one Reviewing's link opens.
+  const review = HANDOFFS.find((handoff) => handoff.id === "d3d924ab-1b86-4f69-8cfb-1ce364fe57bc");
   expect(review?.phase).toBe("review");
-  expect(review?.version).toBe(4);
+  expect(review?.version).toBe(13);
   expect(roundsOf(HANDOFFS, "review").newest).toBe(review);
 
   const whole = drawTrack(PLANNING, HANDOFFS);

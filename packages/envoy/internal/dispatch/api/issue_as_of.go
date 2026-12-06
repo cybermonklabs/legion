@@ -90,19 +90,20 @@ func (s *server) issueAtTheCut(ctx context.Context, read *issueDetail, trees boo
 }
 
 // issueV2AtTheCut completes GET /api/v2/issues/{key}'s answer at the cut ctx carries, as
-// issueAtTheCut completes GET /api/v1/issues/{key}'s, of the members the request's include names
-// (wants): it leaves out design_gates and referenced_by_count, which the read does not read at a
-// cut (readIssueParts), and of reach what the route roster gives now (leaveOutIssueReach), and
-// the members of an explicit component attachment (leaveOutComponentMembers). progress.tasks
-// follows decision 9 (tasksAtTheCut). The documents of artifacts, which the answer holds at
-// /artifacts, leave out the documents of an approval request whose newest event at the cut holds
-// none (approvalsAtTheCut), and the open asks what the records at the cut do not give of them
-// (asksV2AtTheCut). trees is whether the answer carries display trees. A request at no cut leaves
-// out nothing.
+// issueAtTheCut completes GET /api/v1/issues/{key}'s, of pull_request and the members the
+// request's include names (wants): it leaves out pull_request, design_gates and
+// referenced_by_count, which the read does not read at a cut (readIssueParts), and of reach what
+// the route roster gives now (leaveOutIssueReach), and the members of an explicit component
+// attachment (leaveOutComponentMembers). progress.tasks follows decision 9 (tasksAtTheCut). The
+// documents of artifacts, which the answer holds at /artifacts, leave out the documents of an
+// approval request whose newest event at the cut holds none (approvalsAtTheCut), and the open asks
+// what the records at the cut do not give of them (asksV2AtTheCut). trees is whether the answer
+// carries display trees. A request at no cut leaves out nothing.
 func (s *server) issueV2AtTheCut(ctx context.Context, answer *issueReadV2, artifacts []model.Artifact, wants func(string) bool, trees bool) error {
 	if _, atCut := asof.CutFrom(ctx); !atCut {
 		return nil
 	}
+	leaveOut(ctx, "/pull_request")
 	if wants("design_gates") {
 		leaveOut(ctx, "/design_gates")
 	}

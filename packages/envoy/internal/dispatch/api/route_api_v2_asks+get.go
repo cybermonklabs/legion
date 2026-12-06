@@ -10,12 +10,12 @@ var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodGet, Pattern: "/asks", Auth: authAny, Versions: onlyV2,
 		// Reads ask rows, optional source mapping and caller marks.
-		Read: answersAtACut(readNoHistory, "At a cut the route lists the asks open at the cut, on an issue open then or on a project document, "+
+		Read: withOwnInstant(answersAtACut(readNoHistory, "At a cut the route lists the asks open at the cut, on an issue open then or on a project document, "+
 			"each at its newest state event at or before the cut, under the same filters, order and pages as now. "+
 			"waiting_on matches the person each ask waited on at the cut by the same three steps, and an ask whose person is a project "+
 			"default that the records at the cut do not give matches no waiting_on, none included. "+
 			"include=thread gives each thread as it stood at the cut. The answer's as_of is the cut.",
-			"include=mark", "project twice", "source", "state=all", "state=answered", "state=resolved", "to"),
+			"include=mark", "project twice", "source", "state=all", "state=answered", "state=resolved", "to")),
 		Description: "The asks of every project, filtered; with no filter, every open ask of every project the caller reads, " +
 			"whoever it waits on. state=open (the default; an open ask on an open issue or a project document), answered, " +
 			"resolved or all. project=<key>, repeatable, keeps those projects' asks. waiting_on=me (the person scope) or " +

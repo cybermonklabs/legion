@@ -41,7 +41,6 @@ test("a landed press of a kind that keeps no landed press leaves no entry behind
       useAskWrites(askOf, {
         inline: true,
         label: () => "Ask written",
-        method: "PUT",
         write: async () => ({}),
       }),
     { wrapper: signedIn() }
@@ -94,7 +93,6 @@ function AnswerSurface({
 }): ReactNode {
   const write = useInboxAnswerWrite(writes, ASK.id, {
     label: () => "Answer",
-    method: "POST",
     write: () => answered,
   });
   seen.press = write?.mutate;
@@ -150,7 +148,6 @@ test("switching answer surfaces keeps the write state without handing its payloa
   function Surface({ scope, writes }: { scope: string; writes: OutstandingAnswerWrites }) {
     seen.write = useInboxAnswerWrite(writes, ASK.id, {
       label: () => "Answer",
-      method: "POST",
       onSuccess: () => {
         landed.push(scope);
       },

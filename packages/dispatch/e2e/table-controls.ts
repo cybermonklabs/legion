@@ -1094,8 +1094,7 @@ export async function createSessionGroup(
   await editor.getByLabel("New group name").fill(name);
   const created = page.waitForResponse(
     (response) =>
-      response.request().method() === "POST" &&
-      response.url().endsWith("/api/v1/delivery/session-groups")
+      response.request().method() === "POST" && response.url().endsWith("/api/v2/session-groups")
   );
   await editor.getByRole("button", { name: "Create group" }).click();
   const group = (await (await created).json()) as { id: string };

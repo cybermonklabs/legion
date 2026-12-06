@@ -64,12 +64,14 @@ const issue: Issue = {
   updated_at: "2026-09-09T00:00:00Z",
 };
 const details: IssueDetails = {
-  route_status: null,
-  route_holder: null,
-  route_status_reason: null,
-  holder_state: null,
-  last_seen: null,
-  takeable_at: null,
+  reach: {
+    route_status: null,
+    route_holder: null,
+    route_status_reason: null,
+    holder_state: null,
+    last_seen: null,
+    takeable_at: null,
+  },
   ...issue,
   artifacts: [],
   children: [],
@@ -121,11 +123,13 @@ const inboxRow: InboxRow = {
   block_id: null,
   last_reply: null,
   created_at: "2026-09-09T00:00:00Z",
+  document: null,
   edited_at: null,
   id: "ask-1",
   issue: { assignee: issue.assignee, key: issue.key, title: issue.title },
   issue_key: issue.key,
   kind: "question",
+  mark: { id: "ask-1", kind: "ask", snoozed_until: null },
   multiple: false,
   opened_event_id: 1,
   options: [],
@@ -143,8 +147,8 @@ const inboxRow: InboxRow = {
   priority: null,
   priority_from: null,
   resolved_priority: null,
-  snoozed_until: null,
   question: "Which layout?",
+  ref: "dispatch://CORE-1/ask/ask-1",
   state: "open",
   urgency: "med",
 };
@@ -339,9 +343,18 @@ test.each([
     };
     queryClient.setQueryData(inboxKey, [{ ...inboxRow, waiting_on_person: "alice" }, handedOn]);
     if (defaultsRead) {
+      const project = (key: string, defaultAssignee: string) => ({
+        created_at: "2026-09-09T00:00:00Z",
+        default_assignee: defaultAssignee,
+        gated_steps: [],
+        key,
+        name: key,
+        open_asks: 0,
+        proven_sessions: false,
+      });
       queryClient.setQueryData(projectDefaultAssigneesQuery().queryKey, [
-        { project: "OPS", assignee: "dana" },
-        { project: "CORE", assignee: "carol" },
+        project("OPS", "dana"),
+        project("CORE", "carol"),
       ]);
     }
     try {
@@ -513,7 +526,7 @@ test("the issue header's Assignee list says the people could not be loaded when 
 // stopped write's own words, which are a composer's, of a message.
 test("an assignee the reader stopped says Retry asks again under its key, not a message's words", async () => {
   const patchIssue = answerIssuePatches().mockRejectedValue(
-    new NetworkError("/api/v1/issues/CORE-1", new TypeError("Failed to fetch"))
+    new NetworkError("/api/v2/issues/CORE-1", new TypeError("Failed to fetch"))
   );
   const { queryClient, unmount, user } = renderControl();
   try {
@@ -525,7 +538,6 @@ test("an assignee the reader stopped says Retry asks again under its key, not a 
     // The alert's paragraph, without its Retry button's name.
     expect(screen.getByRole("alert").querySelector("p")?.textContent).toBe(
       stoppedWriteNote("the assignee of CORE-1", "saved", {
-        method: "PATCH",
         stopped: new SendStoppedError(),
       })
     );

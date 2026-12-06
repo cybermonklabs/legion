@@ -8,6 +8,7 @@ import { MemoryRouter } from "react-router-dom";
 import { displayTree } from "../../__tests__/display-trees";
 import { api } from "../../api/client";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { documentRow, issueSummary } from "../refs/reference-fixture";
 import { NOTHING_PUBLISHED } from "../refs/reference-names";
 import { useKeymapScope } from "../shell/keymap";
 import { issueTree, node } from "./decisions-filter/decisions-fixtures";
@@ -113,19 +114,21 @@ test("a row's marked link is one stop of the f key", async () => {
   }
 });
 
+/** CORE-1 as its summary answers it (`api.getIssueSummary`): its spec, `Spec.md`. */
+const CORE_ONE = issueSummary({
+  artifacts: [
+    documentRow({ id: "spec", latest_version: 1, name: "Spec.md", primary: true, slug: "spec" }),
+  ],
+  key: "CORE-1",
+  status: "in_progress",
+  title: "Core one",
+});
+
 // Each anchor of a Dispatch reference is a portal's host (`collectReferenceAnchors`). The painter
 // draws a marked link as one anchor holding every word, and `joinSplitLinks` skips a reference's
 // anchor, so no portal, and none of the words, is taken off the page.
 test("a row's reference link whose words carry a mark keeps all its words", async () => {
-  const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue({
-    documents: [
-      { id: "spec", kind: "doc", latest_version: 1, name: "Spec.md", primary: true, slug: "spec" },
-    ],
-    key: "CORE-1",
-    project: "CORE",
-    status: "in_progress",
-    title: "Core one",
-  });
+  const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue(CORE_ONE);
   const view = drawComment(MARKED_REFERENCE);
   try {
     const row = await commentRow(view);
@@ -144,15 +147,7 @@ test("a row's reference link whose words carry a mark keeps all its words", asyn
 // The reference link the painter draws as one anchor is one stop of `f`, and its words keep
 // their mark, so the stop reads as all of them.
 test("a row's marked reference link is one stop of the f key", async () => {
-  const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue({
-    documents: [
-      { id: "spec", kind: "doc", latest_version: 1, name: "Spec.md", primary: true, slug: "spec" },
-    ],
-    key: "CORE-1",
-    project: "CORE",
-    status: "in_progress",
-    title: "Core one",
-  });
+  const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue(CORE_ONE);
   const user = userEvent.setup();
   const view = drawComment(MARKED_REFERENCE);
   try {

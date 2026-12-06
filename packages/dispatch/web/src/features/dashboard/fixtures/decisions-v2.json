@@ -1,26 +1,17 @@
 {
-  "document": "dispatch://ACME-1/artifact/decisions-md",
-  "open_questions": [],
-  "decisions": [
+  "items": [
     {
-      "block_id": "3f661cd8-c18c-4654-b513-0094cdb78885",
+      "block_id": "0eecb829-a28b-4ff9-842e-ee0e08bfe07c",
       "heading": "Keep the list to what waits on the person",
-      "ref": "dispatch://ACME-1/artifact/decisions-md#b-3f661cd8-c18c-4654-b513-0094cdb78885",
+      "ref": "dispatch://ACME-1/artifact/decisions-md#b-0eecb829-a28b-4ff9-842e-ee0e08bfe07c",
       "text": "## Keep the list to what waits on the person\n\nChosen so nothing that waits is missed. Shapes dispatch://ACME-1/spec#b-r1.",
       "text_tree": {
         "type": "doc",
         "content": [
           {
             "type": "heading",
-            "attrs": {
-              "level": 2
-            },
-            "content": [
-              {
-                "type": "text",
-                "text": "Keep the list to what waits on the person"
-              }
-            ]
+            "attrs": { "level": 2 },
+            "content": [{ "type": "text", "text": "Keep the list to what waits on the person" }]
           },
           {
             "type": "paragraph",
@@ -40,7 +31,7 @@
       "asks": [],
       "links": [
         {
-          "from_block": "1162d802-ab88-42a2-ae6b-fd64e9cc01ff",
+          "from_block": "8ab2b135-6b18-4b73-8b69-651f8a24fcf6",
           "to": {
             "kind": "block",
             "id": "ACME-1/spec#r1",
@@ -50,84 +41,65 @@
             "ref": "dispatch://ACME-1/spec#b-r1",
             "document": "dispatch://ACME-1/spec",
             "changed_version": 1,
-            "made_by": [
-              {
-                "kind": "user",
-                "id": "alice",
-                "proven": true
-              }
-            ],
-            "made_at": "2026-11-25T22:24:58.544458Z",
-            "changed_by": [
-              {
-                "kind": "user",
-                "id": "alice",
-                "proven": true
-              }
-            ],
-            "changed_at": "2026-11-25T22:24:58.544458Z",
+            "made_by": [{ "kind": "user", "id": "alice", "proven": true }],
+            "made_at": "2026-11-30T20:21:11.752219Z",
+            "changed_by": [{ "kind": "user", "id": "alice", "proven": true }],
+            "changed_at": "2026-11-30T20:21:11.752219Z",
             "parent": {
               "kind": "artifact",
-              "id": "90b617cf-54ed-4268-9e10-b2f79ed42a56",
+              "id": "d4aa5f43-1dd0-4eb5-bd7a-363fff8163f0",
               "ref": "dispatch://ACME-1/spec"
             },
             "parent_version": 1
           },
           "created_version": 1,
-          "created_at": "2026-11-25T22:24:59.641148Z",
+          "created_at": "2026-11-30T20:21:12.888402Z",
           "stale": false
         }
       ],
       "changed_version": 1,
-      "changed_at": "2026-11-25T22:24:59.641148Z",
+      "changed_at": "2026-11-30T20:21:12.888402Z",
       "kept": {
-        "artifact_id": "cffcd0c6-4a91-4ffc-9e1f-02f0789e37e4",
-        "block_id": "3f661cd8-c18c-4654-b513-0094cdb78885",
+        "artifact_id": "495f8f3f-2673-4cfb-b71c-26d41a484e0f",
+        "block_id": "0eecb829-a28b-4ff9-842e-ee0e08bfe07c",
         "changed_version": 1,
         "kept_by": "alice",
-        "kept_at": "2026-11-25T22:24:59.729387Z"
+        "kept_at": "2026-11-30T20:21:12.960472Z"
       },
       "waiting_review": false
     },
     {
-      "block_id": "9e35f8ce-a865-48ea-85ea-dfac2d55ea78",
+      "block_id": "4f3261aa-ac89-482c-9208-ceca7dfb951b",
       "heading": "Answer each question where it is drawn",
-      "ref": "dispatch://ACME-1/artifact/decisions-md#b-9e35f8ce-a865-48ea-85ea-dfac2d55ea78",
-      "text": "## Answer each question where it is drawn\n\nDecided in dispatch://ACME-1/ask/4896594a-0414-4b37-ac85-7fa25d0f2509. Shapes dispatch://ACME-1/spec#b-r2.",
+      "ref": "dispatch://ACME-1/artifact/decisions-md#b-4f3261aa-ac89-482c-9208-ceca7dfb951b",
+      "text": "## Answer each question where it is drawn\n\nDecided in dispatch://ACME-1/ask/3fc85559-2c42-47a7-b2ed-346ad245c2cb. Shapes dispatch://ACME-1/spec#b-r2.",
       "text_tree": {
         "type": "doc",
         "content": [
           {
             "type": "heading",
-            "attrs": {
-              "level": 2
-            },
-            "content": [
-              {
-                "type": "text",
-                "text": "Answer each question where it is drawn"
-              }
-            ]
+            "attrs": { "level": 2 },
+            "content": [{ "type": "text", "text": "Answer each question where it is drawn" }]
           },
           {
             "type": "paragraph",
             "content": [
               {
                 "type": "text",
-                "text": "Decided in dispatch://ACME-1/ask/4896594a-0414-4b37-ac85-7fa25d0f2509. Shapes dispatch://ACME-1/spec#b-r2."
+                "text": "Decided in dispatch://ACME-1/ask/3fc85559-2c42-47a7-b2ed-346ad245c2cb. Shapes dispatch://ACME-1/spec#b-r2."
               }
             ]
           }
         ]
       },
-      "text_sha256": "5db5019ce4d6f047ce9ca77ad1260711456288617af6ba343b5b5ba398efd4c9",
+      "text_sha256": "cf978681a4ba6e1679a24afc19fd4f57d4d22555d98c6938a047e137d14389df",
       "kind": "person",
       "unsure": false,
       "replaced": false,
-      "asks": ["4896594a-0414-4b37-ac85-7fa25d0f2509"],
+      "asks": ["3fc85559-2c42-47a7-b2ed-346ad245c2cb"],
       "links": [
         {
-          "from_block": "b1f384dc-dcdc-44eb-99c2-a08e1b439eca",
+          "from_block": "b992b6f7-5508-4662-8231-ac053c3bd408",
           "to": {
             "kind": "block",
             "id": "ACME-1/spec#r2",
@@ -137,58 +109,39 @@
             "ref": "dispatch://ACME-1/spec#b-r2",
             "document": "dispatch://ACME-1/spec",
             "changed_version": 1,
-            "made_by": [
-              {
-                "kind": "user",
-                "id": "alice",
-                "proven": true
-              }
-            ],
-            "made_at": "2026-11-25T22:24:58.544458Z",
-            "changed_by": [
-              {
-                "kind": "user",
-                "id": "alice",
-                "proven": true
-              }
-            ],
-            "changed_at": "2026-11-25T22:24:58.544458Z",
+            "made_by": [{ "kind": "user", "id": "alice", "proven": true }],
+            "made_at": "2026-11-30T20:21:11.752219Z",
+            "changed_by": [{ "kind": "user", "id": "alice", "proven": true }],
+            "changed_at": "2026-11-30T20:21:11.752219Z",
             "parent": {
               "kind": "artifact",
-              "id": "90b617cf-54ed-4268-9e10-b2f79ed42a56",
+              "id": "d4aa5f43-1dd0-4eb5-bd7a-363fff8163f0",
               "ref": "dispatch://ACME-1/spec"
             },
             "parent_version": 1
           },
           "created_version": 1,
-          "created_at": "2026-11-25T22:24:59.641148Z",
+          "created_at": "2026-11-30T20:21:12.888402Z",
           "stale": false
         }
       ],
       "changed_version": 1,
-      "changed_at": "2026-11-25T22:24:59.641148Z",
+      "changed_at": "2026-11-30T20:21:12.888402Z",
       "kept": null,
       "waiting_review": false
     },
     {
-      "block_id": "e63df99a-30f7-4e51-8a9c-a04761b3852d",
+      "block_id": "e6ca2412-b6ea-4d46-8fc5-c13e4a67ed8f",
       "heading": "Draw five items at a time",
-      "ref": "dispatch://ACME-1/artifact/decisions-md#b-e63df99a-30f7-4e51-8a9c-a04761b3852d",
+      "ref": "dispatch://ACME-1/artifact/decisions-md#b-e6ca2412-b6ea-4d46-8fc5-c13e4a67ed8f",
       "text": "## Draw five items at a time\n\nChosen so the first screen holds the newest five. Shapes dispatch://ACME-1/spec#b-r1 and dispatch://ACME-1/spec#b-r3.",
       "text_tree": {
         "type": "doc",
         "content": [
           {
             "type": "heading",
-            "attrs": {
-              "level": 2
-            },
-            "content": [
-              {
-                "type": "text",
-                "text": "Draw five items at a time"
-              }
-            ]
+            "attrs": { "level": 2 },
+            "content": [{ "type": "text", "text": "Draw five items at a time" }]
           },
           {
             "type": "paragraph",
@@ -208,7 +161,7 @@
       "asks": [],
       "links": [
         {
-          "from_block": "fc4a3588-c02c-4026-b717-ae3c0533e650",
+          "from_block": "9a4e28a8-08ed-41da-8ceb-3e99f9af5c1d",
           "to": {
             "kind": "block",
             "id": "ACME-1/spec#r1",
@@ -218,35 +171,23 @@
             "ref": "dispatch://ACME-1/spec#b-r1",
             "document": "dispatch://ACME-1/spec",
             "changed_version": 1,
-            "made_by": [
-              {
-                "kind": "user",
-                "id": "alice",
-                "proven": true
-              }
-            ],
-            "made_at": "2026-11-25T22:24:58.544458Z",
-            "changed_by": [
-              {
-                "kind": "user",
-                "id": "alice",
-                "proven": true
-              }
-            ],
-            "changed_at": "2026-11-25T22:24:58.544458Z",
+            "made_by": [{ "kind": "user", "id": "alice", "proven": true }],
+            "made_at": "2026-11-30T20:21:11.752219Z",
+            "changed_by": [{ "kind": "user", "id": "alice", "proven": true }],
+            "changed_at": "2026-11-30T20:21:11.752219Z",
             "parent": {
               "kind": "artifact",
-              "id": "90b617cf-54ed-4268-9e10-b2f79ed42a56",
+              "id": "d4aa5f43-1dd0-4eb5-bd7a-363fff8163f0",
               "ref": "dispatch://ACME-1/spec"
             },
             "parent_version": 1
           },
           "created_version": 1,
-          "created_at": "2026-11-25T22:24:59.641148Z",
+          "created_at": "2026-11-30T20:21:12.888402Z",
           "stale": false
         },
         {
-          "from_block": "fc4a3588-c02c-4026-b717-ae3c0533e650",
+          "from_block": "9a4e28a8-08ed-41da-8ceb-3e99f9af5c1d",
           "to": {
             "kind": "block",
             "id": "ACME-1/spec#r3",
@@ -256,58 +197,39 @@
             "ref": "dispatch://ACME-1/spec#b-r3",
             "document": "dispatch://ACME-1/spec",
             "changed_version": 1,
-            "made_by": [
-              {
-                "kind": "user",
-                "id": "alice",
-                "proven": true
-              }
-            ],
-            "made_at": "2026-11-25T22:24:58.544458Z",
-            "changed_by": [
-              {
-                "kind": "user",
-                "id": "alice",
-                "proven": true
-              }
-            ],
-            "changed_at": "2026-11-25T22:24:58.544458Z",
+            "made_by": [{ "kind": "user", "id": "alice", "proven": true }],
+            "made_at": "2026-11-30T20:21:11.752219Z",
+            "changed_by": [{ "kind": "user", "id": "alice", "proven": true }],
+            "changed_at": "2026-11-30T20:21:11.752219Z",
             "parent": {
               "kind": "artifact",
-              "id": "90b617cf-54ed-4268-9e10-b2f79ed42a56",
+              "id": "d4aa5f43-1dd0-4eb5-bd7a-363fff8163f0",
               "ref": "dispatch://ACME-1/spec"
             },
             "parent_version": 1
           },
           "created_version": 1,
-          "created_at": "2026-11-25T22:24:59.641148Z",
+          "created_at": "2026-11-30T20:21:12.888402Z",
           "stale": false
         }
       ],
       "changed_version": 1,
-      "changed_at": "2026-11-25T22:24:59.641148Z",
+      "changed_at": "2026-11-30T20:21:12.888402Z",
       "kept": null,
       "waiting_review": true
     },
     {
-      "block_id": "be6ea158-53ba-40ab-adf8-a7deaeacaeae",
+      "block_id": "5b7c6ed9-a251-459b-95b4-936a48253031",
       "heading": "Draw every item at once",
-      "ref": "dispatch://ACME-1/artifact/decisions-md#b-be6ea158-53ba-40ab-adf8-a7deaeacaeae",
+      "ref": "dispatch://ACME-1/artifact/decisions-md#b-5b7c6ed9-a251-459b-95b4-936a48253031",
       "text": "### Draw every item at once\n\nReplaced by the five at a time above. Shapes dispatch://ACME-1/spec#b-r3.",
       "text_tree": {
         "type": "doc",
         "content": [
           {
             "type": "heading",
-            "attrs": {
-              "level": 3
-            },
-            "content": [
-              {
-                "type": "text",
-                "text": "Draw every item at once"
-              }
-            ]
+            "attrs": { "level": 3 },
+            "content": [{ "type": "text", "text": "Draw every item at once" }]
           },
           {
             "type": "paragraph",
@@ -327,7 +249,7 @@
       "asks": [],
       "links": [
         {
-          "from_block": "d679bc7d-8b90-4757-9410-8f6b244d5d00",
+          "from_block": "de8cbca9-b619-4806-b41e-239a783087f7",
           "to": {
             "kind": "block",
             "id": "ACME-1/spec#r3",
@@ -337,58 +259,39 @@
             "ref": "dispatch://ACME-1/spec#b-r3",
             "document": "dispatch://ACME-1/spec",
             "changed_version": 1,
-            "made_by": [
-              {
-                "kind": "user",
-                "id": "alice",
-                "proven": true
-              }
-            ],
-            "made_at": "2026-11-25T22:24:58.544458Z",
-            "changed_by": [
-              {
-                "kind": "user",
-                "id": "alice",
-                "proven": true
-              }
-            ],
-            "changed_at": "2026-11-25T22:24:58.544458Z",
+            "made_by": [{ "kind": "user", "id": "alice", "proven": true }],
+            "made_at": "2026-11-30T20:21:11.752219Z",
+            "changed_by": [{ "kind": "user", "id": "alice", "proven": true }],
+            "changed_at": "2026-11-30T20:21:11.752219Z",
             "parent": {
               "kind": "artifact",
-              "id": "90b617cf-54ed-4268-9e10-b2f79ed42a56",
+              "id": "d4aa5f43-1dd0-4eb5-bd7a-363fff8163f0",
               "ref": "dispatch://ACME-1/spec"
             },
             "parent_version": 1
           },
           "created_version": 1,
-          "created_at": "2026-11-25T22:24:59.641148Z",
+          "created_at": "2026-11-30T20:21:12.888402Z",
           "stale": false
         }
       ],
       "changed_version": 1,
-      "changed_at": "2026-11-25T22:24:59.641148Z",
+      "changed_at": "2026-11-30T20:21:12.888402Z",
       "kept": null,
       "waiting_review": false
     },
     {
-      "block_id": "9acdab4c-8a6f-4ca5-92ac-3b326987816f",
+      "block_id": "55d9a22e-6fc2-4398-a764-2d2c42dd75a8",
       "heading": "Count what waits by its items",
-      "ref": "dispatch://ACME-1/artifact/decisions-md#b-9acdab4c-8a6f-4ca5-92ac-3b326987816f",
+      "ref": "dispatch://ACME-1/artifact/decisions-md#b-55d9a22e-6fc2-4398-a764-2d2c42dd75a8",
       "text": "## Count what waits by its items\n\nChosen so the count and the list agree. Shapes dispatch://ACME-1/spec#b-r4.",
       "text_tree": {
         "type": "doc",
         "content": [
           {
             "type": "heading",
-            "attrs": {
-              "level": 2
-            },
-            "content": [
-              {
-                "type": "text",
-                "text": "Count what waits by its items"
-              }
-            ]
+            "attrs": { "level": 2 },
+            "content": [{ "type": "text", "text": "Count what waits by its items" }]
           },
           {
             "type": "paragraph",
@@ -408,7 +311,7 @@
       "asks": [],
       "links": [
         {
-          "from_block": "2d0a9ef6-aa1d-4831-844f-8cfec1f1f481",
+          "from_block": "0e176abc-d25f-41da-89f1-aba82df883ca",
           "to": {
             "kind": "block",
             "id": "ACME-1/spec#r4",
@@ -418,40 +321,37 @@
             "ref": "dispatch://ACME-1/spec#b-r4",
             "document": "dispatch://ACME-1/spec",
             "changed_version": 2,
-            "made_by": [
-              {
-                "kind": "user",
-                "id": "alice",
-                "proven": true
-              }
-            ],
-            "made_at": "2026-11-25T22:24:58.544458Z",
+            "made_by": [{ "kind": "user", "id": "alice", "proven": true }],
+            "made_at": "2026-11-30T20:21:11.752219Z",
             "changed_by": [
               {
                 "kind": "session",
                 "id": "dashboard-planner",
-                "origin": {
-                  "session_title": "Planner (dashboard)"
-                }
+                "origin": { "session_title": "Planner (dashboard)" }
               }
             ],
-            "changed_at": "2026-11-25T22:24:59.834107Z",
+            "changed_at": "2026-11-30T20:21:13.021326Z",
             "parent": {
               "kind": "artifact",
-              "id": "90b617cf-54ed-4268-9e10-b2f79ed42a56",
+              "id": "d4aa5f43-1dd0-4eb5-bd7a-363fff8163f0",
               "ref": "dispatch://ACME-1/spec"
             },
             "parent_version": 2
           },
           "created_version": 2,
-          "created_at": "2026-11-25T22:24:59.752272Z",
+          "created_at": "2026-11-30T20:21:12.972807Z",
           "stale": false
         }
       ],
       "changed_version": 2,
-      "changed_at": "2026-11-25T22:24:59.752272Z",
+      "changed_at": "2026-11-30T20:21:12.972807Z",
       "kept": null,
       "waiting_review": true
     }
-  ]
+  ],
+  "total": 5,
+  "limit": 50,
+  "offset": 0,
+  "document": "dispatch://ACME-1/artifact/decisions-md",
+  "open_questions": []
 }

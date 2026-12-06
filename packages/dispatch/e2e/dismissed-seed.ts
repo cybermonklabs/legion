@@ -1,7 +1,7 @@
 import type { Response } from "@playwright/test";
 
-import type { MyRepliesResponse } from "../web/src/api/types";
-import { dismissInbox } from "./api";
+import type { MyThreadsV2 } from "../web/src/api/types";
+import { patchMarks } from "./api";
 import { agentRowId, replyRowId, seedBulkReplyThreads } from "./inbox-threads";
 
 /**
@@ -9,12 +9,14 @@ import { agentRowId, replyRowId, seedBulkReplyThreads } from "./inbox-threads";
  *
  * The threads are written as every bulk seed of Reply threads writes them: one statement into
  * `comments`, whose triggers write the reader's `user_threads` rows (`seedBulkReplyThreads`).
- * They are dismissed by the server's own writer, in one request: the Inbox's Dismiss under the
- * list's own narrowing, one issue and a mark (`POST /api/v1/me/inbox/dismiss`), which is what
- * **Select all** and Dismiss send. So each row carries the dismissal and the read mark that route
- * writes, and the store holds the dismissed and read tuples it states, as a person's own
- * dismissals leave them. A request per thread would be thousands of writes through the API, which
- * the suite's one worker cannot pay for.
+ * They are dismissed by the server's own writer, in one request: `PATCH /api/v2/me/marks` under
+ * one issue's narrowing as `filter`, with `set.dismissed_through`. That is the filter body the
+ * Inbox sends only for Move to Inbox from the paged Dismissed view, under **Select all** (with
+ * `set.dismissed: false` beside the mark); a Dismiss on the page sends its rows as `items`. So
+ * each row carries the dismissal and the read mark that route writes, and the store holds the
+ * dismissed and read tuples it states, as a person's own dismissals leave them. A request per
+ * thread would be thousands of writes through the API, which the suite's one worker cannot pay
+ * for.
  */
 
 /** Seeds `count` threads on `issueKey` for `login` and dismisses all of them in one request.
@@ -34,12 +36,12 @@ export async function seedDismissedThreads({
   prefix: string;
 }): Promise<void> {
   await seedBulkReplyThreads({ count, issueKey, login, olderThan, prefix });
-  const { dismissed } = await dismissInbox(
-    { dismiss_through: new Date().toISOString(), issue: issueKey },
+  const { updated } = await patchMarks(
+    { filter: { issue: issueKey }, set: { dismissed_through: new Date().toISOString() } },
     { login }
   );
-  if (dismissed !== count) {
-    throw new Error(`the dismissal of ${issueKey}'s ${count} threads changed ${dismissed}`);
+  if (updated !== count) {
+    throw new Error(`the dismissal of ${issueKey}'s ${count} threads changed ${updated}`);
   }
 }
 
@@ -47,15 +49,15 @@ export async function seedDismissedThreads({
 export function isDismissedPage(response: Response): boolean {
   const url = new URL(response.url());
   return (
-    url.pathname === "/api/v1/me/replies" &&
+    url.pathname === "/api/v2/me/threads" &&
     url.searchParams.get("state") === "dismissed" &&
-    url.searchParams.get("cursor") === null
+    url.searchParams.get("before") === null
   );
 }
 
 /** The row ids one page of the Dismissed view's read answers, in its order. */
-export function pageIds(answer: MyRepliesResponse): string[] {
-  return (answer.rows ?? []).map((row) =>
+export function pageIds(answer: MyThreadsV2): string[] {
+  return (answer.items ?? []).map((row) =>
     row.kind === "agent" ? agentRowId(row.thread_id) : replyRowId(row.thread_id)
   );
 }

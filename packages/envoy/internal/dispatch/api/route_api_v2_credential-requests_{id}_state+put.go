@@ -12,9 +12,9 @@ var _ = declareRow(func(s *server) routeRow {
 		Method: http.MethodPut, Pattern: "/credential-requests/{id}/state", Auth: authAny, Versions: onlyV2,
 		Description: "Decide a machine login as the caller, or dismiss an expired credential " +
 			"request. state approved or denied decides a machine login, and code is the login's " +
-			"confirmation code as the person typed it, which the secrets broker checks on both. The broker is " +
-			"sent code, never the scopes POST /api/v1/credential-requests/{id}/approve relays for a Dispatch " +
-			"sign-in, so it refuses a sign-in's approval here 400 SCOPES_REQUIRED. The broker " +
+			"confirmation code as the person typed it, which the secrets broker checks on both. On state approved, " +
+			"scopes relays the Dispatch scopes the person approves for a Dispatch sign-in as POST /api/v1/credential-requests/{id}/approve " +
+			"does, and an approval of a Dispatch sign-in with no scopes is 400 SCOPES_REQUIRED; state denied ignores scopes. The broker " +
 			"decides whether the caller is its approver, refuses a secret request with 403 JUDGE_DECIDES while the " +
 			"model judge holds it and otherwise with 403 DECIDE_ON_BROKER_PAGE, naming its page on the broker in " +
 			"approve_url where the broker serves one, and refuses a code that is missing or not the login's " +

@@ -8,7 +8,7 @@ import { BlockReferences } from "../refs/ReferencedBy";
 import type { RequirementBlockHost } from "./ask-block";
 
 /**
- * The coverage read's marks of the live spec's requirements (`GET /api/v1/issues/{key}/coverage`),
+ * The coverage read's marks of the live spec's requirements (`GET /api/v2/issues/{key}/coverage`),
  * each drawn inside its own block through the slots of the block's node view
  * (`RequirementBlockView`), so the Spec tab draws each requirement's words once, in the document.
  * A block the read has no row for draws nothing, and so does a row whose block the document does

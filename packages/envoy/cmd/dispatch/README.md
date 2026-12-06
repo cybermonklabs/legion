@@ -4014,7 +4014,7 @@ Rolling back past it is an image rollback alone.
 By hand, `20261201131239_spec_check_run_reads.down.sql` refuses while the table holds a row, saying why, and changes nothing: the results those reads wrote stay in `spec_check_results`, and without the reads' record a release that carries the migration would read each run GitHub still holds the report of again and write its results a second time.
 On an empty table it drops the table and deletes the version row, in one transaction, so the next boot of a release that carries the migration applies it again.
 
-Migration `20261203134531_spec_check_run_reads_commit` builds `spec_check_run_reads_project_commit` on `spec_check_run_reads (project_key, head_sha)`, the index through which `GET /api/v1/projects/{key}/results` reads its `run_reads`, every read recorded of a run of one project at one commit (`specresults.ReadsAt`, Routes below); the table's primary key on `(repository, run_id, attempt)` serves no read by project and commit, so without it each read of the route scans the table.
+Migration `20261203134531_spec_check_run_reads_commit` builds `spec_check_run_reads_project_commit` on `spec_check_run_reads (project_key, head_sha)`, the index through which `GET /api/v1/projects/{key}/results` reads its `run_reads`, every read recorded of a run of one project at one commit (`specresults.ReadsAt`, Routes below), and `GET /api/v2/projects/{key}/spec-check-run-reads` a page of them and their count; the table's primary key on `(repository, run_id, attempt)` serves no read by project and commit, so without it each read of the route scans the table.
 The build runs `concurrently`, outside the runner's transaction (`-- pgmigrate:non-transactional`), because each read of a CI-results run writes the table: a concurrent build takes `SHARE UPDATE EXCLUSIVE` and no `ACCESS EXCLUSIVE` lock, so no read or write of the table waits for it.
 A failed build leaves an INVALID index of that name on `spec_check_run_reads`, which the runner drops with `DROP INDEX CONCURRENTLY` and builds again on the next boot.
 Its census answers `0`: an ordinary index refuses and rewrites no row.
@@ -6176,7 +6176,7 @@ Where the answer's status already went out, the server sends no more of the body
 `TestTheGuideNamesTheMembersEachAnswersRouteCanLeaveOut` holds this list to that table.
 An answer names a member only when it leaves that member out.
 A `/api/v2` route of kind answers names the members of the `/api/v1` rows of kind answers that name it as their successor, or as the route that answers for their deletion, each at its pointer into the `/api/v2` answer: a list's rows are its `items`, the one row of a single read is the answer itself, the reach of an issue's route and its holder's liveness are its read's `reach`, and an ask's thread is its `thread`.
-Two members of those rows have no `/api/v2` member at a cut: the pull request of an issue read, which `GET /api/v2/issues/{key}` does not answer, and the snooze of an Inbox row, which is the caller's mark (`include=mark`), a form a cut refuses.
+One member of those rows has no `/api/v2` member at a cut: the snooze of an Inbox row, which is the caller's mark (`include=mark`), a form a cut refuses.
 Each member that a `/api/v2` route can leave out is optional in `dispatch-openapi-v2.json`, and is in each present answer that holds it now.
 
 - `GET /api/v1/issues/{key}`: `/route_status`, `/route_holder`, `/route_status_reason`, `/holder_state`, `/last_seen`, `/takeable_at`, `/design_gates`, `/pull_request`, `/referenced_by_count`, `/open_asks/*/referenced_by_count`, `/components/ids`, `/components/unknown`, `/open_asks/*/revision`, `/open_asks/*/options/*/id`, `/open_asks/*/answer/id`, `/open_asks/*/waiting_on_person`, `/open_asks/*/approval/documents`, `/artifacts/*/approval/documents`, `/open_asks/*/question`, `/open_asks/*/options`, `/open_asks/*/multiple`, `/open_asks/*/urgency`, `/open_asks/*/question_tree`, `/artifacts/*/approval/content_sha256`, `/artifacts/*/approval/content_sha256_source`, `/open_asks/*/anchor/block_id`.
@@ -6219,7 +6219,7 @@ Each member that a `/api/v2` route can leave out is optional in `dispatch-openap
 
 - `GET /api/v1/search` and `GET /api/v1/search/results`: `/query/broadened`, `/results/*/href`, `/results/*/snippet`, `/results/*/snippet_tree`.
 
-- `GET /api/v2/issues/{key}`, whose `include=reach` gives the route's reach: `/artifacts/*/approval/content_sha256`, `/artifacts/*/approval/content_sha256_source`, `/artifacts/*/approval/documents`, `/components/ids`, `/components/unknown`, `/design_gates`, `/open_asks/*/anchor/block_id`, `/open_asks/*/answer/id`, `/open_asks/*/approval/documents`, `/open_asks/*/multiple`, `/open_asks/*/options`, `/open_asks/*/options/*/id`, `/open_asks/*/question`, `/open_asks/*/question_tree`, `/open_asks/*/referenced_by_count`, `/open_asks/*/revision`, `/open_asks/*/urgency`, `/open_asks/*/waiting_on_person`, `/reach/holder_state`, `/reach/last_seen`, `/reach/route_holder`, `/reach/route_status`, `/reach/route_status_reason`, `/reach/takeable_at`, `/referenced_by_count`.
+- `GET /api/v2/issues/{key}`, whose `include=reach` gives the route's reach: `/artifacts/*/approval/content_sha256`, `/artifacts/*/approval/content_sha256_source`, `/artifacts/*/approval/documents`, `/components/ids`, `/components/unknown`, `/design_gates`, `/open_asks/*/anchor/block_id`, `/open_asks/*/answer/id`, `/open_asks/*/approval/documents`, `/open_asks/*/multiple`, `/open_asks/*/options`, `/open_asks/*/options/*/id`, `/open_asks/*/question`, `/open_asks/*/question_tree`, `/open_asks/*/referenced_by_count`, `/open_asks/*/revision`, `/open_asks/*/urgency`, `/open_asks/*/waiting_on_person`, `/pull_request`, `/reach/holder_state`, `/reach/last_seen`, `/reach/route_holder`, `/reach/route_status`, `/reach/route_status_reason`, `/reach/takeable_at`, `/referenced_by_count`.
 
 - `GET /api/v2/issues`: `/items/*/components/ids`, `/items/*/components/unknown`, `/items/*/route_holder`, `/items/*/route_status`, `/items/*/route_status_reason`.
 
@@ -6389,7 +6389,19 @@ At a cut, `GET /api/v2/agents/{session_id}/answers` counts its window from the c
 `GET /api/v2/asks` answers `as_of` too, and at a cut that member is the cut.
 `GET /api/v1/me/replies` answers `as_of`, the time of the snapshot that Mark all read passes back, and that route keeps no history and refuses the parameter `as_of`.
 None of them tells a client that Dispatch read at a cut, because a build before this change sends them too.
-Only `Dispatch-As-Of` does.
+Only `Dispatch-As-Of` does, on an answer to a request that sent `as_of` or whose token carries a cut (a `/api/v2` list also names it at the present, below).
+
+**The instant of a read at the present.**
+Each `/api/v2` list that answers `as_of` (a row of kind answers whose query takes `offset`) names, on an answer at the present (a `2xx` or a `304`), the instant its read stood at in `Dispatch-As-Of`, in the form `as_of` takes back: UTC, six fractional digits (`nameReadInstant`, `read_instant.go`).
+It is the database's `statement_timestamp()`, never a time the server's process read, because the gate refuses a cut later than the database's `now()` and the process's clock can stand ahead of the database's.
+A read of the same route and query with that instant as its `as_of` answers the rows the answer holds, where no write ran between the two reads, so a reader that pages such a list reads page 1 at the present and sends that instant as the `as_of` of every later page.
+The layer takes the instant with one statement of its own just before the handler runs, after every gate and refusal ahead of it, so each row the handler reads is one the database held at or after the instant.
+A request whose caller does not resolve (no credential, or one that names no person or token Dispatch knows) takes no statement: the layer hands it to the handler, which answers it `401` with the refusal of its caller.
+`GET /api/v2/asks` is the one list the layer sends no statement for: it reads in one repeatable-read transaction and names the `statement_timestamp()` of that transaction's first statement, the snapshot its rows are read at, which is also the `as_of` member it answers.
+Its row states so in its read class (`readEntry.OwnInstant`), and its handler names the instant (`readStoodAt`).
+A refusal names no instant, an answer at a cut names its cut, and a route that answers no cut names none, nor do the reads of one record (an issue, an ask, a comment, a message, a document or a version of one), which page nothing.
+No `/api/v1` answer names one, so the header at the present is no sign that Dispatch read at a cut: a request that sent no `as_of`, under a token with no cut, was answered at the present.
+`packages/envoy-client` sends `/api/v1` alone and never reads such an answer.
 
 **The error of a cut.**
 Nothing records when a transaction committed.
@@ -6491,7 +6503,12 @@ Each item below names a rule, then what a caller meets.
 
   Every list answers `{items, total, limit, offset}`, with the route's own `limit` bounds (50 and 200 where it had none): a `limit` outside them is `400 INVALID_LIMIT` naming the bound, and an `offset` that is no integer of 0 or more `400 INVALID_OFFSET`.
   The global event log (`GET /api/v2/events`) and the caller's dismissed threads (`GET /api/v2/me/threads?state=dismissed`) answer `total: null`, since counting the global log costs about ten times its page and counting the dismissed threads counts every thread the caller has ever dismissed.
-  A log reads `after` and `before` in its one position field (`seq` for an issue's and a document's events, `id` for the global log, `source_seq` for the references, `<time>,<id>` for the caller's dismissed threads and for a comment's or a message's corrections); an `after` past the log's last position, or a value not written as that field is, is `400 POSITION_INVALID` naming the parameter and the field, and a `before` past the end answers the newest page.
+  A log reads `after` and `before` in its one position field (`seq` for an issue's and a document's events, `id` for the global log, `source_seq` for the references, `<time>,<id>` for the caller's dismissed threads and for a comment's or a message's corrections, and `<last_activity_at>,<id>` for an issue's comment, message and ask threads); an `after` past the log's last position, or a value not written as that field is, is `400 POSITION_INVALID` naming the parameter and the field, and a `before` past the end answers the newest page.
+  The agents list (`GET /api/v2/agents`) is a log on the session id, `session_id`, a text compared in byte order.
+  `after` keeps the sessions whose id sorts after it, `before` those whose id sorts before it, and the two together are a window;
+  `total` counts the sessions the positions select.
+  Every page of this log is answered in session-id order, and no `before` reads down, so a reader pages a window, or the sessions below a `before`, from the first of them by `offset`.
+  An `after` or a `before` names no session in particular: any value is a position, an empty one keeps every session, and the log answers no `POSITION_INVALID`.
 
 - Refusals
 
@@ -7053,6 +7070,7 @@ Each item below names a path with its method and identity, then its purpose.
   Both lists are read at one snapshot, so a recorded read's `results` count and the results beside it are of one moment.
   A client that reads `results` alone reads the answer it read before `run_reads`; `dispatch results --project` prints `results` as before, and with `--reads` prints `run_reads` instead (the `run_reads` array with `--json`).
   A results token is refused the `GET` (`403 RESULTS_ONLY_TOKEN`).
+  Its `/api/v2` successor is `GET /api/v2/projects/{key}/spec-check-results`, which answers `results` alone, paged; the `run_reads` are `GET /api/v2/projects/{key}/spec-check-run-reads`, the next item.
   Dispatch's own read of a CI-results run records each attempt of a run once in `spec_check_run_reads` (migration `20261201131239`, Database migrations, above): `recorded`, with every result of the run written in the same transaction, or `refused`, with the first of its conditions the run fails, as a code and words that name what GitHub showed, and no result; a second read of the same run and attempt writes nothing.
   It reads a run's latest attempt alone, since GitHub's record of a run, its status and its artifacts are the latest attempt's, and holds the attempt to its conditions in one order (`delivery.CIResults.Read` gives it).
   A failure that is no fact of the run, such as GitHub answering anything but 200 for the run, its jobs or its artifacts, a file the App cannot read, a download GitHub refuses, a timeout or Postgres not answering, writes nothing and leaves the run to a later read.
@@ -7081,6 +7099,13 @@ Each item below names a path with its method and identity, then its purpose.
   - `CHECK_NOT_IN_FILES`: the job's report holds a test that is the test of no check of the files at the run's commit that names the job.
 
   - `CHECK_NOT_THIS_JOBS`: two jobs of the attempt carry the name of a reporting job's check run, GitHub names no check run of the job, or the workflow file the job ran (`ci-results.yaml` at the commit of its call) does not show its check run to be a run of the job a result's check names.
+
+- `/api/v2/projects/{key}/spec-check-run-reads?commit=&limit=&offset=` (GET; cookie, trusted header, or bearer)
+
+  The `run_reads` of `GET /api/v1/projects/{key}/results` at `commit` in the list envelope: every read Dispatch recorded of an attempt of a CI-results run of the project at the commit, each item `{repository, run_id, attempt, workflow_path, event, outcome, reason_code, reason, results, read_at}` as `/api/v1` spells it, in its order, newest first by `read_at`, then the higher `run_id`, then the higher `attempt`, then by `repository`.
+  Both versions read one statement (`specresults.ReadsAt`), `/api/v1` every read and `/api/v2` a page of them with `total`, their count (`specresults.ReadsAtCount`).
+  `commit` is required, 40 lowercase hex characters (`400 INVALID_QUERY` otherwise); `limit` is 1 to 200 (50 without it) and `offset` skips reads; a project that does not exist is `404 PROJECT_NOT_FOUND`.
+  A read-only token reads it, and a results token is refused it `403 RESULTS_ONLY_TOKEN`; it answers no `as_of`.
 
 - `/api/v1/projects/{key}/legion/daemon` (GET, PUT, DELETE; cookie, trusted header, or bearer)
 
@@ -7728,6 +7753,18 @@ Each item below names a path with its method and identity, then its purpose.
   Each refusal is `400 INVALID_QUERY`, names the parameter and the values it takes, and answers no thread:
   `limit`, `before`, `author` or `person` without `order=activity`, an `order` other than `activity`, a `limit` that is not an integer from 1 to 100, a `before` that is not a position this API wrote, an empty `author`, a `person` value the route does not take, and any of `order`, `limit`, `before`, `author` and `person` given twice.
 
+  Its `/api/v2` successor is `GET /api/v2/issues/{key}/ask-threads`, the next item.
+
+- `/api/v2/issues/{key}/ask-threads?state=&include=&limit=&offset=&before=&after=&author=` (GET; cookie, trusted header, or bearer)
+
+  The `order=activity` page of `/api/v1/issues/{key}/asks` as a log by `last_activity_at,id` (each bound `<last_activity_at>,<id>`, the two members of an item a page answered, the id in lower case), newest first.
+  `before` keeps the threads strictly older than a position and `after` those strictly newer, both together a window.
+  `limit` is 1 to 100 (20 without it), `offset` skips threads once the filters and the positions have kept theirs, and `total` is the exact count they keep.
+  It takes `author`, `state` (`all` by default, `open` or `answered`) and `include=thread`, which is `thread=1` there, and no `person`.
+  Each item is the ask as `GET /api/v2/issues/{key}/asks` answers it, with `last_activity_at`.
+  A position that is none of these, and an `after` above the newest thread of the issue whatever the filters keep, are `400 POSITION_INVALID`, and a missing issue is `404 ISSUE_NOT_FOUND`.
+  Its `ETag` hashes the page's bytes and every parameter of the request, `If-None-Match` answering `304`, and it answers no `as_of`.
+
 - `/api/v1/asks/{id}` (GET; cookie, trusted header, or bearer)
 
   Read an ask with its reply thread, edits, followers and `answers`, every user-authored answer oldest first.
@@ -7827,6 +7864,18 @@ Each item below names a path with its method and identity, then its purpose.
   Without `order` the route answers its list.
   Each refusal is `400 INVALID_QUERY`, names the parameter and the values it takes, and answers no thread:
   `limit`, `before`, `author` or `person` without `order=activity`, an `order` other than `activity`, a `limit` that is not an integer from 1 to 100, a `before` that is not a position this API wrote, an empty `author`, a `person` value the route does not take, and any of `order`, `limit`, `before`, `author` and `person` given twice.
+
+  Its `/api/v2` successor is `GET /api/v2/issues/{key}/comment-threads`, the next item.
+
+- `/api/v2/issues/{key}/comment-threads?artifact=&with_person=&limit=&offset=&before=&after=&author=` (GET; cookie, trusted header, or bearer)
+
+  The `order=activity` page of `/api/v1/issues/{key}/comments` as a log by `last_activity_at,id` (each bound `<last_activity_at>,<id>`, the two members of an item a page answered, the id in lower case), newest first.
+  `before` keeps the threads strictly older than a position and `after` those strictly newer, both together a window.
+  `limit` is 1 to 100 (20 without it), `offset` skips threads once the filters and the positions have kept theirs, and `total` is the exact count they keep.
+  It takes `author`, `artifact` and `with_person`, which is `true` where `person=in` keeps the thread and `false` for each other thread, and takes no `person`.
+  Each item is the thread's first comment at top level, as `GET /api/v2/comments/{id}` answers it, with its `replies`, `last_activity_at` and `with_person`.
+  A position that is none of these, and an `after` above the newest thread of the issue whatever the filters keep, are `400 POSITION_INVALID`, a `with_person` that is neither `true` nor `false` is `400 INVALID_QUERY`, and a missing issue is `404 ISSUE_NOT_FOUND`.
+  Its `ETag` hashes the comment list's watermark and every parameter of the request, `If-None-Match` answering `304`, and it answers no `as_of`.
 
 - `/api/v1/issues/{key}/comments` (POST; cookie, trusted header, or bearer)
 
@@ -7950,6 +7999,18 @@ Each item below names a path with its method and identity, then its purpose.
   Without `order` the route answers its list.
   Each refusal is `400 INVALID_QUERY`, names the parameter and the values it takes, and answers no thread:
   `limit`, `before`, `author` or `person` without `order=activity`, an `order` other than `activity`, a `limit` that is not an integer from 1 to 100, a `before` that is not a position this API wrote, an empty `author`, a `person` value the route does not take, and any of `order`, `limit`, `before`, `author` and `person` given twice.
+
+  Its `/api/v2` successor is `GET /api/v2/issues/{key}/message-threads`, the next item.
+
+- `/api/v2/issues/{key}/message-threads?with_person=&limit=&offset=&before=&after=&author=` (GET; cookie, trusted header, or bearer)
+
+  The `order=activity` page of `/api/v1/issues/{key}/messages` as a log by `last_activity_at,id` (each bound `<last_activity_at>,<id>`, the two members of an item a page answered, the id in lower case), newest first.
+  `before` keeps the threads strictly older than a position and `after` those strictly newer, both together a window.
+  `limit` is 1 to 100 (20 without it), `offset` skips threads once the filters and the positions have kept theirs, and `total` is the exact count they keep.
+  It takes `author` and `with_person`, which is `true` where `person=in` keeps the thread, `false` where `person=none` keeps it and `none` for a thread whose root the Legion daemon of the issue's project wrote, and takes no `person`.
+  Each item is the thread as `GET /api/v2/messages/{id}` answers it, with `last_activity_at` and `with_person`, which is `null` where the filter's value is `none`.
+  A position that is none of these, and an `after` above the newest thread of the issue whatever the filters keep, are `400 POSITION_INVALID`, a `with_person` that is none of `true`, `false` and `none` is `400 INVALID_QUERY`, and a missing issue is `404 ISSUE_NOT_FOUND`.
+  Its `ETag` hashes the page's bytes and every parameter of the request, `If-None-Match` answering `304`, and it answers no `as_of`.
 
 - `/api/v1/messages/{id}/blocks` (GET; cookie, trusted header, or bearer)
 
@@ -9170,7 +9231,7 @@ Each item below names a status and code, then its meaning.
 
 - `400 POSITION_INVALID`
 
-  `/api/v2` alone: a log's `after` past its last written position, or an `after` or `before` not written as the log's position field is, naming the parameter and the field.
+  `/api/v2` alone: a log's `after` past its last written position, or an `after` or `before` not written as the log's position field is, naming the parameter and the field; the agents list (`GET /api/v2/agents`) answers none, since any text is a position of its log.
 
 - `400 STATE_INVALID`, `400 INVALID_KIND`
 

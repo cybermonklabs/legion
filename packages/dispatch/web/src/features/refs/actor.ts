@@ -10,6 +10,13 @@ export function isViewer(actor: Actor, viewerLogin: string | undefined): boolean
   );
 }
 
+/** A login as the server folds it (`fold.Login`, which `model.CanonicalLogin` is): trimmed, then
+ *  lower-cased in `A` to `Z` alone, so a letter outside ASCII keeps its case. The page of a
+ *  person's nodes heads itself with it, since `GET /api/v2/nodes` names no person in its page. */
+export function foldedLogin(login: string): string {
+  return login.trim().replace(/[A-Z]/gu, (letter) => letter.toLowerCase());
+}
+
 /** The free-text reason a resolution summary shows after its actor, or `undefined` where there
  *  is none to show: a withdrawal, whose server-written reason only repeats what the actor
  *  sentence says, and a decline the person wrote no note with, which holds an empty reason

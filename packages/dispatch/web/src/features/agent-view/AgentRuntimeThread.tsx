@@ -5,7 +5,6 @@ import {
 } from "@assistant-ui/react";
 import type {
   AgentConversationMessage,
-  AgentConversationRead,
   AgentStreamCommand,
   MessageDeliveryMode,
 } from "@legion/contracts";
@@ -16,7 +15,7 @@ import {
 } from "@legion/contracts/agent-stream";
 import { type ReactNode, useCallback, useLayoutEffect, useMemo, useRef } from "react";
 
-import type { Message } from "../../api/types";
+import type { AgentMessageV2, Message } from "../../api/types";
 import { compareTimestamps } from "../../lib/timestamps";
 import { withdrawnFromSession } from "../agents/attempts";
 import type { SessionSends } from "../conversation/useSessionSends";
@@ -555,7 +554,7 @@ export function AgentRuntimeThread({
   sendDisabled: boolean;
   sessionId: string;
   stop: StopPresentation;
-  stored: readonly AgentConversationRead[] | undefined;
+  stored: readonly AgentMessageV2[] | undefined;
   /** Whether the first stored read is still out (not a refresh of an existing answer). */
   storedPending: boolean;
   streamStatus: AgentStreamStatus;

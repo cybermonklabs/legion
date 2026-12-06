@@ -20,7 +20,7 @@ import { flushSync } from "react-dom";
 import { Link } from "react-router-dom";
 
 import { askThreadQuery, inboxQuery, usersQuery, whoAmIQuery } from "../../api/queries";
-import type { AskRead, InboxRow, MyReplyRow } from "../../api/types";
+import type { InboxRow, MyReplyRow } from "../../api/types";
 import type { BarActionProps } from "../../components/BarAction";
 import { textGlyph } from "../../components/bar-look";
 import { ControlRow } from "../../components/ControlRow";
@@ -648,7 +648,7 @@ function AskShortRow({
           <SnoozeControl
             askId={ask.id}
             label={name}
-            snoozedUntil={isSnoozed(ask) ? ask.snoozed_until : null}
+            snoozedUntil={isSnoozed(ask) ? ask.mark.snoozed_until : null}
           />
         </div>
       )}
@@ -673,9 +673,7 @@ function AskShortRow({
           <RowWriteNote
             out={answer.isPending ? "Answering…" : undefined}
             refusal={
-              answer.error === null
-                ? undefined
-                : answerFailure({ error: answer.error, method: answer.method }).message
+              answer.error === null ? undefined : answerFailure({ error: answer.error }).message
             }
           />
           <RowWriteNote
@@ -837,13 +835,13 @@ function InboxCardRow({
           <SnoozeControl
             askId={ask.id}
             label={name}
-            snoozedUntil={isSnoozed(ask) ? ask.snoozed_until : null}
+            snoozedUntil={isSnoozed(ask) ? ask.mark.snoozed_until : null}
           />
         </div>
       </div>
       <AskCard
         ask={ask}
-        initialThread={{ ask, ...ask.thread }}
+        initialThread={ask}
         initialThreadUpdatedAt={threadUpdatedAt}
         onAnswered={onAnswered}
       />
@@ -1272,7 +1270,7 @@ function InboxBody({
   // open only inside the open Filter panel.
   const barOpen = filterOpen || viewOpen;
   // Every Inbox reader draws the assignee control and few open it, so the people are fetched on
-  // its first open and kept from then on: a reader who never filters costs no `/api/v1/users`.
+  // its first open and kept from then on: a reader who never filters costs no `/api/v2/users`.
   const [peopleWanted, setPeopleWanted] = useState(false);
   const people = useQuery({ ...usersQuery(), enabled: peopleWanted });
   const changeFilter = (next: InboxRoute) => {
@@ -1981,7 +1979,7 @@ function InboxBody({
   const shownQuestionClosed = (): boolean => {
     const id = paneSelection.id;
     if (id === undefined || byId.get(id)?.kind !== "ask") return false;
-    const state = queryClient.getQueryData<AskRead>(askThreadQuery(id).queryKey)?.ask.state;
+    const state = queryClient.getQueryData(askThreadQuery(id).queryKey)?.state;
     return state !== undefined && state !== "open";
   };
   /** That step, taken from wherever the reader is standing. From inside the column the focus

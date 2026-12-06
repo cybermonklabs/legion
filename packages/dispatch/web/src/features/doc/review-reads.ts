@@ -1,9 +1,9 @@
 import type { QueryKey } from "@tanstack/react-query";
 
 import { inboxQuery } from "../../api/queries";
-import type { Artifact } from "../../api/types";
+import type { ArtifactV2 } from "../../api/types";
 
-type ReviewDocument = Pick<Artifact, "id" | "issue_key" | "project"> & { readonly slug?: string };
+type ReviewDocument = Pick<ArtifactV2, "id" | "issue_key" | "project"> & { readonly slug?: string };
 
 /** The reads that a stored review of `document` makes stale: its own reads, the Inbox, and its
  *  owner's, an issue's documents and asks or a project's document list and reference card. */

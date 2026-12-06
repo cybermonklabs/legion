@@ -134,7 +134,6 @@ export function broadcastWrite(send: Pick<BroadcastSend, "input" | "key">) {
   return {
     key: send.key,
     label: `Broadcast to ${send.input.session_ids.length}`,
-    method: "POST",
     presentation: "composer",
     target: "broadcast",
     write: (bounds: WriteBounds) => api.createBroadcast(send.input, bounds),

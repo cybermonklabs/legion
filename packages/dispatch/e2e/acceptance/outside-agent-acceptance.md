@@ -182,14 +182,17 @@ The tailnet leg does these steps, in this order:
    agents leg); with `SWEEP_MEMBER_ISSUE`, the member's own comment and message on the scratch
    issue, which the workflow sets from its `sweep_member_issue` input (the browser leg, where the
    person holds no session). The member's feed must be sent each write, and the message must read
-   200 by `GET /api/v1/messages/{id}`. It needs no input from this leg. Without either, or with
+   200 by `GET /api/v2/messages/{id}` (a runner made while both versions are served may name
+   `GET /api/v1/messages/{id}`). It needs no input from this leg. Without either, or with
    both, the runner reads UNKNOWN, and so does the sweep row. A runner's
    UNKNOWN, such as a GET route the deployment's own index lists and `routes.txt` lacks, keeps the
    sweep row UNKNOWN. Then the sweep's proxy control. The fills must hold a `can_fail` line, the
    full member's answer that can fail, for each GitHub proxy read the runner makes:
    `GET /api/github/rest/repos/{owner}/{repo}/` with `pulls/{number}`, `issues/{number}`,
    `commits/{sha}/check-runs` and `actions/runs?head_sha={sha}`, and
-   `GET /api/v1/github/app-installation/{owner}/{repo}`. And the full member's browser reads,
+   `GET /api/v2/repositories/{owner}/{repo}/app-installation`, or, in a `routes.txt` made while both
+   versions are served, its `/api/v1` spelling `GET /api/v1/github/app-installation/{owner}/{repo}`.
+   And the full member's browser reads,
    through the GitHub proxy, the workflow runs of one commit of the repository the fills name
    (the one only the sweep's project's issues resolve to, which the runner's proxy rows read), and
    must get 200 with a list of workflow runs.
@@ -290,11 +293,11 @@ every one of its rows.
 | --- | --- |
 | P1 | `omp plugin install @sjawhar/pi-envoy@<version>` installs that version. |
 | P2 | `dispatch login --device --person <person>` prints a code, the approve command approves it, the login exits 0, and `~/.config/legion/device-login.json` has mode 0600. |
-| P3 | Dispatch's `GET /api/v1/whoami` with the agent's token answers `kind` agent, `owner` the test person, `project` the scratch project and `scopes` `[]`. |
+| P3 | Dispatch's `GET /api/v2/me` with the agent's token answers `kind` agent, `person` the test person, `project` the scratch project and `scopes` `[]`. |
 | P4 | An Oh My Pi session in tmux registers at the edge listener, and the edge serves a relay socket. The probe, as that session's own session id, sends the peer `outside-e2e ping <nonce> at <ms>`. The session holds the peer's `pong` and then its `hello` within 10 s of the peer's sends. The probe sends `outside-e2e reply <nonce> at <ms>`, and the session holds the peer's `done` within 10 s. What the session holds is read from its transcript, since the TUI folds an Envoy card to its header, and a card's lag is timed from its envelope `at`, the time its sender's client sent it. A card held with no envelope `at` reads UNKNOWN. |
 | P5 | Interests in another project's Dispatch topic (403), in `notifications.slack.>`, `notifications.whatsapp.>` and `notifications.team.>` (403 `topic_not_in_project`), in another repository and in `notifications.github.>` (403 `repository_not_in_project`), and a publish of the project's own Dispatch event (403 `topic_not_published`) are refused. An interest in `OUTSIDE_REPOSITORY`'s events is admitted, and one of its events arrives within 15 minutes; the probe opens its socket again on a fresh token each time the edge closes one at its token's expiry. A 5xx is the edge not deciding, and reads UNKNOWN. |
 | P6 | `GET /v1/sessions` lists the peer, which is the control, and not `<peer>-foreign`; a send to `<peer>-foreign` is answered 404, as a send to a session no listener knows; and a relay-socket `sub` to the peer's subject is refused `subject_not_granted`. Its `got` ends with each part's reading: `peer_listed`, `foreign_listed`, `foreign_send` and `sub`. |
-| P7 | `POST /api/v1/me/agent-tokens` and a credential-request approve with the agent's token each answer 403 `OAUTH_SCOPE_REQUIRED`, the refusal of a credential that lacks the route's scope. A 403 with another code says nothing of that rule, and reads FAIL. |
+| P7 | `POST /api/v2/me/agent-tokens` and a credential-request approve (`PUT /api/v2/credential-requests/{id}/state`) with the agent's token each answer 403 `OAUTH_SCOPE_REQUIRED`, the refusal of a credential that lacks the route's scope. A 403 with another code says nothing of that rule, and reads FAIL. |
 | P8 | A relay socket closes with 4401 within 25 s after its token's expiry, and the token lasts at most 300 s. A close before the expiry, such as a dropped connection, reads UNKNOWN: it shows nothing of a close at the expiry. A message sent to the Oh My Pi session 330 s after it was first listed is in its transcript within 10 s, so the session opened its socket again: every token its first socket rode was traded before it was listed. |
 | P9 | `outside-path-reach.sh` from the Dispatch edge origin passes. |
 | P10 | No live view of the outside session reaches Dispatch. A session's live view is its `agentstream` frames, which Dispatch reads for its own people's sessions. As the Oh My Pi session's own session id at the edge, a publish of `agentstream.<session>.frames` is refused 403 `topic_not_published`, an interest in `agentstream.>` 403 `topic_not_in_project`, and a relay-socket `sub` of `agentstream.<session>.>` `subject_not_granted`. Another answer reads FAIL; a 5xx or no readable answer reads UNKNOWN. It runs after P8, because its interest and its socket, made as that session, replace the session's own. |
@@ -450,7 +453,7 @@ secret, and asks no terminal. In this gate it does these steps:
    an address on no list, `OUTSIDE_UNLISTED_PERSON` (default
    `outside-e2e-unlisted-<random>@example.com`).
 5. Seconds before it starts the workflow, it reads the full member's list of credential grants
-   (`GET /api/v1/credential-grants?approver=me`, with `OUTSIDE_SWEEP_FULL_TOKEN_FILE`) and picks the
+   (`GET /api/v2/credential-grants`, every page of it, with `OUTSIDE_SWEEP_FULL_TOKEN_FILE`) and picks the
    probe grant: the first grant with no approver and no operator, whose approver and operator name
    neither the full member (their token's whoami) nor the test person. No person may end such a
    grant at the broker, whatever Dispatch relays, so the probe ends nothing.

@@ -337,7 +337,7 @@ export async function visitTablePlaces(
         await expect(view.getByTestId("agent-message-assistant")).toContainText(lead);
         const refuse = await refusePosts(
           page,
-          `**/api/v1/agents/${SESSION_ID}/messages`,
+          `**/api/v2/agents/${SESSION_ID}/messages`,
           MESSAGE_REFUSED
         );
         const held = view.getByTestId("agent-send-held");
@@ -632,7 +632,7 @@ export async function visitTablePlaces(
         const asked = await ask(markdown);
         await createComment(key, { ask_id: asked.id, body: "Are the checks ready?" });
         await createComment(key, { ask_id: asked.id, body: "The checks are ready." }, AGENT);
-        await resolveAsk(asked.id, { kind: "resolved", reason: "Settled elsewhere." }, AGENT);
+        await resolveAsk(asked.id, { reason: "Settled elsewhere." }, AGENT);
         await page.goto("/");
         await selectRow(page, replyRowId(asked.id));
         const record = inboxPane(page).getByTestId(`ask-${asked.id}`);

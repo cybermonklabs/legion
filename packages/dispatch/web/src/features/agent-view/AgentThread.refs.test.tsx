@@ -16,7 +16,7 @@ import { COMPOSING, KEY_CODE_229, pressInputMethodKey } from "../../__tests__/in
 import { renderWithQueries as render } from "../../__tests__/query-provider";
 import { plannerAgent, searchResponse } from "../../__tests__/search-fixture";
 import { api } from "../../api/client";
-import type { ArtifactWithTrees, GraphReferences, SearchResult } from "../../api/types";
+import type { ArtifactV2, SearchResult } from "../../api/types";
 import { NO_SESSION_SENDS } from "../conversation/useSessionSends";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { REF_PICKER_PARTS_WORDS, REF_PICKER_WORDS, type RefPickerKind } from "../refs/ref-picker";
@@ -25,6 +25,7 @@ import {
   settleRefPickerSearch,
   refPickerTest as test,
 } from "../refs/ref-picker-fixture";
+import { referencesRead } from "../refs/reference-fixture";
 import { AgentThread } from "./AgentThread";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
@@ -69,34 +70,36 @@ const hitRows: SearchResult[] = [
 ];
 
 /** The message's one block, as its `part_of` backlinks answer it. */
-const messageBlocks: GraphReferences = {
-  edges: [
-    {
-      created_at: "2026-11-01T00:00:00Z",
-      direction: "in",
-      excerpt: { text: "Retry the relay once" },
-      kind: "part_of",
-      node: graphNode({ block_id: "block-1", id: "message-1", kind: "block" }),
-      source_seq: null,
-    },
-  ],
-  node: graphNode({ id: "message-1", kind: "message" }),
-};
+const messageBlocks = referencesRead(graphNode({ id: "message-1", kind: "message" }), [
+  {
+    created_at: "2026-11-01T00:00:00Z",
+    direction: "in",
+    excerpt: { text: "Retry the relay once" },
+    kind: "part_of",
+    node: graphNode({ block_id: "block-1", id: "message-1", kind: "block" }),
+    source_seq: null,
+  },
+]);
 
-/** The one file the planner's conversation holds. */
-const shot: ArtifactWithTrees = {
+/** The one file the planner's conversation holds, as `GET /api/v2/agents/{session_id}/artifacts`
+ *  lists it. */
+const shot: ArtifactV2 = {
   created_at: "2026-11-01T00:00:00Z",
   created_by: { id: "alice@example.com", kind: "user" },
   id: "artifact-shot",
   issue_key: null,
   kind: "image",
+  latest_version: 1,
+  latest_version_at: "2026-11-01T00:00:00Z",
+  latest_version_size: 68,
   name: "shot.png",
   primary: false,
   project: "",
   ref_key: "agent/planner-session/shot-png",
   session_id: "planner-session",
   slug: "shot-png",
-  versions: [],
+  unsettled: null,
+  version_count: 1,
 };
 
 interface Pane {

@@ -3,10 +3,11 @@ import type { UseQueryResult } from "@tanstack/react-query";
 import { useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useContext, useState } from "react";
 
-import { type ArtifactOwner, api, type WriteBounds, type WriteMethod } from "../../api/client";
+import { type ArtifactOwner, api, type WriteBounds } from "../../api/client";
 import type {
-  Ask,
-  AskRead,
+  AskV2,
+  AskWithThread,
+  AskWriteV2,
   Comment,
   CommentWithTrees,
   CreateCommentInput,
@@ -134,12 +135,12 @@ interface ReplyUploadDraft {
 
 /** AskCard owns the `["ask-thread", ask.id]` query, initializing it from an Inbox row when
  *  available; every card renders the shared thread without a duplicate read. */
-export type AskThreadQuery = UseQueryResult<AskRead, Error>;
+export type AskThreadQuery = UseQueryResult<AskWithThread, Error>;
 
 /** The project of the document an ask was asked on: `documentOwner`, the host's, else the
  *  document the ask is anchored to. */
 export function askDocumentProject(
-  ask: Pick<Ask, "anchor_artifact">,
+  ask: Pick<AskV2, "anchor_artifact">,
   documentOwner: DocumentOwner | undefined
 ): string | undefined {
   return (documentOwner ?? ask.anchor_artifact)?.project;
@@ -149,7 +150,7 @@ export function askDocumentProject(
  *  issue, else the project of the document it was asked on (`documentOwner`, the host's, where
  *  the ask read carries none), else nowhere, and the box takes a paste as text. */
 export function askUploadOwner(
-  ask: Pick<Ask, "anchor_artifact" | "issue_key">,
+  ask: Pick<AskV2, "anchor_artifact" | "issue_key">,
   documentOwner: DocumentOwner | undefined
 ): ArtifactOwner | undefined {
   if (ask.issue_key !== null) return { issue: ask.issue_key };
@@ -163,7 +164,7 @@ export function askUploadOwner(
  * since the conversation under a question goes on after the question is settled. An open ask has
  * no reply composer: its card's one composer answers it or asks back.
  */
-export function takesReply(ask: Pick<Ask, "state">): boolean {
+export function takesReply(ask: Pick<AskV2, "state">): boolean {
   return ask.state !== "open";
 }
 
@@ -181,7 +182,7 @@ export function takesReply(ask: Pick<Ask, "state">): boolean {
  * (`repliesWhileOpen`): it is a reply in progress, which that host's box holds and sends, not a
  * send that failed, so this is `""` for it, and any composer picks it up once the ask settles.
  */
-export function useUnsentReply(ask: Pick<Ask, "id" | "state">): string {
+export function useUnsentReply(ask: Pick<AskV2, "id" | "state">): string {
   const settled = takesReply(ask);
   const [draft] = useReplyDraft(ask.id, settled);
   return settled || !draft.writtenSettled || draft.text.trim() === "" ? "" : draft.text;
@@ -251,10 +252,7 @@ export function UnsentReply({ className, text }: { className?: string; text: str
 /** What the reply form says of a reply the reader stopped, or that Dispatch refused: a stopped one
  *  may have been posted, and Retry makes that very press again. The Inbox's row of the ask's
  *  thread says the same words of it (`ThreadShortRow`). */
-export function replyRefusal(reply: {
-  readonly error: unknown;
-  readonly method: WriteMethod | undefined;
-}): string {
+export function replyRefusal(reply: { readonly error: unknown }): string {
   return stoppedNote(reply, "your reply", "posted") ?? "Could not post your reply.";
 }
 
@@ -293,7 +291,7 @@ export function AskReplyComposer({
   createReply: reply = createReply,
   uploadOwner,
 }: {
-  ask: Ask;
+  ask: AskWriteV2;
   createReply?: CreateReply;
   /** Where a file pasted or dropped into the reply goes: the ask's issue, or its document's
    *  project. Without one the field takes a paste as text. */
@@ -331,7 +329,6 @@ export function AskReplyComposer({
     // it reads at the press, while the composer is drawn for that ask, so a Retry made once a host
     // has drawn the composer for the next one names the question it answers.
     label: (press) => `Reply on “${press.questionWords}”`,
-    method: "POST",
     removesRow: () => false,
     write: (press, bounds) => postAskComment(press.ask, press.text, bounds, reply),
     onSuccess: (_comment, press) => {
@@ -342,7 +339,6 @@ export function AskReplyComposer({
   const own = useKeyedWrite({
     inline: true,
     label: options.label,
-    method: options.method,
     mutationKey,
     write: options.write,
     onSuccess: options.onSuccess,
@@ -421,7 +417,7 @@ export function AskReplyComposer({
 }
 
 export interface AskThreadProps {
-  ask: Ask;
+  ask: AskWriteV2;
   /** The read of the ask's thread its host holds (`useAskThreadRead`); this component never
    *  requests thread data itself. */
   thread: AskThreadQuery;
@@ -486,7 +482,7 @@ export function AskThread({
   repliesWhileOpen = false,
   threadOn,
 }: AskThreadProps): ReactNode {
-  const replies = thread.data?.replies ?? [];
+  const replies = thread.data?.thread.replies ?? [];
   const [showAllReplies, setShowAllReplies] = useState<boolean>();
   const { composerFirst, folded, shown } = threadLayout({
     collapse: true,

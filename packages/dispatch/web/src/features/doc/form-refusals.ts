@@ -1,7 +1,12 @@
 import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
 
 import type { ApiError } from "../../api/client";
-import type { Artifact, ArtifactApproval, AskApproval, AskApprovalDocument } from "../../api/types";
+import type {
+  ArtifactApprovalWithTrees,
+  AskApproval,
+  AskApprovalDocument,
+  ListedArtifact,
+} from "../../api/types";
 import { keyedListeners } from "../../lib/keyed-listeners";
 
 /**
@@ -52,7 +57,7 @@ export function requestRefusalKey(askId: string): string {
  *  request open, `approval.ask_id` names the request of the latest review, which is answered, and
  *  a refusal kept under it would show on that request's completed card. */
 function approvalRefusalKey(
-  approval: Pick<ArtifactApproval, "ask_id" | "state"> | undefined,
+  approval: Pick<ArtifactApprovalWithTrees, "ask_id" | "state"> | undefined,
   artifactId: string
 ): string {
   return approval?.state === "awaiting" && approval.ask_id !== undefined
@@ -83,7 +88,7 @@ export function requestVersions(
 }
 
 /** The key and versions that the document's chip reads for a form refusal. */
-export function approvalRefusalRead(artifact: Artifact): {
+export function approvalRefusalRead(artifact: ListedArtifact): {
   readonly key: string;
   readonly versions: string | undefined;
 } {

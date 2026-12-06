@@ -1,7 +1,7 @@
 /** @stack real each range ends in a dismiss, a restore or a snooze the server takes and the list
  *  reads again; a thread arrives live inside a run, and another tab's dismiss reaches the open
  *  page */
-import type { MyRepliesResponse } from "../web/src/api/types";
+import type { MyThreadsV2 } from "../web/src/api/types";
 import { setLiveSessions } from "./agents";
 import { createAsk, createIssue, createProject, patchIssue } from "./api";
 import { isDismissedPage, pageIds, seedDismissedThreads } from "./dismissed-seed";
@@ -18,15 +18,18 @@ import {
 } from "./inbox-pane";
 import {
   asSession,
+  type DismissBody,
   replyRowId,
+  rowOfItem,
   seedBulkReplyThreads,
   seedCommentThread,
   THREAD_SESSION,
 } from "./inbox-threads";
 import { bandHeadings, drawnIds } from "./inbox-view";
+import { type KeyedWrite, watchWrites } from "./keyed-writes";
 import { READING_PANE_WIDTH } from "./reading-pane";
 import { expandedState } from "./settled";
-import { type BrowserContext, expect, type Locator, type Page, type Request, test } from "./test";
+import { type BrowserContext, expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
 
 /**
@@ -40,11 +43,12 @@ import { asUser } from "./users";
  * project.
  */
 
-/** The route one press of Dismiss or of Move to Inbox posts to. */
-const DISMISS_PATH = "/api/v1/me/inbox/dismiss";
+/** The route one press of Dismiss or of Move to Inbox writes: the reader's marks,
+ *  `PATCH /api/v2/me/marks`, with one item for each row it names (`marksRequest`). */
+const DISMISS_PATH = "/api/v2/me/marks";
 
-/** The route one ask's snooze is written to. */
-const SNOOZE_PATH = /^\/api\/v1\/me\/asks\/([^/]+)\/snooze$/;
+/** The route one ask's snooze is written to: the ask's mark, `PATCH /api/v2/me/marks/ask/{id}`. */
+const SNOOZE_PATH = /^\/api\/v2\/me\/marks\/ask\/([^/]+)$/;
 
 /** The Inbox, 900 pixels tall, by default at a width that draws the reading column. */
 async function inboxPage(
@@ -101,28 +105,22 @@ async function barCount(page: Page): Promise<number | null> {
   return counted === null ? null : Number(counted[1]);
 }
 
-/** Every `POST` to the dismiss route the page makes from here on. */
-function watchDismisses(page: Page): Request[] {
-  const posted: Request[] = [];
-  page.on("request", (request) => {
-    if (request.method() === "POST" && new URL(request.url()).pathname === DISMISS_PATH) {
-      posted.push(request);
-    }
-  });
-  return posted;
+/** Every `PATCH` to the dismiss route the page makes from here on, as body and key. */
+function watchDismisses(page: Page): KeyedWrite<unknown>[] {
+  return watchWrites(page, "PATCH", DISMISS_PATH);
 }
 
-/** The thread ids the next press of Dismiss or of Move to Inbox names, once it is sent. */
+/** The rows the next press of Dismiss or of Move to Inbox names, once it is sent. */
 async function namedByPress(page: Page, press: () => Promise<void>): Promise<string[]> {
   const sent = page.waitForRequest(
-    (request) => request.method() === "POST" && new URL(request.url()).pathname === DISMISS_PATH
+    (request) => request.method() === "PATCH" && new URL(request.url()).pathname === DISMISS_PATH
   );
   await press();
   const request = await sent;
   // The answer is read before the next step, so the list has taken the press's write.
   await (await request.response())?.finished();
-  const body: { threads?: string[] } = request.postDataJSON();
-  return body.threads ?? [];
+  const body: DismissBody = request.postDataJSON();
+  return (body.items ?? []).map(rowOfItem);
 }
 
 /** The window's scroll position and the list column's, which scrolls in itself beside the
@@ -339,12 +337,20 @@ async function expectSelected(page: Page, id: string, what: string): Promise<voi
   ).toHaveText(words);
 }
 
-/** What each press `watchDismisses` recorded asked for: whether it put its threads back in the
- *  Inbox (`restore`, which Move to Inbox sends), and the threads it named, sorted. */
-function pressesOf(posted: readonly Request[]): { restore: boolean; threads: string[] }[] {
-  return posted.map((request) => {
-    const body: { restore?: boolean; threads?: string[] } = request.postDataJSON();
-    return { restore: body.restore === true, threads: [...(body.threads ?? [])].sort() };
+/** What each press `watchDismisses` recorded asked for: whether it put its rows back in the
+ *  Inbox (`restore`: every item `dismissed: false`, which Move to Inbox sends), and the rows it
+ *  named, sorted. */
+function pressesOf(
+  posted: readonly KeyedWrite<unknown>[]
+): { restore: boolean; threads: string[] }[] {
+  return posted.map((write) => {
+    const body = write.input as DismissBody;
+    const items = body.items ?? [];
+    return {
+      restore:
+        items.length > 0 && items.every((item) => "dismissed" in item && item.dismissed === false),
+      threads: items.map(rowOfItem).sort(),
+    };
   });
 }
 
@@ -447,7 +453,7 @@ test("a shift-click selects the drawn rows between two checkboxes", async ({ bro
     const snoozed: string[] = [];
     page.on("request", (request) => {
       const ask = SNOOZE_PATH.exec(new URL(request.url()).pathname)?.[1];
-      if (request.method() === "PUT" && ask !== undefined) snoozed.push(ask);
+      if (request.method() === "PATCH" && ask !== undefined) snoozed.push(ask);
     });
     await mark(page, band[0] ?? "").click();
     await mark(page, band[3] ?? "").click({ modifiers: ["Shift"] });
@@ -488,7 +494,7 @@ test("a shift-click selects the drawn rows between two checkboxes", async ({ bro
     await seedDismissedThreads({ count: 300, issueKey: drill.key, prefix: "Drill" });
     const firstPage = page.waitForResponse((response) => isDismissedPage(response));
     await page.goto("/?show=dismissed");
-    const loadedIds = pageIds((await (await firstPage).json()) as MyRepliesResponse);
+    const loadedIds = pageIds((await (await firstPage).json()) as MyThreadsV2);
     expect(loadedIds).toHaveLength(200);
     const span = loadedIds.slice(0, 150);
     const spanFirst = span[0] ?? "";
@@ -740,7 +746,7 @@ test("one Dismiss over a range of 300 rows is one request", async ({ browser }) 
     await page.reload();
     await expect(rows(page)).toHaveCount(50 + 4 + 4);
     // The ask's snooze is held for the rest of the test, so it stays in flight.
-    await page.route("**/api/v1/me/asks/*/snooze", () => undefined);
+    await page.route("**/api/v2/me/marks/ask/*", () => undefined);
     await selectRow(page, ask);
     await pickFromList(page.locator("[data-inbox-snooze]").first(), "Tomorrow");
     await inboxList(page)

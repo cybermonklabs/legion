@@ -1,4 +1,4 @@
-import type { Artifact, Comment, Decision, IssueDecisions } from "../../api/types";
+import type { ArtifactV2, Comment, Decision, IssueDecisionsV2 } from "../../api/types";
 import { compareTimestamps } from "../../lib/timestamps";
 import { decisionsDocumentId, decisionWords, flat } from "../decision-card/change-anchor";
 import { postDeletion } from "../refs/post-marks";
@@ -96,19 +96,19 @@ export function inReviewList(
  * the decision's words is no change and is not held.
  */
 export function decisionChangeComments(
-  decisions: Pick<IssueDecisions, "decisions" | "document"> | undefined,
+  decisions: Pick<IssueDecisionsV2, "document" | "items"> | undefined,
   comments: readonly ChangeComment[] | undefined,
-  artifacts: readonly Pick<Artifact, "id" | "slug">[] | null | undefined,
+  artifacts: readonly Pick<ArtifactV2, "id" | "slug">[] | null | undefined,
   documents: readonly DocumentBlocks[] | undefined
 ): ReadonlyMap<string, string> {
   const changes = new Map<string, string>();
-  const rows = (decisions?.decisions ?? []).filter((row) => !row.replaced);
+  const rows = (decisions?.items ?? []).filter((row) => !row.replaced);
   const document = decisionsDocumentId(artifacts, decisions);
   if (rows.length === 0 || document === undefined) return changes;
   // A decision's whole words as a quote is matched against them (`decisionWords`).
   const words = new Map(rows.map((row) => [row.ref, flat(decisionWords(row))]));
   const sections = sectionsOf(
-    decisions?.decisions ?? [],
+    decisions?.items ?? [],
     documents?.find((one) => one.artifactId === document)?.blocks
   );
   for (const comment of comments ?? []) {
@@ -160,9 +160,9 @@ function sectionsOf(
  * holds it, so a caller reads whatever else its read gave of it.
  */
 export function decisionChanges<Change extends ChangeComment>(
-  decisions: Pick<IssueDecisions, "decisions" | "document"> | undefined,
+  decisions: Pick<IssueDecisionsV2, "document" | "items"> | undefined,
   comments: readonly Change[] | undefined,
-  artifacts: readonly Pick<Artifact, "id" | "slug">[] | null | undefined,
+  artifacts: readonly Pick<ArtifactV2, "id" | "slug">[] | null | undefined,
   documents: readonly DocumentBlocks[] | undefined,
   placed: ReadonlyMap<string, string> = decisionChangeComments(
     decisions,

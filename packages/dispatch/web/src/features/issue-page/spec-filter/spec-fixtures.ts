@@ -1,21 +1,24 @@
 import type {
   Actor,
-  Artifact,
+  ArtifactV2,
+  AskV2,
   Decision,
   DecisionLink,
   IssueCoverage,
-  IssueDecisions,
   IssueDetails,
 } from "../../../api/types";
+import type { WholeList } from "../../../api/whole-list";
 import { DECISIONS_SLUG, KEY } from "../../decision-card/decision-fixture";
+import { askRow } from "../../refs/reference-fixture";
 import {
   artifact,
+  issueDetails as decisionsIssueDetails,
   node,
   READER,
   READER_ACTOR,
   SPEC_SLUG,
 } from "../decisions-filter/decisions-fixtures";
-import type { TreeAsk, TreeNode } from "../issue-tree";
+import type { TreeNode } from "../issue-tree";
 
 /**
  * What the Spec filter's two unit tests are given: one issue, one tree and one decisions read,
@@ -40,55 +43,16 @@ import type { TreeAsk, TreeNode } from "../issue-tree";
  */
 
 /** The issue, with its spec and its decisions document, which is all the addressing rule reads
- *  of it. Its `artifacts` is typed as present, so a case can add a document to the list. */
-export function issueDetails(): IssueDetails & { artifacts: Artifact[] } {
+ *  of it: the Decisions filter's issue, with its decisions document `artifact-dec`. Its
+ *  `artifacts` is typed as present, so a case can add a document to the list. */
+export function issueDetails(): IssueDetails & { artifacts: ArtifactV2[] } {
   return {
-    advances: [],
-    advances_revision: 0,
+    ...decisionsIssueDetails(),
     artifacts: [
       artifact("artifact-spec", SPEC_SLUG, true),
       artifact("artifact-dec", DECISIONS_SLUG),
     ],
-    assignee: null,
-    blocked_by: [],
-    children: [],
-    claim: null,
-    closed_at: null,
-    components: { ids: [], inherited_from: null, mode: "inherit", reason: null, unknown: [] },
-    created_at: "2026-11-05T00:00:00Z",
-    created_by: READER_ACTOR,
     decisions_artifact_id: "artifact-dec",
-    design_gates: [],
-    due_date: null,
-    external_links: [],
-    holder_state: null,
-    key: KEY,
-    labels: [],
-    last_seen: null,
-    last_seq: 1,
-    number: 1,
-    open_asks: [],
-    parent: null,
-    plan_artifact_id: "",
-    primary_artifact_id: "artifact-spec",
-    priority: null,
-    priority_from: null,
-    progress: { children: null, tasks: null },
-    project: "CORE",
-    rank: "U",
-    referenced_by_count: 0,
-    repo: null,
-    resolved_priority: null,
-    resolved_repo: null,
-    route: null,
-    route_holder: null,
-    route_status: null,
-    route_status_reason: null,
-    status: "todo",
-    takeable_at: null,
-    title: "The issue page draws one ordered body",
-    updated_at: "2026-11-05T00:00:00Z",
-    verification_artifact_id: "",
   };
 }
 
@@ -135,8 +99,17 @@ export function decision(
 }
 
 /** The decisions read over `made`. */
-export function decisionsRead(made: readonly Decision[]): IssueDecisions {
-  return { decisions: [...made], document: "artifact-dec", open_questions: [] };
+export function decisionsRead(
+  made: readonly Decision[]
+): WholeList<"/api/v2/issues/{key}/decisions"> {
+  return {
+    document: "artifact-dec",
+    items: [...made],
+    limit: 50,
+    offset: 0,
+    open_questions: [],
+    total: made.length,
+  };
 }
 
 /** The address of one statement, which is one block of the issue's spec. */
@@ -197,27 +170,15 @@ export function decisionNode(block: string, partial: Partial<TreeNode> = {}): Tr
 
 /** A question asked of the issue, as the asks read answers it, which the reader answered with
  *  `text`: what the page's model builds the answered question's node from. */
-export function askRead(id: string, text: string): TreeAsk {
-  return {
-    anchor: null,
+export function askRead(id: string, text: string): AskV2 {
+  return askRow({
     answer: { at: "2026-11-14T09:00:00Z", selected: [], text, user: READER },
-    artifact_id: null,
-    asked_of: null,
-    asked_of_at: null,
-    asked_of_by: null,
     author: { id: "session-architect", kind: "agent" },
-    block_id: null,
     created_at: "2026-11-14T08:00:00Z",
-    edited_at: null,
     id,
-    issue_key: KEY,
-    kind: "question",
-    multiple: false,
-    options: [],
     question: "Does the built page work for you?",
     state: "answered",
-    urgency: "med",
-  };
+  });
 }
 
 /** The coverage read over the statements `blocks`, in that order, each served by a check: what

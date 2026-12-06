@@ -158,6 +158,10 @@ type messageDeliveryV2 struct {
 	*DeliveryRequesterV2
 	AcceptedAt *time.Time `json:"accepted_at"`
 	AcceptedAs *string    `json:"accepted_as"`
+	// WithdrawnAt is when a stop removed the message from the attempt's session queue, left out,
+	// as model.MessageDelivery leaves it out, for an attempt no stop withdrew, and at a cut before
+	// the withdrawal (messageDeliveriesShadow).
+	WithdrawnAt *time.Time `json:"withdrawn_at,omitempty"`
 }
 
 // newMessageDeliveriesV2 is attempts as /api/v2 answers them, nil for nil.
@@ -179,6 +183,7 @@ func newMessageDeliveriesV2(attempts []model.MessageDelivery) []messageDeliveryV
 			DeliveryRequesterV2: &DeliveryRequesterV2{RequestedBy: attempt.RequestedBy},
 			AcceptedAt:          attempt.AcceptedAt,
 			AcceptedAs:          attempt.AcceptedAs,
+			WithdrawnAt:         attempt.WithdrawnAt,
 		}
 	}
 	return answered

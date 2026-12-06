@@ -1,7 +1,7 @@
 import { primarySpec } from "../../api/issue-cache";
 import type {
-  CheckBlock,
   CheckResult,
+  CheckV2,
   DisplayTree,
   IssueCoverage,
   IssueDetails,
@@ -144,8 +144,8 @@ function checkState(check: CheckStateReads): CheckState {
  *  themselves. `pass_stands` is declared required by the API types and is missing from what
  *  the deployed server sends, so it is optional here and the page reads a payload without it
  *  rather than throwing over the whole issue page. */
-export type CheckStateReads = Pick<CheckBlock, "results"> & {
-  readonly pass_stands?: CheckBlock["pass_stands"];
+export type CheckStateReads = Pick<CheckV2, "results"> & {
+  readonly pass_stands?: CheckV2["pass_stands"];
 };
 
 /** How one check stands, as the server reads the commit each of its results ran at. */

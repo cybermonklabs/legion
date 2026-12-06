@@ -1,0 +1,376 @@
+{
+  "items": [
+    {
+      "id": "dab199ba-cb20-4a51-a7b4-84db86c7835d",
+      "issue_key": "ACME-1",
+      "artifact_id": null,
+      "block_id": null,
+      "author": {
+        "kind": "session",
+        "id": "dashboard-planner",
+        "origin": { "session_title": "Planner (dashboard)" }
+      },
+      "kind": "question",
+      "question": "Which reads does the first load send?",
+      "multiple": false,
+      "urgency": "med",
+      "anchor": null,
+      "state": "open",
+      "created_at": "2026-11-30T20:21:12.621499Z",
+      "referenced_by_count": 0,
+      "revision": 1,
+      "edited_at": null,
+      "asked_of": null,
+      "asked_of_by": null,
+      "asked_of_at": null,
+      "waiting_on": "agent",
+      "waiting_on_person": "alice",
+      "question_tree": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [{ "type": "text", "text": "Which reads does the first load send?" }]
+          }
+        ]
+      },
+      "options": [],
+      "answer": null,
+      "opened_event_id": 35,
+      "ref": "dispatch://ACME-1/ask/dab199ba-cb20-4a51-a7b4-84db86c7835d",
+      "issue": { "key": "ACME-1", "title": "Dashboard on today's issue page", "assignee": "alice" },
+      "document": null,
+      "priority": null,
+      "last_reply": {
+        "author": { "kind": "user", "id": "alice", "proven": true },
+        "created_at": "2026-11-30T20:21:12.666088Z"
+      }
+    },
+    {
+      "id": "2a5c3593-224a-4561-a32a-ae3fa107c9ad",
+      "issue_key": "ACME-1",
+      "artifact_id": null,
+      "block_id": null,
+      "author": {
+        "kind": "session",
+        "id": "dashboard-planner",
+        "origin": { "session_title": "Planner (dashboard)" }
+      },
+      "kind": "question",
+      "question": "Who reviews the tile words?",
+      "multiple": false,
+      "urgency": "med",
+      "anchor": null,
+      "state": "open",
+      "created_at": "2026-11-30T20:21:12.686799Z",
+      "referenced_by_count": 0,
+      "revision": 1,
+      "edited_at": null,
+      "asked_of": "bob",
+      "asked_of_by": "alice",
+      "asked_of_at": "2026-11-30T20:21:12.726478Z",
+      "waiting_on": "human",
+      "waiting_on_person": "bob",
+      "question_tree": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [{ "type": "text", "text": "Who reviews the tile words?" }]
+          }
+        ]
+      },
+      "options": [],
+      "answer": null,
+      "opened_event_id": 37,
+      "ref": "dispatch://ACME-1/ask/2a5c3593-224a-4561-a32a-ae3fa107c9ad",
+      "issue": { "key": "ACME-1", "title": "Dashboard on today's issue page", "assignee": "alice" },
+      "document": null,
+      "priority": null,
+      "last_reply": null
+    },
+    {
+      "id": "ffc98334-c0be-425d-b1ac-98b404c764a3",
+      "issue_key": "ACME-1",
+      "artifact_id": null,
+      "block_id": null,
+      "author": {
+        "kind": "session",
+        "id": "dashboard-planner",
+        "origin": { "session_title": "Planner (dashboard)" }
+      },
+      "kind": "question",
+      "question": "Which order does the list take?",
+      "multiple": false,
+      "urgency": "high",
+      "anchor": null,
+      "state": "open",
+      "created_at": "2026-11-30T20:21:12.739909Z",
+      "referenced_by_count": 0,
+      "revision": 1,
+      "edited_at": null,
+      "asked_of": null,
+      "asked_of_by": null,
+      "asked_of_at": null,
+      "waiting_on": "human",
+      "waiting_on_person": "alice",
+      "question_tree": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [{ "type": "text", "text": "Which order does the list take?" }]
+          }
+        ]
+      },
+      "options": [
+        {
+          "id": "b2",
+          "label": "Newest first",
+          "description": "Newest at the top.",
+          "label_tree": {
+            "type": "doc",
+            "content": [
+              { "type": "paragraph", "content": [{ "type": "text", "text": "Newest first" }] }
+            ]
+          },
+          "description_tree": {
+            "type": "doc",
+            "content": [
+              { "type": "paragraph", "content": [{ "type": "text", "text": "Newest at the top." }] }
+            ]
+          }
+        },
+        {
+          "id": "b3",
+          "label": "Oldest first",
+          "description": "Oldest at the top.",
+          "label_tree": {
+            "type": "doc",
+            "content": [
+              { "type": "paragraph", "content": [{ "type": "text", "text": "Oldest first" }] }
+            ]
+          },
+          "description_tree": {
+            "type": "doc",
+            "content": [
+              { "type": "paragraph", "content": [{ "type": "text", "text": "Oldest at the top." }] }
+            ]
+          }
+        }
+      ],
+      "answer": null,
+      "opened_event_id": 39,
+      "ref": "dispatch://ACME-1/ask/ffc98334-c0be-425d-b1ac-98b404c764a3",
+      "issue": { "key": "ACME-1", "title": "Dashboard on today's issue page", "assignee": "alice" },
+      "document": null,
+      "priority": null,
+      "last_reply": null
+    },
+    {
+      "id": "82361e83-849e-49d8-8c4e-b6de4199d8dc",
+      "issue_key": "ACME-1",
+      "artifact_id": null,
+      "block_id": null,
+      "author": {
+        "kind": "session",
+        "id": "dashboard-planner",
+        "origin": { "session_title": "Planner (dashboard)" }
+      },
+      "kind": "question",
+      "question": "What does the line say when nothing waits?",
+      "multiple": false,
+      "urgency": "med",
+      "anchor": null,
+      "state": "open",
+      "created_at": "2026-11-30T20:21:12.788277Z",
+      "referenced_by_count": 0,
+      "revision": 1,
+      "edited_at": null,
+      "asked_of": null,
+      "asked_of_by": null,
+      "asked_of_at": null,
+      "waiting_on": "human",
+      "waiting_on_person": "alice",
+      "question_tree": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [{ "type": "text", "text": "What does the line say when nothing waits?" }]
+          }
+        ]
+      },
+      "options": [],
+      "answer": null,
+      "opened_event_id": 40,
+      "ref": "dispatch://ACME-1/ask/82361e83-849e-49d8-8c4e-b6de4199d8dc",
+      "issue": { "key": "ACME-1", "title": "Dashboard on today's issue page", "assignee": "alice" },
+      "document": null,
+      "priority": null,
+      "last_reply": null
+    },
+    {
+      "id": "9150e35e-19f6-4df2-84c2-f9d293f2bd6e",
+      "issue_key": "ACME-1",
+      "artifact_id": null,
+      "block_id": null,
+      "author": {
+        "kind": "session",
+        "id": "dashboard-planner",
+        "origin": { "session_title": "Planner (dashboard)" }
+      },
+      "kind": "question",
+      "question": "Does a reply from here mark the thread read?",
+      "multiple": false,
+      "urgency": "med",
+      "anchor": null,
+      "state": "open",
+      "created_at": "2026-11-30T20:21:12.819453Z",
+      "referenced_by_count": 0,
+      "revision": 1,
+      "edited_at": null,
+      "asked_of": null,
+      "asked_of_by": null,
+      "asked_of_at": null,
+      "waiting_on": "human",
+      "waiting_on_person": "alice",
+      "question_tree": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [{ "type": "text", "text": "Does a reply from here mark the thread read?" }]
+          }
+        ]
+      },
+      "options": [],
+      "answer": null,
+      "opened_event_id": 41,
+      "ref": "dispatch://ACME-1/ask/9150e35e-19f6-4df2-84c2-f9d293f2bd6e",
+      "issue": { "key": "ACME-1", "title": "Dashboard on today's issue page", "assignee": "alice" },
+      "document": null,
+      "priority": null,
+      "last_reply": {
+        "author": {
+          "kind": "session",
+          "id": "dashboard-planner",
+          "origin": { "session_title": "Planner (dashboard)" }
+        },
+        "created_at": "2026-11-30T20:21:12.865193Z"
+      }
+    },
+    {
+      "id": "c68202ea-0f45-4145-bcbb-01f9627a044d",
+      "issue_key": "ACME-1",
+      "artifact_id": null,
+      "block_id": null,
+      "author": {
+        "kind": "session",
+        "id": "dashboard-planner",
+        "origin": { "session_title": "Planner (dashboard)" }
+      },
+      "kind": "approval",
+      "question": "Approve spec.md (version 2)?",
+      "multiple": false,
+      "urgency": "high",
+      "anchor": null,
+      "state": "open",
+      "created_at": "2026-11-30T20:21:13.06092Z",
+      "referenced_by_count": 0,
+      "revision": 1,
+      "edited_at": null,
+      "approval": {
+        "artifact_id": "d4aa5f43-1dd0-4eb5-bd7a-363fff8163f0",
+        "name": "spec.md",
+        "version": 2,
+        "requested_version": 2,
+        "approved": {
+          "version": 1,
+          "at": "2026-11-30T20:21:13.011962Z",
+          "by": { "kind": "user", "id": "alice", "proven": true }
+        },
+        "documents": [
+          {
+            "artifact_id": "d4aa5f43-1dd0-4eb5-bd7a-363fff8163f0",
+            "name": "spec.md",
+            "version": 2,
+            "requested_version": 2
+          }
+        ]
+      },
+      "approval_artifact": {
+        "project": "ACME",
+        "slug": "spec",
+        "name": "spec.md",
+        "primary": true
+      },
+      "asked_of": null,
+      "asked_of_by": null,
+      "asked_of_at": null,
+      "waiting_on": "human",
+      "waiting_on_person": "alice",
+      "question_tree": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [{ "type": "text", "text": "Approve spec.md (version 2)?" }]
+          }
+        ]
+      },
+      "options": [
+        {
+          "id": "b2",
+          "label": "Approve",
+          "description": "Approve this version of the document.",
+          "label_tree": {
+            "type": "doc",
+            "content": [{ "type": "paragraph", "content": [{ "type": "text", "text": "Approve" }] }]
+          },
+          "description_tree": {
+            "type": "doc",
+            "content": [
+              {
+                "type": "paragraph",
+                "content": [{ "type": "text", "text": "Approve this version of the document." }]
+              }
+            ]
+          }
+        },
+        {
+          "id": "b3",
+          "label": "Request changes",
+          "description": "Say what must change before it can be approved.",
+          "label_tree": {
+            "type": "doc",
+            "content": [
+              { "type": "paragraph", "content": [{ "type": "text", "text": "Request changes" }] }
+            ]
+          },
+          "description_tree": {
+            "type": "doc",
+            "content": [
+              {
+                "type": "paragraph",
+                "content": [
+                  { "type": "text", "text": "Say what must change before it can be approved." }
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "answer": null,
+      "opened_event_id": 50,
+      "ref": "dispatch://ACME-1/ask/c68202ea-0f45-4145-bcbb-01f9627a044d",
+      "issue": { "key": "ACME-1", "title": "Dashboard on today's issue page", "assignee": "alice" },
+      "document": null,
+      "priority": null,
+      "last_reply": null
+    }
+  ],
+  "total": 6,
+  "limit": 50,
+  "offset": 0
+}

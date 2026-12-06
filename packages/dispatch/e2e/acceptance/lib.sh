@@ -8,7 +8,8 @@
 # `bun_bin`, `saved_path`, `saved_tmpdir` and the `home` and `state` directories under $work
 # (cli_env). `cli` needs three more, which each driver sets itself and nothing here sets: the
 # `base` URL it talks to, the driver's own `session` and its `cli_entry`. `hold_roles` sends
-# through the driver's own `send` function, which nothing here defines either.
+# through the driver's own `send` function and `one_document` reads through its own `get`, which
+# nothing here defines either.
 #
 # The check vocabulary below (body, want_status, expect, query) reads the caller's own `work`,
 # `status`, `base` and `database_url`, which every driver sets after sourcing this file and before
@@ -140,6 +141,41 @@ expect() {
 # shellcheck disable=SC2016 # the jq filter names a jq variable, not a shell one
 q() { jq -rn --arg v "$1" '$v|@uri'; }
 
+# one_document SECTION WHAT ISSUE SLUG [INCLUDE]: reads ISSUE's document list narrowed to SLUG (a
+# slug or a file name), with INCLUDE's members, into $work/body through the caller's own `get`
+# (PATH). The slug filter also keeps the document whose file name it is, so the read fails unless
+# exactly one row answers.
+one_document() {
+  get "/api/v2/issues/$3/artifacts?slug=$(q "$4")${5:+&include=$5}"
+  want_status 200 "$1" "$2"
+  jq -e '.total == 1' "$work/body" >/dev/null ||
+    fail "$1" "$2" "slug $4 names no single document: $(body)"
+}
+
+# project_default_repository SECTION PROJECT: sets $default_repo to the default repository PROJECT
+# names (`default_repository` on GET /api/v2/projects), empty where it names none or no project
+# has that key. The list answers a page of 200 at a time, so each page is read by offset until one
+# holds PROJECT or the rows read are the total, through the caller's own `get`.
+# shellcheck disable=SC2034 # $default_repo is this function's answer, read by its caller
+project_default_repository() {
+  local offset=0 count total row
+  default_repo=''
+  while :; do
+    get "/api/v2/projects?limit=200&offset=$offset"
+    want_status 200 "$1" "the projects answer"
+    row="$(jq -c --arg p "$2" 'first((.items // [])[] | select(.key == $p)) // empty' "$work/body")" ||
+      fail "$1" "read $2's default repository" "$(body)"
+    if [[ -n "$row" ]]; then
+      default_repo="$(jq -r '.default_repository // ""' <<<"$row")"
+      return 0
+    fi
+    count="$(jq '(.items // []) | length' "$work/body")"
+    total="$(jq '.total' "$work/body")"
+    offset=$((offset + count))
+    ((count > 0 && offset < total)) || return 0
+  done
+}
+
 # query SECTION WHAT SQL: one value of one row, read through DATABASE_URL into $answer. psql runs
 # without PGHOSTADDR, which libpq would otherwise connect to in place of the DSN's host, and without
 # PGSERVICE and PGSERVICEFILE, whose service entry can carry a hostaddr of its own: the DSN alone
@@ -185,7 +221,7 @@ run() {
 
 # hold_roles SECTION ISSUE ROLE=SESSION...: publishes the session that holds each named Legion role
 # of ISSUE, the issue's whole set, as the Legion daemon of ISSUE's project publishes it: PUT
-# /api/v1/issues/ISSUE/role-holders through the caller's own `send` (METHOD PATH JSON, over the
+# /api/v2/issues/ISSUE/role-holder-set through the caller's own `send` (METHOD PATH JSON, over the
 # agent bearer), naming the session legion-daemon:<PROJECT>, <PROJECT> the key up to its first `-`.
 # Dispatch stores, as a result's role, the role its recording session holds on the issue it is
 # recorded on, so a driver that reads a role back gives its session that role before its first
@@ -196,7 +232,7 @@ run() {
 hold_roles() {
   local section="$1" issue="$2"
   shift 2
-  send PUT "/api/v1/issues/$issue/role-holders" "$(jq -nc --arg d "legion-daemon:${issue%%-*}" \
+  send PUT "/api/v2/issues/$issue/role-holder-set" "$(jq -nc --arg d "legion-daemon:${issue%%-*}" \
     '{actor: {kind: "session", id: $d},
       holders: [$ARGS.positional[] | split("=") | {role: .[0], session: (.[1:] | join("="))}]}' \
     --args "$@")"

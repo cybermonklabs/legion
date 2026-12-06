@@ -1,7 +1,7 @@
 import { type QueryClient, type QueryKey, useQueryClient } from "@tanstack/react-query";
 import { createContext, useMemo } from "react";
 
-import { api, type WriteMethod } from "../../api/client";
+import { api } from "../../api/client";
 import { inboxQuery, whoAmIQuery } from "../../api/queries";
 import type { Ask, InboxRow } from "../../api/types";
 import { askWritten } from "../../api/write-events";
@@ -28,19 +28,17 @@ interface HandOnPress extends AskPress {
   readonly askedOf: string;
 }
 
-/** A hand-on is a `PUT`. */
-const HAND_ON_METHOD: WriteMethod = "PUT";
-
 /** What a stopped hand-on may have done and what Retry does with it: said of the hand-on, since
  *  the error's own words are a composer's, of a message. */
 const STOPPED_HAND_ON = "the hand-on of this question";
 
 /**
  * What every hand-on is written with, by a card's own write (`useAskHandOn`) and by an Inbox's
- * (`useAskHandOnWrites`) alike, over `PUT /api/v1/asks/{id}/asked-of`. The new person lands on
- * every inbox cache at once, so the row leaves the list it was in and joins theirs on the press,
- * rolls back if the server refuses, and every read carrying the ask - the Inbox and its owner's
- * lists (`invalidateOwnerReads`), and the ask's own thread - refetches once the hand-on settles.
+ * (`useAskHandOnWrites`) alike, over `PATCH /api/v2/asks/{id}` with `asked_of`. The new person
+ * lands on every inbox cache at once, so the row leaves the list it was in and joins theirs on the
+ * press, rolls back if the server refuses, and every read carrying the ask - the Inbox and its
+ * owner's lists (`invalidateOwnerReads`), and the ask's own thread - refetches once the hand-on
+ * settles.
  *
  * What is patched is what the server will answer with: `waiting_on_person`, which is the person
  * named either way, and the three stored fields behind it - `asked_of`, empty when the ask was
@@ -63,7 +61,6 @@ function handOnWrite(
   // asked while the hand-on is out waits until Dispatch has taken it (its answer or the ask's
   // `ask.asked_of` event): Dispatch can answer it before, with the person from before the press.
   return {
-    method: HAND_ON_METHOD,
     write: (press, bounds) => api.handAskTo(press.ask.id, press.askedOf, bounds),
     holds: (press) => ({ endsOn: askWritten(press.ask.id, ["ask.asked_of"]), keys: [inboxKey] }),
     inline: true,
@@ -164,11 +161,8 @@ export function useAskHandOnWrites(): AskHandOnWrites {
           error:
             entry?.state !== "failed"
               ? undefined
-              : (stoppedNote(
-                  { error: entry.failure, method: HAND_ON_METHOD },
-                  STOPPED_HAND_ON,
-                  "made"
-                ) ?? entry.failure.message),
+              : (stoppedNote({ error: entry.failure }, STOPPED_HAND_ON, "made") ??
+                entry.failure.message),
           failed: entry?.state === "failed",
           pending: entry?.state === "out",
           retry: () => writes.retry(ask.id),

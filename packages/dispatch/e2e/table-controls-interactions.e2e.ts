@@ -20,13 +20,13 @@ import {
   createPriority,
   createProject,
   editArtifact,
-  getArtifact,
   getMyState,
+  listArtifactVersions,
   patchIssue,
   putIssueState,
   putProjectDefaultRepository,
-  resolveAsk,
   resolveComment,
+  retractAsk,
 } from "./api";
 import { seedDeliveryFixture, seedSessionGroupsFixture } from "./delivery-seed";
 import { connectedDot, documentEditor } from "./editor";
@@ -67,6 +67,7 @@ import { focusThePage } from "./issue-page-g";
 import { withIssuePage } from "./issue-page-option";
 import { rowSnooze } from "./keyboard-inbox";
 import { modKey } from "./keyboard-palette";
+import { inboxRead } from "./pick-writes";
 import { sql } from "./psql";
 import { hasReadingPane, isPhone } from "./reading-pane";
 import { expandedState, settledState, settledValue } from "./settled";
@@ -1348,7 +1349,7 @@ test("no press in the shared controls drops the keyboard focus onto the page, at
    *  while its write is out; `stop` takes the hold off once the writes have landed. */
   const holdIssueWrites = async () => {
     const { promise, resolve } = Promise.withResolvers<void>();
-    const pattern = "**/api/v1/issues/*";
+    const pattern = "**/api/v2/issues/*";
     await page.route(pattern, async (route) => {
       if (route.request().method() !== "PATCH") return route.fallback();
       await promise;
@@ -1711,7 +1712,7 @@ test("no page-own press on the project List, the Delivery page, the Artifacts ta
         status: 409,
       });
     };
-    await page.route("**/api/v1/issues", keyCommitted);
+    await page.route("**/api/v2/issues", keyCommitted);
     await openIssuesTab(page, "CORE", "List");
     await main.getByRole("checkbox", { exact: true, name: `Select ${listFirst.key}` }).check();
     await main.getByRole("checkbox", { exact: true, name: `Select ${listSecond.key}` }).check();
@@ -1727,7 +1728,7 @@ test("no page-own press on the project List, the Delivery page, the Artifacts ta
     await page.keyboard.press("Enter");
     await expect(epicNotice).toHaveCount(0);
     await after(where, "Enter on the unanswered epic's Dismiss");
-    await page.unroute("**/api/v1/issues", keyCommitted);
+    await page.unroute("**/api/v2/issues", keyCommitted);
 
     // The Delivery page's Window: Apply on a custom range sets a new window.
     where = `Delivery page at ${at}`;
@@ -2058,11 +2059,7 @@ test("an ask withdrawn while the reader types its answer in the Inbox's list tak
     await answer.click();
     await answer.fill(typed);
     await expect(answer).toBeFocused();
-    await resolveAsk(
-      withdrawn,
-      { kind: "retracted", reason: "Answered on another issue." },
-      SURFACE_SESSION
-    );
+    await retractAsk(withdrawn, { reason: "Answered on another issue." }, SURFACE_SESSION);
     // The card shows its closed state, or its row has gone from the list.
     await expect
       .poll(() =>
@@ -2206,12 +2203,12 @@ test("a pinned card unpinned on another device while its Unpin holds the focus h
     // The reader's own state of the issue, as their other device reads it before it writes.
     const state = async () => {
       const mine = (await getMyState("alice"))[issue.key];
-      return { dismissed: mine?.dismissed ?? [], seq: mine?.seq ?? 0 };
+      return { pinnedItems: mine?.pinned_items ?? [], seq: mine?.seq ?? 0 };
     };
     const before = await state();
     await putIssueState(
       issue.key,
-      { dismissed: [...before.dismissed, ...markers], seq: before.seq + 1 },
+      { pinned_items: [...before.pinnedItems, ...markers], seq: before.seq + 1 },
       { login: "alice" }
     );
     await page.setViewportSize(size);
@@ -2227,7 +2224,10 @@ test("a pinned card unpinned on another device while its Unpin holds the focus h
     const now = await state();
     await putIssueState(
       issue.key,
-      { dismissed: now.dismissed.filter((marker) => marker !== markers[1]), seq: now.seq + 1 },
+      {
+        pinned_items: now.pinnedItems.filter((marker) => marker !== markers[1]),
+        seq: now.seq + 1,
+      },
       { login: "alice" }
     );
     await expect(second).toHaveCount(0);
@@ -2482,7 +2482,7 @@ async function seedPickLists(): Promise<PickListSeed> {
   ] as const) {
     await editArtifact(id, { ops: [{ find, op: "replace", with: replacement }] }, { as: "agent" });
     await expect
-      .poll(async () => ((await getArtifact(id)).versions ?? []).length)
+      .poll(async () => (await listArtifactVersions(id)).length)
       .toBeGreaterThanOrEqual(2);
   }
   const asks: string[] = [];
@@ -3839,12 +3839,12 @@ test("an epic group's Merge hands the focus from its Epic actions to the Epic ac
   // The close of the epic `holding` names is held until the row lets it through.
   let holding = "";
   const held: Route[] = [];
-  await page.route(/\/api\/v1\/issues\/[^/?]+$/, async (route) => {
+  await page.route(/\/api\/v2\/issues\/[^/?]+$/, async (route) => {
     const request = route.request();
     if (
       request.method() !== "PATCH" ||
       holding === "" ||
-      new URL(request.url()).pathname !== `/api/v1/issues/${holding}`
+      new URL(request.url()).pathname !== `/api/v2/issues/${holding}`
     ) {
       return route.fallback();
     }
@@ -4415,10 +4415,14 @@ test("the Inbox's Decline dialog keeps the keyboard focus inside itself while it
     actor: { id: "e2e-decline-asker", kind: "session" as const },
     as: "agent" as const,
   };
-  // Every decline is held until the row lets it through, so the page is read while it is out.
+  // Every decline is held until the row lets it through, so the page is read while it is out: a
+  // decline is the ask's `PUT /api/v2/asks/{id}/state` to `declined`.
   const held: Route[] = [];
-  await page.route("**/api/v1/asks/*/decline", async (route) => {
-    if (route.request().method() !== "POST") return route.fallback();
+  await page.route("**/api/v2/asks/*/state", async (route) => {
+    const request = route.request();
+    if (request.method() !== "PUT" || request.postDataJSON()?.state !== "declined") {
+      return route.fallback();
+    }
     held.push(route);
   });
   const inDialog = '[role="dialog"][aria-label="Decline to answer"]';
@@ -4539,7 +4543,7 @@ test("the Inbox card's Referenced by Retry keeps the keyboard focus while its re
   const reads = { held: [] as Route[], mode: "answer" as "answer" | "fail" | "hold", target: "" };
   await page.route(
     (url) =>
-      url.pathname === "/api/v1/references" &&
+      url.pathname === "/api/v2/references" &&
       reads.target !== "" &&
       (url.searchParams.get("to") ?? "").includes(reads.target),
     async (route) => {
@@ -4685,8 +4689,8 @@ test("Unfollow and Unsubscribe on an Inbox card's recipients keep the keyboard f
       const who = label === "Unfollow" ? replier.id : watcher;
       writes.path =
         label === "Unfollow"
-          ? `/api/v1/asks/${ask.id}/followers/${replier.id}`
-          : `/api/v1/issues/${issue.key}/subscribers/${watcher}`;
+          ? `/api/v2/asks/${ask.id}/followers/${replier.id}`
+          : `/api/v2/issues/${issue.key}/subscribers/${watcher}`;
       await page.goto("/");
       await expect(inboxRow(page, ask.id)).toBeVisible();
       const card = await askCard(page, ask.id);
@@ -4950,8 +4954,8 @@ test("a second Enter on the held Snooze selected asks leaves the focus where the
   // while the bar's write is out; the row lets each through once the reader's presses are done.
   let holding = false;
   const held: Route[] = [];
-  await page.route("**/api/v1/me/asks/*/snooze", async (route) => {
-    if (route.request().method() !== "PUT" || !holding) return route.fallback();
+  await page.route("**/api/v2/me/marks/ask/*", async (route) => {
+    if (route.request().method() !== "PATCH" || !holding) return route.fallback();
     held.push(route);
   });
   /** Where the keyboard focus rests once the selection bar has gone: the body, or the focused
@@ -5967,7 +5971,7 @@ test("the Inbox bar's Snooze with the Inbox's own read held lands while the read
   const unanswered = new Set<Request>();
   page.on("requestfinished", (request) => unanswered.delete(request));
   page.on("requestfailed", (request) => unanswered.delete(request));
-  await page.route(/\/api\/v1\/inbox(?:\?|$)/u, async (route) => {
+  await page.route(inboxRead, async (route) => {
     unanswered.add(route.request());
     heldNow += 1;
     await new Promise((settle) => setTimeout(settle, 2_000));
@@ -5988,7 +5992,7 @@ test("the Inbox bar's Snooze with the Inbox's own read held lands while the read
   await expect(page.locator(`[data-inbox-row="${lower}"]`)).toHaveCount(0);
   // The route lets every held read go, and is taken off, so no later read is held.
   await expect.poll(() => heldNow, { timeout: 15_000 }).toBe(0);
-  await page.unroute(/\/api\/v1\/inbox(?:\?|$)/u);
+  await page.unroute(inboxRead);
   // Each held read's answer reaches the page, and the page draws two frames after the last of
   // them, in which the list adopts it: the focus stays where the landing put it.
   await expect.poll(() => unanswered.size, { timeout: 15_000 }).toBe(0);
@@ -7205,7 +7209,7 @@ test("Save delivery settings keeps the keyboard focus through a save whose re-re
   const context = page.context();
   // The save reaches Dispatch and lands. The browser is offline before the page has its answer,
   // so the re-read the answer starts is one the browser cannot send.
-  await page.route("**/api/v1/settings/delivery", async (route) => {
+  await page.route("**/api/v2/settings/delivery", async (route) => {
     if (route.request().method() !== "PUT") return route.fallback();
     const response = await route.fetch();
     await context.setOffline(true);

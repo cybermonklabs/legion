@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/cireconcile"
+	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/searchorigin"
@@ -80,19 +81,64 @@ const sessionGroupText = "The Delivery page " +
 
 func v2SessionGroupIDs() *idRoute { return &idRoute{Reason: "a Delivery session group id"} }
 
-// agentsV2Query is GET /api/v2/agents's query: one page.
+// agentsPosition is the position of the agents log (R7): the session id, a text compared in byte
+// order, which the route's index entry and its description name.
+var agentsPosition = positionField{Field: "session_id", Type: positionText}
+
+// agentsV2Query is GET /api/v2/agents's query: one page of a log on the session id.
 type agentsV2Query struct {
 	pageQuery
+	// After keeps the sessions whose id sorts after it, and Before those whose id sorts before
+	// it, in byte order; both together are a window. Each is a position in the log, not a
+	// session the list must hold: an id that has left the list, or that never was in it, is a
+	// position all the same, an empty one keeps every session, and nothing is POSITION_INVALID.
+	// Every page is answered in session-id order, so a Before alone reads up from the first
+	// session and never down from the Before.
+	After  *string `query:"after"`
+	Before *string `query:"before"`
 }
 
-// listAgentsV2 answers GET /api/v2/agents: one page of the list GET /api/v1/agents answers whole
-// (agentRows).
+// listAgentsV2 answers GET /api/v2/agents: one page of a log on the session id. The sessions are
+// the list GET /api/v1/agents answers (agentSessions), in the order of their session id and no
+// other, so that a session that joins or leaves outside a position moves no session of the page
+// after it. after keeps those whose id sorts after it and before those whose id sorts before it,
+// total counts the ones both keep, and the page's sessions are the only ones whose open asks and
+// last activity are read.
 func (s *server) listAgentsV2(w http.ResponseWriter, r *http.Request) {
-	rows, ok := s.agentRows(w, r)
+	query := v2Query[agentsV2Query](r)
+	roster, ok := s.agentSessions(w, r)
 	if !ok {
 		return
 	}
-	WriteJSON(w, http.StatusOK, pageOf(rows, v2Query[agentsV2Query](r).pageQuery))
+	// The roster's list is every read's, so the log orders a copy of it.
+	sessions := slices.Clone(roster)
+	slices.SortFunc(sessions, func(left, right envoy.Session) int { return strings.Compare(left.SessionID, right.SessionID) })
+	if query.After != nil {
+		first, _ := slices.BinarySearchFunc(sessions, *query.After, func(session envoy.Session, after string) int {
+			if session.SessionID <= after {
+				return -1
+			}
+			return 1
+		})
+		sessions = sessions[first:]
+	}
+	// An empty before keeps every session, where no id sorts before it.
+	if query.Before != nil && *query.Before != "" {
+		end, _ := slices.BinarySearchFunc(sessions, *query.Before, func(session envoy.Session, before string) int {
+			if session.SessionID < before {
+				return -1
+			}
+			return 1
+		})
+		sessions = sessions[:end]
+	}
+	window := pageOf(sessions, query.pageQuery)
+	rows, err := s.agentRowsOf(r.Context(), window.Items)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	WriteJSON(w, http.StatusOK, mapPage(window, rows))
 }
 
 // sessionAnswersV2Query is GET /api/v2/agents/{session_id}/answers's query: the window on at, the

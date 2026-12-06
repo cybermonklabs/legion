@@ -3,7 +3,7 @@ import type { ReactNode } from "react";
 
 import { ambiguousItems, api } from "../../api/client";
 import { whoAmIQuery } from "../../api/queries";
-import type { Artifact, IDCandidate } from "../../api/types";
+import type { ArtifactV2, IDCandidate } from "../../api/types";
 import { AddressRedirect, addressWithParam, usePageAddress } from "../../lib/page-address";
 import type { Highlight } from "../doc/highlight";
 import { type DocumentToolbar, ProofDocument, type ProofDocumentProps } from "../doc/ProofDocument";
@@ -85,7 +85,7 @@ export function ArtifactDocument({
   showDiff,
   version,
 }: {
-  artifact: Artifact;
+  artifact: ArtifactV2;
   askId?: string;
   commentId?: string;
   highlightTerm?: string;
@@ -135,7 +135,7 @@ export function ArtifactDocument({
     selected === undefined
       ? undefined
       : selected.kind === "ask"
-        ? ask.data?.ask
+        ? ask.data
         : comments.data?.find((item) => item.id === landing.id);
   const anchor = selectedItem?.anchor;
   const highlight: Highlight | undefined =

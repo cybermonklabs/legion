@@ -17,7 +17,7 @@ import {
 import { useNavigate } from "react-router-dom";
 
 import { projectsQuery, whoAmIQuery } from "../../api/queries";
-import type { Project, SearchResult } from "../../api/types";
+import type { ProjectV2, SearchResult } from "../../api/types";
 import { ControlRow } from "../../components/ControlRow";
 import { MultiSelect } from "../../components/MultiSelect";
 import { QueryError } from "../../components/QueryError";
@@ -86,7 +86,7 @@ import { useBarScope } from "./useBarScope";
 import { useTieredSearch } from "./useTieredSearch";
 
 const emptyResults: SearchResult[] = [];
-const emptyProjects: Project[] = [];
+const emptyProjects: ProjectV2[] = [];
 const ACTIONS_GROUP_ID = "search-group-actions";
 const MORE_ACTIONS_GROUP_ID = "search-group-more-actions";
 const PROJECTS_GROUP_ID = "search-group-projects";
@@ -101,7 +101,7 @@ interface ActionRow {
 interface ProjectRow {
   id: string;
   kind: "project";
-  project: Project;
+  project: ProjectV2;
 }
 
 /** A hit, with what the bar reports of it when it is opened (`reportOpenedHit`): the record id
@@ -457,7 +457,7 @@ function useSearchNarrowing({
 }: {
   filters: SearchBarFilters;
   onFilters: (filters: SearchBarFilters) => void;
-  projects: UseQueryResult<Project[]>;
+  projects: UseQueryResult<ProjectV2[]>;
 }): ViewPanelProps {
   const projectList = projects.data ?? emptyProjects;
   const [open, setOpen] = useState(false);
@@ -666,7 +666,7 @@ function PaletteDialog({
   // names a project leads to.
   const projects = useQuery(projectsQuery());
   const narrowing = useSearchNarrowing({ filters, onFilters: setFilters, projects });
-  const results = search.data?.results ?? emptyResults;
+  const results = search.data?.items ?? emptyResults;
   // What search made of the words, read from its own answer rather than parsed a second time
   // here, and whether meaning search ran at all. A Dispatch that predates either field answers
   // neither, so the bar marks no operator and says nothing about meaning search.

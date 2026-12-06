@@ -263,7 +263,7 @@ test("a failed source read says Components unavailable with Retry, and a retried
   const { q } = view;
   try {
     answer.reject(
-      new NetworkError("/api/v1/projects/CORE/architecture-sources", new Error("offline"))
+      new NetworkError("/api/v2/projects/CORE/architecture-sources", new Error("offline"))
     );
     expect(await q.findByText(/Components unavailable/)).toBeDefined();
     expect(q.queryByRole("button", { name: "Edit components of CORE-7" })).not.toBeInTheDocument();
@@ -430,7 +430,7 @@ test("components the reader stopped say they may have been saved, not a message'
   );
   try {
     view.patchIssue.mockRejectedValue(
-      new NetworkError("/api/v1/issues/CORE-7", new TypeError("Failed to fetch"))
+      new NetworkError("/api/v2/issues/CORE-7", new TypeError("Failed to fetch"))
     );
     await userEvent
       .setup()

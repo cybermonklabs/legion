@@ -105,7 +105,7 @@ async function waitForReads(pending: Map<Request, number>): Promise<void> {
 
 /** What a recorded read path carries in place of the issue's key, so that two pages, each
  *  reading an issue of its own, compare as lists. */
-const ISSUE_PATH = "/api/v1/issues/<issue>";
+const ISSUE_PATH = "/api/v2/issues/<issue>";
 
 /** The reads an issue's activity tab makes for itself at its first load. A window that counts
  *  what an event costs a page opens only after these have gone out, since they are the page's
@@ -121,7 +121,7 @@ const FIRST_ISSUE_READS = [`${ISSUE_PATH}/comments`, `${ISSUE_PATH}/asks`, `${IS
  *  between two pages by construction and would read as different reads. */
 function trackIssueReads(page: Page, key: string): string[] {
   const reads: string[] = [];
-  const prefix = `/api/v1/issues/${key}`;
+  const prefix = `/api/v2/issues/${key}`;
   page.on("request", (request) => {
     const { pathname } = new URL(request.url());
     if (pathname === prefix || pathname.startsWith(`${prefix}/`)) {
@@ -458,7 +458,7 @@ test("a page of a retired build keeps its refused write, its kept write and its 
     if (request.headers()["idempotency-key"] === refusedKey) refusedResends += 1;
   });
 
-  const path = `/api/v1/issues/${issue.key}`;
+  const path = `/api/v2/issues/${issue.key}`;
   const status = "todo";
   const statusTrigger = listTrigger(page.getByTestId("issue-header"), "Status");
   const writes = watchWrites(page, "PATCH", path);

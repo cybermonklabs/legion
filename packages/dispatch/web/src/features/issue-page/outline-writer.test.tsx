@@ -5,7 +5,14 @@ import { act, type RenderResult, render, waitFor } from "@testing-library/react"
 
 import { nextFrame } from "../../__tests__/frames";
 import { api } from "../../api/client";
-import type { Actor, Comment, IssueAskRow, IssueDetails, MessageRead } from "../../api/types";
+import type {
+  Actor,
+  AskV2,
+  Comment,
+  IssueDetails,
+  MessageThreadV2,
+  MessageWithTrees,
+} from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { FOOT_BOX_ATTRIBUTE, FOOT_BOX_TEST_ID } from "./identity-block";
 import {
@@ -87,7 +94,7 @@ test("a window focus more than 30 s after the load reads the writer's asks, comm
  *  open, none unless given, and `asks`, the answer of the asks read, none unless given; `asks`
  *  given as `undefined` seeds no answer, so the writer sends the read itself. */
 interface WriterReads {
-  readonly asks?: readonly IssueAskRow[] | undefined;
+  readonly asks?: readonly AskV2[] | undefined;
   readonly openAsks?: IssueDetails["open_asks"];
 }
 
@@ -95,7 +102,7 @@ interface WriterReads {
  *  under the keys the tree reads them by, with the query client that holds them. */
 function drawWriter(
   comments: readonly Comment[],
-  messages: readonly MessageRead[],
+  messages: readonly MessageThreadV2[],
   reads: WriterReads = {}
 ): {
   readonly client: QueryClient;
@@ -223,9 +230,9 @@ test("a reply that takes an agents' comment thread out of the history is marked 
 test("a reply to a turn of the Legion daemon's message thread lands in the history, which holds that thread whoever writes in it", () => {
   const root = { author: { id: "legion-daemon:CORE", kind: "session" }, id: "m-daemon" };
   const answer = { author: { id: "alice", kind: "user" }, id: "m-alice" };
-  const thread = {
-    message: root as MessageRead["message"],
-    replies: [answer as MessageRead["message"]],
+  const thread: MessageThreadV2 = {
+    ...(root as MessageWithTrees),
+    replies: [answer as MessageWithTrees],
   };
   const page = drawWriter([], [thread]);
   try {

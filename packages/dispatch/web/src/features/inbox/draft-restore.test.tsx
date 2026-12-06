@@ -33,7 +33,7 @@ import {
   newQueryClient,
   signedInAsReader,
 } from "../../__tests__/draft-matrix-fixture";
-import { answerRequests } from "../../__tests__/network";
+import { answerRequests, emptyPage } from "../../__tests__/network";
 import { whoAmIQuery } from "../../api/queries";
 import { AgentConversationPage } from "../agent-view/AgentConversationPage";
 import { type LiveViews, liveViewsOf, liveViewsSignedIn } from "../agent-view/live-views";
@@ -207,7 +207,9 @@ const BOXES = new Map<StoreName, KeptDraftBox>([
       // The session list and the reader's agent states are the shell's reads, which the unit
       // network answers empty (`network.ts`); the session's stored messages are the view's own.
       draw: () => {
-        answerRequests(http.get("/api/v1/agents/:session/messages", () => Response.json([])));
+        answerRequests(
+          http.get("/api/v2/agents/:session/messages", () => Response.json(emptyPage))
+        );
         return <ReadersLiveView />;
       },
       // The box's accessible name is its placeholder, which names the delivery mode.
