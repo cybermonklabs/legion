@@ -2177,10 +2177,10 @@ For messages that can ask nothing, the engine can accept `none`.
 A model call that the provider refuses moves the answer to the next model of the asking agent's fallback chain, as the agent's own run moves.
 At each question the daemon reads that agent's configured `retry.fallbackChains` and complete raw merged `modelRoles` in one `omp config list --json` run, started the way the answer is (in the runner, or in the memory scope), under the agent's whole `PI_CONFIG_FILES` (`answerWithChains` and `answerchains.Read`).
 The request keeps both objects in Oh My Pi's key order, including every role and raw value, so where two chain keys match the refused model equally, the first key's chain applies (`answer.ParseFallbackChains`).
-Go neither normalizes role values nor expands chains.
+The daemon neither normalizes role values nor expands chains.
 The engine writes the complete raw role record to the answer's settings, except for `judge`, which remains the engine's own.
 The answering Oh My Pi's `Settings.getModelRoles()` normalizes those values, including arrays and nulls, and its `getRetryFallbackChains()` gives the `default` chain to each assigned role without its own chain.
-A chain keyed by a model role, such as `vision`, therefore applies through the agent's assignment, and roles that no chain key names still inherit the default chain as they do in the agent's own run.
+A chain keyed by a model role, such as `vision`, therefore applies through the agent's assignment.
 The answer still starts on the session's model.
 Each fallback call counts against `bounds.model_calls` and is priced at its own model's price.
 Where the daemon's process cannot read a file of the agent's list, or Oh My Pi refuses the list, the request carries no chain, and the daemon logs the role with the file or the list.

@@ -53,10 +53,10 @@ const (
 const readArgs = "config list --json"
 
 // Settings holds the configured retry.fallbackChains and the complete raw merged modelRoles from
-// one settings snapshot. Both JSON objects keep Oh My Pi's key order without a Go map round trip:
-// chains are compacted, while roles retain their raw bytes. No role value is normalized or
-// filtered, and no chain is expanded: the answering Oh My Pi does both. The zero value carries no
-// context: it is the answer to a read that failed or never ran.
+// one settings snapshot. Both JSON objects retain their raw bytes and Oh My Pi's key order without
+// a Go map round trip. No role value is normalized or filtered, and no chain is expanded: the
+// answering Oh My Pi does both. The zero value carries neither object: it is the answer to a read
+// that failed or never ran.
 type Settings struct {
 	FallbackChains json.RawMessage
 	ModelRoles     json.RawMessage
@@ -95,7 +95,7 @@ func Overlays(operator, own []string, variants []runtime.Variant) []string {
 // through start, under a bound of its own, with PATH, TMPDIR and LANG from getenv, HOME set to
 // home, PI_CONFIG_FILES set to overlays, nothing else, and the root directory as its working
 // directory (readDir). It answers the two settings of what that one run printed
-// (printedSettings): the chains as Oh My Pi wrote them, compacted, never through a Go map, so
+// (printedSettings): the chains as Oh My Pi wrote them, never through a Go map, so
 // their members keep Oh My Pi's own order, and the model roles of the same composition.
 //
 // home is a directory of the engine's own, never getenv's HOME: Oh My Pi reads the default
@@ -191,10 +191,9 @@ func (discardedJSON) UnmarshalJSON([]byte) error { return nil }
 // printedSettings is the two settings of what `config list --json` printed, where the output is
 // the one JSON object Oh My Pi prints, each setting's id to its entry. The entries of chainsKey and
 // rolesKey, matched by their exact ids, must each be there once, with a value that is a JSON
-// object. The chains are compacted, and the roles retain their raw bytes, with every member,
-// value and key order unchanged. Each other entry is validated by the decoder and discarded
-// without a separate value copy, and no refusal quotes the listing, whose other settings carry
-// their whole values.
+// object. Both retain their raw bytes, with every member, value and key order unchanged. Each other
+// entry is validated by the decoder and discarded without a separate value copy, and no refusal
+// quotes the listing, whose other settings carry their whole values.
 func printedSettings(output []byte) (Settings, error) {
 	decoder := json.NewDecoder(bytes.NewReader(output))
 	if token, err := decoder.Token(); err != nil || token != json.Delim('{') {
@@ -239,14 +238,13 @@ func printedSettings(output []byte) (Settings, error) {
 	case roles == nil:
 		return Settings{}, fmt.Errorf("answerchains: %s printed no %s", readArgs, rolesKey)
 	}
-	var chainValue bytes.Buffer
-	if err := json.Compact(&chainValue, chains.Value); err != nil || chainValue.Len() == 0 || chainValue.Bytes()[0] != '{' {
+	if len(chains.Value) == 0 || chains.Value[0] != '{' {
 		return Settings{}, fmt.Errorf("answerchains: %s printed a %s value that is no JSON object: %.80s", readArgs, chainsKey, chains.Value)
 	}
-	if raw := bytes.TrimSpace(roles.Value); len(raw) == 0 || raw[0] != '{' {
+	if len(roles.Value) == 0 || roles.Value[0] != '{' {
 		return Settings{}, fmt.Errorf("answerchains: %s printed a %s value that is no JSON object: %.80s", readArgs, rolesKey, roles.Value)
 	}
-	return Settings{FallbackChains: chainValue.Bytes(), ModelRoles: roles.Value}, nil
+	return Settings{FallbackChains: chains.Value, ModelRoles: roles.Value}, nil
 }
 
 // Resolver reads the fallback chains of the agent that asks a question, with its model roles:

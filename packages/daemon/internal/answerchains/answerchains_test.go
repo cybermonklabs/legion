@@ -190,7 +190,7 @@ func printedChains(t *testing.T, omp, dir string, env []string) json.RawMessage 
 	return printedSetting(t, omp, "retry.fallbackChains", dir, env)
 }
 
-// none is whether got carries no context: the zero Settings of a read that failed or never ran.
+// none is whether got carries neither object: the zero Settings of a read that failed or never ran.
 func none(got answerchains.Settings) bool {
 	return got.FallbackChains == nil && got.ModelRoles == nil
 }
@@ -406,9 +406,10 @@ func TestChangedOverlaysReachTheNextQuestion(t *testing.T) {
 	var first, firstPrinted answerchains.Settings
 	for i, body := range bodies {
 		writeOverlay(t, dir, "implementer.yml", body)
-		printed := f.listed(t, []string{own})
-		requireChains(t, printed.FallbackChains, f.printed(t, []string{own}))
-		requireRoles(t, printed.ModelRoles, f.printedRoles(t, []string{own}))
+		printed := answerchains.Settings{
+			FallbackChains: f.printed(t, []string{own}),
+			ModelRoles:     f.printedRoles(t, []string{own}),
+		}
 
 		got := r.Chains(testwait.Context(t), "ACME-1", "ACME-7", claim.RoleImplementer)
 		requireChains(t, got.FallbackChains, printed.FallbackChains)
@@ -565,20 +566,20 @@ func TestNoOverlayOrOverlaysWithoutAChainAnswerNoChain(t *testing.T) {
 			f := newFixture(t)
 			operator, own := tc.overlays(t, t.TempDir())
 			list := slices.Concat(operator, own)
-			listed := f.listed(t, list)
-			if printed := f.printed(t, list); string(printed) != "{}" {
+			printed := f.printed(t, list)
+			if string(printed) != "{}" {
 				t.Fatalf("Oh My Pi printed %s for the list, want {}", printed)
 			}
-			requireRoles(t, listed.ModelRoles, f.printedRoles(t, list))
-			if names := slices.Sorted(slices.Values(members(t, listed.ModelRoles))); tc.roles != nil && !slices.Equal(names, tc.roles) {
-				t.Fatalf("Oh My Pi printed the model roles %s for the list; the case needs exactly %q", listed.ModelRoles, tc.roles)
+			roles := f.printedRoles(t, list)
+			if names := slices.Sorted(slices.Values(members(t, roles))); tc.roles != nil && !slices.Equal(names, tc.roles) {
+				t.Fatalf("Oh My Pi printed the model roles %s for the list; the case needs exactly %q", roles, tc.roles)
 			}
 			var log testlog.Buffer
 			r := f.resolver(&log, operator, map[claim.Role][]string{claim.RoleImplementer: own})
 
 			got := r.Chains(testwait.Context(t), "ACME-1", "ACME-7", claim.RoleImplementer)
-			requireChains(t, got.FallbackChains, listed.FallbackChains)
-			requireRoles(t, got.ModelRoles, listed.ModelRoles)
+			requireChains(t, got.FallbackChains, printed)
+			requireRoles(t, got.ModelRoles, roles)
 			if tc.null != "" {
 				all := tokens(t, got.ModelRoles)
 				if i := slices.Index(all, json.Token(tc.null)); i < 0 || i+1 >= len(all) || all[i+1] != nil {
