@@ -354,7 +354,12 @@ describe("dispatch steps", () => {
           needs: null,
           steps: [
             { ...implementer, profile: "rebuilt" },
-            { ...implementer, id: "6a2c4e8f-1b3d-5f7a-9c2e-4d6f8a0b2c49", attempt: 2, profile: "legacy" },
+            {
+              ...implementer,
+              id: "6a2c4e8f-1b3d-5f7a-9c2e-4d6f8a0b2c49",
+              attempt: 2,
+              profile: "legacy",
+            },
             implementer,
             older as StepRecord,
           ],
@@ -365,7 +370,8 @@ describe("dispatch steps", () => {
     const { result } = await readSteps(answer);
 
     const line = "default 2 step implementer implementation attempt";
-    const run = "legion-leg-leg-1-implementer anthropic/claude-opus-5 2026-11-16T09:00:00Z 2026-11-16T09:40:00Z passed set - answered unknown";
+    const run =
+      "legion-leg-leg-1-implementer anthropic/claude-opus-5 2026-11-16T09:00:00Z 2026-11-16T09:40:00Z passed set - answered unknown";
     expect(result.text.split("\n").slice(1)).toEqual([
       `${line} 1 ${run} profile rebuilt`,
       `${line} 2 ${run} profile legacy`,

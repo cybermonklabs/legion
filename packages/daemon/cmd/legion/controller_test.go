@@ -1035,7 +1035,7 @@ func TestControllerStartRemovesProbeDirectoriesWhenTheAnsweredProfileCannotLaunc
 		{"unusable rebuilt catalog", config.RoleProfileRebuilt, "NotValid", "select the controller's agent catalog:"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			d := newControllerDaemonWithOptions(t, controllerDaemonOptions{roleProfile: tc.profile})
+			d := newControllerDaemonWithOptions(t, controllerDaemonOptions{steps: config.DesignGateOff.Steps(), roleProfile: tc.profile})
 			c := newControllerStart(t, d, controllerOptions{})
 			if tc.omp != "" {
 				t.Setenv("OMP_PROFILE", tc.omp)

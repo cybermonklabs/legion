@@ -44,17 +44,23 @@
 #    enumerated-fields.json is its `since`; a number of released-contracts.json is itself. An edit
 #    that changes no record (its bytes alone) is refused too, since it names no entry to correct.
 #
-# The base is the commit the change is compared with. For a merge group it is the commit the queue
-# built the group on (the payload's merge_group.base_sha). For a pull request it is the commit
+# The base is the commit the change is compared with. For a merge group it is main's commit under
+# the group, which the lint job's step "Find main's commit under this merge group" finds and fetches
+# with .github/scripts/edited-migrations-base.sh and hands this check as DAEMON_API_CONTRACT_BASE:
+# the queue builds each group on the head of the group ahead of it (the payload's
+# merge_group.base_sha), and against that commit a group would check its own entry alone, while
+# from main it checks every entry ahead of it too, so a group that passes has checked every entry
+# it lands. A merge_group run without DAEMON_API_CONTRACT_BASE is refused, naming
+# that step. For a pull request it is the commit
 # GitHub built the merge ref this run checked out on: the tip of the base branch when the event
 # fired, the merge ref's first parent. A re-run reuses that merge ref while main moves on under
 # it, so the live tip of the branch holds entries and released fragments the merge ref never saw,
 # which would read as this change deleting them. DAEMON_API_CONTRACT_BASE=<rev>, where set, is the
-# base instead and no event is read: a test, or an author, checks a commit of a scratch
-# repository with it. The head is HEAD, read as committed, not off the disk.
+# base instead and no event is read: a merge group's run sets it, and a test, or an author, checks
+# a commit of a scratch repository with it. The head is HEAD, read as committed, not off the disk.
 #
-# Every read is of git objects. CI's checkout is one commit deep, so where the base commit is
-# absent the check fetches it from origin, one commit deep and without blobs
+# Every read is of git objects. CI's checkout is one commit deep, so where a pull request's base
+# commit is absent the check fetches it from origin, one commit deep and without blobs
 # (`git fetch --depth=1 --filter=blob:none`), which carries its trees: the diff of the two trees
 # needs no blob, and a base file's blob is fetched only where its rule reads it (version.go when
 # the change edits it, a frozen file or an entry file when the change edits a fixture or a
@@ -67,8 +73,8 @@
 # .github/scripts/check-fragment-contracts.sh holds each fragment's own number to the numbers the
 # commit that added it gave its entries.
 #
-# Run from anywhere: .github/scripts/check-daemon-api-contract.sh, with GITHUB_EVENT_NAME and
-# GITHUB_EVENT_PATH of a pull request or a merge group, or with DAEMON_API_CONTRACT_BASE=<rev>.
+# Run from anywhere: .github/scripts/check-daemon-api-contract.sh, with GITHUB_EVENT_NAME of a
+# pull request, or with DAEMON_API_CONTRACT_BASE=<rev>, which a merge group's run must set.
 # CI runs it in ci.yaml's lint job, and its tests (check-daemon-api-contract.test.sh) in ci.yaml's
 # test job.
 set -euo pipefail
@@ -83,7 +89,6 @@ import subprocess
 import sys
 from collections import Counter
 from difflib import SequenceMatcher
-from pathlib import Path
 
 VERSION_GO = "packages/daemon/internal/api/version.go"
 WORKFLOW = ".github/workflows/ci-job-lint.yaml"
@@ -119,7 +124,7 @@ CORRECTION = re.compile(r"^//\s+Correction:")
 # range), whatever the case. The one number is also named with the verbs the repository's
 # fragments use, `contract is <n>`, `contract stays <n>` and `contract moves to <n>`, and with up to
 # three words before the verb that say which number it is (`contract fixture is <n>`, `contract
-# this plugin declares is <n>`): a fragment that says its number so names it as surely.
+# this plugin declares is <n>`). Fourteen-digit values are entry ids, not contract numbers.
 # check-fragment-contracts.sh reads fragments with the same pattern.
 NAMED = re.compile(
     r"\bcontract(?:(?:\s+[a-z]+){0,3}?\s+(?:is|stays|moves\s+to))?\s+(\d+)"
@@ -178,17 +183,6 @@ def json_at(rev: str, path: str, what: str) -> object:
         return json.loads(text_at(rev, path, what))
     except json.JSONDecodeError as error:
         fatal(path, f"could not read {what}: it is not JSON ({one_line(error)})")
-
-
-def payload_field(payload: dict, *path: str) -> str:
-    value: object = payload
-    for key in path:
-        if not isinstance(value, dict) or key not in value:
-            fatal(WORKFLOW, f"the event payload has no {'.'.join(path)}")
-        value = value[key]  # type: ignore[index]
-    if not isinstance(value, str) or not value:
-        fatal(WORKFLOW, f"the event payload's {'.'.join(path)} is not a non-empty string")
-    return value
 
 
 def merge_ref_parent() -> str:
@@ -251,28 +245,23 @@ if override:
     ).decode().strip()
 else:
     event_name = os.environ.get("GITHUB_EVENT_NAME", "")
-    event_path = os.environ.get("GITHUB_EVENT_PATH", "")
     if event_name not in ("pull_request", "merge_group"):
         fatal(
             WORKFLOW,
-            f"this check runs on a pull request or a merge group, which have a base to compare with, "
-            f"or with DAEMON_API_CONTRACT_BASE=<rev>, and GITHUB_EVENT_NAME is "
-            f"{one_line(event_name) or 'unset'}",
+            f"this check runs on a pull request, whose base it reads from the merge ref, or with "
+            f"DAEMON_API_CONTRACT_BASE=<rev>, which the lint job's step \"Find main's commit under this "
+            f"merge group\" hands a merge group, and GITHUB_EVENT_NAME is {one_line(event_name) or 'unset'}",
         )
     if event_name == "merge_group":
-        try:
-            payload = json.loads(Path(event_path).read_bytes().decode("utf-8"))
-        except OSError as error:
-            fatal(WORKFLOW, f"could not read the event payload at GITHUB_EVENT_PATH: {one_line(error)}")
-        except (UnicodeDecodeError, json.JSONDecodeError) as error:
-            fatal(WORKFLOW, f"the event payload at {event_path} is not JSON: {one_line(error)}")
-        if not isinstance(payload, dict):
-            fatal(WORKFLOW, f"the event payload at {event_path} is not a JSON object")
-        sha = payload_field(payload, "merge_group", "base_sha")
-        base_is = f"the commit the queue built this group on ({sha})"
-    else:
-        sha = merge_ref_parent()
-        base_is = f"the commit GitHub built this pull request's merge ref on ({sha})"
+        fatal(
+            WORKFLOW,
+            "this merge_group run names no DAEMON_API_CONTRACT_BASE: a merge group's base is main's "
+            "commit under the group, which the lint job's step \"Find main's commit under this merge "
+            "group\" finds and hands this check, and never the payload's merge_group.base_sha, the head "
+            "of the group ahead, against which the group would check its own entry alone",
+        )
+    sha = merge_ref_parent()
+    base_is = f"the commit GitHub built this pull request's merge ref on ({sha})"
     base = fetched(sha, base_is)
 head = git(["rev-parse", "--verify", "HEAD^{commit}"], "HEAD", SCRIPT).decode().strip()
 
@@ -505,6 +494,8 @@ def named(text: str) -> list[tuple[int, int, int]]:
     for match in NAMED.finditer(text):
         group = 1 if match.group(1) is not None else 2
         for number in re.finditer(r"\d+", match.group(group)):
+            if len(number.group()) == 14:
+                continue
             at = match.start(group) + number.start()
             found.append((int(number.group()), at, text.count("\n", 0, at) + 1))
     return found
