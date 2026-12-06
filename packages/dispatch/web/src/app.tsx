@@ -23,7 +23,7 @@ import {
   hasPaneFocus,
   useAgentWorkspace,
 } from "./features/agent-view/agent-workspace";
-import { liveViewsOf } from "./features/agent-view/live-views";
+import { liveViewsSignedIn, liveViewsSignedOut } from "./features/agent-view/live-views";
 import { LiveViewRoute, MountedLiveViews } from "./features/agent-view/MountedLiveViews";
 import { clampColumnWidth, DEFAULT_COLUMN_WIDTH } from "./features/agent-view/workspace-width";
 import { legacyPinnedIds, useAgentPinWrite } from "./features/agents/pins";
@@ -1439,8 +1439,8 @@ export function AuthGate(): ReactNode {
   useEffect(
     () =>
       writesOf(queryClient).onSignedOut((person) => {
+        liveViewsSignedOut(queryClient, person);
         draftStoresSignedOut(queryClient, person);
-        liveViewsOf(queryClient).signOut(person);
       }),
     [queryClient]
   );
@@ -1455,20 +1455,16 @@ export function AuthGate(): ReactNode {
   // of a page that loaded takes up only the drafts that person kept (`DraftStore.signedIn`).
   const login = signedOut ? undefined : whoAmI.data?.login;
   const known = signedOut || whoAmI.data !== undefined;
-  // Whose shell is drawn: only ever the person the stores were last told of, in the commit after
-  // they were told. What the person typed into a field on screen is held by the field, not by a
-  // store, and the shell would otherwise stay mounted for someone signed in from another tab,
-  // showing them those words; so another person's shell is drawn only once the stores have let go
-  // of what the person before kept: the one before unmounts the shell and every field in it, and
-  // the shell drawn next reads nothing of theirs. The first sign-in of a page waits the same one
-  // commit, since that is when the draft stores take up what the tab kept for the person before a
-  // reload (`DraftStore.signedIn`): a composer reads its field from the store as it mounts, and
-  // React runs this effect after its children's, so a shell drawn sooner could open a composer
-  // whose reads are cached on an empty field, before the store holds the draft the tab kept.
+  // A new shell waits for the stores to load the named person's drafts before any composer
+  // mounts. Forget the previous readiness in the render that takes that shell away, so even
+  // the same person signing back in waits for the sign-in effect to replace any closed registry.
+  // A background check that still names the same person leaves the shell mounted.
   const [shellFor, setShellFor] = useState<string>();
+  if (shellFor !== undefined && login !== shellFor) setShellFor(undefined);
   useEffect(() => {
     if (!known) return;
     writesOf(queryClient).signedIn(login);
+    liveViewsSignedIn(queryClient, login);
     draftStoresSignedIn(queryClient, login);
     signIns.signedIn(login ?? null);
     if (login !== undefined) setShellFor(login);

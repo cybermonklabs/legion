@@ -1076,8 +1076,10 @@ RESULTS_WHY = {
           f"other runs take as their own, and this repository's entries are saved by its fill workflows (rule 11). "
           f"The one save admitted is job {MODELS_JOB}'s step {CORPUS_SAVE}: actions/cache/save pinned by a full "
           f"commit SHA, under a key that starts with {CORPUS_FAMILY}, with `if: {CORPUS_SAVE_IF}`, after step "
-          f"upload, so it saves at the depth deep alone, the schedule's, which runs main's commit, once the report "
-          f"is uploaded"),
+          f"upload, so it saves at the depth deep alone, once the report is uploaded: on the schedule, which runs "
+          f"main's commit and saves the entry every branch restores, or on a push run of a branch whose caller asks "
+          f"for the depth deep, whose entry GitHub keeps in that branch's own scope, where no other branch or main "
+          f"restores it"),
     "d": ("GitHub prints a configuration variable's value in the log unmasked, and a variable is an input no file of "
           "this public repository shows: no job of these files holds a private input, and a public one is written "
           "in the file"),
@@ -1112,12 +1114,13 @@ RESULTS_WHY = {
           f"name {CI_RESULTS} at refs/heads/main, since a branch's own copy is a file anyone who can push the "
           f"branch can edit, so {CI_RESULTS_PUSH}'s one job calls main's copy, {RESULTS_CALL['uses']}, and neither "
           f"file is there without the other; Dispatch reads the caller at the run's commit and takes a push run "
-          f"only where its one job has exactly that shape: `permissions: {{contents: read}}`, since the called jobs "
-          f"can hold no permission the caller's job does not grant and they need none but the read of the "
-          f"repository, and the call, with no secrets:, in any form, since no called job reads a stored secret and "
-          f"inherit hands them every one, no with:, so the call runs at the depth ci, no name:, so its check runs "
-          f"are named by the job ids, and no if:, so every push it runs on reaches the call; and no other workflow "
-          f"calls {CI_RESULTS}, since a call runs the called jobs on the caller's trigger, with the caller's "
+          f"only where its one job has `permissions: {{contents: read}}`, since the called jobs can hold no "
+          f"permission the caller's job does not grant and they need none but the read of the repository, and the "
+          f"call, with at most `with: {{depth: ci | deep}}` and no secrets:, in any form, since no called job reads "
+          f"a stored secret and inherit hands them every one, no name:, so its check runs are named by the job "
+          f"ids, no if:, so every push it runs on reaches the call, and no other key; rule (p) holds main's own "
+          f"caller to that shape with no with:, so main's call runs at the depth ci; and no other workflow calls "
+          f"{CI_RESULTS}, since a call runs the called jobs on the caller's trigger, with the caller's "
           f"permissions and whatever secrets it passes, so another caller could start them on a trigger these "
           f"rules have not read"),
     "q": (f"Dispatch reads the run and its artifact with its own GitHub App and writes each result itself, so no job "

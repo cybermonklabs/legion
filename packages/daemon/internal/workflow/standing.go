@@ -455,7 +455,7 @@ func ownersPart(task string) (before, text, after string, ok bool) {
 func (e *Engine) standingPart(ctx context.Context, tx pgx.Tx, s TaskScope, workers *stepWorkers) (Standing, error) {
 	issue, w := s.issue, s.walk
 	var rows []record.PhaseRow
-	if place, _ := w.PlaceOf(issue.Phase); w.Stored && place.Kind == record.PlaceStep {
+	if place, _ := w.placeIn(issue.Phase); w.Stored && place.Kind == record.PlaceStep {
 		if workers != nil {
 			rows = workers.rows
 		} else {
@@ -479,7 +479,7 @@ func standingText(issue record.Issue, dir WorkspaceDir, w Walk, rows []record.Ph
 	if !w.Stored {
 		return at, nil
 	}
-	place, ok := w.PlaceOf(issue.Phase)
+	place, ok := w.placeIn(issue.Phase)
 	if !ok {
 		return Standing{}, fmt.Errorf("the task of a start of %s in %s: its task %s has no step, retro or merge in %s", issue.Key, issue.Phase, w.Task, issue.Phase)
 	}
@@ -487,24 +487,30 @@ func standingText(issue record.Issue, dir WorkspaceDir, w Walk, rows []record.Ph
 	words := plan.Words(record.NamedSteps(w.Steps))
 	switch place.Kind {
 	case record.PlaceMerge:
-		return Standing{workingCopy: at.workingCopy, lines: lines + stepsLine(words)}, nil
+		return Standing{workingCopy: at.workingCopy, lines: lines + stepsLine(words, w.RetroBesideMerge)}, nil
 	case record.PlaceRetro:
-		return Standing{workingCopy: at.workingCopy, lines: lines + stepsLine(words), owners: ownersText(strings.TrimSpace(w.Text))}, nil
+		return Standing{workingCopy: at.workingCopy, lines: lines + stepsLine(words, w.RetroBesideMerge), owners: ownersText(strings.TrimSpace(w.Text))}, nil
 	}
 	lines += fmt.Sprintf(" Step %d of %d: %s.", place.Position, len(w.Steps), words[place.Position-1])
-	lines += stepsLine(words) + reportsBefore(rows, w, words, place.Position)
+	lines += stepsLine(words, w.RetroBesideMerge) + reportsBefore(rows, w, words, place.Position)
 	return Standing{workingCopy: at.workingCopy, lines: lines, owners: ownersText(strings.TrimSpace(w.Text))}, nil
 }
 
 // stepsLine is ` Steps: 1 <role>, 2 <role>, … then Legion's retro and merge.`: each step of a
 // task by its place, words, the steps as its plan writes them (plan.Words), in the order they run,
-// each at its place from 1 (Walk.Steps), then the retro and the merge Legion runs after them.
-func stepsLine(words []string) string {
+// each at its place from 1 (Walk.Steps), then the retro and the merge Legion runs after them. A
+// run of the retro beside the merge (besideMerge) ends it ` then Legion's merge, with Legion's
+// retro beside it.`: the last step's pass starts both, and the merge waits for no retro.
+func stepsLine(words []string, besideMerge bool) string {
 	named := make([]string, len(words))
 	for i, word := range words {
 		named[i] = fmt.Sprintf("%d %s", i+1, word)
 	}
-	return fmt.Sprintf(" %s: %s then Legion's retro and merge.", stepsLabel, strings.Join(named, ", "))
+	after := "Legion's retro and merge"
+	if besideMerge {
+		after = "Legion's merge, with Legion's retro beside it"
+	}
+	return fmt.Sprintf(" %s: %s then %s.", stepsLabel, strings.Join(named, ", "), after)
 }
 
 // reportsBefore is one ` Step <j> (<role>) reported: <word> version <v>.` for each step of w's

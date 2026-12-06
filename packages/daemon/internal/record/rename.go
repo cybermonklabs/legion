@@ -181,8 +181,9 @@ type RenameCollision struct {
 //
 // Each deletion is the one clear writer's, of the issue's row on the old name and that branch
 // alone, in whatever state the row is (clearPullRequests): a merged row's merge is saved as the
-// issue's snapshot, and the row's clock is kept, so the evidence of the issue's merge outlives the
-// row (MergeHistoryOf). The writes below then move both to the new name.
+// issue's snapshot, unless it went into another issue's branch, and the row's clock is kept, so the
+// evidence of the issue's merge outlives the row (MergeHistoryOf). The writes below then move both
+// to the new name.
 //
 // A cleared pull request's row is merged into the row to already holds for the same number, where
 // there is one, since cleared_pull_requests is keyed on (repo, number): the merged row keeps the

@@ -392,7 +392,7 @@ func TestARolePublishWithConnectedOnlyRefusesWith409WhenNoLiveHolder(t *testing.
 			t.Fatalf("publish error = %q. Dispatch retries failures that start with %q", got.Error, contracts.NoLiveSession)
 		}
 		assertNothingKept(t, client, role)
-		requireNoWake(t, wakes, wakeKindRole, role)
+		requireNoWake(t, d.wakes, wakes, wakeKindRole, role)
 	}
 	for _, role := range []string{"connected-only-unclaimed", lapsedRole, entry.RoleToken} {
 		t.Run(role, func(t *testing.T) {

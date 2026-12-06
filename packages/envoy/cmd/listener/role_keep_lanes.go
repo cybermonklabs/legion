@@ -328,16 +328,16 @@ func (s *keptLaneHandover) pass(ctx context.Context) bool {
 	// Past that pause, the read before this pass is behind this handover, answered or not,
 	// and so is what the pass before this one found.
 	s.readErr, s.outcome = nil, keptRoleHandover{}
-	headCtx, cancelHead := context.WithTimeout(ctx, roleKeepDrainWindow)
+	headCtx, cancelHead := context.WithTimeout(ctx, keptLaneHeadReadBound())
 	head, headErr := readKeptLaneHead(headCtx, cfg.client, s.lane)
 	cancelHead()
 	if headErr != nil {
-		return !s.retry(ctx, "listener kept role message could not read the role's kept lane", roleKeepDrainWindow, headErr)
+		return !s.retry(ctx, "listener kept role message could not read the role's kept lane", keptLaneHeadReadBound(), headErr)
 	}
 	if !head.left {
 		return true
 	}
-	holderCtx, cancelHolder := context.WithTimeout(ctx, roleKeepHolderWindow)
+	holderCtx, cancelHolder := context.WithTimeout(ctx, roleKeepHolderBound())
 	resolved, holderErr := roles.ResolveHolder(holderCtx, leaderRoleClaims{cfg.registry}, cachedThenLeaderHolderSessions{cfg.sessions, cfg.clk()}, role)
 	cancelHolder()
 	// The walk forwards to a live holder alone, and walks with no holder for every other
@@ -377,7 +377,7 @@ func (s *keptLaneHandover) pass(ctx context.Context) bool {
 	}
 	if holderErr != nil {
 		if result.end != roleKeepLaneDrained {
-			return !s.retry(ctx, unresolved, roleKeepHolderWindow, holderErr)
+			return !s.retry(ctx, unresolved, roleKeepHolderBound(), holderErr)
 		}
 		// A walk with no holder that drained the lane ends the handover with no read of the
 		// role's claim record (retry), so this line is the one that says why it had no holder:
@@ -386,7 +386,7 @@ func (s *keptLaneHandover) pass(ctx context.Context) bool {
 		cfg.logger.LogEvent(slog.LevelWarn, "listener kept role drain walked the role's copies with no holder because the holder lookup failed",
 			slog.String("role", role),
 			slog.String("read", unresolved),
-			slog.Duration("bound", roleKeepHolderWindow),
+			slog.Duration("bound", roleKeepHolderBound()),
 			slog.String("error", holderErr.Error()))
 	}
 	switch result.end {

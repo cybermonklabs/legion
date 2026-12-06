@@ -1,4 +1,4 @@
-import type { DispatchDelivery, RenderInboundResult } from "@legion/envoy-client/delivery"
+import type { DispatchDelivery } from "@legion/envoy-client/delivery"
 import type { DispatchClient } from "@legion/envoy-client/dispatch-http"
 import { messageFor } from "@legion/envoy-client/errors"
 import { acceptUserTurn } from "@legion/pi-shared/accept-user-turn"
@@ -51,21 +51,20 @@ export const CODEX_COMMAND_REFUSAL =
 export function createCodexUserTurnRouter(options: CodexUserTurnOptions): UserTurnRouter {
   const { state, warn } = options
 
-  /** A BTW answer Dispatch made and gave no copy of its answer for answered the attempt, so no
-   *  error reply follows it, and the line says it landed (`answerBtw`). */
-  const runBtw = (delivery: DispatchDelivery): void => {
-    answerBtw(delivery, options.ask, options.reply, warn)
-  }
-
   return {
-    async route(rendered: RenderInboundResult) {
+    async prepare(rendered, checkRecipient, startHandoff) {
       const btw = rendered.delivery
       if (btw?.mode === "btw") {
-        runBtw(btw)
-        return true
+        return {
+          handoff: () => {
+            startHandoff()
+            answerBtw(btw, options.ask, options.reply, warn)
+          },
+        }
       }
       const accepted = await acceptUserTurn({
         actorId: options.sessionId(),
+        checkRecipient,
         dispatch: () => options.dispatch(ACCEPT_TIMEOUT_MS),
         handle: state.handle,
         handled: state.handled,
@@ -80,26 +79,35 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): UserTu
           )
         },
       })
-      if (accepted === undefined) return false
+      if (accepted === undefined) return undefined
       const { delivery, turn } = accepted
       if (turn.body.startsWith("/")) {
-        const said = typedInputReply(turn.body, { error: CODEX_COMMAND_REFUSAL })
-        if (said !== undefined) {
-          void options.reply(delivery, { body: said }).catch((error: unknown) => {
-            warn(replyWarning(delivery.id, error))
-          })
+        return {
+          acceptedKind: "command",
+          handoff: () => {
+            const said = typedInputReply(turn.body, { error: CODEX_COMMAND_REFUSAL })
+            if (said !== undefined) {
+              void options.reply(delivery, { body: said }).catch((error: unknown) => {
+                warn(replyWarning(delivery.id, error))
+              })
+            }
+          },
         }
-        return true
       }
-      options.expect(turn.body, turn.messageId)
-      await options.deliver({
-        content: turn.body,
-        dispatchMessageId: turn.messageId,
-        ...(rendered.envelope?.event_id === undefined
-          ? {}
-          : { eventId: rendered.envelope.event_id }),
-      })
-      return true
+      return {
+        acceptedKind: "plain",
+        handoff: () => {
+          startHandoff()
+          options.expect(turn.body, turn.messageId)
+          return options.deliver({
+            content: turn.body,
+            dispatchMessageId: turn.messageId,
+            ...(rendered.envelope?.event_id === undefined
+              ? {}
+              : { eventId: rendered.envelope.event_id }),
+          })
+        },
+      }
     },
     observe() {
       // Codex reports no mod events: the live view tags a person's row from the transcript.

@@ -378,7 +378,7 @@ func (h *keptSweepHold) finished(cursor walkedKeptCopy) {
 }
 
 // laneHasCopiesLeft reports whether the lane holds a copy past its drain cursor, which a
-// handover would offer its holder (readKeptLaneHead), read within roleKeepDrainWindow, and holds the
+// handover would offer its holder (readKeptLaneHead), read within keptLaneHeadReadBound, and holds the
 // next pass's walk (hold) at the oldest of walked, the lane's copies this pass's walk read in stream
 // order, that the read cannot say is finished: the oldest past the cursor, and the oldest of all of
 // a lane whose head read failed. A lane whose head cannot be read is reported as holding none,
@@ -392,7 +392,7 @@ func laneHasCopiesLeft(ctx context.Context, cfg listenerDeliveryHandlerConfig, l
 	if len(walked) == 0 {
 		return false
 	}
-	headCtx, cancelHead := context.WithTimeout(ctx, roleKeepDrainWindow)
+	headCtx, cancelHead := context.WithTimeout(ctx, keptLaneHeadReadBound())
 	head, err := readKeptLaneHead(headCtx, cfg.client, lane)
 	cancelHead()
 	if err != nil {
@@ -613,7 +613,7 @@ func raiseKeptRoleWake(ctx context.Context, cfg listenerDeliveryHandlerConfig, r
 		wakes = wakes || laneWakes
 	}
 	if wakes {
-		publishSweptRoleWake(ctx, cfg.client, cfg.logger, role, now)
+		publishSweptRoleWake(ctx, cfg.clk(), cfg.client, cfg.logger, role, now)
 	}
 }
 

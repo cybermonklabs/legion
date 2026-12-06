@@ -9,6 +9,7 @@ import (
 	"reflect"
 
 	"github.com/sjawhar/envoy/internal/cipher/wire"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/measures"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -304,10 +305,8 @@ var (
 	}
 )
 
-// openAPIMultipartSchema is the multipart/form-data body the three upload routes take beside
-// their JSON one: the fields multipartArtifactUpload reads (artifacts.go, around the
-// content-type switch). `primary` and `content` are refused in a multipart body, so neither is
-// here; the file is the one part an upload cannot leave out.
+// openAPIMultipartSchema is shared by the v1 and v2 upload routes. The file is the only
+// required part. Multipart uploads refuse primary and content, so neither is here.
 var openAPIMultipartSchema = map[string]any{
 	"type": "object",
 	"properties": map[string]any{
@@ -331,6 +330,11 @@ var openAPIMultipartSchema = map[string]any{
 			"type": "string",
 			"description": "the base this upload replaces as one JSON object, as the JSON body's " +
 				"`precondition` field",
+		},
+		contracts.DispatchUploadSourceField: map[string]any{
+			"type": "string",
+			"description": "Only POST /api/v1/agents/{session_id}/artifacts uses this field for access log attribution. " +
+				"Send exactly one value equal to `" + contracts.DispatchFilePickerUploadSource + "` to mark a file picker upload.",
 		},
 	},
 	"required": []any{"file"},
