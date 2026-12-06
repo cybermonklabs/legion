@@ -87,8 +87,9 @@ The controller holds no enqueue: it writes its own request, or a person's in the
 
 6. When the head moved after step 4, read what moved it (`git show --remerge-diff <merge>` for a merge of the base).
    A head that differs only by a merge of the base stays queued.
-   Where GitHub took the entry out because its head changed, enqueue the new head again (steps 3 to 5) once the checks the base requires pass, with no new review.
-   If a rule of the base requires an approval of the last push, the reviewer gives its forward-merge approval of the new head first.
+   Request the reviewer's forward-merge approval of the new head when the base requires approval of the last push (`require_last_push_approval`), requires an approval (`required_approving_review_count` above 0) and dismisses it on push (`dismiss_stale_reviews_on_push`), or has a required CI check that starts only after an approval.
+   Request that approval before waiting for a check it starts.
+   Where GitHub took the entry out because its head changed, enqueue the new head again (steps 3 to 5) once the base's required approvals and checks pass, with no new review round.
    A head whose own code changed has no review that approved it: post `dequeuePullRequest` or `disablePullRequestAutoMerge` at once, then begin again at step 1.
 
 ## A re-run of your tree's CI run
