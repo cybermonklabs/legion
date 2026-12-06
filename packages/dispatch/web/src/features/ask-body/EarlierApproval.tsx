@@ -30,8 +30,9 @@ const TONES = {
  * decision block cut out of both (`cutDecisionBlocks`), so it shows what changed outside them:
  * the answers to decision blocks between the two are what the human himself decided. Mounted
  * only once the reader asks for it, so nothing is fetched or rendered before. Both reads share
- * the document page's `["artifact", id, "version", n]` keys, and the loading and error copy is
- * its comparison's (`features/artifacts/ArtifactDetails.tsx`). A host that hands `marks` gets
+ * the `["artifact", id, "version", n]` keys of the document page's comparison, which reads no
+ * anchor marks, and the loading and error copy is that comparison's
+ * (`features/artifacts/ArtifactDetails.tsx`). A host that hands `marks` gets
  * either line in the mark of the body's own words, and the two versions' own words, which are
  * the document's, inside the mark of a value.
  */

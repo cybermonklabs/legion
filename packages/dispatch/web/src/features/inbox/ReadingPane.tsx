@@ -292,7 +292,8 @@ function ApprovalBody({
   const onPhone = useContext(ReadingViewSlotsContext) !== null;
   const artifactQuery = useQuery(artifactQueryOptions(artifactId));
   // The version the request is marked against: the document's last approval by any person, read
-  // under the document page's own version key, as today's card reads it (`EarlierApproval`).
+  // without anchor marks under the compare's version key, as today's card reads it
+  // (`EarlierApproval`).
   const baselineQuery = useQuery({
     enabled: approvedVersion !== undefined,
     queryFn: () => {
@@ -321,18 +322,19 @@ function ApprovalBody({
   // A document the column cannot read, and a request on a document that holds no version to
   // show, both fall back to the card.
   const failed = artifactQuery.isError || (artifact !== undefined && latestVersion === undefined);
-  // The version the column draws, read under the key `VersionView` reads it by: both readers
-  // share the one cache entry, so naming it here costs the page no second request, and the
-  // answer tells the column when the text it shows has landed.
+  // The version the column draws, read as `VersionView` reads it, with its anchor marks and under
+  // its key: both readers share the one cache entry, so naming it here costs the page no second
+  // request, and the answer tells the column when the text it shows has landed. The baseline above
+  // draws no thread, so it is read without marks, under the key it shares with `EarlierApproval`.
   const versionQuery = useQuery({
     enabled: latestVersion !== undefined,
     queryFn: () => {
       if (latestVersion === undefined) {
         throw new Error("A version read needs the latest version.");
       }
-      return api.getArtifactVersion(artifactId, latestVersion);
+      return api.getArtifactVersion(artifactId, latestVersion, { marks: true });
     },
-    queryKey: ["artifact", artifactId, "version", latestVersion],
+    queryKey: ["artifact", artifactId, "version", latestVersion, "marks"],
   });
   // The server's read of the ask each block of the version shows, read as the document page reads
   // it (`ProofDocument`'s `servedAsk`), under its keys: the asks of the document's owner, and then

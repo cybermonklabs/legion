@@ -51,9 +51,12 @@ export function VersionView({
   servedAsk,
   version,
 }: VersionViewProps): ReactNode {
+  // A past version draws its threads' anchor marks, so its read asks for them (`marks`), under a
+  // key of its own: the compare, an earlier approval's diff and the Inbox's approval baseline read
+  // the same version without them under `["artifact", id, "version", n]`.
   const versionQuery = useQuery({
-    queryKey: ["artifact", artifactId, "version", version],
-    queryFn: () => api.getArtifactVersion(artifactId, version),
+    queryKey: ["artifact", artifactId, "version", version, "marks"],
+    queryFn: () => api.getArtifactVersion(artifactId, version, { marks: true }),
   });
   const [highlightMissing, setHighlightMissing] = useState(false);
   const [refusal, setRefusal] = useState<{ text: typeof versionQuery.data; message: string }>();

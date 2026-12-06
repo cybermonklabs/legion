@@ -422,9 +422,12 @@ export function DocumentPane({
   paneBody?: "ask" | "document";
 }): ReactNode {
   const artifactQuery = useQuery(artifactQueryOptions(artifactId));
+  // The pane draws its threads' anchor marks, so its read asks for them (`marks`), under a key no
+  // read without them shares: the live page's text and a reference's preview read
+  // `["artifact", id, "text"]`.
   const textQuery = useQuery({
     queryKey: ["artifact", artifactId, "display-text"],
-    queryFn: () => api.getArtifactText(artifactId, { blocks: true }),
+    queryFn: () => api.getArtifactText(artifactId, { blocks: true, marks: true }),
   });
   const user = useQuery(whoAmIQuery()).data;
   const issue = useQuery({ ...issueQuery(issueKey ?? undefined), enabled: issueKey !== null });

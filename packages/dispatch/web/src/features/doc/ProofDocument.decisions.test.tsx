@@ -298,7 +298,7 @@ test("a closed issue's current document shows a withdrawn block's record from it
   queryClient.setQueryData(["asks", "CORE-1"], [withdrawn]);
   issueAskRows = [{ ...withdrawn, last_reply: null }];
   queryClient.setQueryData(["whoami"], { kind: "user", login: "alice" });
-  queryClient.setQueryData(["artifact", "artifact-1", "version", 1], {
+  queryClient.setQueryData(["artifact", "artifact-1", "version", 1, "marks"], {
     authors: [{ id: "alice", kind: "user" }],
     created_at: "2026-09-09T00:00:00Z",
     markdown: "The saved version",
@@ -372,7 +372,7 @@ test("a copy on a saved version that records no answer state finds its source as
   issueAskRows = [{ ...source, last_reply: null }];
   queryClient.setQueryData(["whoami"], { kind: "user", login: "alice" });
   // A version this release wrote: the copy's opening line records no state and no source.
-  queryClient.setQueryData(["artifact", "artifact-1", "version", 1], {
+  queryClient.setQueryData(["artifact", "artifact-1", "version", 1, "marks"], {
     authors: [{ id: "alice", kind: "user" }],
     created_at: "2026-09-09T00:00:00Z",
     markdown: ':::ask{#b-1 urgency="high" multiple="false"}\nShould we ship?\n:::\n',
@@ -455,7 +455,7 @@ test.each([
     queryClient.setQueryData(["asks", "CORE-1"], [answered]);
     issueAskRows = [{ ...answered, last_reply: null }];
     queryClient.setQueryData(["whoami"], { kind: "user", login: "alice" });
-    queryClient.setQueryData(["artifact", "artifact-1", "version", 1], {
+    queryClient.setQueryData(["artifact", "artifact-1", "version", 1, "marks"], {
       authors: [{ id: "alice", kind: "user" }],
       created_at: "2026-11-16T09:01:00Z",
       markdown: `${opener}\nShould we ship?\n\n- Ship: Release it\n- Hold\n:::\n`,

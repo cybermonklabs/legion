@@ -135,7 +135,9 @@ function createQueryClient(): QueryClient {
 }
 
 /** Every read the pane and the document make of one artifact, answered from the cache under the
- *  document page's own keys, so a test's render reaches the network for nothing. */
+ *  document page's own keys, so a test's render reaches the network for nothing. Each version is
+ *  seeded under both keys a version is read by: the approval baseline's, without anchor marks,
+ *  and the drawn version's, with them (`VersionView`). */
 function seedDocument(
   client: QueryClient,
   artifact: Artifact,
@@ -162,10 +164,12 @@ function seedDocument(
     client.setQueryData(["asks", artifact.issue_key], []);
   }
   for (const [number, markdown] of Object.entries(versions)) {
-    client.setQueryData(
+    for (const key of [
       ["artifact", artifact.id, "version", Number(number)],
-      versionText(Number(number), markdown)
-    );
+      ["artifact", artifact.id, "version", Number(number), "marks"],
+    ]) {
+      client.setQueryData(key, versionText(Number(number), markdown));
+    }
   }
 }
 
@@ -715,7 +719,10 @@ test("on a phone the item shows no approval state until its document is read", a
     ask: approvalAsk(EARLIER_APPROVAL),
     seed: (client) => {
       client.setQueryData(["artifact", "artifact-1", "version", 3], versionText(3, "# Earlier"));
-      client.setQueryData(["artifact", "artifact-1", "version", 4], versionText(4, "# Spec"));
+      client.setQueryData(
+        ["artifact", "artifact-1", "version", 4, "marks"],
+        versionText(4, "# Spec")
+      );
     },
   });
   try {
@@ -1917,7 +1924,7 @@ test("an approval draws the ask card of a version answered with no reading", asy
         document({ approval: { latest_version: 4, state: "awaiting" }, versions: [version(4)] })
       );
       client.setQueryData(
-        ["artifact", "artifact-1", "version", 4],
+        ["artifact", "artifact-1", "version", 4, "marks"],
         versionTextWithoutTree(4, latest)
       );
     },
@@ -2189,7 +2196,7 @@ test("Open page of a decision block in a second document opens at the block whil
 
   try {
     await waitFor(() =>
-      expect(getArtifactText).toHaveBeenCalledWith("artifact-2", { blocks: true })
+      expect(getArtifactText).toHaveBeenCalledWith("artifact-2", { blocks: true, marks: true })
     );
     expect(screen.queryByRole("article", { name: "Document" })).toBeNull();
     expect(openPage()).toHaveAttribute("href", "/issues/CORE-1/artifacts/talk-md#b-ship%5Fit");
@@ -2472,7 +2479,7 @@ test("Open page of a decision block's Reply thread opens at the block while its 
 
   try {
     await waitFor(() =>
-      expect(getArtifactText).toHaveBeenCalledWith("artifact-2", { blocks: true })
+      expect(getArtifactText).toHaveBeenCalledWith("artifact-2", { blocks: true, marks: true })
     );
     expect(screen.queryByRole("article", { name: "Document" })).toBeNull();
     expect(openPage()).toHaveAttribute("href", "/issues/CORE-1/artifacts/talk-md#b-ship%5Fit");

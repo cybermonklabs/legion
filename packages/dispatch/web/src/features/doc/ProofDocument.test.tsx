@@ -17,14 +17,23 @@ import {
   renderProofDocument,
 } from "../../__tests__/proof-document";
 import { ApiError, api } from "../../api/client";
-import type { Artifact, IssueDetails, IssueReferenceSummary, Version } from "../../api/types";
+import type {
+  Artifact,
+  ArtifactText,
+  ArtifactVersionText,
+  IssueDetails,
+  IssueReferenceSummary,
+  Version,
+} from "../../api/types";
 import { heldSends } from "../conversation/held-sends";
 import { marginComposeSendKey } from "../margin/margin-context";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { artifactTextQuery } from "../refs/reference-target";
 import { appKeymap } from "../shell/keymap";
 import { colorForLogin } from "./connection";
 import { DOCUMENT_DRAWN_ATTRIBUTE } from "./DocumentView";
 import { readDocumentCounts } from "./document-counters";
+import { liveTextQueryOptions } from "./document-queries";
 import { type CreateEditor, createEditor, type EditorHandle } from "./editor";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
@@ -645,7 +654,7 @@ test("ProofDocument keeps the live editor mounted while a version is shown and d
   };
   const queryClient = createQueryClient();
   queryClient.setQueryData(["whoami"], { kind: "user", login: "alice" });
-  queryClient.setQueryData(["artifact", artifact.id, "version", 1], {
+  queryClient.setQueryData(["artifact", artifact.id, "version", 1, "marks"], {
     authors: [{ id: "alice", kind: "user" }],
     created_at: "2026-09-09T00:00:00Z",
     markdown: "Version one",
@@ -695,7 +704,7 @@ test("ProofDocument compares a selected version with the current settled text wh
     version: 2,
     unsettled: false,
   });
-  queryClient.setQueryData(["artifact", artifact.id, "version", 1], {
+  queryClient.setQueryData(["artifact", artifact.id, "version", 1, "marks"], {
     authors: [{ id: "alice", kind: "user" }],
     created_at: "2026-09-09T00:00:00Z",
     markdown: "Use SQLite",
@@ -720,7 +729,7 @@ test("ProofDocument compares a selected version with the current settled text wh
 test("ProofDocument shows the current document when Version changes back to Current", async () => {
   const queryClient = createQueryClient();
   queryClient.setQueryData(["whoami"], { kind: "user", login: "alice" });
-  queryClient.setQueryData(["artifact", artifact.id, "version", 1], {
+  queryClient.setQueryData(["artifact", artifact.id, "version", 1, "marks"], {
     authors: [{ id: "alice", kind: "user" }],
     created_at: "2026-09-09T00:00:00Z",
     markdown: "Historical document",
@@ -750,7 +759,7 @@ test.each([
   const fake = fakeDocumentRuntime({ text: "The live document" });
   const loadTransport = spyOn(fake.runtime, "loadTransport");
   const queryClient = createQueryClient();
-  queryClient.setQueryData(["artifact", artifact.id, "version", 1], {
+  queryClient.setQueryData(["artifact", artifact.id, "version", 1, "marks"], {
     authors: [{ id: "alice", kind: "user" }],
     created_at: "2026-09-09T00:00:00Z",
     markdown: "Past text",
@@ -789,6 +798,71 @@ test.each([
   } finally {
     view.unmount();
     loadTransport.mockRestore();
+  }
+});
+
+// A past version draws its threads' anchor marks, so the page reads it with them:
+// `Dispatch-Marks: 1` beside the `Dispatch-Trees: 1` every request carries. The live text the
+// page reads beside it draws no thread, and neither does a reference's preview of the document -
+// of a version it pins, under a key of its own, or of the live text, which is the page's own read
+// (`artifactTextQuery`): each is read with the tree and no marks, as before the header.
+test("a past version is read with its anchor marks, and the live text and a reference's preview without them", async () => {
+  // The live text's read goes to Dispatch here, so its headers are seen.
+  spyOn(api, "getArtifactText").mockRestore();
+  const reads: { marks: string | null; path: string; trees: string | null }[] = [];
+  const read = (request: Request) => {
+    reads.push({
+      marks: request.headers.get("Dispatch-Marks"),
+      path: new URL(request.url).pathname,
+      trees: request.headers.get("Dispatch-Trees"),
+    });
+  };
+  answerRequests(
+    http.get("/api/v1/artifacts/:id/text", ({ request }) => {
+      read(request);
+      return Response.json({
+        markdown: "The live document",
+        token: "sha256:spec-text",
+        unsettled: false,
+        version: 2,
+      } satisfies ArtifactText);
+    }),
+    http.get("/api/v1/artifacts/:id/versions/:number", ({ request }) => {
+      read(request);
+      return Response.json({
+        authors: [{ id: "alice", kind: "user" }],
+        created_at: "2026-09-09T00:00:00Z",
+        markdown: "Past text",
+        named: false,
+        number: 1,
+        summary: null,
+      } satisfies ArtifactVersionText);
+    })
+  );
+  const queryClient = createQueryClient();
+  const { view } = renderProofDocument({ queryClient, version: 1 });
+  try {
+    expect(await within(view.container).findByText("Past text")).toBeInTheDocument();
+    await waitFor(() => expect(reads).toHaveLength(2));
+    expect(artifactTextQuery(artifact.id, undefined).queryKey).toEqual(
+      liveTextQueryOptions(artifact.id).queryKey
+    );
+    await queryClient.fetchQuery(artifactTextQuery(artifact.id, undefined));
+    await queryClient.fetchQuery(artifactTextQuery(artifact.id, 1));
+
+    const text = "/api/v1/artifacts/artifact-1/text";
+    const version = "/api/v1/artifacts/artifact-1/versions/1";
+    expect(reads).toHaveLength(3);
+    expect(reads).toEqual(
+      expect.arrayContaining([
+        { marks: "1", path: version, trees: "1" },
+        { marks: null, path: text, trees: "1" },
+        { marks: null, path: version, trees: "1" },
+      ])
+    );
+    expect(reads.at(-1)).toEqual({ marks: null, path: version, trees: "1" });
+  } finally {
+    view.unmount();
   }
 });
 

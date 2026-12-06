@@ -118,10 +118,11 @@ export const CORRECTED_POST_FAMILIES: Readonly<Record<string, FamilyWrite>> = {
     queryKey[2] === "messages" ? markedMessageReads(answer, post) : undefined
   ),
   /** A document's own read (`["artifact", id]`), the name of each of its versions among it, a
-   *  read of one version (`["artifact", id, "version", n]`, and `["artifact", id, n]` where a
-   *  reference pins version n) with that version's name, its comments
-   *  (`["artifact", id, "comments"]`) and its asks with their threads (`["artifact", id, "asks"]`);
-   *  the document's other reads hold no post. */
+   *  read of one version (`["artifact", id, "version", n]`, `["artifact", id, "version", n,
+   *  "marks"]` where it asks for anchor marks, and `["artifact", id, n]` where a reference pins
+   *  version n) with that version's name, its comments (`["artifact", id, "comments"]`) and its
+   *  asks with their threads (`["artifact", id, "asks"]`); the document's other reads hold no
+   *  post. */
   artifact: ofKind("comment", (answer, post, queryKey) => {
     if (queryKey.length === 2) {
       return withRenamedVersion(answer as Artifact, post);
@@ -368,7 +369,7 @@ export const NO_POST_FAMILIES: Readonly<Record<string, string>> = {
  *   the document's own read (`["artifact", id]`), a project document's read by its slug
  *   (`["artifact-ref", …]`) and the issue's details (`["issue", key]`), each of which lists the
  *   document's versions, and in each read of that version alone (`["artifact", id, "version", n]`,
- *   `["artifact", id, n]`).
+ *   `["artifact", id, "version", n, "marks"]`, `["artifact", id, n]`).
  *
  * An edit writes its time (`edited_at`) on each of those copies that carries one, unless the copy
  * carries a later edit's already (`editedAfter`), and nothing else: an edit event's body can be
@@ -847,10 +848,10 @@ function renamedVersionInIssue(issue: IssueDetails, post: CorrectedPost): IssueD
   return artifacts === undefined ? undefined : { ...issue, artifacts };
 }
 
-/** A read of one version of a document (`["artifact", id, "version", n]`, or `["artifact", id, n]`
- *  where a reference pins version n) with the name a comment's delete gave version n; undefined for
- *  a read of another version or document, a file's version, which carries no name, and a version
- *  so named already. */
+/** A read of one version of a document (`["artifact", id, "version", n]`, with `"marks"` after it
+ *  where the read asks for anchor marks, or `["artifact", id, n]` where a reference pins version n)
+ *  with the name a comment's delete gave version n; undefined for a read of another version or
+ *  document, a file's version, which carries no name, and a version so named already. */
 function renamedVersionRead(
   read: ArtifactVersionContent,
   post: CorrectedPost,

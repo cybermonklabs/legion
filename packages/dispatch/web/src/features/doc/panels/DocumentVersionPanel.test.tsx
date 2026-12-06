@@ -45,7 +45,7 @@ test.each([
 test("N14: the version loads, shows the diff, or renders the saved text", async () => {
   const queryClient = createQueryClient();
   const saved = "Saved words";
-  queryClient.setQueryData(["artifact", artifact.id, "version", props.version], {
+  queryClient.setQueryData(["artifact", artifact.id, "version", props.version, "marks"], {
     markdown: saved,
     markdown_tree: {
       type: "doc",

@@ -168,10 +168,12 @@ export function ProofDocument({
   const admissionHidesEditor =
     repairError !== undefined || rebuildError !== undefined || newerContent;
   const shownLoadError = admission?.kind === "failed" ? admission.message : loadError;
+  // The past version on screen, read as `VersionView` reads it, with its anchor marks and under
+  // its key, so the two share one read.
   const versionQuery = useQuery({
     enabled: version !== undefined,
-    queryKey: ["artifact", artifact.id, "version", version],
-    queryFn: () => api.getArtifactVersion(artifact.id, version ?? 0),
+    queryKey: ["artifact", artifact.id, "version", version, "marks"],
+    queryFn: () => api.getArtifactVersion(artifact.id, version ?? 0, { marks: true }),
   });
   const asksQuery = useQuery(
     ownerAsksQueryOptions(artifact.id, owner.kind === "issue" ? owner.key : null)

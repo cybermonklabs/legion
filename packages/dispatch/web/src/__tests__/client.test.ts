@@ -781,6 +781,47 @@ test("API client reads the text routes under Dispatch-Asks and no other route", 
   ]);
 });
 
+test("API client asks a text read and a version read for anchor marks only where the read names them", async () => {
+  const stub = stubFetch(() => Response.json({ markdown: "", token: "t", version: 1 }));
+  const api = createApiClient(stub.fetch);
+
+  await api.getArtifactText("artifact-1");
+  await api.getArtifactText("artifact-1", { blocks: true });
+  await api.getArtifactText("artifact-1", { blocks: true, marks: true });
+  await api.getArtifactVersion("artifact-1", 3);
+  await api.getArtifactVersion("artifact-1", 3, { marks: true });
+
+  // The Inbox's document panes and the past versions draw their threads' anchor marks, so their
+  // reads send `Dispatch-Marks: 1` (`contracts.DispatchMarksHeader`, generated from
+  // `DISPATCH_MARKS_HEADER`) beside `Dispatch-Trees: 1`, and are served the marks on the tree. A
+  // read that does not name them - the live page's text, a reference's preview and card - sends
+  // what it sent before the header, and is served the tree with no anchor mark.
+  const readsAsks: [string, string][] = [
+    ["Dispatch-Asks", "1"],
+    ["Dispatch-Trees", "1"],
+  ];
+  expect(stub.requests.map(({ init, path }) => [path, init?.headers])).toEqual([
+    ["/api/v1/artifacts/artifact-1/text", readsAsks],
+    ["/api/v1/artifacts/artifact-1/text?blocks=true", readsAsks],
+    [
+      "/api/v1/artifacts/artifact-1/text?blocks=true",
+      [
+        ["Dispatch-Asks", "1"],
+        ["Dispatch-Marks", "1"],
+        ["Dispatch-Trees", "1"],
+      ],
+    ],
+    ["/api/v1/artifacts/artifact-1/versions/3", [["Dispatch-Trees", "1"]]],
+    [
+      "/api/v1/artifacts/artifact-1/versions/3",
+      [
+        ["Dispatch-Marks", "1"],
+        ["Dispatch-Trees", "1"],
+      ],
+    ],
+  ]);
+});
+
 test("API client encodes list filters and artifact version query parameters", async () => {
   const stub = stubFetch();
   const api = createApiClient(stub.fetch);

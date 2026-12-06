@@ -1,11 +1,14 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen } from "@testing-library/react";
+import { http } from "msw";
 import { MemoryRouter } from "react-router-dom";
 
 import { countEngineParses, displayTree } from "../../__tests__/display-trees";
 import { drawnDocument } from "../../__tests__/drawn-document";
+import { answerRequests } from "../../__tests__/network";
 import { createQueryClient } from "../../__tests__/proof-document";
+import { api } from "../../api/client";
 import type { ArtifactVersionText, DisplayTree } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { CHANGED_BLOCK_CLASS, type ChangeBaseline, REMOVED_BLOCK_CLASS } from "./change-marks";
@@ -46,7 +49,8 @@ function renderVersionView({
     number: 1,
     summary: null,
   };
-  const key = ["artifact", "artifact-1", "version", 1];
+  // The key the view reads its version under, with the version's anchor marks.
+  const key = ["artifact", "artifact-1", "version", 1, "marks"];
   queryClient.setQueryData(key, version);
   const tree = (shown: Highlight | undefined) => (
     <MemoryRouter>
@@ -241,3 +245,75 @@ test("the version draws its served tree with quote and change marks without pars
     parses.restore();
   }
 });
+
+// A past version draws its threads' anchor marks, so the view reads it with them, sending
+// `Dispatch-Marks: 1` beside the `Dispatch-Trees: 1` every request carries. The compare, an earlier
+// approval's diff and the Inbox's approval baseline read the same version without them, under
+// `["artifact", id, "version", n]`. Whichever of the two reads comes first, the other is still
+// asked of Dispatch, and each keeps its own answer: the cache never answers one with the other.
+test.each([
+  ["after", true],
+  ["before", false],
+] as const)(
+  "a past version is read with its anchor marks %s its read without them, and the two are cached apart",
+  async (_order, plainFirst) => {
+    const reads: { marks: string | null; path: string; trees: string | null }[] = [];
+    answerRequests(
+      http.get("/api/v1/artifacts/:id/versions/:number", ({ request }) => {
+        const marks = request.headers.get("Dispatch-Marks");
+        reads.push({
+          marks,
+          path: new URL(request.url).pathname,
+          trees: request.headers.get("Dispatch-Trees"),
+        });
+        const markdown = marks === "1" ? "Read with its marks" : "Read without marks";
+        return Response.json({
+          authors: [{ id: "alice", kind: "user" }],
+          created_at: "2026-09-09T00:00:00Z",
+          markdown,
+          markdown_tree: displayTree(markdown),
+          named: false,
+          number: 1,
+          summary: null,
+        } satisfies ArtifactVersionText);
+      })
+    );
+    const queryClient = createQueryClient();
+    queryClient.setQueryData(["whoami"], { event_head: "7", kind: "user", login: "alice" });
+    const plainKey = ["artifact", "artifact-1", "version", 1];
+    const readWithoutMarks = () =>
+      queryClient.fetchQuery({
+        queryKey: plainKey,
+        queryFn: () => api.getArtifactVersion("artifact-1", 1),
+      });
+    if (plainFirst) await readWithoutMarks();
+    render(
+      <MemoryRouter>
+        <QueryClientProvider client={queryClient}>
+          <VersionView
+            artifactId="artifact-1"
+            asks={[]}
+            createdAt="2026-09-09T00:00:00Z"
+            highlight={undefined}
+            issueKey="CORE-1"
+            owner={undefined}
+            version={1}
+          />
+        </QueryClientProvider>
+      </MemoryRouter>
+    );
+    expect(await drawnDocument()).toHaveTextContent("Read with its marks");
+    if (!plainFirst) await readWithoutMarks();
+
+    const path = "/api/v1/artifacts/artifact-1/versions/1";
+    const marked = { marks: "1", path, trees: "1" };
+    const plain = { marks: null, path, trees: "1" };
+    expect(reads).toEqual(plainFirst ? [plain, marked] : [marked, plain]);
+    expect(queryClient.getQueryData<ArtifactVersionText>(plainKey)?.markdown).toBe(
+      "Read without marks"
+    );
+    expect(screen.getByRole("article", { name: "Document" })).toHaveTextContent(
+      "Read with its marks"
+    );
+  }
+);

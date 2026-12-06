@@ -28,6 +28,7 @@ import {
   DISPATCH_ASKS_HEADER,
   type DISPATCH_FILE_PICKER_UPLOAD_SOURCE,
   type DISPATCH_LIVE_VIEW_MESSAGE_SOURCE,
+  DISPATCH_MARKS_HEADER,
   DISPATCH_MESSAGE_SOURCE_HEADER,
   DISPATCH_UPLOAD_SOURCE_FIELD,
   DISPATCH_WEB_BUILD_HEADER,
@@ -248,6 +249,16 @@ export const REQUEST_DEADLINE_MS = 30_000;
  *  answer's `asks` member, so Dispatch serves markdown with none of an ask block's server-owned
  *  attributes rather than the form it keeps for one release for the readers of the release before. */
 const readsAsks: RequestInit = { headers: [[DISPATCH_ASKS_HEADER, "1"]] };
+
+/** `Dispatch-Marks: 1` (`DISPATCH_MARKS_HEADER`): what a read of a document's text sends where
+ *  the page draws its threads' anchor marks, beside the `Dispatch-Trees: 1` every request carries
+ *  (`answered`). Dispatch then serves on the text's `markdown_tree` the comment, suggestion and
+ *  ask marks the reader may read; a read without it is served each top-level block's id and no
+ *  mark. Only the Inbox's document panes and the past versions send it: a reference's preview and
+ *  card, and every other read, send none and draw as before the header. */
+const marksHeader: [string, string] = [DISPATCH_MARKS_HEADER, "1"];
+const readsMarks: RequestInit = { headers: [marksHeader] };
+const readsAsksAndMarks: RequestInit = { headers: [[DISPATCH_ASKS_HEADER, "1"], marksHeader] };
 
 /** How many references one `getReferenceTargets` may name: `REFERENCE_TARGETS_MAX`, the literal in
  *  `@legion/contracts` that is generated into Go and that the server reads as its own cap
@@ -1933,9 +1944,15 @@ export class DispatchApiClient {
   /** `GET /api/v1/artifacts/{id}/text`: the document's live markdown, token, version and asks.
    *  The page reads each ask's state and answer from `asks`, so it sends `Dispatch-Asks: 1`
    *  (`readsAsks`) and is served markdown with none of an ask block's server-owned attributes.
-   *  `blocks: true` also asks for block counts and ranges, for the read-only pane's rail. */
-  getArtifactText(id: string, options?: { blocks: true }) {
-    return this.read("/api/v1/artifacts/{id}/text", { id }, options, readsAsks);
+   *  `blocks: true` also asks for block counts and ranges, for the read-only pane's rail, and
+   *  `marks: true` for the anchor marks of the threads the pane draws (`readsMarks`). */
+  getArtifactText(id: string, options?: { blocks: true; marks?: true }) {
+    return this.read(
+      "/api/v1/artifacts/{id}/text",
+      { id },
+      options === undefined ? undefined : { blocks: options.blocks },
+      options?.marks === true ? readsAsksAndMarks : readsAsks
+    );
   }
 
   /** `GET …/artifacts/{slug}/text`: the markdown, version and whole-document token of the
@@ -2012,11 +2029,16 @@ export class DispatchApiClient {
   }
 
   /** One version's bytes. A large file on a slow line can take longer than any read deadline, so
-   *  this GET carries none. */
-  async getArtifactVersion(id: string, version: number): Promise<ArtifactVersionContent> {
+   *  this GET carries none. `marks: true` asks for the anchor marks of the threads a past version
+   *  draws (`readsMarks`). */
+  async getArtifactVersion(
+    id: string,
+    version: number,
+    options?: { marks: true }
+  ): Promise<ArtifactVersionContent> {
     const response = await this.response(
       routeUrl("/api/v1/artifacts/{id}/versions/{number}", { id, number: String(version) }),
-      {},
+      options?.marks === true ? readsMarks : {},
       null
     );
     const mime = response.headers.get("Content-Type") ?? "application/octet-stream";

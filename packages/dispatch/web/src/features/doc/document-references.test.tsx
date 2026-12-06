@@ -549,7 +549,7 @@ function CurrentRoute(): ReactNode {
  *  standing at `at`. */
 function renderVersion(markdown: string = TEXT, at = "/") {
   const queryClient = seededQueryClient();
-  queryClient.setQueryData(["artifact", "artifact-1", "version", 1], {
+  queryClient.setQueryData(["artifact", "artifact-1", "version", 1, "marks"], {
     authors: [{ id: "alice", kind: "user" }],
     created_at: "2026-09-09T00:00:00Z",
     markdown,

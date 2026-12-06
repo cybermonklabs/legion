@@ -2,6 +2,7 @@ import { afterEach, beforeAll, beforeEach, expect, jest, type Mock, spyOn, test 
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { http } from "msw";
 import { MemoryRouter } from "react-router-dom";
 
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
@@ -9,6 +10,7 @@ import { displayTree } from "../../__tests__/display-trees";
 import { fakeDocumentRuntime } from "../../__tests__/document-runtime";
 import { drawnDocument } from "../../__tests__/drawn-document";
 import { realClock, settle, tick } from "../../__tests__/fake-clock";
+import { answerRequests } from "../../__tests__/network";
 import { ApiError, api } from "../../api/client";
 import { eventRefreshTargets } from "../../api/event-refresh";
 import { refreshQueries } from "../../api/query-refresh";
@@ -243,7 +245,7 @@ test("P1: a row reads its document once, with its blocks, while the skeleton is 
   const { runtime, view } = renderPane(issueThread());
   try {
     await waitFor(() =>
-      expect(getArtifactText).toHaveBeenCalledWith("artifact-1", { blocks: true })
+      expect(getArtifactText).toHaveBeenCalledWith("artifact-1", { blocks: true, marks: true })
     );
     expect(getArtifact.mock.calls).toEqual([["artifact-1"]]);
     // While the read is out, the pane says which document it is opening: the issue's, since the
@@ -258,6 +260,40 @@ test("P1: a row reads its document once, with its blocks, while the skeleton is 
     expect(getArtifact.mock.calls).toEqual([["artifact-1"]]);
     expect(getArtifactText).toHaveBeenCalledTimes(1);
     expect(runtime.connections).toHaveLength(0);
+  } finally {
+    view.unmount();
+  }
+});
+
+// The pane draws its threads' anchor marks, so its read of the document's text asks Dispatch for
+// them (`Dispatch-Marks: 1`) beside the tree every request asks for (`Dispatch-Trees: 1`), with
+// the blocks and the asks it reads.
+test("the pane's text read asks for the anchor marks beside the tree", async () => {
+  getArtifactText.mockRestore();
+  const reads: Record<string, string | null>[] = [];
+  answerRequests(
+    http.get("/api/v1/artifacts/:id/text", ({ request }) => {
+      const url = new URL(request.url);
+      reads.push({
+        asks: request.headers.get("Dispatch-Asks"),
+        marks: request.headers.get("Dispatch-Marks"),
+        path: `${url.pathname}${url.search}`,
+        trees: request.headers.get("Dispatch-Trees"),
+      });
+      return Response.json(paneText());
+    })
+  );
+  const { view } = renderPane(issueThread());
+  try {
+    await drawnDocument();
+    expect(reads).toEqual([
+      {
+        asks: "1",
+        marks: "1",
+        path: "/api/v1/artifacts/artifact-1/text?blocks=true",
+        trees: "1",
+      },
+    ]);
   } finally {
     view.unmount();
   }
