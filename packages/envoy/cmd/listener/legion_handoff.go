@@ -70,8 +70,8 @@ type legionHandoff struct {
 	// clock is what the hand-off's own read bounds are measured on: the contexts of its read of
 	// the session from the bucket stream's leader (roleHolderReadTimeout, handOffToLegion) and of
 	// its reads of the Legion agent registry (legionagents.ReadTimeout, answeringAgent). The
-	// registry store's own waits inside those reads are not on it: its handle's JetStream MaxWait
-	// and a listing's scan idle bound take the store's options (legionagents.WithReadWait,
+	// registry store's own waits inside those reads are not on it: the bound of each of its gets and
+	// puts and a listing's scan idle bound take the store's options (legionagents.WithReadWait,
 	// legionagents.WithScanClock), which a test sets too. It is nil in main.go and in every test
 	// that does not drive those, and clk reads it as clock.Real then. A test sets a clocktest.Fake
 	// here that it never moves, so none of those contexts ends however long its read takes.
