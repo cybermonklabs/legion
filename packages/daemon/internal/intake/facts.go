@@ -74,6 +74,18 @@ type DispatchIssue struct {
 	// by its daemon-authored todo event.
 	ActorSession string
 	DaemonActor  bool
+	// PersonActor is the id of the person whose event wrote the state: a Dispatch user actor's
+	// nonempty id as decoded, or the operator's own write through its grant (api's
+	// recordOwnStatusWrite). It is empty for a session, for Dispatch's own system actor, for an
+	// event naming no actor, and for a view or listing, which no one event wrote. Only a person may
+	// confirm never-merged work, so a door reads it, never ActorSession or DaemonActor.
+	PersonActor string
+	// Requester is who asked for the status a route's own write made (OwnStatusWrite): the
+	// controller's set_status, an architect's rerun_child or release_children, or a person's,
+	// the operator's legion issue status among them. A request for new work on a merged issue
+	// carries it to the request it writes. It is empty for a decoded event, whose actor says who
+	// wrote it.
+	Requester claim.Role
 	// ResolvedRepo is the repository (owner/name) Dispatch resolves the issue to at the event: its
 	// own, else its nearest ancestor's, else its project's default; empty when it resolves to none.
 	// The workflow takes it when it first records the issue, and a recorded issue's record follows
@@ -271,10 +283,14 @@ func ObservedIssue(issue dispatch.Issue) DispatchIssue {
 // (dispatch.Client.SetStatusAt), the state the event carries, at the event's sequence, and its actor
 // is the daemon's own session. An API route that writes a status applies it in the request, so the
 // record does not wait for the event to come back through the consumer; the event, at a sequence no
-// later than this one, then finds its fence.
-func OwnStatusWrite(written dispatch.Issue) DispatchIssue {
+// later than this one, then finds its fence. requester is who asked the route for the write
+// (DispatchIssue.Requester), and personActor the person who asked through the operator's grant,
+// "" for any other asker (DispatchIssue.PersonActor): Dispatch records every such write as the
+// daemon's, so only the route can say who asked.
+func OwnStatusWrite(written dispatch.Issue, requester claim.Role, personActor string) DispatchIssue {
 	event := ObservedIssue(written)
 	event.Observed, event.DaemonActor, event.StatusMove, event.Type = false, true, true, "issue.updated"
+	event.Requester, event.PersonActor = requester, personActor
 	if written.Status == "done" {
 		event.Type = "issue.closed"
 	}
@@ -819,6 +835,25 @@ type DispatchClaim struct {
 
 func (f DispatchClaim) namedIssue() (string, bool) { return f.Key, true }
 
+// DispatchResultChanged is a change of what Dispatch computes for the checks of Key's
+// Verification document, at Seq in Key's event log: a result recorded against one of them
+// (result.recorded, with its id, its check's block id and its verdict), a retraction of one
+// (result.retracted, with no verdict), a pull request that reached Key or left it
+// (issue.pull_request_attribution_changed), or a new deploy of a program a live check of Key reads
+// (deploy.recorded), the last two with no result and no check. Dispatch appends a result's events
+// on the issue whose document holds the check, whichever issue the result was recorded on, so Key
+// is the issue whose close the change may decide. None of them decides a check: the read of the
+// checks does (record.CloseRead), which each queues for an issue whose close waits.
+type DispatchResultChanged struct {
+	Key      string
+	Seq      int64
+	ResultID string
+	Check    string
+	Verdict  string
+}
+
+func (f DispatchResultChanged) namedIssue() (string, bool) { return f.Key, true }
+
 // DispatchConsumerPosition is one measurement of the Dispatch consumer's own position: its ack
 // floor as a stream sequence — the point before which every matching message is acknowledged,
 // redeliveries and naks included — and whether it is idle, nothing pending or unacknowledged at
@@ -1339,8 +1374,11 @@ type PullRequestReviewRequests struct {
 
 func (PullRequestReviewRequests) namedIssue() (string, bool) { return "", false }
 
-// PullRequestMerged records GitHub's terminal merged observation: the merge commit, the head
-// and base it merged, and GitHub's merge time. A field is zero if the observation omits it.
+// PullRequestMerged records GitHub's terminal merged observation: the merge commit, HeadSHA, the
+// head the pull request merged at, "" when the observation names none, Base, the branch it merged
+// into, and MergedAt, GitHub's merged_at of the pull request, which orders a later merge of the
+// issue after an earlier one. A field is zero where the observation omits it, and MergedAt where it
+// carries one that does not parse: no reader invents one.
 type PullRequestMerged struct {
 	Repo     string
 	Number   int
@@ -1390,6 +1428,40 @@ type MergeQueueReadDone struct {
 }
 
 func (f MergeQueueReadDone) namedIssue() (string, bool) { return f.Issue, true }
+
+// CloseChecksRead is the outbox's read of Dispatch's states for the close of Issue
+// (record.CloseRead), carried back as a fact: never decoded from an event. Generation is the
+// generation the read was queued for, and ReadAt the moment its row began its first Dispatch call,
+// so a read in flight across an entry into verifying is not taken as a read after it. Answer is
+// what Dispatch answered, in the layout the close's stored read keeps (record.CheckReadAnswer): the
+// results, the results at the newest merge's final head where the close needs them, the issue's
+// children, and the Verification document's approval. It is nil where the read failed, and Failure
+// then says why. The workflow stores it as the issue's newest read (record.CheckRead) and judges
+// the close on it.
+type CloseChecksRead struct {
+	Issue      string
+	Generation uint64
+	ReadAt     time.Time
+	Failure    string
+	Answer     *record.CheckReadAnswer
+}
+
+func (f CloseChecksRead) namedIssue() (string, bool) { return f.Issue, true }
+
+// MergeRead is the outbox's read of an older issue's merge (record.MergeRead) finding it, carried
+// back as a fact: never decoded from an event. Issue and Generation are the pending row's. Merge is
+// the newest merged pull request that names the issue, as GitHub answered it, in the snapshot's
+// fields (record.Store.PutMergeSnapshot), with a field GitHub did not answer left zero. The
+// executor posts no fact for a read with no answering candidate: an unread merge is no merge. No
+// handler has a case for it, the workflow's included, so applying it changes nothing of the issue
+// (daemon's answerMergeRead).
+type MergeRead struct {
+	Issue      string
+	Generation uint64
+	Merge      record.Merge
+}
+
+func (f MergeRead) namedIssue() (string, bool) { return f.Issue, true }
 
 // ConflictConfirmDone is the outbox's second read of a conflicting head (record.ConflictConfirm)
 // finishing with no answer that decides: never decoded from an event. GitHub answered UNKNOWN for
@@ -1945,9 +2017,7 @@ func (f ClaimFailed) namedIssue() (string, bool) { return f.Issue, true }
 // to have died of (Claim.PodEnd), so a notice written after a daemon restart still names the cause
 // the role never chose — an eviction above all. It is the one builder of the fact from a claim:
 // the daemon's apply of a claim's failure and the boot's replay of it (the daemon's
-// applyTerminal), and the outbox's refusal of a start of the issue's phase for a claim held for
-// OpenAI's cyber-policy refusal, which tells the workflow of that failure again where it now holds
-// the issue (the daemon outbox's heldStartRefused).
+// applyTerminal).
 func ClaimFailedOf(c supervise.Claim, limits supervise.Limits) ClaimFailed {
 	return ClaimFailed{Issue: c.Issue, Role: c.Role, Reason: c.Failure, PodEnd: c.PodEnd,
 		Death: c.LastDeathCause, StartFailure: c.LastStartFailure,
@@ -2198,7 +2268,7 @@ type OwnersAcceptanceRepair struct{}
 
 func (OwnersAcceptanceRepair) namedIssue() (string, bool) { return "", false }
 
-// CheckReport is the checking role's report on one look of its closed issue's production check:
+// CheckReport is the checking role's report on one look of its issue's production check:
 // the `legion` tool's `handoff_complete` on an issue whose check is open (api/handoff.go),
 // carrying no commit. Verdict is pass, pending or fail; Summary is what the agent saw. Look is
 // the look the route read as the check's current one, so a report of a look its bound or a hold
@@ -2209,8 +2279,8 @@ func (OwnersAcceptanceRepair) namedIssue() (string, bool) { return "", false }
 // OpenedAt is the check instance the report names (record.ProductionCheck.OpenedAt), the
 // report's checkOpenedAt that the route matched to the open check, so a report of a check that a
 // later merge of the same issue replaced before the fact applied is not recorded on the check
-// that replaced it. The route always sets it; a zero OpenedAt is not fenced
-// (record.ProductionCheck.NamedBy).
+// that replaced it. The route always sets it; a zero OpenedAt names only a check of generation 0,
+// one an older binary opened (record.ProductionCheck.NamedBy).
 type CheckReport struct {
 	Issue    string
 	Claim    claim.Token
@@ -2406,10 +2476,15 @@ type Handler interface {
 // nothing either, and a later call under that key is judged by the fence again. A handler writes
 // nothing where it sets it. A PlanGiven applies whatever its mark (factApplies), so its Unspent
 // changes only what a release before reads, which decides by the mark alone.
+//
+// Defect is what the workflow answers report_defect and withdraw_defect where it took the call,
+// which the route writes as its answer (api's reportDefect, withdrawDefect), and nil for every
+// other fact and for a refusal.
 type Result struct {
 	Refusal   *Refusal
 	Duplicate bool
 	Unspent   bool
+	Defect    *DefectAnswer
 }
 
 // Refusal is a committed API response or JetStream log record, never a transaction failure.
@@ -2683,50 +2758,69 @@ func stoppedSentence(issue, task, reason string) string {
 }
 
 // RetryOfHeldParent is the 409 HELD_FOR_CHILDREN refusal of a release of issue's hold where issue,
-// a parent whose last step is not the owner's acceptance, waits before its retro while holding,
-// the first of the holds on its acceptance that holds it, still holds it (record.HoldForChildren,
+// a parent whose last step is not the owner's acceptance, waits before its retro, or its merge and
+// its retro where from, the phase the hold is from, is merging, while holding, the first of the
+// holds on its acceptance that holds it, still holds it (record.HoldForChildren,
 // HeldParentWaitsForChildren).
-func RetryOfHeldParent(issue, holding string) *Refusal {
-	return &Refusal{Status: 409, Code: "HELD_FOR_CHILDREN", Message: HeldParentWaitsForChildren(issue, holding) + " This retry changed nothing."}
+func RetryOfHeldParent(issue string, from phase.Phase, holding string) *Refusal {
+	return &Refusal{Status: 409, Code: "HELD_FOR_CHILDREN", Message: HeldParentWaitsForChildren(issue, from, holding) + " This retry changed nothing."}
 }
 
-// HeldParentWaitsForChildren says why issue, a parent held before its retro (record.HoldForChildren),
-// still waits: holding, the first of the three holds on its acceptance that holds it, which names
-// each issue of that hold in the words of the sign-off's refusal of it — the issues beneath it
-// still in the workflow, the roots that rest on its approval still in the workflow, or its open
-// Dispatch children (workflow's acceptanceHold.holding) — and then what starts the retro
-// (HeldParentRetroStarts). It says what is true of the issue for whoever reads it, a person beside
-// a set-back todo included, and carries none of the architect's rules for ending a child, which
-// the architect's own retro-held notice gives.
-func HeldParentWaitsForChildren(issue, holding string) string {
-	return fmt.Sprintf("%s waits before its retro while %s. %s", issue, holding, HeldParentRetroStarts)
+// HeldParentWaitsForChildren says why issue, a parent held before its retro (record.HoldForChildren)
+// from the phase from, still waits: what it waits before (HeldParentWaitsBefore), and holding, the
+// first of the three holds on its acceptance that holds it, which names each issue of that hold in
+// the words of the sign-off's refusal of it — the issues beneath it still in the workflow, the
+// roots that rest on its approval still in the workflow, or its open Dispatch children
+// (workflow's acceptanceHold.holding) — and then what starts the retro (HeldParentRetroStarts). It
+// says what is true of the issue for whoever reads it, a person beside a set-back todo included,
+// and carries none of the architect's rules for ending a child, which the architect's own
+// retro-held notice gives.
+func HeldParentWaitsForChildren(issue string, from phase.Phase, holding string) string {
+	return fmt.Sprintf("%s waits before %s while %s. %s", issue, HeldParentWaitsBefore(from), holding, HeldParentRetroStarts)
 }
 
-// HeldParentRetroStarts is what starts the retro of a parent held before it (record.HoldForChildren):
-// none of the three holds on its acceptance holding it any longer, which Legion reads again at the
-// settle of each fact and at each admission pass, with nobody acting (workflow's StartHeldRetro).
-// The reason beside a held root's set-back todo, the refusal of a release of the hold
-// (HeldParentWaitsForChildren) and the architect's retro-held notice say it in these words.
-const HeldParentRetroStarts = "Legion starts the retro by itself once nothing holds it any longer: no issue beneath it is still in the workflow, " +
+// HeldParentWaitsBefore is what a parent held for its children (record.HoldForChildren) waits
+// before, by from, the phase its hold is from (record.Hold.From): its merge and its retro, which
+// start together, where that is merging, on the line of the retro beside the merge, and its retro
+// otherwise. The refusal of a release of the hold, the reason beside a held root's set-back todo
+// (HeldParentWaitsForChildren) and the architect's retro-held notice name it in these words.
+func HeldParentWaitsBefore(from phase.Phase) string {
+	if from == phase.Merging {
+		return "its merge and its retro"
+	}
+	return "its retro"
+}
+
+// HeldParentRetroStarts is what starts the merge and the retro of a parent held before them
+// (record.HoldForChildren), or its retro alone on a run whose row of run_retros holds
+// retro_beside_merge false (record.RunRetro.RetroBesideMerge), which keeps the retro before the
+// merge: none of the three holds on its acceptance holding it any longer, which Legion reads again
+// at the settle of each fact and at each admission pass, with nobody acting (workflow's
+// StartHeldRetro). The reason beside a held root's set-back todo, the refusal of a release of the
+// hold (HeldParentWaitsForChildren) and the architect's retro-held notice say it in these words.
+const HeldParentRetroStarts = "Legion starts its merger and its retro together, or its retro alone on a run that started before this release, " +
+	"by itself once nothing holds it any longer: no issue beneath it is still in the workflow and not in verifying, " +
 	"no root that rests on its approval is still in the workflow, and no Dispatch child of it is open."
 
 // RetryOfHeldParentUntilTreeRuns is the 409 HELD_FOR_CHILDREN refusal of a release of issue's hold
 // where issue, a parent held before its retro (record.HoldForChildren), has no issue holding it any
 // longer, so its retro waits only for its tree to run (HeldParentWaitsForTree).
-func RetryOfHeldParentUntilTreeRuns(issue, tree string, lingers bool) *Refusal {
-	return &Refusal{Status: 409, Code: "HELD_FOR_CHILDREN", Message: HeldParentWaitsForTree(issue, tree, lingers) + " This retry changed nothing."}
+func RetryOfHeldParentUntilTreeRuns(issue string, from phase.Phase, tree string, lingers bool) *Refusal {
+	return &Refusal{Status: 409, Code: "HELD_FOR_CHILDREN", Message: HeldParentWaitsForTree(issue, from, tree, lingers) + " This retry changed nothing."}
 }
 
 // HeldParentWaitsForTree says why issue, a parent held before its retro that no issue holds any
-// longer, still waits: its retro waits only for its tree, tree, to run. The tree lingers after its
-// root left the workflow, where lingers says so, and otherwise its root waits in the line for the
-// tree to be opened. The reopen or the promotion that runs the tree starts the retro.
-func HeldParentWaitsForTree(issue, tree string, lingers bool) string {
-	waits := fmt.Sprintf("its tree %s waits in the line to be opened, and Legion starts the retro once the tree runs", tree)
+// longer, still waits: what it waits before (HeldParentWaitsBefore, by from, the phase its hold is
+// from) waits only for its tree, tree, to run. The tree lingers after its root left the workflow,
+// where lingers says so, and otherwise its root waits in the line for the tree to be opened. The
+// reopen or the promotion that runs the tree starts what the hold holds.
+func HeldParentWaitsForTree(issue string, from phase.Phase, tree string, lingers bool) string {
+	before := HeldParentWaitsBefore(from)
+	waits := fmt.Sprintf("its tree %s waits in the line to be opened, and Legion starts %s once the tree runs", tree, before)
 	if lingers {
-		waits = fmt.Sprintf("its tree %s lingers after its root left the workflow, and Legion starts the retro once the tree runs again", tree)
+		waits = fmt.Sprintf("its tree %s lingers after its root left the workflow, and Legion starts %s once the tree runs again", tree, before)
 	}
-	return fmt.Sprintf("%s waits before its retro, and no issue holds it any longer: %s.", issue, waits)
+	return fmt.Sprintf("%s waits before %s, and no issue holds it any longer: %s.", issue, before, waits)
 }
 
 // ChildInOtherTree is the 409 CHILD_IN_OTHER_TREE refusal of key, a child recorded in the tree of
@@ -3155,6 +3249,9 @@ func ApplyHandlers(ctx context.Context, tx pgx.Tx, fact Fact, handlers []Handler
 		}
 		if result.Refusal == nil {
 			result.Refusal = applied.Refusal
+		}
+		if result.Defect == nil {
+			result.Defect = applied.Defect
 		}
 		result.Unspent = result.Unspent || applied.Unspent
 	}

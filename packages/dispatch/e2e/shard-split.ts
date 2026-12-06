@@ -208,11 +208,11 @@ export function placeUnits<U extends Unit>(
   return { loads, placed };
 }
 
-/** How old the table may be before a leg warns: the browser step's 18-minute guard is
- *  529 s x 1.75 x 1.115, and 1.115 is the worst share of the mean the heaviest of six legs took
- *  under a table up to 7 days old, of the two read (.github/ci-notes/dispatch-browser.md, the
- *  browser step's budget). Past that no table was measured, and one that drifted to the count
- *  split's 1.21 would leave a healthy p90 leg on the slowest runner seen near 1,120 s, past the
+/** How old the table may be before a leg warns: the browser step's guard is its p90 leg
+ *  x 1.75 x 1.115, and 1.115 is the worst share of the mean the heaviest of six legs took under
+ *  a table up to 7 days old, of the two read (.github/ci-notes/dispatch-browser.md, the browser
+ *  step's budget, gives each figure). Past that no table was measured, and one that drifted to
+ *  the count split's 1.21 would leave a healthy p90 leg on the slowest runner seen past the
  *  guard. */
 export const tableDaysAtMost = 7;
 

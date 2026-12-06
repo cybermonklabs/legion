@@ -49,6 +49,7 @@ func TestChargesDecidesEveryOutcome(t *testing.T) {
 		runtime.OutcomeAdoptionRefused:            false,
 		runtime.OutcomeStartAtRefused:             false,
 		runtime.OutcomeIdentityUnavailable:        false,
+		runtime.OutcomeBranchStartMarkUnavailable: false,
 		runtime.OutcomeTransportLost:              false,
 		runtime.OutcomeNoTurnStarted:              true,
 		runtime.OutcomeNoTurnRun:                  false,
