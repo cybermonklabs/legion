@@ -2977,7 +2977,8 @@
         "ci": {
           "limit": "5m",
           "legs": [
-            { "name": "search", "stages": ["typecheck", "simulate", "exhaustive"] },
+            { "name": "simulate", "stages": ["typecheck", "simulate"] },
+            { "name": "exhaustive", "stages": ["typecheck", "exhaustive"] },
             { "name": "tests", "stages": ["typecheck", "test"] },
             { "name": "go", "stages": ["typecheck", "go-tests"] }
           ],

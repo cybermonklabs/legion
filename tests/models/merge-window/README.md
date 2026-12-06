@@ -39,7 +39,7 @@ go -C tools run ./models/cmd/models validate
 go -C tools run ./models/cmd/models list
 go -C tools run ./models/cmd/models select --depth ci --model merge-window
 go -C tools run ./models/cmd/models run merge-window --depth ci --enforce-limit --jobs 4
-go -C tools run ./models/cmd/models run merge-window --depth ci --leg search --enforce-limit --jobs 4
+go -C tools run ./models/cmd/models run merge-window --depth ci --leg exhaustive --enforce-limit --jobs 4
 go -C tools run ./models/cmd/models run merge-window --depth ci --stage test --jobs 1
 go -C tools run ./models/cmd/models run merge-window --depth sim --seed 6540 --samples 500 --steps 15 --jobs 2
 go -C tools run ./models/cmd/models run merge-window --depth sim --seed 6540 --samples 2000 --steps 30 --property queuedConflictNeverFree --jobs 2
@@ -402,7 +402,7 @@ The manifest entry `merge-window` in [`../manifest.json`](../manifest.json) has 
   A fault registered more than once with one patch, on a base property and on an alias, is the same semantic fault checked at more than one scope; "Planted faults" lists each registration and its scope, and none stands in for another.
 - **Code.** `code` is `packages/envoy/internal/dispatch/mergewindow`. `code-reconcile-returns-before-read` patches `packages/envoy/internal/dispatch/delivery/window_reconcile.go`, outside `code`: the sequence replay's Go tree holds it as a package dependency, and `../reads.txt` names it as the fault patch's path.
 - **`ci` depth, the fast check.** It alone holds a merge. CI runs it with `--enforce-limit`, one job per leg, and each leg must end within the 5-minute `limit` ("The fast check at `ci`").
-  - Three legs: `search` runs `typecheck`, `simulate` and `exhaustive`, and so every fault of a Quint property; `tests` runs `typecheck` and `test`; `go` runs `typecheck` and `go-tests`, and so the four code faults.
+  - Four legs: `simulate` runs `typecheck` and `simulate`, and so every fault the simulator catches; `exhaustive` runs `typecheck` and `exhaustive`, and so every TLC check and the faults of the temporal properties; `tests` runs `typecheck` and `test`; `go` runs `typecheck` and `go-tests`, and so the four code faults.
   - `simulate` samples `merge_window_checks`, the sixteen fixtures: seed 6540, 2,000 samples of 15 steps.
   - `exhaustive` runs TLC only on the temporal instances of `merge_window_fast.qnt`, with 1 worker and a 3 GiB heap, so a 4-core runner runs four checks at once. Each run and transpile has 240 seconds. The stage's own entry (`merge_window_fast_holder`) checks no property without a selector, since every property without one is `deep` alone.
   - The `test` stage runs `merge_window_test.qnt` at the depth's 2,000 samples.
@@ -425,7 +425,8 @@ It is no proof: every original row runs at `deep` with its registered bound ("Ev
 
 | Leg | Stages | Checks |
 | --- | --- | --- |
-| `search` | `typecheck`, `simulate`, `exhaustive` | The 26 `<p>AtCi` aliases (15 holds, 2 violates, 9 witnesses) on the sixteen fixtures by the simulator alone; the 11 temporal properties on their instances by TLC; all 20 faults of model properties: 15 by the simulator, 5 by TLC |
+| `simulate` | `typecheck`, `simulate` | The 26 `<p>AtCi` aliases (15 holds, 2 violates, 9 witnesses) on the sixteen fixtures by the simulator alone, and the 15 faults of model properties that the simulator catches |
+| `exhaustive` | `typecheck`, `exhaustive` | The 11 temporal properties on their instances by TLC, and the 5 faults of temporal properties |
 | `tests` | `typecheck`, `test` | The `quint test` cases of `merge_window_test.qnt` at 2,000 samples, seed 6540 |
 | `go` | `typecheck`, `go-tests` | The five Go replays, two of them with PostgreSQL, then the four code faults, each its replay run again on a tree with the patch |
 
@@ -444,23 +445,23 @@ A temporal property cannot be simulated (`manifest.Property.ChecksStage` keeps i
 
 | Fault | Named property | Form at `ci` | Time |
 | --- | --- | --- | --- |
-| `own-push-only` | `staleBecomesCurrent` | TLC on `merge_window_fast_holder` | owed |
+| `own-push-only` | `staleBecomesCurrent` | TLC on `merge_window_fast_holder` | 89.4 s, 86.5 s of it the transpile |
 | `approval-only` | `holdersReadyAtCi` | simulator, fixtures | 16.1 s |
 | `window-dequeues` | `windowNeverDequeuesAtCi` | simulator, fixtures | 13.8 s |
 | `unread-as-none-at-ci` | `entryRespectsCurrentAtCi` | simulator, fixtures | 14.4 s |
 | `ignore-conflicts-at-ci` | `holdersConflictAtCi` | simulator, fixtures | 15.8 s |
 | `no-queue-hold-at-ci` | `queuedConflictNeverFreeAtCi` | simulator, fixtures | 13.4 s |
-| `shared-head-per-member` | `topReachesQueue` | TLC on `merge_window_fast_top` (`shared-head`) | owed |
+| `shared-head-per-member` | `topReachesQueue` | TLC on `merge_window_fast_top` (`shared-head`) | 91.0 s |
 | `top-layer-only-at-ci` | `entryRespectsCurrentAtCi` | simulator, fixtures | 13.8 s |
 | `no-stacks-at-ci` | `stackNeverHoldsItselfAtCi` | simulator, fixtures | 16.8 s |
 | `per-layer-rank-at-ci` | `holdersHigherAtCi` | simulator, fixtures | 16.3 s |
-| `no-inheritance` | `topReachesQueue` | TLC on `merge_window_fast_top` (`stack-rank`) | owed |
+| `no-inheritance` | `topReachesQueue` | TLC on `merge_window_fast_top` (`stack-rank`) | 92.1 s |
 | `same-stack-alias-at-ci` | `stackNeverHoldsItselfAtCi` | simulator, fixtures | 16.9 s |
-| `same-stack-alias-deadlock` | `topReachesQueue` | TLC on `merge_window_fast_top` (`shared-layer`) | owed |
+| `same-stack-alias-deadlock` | `topReachesQueue` | TLC on `merge_window_fast_top` (`shared-layer`) | 89.5 s |
 | `no-order-hold-at-ci` | `orderEntrySafeAtCi` | simulator, fixtures | 14.8 s |
 | `no-order-inheritance-at-ci` | `orderConflictAcyclicAtCi` | simulator, fixtures | 16.1 s |
 | `order-after-entry-at-ci` | `queuedWorkPreservedAtCi` | simulator, fixtures | 14.2 s |
-| `no-order-release` | `orderHolderEventuallyReleased` | TLC on `merge_window_fast_order` | owed |
+| `no-order-release` | `orderHolderEventuallyReleased` | TLC on `merge_window_fast_order` | 79.7 s |
 | `no-cap-at-ci` | `capRespectedAtCi` | simulator, fixtures (`cap-full`) | 21.6 s |
 | `cap-lowest-first-at-ci` | `capByRankAtCi` | simulator, fixtures (`cap-rank`) | 21.4 s |
 | `early-give-way-at-ci` | `giveWayOnlyPastReadGapAtCi` | simulator, fixtures (`give-way`) | 16.5 s |
@@ -474,7 +475,7 @@ The `tests` leg's `test` stage took 105.1 s and its types 19.8 s (10.9 s and 8.9
 The Go replays took 191 s (`TestVerdictAgreesWithTheModel`), 119 s (`TestWindowSequenceAgreesWithTheModel`), 36 s (`TestCapturedTraceIsAcceptedByTheModel`) and 72 s and 123 s (the two samplers) in a pod at an earlier revision.
 A code fault reruns its replay on a patched tree, and a Go fault starts only once the `go-tests` stage has ended ([Planted faults](../README.md#planted-faults)), so the `go` leg runs in three steps. With `--jobs 4` on the 4-vCPU runner: the types, 16 s; the five replays side by side on four slots, as long as the longest, 191 s (the other slots take 123 s, 119 s and 72 + 36 s); then the four code faults side by side, 191 s for the two verdict reruns, if a caught fault takes as long as its replay.
 That is an estimated 398 s, without the Go build of each tree, so the `go` leg does not fit its 5 minutes: it is about 100 s over, and the second step alone is over 3 minutes. A fault whose replay stops at its first disagreement takes less, which no run has measured yet. Until the Go replays read the record shapes of the queue cap and the read gap, they refuse the model's traces ("Trace contract for the Go replays").
-No TLC run of these instances exists yet, so the `search` leg's time is owed. Its exhaustive stage holds three unpatched transpiles and five patched ones, one for each temporal fault, and 16 TLC runs (5 holds, 6 controls, 5 faults), beside the simulator's 77 s hold run and 15 fault runs on the same four slots.
+The TLC times are those of one run of the earlier single `search` leg (`simulate` and `exhaustive` together) at `e55be2e7`, in build Job `model-mw-fast-5whgx` on 2026-12-06 (amd64, a 4-CPU and 16 GiB limit, `--jobs 4`). Without `--enforce-limit` every check passed in 323.8 s, over the 5-minute limit; with it, the five temporal faults gave no result at the limit. TLC itself took 4 to 12 s per check (15 to 469 states). The time is in the eight transpiles, 72 to 87 s each: the three unpatched instances and one patched tree for each temporal fault. One `quint compile --target json` of `merge_window_fast_holder` alone took 33 s and wrote 115 MB. The stages' wall times there were: types 20.7 s, `simulate` 93.0 s, `exhaustive` 190.1 s, and the faults 216.6 s, side by side on the four slots. So the fast check splits that leg in two, `simulate` and `exhaustive`, each a job of its own on its own runner; no check moves out of `ci` and no bound changes. The two legs' times on the CI runner are owed.
 
 ## Every original check and where it runs
 
@@ -819,14 +820,14 @@ The rows dated 2026-12-06 under "This revision" ran on the files as this change 
 | This revision: `run merge-window --depth ci --stage typecheck --stage test --jobs 2` (2026-12-06) | `typecheck` PASS for `merge_window_checks.qnt` (10.9 s) and `merge_window_fast.qnt` (8.9 s); `test` PASS: the 112 cases of `merge_window_test.qnt` at 2,000 samples, seed 6540, 105.1 s; exit status 0 |
 | This revision: `run merge-window --depth ci --stage simulate --jobs 2` (2026-12-06) | Simulator on the sixteen fixtures, 2,000 samples of 15 steps, seed 6540, on the 26 `<p>AtCi` aliases. The 15 holds: no violation found (77.4 s). `noRaceAtCi` and `noRaceInTwoTransitionsAtCi`: violated, as they must be (12.2 s and 13.1 s). The 9 witnesses: each observed (29.6 s). The 15 faults of non-temporal properties: each caught, in 13.4 s to 21.6 s ("The fast check at `ci`"). Stage times 77.6 s and 130.5 s, 208.1 s in all; 41 PASS lines and no FAIL, NORESULT or NOTRUN; exit status 0 |
 | The simulator on `capGapInit` and on `merge_window_full` (2026-12-06, `quint run`, seed 6540, before the review's fixes) | `capGapInit`, 1,000 samples of 15 steps, the 15 holds: no violation found (21.4 s); with no invariant, `someGaveWay` observed in 66 of 1,000 traces. `merge_window_full`, 500 samples of at most 30 steps, the 15 holds: no violation found (32.2 s) |
-| This revision: `list`, `select --depth ci --model merge-window` and `--depth deep` (2026-12-06) | `list` exit status 0. `ci`: the three legs, `merge-window/search` (Java), `merge-window/tests` and `merge-window/go` (PostgreSQL); `deep`: one entry, `merge-window` (Java, PostgreSQL) |
+| This revision: `list`, `select --depth ci --model merge-window` and `--depth deep` (2026-12-06) | `list` exit status 0. `ci`: the four legs, `merge-window/simulate`, `merge-window/exhaustive` (Java), `merge-window/tests` and `merge-window/go` (PostgreSQL); `deep`: one entry, `merge-window` (Java, PostgreSQL) |
 | This revision: `reads` and `go -C tools test -count=1 -run '^(TestRepositoryManifest\|TestRepositoryReadsAreCurrent)$' ./models/...` (2026-12-06) | `reads` prints the committed `../reads.txt`, unchanged; `--- PASS: TestRepositoryManifest` and `--- PASS: TestRepositoryReadsAreCurrent` |
 | `run merge-window --depth ci --stage test --jobs 1` (2026-12-06, before the queue cap and the read gap) | `test` PASS: the 85 cases of `merge_window_test.qnt` at 2,000 samples, seed 6540, 69.6 s |
 | `validate` (2026-12-05) | `manifest: valid (3 models)`. It is no proof: it checks paths, declarations, bounds and that each fault patch applies |
 | `run merge-window --depth ci --stage test --jobs 1` (2026-12-05) | `test` PASS: all 80 cases of `merge_window_test.qnt` at 10,000 samples, seed 6540, 175.9 s |
 | `run merge-window --depth sim --seed 6540 --samples 2000 --steps 30 --jobs 2` (2026-12-04) | Simulator on `merge_window_full`, 2,000 samples of at most 30 steps. The 12 non-temporal holds: no violation found (one run, 84.5 s). `noRace` and `noRaceInTwoTransitions`: violated, as they must be (7.9 s and 7.3 s). The 8 witnesses: each observed (one run, 23.4 s). Eleven faults caught, each in 5.9 s to 15.7 s. `unread-as-none`: NOTRUN, no deciding trace in 2,000 samples, which is one reason the fast check samples the fixtures. Exit status 3 |
 
-At `deep`, `job` prints one build Job per row: 1,800 seconds of setup plus the row's own bound, with the row's heap. At `ci` it prints one Job for the exhaustive stage, which the fast check does not need, since CI runs the `search` leg itself.
+At `deep`, `job` prints one build Job per row: 1,800 seconds of setup plus the row's own bound, with the row's heap. At `ci` it prints one Job for the exhaustive stage, which the fast check does not need, since CI runs the `exhaustive` leg itself.
 
 ## Measurements of earlier revisions
 
