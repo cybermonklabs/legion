@@ -4831,7 +4831,9 @@ revision, so the script holds the server to the checked-out commit's list, the o
 with the revision it would hold a branch's server to main's list, and the push run of every branch
 that changes a setting would fail. Rule 7 of .github/scripts/check-workflow-files.sh
 (.github/scripts/postgres_service_steps.py) holds each link of that chain, and refuses a read-back
-step of such a service that names a revision.
+step of such a service that names a revision. When postgres-command does not succeed, GitHub skips
+go-checks, which uploads no report, and Dispatch refuses the run's read ARTIFACT_MISSING with words
+that name postgres-command and its conclusion, so the push run records why it gave no result.
 
 No job of the pair holds a private input. The first form of the workflow wrote each result from
 the job, through the secrets broker: it read the private values that path needs (the tailnet

@@ -138,7 +138,11 @@ func refusedAs(code apicode.Code, format string, args ...any) *ciRunRefusal {
 //     (callerShape): CALLER_SHAPE_REFUSED;
 //  5. the graph logic takes the spec files at the run's commit (specresults.Reads.FilesAt):
 //     SPEC_FILES_REFUSED;
-//  6. for each job of the attempt that reports (reportingJob), in the order of the job ids: GitHub
+//  6. for each job of the attempt that reports (reportingJob), in the order of the job ids: where
+//     GitHub names the job skipped, no job of the attempt that it needs, directly or through a job
+//     it needs, in the workflow file the job ran (specresults.Reads.NeededJobs), has a conclusion
+//     other than success and skipped (ARTIFACT_MISSING, judgedRun.skipRefusal), and the skipped
+//     job then reports nothing, as one its `if:` kept from running; for a job that ran, GitHub
 //     names the run's commit as the job's head_sha (CHECK_RUN_NOT_THE_RUNS); its artifact
 //     spec-report--<job id>--<attempt> is listed (ARTIFACT_MISSING), every artifact of that name is
 //     one of this run (ARTIFACT_NOT_THE_RUNS), and the newest is not expired and not gone
@@ -295,17 +299,25 @@ func (c *CIResults) judge(ctx context.Context, project string, key specresults.R
 			ID: key.RunID, Attempt: key.Attempt,
 		},
 	}
+	// calledAs starts the name GitHub gives the check run of each job of CIResultsPath: the caller
+	// job's name and " / " on a push run, which calls the file, and nothing on a scheduled run.
+	calledAs := ""
+	if push {
+		calledAs = callerJob + specresults.CalledJobSeparator
+	}
 	var rows []specresults.Row
 	for _, id := range checksJobs(judged.tree) {
-		checkRun := id
-		if push {
-			checkRun = callerJob + specresults.CalledJobSeparator + id
-		}
-		job, refused := reportingJob(jobs, checkRun, id, key)
+		job, refused := reportingJob(jobs, calledAs+id, id, key)
 		if refused != nil {
 			return nil, refused, nil
 		}
 		if job == nil {
+			continue
+		}
+		if job.Conclusion != nil && *job.Conclusion == "skipped" {
+			if refused, err := judged.skipRefusal(ctx, jobs, *job, id, calledAs); err != nil || refused != nil {
+				return nil, refused, err
+			}
 			continue
 		}
 		reported, refused, err := judged.readReport(ctx, id, *job)
@@ -493,10 +505,10 @@ func checksJobs(tree specgraph.Tree) []string {
 // reportingJob is the job of the attempt's jobs whose check run GitHub names checkRun, the check
 // run of job id of CIResultsPath (`<caller job> / <job id>` on a push run, which calls the file,
 // and `<job id>` on a scheduled run), where that job reports: nil where the attempt has no job of
-// that name, a job of the run whose name no check names reports nothing, or where GitHub names its
-// conclusion skipped, since a job that its `if:` kept from running uploads no report and its checks
-// get no result from the run. Two jobs of the name are a refusal: the name does not say whose
-// report the one artifact of the job id is.
+// that name, and a job of the run whose name no check names reports nothing. A job GitHub names
+// skipped is answered too, though it uploaded no report: whether its checks get no result from the
+// run or the run is refused is judgedRun.skipRefusal's. Two jobs of the name are a refusal: the
+// name does not say whose report the one artifact of the job id is.
 func reportingJob(jobs []FetchedJob, checkRun, id string, key specresults.RunKey) (*FetchedJob, *ciRunRefusal) {
 	var named []FetchedJob
 	for _, job := range jobs {
@@ -509,8 +521,6 @@ func reportingJob(jobs []FetchedJob, checkRun, id string, key specresults.RunKey
 		return nil, refusedAs(apicode.CheckNotThisJobs,
 			"attempt %d of run %d has %d jobs named %q, so the name does not say whose report %s is", key.Attempt, key.RunID, len(named), checkRun, specReportArtifact(id, key.Attempt))
 	case len(named) == 0:
-		return nil, nil
-	case named[0].Conclusion != nil && *named[0].Conclusion == "skipped":
 		return nil, nil
 	}
 	return &named[0], nil
@@ -528,6 +538,41 @@ type judgedRun struct {
 	tree                 specgraph.Tree
 	files                specresults.Files
 	base                 oauthwire.Run
+}
+
+// skipRefusal is the refusal of a run whose reporting job GitHub skipped because a job it needs
+// did not succeed, or nil where no such job made GitHub skip it. job is the job of jobs, the
+// attempt's, whose check run is calledAs+id and which GitHub names skipped, so it uploaded no
+// report. GitHub skips a job whose `if:` is false, as each reporting job's is on a scheduled run,
+// at the depth deep, and a job one of whose needs failed, was cancelled or was skipped, unless its
+// `if:` says otherwise. A run of the first kind gives the job's checks no result; a run of the
+// second gave no report the job was to give, so it is refused ARTIFACT_MISSING, as a run whose
+// job failed before its upload is, with words that name the needed job and its conclusion. The
+// jobs id needs are those the workflow file the job ran, r.base.Workflow at r.base.JobWorkflowSHA,
+// names, directly or through a job they need (specresults.Reads.NeededJobs), each looked for in
+// jobs under the name GitHub gives its check run, calledAs and its name, or that of a leg of it,
+// `<name> (<values>)`. The first by name, and of a matrix job the first leg in jobs, whose
+// conclusion is set and is neither success nor skipped is the refusal; a need skipped in turn is
+// passed over, since the jobs it needs are looked for too. A failed read of the file is an error.
+func (r *judgedRun) skipRefusal(ctx context.Context, jobs []FetchedJob, job FetchedJob, id, calledAs string) (*ciRunRefusal, error) {
+	needed, err := r.ci.reads.NeededJobs(ctx, r.reader, r.base.JobWorkflowSHA, r.base.Workflow, id)
+	if err != nil {
+		return nil, fmt.Errorf("read %s of %s at %s, the workflow file job %q ran, for the jobs it needs: %w",
+			r.base.Workflow, r.base.Repository, r.base.JobWorkflowSHA, job.Name, err)
+	}
+	for _, name := range needed {
+		checkRun := calledAs + name
+		for _, other := range jobs {
+			isNeed := other.Name == checkRun || strings.HasPrefix(other.Name, checkRun+" (") && strings.HasSuffix(other.Name, ")")
+			if !isNeed || other.Conclusion == nil || *other.Conclusion == "success" || *other.Conclusion == "skipped" {
+				continue
+			}
+			return refusedAs(apicode.ArtifactMissing,
+				"GitHub skipped job %q of attempt %d of run %d, so it uploaded no artifact %s, because job %q, which it needs, concluded %q",
+				job.Name, r.base.Attempt, r.base.ID, specReportArtifact(id, r.base.Attempt), other.Name, githubapp.ShownBody(*other.Conclusion)), nil
+		}
+	}
+	return nil, nil
 }
 
 // readReport reads the report of job, the job of attempt r.base.Attempt of run r.base.ID of

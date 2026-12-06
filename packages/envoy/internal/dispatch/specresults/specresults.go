@@ -1,15 +1,15 @@
 // Package specresults is what every recorder of a result of a check of the spec files shares (R12
 // of the spec): the reads of GitHub a result is judged by, each held for the life of the process
 // (Reads), which are the check run a job's run names (Reads.CheckRun), what the spec files at a
-// commit hold (Reads.FilesAt) and whether the workflow file a job ran shows a check run to be a run
-// of a check's job (Reads.JobOfCheckRun); whether a run's repository is its project's default
-// repository (IsProjectsDefaultRepository); what a result keeps of what the job observed
-// (CutObserved); the one writer of spec_check_results (Insert), which writes each result with the
-// recorder its row names, and its read (Results); and the record of Dispatch's own reads of
-// CI-results runs, one for each run and attempt, with the results each read wrote or its refusal
-// (ReadOf, RecordRead, RefuseRead, reads.go). The results route, POST
-// /api/v1/projects/{key}/results (package api's spec_results.go), judges and writes a CI job's
-// result by it, and so does Dispatch's read of a CI-results run (package delivery's
+// commit hold (Reads.FilesAt), whether the workflow file a job ran shows a check run to be a run
+// of a check's job (Reads.JobOfCheckRun) and the jobs a job of that file needs (Reads.NeededJobs);
+// whether a run's repository is its project's default repository (IsProjectsDefaultRepository);
+// what a result keeps of what the job observed (CutObserved); the one writer of spec_check_results
+// (Insert), which writes each result with the recorder its row names, and its read (Results); and
+// the record of Dispatch's own reads of CI-results runs, one for each run and attempt, with the
+// results each read wrote or its refusal (ReadOf, RecordRead, RefuseRead, reads.go). The results
+// route, POST /api/v1/projects/{key}/results (package api's spec_results.go), judges and writes a
+// CI job's result by it, and so does Dispatch's read of a CI-results run (package delivery's
 // ci_results.go). Each result is a new row of spec_check_results, which nothing updates or
 // deletes.
 package specresults
@@ -111,14 +111,19 @@ func CheckRunCommitRefusal(headSHA, checkRun, run, runSHA string) string {
 
 // workflowJobs is what a recorder reads of a workflow file at a commit: the name GitHub gives the
 // check runs of each of its jobs, the job's `name:` where it sets one and else its id, among the
-// names of the jobs with a matrix or among those of the jobs with none. A job whose name holds an
-// expression (`${{`) is in neither, since the names of its check runs are known only once a run
-// evaluates it. Problem, when set, is why the file says nothing of its jobs: it is over
-// notes.MaxFileSize, or it does not read as a workflow file.
+// names of the jobs with a matrix or among those of the jobs with none, and, by that name, the
+// names of the jobs each job needs. A job whose name holds an expression (`${{`) is in none of
+// them, since the names of its check runs are known only once a run evaluates it. Problem, when
+// set, is why the file says nothing of its jobs: it is over notes.MaxFileSize, or it does not read
+// as a workflow file.
 type workflowJobs struct {
 	Problem string   `json:"problem,omitempty"`
 	Matrix  []string `json:"matrix,omitempty"`
 	Plain   []string `json:"plain,omitempty"`
+	// Needs is, for each job whose `needs:` names a job, the names of the jobs it names, sorted,
+	// each once, under the job's own name as Matrix or Plain holds it. A job named by an
+	// expression has no entry and is the need of none, since no name of the file's own is its.
+	Needs map[string][]string `json:"needs,omitempty"`
 	// Expressions is whether a job of the file is named by something a run evaluates: its name
 	// holds an expression, or is no scalar. The name of a check run such a job makes is known only
 	// to that run, so no name of the file's own says which job made a given check run.
@@ -139,8 +144,10 @@ type Reads struct {
 }
 
 // The bounds of the three caches: a check run is a hundred bytes, a commit's checks a few hundred
-// bytes each, and a workflow file's jobs a name each. The names are a part of a file of at most
-// notes.MaxFileSize, so the jobs of every file within that bound fit the workflow cache.
+// bytes each, and a workflow file's jobs a name each and the names of the jobs each needs. The
+// names are a part of a file of at most notes.MaxFileSize, so the jobs of a file within that bound
+// fit the workflow cache, but for a file whose needs name one long name many times: bytelru keeps
+// no entry over its whole bound, so GitHub is asked for that file at each read of it.
 const (
 	specCheckRunCacheBytes = 1 << 20
 	specChecksCacheBytes   = 16 << 20
@@ -384,6 +391,30 @@ func (c *Reads) JobOfCheckRun(ctx context.Context, reader *Repository, run oauth
 	return "", "", refusal
 }
 
+// NeededJobs is the names of the jobs that the job named name, in the workflow file at path in
+// reader's repository at commit, needs, directly or through a job it needs, each once and sorted
+// (workflowJobs.Needs). GitHub skips a job one of whose needs did not succeed, unless its `if:`
+// says otherwise, so Dispatch's read of a CI-results run asks it of a reporting job GitHub skipped.
+// The file is read as JobOfCheckRun reads it (workflowAt), so an error is GitHub's or the read's,
+// and a file that says nothing of its jobs, its Problem set, names none.
+func (c *Reads) NeededJobs(ctx context.Context, reader *Repository, commit, path, name string) ([]string, error) {
+	jobs, err := c.workflowAt(ctx, reader, commit, path)
+	if err != nil {
+		return nil, err
+	}
+	needed := map[string]bool{}
+	pending := slices.Clone(jobs.Needs[name])
+	for len(pending) > 0 {
+		job := pending[len(pending)-1]
+		pending = pending[:len(pending)-1]
+		if !needed[job] {
+			needed[job] = true
+			pending = append(pending, jobs.Needs[job]...)
+		}
+	}
+	return slices.Sorted(maps.Keys(needed)), nil
+}
+
 // CalledJobSeparator is what GitHub writes between the calling job's name and the called job's in
 // the name of the check run of a job of a called (reusable) workflow.
 const CalledJobSeparator = " / "
@@ -565,11 +596,14 @@ func (c *Reads) workflowAt(ctx context.Context, reader *Repository, commit, path
 // readWorkflowJobs reads the jobs of a workflow file (workflowJobs). A job's name is its `name:`
 // where that is set, else its id, as GitHub names the job's check runs. A job has a matrix where
 // its `strategy.matrix` is a mapping with a key, or an expression, which GitHub expands into legs
-// when the run starts. A file that YAML cannot read into jobs is a problem of the file.
+// when the run starts. A job's needs are the jobs its `needs:` names, one id or a sequence of
+// them, an alias read as what it names, each by its name; an id of no job, or of a job named by an
+// expression, is left out. A file that YAML cannot read into jobs is a problem of the file.
 func readWorkflowJobs(content []byte) workflowJobs {
 	var workflow struct {
 		Jobs map[string]struct {
 			Name     yaml.Node `yaml:"name"`
+			Needs    yaml.Node `yaml:"needs"`
 			Strategy struct {
 				Matrix yaml.Node `yaml:"matrix"`
 			} `yaml:"strategy"`
@@ -579,6 +613,9 @@ func readWorkflowJobs(content []byte) workflowJobs {
 		return workflowJobs{Problem: fmt.Sprintf("it does not read as a workflow file: %v", err)}
 	}
 	var jobs workflowJobs
+	// names is the name of each job, by id, that is named by no expression: the jobs a `needs:`
+	// can name.
+	names := make(map[string]string, len(workflow.Jobs))
 	for id, job := range workflow.Jobs {
 		name := id
 		if node := YAMLValue(&job.Name); node.Kind != 0 && node.Tag != "!!null" {
@@ -592,6 +629,7 @@ func readWorkflowJobs(content []byte) workflowJobs {
 			jobs.Expressions = true
 			continue
 		}
+		names[id] = name
 		matrix := YAMLValue(&job.Strategy.Matrix)
 		if matrix.Kind == yaml.MappingNode && len(matrix.Content) > 0 ||
 			matrix.Kind == yaml.ScalarNode && matrix.Tag != "!!null" && matrix.Value != "" {
@@ -600,9 +638,36 @@ func readWorkflowJobs(content []byte) workflowJobs {
 			jobs.Plain = append(jobs.Plain, name)
 		}
 	}
-	// Sorted, so one file is held as one encoding whatever order the map gives its jobs in.
+	for id, job := range workflow.Jobs {
+		name, named := names[id]
+		if !named {
+			continue
+		}
+		needs := YAMLValue(&job.Needs)
+		items := []*yaml.Node{needs}
+		if needs.Kind == yaml.SequenceNode {
+			items = needs.Content
+		}
+		for _, item := range items {
+			item = YAMLValue(item)
+			needed, isJob := names[item.Value]
+			if item.Kind != yaml.ScalarNode || item.Tag == "!!null" || !isJob {
+				continue
+			}
+			if jobs.Needs == nil {
+				jobs.Needs = map[string][]string{}
+			}
+			jobs.Needs[name] = append(jobs.Needs[name], needed)
+		}
+	}
+	// Sorted, so one file is held as one encoding whatever order the map gives its jobs in; the
+	// encoding writes Needs' keys sorted.
 	slices.Sort(jobs.Matrix)
 	slices.Sort(jobs.Plain)
+	for name, needed := range jobs.Needs {
+		slices.Sort(needed)
+		jobs.Needs[name] = slices.Compact(needed)
+	}
 	return jobs
 }
 

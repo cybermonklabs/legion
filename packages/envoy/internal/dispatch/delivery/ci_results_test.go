@@ -90,6 +90,38 @@ jobs:
       - run: go test ./...
 `
 
+// ciResultsNeedsWorkflow is ci-results.yaml in the shape of main's: go-checks needs
+// postgres-command, written as one id, which needs setup, written as a sequence, and each job runs
+// at the depth ci alone, so a scheduled run, at the depth deep, skips all three.
+const ciResultsNeedsWorkflow = `name: CI results
+on:
+  workflow_call:
+    inputs:
+      depth:
+        type: string
+        default: ci
+  schedule:
+    - cron: '23 3 * * *'
+jobs:
+  setup:
+    if: (inputs.depth || 'deep') == 'ci'
+    runs-on: ubuntu-24.04
+    steps:
+      - run: true
+  postgres-command:
+    if: (inputs.depth || 'deep') == 'ci'
+    needs: [setup]
+    runs-on: ubuntu-24.04
+    steps:
+      - run: .github/scripts/postgres-service-settings.sh --command
+  go-checks:
+    if: (inputs.depth || 'deep') == 'ci'
+    needs: postgres-command
+    runs-on: ubuntu-24.04
+    steps:
+      - run: go test ./...
+`
+
 // ciResultsCaller is ci-results-push.yaml at ciResultsHead in rule 27 (p)'s shape, with job as its
 // one job's body.
 func ciResultsCaller(job string) string {
@@ -485,15 +517,22 @@ func TestAScheduledRunOnMainGivesDefaultBranchResults(t *testing.T) {
 	}
 }
 
-// TestAJobItsIfKeptFromRunningReportsNothing: a scheduled run runs go-checks at no depth, so GitHub
-// names the job skipped; the run is recorded with no result, though it has no artifact, since a
-// job that did not run reports nothing.
+// TestAJobItsIfKeptFromRunningReportsNothing: a scheduled run runs no job of ci-results.yaml at
+// the depth deep, so GitHub names go-checks skipped, and setup and postgres-command, which it
+// needs, skipped too; the run is recorded with no result, though it has no artifact, since a job
+// that did not run reports nothing, and no job it needs failed. It is the control of the refusal
+// of a job GitHub skipped because a job it needs failed
+// (TestEachRunThatFailsAConditionGivesNoResultAndRecordsItsReason): a job whose needs were skipped
+// too is no such job.
 func TestAJobItsIfKeptFromRunningReportsNothing(t *testing.T) {
 	t.Parallel()
 	rig := newCIResultsRig(t)
 	rig.github.change(func(g *ciResultsGitHub) {
 		g.scheduled()
+		g.workflows[ciResultsHead][CIResultsPath] = ciResultsNeedsWorkflow
 		g.jobs[0]["conclusion"] = "skipped"
+		g.addJob("setup", 503, "skipped")
+		g.addJob("postgres-command", 504, "skipped")
 		g.artifacts = nil
 	})
 	if read := rig.read(t); read.Outcome != specresults.ReadRecorded || read.Results != 0 {
@@ -596,6 +635,20 @@ func TestEachRunThatFailsAConditionGivesNoResultAndRecordsItsReason(t *testing.T
 			g.artifacts = nil
 			g.uploadNamed(t, ciResultsArtifact, "spec-report--go-checks", goTestReport(t, [2]string{"TestWidget", "pass"}))
 		}, "ARTIFACT_MISSING", "GitHub lists no artifact spec-report--go-checks--1 of attempt 1 of run 7001"},
+		{"a reporting job GitHub skipped because a job it needs failed", func(_ *testing.T, g *ciResultsGitHub) {
+			g.workflows[ciResultsMain][CIResultsPath] = ciResultsNeedsWorkflow
+			g.jobs[0]["conclusion"] = "skipped"
+			g.artifacts = nil
+			g.addJob("ci-results / setup", 503, "success")
+			g.addJob("ci-results / postgres-command", 504, "failure")
+		}, "ARTIFACT_MISSING", `GitHub skipped job "ci-results / go-checks" of attempt 1 of run 7001, so it uploaded no artifact spec-report--go-checks--1, because job "ci-results / postgres-command", which it needs, concluded "failure"`},
+		{"a reporting job GitHub skipped because a job its need needs failed", func(_ *testing.T, g *ciResultsGitHub) {
+			g.workflows[ciResultsMain][CIResultsPath] = ciResultsNeedsWorkflow
+			g.jobs[0]["conclusion"] = "skipped"
+			g.artifacts = nil
+			g.addJob("ci-results / setup", 503, "failure")
+			g.addJob("ci-results / postgres-command", 504, "skipped")
+		}, "ARTIFACT_MISSING", `because job "ci-results / setup", which it needs, concluded "failure"`},
 		{"an artifact of another run", func(_ *testing.T, g *ciResultsGitHub) {
 			g.artifacts[0]["workflow_run"] = map[string]any{"id": 6999}
 		}, "ARTIFACT_NOT_THE_RUNS", "names it an artifact of run 6999"},

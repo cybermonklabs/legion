@@ -811,7 +811,9 @@ var (
 	// exactly the keys permissions, {contents: read}, and uses, the call of main's ci-results.yaml.
 	CallerShapeRefused = v1Only("CALLER_SHAPE_REFUSED", http.StatusForbidden)
 	// ArtifactMissing refuses a run whose reporting job has no artifact
-	// spec-report--<job id>--<attempt>.
+	// spec-report--<job id>--<attempt>, and a run whose reporting job GitHub skipped, so it
+	// uploaded none, because a job it needs, directly or through another job it needs, did not
+	// succeed.
 	ArtifactMissing = v1Only("ARTIFACT_MISSING", http.StatusConflict)
 	// ArtifactNotTheRuns refuses a run whose listed artifact of a job's report GitHub names as an
 	// artifact of another run.

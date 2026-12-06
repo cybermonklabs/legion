@@ -2,6 +2,7 @@ kind: Fixed
 body: |-
   Dispatch checks whether a backlink's source is live and visible after finding a matching tuple.
   The ask list and Inbox no longer repeat the tuple scan for each unrelated live document block.
+  Dispatch refuses a CI-results run whose reporting job GitHub skipped because a job it needs did not succeed, and names that job, instead of recording the run with no result.
 time: 2026-12-05T13:20:48Z
 custom:
   Issue: pr7264
