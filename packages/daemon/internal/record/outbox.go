@@ -3173,6 +3173,14 @@ func ConflictNotice(pr *PullRequest) string {
 // to). Head is the head that conflicted, Landed the head the merge left ("" before it lands), Base
 // the base branch, Phase the phase the issue stays in, PullRequest the pull request's number, and
 // Why the first of R0's reasons that held (MergeForward.Why), which the ask and the hold state.
+// Checks is the required checks that had no pass on the head when the ask was made
+// (MergeForward.Checks), for why ConflictCheckNotGreen, and empty for every other why: the ask
+// and the hold name each of them (mergeForwardReason). A row of that why that names none, as
+// every row a release before Checks queued does, gives the reason without the names. A row is
+// decoded strictly (DecodeOutboxPayload, DisallowUnknownFields), so a release before Checks
+// refuses a row that carries `checks`, and its rollback takes that key off the queued
+// merge_forward rows first (docs/kubernetes.md, "Rolling back the release that names the checks a
+// merge forward waits on").
 //
 // SentLaunch is carried by an ask the workflow sent again at a launch of the asked role's claim
 // (workflow's askAgain): that launch. An ask queued at a reopen carries the launch after the
@@ -3199,6 +3207,7 @@ type MergeForwardMessage struct {
 	Phase       phase.Phase      `json:"phase"`
 	PullRequest int              `json:"pullRequest"`
 	Why         ConflictWhy      `json:"why,omitempty"`
+	Checks      []string         `json:"checks,omitempty"`
 	SentLaunch  uint64           `json:"sentLaunch,omitempty"`
 }
 
@@ -3208,7 +3217,15 @@ func (MergeForwardMessage) OutboxKind() OutboxKind { return OutboxKindMergeForwa
 // (ConflictWhy), of the base branch base, and "" for any other word. validateOutboxPayload refuses
 // a row whose why this answers "" for, save the empty why of a landed or a review, which gives no
 // reason, so no message can go out with a reason it cannot state.
-func mergeForwardReason(why ConflictWhy, base string) string {
+//
+// For ConflictCheckNotGreen it says that the head conflicts with its base and names each of
+// checks, the required checks with no pass on the head (MergeForwardMessage.Checks), and with no
+// checks, as a row a release before them queued carries, it says that a check the base requires
+// has no pass on the head. A check's name is whoever wrote the workflow's text, and the sentence
+// is read into an agent's prompt, so each name is quoted as a Go string (strconv.Quote), as
+// workflow's settledChecks quotes the names it lists. Neither form says what GitHub runs: a head
+// that conflicts with its base can still have checks running (dispatch://INFRA-8195 R3).
+func mergeForwardReason(why ConflictWhy, base string, checks []string) string {
 	switch why {
 	case ConflictMergeNext:
 		return "The next step of the issue is the merge, and GitHub cannot merge a head that conflicts with its base."
@@ -3217,7 +3234,17 @@ func mergeForwardReason(why ConflictWhy, base string) string {
 	case ConflictRequiresCurrent:
 		return fmt.Sprintf("A ruleset of %s requires a pull request to be current with %s before it merges.", base, base)
 	case ConflictCheckNotGreen:
-		return fmt.Sprintf("A check that %s requires has not passed on this head, and GitHub runs no checks on a head that conflicts with its base.", base)
+		switch len(checks) {
+		case 0:
+			return fmt.Sprintf("This head conflicts with its base branch %s, and a check that %s requires has no pass on this head.", base, base)
+		case 1:
+			return fmt.Sprintf("This head conflicts with its base branch %s, and this check that %s requires has no pass on this head: %s.", base, base, strconv.Quote(checks[0]))
+		}
+		quoted := make([]string, len(checks))
+		for i, name := range checks {
+			quoted[i] = strconv.Quote(name)
+		}
+		return fmt.Sprintf("This head conflicts with its base branch %s, and each of these checks that %s requires has no pass on this head: %s.", base, base, strings.Join(quoted, ", "))
 	}
 	return ""
 }
@@ -3285,7 +3312,7 @@ func (p MergeForwardMessage) Message(issue, repo string) string {
 			" Merge %s forward in the issue workspace, $LEGION_WORKSPACE. Every role of the issue but the reviewer, which reads from a clone of its own, shares that one workspace."+
 			" Merge as skill://legion-worker/references/conflicts-and-rewrites.md says, and push the issue branch."+
 			" Write no handoff and make no completion for this forward merge.%s",
-			issue, pull, p.Head, p.Base, p.Phase, mergeForwardReason(p.Why, p.Base), p.Base, own)
+			issue, pull, p.Head, p.Base, p.Phase, mergeForwardReason(p.Why, p.Base, p.Checks), p.Base, own)
 	case MergeForwardHold:
 		where := fmt.Sprintf(" The implementer is asked to merge %s forward in the issue workspace, $LEGION_WORKSPACE, which you share with it.", p.Base)
 		stop, merger, keep := " Stop writing the workspace now.", "", " Keep your session and the jobs of your turn."
@@ -3304,7 +3331,7 @@ func (p MergeForwardMessage) Message(issue, repo string) string {
 			" Do not complete your phase at head %s. Complete it at the new head that the daemon names.%s"+
 			" The daemon tells you the new head when it lands."+
 			" A result you recorded at head %s stays a result of head %s.",
-			issue, pull, p.Head, p.Base, mergeForwardReason(p.Why, p.Base), where, p.Phase, stop, merger, p.Head, keep, p.Head, p.Head)
+			issue, pull, p.Head, p.Base, mergeForwardReason(p.Why, p.Base, p.Checks), where, p.Phase, stop, merger, p.Head, keep, p.Head, p.Head)
 	case MergeForwardLanded:
 		merge := ""
 		if p.Role == claim.RoleMerger && p.Phase == phase.Merging {
@@ -4153,8 +4180,16 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		if landing != (value.Landed != "") {
 			return fmt.Errorf("a merge-forward landed or review names the head that landed, and an ask or a hold names none; a %s names %q", value.Step, value.Landed)
 		}
-		if mergeForwardReason(value.Why, value.Base) == "" && (value.Why != "" || !landing) {
+		if mergeForwardReason(value.Why, value.Base, value.Checks) == "" && (value.Why != "" || !landing) {
 			return fmt.Errorf("a merge-forward ask or hold names why the daemon acted, as one of R0's reasons, and a landed or a review names one of them or none; a %s names %q", value.Step, value.Why)
+		}
+		// The checks are named only for the reason that is about them, and each by its name: a row
+		// of that reason that names none is one a release before them queued, and stays valid.
+		if len(value.Checks) > 0 && value.Why != ConflictCheckNotGreen {
+			return fmt.Errorf("only a merge-forward message of why %q names the required checks with no pass on its head; a %s of why %q names %q", ConflictCheckNotGreen, value.Step, value.Why, value.Checks)
+		}
+		if slices.Contains(value.Checks, "") {
+			return fmt.Errorf("a merge-forward message names each required check with no pass on its head by its name; a %s names an empty one among %q", value.Step, value.Checks)
 		}
 		if value.Step != MergeForwardAsk && value.SentLaunch != 0 {
 			return fmt.Errorf("only a merge-forward ask sent again at a launch names the launch it was sent at; a %s names %d", value.Step, value.SentLaunch)

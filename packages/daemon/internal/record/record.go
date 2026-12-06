@@ -2197,7 +2197,10 @@ type ConflictRead struct {
 // (PullRequest.MergeForward). Role is the role asked: the implementer before merging, and the
 // merger in merging (MergeForwardAsker, cybermonklabs/legion#4979); Asked reads it. Phase is the phase
 // the issue stood in when the daemon asked, and stays in. Why is the first of R0's reasons that
-// held (dispatch://INFRA-4374 R0, ConflictWhy). AskedAt is when the ask was written. Landed is the
+// held (dispatch://INFRA-4374 R0, ConflictWhy). Checks is the required checks that had no pass on
+// the head when the ask was made, each once and sorted (classify.RequiredWithNoPass), for why
+// ConflictCheckNotGreen, and empty for every other why; the ask and the hold name them
+// (MergeForwardMessage.Checks). AskedAt is when the ask was written. Landed is the
 // first new head that arrived after the ask, "" until one does; a stored key `reviewAsked` is read
 // as nothing. Earlier is every merge forward that landed
 // before this ask in the same stretch of work, oldest first: a later ask replaces the one the
@@ -2219,14 +2222,16 @@ type ConflictRead struct {
 // while the issue stood outside merging reached no launch. It is
 // stored as the jsonb of pull_requests.merge_forward (migration
 // 20261119003157), null for nil;
-// the jsonb takes Earlier, Role, Withdrawn and SentLaunch with no migration of their own, and
-// leaves each out while it is empty, and a release before them reads the jsonb without them.
+// the jsonb takes Earlier, Role, Withdrawn, SentLaunch and Checks with no migration of their own,
+// and leaves each out while it is empty. scanPullRequest reads the jsonb with json.Unmarshal,
+// which refuses no key it does not know, so a release before them reads the jsonb without them.
 type MergeForward struct {
 	Head       string               `json:"head"`
 	Base       string               `json:"base"`
 	Role       claim.Role           `json:"role,omitempty"`
 	Phase      phase.Phase          `json:"phase"`
 	Why        ConflictWhy          `json:"why"`
+	Checks     []string             `json:"checks,omitempty"`
 	AskedAt    time.Time            `json:"askedAt"`
 	Landed     string               `json:"landed,omitempty"`
 	Earlier    []LandedMergeForward `json:"earlier,omitempty"`
@@ -2291,7 +2296,9 @@ const (
 	// ConflictRequiresCurrent: a ruleset of the base requires a pull request to be current with it.
 	ConflictRequiresCurrent ConflictWhy = "base-requires-current"
 	// ConflictCheckNotGreen: a required check was not green. After a technical review, it
-	// means the required check has no result at the head.
+	// means the required check has no result at the head. Where the base's rules decide, it is
+	// answered only while no check of the head is running (classify.ConflictNeedsMerge), and the
+	// ask names each required check with no pass on the head (MergeForwardMessage.Checks).
 	ConflictCheckNotGreen ConflictWhy = "required-check-not-green"
 )
 
@@ -2312,8 +2319,10 @@ func MergeForwardAsker(at phase.Phase) claim.Role {
 // (intake.PullRequestMergeability.Rules). It is what R0 decides a confirmed conflict on
 // (dispatch://INFRA-4374 R0, classify.ConflictNeedsMerge): a base that requires a check which has
 // not passed on the head, or that requires a pull request to be current with it, is a base the
-// head cannot merge into until the base is merged forward, and GitHub runs no check at all on a
-// head that conflicts with its base.
+// head cannot merge into until the base is merged forward. A head that conflicts with its base can
+// still have checks running, and a merge pushed onto it cancels them, so a required check with no
+// pass asks for the merge only once the read shows no check of the head running
+// (HeadChecksRunning, dispatch://INFRA-8195 R1).
 //
 // Required is every required status-check context, each once and sorted: the contexts of each
 // `required_status_checks` rule the base's rulesets apply, then a classic protection rule's

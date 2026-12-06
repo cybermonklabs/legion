@@ -353,7 +353,7 @@ func TestAReadyAsksAgainOnlyWhileTheMergeIsOwed(t *testing.T) {
 			before := len(mergeForwardMessages(t, pool))
 			applyRefusingNothing(t, pool, readsAfter(5*time.Minute), implementerReady(2))
 			got := mergeForwardMessages(t, pool)[before:]
-			if !slices.Equal(got, tc.again) {
+			if !slices.EqualFunc(got, tc.again, func(x, y record.MergeForwardMessage) bool { return reflect.DeepEqual(x, y) }) {
 				t.Errorf("the ready of the implementer's launch 2 queued %+v, want %+v", got, tc.again)
 			}
 		})

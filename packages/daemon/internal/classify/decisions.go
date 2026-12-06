@@ -1557,29 +1557,102 @@ func MergeStateReadOnce(issue record.Issue) bool {
 //   - Testing and reviewing otherwise (ConflictDefersForRound), retro, and an acceptance that no
 //     step of the task follows (MergeComesNext): empty. The round goes on at this head, or the
 //     merger merges the base forward once the issue reaches merging.
-//   - Every other phase needs a head that merges: record.ConflictRulesUnread when the base's
-//     rules are unread, record.ConflictRequiresCurrent when a rule requires the head to be
-//     current with the base, record.ConflictCheckNotGreen when a required context is not in
-//     green, and empty when none of these holds.
+//   - Every other phase (conflictDecidedByBaseRules) needs a head that merges:
+//     record.ConflictRulesUnread when the base's rules are unread, record.ConflictRequiresCurrent
+//     when a rule requires the head to be current with the base, whatever the head's checks;
+//     then, where a required context is not in green (RequiredWithNoPass), empty while the read
+//     showed a check of the head still running (record.HeadChecksRunning) and
+//     record.ConflictCheckNotGreen otherwise; and empty when every required context is in green.
+//
+// A run of the head's checks that started before the head came to conflict with its base goes
+// on, and a merge pushed onto the head while it runs cancels it. So a required check with no pass
+// while a check of the head still runs may yet pass, and the conflict stays on record until the
+// checks end: the merge-state read owed then decides it again, on the rollup that read gives
+// (ConflictReadsHeadChecks, dispatch://INFRA-8195 R1 and R2). A read that gave no rollup
+// (record.HeadChecksUnread) decides as one that showed the checks ended.
 func ConflictNeedsMerge(issue record.Issue, line []phase.Phase, pr *record.PullRequest, reviewer *record.PhaseRow, rules *record.BaseRules, green []string) record.ConflictWhy {
 	switch {
 	case record.StandsIn(issue, phase.Merging):
 		return record.ConflictMergeNext
 	case issue.Phase == phase.Reviewing && ReviewedConflictingHead(reviewer, pr):
 		return technicalReviewNeedsMerge(pr, rules)
-	case ConflictDefersForRound(issue), MergeComesNext(issue, line):
+	case !conflictDecidedByBaseRules(issue, line):
 		return ""
 	case rules == nil || rules.Unread != "":
 		return record.ConflictRulesUnread
 	case rules.Strict:
 		return record.ConflictRequiresCurrent
+	case len(RequiredWithNoPass(rules, green)) == 0:
+		return ""
+	case pr != nil && pr.HeadChecks == record.HeadChecksRunning:
+		return ""
 	}
+	return record.ConflictCheckNotGreen
+}
+
+// conflictDecidedByBaseRules says whether the issue stands where ConflictNeedsMerge decides a
+// confirmed conflict by the base's rules: not in merging (record.ConflictMergeNext), not in the
+// tester's or the reviewer's round (ConflictDefersForRound), and not where the merge comes next
+// before merging (MergeComesNext), a hold counting as the phase it is held from
+// (record.StandsAt). On the default steps that is implementing; a planner's step after the
+// implementer, a step of a role the deployment defines, and an acceptance a step of the task
+// follows are others. ConflictReadsHeadChecks answers true wherever it holds, so the read that
+// confirms a conflict there gives the rollup the decision waits on.
+func conflictDecidedByBaseRules(issue record.Issue, line []phase.Phase) bool {
+	return !record.StandsIn(issue, phase.Merging) && !ConflictDefersForRound(issue) && !MergeComesNext(issue, line)
+}
+
+// ConflictReadsHeadChecks says whether a merge-state read that finds pr's head conflicting with
+// its base reads that head's checks too (GitHub's statusCheckRollup, which the read records as
+// record.PullRequest.HeadChecks), for issue, whose task walks line, with reviewer the reviewer's
+// phase row (nil reads as no technical handoff). It holds where ConflictNeedsMerge decides on
+// those checks: wherever it decides a confirmed conflict by the base's rules
+// (conflictDecidedByBaseRules: implementing, a planner's step after the implementer, a step of a
+// role the deployment defines, an acceptance a step of the task follows, and held from each),
+// where a required check with no pass waits while a check of the head runs; and in reviewing
+// itself, not held, after a technical handoff at the head (ReviewedConflictingHead), where
+// technicalReviewNeedsMerge decides on concluded checks alone. Everywhere else - testing,
+// reviewing otherwise, retro, merging, and an acceptance no step of the task follows - the
+// decision reads no check of the head, so the read asks GitHub for none. It reads no place of the
+// task, as ConflictNeedsMerge reads none: where no merge forward stands (MergeForwardStands), the
+// rollup is read and the act asks for nothing.
+//
+// It is asked at the read that confirms the conflict too, before the record names the head as
+// conflicting (record.PullRequest.ConflictingHead), so it takes pr's head as the conflicting head,
+// on its own copy of pr.
+func ConflictReadsHeadChecks(issue record.Issue, line []phase.Phase, reviewer *record.PhaseRow, pr record.PullRequest) bool {
+	if conflictDecidedByBaseRules(issue, line) {
+		return true
+	}
+	pr.ConflictingHead = pr.HeadSHA
+	return issue.Phase == phase.Reviewing && ReviewedConflictingHead(reviewer, &pr)
+}
+
+// RequiredWithNoPass is each context the base's rules require (record.BaseRules.Required) that
+// is not in green, the contexts green on the head, sorted (GreenContexts): the required checks
+// with no pass on the head, each once and sorted, and nil when rules is nil or every required
+// context is in green. Where ConflictNeedsMerge decides a confirmed conflict by the base's rules
+// (conflictDecidedByBaseRules), it answers record.ConflictCheckNotGreen on these unless the read
+// showed a check of the head still running, and the ask names them
+// (record.MergeForwardMessage.Checks).
+func RequiredWithNoPass(rules *record.BaseRules, green []string) []string {
+	if rules == nil {
+		return nil
+	}
+	var missing []string
 	for _, required := range rules.Required {
 		if at := sort.SearchStrings(green, required); at == len(green) || green[at] != required {
-			return record.ConflictCheckNotGreen
+			missing = append(missing, required)
 		}
 	}
-	return ""
+	sort.Strings(missing)
+	once := missing[:0]
+	for _, name := range missing {
+		if len(once) == 0 || once[len(once)-1] != name {
+			once = append(once, name)
+		}
+	}
+	return once
 }
 
 // technicalReviewNeedsMerge is ConflictNeedsMerge's answer in reviewing after a technical handoff

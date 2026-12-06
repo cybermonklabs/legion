@@ -2,8 +2,11 @@ package record
 
 import (
 	"encoding/json"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -134,5 +137,118 @@ func TestALandedMergeForwardStoredWithReviewAskedStillReads(t *testing.T) {
 	}
 	if before.Landed != "d00d" || before.Asked() != claim.RoleMerger {
 		t.Fatalf("the stored ask reads %+v, want the merger's ask landed at d00d", before)
+	}
+}
+
+// The reason an ask and a hold give for required-check-not-green names each required check that
+// had no pass on the head (MergeForwardMessage.Checks), each quoted as a Go string, and says that
+// the head conflicts with its base; it says nothing of what GitHub runs, since a head that
+// conflicts with its base can still have checks running (dispatch://INFRA-8195 R3). A row that
+// names no check, as every row a release before the checks queued does, still reads and is still
+// valid: its reason says that the head conflicts and that a check the base requires has no pass,
+// and names no check. The other three reasons keep their sentences.
+func TestMergeForwardReasonNamesTheChecksWithNoPass(t *testing.T) {
+	const conflicts = "This head conflicts with its base branch main"
+	ask := MergeForwardMessage{Role: claim.RoleImplementer, Step: MergeForwardAsk, Head: "c0de", Base: "main", Phase: phase.Planning,
+		PullRequest: 42, Why: ConflictCheckNotGreen, Checks: []string{"ci", "lint"}}
+	hold := ask
+	hold.Role, hold.Step = claim.RolePlanner, MergeForwardHold
+	oneCheck := ask
+	oneCheck.Checks = []string{"ci"}
+	// A check's name is the workflow's text: a quote or a newline in it is escaped, never left to
+	// close the quotes around it or to break the line an agent reads.
+	oddName := ask
+	oddName.Checks = []string{"build \"fast\"\nnext"}
+	for _, tc := range []struct {
+		name    string
+		message MergeForwardMessage
+		want    string
+	}{
+		{"the ask", ask, conflicts + `, and each of these checks that main requires has no pass on this head: "ci", "lint".`},
+		{"the hold", hold, conflicts + `, and each of these checks that main requires has no pass on this head: "ci", "lint".`},
+		{"the ask naming one check", oneCheck, conflicts + `, and this check that main requires has no pass on this head: "ci".`},
+		{"the ask naming a check whose name holds a quote and a newline", oddName,
+			conflicts + `, and this check that main requires has no pass on this head: ` + strconv.Quote("build \"fast\"\nnext") + `.`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			row, err := NewOutboxRow("LEGION-208", tc.message, time.Date(2026, 12, 6, 9, 0, 0, 0, time.UTC))
+			if err != nil {
+				t.Fatalf("%s cannot be queued: %v", tc.name, err)
+			}
+			read, err := DecodeOutboxPayload(row)
+			if err != nil {
+				t.Fatalf("the row of %s, %s, does not decode: %v", tc.name, row.Payload, err)
+			}
+			said := read.(MergeForwardMessage).Message("LEGION-208", "sjawhar/legion")
+			if !strings.Contains(said, tc.want) {
+				t.Errorf("%s reads %q, want it to say %q", tc.name, said, tc.want)
+			}
+			if strings.Contains(said, "GitHub runs") {
+				t.Errorf("%s reads %q, want nothing said of what GitHub runs", tc.name, said)
+			}
+			if strings.Contains(said, "\nnext") {
+				t.Errorf("%s reads %q, want the newline in the check's name escaped", tc.name, said)
+			}
+		})
+	}
+
+	// A row of the release before: the same ask with no checks key.
+	before := OutboxRow{ID: 7, Kind: OutboxKindMergeForward, Issue: "LEGION-208",
+		Payload: json.RawMessage(`{"role":"implementer","step":"ask","head":"c0de","base":"main","phase":"planning","pullRequest":42,"why":"required-check-not-green"}`)}
+	read, err := DecodeOutboxPayload(before)
+	if err != nil {
+		t.Fatalf("a row the release before queued does not decode: %v", err)
+	}
+	unnamed := read.(MergeForwardMessage)
+	if _, err := NewOutboxRow("LEGION-208", unnamed, time.Date(2026, 12, 6, 9, 0, 0, 0, time.UTC)); err != nil {
+		t.Fatalf("a row of required-check-not-green that names no check is refused: %v", err)
+	}
+	reason := mergeForwardReason(ConflictCheckNotGreen, "main", nil)
+	if want := conflicts + ", and a check that main requires has no pass on this head."; reason != want {
+		t.Errorf("the reason with no checks reads %q, want %q", reason, want)
+	}
+	if strings.Contains(reason, `"`) || strings.Contains(reason, "GitHub runs") {
+		t.Errorf("the reason with no checks reads %q, want no check named and nothing said of what GitHub runs", reason)
+	}
+	for _, message := range []MergeForwardMessage{unnamed, {Role: claim.RolePlanner, Step: MergeForwardHold, Head: "c0de", Base: "main",
+		Phase: phase.Planning, PullRequest: 42, Why: ConflictCheckNotGreen}} {
+		if said := message.Message("LEGION-208", "sjawhar/legion"); !strings.Contains(said, reason) {
+			t.Errorf("the %s with no checks reads %q, want it to say %q", message.Step, said, reason)
+		}
+	}
+
+	// The other reasons name no check and keep their sentences.
+	for why, want := range map[ConflictWhy]string{
+		ConflictMergeNext:       "The next step of the issue is the merge, and GitHub cannot merge a head that conflicts with its base.",
+		ConflictRulesUnread:     "The daemon could not read the rules of main, so it cannot tell if every check that main requires passed on this head.",
+		ConflictRequiresCurrent: "A ruleset of main requires a pull request to be current with main before it merges.",
+	} {
+		if got := mergeForwardReason(why, "main", nil); got != want {
+			t.Errorf("the reason for %s reads %q, want %q", why, got, want)
+		}
+	}
+}
+
+// The record's ask keeps the checks it names in its jsonb, under `checks`, and leaves the key out
+// while it names none; an ask stored without the key, as a release before wrote it, reads with no
+// checks.
+func TestAMergeForwardKeepsTheChecksItNamesInItsJSON(t *testing.T) {
+	asked := MergeForward{Head: "c0de", Base: "main", Role: claim.RoleImplementer, Phase: phase.Implementing, Why: ConflictCheckNotGreen,
+		Checks: []string{"ci", "lint"}, AskedAt: time.Date(2026, 12, 6, 9, 0, 0, 0, time.UTC)}
+	encoded, err := json.Marshal(asked)
+	if err != nil {
+		t.Fatalf("encode the ask: %v", err)
+	}
+	var read MergeForward
+	if err := json.Unmarshal(encoded, &read); err != nil || !slices.Equal(read.Checks, asked.Checks) {
+		t.Fatalf("the ask %s reads back with the checks %q (%v), want %q", encoded, read.Checks, err, asked.Checks)
+	}
+	asked.Checks = nil
+	if encoded, err := json.Marshal(asked); err != nil || strings.Contains(string(encoded), `"checks"`) {
+		t.Fatalf("the ask with no checks encodes as %s (%v), want no checks key", encoded, err)
+	}
+	var before MergeForward
+	if err := json.Unmarshal([]byte(`{"head":"c0de","base":"main","phase":"implementing","why":"required-check-not-green","askedAt":"2026-11-19T01:00:00Z"}`), &before); err != nil || before.Checks != nil {
+		t.Fatalf("an ask stored without checks reads as %+v (%v), want no checks", before, err)
 	}
 }
