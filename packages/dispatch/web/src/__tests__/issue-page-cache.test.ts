@@ -119,11 +119,6 @@ const INVENTORY: Readonly<Record<string, ClassifiedSite>> = {
     classification: "inside-issue-page",
     reason: "Margin mounted beside either issue page shares its page form; elsewhere issueQuery.",
   },
-  "features/margin/DecisionCard.tsx#DecisionList": {
-    allowedCallees: ["useIssueRead"],
-    classification: "inside-issue-page",
-    reason: "Margin decision card cache-only reader shares the page form on issue pages.",
-  },
   "features/activity/ActivityLine.tsx#SavedVersionLine": {
     allowedCallees: ["useIssueRead"],
     classification: "inside-issue-page",

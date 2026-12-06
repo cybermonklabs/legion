@@ -95,18 +95,18 @@ func (s *server) removeArtifact(w http.ResponseWriter, r *http.Request) {
 // of the store, which the artifact row's delete would leave standing live behind no row: the
 // delete cascades the document's document_blocks and block_refs rows, and states nothing. So the
 // test hook's removal states gone every block node the store holds in the document in another
-// state, and retracts every link the store states now out of one of them
-// (refs.RemovedDocumentBlocks), in the node write and under the event of the document's own gone
-// statement, dated at its time and stated by the same person: the store then holds what a version
-// that dropped every block would have left, and then the document gone. Such a link leaves every
-// count with its row all the same: Dispatch's backlink counts and graph_edges answer a link out
-// of a block only while its block_refs row stands and names the block's node and that node is not
-// gone (refs' blockRefCarries and liveVisibleNode, the block_refs arm, the view's tuple arm), and
-// the cascade takes the row. The retraction keeps the link out of the store's current reads as
-// well - the store census's block_ref kind and a stale index pass's heldDocumentBlocks - when a
-// later document takes the address again and its version brings a block of the same id back live.
-// DELETE reads none of it, since an untouched document holds no block, and the hook reads none of
-// it for a file or a picture, which holds none either.
+// state, keeping the supertag each holds, and retracts every link and every copied_from the store
+// states now out of one of them (refs.RemovedDocumentBlocks), in the node write and under the
+// event of the document's own gone statement, dated at its time and stated by the same person:
+// the store then holds what a version that dropped every block would have left, and then the
+// document gone. Such a link leaves every count with its row all the same: Dispatch's backlink
+// counts and graph_edges answer a link out of a block only while its block_refs row stands and
+// names the block's node and that node is not gone (refs' blockRefCarries and liveVisibleNode, the
+// block_refs arm, the view's tuple arm), and the cascade takes the row. The retraction keeps the
+// link out of the store's current reads as well - the store census's block_ref kind and a stale
+// index pass's heldDocumentBlocks - when a later document takes the address again and its version
+// brings a block of the same id back live. DELETE reads none of it, since an untouched document
+// holds no block, and the hook reads none of it for a file or a picture, which holds none either.
 //
 // The room is closed on every process that holds one, through the room-sync notification this
 // transaction sends before it commits (docs.AnnounceDocumentRemoved): a room left open on
@@ -477,7 +477,7 @@ type artifactClear struct {
 // meet, DELETE's and the test hook's alike (runArtifactRemoval), in key order.
 //
 // The first four are the foreign keys to artifacts(id) that carry no `on delete cascade` and
-// that an untouched document still holds, so the delete of the artifact row would be refused
+// that an untouched document can hold, so the delete of the artifact row would be refused
 // while any of them stood. Each statement takes every row of the artifact, so they clear as well
 // what the test hook's removal meets and DELETE never does: a written document's later versions,
 // the edits settled into them, its snapshots and its checkpoint, and the versions of a file or a
