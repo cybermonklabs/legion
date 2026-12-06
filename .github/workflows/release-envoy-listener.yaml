@@ -9,6 +9,12 @@ on:
     paths:
       - "packages/envoy/**"
       - "!packages/envoy/infra/**"
+      - "packages/envoy/infra/go.mod"
+      - "packages/envoy/infra/go.sum"
+      - "packages/envoy/infra/go.work"
+      - "packages/envoy/infra/go.work.sum"
+      - "packages/envoy/infra/**/*.go"
+      - "!packages/envoy/infra/**/*_test.go"
       - "packages/contracts/**"
       - "packages/dispatch/**"
       - "packages/proof-editor/**"

@@ -30,28 +30,32 @@ func CreateCopiedBucketsOn(conn *nats.Conn) {
 
 // ErrBucketMissing is a bucket a listener copies that an open found missing (EnsureKeyValue). It
 // wraps nats.ErrBucketNotFound, so a caller that reads that error reads this one too.
-var ErrBucketMissing = fmt.Errorf("bucket is missing; only `envoy-infra buckets` creates it: `create --break-glass` while its writers run, or the normal create once every writer of it has ended: %w", nats.ErrBucketNotFound)
+var ErrBucketMissing = fmt.Errorf("bucket is missing; only `envoy-infra buckets create` creates it, with `--break-glass` until the auth service's cutover, and needs no writer stopped: %w", nats.ErrBucketNotFound)
 
-// ErrBucketExists is a bucket a create-only open found there (CreateMissingCopiedBucket): at its
-// lookup, or in the answer "stream name already in use" to its create, when another client made
-// the bucket between the two. The open leaves it as it is.
+// ErrBucketExists means a create-only open's lookup or create answer finds the stream already
+// there (CreateMissingCopiedBucket). A cluster's answer without did_create shows the stream was
+// already there. Another client made it unless the error carries ErrStreamCreateSent, in which
+// case this call's earlier create may have made it. The open leaves the bucket as it is.
 var ErrBucketExists = errors.New("bucket exists; a create-only open creates only a missing bucket, and leaves one that is there as it is")
 
 // CreateCopiedBucket creates bucket, one a listener copies, with its configuration at replicas
-// copies (CopiedBucketConfig), or opens it as it is when it exists: the operator's creation,
-// `envoy-infra buckets`, and a test fixture's (internal/bus/bustest), on a server of its own. Its
-// waits end with ctx, the caller's, or at the start's hang guard (EnsureKeyValue).
+// copies (CopiedBucketConfig), or opens it as it is when it exists: a test fixture's
+// (internal/bus/bustest), on a server of its own. Its waits end with ctx, the caller's, or at the
+// start's hang guard (EnsureKeyValue).
 func CreateCopiedBucket(ctx context.Context, conn *nats.Conn, js nats.JetStreamContext, bucket string, replicas int) (KeyValue, error) {
 	return openCopiedBucket(ctx, conn, js, bucket, replicas, openOrCreate)
 }
 
 // CreateMissingCopiedBucket creates bucket, one a listener copies, with its configuration at
-// replicas copies (CopiedBucketConfig), only when the server does not hold it: a bucket its lookup
-// finds, or one another client makes between that lookup and its create, is ErrBucketExists, and is
-// neither opened, raised nor updated (createOnly). As CreateCopiedBucket does, it sends a lookup or
-// a create the server leaves unanswered again (sentAgain), looks the bucket up until the member
-// answering has applied the create, and opens the handle it answers with (awaitBucketApplied,
-// wrapKeyValue). `envoy-infra buckets create --break-glass` calls it.
+// replicas copies (CopiedBucketConfig). If the lookup or create answer finds the stream already
+// there, the call returns ErrBucketExists and does not open, raise or update the bucket. A
+// cluster's answer without did_create shows the stream was already there. Another client made it
+// unless the error carries ErrStreamCreateSent. In that case, this call may have made it before
+// losing an answer. On success, the handle reports whether the server confirms this client's
+// creation (KeyValue.CreateConfirmedByServer). The call sends no STREAM.UPDATE on any server.
+// Like CreateCopiedBucket, it sends a lookup or create again when the server leaves it
+// unanswered, waits for the member to apply the create, and opens the handle it returns.
+// Its waits end with ctx, and it sends no request once ctx has ended (addBucketStream).
 func CreateMissingCopiedBucket(ctx context.Context, conn *nats.Conn, js nats.JetStreamContext, bucket string, replicas int) (KeyValue, error) {
 	return openCopiedBucket(ctx, conn, js, bucket, replicas, createOnly)
 }
@@ -66,4 +70,23 @@ func openCopiedBucket(ctx context.Context, conn *nats.Conn, js nats.JetStreamCon
 		return KeyValue{}, fmt.Errorf("%s is no bucket a listener copies", bucket)
 	}
 	return openKeyValue(ctx, loggerOwning(conn), startHangGuard, conn, js, &config, mode)
+}
+
+// CopiedBucketStreamConfig is the stream a create of bucket, one a listener copies, at replicas
+// copies makes on a server reporting serverVersion: CopiedBucketConfig made into a stream as
+// nats.go's CreateKeyValue makes it (bucketStreamConfig), so its subjects, discard policy and
+// direct get among the rest. `envoy-infra buckets create` compares a bucket the server holds against
+// it. It is false when bucket is no copied bucket.
+func CopiedBucketStreamConfig(bucket string, replicas int, serverVersion string) (nats.StreamConfig, bool) {
+	config, ok := CopiedBucketConfig(bucket, replicas)
+	if !ok {
+		return nats.StreamConfig{}, false
+	}
+	// bucketStreamConfig refuses only a history above nats.KeyValueMaxHistory, which no copied
+	// bucket's configuration holds (TestEveryCopiedBucketHasAStreamConfig).
+	stream, err := bucketStreamConfig(&config, serverVersion)
+	if err != nil {
+		return nats.StreamConfig{}, false
+	}
+	return *stream, true
 }

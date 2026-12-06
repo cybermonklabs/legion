@@ -10,14 +10,18 @@ In the text moved here, "this workflow" and "this file" refer to
 
 ## What the push paths list, and why
 
-Every file packages/envoy/docker/Dockerfile builds from: the Go module and the Dockerfile
+Every file packages/envoy/docker/Dockerfile builds from: the Go module, the Dockerfile and its own
+ignore file, Dockerfile.dockerignore, which BuildKit reads in place of the root .dockerignore
 (packages/envoy/**), the web stage's frozen install (the root manifest, lockfile, patches and every
 root workspace's package.json), the Bun pin that stage holds its own Bun to, the sources it builds
-the SPA and the Go contracts from, the context's .dockerignore, and this workflow. A commit touching
-only one of them would otherwise publish no image, so no pin could name it.
+the SPA and the Go contracts from, and this workflow. A commit touching only one of them would
+otherwise publish no image, so no pin could name it.
 .github/scripts/check-image-trigger-paths.sh fails the build when this list misses a file the image
-build reads. The envoy-infra plugin's module (packages/envoy/infra) is no input of the image or of
-this release's binaries, and release-envoy-infra.yaml releases it.
+build reads. Of the envoy-infra module (packages/envoy/infra), which release-envoy-infra.yaml
+releases, the image builds /usr/local/bin/envoy-infra from its module and workspace files and its Go
+sources but its tests, the files that ignore file lets in. The root .dockerignore stays on the list
+for the merge window's image (packages/envoy/docker/merge-window.Dockerfile), which this workflow
+also builds from the root context and which has no ignore file of its own.
 
 ## Why only the newest waiting push builds, and why a dispatch is never replaced
 
@@ -74,7 +78,10 @@ The arguments of the one version computation, shared by release_build (which dec
 and release_publish (which confirms it, --expect, inside the concurrency group): every notices
 script changes an artifact this release publishes, and the target lists decide the archives, so they
 take a patch release; packages/envoy/infra is excluded, since release-envoy-infra.yaml releases it
-and nothing this workflow publishes compiles it in.
+and no archive this workflow releases compiles it in. The image does, as /usr/local/bin/envoy-infra:
+a push that changes only the module's files the image builds from publishes the image under its
+commit and moves `latest`, as every push matching the push paths does, and cuts no legion-envoy-v
+release.
 
 ## What the targets job reads and derives, and why it is a build job
 
