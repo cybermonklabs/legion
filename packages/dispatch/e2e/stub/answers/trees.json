@@ -1880,6 +1880,186 @@
       ]
     }
   },
+  "inbox-search-budget-question": {
+    "reading": "DisplayLatest",
+    "markdown": "Does the budget reset after a successful write?",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Does the budget reset after a successful write?"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "inbox-search-clock-question": {
+    "reading": "DisplayLatest",
+    "markdown": "Which source of truth does the ledger read at startup?",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Which source of truth does the ledger read at startup?"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "inbox-search-lease-question": {
+    "reading": "DisplayLatest",
+    "markdown": "Who holds the lease during a cold handover?",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Who holds the lease during a cold handover?"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "inbox-search-replay-question": {
+    "reading": "DisplayLatest",
+    "markdown": "Does a cold start need a second pass?",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Does a cold start need a second pass?"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "inbox-search-replay-reply": {
+    "reading": "DisplayBody",
+    "markdown": "Cold start from which snapshot?",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Cold start from which snapshot?"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "inbox-search-retry-question": {
+    "reading": "DisplayLatest",
+    "markdown": "How many attempts before the lease is dropped?",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "How many attempts before the lease is dropped?"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "inbox-search-runbook-question": {
+    "reading": "DisplayLatest",
+    "markdown": "Who signs off the evening checklist?",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Who signs off the evening checklist?"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "inbox-search-stepped-lease-question": {
+    "reading": "DisplayLatest",
+    "markdown": "Who holds the cold lease?",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Who holds the cold lease?"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "inbox-search-wake-question": {
+    "reading": "DisplayLatest",
+    "markdown": "Should a refused attempt page the operator when the drift widens?",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Should a refused attempt page the operator when the drift widens?"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "inbox-search-window-question": {
+    "reading": "DisplayLatest",
+    "markdown": "Which window does the mirror replay first?",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Which window does the mirror replay first?"
+            }
+          ]
+        }
+      ]
+    }
+  },
   "inbox-threads-accepted-reply": {
     "reading": "DisplayBody",
     "markdown": "Took it.",

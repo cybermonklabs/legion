@@ -675,5 +675,55 @@
     "name": "inbox-view-decision-spec",
     "markdown": "# Rollout order\n\nThe ledger and the mirror each keep a clock of their own.\n\n:::ask{#rollout-order urgency=\"med\" multiple=\"false\"}\nWhich service moves first?\n\n- Ledger first\n- Mirror first\n:::\n",
     "reading": "DisplayLatest"
+  },
+  {
+    "name": "inbox-search-clock-question",
+    "markdown": "Which source of truth does the ledger read at startup?",
+    "reading": "DisplayLatest"
+  },
+  {
+    "name": "inbox-search-budget-question",
+    "markdown": "Does the budget reset after a successful write?",
+    "reading": "DisplayLatest"
+  },
+  {
+    "name": "inbox-search-wake-question",
+    "markdown": "Should a refused attempt page the operator when the drift widens?",
+    "reading": "DisplayLatest"
+  },
+  {
+    "name": "inbox-search-retry-question",
+    "markdown": "How many attempts before the lease is dropped?",
+    "reading": "DisplayLatest"
+  },
+  {
+    "name": "inbox-search-window-question",
+    "markdown": "Which window does the mirror replay first?",
+    "reading": "DisplayLatest"
+  },
+  {
+    "name": "inbox-search-replay-question",
+    "markdown": "Does a cold start need a second pass?",
+    "reading": "DisplayLatest"
+  },
+  {
+    "name": "inbox-search-replay-reply",
+    "markdown": "Cold start from which snapshot?",
+    "reading": "DisplayBody"
+  },
+  {
+    "name": "inbox-search-lease-question",
+    "markdown": "Who holds the lease during a cold handover?",
+    "reading": "DisplayLatest"
+  },
+  {
+    "name": "inbox-search-runbook-question",
+    "markdown": "Who signs off the evening checklist?",
+    "reading": "DisplayLatest"
+  },
+  {
+    "name": "inbox-search-stepped-lease-question",
+    "markdown": "Who holds the cold lease?",
+    "reading": "DisplayLatest"
   }
 ]

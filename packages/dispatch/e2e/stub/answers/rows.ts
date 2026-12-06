@@ -9,6 +9,7 @@ import { hoverPreviewRows } from "./rows/hover-preview";
 import { inboxDrawerRows } from "./rows/inbox-drawer";
 import { inboxGroupingRows } from "./rows/inbox-grouping";
 import { inboxReadingPaneRows } from "./rows/inbox-reading-pane";
+import { inboxSearchRows } from "./rows/inbox-search";
 import { inboxThreadsRows } from "./rows/inbox-threads";
 import { inboxViewRows } from "./rows/inbox-view";
 import { indentedCodeWhitespaceLinesRows } from "./rows/indented-code-whitespace-lines";
@@ -60,6 +61,7 @@ export const rows: readonly RowSpec[] = [
   ...inboxReadingPaneRows,
   ...inboxThreadsRows,
   ...inboxViewRows,
+  ...inboxSearchRows,
 ];
 
 /** Lookup key for one row by spec file basename and exact test title. */

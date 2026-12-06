@@ -13,6 +13,7 @@ import { hoverPreviewState } from "./states/hover-preview";
 import { inboxDrawerShortcutState, inboxDrawerState } from "./states/inbox-drawer";
 import { inboxGroupingState } from "./states/inbox-grouping";
 import { inboxReadingPaneState } from "./states/inbox-reading-pane";
+import { inboxSearchState, inboxSearchSteppedState } from "./states/inbox-search";
 import {
   inboxThreadsDeletedRootState,
   inboxThreadsRepliesState,
@@ -107,6 +108,8 @@ export const states: readonly RegisteredState[] = [
   inboxThreadsTwelveState,
   inboxThreadsDeletedRootState,
   inboxViewState,
+  inboxSearchState,
+  inboxSearchSteppedState,
 ];
 
 export const statesById: ReadonlyMap<string, RegisteredState> = new Map(
