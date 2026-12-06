@@ -5,13 +5,19 @@ GATE = harness("ci_router_outputs_test", "Test the router outputs and the jobs e
                                     "decisions to the outputs"),
     (f"{SCRIPTS}/ci_ok_classes.py", "lane-verdicts.py reads each output's jobs through it, and the harness copies it "
                                     "beside the script"),
-    (f"{SCRIPTS}/ci-ok-classes.sh", "the harness reads each gated job's output through it"),
+    (f"{SCRIPTS}/ci-ok-classes.sh", "the harness reads each gated job's output, and the classes it hands ci-ok.sh, "
+                                    "through it"),
     (f"{SCRIPTS}/ci-ok-classes.jq", "ci_ok_classes.py and ci-ok-classes.sh run it"),
     (f"{SCRIPTS}/ci-scope.sh", "the changes job's scope step, which ci_router_outputs.py runs in its run root on every "
                                "event, so the outputs, the jobs and the run each case reads are the selector's"),
     (f"{SCRIPTS}/ci-job-graph.jq", "ci-scope.sh runs it for the flags, the step gates, a request's closure and its "
                                    "refusal"),
-    (f"{SCRIPTS}/gh-read.sh", "ci-scope.sh sources it for its reads of the pull requests"),
+    (f"{SCRIPTS}/ci-ok.sh", "the harness runs it over each worker-image row, as ci.yaml's verdict step runs it"),
+    (f"{SCRIPTS}/ci-ok.jq", "ci-ok.sh's program includes it"),
+    (f"{SCRIPTS}/runner-shutdown.sh", "ci-ok.sh sources it, and the harness answers its read of the check runs "
+                                      "with a stand-in gh"),
+    (f"{SCRIPTS}/gh-read.sh", "ci-scope.sh sources it for its reads of the pull requests, and runner-shutdown.sh for "
+                              "its bounded gh reads"),
     (".github/wait-in-place-producers.yaml", "ci_router_outputs.py places it in its run root, and the inventory case "
                                              "walks each closure through it"),
     (f"{SCRIPTS}/testdata/ci-scope/**", "the stand-in gh ci_router_outputs.py puts first on PATH and the pulls API "
@@ -41,7 +47,8 @@ GATE = harness("ci_router_outputs_test", "Test the router outputs and the jobs e
     (".github/go-legs.yaml", "the import of ci_job_reads.py reads the daemon's legs from it"),
     (f"{SCRIPTS}/ci_workflow_rules.py", "the rules check-ci-filters.sh imports"),
     (f"{SCRIPTS}/ci_report_rule.py", "the report rule check-ci-filters.sh imports"),
-    (f"{SCRIPTS}/workflow_paths.py", "the path model the engine imports"),
+    (f"{SCRIPTS}/workflow_paths.py", "the path model the engine imports, and the harness reads the worker_image "
+                                     "filter's verdicts through it"),
     (f"{SCRIPTS}/go_build_tags.py", "the build-tag reader the engine imports"),
     (f"{SCRIPTS}/ci_ts_listing.py", "check-ci-filters.sh's generate mode imports it and starts the listings"),
     (f"{SCRIPTS}/ci_ts_programs.py", "ci_ts_listing.start() reads the pairs it lists"),
