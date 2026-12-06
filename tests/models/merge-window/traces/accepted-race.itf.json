@@ -26,7 +26,6 @@
       },
       "merge_window_full::W::state": {
         "badEntry": false,
-        "badOrderEntry": false,
         "badWindowExit": false,
         "counts": {
           "#map": [
@@ -35,7 +34,6 @@
             ["cap", { "#bigint": "0" }],
             ["checks", { "#bigint": "0" }],
             ["close", { "#bigint": "0" }],
-            ["complete", { "#bigint": "0" }],
             ["dismiss", { "#bigint": "0" }],
             ["gap", { "#bigint": "0" }],
             ["group-failed", { "#bigint": "0" }],
@@ -43,7 +41,6 @@
             ["issue", { "#bigint": "0" }],
             ["lost", { "#bigint": "0" }],
             ["main", { "#bigint": "0" }],
-            ["order", { "#bigint": "0" }],
             ["person", { "#bigint": "0" }],
             ["push", { "#bigint": "0" }],
             ["rank", { "#bigint": "0" }],
@@ -55,8 +52,6 @@
         "entered": false,
         "facts": {
           "base": { "#bigint": "0" },
-          "complete": { "#set": [] },
-          "completionUnread": { "#set": [] },
           "conflicts": {
             "#set": [
               { "#tup": [{ "#bigint": "2" }, { "#bigint": "1" }] },
@@ -66,8 +61,6 @@
             ]
           },
           "everRead": true,
-          "mergeAfter": { "#set": [] },
-          "ordersKnown": true,
           "prs": {
             "#map": [
               [
@@ -216,8 +209,6 @@
               {
                 "facts": {
                   "base": { "#bigint": "0" },
-                  "complete": { "#set": [] },
-                  "completionUnread": { "#set": [] },
                   "conflicts": {
                     "#set": [
                       { "#tup": [{ "#bigint": "2" }, { "#bigint": "1" }] },
@@ -227,8 +218,6 @@
                     ]
                   },
                   "everRead": true,
-                  "mergeAfter": { "#set": [] },
-                  "ordersKnown": true,
                   "prs": {
                     "#map": [
                       [
@@ -374,8 +363,6 @@
                           "kind": "free",
                           "lowerLayer": { "#bigint": "0" },
                           "number": { "#bigint": "1" },
-                          "orderHolders": { "#set": [] },
-                          "unenforced": { "#set": [] },
                           "unread": { "#set": [] },
                           "wait": {
                             "above": { "#bigint": "0" },
@@ -395,8 +382,6 @@
               {
                 "facts": {
                   "base": { "#bigint": "0" },
-                  "complete": { "#set": [] },
-                  "completionUnread": { "#set": [] },
                   "conflicts": {
                     "#set": [
                       { "#tup": [{ "#bigint": "2" }, { "#bigint": "1" }] },
@@ -406,8 +391,6 @@
                     ]
                   },
                   "everRead": true,
-                  "mergeAfter": { "#set": [] },
-                  "ordersKnown": true,
                   "prs": {
                     "#map": [
                       [
@@ -553,8 +536,6 @@
                           "kind": "free",
                           "lowerLayer": { "#bigint": "0" },
                           "number": { "#bigint": "2" },
-                          "orderHolders": { "#set": [] },
-                          "unenforced": { "#set": [] },
                           "unread": { "#set": [] },
                           "wait": {
                             "above": { "#bigint": "0" },
@@ -574,8 +555,6 @@
               {
                 "facts": {
                   "base": { "#bigint": "0" },
-                  "complete": { "#set": [] },
-                  "completionUnread": { "#set": [] },
                   "conflicts": {
                     "#set": [
                       { "#tup": [{ "#bigint": "2" }, { "#bigint": "1" }] },
@@ -585,8 +564,6 @@
                     ]
                   },
                   "everRead": true,
-                  "mergeAfter": { "#set": [] },
-                  "ordersKnown": true,
                   "prs": {
                     "#map": [
                       [
@@ -732,8 +709,6 @@
                           "kind": "free",
                           "lowerLayer": { "#bigint": "0" },
                           "number": { "#bigint": "3" },
-                          "orderHolders": { "#set": [] },
-                          "unenforced": { "#set": [] },
                           "unread": { "#set": [] },
                           "wait": {
                             "above": { "#bigint": "0" },
@@ -753,8 +728,6 @@
               {
                 "facts": {
                   "base": { "#bigint": "0" },
-                  "complete": { "#set": [] },
-                  "completionUnread": { "#set": [] },
                   "conflicts": {
                     "#set": [
                       { "#tup": [{ "#bigint": "2" }, { "#bigint": "1" }] },
@@ -764,8 +737,6 @@
                     ]
                   },
                   "everRead": true,
-                  "mergeAfter": { "#set": [] },
-                  "ordersKnown": true,
                   "prs": {
                     "#map": [
                       [
@@ -911,8 +882,6 @@
                           "kind": "held",
                           "lowerLayer": { "#bigint": "0" },
                           "number": { "#bigint": "4" },
-                          "orderHolders": { "#set": [] },
-                          "unenforced": { "#set": [] },
                           "unread": { "#set": [] },
                           "wait": {
                             "above": { "#bigint": "0" },
@@ -932,8 +901,6 @@
               {
                 "facts": {
                   "base": { "#bigint": "0" },
-                  "complete": { "#set": [] },
-                  "completionUnread": { "#set": [] },
                   "conflicts": {
                     "#set": [
                       { "#tup": [{ "#bigint": "2" }, { "#bigint": "1" }] },
@@ -943,8 +910,6 @@
                     ]
                   },
                   "everRead": true,
-                  "mergeAfter": { "#set": [] },
-                  "ordersKnown": true,
                   "prs": {
                     "#map": [
                       [
@@ -1088,8 +1053,6 @@
               {
                 "facts": {
                   "base": { "#bigint": "0" },
-                  "complete": { "#set": [] },
-                  "completionUnread": { "#set": [] },
                   "conflicts": {
                     "#set": [
                       { "#tup": [{ "#bigint": "2" }, { "#bigint": "1" }] },
@@ -1099,8 +1062,6 @@
                     ]
                   },
                   "everRead": true,
-                  "mergeAfter": { "#set": [] },
-                  "ordersKnown": true,
                   "prs": {
                     "#map": [
                       [
@@ -1244,8 +1205,6 @@
               {
                 "facts": {
                   "base": { "#bigint": "0" },
-                  "complete": { "#set": [] },
-                  "completionUnread": { "#set": [] },
                   "conflicts": {
                     "#set": [
                       { "#tup": [{ "#bigint": "2" }, { "#bigint": "1" }] },
@@ -1255,8 +1214,6 @@
                     ]
                   },
                   "everRead": true,
-                  "mergeAfter": { "#set": [] },
-                  "ordersKnown": true,
                   "prs": {
                     "#map": [
                       [
@@ -1400,8 +1357,6 @@
               {
                 "facts": {
                   "base": { "#bigint": "0" },
-                  "complete": { "#set": [] },
-                  "completionUnread": { "#set": [] },
                   "conflicts": {
                     "#set": [
                       { "#tup": [{ "#bigint": "2" }, { "#bigint": "1" }] },
@@ -1411,8 +1366,6 @@
                     ]
                   },
                   "everRead": true,
-                  "mergeAfter": { "#set": [] },
-                  "ordersKnown": true,
                   "prs": {
                     "#map": [
                       [
@@ -1557,8 +1510,6 @@
         "raceEntry": false,
         "recorded": {
           "base": { "#bigint": "0" },
-          "complete": { "#set": [] },
-          "completionUnread": { "#set": [] },
           "conflicts": {
             "#set": [
               { "#tup": [{ "#bigint": "2" }, { "#bigint": "1" }] },
@@ -1568,8 +1519,6 @@
             ]
           },
           "everRead": true,
-          "mergeAfter": { "#set": [] },
-          "ordersKnown": true,
           "prs": {
             "#map": [
               [
@@ -1719,7 +1668,6 @@
       },
       "merge_window_full::W::state": {
         "badEntry": false,
-        "badOrderEntry": false,
         "badWindowExit": false,
         "counts": {
           "#map": [
@@ -1728,7 +1676,6 @@
             ["cap", { "#bigint": "0" }],
             ["checks", { "#bigint": "0" }],
             ["close", { "#bigint": "0" }],
-            ["complete", { "#bigint": "0" }],
             ["dismiss", { "#bigint": "0" }],
             ["gap", { "#bigint": "0" }],
             ["group-failed", { "#bigint": "0" }],
@@ -1736,7 +1683,6 @@
             ["issue", { "#bigint": "0" }],
             ["lost", { "#bigint": "1" }],
             ["main", { "#bigint": "0" }],
-            ["order", { "#bigint": "0" }],
             ["person", { "#bigint": "0" }],
             ["push", { "#bigint": "0" }],
             ["rank", { "#bigint": "0" }],
@@ -1748,8 +1694,6 @@
         "entered": true,
         "facts": {
           "base": { "#bigint": "0" },
-          "complete": { "#set": [] },
-          "completionUnread": { "#set": [] },
           "conflicts": {
             "#set": [
               { "#tup": [{ "#bigint": "2" }, { "#bigint": "1" }] },
@@ -1759,8 +1703,6 @@
             ]
           },
           "everRead": true,
-          "mergeAfter": { "#set": [] },
-          "ordersKnown": true,
           "prs": {
             "#map": [
               [
@@ -1909,8 +1851,6 @@
               {
                 "facts": {
                   "base": { "#bigint": "0" },
-                  "complete": { "#set": [] },
-                  "completionUnread": { "#set": [] },
                   "conflicts": {
                     "#set": [
                       { "#tup": [{ "#bigint": "2" }, { "#bigint": "1" }] },
@@ -1920,8 +1860,6 @@
                     ]
                   },
                   "everRead": true,
-                  "mergeAfter": { "#set": [] },
-                  "ordersKnown": true,
                   "prs": {
                     "#map": [
                       [
@@ -2067,8 +2005,6 @@
                           "kind": "free",
                           "lowerLayer": { "#bigint": "0" },
                           "number": { "#bigint": "1" },
-                          "orderHolders": { "#set": [] },
-                          "unenforced": { "#set": [] },
                           "unread": { "#set": [] },
                           "wait": {
                             "above": { "#bigint": "0" },
@@ -2088,8 +2024,6 @@
               {
                 "facts": {
                   "base": { "#bigint": "0" },
-                  "complete": { "#set": [] },
-                  "completionUnread": { "#set": [] },
                   "conflicts": {
                     "#set": [
                       { "#tup": [{ "#bigint": "2" }, { "#bigint": "1" }] },
@@ -2099,8 +2033,6 @@
                     ]
                   },
                   "everRead": true,
-                  "mergeAfter": { "#set": [] },
-                  "ordersKnown": true,
                   "prs": {
                     "#map": [
                       [
@@ -2246,8 +2178,6 @@
                           "kind": "free",
                           "lowerLayer": { "#bigint": "0" },
                           "number": { "#bigint": "2" },
-                          "orderHolders": { "#set": [] },
-                          "unenforced": { "#set": [] },
                           "unread": { "#set": [] },
                           "wait": {
                             "above": { "#bigint": "0" },
@@ -2267,8 +2197,6 @@
               {
                 "facts": {
                   "base": { "#bigint": "0" },
-                  "complete": { "#set": [] },
-                  "completionUnread": { "#set": [] },
                   "conflicts": {
                     "#set": [
                       { "#tup": [{ "#bigint": "2" }, { "#bigint": "1" }] },
@@ -2278,8 +2206,6 @@
                     ]
                   },
                   "everRead": true,
-                  "mergeAfter": { "#set": [] },
-                  "ordersKnown": true,
                   "prs": {
                     "#map": [
                       [
@@ -2425,8 +2351,6 @@
                           "kind": "free",
                           "lowerLayer": { "#bigint": "0" },
                           "number": { "#bigint": "3" },
-                          "orderHolders": { "#set": [] },
-                          "unenforced": { "#set": [] },
                           "unread": { "#set": [] },
                           "wait": {
                             "above": { "#bigint": "0" },
@@ -2446,8 +2370,6 @@
               {
                 "facts": {
                   "base": { "#bigint": "0" },
-                  "complete": { "#set": [] },
-                  "completionUnread": { "#set": [] },
                   "conflicts": {
                     "#set": [
                       { "#tup": [{ "#bigint": "2" }, { "#bigint": "1" }] },
@@ -2457,8 +2379,6 @@
                     ]
                   },
                   "everRead": true,
-                  "mergeAfter": { "#set": [] },
-                  "ordersKnown": true,
                   "prs": {
                     "#map": [
                       [
@@ -2604,8 +2524,6 @@
                           "kind": "held",
                           "lowerLayer": { "#bigint": "0" },
                           "number": { "#bigint": "4" },
-                          "orderHolders": { "#set": [] },
-                          "unenforced": { "#set": [] },
                           "unread": { "#set": [] },
                           "wait": {
                             "above": { "#bigint": "0" },
@@ -2625,8 +2543,6 @@
               {
                 "facts": {
                   "base": { "#bigint": "0" },
-                  "complete": { "#set": [] },
-                  "completionUnread": { "#set": [] },
                   "conflicts": {
                     "#set": [
                       { "#tup": [{ "#bigint": "2" }, { "#bigint": "1" }] },
@@ -2636,8 +2552,6 @@
                     ]
                   },
                   "everRead": true,
-                  "mergeAfter": { "#set": [] },
-                  "ordersKnown": true,
                   "prs": {
                     "#map": [
                       [
@@ -2781,8 +2695,6 @@
               {
                 "facts": {
                   "base": { "#bigint": "0" },
-                  "complete": { "#set": [] },
-                  "completionUnread": { "#set": [] },
                   "conflicts": {
                     "#set": [
                       { "#tup": [{ "#bigint": "2" }, { "#bigint": "1" }] },
@@ -2792,8 +2704,6 @@
                     ]
                   },
                   "everRead": true,
-                  "mergeAfter": { "#set": [] },
-                  "ordersKnown": true,
                   "prs": {
                     "#map": [
                       [
@@ -2937,8 +2847,6 @@
               {
                 "facts": {
                   "base": { "#bigint": "0" },
-                  "complete": { "#set": [] },
-                  "completionUnread": { "#set": [] },
                   "conflicts": {
                     "#set": [
                       { "#tup": [{ "#bigint": "2" }, { "#bigint": "1" }] },
@@ -2948,8 +2856,6 @@
                     ]
                   },
                   "everRead": true,
-                  "mergeAfter": { "#set": [] },
-                  "ordersKnown": true,
                   "prs": {
                     "#map": [
                       [
@@ -3093,8 +2999,6 @@
               {
                 "facts": {
                   "base": { "#bigint": "0" },
-                  "complete": { "#set": [] },
-                  "completionUnread": { "#set": [] },
                   "conflicts": {
                     "#set": [
                       { "#tup": [{ "#bigint": "2" }, { "#bigint": "1" }] },
@@ -3104,8 +3008,6 @@
                     ]
                   },
                   "everRead": true,
-                  "mergeAfter": { "#set": [] },
-                  "ordersKnown": true,
                   "prs": {
                     "#map": [
                       [
@@ -3250,8 +3152,6 @@
         "raceEntry": false,
         "recorded": {
           "base": { "#bigint": "0" },
-          "complete": { "#set": [] },
-          "completionUnread": { "#set": [] },
           "conflicts": {
             "#set": [
               { "#tup": [{ "#bigint": "2" }, { "#bigint": "1" }] },
@@ -3261,8 +3161,6 @@
             ]
           },
           "everRead": true,
-          "mergeAfter": { "#set": [] },
-          "ordersKnown": true,
           "prs": {
             "#map": [
               [
@@ -3412,7 +3310,6 @@
       },
       "merge_window_full::W::state": {
         "badEntry": false,
-        "badOrderEntry": false,
         "badWindowExit": false,
         "counts": {
           "#map": [
@@ -3421,7 +3318,6 @@
             ["cap", { "#bigint": "0" }],
             ["checks", { "#bigint": "0" }],
             ["close", { "#bigint": "0" }],
-            ["complete", { "#bigint": "0" }],
             ["dismiss", { "#bigint": "0" }],
             ["gap", { "#bigint": "0" }],
             ["group-failed", { "#bigint": "0" }],
@@ -3429,7 +3325,6 @@
             ["issue", { "#bigint": "0" }],
             ["lost", { "#bigint": "1" }],
             ["main", { "#bigint": "0" }],
-            ["order", { "#bigint": "0" }],
             ["person", { "#bigint": "0" }],
             ["push", { "#bigint": "0" }],
             ["rank", { "#bigint": "0" }],
@@ -3441,8 +3336,6 @@
         "entered": true,
         "facts": {
           "base": { "#bigint": "0" },
-          "complete": { "#set": [] },
-          "completionUnread": { "#set": [] },
           "conflicts": {
             "#set": [
               { "#tup": [{ "#bigint": "2" }, { "#bigint": "1" }] },
@@ -3452,8 +3345,6 @@
             ]
           },
           "everRead": true,
-          "mergeAfter": { "#set": [] },
-          "ordersKnown": true,
           "prs": {
             "#map": [
               [
@@ -3602,8 +3493,6 @@
               {
                 "facts": {
                   "base": { "#bigint": "0" },
-                  "complete": { "#set": [] },
-                  "completionUnread": { "#set": [] },
                   "conflicts": {
                     "#set": [
                       { "#tup": [{ "#bigint": "2" }, { "#bigint": "1" }] },
@@ -3613,8 +3502,6 @@
                     ]
                   },
                   "everRead": true,
-                  "mergeAfter": { "#set": [] },
-                  "ordersKnown": true,
                   "prs": {
                     "#map": [
                       [
@@ -3760,8 +3647,6 @@
                           "kind": "free",
                           "lowerLayer": { "#bigint": "0" },
                           "number": { "#bigint": "1" },
-                          "orderHolders": { "#set": [] },
-                          "unenforced": { "#set": [] },
                           "unread": { "#set": [] },
                           "wait": {
                             "above": { "#bigint": "0" },
@@ -3781,8 +3666,6 @@
               {
                 "facts": {
                   "base": { "#bigint": "0" },
-                  "complete": { "#set": [] },
-                  "completionUnread": { "#set": [] },
                   "conflicts": {
                     "#set": [
                       { "#tup": [{ "#bigint": "2" }, { "#bigint": "1" }] },
@@ -3792,8 +3675,6 @@
                     ]
                   },
                   "everRead": true,
-                  "mergeAfter": { "#set": [] },
-                  "ordersKnown": true,
                   "prs": {
                     "#map": [
                       [
@@ -3939,8 +3820,6 @@
                           "kind": "free",
                           "lowerLayer": { "#bigint": "0" },
                           "number": { "#bigint": "2" },
-                          "orderHolders": { "#set": [] },
-                          "unenforced": { "#set": [] },
                           "unread": { "#set": [] },
                           "wait": {
                             "above": { "#bigint": "0" },
@@ -3960,8 +3839,6 @@
               {
                 "facts": {
                   "base": { "#bigint": "0" },
-                  "complete": { "#set": [] },
-                  "completionUnread": { "#set": [] },
                   "conflicts": {
                     "#set": [
                       { "#tup": [{ "#bigint": "2" }, { "#bigint": "1" }] },
@@ -3971,8 +3848,6 @@
                     ]
                   },
                   "everRead": true,
-                  "mergeAfter": { "#set": [] },
-                  "ordersKnown": true,
                   "prs": {
                     "#map": [
                       [
@@ -4118,8 +3993,6 @@
                           "kind": "free",
                           "lowerLayer": { "#bigint": "0" },
                           "number": { "#bigint": "3" },
-                          "orderHolders": { "#set": [] },
-                          "unenforced": { "#set": [] },
                           "unread": { "#set": [] },
                           "wait": {
                             "above": { "#bigint": "0" },
@@ -4139,8 +4012,6 @@
               {
                 "facts": {
                   "base": { "#bigint": "0" },
-                  "complete": { "#set": [] },
-                  "completionUnread": { "#set": [] },
                   "conflicts": {
                     "#set": [
                       { "#tup": [{ "#bigint": "2" }, { "#bigint": "1" }] },
@@ -4150,8 +4021,6 @@
                     ]
                   },
                   "everRead": true,
-                  "mergeAfter": { "#set": [] },
-                  "ordersKnown": true,
                   "prs": {
                     "#map": [
                       [
@@ -4297,8 +4166,6 @@
                           "kind": "held",
                           "lowerLayer": { "#bigint": "0" },
                           "number": { "#bigint": "4" },
-                          "orderHolders": { "#set": [] },
-                          "unenforced": { "#set": [] },
                           "unread": { "#set": [] },
                           "wait": {
                             "above": { "#bigint": "0" },
@@ -4318,8 +4185,6 @@
               {
                 "facts": {
                   "base": { "#bigint": "0" },
-                  "complete": { "#set": [] },
-                  "completionUnread": { "#set": [] },
                   "conflicts": {
                     "#set": [
                       { "#tup": [{ "#bigint": "2" }, { "#bigint": "1" }] },
@@ -4329,8 +4194,6 @@
                     ]
                   },
                   "everRead": true,
-                  "mergeAfter": { "#set": [] },
-                  "ordersKnown": true,
                   "prs": {
                     "#map": [
                       [
@@ -4474,8 +4337,6 @@
               {
                 "facts": {
                   "base": { "#bigint": "0" },
-                  "complete": { "#set": [] },
-                  "completionUnread": { "#set": [] },
                   "conflicts": {
                     "#set": [
                       { "#tup": [{ "#bigint": "2" }, { "#bigint": "1" }] },
@@ -4485,8 +4346,6 @@
                     ]
                   },
                   "everRead": true,
-                  "mergeAfter": { "#set": [] },
-                  "ordersKnown": true,
                   "prs": {
                     "#map": [
                       [
@@ -4630,8 +4489,6 @@
               {
                 "facts": {
                   "base": { "#bigint": "0" },
-                  "complete": { "#set": [] },
-                  "completionUnread": { "#set": [] },
                   "conflicts": {
                     "#set": [
                       { "#tup": [{ "#bigint": "2" }, { "#bigint": "1" }] },
@@ -4641,8 +4498,6 @@
                     ]
                   },
                   "everRead": true,
-                  "mergeAfter": { "#set": [] },
-                  "ordersKnown": true,
                   "prs": {
                     "#map": [
                       [
@@ -4786,8 +4641,6 @@
               {
                 "facts": {
                   "base": { "#bigint": "0" },
-                  "complete": { "#set": [] },
-                  "completionUnread": { "#set": [] },
                   "conflicts": {
                     "#set": [
                       { "#tup": [{ "#bigint": "2" }, { "#bigint": "1" }] },
@@ -4797,8 +4650,6 @@
                     ]
                   },
                   "everRead": true,
-                  "mergeAfter": { "#set": [] },
-                  "ordersKnown": true,
                   "prs": {
                     "#map": [
                       [
@@ -4943,8 +4794,6 @@
         "raceEntry": true,
         "recorded": {
           "base": { "#bigint": "0" },
-          "complete": { "#set": [] },
-          "completionUnread": { "#set": [] },
           "conflicts": {
             "#set": [
               { "#tup": [{ "#bigint": "2" }, { "#bigint": "1" }] },
@@ -4954,8 +4803,6 @@
             ]
           },
           "everRead": true,
-          "mergeAfter": { "#set": [] },
-          "ordersKnown": true,
           "prs": {
             "#map": [
               [

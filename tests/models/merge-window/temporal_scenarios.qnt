@@ -35,10 +35,8 @@ module temporal_scenarios {
   temporal holderEventuallyReleasedOnFailedHolder = holderEventuallyReleased
   temporal readyReachesQueueOnFailedHolder = readyReachesQueue
   temporal topReachesQueueOnFailedHolder = topReachesQueue
-  temporal orderHolderEventuallyReleasedOnFailedHolder = orderHolderEventuallyReleased
   temporal staleBecomesCurrentOnQueueOnly = staleBecomesCurrent
   temporal holderEventuallyReleasedOnQueueOnly = holderEventuallyReleased
   temporal readyReachesQueueOnQueueOnly = readyReachesQueue
   temporal topReachesQueueOnQueueOnly = topReachesQueue
-  temporal orderHolderEventuallyReleasedOnQueueOnly = orderHolderEventuallyReleased
 }

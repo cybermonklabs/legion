@@ -4,6 +4,8 @@ Keep a protocol model that spans products in `tests/models/<id>/`.
 Keep a model of one package beside that package, as the [airlock](../../packages/envoy/internal/cipher/proxyrules/lean/) does.
 A model under `packages/<product>/` can list only code from that product.
 
+The merge-window model removed explicit merge order under the owner's decision; [its README](merge-window/README.md) records the source. Conflicts, rank, stacks, readiness, the queue cap, give-way, races and their remaining checks keep their bounds.
+
 ## Manifest
 
 [`manifest.json`](manifest.json) lists the models.

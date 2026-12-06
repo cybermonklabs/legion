@@ -4,7 +4,7 @@
 /// entry with a deterministic environment: at most one environment event of the scenario's own, every merger's entry
 /// delivered, and a queue that lands its first entry with no conflict answer at the new base, one of the worker's
 /// answers (`CATALOG`). Each property reads the body that `merge_window` states (`staleSettles`, `holderReleased`,
-/// `readyEnters`, `topEnters`, `orderHolderReleased`) under weak fairness of the evaluator, the reconcile, each
+/// `readyEnters`, `topEnters`) under weak fairness of the evaluator, the reconcile, each
 /// request's entry and the queue, as the full model's do; each fairness control removes the one fair action its
 /// property depends on. These instances are no proof of the unrestricted model: the `deep` depth checks every
 /// property on the full environment and on the fixtures.
@@ -17,7 +17,7 @@
 /// failed-holder, the start of `temporal_scenarios` on the two requests it reaches: 2 is ready and holds 4, whose
 /// change conflicts with 2's head and whose required check failed, so only 2 can enter. The environment fails 2's
 /// required check while its approval stays, delivered or lost: staleBecomesCurrent, holderEventuallyReleased,
-/// readyReachesQueue, their five fairness controls that read no explicit order, and own-push-only.
+/// readyReachesQueue, their five fairness controls, and own-push-only.
 module merge_window_fast_holder {
   import merge_window(PRS = Set(2, 4), HEADS = Set(2, 4)) as W from "./merge_window"
   import merge_window_fast_starts.failedHolderStart from "./merge_window_fast_starts"
@@ -93,26 +93,3 @@ module merge_window_fast_top {
   temporal topReachesQueue = fair implies W::topEnters
 }
 
-/// order-release, on the two requests it reaches: 1 (ACME-1) and 2 (ACME-2) are ready, ACME-2 must merge after ACME-1,
-/// and nothing conflicts, so ACME-1 holds 2. The environment completes ACME-1's merge, which releases 2:
-/// orderHolderEventuallyReleased, its fairness control orderHolderWithoutEvaluator, and no-order-release.
-module merge_window_fast_order {
-  import merge_window(PRS = Set(1, 2), HEADS = Set(1, 2)) as W from "./merge_window"
-  import merge_window_fast_starts.orderReleaseStart from "./merge_window_fast_starts"
-
-  pure val orderReleaseFacts = { ...W::initialFacts,
-    conflicts: Set(), mergeAfter: Set(("ACME-2", "ACME-1")),
-    prs: W::initialFacts.prs.setBy(1, p => { ...p, approvals: Set(1) }) }
-  action init = all { W::state' = orderReleaseStart }
-  action enterDelivered(n: int): bool = W::enter(n, true)
-  action land: bool = all { W::state.queue.length() > 0, W::state' = W::landing(W::state, W::front(W::state.queue, 1), Set(), true) }
-  action step = any {
-    W::completeIssue("ACME-1"), W::evaluate, W::reconcile, { nondet n = W::PRS.oneOf() enterDelivered(n) }, land, W::stutter,
-  }
-
-  temporal fairMerger = W::PRS.forall(n => weakFair(enterDelivered(n), W::state))
-  temporal fairQueue = weakFair(land, W::state)
-  temporal fair = and { W::fairEvaluate, W::fairReconcile, fairMerger, fairQueue }
-  temporal orderHolderEventuallyReleased = fair implies W::orderHolderReleased
-  temporal orderHolderWithoutEvaluator = and { W::fairReconcile, fairMerger, fairQueue } implies W::orderHolderReleased
-}

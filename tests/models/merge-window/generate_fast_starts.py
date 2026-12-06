@@ -33,7 +33,6 @@ STARTS = [
     ("sharedHeadStart", "merge_window_fast_top", "sharedHeadFacts"),
     ("stackRankStart", "merge_window_fast_top", "stackRankFacts"),
     ("sharedLayerStart", "merge_window_fast_top", "sharedLayerFacts"),
-    ("orderReleaseStart", "merge_window_fast_order", "orderReleaseFacts"),
 ]
 WIDTH = 120
 HEADER = """\

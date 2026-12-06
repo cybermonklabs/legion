@@ -156,8 +156,7 @@ func TestModelDecoderBoundaries(t *testing.T) {
 	}
 	for name, change := range map[string]func(modelreplay.Record){
 		"unknown-field":                         func(r modelreplay.Record) { r["newFact"] = true },
-		"missing-field":                         func(r modelreplay.Record) { delete(r, "ordersKnown") },
-		"malformed-order-pair":                  func(r modelreplay.Record) { r["mergeAfter"] = modelreplay.Set{modelreplay.Tuple{"ACME-1"}} },
+		"missing-field":                         func(r modelreplay.Record) { delete(r, "conflicts") },
 		"malformed-queue-cap":                   func(r modelreplay.Record) { r["queueCap"] = "1" },
 		"missing-queue-cap":                     func(r modelreplay.Record) { delete(r, "queueCap") },
 		"malformed-read-age":                    func(r modelreplay.Record) { r["readAge"] = true },
@@ -334,7 +333,7 @@ func TestModelSavedRaceSchema(t *testing.T) {
 		}
 		d := &modelDecoder{}
 		state := raw.Vars[vars.state].(modelreplay.Record)
-		if d.flag(state["badEntry"], "badEntry") || d.flag(state["badOrderEntry"], "badOrderEntry") {
+		if d.flag(state["badEntry"], "badEntry") {
 			t.Errorf("saved race state %d reports a current-post violation", i)
 		}
 		if tcount := d.integer(raw.Vars["transitions"], "transitions"); tcount != i {

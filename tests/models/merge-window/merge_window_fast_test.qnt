@@ -7,15 +7,12 @@
 module merge_window_fast_test {
   import merge_window(PRS = Set(2, 4), HEADS = Set(2, 4)) as HolderW from "./merge_window"
   import merge_window(PRS = Set(2, 3, 4), HEADS = Set(2, 3, 4)) as TopW from "./merge_window"
-  import merge_window(PRS = Set(1, 2), HEADS = Set(1, 2)) as OrderW from "./merge_window"
   import merge_window_fast_holder as Holder from "./merge_window_fast"
   import merge_window_fast_top as Top from "./merge_window_fast"
-  import merge_window_fast_order as Order from "./merge_window_fast"
   import merge_window_fast_starts.* from "./merge_window_fast_starts"
 
   run failedHolderStartTest = assert(failedHolderStart == HolderW::startState(Holder::failedHolderFacts, List()))
   run sharedHeadStartTest = assert(sharedHeadStart == TopW::startState(Top::sharedHeadFacts, List()))
   run stackRankStartTest = assert(stackRankStart == TopW::startState(Top::stackRankFacts, List()))
   run sharedLayerStartTest = assert(sharedLayerStart == TopW::startState(Top::sharedLayerFacts, List()))
-  run orderReleaseStartTest = assert(orderReleaseStart == OrderW::startState(Order::orderReleaseFacts, List()))
 }

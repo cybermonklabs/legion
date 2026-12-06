@@ -1,6 +1,6 @@
 --- a/packages/envoy/internal/dispatch/mergewindow/evaluator.go
 +++ b/packages/envoy/internal/dispatch/mergewindow/evaluator.go
-@@ -483,7 +483,12 @@
+@@ -602,7 +602,12 @@
  	answers, asked := e.ask(workerCtx, m.repo, fetch, w, &m.cost)
  	cancel()
  	evaluation := w.evaluate(answers)
@@ -11,5 +11,5 @@
 +	}
  	verdicts := evaluation.Heads
  	m.cost.heads, m.cost.admissions = len(verdicts), admissionLog(evaluation.Admissions)
- 	rows, err := e.readVerdicts(ctx, lease, m.repo)
- 	if err != nil {
+ 	p := &publication{member: m, lease: lease, all: carried && asked}
+ 	if !e.plan(p, verdicts, queueStays(s), reads) {

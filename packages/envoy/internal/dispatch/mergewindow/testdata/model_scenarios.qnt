@@ -11,12 +11,10 @@
 /// facts: the state's own where its posts are new, and the last one where they are not. It is test metadata: no rule,
 /// start or property of the model reads it.
 
-/// The model's step with no explicit merge order, which TestVerdictAgreesWithTheModel samples: merge_window.qnt's
-/// own `stepWith(false)`, the full model's step whose environment leaves out its four order events (addOrder,
-/// completeIssue, failedOrdersRead and failedCompletionRead). It lists no action, so every other action the model
-/// adds is sampled here; TestConflictOnlySampleTakesEveryNonOrderEvent requires that the sample takes each. It starts
-/// under either rank setting (R19), as the full model's `settingsInit` does, written out here so that the start's
-/// control can name the start's facts. The pipeline checks the full model, orders included.
+/// The model's full step, which TestVerdictAgreesWithTheModel samples. It lists no action, so every
+/// action the model adds is sampled here; TestConflictOnlySampleTakesEveryNonOrderEvent requires that
+/// the sample takes each. It starts under either rank setting (R19), as the full model's
+/// `settingsInit` does, written out here so that the start's control can name the start's facts.
 module conflictOnlyWindow {
   import merge_window(PRS = Set(1, 2, 3, 4), HEADS = Set(1, 2, 3, 4, 5, 6, 7, 8)) as W from "../../../../../../tests/models/merge-window/merge_window"
 
@@ -27,7 +25,7 @@ module conflictOnlyWindow {
     val start = { ...W::initialFacts, rankOrder: order }
     all { W::state' = W::startState(start, List()), perProject' = W::perProjectAt(start) }
   }
-  action step = all { W::stepWith(false), perProject' = W::perProjectOf(W::state) }
+  action step = all { W::step, perProject' = W::perProjectOf(W::state) }
 }
 
 /// The model's start alone, under the default setting: the posts of the model's saved race

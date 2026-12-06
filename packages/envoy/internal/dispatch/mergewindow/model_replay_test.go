@@ -38,11 +38,10 @@ const (
 	modelStartModule  = "modelStart"
 )
 
-// modelSampled is the sampled run of the model's step with no explicit merge order
-// (conflictOnlyWindow): the seed of tests/models/merge-window's ci simulate stage, 64 behaviours, and
-// that stage's 30 steps. modelFullSampled is the same sample of the full model, its explicit merge
-// order included (merge_window_full, the module the ci simulate stage samples): the denominator of the
-// actions the conflict-only sample must take (TestConflictOnlySampleTakesEveryNonOrderEvent).
+// modelSampled is the replay sample of the model's full step (conflictOnlyWindow): the seed of
+// tests/models/merge-window's ci simulate stage, 64 behaviours, and that stage's 30 steps.
+// modelFullSampled samples that stage's module (merge_window_full) at the same bounds: the
+// denominator of the actions the replay sample must take.
 var (
 	modelSampled = modelreplay.RunOptions{
 		Main: modelScenarioFile, Module: "conflictOnlyWindow", Seed: "6540", Traces: 64, Samples: 64, Steps: 30,
@@ -161,12 +160,10 @@ var modelScenarios = []modelScenario{
 // against the window's verdict function (dispatch://INFRA-6540/spec R7). In every state, each head
 // the model posts a verdict for is judged again by Needed and Evaluate on the facts that verdict was
 // computed from, with the conflict worker's answers taken from those facts, and the two must agree:
-// the same heads, the same pull requests at each, each one's kind, conflict holders, order holders, unread
-// facts, unenforced predecessors, wait for the queue cap and lower layer waited for, and the conclusion. The
-// traces are the scripted runs of testdata/model_scenarios.qnt, the model's saved race, and a seeded sample of
-// the model's step with no explicit merge order (conflictOnlyWindow), which
-// TestConflictOnlySampleTakesEveryNonOrderEvent holds to the model; TestExplicitOrderAgreesWithTheModel replays
-// the explicit order.
+// the same heads, the same pull requests at each, each one's kind, conflict holders, unread facts,
+// wait for the queue cap and lower layer waited for, and the conclusion. The traces are the scripted
+// runs of testdata/model_scenarios.qnt, the model's saved race, and a seeded sample of the model's step
+// (conflictOnlyWindow), which TestConflictOnlySampleTakesEveryNonOrderEvent holds to the model.
 //
 // Verification v28, c-conformance: every comparison of every state runs. A difference the window's code gives
 // because it ranks two projects' issues of one priority equal, or has no board-rank-alone setting, is a known
@@ -311,27 +308,16 @@ func readSavedTrace(t *testing.T, path string) modelreplay.Trace {
 	return trace
 }
 
-// modelOrderEvents is the model's environment event of each explicit merge order step it counts
-// (merge_window.qnt: addOrder spends "order", completeIssue spends "complete"). Its failed order
-// reads spend "unread" with every failed read, so modelOrderActions names them instead.
-var modelOrderEvents = []string{"order", "complete"}
-
-// modelOrderActions is the model's four explicit merge order steps, the actions stepWith(false) leaves
-// out of its environment (merge_window.qnt, environmentWith): the one difference between the full
-// model's step and the conflict-only sample's.
-var modelOrderActions = []string{"addOrder", "completeIssue", "failedOrdersRead", "failedCompletionRead"}
-
 // modelSample is what a sample of the model took: how many of its behaviours took each environment
-// event the states count (each event the model declares, EVENTS), how many took each action, and how
-// many states carry an explicit merge order fact.
+// event the states count (each event the model declares, EVENTS), and how many took each action.
 type modelSample struct {
-	behaviours, states, orderStates int
-	events, actions                 map[string]int
+	behaviours, states int
+	events, actions    map[string]int
 }
 
 // sampleTaken reads every state of the sample opts names: the events each behaviour took from its
-// states' counts, never from a list of the test's own, the actions from each state's action, and each
-// state's explicit merge order facts. A state the replay cannot read fails t.
+// states' counts, never from a list of the test's own, and the actions from each state's action.
+// A state the replay cannot read fails t.
 func sampleTaken(t *testing.T, quint modelreplay.QuintRunner, opts modelreplay.RunOptions) modelSample {
 	t.Helper()
 	s := modelSample{events: map[string]int{}, actions: map[string]int{}}
@@ -354,11 +340,7 @@ func sampleTaken(t *testing.T, quint modelreplay.QuintRunner, opts modelreplay.R
 			if !ok {
 				t.Fatalf("%s state %d (%s): the model's state is %T, not a record", trace.Name, state.Index, state.Action, state.Vars[name])
 			}
-			f := d.record(r["facts"], "state.facts", modelFactsFields)
-			ordered := !d.flag(f["ordersKnown"], "state.facts.ordersKnown")
-			for _, field := range []string{"mergeAfter", "complete", "completionUnread"} {
-				ordered = ordered || len(d.set(f[field], "state.facts."+field)) > 0
-			}
+			d.record(r["facts"], "state.facts", modelFactsFields)
 			clear(last)
 			for _, e := range d.entries(r["counts"], "state.counts") {
 				last[d.text(e.Key, "a key of state.counts")] = d.integer(e.Value, "a count of state.counts")
@@ -367,9 +349,6 @@ func sampleTaken(t *testing.T, quint modelreplay.QuintRunner, opts modelreplay.R
 				t.Fatalf("%s state %d (%s): read the model's state: %v", trace.Name, state.Index, state.Action, d.err)
 			}
 			s.states++
-			if ordered {
-				s.orderStates++
-			}
 			took[state.Action] = true
 		}
 		for event, n := range last {
@@ -384,8 +363,8 @@ func sampleTaken(t *testing.T, quint modelreplay.QuintRunner, opts modelreplay.R
 			s.actions[action]++
 		}
 	}
-	t.Logf("sample %s of %s, seed %s: %d behaviours, %d states, %d of them with an explicit merge order fact; behaviours that took each environment event the model counts: %v; behaviours that took each action: %v",
-		opts.Module, opts.Main, opts.Seed, s.behaviours, s.states, s.orderStates, s.events, s.actions)
+	t.Logf("sample %s of %s, seed %s: %d behaviours, %d states; behaviours that took each environment event the model counts: %v; behaviours that took each action: %v",
+		opts.Module, opts.Main, opts.Seed, s.behaviours, s.states, s.events, s.actions)
 	if len(s.events) == 0 {
 		t.Fatal("could not compare: the sample's states count no environment event")
 	}
@@ -394,71 +373,38 @@ func sampleTaken(t *testing.T, quint modelreplay.QuintRunner, opts modelreplay.R
 
 // TestSampleTakesEveryEvent holds the model's full sample (modelFullSampled, merge_window_full at the
 // ci simulate stage's seed and steps) to the model's environment: every environment event the model
-// declares and counts (EVENTS) is taken in some sampled behaviour, and so is each of the four explicit
-// merge order steps (modelOrderActions), two of which spend the event of every failed read. It is the
-// denominator TestConflictOnlySampleTakesEveryNonOrderEvent reads the conflict-only sample against: an
-// action this sample never takes is one neither test could see the conflict-only sample leave out.
+// declares and counts (EVENTS) is taken in some sampled behaviour. It is the denominator
+// TestConflictOnlySampleTakesEveryNonOrderEvent reads the replay sample against: an action this
+// sample never takes is one neither test could see the replay sample leave out.
 func TestSampleTakesEveryEvent(t *testing.T) {
 	t.Parallel()
 	full := sampleTaken(t, modelreplay.Quint(t), modelFullSampled)
-	for _, event := range modelOrderEvents {
-		if _, ok := full.events[event]; !ok {
-			t.Errorf("the model counts no environment event %q, which this test takes for an explicit merge order event", event)
-		}
-	}
 	for _, event := range sortedKeys(full.events) {
 		if full.events[event] == 0 {
 			t.Errorf("the full sample never took the model's environment event %q: no sampled behaviour reaches it", event)
 		}
-	}
-	for _, action := range modelOrderActions {
-		if full.actions[action] == 0 {
-			t.Errorf("the full sample never took the model's explicit merge order step %q", action)
-		}
-	}
-	if full.orderStates == 0 {
-		t.Error("no state of the full sample carries an explicit merge order fact")
 	}
 }
 
 // TestConflictOnlySampleTakesEveryNonOrderEvent holds the sample TestVerdictAgreesWithTheModel replays
 // (modelSampled, the same seeded run) to the model. Each state counts the environment events its
 // behaviour took, one for each event the model declares (EVENTS), and the test reads the events from
-// those counts, never from a list of its own: every event but the explicit merge order events must be
-// taken in some sampled behaviour, and no order event in any. The actions are held to the full
-// model's sample of the same seed and bounds (modelFullSampled): every action it takes but the four
-// explicit merge order steps (modelOrderActions) must be taken here too, and none of the four. A
-// non-order step the model adds is then sampled by the replay, or this test names it. No sampled
-// state may carry an explicit merge order fact: order conformance is a test of its own
-// (TestExplicitOrderAgreesWithTheModel), against the explicit-order evaluator.
+// those counts, never from a list of its own: every event must be taken in some sampled behaviour.
+// The actions are held to the full model's sample of the same seed and bounds (modelFullSampled):
+// every action it takes must be taken here too. A step the model adds is then sampled by the replay,
+// or this test names it.
 func TestConflictOnlySampleTakesEveryNonOrderEvent(t *testing.T) {
 	t.Parallel()
 	quint := modelreplay.Quint(t)
 	sample := sampleTaken(t, quint, modelSampled)
 	full := sampleTaken(t, quint, modelFullSampled)
-	if sample.orderStates > 0 {
-		t.Errorf("%d states of the conflict-only sample carry an explicit merge order fact", sample.orderStates)
-	}
-	for _, event := range modelOrderEvents {
-		if _, ok := sample.events[event]; !ok {
-			t.Errorf("the model counts no environment event %q, which this test takes for an explicit merge order event", event)
-		}
-		if sample.events[event] > 0 {
-			t.Errorf("%d behaviours of the conflict-only sample took the explicit merge order event %q", sample.events[event], event)
-		}
-	}
 	for _, event := range sortedKeys(sample.events) {
-		if !slices.Contains(modelOrderEvents, event) && sample.events[event] == 0 {
+		if sample.events[event] == 0 {
 			t.Errorf("the conflict-only sample never took the model's environment event %q: no sampled behaviour reaches it", event)
 		}
 	}
-	for _, action := range modelOrderActions {
-		if sample.actions[action] > 0 {
-			t.Errorf("%d behaviours of the conflict-only sample took the explicit merge order step %q", sample.actions[action], action)
-		}
-	}
 	for _, action := range sortedKeys(full.actions) {
-		if !slices.Contains(modelOrderActions, action) && sample.actions[action] == 0 {
+		if sample.actions[action] == 0 {
 			t.Errorf("the full model's sample took the action %q in %d behaviours, and the conflict-only sample in none", action, full.actions[action])
 		}
 	}
@@ -786,28 +732,25 @@ func compareModelHead(want modelPost, control modelVerdict, got mergewindow.Head
 // publishes no run.
 type headView struct{ passes, kept bool }
 
-// memberView is one pull request's verdict as the model and the code can both say it: its kind, its conflict holders
-// as a set of numbers (the code keeps one per holder and layer head), its order holders as a set of issues and reasons,
-// apart from them, its unread facts by category, and the predecessors its check cannot enforce while a queued pull
-// request stays at its head, each sorted; and what it waits on under the queue cap: a place, by the queue's length,
-// its cap and how many wait above it (Wait), or a layer below it (LowerLayer), zero for every other verdict.
+// memberView is one pull request's verdict as the model and the code can both say it: its kind,
+// conflict holders as a set of numbers (the code keeps one per holder and layer head), and unread
+// facts by category, each sorted; and what it waits on under the queue cap: a place, by the queue's
+// length, its cap and how many wait above it (Wait), or a layer below it (LowerLayer), zero otherwise.
 type memberView struct {
-	kind         string
-	holders      []int
-	orderHolders []modelOrderHolder
-	unread       []string
-	unenforced   []string
-	wait         mergewindow.CapWait
-	lowerLayer   int
+	kind       string
+	holders    []int
+	unread     []string
+	wait       mergewindow.CapWait
+	lowerLayer int
 }
 
 func (a memberView) equal(b memberView) bool {
-	return a.kind == b.kind && slices.Equal(a.holders, b.holders) && slices.Equal(a.orderHolders, b.orderHolders) &&
-		slices.Equal(a.unread, b.unread) && slices.Equal(a.unenforced, b.unenforced) && a.wait == b.wait && a.lowerLayer == b.lowerLayer
+	return a.kind == b.kind && slices.Equal(a.holders, b.holders) &&
+		slices.Equal(a.unread, b.unread) && a.wait == b.wait && a.lowerLayer == b.lowerLayer
 }
 
 func (a memberView) String() string {
-	s := fmt.Sprintf("%s, held by %v and for the merge order of %v, unread %v, unenforced %v", a.kind, a.holders, a.orderHolders, a.unread, a.unenforced)
+	s := fmt.Sprintf("%s, held by %v, unread %v", a.kind, a.holders, a.unread)
 	if a.wait != (mergewindow.CapWait{}) {
 		s += fmt.Sprintf(", waiting on a queue of %d entries, its cap %d, with %d above", a.wait.Length, a.wait.Cap, a.wait.Above)
 	}
@@ -823,12 +766,11 @@ func modelView(m modelMember) (memberView, error) {
 	if err != nil {
 		return memberView{}, err
 	}
-	return memberView{kind: m.kind, holders: m.holders, orderHolders: m.orderHolders, unread: unread, unenforced: m.unenforced,
+	return memberView{kind: m.kind, holders: m.holders, unread: unread,
 		wait: m.wait, lowerLayer: m.lowerLayer}, nil
 }
 
-// codeView is the code's verdict v of one pull request as a memberView: a holder with no Reason is a conflict holder,
-// and one with a Reason an order holder, its issue and that reason.
+// codeView is the code's verdict v of one pull request as a memberView.
 func codeView(v mergewindow.PullRequestVerdict) (memberView, error) {
 	kind, ok := modelKinds[v.Kind]
 	if !ok {
@@ -836,24 +778,16 @@ func codeView(v mergewindow.PullRequestVerdict) (memberView, error) {
 	}
 	view := memberView{kind: kind, wait: v.Wait, lowerLayer: v.LowerLayer}
 	for _, h := range v.Holders {
-		if h.Reason == "" {
-			if !slices.Contains(view.holders, h.Number) {
-				view.holders = append(view.holders, h.Number)
-			}
-			continue
-		}
-		if o := (modelOrderHolder{issue: h.IssueKey, reason: h.Reason}); !slices.Contains(view.orderHolders, o) {
-			view.orderHolders = append(view.orderHolders, o)
+		if !slices.Contains(view.holders, h.Number) {
+			view.holders = append(view.holders, h.Number)
 		}
 	}
 	slices.Sort(view.holders)
-	slices.SortFunc(view.orderHolders, modelOrderHolder.compare)
 	unread, err := codeUnreadCategories(v.Unread)
 	if err != nil {
 		return memberView{}, err
 	}
 	view.unread = unread
-	view.unenforced = slices.Sorted(slices.Values(v.Unenforced))
 	return view, nil
 }
 
@@ -893,7 +827,7 @@ func modelAdmissions(f modelFacts, head int, members map[int]modelMember) admiss
 	judged, rankOnly := true, f.queueCap > 0
 	for _, m := range members {
 		judged = judged && (m.kind == "free" || m.kind == "waits-for-cap" || m.kind == "waits-for-layer")
-		rankOnly = rankOnly && m.kind == "not-judged" && len(m.holders) == 0 && len(m.orderHolders) == 0 && len(m.unread) > 0 &&
+		rankOnly = rankOnly && m.kind == "not-judged" && len(m.holders) == 0 && len(m.unread) > 0 &&
 			!slices.ContainsFunc(m.unread, func(u string) bool { return u != "rank" && u != "issue" })
 	}
 	switch {
@@ -1122,10 +1056,8 @@ func (r *rankTally) report(t *testing.T, what string) {
 // was not read is the text Ready gives it (ready.go, approvalReadiness: "the state of #n at <head>",
 // "the reviews of #n", "the checks of #n at <head>"), which judge adds to the subject's own unread
 // facts (window.go, judge: unread.add(w.readiness[i].Unread)); each is the category of its first
-// words, as the model's own unread readiness fact is (modelUnreadCategories). A fact of the explicit
-// merge order that was not read is the model's one fact `order`: the relation, or a unit's order, not
-// read (MergeOrderNotRead), and a predecessor's completion not read, "the merge of <issue>" (order.go,
-// mergeFact). A repository the window cannot judge as a whole is the model's one fact `repository`: one
+// words, as the model's own unread readiness fact is (modelUnreadCategories).
+// A repository the window cannot judge as a whole is the model's one fact `repository`: one
 // never read completely, "GitHub not read yet", or one whose last complete read is older than
 // GitHubReadBound, "GitHub not read since <time>" (snapshot.go, notReadYet and giveWay), which judge names
 // for each subject not queued (window.go, judge: unread: []string{w.s.Unread}).
@@ -1146,8 +1078,6 @@ func codeUnreadCategories(facts []string) ([]string, error) {
 			category = "reviews"
 		case strings.HasPrefix(fact, "the checks of #"):
 			category = "checks"
-		case fact == mergewindow.MergeOrderNotRead, strings.HasPrefix(fact, "the merge of "):
-			category = "order"
 		case fact == "GitHub not read yet", strings.HasPrefix(fact, "GitHub not read since "):
 			category = "repository"
 		default:
@@ -1167,8 +1097,7 @@ func codeUnreadCategories(facts []string) ([]string, error) {
 // issue of #n" (modelSnapshot projects both so). A subject's own unread readiness fact, `reviews` or
 // `checks` (merge_window.qnt, readiness), joins its verdict's unread facts (judgeRun's ownUnread, R8),
 // as Ready's "the reviews of #n" and "the checks of #n at <head>" join the code's (window.go, judge),
-// so each is the category of that name in both. `order` is every fact of the explicit merge order
-// that was not read (merge_window.qnt, orderPartWith). `repository` is the repository as a whole, which
+// so each is the category of that name in both. `repository` is the repository as a whole, which
 // the model's verdict names while it gives way or was never read (merge_window.qnt, judgeIn and
 // wholeRepoKind).
 func modelUnreadCategories(facts []string) ([]string, error) {
@@ -1176,7 +1105,7 @@ func modelUnreadCategories(facts []string) ([]string, error) {
 	for _, fact := range facts {
 		category := fact
 		switch fact {
-		case "stack", "state", "conflict", "issue", "reviews", "checks", "order", "repository":
+		case "stack", "state", "conflict", "issue", "reviews", "checks", "repository":
 		case "rank":
 			category = "issue"
 		default:
@@ -1247,13 +1176,6 @@ var modelPullUnread = map[string]string{"reviews": mergewindow.UnreadReviews, "c
 // queue read, and the window began to watch it (watched_at) readAge gaps before modelNow
 // (GiveWayUnreadSince). The model has no unread queue place (README, "Record coverage and gaps"), so no
 // queue move waits for a read and no run is published for one (Snapshot.Published, nil).
-//
-// The explicit merge order is the input LoadWindowSnapshot reads, through merge_order_test.go's ordered,
-// with the repository's coverage enforced, which the model assumes (README, "Explicit merge order"): a
-// failed read of the relation (ordersKnown false) is OrderUnread, with no order and no completion read;
-// else each issue has its order read, and each predecessor its completion: complete, pending, or, where
-// its read failed (completionUnread), none, a completion no read answered, whatever an earlier read found.
-// Facts with no order give a snapshot with no order to apply (hasOrder in order.go).
 func modelSnapshot(f modelFacts) (mergewindow.Snapshot, error) {
 	now := modelNow
 	read := now.Add(-time.Duration(f.readAge) * mergewindow.GitHubReadBound / modelReadGap)
@@ -1356,21 +1278,7 @@ func modelSnapshot(f modelFacts) (mergewindow.Snapshot, error) {
 	if f.queueCap > 0 {
 		s = mergewindow.QueueCaps{s.Repo: f.queueCap}.Apply(s)
 	}
-	if !f.ordersKnown {
-		s.OrderUnread = mergewindow.MergeOrderNotRead
-		s.Coverage = mergewindow.Coverage{Enforced: true}
-		return s, nil
-	}
-	o := order{after: map[string][]string{}, unknown: f.completionUnread}
-	for e := range f.mergeAfter {
-		o.after[e[0]] = append(o.after[e[0]], e[1])
-	}
-	for _, k := range f.complete {
-		if !slices.Contains(f.completionUnread, k) {
-			o.done = append(o.done, k)
-		}
-	}
-	return ordered(s, o), nil
+	return s, nil
 }
 
 // modelAnswers is the conflict worker's answer to every question Needed asks of s, from the model's
@@ -1398,8 +1306,7 @@ func modelAnswers(s mergewindow.Snapshot, f modelFacts) (mergewindow.Answers, er
 	return a, nil
 }
 
-// modelUnreadKinds is every category of unread fact the conflict-only verdict replay must compare
-// (codeUnreadCategories); TestExplicitOrderAgreesWithTheModel requires the explicit order's.
+// modelUnreadKinds is every category of unread fact the verdict replay must compare (codeUnreadCategories).
 var modelUnreadKinds = []string{"checks", "conflict", "issue", "reviews", "stack", "state"}
 
 // modelReplayCount counts what the replay compared, so a run that compared nothing of a kind fails.
@@ -1591,30 +1498,22 @@ type (
 		rank         modelRank
 	}
 	modelFacts struct {
-		prs              map[int]modelPull
-		conflicts        map[[2]int]bool
-		unreadConflicts  map[[2]int]bool
-		base             int
-		mergeAfter       map[[2]string]bool // each (dependent issue, predecessor issue)
-		ordersKnown      bool
-		complete         []string
-		completionUnread []string
-		queueCap         int
-		readAge          int
-		everRead         bool
-		rankOrder        string
+		prs             map[int]modelPull
+		conflicts       map[[2]int]bool
+		unreadConflicts map[[2]int]bool
+		base            int
+		queueCap        int
+		readAge         int
+		everRead        bool
+		rankOrder       string
 	}
 	modelMember struct {
-		kind         string
-		holders      []int
-		orderHolders []modelOrderHolder
-		unread       []string
-		unenforced   []string
-		wait         mergewindow.CapWait
-		lowerLayer   int
+		kind       string
+		holders    []int
+		unread     []string
+		wait       mergewindow.CapWait
+		lowerLayer int
 	}
-	// modelOrderHolder is an order holder of a verdict: a predecessor's issue, and the reason the check names it for.
-	modelOrderHolder struct{ issue, reason string }
 	// modelPost is a verdict the model posted at head, and the facts it was computed from.
 	modelPost struct {
 		head    int
@@ -1647,17 +1546,9 @@ func (c *modelControl) at(p modelPost) (modelVerdict, bool) {
 	return v, ok
 }
 
-func (o modelOrderHolder) String() string { return o.issue + " " + o.reason }
-
-func (o modelOrderHolder) compare(p modelOrderHolder) int {
-	return cmp.Or(cmp.Compare(o.issue, p.issue), cmp.Compare(o.reason, p.reason))
-}
-
 // The fields of each record the replay reads, every field merge_window.qnt declares: a record with
-// another field fails the replay, so a fact the model adds cannot pass unread. The explicit merge
-// order fields (facts' mergeAfter, ordersKnown, complete and completionUnread; a verdict's
-// orderHolders and unenforced) are read and compared with the window's explicit-order evaluator. The
-// fields of the queue cap and the read gap (facts' queueCap, readAge and everRead; a verdict's wait and
+// another field fails the replay, so a fact the model adds cannot pass unread. The fields of the
+// queue cap and the read gap (facts' queueCap, readAge and everRead; a verdict's wait and
 // lowerLayer) are read, the facts into the code's inputs (modelSnapshot) and the verdict's into the
 // code's verdict (modelWaitFields), and compared. The base-conflict and conflict-resolving-merge fields
 // are strict too; unsupported readiness inputs fail in pull.
@@ -1665,8 +1556,8 @@ func (o modelOrderHolder) compare(p modelOrderHolder) int {
 var (
 	modelPostedFields  = []string{"present", "head", "facts", "verdict"}
 	modelVerdictFields = []string{"members", "passes"}
-	modelMemberFields  = []string{"number", "kind", "holders", "orderHolders", "unread", "unenforced", "wait", "lowerLayer"}
-	modelFactsFields   = []string{"prs", "conflicts", "unreadConflicts", "base", "mergeAfter", "ordersKnown", "complete", "completionUnread", "queueCap", "readAge", "everRead", "rankOrder"}
+	modelMemberFields  = []string{"number", "kind", "holders", "unread", "wait", "lowerLayer"}
+	modelFactsFields   = []string{"prs", "conflicts", "unreadConflicts", "base", "queueCap", "readAge", "everRead", "rankOrder"}
 	modelPullFields    = []string{"number", "head", "factsHead", "headRef", "baseRef", "draft", "queued", "status", "baseConflict", "approvals", "carriedFrom", "resolvedFrom", "failedChecks", "checksHead", "stack", "stackKnown", "rank", "unread"}
 	modelRankFields    = []string{"known", "unread", "hasIssue", "issueKey", "project", "priority", "boardRank"}
 	modelControlFields = []string{"present", "facts", "verdicts"}
@@ -1742,8 +1633,7 @@ func (d *modelDecoder) verdict(v modelreplay.Value, path string) modelVerdict {
 			*modelWaitFields[name](&wait) = d.integer(fields[name], mpath+".wait."+name)
 		}
 		out.members[n] = modelMember{kind: kind, holders: d.ints(member["holders"], mpath+".holders"),
-			orderHolders: d.orderHolders(member["orderHolders"], mpath+".orderHolders"), unread: d.texts(member["unread"], mpath+".unread"),
-			unenforced: d.texts(member["unenforced"], mpath+".unenforced"), wait: wait, lowerLayer: d.integer(member["lowerLayer"], mpath+".lowerLayer")}
+			unread: d.texts(member["unread"], mpath+".unread"), wait: wait, lowerLayer: d.integer(member["lowerLayer"], mpath+".lowerLayer")}
 	}
 	return out
 }
@@ -1763,14 +1653,12 @@ func (d *modelDecoder) control(v modelreplay.Value, path string) *modelControl {
 	return c
 }
 
-// facts is the facts v, their explicit merge order, queue cap and read age among them. Their rank setting is one of
+// facts is the facts v, their queue cap and read age among them. Their rank setting is one of
 // the model's two, their cap is none (0) or a number of places, and their read age a count of read gaps.
 func (d *modelDecoder) facts(v modelreplay.Value, path string) modelFacts {
 	r := d.record(v, path, modelFactsFields)
 	f := modelFacts{prs: map[int]modelPull{}, conflicts: d.pairs(r["conflicts"], path+".conflicts"),
 		unreadConflicts: d.pairs(r["unreadConflicts"], path+".unreadConflicts"), base: d.integer(r["base"], path+".base"),
-		mergeAfter: d.stringPairs(r["mergeAfter"], path+".mergeAfter"), ordersKnown: d.flag(r["ordersKnown"], path+".ordersKnown"),
-		complete: d.texts(r["complete"], path+".complete"), completionUnread: d.texts(r["completionUnread"], path+".completionUnread"),
 		queueCap: d.integer(r["queueCap"], path+".queueCap"), readAge: d.integer(r["readAge"], path+".readAge"),
 		everRead: d.flag(r["everRead"], path+".everRead"), rankOrder: d.text(r["rankOrder"], path+".rankOrder")}
 	if f.rankOrder != modelPriorityFirst && f.rankOrder != modelBoardAlone {
@@ -1921,30 +1809,6 @@ func (d *modelDecoder) pairs(v modelreplay.Value, path string) map[[2]int]bool {
 		}
 		out[[2]int{d.integer(t[0], "a pair of "+path), d.integer(t[1], "a pair of "+path)}] = true
 	}
-	return out
-}
-
-// stringPairs is the set v of (str, str) tuples.
-func (d *modelDecoder) stringPairs(v modelreplay.Value, path string) map[[2]string]bool {
-	out := map[[2]string]bool{}
-	for _, x := range d.set(v, path) {
-		t, ok := x.(modelreplay.Tuple)
-		if !ok || len(t) != 2 {
-			d.failf("an element of %s: want a pair, got %T %v", path, x, x)
-			continue
-		}
-		out[[2]string{d.text(t[0], "a pair of "+path), d.text(t[1], "a pair of "+path)}] = true
-	}
-	return out
-}
-
-// orderHolders is the set v of order holders, each a tuple of a predecessor's issue and the reason, sorted.
-func (d *modelDecoder) orderHolders(v modelreplay.Value, path string) []modelOrderHolder {
-	var out []modelOrderHolder
-	for e := range d.stringPairs(v, path) {
-		out = append(out, modelOrderHolder{issue: e[0], reason: e[1]})
-	}
-	slices.SortFunc(out, modelOrderHolder.compare)
 	return out
 }
 

@@ -28,9 +28,6 @@ module race_bounds {
   val windowNeverDequeuesInDepthThree = windowNeverDequeues
   val stackNeverHoldsItselfInDepthThree = stackNeverHoldsItself
   val queuedConflictNeverFreeInDepthThree = queuedConflictNeverFree
-  val orderEntrySafeInDepthThree = orderEntrySafe
-  val orderConflictAcyclicInDepthThree = orderConflictAcyclic
-  val queuedWorkPreservedInDepthThree = queuedWorkPreserved
   val capRespectedInDepthThree = capRespected
   val capByRankInDepthThree = capByRank
   val giveWayOnlyPastReadGapInDepthThree = giveWayOnlyPastReadGap

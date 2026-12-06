@@ -95,9 +95,8 @@ var sequenceScenarios = []sequenceScenario{
 // Where the model owes no evaluation (its state's pending is empty), one more pass of the evaluator
 // must post nothing: the evaluator owes none either. The traces are the scripted runs of
 // testdata/sequence_scenarios.qnt, the model's saved race (its directed lostEnqueueStep), and a
-// seeded sample of every step the replay drives. The replay is conflict-only: it drives no explicit
-// merge order step, and a state with an order fact fails (conflictOnly). Each trace starts a
-// harness of its own over one origin fixture (mergewindowtest.NewHarnessOn), which no step pushes
+// seeded sample of every step the replay drives. Each trace starts a harness of its own over one
+// origin fixture (mergewindowtest.NewHarnessOn), which no step pushes
 // to, since the stand-in worker answers every conflict question. It fails, never skips, without the
 // pinned Quint or Postgres.
 //
@@ -404,8 +403,8 @@ func sequenceVarsOf(t *testing.T, trace modelreplay.Trace) sequenceVars {
 
 // decodeSequenceState reads one state of a trace with modelDecoder: the step from its taken record,
 // or, in a trace of the model's own step (the saved race), from its action and picks; and its rank
-// control. A state with an explicit merge order fact (conflictOnly), or with a queue cap, a read gap or a
-// repository never read (readAndUncapped), is one the replay cannot drive.
+// control. A state with a queue cap, a read gap or a repository never read (readAndUncapped) is one
+// the replay cannot drive.
 func decodeSequenceState(s modelreplay.State, vars sequenceVars) (sequenceState, error) {
 	d := &modelDecoder{}
 	state, ok := s.Vars[vars.state].(modelreplay.Record)
@@ -430,34 +429,17 @@ func decodeSequenceState(s modelreplay.State, vars sequenceVars) (sequenceState,
 		return out, d.err
 	}
 	for _, f := range []modelFacts{out.facts, out.recorded} {
-		if err := conflictOnly(f); err != nil {
-			return out, err
-		}
 		if err := readAndUncapped(f); err != nil {
 			return out, err
 		}
 	}
 	for _, p := range out.posts {
-		if err := conflictOnly(p.facts); err != nil {
-			return out, fmt.Errorf("head %d's post: %w", p.head, err)
-		}
 		if err := readAndUncapped(p.facts); err != nil {
 			return out, fmt.Errorf("head %d's post: %w", p.head, err)
 		}
 	}
 	out.control, out.controlErr = readControl(s, vars.control)
 	return out, nil
-}
-
-// conflictOnly is an error where f holds an explicit merge order fact: the sequence replay drives no
-// explicit merge order step and writes no merge order to Dispatch, so a state with one is no state it
-// can drive. TestExplicitOrderAgreesWithTheModel replays the explicit order against Evaluate.
-func conflictOnly(f modelFacts) error {
-	if len(f.mergeAfter) > 0 || !f.ordersKnown || len(f.complete) > 0 || len(f.completionUnread) > 0 {
-		return fmt.Errorf("the facts hold an explicit merge order (merge after %v, read %t, complete %v, completion unread %v), which this replay drives no step of",
-			f.mergeAfter, f.ordersKnown, f.complete, f.completionUnread)
-	}
-	return nil
 }
 
 // readAndUncapped is an error where f holds a queue cap, a read age or a repository never read: the

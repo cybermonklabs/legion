@@ -9,16 +9,15 @@
 module merge_window_fast_starts {
   /// merge_window_fast_holder: W::startState(failedHolderFacts, List()).
   pure val failedHolderStart = {
-    badEntry: false, badOrderEntry: false, badWindowExit: false,
+    badEntry: false, badWindowExit: false,
     counts: Map(
-      "approve" -> 0, "base-conflict" -> 0, "cap" -> 0, "checks" -> 0, "close" -> 0, "complete" -> 0, "dismiss" -> 0,
-      "gap" -> 0, "group-failed" -> 0, "group-timed-out" -> 0, "issue" -> 0, "lost" -> 0, "main" -> 0, "order" -> 0,
-      "person" -> 0, "push" -> 0, "rank" -> 0, "reopen" -> 0, "stack" -> 0, "unread" -> 0
+      "approve" -> 0, "base-conflict" -> 0, "cap" -> 0, "checks" -> 0, "close" -> 0, "dismiss" -> 0, "gap" -> 0,
+      "group-failed" -> 0, "group-timed-out" -> 0, "issue" -> 0, "lost" -> 0, "main" -> 0, "person" -> 0, "push" -> 0,
+      "rank" -> 0, "reopen" -> 0, "stack" -> 0, "unread" -> 0
     ),
     entered: false,
     facts: {
-      base: 0, complete: Set(), completionUnread: Set(), conflicts: Set((4, 2)), everRead: true, mergeAfter: Set(),
-      ordersKnown: true,
+      base: 0, conflicts: Set((4, 2)), everRead: true,
       prs: Map(
         2 -> {
           approvals: Set(2), baseConflict: false, baseRef: "main", carriedFrom: Set(), checksHead: 2, draft: false,
@@ -44,8 +43,7 @@ module merge_window_fast_starts {
     posted: Map(
       2 -> {
         facts: {
-          base: 0, complete: Set(), completionUnread: Set(), conflicts: Set((4, 2)), everRead: true, mergeAfter: Set(),
-          ordersKnown: true,
+          base: 0, conflicts: Set((4, 2)), everRead: true,
           prs: Map(
             2 -> {
               approvals: Set(2), baseConflict: false, baseRef: "main", carriedFrom: Set(), checksHead: 2, draft: false,
@@ -70,8 +68,8 @@ module merge_window_fast_starts {
         verdict: {
           members: Map(
             2 -> {
-              holders: Set(), kind: "free", lowerLayer: 0, number: 2, orderHolders: Set(), unenforced: Set(),
-              unread: Set(), wait: { above: 0, cap: 0, length: 0 }
+              holders: Set(), kind: "free", lowerLayer: 0, number: 2, unread: Set(),
+              wait: { above: 0, cap: 0, length: 0 }
             }
           ),
           passes: true
@@ -79,8 +77,7 @@ module merge_window_fast_starts {
       },
       4 -> {
         facts: {
-          base: 0, complete: Set(), completionUnread: Set(), conflicts: Set((4, 2)), everRead: true, mergeAfter: Set(),
-          ordersKnown: true,
+          base: 0, conflicts: Set((4, 2)), everRead: true,
           prs: Map(
             2 -> {
               approvals: Set(2), baseConflict: false, baseRef: "main", carriedFrom: Set(), checksHead: 2, draft: false,
@@ -105,8 +102,8 @@ module merge_window_fast_starts {
         verdict: {
           members: Map(
             4 -> {
-              holders: Set(2), kind: "held", lowerLayer: 0, number: 4, orderHolders: Set(), unenforced: Set(),
-              unread: Set(), wait: { above: 0, cap: 0, length: 0 }
+              holders: Set(2), kind: "held", lowerLayer: 0, number: 4, unread: Set(),
+              wait: { above: 0, cap: 0, length: 0 }
             }
           ),
           passes: false
@@ -115,8 +112,7 @@ module merge_window_fast_starts {
     ),
     queue: List(), raceEntry: false,
     recorded: {
-      base: 0, complete: Set(), completionUnread: Set(), conflicts: Set((4, 2)), everRead: true, mergeAfter: Set(),
-      ordersKnown: true,
+      base: 0, conflicts: Set((4, 2)), everRead: true,
       prs: Map(
         2 -> {
           approvals: Set(2), baseConflict: false, baseRef: "main", carriedFrom: Set(), checksHead: 2, draft: false,
@@ -142,16 +138,15 @@ module merge_window_fast_starts {
 
   /// merge_window_fast_top: W::startState(sharedHeadFacts, List()).
   pure val sharedHeadStart = {
-    badEntry: false, badOrderEntry: false, badWindowExit: false,
+    badEntry: false, badWindowExit: false,
     counts: Map(
-      "approve" -> 0, "base-conflict" -> 0, "cap" -> 0, "checks" -> 0, "close" -> 0, "complete" -> 0, "dismiss" -> 0,
-      "gap" -> 0, "group-failed" -> 0, "group-timed-out" -> 0, "issue" -> 0, "lost" -> 0, "main" -> 0, "order" -> 0,
-      "person" -> 0, "push" -> 0, "rank" -> 0, "reopen" -> 0, "stack" -> 0, "unread" -> 0
+      "approve" -> 0, "base-conflict" -> 0, "cap" -> 0, "checks" -> 0, "close" -> 0, "dismiss" -> 0, "gap" -> 0,
+      "group-failed" -> 0, "group-timed-out" -> 0, "issue" -> 0, "lost" -> 0, "main" -> 0, "person" -> 0, "push" -> 0,
+      "rank" -> 0, "reopen" -> 0, "stack" -> 0, "unread" -> 0
     ),
     entered: false,
     facts: {
-      base: 0, complete: Set(), completionUnread: Set(), conflicts: Set((2, 3), (2, 4), (3, 2), (3, 4), (4, 2), (4, 3)),
-      everRead: true, mergeAfter: Set(), ordersKnown: true,
+      base: 0, conflicts: Set((2, 3), (2, 4), (3, 2), (3, 4), (4, 2), (4, 3)), everRead: true,
       prs: Map(
         2 -> {
           approvals: Set(2), baseConflict: false, baseRef: "main", carriedFrom: Set(), checksHead: 2, draft: false,
@@ -185,9 +180,7 @@ module merge_window_fast_starts {
     posted: Map(
       2 -> {
         facts: {
-          base: 0, complete: Set(), completionUnread: Set(),
-          conflicts: Set((2, 3), (2, 4), (3, 2), (3, 4), (4, 2), (4, 3)), everRead: true, mergeAfter: Set(),
-          ordersKnown: true,
+          base: 0, conflicts: Set((2, 3), (2, 4), (3, 2), (3, 4), (4, 2), (4, 3)), everRead: true,
           prs: Map(
             2 -> {
               approvals: Set(2), baseConflict: false, baseRef: "main", carriedFrom: Set(), checksHead: 2, draft: false,
@@ -221,12 +214,12 @@ module merge_window_fast_starts {
         verdict: {
           members: Map(
             2 -> {
-              holders: Set(), kind: "free", lowerLayer: 0, number: 2, orderHolders: Set(), unenforced: Set(),
-              unread: Set(), wait: { above: 0, cap: 0, length: 0 }
+              holders: Set(), kind: "free", lowerLayer: 0, number: 2, unread: Set(),
+              wait: { above: 0, cap: 0, length: 0 }
             },
             4 -> {
-              holders: Set(), kind: "free", lowerLayer: 0, number: 4, orderHolders: Set(), unenforced: Set(),
-              unread: Set(), wait: { above: 0, cap: 0, length: 0 }
+              holders: Set(), kind: "free", lowerLayer: 0, number: 4, unread: Set(),
+              wait: { above: 0, cap: 0, length: 0 }
             }
           ),
           passes: true
@@ -234,9 +227,7 @@ module merge_window_fast_starts {
       },
       3 -> {
         facts: {
-          base: 0, complete: Set(), completionUnread: Set(),
-          conflicts: Set((2, 3), (2, 4), (3, 2), (3, 4), (4, 2), (4, 3)), everRead: true, mergeAfter: Set(),
-          ordersKnown: true,
+          base: 0, conflicts: Set((2, 3), (2, 4), (3, 2), (3, 4), (4, 2), (4, 3)), everRead: true,
           prs: Map(
             2 -> {
               approvals: Set(2), baseConflict: false, baseRef: "main", carriedFrom: Set(), checksHead: 2, draft: false,
@@ -270,8 +261,8 @@ module merge_window_fast_starts {
         verdict: {
           members: Map(
             3 -> {
-              holders: Set(2), kind: "held", lowerLayer: 0, number: 3, orderHolders: Set(), unenforced: Set(),
-              unread: Set(), wait: { above: 0, cap: 0, length: 0 }
+              holders: Set(2), kind: "held", lowerLayer: 0, number: 3, unread: Set(),
+              wait: { above: 0, cap: 0, length: 0 }
             }
           ),
           passes: false
@@ -279,8 +270,7 @@ module merge_window_fast_starts {
       },
       4 -> {
         facts: {
-          base: 0, complete: Set(), completionUnread: Set(), conflicts: Set((2, 1), (3, 2), (4, 1), (4, 2)),
-          everRead: true, mergeAfter: Set(), ordersKnown: true,
+          base: 0, conflicts: Set((2, 1), (3, 2), (4, 1), (4, 2)), everRead: true,
           prs: Map(
             2 -> {
               approvals: Set(2), baseConflict: false, baseRef: "main", carriedFrom: Set(), checksHead: 2, draft: false,
@@ -315,8 +305,7 @@ module merge_window_fast_starts {
     ),
     queue: List(), raceEntry: false,
     recorded: {
-      base: 0, complete: Set(), completionUnread: Set(), conflicts: Set((2, 3), (2, 4), (3, 2), (3, 4), (4, 2), (4, 3)),
-      everRead: true, mergeAfter: Set(), ordersKnown: true,
+      base: 0, conflicts: Set((2, 3), (2, 4), (3, 2), (3, 4), (4, 2), (4, 3)), everRead: true,
       prs: Map(
         2 -> {
           approvals: Set(2), baseConflict: false, baseRef: "main", carriedFrom: Set(), checksHead: 2, draft: false,
@@ -350,16 +339,15 @@ module merge_window_fast_starts {
 
   /// merge_window_fast_top: W::startState(stackRankFacts, List()).
   pure val stackRankStart = {
-    badEntry: false, badOrderEntry: false, badWindowExit: false,
+    badEntry: false, badWindowExit: false,
     counts: Map(
-      "approve" -> 0, "base-conflict" -> 0, "cap" -> 0, "checks" -> 0, "close" -> 0, "complete" -> 0, "dismiss" -> 0,
-      "gap" -> 0, "group-failed" -> 0, "group-timed-out" -> 0, "issue" -> 0, "lost" -> 0, "main" -> 0, "order" -> 0,
-      "person" -> 0, "push" -> 0, "rank" -> 0, "reopen" -> 0, "stack" -> 0, "unread" -> 0
+      "approve" -> 0, "base-conflict" -> 0, "cap" -> 0, "checks" -> 0, "close" -> 0, "dismiss" -> 0, "gap" -> 0,
+      "group-failed" -> 0, "group-timed-out" -> 0, "issue" -> 0, "lost" -> 0, "main" -> 0, "person" -> 0, "push" -> 0,
+      "rank" -> 0, "reopen" -> 0, "stack" -> 0, "unread" -> 0
     ),
     entered: false,
     facts: {
-      base: 0, complete: Set(), completionUnread: Set(), conflicts: Set((3, 2), (4, 3)), everRead: true,
-      mergeAfter: Set(), ordersKnown: true,
+      base: 0, conflicts: Set((3, 2), (4, 3)), everRead: true,
       prs: Map(
         2 -> {
           approvals: Set(2), baseConflict: false, baseRef: "p4", carriedFrom: Set(), checksHead: 2, draft: false,
@@ -387,8 +375,7 @@ module merge_window_fast_starts {
     posted: Map(
       2 -> {
         facts: {
-          base: 0, complete: Set(), completionUnread: Set(), conflicts: Set((3, 2), (4, 3)), everRead: true,
-          mergeAfter: Set(), ordersKnown: true,
+          base: 0, conflicts: Set((3, 2), (4, 3)), everRead: true,
           prs: Map(
             2 -> {
               approvals: Set(2), baseConflict: false, baseRef: "p4", carriedFrom: Set(), checksHead: 2, draft: false,
@@ -421,8 +408,8 @@ module merge_window_fast_starts {
         verdict: {
           members: Map(
             2 -> {
-              holders: Set(), kind: "free", lowerLayer: 0, number: 2, orderHolders: Set(), unenforced: Set(),
-              unread: Set(), wait: { above: 0, cap: 0, length: 0 }
+              holders: Set(), kind: "free", lowerLayer: 0, number: 2, unread: Set(),
+              wait: { above: 0, cap: 0, length: 0 }
             }
           ),
           passes: true
@@ -430,8 +417,7 @@ module merge_window_fast_starts {
       },
       3 -> {
         facts: {
-          base: 0, complete: Set(), completionUnread: Set(), conflicts: Set((3, 2), (4, 3)), everRead: true,
-          mergeAfter: Set(), ordersKnown: true,
+          base: 0, conflicts: Set((3, 2), (4, 3)), everRead: true,
           prs: Map(
             2 -> {
               approvals: Set(2), baseConflict: false, baseRef: "p4", carriedFrom: Set(), checksHead: 2, draft: false,
@@ -464,8 +450,8 @@ module merge_window_fast_starts {
         verdict: {
           members: Map(
             3 -> {
-              holders: Set(2), kind: "held", lowerLayer: 0, number: 3, orderHolders: Set(), unenforced: Set(),
-              unread: Set(), wait: { above: 0, cap: 0, length: 0 }
+              holders: Set(2), kind: "held", lowerLayer: 0, number: 3, unread: Set(),
+              wait: { above: 0, cap: 0, length: 0 }
             }
           ),
           passes: false
@@ -473,8 +459,7 @@ module merge_window_fast_starts {
       },
       4 -> {
         facts: {
-          base: 0, complete: Set(), completionUnread: Set(), conflicts: Set((3, 2), (4, 3)), everRead: true,
-          mergeAfter: Set(), ordersKnown: true,
+          base: 0, conflicts: Set((3, 2), (4, 3)), everRead: true,
           prs: Map(
             2 -> {
               approvals: Set(2), baseConflict: false, baseRef: "p4", carriedFrom: Set(), checksHead: 2, draft: false,
@@ -507,8 +492,8 @@ module merge_window_fast_starts {
         verdict: {
           members: Map(
             4 -> {
-              holders: Set(), kind: "free", lowerLayer: 0, number: 4, orderHolders: Set(), unenforced: Set(),
-              unread: Set(), wait: { above: 0, cap: 0, length: 0 }
+              holders: Set(), kind: "free", lowerLayer: 0, number: 4, unread: Set(),
+              wait: { above: 0, cap: 0, length: 0 }
             }
           ),
           passes: true
@@ -517,8 +502,7 @@ module merge_window_fast_starts {
     ),
     queue: List(), raceEntry: false,
     recorded: {
-      base: 0, complete: Set(), completionUnread: Set(), conflicts: Set((3, 2), (4, 3)), everRead: true,
-      mergeAfter: Set(), ordersKnown: true,
+      base: 0, conflicts: Set((3, 2), (4, 3)), everRead: true,
       prs: Map(
         2 -> {
           approvals: Set(2), baseConflict: false, baseRef: "p4", carriedFrom: Set(), checksHead: 2, draft: false,
@@ -546,16 +530,15 @@ module merge_window_fast_starts {
 
   /// merge_window_fast_top: W::startState(sharedLayerFacts, List()).
   pure val sharedLayerStart = {
-    badEntry: false, badOrderEntry: false, badWindowExit: false,
+    badEntry: false, badWindowExit: false,
     counts: Map(
-      "approve" -> 0, "base-conflict" -> 0, "cap" -> 0, "checks" -> 0, "close" -> 0, "complete" -> 0, "dismiss" -> 0,
-      "gap" -> 0, "group-failed" -> 0, "group-timed-out" -> 0, "issue" -> 0, "lost" -> 0, "main" -> 0, "order" -> 0,
-      "person" -> 0, "push" -> 0, "rank" -> 0, "reopen" -> 0, "stack" -> 0, "unread" -> 0
+      "approve" -> 0, "base-conflict" -> 0, "cap" -> 0, "checks" -> 0, "close" -> 0, "dismiss" -> 0, "gap" -> 0,
+      "group-failed" -> 0, "group-timed-out" -> 0, "issue" -> 0, "lost" -> 0, "main" -> 0, "person" -> 0, "push" -> 0,
+      "rank" -> 0, "reopen" -> 0, "stack" -> 0, "unread" -> 0
     ),
     entered: false,
     facts: {
-      base: 0, complete: Set(), completionUnread: Set(), conflicts: Set((4, 2)), everRead: true, mergeAfter: Set(),
-      ordersKnown: true,
+      base: 0, conflicts: Set((4, 2)), everRead: true,
       prs: Map(
         2 -> {
           approvals: Set(2), baseConflict: false, baseRef: "p3", carriedFrom: Set(), checksHead: 2, draft: false,
@@ -585,8 +568,7 @@ module merge_window_fast_starts {
     posted: Map(
       2 -> {
         facts: {
-          base: 0, complete: Set(), completionUnread: Set(), conflicts: Set((4, 2)), everRead: true, mergeAfter: Set(),
-          ordersKnown: true,
+          base: 0, conflicts: Set((4, 2)), everRead: true,
           prs: Map(
             2 -> {
               approvals: Set(2), baseConflict: false, baseRef: "p3", carriedFrom: Set(), checksHead: 2, draft: false,
@@ -619,8 +601,8 @@ module merge_window_fast_starts {
         verdict: {
           members: Map(
             2 -> {
-              holders: Set(), kind: "free", lowerLayer: 0, number: 2, orderHolders: Set(), unenforced: Set(),
-              unread: Set(), wait: { above: 0, cap: 0, length: 0 }
+              holders: Set(), kind: "free", lowerLayer: 0, number: 2, unread: Set(),
+              wait: { above: 0, cap: 0, length: 0 }
             }
           ),
           passes: true
@@ -628,8 +610,7 @@ module merge_window_fast_starts {
       },
       3 -> {
         facts: {
-          base: 0, complete: Set(), completionUnread: Set(), conflicts: Set((2, 1), (3, 2), (4, 1), (4, 2)),
-          everRead: true, mergeAfter: Set(), ordersKnown: true,
+          base: 0, conflicts: Set((2, 1), (3, 2), (4, 1), (4, 2)), everRead: true,
           prs: Map(
             2 -> {
               approvals: Set(2), baseConflict: false, baseRef: "main", carriedFrom: Set(), checksHead: 2, draft: false,
@@ -663,8 +644,7 @@ module merge_window_fast_starts {
       },
       4 -> {
         facts: {
-          base: 0, complete: Set(), completionUnread: Set(), conflicts: Set((4, 2)), everRead: true, mergeAfter: Set(),
-          ordersKnown: true,
+          base: 0, conflicts: Set((4, 2)), everRead: true,
           prs: Map(
             2 -> {
               approvals: Set(2), baseConflict: false, baseRef: "p3", carriedFrom: Set(), checksHead: 2, draft: false,
@@ -697,12 +677,12 @@ module merge_window_fast_starts {
         verdict: {
           members: Map(
             3 -> {
-              holders: Set(), kind: "free", lowerLayer: 0, number: 3, orderHolders: Set(), unenforced: Set(),
-              unread: Set(), wait: { above: 0, cap: 0, length: 0 }
+              holders: Set(), kind: "free", lowerLayer: 0, number: 3, unread: Set(),
+              wait: { above: 0, cap: 0, length: 0 }
             },
             4 -> {
-              holders: Set(), kind: "free", lowerLayer: 0, number: 4, orderHolders: Set(), unenforced: Set(),
-              unread: Set(), wait: { above: 0, cap: 0, length: 0 }
+              holders: Set(), kind: "free", lowerLayer: 0, number: 4, unread: Set(),
+              wait: { above: 0, cap: 0, length: 0 }
             }
           ),
           passes: true
@@ -711,8 +691,7 @@ module merge_window_fast_starts {
     ),
     queue: List(), raceEntry: false,
     recorded: {
-      base: 0, complete: Set(), completionUnread: Set(), conflicts: Set((4, 2)), everRead: true, mergeAfter: Set(),
-      ordersKnown: true,
+      base: 0, conflicts: Set((4, 2)), everRead: true,
       prs: Map(
         2 -> {
           approvals: Set(2), baseConflict: false, baseRef: "p3", carriedFrom: Set(), checksHead: 2, draft: false,
@@ -731,139 +710,6 @@ module merge_window_fast_starts {
           factsHead: 4, failedChecks: Set(), head: 4, headRef: "p4", number: 4, queued: false,
           rank: {
             boardRank: "V", hasIssue: true, issueKey: "ACME-3", known: true, priority: 5, project: "A", unread: ""
-          },
-          resolvedFrom: Set(), stack: 0, stackKnown: true, status: "open", unread: Set()
-        }
-      ),
-      queueCap: 0, rankOrder: "priority-first", readAge: 0, unreadConflicts: Set()
-    },
-    stackLanded: false, tailPending: false, wasHeld: Set()
-  }
-
-  /// merge_window_fast_order: W::startState(orderReleaseFacts, List()).
-  pure val orderReleaseStart = {
-    badEntry: false, badOrderEntry: false, badWindowExit: false,
-    counts: Map(
-      "approve" -> 0, "base-conflict" -> 0, "cap" -> 0, "checks" -> 0, "close" -> 0, "complete" -> 0, "dismiss" -> 0,
-      "gap" -> 0, "group-failed" -> 0, "group-timed-out" -> 0, "issue" -> 0, "lost" -> 0, "main" -> 0, "order" -> 0,
-      "person" -> 0, "push" -> 0, "rank" -> 0, "reopen" -> 0, "stack" -> 0, "unread" -> 0
-    ),
-    entered: false,
-    facts: {
-      base: 0, complete: Set(), completionUnread: Set(), conflicts: Set(), everRead: true,
-      mergeAfter: Set(("ACME-2", "ACME-1")), ordersKnown: true,
-      prs: Map(
-        1 -> {
-          approvals: Set(1), baseConflict: false, baseRef: "main", carriedFrom: Set(), checksHead: 1, draft: false,
-          factsHead: 1, failedChecks: Set(), head: 1, headRef: "p1", number: 1, queued: false,
-          rank: {
-            boardRank: "U", hasIssue: true, issueKey: "ACME-1", known: true, priority: 0, project: "A", unread: ""
-          },
-          resolvedFrom: Set(), stack: 0, stackKnown: true, status: "open", unread: Set()
-        },
-        2 -> {
-          approvals: Set(2), baseConflict: false, baseRef: "main", carriedFrom: Set(), checksHead: 2, draft: false,
-          factsHead: 2, failedChecks: Set(), head: 2, headRef: "p2", number: 2, queued: false,
-          rank: {
-            boardRank: "U", hasIssue: true, issueKey: "ACME-2", known: true, priority: 1, project: "A", unread: ""
-          },
-          resolvedFrom: Set(), stack: 0, stackKnown: true, status: "open", unread: Set()
-        }
-      ),
-      queueCap: 0, rankOrder: "priority-first", readAge: 0, unreadConflicts: Set()
-    },
-    freed: false, groups: List(), landed: Set(), lastExit: { actor: "none", cause: "none", members: Set() },
-    ownPush: Set(), pending: Set(1, 2),
-    posted: Map(
-      1 -> {
-        facts: {
-          base: 0, complete: Set(), completionUnread: Set(), conflicts: Set(), everRead: true,
-          mergeAfter: Set(("ACME-2", "ACME-1")), ordersKnown: true,
-          prs: Map(
-            1 -> {
-              approvals: Set(1), baseConflict: false, baseRef: "main", carriedFrom: Set(), checksHead: 1, draft: false,
-              factsHead: 1, failedChecks: Set(), head: 1, headRef: "p1", number: 1, queued: false,
-              rank: {
-                boardRank: "U", hasIssue: true, issueKey: "ACME-1", known: true, priority: 0, project: "A", unread: ""
-              },
-              resolvedFrom: Set(), stack: 0, stackKnown: true, status: "open", unread: Set()
-            },
-            2 -> {
-              approvals: Set(2), baseConflict: false, baseRef: "main", carriedFrom: Set(), checksHead: 2, draft: false,
-              factsHead: 2, failedChecks: Set(), head: 2, headRef: "p2", number: 2, queued: false,
-              rank: {
-                boardRank: "U", hasIssue: true, issueKey: "ACME-2", known: true, priority: 1, project: "A", unread: ""
-              },
-              resolvedFrom: Set(), stack: 0, stackKnown: true, status: "open", unread: Set()
-            }
-          ),
-          queueCap: 0, rankOrder: "priority-first", readAge: 0, unreadConflicts: Set()
-        },
-        head: 1, present: true,
-        verdict: {
-          members: Map(
-            1 -> {
-              holders: Set(), kind: "free", lowerLayer: 0, number: 1, orderHolders: Set(), unenforced: Set(),
-              unread: Set(), wait: { above: 0, cap: 0, length: 0 }
-            }
-          ),
-          passes: true
-        }
-      },
-      2 -> {
-        facts: {
-          base: 0, complete: Set(), completionUnread: Set(), conflicts: Set(), everRead: true,
-          mergeAfter: Set(("ACME-2", "ACME-1")), ordersKnown: true,
-          prs: Map(
-            1 -> {
-              approvals: Set(1), baseConflict: false, baseRef: "main", carriedFrom: Set(), checksHead: 1, draft: false,
-              factsHead: 1, failedChecks: Set(), head: 1, headRef: "p1", number: 1, queued: false,
-              rank: {
-                boardRank: "U", hasIssue: true, issueKey: "ACME-1", known: true, priority: 0, project: "A", unread: ""
-              },
-              resolvedFrom: Set(), stack: 0, stackKnown: true, status: "open", unread: Set()
-            },
-            2 -> {
-              approvals: Set(2), baseConflict: false, baseRef: "main", carriedFrom: Set(), checksHead: 2, draft: false,
-              factsHead: 2, failedChecks: Set(), head: 2, headRef: "p2", number: 2, queued: false,
-              rank: {
-                boardRank: "U", hasIssue: true, issueKey: "ACME-2", known: true, priority: 1, project: "A", unread: ""
-              },
-              resolvedFrom: Set(), stack: 0, stackKnown: true, status: "open", unread: Set()
-            }
-          ),
-          queueCap: 0, rankOrder: "priority-first", readAge: 0, unreadConflicts: Set()
-        },
-        head: 2, present: true,
-        verdict: {
-          members: Map(
-            2 -> {
-              holders: Set(), kind: "held", lowerLayer: 0, number: 2, orderHolders: Set(("ACME-1", "order_pending")),
-              unenforced: Set(), unread: Set(), wait: { above: 0, cap: 0, length: 0 }
-            }
-          ),
-          passes: false
-        }
-      }
-    ),
-    queue: List(), raceEntry: false,
-    recorded: {
-      base: 0, complete: Set(), completionUnread: Set(), conflicts: Set(), everRead: true,
-      mergeAfter: Set(("ACME-2", "ACME-1")), ordersKnown: true,
-      prs: Map(
-        1 -> {
-          approvals: Set(1), baseConflict: false, baseRef: "main", carriedFrom: Set(), checksHead: 1, draft: false,
-          factsHead: 1, failedChecks: Set(), head: 1, headRef: "p1", number: 1, queued: false,
-          rank: {
-            boardRank: "U", hasIssue: true, issueKey: "ACME-1", known: true, priority: 0, project: "A", unread: ""
-          },
-          resolvedFrom: Set(), stack: 0, stackKnown: true, status: "open", unread: Set()
-        },
-        2 -> {
-          approvals: Set(2), baseConflict: false, baseRef: "main", carriedFrom: Set(), checksHead: 2, draft: false,
-          factsHead: 2, failedChecks: Set(), head: 2, headRef: "p2", number: 2, queued: false,
-          rank: {
-            boardRank: "U", hasIssue: true, issueKey: "ACME-2", known: true, priority: 1, project: "A", unread: ""
           },
           resolvedFrom: Set(), stack: 0, stackKnown: true, status: "open", unread: Set()
         }
