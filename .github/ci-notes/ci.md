@@ -1995,17 +1995,18 @@ own files.
 
 ## The commit main pointed at before the push the bypass check read
 
-The commit main pointed at before the push the bypass check read. It has two readers, and a
-change to the input's name or to what the bypass check passes changes both.
+The commit main pointed at before the push the bypass check read.
+Three readers use it, and a change to the input's name or to what the bypass check passes must keep them consistent.
 
+- The changes job uses it as the comparison base for a branch's computed filters.
+  A branch that names none uses its merge base with main.
+  Naming that merge base directly avoids the fetch that finds it (#the-commit-a-change-is-measured-against).
 - envoy-go-build and text-checks take it as an input ci.yaml passes their jobs, and
   .github/scripts/edited-migrations-base.sh: envoy-go-build compares every migration it holds,
   and text-checks the move registry (tools/moves/registry), with this run's tree, the range the
   push landed. A dispatch on main without it fails envoy-go-build's check, which cannot tell what
-  the run lands. A dispatch on another branch compares with the commit it names, its merge base
-  with main for one, which spares the fetch that finds it
-  (#the-commit-a-change-is-measured-against), and without it with the branch's merge base with
-  main.
+  the run lands. A dispatch on another branch compares with the commit it names, or with the
+  branch's merge base with main when none is named.
 - The clone gate of dispatch-ui (`packages/dispatch/web/scripts/clone-gate.ts#baseCommit`)
   reads `inputs.migration-base` from the event payload at GITHUB_EVENT_PATH, not as an input
   ci.yaml passes its job, and compares the head's clone baseline with that commit's, so a bypass

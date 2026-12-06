@@ -1986,7 +1986,7 @@ A spec that only the multiprocess, embedder or visual job runs is not in that re
 time of each job's browser step instead:
 
 ```bash
-gh run view "$run" --repo cybermonklabs/legion --json jobs --jq '.jobs[] | select(.name | startswith("dispatch-browser / ")) | .name as $job | .steps[] | select(.name | startswith("Browser-test")) | [$job, .name, .startedAt, .completedAt] | @tsv'
+gh api --paginate "repos/cybermonklabs/legion/actions/runs/$run/jobs?per_page=100" --jq '.jobs[] | select(.name | startswith("dispatch-browser / ")) | .name as $job | .steps[] | select(.name | startswith("Browser-test")) | [$job, .name, .started_at, .completed_at] | @tsv'
 ```
 
 To measure a new spec before it merges, run the full lane on its pull request and read that
