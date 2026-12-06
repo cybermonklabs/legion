@@ -116,6 +116,9 @@ type fakeGitHub struct {
 	// cancels are the statuses the force-cancels of a run answer in order, the last repeated; a run
 	// it does not name answers 202.
 	cancels map[int64][]int
+	// tokenLife, where set, is how long after its mint each token the fake mints lives, in place of
+	// GitHub's hour.
+	tokenLife time.Duration
 	// fault, where set, answers a request with a status of its own (or oversized), given how many
 	// times this method and URL were asked; 0 answers it as GitHub would.
 	fault func(req request, attempt int) int
@@ -417,11 +420,12 @@ func (f *fakeGitHub) mint(w http.ResponseWriter, req *request, body []byte) {
 	f.mints++
 	token := fmt.Sprintf("ghs_%s_%s_%d", req.Worker, set, f.mints)
 	f.tokens[token] = set
+	life := cmp.Or(f.tokenLife, time.Hour)
 	f.mu.Unlock()
 	permissions := maps.Clone(mint.Permissions)
 	permissions["metadata"] = "read"
 	f.write(w, req, http.StatusCreated, map[string]any{
-		"token": token, "expires_at": time.Now().Add(time.Hour).UTC(), "permissions": permissions,
+		"token": token, "expires_at": time.Now().Add(life).UTC(), "permissions": permissions,
 		"repository_selection": "selected", "repositories": []map[string]any{{"id": 11, "full_name": testRepo}},
 	})
 }
