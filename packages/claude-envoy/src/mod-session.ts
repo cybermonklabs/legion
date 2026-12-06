@@ -563,9 +563,6 @@ export function modSession(options: ModSessionOptions): ModSession {
           recordRecovered !== undefined &&
           !text.startsWith("/")
         ) {
-          if (content.length !== 1) {
-            throw new ComposerSendRefused("guarded composer recovery takes only the Dispatch text")
-          }
           try {
             const result = await recover({
               kind: "prompt",

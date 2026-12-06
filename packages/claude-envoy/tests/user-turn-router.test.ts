@@ -70,6 +70,11 @@ const REPLY_URL = `https://dispatch.test/api/v1/messages/${MESSAGE}/reply`
 /** A reply to MESSAGE Dispatch made and gave no copy of its answer for: what every reply of a
  *  harness built with `repliesLand` throws, and whose message the line about it carries. */
 const REPLY_LANDED = new DispatchWriteLandedError(IDEMPOTENCY_KEY_COMMITTED, 409, "POST", REPLY_URL)
+/** The one picture a harness built with `servesPicture` serves: an upload on this session's
+ *  conversation, whose version 1 holds `PNG`. */
+const PICTURE = `dispatch://agent/${SESSION}/artifact/blue-png@v1`
+/** Bytes that start as a PNG's do: a picture read takes a picture's type from its first bytes. */
+const PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2])
 
 function personSends(
   body: string,
@@ -197,6 +202,9 @@ async function harness(input: {
    *  recorded, then this is thrown. */
   readonly repliesFail?: Error
   readonly replied?: () => void
+  /** Dispatch serves the picture at `PICTURE`, as its client reads one: the upload, then the
+   *  bytes of its version (`readPictures`, `@legion/envoy-client/dispatch-picture-tools`). */
+  readonly servesPicture?: boolean
 }): Promise<Harness> {
   const directory = input.directory ?? (await mkdtemp(join(tmpdir(), "claude-envoy-turns-")))
   const stateFile = userTurnStateFile(directory, SESSION)
@@ -220,6 +228,17 @@ async function harness(input: {
           if (input.accept === undefined) return { message_id: id, body: "", delivery: "steer" }
           return input.accept(id, attempt)
         },
+        ...(input.servesPicture === true
+          ? {
+              getAgentArtifact: async () => ({
+                id: "pic-1",
+                name: "blue.png",
+                kind: "image",
+                versions: [{ number: 1, mime: "image/png", size: PNG.length }],
+              }),
+              fileVersion: async () => ({ mime: "image/png", bytes: PNG }),
+            }
+          : {}),
       }) as unknown as DispatchClient,
     effortPicked: (effort) => order.push(`picked:${effort}`),
     refreshSettings: () => order.push("refresh"),
@@ -1355,6 +1374,67 @@ test("a recovered Dispatch Send does not answer the delivery before the exact Cl
     expect(await delivery).toBe(true)
     expect((await readUserTurnState(session.stateFile)).rows).toEqual([
       { row: "exact-Claude-row", message_id: MESSAGE },
+    ])
+  } finally {
+    await rm(session.directory, { recursive: true, force: true })
+  }
+})
+
+test("after a tmux stop, a message with a picture enters as its text alone and its row carries the Dispatch message id", async () => {
+  const mod = fakeMod({
+    "session.message": () => ({ as: "prompt", deny: HOST_STOPPED }),
+    "composer.prepare": () => ({}),
+    "composer.ready": () => ({ ready: true }),
+    "composer.finish": () => ({ kind: "prompt", uuid: "picture-message-row" }),
+  })
+  const text = `What colour is this picture? ![blue](${PICTURE})`
+  const session = await harness({
+    link: mod.link,
+    pane: {
+      verify: async () => undefined,
+      key: async (key, { ready, current, beforeWrite }) => {
+        expect(key).toBe("Enter")
+        expect(await ready()).toBe(true)
+        expect(current()).toBe(true)
+        beforeWrite()
+        return true
+      },
+    },
+    accept: () => accepted(text),
+    servesPicture: true,
+  })
+  try {
+    const took = await session.router.route(frame(personSends(text)))
+
+    // The picture was read and offered: the stopped session refused the text and its image.
+    expect(mod.madeOf("session.message")).toEqual([
+      {
+        content: [
+          { type: "text", text },
+          {
+            type: "image",
+            source: {
+              type: "base64",
+              media_type: "image/png",
+              data: Buffer.from(PNG).toString("base64"),
+            },
+          },
+        ],
+        eventId: "evt-send",
+        message: { kind: "person", messageId: MESSAGE, text },
+      },
+    ])
+    // The guarded Enter submits the message's text alone, as a terminal session with no stop
+    // takes such a message (`../hooks/mod-writer.ts`).
+    const recovery = mod.madeOf("composer.prepare")[0]?.recovery
+    expect(recovery).toMatchObject({ kind: "prompt", text, messageId: MESSAGE })
+    expect(recovery?.kind === "prompt" && recovery.marker.startsWith(RECOVERY_MARKER_PREFIX)).toBe(
+      true,
+    )
+    expect(took).toBe(true)
+    expect(session.replies).toEqual([])
+    expect((await readUserTurnState(session.stateFile)).rows).toEqual([
+      { row: "picture-message-row", message_id: MESSAGE },
     ])
   } finally {
     await rm(session.directory, { recursive: true, force: true })
