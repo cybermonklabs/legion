@@ -14,7 +14,8 @@
  * transactions refuses each local change to it - a comment's, a suggestion's or an ask's mark
  * changes no text, and passes - and each cell selection in it, whose body cells are hidden; an
  * undo or a redo that would fall through to y-prosemirror's undo manager - which writes the shared
- * document before ProseMirror hears of it - is consumed before it runs. A drag begun in the
+ * document before ProseMirror hears of it - is consumed before it runs, and so is every undo and
+ * redo of an editor whose undo is Yjs's (`consumesSharedUndo`). A drag begun in the
  * editor's text ends where the pointer is in its copied rows, which the browser would stop it short
  * of, and the editor reads no page selection that has an end in its copied rows or its bar, so the
  * range the reader drew stays on the page. While the page's selection has an end there, a key
@@ -687,8 +688,9 @@ const KEYS_FROM_COPIES = keydownHandler({
  * a cell selection in one, the undo gate, and the hold of what the page's selection does while it
  * has an end in a frozen table's copied rows or its bar: the editor reads no such selection, and
  * takes none of the keys, copies, cuts, pastes and drops made with it. `./lib.ts` installs it with
- * the editor's other plugins, before the document is built and before the Yjs binding, whose keymap
- * comes after every plugin of the editor's.
+ * the editor's other plugins before the document is built and before the Yjs binding. In local
+ * undo mode the binding's keymap follows the editor's plugins; shared undo runs through the
+ * direct props instead, where `consumesSharedUndo` guards it.
  */
 export function tableFramePlugin(options: TableFrameOptions) {
   return $prose(() => {
@@ -721,7 +723,7 @@ export function tableFramePlugin(options: TableFrameOptions) {
           keepPageSelection(view);
           return view.state.selection;
         },
-        // Ahead of the collab keymap, which falls back to y-prosemirror's undo manager when
+        // In local undo mode, ahead of the collab keymap's fallback to Yjs's undo manager when
         // prosemirror-history declines. An undo prosemirror-history takes goes through the filter.
         handleKeyDown: keydownHandler({
           "Mod-Shift-z": (state) => frames.consumesHistory(state, true),
@@ -815,6 +817,35 @@ export function tableFrameNodeViews(view: EditorView): TableFrameNodeViews {
  */
 export function selectionIsElsewhere(view: EditorView): boolean {
   return registries.get(view)?.outsideRows(view) ?? false;
+}
+
+/** The chords of an undo and a redo, which `consumesSharedUndo` reads. */
+const HISTORY_KEYS = keydownHandler({
+  "Mod-Shift-z": () => true,
+  "Mod-y": () => true,
+  "Mod-z": () => true,
+});
+
+/**
+ * Consumes `event` where it is an undo or a redo - `Mod-z`, `Mod-Shift-z` or `Mod-y` pressed, or
+ * a `historyUndo` or `historyRedo` input - while the editor holds a frozen table, and answers
+ * whether it did. `./lib.ts` asks it right before its shared undo (`./shared-undo.ts`), which runs
+ * in the view's direct props, ahead of this plugin's gate, and undoes through Yjs's undo manager:
+ * that writes the shared document before any filter can read it, and its change reaches the
+ * editor as y-prosemirror's own transaction, which the filter passes. Which change an undo would
+ * take back is Yjs's to know, so while a table is frozen every undo and redo is consumed. False
+ * for an editor made without `tableFrame` and while no table is frozen, where the shared undo runs
+ * as it does without a frame.
+ */
+export function consumesSharedUndo(view: EditorView, event: KeyboardEvent | InputEvent): boolean {
+  if ((registries.get(view)?.frozen.size ?? 0) === 0) return false;
+  const history =
+    "inputType" in event
+      ? event.inputType === "historyUndo" || event.inputType === "historyRedo"
+      : HISTORY_KEYS(view, event);
+  if (!history) return false;
+  event.preventDefault();
+  return true;
 }
 
 /** Marks `tr` as a host's whole load (`setMarkdown`, `setDocumentJSON`): a frozen table's filter

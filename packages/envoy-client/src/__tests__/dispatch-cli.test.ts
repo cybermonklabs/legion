@@ -3700,6 +3700,31 @@ describe("the dispatch CLI's envoy.json", () => {
     return file;
   }
 
+  test("a checkout's askNudge section adds no CLI output or cliRefusals", async () => {
+    const file = serverConfig(join(stateDir, "profile"));
+    const checkout = join(stateDir, ".envoy", "envoy.json");
+    mkdirSync(join(stateDir, ".envoy"), { recursive: true });
+    for (const askNudge of [{ enabled: false }, { on: false }]) {
+      writeFileSync(checkout, JSON.stringify({ askNudge }));
+      for (const host of [
+        omp,
+        { DISPATCH_HOST: "claude", CLAUDE_CODE_SESSION_ID: "ses-1" },
+        { DISPATCH_HOST: "codex", CODEX_THREAD_ID: "ses-1" },
+      ]) {
+        const result = await run(["projects"], { ...fromFile, ...host, ENVOY_CONFIG_FILE: file });
+        expect(result).toEqual({ code: 0, stdout: "CORE Core\nSMOKE684 Smoke\n", stderr: "" });
+        expect(cliRefusals(`${result.stderr}${result.stdout}`)).toEqual([]);
+      }
+    }
+    expect(requests).toEqual(
+      Array.from({ length: 6 }, () => ({
+        method: "GET",
+        path: "/api/v1/projects",
+        body: undefined,
+      }))
+    );
+  });
+
   /** A directory whose envoy.json is not JSON, so a command that reads it exits 2. */
   function brokenConfigDirectory(): string {
     const dir = makeDirectory("broken");

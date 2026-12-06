@@ -4,11 +4,12 @@ import { Plugin, TextSelection } from "@milkdown/kit/prose/state";
 import { CellSelection } from "@milkdown/kit/prose/tables";
 import type { EditorView, NodeView } from "@milkdown/kit/prose/view";
 import { comment } from "proof-sdk-upstream/src/editor/plugins/marks";
-import { yUndoPluginKey } from "y-prosemirror";
+import { yDocToProsemirrorJSON, yUndoPluginKey } from "y-prosemirror";
 import * as Y from "yjs";
 import type { DocumentJSON } from "../src/document-json";
 import { type EditorTableFrame, type MarkAction, tableFrameNodeViews } from "../src/lib";
 import { findRecordMark, removeRecordMark, retypeMark } from "../src/record-mark-retype";
+import { asHostLoad } from "../src/table-frame-view";
 import { withMarksEditor } from "./marks-editor";
 import {
   cellPositions,
@@ -790,6 +791,112 @@ test("frozen table refuses local undo but accepts sync", async () => {
       expect(stopErrors()).toEqual([]);
     },
     { tableFrame: { onTablesChange: (tables) => (reported = tables) } }
+  );
+});
+
+for (const action of ["Mod-z", "Mod-Shift-z", "Mod-y", "historyUndo", "historyRedo"] as const) {
+  test(`a frozen table consumes shared ${action} before it changes the editor or Yjs`, async () => {
+    let reported: readonly EditorTableFrame[] = [];
+    await withMarksEditor(
+      SURROUNDED_TABLE,
+      ({ depths, view, ydoc }) => {
+        const before = view.state.doc;
+        const alpha = findText(before, "alpha");
+        view.dispatch(view.state.tr.insertText("!", alpha.to, alpha.to));
+        const edited = view.state.doc;
+        const redo = action === "Mod-Shift-z" || action === "Mod-y" || action === "historyRedo";
+        if (redo) dispatchKeydown(view.dom, { ctrlKey: true, key: "z", keyCode: 90 });
+        expect(depths().history).toBeGreaterThan(0);
+        expect(reported).toHaveLength(1);
+        reported[0].setActive(true);
+        const frozen = view.state.doc;
+        const shared = Y.encodeStateAsUpdate(ydoc);
+        const manager = yUndoPluginKey.getState(view.state)?.undoManager;
+        if (manager === undefined) throw new Error("Expected the shared UndoManager");
+        const undoStack = [...manager.undoStack];
+        const redoStack = [...manager.redoStack];
+        const send = (): Event => {
+          if (action === "historyUndo" || action === "historyRedo") {
+            const event = new (testWindow().InputEvent)("beforeinput", {
+              bubbles: true,
+              cancelable: true,
+              inputType: action,
+            });
+            view.dom.dispatchEvent(event);
+            return event;
+          }
+          return dispatchKeydown(view.dom, {
+            ctrlKey: true,
+            key: action === "Mod-y" ? "y" : redo ? "Z" : "z",
+            keyCode: action === "Mod-y" ? 89 : 90,
+            shiftKey: action === "Mod-Shift-z",
+          });
+        };
+        expect(send().defaultPrevented).toBe(true);
+        expect(view.state.doc.eq(frozen)).toBe(true);
+        expect(Y.encodeStateAsUpdate(ydoc)).toEqual(shared);
+        expect(view.state.schema.nodeFromJSON(yDocToProsemirrorJSON(ydoc)).eq(frozen)).toBe(true);
+        expect(manager.undoStack).toEqual(undoStack);
+        expect(manager.redoStack).toEqual(redoStack);
+
+        reported[0].setActive(false);
+        expect(send().defaultPrevented).toBe(true);
+        const expected = redo ? edited : before;
+        expect(view.state.doc.eq(expected)).toBe(true);
+        expect(view.state.schema.nodeFromJSON(yDocToProsemirrorJSON(ydoc)).eq(expected)).toBe(true);
+      },
+      {
+        tableFrame: { onTablesChange: (tables) => (reported = tables) },
+        undo: "shared",
+      }
+    );
+  });
+}
+
+test("a frozen frame refuses an appended table repair without looping and repairs after unfreezing", async () => {
+  let reported: readonly EditorTableFrame[] = [];
+  await withMarksEditor(
+    SURROUNDED_TABLE,
+    async ({ handle, view, ydoc }) => {
+      const stopErrors = captureWindowErrors();
+      // A read-only reader keeps an incomplete table, as a concurrent body-row deletion can
+      // leave it. The relaxed content check and both frame node views must still draw it.
+      handle.setAccess("read");
+      const tree = view.state.doc.toJSON();
+      tree.content[1].content = [tree.content[1].content[0]];
+      handle.setDocumentJSON(tree);
+      expect(reported).toHaveLength(1);
+      const table = reported[0];
+      expect(table.node.childCount).toBe(1);
+      expect(table.headers).toHaveLength(2);
+      table.setActive(true);
+      handle.setAccess("edit");
+
+      // A granular host load passes the freeze but does not replace the table. Both table
+      // repair plugins may append, but their local repairs must be refused by the frame.
+      const name = findText(view.state.doc, "Name");
+      view.dispatch(asHostLoad(view.state.tr.insertText("!", name.to, name.to)));
+      await Promise.resolve();
+      expect(table.node.textContent).toContain("Name!");
+      expect(table.node.childCount).toBe(1);
+      expect(view.state.schema.nodeFromJSON(yDocToProsemirrorJSON(ydoc)).eq(view.state.doc)).toBe(
+        true
+      );
+      expect(stopErrors()).toEqual([]);
+
+      table.setActive(false);
+      const editedName = findText(view.state.doc, "Name!");
+      view.dispatch(view.state.tr.insertText("?", editedName.to, editedName.to));
+      expect(table.node.childCount).toBe(2);
+      expect(table.node.child(1).childCount).toBe(2);
+      expect(view.state.schema.nodeFromJSON(yDocToProsemirrorJSON(ydoc)).eq(view.state.doc)).toBe(
+        true
+      );
+    },
+    {
+      tableFrame: { onTablesChange: (tables) => (reported = tables) },
+      undo: "shared",
+    }
   );
 });
 

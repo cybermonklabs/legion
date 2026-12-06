@@ -64,6 +64,14 @@ export function TableSortButton({
   if (iconOnly) {
     const iconSize = size === "comfortable" ? "min-h-8 min-w-8" : "min-h-6 min-w-6";
     const iconTone = direction === false ? textMutedHoverToSecondary : textSecondaryOnSurface;
+    // The glyph is not part of the header's words: a DOM reader of the cells must still read
+    // their content without the sort controls.
+    const icon =
+      direction === "asc"
+        ? "before:content-['▲']"
+        : direction === "desc"
+          ? "before:content-['▼']"
+          : "before:content-['↕']";
     return (
       <button
         aria-label={ariaLabel}
@@ -75,9 +83,7 @@ export function TableSortButton({
         title={title}
         type="button"
       >
-        <span aria-hidden="true">
-          {direction === "asc" ? "▲" : direction === "desc" ? "▼" : "↕"}
-        </span>
+        <span aria-hidden="true" className={icon} />
       </button>
     );
   }
