@@ -71,7 +71,7 @@ It reads `pull_request_heads` without writing to it.
 `mergewindow` imports no Dispatch delivery code.
 It defines readiness (`Ready`), delivery rank (`CompareRank`), snapshot rules (`BuildSnapshot`), the conflict questions (`Needed`) and the verdict of each head (`Evaluate`).
 Outside the queue, `Ready` refuses a pull request that GitHub answers `CONFLICTING` at its current head and base.
-It holds no other pull request.
+The refused pull request holds no other pull request.
 The check summary includes the refusal reason.
 A queued pull request stays ready while its read queue place matches its head.
 `Evaluate` holds a pull request whose merge would add a conflict to a ready pull request of higher delivery rank, and a pull request not in the merge queue whose merge would add a conflict to an entry that a queue read found in the queue at its head and that lands on the default branch, whatever that entry's rank, until the entry leaves the queue.
