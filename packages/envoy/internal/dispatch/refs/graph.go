@@ -257,8 +257,8 @@ func keyedBlockArm(blockKind, ids, source string) string {
 // the arm beside it reads the rows that name none. Such a row is the projection of the tuple of
 // the node it names (node_kind and node_address), a block's link or an answered ask's shaped, and
 // while the row stands the view answers the edge from that node, as the tuple states it: while the
-// newest tuple of its relation asserts (graphstore.CurrentTupleRead, the reading currentTuple
-// makes), while the node is not gone, as the view's join to graph_nodes keeps it, and, for a
+// newest tuple of its relation asserts (graphstore.CurrentTupleRead), while the node is not
+// gone, as the view's join to graph_nodes keeps it, and, for a
 // pointer, while block_ref_listed lists its target among the targets its attribute declares now.
 // Its time and its sequence are that tuple's, as the view answers them. The source's visibility is
 // the read's filter of a source, as for every other arm.

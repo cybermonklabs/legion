@@ -55,7 +55,7 @@ const (
 // Two earlier builds and this one serve one database, as a roll and a rollback serve them: main's,
 // the commit MAIN_BASELINE_SHA names, whose removal and create of a document write no node, and
 // cybermonklabs/legion#4173's, the commit BASELINE_SHA names, whose removal states the document's
-// node gone and nothing more and whose create writes the document's node (queueNewArtifact). The
+// node gone and nothing more and whose create writes the document's node. The
 // test refuses a BASELINE_SHA whose migrations lack 20261109013400 (graph_store) and a
 // MAIN_BASELINE_SHA whose migrations hold it. Each earlier build is built by baseBuildOf and run
 // through startDispatchProcessWith with dispatchOptions.Binary, as
