@@ -362,11 +362,17 @@ The script then copies the head's two test files into the base before it runs th
 It exits 0 when both tests pass with their forced timeout fired, 1 when both fail with it fired, and 2 otherwise.
 
 `e2e/settled.ts` keeps Playwright's normal actionability wait with a trial click before it bounds the real click.
-When a click stalls, a bounded JavaScript probe distinguishes an unresponsive renderer from an unfinished click.
-`clickExpandedControl` also probes the renderer when its expected `aria-expanded` state does not appear.
+While the trial click waits, the helper asks the page to answer `page.evaluate(() => 1 + 1)` after each second.
+A page that does not answer within 5 s fails the click as a renderer that stopped answering.
+The probe gets 5 s because a page can still be running its own first render before the click.
+
+When the real click stalls, a probe bounded to 1 s distinguishes an unresponsive renderer from an unfinished click.
+`clickExpandedControl` judges a click that may have sent its input by its expected `aria-expanded` state.
+It reads that state for up to the suite's expect timeout (`e2e/expect-timeout.ts`, 15 s), in windows of 1 s.
+After each window that misses the state, it probes the renderer again.
 
 `setExpanded` clicks only when the control does not already show the requested state.
-`clickExpandedControl` retries once only when Playwright's call log confirms that no input was dispatched.
+Both click helpers retry once, and only when Playwright's call log confirms that no input was dispatched.
 `clickWithRendererDiagnosis` checks click completion alone, so callers keep their own waits for results.
 
 `e2e/issue-details.diagnostic.stub.e2e.ts` tests these helpers.

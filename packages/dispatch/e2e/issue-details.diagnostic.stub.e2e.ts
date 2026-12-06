@@ -56,7 +56,7 @@ test("Details reports the renderer stopped answering when its click wedges the p
   await expect(openIssueDetails(page)).rejects.toThrow("the renderer stopped answering");
 });
 
-// SLOW(>=2s): The click runs past its bound, then its unchanged state reaches the diagnostic bound.
+// SLOW(>=2s): The click runs past its bound, then its unchanged state is read for the 15 s expect timeout.
 test("Details reports a responsive renderer when its click does not land @pr", async ({ page }) => {
   await drawDetails(page, { blockForMs: 1_500, opens: false });
 
@@ -65,13 +65,14 @@ test("Details reports a responsive renderer when its click does not land @pr", a
   );
 });
 
+// SLOW(>=2s): The completed click leaves Details shut, so its state is read for the 15 s expect timeout.
 test("Details reports a completed click that leaves Details shut @pr", async ({ page }) => {
   await drawDetails(page, { opens: false });
 
   await expect(openIssueDetails(page)).rejects.toThrow("the renderer answered the click");
 });
 
-// SLOW(>=2s): The click waits for a button that stays disabled for 1,500 ms.
+// SLOW(>=2s): The click waits for a button that stays disabled for 3,000 ms.
 test("Details keeps the normal actionability wait before bounding its click @pr", async ({
   page,
 }) => {
@@ -79,10 +80,11 @@ test("Details keeps the normal actionability wait before bounding its click @pr"
   const button = page.getByRole("button", { exact: true, name: "Details" });
   await button.evaluate((element) => {
     element.setAttribute("disabled", "");
-    setTimeout(() => element.removeAttribute("disabled"), 1_500);
+    setTimeout(() => element.removeAttribute("disabled"), 3_000);
   });
 
-  // The generic helper never clicks again, so only its actionability wait can outlast the delay.
+  // The generic helper's two bounded attempts end near 2.1 s, so only its actionability wait can
+  // outlast the delay.
   await clickWithRendererDiagnosis("Details", button);
   await expect(page.getByTestId("issue-details")).toBeVisible();
   await expect(button).toHaveAttribute("data-clicks", "1");
@@ -115,6 +117,7 @@ test("Details probes a renderer that stops while verifying a completed click @pr
   await expect(button).toHaveAttribute("data-clicks", "1");
 });
 
+// SLOW(>=2s): The dispatched click leaves Details shut, so its state is read for the 15 s expect timeout.
 test("Details never retries a dispatched click with earlier visibility failures @pr", async ({
   page,
 }) => {
