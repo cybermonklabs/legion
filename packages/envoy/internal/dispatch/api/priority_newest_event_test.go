@@ -381,10 +381,12 @@ func TestPriorityNewestEventAnswersMainsTime(t *testing.T) {
 //     member issue with an event before the fill, none after it, and the one whose pair is behind
 //     in the third state. Each read is an Index Scan of events_issue_key_seq_key on both its
 //     columns that answers at most one row;
-//   - reads every table through an index in its newest event (requireKeyedBesideTheWalk). The
-//     issues row of each member issue is not the newest event's own read: the statement reads it
-//     once for all its parts (member_issue), from one read of issues joined to the members, in one
-//     scan of issues that runs once (requireMemberIssueReadsIssuesOnce).
+//   - reads every table through an index in its newest event (requireKeyedBesideTheWalk), and
+//     reads no issues row of a member issue at all: it takes each member issue's last_seq and
+//     newest-event pair from priority_members (20261206010100), so it holds no member_issue
+//     (requireNoMemberIssueRead). The rule the walking statement's member_issue is held to, one
+//     scan of issues that runs once (requireMemberIssueReadsIssuesOnce), is the bound against
+//     probing issues_pkey once for each member issue, which a statement that reads none keeps.
 //
 // The statement holds no walk: it reads the member issues from priority_members. The walk of the
 // walking statement (priorityReadWalkQuery) is held on the corpus of production's counts
@@ -461,7 +463,7 @@ func TestPriorityNewestEventReadsOneEventOfEachMember(t *testing.T) {
 				}
 				requireNewestEventProbes(t, keys, plan.plans[statement], subjects[statement], state.probes(members))
 				requireKeyedBesideTheWalk(t, newestEventRead, plan.plans[statement], subjects[statement])
-				requireMemberIssueReadsIssuesOnce(t, plan.plans[statement], subjects[statement])
+				requireNoMemberIssueRead(t, plan.plans[statement], subjects[statement])
 				requireOneEventOfEachMember(t, keys, newestEventRead, plan.plans[keyed], subjects[keyed], members.issues)
 				requireEveryScanKeyed(t, plan.plans[keyed], subjects[keyed])
 
@@ -750,6 +752,23 @@ func requireMemberIssueReadsIssuesOnce(t testing.TB, plan json.RawMessage, subje
 	t.Logf("%s reads issues in %s in one scan, %s", subject, priorityMemberIssueCTE, reads[0])
 }
 
+// requireNoMemberIssueRead holds plan, an analyzed plan of the priorities read's statement
+// (priorityReadQuery), to reading no issues row of a member issue: it holds no member_issue
+// (priorityMemberIssueCTE), and its newest event (newestEventRead) reads no table but events. Each
+// failure names subject and prints the plan through t.Errorf.
+func requireNoMemberIssueRead(t testing.TB, plan json.RawMessage, subject string) {
+	t.Helper()
+	if reads := planSubplans(t, plan, priorityMemberIssueCTE, subject); len(reads) > 0 {
+		t.Errorf("%s holds %d plans of %s, want none, since it takes each member issue's values from priority_members:\n%s",
+			subject, len(reads), priorityMemberIssueCTE, plan)
+	}
+	for _, scan := range explaintest.Scans(t, newestEventRead(t, plan, subject)) {
+		if scan.Relation != "" && scan.Relation != "events" {
+			t.Errorf("%s reads %s in its newest event, want events alone:\n%s", subject, scan.Relation, plan)
+		}
+	}
+}
+
 // priorityMemberIssueProbedQuery is the control of requireMemberIssueReadsIssuesOnce: a copy of
 // the priorities read's walking statement (priorityReadWalkQuery) whose member_issue reads the
 // issues row of each member issue by a probe of its own, a lateral read keyed on issues_pkey that
@@ -758,9 +777,7 @@ func requireMemberIssueReadsIssuesOnce(t testing.TB, plan json.RawMessage, subje
 // issues_pkey's, so the probe reads that index; under `collate "C"` the comparison would match no
 // index and the copy would read issues some other way. It answers the statement's rows, and its
 // member_issue runs its scan of issues once for each member issue. It fails the test where the
-// statement holds no such join to replace. The statement over the stored membership
-// (priorityReadQuery) reads member_issue in a scan of issues joined to the member keys, with no
-// join from the keys to replace, so this copy is the control of the hold on both statements.
+// statement holds no such join to replace.
 func priorityMemberIssueProbedQuery(t testing.TB) string {
 	t.Helper()
 	joined := `from (select distinct key collate "C" as key from members) m
