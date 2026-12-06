@@ -5,17 +5,18 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // A loses a role to B, so a takeover record of A is written and its pass moves the record's
 // sequence on. A takes the role back and reads three role messages while it holds it, and leaves a
 // fourth unread. C then takes the role from A. A pass of the first record, which waited while A held
 // the role, starts again from A's floor when A loses the role, as C's own record does, so C receives
-// the fourth message and none of the three A read. The fourth is the control: it shows the watch
-// sees the copies the passes make.
+// the fourth message and none of the three A read, before a marker on its own subject once no
+// handover runs (crashRig.throughHandover). The fourth is the control: it shows the watch sees the
+// copies the passes make.
 func TestATakeoverRecordWhoseHolderTookTheRoleBackCopiesOnlyWhatItDidNotRead(t *testing.T) {
 	t.Parallel()
 	rig := newCrashRig(t)
@@ -38,26 +39,28 @@ func TestATakeoverRecordWhoseHolderTookTheRoleBackCopiesOnlyWhatItDidNotRead(t *
 	rig.claim(rig.away, b, role)
 	// The claim's handover runs in a goroutine of its own, so the control waits for its pass's
 	// write rather than for the role's guard, which that goroutine may not hold yet.
-	waitFor(t, "a takeover record of "+a+" that moved its sequence after "+b+" took the role", func() bool {
-		for _, record := range rig.records(role, a) {
+	testwait.Until(t, "a takeover record of "+a+" that moved its sequence after "+b+" took the role", func() ([]crashRecord, bool) {
+		records := rig.records(role, a)
+		for _, record := range records {
 			if record.Next != 0 {
-				return true
+				return records, true
 			}
 		}
-		return false
+		return records, false
 	})
 	rig.idle(rig.cfg(), role)
 
 	rig.claim(rig.mux, a, role)
 	// The handover of A's claim runs a pass of the record while A holds the role, which sets the
 	// record back to reading A's floor anew.
-	waitFor(t, "the takeover record of "+a+" set back while "+a+" holds the role", func() bool {
-		for _, record := range rig.records(role, a) {
+	testwait.Until(t, "the takeover record of "+a+" set back while "+a+" holds the role", func() ([]crashRecord, bool) {
+		records := rig.records(role, a)
+		for _, record := range records {
 			if record.Next != 0 {
-				return false
+				return records, false
 			}
 		}
-		return true
+		return records, true
 	})
 	rig.idle(rig.cfg(), role)
 
@@ -76,7 +79,7 @@ func TestATakeoverRecordWhoseHolderTookTheRoleBackCopiesOnlyWhatItDidNotRead(t *
 	next := rig.relayed(c, answerDone)
 	rig.claim(rig.mux, c, role)
 	got := crashAwaitEvents(t, next, []string{unread.EventID}, nil, "C, handed the message A did not read")
-	got = append(got, crashDrain(next, 5*time.Second)...)
+	got = append(got, rig.throughHandover(next, c, role)...)
 	var replayed []string
 	for _, frame := range got {
 		if slices.Contains(read, frame.item.EventID) {

@@ -83,10 +83,13 @@ type inProcessRig struct {
 	logger  *logging.Logger
 }
 
-func newInProcessRig(t *testing.T) *inProcessRig {
+// newInProcessRig is a three-member cluster whose stream has three copies, a listener connected to
+// the stream's leader alone, and a watch on that leader. options apply after the rig's own on both
+// of its bus clients, the stream's owner and the leader's listener.
+func newInProcessRig(t *testing.T, options ...bus.ConnectOption) *inProcessRig {
 	t.Helper()
 	cluster := testnats.StartCluster(t, 3)
-	owner, err := bus.ConnectOwningStream(cluster.URLs(), bus.WithReplicas(3))
+	owner, err := bus.ConnectOwningStream(cluster.URLs(), append([]bus.ConnectOption{bus.WithReplicas(3)}, options...)...)
 	if err != nil {
 		t.Fatalf("connect the listener that creates the three-copy stream: %v", err)
 	}
@@ -97,8 +100,8 @@ func newInProcessRig(t *testing.T) *inProcessRig {
 	if leader < 0 {
 		t.Fatalf("the stream's leader %q is no member of the cluster", leaderName)
 	}
-	client, err := bus.ConnectOwningStream([]string{cluster.Servers[leader].URL()}, bus.WithReplicas(3),
-		bus.WithPublishAcknowledgementClock(heldSendClock{}))
+	client, err := bus.ConnectOwningStream([]string{cluster.Servers[leader].URL()}, append([]bus.ConnectOption{bus.WithReplicas(3),
+		bus.WithPublishAcknowledgementClock(heldSendClock{})}, options...)...)
 	if err != nil {
 		t.Fatalf("connect the listener to the stream's leader %s: %v", leaderName, err)
 	}
@@ -397,8 +400,9 @@ func TestARoleResendWhoseFirstForwardEndsInProcessIsAnsweredByItsNextForward(t *
 	var forwards atomic.Int32
 	forward := rig.d.delivery.forwardRole
 	clk := clocktest.New(time.Unix(0, 0))
-	// The bus still waits for each send's reply on the wall clock. Give it a long wait so it
-	// can read the stream's refusal; no verdict depends on the wall-clock duration.
+	// Each send's wait for the stream's reply ends with the forward's window, which
+	// startRoleForward arms on clk, so only the test's move of clk below ends it; the window is
+	// the fake's, and no verdict depends on a wall-clock duration.
 	const window = time.Hour
 	deadline := clk.Now().Add(window)
 	firstForwardOnClock := startRoleForward(rig.d.client, clk)
@@ -799,11 +803,23 @@ func TestTheAgentSubjectGiveUpStopsAtItsWindowWhileItsHandoffIsStillInProcess(t 
 // at ERROR as exceptionPublishFailedLine, which the deployed publish-failure filter counts:
 // `{ $.level = "ERROR" && $.msg = "listener exception publish failed" }`
 // (packages/envoy/infra/aws/rendering/metricfilters.go). The first row freezes the members'
-// routes and thaws them once the leader holds both publishes. Under one message id the stream
-// would refuse the second publish while the first is in process.
+// routes and thaws them once the leader's server has been handed both publishes (heard). Under
+// one message id the stream would refuse the second publish while the first is in process. The
+// first row's two publishes go through a client of the row's own, connected to the leader as the
+// rig's is, whose publish bound and acknowledgement wait are held (heldClient,
+// bus.WithPublishAcknowledgementClock), and one follower is stopped for the freeze. The stream's
+// group then has one other voter, and a member whose log lacks an entry the leader has written
+// wins no election without the leader's vote, which the leader gives no log behind its own. So a
+// publish the leader's stream has written to its log survives a freeze of any length: no
+// election drops it, and after the thaw that member commits it and answers it. A publish the
+// leader's stream has not yet proposed when the leader steps down for lost quorum (nats-server's
+// lostQuorumInterval, about 10 s after the freeze) is answered by nothing, and the row then waits
+// for it until the test's give-up. The rig's two bus clients wait for each request the test needs
+// answered, their stream ensure at each connect among them, until the test's give-up
+// (answeredClient), so no loaded machine ends the rig's setup.
 func TestADeliveryExceptionIsNeverRefusedAsInProcessAndItsFailureIsLoggedOnce(t *testing.T) {
 	t.Parallel()
-	rig := newInProcessRig(t)
+	rig := newInProcessRig(t, answeredClient(t)...)
 	const topic, recipient, reason = "notifications.team.exception-in-process", "ses_exception_in_process", "delivery_failed"
 	lane := bus.ExceptionTopicPrefix + topic
 	for _, row := range []struct {
@@ -843,13 +859,27 @@ func TestADeliveryExceptionIsNeverRefusedAsInProcessAndItsFailureIsLoggedOnce(t 
 				return
 			}
 			rig.requireLeader(t)
+			client, err := bus.ConnectOwningStream([]string{rig.cluster.Servers[rig.leader].URL()},
+				heldClient(t, bus.WithReplicas(3), bus.WithPublishAcknowledgementClock(clocktest.New(time.Now())))...)
+			if err != nil {
+				t.Fatalf("connect the row's listener to the stream's leader: %v", err)
+			}
+			t.Cleanup(client.Close)
+			cfg.client = client
 			ctx, cancel := clock.WithShownDeadline(testwait.Context(t))
 			defer cancel()
-			heard, before := rig.hear(t, lane), rig.copies(t, ctx, lane)
+			// The row reads the stream's copies on the leader's member, since the rig's own reads
+			// (rig.js) may be connected to the follower the row stops.
+			reads := *rig
+			reads.js = rig.cluster.MemberJetStream(t, rig.leader)
+			heard, before := rig.hear(t, lane), reads.copies(t, ctx, lane)
+			follower := rig.cluster.Servers[(rig.leader+1)%len(rig.cluster.Servers)]
+			follower.Stop(t)
+			t.Cleanup(func() { follower.Start(t) })
 			thaw := rig.cluster.FreezeRoutes(t)
 			t.Cleanup(thaw)
 			other := make(chan error, 1)
-			go func() { other <- publishDeliveryException(rig.d.client, item, reason, recipient) }()
+			go func() { other <- publishDeliveryException(client, item, reason, recipient) }()
 			applied := make(chan struct{})
 			go func() {
 				defer close(applied)
@@ -866,10 +896,10 @@ func TestADeliveryExceptionIsNeverRefusedAsInProcessAndItsFailureIsLoggedOnce(t 
 			}
 			testwait.Receive(t, "the delivery outcome to finish applying", applied)
 			testwait.Until(t, "the stream to store both exceptions on "+lane, func() (uint64, bool) {
-				got := rig.copies(t, ctx, lane)
+				got := reads.copies(t, ctx, lane)
 				return got, got >= before+2
 			})
-			if got := rig.copies(t, ctx, lane) - before; got != 2 {
+			if got := reads.copies(t, ctx, lane) - before; got != 2 {
 				t.Fatalf("the stream stored %d copies on %s, want 2: each exception is an event of its own", got, lane)
 			}
 			if text := strings.TrimSpace(logs.String()); text != "" {

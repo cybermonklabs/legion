@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go/jetstream"
+	"github.com/sjawhar/envoy/internal/clock"
 )
 
 // sessionStreamState is what SessionConsumers reads of the stream: its identity, the first sequence
@@ -103,9 +104,9 @@ func (r *streamRead) wait(ctx context.Context) (sessionStreamState, error) {
 }
 
 // readStreamStates starts the stream reads streamState calls wait for, each in a goroutine of its
-// own and within the client's streamReadWait (sendStreamRead), until none waits. Each read starts
-// once the one before it has answered or has been out sessionStreamReadOverlap, so reads overlap
-// only while one stalls, and then at most one starts per sessionStreamReadOverlap.
+// own and within the client's streamReadWait on its own clock (sendStreamRead), until none waits.
+// Each read starts once the one before it has answered or has been out sessionStreamReadOverlap, so
+// reads overlap only while one stalls, and then at most one starts per sessionStreamReadOverlap.
 func (s *SessionConsumers) readStreamStates() {
 	for {
 		s.streamMu.Lock()
@@ -128,9 +129,10 @@ func (s *SessionConsumers) readStreamStates() {
 }
 
 // sendStreamRead makes read, within the client's streamReadWait (WithRequestWait's, or
-// sessionStreamReadWait), and hands its answer to every call waiting on it.
+// sessionStreamReadWait) on the connection's own clock (WithClock), shown to the calls under it as
+// the client's other own bounds are, and hands its answer to every call waiting on it.
 func (s *SessionConsumers) sendStreamRead(read *streamRead) {
-	ctx, cancel := context.WithTimeout(context.Background(), s.client.streamReadWait())
+	ctx, cancel := clock.WithShownTimeout(s.client.ownClock(), context.Background(), s.client.streamReadWait())
 	defer cancel()
 	read.state, read.err = s.client.readStreamState(ctx)
 	close(read.done)
