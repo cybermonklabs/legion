@@ -1,0 +1,121 @@
+{
+  "metadata": {
+    "name": "backends-configured",
+    "classification": "authored-interface-definition",
+    "adapter_version": 1,
+    "runtime_capture": false
+  },
+  "documents": [],
+  "exchanges": [
+    {
+      "operation": "backends",
+      "request": {
+        "method": "POST",
+        "path": "/v1/backends",
+        "headers": {
+          "X-Scene-Version": "1",
+          "X-Scene-Run-ID": "00000000-0000-4000-8000-000000000001",
+          "X-Scene-Request-ID": "00000000-0000-4000-8000-000000000002",
+          "X-Scene-Deadline": "2030-01-01T04:00:00Z"
+        },
+        "body": {
+          "backends": {
+            "adapter_version": 1,
+            "run_id": "00000000-0000-4000-8000-000000000001",
+            "dispatch": {
+              "url": "https://192.0.2.10:41101",
+              "audience": "dispatch",
+              "ca_file": "/run/privacy-fixture/backend-ca.pem",
+              "account_token_file": "/run/privacy-fixture/dispatch-account-token"
+            },
+            "broker": {
+              "url": "https://192.0.2.10:41102",
+              "audience": "broker",
+              "ca_file": "/run/privacy-fixture/backend-ca.pem",
+              "account_token_file": "/run/privacy-fixture/broker-account-token"
+            },
+            "git_origins": [
+              {
+                "id": "a"
+              },
+              {
+                "id": "b"
+              }
+            ],
+            "trust": {
+              "issuer": "https://kind-issuer.example.invalid",
+              "jwks_url": "https://192.0.2.10:41001/keys",
+              "dispatch_audience": "dispatch",
+              "broker_audience": "broker",
+              "ca_file": "/run/privacy-fixture/kind-ca.pem"
+            },
+            "subjects": {
+              "shared_watch": "system:serviceaccount:sessions:session-watch",
+              "private_watch": "system:serviceaccount:legion-acme-sessions:session-watch",
+              "store_fence": "system:serviceaccount:sessions:store-fence",
+              "public_job": "system:serviceaccount:sessions:session-preserve",
+              "private_job": "system:serviceaccount:legion-acme-sessions:session-preserve",
+              "public_job_alternate": "system:serviceaccount:sessions:ordinary-save-control",
+              "private_job_alternate": "system:serviceaccount:legion-acme-sessions:ordinary-save-control",
+              "broker_access": "system:serviceaccount:scene-fixtures:broker-access",
+              "stand_ins": {
+                "daemon": "system:serviceaccount:scene-fixtures:daemon",
+                "scheduler": "system:serviceaccount:scene-fixtures:scheduler",
+                "scheduler-transcripts": "system:serviceaccount:scene-fixtures:scheduler-transcripts",
+                "ci-exchange": "system:serviceaccount:scene-fixtures:ci-exchange"
+              }
+            },
+            "settings": {
+              "DISPATCH_OIDC_ISSUER": "https://kind-issuer.example.invalid",
+              "DISPATCH_OIDC_AUDIENCE": "dispatch",
+              "DISPATCH_CLOSING_CONFIRMERS": "session-watch=system:serviceaccount:sessions:session-watch,store-fence=system:serviceaccount:sessions:store-fence,scheduler=system:serviceaccount:scene-fixtures:scheduler,scheduler-transcripts=system:serviceaccount:scene-fixtures:scheduler-transcripts,ci-exchange=system:serviceaccount:scene-fixtures:ci-exchange",
+              "DISPATCH_REPOSITORY_STOPPERS": "",
+              "DISPATCH_ACCESS_ACCOUNTS": "system:serviceaccount:scene-fixtures:broker-access",
+              "DISPATCH_PRIVACY_READERS": "system:serviceaccount:legion-acme-sessions:session-watch=ACME",
+              "BROKER_SERVICES": "legion-acme-session-preserve=system:serviceaccount:sessions:session-preserve legion-acme-session-preserve=system:serviceaccount:legion-acme-sessions:session-preserve",
+              "BROKER_SERVICE_LOGINS": "legion-acme-session-preserve=system:serviceaccount:sessions:session-preserve legion-acme-session-preserve=system:serviceaccount:legion-acme-sessions:session-preserve",
+              "BROKER_SESSION_PRESERVE_SERVICES": "legion-{key}-session-preserve",
+              "BROKER_PRIVATE_PLACEMENT_NAMESPACES": "legion-{key} legion-{key}-sessions",
+              "BROKER_PROJECT_ACCESS_URL": "https://192.0.2.10:41101"
+            },
+            "bound_endpoints": [
+              {
+                "component": "dispatch-store",
+                "host": "192.0.2.10",
+                "port": 41201
+              },
+              {
+                "component": "broker-store",
+                "host": "192.0.2.10",
+                "port": 41202
+              },
+              {
+                "component": "nats",
+                "host": "192.0.2.10",
+                "port": 41203
+              },
+              {
+                "component": "github-api-mint",
+                "host": "192.0.2.10",
+                "port": 41204
+              }
+            ],
+            "observation_journal": "/run/privacy-fixture/driver-journal.jsonl",
+            "fault_control_socket": "/run/privacy-fixture/fault.sock"
+          }
+        }
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "adapter_version": 1,
+          "run_id": "00000000-0000-4000-8000-000000000001",
+          "request_id": "00000000-0000-4000-8000-000000000002",
+          "journal_through": 2,
+          "phase": "configured",
+          "backends_sha256": "80677fc218b42fcc6c309a540cfcc0a19a8bcc79a31d95ac402719c955277a23"
+        }
+      }
+    }
+  ]
+}

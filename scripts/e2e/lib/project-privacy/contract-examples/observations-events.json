@@ -1,0 +1,303 @@
+{
+  "metadata": {
+    "name": "observations-events",
+    "classification": "authored-interface-definition",
+    "adapter_version": 1,
+    "runtime_capture": false
+  },
+  "documents": [
+    {
+      "schema": "DriverEvent",
+      "value": {
+        "sequence": 1,
+        "run_id": "00000000-0000-4000-8000-000000000001",
+        "arm_id": "positive",
+        "observed_at": "2030-01-01T00:00:00Z",
+        "kind": "http",
+        "source": {
+          "component": "dispatch-recorder",
+          "instance_id": "fixture-observer"
+        },
+        "boundary": "dispatch",
+        "correlation_id": "00000000-0000-4000-8000-000000000002",
+        "credential": {
+          "kind": "projected-service-account",
+          "subject": "system:serviceaccount:legion-acme-sessions:session-watch"
+        },
+        "method": "GET",
+        "route": "/api/v1/access/projects/ACME/admitted-repositories",
+        "status": 200,
+        "code": null,
+        "project": "ACME",
+        "repositories": ["example/repository-b"],
+        "transition": null,
+        "resolved_service": null,
+        "target_repositories": [],
+        "source_kind": null
+      }
+    },
+    {
+      "schema": "DriverEvent",
+      "value": {
+        "sequence": 2,
+        "run_id": "00000000-0000-4000-8000-000000000001",
+        "arm_id": "positive",
+        "observed_at": "2030-01-01T00:00:00Z",
+        "kind": "fault",
+        "source": {
+          "component": "fault-proxy",
+          "instance_id": "fixture-observer"
+        },
+        "fault": "release-hold",
+        "action": "reached",
+        "correlation_id": "00000000-0000-4000-8000-000000000002",
+        "project": "ACME"
+      }
+    },
+    {
+      "schema": "DriverEvent",
+      "value": {
+        "sequence": 3,
+        "run_id": "00000000-0000-4000-8000-000000000001",
+        "arm_id": "positive",
+        "observed_at": "2030-01-01T00:00:00Z",
+        "kind": "leaf-exchange",
+        "source": {
+          "component": "driver",
+          "instance_id": "fixture-observer"
+        },
+        "request_id": "00000000-0000-4000-8000-000000000002",
+        "method": "GET",
+        "path": "/v1/observations?after=0",
+        "status": 200,
+        "journal_through": 9
+      }
+    },
+    {
+      "schema": "DriverEvent",
+      "value": {
+        "sequence": 4,
+        "run_id": "00000000-0000-4000-8000-000000000001",
+        "arm_id": "positive",
+        "observed_at": "2030-01-01T00:00:00Z",
+        "kind": "checkpoint",
+        "source": {
+          "component": "driver",
+          "instance_id": "fixture-observer"
+        },
+        "checkpoint": "watch-r13-observed",
+        "observation_refs": [1]
+      }
+    }
+  ],
+  "exchanges": [
+    {
+      "operation": "observations",
+      "request": {
+        "method": "GET",
+        "path": "/v1/observations?after=0",
+        "headers": {
+          "X-Scene-Version": "1",
+          "X-Scene-Run-ID": "00000000-0000-4000-8000-000000000001",
+          "X-Scene-Request-ID": "00000000-0000-4000-8000-000000000002",
+          "X-Scene-Deadline": "2030-01-01T04:00:00Z"
+        },
+        "body": null
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "adapter_version": 1,
+          "run_id": "00000000-0000-4000-8000-000000000001",
+          "request_id": "00000000-0000-4000-8000-000000000002",
+          "journal_through": 9,
+          "events": [
+            {
+              "sequence": 1,
+              "run_id": "00000000-0000-4000-8000-000000000001",
+              "arm_id": null,
+              "observed_at": "2030-01-01T00:00:00Z",
+              "kind": "kubernetes",
+              "source": {
+                "component": "scene-observer",
+                "instance_id": "fixture-observer"
+              },
+              "verb": "ADDED",
+              "resource": {
+                "kind": "ServiceAccount",
+                "namespace": "legion-acme-sessions",
+                "name": "session-watch",
+                "uid": "00000000-0000-4000-8000-000000000003"
+              },
+              "resource_version": "1",
+              "phase": null,
+              "status": {},
+              "deletion_timestamp": null
+            },
+            {
+              "sequence": 2,
+              "run_id": "00000000-0000-4000-8000-000000000001",
+              "arm_id": null,
+              "observed_at": "2030-01-01T00:00:00Z",
+              "kind": "checkpoint",
+              "source": {
+                "component": "scene-observer",
+                "instance_id": "fixture-observer"
+              },
+              "checkpoint": "prepared",
+              "observation_refs": [1]
+            },
+            {
+              "sequence": 3,
+              "run_id": "00000000-0000-4000-8000-000000000001",
+              "arm_id": "positive",
+              "observed_at": "2030-01-01T00:00:00Z",
+              "kind": "kubernetes",
+              "source": {
+                "component": "scene-observer",
+                "instance_id": "fixture-observer"
+              },
+              "verb": "ADDED",
+              "resource": {
+                "kind": "Pod",
+                "namespace": "legion-acme-sessions",
+                "name": "session-watch-1",
+                "uid": "00000000-0000-4000-8000-000000000003"
+              },
+              "resource_version": "2",
+              "phase": "Running",
+              "status": {
+                "phase": "Running",
+                "conditions": [
+                  {
+                    "type": "Ready",
+                    "status": "True",
+                    "lastTransitionTime": "2030-01-01T00:00:00Z"
+                  }
+                ]
+              },
+              "deletion_timestamp": null
+            },
+            {
+              "sequence": 4,
+              "run_id": "00000000-0000-4000-8000-000000000001",
+              "arm_id": "positive",
+              "observed_at": "2030-01-01T00:00:00Z",
+              "kind": "writer",
+              "source": {
+                "component": "scene-observer",
+                "instance_id": "fixture-observer"
+              },
+              "session_id": "fixture-session",
+              "writer_sequence": 1,
+              "completed_write_count": 1,
+              "content_sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+              "refs": [
+                {
+                  "ref_sha256": "2222222222222222222222222222222222222222222222222222222222222222",
+                  "object_id": "4444444444444444444444444444444444444444",
+                  "content_sha256": "1111111111111111111111111111111111111111111111111111111111111111"
+                }
+              ]
+            },
+            {
+              "sequence": 5,
+              "run_id": "00000000-0000-4000-8000-000000000001",
+              "arm_id": "positive",
+              "observed_at": "2030-01-01T00:00:00Z",
+              "kind": "workload-image",
+              "source": {
+                "component": "scene-observer",
+                "instance_id": "fixture-observer"
+              },
+              "pod_uid": "00000000-0000-4000-8000-000000000003",
+              "requested_image_ref": "example.invalid/session-image@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "runtime_image_id": "containerd://sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+              "config_digest": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+              "manifest_digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+            },
+            {
+              "sequence": 6,
+              "run_id": "00000000-0000-4000-8000-000000000001",
+              "arm_id": "positive",
+              "observed_at": "2030-01-01T00:00:00Z",
+              "kind": "workload-request",
+              "source": {
+                "component": "scene-observer",
+                "instance_id": "fixture-observer"
+              },
+              "observation_ref": {
+                "journal": "driver",
+                "sequence": 1
+              },
+              "credential": {
+                "kind": "projected-service-account",
+                "subject": "system:serviceaccount:legion-acme-sessions:session-watch"
+              },
+              "method": "GET",
+              "route": "/api/v1/access/projects/ACME/admitted-repositories",
+              "status": 200,
+              "request_sequence": 1
+            },
+            {
+              "sequence": 7,
+              "run_id": "00000000-0000-4000-8000-000000000001",
+              "arm_id": "positive",
+              "observed_at": "2030-01-01T00:00:00Z",
+              "kind": "git-receive",
+              "source": {
+                "component": "git-receiver",
+                "instance_id": "fixture-observer"
+              },
+              "origin_id": "b",
+              "receive_sequence": 1,
+              "refs": [
+                {
+                  "ref_sha256": "2222222222222222222222222222222222222222222222222222222222222222",
+                  "old_object_id": "0000000000000000000000000000000000000000",
+                  "new_object_id": "4444444444444444444444444444444444444444",
+                  "content_sha256": "1111111111111111111111111111111111111111111111111111111111111111"
+                }
+              ],
+              "result_status": "accepted"
+            },
+            {
+              "sequence": 8,
+              "run_id": "00000000-0000-4000-8000-000000000001",
+              "arm_id": "positive",
+              "observed_at": "2030-01-01T00:00:00Z",
+              "kind": "checkpoint",
+              "source": {
+                "component": "scene-observer",
+                "instance_id": "fixture-observer"
+              },
+              "checkpoint": "git-receive-observed",
+              "observation_refs": [7]
+            },
+            {
+              "sequence": 9,
+              "run_id": "00000000-0000-4000-8000-000000000001",
+              "arm_id": "positive",
+              "observed_at": "2030-01-01T00:00:00Z",
+              "kind": "infrastructure-error",
+              "source": {
+                "component": "scene-observer",
+                "instance_id": "fixture-observer"
+              },
+              "operation": "restart-watch",
+              "code": "KUBERNETES_UNAVAILABLE",
+              "message": "Fixture transport disconnected.",
+              "resource": {
+                "kind": "Pod",
+                "namespace": "legion-acme-sessions",
+                "name": "session-watch-1",
+                "uid": "00000000-0000-4000-8000-000000000003"
+              }
+            }
+          ],
+          "next_after": 9
+        }
+      }
+    }
+  ]
+}

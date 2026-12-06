@@ -1,0 +1,40 @@
+{
+  "metadata": {
+    "name": "error-input",
+    "classification": "authored-interface-definition",
+    "adapter_version": 1,
+    "runtime_capture": false
+  },
+  "documents": [],
+  "exchanges": [
+    {
+      "operation": "error-input",
+      "request": {
+        "method": "POST",
+        "path": "/v1/advance",
+        "headers": {
+          "X-Scene-Version": "1",
+          "X-Scene-Run-ID": "00000000-0000-4000-8000-000000000001",
+          "X-Scene-Request-ID": "00000000-0000-4000-8000-000000000002",
+          "X-Scene-Deadline": "2030-01-01T04:00:00Z"
+        },
+        "body": {
+          "step": "unknown-step"
+        }
+      },
+      "response": {
+        "status": 400,
+        "body": {
+          "adapter_version": 1,
+          "run_id": "00000000-0000-4000-8000-000000000001",
+          "request_id": "00000000-0000-4000-8000-000000000002",
+          "journal_through": 0,
+          "error": {
+            "code": "STEP_UNKNOWN",
+            "message": "Unsupported advance step."
+          }
+        }
+      }
+    }
+  ]
+}

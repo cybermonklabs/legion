@@ -1,0 +1,1562 @@
+{
+  "metadata": {
+    "name": "stop-scene",
+    "classification": "authored-interface-definition",
+    "adapter_version": 1,
+    "runtime_capture": false
+  },
+  "documents": [
+    {
+      "schema": "PhysicalRun",
+      "value": {
+        "adapter_version": 1,
+        "run_id": "00000000-0000-4000-8000-000000000001",
+        "check": "c-return-destination-integration",
+        "scenario": "current-destinations",
+        "legion": {
+          "legion_head": "5555555555555555555555555555555555555555",
+          "legion_base": "6666666666666666666666666666666666666666"
+        },
+        "consumer": {
+          "peer_head": "1111111111111111111111111111111111111111",
+          "peer_base": "2222222222222222222222222222222222222222",
+          "tested_revision": "3333333333333333333333333333333333333333"
+        },
+        "image": {
+          "image_ref": "example.invalid/session-image@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "config_digest": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "manifest_digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "source_revision": "3333333333333333333333333333333333333333"
+        },
+        "control_builds": [
+          {
+            "control_id": "restore-old-list",
+            "overlay_sha256": "0000000000000000000000000000000000000000000000000000000000000001",
+            "image": {
+              "image_ref": "example.invalid/session-control@sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+              "config_digest": "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+              "manifest_digest": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+              "source_revision": "3333333333333333333333333333333333333333"
+            }
+          },
+          {
+            "control_id": "shared-access-account",
+            "overlay_sha256": "0000000000000000000000000000000000000000000000000000000000000002",
+            "image": {
+              "image_ref": "example.invalid/session-control@sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+              "config_digest": "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+              "manifest_digest": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+              "source_revision": "3333333333333333333333333333333333333333"
+            }
+          },
+          {
+            "control_id": "shared-private-token",
+            "overlay_sha256": "0000000000000000000000000000000000000000000000000000000000000003",
+            "image": {
+              "image_ref": "example.invalid/session-control@sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+              "config_digest": "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+              "manifest_digest": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+              "source_revision": "3333333333333333333333333333333333333333"
+            }
+          },
+          {
+            "control_id": "private-access-account",
+            "overlay_sha256": "0000000000000000000000000000000000000000000000000000000000000004",
+            "image": {
+              "image_ref": "example.invalid/session-control@sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+              "config_digest": "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+              "manifest_digest": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+              "source_revision": "3333333333333333333333333333333333333333"
+            }
+          },
+          {
+            "control_id": "private-shared-token",
+            "overlay_sha256": "0000000000000000000000000000000000000000000000000000000000000005",
+            "image": {
+              "image_ref": "example.invalid/session-control@sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+              "config_digest": "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+              "manifest_digest": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+              "source_revision": "3333333333333333333333333333333333333333"
+            }
+          },
+          {
+            "control_id": "private-broker-token",
+            "overlay_sha256": "0000000000000000000000000000000000000000000000000000000000000006",
+            "image": {
+              "image_ref": "example.invalid/session-control@sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+              "config_digest": "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+              "manifest_digest": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+              "source_revision": "3333333333333333333333333333333333333333"
+            }
+          },
+          {
+            "control_id": "skip-reread-after-restart",
+            "overlay_sha256": "0000000000000000000000000000000000000000000000000000000000000007",
+            "image": {
+              "image_ref": "example.invalid/session-control@sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+              "config_digest": "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+              "manifest_digest": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+              "source_revision": "3333333333333333333333333333333333333333"
+            }
+          },
+          {
+            "control_id": "skip-reread-after-refusal",
+            "overlay_sha256": "0000000000000000000000000000000000000000000000000000000000000008",
+            "image": {
+              "image_ref": "example.invalid/session-control@sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+              "config_digest": "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+              "manifest_digest": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+              "source_revision": "3333333333333333333333333333333333333333"
+            }
+          },
+          {
+            "control_id": "continue-unreadable",
+            "overlay_sha256": "0000000000000000000000000000000000000000000000000000000000000009",
+            "image": {
+              "image_ref": "example.invalid/session-control@sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+              "config_digest": "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+              "manifest_digest": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+              "source_revision": "3333333333333333333333333333333333333333"
+            }
+          },
+          {
+            "control_id": "continue-empty",
+            "overlay_sha256": "000000000000000000000000000000000000000000000000000000000000000a",
+            "image": {
+              "image_ref": "example.invalid/session-control@sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+              "config_digest": "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+              "manifest_digest": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+              "source_revision": "3333333333333333333333333333333333333333"
+            }
+          },
+          {
+            "control_id": "delete-before-push",
+            "overlay_sha256": "000000000000000000000000000000000000000000000000000000000000000b",
+            "image": {
+              "image_ref": "example.invalid/session-control@sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+              "config_digest": "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+              "manifest_digest": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+              "source_revision": "3333333333333333333333333333333333333333"
+            }
+          },
+          {
+            "control_id": "public-job-unrestricted",
+            "overlay_sha256": "000000000000000000000000000000000000000000000000000000000000000c",
+            "image": {
+              "image_ref": "example.invalid/session-control@sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+              "config_digest": "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+              "manifest_digest": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+              "source_revision": "3333333333333333333333333333333333333333"
+            }
+          },
+          {
+            "control_id": "private-job-unrestricted",
+            "overlay_sha256": "000000000000000000000000000000000000000000000000000000000000000d",
+            "image": {
+              "image_ref": "example.invalid/session-control@sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+              "config_digest": "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+              "manifest_digest": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+              "source_revision": "3333333333333333333333333333333333333333"
+            }
+          },
+          {
+            "control_id": "premature-return-confirmation",
+            "overlay_sha256": "000000000000000000000000000000000000000000000000000000000000000e",
+            "image": {
+              "image_ref": "example.invalid/session-control@sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+              "config_digest": "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+              "manifest_digest": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+              "source_revision": "3333333333333333333333333333333333333333"
+            }
+          },
+          {
+            "control_id": "lose-completed-write",
+            "overlay_sha256": "000000000000000000000000000000000000000000000000000000000000000f",
+            "image": {
+              "image_ref": "example.invalid/session-control@sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+              "config_digest": "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+              "manifest_digest": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+              "source_revision": "3333333333333333333333333333333333333333"
+            }
+          }
+        ],
+        "runtime_mappings": [
+          {
+            "image_ref": "example.invalid/session-image@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "node": "fixture-control-plane",
+            "runtime_image_id": "containerd://sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "config_digest": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "manifest_digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+          },
+          {
+            "image_ref": "example.invalid/session-control@sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+            "node": "fixture-control-plane",
+            "runtime_image_id": "containerd://sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+            "config_digest": "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+            "manifest_digest": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+          }
+        ],
+        "running_images": [],
+        "rendered_subjects": {
+          "shared_watch": "system:serviceaccount:sessions:session-watch",
+          "private_watch": "system:serviceaccount:legion-acme-sessions:session-watch",
+          "store_fence": "system:serviceaccount:sessions:store-fence",
+          "public_job": "system:serviceaccount:sessions:session-preserve",
+          "private_job": "system:serviceaccount:legion-acme-sessions:session-preserve",
+          "public_job_alternate": "system:serviceaccount:sessions:ordinary-save-control",
+          "private_job_alternate": "system:serviceaccount:legion-acme-sessions:ordinary-save-control",
+          "broker_access": "system:serviceaccount:scene-fixtures:broker-access",
+          "stand_ins": {
+            "daemon": "system:serviceaccount:scene-fixtures:daemon",
+            "scheduler": "system:serviceaccount:scene-fixtures:scheduler",
+            "scheduler-transcripts": "system:serviceaccount:scene-fixtures:scheduler-transcripts",
+            "ci-exchange": "system:serviceaccount:scene-fixtures:ci-exchange"
+          }
+        },
+        "backends_sha256": "80677fc218b42fcc6c309a540cfcc0a19a8bcc79a31d95ac402719c955277a23",
+        "ci": {
+          "repository": "example/integration-scene",
+          "workflow": ".github/workflows/unit-tests.yaml",
+          "run_id": 1,
+          "run_attempt": 1,
+          "job_id": "unit-tests-1 / test",
+          "run_url": "https://github.com/example/integration-scene/actions/runs/1",
+          "job_url": "https://github.com/example/integration-scene/actions/runs/1/job/1",
+          "integration_decision": true
+        },
+        "commands": [
+          [
+            "bash",
+            "scripts/e2e/project-privacy.sh",
+            "--check",
+            "c-return-destination-integration",
+            "--head",
+            "5555555555555555555555555555555555555555",
+            "--base",
+            "6666666666666666666666666666666666666666",
+            "--evidence-dir",
+            "/evidence/fixture/c-return-destination-integration",
+            "--private-watch-image",
+            "example.invalid/session-image@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "--private-watch-revision",
+            "3333333333333333333333333333333333333333",
+            "--required-cases",
+            "TestTheActualWatchUsesCurrentDestinationsForEverySave TestTheActualWatchUsesCurrentDestinationsForEverySave/cachedAIsNotRetriedAfterReturnAndRestart TestTheActualWatchUsesCurrentDestinationsForEverySave/sharedClosingWatchReadsR13AsItsOwnSubject TestTheActualWatchUsesCurrentDestinationsForEverySave/privateReturnWatchReadsR13AsItsOwnSubject TestTheActualWatchUsesCurrentDestinationsForEverySave/publicNamespacePreservationJobIsRestricted TestTheActualWatchUsesCurrentDestinationsForEverySave/privateNamespacePreservationJobIsRestricted TestTheActualWatchUsesCurrentDestinationsForEverySave/unreadableListKeepsWork TestTheActualWatchUsesCurrentDestinationsForEverySave/emptyListKeepsWork TestTheActualWatchUsesCurrentDestinationsForEverySave/membershipChangeAfterSelectionCausesFreshRead TestTheActualWatchUsesCurrentDestinationsForEverySave/successfulPushPrecedesDiskDeletion TestTheActualWatchUsesCurrentDestinationsForEverySave/returnCompletesWithCurrentBAndNoWorkLoss"
+          ]
+        ],
+        "started_at": "2030-01-01T00:00:00Z",
+        "finished_at": "2030-01-01T00:01:00Z",
+        "arms": [
+          {
+            "arm_id": "positive",
+            "control_id": null,
+            "started_at": null,
+            "finished_at": null,
+            "deadline": "2030-01-01T04:00:00Z",
+            "status": "missing",
+            "scene_through": 0,
+            "driver_through": 0
+          },
+          {
+            "arm_id": "control:restore-old-list",
+            "control_id": "restore-old-list",
+            "started_at": null,
+            "finished_at": null,
+            "deadline": "2030-01-01T04:00:00Z",
+            "status": "missing",
+            "scene_through": 0,
+            "driver_through": 0
+          },
+          {
+            "arm_id": "control:shared-access-account",
+            "control_id": "shared-access-account",
+            "started_at": null,
+            "finished_at": null,
+            "deadline": "2030-01-01T04:00:00Z",
+            "status": "missing",
+            "scene_through": 0,
+            "driver_through": 0
+          },
+          {
+            "arm_id": "control:shared-private-token",
+            "control_id": "shared-private-token",
+            "started_at": null,
+            "finished_at": null,
+            "deadline": "2030-01-01T04:00:00Z",
+            "status": "missing",
+            "scene_through": 0,
+            "driver_through": 0
+          },
+          {
+            "arm_id": "control:private-access-account",
+            "control_id": "private-access-account",
+            "started_at": null,
+            "finished_at": null,
+            "deadline": "2030-01-01T04:00:00Z",
+            "status": "missing",
+            "scene_through": 0,
+            "driver_through": 0
+          },
+          {
+            "arm_id": "control:private-shared-token",
+            "control_id": "private-shared-token",
+            "started_at": null,
+            "finished_at": null,
+            "deadline": "2030-01-01T04:00:00Z",
+            "status": "missing",
+            "scene_through": 0,
+            "driver_through": 0
+          },
+          {
+            "arm_id": "control:private-broker-token",
+            "control_id": "private-broker-token",
+            "started_at": null,
+            "finished_at": null,
+            "deadline": "2030-01-01T04:00:00Z",
+            "status": "missing",
+            "scene_through": 0,
+            "driver_through": 0
+          },
+          {
+            "arm_id": "control:skip-reread-after-restart",
+            "control_id": "skip-reread-after-restart",
+            "started_at": null,
+            "finished_at": null,
+            "deadline": "2030-01-01T04:00:00Z",
+            "status": "missing",
+            "scene_through": 0,
+            "driver_through": 0
+          },
+          {
+            "arm_id": "control:skip-reread-after-refusal",
+            "control_id": "skip-reread-after-refusal",
+            "started_at": null,
+            "finished_at": null,
+            "deadline": "2030-01-01T04:00:00Z",
+            "status": "missing",
+            "scene_through": 0,
+            "driver_through": 0
+          },
+          {
+            "arm_id": "control:continue-unreadable",
+            "control_id": "continue-unreadable",
+            "started_at": null,
+            "finished_at": null,
+            "deadline": "2030-01-01T04:00:00Z",
+            "status": "missing",
+            "scene_through": 0,
+            "driver_through": 0
+          },
+          {
+            "arm_id": "control:continue-empty",
+            "control_id": "continue-empty",
+            "started_at": null,
+            "finished_at": null,
+            "deadline": "2030-01-01T04:00:00Z",
+            "status": "missing",
+            "scene_through": 0,
+            "driver_through": 0
+          },
+          {
+            "arm_id": "control:delete-before-push",
+            "control_id": "delete-before-push",
+            "started_at": null,
+            "finished_at": null,
+            "deadline": "2030-01-01T04:00:00Z",
+            "status": "missing",
+            "scene_through": 0,
+            "driver_through": 0
+          },
+          {
+            "arm_id": "control:public-job-unrestricted",
+            "control_id": "public-job-unrestricted",
+            "started_at": null,
+            "finished_at": null,
+            "deadline": "2030-01-01T04:00:00Z",
+            "status": "missing",
+            "scene_through": 0,
+            "driver_through": 0
+          },
+          {
+            "arm_id": "control:private-job-unrestricted",
+            "control_id": "private-job-unrestricted",
+            "started_at": null,
+            "finished_at": null,
+            "deadline": "2030-01-01T04:00:00Z",
+            "status": "missing",
+            "scene_through": 0,
+            "driver_through": 0
+          },
+          {
+            "arm_id": "control:premature-return-confirmation",
+            "control_id": "premature-return-confirmation",
+            "started_at": null,
+            "finished_at": null,
+            "deadline": "2030-01-01T04:00:00Z",
+            "status": "missing",
+            "scene_through": 0,
+            "driver_through": 0
+          },
+          {
+            "arm_id": "control:lose-completed-write",
+            "control_id": "lose-completed-write",
+            "started_at": null,
+            "finished_at": null,
+            "deadline": "2030-01-01T04:00:00Z",
+            "status": "missing",
+            "scene_through": 0,
+            "driver_through": 0
+          }
+        ],
+        "cases": [
+          {
+            "case_id": "TestTheActualWatchUsesCurrentDestinationsForEverySave",
+            "positive": {
+              "status": "missing",
+              "reason": "Authored definition; no process was run.",
+              "observation_refs": [],
+              "evidence": []
+            },
+            "controls": {
+              "restore-old-list": {
+                "status": "missing",
+                "reason": "Authored definition; no process was run.",
+                "observation_refs": [],
+                "evidence": []
+              },
+              "shared-access-account": {
+                "status": "missing",
+                "reason": "Authored definition; no process was run.",
+                "observation_refs": [],
+                "evidence": []
+              },
+              "shared-private-token": {
+                "status": "missing",
+                "reason": "Authored definition; no process was run.",
+                "observation_refs": [],
+                "evidence": []
+              },
+              "private-access-account": {
+                "status": "missing",
+                "reason": "Authored definition; no process was run.",
+                "observation_refs": [],
+                "evidence": []
+              },
+              "private-shared-token": {
+                "status": "missing",
+                "reason": "Authored definition; no process was run.",
+                "observation_refs": [],
+                "evidence": []
+              },
+              "private-broker-token": {
+                "status": "missing",
+                "reason": "Authored definition; no process was run.",
+                "observation_refs": [],
+                "evidence": []
+              },
+              "skip-reread-after-restart": {
+                "status": "missing",
+                "reason": "Authored definition; no process was run.",
+                "observation_refs": [],
+                "evidence": []
+              },
+              "skip-reread-after-refusal": {
+                "status": "missing",
+                "reason": "Authored definition; no process was run.",
+                "observation_refs": [],
+                "evidence": []
+              },
+              "continue-unreadable": {
+                "status": "missing",
+                "reason": "Authored definition; no process was run.",
+                "observation_refs": [],
+                "evidence": []
+              },
+              "continue-empty": {
+                "status": "missing",
+                "reason": "Authored definition; no process was run.",
+                "observation_refs": [],
+                "evidence": []
+              },
+              "delete-before-push": {
+                "status": "missing",
+                "reason": "Authored definition; no process was run.",
+                "observation_refs": [],
+                "evidence": []
+              },
+              "public-job-unrestricted": {
+                "status": "missing",
+                "reason": "Authored definition; no process was run.",
+                "observation_refs": [],
+                "evidence": []
+              },
+              "private-job-unrestricted": {
+                "status": "missing",
+                "reason": "Authored definition; no process was run.",
+                "observation_refs": [],
+                "evidence": []
+              },
+              "premature-return-confirmation": {
+                "status": "missing",
+                "reason": "Authored definition; no process was run.",
+                "observation_refs": [],
+                "evidence": []
+              },
+              "lose-completed-write": {
+                "status": "missing",
+                "reason": "Authored definition; no process was run.",
+                "observation_refs": [],
+                "evidence": []
+              }
+            }
+          },
+          {
+            "case_id": "TestTheActualWatchUsesCurrentDestinationsForEverySave/cachedAIsNotRetriedAfterReturnAndRestart",
+            "positive": {
+              "status": "missing",
+              "reason": "Authored definition; no process was run.",
+              "observation_refs": [],
+              "evidence": []
+            },
+            "controls": {
+              "restore-old-list": {
+                "status": "missing",
+                "reason": "Authored definition; no process was run.",
+                "observation_refs": [],
+                "evidence": []
+              },
+              "skip-reread-after-restart": {
+                "status": "missing",
+                "reason": "Authored definition; no process was run.",
+                "observation_refs": [],
+                "evidence": []
+              }
+            }
+          },
+          {
+            "case_id": "TestTheActualWatchUsesCurrentDestinationsForEverySave/sharedClosingWatchReadsR13AsItsOwnSubject",
+            "positive": {
+              "status": "missing",
+              "reason": "Authored definition; no process was run.",
+              "observation_refs": [],
+              "evidence": []
+            },
+            "controls": {
+              "shared-access-account": {
+                "status": "missing",
+                "reason": "Authored definition; no process was run.",
+                "observation_refs": [],
+                "evidence": []
+              },
+              "shared-private-token": {
+                "status": "missing",
+                "reason": "Authored definition; no process was run.",
+                "observation_refs": [],
+                "evidence": []
+              }
+            }
+          },
+          {
+            "case_id": "TestTheActualWatchUsesCurrentDestinationsForEverySave/privateReturnWatchReadsR13AsItsOwnSubject",
+            "positive": {
+              "status": "missing",
+              "reason": "Authored definition; no process was run.",
+              "observation_refs": [],
+              "evidence": []
+            },
+            "controls": {
+              "private-access-account": {
+                "status": "missing",
+                "reason": "Authored definition; no process was run.",
+                "observation_refs": [],
+                "evidence": []
+              },
+              "private-shared-token": {
+                "status": "missing",
+                "reason": "Authored definition; no process was run.",
+                "observation_refs": [],
+                "evidence": []
+              },
+              "private-broker-token": {
+                "status": "missing",
+                "reason": "Authored definition; no process was run.",
+                "observation_refs": [],
+                "evidence": []
+              }
+            }
+          },
+          {
+            "case_id": "TestTheActualWatchUsesCurrentDestinationsForEverySave/publicNamespacePreservationJobIsRestricted",
+            "positive": {
+              "status": "missing",
+              "reason": "Authored definition; no process was run.",
+              "observation_refs": [],
+              "evidence": []
+            },
+            "controls": {
+              "public-job-unrestricted": {
+                "status": "missing",
+                "reason": "Authored definition; no process was run.",
+                "observation_refs": [],
+                "evidence": []
+              }
+            }
+          },
+          {
+            "case_id": "TestTheActualWatchUsesCurrentDestinationsForEverySave/privateNamespacePreservationJobIsRestricted",
+            "positive": {
+              "status": "missing",
+              "reason": "Authored definition; no process was run.",
+              "observation_refs": [],
+              "evidence": []
+            },
+            "controls": {
+              "private-job-unrestricted": {
+                "status": "missing",
+                "reason": "Authored definition; no process was run.",
+                "observation_refs": [],
+                "evidence": []
+              }
+            }
+          },
+          {
+            "case_id": "TestTheActualWatchUsesCurrentDestinationsForEverySave/unreadableListKeepsWork",
+            "positive": {
+              "status": "missing",
+              "reason": "Authored definition; no process was run.",
+              "observation_refs": [],
+              "evidence": []
+            },
+            "controls": {
+              "continue-unreadable": {
+                "status": "missing",
+                "reason": "Authored definition; no process was run.",
+                "observation_refs": [],
+                "evidence": []
+              }
+            }
+          },
+          {
+            "case_id": "TestTheActualWatchUsesCurrentDestinationsForEverySave/emptyListKeepsWork",
+            "positive": {
+              "status": "missing",
+              "reason": "Authored definition; no process was run.",
+              "observation_refs": [],
+              "evidence": []
+            },
+            "controls": {
+              "continue-empty": {
+                "status": "missing",
+                "reason": "Authored definition; no process was run.",
+                "observation_refs": [],
+                "evidence": []
+              }
+            }
+          },
+          {
+            "case_id": "TestTheActualWatchUsesCurrentDestinationsForEverySave/membershipChangeAfterSelectionCausesFreshRead",
+            "positive": {
+              "status": "missing",
+              "reason": "Authored definition; no process was run.",
+              "observation_refs": [],
+              "evidence": []
+            },
+            "controls": {
+              "skip-reread-after-refusal": {
+                "status": "missing",
+                "reason": "Authored definition; no process was run.",
+                "observation_refs": [],
+                "evidence": []
+              }
+            }
+          },
+          {
+            "case_id": "TestTheActualWatchUsesCurrentDestinationsForEverySave/successfulPushPrecedesDiskDeletion",
+            "positive": {
+              "status": "missing",
+              "reason": "Authored definition; no process was run.",
+              "observation_refs": [],
+              "evidence": []
+            },
+            "controls": {
+              "delete-before-push": {
+                "status": "missing",
+                "reason": "Authored definition; no process was run.",
+                "observation_refs": [],
+                "evidence": []
+              }
+            }
+          },
+          {
+            "case_id": "TestTheActualWatchUsesCurrentDestinationsForEverySave/returnCompletesWithCurrentBAndNoWorkLoss",
+            "positive": {
+              "status": "missing",
+              "reason": "Authored definition; no process was run.",
+              "observation_refs": [],
+              "evidence": []
+            },
+            "controls": {
+              "restore-old-list": {
+                "status": "missing",
+                "reason": "Authored definition; no process was run.",
+                "observation_refs": [],
+                "evidence": []
+              },
+              "premature-return-confirmation": {
+                "status": "missing",
+                "reason": "Authored definition; no process was run.",
+                "observation_refs": [],
+                "evidence": []
+              },
+              "lose-completed-write": {
+                "status": "missing",
+                "reason": "Authored definition; no process was run.",
+                "observation_refs": [],
+                "evidence": []
+              }
+            }
+          }
+        ],
+        "journals": [
+          {
+            "journal": "scene",
+            "file": {
+              "path": "scene-journal.jsonl",
+              "sha256": "8888888888888888888888888888888888888888888888888888888888888888"
+            },
+            "through": 0
+          },
+          {
+            "journal": "driver",
+            "file": {
+              "path": "driver-journal.jsonl",
+              "sha256": "8888888888888888888888888888888888888888888888888888888888888888"
+            },
+            "through": 0
+          }
+        ],
+        "artifacts": [
+          {
+            "path": "manifest.json",
+            "sha256": "9999999999999999999999999999999999999999999999999999999999999999"
+          },
+          {
+            "path": "cases.jsonl",
+            "sha256": "9999999999999999999999999999999999999999999999999999999999999999"
+          },
+          {
+            "path": "summary.json",
+            "sha256": "9999999999999999999999999999999999999999999999999999999999999999"
+          }
+        ],
+        "summary": {
+          "passed": 0,
+          "failed": 0,
+          "skipped": 0,
+          "missing": 11
+        }
+      }
+    }
+  ],
+  "exchanges": [
+    {
+      "operation": "stop",
+      "request": {
+        "method": "POST",
+        "path": "/v1/stop",
+        "headers": {
+          "X-Scene-Version": "1",
+          "X-Scene-Run-ID": "00000000-0000-4000-8000-000000000001",
+          "X-Scene-Request-ID": "00000000-0000-4000-8000-000000000002",
+          "X-Scene-Deadline": "2030-01-01T04:00:00Z"
+        },
+        "body": {
+          "scope": "scene"
+        }
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "adapter_version": 1,
+          "run_id": "00000000-0000-4000-8000-000000000001",
+          "request_id": "00000000-0000-4000-8000-000000000002",
+          "journal_through": 0,
+          "phase": "stopped"
+        }
+      }
+    },
+    {
+      "operation": "final",
+      "request": {
+        "method": "POST",
+        "path": "/v1/final",
+        "headers": {
+          "X-Scene-Version": "1",
+          "X-Scene-Run-ID": "00000000-0000-4000-8000-000000000001",
+          "X-Scene-Request-ID": "00000000-0000-4000-8000-000000000002",
+          "X-Scene-Deadline": "2030-01-01T04:00:00Z"
+        },
+        "body": {
+          "record": {
+            "adapter_version": 1,
+            "run_id": "00000000-0000-4000-8000-000000000001",
+            "check": "c-return-destination-integration",
+            "scenario": "current-destinations",
+            "legion": {
+              "legion_head": "5555555555555555555555555555555555555555",
+              "legion_base": "6666666666666666666666666666666666666666"
+            },
+            "consumer": {
+              "peer_head": "1111111111111111111111111111111111111111",
+              "peer_base": "2222222222222222222222222222222222222222",
+              "tested_revision": "3333333333333333333333333333333333333333"
+            },
+            "image": {
+              "image_ref": "example.invalid/session-image@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "config_digest": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+              "manifest_digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "source_revision": "3333333333333333333333333333333333333333"
+            },
+            "control_builds": [
+              {
+                "control_id": "restore-old-list",
+                "overlay_sha256": "0000000000000000000000000000000000000000000000000000000000000001",
+                "image": {
+                  "image_ref": "example.invalid/session-control@sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+                  "config_digest": "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+                  "manifest_digest": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+                  "source_revision": "3333333333333333333333333333333333333333"
+                }
+              },
+              {
+                "control_id": "shared-access-account",
+                "overlay_sha256": "0000000000000000000000000000000000000000000000000000000000000002",
+                "image": {
+                  "image_ref": "example.invalid/session-control@sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+                  "config_digest": "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+                  "manifest_digest": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+                  "source_revision": "3333333333333333333333333333333333333333"
+                }
+              },
+              {
+                "control_id": "shared-private-token",
+                "overlay_sha256": "0000000000000000000000000000000000000000000000000000000000000003",
+                "image": {
+                  "image_ref": "example.invalid/session-control@sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+                  "config_digest": "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+                  "manifest_digest": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+                  "source_revision": "3333333333333333333333333333333333333333"
+                }
+              },
+              {
+                "control_id": "private-access-account",
+                "overlay_sha256": "0000000000000000000000000000000000000000000000000000000000000004",
+                "image": {
+                  "image_ref": "example.invalid/session-control@sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+                  "config_digest": "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+                  "manifest_digest": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+                  "source_revision": "3333333333333333333333333333333333333333"
+                }
+              },
+              {
+                "control_id": "private-shared-token",
+                "overlay_sha256": "0000000000000000000000000000000000000000000000000000000000000005",
+                "image": {
+                  "image_ref": "example.invalid/session-control@sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+                  "config_digest": "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+                  "manifest_digest": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+                  "source_revision": "3333333333333333333333333333333333333333"
+                }
+              },
+              {
+                "control_id": "private-broker-token",
+                "overlay_sha256": "0000000000000000000000000000000000000000000000000000000000000006",
+                "image": {
+                  "image_ref": "example.invalid/session-control@sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+                  "config_digest": "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+                  "manifest_digest": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+                  "source_revision": "3333333333333333333333333333333333333333"
+                }
+              },
+              {
+                "control_id": "skip-reread-after-restart",
+                "overlay_sha256": "0000000000000000000000000000000000000000000000000000000000000007",
+                "image": {
+                  "image_ref": "example.invalid/session-control@sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+                  "config_digest": "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+                  "manifest_digest": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+                  "source_revision": "3333333333333333333333333333333333333333"
+                }
+              },
+              {
+                "control_id": "skip-reread-after-refusal",
+                "overlay_sha256": "0000000000000000000000000000000000000000000000000000000000000008",
+                "image": {
+                  "image_ref": "example.invalid/session-control@sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+                  "config_digest": "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+                  "manifest_digest": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+                  "source_revision": "3333333333333333333333333333333333333333"
+                }
+              },
+              {
+                "control_id": "continue-unreadable",
+                "overlay_sha256": "0000000000000000000000000000000000000000000000000000000000000009",
+                "image": {
+                  "image_ref": "example.invalid/session-control@sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+                  "config_digest": "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+                  "manifest_digest": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+                  "source_revision": "3333333333333333333333333333333333333333"
+                }
+              },
+              {
+                "control_id": "continue-empty",
+                "overlay_sha256": "000000000000000000000000000000000000000000000000000000000000000a",
+                "image": {
+                  "image_ref": "example.invalid/session-control@sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+                  "config_digest": "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+                  "manifest_digest": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+                  "source_revision": "3333333333333333333333333333333333333333"
+                }
+              },
+              {
+                "control_id": "delete-before-push",
+                "overlay_sha256": "000000000000000000000000000000000000000000000000000000000000000b",
+                "image": {
+                  "image_ref": "example.invalid/session-control@sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+                  "config_digest": "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+                  "manifest_digest": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+                  "source_revision": "3333333333333333333333333333333333333333"
+                }
+              },
+              {
+                "control_id": "public-job-unrestricted",
+                "overlay_sha256": "000000000000000000000000000000000000000000000000000000000000000c",
+                "image": {
+                  "image_ref": "example.invalid/session-control@sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+                  "config_digest": "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+                  "manifest_digest": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+                  "source_revision": "3333333333333333333333333333333333333333"
+                }
+              },
+              {
+                "control_id": "private-job-unrestricted",
+                "overlay_sha256": "000000000000000000000000000000000000000000000000000000000000000d",
+                "image": {
+                  "image_ref": "example.invalid/session-control@sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+                  "config_digest": "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+                  "manifest_digest": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+                  "source_revision": "3333333333333333333333333333333333333333"
+                }
+              },
+              {
+                "control_id": "premature-return-confirmation",
+                "overlay_sha256": "000000000000000000000000000000000000000000000000000000000000000e",
+                "image": {
+                  "image_ref": "example.invalid/session-control@sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+                  "config_digest": "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+                  "manifest_digest": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+                  "source_revision": "3333333333333333333333333333333333333333"
+                }
+              },
+              {
+                "control_id": "lose-completed-write",
+                "overlay_sha256": "000000000000000000000000000000000000000000000000000000000000000f",
+                "image": {
+                  "image_ref": "example.invalid/session-control@sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+                  "config_digest": "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+                  "manifest_digest": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+                  "source_revision": "3333333333333333333333333333333333333333"
+                }
+              }
+            ],
+            "runtime_mappings": [
+              {
+                "image_ref": "example.invalid/session-image@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                "node": "fixture-control-plane",
+                "runtime_image_id": "containerd://sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+                "config_digest": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+                "manifest_digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+              },
+              {
+                "image_ref": "example.invalid/session-control@sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+                "node": "fixture-control-plane",
+                "runtime_image_id": "containerd://sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+                "config_digest": "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+                "manifest_digest": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+              }
+            ],
+            "running_images": [],
+            "rendered_subjects": {
+              "shared_watch": "system:serviceaccount:sessions:session-watch",
+              "private_watch": "system:serviceaccount:legion-acme-sessions:session-watch",
+              "store_fence": "system:serviceaccount:sessions:store-fence",
+              "public_job": "system:serviceaccount:sessions:session-preserve",
+              "private_job": "system:serviceaccount:legion-acme-sessions:session-preserve",
+              "public_job_alternate": "system:serviceaccount:sessions:ordinary-save-control",
+              "private_job_alternate": "system:serviceaccount:legion-acme-sessions:ordinary-save-control",
+              "broker_access": "system:serviceaccount:scene-fixtures:broker-access",
+              "stand_ins": {
+                "daemon": "system:serviceaccount:scene-fixtures:daemon",
+                "scheduler": "system:serviceaccount:scene-fixtures:scheduler",
+                "scheduler-transcripts": "system:serviceaccount:scene-fixtures:scheduler-transcripts",
+                "ci-exchange": "system:serviceaccount:scene-fixtures:ci-exchange"
+              }
+            },
+            "backends_sha256": "80677fc218b42fcc6c309a540cfcc0a19a8bcc79a31d95ac402719c955277a23",
+            "ci": {
+              "repository": "example/integration-scene",
+              "workflow": ".github/workflows/unit-tests.yaml",
+              "run_id": 1,
+              "run_attempt": 1,
+              "job_id": "unit-tests-1 / test",
+              "run_url": "https://github.com/example/integration-scene/actions/runs/1",
+              "job_url": "https://github.com/example/integration-scene/actions/runs/1/job/1",
+              "integration_decision": true
+            },
+            "commands": [
+              [
+                "bash",
+                "scripts/e2e/project-privacy.sh",
+                "--check",
+                "c-return-destination-integration",
+                "--head",
+                "5555555555555555555555555555555555555555",
+                "--base",
+                "6666666666666666666666666666666666666666",
+                "--evidence-dir",
+                "/evidence/fixture/c-return-destination-integration",
+                "--private-watch-image",
+                "example.invalid/session-image@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                "--private-watch-revision",
+                "3333333333333333333333333333333333333333",
+                "--required-cases",
+                "TestTheActualWatchUsesCurrentDestinationsForEverySave TestTheActualWatchUsesCurrentDestinationsForEverySave/cachedAIsNotRetriedAfterReturnAndRestart TestTheActualWatchUsesCurrentDestinationsForEverySave/sharedClosingWatchReadsR13AsItsOwnSubject TestTheActualWatchUsesCurrentDestinationsForEverySave/privateReturnWatchReadsR13AsItsOwnSubject TestTheActualWatchUsesCurrentDestinationsForEverySave/publicNamespacePreservationJobIsRestricted TestTheActualWatchUsesCurrentDestinationsForEverySave/privateNamespacePreservationJobIsRestricted TestTheActualWatchUsesCurrentDestinationsForEverySave/unreadableListKeepsWork TestTheActualWatchUsesCurrentDestinationsForEverySave/emptyListKeepsWork TestTheActualWatchUsesCurrentDestinationsForEverySave/membershipChangeAfterSelectionCausesFreshRead TestTheActualWatchUsesCurrentDestinationsForEverySave/successfulPushPrecedesDiskDeletion TestTheActualWatchUsesCurrentDestinationsForEverySave/returnCompletesWithCurrentBAndNoWorkLoss"
+              ]
+            ],
+            "started_at": "2030-01-01T00:00:00Z",
+            "finished_at": "2030-01-01T00:01:00Z",
+            "arms": [
+              {
+                "arm_id": "positive",
+                "control_id": null,
+                "started_at": null,
+                "finished_at": null,
+                "deadline": "2030-01-01T04:00:00Z",
+                "status": "missing",
+                "scene_through": 0,
+                "driver_through": 0
+              },
+              {
+                "arm_id": "control:restore-old-list",
+                "control_id": "restore-old-list",
+                "started_at": null,
+                "finished_at": null,
+                "deadline": "2030-01-01T04:00:00Z",
+                "status": "missing",
+                "scene_through": 0,
+                "driver_through": 0
+              },
+              {
+                "arm_id": "control:shared-access-account",
+                "control_id": "shared-access-account",
+                "started_at": null,
+                "finished_at": null,
+                "deadline": "2030-01-01T04:00:00Z",
+                "status": "missing",
+                "scene_through": 0,
+                "driver_through": 0
+              },
+              {
+                "arm_id": "control:shared-private-token",
+                "control_id": "shared-private-token",
+                "started_at": null,
+                "finished_at": null,
+                "deadline": "2030-01-01T04:00:00Z",
+                "status": "missing",
+                "scene_through": 0,
+                "driver_through": 0
+              },
+              {
+                "arm_id": "control:private-access-account",
+                "control_id": "private-access-account",
+                "started_at": null,
+                "finished_at": null,
+                "deadline": "2030-01-01T04:00:00Z",
+                "status": "missing",
+                "scene_through": 0,
+                "driver_through": 0
+              },
+              {
+                "arm_id": "control:private-shared-token",
+                "control_id": "private-shared-token",
+                "started_at": null,
+                "finished_at": null,
+                "deadline": "2030-01-01T04:00:00Z",
+                "status": "missing",
+                "scene_through": 0,
+                "driver_through": 0
+              },
+              {
+                "arm_id": "control:private-broker-token",
+                "control_id": "private-broker-token",
+                "started_at": null,
+                "finished_at": null,
+                "deadline": "2030-01-01T04:00:00Z",
+                "status": "missing",
+                "scene_through": 0,
+                "driver_through": 0
+              },
+              {
+                "arm_id": "control:skip-reread-after-restart",
+                "control_id": "skip-reread-after-restart",
+                "started_at": null,
+                "finished_at": null,
+                "deadline": "2030-01-01T04:00:00Z",
+                "status": "missing",
+                "scene_through": 0,
+                "driver_through": 0
+              },
+              {
+                "arm_id": "control:skip-reread-after-refusal",
+                "control_id": "skip-reread-after-refusal",
+                "started_at": null,
+                "finished_at": null,
+                "deadline": "2030-01-01T04:00:00Z",
+                "status": "missing",
+                "scene_through": 0,
+                "driver_through": 0
+              },
+              {
+                "arm_id": "control:continue-unreadable",
+                "control_id": "continue-unreadable",
+                "started_at": null,
+                "finished_at": null,
+                "deadline": "2030-01-01T04:00:00Z",
+                "status": "missing",
+                "scene_through": 0,
+                "driver_through": 0
+              },
+              {
+                "arm_id": "control:continue-empty",
+                "control_id": "continue-empty",
+                "started_at": null,
+                "finished_at": null,
+                "deadline": "2030-01-01T04:00:00Z",
+                "status": "missing",
+                "scene_through": 0,
+                "driver_through": 0
+              },
+              {
+                "arm_id": "control:delete-before-push",
+                "control_id": "delete-before-push",
+                "started_at": null,
+                "finished_at": null,
+                "deadline": "2030-01-01T04:00:00Z",
+                "status": "missing",
+                "scene_through": 0,
+                "driver_through": 0
+              },
+              {
+                "arm_id": "control:public-job-unrestricted",
+                "control_id": "public-job-unrestricted",
+                "started_at": null,
+                "finished_at": null,
+                "deadline": "2030-01-01T04:00:00Z",
+                "status": "missing",
+                "scene_through": 0,
+                "driver_through": 0
+              },
+              {
+                "arm_id": "control:private-job-unrestricted",
+                "control_id": "private-job-unrestricted",
+                "started_at": null,
+                "finished_at": null,
+                "deadline": "2030-01-01T04:00:00Z",
+                "status": "missing",
+                "scene_through": 0,
+                "driver_through": 0
+              },
+              {
+                "arm_id": "control:premature-return-confirmation",
+                "control_id": "premature-return-confirmation",
+                "started_at": null,
+                "finished_at": null,
+                "deadline": "2030-01-01T04:00:00Z",
+                "status": "missing",
+                "scene_through": 0,
+                "driver_through": 0
+              },
+              {
+                "arm_id": "control:lose-completed-write",
+                "control_id": "lose-completed-write",
+                "started_at": null,
+                "finished_at": null,
+                "deadline": "2030-01-01T04:00:00Z",
+                "status": "missing",
+                "scene_through": 0,
+                "driver_through": 0
+              }
+            ],
+            "cases": [
+              {
+                "case_id": "TestTheActualWatchUsesCurrentDestinationsForEverySave",
+                "positive": {
+                  "status": "missing",
+                  "reason": "Authored definition; no process was run.",
+                  "observation_refs": [],
+                  "evidence": []
+                },
+                "controls": {
+                  "restore-old-list": {
+                    "status": "missing",
+                    "reason": "Authored definition; no process was run.",
+                    "observation_refs": [],
+                    "evidence": []
+                  },
+                  "shared-access-account": {
+                    "status": "missing",
+                    "reason": "Authored definition; no process was run.",
+                    "observation_refs": [],
+                    "evidence": []
+                  },
+                  "shared-private-token": {
+                    "status": "missing",
+                    "reason": "Authored definition; no process was run.",
+                    "observation_refs": [],
+                    "evidence": []
+                  },
+                  "private-access-account": {
+                    "status": "missing",
+                    "reason": "Authored definition; no process was run.",
+                    "observation_refs": [],
+                    "evidence": []
+                  },
+                  "private-shared-token": {
+                    "status": "missing",
+                    "reason": "Authored definition; no process was run.",
+                    "observation_refs": [],
+                    "evidence": []
+                  },
+                  "private-broker-token": {
+                    "status": "missing",
+                    "reason": "Authored definition; no process was run.",
+                    "observation_refs": [],
+                    "evidence": []
+                  },
+                  "skip-reread-after-restart": {
+                    "status": "missing",
+                    "reason": "Authored definition; no process was run.",
+                    "observation_refs": [],
+                    "evidence": []
+                  },
+                  "skip-reread-after-refusal": {
+                    "status": "missing",
+                    "reason": "Authored definition; no process was run.",
+                    "observation_refs": [],
+                    "evidence": []
+                  },
+                  "continue-unreadable": {
+                    "status": "missing",
+                    "reason": "Authored definition; no process was run.",
+                    "observation_refs": [],
+                    "evidence": []
+                  },
+                  "continue-empty": {
+                    "status": "missing",
+                    "reason": "Authored definition; no process was run.",
+                    "observation_refs": [],
+                    "evidence": []
+                  },
+                  "delete-before-push": {
+                    "status": "missing",
+                    "reason": "Authored definition; no process was run.",
+                    "observation_refs": [],
+                    "evidence": []
+                  },
+                  "public-job-unrestricted": {
+                    "status": "missing",
+                    "reason": "Authored definition; no process was run.",
+                    "observation_refs": [],
+                    "evidence": []
+                  },
+                  "private-job-unrestricted": {
+                    "status": "missing",
+                    "reason": "Authored definition; no process was run.",
+                    "observation_refs": [],
+                    "evidence": []
+                  },
+                  "premature-return-confirmation": {
+                    "status": "missing",
+                    "reason": "Authored definition; no process was run.",
+                    "observation_refs": [],
+                    "evidence": []
+                  },
+                  "lose-completed-write": {
+                    "status": "missing",
+                    "reason": "Authored definition; no process was run.",
+                    "observation_refs": [],
+                    "evidence": []
+                  }
+                }
+              },
+              {
+                "case_id": "TestTheActualWatchUsesCurrentDestinationsForEverySave/cachedAIsNotRetriedAfterReturnAndRestart",
+                "positive": {
+                  "status": "missing",
+                  "reason": "Authored definition; no process was run.",
+                  "observation_refs": [],
+                  "evidence": []
+                },
+                "controls": {
+                  "restore-old-list": {
+                    "status": "missing",
+                    "reason": "Authored definition; no process was run.",
+                    "observation_refs": [],
+                    "evidence": []
+                  },
+                  "skip-reread-after-restart": {
+                    "status": "missing",
+                    "reason": "Authored definition; no process was run.",
+                    "observation_refs": [],
+                    "evidence": []
+                  }
+                }
+              },
+              {
+                "case_id": "TestTheActualWatchUsesCurrentDestinationsForEverySave/sharedClosingWatchReadsR13AsItsOwnSubject",
+                "positive": {
+                  "status": "missing",
+                  "reason": "Authored definition; no process was run.",
+                  "observation_refs": [],
+                  "evidence": []
+                },
+                "controls": {
+                  "shared-access-account": {
+                    "status": "missing",
+                    "reason": "Authored definition; no process was run.",
+                    "observation_refs": [],
+                    "evidence": []
+                  },
+                  "shared-private-token": {
+                    "status": "missing",
+                    "reason": "Authored definition; no process was run.",
+                    "observation_refs": [],
+                    "evidence": []
+                  }
+                }
+              },
+              {
+                "case_id": "TestTheActualWatchUsesCurrentDestinationsForEverySave/privateReturnWatchReadsR13AsItsOwnSubject",
+                "positive": {
+                  "status": "missing",
+                  "reason": "Authored definition; no process was run.",
+                  "observation_refs": [],
+                  "evidence": []
+                },
+                "controls": {
+                  "private-access-account": {
+                    "status": "missing",
+                    "reason": "Authored definition; no process was run.",
+                    "observation_refs": [],
+                    "evidence": []
+                  },
+                  "private-shared-token": {
+                    "status": "missing",
+                    "reason": "Authored definition; no process was run.",
+                    "observation_refs": [],
+                    "evidence": []
+                  },
+                  "private-broker-token": {
+                    "status": "missing",
+                    "reason": "Authored definition; no process was run.",
+                    "observation_refs": [],
+                    "evidence": []
+                  }
+                }
+              },
+              {
+                "case_id": "TestTheActualWatchUsesCurrentDestinationsForEverySave/publicNamespacePreservationJobIsRestricted",
+                "positive": {
+                  "status": "missing",
+                  "reason": "Authored definition; no process was run.",
+                  "observation_refs": [],
+                  "evidence": []
+                },
+                "controls": {
+                  "public-job-unrestricted": {
+                    "status": "missing",
+                    "reason": "Authored definition; no process was run.",
+                    "observation_refs": [],
+                    "evidence": []
+                  }
+                }
+              },
+              {
+                "case_id": "TestTheActualWatchUsesCurrentDestinationsForEverySave/privateNamespacePreservationJobIsRestricted",
+                "positive": {
+                  "status": "missing",
+                  "reason": "Authored definition; no process was run.",
+                  "observation_refs": [],
+                  "evidence": []
+                },
+                "controls": {
+                  "private-job-unrestricted": {
+                    "status": "missing",
+                    "reason": "Authored definition; no process was run.",
+                    "observation_refs": [],
+                    "evidence": []
+                  }
+                }
+              },
+              {
+                "case_id": "TestTheActualWatchUsesCurrentDestinationsForEverySave/unreadableListKeepsWork",
+                "positive": {
+                  "status": "missing",
+                  "reason": "Authored definition; no process was run.",
+                  "observation_refs": [],
+                  "evidence": []
+                },
+                "controls": {
+                  "continue-unreadable": {
+                    "status": "missing",
+                    "reason": "Authored definition; no process was run.",
+                    "observation_refs": [],
+                    "evidence": []
+                  }
+                }
+              },
+              {
+                "case_id": "TestTheActualWatchUsesCurrentDestinationsForEverySave/emptyListKeepsWork",
+                "positive": {
+                  "status": "missing",
+                  "reason": "Authored definition; no process was run.",
+                  "observation_refs": [],
+                  "evidence": []
+                },
+                "controls": {
+                  "continue-empty": {
+                    "status": "missing",
+                    "reason": "Authored definition; no process was run.",
+                    "observation_refs": [],
+                    "evidence": []
+                  }
+                }
+              },
+              {
+                "case_id": "TestTheActualWatchUsesCurrentDestinationsForEverySave/membershipChangeAfterSelectionCausesFreshRead",
+                "positive": {
+                  "status": "missing",
+                  "reason": "Authored definition; no process was run.",
+                  "observation_refs": [],
+                  "evidence": []
+                },
+                "controls": {
+                  "skip-reread-after-refusal": {
+                    "status": "missing",
+                    "reason": "Authored definition; no process was run.",
+                    "observation_refs": [],
+                    "evidence": []
+                  }
+                }
+              },
+              {
+                "case_id": "TestTheActualWatchUsesCurrentDestinationsForEverySave/successfulPushPrecedesDiskDeletion",
+                "positive": {
+                  "status": "missing",
+                  "reason": "Authored definition; no process was run.",
+                  "observation_refs": [],
+                  "evidence": []
+                },
+                "controls": {
+                  "delete-before-push": {
+                    "status": "missing",
+                    "reason": "Authored definition; no process was run.",
+                    "observation_refs": [],
+                    "evidence": []
+                  }
+                }
+              },
+              {
+                "case_id": "TestTheActualWatchUsesCurrentDestinationsForEverySave/returnCompletesWithCurrentBAndNoWorkLoss",
+                "positive": {
+                  "status": "missing",
+                  "reason": "Authored definition; no process was run.",
+                  "observation_refs": [],
+                  "evidence": []
+                },
+                "controls": {
+                  "restore-old-list": {
+                    "status": "missing",
+                    "reason": "Authored definition; no process was run.",
+                    "observation_refs": [],
+                    "evidence": []
+                  },
+                  "premature-return-confirmation": {
+                    "status": "missing",
+                    "reason": "Authored definition; no process was run.",
+                    "observation_refs": [],
+                    "evidence": []
+                  },
+                  "lose-completed-write": {
+                    "status": "missing",
+                    "reason": "Authored definition; no process was run.",
+                    "observation_refs": [],
+                    "evidence": []
+                  }
+                }
+              }
+            ],
+            "journals": [
+              {
+                "journal": "scene",
+                "file": {
+                  "path": "scene-journal.jsonl",
+                  "sha256": "8888888888888888888888888888888888888888888888888888888888888888"
+                },
+                "through": 0
+              },
+              {
+                "journal": "driver",
+                "file": {
+                  "path": "driver-journal.jsonl",
+                  "sha256": "8888888888888888888888888888888888888888888888888888888888888888"
+                },
+                "through": 0
+              }
+            ],
+            "artifacts": [
+              {
+                "path": "manifest.json",
+                "sha256": "9999999999999999999999999999999999999999999999999999999999999999"
+              },
+              {
+                "path": "cases.jsonl",
+                "sha256": "9999999999999999999999999999999999999999999999999999999999999999"
+              },
+              {
+                "path": "summary.json",
+                "sha256": "9999999999999999999999999999999999999999999999999999999999999999"
+              }
+            ],
+            "summary": {
+              "passed": 0,
+              "failed": 0,
+              "skipped": 0,
+              "missing": 11
+            }
+          }
+        }
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "adapter_version": 1,
+          "run_id": "00000000-0000-4000-8000-000000000001",
+          "request_id": "00000000-0000-4000-8000-000000000002",
+          "journal_through": 0,
+          "record_sha256": "a69adc82389c0eafac508839d365864a28317ce5181853af4629400cee498b5e"
+        }
+      }
+    }
+  ]
+}
