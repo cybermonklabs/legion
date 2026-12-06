@@ -1,8 +1,8 @@
 kind: Fixed
 body: |-
   The Claude Code bridge reuses each Send's native user-message identity across a stop and resume. A written Send is not submitted again, and an unwritten Send remains eligible for delivery.
-  Native user-input command lifecycle events no longer hide the turn's result or leave the next Send queued.
-  An unfinished trailing transcript row no longer prevents delivery or hides earlier complete native turns; malformed completed rows still refuse reconciliation.
+  Claude Code wraps a Send that carries its own message UUID in a user-input command lifecycle; the bridge reads that lifecycle as the Send's own step, so the turn's result is shown and the next Send is delivered.
+  To find a Send Claude Code already wrote, the bridge reads only newline-terminated transcript rows: an unfinished trailing row, which Claude Code may still be appending, neither blocks delivery nor hides earlier complete native turns, and a malformed complete row refuses reconciliation.
 time: 2026-12-05T07:43:03Z
 custom:
     Issue: pr7226
