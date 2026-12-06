@@ -107,17 +107,15 @@ const NOTHING = (): void => {};
  * element keeps no focus while the list draws a row, nor while it draws the foot once the reads
  * that say which questions and decisions there are hold their answers: a focus on it goes on to
  * the tab stop, or to the foot's control where the list draws no row, which is how `t d` reaches
- * a list that holds only the folded foot. A page opened on one reaches that control by the same rule
- * where nothing holds the focus: on the page itself, or on the app's main element, which holds
- * the list and which the app focuses when a link inside it opens the page (`focusIsLoose`). On
- * an issue the view draws nothing for, with no row and no foot, there is nowhere to pass it, and
- * the tree keeps it. A key with nowhere to go says so at the row it was pressed on, or at the
- * list's tab stop where it was pressed on no row, as the outline's keys do (the tester's F16):
- * Left on a row of the parts says the list has no level above it; on a row of the foot, which
- * stands a level down, under the foot's control, it goes up to that control, as Left goes to a
- * row's parent in the outline. Until the reads that say which questions and decisions there are
- * hold their answers, `q` and `w` with nowhere to go say nothing: no question or decision to go
- * to may mean only that they have not arrived (`decisions-entries.ts`).
+ * a list that holds only the folded foot. On an issue the view draws nothing for, with no row
+ * and no foot, there is nowhere to pass it, and the tree keeps it. A key with nowhere to go says
+ * so at the row it was pressed on, or at the list's tab stop where it was pressed on no row, as
+ * the outline's keys do (the tester's F16): Left on a row of the parts says the list has no level
+ * above it; on a row of the foot, which stands a level down, under the foot's control, it goes up
+ * to that control, as Left goes to a row's parent in the outline. Until the reads that say which
+ * questions and decisions there are hold their answers, `q` and `w` with nowhere to go say
+ * nothing: no question or decision to go to may mean only that they have not arrived
+ * (`decisions-entries.ts`).
  *
  * A read that says which entries there are and stands refused - the decisions, the asks - draws
  * the page's one line for a failed read over the list (`slots/failed-read-line.tsx`), with a
@@ -473,20 +471,16 @@ export function DecisionsFilterBody({
     },
     [placeFoot]
   );
-  // A page opened on a list that holds only the folded foot has no row for the stage to focus
-  // (`slots/stage.tsx`), so the foot's control takes the focus once, on the stage's own terms:
-  // no address names an entry and nothing holds the focus. Nothing holds it on the page itself,
-  // or on an element that holds the list (`focusIsLoose`): the app focuses its main element at
-  // each page change but the first (`app.tsx`), so a page opened by a link inside the app, from
-  // another issue, the Inbox or a board, finds the focus there. It is placed by `placeFoot`, as
-  // a focus on the tree is passed, so `t d` and a page opened here reach the control by one
-  // rule, and it waits, as the tree does, for the reads that say which questions and decisions
-  // there are. The reads may answer after the body mounts, so this looks again on every render
-  // until it has acted. Where they are cached, as on Back to the page's address, it acts in the
-  // commit the page mounts in, and the app then moves the focus to its main element, since React
-  // runs a child's effects before its parent's. So a frame after it placed the focus it looks
-  // once more, and places it again where nothing holds it then, as the stage does; a focus the
-  // reader or a script put elsewhere in that frame stays.
+  // Once the reader folds the foot of a list that holds only the foot, the list has no row for
+  // the stage to focus (`slots/stage.tsx`), so where the focus is then loose the foot's control
+  // takes it once, on the stage's own terms: no address names an entry and nothing holds the
+  // focus. Nothing holds it on the page itself, or on an element that holds the list, such as
+  // the app's main element (`focusIsLoose`). It is placed by `placeFoot`, as a focus on the tree
+  // is passed, so `t d` and a loose focus reach the control by one rule, and it waits, as the
+  // tree does, for the reads that say which questions and decisions there are. The reads may
+  // answer after the fold, so this looks again on every render until it has acted. A frame
+  // after it placed the focus it looks once more, and places it again where nothing holds it
+  // then; a focus the reader or a script put elsewhere in that frame stays.
   const footReached = useRef(false);
   // That frame, which goes with the body: the body cancels it as it leaves the page.
   const footAgain = useRef<number | undefined>(undefined);

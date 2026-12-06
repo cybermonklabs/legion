@@ -41,7 +41,7 @@ import { deciderOf } from "../tree-drafts";
  *    R2 names the third part "his own decisions", and Dispatch has several readers: another
  *    person's answer is no decision of the reader's, and it is still an ask the filter draws (R2:
  *    "Decisions the asks and the decisions"), so it stands under a heading that says whose it is.
- * 5. **The agents' decisions that no statement rests on**, folded at the foot: an agent
+ * 5. **The agents' decisions that no statement rests on**: an agent
  *    decision no `shaped` tie names a statement for, and a replaced one, which no statement
  *    stands on any longer (R5: "A replaced decision draws no line").
  *
