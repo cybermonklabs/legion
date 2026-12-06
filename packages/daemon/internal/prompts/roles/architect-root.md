@@ -279,7 +279,12 @@ Then
 `sign_off` (which moves the task to its next step, or to retro where your acceptance is its last
 step) or send it back with `request_backward_move` (`issue`, `to` the phase of an earlier step of
 the task, and `reason`), a parent whose pass names an older base commit,
-or none, to `testing` (`implementing` where no tester step comes before acceptance); a parent's code fix goes to a child.
+or none, to `testing` (`implementing` where no tester step comes before acceptance); a parent's
+code fix goes to the parent's own team, as any issue's code fix does: back into the parent's pull
+request with `request_backward_move` while that pull request is unmerged, or into a separate pull
+request of the same team from the default branch once it has merged, since a merged change never
+moves back (the daemon refuses that move), and into a new child only in the two cases of this
+prompt's rule for found work.
 Your acceptance comment names each check with its result.
 The gate is the `before_merge` checks of the issue's own Verification document, read at the
 issue's own head: each needs a pass standing at that head, which
