@@ -172,6 +172,9 @@ test("missing, duplicate or mismatched exact press joins give no browser or serv
       bounded: 0,
       overBound: 0,
       excluded,
+      retried: 0,
+      replayed: 0,
+      withoutServer: 0,
     });
   }
 });
@@ -304,12 +307,16 @@ test("valid requestless Inbox opens contribute only browser draw and Event Timin
       )
       ?.rankedSample?.map(({ id }) => id)
   ).toEqual(["rum:inbox-open-18"]);
+  // Both requestless opens count, with no server part.
   expect(coverage.namedPresses?.configured.steps["inbox-open"]).toEqual({
     marks: 21 + rejected.length,
     observed: 20,
     bounded: 1,
     overBound: 0,
     excluded: rejected.length,
+    retried: 0,
+    replayed: 0,
+    withoutServer: 2,
   });
 });
 
@@ -331,6 +338,9 @@ test("a named press draw estimate stays separate while its exact request still c
     bounded: 1,
     overBound: 0,
     excluded: 0,
+    retried: 0,
+    replayed: 0,
+    withoutServer: 0,
   });
   expect(renderReport(summary, [], [])).toContain(
     "19 with an observed draw, 1 with a draw estimate"

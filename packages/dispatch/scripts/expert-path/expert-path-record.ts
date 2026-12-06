@@ -41,6 +41,9 @@ const AT_LEAST_CELL = new RegExp(`^at least (${NUMBER}) ms$`);
 const BOUND_RUNS = `Runs over the ${BOUND} bound:`;
 const BOUND_RUNS_PATTERN = new RegExp(` · ${BOUND_RUNS} (\\d+)\\.$`);
 const PENDING_PRESS_NOTE = `A mark over the bound whose request had not answered by then needs no request log line, and its browser request reads as press to the ${BOUND} bound.`;
+const CLAIMED_PRESS_NOTE =
+  "Missing, mismatched or duplicate evidence for a claimed timing ID gives no named timing, and neither does a retry answered with no timing ID and no replay.";
+const PRESS_RUNS_NOTE = `In the named press notes, a counted run is a mark that was not excluded. A run that names a retry names more than one request attempt: its whole step runs from the original press, and its browser request and server part are those of the attempt that answered. A mark at the ${BOUND} bound names no attempt count, so it never counts as a retry. A run answered by a replay with no timing ID counts its whole step and its browser request, and has no server part. The runs with no server part are requestless Inbox opens, requests still out at the bound, and replays with no timing ID. One run can be in more than one of these counts, and each is also one of the observed, estimated or over-the-bound marks.`;
 
 export function md(value: string): string {
   return value
@@ -143,20 +146,21 @@ function formatCoverage(coverage: Coverage): string[] {
     for (const cohort of COHORTS) {
       const { steps, unassigned } = namedPresses[cohort];
       for (const step of PRESS_STEPS) {
-        const { marks, observed, bounded, overBound, excluded } = steps[step];
-        const joined = step === "inbox-open" ? "" : " joined";
+        const { marks, observed, bounded, overBound, excluded, retried, replayed, withoutServer } =
+          steps[step];
         const evidence =
           step === "inbox-open"
-            ? "Marks with no request claim contribute browser timing only. Missing, mismatched or duplicate claimed request evidence gives no named timing. An open whose result stays out of view until the bound, such as a decision block's card below the fold, counts as a run over the bound, since a measured open ends only at a visible draw of its result."
-            : "Missing, mismatched or duplicate evidence gives no named timing.";
+            ? `Marks with no request claim contribute browser timing only. ${CLAIMED_PRESS_NOTE} An open whose result stays out of view until the bound, such as a decision block's card below the fold, counts as a run over the bound, since a measured open ends only at a visible draw of its result.`
+            : CLAIMED_PRESS_NOTE;
         notes.push(
-          `${cohortLabel(cohort)} ${STEPS[step].title}, full selected window: ${marks} named marks, ${observed}${joined} with an observed draw, ${bounded}${joined} with a draw estimate, ${overBound} over the ${BOUND} bound, ${excluded} excluded. ${evidence} ${PENDING_PRESS_NOTE}`
+          `${cohortLabel(cohort)} ${STEPS[step].title}, full selected window: ${marks} named marks, ${observed} with an observed draw, ${bounded} with a draw estimate, ${overBound} over the ${BOUND} bound, ${excluded} excluded. Counted runs that name a retry: ${retried}, answered by a replay: ${replayed}, with no server part: ${withoutServer}. ${evidence} ${PENDING_PRESS_NOTE}`
         );
       }
       notes.push(
         `${cohortLabel(cohort)} issue press marks without a selected issue: ${unassigned}. No issue page receives these marks.`
       );
     }
+    notes.push(PRESS_RUNS_NOTE);
   }
   if (send !== undefined) {
     notes.push(

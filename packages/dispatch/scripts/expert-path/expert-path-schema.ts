@@ -245,12 +245,21 @@ export function rowKey(row: Pick<ReportRow, "step" | "part" | "cohort" | "build"
   return `${row.step} / ${row.part} / ${row.cohort} / ${row.build}`;
 }
 
+/** A named press step's marks. `observed`, `bounded`, `overBound` and `excluded` split `marks`:
+ *  each mark is in exactly one of them. The last three count marks that were not excluded, and one
+ *  mark can be in several of them: `retried`, a mark that names more than one request attempt;
+ *  `replayed`, a mark whose request was answered by a replay; `withoutServer`, a run with no
+ *  server part (a requestless Inbox open, a request still out at the bound, or a replay with no
+ *  timing ID). */
 export interface PressCounts {
   marks: number;
   observed: number;
   bounded: number;
   overBound: number;
   excluded: number;
+  retried: number;
+  replayed: number;
+  withoutServer: number;
 }
 
 export interface PressCoverage {

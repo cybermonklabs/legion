@@ -38,18 +38,18 @@ import {
   type Sample,
 } from "./expert-path-schema";
 
-const PRESS_REQUEST_SOURCE = `RUM: request start through response body, or press to the ${BOUND} bound for a request that had not answered by then`;
+const PRESS_REQUEST_SOURCE = `RUM: the answering attempt's request start through response body, or press to the ${BOUND} bound for a request that had not answered by then`;
 
 // Only a press's whole step holds runs over the bound, never its draw estimate.
 function pressSource(name: Mark["name"], step: PressStep, whole: boolean): string {
   if (step === "inbox-open") {
     return whole
-      ? `RUM ${name}: press to visible result or to the ${BOUND} bound, with an exact request log line when a claimed request answered before the bound`
-      : `RUM ${name}: press to visible result, with an exact request log line when claimed`;
+      ? `RUM ${name}: press to visible result or to the ${BOUND} bound, with an exact request log line when a claimed request answered before the bound with a timing ID`
+      : `RUM ${name}: press to visible result, with an exact request log line when a claimed request answered with a timing ID`;
   }
   return whole
-    ? `RUM ${name}: press to visible result or to the ${BOUND} bound, joined to its exact request log line unless its request had not answered by the bound`
-    : `RUM ${name}: press to visible result, joined to its exact request log line`;
+    ? `RUM ${name}: press to visible result or to the ${BOUND} bound, joined to its exact request log line unless its request had not answered by the bound or was answered by a replay with no timing ID`
+    : `RUM ${name}: press to visible result, joined to its exact request log line unless its request was answered by a replay with no timing ID`;
 }
 
 function requestTiming({ db, dbWait }: RequestRow): number {
@@ -150,7 +150,16 @@ export function collectNamedPresses(
     steps: Object.fromEntries(
       PRESS_STEPS.map((step) => [
         step,
-        { marks: 0, observed: 0, bounded: 0, overBound: 0, excluded: 0 } satisfies PressCounts,
+        {
+          marks: 0,
+          observed: 0,
+          bounded: 0,
+          overBound: 0,
+          excluded: 0,
+          retried: 0,
+          replayed: 0,
+          withoutServer: 0,
+        } satisfies PressCounts,
       ])
     ) as PressCoverage["steps"],
     unassigned: 0,
@@ -198,11 +207,20 @@ export function collectNamedPresses(
       requestMs <= pressToMark &&
       row.elapsed <= requestMs &&
       handlerFitsPress(mark.at, pressToMark, draw, row);
+    // A replay with no timing ID has no log line of its own to join: its browser times count, and
+    // it gives no server part. One that names a timing ID joins its log line as any request does.
+    const replayed =
+      validDraw &&
+      mark.requestReplayed === true &&
+      requestId === undefined &&
+      part !== undefined &&
+      requestMs !== undefined &&
+      requestMs > 0 &&
+      requestMs <= pressToMark;
     // A run over the bound whose request had not answered has no log line to join.
+    const pending = overBound && mark.requestPending === true;
     const accepted =
-      joined ||
-      (step === "inbox-open" && mark.requestlessInbox === true) ||
-      (overBound && mark.requestPending === true);
+      joined || replayed || pending || (step === "inbox-open" && mark.requestlessInbox === true);
     const bucket =
       !validDraw || !accepted
         ? "excluded"
@@ -216,6 +234,10 @@ export function collectNamedPresses(
       const counts = coverage[cohort].steps[step];
       ++counts.marks;
       ++counts[bucket];
+      if (bucket === "excluded") continue;
+      if ((mark.requestAttempts ?? 1) > 1) ++counts.retried;
+      if (mark.requestReplayed === true) ++counts.replayed;
+      if (!joined) ++counts.withoutServer;
     }
     if (!validDraw || !accepted) continue;
     const evidence = [input.sources.rum(mark)];
@@ -237,11 +259,10 @@ export function collectNamedPresses(
         ms: row.elapsed,
         requestTiming: requestTiming(row),
       });
-      collect(step, PRESS_REQUEST_PART, build, PRESS_REQUEST_SOURCE, {
-        ...sample,
-        ms: requestMs,
-      });
-    } else if (overBound && mark.requestPending === true) {
+    }
+    if (joined || replayed) {
+      collect(step, PRESS_REQUEST_PART, build, PRESS_REQUEST_SOURCE, { ...sample, ms: requestMs });
+    } else if (pending) {
       // The request had not answered at the bound, so the record names it as taking the bound.
       collect(step, PRESS_REQUEST_PART, build, PRESS_REQUEST_SOURCE, run);
     }

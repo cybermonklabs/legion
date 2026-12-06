@@ -60,6 +60,18 @@ function isWritePressName(name: TimingMarkName): name is WritePressName {
   return Object.hasOwn(TIMED_WRITE_ROUTES, name);
 }
 
+// The fields with which a named press's mark names its request. An Inbox open's mark with none of
+// them names no request: the cache or an earlier read drew its result, or its own read's first
+// attempt answered with no timing ID.
+const PRESS_REQUEST_FIELDS = [
+  "request_id",
+  "request_route",
+  "request_ms",
+  "request_pending",
+  "request_attempts",
+  "request_replayed",
+] as const satisfies readonly (keyof RawTimingContext)[];
+
 export interface Window {
   from: number;
   to: number;
@@ -134,6 +146,10 @@ function number(value: unknown): number | undefined {
 function integer(value: unknown): number | undefined {
   const n = number(typeof value === "string" && /^\d+$/.test(value) ? Number(value) : value);
   if (n !== undefined && Number.isSafeInteger(n)) return n;
+}
+
+function attemptCount(value: unknown): number | undefined {
+  if (typeof value === "number" && Number.isSafeInteger(value) && value > 0) return value;
 }
 
 export function text(value: unknown, pattern: RegExp): string | undefined {
@@ -638,6 +654,10 @@ export interface Mark {
   requestlessInbox?: true;
   // The press's request had not answered at the bound: the mark names its route and no timing ID.
   requestPending?: true;
+  // The press's request was answered with Dispatch's replay of the answer it keeps for a write's
+  // key: the mark names its route and its answering attempt's time, and a timing ID only if the
+  // replay carried one.
+  requestReplayed?: true;
   pressToMark: number | undefined;
   // A first screen or named press that reached `PRESS_LIMIT_MS` from its start with no draw
   // measured: the mark carries the bound and no draw field.
@@ -650,6 +670,8 @@ export interface Mark {
   presentation: number | undefined;
   eventDuration: number | undefined;
   message: string | undefined;
+  // A `dispatch.send` mark's HTTP attempts. A named press's measured mark names the attempts its
+  // request took when they are more than one or it was replayed; without it, one attempt.
   requestAttempts: number | undefined;
   published: number | undefined;
   publishMissing: boolean;
@@ -711,20 +733,33 @@ export function projectMark(raw: unknown, scope: RumScope): Mark | undefined {
   const reason = context.reason;
   const requestRoute = context.request_route;
   const pendingClaim = Object.hasOwn(context, "request_pending");
+  const replayClaim = Object.hasOwn(context, "request_replayed");
+  const attemptsClaim = Object.hasOwn(context, "request_attempts");
+  const attempts = attemptCount(context.request_attempts);
   const inboxPress = name === TIMING_MARK.inboxOpen && isInboxRumView(view);
   // A rejected claim is not a requestless press, even if none of its fields can be projected.
   const requestlessInbox =
-    inboxPress &&
-    !Object.hasOwn(context, "request_id") &&
-    !Object.hasOwn(context, "request_route") &&
-    !Object.hasOwn(context, "request_ms") &&
-    !pendingClaim;
+    inboxPress && !PRESS_REQUEST_FIELDS.some((field) => Object.hasOwn(context, field));
+  // A measured mark counts its request's attempts as a positive whole number, and a mark at the
+  // bound counts none. A replay answered its press: it names no pending request, it names its
+  // answering attempt's time, a measured one counts its attempts, and a timing ID it names is a
+  // valid one. A claim that breaks these claims no request at all.
+  const validClaim =
+    (!attemptsClaim || (attempts !== undefined && !boundClaim)) &&
+    (!replayClaim ||
+      (context.request_replayed === true &&
+        !pendingClaim &&
+        Object.hasOwn(context, "request_ms") &&
+        (boundClaim || attemptsClaim) &&
+        (!Object.hasOwn(context, "request_id") ||
+          text(context.request_id, timingIdPattern) !== undefined)));
   const namedRequest =
-    name === TIMING_MARK.inboxOpen
+    validClaim &&
+    (name === TIMING_MARK.inboxOpen
       ? inboxPress && isInboxPressRoute(requestRoute)
       : isWritePressName(name) &&
         view === WRITE_PRESS_VIEWS[name] &&
-        requestRoute === TIMED_WRITE_ROUTES[name];
+        requestRoute === TIMED_WRITE_ROUTES[name]);
   // A pending claim that also names an answered request's fields claims neither.
   const requestPending =
     namedRequest &&
@@ -746,6 +781,7 @@ export function projectMark(raw: unknown, scope: RumScope): Mark | undefined {
     requestMs: namedRequest && !pendingClaim ? number(context.request_ms) : undefined,
     ...(requestlessInbox ? { requestlessInbox: true as const } : {}),
     ...(requestPending ? { requestPending: true as const } : {}),
+    ...(namedRequest && replayClaim ? { requestReplayed: true as const } : {}),
     pressToMark: namedRequest || requestlessInbox ? number(context.press_to_mark_ms) : undefined,
     ...(overBound ? { overBound: true as const } : {}),
     render:
@@ -757,7 +793,12 @@ export function projectMark(raw: unknown, scope: RumScope): Mark | undefined {
     presentation: number(context.presentation_ms),
     eventDuration: number(context.event_duration_ms),
     message: text(context.message_id, uuidPattern)?.toLowerCase(),
-    requestAttempts: name === TIMING_MARK.send ? integer(context.request_attempts) : undefined,
+    requestAttempts:
+      name === TIMING_MARK.send
+        ? integer(context.request_attempts)
+        : namedRequest
+          ? attempts
+          : undefined,
     published:
       typeof context.published_at_ms === "number" ? integer(context.published_at_ms) : undefined,
     publishMissing: context.published_at_ms === undefined,

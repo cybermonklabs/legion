@@ -396,23 +396,66 @@ Only custom RUM actions contribute timing rows. The Inbox includes `/credentials
 the separate `/credentials/machine` page. The named presses are opening an Inbox row,
 answering an ask and posting a comment on Issue A, answering an ask and posting a comment on
 Issue B, and sending a message in the live view. Neither issue's rows include the other issue.
-An Inbox open that draws its result counts even when the cache or an already running read serves it.
-Those marks have no request fields and add no browser request or server timing.
-For any press that claims a request, the report requires one RUM mark and one successful request
+An Inbox open that draws its result counts even when the cache or a read already out before the press serves it.
+Such a mark has no request fields: it never names the timing ID of a read it did not make, and it
+adds no browser request or server timing.
+For a press whose mark names a timing ID, the report requires one RUM mark and one successful request
 log line with the same timing ID. The browser opts in with `Dispatch-Timing: 1` and uses the UUID
-Dispatch sends back in `Dispatch-Timing-Id`. An older server or a keyed replay provides no timing ID.
-Without a timing ID, only an Inbox open with a visible result can produce a named mark.
+Dispatch sends back in `Dispatch-Timing-Id`. An older server, or Dispatch's replay of a keyed write
+(`Idempotency-Replayed`), can answer with no timing ID.
 The route, method, login and exact browser asset must agree. When the response arrives on
 another page, the mark names the fixed route pattern at the press, not the page at emission.
 The issue press mark names a selected issue. The comment's request must name that same issue.
 The report excludes missing, duplicate and mismatched evidence and counts the exclusions.
 The ranked sample links the RUM action and, for a joined request, its log line when links are available.
 
+A named press is one run from the original press, through every automatic retry of its request,
+to its result. The 15 s bound counts from the original press, and a retry does not restart it.
+The mark's request fields depend on how the run ends:
+
+1. An Inbox open whose read answers on its first attempt names that request's `request_id`,
+   `request_route` and `request_ms`.
+2. An Inbox open whose read fails and whose retry answers and draws the result names the
+   answering attempt's `request_id`, `request_route` and `request_ms`, and `request_attempts`, the
+   number of attempts the read took. Its whole step runs from the original press; its browser
+   request and server part are those of the attempt that answered.
+3. An Inbox open whose read is still out at the bound, including a read that was already out
+   before the press, sends its mark at the bound with `request_pending: true` and that read's
+   `request_route`.
+4. An Inbox open drawn from the cache or from a read made before the press, or whose own read's
+   first attempt answered with no timing ID, names no request field. It never names another
+   read's timing ID.
+5. An Inbox open whose read finally fails, or whose page is hidden or left before its result
+   draws, sends no mark.
+6. A named write (an answer, a comment or a live-view Send) whose attempt fails and whose keyed
+   retry succeeds and draws is one press. Its mark names the answering attempt's request fields
+   and `request_attempts`.
+7. A named write answered by Dispatch's replay with no timing ID names `request_route`, the
+   answering attempt's `request_ms`, `request_attempts` and `request_replayed: true`, and no
+   `request_id`. The report counts the run in the step's whole-step or draw-estimate row and its
+   `request_ms` in the **Browser request** row. It adds no server sample: the replay names no
+   timing ID, so no log line can be joined to it. A replay whose answer carries a timing ID names
+   it beside `request_replayed: true` and joins its log line like any other request.
+8. A named write that finally fails, or whose page is hidden or left before its result draws,
+   sends no mark. One whose request has not answered at the bound, with an attempt out or the next
+   one not yet sent, sends its mark at the bound with `request_pending: true` and its route.
+
+A measured mark names `request_attempts`, a positive whole number, from the second attempt on and
+on every replay. A measured mark without it was answered on its first attempt, so earlier records
+read as before. A mark at the bound names no attempt count, even for a replay.
+A retry answered with neither a timing ID nor a replay names only `request_route` and
+`request_attempts`. The report cannot join it, so it excludes it like any other unjoined request
+claim. The report also excludes a malformed attempt count, a count on a mark at the bound, a
+pending replay, a measured replay without its count, a replay without `request_ms` or with a
+malformed timing ID, and a request claim on another press's route. It never reads such a mark as
+one with no request.
+
 The whole-step time ends at the first visible draw, even if a live update draws it before the
 HTTP response arrives. A later response can confirm a draw measured before leaving the page.
 For a live-view Send, that draw is the person's own row once it names its stored message and is
 no longer held: a read that names the message while the write is still out does not end the step.
-Browser request time ends when the browser finishes reading the response body.
+Browser request time is the answering attempt's own: from that attempt's start until the browser
+finishes reading the response body.
 The server row measures the handler. Its elapsed time must fit the browser request duration.
 The reader uses the press-to-emission span to reconstruct the press time. Both browser intervals
 must fit within that span. With up to five seconds of clock skew, the handler must start between
@@ -429,9 +472,9 @@ That mark carries no `duration_ms`, `render_source` or `render_bound_ms`.
 A named press's bound mark keeps `press_to_mark_ms`, `issue_key`
 and the Event Timing fields of a measured one.
 It carries no `press_view`: both senders send a bound mark only while the press's own view is shown.
-Its request fields are those of a measured press when the request answered before the bound,
-`request_route` with `request_pending: true` when it had not,
-and none for an Inbox open that made no read.
+Its request fields are those of a measured press, without `request_attempts`, when the request
+answered before the bound; `request_route` with `request_pending: true` when it had not;
+and none for an Inbox open that waited on no read.
 A mark that names the bound beside a draw field, or names another bound, gives no timing.
 
 The report counts each run over the bound as one event of its step, in the step's whole-step row.
@@ -450,6 +493,8 @@ with that run's RUM action, and its request log line when it joined one, as the 
 A press over the bound whose request answered joins its request log line by the rules above,
 with the 15 s standing in for the draw.
 It then adds its server and browser request samples, and a failed join excludes it.
+A press over the bound answered by a replay with no timing ID needs no log line: it adds the
+answering attempt's `request_ms` as its browser request sample, and no server sample.
 A press whose request had not answered adds a browser request sample over the bound,
 which names the request as taking the 15 s, and no server sample.
 A requestless Inbox open over the bound adds no request sample.
@@ -459,15 +504,26 @@ and each named press's **Browser request** row, ends its source with the number 
 A named press's whole-step source says its runs end at the visible result or at the 15 s bound,
 and its **Browser request** source says a request still out at the bound reads as press to the bound.
 A **Draw estimate** row holds no run over the bound, so its source names the visible result alone.
-The named press coverage note counts runs over the bound beside the observed, estimated and excluded marks.
+The named press coverage note counts runs over the bound beside the observed, estimated and
+excluded marks; each mark is in exactly one of these four counts.
+For each step and cohort, the note also counts three kinds of run among the marks not excluded:
+runs that name a retry (`request_attempts` above 1), runs answered by a replay, and runs with no
+server part. A run with no server part is a requestless Inbox open, a request still out at the
+bound, or a replay with no timing ID. One run can be in more than one of these three counts.
 
 The distinct `dispatch.send` action times the press to the Send request, not the saved turn
 becoming visible. It keeps the live route of the press even when the browser has moved.
-The report counts marks with multiple HTTP attempts separately. It does not use them to time delivery.
+The report counts marks with multiple HTTP attempts separately. It does not use them to time delivery,
+because the answer does not say which attempt wrote the message. This is a delivery rule, not the
+named press rule above: the same Send's `dispatch.agent-live.send` mark still counts a retry or a
+replay under rules 6 and 7.
 Send-to-turn totals use the same session-and-time estimate as the historical user-turn row.
 
 The request log parts do not need a transcript match. They reconstruct each request's entry from its completion stamp and elapsed milliseconds.
-Keyed replays return the original message but do not contribute delivery timing.
+A keyed replay returns the original message and contributes no delivery timing: nothing runs
+again, and the delivery belongs to the original Send. This rule covers the delivery parts only.
+The replayed press's own named mark still counts its whole step and browser request in the named
+press rows, with no server sample, as rule 7 says.
 
 - Send request entry to accept request entry: the difference between the two reconstructed entries.
 

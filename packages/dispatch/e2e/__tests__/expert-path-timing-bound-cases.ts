@@ -288,12 +288,16 @@ test("a named press over the bound joins its answered request, times a pending o
   });
   const { rows, coverage } = summary;
   const server = `Server POST ${ROUTES.askAnswer}`;
+  // The run whose request was still out at the bound has no server part.
   expect(coverage.namedPresses?.configured.steps["issue-a-answer"]).toEqual({
     marks: 20,
     observed: 17,
     bounded: 0,
     overBound: 2,
     excluded: 1,
+    retried: 0,
+    replayed: 0,
+    withoutServer: 1,
   });
   expect(coverage.namedPresses?.all.steps["issue-a-answer"]).toEqual({
     marks: 40,
@@ -301,6 +305,9 @@ test("a named press over the bound joins its answered request, times a pending o
     bounded: 0,
     overBound: 2,
     excluded: 1,
+    retried: 0,
+    replayed: 0,
+    withoutServer: 1,
   });
   // Measured 41 to 80 without 45 to 47, then the two runs over the bound.
   expect(figures(rows, "issue-a-answer", "all")).toEqual({
@@ -335,15 +342,15 @@ test("a named press over the bound joins its answered request, times a pending o
   }
   const markdown = renderReport(summary, [], []);
   expect(markdown).toContain(
-    "Configured login Issue A answer ask, full selected window: 20 named marks, 17 joined with an observed draw, 0 joined with a draw estimate, 2 over the 15 s bound, 1 excluded. Missing, mismatched or duplicate evidence gives no named timing. A mark over the bound whose request had not answered by then needs no request log line, and its browser request reads as press to the 15 s bound."
+    "Configured login Issue A answer ask, full selected window: 20 named marks, 17 with an observed draw, 0 with a draw estimate, 2 over the 15 s bound, 1 excluded. Counted runs that name a retry: 0, answered by a replay: 0, with no server part: 1. Missing, mismatched or duplicate evidence for a claimed timing ID gives no named timing, and neither does a retry answered with no timing ID and no replay. A mark over the bound whose request had not answered by then needs no request log line, and its browser request reads as press to the 15 s bound."
   );
   expect(timingRow(markdown, "Issue A answer ask", "Whole step", "All people")).toContain(
-    "| 39 | 63 | 79 | over 15 s | RUM dispatch.issue.answer: press to visible result or to the 15 s bound, joined to its exact request log line unless its request had not answered by the bound · Ranked sample: rum:issue-a-answer-39, request:press-issue-a-answer-39 · Runs over the 15 s bound: 2. |"
+    "| 39 | 63 | 79 | over 15 s | RUM dispatch.issue.answer: press to visible result or to the 15 s bound, joined to its exact request log line unless its request had not answered by the bound or was answered by a replay with no timing ID · Ranked sample: rum:issue-a-answer-39, request:press-issue-a-answer-39 · Runs over the 15 s bound: 2. |"
   );
   expect(
     timingRow(markdown, "Issue A answer ask", "Browser request", "Configured login")
   ).toEndWith(
-    "| 19 | — | — | — | RUM: request start through response body, or press to the 15 s bound for a request that had not answered by then · Runs over the 15 s bound: 1. | — |"
+    "| 19 | — | — | — | RUM: the answering attempt's request start through response body, or press to the 15 s bound for a request that had not answered by then · Runs over the 15 s bound: 1. | — |"
   );
   checkRecord(markdown);
 });
@@ -394,26 +401,30 @@ test("an Inbox open over the bound adds a request sample only for a read still o
   for (const [part, source] of [
     [
       "Whole step",
-      "RUM dispatch.inbox.open: press to visible result or to the 15 s bound, with an exact request log line when a claimed request answered before the bound",
+      "RUM dispatch.inbox.open: press to visible result or to the 15 s bound, with an exact request log line when a claimed request answered before the bound with a timing ID",
     ],
     [
       "Draw estimate",
-      "RUM dispatch.inbox.open: press to visible result, with an exact request log line when claimed",
+      "RUM dispatch.inbox.open: press to visible result, with an exact request log line when a claimed request answered with a timing ID",
     ],
     [
       "Browser request",
-      "RUM: request start through response body, or press to the 15 s bound for a request that had not answered by then",
+      "RUM: the answering attempt's request start through response body, or press to the 15 s bound for a request that had not answered by then",
     ],
   ] as const) {
     expect(reportRow(rows, "inbox-open", "configured", part).source).toBe(source);
   }
   expect(reportRow(rows, "inbox-open", "configured", "Draw estimate").overBound).toBeUndefined();
+  // The requestless opens and the read still out at the bound have no server part.
   expect(coverage.namedPresses?.configured.steps["inbox-open"]).toEqual({
     marks: 23,
     observed: 20,
     bounded: 1,
     overBound: 2,
     excluded: 0,
+    retried: 0,
+    replayed: 0,
+    withoutServer: 3,
   });
 });
 
@@ -456,6 +467,9 @@ test("a mark that names the bound beside a draw, or names another bound, gives n
     bounded: 0,
     overBound: 0,
     excluded: 2,
+    retried: 0,
+    replayed: 0,
+    withoutServer: 0,
   });
 });
 
