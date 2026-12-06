@@ -236,7 +236,6 @@ function DecisionControls({
       // The tree notes the node before the answer is drawn (`own-act.ts`).
       noteOwnAct(decision.ref);
       const decisionsKey = issueDecisionsQuery(issueKey, true).queryKey;
-      // Stored over any read of the decisions still out (`applyDecisionKeep`).
       applyDecisionKeep(queryClient, decisionsKey, kept, decision);
     },
   });

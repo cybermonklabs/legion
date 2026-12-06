@@ -310,7 +310,6 @@ test("a decisions read asked before a Keep and answered after it leaves the deci
   );
   try {
     const button = await screen.findByRole("button", { name: CONTROL_LABELS.keep_decision });
-    // A refresh of the decisions, asked before the Keep and still out.
     act(() => {
       void client.invalidateQueries({ exact: true, queryKey: ["decisions", KEY] });
     });
@@ -329,7 +328,6 @@ test("a decisions read asked before a Keep and answered after it leaves the deci
       expect(screen.queryByRole("button", { name: CONTROL_LABELS.keep_decision })).toBeNull()
     );
 
-    // The read answers the decisions as Dispatch held them before the Keep.
     await act(async () => {
       reads[0]?.();
       await before.catch(() => undefined);
