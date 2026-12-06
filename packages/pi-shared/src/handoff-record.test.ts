@@ -60,8 +60,8 @@ function fakeJj(pushed = true, branch?: string): { jj: JjRunner; calls: string[]
   return { jj, calls };
 }
 
-/** The implementer's workspace reads in implementing: what it stands on, whether
- * `legion/LEGION-208@origin` carries that commit, and the branch at origin alone. */
+/** The pane's jj reads: what the workspace stands on, whether `legion/LEGION-208@origin` carries
+ * that commit, and the branch at origin alone. */
 const READ_STANDING = ["log", "-r", "@-", "--no-graph", "-T", "commit_id"];
 const READ_CARRIED = ["log", "-r", `${REMOTE} & ${STANDING}::`, "--no-graph", "-T", "commit_id"];
 const READ_BRANCH = ["log", "-r", REMOTE, "--no-graph", "-T", "commit_id"];
@@ -786,7 +786,7 @@ test("an implementer standing on another commit than the merged head of its dele
       })
     ).rejects.toThrow(
       new Error(
-        `the pull request on legion/LEGION-208 merged at ${TIP}, as the daemon's record of LEGION-208 holds it, and legion/LEGION-208 is not on origin, so this round's commit is ${TIP}, not the commit this workspace stands on, ${STANDING}. Work beyond ${TIP} does not reach the default branch through this pull request: where ${STANDING} holds work of yours that ${TIP} does not, keep it first on a bookmark of its own (\`jj -R "$LEGION_WORKSPACE" bookmark create <name> -r ${STANDING}\`) and carry it in a new pull request from the default branch. Then stand on ${TIP} with no push of legion/LEGION-208: fetch it into a local tag with \`git -C "$LEGION_WORKSPACE" fetch origin +${TIP}:refs/tags/legion-merged/LEGION-208\` and run \`jj -R "$LEGION_WORKSPACE" new ${TIP}\`; write the handoff again with \`head\` set to ${TIP} where it names another commit (\`dispatch handoff-write --issue LEGION-208 --phase implement --body-file <file>\`), then complete again`
+        `the pull request on legion/LEGION-208 merged at ${TIP}, as the daemon's record of LEGION-208 holds it, and legion/LEGION-208 is not on origin, so this round's commit is ${TIP}, not the commit this workspace stands on, ${STANDING}. Work beyond ${TIP} does not reach the default branch through this pull request: first keep every change of this workspace on a bookmark of its own with \`jj -R "$LEGION_WORKSPACE" bookmark create <name> -r @\`, which holds the working copy and every commit under it, and carry any work of yours there in a new pull request from the default branch. Then stand on ${TIP} with no push of legion/LEGION-208: fetch it into a local tag with \`git -C "$LEGION_WORKSPACE" fetch origin +${TIP}:refs/tags/legion-merged/LEGION-208\` and run \`jj -R "$LEGION_WORKSPACE" new ${TIP}\`; write the handoff again with \`head\` set to ${TIP} where it names another commit (\`dispatch handoff-write --issue LEGION-208 --phase implement --body-file <file>\`), then complete again`
       )
     );
     expect(calls).toEqual([READ_STANDING, READ_CARRIED, READ_BRANCH]);
@@ -945,7 +945,6 @@ test("the branch head is the issue bookmark at origin, and empty when the remote
   );
 });
 
-/** A directory of the row's own, removed after the row that made it. */
 const scratchDir = temporaryDirectories("legion-handoff");
 afterEach(forgetBrokerClients);
 
@@ -1441,7 +1440,7 @@ test.skipIf(withoutJj)(
     const later = await standing();
     head = later;
     await expect(report(merged)).rejects.toThrow(
-      `the pull request on legion/${ISSUE} merged at ${change}, as the daemon's record of ${ISSUE} holds it, and legion/${ISSUE} is not on origin, so this round's commit is ${change}, not the commit this workspace stands on, ${later}. Work beyond ${change} does not reach the default branch through this pull request: where ${later} holds work of yours that ${change} does not, keep it first on a bookmark of its own (\`jj -R "$LEGION_WORKSPACE" bookmark create <name> -r ${later}\`) and carry it in a new pull request from the default branch. Then stand on ${change} with no push of legion/${ISSUE}: fetch it into a local tag with \`git -C "$LEGION_WORKSPACE" fetch origin +${change}:refs/tags/legion-merged/${ISSUE}\` and run \`jj -R "$LEGION_WORKSPACE" new ${change}\``
+      `the pull request on legion/${ISSUE} merged at ${change}, as the daemon's record of ${ISSUE} holds it, and legion/${ISSUE} is not on origin, so this round's commit is ${change}, not the commit this workspace stands on, ${later}. Work beyond ${change} does not reach the default branch through this pull request: first keep every change of this workspace on a bookmark of its own with \`jj -R "$LEGION_WORKSPACE" bookmark create <name> -r @\`, which holds the working copy and every commit under it, and carry any work of yours there in a new pull request from the default branch. Then stand on ${change} with no push of legion/${ISSUE}: fetch it into a local tag with \`git -C "$LEGION_WORKSPACE" fetch origin +${change}:refs/tags/legion-merged/${ISSUE}\` and run \`jj -R "$LEGION_WORKSPACE" new ${change}\``
     );
   }
 );

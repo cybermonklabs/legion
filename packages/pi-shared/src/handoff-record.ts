@@ -422,11 +422,13 @@ export async function findHandoffReport(input: HandoffReportInput): Promise<Hand
         // because the daemon's release and update-round read of the workspace (`WorkRevset`,
         // `packages/daemon/internal/workspace/work.go`) subtracts `::tags()`, so a pod standing on
         // the tagged head holds no unpushed work. The refspec is forced because a clone can hold
-        // that tag at an earlier merged head. Work beyond the merged head goes on a bookmark first:
-        // once `jj new` moves the workspace, such a `@-` is reached by no working copy and no
-        // bookmark, and `WorkRevset` keeps no pod for a side head.
+        // that tag at an earlier merged head. Every change of the workspace goes on a bookmark
+        // first: once `jj new` moves the workspace, the old working copy and the commits under it
+        // are reached by no working copy and no bookmark, and `WorkRevset` keeps no pod for such a
+        // side head. A bookmark on `@` reaches `@-` too, and on a clean `@` it rests on an empty
+        // commit that `WorkRevset` leaves out.
         throw new Error(
-          `the pull request on ${bookmark} merged at ${mergedHead}, as the daemon's record of ${issue} holds it, and ${bookmark} is not on origin, so this round's commit is ${mergedHead}, not the commit this workspace stands on, ${stands}. Work beyond ${mergedHead} does not reach the default branch through this pull request: where ${stands} holds work of yours that ${mergedHead} does not, keep it first on a bookmark of its own (\`jj -R "$LEGION_WORKSPACE" bookmark create <name> -r ${stands}\`) and carry it in a new pull request from the default branch. Then stand on ${mergedHead} with no push of ${bookmark}: fetch it into a local tag with \`git -C "$LEGION_WORKSPACE" fetch origin +${mergedHead}:refs/tags/legion-merged/${issue}\` and run \`jj -R "$LEGION_WORKSPACE" new ${mergedHead}\`; write the handoff again with \`head\` set to ${mergedHead} where it names another commit (\`dispatch handoff-write --issue ${issue} --phase ${handoff.word} --body-file <file>\`), then complete again`
+          `the pull request on ${bookmark} merged at ${mergedHead}, as the daemon's record of ${issue} holds it, and ${bookmark} is not on origin, so this round's commit is ${mergedHead}, not the commit this workspace stands on, ${stands}. Work beyond ${mergedHead} does not reach the default branch through this pull request: first keep every change of this workspace on a bookmark of its own with \`jj -R "$LEGION_WORKSPACE" bookmark create <name> -r @\`, which holds the working copy and every commit under it, and carry any work of yours there in a new pull request from the default branch. Then stand on ${mergedHead} with no push of ${bookmark}: fetch it into a local tag with \`git -C "$LEGION_WORKSPACE" fetch origin +${mergedHead}:refs/tags/legion-merged/${issue}\` and run \`jj -R "$LEGION_WORKSPACE" new ${mergedHead}\`; write the handoff again with \`head\` set to ${mergedHead} where it names another commit (\`dispatch handoff-write --issue ${issue} --phase ${handoff.word} --body-file <file>\`), then complete again`
         );
       }
       // No push: it would make again the branch GitHub deleted, so the record alone changes.
