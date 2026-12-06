@@ -740,16 +740,16 @@ func TestAQuestionMapPollAnswers304UntilAnInputChanges(t *testing.T) {
 		seedPeople(t, db, "alice@example.com", "bob@example.com")
 		seedExec(t, db, "private project STAY1", `update projects set visibility = 'private', owner = 'alice@example.com' where key = 'STAY1'`)
 		ctx := context.Background()
-		if err := pgx.BeginFunc(ctx, db.Pool, func(tx pgx.Tx) error {
-			_, _, err := access.PutGroup(ctx, tx, srv.served.deps.Events, "stay1-team", "alice@example.com", []string{"bob@example.com"}, model.Actor{Kind: "user", ID: "alice@example.com"})
+		if err := access.WriteWithBucket(ctx, db.Pool.Begin, access.NoBucket(), func(tx pgx.Tx, bucket *access.BucketWrite) error {
+			_, _, err := access.PutGroup(ctx, tx, bucket, srv.served.deps.Events, "stay1-team", "alice@example.com", []string{"bob@example.com"}, model.Actor{Kind: "user", ID: "alice@example.com"})
 			return err
 		}); err != nil {
 			t.Fatalf("PutGroup add bob: %v", err)
 		}
 		seedExec(t, db, "list stay1-team on STAY1", `insert into project_access (project_key, principal_kind, principal, added_by) values ('STAY1', 'group', 'stay1-team', '{"kind":"user","id":"alice@example.com"}'::jsonb)`)
 		bobPrivTag, bobBefore := requireFreshTag(t, srv, "bob@example.com", "artifact", issueStayA.PrimaryArtifactID, "bob before PutGroup removal")
-		if err := pgx.BeginFunc(ctx, db.Pool, func(tx pgx.Tx) error {
-			_, _, err := access.PutGroup(ctx, tx, srv.served.deps.Events, "stay1-team", "alice@example.com", []string{}, model.Actor{Kind: "user", ID: "alice@example.com"})
+		if err := access.WriteWithBucket(ctx, db.Pool.Begin, access.NoBucket(), func(tx pgx.Tx, bucket *access.BucketWrite) error {
+			_, _, err := access.PutGroup(ctx, tx, bucket, srv.served.deps.Events, "stay1-team", "alice@example.com", []string{}, model.Actor{Kind: "user", ID: "alice@example.com"})
 			return err
 		}); err != nil {
 			t.Fatalf("PutGroup remove bob: %v", err)
