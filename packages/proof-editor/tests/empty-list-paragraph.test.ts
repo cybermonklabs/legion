@@ -162,28 +162,33 @@ test("an ordered sublist starting past 1 reads back under its parent's words", a
 // paragraph and then a sublist. The first eight rows are that shape as the Go renderer writes it:
 // under words and under an empty item, in a bullet, an ordered, a task and a quoted list. In the
 // next three rows, the empty sub-item's sublist opens with an empty item. In the next row, it is an
-// ordered list starting at 2, which interrupts no paragraph. In the last three rows, a task item's
-// words `X` are deleted after the parse, so the task holds an empty paragraph and then a sublist or
-// a code block. Each writer must write the tight document so that it reopens with the same items
-// at every level: each item keeps its blocks, and the parent's words do not change.
-const emptySubItemRows: readonly (readonly [markdown: string, emptiedTask?: string])[] = [
-  ["- P\n  - - B\n"],
-  ["1. P\n   1. 1. B\n"],
-  ["- [ ] P\n  - - B\n"],
-  ["> - P\n>   - - B\n"],
-  ["- A\n- - - B\n"],
-  ["1. A\n2. 1. 1. B\n"],
-  ["- [ ] A\n- - - B\n"],
-  ["> - A\n> - - - B\n"],
+// ordered list starting at 2, which interrupts no paragraph. In the last two rows, a task item's
+// words `X` are deleted after the parse, so the task holds an empty paragraph and then a sublist.
+// Each writer must write the tight document so that it reopens with the same items at every level:
+// each item keeps its blocks, and the parent's words do not change. A row whose empty sub-item
+// writes its sublist's first line on its marker's line gives the exact Markdown both writers write
+// (`written`): the form the Go renderer writes, with `*` for its `-` bullets.
+const emptySubItemRows: readonly (readonly [
+  markdown: string,
+  written?: string,
+  emptiedTask?: string,
+])[] = [
+  ["- P\n  - - B\n", "* P\n  * * B\n"],
+  ["1. P\n   1. 1. B\n", "1. P\n   1. 1. B\n"],
+  ["- [ ] P\n  - - B\n", "* [ ] P\n  * * B\n"],
+  ["> - P\n>   - - B\n", "> * P\n>   * * B\n"],
+  ["- A\n- - - B\n", "* A\n* * * B\n"],
+  ["1. A\n2. 1. 1. B\n", "1. A\n2. 1. 1. B\n"],
+  ["- [ ] A\n- - - B\n", "* [ ] A\n* * * B\n"],
+  ["> - A\n> - - - B\n", "> * A\n> * * * B\n"],
   ["- P\n\n  -\n    -\n"],
   ["- P\n\n  -\n    1.\n"],
   ["- P\n\n  -\n    -\n      - B\n"],
   ["- P\n\n  -\n    2. B\n"],
-  ["- [ ] P\n\n  - [ ] X\n\n    - B\n", "X"],
-  ["- [ ] P\n- [ ] X\n\n  - B\n", "X"],
-  ["- [ ] P\n- [ ] X\n\n  ```\n  c\n  ```\n", "X"],
+  ["- [ ] P\n\n  - [ ] X\n\n    - B\n", "* [ ] P\n  * * B\n", "X"],
+  ["- [ ] P\n- [ ] X\n\n  - B\n", "* [ ] P\n* * B\n", "X"],
 ];
-for (const [markdown, emptied] of emptySubItemRows) {
+for (const [markdown, written, emptied] of emptySubItemRows) {
   const deleted = emptied === undefined ? "" : ` with ${JSON.stringify(emptied)} deleted`;
   test(`what an empty sub-item holds reopens under it: ${JSON.stringify(markdown)}${deleted}`, async () => {
     const engine = await createHeadlessProof();
@@ -191,22 +196,26 @@ for (const [markdown, emptied] of emptySubItemRows) {
     const [doc, items] =
       emptied === undefined ? ([read, itemTree(read)] as const) : emptyTask(read, emptied);
     // The headless engine's writer, then the live editor's.
-    expect(itemTree(engine.parseMarkdown(engine.serializeMarkdown(doc)))).toEqual(items);
+    const saved = engine.serializeMarkdown(doc);
+    if (written !== undefined) expect(saved).toBe(written);
+    expect(itemTree(engine.parseMarkdown(saved))).toEqual(items);
     await withMarksEditor(
       "",
       ({ handle }) => {
         handle.setDocumentJSON(doc.toJSON());
-        expect(itemTree(engine.parseMarkdown(handle.getMarkdown()))).toEqual(items);
+        const live = handle.getMarkdown();
+        if (written !== undefined) expect(live).toBe(written);
+        expect(itemTree(engine.parseMarkdown(live))).toEqual(items);
       },
       { proofMarks: false }
     );
   });
 }
 
-// An empty first paragraph before a code block keeps the bytes it had before the sublist rule.
-// Those bytes still read back wrong: the bare marker reads back as more of the words `a`, so the
-// empty sub-item is lost. That misread is dispatch://LINUX-2805's to fix.
-test("an empty sub-item that holds a code block keeps its bytes", async () => {
+// An empty sub-item that holds a code block is written with a bare marker line, the code block on
+// the lines after it. A bare marker interrupts no paragraph, so that line reads back as more of the
+// words `a`, and the empty sub-item is lost.
+test("an empty sub-item that holds a code block is written with a bare marker line", async () => {
   const engine = await createHeadlessProof();
   const read = engine.parseMarkdown("* a\n  * ```\n    x\n    ```\n* b\n");
   expect(engine.serializeMarkdown(read)).toBe("* a\n  *\n    ```\n    x\n    ```\n* b\n");

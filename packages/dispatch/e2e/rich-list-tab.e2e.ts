@@ -259,8 +259,7 @@ test("a priority description keeps a sub-item under its emptied parent", async (
   expect(await listItems(editor)).toEqual(emptied);
   await editor.blur();
   const stored = () => storedDescription(priority.id);
-  await expect.poll(stored).not.toBe("- A\n");
-  expect(markdownItems(await stored())).toEqual(emptied);
+  await expect.poll(async () => markdownItems(await stored())).toEqual(emptied);
   await page.reload();
   await expect(editor).toContainText("A");
   expect(await listItems(editor)).toEqual(emptied);

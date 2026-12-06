@@ -12,6 +12,17 @@ function opensWithEmptyParagraph(item: ProseMirrorNode): boolean {
   return first?.type.name === "paragraph" && first.content.size === 0;
 }
 
+/** Whether `item` is a task whose first child is an empty paragraph and whose second child is a
+ *  bullet list or an ordered list: the shape Tab makes when it moves an item into an emptied task. */
+function isEmptiedTaskOverSublist(item: ProseMirrorNode): boolean {
+  const second = item.maybeChild(1)?.type.name;
+  return (
+    item.attrs.checked != null &&
+    opensWithEmptyParagraph(item) &&
+    (second === "bullet_list" || second === "ordered_list")
+  );
+}
+
 /**
  * Whether `item` writes its sublist on its marker's line, without its empty first paragraph.
  * Three things must hold.
@@ -20,8 +31,9 @@ function opensWithEmptyParagraph(item: ProseMirrorNode): boolean {
  * The first line of that list's first item holds more than list markers
  * (`firstLineHoldsMarkersAlone`).
  * A task is no exception.
- * `sublistOnMarkerLineSchema` writes an empty task that holds more than its paragraph as a plain
- * item, so this rule takes it as any other item, also as the first item of a sublist.
+ * `sublistOnMarkerLineSchema` writes a task whose first child is an empty paragraph and whose
+ * second child is a bullet list or an ordered list as a plain item, so this rule takes it as any
+ * other item, also as the first item of a sublist.
  * A task's box cannot stand before a line break: remark's task writer puts the box after the
  * marker, and with nothing after the marker the box lands at the start of the next line.
  * No Markdown reads an empty task back as a task.
@@ -38,9 +50,8 @@ function opensWithEmptyParagraph(item: ProseMirrorNode): boolean {
  * writes an empty first paragraph as nothing and the next block on the marker's line
  * (`opensWithUnwrittenParagraph`).
  * The Go renderer does that before any block.
- * This writer does it before such a sublist alone, and keeps a bare marker line before every
- * other block, so those items keep the bytes they had: an empty first paragraph before a code
- * block or a footnote definition is LINUX-2805's to change.
+ * This writer does it before such a sublist alone: an empty first paragraph before a code block
+ * or a footnote definition keeps a bare marker line.
  */
 function writesSublistOnMarkerLine(item: ProseMirrorNode): boolean {
   if (!opensWithEmptyParagraph(item)) return false;
@@ -68,8 +79,9 @@ function firstLineHoldsMarkersAlone(item: ProseMirrorNode): boolean {
 
 /**
  * The task-aware list item, with two changes to how it is written.
- * An empty task that holds more than its paragraph is written as a plain item
- * (`writesSublistOnMarkerLine` says why).
+ * A task whose first child is an empty paragraph and whose second child is a bullet list or an
+ * ordered list is written as a plain item (`writesSublistOnMarkerLine` says why); every other task
+ * is written as the preset writes it.
  * Where `writesSublistOnMarkerLine` holds, it hands remark the item without its empty first
  * paragraph, and remark writes the sublist's first line after the item's marker, as in
  * `* P\n  * * B`.
@@ -87,10 +99,9 @@ export const sublistOnMarkerLineSchema = extendListItemSchemaForTask.extendSchem
       toMarkdown: {
         ...spec.toMarkdown,
         runner(state, node) {
-          const item =
-            node.attrs.checked != null && node.childCount > 1 && opensWithEmptyParagraph(node)
-              ? node.type.create({ ...node.attrs, checked: null }, node.content, node.marks)
-              : node;
+          const item = isEmptiedTaskOverSublist(node)
+            ? node.type.create({ ...node.attrs, checked: null }, node.content, node.marks)
+            : node;
           const written = writesSublistOnMarkerLine(item)
             ? item.copy(item.content.cut(item.child(0).nodeSize))
             : item;
@@ -140,9 +151,9 @@ export const nonInterruptingSublistJoin: NonNullable<RemarkStringifyOptions["joi
   // alone, since the Go renderer writes every list after an empty paragraph on the marker's line.
   // `sublistOnMarkerLineSchema` hands remark such an item without its empty paragraph, so it
   // opens with its list here and takes no blank line. An item that still opens with an empty
-  // paragraph before a list keeps a bare marker line. An empty paragraph before a code block or
-  // a footnote definition takes no blank line, as before: that shape is LINUX-2805's. A task item
-  // writes its box only before words, so an empty one is a bare marker too.
+  // paragraph before a list keeps a bare marker line. An empty first paragraph before a code block
+  // or a footnote definition keeps a bare marker line too, and takes no blank line here. A task
+  // item writes its box only before words, so an empty one is a bare marker too.
   const first = right.children.at(0);
   const opening = first?.children.at(0);
   const next = first?.children.at(1);

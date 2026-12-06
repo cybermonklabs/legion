@@ -558,13 +558,13 @@ try {
 
 const { schema, readMarkdown } = await createMarkdownReader();
 const names = await entityNames();
-// The editor a person's browser runs (`createProofEditor`), whose serializer writes the markdown
-// a `serialize` question asks for: it is not the headless engine's, and the two have written an
-// empty list item apart. It is built as packages/proof-editor/tests/marks-editor.ts builds it, in
-// the global happy-dom window, over a Y.Doc of its own, with the block schema a browser's editor
-// is built with, and each question replaces its whole document through the editor's own import,
-// `setDocumentJSON`. ProseMirror's view reads the global `window`, which the readings above do
-// not need, so it is installed here, after them.
+// The live editor (`createProofEditor`) writes the markdown a `serialize` question asks for: its
+// serializer is the one a person's browser runs. It is built as
+// packages/proof-editor/tests/marks-editor.ts builds it, in the global happy-dom window, over a
+// Y.Doc of its own, with the block schema a browser's editor is built with, and each question
+// replaces its whole document through the editor's own import, `setDocumentJSON`. ProseMirror's
+// view reads the global `window`, which the readings above do not need, so it is installed here,
+// after them.
 Object.assign(globalThis, { window: domWindow });
 const proofRoot = domDocument.body.appendChild(domDocument.createElement("div"));
 const proof = await createProofEditor(proofRoot as unknown as HTMLElement, {

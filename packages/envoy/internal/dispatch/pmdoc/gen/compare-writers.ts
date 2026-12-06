@@ -19,30 +19,32 @@
 //             what a person's browser stores.
 // Each checkout's Proof editor is imported by absolute path, so it resolves its own dependencies.
 //
-// How it classifies. The head may make the edits LINUX-2760's R5 names and no other. A block whose
-// writing differs between base and head is, for each writer:
-//   r5                    when the block holds, anywhere inside it, the shape R5 changes - a list
-//                         item whose first child is an empty paragraph and whose second is a
-//                         bullet or ordered list (the shape Tab makes when it moves an item into an
-//                         empty sub-item) - and nothing else in it changed: a copy of the block
-//                         with each such item's empty first paragraph given the word R5
-//                         (neutralized) is written alike at base and head, or but for the blank
-//                         lines of the next two classes;
-//   ordered-blank         when the head adds a blank line between an item's words and an ordered
-//                         sublist that starts at a number other than 1, which interrupts no
-//                         paragraph: the ordered branch of the join rule
-//                         (`nonInterruptingSublistJoin`, src/empty-list-paragraph.ts);
-//   empty-sub-item-blank  when the head adds a blank line between an item's words and a sub-item
-//                         written as a bare marker that holds nothing else, which interrupts no
-//                         paragraph either: the join rule's empty-sub-item branch;
-//   other                 for anything else, which is what the comparison is there to catch.
+// How it classifies. The head may change how one shape is written, and add a blank line before a
+// sublist of two kinds, and make no other edit. The shape is a list item whose first child is an
+// empty paragraph and whose second is a bullet or ordered list (the shape Tab makes when it moves
+// an item into an empty sub-item). A block whose writing differs between base and head is, for
+// each writer:
+//   empty-paragraph-sublist  when the block holds that shape anywhere inside it and nothing else
+//                            in it changed: a copy of the block with each such item's empty
+//                            first paragraph given the word `neutral` (neutralized) is written
+//                            alike at base and head, or but for the blank lines of the next two
+//                            classes;
+//   ordered-blank            when the head adds a blank line between an item's words and an
+//                            ordered sublist that starts at a number other than 1, which
+//                            interrupts no paragraph: the ordered branch of the join rule
+//                            (`nonInterruptingSublistJoin`, src/empty-list-paragraph.ts);
+//   empty-sub-item-blank     when the head adds a blank line between an item's words and a
+//                            sub-item written as a bare marker that holds nothing else, which
+//                            interrupts no paragraph either: the join rule's empty-sub-item
+//                            branch;
+//   other                    for anything else, which is what the comparison is there to catch.
 // An added blank line counts only before a line deeper than the nearest list marker line above it,
 // so a list merely made loose is other (addedBlankKind). A block with blank lines of both kinds
 // counts under the first.
 // A block written alone does not show a writer's choice that rests on the block before it (the
 // marker of a list after a list, the lines between two blocks), so each entry's whole document is
 // compared too, by the same rules, through a neutralized copy of the whole document when it holds
-// R5's shape: a whole writing that fails them is listed as block "whole", class other.
+// the shape: a whole writing that fails them is listed as block "whole", class other.
 //
 // It prints one line per differing block, then a count per writer and class, and exits 1 when
 // any block is other, naming each.
@@ -80,9 +82,20 @@ const checkouts = { base: resolve(values.base), head: resolve(values.head) };
 type Rendering = { markdown: string } | { error: string };
 type Writer = "go" | "headless" | "live";
 type BlankClass = "ordered-blank" | "empty-sub-item-blank";
-type Class = "r5" | BlankClass | "other";
+type Class = "empty-paragraph-sublist" | BlankClass | "other";
 const writers: Writer[] = ["go", "headless", "live"];
-const classes: Class[] = ["r5", "ordered-blank", "empty-sub-item-blank", "other"];
+const classes: Class[] = [
+  "empty-paragraph-sublist",
+  "ordered-blank",
+  "empty-sub-item-blank",
+  "other",
+];
+/** The shape whose writing the head may change, and the blank lines it may add, as the run's
+ *  closing lines name them. */
+const shape =
+  "an item whose first child is an empty paragraph and whose second is a bullet or ordered list";
+const addedBlankLines =
+  "a blank line between an item's words and an ordered sublist starting past 1, or a sub-item written as a bare marker that holds nothing else";
 
 const pmdocPath = (checkout: string, ...path: string[]) =>
   join(checkout, "packages", "envoy", "internal", "dispatch", "pmdoc", ...path);
@@ -232,10 +245,10 @@ async function proofWriters(checkout: string, window: Window) {
   };
 }
 
-/** Whether `node` is an item of R5's shape: a list item whose first child is an empty paragraph
- *  and whose second is a bullet or ordered list. A task is one too: the head writes an empty task
- *  that holds more than its paragraph as a plain item, its sublist on the marker's line. */
-function isR5Item(node: DocumentJSON): boolean {
+/** Whether `node` is an item of the shape: a list item whose first child is an empty paragraph and
+ *  whose second is a bullet or ordered list. A task is one too: the head writes such a task as a
+ *  plain item. */
+function isEmptyParagraphSublistItem(node: DocumentJSON): boolean {
   const [first, second] = node.content ?? [];
   return (
     node.type === "list_item" &&
@@ -245,21 +258,22 @@ function isR5Item(node: DocumentJSON): boolean {
   );
 }
 
-function holdsR5Shape(node: DocumentJSON): boolean {
-  return isR5Item(node) || (node.content ?? []).some(holdsR5Shape);
+function holdsEmptyParagraphSublist(node: DocumentJSON): boolean {
+  return isEmptyParagraphSublistItem(node) || (node.content ?? []).some(holdsEmptyParagraphSublist);
 }
 
 /**
- * `node` with R5's shape taken out: each item of that shape has the word R5 in its first
- * paragraph. R5 changes how those items are written and nothing else, so the rest of the block,
- * written in this copy, must not change: a block whose copy changes is other, though it holds the
- * shape. With words, such an item takes the blank line the join rule puts between words and a
- * sublist that interrupts no paragraph, which the classes of an added blank line allow.
+ * `node` with the shape taken out: each item of that shape has the word `neutral` in its first
+ * paragraph. The head may change how those items are written and nothing else, so the rest of the
+ * block, written in this copy, must not change: a block whose copy changes is other, though it
+ * holds the shape. With words, such an item takes the blank line the join rule puts between words
+ * and a sublist that interrupts no paragraph, which the classes of an added blank line allow.
  */
 function neutralized(node: DocumentJSON): DocumentJSON {
   if (node.content === undefined) return node;
   const content = node.content.map(neutralized);
-  if (isR5Item(node)) content[0] = { ...content[0], content: [{ type: "text", text: "R5" }] };
+  if (isEmptyParagraphSublistItem(node))
+    content[0] = { ...content[0], content: [{ type: "text", text: "neutral" }] };
   return { ...node, content };
 }
 
@@ -343,7 +357,7 @@ const show = (rendering: Rendering) =>
 
 /**
  * The class of a writing that differs between base and head, given the writings of its
- * neutralized copy where it holds R5's shape.
+ * neutralized copy where it holds the shape.
  */
 function classify(
   base: Rendering,
@@ -354,7 +368,7 @@ function classify(
   const alike =
     show(neutral.base) === show(neutral.head) ||
     addedBlanks(neutral.base, neutral.head) !== undefined;
-  return alike ? "r5" : "other";
+  return alike ? "empty-paragraph-sublist" : "other";
 }
 
 const fixturesPath = values.fixtures
@@ -364,10 +378,10 @@ type Fixture = { name: string; pm_json: DocumentJSON };
 const fixtures: Fixture[] = JSON.parse(readFileSync(fixturesPath, "utf8"));
 // Every document written, in one list each writer takes whole: per entry its whole document, then
 // each of its blocks alone, and after them all the neutralized copy of each whole document and
-// each block holding R5's shape (`neutral`, its index in that list). Every block of every entry is
-// written, not only the blocks of an entry whose whole writing differs: with main at 08971c64 as
-// the base, a run took 39 s for 2,218 documents, of which each checkout's live editor took 16 s (a
-// fresh editor for each) and each checkout's `go test` 1.5 s with its build cached (9 s without).
+// each block holding the shape (`neutral`, its index in that list). Every block of every entry is
+// written, not only the blocks of an entry whose whole writing differs: a run writes about 2,200
+// documents per checkout in under a minute, most of it in the live editor (a fresh editor for
+// each), and each checkout's `go test` takes 1.5 s with its build cached (9 s without).
 type Unit = { entry: string; block: number | "whole"; doc: DocumentJSON; neutral?: number };
 const units: Unit[] = fixtures.flatMap(({ name, pm_json }) => [
   { entry: name, block: "whole" as const, doc: pm_json },
@@ -379,7 +393,8 @@ const units: Unit[] = fixtures.flatMap(({ name, pm_json }) => [
 ]);
 const documents = units.map((unit) => unit.doc);
 for (const unit of units) {
-  if (holdsR5Shape(unit.doc)) unit.neutral = documents.push(neutralized(unit.doc)) - 1;
+  if (holdsEmptyParagraphSublist(unit.doc))
+    unit.neutral = documents.push(neutralized(unit.doc)) - 1;
 }
 
 // One happy-dom window serves every editor of both checkouts; it is the global one, as
@@ -433,7 +448,7 @@ for (const writer of writers) {
     // A whole document is listed only when it fails: each of its blocks that changed is listed.
     if (unit.block === "whole" && kind !== "other") continue;
     counts[writer][kind]++;
-    // A writing of R5's shape whose neutralized copy changed shows that copy's writing too.
+    // A block holding the shape whose neutralized copy changed shows that copy's writing too.
     const neutralChange =
       neutral !== undefined && kind === "other"
         ? ` neutralized base ${show(base[neutral])} head ${show(head[neutral])}`
@@ -446,9 +461,9 @@ for (const writer of writers) {
 }
 
 const blocks = units.length - fixtures.length;
-const r5Blocks = units.filter((unit) => unit.block !== "whole" && unit.neutral !== undefined);
+const shapeBlocks = units.filter((unit) => unit.block !== "whole" && unit.neutral !== undefined);
 console.log(
-  `\nsummary: ${blocks} blocks of ${fixtures.length} entries, ${r5Blocks.length} of them of R5's shape`
+  `\nsummary: ${blocks} blocks of ${fixtures.length} entries, ${shapeBlocks.length} of them holding ${shape}`
 );
 console.log(`  base ${checkouts.base}\n  head ${checkouts.head}`);
 for (const writer of writers) {
@@ -456,11 +471,11 @@ for (const writer of writers) {
   console.log(`  ${writer}: ${line}; refused at both: ${refusedByBoth[writer]}`);
 }
 if (failures.length > 0) {
-  console.log(`\nFAIL: ${failures.length} changed outside the edits R5 names:`);
+  console.log(
+    `\nFAIL: ${failures.length} changed other than in a block holding ${shape} or by ${addedBlankLines}:`
+  );
   for (const failure of failures) console.log(`  ${failure}`);
   process.exit(1);
 }
-console.log(
-  "\nOK: every change is in a block of R5's shape or is a blank line R5 names before a sublist"
-);
+console.log(`\nOK: every change is in a block holding ${shape} or is ${addedBlankLines}`);
 process.exit(0);
