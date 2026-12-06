@@ -17,7 +17,7 @@
 #     nothing.
 #
 # Each case runs the script as its step runs it, in a directory of its own, against the stand-in
-# `gh` of testdata/ci-replacement/gh (its header gives every route and how it answers), which
+# gh, testdata/ci-replacement/gh (its header gives every route and how it answers), which
 # serves the case's answers from CI_RUNS_GH_PULL_REQUEST_RUNS: `pull-<k>.json` (or `.refused`) for
 # the k-th read of `repos/<o>/<r>/pulls/<n>`, `snapshot-<k>/<status>.json` for the k-th runs list
 # of a live status, `completed.json`, `head.json` (the runs at a head), `run-<id>.json`,

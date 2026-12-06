@@ -41,18 +41,18 @@ Biome check requires; formatting changes no value.
 
 ## Derived from a capture, one edit each
 
-- `run-47251097814-path.json`: `jq '.path = ".github/workflows/ci-results.yaml"' run-47251097814.json`,
+- `run-47251097814-path.json`, made by `jq '.path = ".github/workflows/ci-results.yaml"' run-47251097814.json`,
   a run of another workflow.
-- `run-47251097814-event.json`: `jq '.event = "pull_request"' run-47251097814.json`.
-- `run-47251097814-branch.json`:
+- `run-47251097814-event.json`, made by `jq '.event = "pull_request"' run-47251097814.json`.
+- `run-47251097814-branch.json`, made by
   `jq '.head_branch = "gh-readonly-queue/main/pr-6862-6fe28d84be4f4a4ccd6f4fb80383bc728cd6e6c1"' run-47251097814.json`,
   another queue branch.
-- `run-47251097814-sha.json`: `jq '.head_sha = "6fe28d84be4f4a4ccd6f4fb80383bc728cd6e6c1"' run-47251097814.json`,
+- `run-47251097814-sha.json`, made by `jq '.head_sha = "6fe28d84be4f4a4ccd6f4fb80383bc728cd6e6c1"' run-47251097814.json`,
   another commit (the group's base).
-- `artifacts-one.json`: `jq '.artifacts[0].name = "merge-group-work"' artifacts-47251097814.json`.
+- `artifacts-one.json`, made by `jq '.artifacts[0].name = "merge-group-work"' artifacts-47251097814.json`.
   Hand-made in that one field: no run has a `merge-group-work` artifact before INFRA-7845 merges.
-- `artifacts-expired.json`: `jq '.artifacts[0].expired = true' artifacts-one.json`.
-- `artifacts-two.json`: `jq '.artifacts[1].name = "merge-group-work"' artifacts-one.json`, two artifacts
+- `artifacts-expired.json`, made by `jq '.artifacts[0].expired = true' artifacts-one.json`.
+- `artifacts-two.json`, made by `jq '.artifacts[1].name = "merge-group-work"' artifacts-one.json`, two artifacts
   of that name.
 
 ## Hand-made

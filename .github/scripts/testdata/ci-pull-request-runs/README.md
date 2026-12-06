@@ -106,9 +106,12 @@ head of a pull request's read, a run's `created_at` or `head_sha`, and the like.
   `legion/INFRA-7843`: `ahead` by 1, and `behind` by 1:
 
   ```bash
-  gh api 'repos/cybermonklabs/legion/compare/a0e2b05e40e6eec97bac0211a367718b421879b4...4c4b5987a486877e83a03d4c0b89911be30f8096' > compare-ahead.json
-  gh api 'repos/cybermonklabs/legion/compare/4c4b5987a486877e83a03d4c0b89911be30f8096...a0e2b05e40e6eec97bac0211a367718b421879b4' > compare-behind.json
+  gh api 'repos/cybermonklabs/legion/compare/a0e2b05e40e6eec97bac0211a367718b421879b4...4c4b5987a486877e83a03d4c0b89911be30f8096' | jq 'del(.files[].patch)' > compare-ahead.json
+  gh api 'repos/cybermonklabs/legion/compare/4c4b5987a486877e83a03d4c0b89911be30f8096...a0e2b05e40e6eec97bac0211a367718b421879b4' | jq 'del(.files[].patch)' > compare-behind.json
   ```
+
+  Each file's `patch` is dropped: the script reads only `status`, and `.github/scripts/ci_citations.py`
+  reads every text file under `.github/`, a diff's text among them, as this repository's own.
 
 ## Derived from a capture
 
@@ -133,7 +136,7 @@ head of a pull request's read, a run's `created_at` or `head_sha`, and the like.
     jobs-ready.json > jobs-skip.json
   ```
 
-- `compare-diverged.json`: `compare-ahead.json` with `jq '.status = "diverged" | .behind_by = 1'`,
+- `compare-diverged.json` is `compare-ahead.json` changed by `jq '.status = "diverged" | .behind_by = 1'`,
   hand-made in those two fields: no two commits of the repository with a small diff diverge where a
   read found them. Its `commits`, `files` and `merge_base_commit` stay those of the `ahead` answer.
 
@@ -149,8 +152,8 @@ head of a pull request's read, a run's `created_at` or `head_sha`, and the like.
   `cancel-409.http` with `Content-Length` set to the body's bytes, and a body in the shape of the two
   captured answers (`message`, `documentation_url`, `status`; the schema's `basic-error`):
   `{"message":"Server Error",…,"status":"500"}`. No call makes GitHub answer 500 at will.
-- `event-synchronize.json`, `event-ready_for_review.json`, `event-reopened.json` and
-  `event-fork.json`, the payloads `$GITHUB_EVENT_PATH` holds, from the schemas
+- `event-synchronize.json` (synchronize), `event-ready_for_review.json` (ready_for_review),
+  `event-reopened.json` (reopened) and `event-fork.json` (a fork's synchronize), the payloads `$GITHUB_EVENT_PATH` holds, from the schemas
   `webhook-pull-request-synchronize`, `webhook-pull-request-ready-for-review` and
   `webhook-pull-request-reopened` of github/rest-api-description at `b92256ce`
   (`components.schemas` of the same file), since no API returns a past run's payload. Each holds
