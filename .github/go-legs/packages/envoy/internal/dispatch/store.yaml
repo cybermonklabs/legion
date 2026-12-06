@@ -38,6 +38,7 @@
   - TestAnOwnerIsANonEmptyLowercaseLogin  # 4.5 s
   - TestCensusAdmitsSplitWindowMigrationsAndRefusesTheOldIndexShape  # 2.5 s
   - TestCensusAdmitsTheAnswersAndBacklogIndexesOnceBtreeGinIsApplied  # 2.0 s
+  - TestCensusAdmitsTheAskTurnsAndStatusMarksIndexesAtAnyTableSize
   - TestCensusAdmitsTheBlockRefsSourceIndexUnderTheTableLimitAndRefusesItAbove  # 10.2 s
   - TestCensusAdmitsTheForeignIdentityIndexesAtAnyTableSize  # 6.1 s
   - TestCensusAdmitsTheTakenDeliveriesIndexAtAnyTableSize  # 2.6 s
@@ -111,6 +112,7 @@
   - TestPgPeopleStoreSealsTheRefreshTokenAtRest  # 1.7 s
   - TestPoolRefusesASecondConnectionInsideATransaction  # 1.7 s
   - TestPoolRefusesASecondConnectionWhileOneIsHeld  # 0.0 s
+  - TestPriorityMembersMigrationsTakeNoAccessExclusiveLockOnReadTables
   - TestReadRepoRenamesAnswersOneLowerCasePairForEachOldName  # 10.7 s
   - TestReadRepoRenamesReadsNothingOnceRepoProjectsIsDropped  # 12.6 s
   - TestReadSideBySideAnswersTheFirstErrorAndEndsTheOtherReads  # 0.0 s
@@ -154,9 +156,12 @@
   - TestTheDocumentsStateTheCountsThisPackageHolds  # 0.5 s
   - TestTheDueDateMigrationKeepsEveryIssueAndAddsANullableDay
   - TestTheEmbeddedMigrationsPassEveryCheckLoadMakes  # 0.4 s
+  - TestTheEnqueueOnceMigrationPassesTheCensusAndEnqueuesAMultiVersionInsertOnce
   - TestTheFillStoresTheTitleTheEventsReadAnswered  # 0.6 s
   - TestTheFleetReadAfterTheGateSeesAnArrivalCommittedAfterTheFirstRead  # 13.9 s
   - TestTheGitHubReadAttemptsTableRefusesARowHealthCannotAnswer  # 18.0 s
+  - TestTheIssueResolvedFillLogsItsStartItsProgressAndItsFinish
+  - TestTheIssueResolvedMigrationsApplyBesideWritesInBothLockOrders
   - TestTheIssuesSearchFastupdateMigrationTouchesOnlyIssues  # 4.0 s
   - TestTheItemBlockMigrationsOweEveryStoredItem  # 16.4 s
   - TestTheKeywordRelationAnswersTheContractColumns  # 1.7 s
@@ -176,7 +181,9 @@
   - TestTheRefsFormsDrainReadsItsIndexInOrder  # 4.5 s
   - TestTheRefsFormsSeedOwesTextStoredBeforeIt  # 5.5 s
   - TestTheRefsGrammarTriggersOweWhatAnyBuildWrites  # 0.5 s
+  - TestTheRenamePassKeepsALinkReadWhoseTwinTheWindowEndsMeanwhile
   - TestTheRenamePassKeepsTheNewNameRowOfEachCollision  # 4.6 s
+  - TestTheRenamePassOwesAWindowLinkReadUnderTheNewName
   - TestTheRenamePassWritesEveryFieldAndASecondRunWritesNothing  # 4.4 s
   - TestTheSearchTermQueueMigrationsTouchOnlyWhatTheyMustLock  # 0.0 s
   - TestTheSearchTermQueueTriggersLockTheirTablesInOneOrder  # 0.0 s
@@ -203,6 +210,7 @@
   - TestAClaimOfAnEarlierGenerationIsNotSettledAfterTheClockStepsBack  # 4.5 s
   - TestAClaimTooSoonAfterItsRemovalIsNotSettled  # 4.5 s
   - TestADPoPProofIsUsedOncePerTargetURI  # 10.8 s
+  - TestAFinishedFillTakesNoLockOnIssueSessions
   - TestARecordOfAMachineLoginRevocationTakesThePersonsApprovalLock  # 4.6 s
   - TestARefusalStampLogsNoDeliveryChange
   - TestAReleasedConnectionKeepsNoLargeArguments  # 0.4 s
@@ -214,8 +222,11 @@
   - TestARequestsLineCountsItsWaitForAPooledConnection
   - TestARowWhoseOwnerIsGoneIsInsertedWithNoProject  # 10.5 s
   - TestARunWrittenAfterTheMigrationStartsIncomplete  # 2.9 s
+  - TestAWriterOfSeveralIssuesAndSessionsWaitsForAtMostOneFillBatch
   - TestAnEarlierBuildsArrivalWaitsForATransactionThatReadNoEarlierBuild  # 9.8 s
+  - TestAnEventUpdateAndAnAppendOfItsPairKeepMainsFirstTime
   - TestAnInsertWithNoOwnerTakesTheDefaultAssignee  # 4.5 s
+  - TestAnIssueDeleteTakesItsIssueResolvedRow
   - TestAnOlderBuildsWriteLeavesTheAskBlocksOwed  # 0.2 s
   - TestAnUnlockThatDoesNotLandLogsAtErrorAndEndsItsConnection  # 0.1 s
   - TestAnXidWindowIsOpenFromItsHookToTheEndOfItsTransaction  # 0.2 s (87671021)
@@ -266,6 +277,8 @@
   - TestGitHubReadAttemptsKeepOneRowPerReadWithTheNewestValues  # 13.3 s
   - TestHealthyAnswersAcrossTheWideningOfTheVersionColumn  # 0.3 s
   - TestHorizonIsServedWhileTheSharedPoolIsFullyAcquired  # 0.1 s
+  - TestIssueResolvedFillWaitsForTransactionsOlderThanTheMigration
+  - TestIssueResolvedRecomputeRefusesAFixedSnapshot
   - TestIssuesSearchFastupdateMigrationEmptiesTheListItInherits  # 4.4 s
   - TestIssuesSearchFastupdateMigrationStopsTheIndexBatchingItsWrites  # 5.1 s
   - TestMigrate0015BackfillsIssueRanksByProjectCreationOrder  # 14.5 s
@@ -306,6 +319,7 @@
   - TestPgPeopleStoreSignInRetiresThePlainTokenItReplaces  # 1.9 s
   - TestPgSessionStoreAdvancesGenerationOnRevocation  # 1.8 s
   - TestPoolRefusesASecondConnectionInsideAnOpenCursor  # 0.0 s
+  - TestPriorityMembersFillWaitsForTransactionsOlderThanTheMigration
   - TestReadSideBySideRefusesACallerHoldingAConnectionBeforeAnyRead  # 0.0 s
   - TestRecordingAGitHubReadAttemptNotifiesItsChannel  # 18.0 s
   - TestRetireKeepsASignInRecordedSinceTheRead  # 10.9 s
@@ -328,7 +342,11 @@
   - TestTheEmbeddingProjectKeyBatchKeepsItsIndexConditionWhenPlannedWithoutTheCursor  # 16.5 s
   - TestTheEmbeddingProjectKeyBatchReadsOneBoundedIndexScan  # 12.6 s
   - TestTheEmbeddingProjectKeyFillLogsItsStartItsProgressAndItsFinish  # 4.5 s
+  - TestTheFillAndAConcurrentEventUpdateKeepTheUpdatedFirstTime
+  - TestTheFillNeverDeadlocksWithAWriter
+  - TestTheFillResumesAndFinishesOnce
   - TestTheFleetReadPauseRoleLeavesNoRoleWhenItsGrantsCannotBeDroppedFirst  # 12.7 s
+  - TestTheIssueResolvedMigrationsTakeNoAccessExclusiveLockOnReadTables
   - TestTheIssuesSearchSpecMigrationsTouchOnlyWhatTheyMustLock  # 0.0 s
   - TestTheIssuesSearchTriggerIndexesAVersionWrittenAfterIt  # 0.4 s
   - TestTheKeywordRelationAnswersEachDeletedPostsDeletedAt  # 10.5 s
@@ -340,18 +358,22 @@
   - TestTheNewestEventFillNeverWaitsOnAHeldIssueRow  # 0.9 s
   - TestTheOpenUnreadMigrationLeavesEveryOpenRowUnread
   - TestTheOwnerLockTakesTheOwnerRowWhileAnEarlierBuildIsInTheFleet  # 4.7 s
+  - TestThePriorityMembersFillLogsItsStartItsProgressAndItsFinish
+  - TestThePriorityMembersMigrationsApplyBesideWritesInBothLockOrders
   - TestThePullRequestReadMigrationsApplyOverAStoreAtTheMigrationBeforeThem
   - TestTheReadTheOwnerLockGuardsSeesTheCommitOfAWriterOfAnEarlierBuild  # 23.4 s
   - TestTheRefsFormsSeedKeepsWhatATriggerAlreadyOwed  # 5.4 s
   - TestTheRefsFormsTriggersOweWhatAnyBuildWrites  # 4.5 s
   - TestTheRefsGrammarSeedKeepsWhatATriggerAlreadyOwed  # 12.1 s
   - TestTheRefsGrammarSeedOwesTextStoredBeforeIt  # 11.7 s
+  - TestTheRenamePassKeepsPullRequestCloseAttemptsByEntry
   - TestTheRenamePassWritesNothingOnceRepoProjectsIsDropped  # 10.9 s
   - TestTheReviewedTriggersAreTheOnesTheStoreHolds  # 4.5 s
   - TestTheRoleHolderMarksMigrationMarksEachProjectThatHasARoleHolder  # 5.5 s
   - TestTheTextsTriggerReadsTheKeysFromTheTexts
   - TestTheTriggerMigrationsTouchOnlyWhatTheyMustLock  # 0.0 s
   - TestTheTriggerStoresTheTitleTheEventsReadAnswered  # 0.5 s
+  - TestTheTriggersWaitForAFillBatch
   - TestTheWrittenVersionBackfillFillsOlderRows  # 12.5 s
   - TestTheWrittenVersionTriggerRecordsWhatAnyBuildInserts  # 0.3 s
   - TestTouchedTablesOfEveryMigrationAreTablesTheSetCreates  # 2.9 s
