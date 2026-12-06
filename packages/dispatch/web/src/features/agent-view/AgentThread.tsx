@@ -14,6 +14,7 @@ import {
 } from "@assistant-ui/react";
 import type { AgentStreamCommand, MessageDeliveryMode } from "@legion/contracts";
 import {
+  type ComponentProps,
   createContext,
   type ReactNode,
   type RefObject,
@@ -25,6 +26,7 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
+import TextareaAutosize from "react-textarea-autosize";
 
 import { ChevronIcon } from "../../components/DisclosureToggle";
 import { RefusableButton } from "../../components/RefusableButton";
@@ -81,6 +83,12 @@ import { type ReferenceKeys, ReferenceTriggers } from "./ReferenceTriggers";
 import { BOX_WITH_KEYBOARD } from "./use-keyboard-overlay";
 import { useLiveFollow } from "./use-live-follow";
 import { useFrameCoalesced } from "./useFrameCoalesced";
+
+/** assistant-ui merges popover ARIA after caller props. Filter only the attribute a native
+ * textarea cannot carry, after that merge, forwarding its ref, events and valid ARIA unchanged. */
+function ComposerTextarea(props: ComponentProps<typeof TextareaAutosize>): ReactNode {
+  return <TextareaAutosize {...props} aria-expanded={undefined} />;
+}
 
 /**
  * The session's conversation, rendered with assistant-ui's primitives (MIT) over Dispatch's own
@@ -950,6 +958,7 @@ export function AgentThread({
                 keyboard up, the screen is the part above the keyboard, and the box stops at
                 96 px so the thread keeps its height. */}
             <ComposerPrimitive.Input
+              asChild
               className={`max-h-[40dvh] min-h-11 min-w-0 flex-1 overflow-y-auto rounded-lg px-3 py-2 text-sm ${BOX_WITH_KEYBOARD} ${inputClasses(false)}`}
               // The one handle a browser row reaches this box by, since its accessible name is
               // the placeholder, which says what the session is doing (`DISPATCH_WRITING_BOXES`).
@@ -967,7 +976,9 @@ export function AgentThread({
               // Enter stays the send's key during an upload. The form refuses the send rather
               // than leaving a stray line break in the draft.
               submitMode="enter"
-            />
+            >
+              <ComposerTextarea />
+            </ComposerPrimitive.Input>
             <button
               aria-label="Attach file"
               className={composerIconButton}

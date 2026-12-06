@@ -739,7 +739,10 @@ function ThreadShortRow({
       onRelease={onRelease}
       onSelect={onSelect}
       owner={
-        <ThreadOwnerLine className={`truncate text-sm ${textMutedOnCanvas}`} thread={thread} />
+        <ThreadOwnerLine
+          className={`truncate text-sm ${selected ? textMutedOnSurfaceMuted : textMutedOnCanvas}`}
+          thread={thread}
+        />
       }
       row={row}
       section={section}
@@ -757,6 +760,7 @@ function ThreadShortRow({
           className="min-w-0 grow truncate text-sm"
           href={thread.ref}
           onOpen={titleOpensRow ? () => onSelect(rowId(row)) : undefined}
+          selected={selected}
           thread={thread}
         />
       }

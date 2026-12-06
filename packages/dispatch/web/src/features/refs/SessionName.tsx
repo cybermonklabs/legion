@@ -16,6 +16,8 @@ import {
   offlineDotBorder,
   pageInkText,
   pageSegmentDoneBg,
+  railAccentHoverText,
+  railAccentText,
   stalledDotBorder,
   unknownDotBorder,
 } from "../../theme/shell-classes";
@@ -136,6 +138,9 @@ export type AgentVariant =
 
 const LINK_CLASS = `rounded outline-none focus-visible:ring-2 ${focusVisibleRing} ${linkText} ${linkHoverText}`;
 
+/** Navigation rails stay dark in both color schemes, unlike the page's main surfaces. */
+const RAIL_LINK_CLASS = `rounded outline-none focus-visible:ring-2 ${focusVisibleRing} ${railAccentText} ${railAccentHoverText}`;
+
 /** `LINK_CLASS` inside `NoTooltips`: the new issue page's link, in the ink with its underline,
  *  since ink beside ink says link by the underline alone; the focus ring stays `main`'s, the
  *  application's one focus indicator. */
@@ -227,12 +232,14 @@ function AgentStateMark({
 export function SessionAgentName({
   className,
   inline,
+  palette,
   stateWords,
   subject,
   variant,
 }: {
   className: string | undefined;
   inline: boolean | undefined;
+  palette?: "rail";
   stateWords?: AgentStateWords;
   subject: SessionRef;
   variant: AgentVariant;
@@ -250,7 +257,7 @@ export function SessionAgentName({
   const fallbackMark = unnamed ? page?.pageChrome : undefined;
   const shownName = fallbackMark === undefined ? name : <span {...fallbackMark}>{name}</span>;
   const state = registry.state(sessionId);
-  const linkClass = tooltips ? LINK_CLASS : PAGE_LINK_CLASS;
+  const linkClass = palette === "rail" ? RAIL_LINK_CLASS : tooltips ? LINK_CLASS : PAGE_LINK_CLASS;
   const to = buildAgentLivePath({ left: sessionId, right: null });
 
   let named: ReactNode;

@@ -127,6 +127,7 @@
         "react": "catalog:",
         "react-dom": "catalog:",
         "react-router-dom": "^6",
+        "react-textarea-autosize": "8.5.9",
         "remark-frontmatter": "^5.0.0",
         "tailwindcss": "^4.3.3",
       },

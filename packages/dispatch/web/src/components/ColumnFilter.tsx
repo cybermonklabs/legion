@@ -101,7 +101,7 @@ export function ColumnFilter<TData>({
           !isCounted(value)
             ? undefined
             : unloaded.includes(value)
-              ? "load"
+              ? "not loaded"
               : String(countOf(value));
   const detailLabel =
     counted === false

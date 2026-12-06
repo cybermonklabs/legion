@@ -76,6 +76,7 @@ function PinnedAgentRow({
       <AgentName
         className="min-w-0 flex-1"
         onNavigate={onNavigate}
+        palette="rail"
         replace={replace}
         sessionId={sessionId}
         storedTitle={undefined}

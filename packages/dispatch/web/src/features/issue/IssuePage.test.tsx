@@ -3673,7 +3673,7 @@ test("IssuePage closes an issue and reopens it into Backlog", async () => {
     );
     // While the write is in flight the control is held (`heldPress`), never disabled, so it keeps
     // the focus: a second press queues no second close.
-    const close = screen.getByRole("button", { name: "Close issue" });
+    const close = screen.getByRole("button", { name: "Close issue — Closing…" });
     expect(close).toHaveAttribute("aria-disabled", "true");
     const closes = patchIssue.mock.calls.length;
     await user.click(close);

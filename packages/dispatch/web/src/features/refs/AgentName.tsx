@@ -67,6 +67,8 @@ type AgentNameProps = AgentSubject &
     className?: string;
     /** Inside a sentence: the link keeps its line box (`.dispatch-inline-link`, `styles.css`). */
     inline?: boolean;
+    /** Constant-dark navigation rails use their own link role in both color schemes. */
+    palette?: "rail";
     /** The words the session's state mark says, where its host words them (`AgentStateWords`):
      *  the issue page's box, on its target line and in its picker's agent rows
      *  (`RefPickerWords.marks`). With none, the mark's own (`SessionName.tsx`'s `STATE_WORDS`). */
@@ -135,6 +137,7 @@ export function AgentName(props: AgentNameProps): ReactNode {
       <SessionAgentName
         className={props.className}
         inline={props.inline}
+        palette={props.palette}
         stateWords={props.stateWords}
         subject={{ sessionId: props.sessionId, storedTitle: props.storedTitle }}
         variant={props}
@@ -154,6 +157,7 @@ export function AgentName(props: AgentNameProps): ReactNode {
     <SessionAgentName
       className={props.className}
       inline={props.inline}
+      palette={props.palette}
       stateWords={props.stateWords}
       subject={{ actor }}
       variant={props}

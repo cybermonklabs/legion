@@ -187,12 +187,13 @@ interface SharedProps {
    *  picked value. Defaults to the value itself. */
   readonly optionLabel?: (value: string) => string | undefined;
   /** Muted text at the end of a value's row, such as how many items carry it, or `undefined`
-   *  for a row with no detail at all. The row's accessible name reads it after the label and a
-   *  comma ("api, 3"), never run together. */
+   *  for a row with no detail at all. A space separates the visible label and detail; the row's
+   *  accessible name reads the detail after a comma ("api, 3"), never run together. */
   readonly optionDetail?: (value: string) => string | undefined;
   /** What the row's accessible name says in place of `optionDetail`'s text, such as "3 PRs" for
-   *  a bare count, or `undefined` for that text itself, which is what it says by default. A row
-   *  both answer `undefined` for draws no detail and is named by its label alone. */
+   *  a bare count, or `undefined` for that text itself. Its words must contain the visible detail,
+   *  ignoring punctuation, so speech-input users can say what they read. A row both answer
+   *  `undefined` for draws no detail and is named by its label alone. */
   readonly optionDetailLabel?: (value: string) => string | undefined;
   /** The text box's current value was refused, rather than the list or one of its picks. */
   readonly searchInvalid?: boolean;
@@ -947,6 +948,7 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
                   type="button"
                 >
                   {rowWords(isSelected, label)}
+                  {detail === undefined ? null : " "}
                   {detail === undefined ? null : (
                     <span
                       className={`shrink-0 text-xs tabular-nums ${tooltips ? textMutedOnSurface : ON_PAGE.detail}`}

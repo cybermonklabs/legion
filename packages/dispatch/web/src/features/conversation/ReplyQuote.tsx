@@ -1,7 +1,7 @@
 import type { ReactNode } from "react";
 import { Link } from "react-router-dom";
 import type { Actor, DisplayTree, ReplyBlockWithTrees } from "../../api/types";
-import { textMutedOnCanvas } from "../../theme/classes";
+import { quoteBodyText } from "../../theme/classes";
 import { linkHoverText, secondaryButtonBorder } from "../../theme/shell-classes";
 import { AgentName } from "../refs/AgentName";
 import { MarkdownPreview } from "../refs/MarkdownPreview";
@@ -15,7 +15,7 @@ import { PAGE_QUOTE } from "./reply-quote-page";
 // Below 1280 px, where a pointer of the device is coarse, `styles.css` makes the link an
 // inline-flex 44 px tap target. The quote truncates in an inner element because an inline-flex
 // link does not truncate its own text.
-const quoteClasses = `flex min-w-0 max-w-full items-center border-l-2 pl-2 text-xs ${secondaryButtonBorder} ${textMutedOnCanvas}`;
+const quoteClasses = `flex min-w-0 max-w-full items-center border-l-2 pl-2 text-xs ${secondaryButtonBorder} ${quoteBodyText}`;
 
 /** The quote's rule and words, and its link's hover, by the palette its host hands (`palette`),
  *  which the return for a cached author or the new page's palette draws: `main`'s are

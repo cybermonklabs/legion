@@ -575,7 +575,7 @@ export function ReferencedBy({
                         ) : (
                           <Link
                             {...referenceTriggerProps(row.route)}
-                            className={`underline ${tokens.link}`}
+                            className={`inline-flex min-h-6 min-w-6 items-center underline ${tokens.link}`}
                             to={row.href}
                           >
                             <Timestamp at={edge.created_at} />
@@ -587,7 +587,7 @@ export function ReferencedBy({
                             <span aria-hidden="true">·</span>
                             <Link
                               {...referenceTriggerProps(cited.route)}
-                              className={`underline ${tokens.link}`}
+                              className={`inline-flex min-h-6 min-w-6 items-center underline ${tokens.link}`}
                               to={cited.href}
                             >
                               block {edge.block?.block_id}

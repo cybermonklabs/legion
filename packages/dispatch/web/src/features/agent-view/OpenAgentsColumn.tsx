@@ -174,6 +174,7 @@ function OpenAgentRow({
             <AgentName
               className="min-w-0 max-w-full"
               onNavigate={onNavigate}
+              palette="rail"
               sessionId={sessionId}
               storedTitle={undefined}
             />

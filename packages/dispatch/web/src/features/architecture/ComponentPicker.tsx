@@ -106,7 +106,7 @@ export function ComponentPicker({
       options={options}
       searchLabel="Search components"
       selected={draft}
-      triggerAriaLabel={triggerAriaLabel}
+      triggerAriaLabel={saving && page === null ? `Saving… ${triggerAriaLabel}` : triggerAriaLabel}
       triggerClassName={page === null ? secondaryButtonCompact : PAGE_TRIGGER}
     >
       {/* While it saves, inside `NoTooltips` the trigger says the page's words with their mark,

@@ -21,7 +21,7 @@ export function ThreadOn({ owner }: { owner: OpenAskOwner | null | undefined }):
         {" on "}
         <Link
           aria-label={`${issue.key} ${issue.title}`}
-          className={`whitespace-nowrap ${linkText} ${linkHoverText}`}
+          className={`whitespace-nowrap underline ${linkText} ${linkHoverText}`}
           title={issue.title}
           to={buildIssuePath({ key: issue.key, kind: "issue" })}
         >
@@ -36,7 +36,7 @@ export function ThreadOn({ owner }: { owner: OpenAskOwner | null | undefined }):
     <>
       {" on "}
       <Link
-        className={`${linkText} ${linkHoverText}`}
+        className={`underline ${linkText} ${linkHoverText}`}
         to={buildProjectPath({ kind: "document", project: document.project, slug: document.slug })}
       >
         {document.name}
