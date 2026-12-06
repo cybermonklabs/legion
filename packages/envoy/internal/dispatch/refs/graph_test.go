@@ -30,10 +30,10 @@ import (
 // and the arguments it bound, and each is held here letter for letter as b459fa923705 wrote it, as
 // mainClosureQuery is: a text built from the package's own fragments would move with them, and main
 // and the head would then agree however the head's statement changed. The ids a capture bound are
-// not in any text: every statement binds them. The four loaders' texts predate the visibility read
-// each loader has made since the graph store (#3178, VisibleKind), so TestStatementTimings' loader
-// pairs time each held text with that read added, keyed on the node's address over the held
-// text's row (timedLoader.before), and the texts here stay as b459fa923705 wrote them.
+// not in any text: every statement binds them. The four loaders' held texts lack the visibility
+// read each loader makes (VisibleKind), so TestStatementTimings' loader pairs time each held text
+// with that read added, keyed on the node's address over the held text's row (timedLoader.before),
+// and the texts here stay as b459fa923705 wrote them.
 
 // mainEdgesInDocument is readEdgeRows' in read of a document by its ref_key, Query{Direction:
 // "in", Kind: "artifact", WholeDocuments: false, ExcludeKinds: ["part_of"]}: the Query

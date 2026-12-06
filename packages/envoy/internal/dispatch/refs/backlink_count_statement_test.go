@@ -152,9 +152,7 @@ func TestIssueBacklinkCountReadsInProportionToItsSources(t *testing.T) {
 	}
 }
 
-// The liveness test must probe a tuple's source, not drive the read of the tuple. In the
-// failing ask-list plan, Postgres crossed 351 live nodes with 13 parts before looking for
-// inbound tuples, scanning the block tuples 4,563 times even though no link matched.
+// The liveness test must probe a tuple's source, not drive the read of the tuple.
 func TestAskBacklinkCountProbesLivenessAfterFindingTuples(t *testing.T) {
 	t.Parallel()
 	fixture := newBacklinkFixture(t)

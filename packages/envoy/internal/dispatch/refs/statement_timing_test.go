@@ -82,31 +82,25 @@ import (
 //     the head's, recorded as the loader sent it for the same ids (timedLoader.statement). They
 //     are bounded because the change keys their reads, each join a probe by key that stops at its
 //     first row, rather than making them faster, so a slower head is a regression and a faster
-//     one is not required. Since the graph store came (#3178), each loader also reads graph_nodes
-//     once for each node, to ask whether the acting person may see it (VisibleKind), which main's
-//     held text predates; so the before side is main's text with that same read, bound to the
-//     same credential, and the two sides differ by the keyed joins and the columns later changes
-//     added. Held without it, the before side skipped one probe of graph_nodes for each id, and
-//     six pairs failed at main 73ef5009, each loader's at 256 ids and the ask and comment
-//     loaders' at their whole lists: at --scale 1 the comment loader read 5.202 ms against 3.396
-//     ms at 256 ids and 233.334 ms against 151.737 ms at 10,581. The bound is main's median times
+//     one is not required. Each loader also reads graph_nodes once for each node, to ask whether
+//     the acting person may see it (VisibleKind), which main's held text lacks; so the before side
+//     is main's text with that same read, bound to the same credential, and the two sides differ
+//     by the keyed joins and the columns the head's text adds. The bound is main's median times
 //     1.10 plus 0.505 ms (benchtime's withinBound): the absolute term is the largest spread of a
 //     loader statement against itself below 25 ms that the earlier builds Job read at --scale 1
 //     with jit off, the block loader at 256 ids reading 3.871 against 3.366 ms, and the tenth
 //     covers the larger statements, whose spread grows with them.
 //     Each loader is bound to the ids a graph read of the seed passes it (loaderList):
 //     refs.Edges' in read of subjects.AnchoredDocument passes the comment, the ask and the block
-//     loader theirs, 10,581, 1,145 and 3 ids at --scale 1 on a seed of main at 73ef5009, and its
-//     in read of the root message with the most replies passes the message loader 2. Each is
-//     measured at 1 id, the first of that list, as refs.Node passes one; at 256 ids, the most
-//     refs.TargetNames passes (contracts.ReferenceTargetsMax), the list first and then the rows of
-//     the loader's table in md5 order of their ids; and at the whole list. The comment loader is
-//     measured at the first 1,000 ids of its list too. When the pair was written, main read about
-//     32 ms there against the head's 9.4 ms; with the visibility read on both sides, on a seed of
-//     main at 73ef5009 main's read 20.852 ms and the head's 22.344 ms, so that pair no longer
-//     tells the keyed joins from main's and holds the loader to no loss alone. A longer list
-//     filled from a table, which no read passes, is no pair: on the comments filled that way main
-//     against itself read +14.6% in one round, beyond the bound.
+//     loader theirs, 10,581, 1,145 and 3 ids at --scale 1, and its in read of the root message
+//     with the most replies passes the message loader 2. Each is measured at 1 id, the first of
+//     that list, as refs.Node passes one; at 256 ids, the most refs.TargetNames passes
+//     (contracts.ReferenceTargetsMax), the list first and then the rows of the loader's table in
+//     md5 order of their ids; and at the whole list. The comment loader is measured at the first
+//     1,000 ids of its list too, where, with the visibility read on both sides, the pair holds it
+//     to no loss and does not tell the keyed joins from main's. A longer list filled from a table,
+//     which no read passes, is no pair: on the comments filled that way main against itself read
+//     +14.6% in one round, beyond the bound.
 //   - The two index pairs on the issue blocks link most (blockLinkedIssue), refs.BacklinkCounts
 //     over it and refs.Edges' in read of it, are bounded pairs whose text is the same on both
 //     sides and whose sides differ by their index of block_refs' targets alone. Each reads
@@ -114,11 +108,10 @@ import (
 //     block_refs_to_source keys by its first two columns, so neither has a gain to show and each
 //     is held to no loss. The read that reaches block_refs by target is the tuple arm's: for each
 //     block that links the issue it probes the block_refs row that names that block. So the
-//     subject is an issue blocks link. subjects.Issue, linked by children and blockers, was the
-//     subject until main at 73ef5009, and there no read of it reaches block_refs by target under
-//     either index, so requireTargetIndexRead refused the pair: at --scale 1, of the seed's 27,200
-//     block_refs rows none targets SEED1-1, and none names no node, the rows the old block_refs
-//     arm reads by target and only a build before the graph store writes (blockRefListed). The
+//     subject is an issue blocks link. No read of subjects.Issue, linked by children and blockers,
+//     reaches block_refs by target under either index, so requireTargetIndexRead refuses a pair on
+//     it: at --scale 1, of the seed's 27,200 block_refs rows none targets SEED1-1, and none names
+//     no node, the rows that blockRefListed's arm for a row with no node reads by target. The
 //     seed holds no issue that blocks link and that the blocks' documents do not mention in their
 //     text too, so heldByABlock's probe runs on the subject as well. At two links an issue, the
 //     most the seed holds at --scale 1, that probe runs twice and keeps one row each time under
@@ -581,15 +574,14 @@ var (
 )
 
 // before is the before side of loader's pairs over ids: main's statement with the visibility read
-// every loader has made since the graph store came (VisibleKind, keyed on the node's address over
-// main's row), bound to the ids and to the credential the head's side binds. main's text predates
-// that read, so without it the before side skips one probe of graph_nodes for each id, and the
-// pair would hold the head to a read the release no longer allows rather than to what the change
-// keyed (TestStatementTimings).
+// every loader makes (VisibleKind, keyed on the node's address over main's row), bound to the ids
+// and to the credential the head's side binds. main's text lacks that read, so without it the
+// before side skips one probe of graph_nodes for each id, and the pair would hold the head to a
+// read the release does not allow rather than to what the change keyed (TestStatementTimings).
 func (loader timedLoader) before(ids []string) benchtime.Statement {
 	return benchtime.Statement{
 		SQL:  loader.main + ` and ` + VisibleKind(loader.kind, loader.address, "$2"),
-		Args: []any{ids, VisibilityArg(model.Actor{})},
+		Args: idsAndCredential(ids),
 	}
 }
 
