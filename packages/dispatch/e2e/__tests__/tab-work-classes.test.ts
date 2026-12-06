@@ -107,7 +107,7 @@ const issueState = (pinned: boolean) => ({ dismissed: [], last_read_seq: 0, pinn
  * answers as a server holding `held` would: each read with it, beside a row of the other value that
  * no write names (P, the roster session, A), `createProject` with the gated steps and
  * `setGatedSteps` with the steps it was sent; and every other call with an id of its name and its
- * place among the calls.
+ * place among the calls, which `createIssueArtifact` answers under `artifact`, as the server does.
  */
 function recordingApi(held: Held = HELD): {
   api: TabWorkApi;
@@ -115,6 +115,7 @@ function recordingApi(held: Held = HELD): {
 } {
   const calls: { name: string; args: unknown[] }[] = [];
   const answers: Readonly<Record<string, (...args: unknown[]) => unknown>> = {
+    createIssueArtifact: () => ({ artifact: { id: `createIssueArtifact-${calls.length}` } }),
     createProject: () => ({ gated_steps: [...held.gatedSteps] }),
     getAgentStates: () => ({
       ...(held.agentPinned === null

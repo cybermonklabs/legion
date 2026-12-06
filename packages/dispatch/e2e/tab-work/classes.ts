@@ -199,12 +199,6 @@ export function hookOwner(
   }
 }
 
-function idOf(value: unknown, what: string): string {
-  const id = plainObject(value)?.id ?? plainObject(plainObject(value)?.artifact)?.id;
-  if (typeof id !== "string" && typeof id !== "number") throw new Error(`${what} answered no id`);
-  return String(id);
-}
-
 const AS_BOB = (context: Pick<ClassContext, "otherLogin">) => ({ login: context.otherLogin });
 const AS_READER = (context: Pick<ClassContext, "readerLogin">) => ({
   login: context.readerLogin,
@@ -220,34 +214,27 @@ export async function prepareTargets(
   context: Omit<ClassContext, "round" | "targets">
 ): Promise<ClassTargets> {
   const bob = AS_BOB(context);
-  const ask = async (purpose: string) => {
-    const created = await api.createAsk(
+  const ask = (purpose: string) =>
+    api.createAsk(
       context.subjectIssue,
       { question: `Which way does the tab work measure's ${purpose} go?` },
       bob
     );
-    const editedAt = plainObject(created)?.edited_at;
-    return {
-      editedAt: typeof editedAt === "string" ? editedAt : null,
-      id: idOf(created, "createAsk"),
-    };
-  };
-  const comment = async (purpose: string) =>
-    idOf(
-      await api.createComment(
-        context.subjectIssue,
-        { body: `A note the tab work measure ${purpose}.` },
-        bob
-      ),
-      "createComment"
+  const comment = async (purpose: string) => {
+    const created = await api.createComment(
+      context.subjectIssue,
+      { body: `A note the tab work measure ${purpose}.` },
+      bob
     );
-  const issue = async (purpose: string) =>
-    plainObject(
-      await api.createIssue(
-        { force: true, project: context.projectKey, title: `Tab work issue to ${purpose}` },
-        bob
-      )
-    )?.key;
+    return created.id;
+  };
+  const issue = async (purpose: string) => {
+    const created = await api.createIssue(
+      { force: true, project: context.projectKey, title: `Tab work issue to ${purpose}` },
+      bob
+    );
+    return created.key;
+  };
   const answered = await ask("answer");
   const askToEdit = (await ask("edit")).id;
   const askToFollow = (await ask("follow")).id;
@@ -257,9 +244,14 @@ export async function prepareTargets(
   const commentToResolve = await comment("resolves");
   // Last, so it is A's newest comment, which the issue page's mark waits for.
   const commentToEdit = await comment("edits");
+  const notes = await api.createIssueArtifact(
+    context.subjectIssue,
+    { content: "Notes the tab work measure renames.\n", name: "Tab work notes" },
+    bob
+  );
   const targets = {
     askToAnswer: answered.id,
-    askToAnswerEditedAt: answered.editedAt,
+    askToAnswerEditedAt: answered.edited_at,
     askToEdit,
     askToFollow,
     askToHand,
@@ -267,17 +259,10 @@ export async function prepareTargets(
     commentToDelete,
     commentToEdit,
     commentToResolve,
-    documentToRename: idOf(
-      await api.createIssueArtifact(
-        context.subjectIssue,
-        { content: "Notes the tab work measure renames.\n", name: "Tab work notes" },
-        bob
-      ),
-      "createIssueArtifact"
-    ),
-    issueToClaim: String(await issue("claim")),
-    issueToClose: String(await issue("close")),
-    issueToRelease: String(await issue("release")),
+    documentToRename: notes.artifact.id,
+    issueToClaim: await issue("claim"),
+    issueToClose: await issue("close"),
+    issueToRelease: await issue("release"),
     scratchProject: "TWSCRATCH",
   };
   await api.claimIssue(targets.issueToRelease, AS_SESSION(context));

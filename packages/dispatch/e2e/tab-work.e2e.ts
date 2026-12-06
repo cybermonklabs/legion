@@ -761,15 +761,15 @@ test("tab work of five pages, each event class, and the hidden, quiet and sign-i
     seededComments.filter((comment) => comment.body.includes("#")).length,
     counts.subject_issue.candidates
   );
-  const openAsks = list(field(await api.getIssue(subjects.subjectIssue, reader), "open_asks"));
+  const openAsks = (await api.getIssue(subjects.subjectIssue, reader)).open_asks ?? [];
   expectCount(
     "A's asks on no block",
-    openAsks.filter((ask) => field(ask, "block_id") === null).length,
+    openAsks.filter((ask) => ask.block_id === null).length,
     counts.subject_issue.asks
   );
   expectCount(
     "A's block asks",
-    openAsks.filter((ask) => field(ask, "block_id") !== null).length,
+    openAsks.filter((ask) => ask.block_id !== null).length,
     counts.subject_issue.block_asks
   );
   expectCount(
@@ -777,11 +777,11 @@ test("tab work of five pages, each event class, and the hidden, quiet and sign-i
     (await api.listIssues(subjects.project, reader)).length,
     counts.project_issues
   );
-  const inboxRows = list(await api.getInbox(reader));
+  const inboxRows = await api.getInbox(reader);
   expectCount("the Inbox's rows", inboxRows.length, counts.inbox_open_asks);
   expectCount(
     "the Inbox's rows that wait on the reader",
-    inboxRows.filter((row) => field(row, "asked_of") === subjects.reader).length,
+    inboxRows.filter((row) => row.asked_of === subjects.reader).length,
     counts.reader_waiting_asks
   );
 
@@ -790,7 +790,7 @@ test("tab work of five pages, each event class, and the hidden, quiet and sign-i
   if (viewed === undefined) throw new Error("the subjects file lists no roster session");
   const otherSession = subjects.roster[1] ?? viewed;
   await setLiveSessions(subjects.roster.map((id, at) => listedSession(id, `Roster ${at + 1}`)));
-  expectCount("the roster's rows", list(await api.listAgents(reader)).length, counts.roster_agents);
+  expectCount("the roster's rows", (await api.listAgents(reader)).length, counts.roster_agents);
   await api.putAgentState(viewed, { pinned: true }, reader);
   await api.publishAgentStreamFrame(
     viewed,
@@ -1536,7 +1536,7 @@ test("tab work of five pages, each event class, and the hidden, quiet and sign-i
       { issue: subjects.markerIssue },
       templatedPayload("handoff.recorded", { handoff_id: randomUUID() })
     );
-    const markerId = String(field(marker, "id"));
+    const markerId = String(marker.id);
     state = stepWindow(state, { eventId: markerId, input: "marker-written" });
     let between: readonly EventReading[] | undefined;
     await expect
