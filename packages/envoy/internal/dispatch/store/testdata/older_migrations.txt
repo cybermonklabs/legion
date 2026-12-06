@@ -1,10 +1,10 @@
-# Up-migration files present at commit 8a66450f2664f5ff9f7c18cd7f9a1ab8499db78e.
+# Up-migration files present at commit ed6ae0ded7786ba9d5d6944a74cf9c6765755624.
 # Each non-comment line is `<file name> <sha256 hex of the file's bytes>`.
 # Generated from the repository root with:
-#   git ls-tree --name-only 8a66450f packages/envoy/internal/dispatch/store/migrations/ \
+#   git ls-tree --name-only ed6ae0de packages/envoy/internal/dispatch/store/migrations/ \
 #     | grep '\.up\.sql$' \
 #     | while IFS= read -r path; do
-#         sum=$(git show "8a66450f:$path" | sha256sum | cut -d' ' -f1)
+#         sum=$(git show "ed6ae0de:$path" | sha256sum | cut -d' ' -f1)
 #         printf '%s %s\n' "${path##*/}" "$sum"
 #       done
 0001_init.up.sql f0605cf78543e68ef2cf6ce0f328e5a1cab0df692a5f5c4cb4b765a35117f7e2
@@ -459,11 +459,26 @@
 20261203101733_priority_members_tuples.up.sql 008760f3210a3d83ede58b81ad9a017d3b611aec7bca45d179ffec3a849d3542
 20261203101734_priority_members_fill.up.sql 17d7b538712cc2abaa18dea39eefdd307cd689417a8a481f6f71c141a21ba975
 20261203134531_spec_check_run_reads_commit.up.sql 32b38a90026cf5f2f39096c06adba6c84282a2a0a2640b9d29f663d8c6c31e50
+20261203165018_question_map_revisions.up.sql e1b5d4fa6545e51a61eb16565cb75c40406b4df84f4c60482e45333452618c63
 20261204071104_embeddings_vector_model.up.sql d903aca00d24d15fffacf5dc8a53c80e11d03858dfc68735136432eaaad7b8cc
 20261204071105_embeddings_dead_model.up.sql d82af20bca0d9e112c7dc218cdc9ceca8385cc0db80f788603f5d49b9e9dc014
+20261204090404_message_send_request_key.up.sql 866ed3e85f5e4d24f7421865c2da887aaa42cd2b9ba2865c82479a184c060804
 20261204124950_issue_sessions.up.sql 1736b5b9b31a42115e149ba7363096911db698eb43d91a2d6aec9d322507b1c4
 20261204124951_events_issue_sessions.up.sql 715a4415c9d525731e5a8c096c005875f53315efaee20135b4b78b0aefb3364b
 20261204124952_issue_sessions_fill.up.sql f89e38779cdf3f080d8d5d0d5e9339c7c5e8cf5c2a25a88cf2bd0ffae50ac75f
 20261204124953_events_issue_ask_turns.up.sql 47d6f5a9080ab4979daf2752d8758d157b2306eb53e70319874f9b704d9b1e80
 20261204124954_events_issue_status_marks.up.sql f37f93534a3c53ff348499593461d8fc2064c6702a4e8cf255c74d257f96da04
 20261204150510_reference_excerpt_freshness.up.sql e82289f0977a7fc5d14b17e23d0ed152d00ef8a025c5c6c75503eae2892ae10b
+20261205103100_issue_resolved.up.sql cddee5ef51515bb7532bb7fa976fb293825c84d90392faa22d560ac62dabaf36
+20261205103101_issue_resolved_components.up.sql 70fee2fefc35862a7cc48fd1ac2dc677d2b1182945a8be94f6204a4b076eaa23
+20261205103102_issue_resolved_fill.up.sql 1868e1937004a4dbed5401f02956b7ba5b0096fd0fddf111c8d9369f48742302
+20261205112557_reference_excerpt_owed.up.sql 781a20e23f3965ae69ba3d2358fc11e452e4735a990ab131f0c70767ec0c2446
+20261206010000_priority_tuples_priority_members_exclusive.up.sql d60b0c518b211e23b19d02bcb8df98e487c5f063bba1b42e8ed341eac1257285
+20261206010001_issue_components_priority_members_exclusive.up.sql 33be207ec45b420f5c1ae1b00b921423bccfce6902221a64ca74dd7aa938eda3
+20261206010100_priority_members_fields.up.sql 49c0357769b88ff54be7c31a1e10d6a6d84eb56023c212dba6f8183acb8741c0
+20261206010101_priority_members_fields_trigger.up.sql d94c2f9e701db84ac90696cdf32c315f5eed7a89f33fe1b58a2fdb4e6b9012ef
+20261206010102_priority_members_fields_fill.up.sql 8373ebfefdb007e9ac5b2fee092b4bf24cfd2c2a62111056f020e78c8a444248
+20261206010103_issues_in_flight.up.sql 6d4769ddc21a16a39ce300de6ec6efad35266fa1343e1be872ae3b3174370775
+20261206023335_embeddings_cosine_issue.up.sql 58878d2ccf940879a40c6bcd62baf266d2f860d4833f4b37bf5bb9056f736351
+20261206023336_embeddings_cosine_ask_part.up.sql cb09871515243dce8cd23840869321cb217e818c39ec996760670e72c6293c6b
+20261206023337_embeddings_cosine_message_block.up.sql 1ca37508fb912af50df1294377c29cdb2f24ab0d7de78bfe926f46cc50d3c985
