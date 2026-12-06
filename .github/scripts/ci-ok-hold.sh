@@ -80,8 +80,11 @@
 #                            head_sha` and `.head_ref`, a full ref).
 #   CI_OK_HOLD_AGE_SECONDS   the group's age, from its run's creation, past which it waits no more.
 #   CI_OK_HOLD_CREATED_AT    optional: the run's creation time, as the REST API's `created_at`
-#                            gives it. Given, the deadline counts from it, and the hold reads no
-#                            creation and has no fallback.
+#                            gives it: a UTC time to the second, YYYY-MM-DDTHH:MM:SSZ, such as
+#                            2026-12-03T08:28:00Z. Any other nonempty value fails before any read,
+#                            even one GNU date reads, such as tomorrow or @0. Given, the
+#                            deadline counts from it, and the hold reads no creation and has no
+#                            fallback.
 #   CI_OK_HOLD_RUN_SECONDS   needed where CI_OK_HOLD_CREATED_AT is not given: at least the time
 #                            from the run's creation to this step's start, taken off that age when
 #                            the run's creation cannot be read, so the deadline counted from this
@@ -120,7 +123,10 @@ for input in CI_OK_HOLD_AGE_SECONDS "${run_bound[@]}" poll; do
     exit 1
   fi
 done
-if [ -n "$created" ] && ! created_at=$(date -u -d "$created" +%s 2>/dev/null); then
+# The REST API's shape alone: date -d also reads words, and tomorrow would put the deadline past
+# the queue's 180-minute check timeout.
+if [ -n "$created" ] && { ! [[ $created =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]] \
+  || ! created_at=$(date -u -d "$created" +%s 2>/dev/null); }; then
   echo "::error::ci-ok-hold.sh's CI_OK_HOLD_CREATED_AT is not a time: $created; the failing ci-ok goes up now"
   exit 1
 fi
