@@ -1,11 +1,18 @@
 /** Aggregator of every state declared under `e2e/stub/answers/states/` (plan D5).
  *
  *  Starts empty; later workers register each family's states here as families move off recordings. */
+import {
+  blockReferencesCommentState,
+  blockReferencesState,
+  blockReferencesTwiceState,
+} from "./states/block-references";
 import { emphasisBesideATildeState } from "./states/emphasis-beside-a-tilde";
+import { externalLinksState } from "./states/external-links";
 import { indentedCodeWhitespaceLinesState } from "./states/indented-code-whitespace-lines";
 import { layoutState } from "./states/layout";
 import { leafMarksState } from "./states/leaf-marks";
 import { navBadgeState, navState } from "./states/nav";
+import { planTabState } from "./states/plan-tab";
 import { polishState } from "./states/polish";
 import {
   buildPollState,
@@ -18,8 +25,11 @@ import {
 import { readbackState } from "./states/readback";
 import { shellState, shellWhoamiFaultState } from "./states/shell";
 import { smokeState } from "./states/smoke";
+import { specPrimaryState } from "./states/spec-primary";
 import { strikethroughState } from "./states/strikethrough";
+import { textTypedBlocksState } from "./states/text-typed-blocks";
 import { themeState } from "./states/theme";
+import { unknownDirectiveState } from "./states/unknown-directive";
 import type { IdMap, StateDefinition } from "./types";
 
 /** Any state stored in the registry (heterogeneous over each state's own `Ids` and `Scene`). */
@@ -45,6 +55,14 @@ export const states: readonly RegisteredState[] = [
   emphasisBesideATildeState,
   leafMarksState,
   indentedCodeWhitespaceLinesState,
+  unknownDirectiveState,
+  textTypedBlocksState,
+  externalLinksState,
+  specPrimaryState,
+  planTabState,
+  blockReferencesState,
+  blockReferencesTwiceState,
+  blockReferencesCommentState,
 ];
 
 export const statesById: ReadonlyMap<string, RegisteredState> = new Map(

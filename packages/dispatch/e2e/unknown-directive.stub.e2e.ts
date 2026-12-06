@@ -1,12 +1,12 @@
 /** @stack stub
  *  A directive the schema does not know, drawn wherever the page draws a body: what the renderer
- *  does with one fixed answer, so it runs against a recording
+ *  does with fixed answers whose bodies and trees the builders state from `texts.json`, so it
+ *  runs against typed answers from the builders in `e2e/stub/answers/`
  *  (packages/dispatch/e2e/stub/README.md, "The stubbed layer").
  */
 import { expect } from "@playwright/test";
 
-import { createAsk, createComment, createIssue, createMessage, createProject } from "./api";
-import { seedDecisionMessage } from "./decision-bodies";
+import type { UnknownDirectiveScene } from "./stub/answers/states/unknown-directive";
 import { stubbed } from "./stub/stub-test";
 
 // The one family of this suite the markdown fixture table cannot hold, so this file keeps bodies
@@ -23,82 +23,17 @@ import { stubbed } from "./stub/stub-test";
 //
 // One row covers every shape the file held, on one issue and one Conversation: an unknown
 // container directive in a comment, a message and an ask; a typed block whose content breaks its
-// rule, in a message and in an ask; a lone carriage return ending the fence lines; and a leading
-// byte-order mark, which the parser drops before it counts offsets. Each card is found by its own
-// turn id, so the bodies do not have to be told apart by their content.
+// rule, in a message and in an ask; a message written with a lone carriage return ending the
+// fence lines, which the server stores as line feeds; and a leading byte-order mark, which the
+// parser drops before it counts offsets. Each card is found by its own turn id, so the bodies do
+// not have to be told apart by their content.
 //
 // The row reads what the Conversation draws from bodies the server already stored, so it runs
-// against a recording rather than against a harness (packages/dispatch/e2e/stub/README.md, "The
-// stubbed layer").
+// against typed answers from the builders in `e2e/stub/answers/` rather than against a harness
+// (packages/dispatch/e2e/stub/README.md, "The stubbed layer"); its state, with the bodies, is
+// `states/unknown-directive.ts`.
 
-const agent = {
-  actor: { id: "e2e-directive-agent", kind: "session" as const },
-  as: "agent" as const,
-};
-
-/** A body whose `:::note` container directive no Dispatch block type claims. */
-const unknownContainer = "Some **bold** text\n\n:::note\nA note with **inner** words\n:::\n";
-
-/** Bodies whose typed block is one the schema knows and whose content breaks its rule: an ask
- *  takes `paragraph+ bullet_list?`, so the drawn `:::note`'s lines after the list break it, and so
- *  does a heading. The browser editor's parser drops such a block with its text, so every line
- *  must still be drawn. */
-const brokenTypedBlocks = {
-  ask: {
-    body: "Lead **bold**\n\n:::ask{#a1}\n# A heading\n\nBody text\n:::\n",
-    lines: [":::ask{#a1}", "A heading", "Body text"],
-  },
-  message: {
-    body: "Lead **bold**\n\n::::ask\nWhich option?\n\n- first\n\n:::note\nA note line\n:::\n::::\n",
-    lines: ["::::ask", "Which option?", "first", ":::note", "A note line"],
-  },
-};
-
-const test = stubbed(async () => {
-  await createProject({ key: "CORE", name: "Core" });
-  const issue = await createIssue({ project: "CORE", title: "Unknown directive" });
-  const container = {
-    ask: (await createAsk(issue.key, { question: unknownContainer }, agent)).id,
-    comment: (await createComment(issue.key, { body: unknownContainer }, agent)).id,
-    message: (await createMessage(issue.key, { body: unknownContainer }, agent)).id,
-  };
-  // Each broken body with the lines its card must still draw, so the loop below looks nothing up
-  // a second time. The ask is created before the message, which is the order their turns stand
-  // in the Conversation.
-  //
-  // The message's `::::ask` opens a decision block for the browser reader, so the server refuses
-  // a message carrying it (400 DECISION_BLOCK_IN_BODY) and its body is seeded straight into
-  // `messages` (`e2e/decision-bodies.ts`). The ask's question is no refused path: a decision
-  // block is what an ask is.
-  const brokenAsk = await createAsk(issue.key, { question: brokenTypedBlocks.ask.body }, agent);
-  const brokenMessage = await seedDecisionMessage({
-    author: agent.actor,
-    body: brokenTypedBlocks.message.body,
-    issueKey: issue.key,
-  });
-  // A message body is stored as sent, so a lone carriage return still ends its lines and a
-  // leading U+FEFF still reaches the parser: the drawn fence lines must be cut from the same text,
-  // or the body is shown twice.
-  const loneCarriageReturn = await createMessage(
-    issue.key,
-    { body: "Lead **bold**\n\n:::a\rbody words\r:::\n\nAfter" },
-    agent
-  );
-  const byteOrderMark = await createMessage(
-    issue.key,
-    { body: "\ufeffLead **bold**\n\n:::a\nbody words\n:::\n\nAfter" },
-    agent
-  );
-  return {
-    broken: [
-      { lines: brokenTypedBlocks.ask.lines, turn: `ask:${brokenAsk.id}` },
-      { lines: brokenTypedBlocks.message.lines, turn: `message:${brokenMessage}` },
-    ],
-    container,
-    issue: issue.key,
-    stored: [loneCarriageReturn.id, byteOrderMark.id],
-  };
-});
+const test = stubbed<UnknownDirectiveScene>();
 
 // SLOW(>=2s): 2.7 s on replay - seven cards are read behind one page load: a comment, a message
 // and an ask holding the unknown container directive, a message and an ask whose typed block

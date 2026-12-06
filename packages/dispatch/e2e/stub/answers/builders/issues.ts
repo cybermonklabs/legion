@@ -134,6 +134,33 @@ export const issueNotFound = defineBuilder(
   }
 );
 
+/** `GET /api/v1/issues/{key}/summary`: what a reference to an issue shows, by default a triage
+ *  issue of `CORE` whose one document is its spec. */
+export const issueReferenceSummary = defineBuilder(
+  {
+    name: "issueReferenceSummary",
+    route: "/api/v1/issues/{key}/summary",
+    method: "GET",
+    status: 200,
+  },
+  {
+    key: "CORE-1",
+    project: "CORE",
+    title: "Ship the release",
+    status: "triage",
+    documents: [
+      {
+        id: "00000000-0000-4000-8000-000000000201",
+        slug: "spec",
+        name: "spec.md",
+        kind: "doc",
+        latest_version: 1,
+        primary: true,
+      },
+    ],
+  }
+);
+
 export const issueCoverage = defineBuilder(
   {
     name: "issueCoverage",

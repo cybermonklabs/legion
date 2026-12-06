@@ -1,50 +1,20 @@
 /** @stack stub
- *  The Plan tab's own drawing of a plan and its review: what the page renders from one fixed
- *  answer, so it runs against a recording (packages/dispatch/e2e/stub/README.md, "The stubbed
- *  layer").
+ *  The Plan tab's own drawing of a plan and its review: what the page renders from fixed answers
+ *  - the plan, its blocks, its text and the reference graph's reads of each pointer, whose texts
+ *  and trees the builders state from `texts.json` - so it runs against typed answers from the
+ *  builders in `e2e/stub/answers/` (packages/dispatch/e2e/stub/README.md, "The stubbed layer").
  */
 import { expect } from "@playwright/test";
 
-import { createIssue, createIssueArtifact, createPlanReview, createProject } from "./api";
+import type { PlanTabScene } from "./stub/answers/states/plan-tab";
 import { stubbed } from "./stub/stub-test";
 
-/** The spec the plan's tasks serve. A `serves` pointer is refused unless it names a block that
- *  exists, so the requirements are written with the issue, before the plan points at one. */
-const spec = `:::requirement{#r1}
-Every issue page shows a Plan tab.
-:::
-
-:::requirement{#r2}
-The Plan tab shows the plan review's approval.
-:::
-`;
-
-const test = stubbed(async () => {
-  await createProject({ key: "PLN", name: "Planning" });
-  const issue = await createIssue({ project: "PLN", spec, title: "Plan tab" });
-  const plan = await createIssueArtifact(issue.key, {
-    // A `needs` pointer names a task of the plan's own document, so both tasks are written in
-    // the one upload that makes the plan.
-    content: `How ${issue.key} is built.
-
-:::plan_task{#t0 serves="dispatch://${issue.key}/spec#b-r1"}
-Add the routes.
-:::
-
-:::plan_task{#t1 serves="dispatch://${issue.key}/spec#b-r2" needs="dispatch://${issue.key}/artifact/plan-md#b-t0"}
-Draw the panel.
-:::
-`,
-    name: "plan.md",
-  });
-  expect(plan.artifact.slug).toBe("plan-md");
-  await createPlanReview(plan.artifact.id, 1);
-  return { issue: issue.key };
-});
+const test = stubbed<PlanTabScene>();
 
 // The row reads what the Plan tab draws from the plan the server already stored, so it runs
-// against a recording rather than against a harness (packages/dispatch/e2e/stub/README.md,
-// "The stubbed layer").
+// against typed answers from the builders in `e2e/stub/answers/` rather than against a harness
+// (packages/dispatch/e2e/stub/README.md, "The stubbed layer"); its state, with the spec and the
+// plan, is `states/plan-tab.ts`.
 // SLOW(>=2s): 2.0 s on replay - one load of the Plan tab, which opens the plan's live document
 // room and resolves the four references the two tasks draw (each task's own block title, both
 // `serves` pointers and the one `needs` pointer) before the first assertion can read.

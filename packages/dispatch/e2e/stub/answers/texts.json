@@ -115,5 +115,123 @@
     "name": "indented-code-whitespace-lines-version",
     "markdown": "A whitespace-only line indented code keeps is the code's, not a blank line, so it spaces no list or item.\n\n> - ```\n>   code\n>   \n>   note\n>   ```\n\nAfter.\n\n- a\n\n  ```\n      x\n    \n  ```\n- b\n\nNext.\n\n1. a\n\n   ```\n      x\n      \n   ```\n2. b\n\nNext.\n\n> - a\n>\n>   ```\n>   code\n>   ```\n> - b\n\nNext.\n\n> - ```\n>     x\n>     \n>   ```\n>   b\n\nNext.\n\n- ```\n  code\n  more\n    \n  \n  \n      \n  ```\n- b\n\nNext.\n\n- a\n  - b\n\n    ```\n    code\n    ```\n  - c\n\nEnd.\n",
     "reading": "DisplayVersion"
+  },
+  {
+    "name": "unknown-directive-container-question",
+    "markdown": "Some **bold** text\n\n:::note\nA note with **inner** words\n:::\n",
+    "reading": "DisplayLatest"
+  },
+  {
+    "name": "unknown-directive-container-body",
+    "markdown": "Some **bold** text\n\n:::note\nA note with **inner** words\n:::\n",
+    "reading": "DisplayBody"
+  },
+  {
+    "name": "unknown-directive-broken-ask-question",
+    "markdown": "Lead **bold**\n\n:::ask{#a1}\n# A heading\n\nBody text\n:::\n",
+    "reading": "DisplayLatest"
+  },
+  {
+    "name": "unknown-directive-broken-message-body",
+    "markdown": "Lead **bold**\n\n::::ask\nWhich option?\n\n- first\n\n:::note\nA note line\n:::\n::::\n",
+    "reading": "DisplayBody"
+  },
+  {
+    "name": "unknown-directive-line-feeds-body",
+    "markdown": "Lead **bold**\n\n:::a\nbody words\n:::\n\nAfter",
+    "reading": "DisplayBody"
+  },
+  {
+    "name": "unknown-directive-byte-order-mark-body",
+    "markdown": "\ufeffLead **bold**\n\n:::a\nbody words\n:::\n\nAfter",
+    "reading": "DisplayBody"
+  },
+  {
+    "name": "text-typed-blocks-decision-body",
+    "markdown": ":::ask{urgency=\"high\"}\nWhich one?\n\n- A: first\n- B: second\n:::\n",
+    "reading": "DisplayBody"
+  },
+  {
+    "name": "spec-primary-spec",
+    "markdown": "Primary document content.\n",
+    "reading": "DisplayLatest"
+  },
+  {
+    "name": "spec-primary-plain-question",
+    "markdown": "Approve the document-first layout?",
+    "reading": "DisplayLatest"
+  },
+  {
+    "name": "spec-primary-anchored-question",
+    "markdown": "Is this opening clear?",
+    "reading": "DisplayLatest"
+  },
+  {
+    "name": "plan-tab-plan",
+    "markdown": "How PLN-1 is built.\n\n:::plan_task{#t0 serves=\"dispatch://PLN-1/spec#b-r1\"}\nAdd the routes.\n:::\n\n:::plan_task{#t1 serves=\"dispatch://PLN-1/spec#b-r2\" needs=\"dispatch://PLN-1/artifact/plan-md#b-t0\"}\nDraw the panel.\n:::\n",
+    "reading": "DisplayLatest"
+  },
+  {
+    "name": "plan-tab-task-routes",
+    "markdown": ":::plan_task{#t0 serves=\"dispatch://PLN-1/spec#b-r1\"}\nAdd the routes.\n:::",
+    "reading": "DisplayLatest"
+  },
+  {
+    "name": "plan-tab-task-panel",
+    "markdown": ":::plan_task{#t1 serves=\"dispatch://PLN-1/spec#b-r2\" needs=\"dispatch://PLN-1/artifact/plan-md#b-t0\"}\nDraw the panel.\n:::",
+    "reading": "DisplayLatest"
+  },
+  {
+    "name": "plan-tab-requirement-tab",
+    "markdown": ":::requirement{#r1}\nEvery issue page shows a Plan tab.\n:::",
+    "reading": "DisplayLatest"
+  },
+  {
+    "name": "plan-tab-requirement-approval",
+    "markdown": ":::requirement{#r2}\nThe Plan tab shows the plan review's approval.\n:::",
+    "reading": "DisplayLatest"
+  },
+  {
+    "name": "block-references-plan",
+    "markdown": "Intro.\n\nShip the block graph first.\n",
+    "reading": "DisplayLatest"
+  },
+  {
+    "name": "block-references-first",
+    "markdown": "First, dispatch://{{targetKey}} decides it.",
+    "reading": "DisplayLatest",
+    "tokens": ["targetKey"]
+  },
+  {
+    "name": "block-references-second",
+    "markdown": "Then dispatch://{{targetKey}} ships it.",
+    "reading": "DisplayLatest",
+    "tokens": ["targetKey"]
+  },
+  {
+    "name": "block-references-spec-name",
+    "markdown": "spec.md",
+    "reading": "DisplayLatest"
+  },
+  {
+    "name": "block-references-callouts",
+    "markdown": ":::callout{#ship_it kind=\"note\" title=\"\"}\nShip the block graph.\n:::\n\n:::callout{#hold_line kind=\"note\" title=\"\"}\nHold the line.\n:::\n",
+    "reading": "DisplayLatest"
+  },
+  {
+    "name": "block-references-ship-callout",
+    "markdown": ":::callout{#ship_it kind=\"note\" title=\"\"}\nShip the block graph.\n:::",
+    "reading": "DisplayLatest"
+  },
+  {
+    "name": "block-references-hold-callout",
+    "markdown": ":::callout{#hold_line kind=\"note\" title=\"\"}\nHold the line.\n:::",
+    "reading": "DisplayLatest"
+  },
+  {
+    "name": "block-references-comment-body",
+    "markdown": "Ship per dispatch://{{issueKey}}/artifact/plan-md#b-ship%5Fit, hold per dispatch://{{issueKey}}/artifact/plan-md#b-hold%5Fline.",
+    "reading": "DisplayBody",
+    "tokens": ["issueKey"]
   }
 ]
