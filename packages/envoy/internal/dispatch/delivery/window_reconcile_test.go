@@ -904,11 +904,13 @@ func TestTheReviewPagesOfOnePullRequestAreBounded(t *testing.T) {
 	if err := r.Pass(ctx); err != nil {
 		t.Fatalf("Pass over a pull request with endless review pages: %v", err)
 	}
-	got := factsRow(t, r, 7)
-	_, unread, _ := strings.Cut(got, "unread=[")
-	unread, _, _ = strings.Cut(unread, "]")
-	if !slices.Contains(strings.Fields(unread), mergewindow.UnreadReviews) {
-		t.Fatalf("#7's facts after endless review pages = %s, want its reviews unread", got)
+	// Bob's approval came by an event and no writers-only read has returned it, so ReadWindow answers
+	// #7's reviews unread even without the pass's mark; the facts row holds that mark.
+	if !windowReviewsUnread(t, r, "acme/widgets", 7) {
+		t.Fatalf("#7's facts row after endless review pages = %q, want its reviews unread", factsRow(t, r, 7))
+	}
+	if p := windowFactsOf(t, r, 7); p.Facts == nil || !slices.Contains(p.Facts.Unread, mergewindow.UnreadReviews) {
+		t.Fatalf("#7 after endless review pages = %+v, want its reviews unread", p.Facts)
 	}
 	var kept int
 	if err := r.pool.QueryRow(t.Context(), `select count(*) from pull_request_reviews where number = 7 and reviewer = 'bob'`).Scan(&kept); err != nil || kept != 1 {

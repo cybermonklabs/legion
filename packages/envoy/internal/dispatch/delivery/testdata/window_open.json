@@ -1,13 +1,6 @@
 {
   "about": "GitHub's first page of open pull requests, captured on 2026-12-06 by TestWindowReconcileLive (DISPATCH_WINDOW_LIVE=1) through gh using the role's GitHub App credential, not the fixture's installation token. Non-default branch names are replaced consistently by neutral branch-N names. Other response fields are unchanged. The test serves this page as the last page; the original pageInfo is retained here.",
-  "command": [
-    "gh",
-    "api",
-    "graphql",
-    "--include",
-    "--input",
-    "-"
-  ],
+  "command": ["gh", "api", "graphql", "--include", "--input", "-"],
   "request": {
     "query": "query($owner:String!,$name:String!,$cursor:String){repository(owner:$owner,name:$name){nameWithOwner pullRequests(states:OPEN,first:100,after:$cursor){pageInfo{hasNextPage endCursor} nodes{number state updatedAt headRefOid headRefName baseRefName isCrossRepository isDraft stack{number baseRefName} latestOpinionatedReviews(first:20,writersOnly:true){pageInfo{hasNextPage endCursor} nodes{databaseId state submittedAt author{login} commit{oid}}}}}}rateLimit{cost}}",
     "variables": {

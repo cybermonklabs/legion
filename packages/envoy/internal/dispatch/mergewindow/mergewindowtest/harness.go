@@ -76,7 +76,8 @@ type PostedCheckRun struct {
 
 // GitHub is the harness's fake GitHub: the App's installation and token mint, the reconcile's
 // queue, open pull request list, direct and rules reads, and the check runs the evaluator posts.
-// It keeps the search for a reconcile that searches, as the reconcile did before it read the list.
+// It also answers a search of approved open pull requests, for a negative control whose
+// reconcile searches.
 type GitHub struct {
 	t           *testing.T
 	mu          sync.Mutex
@@ -1042,8 +1043,8 @@ func labelNodes(names []string) []any {
 }
 
 // graphQL answers the reconcile's three queries: the queue, the list of open pull requests, and
-// the direct read of numbered ones. It keeps the search for a reconcile that searches, as the
-// reconcile did before it read the list. A read of reviews that asks for the writers' alone
+// the direct read of numbered ones. It also answers a search of approved open pull requests, for
+// a negative control whose reconcile searches. A read of reviews that asks for the writers' alone
 // (writersOnly:true) is answered those alone.
 func (g *GitHub) graphQL(w http.ResponseWriter, r *http.Request) {
 	var body struct {

@@ -27,7 +27,7 @@ import (
 // no approval at any commit and no queue place, gets no verdict. The pass's log line names the two
 // pages of the list it read.
 // Negative control: each break below fails the subtest that names what it breaks. A reconcile
-// that finds its subjects in the search and the review rows alone, as on main, gives #1 no verdict
+// that finds its subjects in the search and the review rows alone gives #1 no verdict
 // and no hold on #2 (and #102 no verdict, and it reads no page of the list); an approval at an
 // earlier commit counted as one at the head makes #102 ready and a holder of #2; a reconcile that
 // reads only the list's first page (and logs that one page) and one that records from the list
