@@ -27,6 +27,7 @@ import {
   EMPTY_HISTORY,
   finishHistoryProbe,
   type HistoryPageRead,
+  type HistoryPress,
   historyTopControl,
   type PageableGap,
   pageNeedsReplay,
@@ -183,6 +184,7 @@ export function useAgentStream(sessionID: string): AgentStreamState {
     request: AbortController | undefined;
     revision: number;
     resubscribe: () => void;
+    restart: () => void;
   }>(null);
   // The press that started the top's walk keeps the reader's place for each page it reads on.
   const pressPrepend = useRef<(() => void) | undefined>(undefined);
@@ -228,11 +230,22 @@ export function useAgentStream(sessionID: string): AgentStreamState {
         return { ...previous, answered: true, history, responding };
       });
     };
+    // Every end of the connection pauses as a new subscription, so no read starts on a proof of
+    // host order from before it (`pauseHistory`).
+    const pauseAsNewSubscription = () => {
+      stopRead();
+      update((previous) => {
+        const history = pauseHistory(previous, true);
+        return history === previous.history ? previous : { ...previous, history };
+      });
+    };
     const subscribe = () =>
       scope.live.subscribeAgent(scope.sessionID, {
         // The relay can report a responder without a replay. Keep the retained edge until a
         // replay arrives, even as more live turns arrive.
         onResponder: ({ responding }) => pauseForReplay(responding),
+        // The relay ended this subscription, and the socket sends it again at once.
+        onEnded: pauseAsNewSubscription,
         onReplay: (replay) => {
           if (
             typeof replay !== "object" ||
@@ -353,6 +366,11 @@ export function useAgentStream(sessionID: string): AgentStreamState {
         unsubscribe();
         unsubscribe = subscribe();
       },
+      /** A resubscribe the view starts after a read: an end of the connection, as any other. */
+      restart: () => {
+        pauseAsNewSubscription();
+        current.resubscribe();
+      },
       revision: 0,
       scope,
     };
@@ -407,13 +425,18 @@ export function useAgentStream(sessionID: string): AgentStreamState {
   const status = streamStatus(heard, connection);
   const canLoad = connection === "open" && status === "live" && history.beforeReplay === undefined;
   const readPage = useCallback(
-    async (read: HistoryPageRead, beforePrepend?: () => void) => {
+    async (read: HistoryPageRead, beforePrepend?: () => void, press?: HistoryPress) => {
       const current = active.current;
       if (!canLoad || current?.scope !== scope || current.request !== undefined) return;
       const request = new AbortController();
       current.request = request;
       current.revision += 1;
-      update((previous) => ({ ...previous, history: beginHistoryPage(previous.history, read) }));
+      // The state the read begins on, with its run, as failure uses the state at its start.
+      const begun = beginHistoryPage(history, read, press);
+      update((previous) => ({
+        ...previous,
+        history: beginHistoryPage(previous.history, read, press),
+      }));
       try {
         const page = await api.getAgentStreamHistory(
           scope.sessionID,
@@ -435,8 +458,8 @@ export function useAgentStream(sessionID: string): AgentStreamState {
           ...previous,
           ...acceptHistoryPage(previous, read, page.frames, earlier, previous.replays),
         }));
-        // A retry answered with the same dead page cannot prove more; a fresh replay can.
-        if (pageNeedsReplay(read, earlier)) current.resubscribe();
+        // A retry answered with a dead page cannot prove more; a fresh replay can.
+        if (pageNeedsReplay(begun, read, earlier)) current.restart();
       } catch (error) {
         if (current.request !== request) return;
         const failure = rejectHistoryPage(history, read, isAgentHistoryNoAnswer(error), replays);
@@ -444,7 +467,7 @@ export function useAgentStream(sessionID: string): AgentStreamState {
           ...previous,
           history: anchorPendingGap(failure.history, previous.conversation),
         }));
-        if (failure.resubscribe) current.resubscribe();
+        if (failure.resubscribe) current.restart();
       } finally {
         if (current.request === request) current.request = undefined;
       }
@@ -453,12 +476,20 @@ export function useAgentStream(sessionID: string): AgentStreamState {
   );
 
   const loadGap = useCallback(
-    (gap: PageableGap) => readPage({ cursor: gap, kind: "gap" }),
+    (gap: PageableGap, press?: HistoryPress) =>
+      readPage({ cursor: gap, kind: "gap" }, undefined, press),
     [readPage]
   );
+  // A press reads on past a page that gave an older cursor and no turn.
+  const due = useMemo(() => (canLoad ? dueTopRead(history) : undefined), [canLoad, history]);
   const { top } = history;
+  // A press that still reads on holds every control, and the automatic read waits for it.
   const disabled =
-    !canLoad || top.kind === "probe" || top.kind === "loading" || history.loadingGap !== undefined;
+    !canLoad ||
+    top.kind === "probe" ||
+    top.kind === "loading" ||
+    history.loadingGap !== undefined ||
+    due !== undefined;
   const automatic = disabled
     ? undefined
     : history.gaps.find((gap) => gap.kind === "gap" && !gap.error);
@@ -478,8 +509,7 @@ export function useAgentStream(sessionID: string): AgentStreamState {
     };
   }, [automatic, loadGap, scope]);
 
-  // A press reads on past a page that gave an older cursor and no turn.
-  const due = useMemo(() => (canLoad ? dueTopRead(history) : undefined), [canLoad, history]);
+  // The press issues the read it still owes by itself.
   useEffect(() => {
     const current = active.current;
     if (due === undefined || current?.scope !== scope || current.request !== undefined) return;
@@ -501,7 +531,13 @@ export function useAgentStream(sessionID: string): AgentStreamState {
       controls.push(
         gap.kind !== "gap"
           ? { beforeMessageId, kind: gap.kind }
-          : { beforeMessageId, disabled, error: gap.error, kind: "gap", load: () => loadGap(gap) }
+          : {
+              beforeMessageId,
+              disabled,
+              error: gap.error,
+              kind: "gap",
+              load: () => loadGap(gap, "line"),
+            }
       );
     }
     return controls;
@@ -515,7 +551,7 @@ export function useAgentStream(sessionID: string): AgentStreamState {
           kind: "page",
           load: (beforePrepend) => {
             pressPrepend.current = beforePrepend;
-            return readPage(target.read, beforePrepend);
+            return readPage(target.read, beforePrepend, "top");
           },
         }
       : target;

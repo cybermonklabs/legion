@@ -66,10 +66,33 @@ type SettledTop =
   | { readonly kind: "probe"; readonly previous: UnpagedTop }
   | PageableTop;
 
-/** `readOn`: a press's page added no turn and gave an older cursor, so the press reads it next. */
-type HistoryTop =
-  | SettledTop
-  | { readonly kind: "loading"; readonly page: TopPage; readonly readOn?: true };
+type HistoryTop = SettledTop | { readonly kind: "loading"; readonly page: TopPage };
+
+/** What started a read: a press of the top control, a press of a line's own control, or neither:
+ *  the read the hook makes by itself, of a line or of the cursor a press reads on to. */
+export type HistoryPress = "top" | "line";
+
+/**
+ * The reads of one press, or the automatic reads of one line: a run. A press starts a new run, and
+ * so does an automatic read of a cursor other than the one the run's last page gave. A run of the
+ * top control's press reads on by itself (`dueTopRead`) while each page the session answers gives
+ * a cursor and adds no turn; a line's automatic reads go on while the line stays open without an
+ * error. Every run stops at a failed read, at the session's first record, and at a page that gives
+ * back a cursor the run has already read: that place shows its error, as it does for a cursor
+ * given back unchanged, so a session whose cursors go round makes no more requests in that run.
+ */
+interface HistoryRun {
+  /** Every cursor the run has read, the one in flight included. */
+  readonly read: ReadonlySet<string>;
+  /** The cursor the run's last page gave, which its next read continues from; undefined while a
+   *  read of the run is in flight. */
+  readonly next?: string;
+  /** A press of the top control, which reads on until a page adds a turn. */
+  readonly top: boolean;
+  /** A press of a line that showed an error: a cursor the run has read, given back, asks for one
+   *  fresh replay (`pageNeedsReplay`). */
+  readonly retry: boolean;
+}
 
 export interface AgentHistory {
   /** The turns held when a replay was requested, or undefined when not waiting for one. */
@@ -80,9 +103,39 @@ export interface AgentHistory {
   /** An empty replay can leave a gap before the next new streamed or fetched turn. */
   readonly pendingGap: PendingGap | undefined;
   /**
-   * Proven host order: the key of the record just before each record. Only two records one replay
-   * or one page gave side by side, or a page's last record and the record after the cursor it
-   * read, prove an edge. Live arrival proves none.
+   * Proven host order: the key of the record just before each record.
+   *
+   * The one rule every proof follows. The host puts a record into its ring only when it publishes
+   * it, and sorts the ring by (at, tie) (`record` and `replay` in pi-shared's `agent-stream.ts`,
+   * `compareHistory` in its `agent-stream-history.ts`), so a record published later can sort
+   * between two records that an earlier reply showed side by side: Oh My Pi stamps a steered
+   * message when it is queued and publishes it after the tool batch. While the view's relay
+   * subscription is live, every record the host publishes reaches the view live, or the
+   * subscription ends (`ended`: the relay fell behind or dropped the view). So a proof that two
+   * records are adjacent holds only within the connection in which one replay or one page
+   * delivered them side by side: two records it gave next to each other, or a page's last record
+   * and the record after the cursor it read (`recordAfterCursor`). Live arrival proves nothing.
+   * Every end of the connection drops every proof (`pauseHistory`), and only the replays and pages
+   * read after it prove again.
+   *
+   * One exception remains: a reconnect of Dispatch's own NATS connection does not end the view
+   * yet, so a frame published during that reconnect can be lost with no end, and a proof made
+   * before it is kept. Another issue's pull request makes the relay end the view then.
+   *
+   * What each end keeps, by the same rule:
+   * - `recordAfterCursor` is no proof. It names the record a cursor was issued before, and a
+   *   pi-shared cursor is that record's own (at, tie) position, so a page read at it ends at the
+   *   record just before that record in the ring as it stands at the read. The link from the
+   *   page's last record to it is proved by that page's own read, in the connection it is read
+   *   in, and nothing is carried over.
+   * - A cursor's first turn (`beforeTurnId`, `recordsBefore`) is kept. A record published later
+   *   sorts after every turn the host has already published, since a steered message is stamped
+   *   when it is queued, during the turn whose tool batch it waits for; so it can fall after a
+   *   cursor's first turn but never between the cursor and that turn. For the same reason a line
+   *   closed between two turns stays closed, and the session's first turn stays the first.
+   * - The live turn that `replayEarlier.awaitingTurn` would take as a records-only replay's first
+   *   turn rests on live arrival, so each end drops it.
+   * - The run a read belongs to (`run`) ends: the end stops the read.
    */
   readonly predecessors?: Readonly<Record<string, string>>;
   /** The first record after each cursor a replay or page gave with its records. */
@@ -95,6 +148,8 @@ export interface AgentHistory {
         readonly awaitingTurn?: { readonly after: number; readonly keptIds: ReadonlySet<string> };
       }
     | undefined;
+  /** The run the last read began or continued; undefined once it has stopped. */
+  readonly run?: HistoryRun;
   readonly top: HistoryTop;
 }
 
@@ -113,6 +168,14 @@ export const EMPTY_HISTORY: AgentHistory = {
   top: { kind: "unknown" },
 };
 
+/**
+ * The one transition every end of the view's connection to the session reaches: a socket that
+ * reconnects, a relay `ended`, a replay-needed notice, a resubscribe the view starts, a fresh
+ * recovery, and the responder frame each relay subscription starts with. It stops the read in
+ * flight and drops every proof of host order (`AgentHistory.predecessors` says why), so no read
+ * starts on a proof from before the new subscription. A replaced conversation starts again from
+ * `EMPTY_HISTORY`, which holds no proof.
+ */
 export function pauseHistory(
   { conversation, history }: HistoryTranscript,
   newSubscription = false
@@ -128,19 +191,21 @@ export function pauseHistory(
     newSubscription || history.beforeReplay === undefined || history.beforeReplay.length === 0
       ? conversation.messages
       : history.beforeReplay;
-  const { replayEarlier } = history;
+  const { predecessors: _proofs, replayEarlier, run: _stopped, ...kept } = history;
   if (
     history.beforeReplay === beforeReplay &&
     top === history.top &&
     top.kind !== "loading" &&
     top.kind !== "probe" &&
     history.loadingGap === undefined &&
-    replayEarlier?.awaitingTurn === undefined
+    replayEarlier?.awaitingTurn === undefined &&
+    history.predecessors === undefined &&
+    history.run === undefined
   ) {
     return history;
   }
   return {
-    ...history,
+    ...kept,
     beforeReplay,
     loadingGap: undefined,
     // A later subscription may have missed the first turn after a records-only replay.
@@ -628,6 +693,8 @@ export function acceptHistoryReplay(
       loadingGap: undefined,
       pendingGap,
       replayEarlier,
+      // The replay stopped the read in flight, so its run is over.
+      run: undefined,
       top,
       ...(records.links !== undefined && { predecessors: records.links }),
       recordAfterCursor: withRecordAfter(
@@ -698,16 +765,48 @@ export function historyTopControl(history: AgentHistory, hasTurns = false): Hist
   return hasTurns ? { disabled: true, kind: "waiting" } : undefined;
 }
 
-/** The read a top press still owes after a page that gave an older cursor and no turn. */
+/**
+ * The read a press of the top control still owes: its last page gave a cursor and added no turn,
+ * so the press reads that cursor next, wherever the top control now reads it (the top, a pending
+ * line or a line). None once no place holds that cursor.
+ */
 export function dueTopRead(history: AgentHistory): HistoryPageRead | undefined {
-  const { top } = history;
-  return top.kind === "loading" && top.readOn ? { cursor: top.page, kind: "top" } : undefined;
+  const { run } = history;
+  if (run?.top !== true || run.next === undefined) return undefined;
+  const control = historyTopControl(history);
+  return control?.kind === "page" && control.read.cursor.before === run.next
+    ? control.read
+    : undefined;
 }
 
-export function beginHistoryPage(history: AgentHistory, read: HistoryPageRead): AgentHistory {
+/** The run `read` belongs to: a press starts one, and a read by itself goes on with the run whose
+ *  last page gave its cursor. Only the top control reads the top or a pending line. */
+function runOf(
+  run: HistoryRun | undefined,
+  read: HistoryPageRead,
+  press: HistoryPress | undefined
+): HistoryRun {
+  const { before } = read.cursor;
+  if (press === undefined && run?.next === before) {
+    return { read: new Set(run.read).add(before), retry: run.retry, top: run.top };
+  }
+  return {
+    read: new Set([before]),
+    retry: press !== undefined && read.kind !== "top" && read.cursor.error,
+    top: press === "top" || read.kind !== "gap",
+  };
+}
+
+export function beginHistoryPage(
+  history: AgentHistory,
+  read: HistoryPageRead,
+  press?: HistoryPress
+): AgentHistory {
+  const run = runOf(history.run, read, press);
   return read.kind === "top"
     ? {
         ...history,
+        run,
         top: {
           kind: "loading",
           page:
@@ -720,7 +819,7 @@ export function beginHistoryPage(history: AgentHistory, read: HistoryPageRead): 
               : read.cursor,
         },
       }
-    : { ...history, loadingGap: read.cursor };
+    : { ...history, loadingGap: read.cursor, run };
 }
 
 /**
@@ -818,7 +917,15 @@ export function acceptHistoryPage(
       ? { ...read.cursor, beforeTurnId: replayCursor.beforeTurnId }
       : read.cursor;
   const { before } = cursor;
-  const nextBefore = typeof earlier === "string" && earlier !== before ? earlier : undefined;
+  // The run `beginHistoryPage` began for this read, or the one it would have.
+  const begun = history.run;
+  const run =
+    begun !== undefined && begun.next === undefined && begun.read.has(before)
+      ? begun
+      : runOf(begun, read, undefined);
+  // A cursor this run has already read, the one just read among them, is a dead cursor: the place
+  // shows its error and the run stops, so a session whose cursors go round is asked no more.
+  const nextBefore = typeof earlier === "string" && !run.read.has(earlier) ? earlier : undefined;
   const exhausted = typeof earlier !== "string";
   const { gaps, pendingGap } = history;
   const records = recordCoverage(frames, history.predecessors, history.recordAfterCursor?.[before]);
@@ -871,19 +978,12 @@ export function acceptHistoryPage(
   if (reachesFirst && exhausted) {
     top = { kind: "start" };
   } else if (read.kind === "top") {
-    // The host's cursors only move older, so a press reads on until a page adds a turn or the
-    // host has nothing older. Only a dead cursor, the one just read, shows an error.
+    // A top read the session answered shows no error. Only a dead cursor does.
     top = exhausted
       ? { kind: "start" }
       : next === undefined
         ? topAt("error", cursor, replay)
-        : addedTurns
-          ? topAt("page", next, replay)
-          : {
-              kind: "loading",
-              page: { ...cursorPosition(next), kind: "page", replay },
-              readOn: true,
-            };
+        : topAt("page", next, replay);
   } else if (direct?.before === before) {
     top =
       next !== undefined || (addedTurns && exhausted && firstHeld === undefined)
@@ -913,6 +1013,12 @@ export function acceptHistoryPage(
       loadingGap: undefined,
       pages: history.pages + 1,
       pendingGap: remaining,
+      // The host's cursors only move older, so a press of the top control reads on until a page
+      // adds a turn, the host has nothing older, or a read fails (`dueTopRead`).
+      run:
+        nextBefore === undefined
+          ? undefined
+          : { ...run, next: nextBefore, top: run.top && !addedTurns },
       top,
       ...(records.links !== undefined && { predecessors: records.links }),
       recordAfterCursor: withRecordAfter(history.recordAfterCursor, nextBefore, records.first),
@@ -921,19 +1027,25 @@ export function acceptHistoryPage(
 }
 
 /**
- * A retry of a line whose read already failed, answered again with no older cursor, reads the same
- * dead page: no page can prove more there, so the retry asks for a fresh replay. An automatic read
- * never reads a line that shows an error, so each press asks for at most one replay.
+ * A retry press of a line that already shows an error reads the same dead page again when the
+ * session gives back a cursor the press has already read, the unchanged one among them, or when
+ * its first read gets no older cursor: no page can prove more there, so the press asks for one
+ * fresh replay. An automatic read never reads a line that shows an error, and the resubscribe ends
+ * the run, so each press asks for at most one replay. `history` is the one the read began on
+ * (`beginHistoryPage`).
  */
-export function pageNeedsReplay(read: HistoryPageRead, earlier: EarlierCursor): boolean {
-  return (
-    read.kind !== "top" &&
-    read.cursor.error &&
-    (typeof earlier !== "string" || earlier === read.cursor.before)
-  );
+export function pageNeedsReplay(
+  history: AgentHistory,
+  read: HistoryPageRead,
+  earlier: EarlierCursor
+): boolean {
+  const { run } = history;
+  if (read.kind === "top" || run?.retry !== true) return false;
+  return typeof earlier === "string" ? run.read.has(earlier) : read.cursor.error;
 }
 
-/** Failure uses the state at the start of the read, before the loading state. */
+/** Failure uses the state at the start of the read, before the loading state. A failed read stops
+ *  its run. */
 export function rejectHistoryPage(
   history: AgentHistory,
   read: HistoryPageRead,
@@ -941,7 +1053,8 @@ export function rejectHistoryPage(
   replay: number
 ): { history: AgentHistory; resubscribe: boolean } {
   const { before } = read.cursor;
-  const { gaps, pendingGap } = history;
+  const { run: _stopped, ...settled } = history;
+  const { gaps, pendingGap } = settled;
   const sharedGap =
     read.kind !== "top"
       ? read.cursor
@@ -949,9 +1062,9 @@ export function rejectHistoryPage(
         (pendingGap?.before === before ? pendingGap : undefined));
   const failed =
     sharedGap === undefined
-      ? history
+      ? settled
       : {
-          ...history,
+          ...settled,
           gaps: gaps.map((gap) =>
             gap.kind === "gap" && gap.before === before ? { ...gap, error: true } : gap
           ),

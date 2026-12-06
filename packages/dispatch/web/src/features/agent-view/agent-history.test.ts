@@ -492,14 +492,18 @@ test.each([
     return;
   }
 
-  // The host's cursor moved older, so the press reads on without an error.
+  // The host's cursor moved older, so the press reads on without an error. Round 11's rule 2
+  // makes reading on the press's state, not the top's: the top takes the continuation as a plain
+  // page, and the press owes the read of it.
   const next = dueTopRead(duplicates.history);
   if (next === undefined) throw new Error("expected the press to read on at the continuation");
   expect(duplicates.history.top).toEqual({
-    kind: "loading",
-    page: { before: earlier, beforeTurnId: "t3", kind: "page", replay: 2 },
-    readOn: true,
+    before: earlier,
+    beforeTurnId: "t3",
+    kind: "page",
+    replay: 2,
   });
+  expect(next).toEqual({ cursor: duplicates.history.top, kind: "top" });
   expect(historyTopControl(duplicates.history)).toMatchObject({ error: false });
   const filled = acceptHistoryPage(duplicates, next, [turn(1), turn(2)], undefined, 2);
   expect(filled.conversation.messages.map(({ id }) => id)).toEqual(["t1", "t2", "t3", "t4"]);
@@ -996,4 +1000,102 @@ test("an expired top still requests replay with a pending gap and accepts proof 
   expect(recovered.history.pendingGap).toBeUndefined();
   expect(recovered.history.gaps).toEqual([]);
   expect(historyTopControl(recovered.history)).toBeUndefined();
+});
+
+// Review thread PRRT_kwDORFy7ds7AKJ8o, round 10. The host's order once U is published: u10, a20,
+// U at 20005, r1–r60 (a20's tool results), a100. The host puts U into its ring only when it
+// publishes it, after the batch, so a replay taken during the batch gave a20 and r1 side by side.
+const steeredBatch = {
+  a100: turn(100_000, "a100"),
+  a20: turn(20_000, "a20"),
+  results: (first: number, last: number): AgentStreamFrame[] =>
+    Array.from({ length: last - first + 1 }, (_, offset) => {
+      const at = 20_010 + first + offset;
+      const id = `r${first + offset}`;
+      return {
+        kind: "tool-result",
+        result: { at, isError: false, output: id, toolCallId: id, toolName: "bash" },
+        seq: at,
+        v: 1,
+      };
+    }),
+  u10: turn(10_000, "u10"),
+  U: turn(20_005, "U"),
+};
+
+/** The view opened during the batch, before U was published, and then the socket dropped. */
+function openedDuringTheBatch() {
+  const { a20, results, u10 } = steeredBatch;
+  const opened = acceptHistoryReplay(
+    empty,
+    [u10, a20, ...results(1, 39)],
+    null,
+    1,
+    true,
+    undefined
+  );
+  expect(opened.history.gaps).toEqual([]);
+  return { ...opened, history: pauseHistory(opened, true) };
+}
+
+test("case 1a: an outage drops what the replay before it proved, so U keeps its line until a page delivers it", () => {
+  const { a100, a20, results, U } = steeredBatch;
+  // Meanwhile r40–r60, U and a100 are published.
+  const reconnected = acceptHistoryReplay(
+    openedDuringTheBatch(),
+    [...results(40, 60), a100],
+    "before:r40",
+    2,
+    true,
+    undefined
+  );
+  const line = { error: false, kind: "gap", newer: { id: "a100" }, older: { id: "a20" } };
+  expect(reconnected.history.gaps).toMatchObject([{ ...line, before: "before:r40" }]);
+
+  // The automatic read: r22–r39 lie side by side, but nothing this connection read joins r22 to
+  // a20, so the line stays, with the page's cursor and no error.
+  const first = { cursor: firstPageableGap(reconnected.history), kind: "gap" } as const;
+  const held = acceptHistoryPage(
+    { ...reconnected, history: beginHistoryPage(reconnected.history, first) },
+    first,
+    results(22, 39),
+    "before:r22",
+    2
+  );
+  expect(held.history.gaps).toMatchObject([{ ...line, before: "before:r22" }]);
+  expect(held.conversation.messages.map(({ id }) => id)).toEqual(["u10", "a20", "a100"]);
+
+  // A later read that returns U shows U and closes the line.
+  const second = { cursor: firstPageableGap(held.history), kind: "gap" } as const;
+  const delivered = acceptHistoryPage(
+    { ...held, history: beginHistoryPage(held.history, second) },
+    second,
+    [a20, U, ...results(1, 21)],
+    "before:a20",
+    2
+  );
+  expect(delivered.conversation.messages.map(({ id }) => id)).toEqual(["u10", "a20", "U", "a100"]);
+  expect(delivered.history.gaps).toEqual([]);
+});
+
+test("case 1b: a reconnect replay that starts lower still draws the line a20 to a100", () => {
+  const { a100, results } = steeredBatch;
+  const reconnected = acceptHistoryReplay(
+    openedDuringTheBatch(),
+    [...results(30, 60), a100],
+    "before:r30",
+    2,
+    true,
+    undefined
+  );
+  expect(reconnected.conversation.messages.map(({ id }) => id)).toEqual(["u10", "a20", "a100"]);
+  expect(reconnected.history.gaps).toMatchObject([
+    {
+      before: "before:r30",
+      error: false,
+      kind: "gap",
+      newer: { id: "a100" },
+      older: { id: "a20" },
+    },
+  ]);
 });
