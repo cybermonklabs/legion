@@ -5,6 +5,7 @@
 // Run `bash gen/engine-answers.sh` from pmdoc to record new questions and regenerate the answers.
 import { readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { createProofEditor } from "@legion/proof-editor";
 import { readDocument } from "@legion/proof-editor/reading";
 import { Window } from "happy-dom";
 import type { Node as ProseMirrorNode } from "prosemirror-model";
@@ -18,6 +19,7 @@ import {
   decodeUpdate,
   editUpdate,
   entityNames,
+  readBlockSchema,
 } from "./engine.ts";
 import { shiftEnterUpdate } from "./shift-enter.ts";
 
@@ -557,6 +559,31 @@ try {
 
 const { schema, readMarkdown } = await createMarkdownReader();
 const names = await entityNames();
+// The live editor (`createProofEditor`) writes the markdown a `serialize` question asks for: its
+// serializer is the one a person's browser runs. It is built as
+// packages/proof-editor/tests/marks-editor.ts builds it, in the global happy-dom window, over a
+// Y.Doc of its own, with the block schema a browser's editor is built with, and each question
+// replaces its whole document through the editor's own import, `setDocumentJSON`. ProseMirror's
+// view reads the global `window`, which the readings above do not need, so it is installed here,
+// after them.
+Object.assign(globalThis, { window: domWindow });
+const proofRoot = domDocument.body.appendChild(domDocument.createElement("div"));
+const proof = await createProofEditor(proofRoot as unknown as HTMLElement, {
+  blockSchema: readBlockSchema(),
+  heatMapMode: "hidden",
+  onMarkClick: () => {},
+  onMarkHover: () => {},
+  user: { color: "#0369a1", name: "alice" },
+  ydoc: new Y.Doc(),
+});
+function writeWithProofEditor(input: string) {
+  try {
+    proof.setDocumentJSON(JSON.parse(input));
+    return proof.getMarkdown();
+  } catch (error) {
+    return { err: String(error) };
+  }
+}
 const answerers = {
   decode: { inputs: new Set<string>(), run: (input: string) => decodeUpdate(schema, input) },
   edit: {
@@ -566,6 +593,7 @@ const answerers = {
   "entity-names": { inputs: new Set([""]), run: () => names },
   markdown: { inputs: new Set<string>(), run: readMarkdown },
   "shift-enter": { inputs: new Set<string>(), run: shiftEnterUpdate },
+  serialize: { inputs: new Set<string>(), run: writeWithProofEditor },
 };
 for (const { kind, input } of questions) {
   if (
@@ -617,4 +645,5 @@ if (check) {
   console.log(`wrote ${fixtures.length} documents and ${replaceRangeCases.length} splice cases`);
   console.log(`wrote engine-answers.json (${answers.length} answers)`);
 }
+await proof.destroy();
 await domWindow.happyDOM.close();

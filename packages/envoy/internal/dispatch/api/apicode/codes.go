@@ -227,6 +227,7 @@ var (
 	ExternalProjectMismatch    = both("EXTERNAL_PROJECT_MISMATCH", http.StatusBadRequest)
 	FeatureOff                 = both("FEATURE_OFF", http.StatusNotFound)
 	FileMissing                = both("FILE_MISSING", http.StatusInternalServerError)
+	FindCrossesSpan            = both("FIND_CROSSES_SPAN", http.StatusBadRequest)
 	FollowerForbidden          = both("FOLLOWER_FORBIDDEN", http.StatusForbidden)
 	FollowerInput              = both("FOLLOWER_INPUT", http.StatusBadRequest)
 	FollowerNotFound           = both("FOLLOWER_NOT_FOUND", http.StatusNotFound)

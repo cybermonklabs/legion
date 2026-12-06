@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"encoding/json"
 	"maps"
+	"os"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
@@ -102,6 +104,7 @@ var settingsEmitted = map[string]string{
 	"Config.Capabilities":                            "capabilities",
 	"Config.WorkerBackends":                          "worker_backends",
 	"Config.RoleConfigFiles":                         "role_config_files",
+	"Config.RolePromptFiles":                         "role_prompt_files (paths only, never the words the files hold)",
 	"Config.WorkerStallBackstops":                    "worker_stall_backstop_hours",
 	"Config.RepositoryRenames":                       "repository_renames",
 	"Runtime.Name":                                   "runtime.name",
@@ -723,7 +726,7 @@ func TestSettingsOfAMinimalConfigurationResolvesTheDefaults(t *testing.T) {
 			t.Errorf("%s = %s, want %s", key, got, want)
 		}
 	}
-	for _, absent := range []string{"advertise_host", "omp_invocation", "instructions", "dispatch_url", "github_apps"} {
+	for _, absent := range []string{"advertise_host", "omp_invocation", "instructions", "dispatch_url", "github_apps", "role_prompt_files"} {
 		if raw, present := top[absent]; present {
 			t.Errorf("%s = %s, want absent", absent, raw)
 		}
@@ -743,6 +746,45 @@ func TestSettingsOfAMinimalConfigurationResolvesTheDefaults(t *testing.T) {
 	set := SettingsOf(apifixture.LoadSettings(t, minimalSettingsFile+"review_round_cap: 5\n"))
 	if set.ReviewRoundCap != 5 {
 		t.Errorf("review_round_cap = %d, want the file's 5", set.ReviewRoundCap)
+	}
+}
+
+const rolePromptFileWords = "Write the job report from this file."
+
+func rolePromptFileSettings(t *testing.T, dir, body string) Settings {
+	t.Helper()
+	for _, name := range []string{"planner.md", "reviewer.md"} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(rolePromptFileWords+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	path := filepath.Join(dir, "legion.yaml")
+	if err := os.WriteFile(path, []byte(body+"role_prompt_files: {planner: planner.md, reviewer: reviewer.md}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := config.Load(path, func(string) string { return "" })
+	if err != nil {
+		t.Fatalf("config.Load: %v", err)
+	}
+	return SettingsOf(cfg)
+}
+
+func TestSettingsOfRolePromptFilesShowsPathsNotContents(t *testing.T) {
+	dir := t.TempDir()
+	encoded, err := json.Marshal(rolePromptFileSettings(t, dir, minimalSettingsFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got map[string]string
+	if err := json.Unmarshal(keysOf(t, encoded)["role_prompt_files"], &got); err != nil {
+		t.Fatalf("decode role_prompt_files: %v", err)
+	}
+	want := map[string]string{"planner": filepath.Join(dir, "planner.md"), "reviewer": filepath.Join(dir, "reviewer.md")}
+	if !maps.Equal(got, want) {
+		t.Errorf("role_prompt_files = %v, want %v", got, want)
+	}
+	if bytes.Contains(encoded, []byte(rolePromptFileWords)) {
+		t.Error("settings expose the role prompt file's words")
 	}
 }
 

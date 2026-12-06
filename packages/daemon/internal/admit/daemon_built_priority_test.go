@@ -43,7 +43,7 @@ func TestAHandOverTheOutboxConsumesKeepsTheChildsOwnPriority(t *testing.T) {
 		}
 	})
 
-	if _, err := intake.ApplyFact(context.Background(), pool, "outbox", "handover", intake.Handover{Issue: child, Tree: root, Generation: 1}, engine, admission); err != nil {
+	if _, err := applyRankedFact(t, context.Background(), pool, "outbox", "handover", intake.Handover{Issue: child, Tree: root, Generation: 1}, engine, admission); err != nil {
 		t.Fatalf("consume the hand-over: %v", err)
 	}
 	if got := issue(t, pool, child); got.Tree != child || got.Generation != 2 || got.Priority != record.P1 {
@@ -107,7 +107,7 @@ func TestTheDaemonBuiltPathsOfAdmissionKeepAnInheritedPriority(t *testing.T) {
 				t.Fatalf("seed fence: %v", err)
 			}
 		})
-		if _, err := intake.ApplyFact(context.Background(), pool, "outbox", "handover", intake.Handover{Issue: child, Tree: root, Generation: 1}, priorityEngine(), admission); err != nil {
+		if _, err := applyRankedFact(t, context.Background(), pool, "outbox", "handover", intake.Handover{Issue: child, Tree: root, Generation: 1}, priorityEngine(), admission); err != nil {
 			t.Fatalf("consume the hand-over: %v", err)
 		}
 		if got := issue(t, pool, child); got.Generation != 2 || got.Priority != record.NoPriority || got.Resolved != inherited {

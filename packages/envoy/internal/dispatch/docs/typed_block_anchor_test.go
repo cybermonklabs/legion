@@ -145,7 +145,7 @@ func TestAnAnchorInsideATypedBlockPlacesTheBlocksThere(t *testing.T) {
 				t.Fatal(err)
 			}
 			ask := tree.Children[1]
-			if _, broken := pmdoc.TypedContentBreak(ask, ask.Children); broken != "a paragraph after its options" {
+			if _, broken := pmdoc.ContentBreak(ask, ask.Children); broken != "a paragraph after its options" {
 				t.Fatalf("the ask breaks its rule with %q, want a paragraph after its options", broken)
 			}
 			next, err := applyAlone(tree, test.op(t, tree))

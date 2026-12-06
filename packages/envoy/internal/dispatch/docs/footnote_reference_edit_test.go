@@ -161,17 +161,18 @@ func TestAFootnoteReferenceAnEditWritesIsAFootnote(t *testing.T) {
 
 // A write referring to a footnote label that a later operation of its batch defines is read back
 // once the batch has applied every operation, and refused where the batch's last tree still reads
-// back otherwise: here the definition is inserted into a callout that a later operation deletes,
-// so the reference reads back as text. The refusal names that write's operation and field, and
-// the paragraph that reads back otherwise, whichever path wrote the reference (INFRA-4345 R5).
+// back otherwise: here an insert writes a callout holding the definition, and a later operation
+// deletes that callout, so the reference reads back as text. A delete takes everything inside a
+// block an insert of the batch wrote, which is that block's own, where it keeps a block an insert
+// wrote into a block the document held (resolveDelete, INFRA-6228 R4). The refusal names that
+// write's operation and field, and the paragraph that reads back otherwise, whichever path wrote
+// the reference (INFRA-4345 R5).
 func TestAWriteReferringToALaterDefinitionIsRefusedWhereTheBatchLeavesNone(t *testing.T) {
 	t.Parallel()
 	const misread = `outside Proof schema: the markdown the document would be stored as reads back otherwise (a paragraph reads back holding "It happens.[^1]", not "It happens.")`
-	const callout = ":::callout{#c1 kind=\"note\" title=\"T\"}\nBody.\n:::\n"
-	// The definition lands inside the callout, beside the paragraph its anchor quotes, and goes
-	// with the callout.
+	// The definition is written inside a callout the same insert writes, and goes with it.
 	defineThenDelete := []model.EditOp{
-		{Op: "insert", After: "Body.", Markdown: "[^1]: Each range is a note."},
+		{Op: "insert", After: "end", Markdown: ":::callout{#c1 kind=\"note\" title=\"T\"}\n[^1]: Each range is a note.\n:::\n"},
 		{Op: "delete", Block: "c1"},
 	}
 	for _, test := range []struct {
@@ -180,19 +181,19 @@ func TestAWriteReferringToALaterDefinitionIsRefusedWhereTheBatchLeavesNone(t *te
 	}{
 		{
 			name:     "an insert",
-			markdown: "Intro.\n\n" + callout,
+			markdown: "Intro.\n",
 			field:    "markdown",
 			write:    model.EditOp{Op: "insert", After: "Intro.", Markdown: "It happens.[^1]"},
 		},
 		{
 			name:     "a replace writing blocks",
-			markdown: "Intro.\n\nIt happens.\n\n" + callout,
+			markdown: "Intro.\n\nIt happens.\n",
 			field:    "with",
 			write:    model.EditOp{Op: "replace", Find: "It happens.", With: "It happens.[^1]\n\nMore."},
 		},
 		{
 			name:     "a one-line replace",
-			markdown: "Intro.\n\nIt happens.\n\n" + callout,
+			markdown: "Intro.\n\nIt happens.\n",
 			field:    "with",
 			write:    model.EditOp{Op: "replace", Find: "It happens.", With: "It happens.[^1]"},
 		},
