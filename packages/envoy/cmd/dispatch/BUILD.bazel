@@ -155,6 +155,7 @@ go_test(
         "legion_facts_build_multiprocess_test.go",
         "live_events_wait_test.go",
         "main_test.go",
+        "memory_guard_test.go",
         "memory_harness_test.go",
         "memory_live_heap_test.go",
         "memory_profile_test.go",
