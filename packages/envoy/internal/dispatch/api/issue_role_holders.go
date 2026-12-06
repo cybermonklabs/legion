@@ -240,6 +240,18 @@ func legionDaemonSessionOf(key string) string {
 	return legionDaemonSessionPrefix + legionProjectOf(key)
 }
 
+// legionRoleTokenOf is the role token of role on the issue key, built from the key alone
+// (legionclaim.RoleToken), its Legion project token being legionProjectOf(key) lower-cased. It is
+// the token the Legion daemon names its claim of that role by, by the daemon's own rule: the
+// daemon's `project` is a Dispatch project key (packages/daemon's config.CheckProjectKey), its
+// token is that key lower-cased (claim.ProjectToken, which drops nothing from a key of that
+// shape), and it publishes the role holders only of its own project's issues (claim.KeyOfProject,
+// which its store's role-holder queue takes). So each pair stored for an issue names a claim of
+// the daemon of the project the key names.
+func legionRoleTokenOf(key, role string) string {
+	return legionclaim.RoleToken(strings.ToLower(legionProjectOf(key)), key, role)
+}
+
 // isIssueDaemon reports whether actor writes the records of the issue key: its step records, their
 // ratings and experiments, its plans and its role holders. The Legion daemon of the issue's project
 // writes them as legionDaemonSessionOf(key), with one of two credentials: its own broker token,
@@ -403,9 +415,9 @@ func writeRoleHoldersNotProven(w http.ResponseWriter, r *http.Request, project, 
 }
 
 // maxRoleHolderSessionBytes is the longest session the route stores. A Legion session id is far
-// shorter: the Legion agent registry holds one to 128 bytes (legionagents.ValidateSessionID). The
-// bound keeps every row inside the unique index on (issue_key, session), whose B-tree entry holds
-// at most 2704 bytes, so no body reaches the index with a session it cannot hold.
+// shorter: Envoy's listener takes a session id of at most 128 bytes. The bound keeps every row
+// inside the unique index on (issue_key, session), whose B-tree entry holds at most 2704 bytes, so
+// no body reaches the index with a session it cannot hold.
 const maxRoleHolderSessionBytes = 256
 
 // v1RoleHoldersAnswer answers a v1 or role-holder-set publication: the stored v1 set, one session
@@ -516,7 +528,7 @@ func foldRoleHolders(records []issueRoleHolderSetRecord) []issueRoleHolderRecord
 // The write reaches both tables, and does every read before its first write, so the transaction
 // takes its transaction id only at that write and holds it across no read: route_xid_window_test.go
 // holds every role-holder write route to a window of its writes and the COMMIT. Under the issue's
-// owner lock it reads the issue, the by-session set it replaces and the moment now(), then computes
+// owner lock it reads the issue, the by-session set it replaces and the clock, then computes
 // in Go the set to store and the fold issue_role_holders keeps (roleHoldersToStore). It then clears
 // both tables and marks the project in one statement, inserts the new set and its fold in one
 // statement, and appends the issue.role_holders_changed event. It sets legion.role_holders_by_session
@@ -672,15 +684,19 @@ func putIssueRoleHoldersFrom[A any](
 		return
 	}
 	// Every read is here, before the first write, under the issue's owner lock, which a second
-	// write of the same issue waits for (store.LockOwner): the issue row, the moment now() a pair
-	// new to the issue takes for its recorded_at, the by-session set this write replaces and the v1
-	// fold the event names as what it replaced. The lock and these reads hold no transaction id
-	// until the first write, so the xid window holds only the writes below and the COMMIT.
+	// write of the same issue waits for (store.LockOwner): the issue row, the moment a pair new to
+	// the issue takes for its recorded_at, the by-session set this write replaces and the v1 fold the
+	// event names as what it replaced. That moment is the clock read under the lock
+	// (clock_timestamp()), not now(), the transaction's start: the transaction begins before it
+	// waits for the lock, so two writes of one issue that overlap would otherwise record their pairs
+	// out of the order they stored them, and a pair this write replaces could read as taken after the
+	// pair that replaced it. The lock and these reads hold no transaction id until the first write,
+	// so the xid window holds only the writes below and the COMMIT.
 	var issue, project string
 	var provenSessions bool
 	var now time.Time
 	if err := store.LockOwnerAndRead(r.Context(), tx, store.IssueOwner(key), `
-		select i.key, i.project_key, p.proven_sessions, now() from issues i join projects p on p.key = i.project_key where i.key = $1
+		select i.key, i.project_key, p.proven_sessions, clock_timestamp() from issues i join projects p on p.key = i.project_key where i.key = $1
 	`, []any{key}, &issue, &project, &provenSessions, &now); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			writeRoleHoldersIssueNotFound(w, r, key)
@@ -775,8 +791,9 @@ func putIssueRoleHoldersFrom[A any](
 
 // roleHoldersToStore computes what a role-holder write stores from the validated body entries, the
 // set the write replaces (before, from which a (role, session) a kept pair names keeps its
-// recorded_at) and now (a pair new to the issue takes now()): the by-session set in the order the
-// routes answer it and the fold the v1 routes answer (foldRoleHolders).
+// recorded_at) and now (a pair new to the issue takes the clock the write read under the issue's
+// owner lock): the by-session set in the order the routes answer it and the fold the v1 routes
+// answer (foldRoleHolders).
 func roleHoldersToStore(entries []issueRoleHolderSetEntry, before []issueRoleHolderSetRecord, now time.Time) ([]issueRoleHolderSetRecord, []issueRoleHolderRecord) {
 	kept := make(map[roleSession]time.Time, len(before))
 	for _, holder := range before {
