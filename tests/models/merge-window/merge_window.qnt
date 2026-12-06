@@ -1151,11 +1151,15 @@ module merge_window {
     val runRanks = runRanksIn(f, cx, n)
     if (runRanks.size() > 0) Set(runRanks) else layersOf(cx.cs.get(n).layers).map(x => cx.er.get(x))
   }
-  // The pull requests a verdict of member n at head h was judged for: the head's top ready requests when one
-  // is ready (the window's spec, R6, version 15), else the member itself.
+  // The requests member n's verdict was judged for under evaluateHeadIn's sound rule: n itself when no request at h
+  // is ready, n is queued, n's own stack, rank or readiness fact is unread (subjectUnread), or the repository cannot
+  // be judged as a whole (wholeRepoKind); otherwise h's top ready requests (R6). A member keeping its own verdict
+  // was judged by judgeIn at its own run's ranks. This follows R8 (dispatch://INFRA-6534/spec#b-r-unknown) and
+  // evaluateHeadIn, not the planted perMember fault, which keeps every member's own verdict.
   pure def judgedFor(f: Facts, cx: Ctx, h: int, n: int): Set[int] = {
     val tops = topsIn(f, cx, h)
-    if (tops.size() > 0) tops else Set(n)
+    val keepsOwn = or { tops.size() == 0, f.prs.get(n).queued, subjectUnread(f, cx.cs, n), wholeRepoKind(f, SOUND) != "" }
+    if (keepsOwn) Set(n) else tops
   }
   // q ranks strictly above ranks rs by effective rank: one of q's ranks ranks above every rank of rs.
   pure def rankedAboveAll(cx: Ctx, q: int, rs: Set[DeliveryRank]): bool =
@@ -1165,9 +1169,9 @@ module merge_window {
   // q is an entry already in the merge queue, as the facts are: R25's holder, of any rank, for its stay.
   pure def inQueue(f: Facts, q: int): bool = f.prs.get(q).queued
   // Holder q of member n at head h is an entry already in the merge queue (R25), or ranks strictly above, by
-  // effective rank, every rank of a set that the verdict was judged at: of one top ready request at the head
-  // (with tied tops each is held, each by a holder above it), else of the member, and for a stack the ranks of its
-  // run (R7).
+  // effective rank, every rank of a set that the verdict was judged at (judgedFor): of one top ready request at the
+  // head (with tied tops each is held, each by a holder above it), or of the member where it keeps its own verdict
+  // (R8, evaluateHeadIn), and for a stack the ranks of its run (R7).
   pure def holderHigherIn(f: Facts, cx: Ctx, h: int, n: int, q: int): bool = or {
     inQueue(f, q),
     judgedFor(f, cx, h, n).exists(m => judgedRankSets(f, cx, m).exists(rs => rankedAboveAll(cx, q, rs))),
@@ -1175,6 +1179,7 @@ module merge_window {
   pure def holderHigher(f: Facts, h: int, n: int, q: int): bool = holderHigherIn(f, ctxOf(f), h, n, q)
   // Holder q of member n at head h receives the conflict from a layer that the merge of a pull request the
   // verdict was judged for lands: its landing run (R7), its own head outside a stack.
+  // judgedFor follows evaluateHeadIn: use the member where it keeps its own verdict (R8), else the head's tops.
   pure def holderConflictsIn(f: Facts, cx: Ctx, h: int, n: int, q: int): bool =
     judgedFor(f, cx, h, n).exists(m => layersOf(cx.cs.get(m).layers).exists(x =>
       f.conflicts.contains((f.prs.get(x).head, f.prs.get(q).head))))
@@ -1183,6 +1188,7 @@ module merge_window {
   // layers of one stack hold nothing against each other; and (version 19) q is a stack mate, by facts read now,
   // of no open pull request at h, so another pull request at a layer's head imports no holder from that layer's
   // stack. A stack that was not read gives no such exclusion, so it is not asked of one here.
+  // judgedFor follows evaluateHeadIn: use the member where it keeps its own verdict (R8), else the head's tops.
   pure def holderOutsideStacksIn(f: Facts, cx: Ctx, h: int, n: int, q: int): bool =
     and { judgedFor(f, cx, h, n).exists(m => not(oneStack(f, cx.cs, m, q))), openAt(f, h).forall(m => not(stackMates(f, cx.cs, m, q))) }
   pure def holderOutsideStacks(f: Facts, h: int, n: int, q: int): bool = holderOutsideStacksIn(f, ctxOf(f), h, n, q)

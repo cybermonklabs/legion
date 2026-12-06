@@ -1934,7 +1934,11 @@
           "patch": "tests/models/merge-window/faults/ignore-conflicts.patch",
           "violates": "holdersConflict",
           "checks": [
-            { "property": "entryRespectsCurrent", "stage": "simulate" },
+            {
+              "property": "entryRespectsCurrent",
+              "stage": "simulate",
+              "co_violation": "The fault makes every pair of heads conflict, so a ready request that the sound rule frees is held, and its place under the cap goes to a request lower in the cap's order, which posts Free and current and enters; `enter` sets `badEntry` because the sound verdict of the current facts makes that request wait for the cap"
+            },
             { "property": "holdersReady", "stage": "simulate" },
             { "property": "holdersHigher", "stage": "simulate" },
             { "property": "highestNeverHeld", "stage": "simulate" },
@@ -2242,7 +2246,11 @@
           "violates": "holdersConflictOnFixtures",
           "timeout": "1800s",
           "checks": [
-            { "property": "entryRespectsCurrent", "stage": "simulate" },
+            {
+              "property": "entryRespectsCurrent",
+              "stage": "simulate",
+              "co_violation": "The fault makes every pair of heads conflict, so a ready request that the sound rule frees is held, and its place under the cap goes to a request lower in the cap's order, which posts Free and current and enters; `enter` sets `badEntry` because the sound verdict of the current facts makes that request wait for the cap"
+            },
             { "property": "holdersReady", "stage": "simulate" },
             { "property": "holdersHigher", "stage": "simulate" },
             { "property": "highestNeverHeld", "stage": "simulate" },

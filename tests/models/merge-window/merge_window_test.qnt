@@ -1337,6 +1337,31 @@ module merge_window_test {
     }
   }
 
+  // R8 keeps unread member #2's own verdict at shared head 2: holder #3 ranks above #2, but not above queued top #1.
+  // Reproduce the finding's nine actions without replacing their nondet choices:
+  // dispatch://INFRA-6540/comment/ec081a89-40a0-4f43-aa47-2d14d8910765, item 1.
+  // The holder properties must judge #2 at its own ranks, as the architect decided:
+  // dispatch://INFRA-6540/comment/49dd3acb-8b4e-4d0f-be6c-63944e95ffd5, item 1, choice A.
+  // mainMoves picks its conflict answer: assert the held/queued state only for its all-distinct-pairs answer,
+  // identified by (2, 3), but assert the three properties for every answer.
+  run unreadMemberJudgedAtOwnRankTest = init
+    .then(push(1, true, false, 2, true))
+    .then(approve(1, true))
+    .then(checks(1, false, true))
+    .then(evaluate)
+    .then(enter(1, true))
+    .then(mainMoves(true))
+    .then(changeRank(3, 1, "B"))
+    .then(failedRead(2, "reviews", 3))
+    .then(evaluate)
+    .then(inspect(state.facts.conflicts.contains((2, 3)) implies and {
+      holdChecked(state, 2),
+      state.posted.get(2).verdict.members.get(2).kind == "held",
+      state.posted.get(2).verdict.members.get(2).holders == Set(3),
+      state.posted.get(2).verdict.members.get(1).kind == "queued",
+    }))
+    .then(inspect(and { holdersHigher, holdersConflict, stackNeverHoldsItself }))
+
   // ## The queue cap (R26) and the one tail removal (R4)
   //
   // The window's spec, R26: the window lets a ready request into the queue only while the queue holds fewer entries
