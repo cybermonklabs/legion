@@ -53,19 +53,18 @@ const pullRequestKeys = `select k.conrelid::regclass::text || ' ' || k.conname |
 //     legion/LEGION-211-ci-base, changed later, and #52 onto main.
 //
 // After the migration one index of pull_requests holds the issue alone, the column each read of an
-// issue's pull requests filters on. After the way back the keys and the indexes of pull_requests
-// and pull_request_settled_heads are the ones a database migrated to the version before reads; of
-// two rows on one branch the task's own pull request stays, by the plan's rule (an open row before
-// a merged one, then the row on the issue's default branch, then the lowest number), and the other
-// is gone: #44 stays over the merged #41, #3654 over the draft #3955, and #52 over #50. The linked
-// one in acme/gadgets is gone too, each with its settled head, and #44 keeps its own, by the issue
-// and the branch again; the links, the review decisions and the repository of the merge each next
-// change follows (issues.next_change_follows_repo) are gone, the number beside it kept; the rows of
-// the new kinds and the row with a repository are gone, while a merge-queue read of the release
-// before and an older
-// notice stay; outbox_kinds refuses each new kind again (23503); and the version row is gone, so
-// the roll-forward's Migrate runs the migration again and the record reads #44 by its repository
-// and number.
+// issue's pull requests filters on. The way back of 20261206031656, which ships with this one, runs
+// first, as a rollback runs the ways back newest first. After this one's the keys and the indexes
+// of pull_requests and pull_request_settled_heads are the ones a database migrated to the version
+// before reads; of two rows on one branch the task's own pull request stays, by the plan's rule (an
+// open row before a merged one, then the row on the issue's default branch, then the lowest
+// number), and the other is gone: #44 stays over the merged #41, #3654 over the draft #3955, and
+// #52 over #50. The linked one in acme/gadgets is gone too, each with its settled head, and #44
+// keeps its own, by the issue and the branch again; the links and the review decisions are gone;
+// the rows of the new kinds and the row with a repository are gone, while a merge-queue read of the
+// release before and an older notice stay; outbox_kinds refuses each new kind again (23503); and the
+// version row is gone, so the roll-forward's Migrate runs the migration again and the record reads
+// #44 by its repository and number.
 //
 // The faults it catches: a way back that keeps the row of the newest head or the highest number,
 // under which LEGION-210 keeps the draft #3955 and LEGION-211 keeps #50; and one that keeps the
@@ -104,10 +103,8 @@ func TestTheWayBackOfThePullRequestsMigrationRestoresTheKeyOfTheBase(t *testing.
 	}) {
 		t.Fatalf("the keys after the migration = %q, want an index of pull_requests on the issue alone: each read of an issue's pull requests filters on it", keys)
 	}
-	seed(`insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq, repo, github_repo,
-		next_change_follows, next_change_follows_repo)
-		values ('LEGION-208', 'LEGION-208', 'LEGION', 'the issue', 'reviewing', 1, 'needs_review', 'A', 1, 'acme/widgets', 'Acme/Widgets',
-		7, 'acme/gadgets')`)
+	seed(`insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq, repo, github_repo)
+		values ('LEGION-208', 'LEGION-208', 'LEGION', 'the issue', 'reviewing', 1, 'needs_review', 'A', 1, 'acme/widgets', 'Acme/Widgets')`)
 	seed(`insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq, repo, github_repo, default_branch)
 		values ('LEGION-210', 'LEGION-210', 'LEGION', 'the replayed issue', 'reviewing', 1, 'needs_review', 'C', 1, 'acme/widgets', 'acme/widgets', 'main'),
 		('LEGION-211', 'LEGION-211', 'LEGION', 'the planned issue', 'reviewing', 1, 'needs_review', 'D', 1, 'acme/widgets', 'acme/widgets', 'main')`)
@@ -153,6 +150,9 @@ func TestTheWayBackOfThePullRequestsMigrationRestoresTheKeyOfTheBase(t *testing.
 		}
 	}
 
+	if err := exec(wayBackOf(t, nextChangeFollowsRepoVersion, nextChangeFollowsRepoRelease)); err != nil {
+		t.Fatalf("run the way back of 20261206031656, which ships with this migration and stands above it: %v", err)
+	}
 	if err := exec(wayBackOf(t, pullRequestsByRepositoryVersion, pullRequestsByRepositoryRelease)); err != nil {
 		t.Fatalf("run the way back: %v", err)
 	}
@@ -176,13 +176,6 @@ func TestTheWayBackOfThePullRequestsMigrationRestoresTheKeyOfTheBase(t *testing.
 	}
 	if shape := columnShape(t, store, "pull_requests", "review_decision"); shape != "" {
 		t.Fatalf("pull_requests.review_decision after the way back = %s, want it dropped", shape)
-	}
-	if shape := columnShape(t, store, "issues", "next_change_follows_repo"); shape != "" {
-		t.Fatalf("issues.next_change_follows_repo after the way back = %s, want it dropped", shape)
-	}
-	if got := rowsAsText(t, store, `select key || ' ' || next_change_follows from issues where next_change_follows is not null`); !slices.Equal(got,
-		[]string{"LEGION-208 7"}) {
-		t.Fatalf("the merges the next changes follow after the way back = %q, want LEGION-208's #7 kept: the release before reads the number", got)
 	}
 	if got, want := rowsAsText(t, store, `select kind || ' ' || payload::text from outbox order by id`), []string{
 		`merge_queue_read {"head": "h44", "number": 44}`,
@@ -216,55 +209,5 @@ func TestTheWayBackOfThePullRequestsMigrationRestoresTheKeyOfTheBase(t *testing.
 	}
 	if pr == nil || pr.Issue != "LEGION-208" || pr.Branch != "legion/LEGION-208" || len(pr.SettledHeads) != 1 {
 		t.Fatalf("acme/widgets#44 after the roll-forward = %+v, want LEGION-208's row on legion/LEGION-208 with its settled head", pr)
-	}
-}
-
-// Before this release the merge a next change followed was always the issue's own pull request,
-// and the record kept its number alone (issues.next_change_follows). 20261204192929 adds its
-// repository beside it (next_change_follows_repo) and fills it, on each row that holds a number,
-// with the issue's own repository, GitHub's spelling of it where the record holds one: LEGION-208,
-// whose change follows #41 and whose record spells its repository Acme/Widgets as GitHub does,
-// takes Acme/Widgets; LEGION-209, an older record with no GitHub spelling, takes its own
-// repository acme/gadgets; LEGION-210, which started no change, takes none. The record reads
-// LEGION-208's change as following Acme/Widgets#41.
-//
-// The fault it catches: a column added with no fill, under which a change of the release before
-// follows a merge of no repository, and the merge it follows, recorded again after the change's
-// start, reads as a pull request the change opened, which holds the change open with nothing of
-// its own to merge.
-func TestThePullRequestsMigrationNamesTheRepositoryOfTheMergeEachNextChangeFollows(t *testing.T) {
-	t.Parallel()
-
-	ctx := context.Background()
-	store := emptyStore(t)
-	migrateThrough(t, store, pullRequestsByRepositoryVersion-1)
-	if _, err := store.Pool().Exec(ctx, `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq,
-		repo, github_repo, default_branch, next_change, next_change_follows, merge_number, merge_repo)
-		values ('LEGION-208', 'LEGION-208', 'LEGION', 'a change', 'implementing', 2, 'in_progress', 'A', 1, 'acme/widgets', 'Acme/Widgets', 'main',
-			2, 41, 41, 'Acme/Widgets'),
-		('LEGION-209', 'LEGION-209', 'LEGION', 'an older change', 'implementing', 3, 'in_progress', 'B', 1, 'acme/gadgets', '', 'main',
-			null, 7, 7, 'acme/gadgets'),
-		('LEGION-210', 'LEGION-210', 'LEGION', 'no change', 'implementing', 1, 'in_progress', 'C', 1, 'acme/widgets', 'acme/widgets', 'main',
-			null, null, null, null)`); err != nil {
-		t.Fatalf("seed the issues of the release before: %v", err)
-	}
-
-	if _, err := store.Migrate(ctx); err != nil {
-		t.Fatalf("migrate: %v", err)
-	}
-	if got, want := rowsAsText(t, store, `select key || ' ' || coalesce(next_change_follows::text, '-') || ' ' || coalesce(next_change_follows_repo, '-')
-		from issues order by key`), []string{"LEGION-208 41 Acme/Widgets", "LEGION-209 7 acme/gadgets", "LEGION-210 - -"}; !slices.Equal(got, want) {
-		t.Fatalf("the merges the next changes follow after the migration = %q, want %q: each number beside its issue's own repository", got, want)
-	}
-	var issue *record.Issue
-	if err := Transact(ctx, store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		var err error
-		issue, err = record.NewStore().Issue(ctx, tx, "LEGION-208")
-		return err
-	}); err != nil {
-		t.Fatalf("read LEGION-208 after the migration: %v", err)
-	}
-	if issue == nil || issue.NextChangeFollows != 41 || issue.NextChangeFollowsRepo != "Acme/Widgets" {
-		t.Fatalf("LEGION-208 after the migration = %+v, want its change following Acme/Widgets#41", issue)
 	}
 }

@@ -1,11 +1,12 @@
 -- 20261204192929_pull_requests_by_repository_and_number.up.sql — each pull request of an issue
 -- keyed by its repository and its number (dispatch://INFRA-5910): pull_requests and what each pull
 -- request remembers of its settled heads keyed by (repo, number), the review decision of each pull
--- request, the issue's links to pull requests (pull_request_links), the repository of the merge an
--- issue's newest next change follows (issues.next_change_follows_repo), and the two outbox kinds
--- that read GitHub for an issue's set: the read of a linked pull request (pull_request_link_read),
--- and the read of the branches of the issue's tasks that comes before the close of its last open
--- pull request that holds its close is told (pull_request_branch_read).
+-- request, the issue's links to pull requests (pull_request_links), and the two outbox kinds that
+-- read GitHub for an issue's set: the read of a linked pull request (pull_request_link_read), and
+-- the read of the branches of the issue's tasks that comes before the close of its last open pull
+-- request that holds its close is told (pull_request_branch_read). The repository of the merge an
+-- issue's newest next change follows (issues.next_change_follows_repo), of the same release, is
+-- 20261206031656_next_change_follows_repo's.
 --
 -- 20261202072700 keyed pull_requests by the issue and the branch, so two pull requests on one
 -- branch of an issue shared one row, and the second replaced the first: the deployment
@@ -65,17 +66,6 @@
 -- Dispatch's and outlive a run. The record reads whether a pull request is linked at each read and
 -- stores it on no pull_requests row (record.PullRequest.Linked).
 --
--- issues.next_change_follows_repo is the repository of the merge the issue's newest next change
--- follows, beside its number (next_change_follows, 20261201223437), null where none started: a pull
--- request is named by its repository and its number, and the merge a change follows can be one of
--- a linked pull request in another repository whose number the change's own pull request carries
--- too (record.Issue.NextChangeFollowsRepo, workflow's changeOpenedNoPullRequest). Before this
--- release the merge a change followed was always the issue's own pull request, so each row that
--- holds a number takes the issue's own repository, GitHub's spelling of it where the record holds
--- one (issues.github_repo, else issues.repo, as record's inIssueRepository reads it), and no reader
--- needs a rule for a number with no repository. The rename pass writes a configured rename's new
--- name over it as over merge_repo (record's RenameIssueRepository).
---
 -- 20261203030347 replaced the outbox's check constraint with the table outbox_kinds and a foreign
 -- key from outbox.kind to it, so this migration inserts its two new kinds into outbox_kinds and
 -- writes no check constraint.
@@ -83,7 +73,8 @@
 -- There is no down file. This directory keeps none, so the way back is the transaction that ends
 -- this header, its last paragraph (migrations.WayBack), run with every daemon of the database
 -- stopped, before the earlier image is pinned, through psql '<postgres_dsn>' -X -v ON_ERROR_STOP=1,
--- before the way back of any earlier migration. The release before decodes an outbox row strictly
+-- after the way back of 20261206031656_next_change_follows_repo, which ships with it, and before
+-- the way back of any earlier migration. The release before decodes an outbox row strictly
 -- and knows neither the kinds pull_request_link_read and pull_request_branch_read, nor the notice
 -- kinds pr-closed-others-open, pr-holds-close and pr-link-refused, nor the key repo on the
 -- payloads that name a pull request by its number; and it writes pull_requests with
@@ -101,14 +92,12 @@
 -- by the repository and the number, with the foreign key 20261202072700 wrote; drops
 -- pull_requests_issue and keys pull_requests by (issue, branch) again with 0004's unique
 -- pull_requests_repo_branch, 20261102095707's index of the repository and the number and
--- 20261029120300's index of the open rows; drops review_decision and
--- issues.next_change_follows_repo; and deletes its version row, which is owed to the roll-forward,
--- so that it runs this file again.
+-- 20261029120300's index of the open rows; drops review_decision; and deletes its version row,
+-- which is owed to the roll-forward, so that it runs this file again.
 -- What the way back costs is the row of each linked pull request and of each other pull request on
--- a task's branch, and what each remembered of its settled heads, each review decision, each link
--- and the repository of each merge a next change follows: the earlier release reads none of them,
--- and tells the merge a change follows by its number alone, and the roll-forward's daemon reads
--- each linked pull request again from the issue's links.
+-- a task's branch, and what each remembered of its settled heads, each review decision and each
+-- link: the earlier release reads none of them, and the roll-forward's daemon reads each linked
+-- pull request again from the issue's links.
 --
 -- begin;
 -- delete from outbox where kind in ('pull_request_link_read', 'pull_request_branch_read');
@@ -141,7 +130,6 @@
 -- alter table pull_requests drop constraint pull_requests_pkey;
 -- alter table pull_requests add constraint pull_requests_pkey primary key (issue, branch);
 -- alter table pull_requests drop column review_decision;
--- alter table issues drop column next_change_follows_repo;
 -- create unique index pull_requests_repo_branch on pull_requests (repo, branch);
 -- create index pull_requests_lower_repo_number on pull_requests (lower(repo), number);
 -- create index pull_requests_open_on_base on pull_requests (repo, base) where state = 'open';
@@ -191,6 +179,3 @@ create unique index pull_request_links_lower_repo_number on pull_request_links (
 create index pull_request_links_issue on pull_request_links (issue);
 
 insert into outbox_kinds (kind) values ('pull_request_link_read'), ('pull_request_branch_read') on conflict do nothing;
-
-alter table issues add column next_change_follows_repo text;
-update issues set next_change_follows_repo = coalesce(nullif(github_repo, ''), nullif(repo, '')) where next_change_follows is not null;

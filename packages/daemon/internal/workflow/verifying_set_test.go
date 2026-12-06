@@ -295,7 +295,7 @@ func lateMergeRecordedNothing(t *testing.T, r *retroRig, what string, standing p
 
 // The issue's own merge that GitHub made before the run began is no merge of that run
 // (dispatch://INFRA-5910 D6): no fact of the run records it, so no read there opens the check of a
-// merge of an earlier run. Four rows bring LEGION-209's next run its own #43, merged before the
+// merge of an earlier run. Three rows bring LEGION-209's next run its own #43, merged before the
 // run began:
 //
 //   - a link removed and added again (relinkedEarlierRunMerge): its read records nothing of #43,
@@ -311,21 +311,31 @@ func lateMergeRecordedNothing(t *testing.T, r *retroRig, what string, standing p
 //   - a merge event of a row closed while the run had no start: after the re-entry #43 closes at
 //     11:10, which the record holds, GitHub reopens it and merges it at 11:20 and neither event
 //     reaches the daemon then; the next run begins at 12:00, and the merge event, delivered late,
-//     finds #43 closed and records nothing of it, as of an open row;
-//   - a merge event with no merged_at of a row the clear kept open, whose head GitHub last changed
-//     at 09:30: the next run begins at 13:00, and the merge event, which carries no merge time,
-//     records nothing of #43, since a leave times that merge by the row's 09:30 (record.MergeMadeAt).
+//     finds #43 closed and records nothing of it, as of an open row.
 //
 // The run then reaches merging: LEGION-209 stays there, waiting for a merge of its run, the read of
 // its checks opens nothing, and neither that move nor the boot's sweep tells the architect of a
 // merge of an earlier run.
 //
+// A fourth row holds the time a merge event places its merge by, GitHub's merged_at alone: a merge
+// event with no merged_at counts in the run. A row the clear kept open, whose head GitHub last
+// changed at 09:30, merges in the next run, begun at 13:00, and its merge event carries no merged_at.
+// The head's last change is a bound below the merge's time, not that time, so the event records #43
+// merged, LEGION-209 stands where it stood, and its architect is told of that merge outside merging
+// (`pr-merged`). The run then reaches merging, and the entry into merging moves LEGION-209 into
+// verifying on #43's merge: the leave weighs it by the row's 09:30 (record.MergeMadeAt), before the
+// run's start, so it finds no merge of the run and takes the merge the issue's snapshot names, which
+// the event wrote and the record holds merged (heldSnapshotMerge). The read of its checks opens the
+// check of #43 at merge-43, and the architect is told of no merge of an earlier run.
+//
 // The faults it catches: a read or a merge event that records the merge of an earlier run, of a
-// row the record holds open or closed, or timed otherwise than a leave times it, under which the row
-// stands merged for every reader of a merged row (the leave, PhaseFinished, pickOwnRow), the
-// architect is told of it, and the entry into merging takes a merge that counts for no leave of
-// the run (closeMerged with checkMergeAtLeave finding none) as main does, under which the issue
-// waits in verifying on that merge and the read there opens the check of #43.
+// row the record holds open or closed, under which the row stands merged for every reader of a
+// merged row (the leave, PhaseFinished, pickOwnRow), the architect is told of it, and the entry
+// into merging takes a merge that counts for no leave of the run (closeMerged with
+// checkMergeAtLeave finding none) as main does, under which the issue waits in verifying on that
+// merge and the read there opens the check of #43; and a merge event with no merged_at placed by
+// the head's last change, under which it records nothing of the run's own merge and the issue waits
+// in merging with no way out.
 func TestAnOwnMergeOfAnEarlierRunMovesNothingIntoVerifying(t *testing.T) {
 	t.Parallel()
 	const child = "LEGION-209"
@@ -334,6 +344,9 @@ func TestAnOwnMergeOfAnEarlierRunMovesNothingIntoVerifying(t *testing.T) {
 		// drive starts LEGION-209's next run with #43 of the run before as the row answers, and
 		// answers when GitHub merged #43, as a leave times that merge.
 		drive func(t *testing.T, r *retroRig) time.Time
+		// end, where set, follows drive in place of the run's way into merging that moves nothing
+		// into verifying, merge being what drive answered.
+		end func(t *testing.T, r *retroRig, merge time.Time)
 	}{
 		{name: "a link removed and added again", drive: func(t *testing.T, r *retroRig) time.Time {
 			merge := relinkedEarlierRunMerge(t, r)
@@ -387,7 +400,7 @@ func TestAnOwnMergeOfAnEarlierRunMovesNothingIntoVerifying(t *testing.T) {
 			lateMergeRecordedNothing(t, r, "the merge event of #43 on its closed row", standing, merge)
 			return merge
 		}},
-		{name: "a merge event with no merged_at of a row the clear kept open", drive: func(t *testing.T, r *retroRig) time.Time {
+		{name: "a merge event with no merged_at counts in the run", drive: func(t *testing.T, r *retroRig) time.Time {
 			r.root(t, phase.Implementing)
 			r.member(t, child, "LEGION-208", phase.Admitted, 0)
 			changed := retroOpened.Add(30 * time.Minute)
@@ -407,14 +420,44 @@ func TestAnOwnMergeOfAnEarlierRunMovesNothingIntoVerifying(t *testing.T) {
 			r.at(4*time.Hour + 20*time.Minute)
 			mustSpend(t, "the merge event of #43 with no merged_at", r.apply("merged-43", intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 43,
 				MergeSHA: "merge-43", HeadSHA: "head-" + child}))
-			lateMergeRecordedNothing(t, r, "the merge event of #43 with no merged_at", standing, changed)
+			if pr := storedPullRequest(t, r.pool, "sjawhar/legion", 43); pr == nil || pr.State != record.PullRequestMerged || pr.MergeSHA != "merge-43" ||
+				!pr.MergedAt.IsZero() {
+				t.Fatalf("after the merge event of #43 with no merged_at the record holds %+v, want #43 merged at merge-43 with no merge time: "+
+					"the event gives no time of the merge, so the merge is of the run", pr)
+			}
+			if got := issueAt(t, r.pool, child); got != standing {
+				t.Fatalf("after the merge event of #43 with no merged_at %s stands in %s, want %s, where it stood: it merged outside merging", child, got, standing)
+			}
+			told := false
+			for _, notice := range noticesOf(t, r.pool, child, "pr-merged") {
+				told = told || strings.Contains(notice.Reason, "sjawhar/legion#43 merged while "+child+" was in "+string(standing)+", not merging")
+			}
+			if !told {
+				t.Fatalf("after the merge event of #43 with no merged_at %s's architect was told %+v, want the pr-merged notice of #43 merged outside merging",
+					child, noticesOf(t, r.pool, child, "pr-merged"))
+			}
 			return changed
+		}, end: func(t *testing.T, r *retroRig, merge time.Time) {
+			r.walkTo(t, child, phase.Retro)
+			r.at(5 * time.Hour)
+			move(t, r.pool, r.engine, child, TriggerRetroCompleted, record.TaskPlace{}, record.PhaseRow{})
+			if got := issueAt(t, r.pool, child); got != phase.Verifying {
+				t.Fatalf("after %s's run reached merging it stands in %s, want verifying on #43's merge, which its event recorded in the run "+
+					"and the leave takes as the merge the snapshot names, the row's %s standing before the run's start", child, got, merge.Format(time.RFC3339))
+			}
+			r.readChecks("read:"+child, child, issueRecord(t, r.pool, child).Generation)
+			checkOf43(t, r, "the read of "+child+"'s checks")
+			earlierRunToldNothing(t, r.pool, "the move into verifying and the read of its checks")
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			r := newRetroRig(t)
 			merge := tc.drive(t, r)
+			if tc.end != nil {
+				tc.end(t, r, merge)
+				return
+			}
 
 			r.walkTo(t, child, phase.Retro)
 			r.at(5 * time.Hour)
@@ -530,12 +573,15 @@ func checkOf43(t *testing.T, r *retroRig, after string) {
 }
 
 // A merged row that a release before this one wrote, whose merge GitHub made before the start that
-// release wrote of the run, is the one merge in hand that counts for no leave of the run
-// (madeInRun): main records every merge, among them an own merge GitHub made while the run had no
-// start, and writes the start at the first phase, after it, while this release writes that start
-// no later than the merge (runStart) and records no merge a leave places before the run
-// (earlierRunChange, earlierRunCause). An issue that runs at the release keeps its work and its
-// phase (dispatch://INFRA-5910 D10; decisions
+// release wrote of the run, is a merge in hand that counts for no leave of the run (madeInRun):
+// main records every merge, among them an own merge GitHub made while the run had no start, and
+// writes the start at the first phase, after it, while this release writes that start no later
+// than the merge (runStart) and records no merge that GitHub's own time places before the run
+// (earlierRunChange, earlierRunCause), a change of no known time counting in the run. The one other
+// such merge is one an event recorded with no merged_at, which the leave weighs by the row's
+// head_updated_at (record.MergeMadeAt) before the run's start (the fourth row of
+// TestAnOwnMergeOfAnEarlierRunMovesNothingIntoVerifying). An issue that runs at the release keeps
+// its work and its phase (dispatch://INFRA-5910 D10; decisions
 // dispatch://INFRA-5910/comment/a846b6dc-2461-4a95-8b68-654e77f96dc4,
 // dispatch://INFRA-5910/comment/43272276-9769-4e4d-8951-a7841325e1ee and
 // dispatch://INFRA-5910/comment/8fb0bf13-1fca-4ec7-ab04-13330c71b03c), so there main's rule

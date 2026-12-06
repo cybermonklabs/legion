@@ -37,9 +37,9 @@ body: |-
     merged or closed before the run began, by its
     `merged_at` or `closed_at`, is no part of the run: a read of its link, a link removed and added
     again included, and an event of that merge or close that GitHub delivers late (a close by its
-    `updated_at`, a merge with no `merged_at` by the time the record last saw its pull request
-    change, as the move into `verifying` weighs it, and a merge of a pull request the record holds
-    closed as of one it holds open), record nothing of it and tell nobody, the link holds no close,
+    `updated_at`, a merge by its `merged_at` alone, so a merge event with no `merged_at` is of the
+    run, and a merge of a pull request the record holds closed as of one it holds open), record
+    nothing of it and tell nobody, the link holds no close,
     and a row of it the record held open or closed goes, so the task's own pull request stays the
     open one of the run and its merger gets its turn. A clear of the issue's pull requests, at a
     rerun, a re-admission or the
@@ -51,8 +51,9 @@ body: |-
     merge of its pull requests by GitHub's merge time, the task's own breaking a tie only, and a clear
     never moves it back to an earlier merge, so a next change starts from the merge its checks read;
     the merge a next change follows is recorded by its repository beside its number (migration
-    20261204192929 adds `issues.next_change_follows_repo`), so the change's own pull request is not
-    taken for a linked merge of another repository that has its number. The merge of a linked pull request, into
+    20261206031656_next_change_follows_repo adds `issues.next_change_follows_repo`), so the change's
+    own pull request is not taken for a linked merge of another repository that has its number. The
+    merge of a linked pull request, into
     the default branch or into another issue's branch, judges the close again; the task's own pull
     request, linked or not, is the task's own, in a run with no plan rows too, and its merge into
     another issue's branch is a stacked merge. A pull request closed without a merge while another
@@ -69,8 +70,9 @@ body: |-
     (contract entry 20261204221307 pull-requests).
     The role prompts say that a fix in another repository can be a second pull request of the same
     issue, linked on it, and that the work of an issue ends when no pull request of the issue is
-    open. Before a rollback, run the way back of migration 20261204192929
-    (docs/rollbacks/20261204192929_pull_requests_by_repository_and_number.md).
+    open. Before a rollback, run the ways back of migrations 20261206031656 and 20261204192929,
+    newest first (docs/rollbacks/20261206031656_next_change_follows_repo.md and
+    docs/rollbacks/20261204192929_pull_requests_by_repository_and_number.md).
 time: 2026-12-04T21:04:25Z
 custom:
     Issue: INFRA-5910

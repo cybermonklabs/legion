@@ -1,0 +1,39 @@
+-- 20261206031656_next_change_follows_repo.up.sql — the repository of the merge an issue's newest
+-- next change follows (dispatch://INFRA-5910).
+--
+-- issues.next_change_follows_repo is the repository of the merge the issue's newest next change
+-- follows, beside its number (next_change_follows, 20261201223437), null where none started: a pull
+-- request is named by its repository and its number, and the merge a change follows can be one of
+-- a linked pull request in another repository whose number the change's own pull request carries
+-- too (record.Issue.NextChangeFollowsRepo, workflow's changeOpenedNoPullRequest). Before this
+-- release the merge a change followed was always the issue's own pull request, so each row that
+-- holds a number takes the issue's own repository, GitHub's spelling of it where the record holds
+-- one (issues.github_repo, else issues.repo, as record's inIssueRepository reads it), and no reader
+-- needs a rule for a number with no repository. The rename pass writes a configured rename's new
+-- name over it as over merge_repo (record's RenameIssueRepository).
+--
+-- It ships in the release of 20261204192929_pull_requests_by_repository_and_number, in a migration
+-- of its own: it adds a column record's PutIssue writes, so a store at the schema of an older
+-- release can take it alone, before a write of an issue through this release's record, while
+-- 20261204192929 rekeys pull_requests over tables that later migrations made. It changes no outbox
+-- kind.
+--
+-- There is no down file. This directory keeps none, so the way back is the transaction that ends
+-- this header, its last paragraph (migrations.WayBack), run with every daemon of the database
+-- stopped, before the earlier image is pinned, through psql '<postgres_dsn>' -X -v ON_ERROR_STOP=1,
+-- and before the way back of 20261204192929, which ships with it, since a rollback runs the ways
+-- back newest first. The release before names each column of issues in every statement it runs and
+-- names none of this one, so it boots with the column in place, but it never writes it: a
+-- repository left in place would stand beside the number of a later change that release starts,
+-- and this release would read the two as one merge after the roll-forward. So the block drops the
+-- column and deletes this migration's version row, and the roll-forward adds the column again and
+-- fills it from each issue's own repository. Each statement runs again with no error, so it runs
+-- in each project's session of a rollback. What the way back costs is the repository of each merge
+-- a next change follows: the earlier release tells the merge a change follows by its number alone.
+--
+-- begin;
+-- alter table issues drop column if exists next_change_follows_repo;
+-- delete from schema_version where version = 20261206031656;
+-- commit;
+alter table issues add column next_change_follows_repo text;
+update issues set next_change_follows_repo = coalesce(nullif(github_repo, ''), nullif(repo, '')) where next_change_follows is not null;
