@@ -222,3 +222,77 @@ test("the generic click helper reports a renderer that stops answering @pr", asy
     "the renderer stopped answering"
   );
 });
+
+// A helper that names a state passes when the state arrives. The suite's wait for rendering
+// readiness is `expectTimeout` (15 s); a state that lands 3 s after its click has arrived.
+// SLOW(>=2s): The panel opens 3 s after a click that returned, while the renderer answers.
+test("Details opens when its state arrives seconds after a completed click @pr", async ({
+  page,
+}) => {
+  await drawDetails(page, { opens: false });
+  const button = page.getByRole("button", { exact: true, name: "Details" });
+  await button.evaluate((element) => {
+    element.addEventListener("click", () => {
+      // The state arrives late, but it arrives: the renderer answers throughout.
+      setTimeout(() => {
+        element.setAttribute("aria-expanded", "true");
+        const panel = document.querySelector<HTMLElement>('[data-testid="issue-details"]');
+        if (panel !== null) panel.hidden = false;
+      }, 3_000);
+    });
+  });
+
+  await expect(await openIssueDetails(page)).toBeVisible();
+  await expect(button).toHaveAttribute("data-clicks", "1");
+});
+
+// A click whose page stopped answering fails before the suite's 45-second action timeout, and its
+// error names the renderer, also when the page stopped before the click's actionability wait.
+// SLOW(>=2s): The renderer stops answering before the click and stays stopped.
+test("Details reports a renderer that stopped answering before its click, before the action timeout @pr", async ({
+  page,
+}) => {
+  await drawDetails(page);
+  const button = page.getByRole("button", { exact: true, name: "Details" });
+  await page.evaluate(() => {
+    setTimeout(() => {
+      const until = performance.now() + 50_000;
+      while (performance.now() < until) {
+        // Deliberately hold the renderer before the helper's first read of the control.
+      }
+    }, 0);
+  });
+
+  const started = Date.now();
+  await expect(clickExpandedControl("Details", button, "open")).rejects.toThrow(
+    "the renderer stopped answering"
+  );
+  expect(Date.now() - started).toBeLessThan(45_000);
+});
+
+// A pre-dispatch delay is retried once, in the helper that names no state as in the one that does.
+test("the generic click helper retries once when a pre-dispatch delay ends its click @pr", async ({
+  page,
+}) => {
+  await drawDetails(page);
+  const button = page.getByRole("button", { exact: true, name: "Details" });
+  const click = button.click.bind(button);
+  let attempts = 0;
+  button.click = async (options) => {
+    if (options?.trial) return click(options);
+    attempts += 1;
+    if (attempts === 1) {
+      throw new errors.TimeoutError(
+        "locator.click: Timeout 1000ms exceeded.\nCall log:\n" +
+          "  - attempting click action\n" +
+          "  - element is not visible"
+      );
+    }
+    await click(options);
+  };
+
+  await clickWithRendererDiagnosis("Details", button);
+  expect(attempts).toBe(2);
+  await expect(button).toHaveAttribute("data-clicks", "1");
+  await expect(page.getByTestId("issue-details")).toBeVisible();
+});
