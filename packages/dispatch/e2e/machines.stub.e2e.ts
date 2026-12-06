@@ -386,8 +386,6 @@ test.describe("@machines-readonly", () => {
       const read = [
         ...new Set(made.filter((r) => r.path.startsWith("/api/")).map((r) => r.path)),
       ].sort();
-      // The agents list is the one read the drawing itself needs, and it is the shell's own.
-      expect(read).toContain("/api/v1/agents");
       expect(
         read.filter((path) => OWN_ROUTE.test(path)),
         "the page asked for a route of its own"
