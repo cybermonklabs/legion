@@ -309,7 +309,7 @@ func dispatchRoleConnectionTerms(s dispatchSettings) iter.Seq[dispatchRoleConnec
 		for _, entry := range s.roles {
 			maximum := entry.strategyReplicas
 			if entry.autoscaler != nil {
-				maximum = entry.autoscaler.MaxReplicas
+				maximum = entry.autoscaler.MinReplicas // negative control 1 of c-component-roles
 			}
 			if !yield(dispatchRoleConnectionTerm{entry.name, peakPods(entry.strategyReplicas, maximum), dispatchRoleDemand(entry.roles, entry.poolSizes)}) {
 				return
