@@ -187,7 +187,7 @@ export function useAgentWorkspace(login: string, compact: boolean): AgentWorkspa
   // The left pane takes a focus the pane area's narrowing took (`narrowing`) once it is the only
   // pane, and only where `caused`, the shell's focus fallback's one test of a cause
   // (`useWorkspaceFocusFallback`), says this tab's reader or viewport caused the loss. A sidebar
-  // folded or shown in another tab, or a live update, narrows the area as much at a fixed
+  // shown in another tab, or a live update, narrows the area as much at a fixed
   // viewport and is no act of this tab's reader's: its loss stays on the body, with no scroll.
   const focusOnNarrowing = (caused: () => boolean) => {
     narrowingHold.current();

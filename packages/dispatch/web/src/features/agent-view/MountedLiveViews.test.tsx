@@ -186,9 +186,16 @@ beforeEach(() => {
   const rect = Element.prototype.getBoundingClientRect;
   spies.push(
     spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
-      return this.getAttribute("data-testid") === "agent-pane-area"
-        ? new DOMRect(0, 0, areaWidth, 900)
-        : rect.call(this);
+      if (this.getAttribute("data-testid") === "agent-pane-area") {
+        return new DOMRect(0, 0, areaWidth, 900);
+      }
+      const thread = this.closest<HTMLElement>('[data-testid="agent-thread"]');
+      if (thread !== null && (this === thread || this === thread.firstElementChild)) {
+        return this === thread
+          ? new DOMRect(0, 0, 100, thread.clientHeight)
+          : new DOMRect(0, -thread.scrollTop, 100, thread.scrollHeight);
+      }
+      return rect.call(this);
     })
   );
   registry = [
@@ -378,7 +385,8 @@ function setWindowWidth(width: number): () => void {
 }
 
 /** Lays the view's transcript `thread` out as a browser would, which happy-dom does not: 2,000 px
- *  of turns in a 500 px box, whose `scrollTop` stops at both ends of the scroll. Answers the
+ *  of turns in a 500 px box, whose `scrollTop` stops at both ends of the scroll. The rect stub
+ *  above reads the same dimensions, so scroll extents and bounding boxes agree. Answers the
  *  reader's scroll of it to `top`, with the scroll event that scroll fires. */
 function layOutTranscript(thread: HTMLElement): (top: number) => void {
   let at = 0;
