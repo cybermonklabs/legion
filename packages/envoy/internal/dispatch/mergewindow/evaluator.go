@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net/http"
 	"slices"
 	"strings"
@@ -505,7 +506,15 @@ func (e *Evaluator) carry(ctx context.Context, repo, token string, s *Snapshot, 
 			carried[a.Pair] = a
 		}
 	}
-	memo.carries = carried
+	// The memo is of one base, at which an answer never changes, so a pull request that asked
+	// nothing this pass, a draft say, or one whose history is unread for now, keeps its answers for
+	// as long as its head is a head of the snapshot.
+	heads := make(map[string]bool, len(s.PullRequests))
+	for _, p := range s.PullRequests {
+		heads[p.Head] = true
+	}
+	maps.DeleteFunc(memo.carries, func(pair conflicts.ForwardMergePair, _ conflicts.ForwardMergeAnswer) bool { return !heads[pair.To] })
+	maps.Copy(memo.carries, carried)
 	mergesByPull := make([][]string, len(s.PullRequests))
 	readByPull := make([]bool, len(s.PullRequests))
 	var commits []string

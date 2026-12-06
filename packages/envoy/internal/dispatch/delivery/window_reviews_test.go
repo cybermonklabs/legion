@@ -296,6 +296,11 @@ func TestADismissalDuringTheWritersOnlyReadStands(t *testing.T) {
 
 // Historical approvals record independent reads, not standing readiness. A complete import
 // retains the first approved boundary, reconstructs dismissed origins and proves writer access.
+// An incomplete history leaves #7's reviews unread. Where every read of #7 would meet it again (an
+// omitted authority, no history, a history past windowReviewPages), the repository's read goes on:
+// #8, later in the same search page, is read and the complete read is recorded. A refused query of
+// the dismissal events fails the read. Negative control: a refusal that fails the whole read
+// returns its error, reads no #8 and records no complete read.
 func TestWindowApprovalHistory(t *testing.T) {
 	t.Parallel()
 	for _, mode := range []string{"full history", "comment replies do not exhaust approval history", "second page", "first approval dismissed", "dismissed request was not an approval", "later changes requested", "nonwriter first approval", "missing authority", "missing history", "history exceeds bound", "dismissal read refused", "older writer invalidates history", "first boundary survives missing old review"} {
@@ -365,13 +370,30 @@ func TestWindowApprovalHistory(t *testing.T) {
 				pull["reviews"] = map[string]any{"pageInfo": page, "nodes": history}
 			}
 			fake.pulls, fake.direct[7] = []map[string]any{pull}, pull
+			if refused {
+				seedWindowHead(t, t.Context(), r.pool, "acme/widgets", 8, "main")
+				fake.pulls = append(fake.pulls, windowTestPull(8, "main"))
+			}
 			err := r.Pass(t.Context())
 			if refused {
-				if err == nil || !windowReviewsUnread(t, r, "acme/widgets", 7) {
-					t.Fatalf("incomplete history was accepted: err=%v unread=%t", err, windowReviewsUnread(t, r, "acme/widgets", 7))
+				if failed := mode == "dismissal read refused"; (err != nil) != failed {
+					t.Fatalf("the pass with #7's history refused returned %v, want an error %t", err, failed)
+				}
+				if !windowReviewsUnread(t, r, "acme/widgets", 7) {
+					t.Fatalf("incomplete history was accepted: err=%v", err)
 				}
 				if mode == "history exceeds bound" && fake.historyPages != windowReviewPages-1 {
 					t.Fatalf("read %d further history pages, want %d", fake.historyPages, windowReviewPages-1)
+				}
+				if err != nil {
+					return
+				}
+				if got, want := windowReviewLines(t, r), []string{"#8 alice APPROVED"}; !slices.Equal(got, want) {
+					t.Fatalf("ReadWindow's reviews after #7's history was refused = %q, want %q: #8 is later in the same search page", got, want)
+				}
+				var recorded int
+				if err := r.pool.QueryRow(t.Context(), `select count(*) from merge_window_repositories where repo = 'acme/widgets'`).Scan(&recorded); err != nil || recorded != 1 {
+					t.Fatalf("%d complete reads of acme/widgets recorded (%v), want 1", recorded, err)
 				}
 				return
 			}
@@ -427,4 +449,123 @@ func TestWindowApprovalHistory(t *testing.T) {
 			}
 		})
 	}
+}
+
+// windowHistoryOf is acme/widgets#7's approval history as the evaluator's snapshot holds it: its
+// first approved commit, the review IDs of its reads in order, and whether the snapshot holds a
+// history of #7 at all (ApprovalReads not nil).
+func windowHistoryOf(t *testing.T, r *WindowReconcile) (string, []int64, bool) {
+	t.Helper()
+	s, err := windowAttributor().LoadWindowSnapshot(t.Context(), r.pool, "acme/widgets", time.Now())
+	if err != nil || len(s.PullRequests) != 1 || s.PullRequests[0].Number != 7 {
+		t.Fatalf("the snapshot = %+v (%v), want #7 alone", s, err)
+	}
+	p := s.PullRequests[0]
+	ids := make([]int64, 0, len(p.ApprovalReads))
+	for _, read := range p.ApprovalReads {
+		ids = append(ids, read.ReviewID)
+	}
+	slices.Sort(ids)
+	return p.FirstApproved, ids, p.ApprovalReads != nil
+}
+
+// A submitted review takes back no historical read, and its approval counts for nothing until a
+// writers-only read returns it, so its event leaves #7's current approval history current: the
+// snapshot still holds alice's read and #7's first approved commit, so the window judges #7 as
+// before rather than Not judged. A dismissal revokes the read it names, so its event leaves the
+// history overtaken, and the snapshot holds none until a read replaces it. Negative control: a
+// submitted review that touches the row as a dismissal does overtakes the history, and the
+// snapshot holds no reads of #7.
+func TestWindowApprovalHistorySurvivesASubmittedReview(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, payload string
+		current       bool
+	}{
+		{"a submitted approval", `{"kind":"review","action":"submitted","repo":"acme/widgets","number":"7","head_sha":"head-7","author":"bob","review_id":"40","state":"approved","commit_id":"head-7","submitted_at":"2026-01-01T00:40:00Z"}`, true},
+		{"a submitted request for changes", `{"kind":"review","action":"submitted","repo":"acme/widgets","number":"7","head_sha":"head-7","author":"bob","review_id":"41","state":"changes_requested","commit_id":"head-7","submitted_at":"2026-01-01T00:41:00Z"}`, true},
+		{"a dismissal", `{"kind":"review","action":"dismissed","repo":"acme/widgets","number":"7","head_sha":"head-7","author":"bob","review_id":"5","state":"dismissed","commit_id":"head-7","submitted_at":"2026-01-01T00:05:00Z"}`, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			r, _ := newWindowTestReconcile(t, &windowTestCI{present: true})
+			if err := r.Pass(t.Context()); err != nil {
+				t.Fatalf("Pass: %v", err)
+			}
+			if first, reads, held := windowHistoryOf(t, r); !held || first != "head-7" || !slices.Equal(reads, []int64{7}) {
+				t.Fatalf("#7's history after the pass: held %t, first %q, reads %v; want first head-7 and alice's read 7", held, first, reads)
+			}
+			if _, err := RecordWindowEnvelope(t.Context(), r.pool, []string{"acme/widgets"}, row.payload); err != nil {
+				t.Fatal(err)
+			}
+			first, reads, held := windowHistoryOf(t, r)
+			if held != row.current {
+				t.Fatalf("#7's history after %s: held %t, want %t", row.name, held, row.current)
+			}
+			if row.current && (first != "head-7" || !slices.Equal(reads, []int64{7})) {
+				t.Fatalf("#7's history after %s: first %q, reads %v; want first head-7 and alice's read 7", row.name, first, reads)
+			}
+		})
+	}
+}
+
+// A review's origin never changes, so a read of #7 resolves each dismissed review the stored
+// history holds from it, whether or not that history is current, and asks GitHub's dismissal
+// events only of a dismissed review no stored history holds. The first pass reads bill's
+// dismissed first approval from the events; a dismissal event then overtakes the history, and the
+// second pass reads none and keeps the same verdict. Then bill's earlier approval, which the
+// history holds as an approval, is dismissed, and carol's request for changes, which it does not
+// hold, is dismissed too: the third pass asks the events once, for carol's, and keeps the first
+// approved boundary. Negative control: a read that asks the events of every dismissed review
+// reads them on every pass.
+func TestWindowApprovalHistoryReadsEachDismissalOriginOnce(t *testing.T) {
+	t.Parallel()
+	r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
+	first := windowReviewNode("bill", 7, 1)
+	first["commit"], first["state"] = map[string]any{"oid": "first-approved"}, "DISMISSED"
+	earlier := windowReviewNode("bill", 7, 2)
+	earlier["commit"] = map[string]any{"oid": "earlier-read"}
+	head := windowReviewNode("alice", 7, 30)
+	page := map[string]any{"hasNextPage": false}
+	pull := windowTestPull(7, "main")
+	pull["latestOpinionatedReviews"] = map[string]any{"pageInfo": page, "nodes": []any{head}}
+	pull["reviews"] = map[string]any{"pageInfo": page, "nodes": []any{first, earlier, head}}
+	fake.mu.Lock()
+	fake.pulls = []map[string]any{pull}
+	fake.dismissals = map[int][]any{7: {
+		map[string]any{"previousReviewState": "APPROVED", "review": map[string]any{"databaseId": 1}},
+		map[string]any{"previousReviewState": "APPROVED", "review": map[string]any{"databaseId": 2}},
+		map[string]any{"previousReviewState": "CHANGES_REQUESTED", "review": map[string]any{"databaseId": 5}},
+	}}
+	fake.mu.Unlock()
+	pass := func(name string, wantTimelineReads int, wantReads []int64) {
+		t.Helper()
+		if err := r.Pass(t.Context()); err != nil {
+			t.Fatalf("the %s pass: %v", name, err)
+		}
+		fake.mu.Lock()
+		reads := fake.timelineReads
+		fake.mu.Unlock()
+		if reads != wantTimelineReads {
+			t.Fatalf("after the %s pass GitHub's dismissal events were read %d times, want %d", name, reads, wantTimelineReads)
+		}
+		if first, ids, held := windowHistoryOf(t, r); !held || first != "first-approved" || !slices.Equal(ids, wantReads) {
+			t.Fatalf("#7's history after the %s pass: held %t, first %q, reads %v; want first first-approved and reads %v", name, held, first, ids, wantReads)
+		}
+	}
+	pass("first", 1, []int64{2, 30})
+	if _, err := RecordWindowEnvelope(t.Context(), r.pool, []string{"acme/widgets"}, `{"kind":"review","action":"dismissed","repo":"acme/widgets","number":"7","head_sha":"head-7","review_id":"1"}`); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, held := windowHistoryOf(t, r); held {
+		t.Fatal("a dismissal event left #7's history current")
+	}
+	pass("second", 1, []int64{2, 30})
+	changes := windowReviewNode("carol", 7, 5)
+	changes["state"] = "DISMISSED"
+	fake.mu.Lock()
+	earlier["state"] = "DISMISSED"
+	pull["reviews"] = map[string]any{"pageInfo": page, "nodes": []any{first, earlier, changes, head}}
+	fake.mu.Unlock()
+	pass("third", 2, []int64{30})
 }

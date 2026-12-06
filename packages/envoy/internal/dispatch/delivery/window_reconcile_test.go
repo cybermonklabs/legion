@@ -77,6 +77,7 @@ type windowTestGitHub struct {
 	endlessHistory    bool
 	dismissals        map[int][]any
 	dismissalsRefused bool
+	timelineReads     int // reads of a pull request's dismissal events
 	spelling          string
 	failSearchOf      string // a repository whose search GitHub refuses as a whole
 	stackRefused      bool   // the search refuses its first node's stack fields
@@ -190,6 +191,7 @@ func newWindowTestReconcile(t *testing.T, ci CIRecords, repos ...string) (*Windo
 				"defaultBranchRef": map[string]any{"name": "main", "target": map[string]any{"oid": "base"}},
 				"mergeQueue":       map[string]any{"entries": map[string]any{"pageInfo": map[string]any{"hasNextPage": false}, "nodes": append([]any{}, state.queue...)}}}
 		case strings.Contains(body.Query, "timelineItems("):
+			state.timelineReads++
 			if state.dismissalsRefused {
 				mustEncode(t, w, map[string]any{"data": nil, "errors": []any{map[string]any{"type": "INTERNAL", "message": "dismissals refused"}}})
 				return

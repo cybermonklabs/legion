@@ -26,8 +26,8 @@ import (
 
 // MergeWindowRefreshChannel wakes a GitHub read between complete passes. A queue move
 // requests queue membership. Review events request current opinions and history. A read an
-// event fenced off (writePull or markUnread) while an unconfirmed approval is pending also
-// requests a writers-only review read. An
+// event fenced off (writePull or markUnread) while an unconfirmed approval, or an approval with
+// an overtaken approval history, is pending also requests a writers-only review read. An
 // issue write that owes the window the read of an open pull request whose link it changed
 // (Attributor.QueueLinkedReads) requests that read, at its commit, and a read of those that took as
 // many as it may while more were due asks for the next (WindowReconcile.readLinkedHeads). The
@@ -219,10 +219,12 @@ func recordWindowFields(ctx context.Context, pool *store.Pool, repos []string, p
 }
 
 // writeWindowFacts runs write in one transaction after creating or locking a pull request's facts
-// row, with its state unread when new. The lock-only conflict arm leaves an existing row untouched.
+// row, with its state unread when new. The lock-only conflict arm leaves an existing row untouched;
+// the touch arm moves updated_at alone, which leaves a current approval history overtaken.
 // Stamp accepted events after this lock, not at transaction start: a reconcile read can start
-// while the event waits. A review always touches the row, even when its opinion is older.
-// A pull request event stamps the row itself only when it applies. write answers whether it wrote.
+// while the event waits. A dismissal touches the row, even when its opinion is older; a submitted
+// review and a pull request event that applies stamp the row themselves, keeping a current history
+// current. write answers whether it wrote.
 func writeWindowFacts(ctx context.Context, pool *store.Pool, repo string, number int, head string, touch bool, write func(pgx.Tx) (bool, error)) (bool, error) {
 	tx, err := pool.Begin(ctx)
 	if err != nil {
@@ -369,9 +371,17 @@ func recordWindowPullRequestEvent(ctx context.Context, pool *store.Pool, e windo
 // writers-only read of the pull request returns it: GitHub counts an approval only from an account
 // that can write to the repository, a public repository takes an approving review from any
 // account, and a review event proves no write access. Review events notify
-// MergeWindowRefreshChannel to refresh historical reads too (WindowReconcile.Refresh).
-// A request for changes and a dismissal take away standing approvals immediately.
-// A dismissal also revokes its named historical read when the complete history is refreshed.
+// MergeWindowRefreshChannel, whose refresh reads such an approval and a history a dismissal
+// overtook (WindowReconcile.Refresh). A request for changes and a dismissal take away standing
+// approvals immediately.
+//
+// Every review moves the row's updated_at, so a reconcile read that began before it writes nothing
+// over it. A dismissal also revokes its named historical read, so it leaves the approval history
+// overtaken (writeWindowFacts's touch) until a read of the complete history replaces it. A
+// submitted review takes back no historical read, and its approval counts for nothing until a
+// writers-only read returns it, a read that writes the history again, so it keeps a current
+// history current: it stamps the row after its lock, as recordWindowPullRequestEvent does, and the
+// window keeps reading the pull request's history meanwhile.
 // No event clears unread reviews: one reviewer's opinion says nothing of other failed reads.
 func recordWindowReview(ctx context.Context, pool *store.Pool, e windowEnvelope) (bool, error) {
 	number, err := e.number()
@@ -391,7 +401,19 @@ func recordWindowReview(ctx context.Context, pool *store.Pool, e windowEnvelope)
 		return false, fmt.Errorf("window review submitted_at: %w", parseErr)
 	}
 	keyed := e.p["author"] != "" && parseErr == nil
-	return writeWindowFacts(ctx, pool, e.repo, number, e.p["head_sha"], true, func(tx pgx.Tx) (bool, error) {
+	dismissal := action == "dismissed"
+	return writeWindowFacts(ctx, pool, e.repo, number, e.p["head_sha"], dismissal, func(tx pgx.Tx) (bool, error) {
+		if !dismissal {
+			// writeWindowFacts holds the row; stamp it after that lock, keeping a current history.
+			if _, err := tx.Exec(ctx, `
+				with stamp as materialized (select clock_timestamp() as written_at)
+				update pull_request_window_facts f
+				set updated_at = stamp.written_at,
+					approval_history_at = case when f.approval_history_at = f.updated_at then stamp.written_at else f.approval_history_at end
+				from stamp where f.repo = $1 and f.number = $2`, e.repo, number); err != nil {
+				return false, err
+			}
+		}
 		switch {
 		case action == "dismissed" && !keyed:
 			// A dismissal that names no author or time keys no reviewer's row: it dismisses the

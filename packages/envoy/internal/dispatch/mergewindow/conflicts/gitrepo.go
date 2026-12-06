@@ -947,7 +947,10 @@ func (r *repository) forwardMergeOnly(ctx context.Context, token, base string, p
 		return false, nil, fmt.Errorf("read the commits that %s adds: %w", pair.To, err)
 	}
 	merges := []string{}
-	held := map[string]bool{}
+	// What To adds to base, read at the first commit with a parent to place: every parent of a
+	// commit To reaches is reached from To, so base holds such a parent exactly when it is not
+	// among them.
+	var added map[string]bool
 	for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
 		commit := strings.Fields(line)
 		if len(commit) == 0 {
@@ -959,17 +962,20 @@ func (r *repository) forwardMergeOnly(ctx context.Context, token, base string, p
 		if len(commit) < 4 {
 			continue
 		}
+		if added == nil {
+			list, err := g.run(ctx, nil, "rev-list", pair.To, "--not", base, "--")
+			if err != nil {
+				return false, nil, fmt.Errorf("read the commits that %s adds to the base: %w", pair.To, err)
+			}
+			shas := strings.Fields(string(list))
+			added = make(map[string]bool, len(shas))
+			for _, sha := range shas {
+				added[sha] = true
+			}
+		}
 		baseMerge := true
 		for _, parent := range commit[3:] {
-			present, known := held[parent]
-			if !known {
-				present, err = g.isAncestor(ctx, parent, base)
-				if err != nil {
-					return false, nil, fmt.Errorf("read whether the base holds parent %s: %w", parent, err)
-				}
-				held[parent] = present
-			}
-			if !present {
+			if added[parent] {
 				baseMerge = false
 				break
 			}

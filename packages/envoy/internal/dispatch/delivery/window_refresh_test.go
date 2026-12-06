@@ -207,6 +207,50 @@ func TestAFencedWritersOnlyReadAsksForAnotherRefresh(t *testing.T) {
 	}
 }
 
+// A dismissal overtakes #7's approval history, so a refresh reads #7 directly, and an event that
+// reaches #7's row while that read is in flight fences it off, so it writes nothing. #7's approval
+// is a writer's, which no read has left to confirm, but its history is still overtaken, so the
+// fenced read asks for another refresh (MergeWindowRefreshChannel), and that refresh reads the
+// history again. Negative control: a fenced read that asks again only for an unconfirmed approval
+// leaves no notification, and #7's history unread until the next complete pass.
+func TestARefreshFencedOffAnOvertakenHistoryAsksForAnotherRefresh(t *testing.T) {
+	t.Parallel()
+	r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
+	if err := r.Pass(t.Context()); err != nil {
+		t.Fatalf("Pass: %v", err)
+	}
+	if _, err := RecordWindowEnvelope(t.Context(), r.pool, []string{"acme/widgets"}, `{"kind":"review","action":"dismissed","repo":"acme/widgets","number":"7","head_sha":"head-7","review_id":"5"}`); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, held := windowHistoryOf(t, r); held {
+		t.Fatal("a dismissal event left #7's history current")
+	}
+	refresh := listenConn(t, t.Context(), r.pool, MergeWindowRefreshChannel)
+	fake.mu.Lock()
+	fake.pulls, fake.direct[7] = nil, windowTestPull(7, "main")
+	fake.beforeDirect = sync.OnceFunc(func() {
+		if _, err := RecordWindowEnvelope(t.Context(), r.pool, []string{"acme/widgets"}, `{"kind":"pr","action":"labeled","repo":"acme/widgets","number":"7","head_sha":"head-7","base_ref":"main"}`); err != nil {
+			t.Error(err)
+		}
+	})
+	fake.mu.Unlock()
+	if err := r.Refresh(t.Context()); err != nil {
+		t.Fatalf("Refresh: %v", err)
+	}
+	if _, _, held := windowHistoryOf(t, r); held {
+		t.Fatal("a fenced read wrote #7's history")
+	}
+	if nextNotification(t, t.Context(), refresh, 2*time.Second) == nil {
+		t.Fatal("a fenced read of #7's overtaken history asked for no other refresh")
+	}
+	if err := r.Refresh(t.Context()); err != nil {
+		t.Fatalf("Refresh: %v", err)
+	}
+	if first, reads, held := windowHistoryOf(t, r); !held || first != "head-7" || !slices.Equal(reads, []int64{7}) {
+		t.Fatalf("#7's history after the second refresh: held %t, first %q, reads %v; want first head-7 and alice's read 7", held, first, reads)
+	}
+}
+
 // A refresh reads a head's CI record under the repository's name as the direct read's own answer
 // spells it, which can differ in case from the setting's lower-cased one. On a process that has
 // made no complete pass, since another replica served every period, the record of Acme/Widgets#7
