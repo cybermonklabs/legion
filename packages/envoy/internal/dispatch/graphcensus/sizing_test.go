@@ -965,24 +965,24 @@ func indexTheArchive(t *testing.T, database *store.Store) {
 		number             int
 		at                 time.Time
 	}
-	var versions []version
+	var archived []version
 	for rows.Next() {
 		var read version
 		if err := rows.Scan(&read.artifact, &read.number, &read.markdown, &read.at); err != nil {
 			t.Fatalf("read a version of the archive: %v", err)
 		}
-		versions = append(versions, read)
+		archived = append(archived, read)
 	}
-	if err := rows.Err(); err != nil || len(versions) == 0 {
-		t.Fatalf("read the archive's versions: %d of them, %v", len(versions), err)
+	if err := rows.Err(); err != nil || len(archived) == 0 {
+		t.Fatalf("read the archive's versions: %d of them, %v", len(archived), err)
 	}
-	for _, version := range versions {
+	for _, version := range archived {
 		_, blocks := renderedBlocks(t, version.markdown)
 		tx, err := database.Pool.Begin(ctx)
 		if err != nil {
 			t.Fatalf("begin the index of version %d: %v", version.number, err)
 		}
-		_, won, write, err := refs.IndexBlocks(ctx, tx, version.artifact, version.number, version.at, version.markdown,
+		_, won, write, err := refs.IndexBlocks(ctx, tx, versions.HeadForm, version.artifact, version.number, version.at, version.markdown,
 			blocks, text.ExtractAt(version.markdown, text.NewOrigins(sizedServerURL)), nil, text.NewOrigins(sizedServerURL), refs.TypedFacts{})
 		if err == nil && !won {
 			err = fmt.Errorf("the pass lost the revision fence, so it wrote nothing")

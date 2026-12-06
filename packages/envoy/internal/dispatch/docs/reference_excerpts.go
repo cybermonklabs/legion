@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 // deferBlockIndexBlocks is the number of blocks above which a document write leaves the block
@@ -394,7 +395,8 @@ func fleetOwesExcerptsByRow(ctx context.Context, db processes.Querier) (bool, er
 // fence (refs.BlockIndexing.Won): the step of a pass that lost writes nothing. It plans against
 // what the index holds (heldBlockIndex), and records what this one leaves for a later indexing of
 // the same document (recordBlockIndex). Each block's excerpt is cut in the plan, around the
-// dashboard URLs of the server's origins, version.Origins.
+// dashboard URLs of the server's origins, version.Origins. The plan reads the document's stored
+// versions in the head schema's form (versions.HeadForm): the server serves a migrated database.
 func planBlockIndex(ctx context.Context, tx pgx.Tx, rule int, version refs.VersionBlocks) ([]refs.Target, WriteStep, graphstore.Uncaused, bool, error) {
 	index, err := heldBlockIndex(ctx, tx, version.ArtifactID)
 	if err != nil {
@@ -404,7 +406,7 @@ func planBlockIndex(ctx context.Context, tx pgx.Tx, rule int, version refs.Versi
 	if err != nil {
 		return nil, nil, graphstore.Uncaused{}, false, err
 	}
-	indexing, err := refs.PlanBlocks(ctx, tx, index, rule, now, version)
+	indexing, err := refs.PlanBlocks(ctx, tx, versions.HeadForm, index, rule, now, version)
 	if err != nil {
 		return nil, nil, graphstore.Uncaused{}, false, err
 	}

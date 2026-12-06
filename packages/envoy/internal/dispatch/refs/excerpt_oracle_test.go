@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 // This file keeps main's excerpt statements, the writes and reads of the excerpt columns of refs
@@ -551,7 +552,7 @@ func (o *excerptOracle) indexBlocks(tx pgx.Tx, document string, number int, txt 
 	}
 	ctx := context.Background()
 	markdown, blocks := txt.rendered()
-	_, _, write, err := IndexBlocks(ctx, tx, document, number, time.Now(), markdown, blocks, read.located, nil, testOrigins, TypedFacts{})
+	_, _, write, err := IndexBlocks(ctx, tx, versions.HeadForm, document, number, time.Now(), markdown, blocks, read.located, nil, testOrigins, TypedFacts{})
 	if err != nil {
 		o.t.Fatalf("index the blocks of version %d of %s: %v", number, o.name(document), err)
 	}

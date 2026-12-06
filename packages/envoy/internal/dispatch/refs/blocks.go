@@ -153,13 +153,14 @@ func indexedBefore(ctx context.Context, q Queryer, artifactID string, version in
 // before wrote during the roll, each of which the block-index reconciliation indexes at the latest
 // owed version alone (docs' indexOwedDocument) - and then the text stands since the earliest of
 // the owed versions from which every version up to this one holds a block of that same text, as
-// the renderer cuts the version's stored text (versionBlockTexts), read through the accessor
-// (versions.TextOf) with the schema version it declares (versions.SchemaVersionOf, 0 for none).
-// So a version that rewrote a block and a later one that left it alone, indexed in one pass, date
-// the change to the first, and the text-change time a reader takes from the row (c-spec-tie) is
-// that version's. The owed versions are read newest first and only while some block still
-// matches, and not at all on the request path. The read is the plan's, in its write's read phase.
-func textSince(ctx context.Context, q Queryer, artifactID string, version int, versionAt time.Time, indexedBefore int, bodies []*string) ([]int32, []time.Time, error) {
+// the renderer cuts the version's stored text (versionBlockTexts), read in form, the database's
+// form (PlanBlocks), through the accessor (Form.TextOf) with the schema version it declares
+// (Form.SchemaVersionOf, 0 for none, as for every version on a schema with no such column). So a
+// version that rewrote a block and a later one that left it alone, indexed in one pass, date the
+// change to the first, and the text-change time a reader takes from the row (c-spec-tie) is that
+// version's. The owed versions are read newest first and only while some block still matches,
+// and not at all on the request path. The read is the plan's, in its write's read phase.
+func textSince(ctx context.Context, q Queryer, form versions.Form, artifactID string, version int, versionAt time.Time, indexedBefore int, bodies []*string) ([]int32, []time.Time, error) {
 	since := make([]int32, len(bodies))
 	at := make([]time.Time, len(bodies))
 	pending := make([]int, len(bodies))
@@ -170,9 +171,9 @@ func textSince(ctx context.Context, q Queryer, artifactID string, version int, v
 		return since, at, nil
 	}
 	rows, err := q.Query(ctx, `
-		select v.number, `+versions.TextOf("v")+`, coalesce(`+versions.SchemaVersionOf("v")+`, 0), v.created_at
+		select v.number, `+form.TextOf("v")+`, coalesce(`+form.SchemaVersionOf("v")+`, 0), v.created_at
 		from artifact_versions v
-		where v.artifact_id = $1::uuid and v.number > $2 and v.number < $3 and `+versions.IsDocument("v")+`
+		where v.artifact_id = $1::uuid and v.number > $2 and v.number < $3 and `+form.IsDocument("v")+`
 		order by v.number desc
 	`, artifactID, indexedBefore, version)
 	if err != nil {
@@ -280,6 +281,9 @@ type BlockIndexing struct {
 	versionAt     time.Time
 	firstIndexing bool
 	won           bool
+	// form is the database's form, as PlanBlocks took it, which every read of a stored version
+	// the pass makes goes through (textSince, respelledBlocks).
+	form versions.Form
 	// rule is the marking rule of the build planning the pass (BlockIndexMarkingRule), which the
 	// fence decides the pass's win at the version the row stands at on, and whether its stand
 	// clears the document's mark (queueStand).
@@ -330,8 +334,12 @@ type BlockIndexing struct {
 
 // PlanBlocks plans the block index of version (VersionBlocks) against index, what the document's
 // block index holds: one ReadBlockIndex read, or the Held of the caller's own earlier indexing of
-// the document that is not written yet. rule is the marking rule of the build planning it
-// (BlockIndexMarkingRule, or the rule a docs.Service carries), which the fence reads (queueStand).
+// the document that is not written yet. form is the database's form - versions.HeadForm for the
+// server, which serves a migrated database, and the form the seed read from the catalogue
+// (versions.ReadForm), which on --no-migrate can be the previous release's - and every read of a
+// stored version the pass makes, here and in KeepRespelled, goes through it (textSince,
+// respelledBlocks). rule is the marking rule of the build planning it (BlockIndexMarkingRule, or
+// the rule a docs.Service carries), which the fence reads (queueStand).
 // It does the indexing's whole work - each block's text sum, its excerpt, the links its mentions
 // and its pointers write, and what the node and tuple store is told of them - and reads, through
 // q, only what the store itself holds of the document where the plan compares the render against
@@ -452,8 +460,8 @@ type BlockIndexing struct {
 // Stated moves them and states their base attributes, and its tuples are appended to the pass's
 // facts as they stand. A pass that loses the fence states Beside alone, and Queue writes its
 // nodes and nothing else. The zero Beside changes nothing.
-func PlanBlocks(ctx context.Context, q Queryer, index BlockIndex, rule int, now time.Time, version VersionBlocks) (BlockIndexing, error) {
-	indexing := BlockIndexing{artifactID: version.ArtifactID, refKey: version.Record.RefKey, version: version.Number, versionAt: version.At, rule: rule, held: index}
+func PlanBlocks(ctx context.Context, q Queryer, form versions.Form, index BlockIndex, rule int, now time.Time, version VersionBlocks) (BlockIndexing, error) {
+	indexing := BlockIndexing{artifactID: version.ArtifactID, refKey: version.Record.RefKey, version: version.Number, versionAt: version.At, form: form, rule: rule, held: index}
 	beside := version.Beside
 	// The fence decides first, so a pass that loses it plans nothing and writes nothing of its own.
 	if !index.stand.admits(version.Number, rule) {
@@ -605,7 +613,7 @@ func (b *BlockIndexing) planTextSince(ctx context.Context, q Queryer, index Bloc
 	if err != nil {
 		return err
 	}
-	if b.since, b.sinceAt, err = textSince(ctx, q, b.artifactID, b.version, b.versionAt, before, b.texts[:len(b.ids)]); err != nil {
+	if b.since, b.sinceAt, err = textSince(ctx, q, b.form, b.artifactID, b.version, b.versionAt, before, b.texts[:len(b.ids)]); err != nil {
 		return err
 	}
 	copy(b.textVersions, b.since)
@@ -684,17 +692,18 @@ func (b *BlockIndexing) moveChangedBlockLinks(changed map[string]struct{}) {
 
 // KeepRespelled decides which of the plan's candidates hold the text recorded for them at their
 // changed version in another renderer version's spelling of the same tree (respelledBlocks),
-// reading through q, and takes each it keeps out of the blocks the version changes: its row keeps
-// its changed version and time and takes this text's sha256 and excerpt (Queue), no text is
-// recorded for it (textIDs, texts and textVersions leave it out, and ids, since and sinceAt with
-// the rest of the changed rows), a link it holds is not counted for its excerpt, and the index
-// holds it as respellable still (Held). It is the read half of the plan, run in the caller's read
-// phase right after PlanBlocks and before every other use of the indexing (Moved, Cited, Held,
-// Queue), so the parse and render it makes (pmdoc.FragmentReadsAs) hold no transaction id. It
-// reads nothing when the plan named no candidate (aloneCandidates), as for a pass that lost the
-// revision fence, so a version that moves no such block pays nothing for it.
+// reading through q in the database's form, as PlanBlocks took it, and takes each it keeps out of
+// the blocks the version changes: its row keeps its changed version and time and takes this
+// text's sha256 and excerpt (Queue), no text is recorded for it (textIDs, texts and textVersions
+// leave it out, and ids, since and sinceAt with the rest of the changed rows), a link it holds is
+// not counted for its excerpt, and the index holds it as respellable still (Held). It is the read
+// half of the plan, run in the caller's read phase right after PlanBlocks and before every other
+// use of the indexing (Moved, Cited, Held, Queue), so the parse and render it makes
+// (pmdoc.FragmentReadsAs) hold no transaction id. It reads nothing when the plan named no
+// candidate (aloneCandidates), as for a pass that lost the revision fence, so a version that moves
+// no such block pays nothing for it.
 func (b *BlockIndexing) KeepRespelled(ctx context.Context, q Queryer) error {
-	kept, err := respelledBlocks(ctx, q, b.artifactID, b.candidates)
+	kept, err := respelledBlocks(ctx, q, b.form, b.artifactID, b.candidates)
 	b.candidates = nil
 	if err != nil || len(kept) == 0 {
 		return err
@@ -845,15 +854,18 @@ func (b BlockIndexing) Queue(batch *store.WriteBatch) {
 // and the blocks it cites (Cited), as docs' planBlockIndex runs them, and its statements run as a
 // batch of their own (Queue, store.RunWrite). It is the whole index for a writer with no write
 // phase to queue it on: the seed, and a test that indexes a version itself, each at this build's
-// marking rule (BlockIndexMarkingRule). It answers the targets the indexing moves, the cited
-// blocks among them, whether it won the revision fence, and what it states in the node and tuple
-// store, for the caller to append under its cause (graphstore.Caused). origins are the server's,
-// whose dashboard URLs each block's excerpt is cut around (BlockExcerpt); typed is what the
-// typed-node pass read of the version (DecisionFacts), as PlanBlocks takes it
-// (VersionBlocks.Typed).
+// marking rule (BlockIndexMarkingRule). form is the database's form, which every read of a stored
+// version goes through, as PlanBlocks takes it: the form the seed read from the catalogue
+// (versions.ReadForm), and versions.HeadForm for a test on a migrated database. It answers the
+// targets the indexing moves, the cited blocks among them, whether it won the revision fence, and
+// what it states in the node and tuple store, for the caller to append under its cause
+// (graphstore.Caused). origins are the server's, whose dashboard URLs each block's excerpt is cut
+// around (BlockExcerpt); typed is what the typed-node pass read of the version (DecisionFacts), as
+// PlanBlocks takes it (VersionBlocks.Typed).
 func IndexBlocks(
 	ctx context.Context,
 	tx pgx.Tx,
+	form versions.Form,
 	artifactID string,
 	version int,
 	versionAt time.Time,
@@ -876,7 +888,7 @@ func IndexBlocks(
 	if err := tx.QueryRow(ctx, `select now()`).Scan(&now); err != nil {
 		return nil, false, graphstore.Uncaused{}, fmt.Errorf("read the transaction's time: %w", err)
 	}
-	indexing, err := PlanBlocks(ctx, tx, index, BlockIndexMarkingRule, now, VersionBlocks{
+	indexing, err := PlanBlocks(ctx, tx, form, index, BlockIndexMarkingRule, now, VersionBlocks{
 		ArtifactID: artifactID, Record: record, Number: version, At: versionAt,
 		Markdown: markdown, Blocks: blocks, Located: located, Pointers: pointers, Origins: origins, Typed: typed,
 	})

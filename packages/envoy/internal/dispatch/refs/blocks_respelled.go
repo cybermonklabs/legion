@@ -61,11 +61,12 @@ func aloneCandidates(blocks []model.ArtifactBlock, candidates []respellCandidate
 // It returns the candidates it keeps, and writes nothing: each such block's row takes the new
 // text's sha256 and excerpt and keeps its changed version and time in the write phase
 // (BlockIndexing.Queue). One query reads the recorded text of every candidate, and one the stored
-// markdown of each distinct version the candidates whose text reads alone name; neither runs when
-// it has nothing to read, so a version with no candidate reads nothing here. The candidates'
-// changed versions are stored ones, written before the transaction that indexes this version, so
-// both reads see them as they stand. It filters candidates in place.
-func respelledBlocks(ctx context.Context, q Queryer, artifactID string, candidates []respellCandidate) ([]respellCandidate, error) {
+// markdown of each distinct version the candidates whose text reads alone name, in form, the
+// database's form (PlanBlocks, Form.Texts); neither runs when it has nothing to read, so a
+// version with no candidate reads nothing here. The candidates' changed versions are stored ones,
+// written before the transaction that indexes this version, so both reads see them as they stand.
+// It filters candidates in place.
+func respelledBlocks(ctx context.Context, q Queryer, form versions.Form, artifactID string, candidates []respellCandidate) ([]respellCandidate, error) {
 	if len(candidates) == 0 {
 		return nil, nil
 	}
@@ -111,7 +112,7 @@ func respelledBlocks(ctx context.Context, q Queryer, artifactID string, candidat
 	if len(readsAlone) == 0 {
 		return nil, nil
 	}
-	stored, err := versions.Texts(ctx, q, artifactID, numbers)
+	stored, err := form.Texts(ctx, q, artifactID, numbers)
 	if err != nil {
 		return nil, fmt.Errorf("read the stored markdown of the versions of %s its blocks were recorded at: %w", artifactID, err)
 	}

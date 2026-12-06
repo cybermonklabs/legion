@@ -119,9 +119,10 @@ func (r *seedRun) writeDocument(ctx context.Context, tx pgx.Tx, index int) error
 	// The index the version is planned against is the one the document holds, which is empty:
 	// this is its first indexing, the rows being written here. The seed's transaction joins no
 	// write phase of anyone's, so the plan's statements run at once, as a batch of their own
-	// (refs.IndexBlocks). The targets the plan moves are counted by nobody: the seed appends no
+	// (refs.IndexBlocks). The plan reads the document's stored versions in the database's form
+	// (seedRun.form). The targets the plan moves are counted by nobody: the seed appends no
 	// event for a document write, which is what names them.
-	_, _, blockWrite, err := refs.IndexBlocks(ctx, tx, document.ID, document.Versions, versionAt, latest, blocks, located, nil, seedOrigins, refs.TypedFacts{})
+	_, _, blockWrite, err := refs.IndexBlocks(ctx, tx, r.form, document.ID, document.Versions, versionAt, latest, blocks, located, nil, seedOrigins, refs.TypedFacts{})
 	if err != nil {
 		return fmt.Errorf("index blocks: %w", err)
 	}

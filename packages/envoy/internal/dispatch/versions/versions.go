@@ -257,9 +257,17 @@ func (s Stored) Tree() (*pmdoc.Node, error) {
 	return pmdoc.ParseRendering(s.Text)
 }
 
-// storedColumns is the select list of a Stored row of artifact_versions aliased v, in the order
-// scanStored reads it.
-var storedColumns = `v.number, ` + TextOf("v") + `, ` + IsFile("v") + `, coalesce(` + SchemaVersionOf("v") + `, 0), v.renderer_version`
+// storedColumns is the select list of a Stored row of artifact_versions aliased v on the head
+// schema (HeadForm.storedColumns), in the order scanStored reads it.
+var storedColumns = HeadForm.storedColumns()
+
+// storedColumns is the select list of a Stored row of artifact_versions aliased v on f's schema, in
+// the order scanStored reads it: the number, the text (Form.TextOf), whether the row holds a file,
+// which is a row that holds no document text (not Form.IsDocument), the schema version it
+// declares, 0 for none (Form.SchemaVersionOf), and the renderer version.
+func (f Form) storedColumns() string {
+	return `v.number, ` + f.TextOf("v") + `, not ` + f.IsDocument("v") + `, coalesce(` + f.SchemaVersionOf("v") + `, 0), v.renderer_version`
+}
 
 // versionColumns is the select list of a version row: storedColumns and then the metadata a read
 // of the version answers beside its text, in the order scanVersion reads it.
@@ -342,14 +350,21 @@ func Version(ctx context.Context, q Querier, artifactID string, number int) (mod
 	return version, stored, nil
 }
 
-// Texts reads the requested version numbers of artifactID in one query, keyed by version number.
-// Missing version numbers are omitted from the returned map.
+// Texts reads the requested version numbers of artifactID in one query, keyed by version number,
+// on the head schema (HeadForm.Texts). Missing version numbers are omitted from the returned map.
 func Texts(ctx context.Context, q Querier, artifactID string, numbers []int) (map[int]Stored, error) {
+	return HeadForm.Texts(ctx, q, artifactID, numbers)
+}
+
+// Texts reads the requested version numbers of artifactID in one query, keyed by version number,
+// with the select list of f's schema (Form.storedColumns), so it reads a database of either
+// schema. Missing version numbers are omitted from the returned map.
+func (f Form) Texts(ctx context.Context, q Querier, artifactID string, numbers []int) (map[int]Stored, error) {
 	if len(numbers) == 0 {
 		return map[int]Stored{}, nil
 	}
 	rows, err := q.Query(ctx, `
-		select `+storedColumns+`
+		select `+f.storedColumns()+`
 		  from artifact_versions v
 		 where v.artifact_id = $1::uuid and v.number = any($2::int[])
 	`, artifactID, numbers)
