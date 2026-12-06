@@ -404,9 +404,23 @@ func sessionsWork(held api.OperatorClaim, activity sessionsActivity) (claim.Sess
 	return claim.ReadSessionWork(report.At, lastTurn, report.Background), nil
 }
 
-// sessionsBoundStop is why a run stopped at its bound did not reach its verdict. Only a current
-// report that nothing runs, or a claim with no process, proves its background work ended.
+// sessionsBoundStop is why a run stopped at its bound did not reach its verdict. A claim in a turn
+// (supervise.StateWorking) or holding a task (Pending), which sessionsQuietRead counts as busy, was
+// stopped in its work whatever its activity report says: the plugin also reports during a turn,
+// when its set of jobs changes, so a job that started and ended inside the current turn leaves a
+// settled report read after that turn's start. Otherwise only a current report that nothing runs,
+// or a claim with no process, proves its background work ended.
 func sessionsBoundStop(held api.OperatorClaim, activity sessionsActivity, bound time.Duration) (string, error) {
+	stopped := func(why string) string {
+		return fmt.Sprintf("the run's bound of %s stopped it while launch %d of %s %s, so the run did not reach its verdict",
+			bound, held.Generation, held.Token, why)
+	}
+	switch {
+	case held.State == string(supervise.StateWorking):
+		return stopped("is in a turn"), nil
+	case held.Pending != nil:
+		return stopped("holds a task"), nil
+	}
 	work, err := sessionsWork(held, activity)
 	if err != nil {
 		return "", err
@@ -418,8 +432,7 @@ func sessionsBoundStop(held api.OperatorClaim, activity sessionsActivity, bound 
 	if work == claim.WorkRunning {
 		why = "reports background work running"
 	}
-	return fmt.Sprintf("the run's bound of %s stopped it while launch %d of %s %s, so the run did not reach its verdict",
-		bound, held.Generation, held.Token, why), nil
+	return stopped(why), nil
 }
 
 // sessionsQuietRead requires no task, no turn and settled background work for sessionsSettle

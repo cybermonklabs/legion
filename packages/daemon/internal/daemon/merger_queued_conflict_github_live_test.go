@@ -99,13 +99,13 @@ const (
 	// and of clean, beside queuedMainGate.
 	queuedWorkflowSize = "workflow-size"
 	// queuedCIOK and queuedPRTitle are cybermonklabs/legion's own two required checks, both by
-	// GitHub Actions (`gh api repos/cybermonklabs/legion/rules/branches/main`, read 2026-12-04): the
-	// verdict job over the other jobs, and the quick check of the pull request's text. The base of
+	// GitHub Actions (`gh api repos/cybermonklabs/legion/rules/branches/main`): the verdict job over
+	// the other jobs, and the quick check of the pull request's text. The base of
 	// group-failed-outside and of the outside-removed cases requires them.
 	queuedCIOK    = "ci-ok"
 	queuedPRTitle = "pr-title"
 	// queuedQueueLogin is the actor GitHub's timeline gives a removal the merge queue itself makes,
-	// a Bot (pull request #6057's timeline, read 2026-12-04).
+	// a Bot.
 	queuedQueueLogin = "github-merge-queue"
 	// queuedAheadLeavesAt is the watch read at which the ahead scenario's entry ahead has left.
 	queuedAheadLeavesAt = 4
@@ -495,9 +495,9 @@ type queuedEvent struct {
 	before   string
 }
 
-// nodeID is the event's GraphQL node id, whose prefix names its type as GitHub's do: ATMQE for an
-// entry and RFMQE for a removal (pull request #6057's timeline), so a comment can name a removal's
-// id as it names a real one.
+// nodeID is the event's GraphQL node id, whose prefix names its type as GitHub's timeline does:
+// ATMQE for an entry and RFMQE for a removal, so a comment can name a removal's id as it names a
+// real one.
 func (event queuedEvent) nodeID() string {
 	prefix := "ATMQE"
 	if event.typename == "RemovedFromMergeQueueEvent" {
@@ -704,13 +704,12 @@ func (g *queuedGitHub) failByChange(group, base string, started, done time.Time)
 }
 
 // shutDown ends check, a run of ci-ok, as job 143030674554 of cybermonklabs/legion ended (run
-// 46755306161, the merge group of pull request #6057, read 2026-12-04): its runner shut down while it
-// pulled the job's container, so the job concludes failure five seconds after it started, at at,
-// with that job's step outcomes (its set-up passed, its container's start cancelled, every later
-// step skipped and its end passed), its one annotation and its log (queuedShutdownLog), under the
-// name ci-ok. The skipped steps are ci-ok's own (queuedShutdownSkipped), since that job's were a
-// browser shard's, which a ci-ok job does not run. The job is the one that decided the scenario's
-// failure (failing).
+// 46755306161, a merge group's run): its runner shut down while it pulled the job's container, so
+// the job concludes failure five seconds after it started, at at, with that job's step outcomes
+// (its set-up passed, its container's start cancelled, every later step skipped and its end
+// passed), its one annotation and its log (queuedShutdownLog), under the name ci-ok. The skipped
+// steps are ci-ok's own (queuedShutdownSkipped), since that job's were a browser shard's, which a
+// ci-ok job does not run. The job is the one that decided the scenario's failure (failing).
 func (g *queuedGitHub) shutDown(check *queuedCheckRun, at time.Time) {
 	check.status, check.conclusion, check.title, check.summary = "completed", "failure", "", ""
 	check.started, check.completed = at.Add(-5*time.Second), at
@@ -866,7 +865,7 @@ func (g *queuedGitHub) cancelPRTitle(check *queuedCheckRun, at time.Time) {
 	check.status, check.conclusion, check.title, check.summary = "completed", "cancelled", "", ""
 	check.started, check.completed = at.Add(-70*time.Second), at
 	check.ownSteps = slices.Clone(queuedPRTitleSteps)
-	// The line of the job's key, pr-title:, in cybermonklabs/legion's .github/workflows/ci.yaml.
+	// 977 is the line of the recorded annotation.
 	check.annotations = []queuedAnnotation{queuedCanceled(977)}
 	repo, branch := g.f.owner+"/"+g.f.name, g.runs[check.run].branch
 	check.log = queuedLogLines(check.started, append(queuedRunnerLines(check.name, queuedCheckoutAction),

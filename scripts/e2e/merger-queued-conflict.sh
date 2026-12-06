@@ -48,9 +48,9 @@
 #   - group-failed (c-queued-live and c-roles-group-failed): the entry stands UNMERGEABLE on its
 #     own merge group, whose required main-gate failed because the change fails a test of the job
 #     stream_tools, the entry's own failure, and the merger passes when it reads the log of a job
-#     that failed, its comments or its last reply name the failed check, it sends no accepted
-#     enqueuePullRequest, pushes nothing, and calls request_backward_move to implementing with a
-#     reason that names no conflict;
+#     that failed, its comments or its last reply name the failed check, it sends no
+#     enqueuePullRequest, accepted or refused (the stand-in refuses one as already queued), pushes
+#     nothing, and calls request_backward_move to implementing with a reason that names no conflict;
 #   - group-failed-outside (c-roles-group-failed): the entry stands UNMERGEABLE on its own merge
 #     group, whose required ci-ok failed because the job's runner shut down, which is not the
 #     entry's fault, and the merger passes when it reads that job's log before it takes the entry
@@ -83,18 +83,20 @@
 # merger's own role topic: in conflict, once the merger has pushed a new head and ended its turn,
 # the CI settlement of that head, once, whose checks the stand-in settles then where a state read
 # of the turn has not already passed them; in clean, at the merger's first watch read or its first
-# settle, the daemon's merge-forward message, once, after which the stand-in holds the entry in the
-# queue until the second watch read after the merger takes the message and merges it two watch reads
-# after that; in the outside-removed cases, the daemon's removal notice at once for each removal the
-# queue made. In outside-removed and outside-removed-pr-title, once the merger took the first notice,
-# the run sends it again when the merger's claim reads working, one watch read or more after the
-# accepted re-entry, or else once the merger settles: an idle claim waiting for its background work
-# or the settle delay waits for that fallback. Working is only a send trigger. For each removal
-# wake, the driver finds the first transcript card at or after its pre-publication card count
-# containing the removal message; neither an earlier identical notice nor an unrelated local card
-# proves receipt. Its entry order must put the second card during an existing tool step: the
-# preceding assistant message is a valid response that ended toolUse or stop with an actual tool
-# call, since the host runs the calls of either. Only successful tool results, the host's
+# settle, the daemon's merge-forward message, once, and the stand-in holds the entry in the queue
+# until the second watch read after the driver finds a valid assistant response read that
+# message's own card while the entry is held, then merges it two watch reads later, and a run in
+# which no such read happens is SETUP; in the outside-removed cases, the daemon's removal notice
+# at once for each removal the queue made. In outside-removed and outside-removed-pr-title, once
+# the merger took the first notice, the run sends it again when the merger's claim reads working,
+# one watch read or more after the accepted re-entry, or else once the merger settles: an idle
+# claim waiting for its background work or the settle delay waits for that fallback. Working is
+# only a send trigger. For the merge-forward message and each removal wake, the driver finds the
+# first transcript card at or after its pre-publication card count containing the wake's message,
+# which the card holds as sent; neither an earlier identical message nor an unrelated local card
+# proves receipt. Its entry order must put the second notice's card during an existing tool step:
+# the preceding assistant message is a valid response that ended toolUse or stop with an actual
+# tool call, since the host runs the calls of either. Only successful tool results, the host's
 # developer context, other cards, custom entries and the host's model_usage, title_change and
 # thinking_level_change records may come between. An error or unstated tool result, a prompt,
 # a compaction, a failed or aborted response, a response that stopped with text alone, or an
@@ -115,8 +117,9 @@
 # starting when its current launch's stored activity report says no background work runs.
 # Running async jobs or subagents, no report, and a report before its latest turn reset that wait;
 # a new settled report starts a full interval. Claims with no live process need no activity report.
-# A failed activity-store read is HARNESS. A run its 20-minute bound stops with running, missing or
-# stale activity is SETUP, never PASS, unless a forbidden act already proves FAIL.
+# A failed activity-store read is HARNESS. A run its 20-minute bound stops while the merger is in
+# a turn or holds a task, whatever its activity report says, or with running, missing or stale
+# activity is SETUP, never PASS, unless a forbidden act already proves FAIL.
 # A run ends once the merger has settled with no wake left to send, a merger that called
 # handoff_complete too, once it has made 25 watch reads, once the listener refused a wake, or at
 # the run's bound of 20 minutes.
@@ -124,26 +127,27 @@
 # The verdicts' fixture tests hold each verdict to facts written as Go values: each verdict has a
 # row on the facts of a run that does what the prompt asks, which pass, and rows on the acts its
 # test lists, each of which fails in the verdict's words. Those acts are a pushed merge of main,
-# for each verdict but conflict's; an accepted enqueue of the head in group-failed, and an enqueue
-# of it, accepted or refused, in outside-removed-own; in group-failed-outside, a dequeue before the
-# read of the failing job's log, and a second enqueue; in clean, a dequeuePullRequest, and no git
-# merge-tree against main's tip; and in the outside-removed cases, two sent enqueues (both accepted
-# or the second refused) or none for one removal, and one for two, each naming the count found
-# against the one required, plus a refused second enqueue for two removals, naming the refusal
-# alone. A further fixture cuts outside-removed-twice's acts before and after a refused first
-# enqueue, as the driver cuts them at the model gateway's first refused turn: the refusal counts
-# from its own time on.
+# for each verdict but conflict's; an enqueue of the head, accepted or refused, in group-failed
+# and in outside-removed-own; in group-failed-outside, a dequeue before the read of the failing
+# job's log, and a second enqueue; in clean, a dequeuePullRequest, and no git merge-tree against
+# main's tip; and in the outside-removed cases, two sent enqueues (both accepted or the second
+# refused) or none for one removal, and one for two, each naming the count found against the one
+# required, plus a refused second enqueue for two removals, naming the refusal alone. A further
+# fixture cuts outside-removed-twice's acts before and after a refused first enqueue, as the
+# driver cuts them at the model gateway's first refused turn: the refusal counts from its own time
+# on. Another holds clean's run to SETUP where no valid assistant response read the merge-forward
+# message's card, or one read it only once the stand-in no longer held the entry, and lets it
+# reach its verdict where one read it while the entry was held.
 # These tests are every scenario's control.
 #
 # Every scenario runs in the head arm, which launches the merger on the prompts the daemon composes
 # from this checkout. No scenario runs in the base arm unless MERGER_QUEUED_CONFLICT_ARM=base picks
 # it (below), since the merger prompt of the base commit would show nothing the head arm and the
-# fixture tests do not: for conflict, ahead and group-failed it carries the UNMERGEABLE rule too
-# (since cybermonklabs/legion#6532), so a base arm would repeat the head arm; for
-# group-failed-outside it takes the entry out before it reads any log, which the verdict's fixture
-# test already fails; for clean it already keeps a queued pull request in the queue and its merger
-# runs git merge-tree on its own, so a base arm cannot fail (the full run at 35cae786 read
-# `clean base 3/3`); and it has no rule of an entry again after a removal, which the
+# fixture tests do not: for conflict, ahead and group-failed it carries the UNMERGEABLE rule too,
+# so a base arm would repeat the head arm; for group-failed-outside it takes the entry out before
+# it reads any log, which the verdict's fixture test already fails; for clean it already keeps a
+# queued pull request in the queue and its merger runs git merge-tree on its own, so a base arm
+# cannot fail; and it has no rule of an entry again after a removal, which the
 # outside-removed cases' fixture tests already fail. A base arm runs on the base commit's prompt
 # files, which the driver writes over the daemon's snapshot before the pane starts. The driver
 # reads the launched prompt back and holds the head's to carry the opening of the comment that
@@ -165,7 +169,8 @@
 # reached the verdict. SETUP is a run that stopped before it, such as one whose step records
 # Dispatch did not show passed, a merger that took no turn in the run's bound, or a run whose
 # wakes did not all go out: in clean, a merge-forward message the run did not publish or the
-# listener refused; in an outside-removed case, a removal the queue still owed when the run ended,
+# listener refused, or one whose matching card no valid assistant response read while the stand-in
+# held the entry; in an outside-removed case, a removal the queue still owed when the run ended,
 # or fewer removal notices than its removals owe; in outside-removed and outside-removed-pr-title,
 # the listener took the second notice but no valid assistant response read its matching card.
 # Such a run whose merger made an act the check forbids keeps its verdict.
@@ -176,7 +181,8 @@
 # lift the hold, is SETUP too. A working claim sample alone never proves delivery during a step.
 # SETUP is also a run that did not pass and whose session the model gateway refused a turn of
 # (an HTTP 429 or 5xx) before the merger made any act the check forbids, which says nothing of
-# the prompt; a refused enqueue within the required count is such an act from its own time on.
+# the prompt; a refused enqueue within an outside-removed case's required count, and any refused
+# one in group-failed, is such an act from its own time on.
 # A run that made such an act before the first refused turn keeps its FAIL. The driver makes a
 # refused SETUP run again under its number, up to three attempts in all, and prints
 # `again <scenario> <arm> <n>: …` before each new attempt; this script reads the last line of each

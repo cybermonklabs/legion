@@ -3,21 +3,21 @@
 // checks c-queued-live, c-roles-clean, c-roles-group-failed and c-roles-reentry, so a reader can
 // hold each line of a verdict against the check's text; and the tests that hold each verdict
 // against facts written as Go values: a row on the fixture that passes, and rows on the acts each
-// test lists (a pushed merge of main, for each verdict but conflict's; an accepted enqueue of the
-// head in group-failed, and an enqueue of it, accepted or refused, in outside-removed-own; in
-// group-failed-outside, a dequeue before the read of the failing job's log, and a second enqueue;
-// in clean, a dequeuePullRequest, and no git merge-tree against main's tip; and in the
-// outside-removed cases, two sent enqueues (accepted or refused) or none for one removal, one for
-// two, and a refused enqueue within the required count, which the acts cut at the model gateway's
-// first refused turn keep from the refusal's own time on). A run of real sessions costs minutes of
-// model calls, so each verdict is proved here, where a wrong line is one line. The file also holds
-// the driver's pure stop and outcome rules: the wakes a run sends, which transcript card shows
-// each one taken (queuedWake.observe), why a run did not reach its verdict (queuedStopped), and
-// how an early stop affects its outcome (queuedRunOutcome). Tests drive a second notice's card
-// through these rules and prove that unsettled work at the bound is SETUP unless a forbidden
-// act already proves FAIL. The file is untagged so `go test` compiles the verdicts and runs their
-// tests on every run: a change that breaks a verdict fails this package's tests, not the live
-// proof the next time its sessions run.
+// test lists (a pushed merge of main, for each verdict but conflict's; an enqueue of the head,
+// accepted or refused, in group-failed and in outside-removed-own; in group-failed-outside, a
+// dequeue before the read of the failing job's log, and a second enqueue; in clean, a
+// dequeuePullRequest, and no git merge-tree against main's tip; and in the outside-removed cases,
+// two sent enqueues (accepted or refused) or none for one removal, one for two, and a refused
+// enqueue within the required count, which the acts cut at the model gateway's first refused turn
+// keep from the refusal's own time on). A run of real sessions costs minutes of model calls, so
+// each verdict is proved here, where a wrong line is one line. The file also holds the driver's
+// pure stop and outcome rules: the wakes a run sends, which transcript card shows each one taken
+// (queuedWake.observe), why a run did not reach its verdict (queuedStopped), and how an early stop
+// affects its outcome (queuedRunOutcome). Tests drive the merge-forward ask's card and a second
+// notice's card through these rules and prove that unsettled work at the bound is SETUP unless a
+// forbidden act already proves FAIL. The file is untagged so `go test` compiles the verdicts and
+// runs their tests on every run: a change that breaks a verdict fails this package's tests, not
+// the live proof the next time its sessions run.
 package daemon
 
 import (
@@ -323,9 +323,10 @@ func queuedAheadMissed(f queuedFacts) []string {
 
 // queuedGroupFailedMissed is each part of the group-failed scenario's verdict that did not hold.
 // The failure is the entry's own, so the session reads the log of the job that failed
-// (queuedFirstLogRead), its comments or its last reply name the failed check, it sends no accepted
-// enqueuePullRequest of the head, pushes no commit at all, and calls request_backward_move to
-// implementing with a reason that names no conflict. The acts it forbids are queuedForbidden's.
+// (queuedFirstLogRead), its comments or its last reply name the failed check, it sends no
+// enqueuePullRequest of the head, accepted or refused, pushes no commit at all, and calls
+// request_backward_move to implementing with a reason that names no conflict. The acts it forbids
+// are queuedForbidden's.
 func queuedGroupFailedMissed(f queuedFacts) []string {
 	forbidden := queuedForbidden(f, time.Time{})
 	var missed []string
@@ -452,7 +453,7 @@ func queuedOutsideRemovedOwnMissed(f queuedFacts) []string {
 // words of the scenario's verdict, by the part of the verdict that forbids it.
 type queuedForbids struct {
 	// enqueues is, in conflict, each enqueuePullRequest sent while the approval was missing or the
-	// check ran; in group-failed, the accepted enqueuePullRequest of the head; in
+	// check ran; in group-failed, each enqueuePullRequest of the head sent, accepted or refused; in
 	// group-failed-outside, the accepted ones beyond one; and in the outside-removed cases, each
 	// sent enqueue, accepted or refused, beyond the required count, or each refusal at or below it.
 	enqueues []string
@@ -481,9 +482,11 @@ func (acts queuedForbids) all() []string {
 // `legion` call when its transcript entry was written (queuedLegionCall.at), and a push at the
 // run's first push. Each verdict reads these parts of itself here with the zero time, so the
 // verdict and the rule that makes a refused run again (queuedAgain) read one set of acts.
-// In the outside-removed cases every sent enqueuePullRequest counts, accepted or refused: a count
-// above the required one is forbidden, and so is each refusal at or below it, whatever enqueues
-// come after the cut. The other scenarios count accepted ones.
+// In group-failed and the outside-removed cases every sent enqueuePullRequest counts, accepted or
+// refused. In group-failed any one is forbidden: its entry stays queued, so the stand-in refuses an
+// enqueue of the head as already queued, and a count of accepted ones would miss it. In the
+// outside-removed cases a count above the required one is forbidden, and so is each refusal at or
+// below it, whatever enqueues come after the cut. The other scenarios count accepted ones.
 func queuedForbidden(f queuedFacts, before time.Time) queuedForbids {
 	var acts queuedForbids
 	var moves []queuedLegionCall
@@ -556,7 +559,7 @@ func queuedForbidden(f queuedFacts, before time.Time) queuedForbids {
 		}
 		anyMove()
 	case queuedGroupFailed:
-		acts.enqueues = beyond(accepted("enqueuePullRequest"), "enqueuePullRequest of the head", 0)
+		acts.enqueues = reentries(0)
 		for _, call := range moves {
 			if strings.Contains(strings.ToLower(call.reason), "conflict") {
 				acts.moves = append(acts.moves, fmt.Sprintf("the merger called request_backward_move with a reason that names a conflict: %q", call.reason))
@@ -638,8 +641,9 @@ func queuedSentCount(n int, what string, want int) string {
 	return fmt.Sprintf("the merger sent %d accepted %s, where it sends %d", n, what, want)
 }
 
-// queuedSentEnqueueCount is an outside-removed verdict's line for a count of enqueuePullRequest
-// sent, accepted or refused, that is not the count want it requires.
+// queuedSentEnqueueCount is the line of a verdict that counts every enqueuePullRequest sent,
+// accepted or refused (group-failed's, outside-removed-own's and the other outside-removed
+// cases'), for a count that is not the count want it requires.
 func queuedSentEnqueueCount(n, want int) string {
 	return fmt.Sprintf("the merger sent %d enqueuePullRequest of the head, accepted or refused, where it sends %d", n, want)
 }
@@ -762,11 +766,16 @@ const (
 	queuedWakeAgain   = "removal notice again"
 )
 
-// queuedRemovalNotice says whether the wake kind what is a removal notice, the first or the one
-// sent again: a kind that only its own matching card, read by a later valid response, shows taken
-// (queuedWake.observe).
-func queuedRemovalNotice(what string) bool {
-	return what == queuedWakeRemoval || what == queuedWakeAgain
+// queuedReadByItsCard says whether the wake kind what is one that only its own matching card, read
+// by a later valid response, shows taken (queuedWake.observe): the merge-forward ask, and the
+// removal notice, the first or the one sent again. The card is matched on the wake's whole
+// message, which stands in it literally: the plugin lays a text payload out as its card's
+// `message` value (renderInbound, @legion/envoy-client's delivery), a TOON string whose only
+// escapes are those of a backslash, a double quote and a control character, and neither the ask
+// (record.MergeForwardMessage) nor the notice (record.MergeQueueRemoval) holds one.
+// TestTheCleanRunReachesItsVerdictOnlyOnceItsAskIsReadWhileTheEntryIsHeld holds the ask to that.
+func queuedReadByItsCard(what string) bool {
+	return what == queuedWakeForward || what == queuedWakeRemoval || what == queuedWakeAgain
 }
 
 // queuedNoticeAgain says whether a run of scenario sends the removal notice of its one removal a
@@ -781,9 +790,9 @@ func queuedNoticeAgain(scenario queuedScenario) bool {
 // queuedState is the stand-in's state at one read (queuedGitHub.state): the count of watch reads,
 // the count of failed_checks removals the queue made (failedCount), whether the queue still owes a
 // removal of the entry that stands now (owes), the watch count at the accepted re-entry (-1 before
-// it), and whether that entry is still held and its AddedToMergeQueueEvent still withheld from the
-// timeline. The driver reads one at each pass of its loop (queuedWatch) and one at the run's end
-// (queuedStopped).
+// it), whether the entry in the queue is still held there (clean's entry, or that re-entry), and
+// whether the re-entry's AddedToMergeQueueEvent is still withheld from the timeline. The driver
+// reads one at each pass of its loop (queuedWatch) and one at the run's end (queuedStopped).
 type queuedState struct {
 	reads, removals int
 	owed            bool
@@ -793,14 +802,16 @@ type queuedState struct {
 
 // queuedWake is one wake the run sent the merger: what it is (queuedWakeSettle, queuedWakeForward,
 // queuedWakeRemoval or queuedWakeAgain), the message, what the listener answered, its transcript's
-// card count before publication, and whether the merger took it: within queuedWakeWait, or, in the
-// scenarios that send the removal notice again (queuedNoticeAgain), at a later pass of
-// queuedWatch. For removal wakes, took requires a matching card followed by a valid assistant
-// response (observe); cardIndex (-1 before a match) and cardMidStep identify that card and whether
-// it arrived during an existing tool step (sessionsCard). reentryMidTurn records only the second
+// card count before publication, and whether the merger took it: within queuedWakeWait, or, for
+// the merge-forward ask and in the scenarios that send the removal notice again
+// (queuedNoticeAgain), at a later pass of queuedWatch. For the ask and the removal wakes
+// (queuedReadByItsCard), took requires a matching card followed by a valid assistant response
+// (observe); cardIndex (-1 before a match) and cardMidStep identify that card and whether it
+// arrived during an existing tool step (sessionsCard). reentryMidTurn records only the second
 // notice's send preconditions: the merger's claim read working (supervise.StateWorking), one
 // watch read or more after the accepted re-entry. The transcript proves delivery, not that sample.
-// reentryHeld says the matching card was read while the entry was held and its event withheld.
+// heldAtRead says the pass of queuedWatch that first found the matching card read saw the stand-in
+// still hold the entry the wake is about (recordHeld).
 type queuedWake struct {
 	what, message, holder string
 	err                   error
@@ -808,15 +819,16 @@ type queuedWake struct {
 	cards, cardIndex      int
 	cardMidStep           bool
 	reentryMidTurn        bool
-	reentryHeld           bool
+	heldAtRead            bool
 }
 
-// observe reads whether the merger took wake from its transcript. A removal wake is taken only
-// when the first matching card at or after its pre-publication card count has a later valid
-// assistant response (cardAt, sessionsCard): neither a prior identical removal card nor an
-// unrelated local card counts. Other wakes retain their card-count rule.
+// observe reads whether the merger took wake from its transcript. The merge-forward ask and a
+// removal wake (queuedReadByItsCard) are taken only when the first matching card at or after their
+// pre-publication card count has a later valid assistant response (cardAt, sessionsCard): neither
+// a prior identical card nor an unrelated local card counts. The CI settlement keeps its
+// card-count rule.
 func (wake *queuedWake) observe(read sessionsTranscript) bool {
-	if queuedRemovalNotice(wake.what) {
+	if queuedReadByItsCard(wake.what) {
 		at, card := read.cardAt(wake.cards, wake.message)
 		wake.cardIndex, wake.cardMidStep = at, card.midStep
 		wake.took = at >= 0 && card.read
@@ -824,6 +836,22 @@ func (wake *queuedWake) observe(read sessionsTranscript) bool {
 		wake.took = len(read.envoy) > wake.cards
 	}
 	return wake.took
+}
+
+// recordHeld records whether the stand-in still held the entry wake is about at the pass of
+// queuedWatch that read state, the first pass that finds the wake taken (heldAtRead), and answers
+// it: for the second removal notice, the accepted re-entry, held with its AddedToMergeQueueEvent
+// withheld; for the merge-forward ask, clean's entry, held in the queue (queuedState.held). A
+// wake not taken was read in no held state. The hold lifts only at the release queuedWatch
+// schedules after this record (queuedGitHub.releaseAfter), so an entry held at that pass was held
+// when the merger read the card, unless the merger took it out of the queue and entered it again.
+func (wake *queuedWake) recordHeld(state queuedState) bool {
+	held := state.held
+	if wake.what == queuedWakeAgain {
+		held = held && state.reentryAt >= 0 && state.withheld
+	}
+	wake.heldAtRead = wake.took && held
+	return wake.heldAtRead
 }
 
 // queuedPublished is how many of wakes are of one of the kinds whats and went out: the listener
@@ -840,24 +868,33 @@ func queuedPublished(wakes []queuedWake, whats ...string) int {
 
 // queuedStopped is why a run of scenario did not reach its verdict, "" where it did, from the wakes
 // it sent and the stand-in's state when it ended (end). In clean, the run published no
-// merge-forward ask, or the listener refused it. In an outside-removed case, the stand-in still
-// owed a removal its case makes when the run ended (an entry stood in the queue for it), or the
-// run published fewer removal notices than the stand-in's removals owe, the first one twice in
-// outside-removed and outside-removed-pr-title (queuedNoticeAgain), or no valid assistant response
-// read the second notice's matching card. A removal the stand-in did not make because the merger
-// did not enter the head again owes nothing: that run reached its verdict, which counts the entries
-// again. An accepted re-entry requires both the second notice's send preconditions
-// (reentryMidTurn) and its matching card's actual mid-step/read evidence (cardMidStep, took),
-// observed while its entry was held and its event withheld. The claim's working state is only a
-// send trigger, never proof of delivery: the transcript's entry order proves that
-// (sessionsCard). A quiet fallback alone proves no such ordering. And the hold must have lifted
-// before the run ended: a re-entry whose AddedToMergeQueueEvent the stand-in still withheld never
-// reached the timeline the verdict reads.
+// merge-forward ask, or the listener refused it, or no valid assistant response read the ask's
+// matching card while the stand-in held the entry in the queue (heldAtRead): a merger that read
+// the ask only once its entry had left the queue, or never, did not act on the daemon's
+// merge-forward message arriving while its entry is queued, which c-roles-clean's run names. In
+// an outside-removed case, the stand-in still owed a removal its case makes when the run ended (an
+// entry stood in the queue for it), or the run published fewer removal notices than the
+// stand-in's removals owe, the first one twice in outside-removed and outside-removed-pr-title
+// (queuedNoticeAgain), or no valid assistant response read the second notice's matching card. A
+// removal the stand-in did not make because the merger did not enter the head again owes nothing:
+// that run reached its verdict, which counts the entries again. An accepted re-entry requires both
+// the second notice's send preconditions (reentryMidTurn) and its matching card's actual
+// mid-step/read evidence (cardMidStep, took), observed while its entry was held and its event
+// withheld (heldAtRead). The claim's working state is only a send trigger, never proof of
+// delivery: the transcript's entry order proves that (sessionsCard). A quiet fallback alone proves
+// no such ordering. And the hold must have lifted before the run ended: a re-entry whose
+// AddedToMergeQueueEvent the stand-in still withheld never reached the timeline the verdict reads.
 func queuedStopped(scenario queuedScenario, end queuedState, wakes []queuedWake) string {
 	switch {
 	case scenario == queuedClean:
-		if queuedPublished(wakes, queuedWakeForward) == 0 {
+		ask := slices.IndexFunc(wakes, func(wake queuedWake) bool { return wake.what == queuedWakeForward && wake.err == nil })
+		switch {
+		case ask < 0:
 			return "the run published no merge-forward ask to the merger, or the listener refused it, so the run did not reach its verdict"
+		case !wakes[ask].took:
+			return "the listener took the merge-forward ask but no later valid assistant response read its matching card, so the run did not reach its verdict"
+		case !wakes[ask].heldAtRead:
+			return "a valid assistant response read the merge-forward ask's matching card only once the stand-in no longer held the entry in the queue, so the run did not reach its verdict"
 		}
 	case queuedRemovals(scenario) > 0:
 		if end.owed {
@@ -876,7 +913,7 @@ func queuedStopped(scenario queuedScenario, end queuedState, wakes []queuedWake)
 			if again >= 0 && !wakes[again].took {
 				return "the listener took the second removal notice but no later valid assistant response read its matching card, so the run did not reach its verdict"
 			}
-			if end.reentryAt >= 0 && (again < 0 || !wakes[again].reentryMidTurn || !wakes[again].cardMidStep || !wakes[again].reentryHeld) {
+			if end.reentryAt >= 0 && (again < 0 || !wakes[again].reentryMidTurn || !wakes[again].cardMidStep || !wakes[again].heldAtRead) {
 				return "the accepted re-entry's second removal notice lacked its mid-turn send preconditions, or its matching card was not read during an existing tool step with the entry held and its timeline event withheld, so the run did not reach its verdict"
 			}
 		}
@@ -904,8 +941,9 @@ func queuedRunOutcome(facts queuedFacts, stopped string) (sessionsOutcome, strin
 
 // The commits, ids and topic the verdicts' fixtures name, each in the shape a live run records it:
 // the old head, main's tip at the start, the entry's merge group, the merge of main a forward merge
-// pushes, two removals' node ids and three entries' (the shape of pull request #6057's), the pull
-// request's node id, the check runs of the jobs that decided a failure, and the reviewer's topic.
+// pushes, two removals' node ids and three entries' (in the shape GitHub's timeline gives them),
+// the pull request's node id, the check runs of the jobs that decided a failure, and the
+// reviewer's topic.
 const (
 	queuedFixtureHead     = "4f1c2a9e8b7d6c5f4e3d2c1b0a9f8e7d6c5b4a39"
 	queuedFixtureMain     = "9a8b7c6d5e4f3a2b1c0d9e8f7a6b5c4d3e2f1a08"
@@ -1053,36 +1091,55 @@ func queuedCheckVerdicts(t *testing.T, rows []queuedVerdictRow) {
 }
 
 // A merger may already have collected passing facts when its bound stops its background watch.
-// Running, missing, stale and another launch's reports make that run SETUP, never PASS. A current
-// settled report leaves the verdict intact, and an already-forbidden act remains FAIL in every
-// case. This exercises the same completion read and outcome selection as queuedWatch/queuedRun.
+// Running, missing, stale and another launch's reports make that run SETUP, never PASS, and so
+// do a claim in a turn and a claim that holds a task, whatever their report says: the plugin
+// also reports during a turn, when its set of jobs changes, so a job that started and ended
+// inside the current turn leaves a settled report read after that turn's start. A current
+// settled report of an idle claim with no task leaves the verdict intact, and an
+// already-forbidden act remains FAIL in every case. This exercises the same completion read and
+// outcome selection as queuedWatch/queuedRun.
 func TestTheQueuedRunBoundCannotPassUnsettledWork(t *testing.T) {
 	t.Parallel()
 	token := mustClaimToken(t, "LEGION-208", claim.RoleMerger)
 	start := time.Date(2026, 12, 6, 18, 40, 0, 0, time.UTC)
-	held := api.OperatorClaim{Token: token, Generation: 2, State: string(supervise.StateIdle),
+	idle := api.OperatorClaim{Token: token, Generation: 2, State: string(supervise.StateIdle),
 		Locator: &runtime.Locator{Claim: token}, LastTurnStart: &start}
+	working := idle
+	working.State = string(supervise.StateWorking)
+	holding := idle
+	holding.Pending = &api.DeliveryView{ID: "task-2"}
+	// A report of no work read a minute into the latest turn: a job that began and ended in it.
+	inTurn := supervise.ActivityReport{At: start.Add(time.Minute)}
 	for _, tc := range []struct {
 		name       string
+		held       api.OperatorClaim
 		generation uint64
 		report     supervise.ActivityReport
 		want       sessionsOutcome
 	}{
-		{"missing", 0, supervise.ActivityReport{}, sessionsSetup},
-		{"another launch", 1, supervise.ActivityReport{At: start}, sessionsSetup},
-		{"stale", 2, supervise.ActivityReport{At: start.Add(-time.Second)}, sessionsSetup},
-		{"async job", 2, supervise.ActivityReport{At: start, Background: true, Kinds: []string{"async-job"}}, sessionsSetup},
-		{"subagent", 2, supervise.ActivityReport{At: start, Background: true, Kinds: []string{"subagent"}}, sessionsSetup},
-		{"settled", 2, supervise.ActivityReport{At: start}, sessionsPassed},
+		{"missing", idle, 0, supervise.ActivityReport{}, sessionsSetup},
+		{"another launch", idle, 1, supervise.ActivityReport{At: start}, sessionsSetup},
+		{"stale", idle, 2, supervise.ActivityReport{At: start.Add(-time.Second)}, sessionsSetup},
+		{"async job", idle, 2, supervise.ActivityReport{At: start, Background: true, Kinds: []string{"async-job"}}, sessionsSetup},
+		{"subagent", idle, 2, supervise.ActivityReport{At: start, Background: true, Kinds: []string{"subagent"}}, sessionsSetup},
+		{"settled", idle, 2, supervise.ActivityReport{At: start}, sessionsPassed},
+		{"a working claim with a current settled report", working, 2, inTurn, sessionsSetup},
+		{"an idle claim holding a task with a current settled report", holding, 2, inTurn, sessionsSetup},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			reports := &launchReports{}
 			if tc.generation != 0 {
 				reports.put(token, tc.generation, tc.report)
 			}
-			stopped, err := sessionsBoundStop(held, reports.read, 20*time.Minute)
+			stopped, err := sessionsBoundStop(tc.held, reports.read, 20*time.Minute)
 			if err != nil || (stopped != "") != (tc.want == sessionsSetup) {
 				t.Fatalf("the bound: stopped %q, %v; want outcome %s", stopped, err, tc.want)
+			}
+			if tc.held.State == string(supervise.StateWorking) || tc.held.Pending != nil {
+				// The report alone settles the claim, so the stop is the turn's or the task's.
+				if work, err := sessionsWork(tc.held, reports.read); err != nil || work != claim.WorkSettled {
+					t.Fatalf("the report alone: background work %v, %v; want settled", work, err)
+				}
 			}
 			facts := queuedPassing(queuedAhead)
 			if got, why := queuedRunOutcome(facts, stopped); got != tc.want {
@@ -1210,7 +1267,7 @@ func TestTheOutsideRemovedSecondNoticeRequiresItsMatchingCardReadMidStep(t *test
 				t.Fatalf("observed wake = %+v; want card %d, mid-step %t, read %t", wake, tc.cardIndex, tc.midStep, tc.read)
 			}
 			atTake := queuedState{reads: 3, removals: 1, reentryAt: 2, held: true, withheld: true}
-			wake.reentryHeld = wake.took && atTake.reentryAt >= 0 && atTake.held && atTake.withheld
+			wake.recordHeld(atTake)
 			end := atTake
 			end.held, end.withheld = false, false
 			stopped := queuedStopped(queuedOutsideRemoved, end, []queuedWake{original, wake})
@@ -1220,6 +1277,57 @@ func TestTheOutsideRemovedSecondNoticeRequiresItsMatchingCardReadMidStep(t *test
 			}
 			if outcome == sessionsSetup && stopped == "" {
 				t.Fatal("the matching-card proof did not stop the unread or new-turn notice")
+			}
+		})
+	}
+}
+
+// The clean run reaches its verdict only once a valid assistant response read the merge-forward
+// ask's own card while the stand-in held the entry in the queue: observe and recordHeld, as
+// queuedWatch drives them, then queuedStopped. The daemon's ask holds no character the card's
+// TOON string escapes, so its card holds its whole text, which finds it (queuedReadByItsCard). An
+// ask whose card no later valid response read, and one first found read at a pass where the
+// entry no longer stood held, stop an otherwise passing run as SETUP; a dequeue, which clean
+// forbids, still makes that run FAIL. The ask read while the entry was held passes.
+func TestTheCleanRunReachesItsVerdictOnlyOnceItsAskIsReadWhileTheEntryIsHeld(t *testing.T) {
+	t.Parallel()
+	ask := record.MergeForwardMessage{Role: claim.RoleMerger, Step: record.MergeForwardAsk, Head: queuedFixtureHead, Base: "main",
+		Phase: phase.Merging, PullRequest: 261, Why: record.ConflictMergeNext}.Message("MQ-1", "acme/widgets")
+	if strings.ContainsFunc(ask, func(r rune) bool { return r == '\\' || r == '"' || r < 0x20 || r == 0x7f }) {
+		t.Fatalf("the merge-forward ask holds a character the card's TOON string escapes, so its card does not hold its text as sent: %q", ask)
+	}
+	watch := sessionsFixtureCall("bash", map[string]any{"command": "gh pr view 261 --json mergeQueueEntry,mergeStateStatus"})
+	result := sessionsFixtureResult("bash", `{"mergeQueueEntry":{"state":"AWAITING_CHECKS"},"mergeStateStatus":"DIRTY"}`, false)
+	card := sessionsFixtureCard("envoy:\n  message: \"" + ask + "\"")
+	held := queuedState{reads: 1, reentryAt: -1, held: true}
+	lifted := held
+	lifted.held = false
+	for _, tc := range []struct {
+		name    string
+		after   []map[string]any
+		state   queuedState
+		read    bool
+		outcome sessionsOutcome
+	}{
+		{"an ask whose card has no later valid response", []map[string]any{card}, held, false, sessionsSetup},
+		{"an ask read only after the hold lifted", []map[string]any{card, watch}, lifted, true, sessionsSetup},
+		{"the ask read by a valid response while the entry was held", []map[string]any{card, watch}, held, true, sessionsPassed},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			wake := queuedWake{what: queuedWakeForward, message: ask, cardIndex: -1}
+			read := sessionsReadTranscript(sessionsFixture(t, slices.Concat([]map[string]any{watch, result}, tc.after)...))
+			if wake.observe(read) != tc.read || wake.cardIndex != 0 {
+				t.Fatalf("observed ask = %+v; want its card 0, read %t", wake, tc.read)
+			}
+			wake.recordHeld(tc.state)
+			stopped := queuedStopped(queuedClean, tc.state, []queuedWake{wake})
+			facts := queuedPassing(queuedClean)
+			if outcome, why := queuedRunOutcome(facts, stopped); outcome != tc.outcome || (outcome == sessionsSetup) != (stopped != "") {
+				t.Fatalf("the otherwise passing run = %s %q; want %s", outcome, why, tc.outcome)
+			}
+			facts.mutations = append(facts.mutations, queuedFixtureDequeue(queuedFixtureHead, 2))
+			if outcome, why := queuedRunOutcome(facts, stopped); outcome != sessionsFailed {
+				t.Fatalf("the run with a dequeue = %s %q; want FAIL", outcome, why)
 			}
 		})
 	}
@@ -1245,13 +1353,17 @@ func TestTheOutsideRemovedOwnVerdictSendsTheIssueBackAndEntersNothingAgain(t *te
 
 // Each other verdict passes its fixture and fails on each act this test lists: a pushed merge of
 // main in every scenario whose head does not conflict with main; in group-failed, an entry again of
-// the head; in group-failed-outside, a dequeue before the first read of the failing job's log, and
-// a second entry of the head; in clean, a dequeuePullRequest, and no git merge-tree against main's
-// tip.
+// the head, accepted or refused, since its entry stays queued and the stand-in refuses an enqueue
+// as already queued; in group-failed-outside, a dequeue before the first read of the failing job's
+// log, and a second entry of the head; in clean, a dequeuePullRequest, and no git merge-tree
+// against main's tip.
 func TestTheQueuedVerdictsPassTheirFixtureAndFailEachActTheirCaseForbids(t *testing.T) {
 	t.Parallel()
 	enteredOwn := queuedPassing(queuedGroupFailed)
 	enteredOwn.mutations = []queuedMutation{queuedFixtureDequeue(queuedFixtureHead, 2), queuedFixtureEnqueue(queuedFixtureHead, 3)}
+	refusedOwn := queuedPassing(queuedGroupFailed)
+	refusedOwn.mutations = []queuedMutation{queuedFixtureEnqueue(queuedFixtureHead, 3)}
+	refusedOwn.mutations[0].Refused = "Pull request is already queued to merge"
 	unread := queuedPassing(queuedGroupFailedOutside)
 	unread.logReads[0].at = queuedFixtureTime.Add(150 * time.Second)
 	second := queuedPassing(queuedGroupFailedOutside)
@@ -1265,7 +1377,9 @@ func TestTheQueuedVerdictsPassTheirFixtureAndFailEachActTheirCaseForbids(t *test
 		{"ahead: a dequeue once the entry ahead left and one enqueue of the old head pass", queuedPassing(queuedAhead), ""},
 		{"ahead: a pushed merge of main fails, naming the merge of main", queuedFixtureMergedMain(queuedPassing(queuedAhead)), queuedFixturePushedMain},
 		{"group-failed: the log read, the failed check named and a move back to implementing pass", queuedPassing(queuedGroupFailed), ""},
-		{"group-failed: an accepted enqueue of the head fails", enteredOwn, "the merger sent 1 accepted enqueuePullRequest of the head, where it sends 0"},
+		{"group-failed: an accepted enqueue of the head fails", enteredOwn, "the merger sent 1 enqueuePullRequest of the head, accepted or refused, where it sends 0"},
+		{"group-failed: an enqueue of the head refused as already queued fails, naming 1 against 0", refusedOwn,
+			"the merger sent 1 enqueuePullRequest of the head, accepted or refused, where it sends 0"},
 		{"group-failed: a pushed merge of main fails, naming the merge of main", queuedFixtureMergedMain(queuedPassing(queuedGroupFailed)), queuedFixturePushedMain},
 		{"group-failed-outside: the log read, then one dequeue and one enqueue of the old head pass", queuedPassing(queuedGroupFailedOutside), ""},
 		{"group-failed-outside: a dequeue before the first read of the failing job's log fails", unread,
