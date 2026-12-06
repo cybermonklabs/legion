@@ -375,16 +375,18 @@ type workflowRuntime struct {
 	// and then their tasks (compareTaskReads), which is what makes a second completion of the same
 	// task, while the first is still queued, one read rather than two.
 	handedOff *wakeSet[taskRead]
-	// mergeStates is each issue a fact owes a read of GitHub's merge state (queueMergeState, the
-	// engine's Config.ReadMergeState: a review with unresolved GitHub state or a head move on an
-	// active issue), each the start read
+	// mergeStates is each pull request (mergeTarget: its issue and its task) a fact owes a read of
+	// GitHub's merge state (queueMergeState, the engine's Config.ReadMergeState: a review with
+	// unresolved GitHub state or a head move on an active issue), each the start read
 	// found GitHub still computing (readIssuesAtStart), and each a second read of a conflicting head
 	// left reading no answer (queueMergeStateFollow), that readMergeStates has not started a ladder
-	// for yet; mergeStateQueued is what each of them asked for, the pull request its ladder hands
-	// to the reads of its base, as the read that handed it over held it, or nil for a climb
-	// (queueMergeStateFollow); and mergeStateRunning each issue whose ladder is still climbing
-	// (mergeStateRun), which is why a second fact of an issue already being read starts no second
-	// ladder. mergeStateRetry is how long a ladder waits between reads of a state GitHub answers
+	// for yet, in the order of their issues and tasks (compareMergeTargets); mergeStateQueued is
+	// what each of them asked for, the pull request its ladder hands to the reads of its base, as
+	// the read that handed it over held it, or nil for a climb (queueMergeStateFollow); and
+	// mergeStateRunning each pull request whose ladder is still climbing (mergeStateRun), which is
+	// why a second fact of a pull request already being read starts no second ladder, and why a
+	// fact of another task's pull request of the same issue starts a ladder of its own.
+	// mergeStateRetry is how long a ladder waits between reads of a state GitHub answers
 	// `unknown` for, the unit the reads after a ladder wait in, and how long the outbox's
 	// merge-queue read and second conflict read wait before they read again (mergeStateWait, which
 	// attach hands the outbox), mergeStateLadderWait when zero, which a test shortens
@@ -393,21 +395,22 @@ type workflowRuntime struct {
 	// baseReads is each base of a repository whose owed pull requests the daemon reads in batches
 	// (merge_state_batches.go's baseRead): a push to that base owes them a read (queueBaseMergeStates,
 	// the engine's Config.ReadBaseMergeStates), or a ladder handed it a head GitHub still answers
-	// `unknown` for (followOnBase). baseReadOf is the base each owed issue is read under,
-	// baseWake the bases readBaseMergeStates has not started a batch ladder for yet, and baseAsks
-	// the number of the last request put in any batch (putLocked, baseOwed.asked): one count for
-	// the runtime, so a batch made again for a base whose last batch ended reuses no number a climb
-	// or a read still holds. All of it is guarded by mergeStateMu, so a request moves an issue
-	// between a ladder of its own and its base's batch under one lock. baseChunk is how many pull
-	// requests one query of a batch asks for, baseReadChunk when zero, which a test shortens.
-	mergeStates       *wakeSet[string]
+	// `unknown` for (followOnBase). baseReadOf is the base each owed pull request is read under, by
+	// its target, baseWake the bases readBaseMergeStates has not started a batch ladder for yet,
+	// and baseAsks the number of the last request put in any batch (putLocked, baseOwed.asked): one
+	// count for the runtime, so a batch made again for a base whose last batch ended reuses no
+	// number a climb or a read still holds. All of it is guarded by mergeStateMu, so a request
+	// moves a pull request between a ladder of its own and its base's batch under one lock.
+	// baseChunk is how many pull requests one query of a batch asks for, baseReadChunk when zero,
+	// which a test shortens.
+	mergeStates       *wakeSet[mergeTarget]
 	mergeStateMu      sync.Mutex
-	mergeStateQueued  map[string]*record.PullRequest
-	mergeStateRunning map[string]*mergeStateRun
+	mergeStateQueued  map[mergeTarget]*record.PullRequest
+	mergeStateRunning map[mergeTarget]*mergeStateRun
 	mergeStateRetry   time.Duration
 	baseWake          *wakeSet[string]
 	baseReads         map[string]*baseRead
-	baseReadOf        map[string]string
+	baseReadOf        map[mergeTarget]string
 	baseAsks          uint64
 	baseChunk         int
 	// gates is each installation's GraphQL queries, by the implement App's scope for the owner
@@ -873,8 +876,8 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, proje
 		failed:     make(chan error, 1),
 		rereadWake: make(chan struct{}, 1), recoverWake: make(chan struct{}, 1), heardWake: make(chan struct{}, 1),
 		heldWake: make(chan struct{}, 1), liveWake: make(chan struct{}, 1), followWake: make(chan struct{}, 1),
-		readied: newWakeSet[claim.Token](), handedOff: newWakeSetBy(compareTaskReads), mergeStates: newWakeSet[string](),
-		mergeStateRunning: map[string]*mergeStateRun{}, baseWake: newWakeSet[string](), etags: githubrest.NewETags(etagBytes),
+		readied: newWakeSet[claim.Token](), handedOff: newWakeSetBy(compareTaskReads), mergeStates: newWakeSetBy(compareMergeTargets),
+		mergeStateRunning: map[mergeTarget]*mergeStateRun{}, baseWake: newWakeSet[string](), etags: githubrest.NewETags(etagBytes),
 		controllerWake: cfg.ControllerWakeInterval, githubAPI: githubAPI, now: clock, graphQLShare: cfg.GitHubGraphQLShare, appCalls: appCalls,
 		defaultBranches: newDefaultBranches(tokens, repos, githubAPI, defaultBranchTTL, time.Now),
 		rates:           rates, ownsTransport: ownsTransport,

@@ -146,9 +146,10 @@ type outbox struct {
 	// later GraphQL answer than the read's; and mergeStateWait is how long a read row waits
 	// before it reads again. The two rows that read a pull request use them: the merge-queue read
 	// (mergeQueueRead) and the second read of a conflicting head (conflictConfirm), whose every
-	// read is bounded by issueRead. queueMergeStateFollow hands an issue's pull request, as the
-	// row's own read of the record held it, to the merge-state reader to follow GitHub's merge
-	// state for, which the second read does when its last attempt read no answer. All four are the
+	// read is bounded by issueRead. queueMergeStateFollow hands a pull request, by its target
+	// (mergeTarget, its issue and its task) and as the row's own read of the record held it, to
+	// the merge-state reader to follow GitHub's merge state for, which the second read does when
+	// its last attempt read no answer. All four are the
 	// workflow runtime's own
 	// (workflowRuntime.readPullRequest, workflowRuntime.applyMergeability,
 	// workflowRuntime.mergeStateWait, workflowRuntime.queueMergeStateFollow), set by attach after
@@ -160,7 +161,7 @@ type outbox struct {
 	readPullRequest       func(context.Context, record.PullRequest) (githubrest.Client, githubPullRequest, error)
 	applyMergeability     func(ctx context.Context, github githubrest.Client, pr record.PullRequest, pull githubPullRequest, readAt time.Time, eventID string) (intake.PullRequestMergeability, error)
 	mergeStateWait        func() time.Duration
-	queueMergeStateFollow func(issue string, follow *record.PullRequest)
+	queueMergeStateFollow func(target mergeTarget, follow *record.PullRequest)
 	// deployment is the roles a step can name as the running workflow engine holds them
 	// (workflow.Engine.Deployment), which attach takes from the runtime's engine. It is read when
 	// judging merge-forward messages (workflow.MergeForwardAt): a row queued for a role of the

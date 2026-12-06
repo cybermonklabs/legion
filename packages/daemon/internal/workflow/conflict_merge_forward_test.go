@@ -1168,7 +1168,7 @@ func legacyRoundAsk(t *testing.T, pool *pgxpool.Pool, after time.Duration, why r
 // the batch owes it one read rather than a ladder (classify.MergeStateReadOnce).
 func readingEngine(asked *[]string) *Engine {
 	engine := mergingEngineAt(firstConflictRead)
-	engine.cfg.ReadMergeState = func(issue string) { *asked = append(*asked, issue) }
+	engine.cfg.ReadMergeState = func(issue string, _ record.TaskID) { *asked = append(*asked, issue) }
 	engine.cfg.ReadBaseMergeStates = func(_, _ string, reads []BaseRead) {
 		for _, read := range reads {
 			issue := read.Issue

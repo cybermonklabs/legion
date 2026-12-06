@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -70,24 +71,59 @@ const (
 	mergeStateFollowWaits = 20
 )
 
-// queueMergeState is what the workflow asks for when a fact of one pull request owes a read of
-// GitHub's merge state for an issue's open pull request (workflow's askMergeState, the engine's
-// Config.ReadMergeState): a review round the fact leaves waiting on GitHub's answer for the head,
-// or ended by an approval the fact did not move on, a recorded technical review on a confirmed
-// conflicting head, or a head move on an active issue. A push to a base asks for its reads all
-// at once instead (queueBaseMergeStates). The daemon's start asks for a ladder for each issue
-// outside merging whose start read found GitHub still computing the merge state
-// (readIssuesAtStart, ladderAtStart). It queues a ladder of reads for issue that starts with
-// a climb (queueMergeStateFollow, with no pull request to follow). It only records the
-// issue and wakes the reader, so the fact's own transaction waits for no GitHub call, and a second
-// fact of the same issue queued before the reader takes it is one ladder rather than two. A
-// runtime with no reader - the API-only daemon, and a test that drives the ladder itself - queues
-// nothing.
-func (w *workflowRuntime) queueMergeState(issue string) {
-	w.queueMergeStateFollow(issue, nil)
+// mergeTarget is the one pull request a merge-state read is of: its issue, and its task, the task
+// its branch holds (record.PullRequest.Task, through record.TaskOf), the zero TaskID for a pull
+// request whose branch names no plan task, as every pull request of a run with no plan rows is.
+// Each ladder (mergeStates, mergeStateQueued, mergeStateRunning) and each place in a base's batch
+// (baseRead.owed, baseReadOf) is one target's, so two pull requests of one issue are each read,
+// answered and read again on their own, and each read of a target reads that target's own record
+// (targetRecord).
+type mergeTarget struct {
+	issue string
+	task  record.TaskID
 }
 
-// queueMergeStateFollow records that issue is owed a ladder (mergeStateQueued) and wakes the
+// mergeTargetOf is the target of pr, a pull request a read holds.
+func mergeTargetOf(pr record.PullRequest) mergeTarget {
+	task, _ := record.TaskOf(pr.Task)
+	return mergeTarget{issue: pr.Issue, task: task}
+}
+
+// compareMergeTargets orders targets by their issues and then their tasks.
+func compareMergeTargets(a, b mergeTarget) int {
+	return cmp.Or(cmp.Compare(a.issue, b.issue), cmp.Compare(a.task.String(), b.task.String()))
+}
+
+// targetRecord reads target's own record (issueRecords), whose pull request is target's: for a
+// named task the record of that task (issueRecord), which holds no pull request once the plan no
+// longer holds the task, and for the zero task the record of the pull request whose branch names
+// no plan task (issueRecordNamingNoTask). It selects no task of its own, so a read of one task's
+// pull request never reads the pull request of the task the implementer's latest row runs.
+func (w *workflowRuntime) targetRecord(ctx context.Context, target mergeTarget) (issueRecords, error) {
+	if target.task == (record.TaskID{}) {
+		return issueRecordNamingNoTask(ctx, w.pool, w.records, target.issue)
+	}
+	return issueRecord(ctx, w.pool, w.records, target.issue, target.task)
+}
+
+// queueMergeState is what the workflow asks for when a fact of one pull request owes a read of
+// GitHub's merge state for it (workflow's askMergeState, the engine's Config.ReadMergeState), which
+// names the pull request by its issue and its task: a review round the fact leaves waiting on
+// GitHub's answer for the head, or ended by an approval the fact did not move on, a recorded
+// technical review on a confirmed conflicting head, or a head move on an active issue. A push to a
+// base asks for its reads all at once instead (queueBaseMergeStates). The daemon's start asks for a
+// ladder for each pull request outside merging whose start read found GitHub still computing the
+// merge state (readIssuesAtStart, ladderAtStart). It queues a ladder of reads for that pull request
+// (mergeTarget) that starts with a climb (queueMergeStateFollow, with no pull request to follow).
+// It only records the target and wakes the reader, so the fact's own transaction waits for no
+// GitHub call, and a second fact of the same pull request queued before the reader takes it is one
+// ladder rather than two. A runtime with no reader - the API-only daemon, and a test that drives
+// the ladder itself - queues nothing.
+func (w *workflowRuntime) queueMergeState(issue string, task record.TaskID) {
+	w.queueMergeStateFollow(mergeTarget{issue: issue, task: task}, nil)
+}
+
+// queueMergeStateFollow records that target is owed a ladder (mergeStateQueued) and wakes the
 // reader (readMergeStates): follow is the pull request the ladder hands to the reads of its base
 // at once (followOnBase), as the read that hands it over held it - its repository, its base and
 // the head that read was made at - and nil for a ladder that starts with a climb
@@ -96,86 +132,87 @@ func (w *workflowRuntime) queueMergeState(issue string) {
 // read (conflict_confirm.go's conflictConfirm, which attach hands this): reads of its head that
 // follow GitHub's merge state as the reads after a climb that ended on `unknown` do (followBase),
 // the first of them after twice the ladder's wait, with no climb before them, since the second
-// read's attempts were that climb (dispatch://INFRA-4374 R4). Their CONFLICTING answer is applied
-// as every read's is, so it records a first conflicting read of the head and the second read
-// starts again (R2).
+// read's attempts were that climb. Their CONFLICTING answer is applied as every read's is, so it
+// records a first conflicting read of the head and the second read starts again.
 //
-// Asking for a climb leaves the issue in its base's reads; the climb takes it out of them, and
+// Asking for a climb leaves the target in its base's reads; the climb takes it out of them, and
 // when, by climbMergeState's rule. The base's reads do not wait for a climb that runs: they read
-// the issue while it is theirs, and a read of the base that took the issue up before the climb
-// took it can still apply its answer, since readChunk checks that its batch holds the issue just
+// the target while it is theirs, and a read of the base that took the target up before the climb
+// took it can still apply its answer, since readChunk checks that its batch holds the target just
 // before it applies one. So a pull request can be read by its own climb and by its base's reads at
 // once. That costs a read and nothing more: the workflow records an answer only for the head the
 // record holds, and drops one read before the answer the record holds (workflow's mergeability).
-// An issue whose ladder already runs takes the request as a request for a read, and its ladder
+// A target whose ladder already runs takes the request as a request for a read, and its ladder
 // climbs again.
 //
-// A climb asked for before the reader takes the issue outranks a follow asked for beside it, in
+// A climb asked for before the reader takes the target outranks a follow asked for beside it, in
 // either order: the climb reads at once and follows in turn while GitHub answers `unknown`, and
 // the fact that asked for it can have moved the head off the one the follow would read. Of two
 // follows, the later one's pull request stands. A runtime with no reader records nothing.
-func (w *workflowRuntime) queueMergeStateFollow(issue string, follow *record.PullRequest) {
-	if w.mergeStates == nil || issue == "" {
+func (w *workflowRuntime) queueMergeStateFollow(target mergeTarget, follow *record.PullRequest) {
+	if w.mergeStates == nil || target.issue == "" {
 		return
 	}
 	w.mergeStateMu.Lock()
 	if w.mergeStateQueued == nil {
-		w.mergeStateQueued = map[string]*record.PullRequest{}
+		w.mergeStateQueued = map[mergeTarget]*record.PullRequest{}
 	}
-	if queued, ok := w.mergeStateQueued[issue]; follow == nil || !ok || queued != nil {
-		w.mergeStateQueued[issue] = follow
+	if queued, ok := w.mergeStateQueued[target]; follow == nil || !ok || queued != nil {
+		w.mergeStateQueued[target] = follow
 	}
 	w.mergeStateMu.Unlock()
-	w.mergeStates.add(issue)
+	w.mergeStates.add(target)
 }
 
-// readMergeStates runs a ladder for each issue queueMergeStateFollow queued, until ctx ends: each
-// wake takes every issue queued since the last one, in the order of their keys, and runs its
-// ladder on a goroutine of its own, so one issue's waits hold up no other's. The ladder starts as
-// the issue's request asked (mergeStateQueued): with a climb, or by handing the pull request a
-// second read handed over to its base. An issue whose ladder is still climbing starts no second
-// one, and is marked as asked again instead, whichever kind of ladder it asked for: the running
-// ladder climbs once more when its climb ends (mergeStateLadder), so the fact that asked is
-// answered by a read made after it, which a ladder already past its last read would not be.
-// Dropping the request outright left the issue standing at whatever the running ladder's last
-// answer was, though the fact behind it - a check that concluded, a push, a review - is exactly
-// what changes GitHub's answer (dispatch://INFRA-714 R4).
+// readMergeStates runs a ladder for each pull request queueMergeStateFollow queued (mergeTarget),
+// until ctx ends: each wake takes every target queued since the last one, in the order of their
+// issues and tasks, and runs its ladder on a goroutine of its own, so one pull request's waits hold
+// up no other's, another task's of the same issue among them. The ladder starts as the target's
+// request asked (mergeStateQueued): with a climb, or by handing the pull request a second read
+// handed over to its base. A target whose ladder is still climbing starts no second one, and is
+// marked as asked again instead, whichever kind of ladder it asked for: the running ladder climbs
+// once more when its climb ends (mergeStateLadder), so the fact that asked is answered by a read
+// made after it, which a ladder already past its last read would not be. Dropping the request
+// outright left the pull request standing at whatever the running ladder's last answer was,
+// though the fact behind it - a check that concluded, a push, a review - is exactly what changes
+// GitHub's answer.
 //
-// mergeStateRunning is that bookkeeping: an issue is in it while its ladder runs
-// (mergeStateRun). An issue a wake carries with no request standing in mergeStateQueued is skipped:
-// its request was recorded while an earlier wake took the issue, and that wake took it up.
+// mergeStateRunning is that bookkeeping: a target is in it while its ladder runs
+// (mergeStateRun). A target a wake carries with no request standing in mergeStateQueued is
+// skipped: its request was recorded while an earlier wake took the target, and that wake took it
+// up.
 //
 // It runs the reader of the bases' batches beside it for as long as it runs
 // (readBaseMergeStates), since its ladders hand their follows to them.
 func (w *workflowRuntime) readMergeStates(ctx context.Context) {
 	go w.readBaseMergeStates(ctx)
 	for {
-		issues, ok := w.mergeStates.take(ctx)
+		targets, ok := w.mergeStates.take(ctx)
 		if !ok {
 			return
 		}
 		w.mergeStateMu.Lock()
 		if w.mergeStateRunning == nil {
-			w.mergeStateRunning = map[string]*mergeStateRun{}
+			w.mergeStateRunning = map[mergeTarget]*mergeStateRun{}
 		}
-		started := make(map[string]*record.PullRequest, len(issues))
-		for _, issue := range issues {
-			follow, queued := w.mergeStateQueued[issue]
+		started := make(map[mergeTarget]*record.PullRequest, len(targets))
+		for _, target := range targets {
+			follow, queued := w.mergeStateQueued[target]
 			if !queued {
 				continue
 			}
-			delete(w.mergeStateQueued, issue)
-			if run, running := w.mergeStateRunning[issue]; running {
+			delete(w.mergeStateQueued, target)
+			if run, running := w.mergeStateRunning[target]; running {
 				run.asked = true
 				continue
 			}
-			w.mergeStateRunning[issue] = &mergeStateRun{}
-			started[issue] = follow
+			w.mergeStateRunning[target] = &mergeStateRun{}
+			started[target] = follow
 		}
 		w.mergeStateMu.Unlock()
-		for _, issue := range issues {
-			if follow, start := started[issue]; start {
-				go w.mergeStateLadder(store.ForConcurrentWorker(ctx), issue, follow)
+		for _, target := range targets {
+			if follow, start := started[target]; start {
+				go w.mergeStateLadder(store.ForConcurrentWorker(ctx), target, follow)
 			}
 		}
 	}
@@ -187,43 +224,43 @@ type mergeStateRun struct {
 	asked bool
 }
 
-// mergeStateLadder runs issue's ladder: it climbs (climbMergeState) - or, when follow names a pull
-// request, hands it to its base's reads at once instead (queueMergeStateFollow) - hands the pull
-// request a climb ended on `unknown` for to its base's reads (followOnBase), and climbs again for
-// as long as something asked for another climb (mergeStateEnds); it leaves the issue unmarked as
-// running when it returns.
-func (w *workflowRuntime) mergeStateLadder(ctx context.Context, issue string, follow *record.PullRequest) {
+// mergeStateLadder runs target's ladder: it climbs (climbMergeState) - or, when follow names a
+// pull request, hands it to its base's reads at once instead (queueMergeStateFollow) - hands the
+// pull request a climb ended on `unknown` for to its base's reads (followOnBase), and climbs again
+// for as long as something asked for another climb (mergeStateEnds); it leaves the target unmarked
+// as running when it returns.
+func (w *workflowRuntime) mergeStateLadder(ctx context.Context, target mergeTarget, follow *record.PullRequest) {
 	for {
 		if follow == nil {
-			follow = w.climbMergeState(ctx, issue)
+			follow = w.climbMergeState(ctx, target)
 		}
 		if follow != nil {
-			w.followOnBase(issue, *follow)
+			w.followOnBase(target, *follow)
 		}
-		if w.mergeStateEnds(ctx, issue) {
+		if w.mergeStateEnds(ctx, target) {
 			return
 		}
 		follow = nil
 	}
 }
 
-// mergeStateEnds says whether issue's ladder ends here, and is the one place the issue's mark is
+// mergeStateEnds says whether target's ladder ends here, and is the one place the target's mark is
 // taken off: it ends unless a request arrived while the climb ran and ctx is still live, and it is
 // read under the lock readMergeStates marks under, so a request made during the last read is
 // either marked before this reads it - and climbs - or lands after the mark is gone and starts a
 // ladder of its own.
-func (w *workflowRuntime) mergeStateEnds(ctx context.Context, issue string) bool {
+func (w *workflowRuntime) mergeStateEnds(ctx context.Context, target mergeTarget) bool {
 	w.mergeStateMu.Lock()
 	defer w.mergeStateMu.Unlock()
-	if run := w.mergeStateRunning[issue]; run != nil && run.asked && ctx.Err() == nil {
+	if run := w.mergeStateRunning[target]; run != nil && run.asked && ctx.Err() == nil {
 		run.asked = false
 		return false
 	}
-	delete(w.mergeStateRunning, issue)
+	delete(w.mergeStateRunning, target)
 	return true
 }
 
-// climbMergeState reads GitHub's merge state for issue's pull request until GitHub answers with
+// climbMergeState reads GitHub's merge state for target's pull request until GitHub answers with
 // one the round can decide on, at most mergeStateLadderReads times, mergeStateLadderWait apart.
 // GitHub's `unknown` says it is still computing the state, and a `blocked` answer missing part of
 // what the round decides it on - mergeability not computed, no rollup of the head's checks, no
@@ -238,56 +275,55 @@ func (w *workflowRuntime) mergeStateEnds(ctx context.Context, issue string) bool
 // an `unknown` it answers the pull request the last `unknown` was read of, so the head goes to its
 // base's reads as after the last read, and they read it until GitHub answers it a state, as they
 // keep a pull request whose read fails owed (readBase): a failed read says nothing of the head, and
-// GitHub has already answered that it is still computing it (dispatch://INFRA-4374 R4). A read
-// that fails before any `unknown` answers the pull request the record holds, on its own base,
-// when no base's reads hold the issue yet, so those reads read it until GitHub answers: a round
+// GitHub has already answered that it is still computing it. A read that fails before any
+// `unknown` answers the pull request the record holds, on its own base,
+// when no base's reads hold the target yet, so those reads read it until GitHub answers: a round
 // that waits quietly on the head has no event coming that would read it again. Where a base's
-// reads already hold the issue it answers nil, and they read it on their own ladder. A read that
+// reads already hold the target it answers nil, and they read it on their own ladder. A read that
 // fails on the record's read answers nil, as there is no pull request to hand. A read
 // GitHub answered whose answer the record did not take (errUnapplied: the database failed the
 // write) ends the climb and answers that read's pull request, whatever GitHub answered, so its
 // base's reads read it again on its ladder: the record still holds what it held before, and
-// nothing else would read the head again until its next event (dispatch://INFRA-4374 R4).
+// nothing else would read the head again until its next event.
 //
-// The climb takes the issue out of its base's reads once: after its first read, when GitHub
+// The climb takes the target out of its base's reads once: after its first read, when GitHub
 // answered and the record took the answer, or the record held no open pull request to read, and
-// only under the request the base held the issue under when the climb began (leaveBase). It does
+// only under the request the base held the target under when the climb began (leaveBase). It does
 // not take it out when it is asked, or before that read: a first read that fails has nothing to
-// hand back, and an issue its base followed would then be read by nobody until its next event
-// (dispatch://INFRA-4374 R4). A request put in while the first read ran - a push to the base,
-// whose own read reads the head after that push, where the first read may have read it before -
-// stands.
-func (w *workflowRuntime) climbMergeState(ctx context.Context, issue string) *record.PullRequest {
-	key, asked := w.heldUnder(issue)
+// hand back, and a target its base followed would then be read by nobody until its next event. A
+// request put in while the first read ran - a push to the base, whose own read reads the head after
+// that push, where the first read may have read it before - stands.
+func (w *workflowRuntime) climbMergeState(ctx context.Context, target mergeTarget) *record.PullRequest {
+	key, asked := w.heldUnder(target)
 	var unknown *record.PullRequest
 	for read := 1; ; read++ {
-		state, incomplete, pr, err := w.readMergeState(ctx, issue)
+		state, incomplete, pr, err := w.readMergeState(ctx, target)
 		if err != nil {
 			if ctx.Err() != nil {
 				return nil
 			}
 			if errors.Is(err, errUnapplied) {
 				w.log.Warn("github: the record did not take GitHub's merge state for an issue whose read was asked for; the reads of its base read it again",
-					"issue", issue, "head", pr.HeadSHA, "read", read, "answered", string(state), "error", err)
+					"issue", target.issue, "task", target.task.String(), "head", pr.HeadSHA, "read", read, "answered", string(state), "error", err)
 				return pr
 			}
 			// A read that fails before any `unknown` hands the record's pull request to its base's
-			// reads when no base holds the issue yet: nothing else would read the head until its
-			// next event, and a round that waits quietly on it has none coming (dispatch://INFRA-4192
-			// review 6049029052). A base that already holds it reads it on its own ladder.
+			// reads when no base holds the target yet: nothing else would read the head until its
+			// next event, and a round that waits quietly on it has none coming. A base that already
+			// holds it reads it on its own ladder.
 			handed := unknown
 			if handed == nil && key == "" {
 				handed = pr
 			}
 			w.log.Warn("read GitHub's merge state for an issue whose read was asked for; the record stands as it was until the next read",
-				"issue", issue, "read", read, "handedToBase", handed != nil, "error", err)
+				"issue", target.issue, "task", target.task.String(), "read", read, "handedToBase", handed != nil, "error", err)
 			if pr != nil {
 				w.readFailed(ctx, *pr)
 			}
 			return handed
 		}
 		if read == 1 {
-			w.leaveBase(key, issue, asked)
+			w.leaveBase(key, target, asked)
 		}
 		if !incomplete {
 			return nil
@@ -304,38 +340,38 @@ func (w *workflowRuntime) climbMergeState(ctx context.Context, issue string) *re
 	}
 }
 
-// followOnBase hands pr, issue's pull request as the read before it held it - a climb whose last
+// followOnBase hands pr, target's pull request as the read before it held it - a climb whose last
 // read GitHub answered `unknown` for, or a second read of a conflict that read no answer - to the
 // reads of the base it is on (queueBaseReads, as a follow): those reads read its head again on the
 // follow's waits, in one query with every other pull request of that base GitHub still answers
-// `unknown` for, until GitHub answers a state (dispatch://INFRA-4374 R4). It reads no record of
-// its own, since the read before it has just read one: a failed read here would leave the head
-// unread until its next event, where the base's reads keep an issue whose record read fails owed
-// and read it at its next turn (readBase). Their first read of the issue checks the record, and
+// `unknown` for, until GitHub answers a state. It reads no record of its own, since the read
+// before it has just read one: a failed read here would leave the head
+// unread until its next event, where the base's reads keep a target whose record read fails owed
+// and read it at its next turn (readBase). Their first read of the target checks the record, and
 // ends the follow on its end line once the record no longer holds the pull request open at that
 // head.
-func (w *workflowRuntime) followOnBase(issue string, pr record.PullRequest) {
+func (w *workflowRuntime) followOnBase(target mergeTarget, pr record.PullRequest) {
 	repository, err := w.baseRepository(pr)
 	if err != nil {
 		w.log.Warn("github: hand a head GitHub answers unknown for to the reads of its base; nothing reads it again until its next event",
-			"issue", issue, "head", pr.HeadSHA, "error", err)
+			"issue", target.issue, "task", target.task.String(), "head", pr.HeadSHA, "error", err)
 		return
 	}
-	w.queueBaseReads(repository, pr.Base, []baseRequest{{issue: issue, head: pr.HeadSHA}}, false)
+	w.queueBaseReads(repository, pr.Base, []baseRequest{{target: target, head: pr.HeadSHA}}, false)
 }
 
-// readOnceOnBase puts pr, the open pull request the record holds for issue, in the batch of the
+// readOnceOnBase puts pr, the open pull request the record holds for target, in the batch of the
 // base it is on as one read (baseOwed.once), as a push to that base asks it for an issue in
 // merging (queueBaseMergeStates): the start read of an issue in merging was to be its one read,
 // and it failed (startReadFailed). Like followOnBase it reads no record of its own.
-func (w *workflowRuntime) readOnceOnBase(issue string, pr record.PullRequest) {
+func (w *workflowRuntime) readOnceOnBase(target mergeTarget, pr record.PullRequest) {
 	repository, err := w.baseRepository(pr)
 	if err != nil {
 		w.log.Warn("github: hand the one read of a merging head whose start read failed to the reads of its base; nothing reads it again until its next event",
-			"issue", issue, "head", pr.HeadSHA, "error", err)
+			"issue", target.issue, "task", target.task.String(), "head", pr.HeadSHA, "error", err)
 		return
 	}
-	w.queueBaseReads(repository, pr.Base, []baseRequest{{issue: issue, once: true}}, true)
+	w.queueBaseReads(repository, pr.Base, []baseRequest{{target: target, once: true}}, true)
 }
 
 // baseRepository returns the serving repository for a pull request with a named base.
@@ -378,26 +414,27 @@ func (w *workflowRuntime) mergeStateWait() time.Duration {
 // what it held before the read, so the pull request is owed a read still.
 var errUnapplied = errors.New("the record did not take GitHub's answer")
 
-// readMergeState reads issue's pull request from GitHub once (one GET /pulls/{number}) and applies
-// what it says about merging that head into its base (applyMergeability, the same fact the
+// readMergeState reads target's pull request from GitHub once (one GET /pulls/{number}) and
+// applies what it says about merging that head into its base (applyMergeability, the same fact the
 // per-issue read applies), answering GitHub's merge state as that read found it, whether that
 // answer is one the readers read again (answerIncomplete: `unknown`, or `blocked` missing part of
 // what the round decides it on), and the pull request the record held when it read, as the reads
-// of its base follow it (followed). The pull request is the one the per-issue read judges for the
-// issue with no task named (issueRecords.pullRequest): its implementer's task's, else the task's
-// that merges, and the issue's own for a run with no plan rows. An issue whose record holds no such
-// open pull request is read from nothing and answers record.MergeStateUnread, complete, and no pull
-// request: the state belongs to a pull request, and there is none. An answer whose apply failed is
-// answered with all three, and an error that is errUnapplied.
+// of its base follow it (followed). The pull request is target's own (targetRecord): the pull
+// request of target's task, and for the zero task the one whose branch names no plan task, the
+// issue's own for a run with no plan rows; never another task's of the same issue. A target whose
+// record holds no such open pull request - none recorded, or a task the plan no longer holds - is
+// read from nothing and answers record.MergeStateUnread, complete, and no pull request: the state
+// belongs to a pull request, and there is none. An answer whose apply failed is answered with all
+// three, and an error that is errUnapplied.
 //
 // The fact names the head GitHub answered for, which the engine records the answer against only
 // while the record still stands at it (workflow's mergeability): this ladder reads GitHub with no
 // transaction of its own, and a push can land while it waits. The ladder reads on, since what it
 // answers is GitHub's state for the head it read, and the push the record took is itself a fact
 // that asks for a read of the head it left (workflow's askMergeState).
-func (w *workflowRuntime) readMergeState(ctx context.Context, issue string) (record.MergeState, bool, *record.PullRequest, error) {
+func (w *workflowRuntime) readMergeState(ctx context.Context, target mergeTarget) (record.MergeState, bool, *record.PullRequest, error) {
 	ctx = githubrate.WithCaller(ctx, callerMergeStateReads)
-	stored, err := issueRecordSelectedTask(ctx, w.pool, w.records, issue)
+	stored, err := w.targetRecord(ctx, target)
 	if err != nil {
 		return record.MergeStateUnread, false, nil, err
 	}

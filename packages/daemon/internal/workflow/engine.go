@@ -152,17 +152,21 @@ type Config struct {
 	// GitHub's merge state (askMergeState, by mergeStateOwed), to read it for the pull
 	// request's head: a fact that leaves a review round waiting on GitHub's answer, which is what
 	// moves an approved issue on to its task's next step; a technical review recorded on a
-	// confirmed conflicting head; or a head move of an issue still in the workflow. The daemon
+	// confirmed conflicting head; or a head move of an issue still in the workflow. It names that
+	// pull request by its issue and its task, the task its branch holds (record.PullRequest.Task,
+	// through record.TaskOf), the zero TaskID for a pull request whose branch names no plan task,
+	// so the read is of the pull request the fact was of and of no other task's. The daemon
 	// answers it
 	// with a ladder of reads (workflowRuntime.queueMergeState); nil asks for none, which is the
 	// API-only daemon and a test that drives the reads itself.
-	ReadMergeState func(issue string)
+	ReadMergeState func(issue string, task record.TaskID)
 	// ReadBaseMergeStates is asked, on the commit of a push to base of repo (basePush), to read
-	// GitHub's merge state for the open pull requests of active issues on that base, by issue.
-	// The issues are named all at once, so that one push makes one batch of reads of its base
+	// GitHub's merge state for the open pull requests of active issues on that base, each by its
+	// issue and its task (BaseRead).
+	// The pull requests are named all at once, so that one push makes one batch of reads of its base
 	// rather than one read of each pull request (workflowRuntime.queueBaseMergeStates, GraphQL
 	// queries of a few pull requests each, asked for by number). The reads are never empty and
-	// follow the order of the push's walk. Each entry says whether its issue is owed one read
+	// follow the order of the push's walk. Each entry says whether its pull request is owed one read
 	// rather than a ladder of reads (BaseRead.Once). Nil asks for none, as ReadMergeState's nil does.
 	ReadBaseMergeStates func(repo, base string, reads []BaseRead)
 	// HoldCatchUp is told the outbox row of a catch-up the engine wrote held, once the fact that

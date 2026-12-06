@@ -119,7 +119,7 @@ func (r *outbox) conflictConfirm(ctx context.Context, row record.OutboxRow, payl
 		return fmt.Errorf("apply the end of the second read of %s's pull request #%d: %w", row.Issue, payload.Number, err)
 	}
 	follow := followed(*pr, pull)
-	r.queueMergeStateFollow(row.Issue, &follow)
+	r.queueMergeStateFollow(mergeTargetOf(follow), &follow)
 	return nil
 }
 

@@ -1823,8 +1823,12 @@ func (e *Engine) askMergeState(ctx context.Context, tx pgx.Tx, fact intake.Fact)
 	if err != nil || !owed {
 		return err
 	}
-	key := pr.Issue
-	store.OnCommit(ctx, func() { e.cfg.ReadMergeState(key) })
+	// The read is of this pull request: its issue and the task its branch holds, the zero TaskID
+	// for one whose branch names no plan task, so the daemon reads no other task's pull request in
+	// its place.
+	issue := pr.Issue
+	task, _ := record.TaskOf(pr.Task)
+	store.OnCommit(ctx, func() { e.cfg.ReadMergeState(issue, task) })
 	return nil
 }
 
