@@ -25,7 +25,7 @@ This file uses semantic line breaks: one sentence per line, and a long sentence 
 A blank line separates list items.
 Add a new item next to the item it belongs with, never at the end of a list unless it belongs there, so two pull requests that add items or change different sentences do not conflict.
 A new script's section, and its item in the index list of [`README.md`](../README.md), go next to the script it is most like, never after the last script or before the first `lib/` section unless that is where it belongs.
-`bun scripts/semantic-line-breaks.ts scripts/e2e/README.md` checks the layout, and `--write` fixes it.
+[`bun scripts/semantic-line-breaks.ts scripts/e2e/README.md`](../README.md#the-layout-command) checks the layout, and `--write` fixes it.
 
 Every `docker run` in these scripts sets a CPU and a memory limit inline, and its container is removed when the run ends (an `EXIT` trap's `docker rm -f -v`, or `--rm`):
 the proofs run on a shared devbox, where an unbounded container takes cores and memory from every other run there.
@@ -48,4 +48,4 @@ Every stage proof marks each process it starts with `LEGION_E2E_RUN=$work` once 
 a person's shell or `tail -f` working under the run's directory is never signalled or waited on.
 A host that runs them needs GNU findutils 4.9 or later (`find -files0-from`, which Ubuntu 24.04 ships and 22.04's 4.8 does not): with an older `find` the port-holder read (`listening_holders`) and the leftovers check (`refuse_leftovers`) exit 2 at every call.
 
-Each item of [`README.md`](../README.md) names a script, then what it proves.
+Each item in [the script documents](./) names a script, then what it proves.

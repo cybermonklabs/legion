@@ -1,9 +1,13 @@
 # Live proofs
 
 Each script and shared helper owns one document in [`docs/`](docs/).
-Add a new script or helper document there instead of expanding this index.
-A new script or helper document goes next to the one it is most like, never under a shared index.
-`bun scripts/semantic-line-breaks.ts --write scripts/e2e/README.md $(git ls-files scripts/e2e/docs)` fixes their layout, and `bun test scripts/semantic-line-breaks.guides.test.ts` checks the index and every document.
+A new script or helper gets a document of its own there rather than a section of this index, and its link here goes next to the entry of the script or helper it is most like.
+
+## The layout command
+
+`bun scripts/semantic-line-breaks.ts scripts/e2e/README.md $(find scripts/e2e/docs -type f -name '*.md')` checks the layout of this index and of every document, untracked ones among them, and `--write` fixes it.
+The older command that [the overview](docs/overview.md) names, `bun scripts/semantic-line-breaks.ts scripts/e2e/README.md`, checks only this index, now that each document is a file of its own.
+`bun test scripts/semantic-line-breaks.guides.test.ts` checks the index and every document as well.
 
 ## [Overview](docs/overview.md)
 
@@ -15,9 +19,19 @@ A new script or helper document goes next to the one it is most like, never unde
 
 ### [In CI](docs/stage1-skeleton.md#in-ci)
 
+## [leak-guard-image-job.sh](docs/leak-guard-image-job.md)
+
+## [pack-memory-job.sh](docs/pack-memory-job.md)
+
+## [repository-cache-burst-job.sh](docs/repository-cache-burst-job.md)
+
 ## [claude-backend-tmux.sh](docs/claude-backend-tmux.md)
 
 ## [dispatch-live-stop.sh](docs/dispatch-live-stop.md)
+
+## [envoy-session-states.sh](docs/envoy-session-states.md)
+
+## [clean-session-stop-tmux.sh](docs/clean-session-stop-tmux.md)
 
 ## [dispatch-session-settings.sh](docs/dispatch-session-settings.md)
 
@@ -43,6 +57,12 @@ A new script or helper document goes next to the one it is most like, never unde
 
 ## [dispatch-served-addresses.sh](docs/dispatch-served-addresses.md)
 
+## [dispatch-two-builds.sh](docs/dispatch-two-builds.md)
+
+## [dispatch-search-two-builds.sh](docs/dispatch-search-two-builds.md)
+
+## [hook-prompt-two-builds.sh](docs/hook-prompt-two-builds.md)
+
 ## [verification-results.sh](docs/verification-results.md)
 
 ## [child-adoption.sh](docs/child-adoption.md)
@@ -54,6 +74,8 @@ A new script or helper document goes next to the one it is most like, never unde
 ## [conflict-no-takeover.sh](docs/conflict-no-takeover.md)
 
 ## [conflict-accepting.sh and conflict-retro.sh](docs/conflict-accepting.md)
+
+## [conflict-retro.sh](docs/conflict-retro.md)
 
 ## [conflict-merger.sh](docs/conflict-merger.md)
 
@@ -95,6 +117,8 @@ A new script or helper document goes next to the one it is most like, never unde
 
 ## [merger-queued-conflict.sh](docs/merger-queued-conflict.md)
 
+## [dispatch-broker.sh](docs/dispatch-broker.md)
+
 ## [step-records.sh](docs/step-records.md)
 
 ## [step-records-read.sh](docs/step-records-read.md)
@@ -125,13 +149,15 @@ A new script or helper document goes next to the one it is most like, never unde
 
 ## [envoy-session-delivery.sh](docs/envoy-session-delivery.md)
 
+## [with-managed-settings.sh](docs/with-managed-settings.md)
+
 ## [nats-callout-sessions.sh](docs/nats-callout-sessions.md)
 
 ## [forward-count.sh](docs/forward-count.md)
 
 ## [lib/loopback-dsn.py](docs/lib/loopback-dsn.md)
 
-## [lib/loopback-dsn.sh](docs/lib/loopback-dsn.md)
+## [lib/loopback-dsn.sh](docs/lib/loopback-dsn.md#libloopback-dsnsh)
 
 ## [lib/held-port.py](docs/lib/held-port.md)
 
@@ -204,27 +230,3 @@ A new script or helper document goes next to the one it is most like, never unde
 ## [lib/dispatch-keyed-comment.ts](docs/lib/dispatch-keyed-comment.md)
 
 ## [lib/dispatch-thread-pages.ts](docs/lib/dispatch-thread-pages.md)
-
-## Additional script documents
-
-- [clean-session-stop-tmux.sh](docs/clean-session-stop-tmux.md)
-
-- [conflict-retro.sh](docs/conflict-retro.md)
-
-- [dispatch-broker.sh](docs/dispatch-broker.md)
-
-- [dispatch-search-two-builds.sh](docs/dispatch-search-two-builds.md)
-
-- [dispatch-two-builds.sh](docs/dispatch-two-builds.md)
-
-- [envoy-session-states.sh](docs/envoy-session-states.md)
-
-- [hook-prompt-two-builds.sh](docs/hook-prompt-two-builds.md)
-
-- [leak-guard-image-job.sh](docs/leak-guard-image-job.md)
-
-- [pack-memory-job.sh](docs/pack-memory-job.md)
-
-- [repository-cache-burst-job.sh](docs/repository-cache-burst-job.md)
-
-- [with-managed-settings.sh](docs/with-managed-settings.md)

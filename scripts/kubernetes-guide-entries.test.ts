@@ -781,6 +781,47 @@ test(
   GIT_DEADLINE
 );
 
+// git merge-file takes a side that holds a NUL byte for a binary file and exits 255, an error, where
+// its status otherwise counts the conflicts it left: the carry stops there, before it writes, rather
+// than writing git's empty output over the page as a conflict.
+test(
+  "the carry refuses a page git merge-file cannot merge, before writing anything",
+  async () => {
+    const repo = await scratchRepo("merge-file-error");
+    git(repo.directory, "checkout", "-q", "-b", "split");
+    repo.split("split");
+    const page = "docs/rollbacks/sections/rolling-back-idle-release.md";
+    await Bun.write(
+      join(repo.directory, page),
+      (await repo.read(page)).replace(
+        "Re-pin the earlier image",
+        "Re-pin, on main,\0 the earlier image"
+      )
+    );
+    git(repo.directory, "commit", "-q", "-am", "main");
+    git(repo.directory, "checkout", "-q", "-b", "pr", "before");
+    await repo.commit(
+      OLD.replace("Re-pin the earlier image", "Re-pin, on the branch, the earlier image"),
+      "pr"
+    );
+    expect(git(repo.directory, "merge", "-q", "split").exitCode).toBe(1);
+    const guideBefore = await repo.read(GUIDE);
+    const pageBefore = await repo.read(page);
+    expect(pageBefore).toContain("Re-pin, on main,\0 the earlier image");
+    const indexBefore = git(repo.directory, "ls-files", "--stage").stdout;
+
+    const carried = repo.carry();
+
+    expect(carried.exitCode).toBe(1);
+    expect(carried.stderr).toContain("git merge-file exited 255: error: Cannot merge binary files");
+    expect(carried.stderr).not.toContain("a conflict is left in it");
+    expect(await repo.read(GUIDE)).toBe(guideBefore);
+    expect(await repo.read(page)).toBe(pageBefore);
+    expect(git(repo.directory, "ls-files", "--stage").stdout).toBe(indexBefore);
+  },
+  GIT_DEADLINE
+);
+
 // A branch that removed a section the split moved removes its file, which git's own merge leaves
 // in the tree as the split's new file.
 test(

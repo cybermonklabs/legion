@@ -42,7 +42,8 @@ function shown(root: string, rev: string, path: string): string | undefined {
 }
 
 /** `ours` and `theirs` merged over `base` (git merge-file), an absent file as undefined, and
- * whether a conflict is left in it; `labels` name the two sides in a conflict's markers. */
+ * whether a conflict is left in it; `labels` name the two sides in a conflict's markers. git
+ * merge-file's status counts the conflicts, at most 127, and an error exits 255: that throws. */
 function merged(
   labels: readonly [string, string],
   base?: string,
@@ -80,8 +81,14 @@ function merged(
       ],
       { encoding: "utf8", maxBuffer: 1 << 28 }
     );
-    if (result.status === null || result.status < 0)
-      throw new Error(`git merge-file: ${result.stderr}`);
+    if (result.error) {
+      throw new Error(`git merge-file: ${result.error.message}`, { cause: result.error });
+    }
+    if (result.status === null || result.status > 127) {
+      throw new Error(
+        `git merge-file exited ${result.status ?? result.signal}: ${result.stderr.trim()}`
+      );
+    }
     return { text: result.stdout, conflict: result.status > 0 };
   } finally {
     rmSync(directory, { recursive: true, force: true });
