@@ -1,6 +1,7 @@
 # Notes for the envoy-go-build job's steps
 
 [References in passages copied from ci.md: “this file” / “this workflow” → ci.yaml](ci.md#notes-for-the-ci-router-and-its-filters)
+[Source context for “A cache restore comes before every step that can write a path it names” copied from ci.md](ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names)
 
 The derivations and the history of the `envoy-go-build` job in `.github/workflows/ci.yaml` are recorded here.
 Each `# why:` line that points here names the section explaining its job or step.

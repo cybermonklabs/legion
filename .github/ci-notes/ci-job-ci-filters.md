@@ -1,6 +1,6 @@
-[References in passages copied from ci.md: “this file” / “this workflow” → ci.yaml](ci.md#notes-for-the-ci-router-and-its-filters)
-
 # Notes for the ci-filters workflow and job
+
+[References in passages copied from ci.md: “this file” / “this workflow” → ci.yaml](ci.md#notes-for-the-ci-router-and-its-filters)
 
 The derivations of `.github/workflows/ci-job-ci-filters.yaml`, which holds the `changes` and `ci-filters` jobs that `ci.yaml` calls separately.
 The router's own notes are in [ci-job-changes.md](ci-job-changes.md); this note holds the shared file's shape and the `ci-filters` job's environment.

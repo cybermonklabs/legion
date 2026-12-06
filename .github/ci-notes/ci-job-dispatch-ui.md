@@ -1,6 +1,6 @@
-[References in passages copied from ci.md: “this file” / “this workflow” → ci.yaml](ci.md#notes-for-the-ci-router-and-its-filters)
-
 # Notes for the dispatch-ui job's steps
+
+[References in passages copied from ci.md: “this file” / “this workflow” → ci.yaml](ci.md#notes-for-the-ci-router-and-its-filters)
 
 The derivations and the history of `.github/workflows/ci-job-dispatch-ui.yaml`, which points into
 this file. Each `# why:` line of that workflow names the section below that holds the derivation

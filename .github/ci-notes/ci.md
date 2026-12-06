@@ -939,7 +939,7 @@ In that case, use `dispatch-browser / <job>` for those rows, and request `dispat
 
 A pull request's run is a fast filter: the builds, the vets, the format, typecheck and lint
 checks, and the fast tests. The merge queue runs a job when the queue's own generator selects it,
-on the tree the change lands as, except the three jobs that run on a pull request alone (below),
+on the tree the change lands as, except the jobs that run on a pull request alone (below),
 so a slow test runs once, in the queue, and main stays green. The rule that
 sorts a job, read off its pull-request runs (attempt 1, every leg of the job that ran succeeded,
 a job's time from its first leg's start to its last leg's end; the numbers below are
@@ -978,7 +978,10 @@ dashboard is held to (.github/ci-notes/ci.md#the-browser-suites-two-selections-o
 A job whose numbers cross the line moves class by the same rule. dispatch-references is in
 neither class: it is outside ci-ok, runs on a pull request alone and never in the queue, whose
 full lane already runs every row of it
-(.github/ci-notes/ci-job-dispatch-references.md#the-reference-rows-preview-job). dispatch-browser-pr and worker-image,
+(.github/ci-notes/ci-job-dispatch-references.md#the-reference-rows-preview-job). changelog-fragments
+is in neither class either: it is outside ci-ok and runs on a pull request alone, since it only
+warns a pull request's author and never gates a merge
+(.github/ci-notes/ci-job-changelog-fragments.md#the-jobs-outside-ci-oks-accounting). dispatch-browser-pr and worker-image,
 the two jobs ci-ok reads as pull request only, run on a pull request alone too, and ci-ok accepts
 their skip in the queue
 (.github/ci-notes/ci.md#ci-oks-classes-are-read-off-each-jobs-if).

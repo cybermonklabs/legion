@@ -1,6 +1,6 @@
-[References in passages copied from ci.md: “this file” / “this workflow” → ci.yaml](ci.md#notes-for-the-ci-router-and-its-filters)
-
 # Notes for the changes job's steps
+
+[References in passages copied from ci.md: “this file” / “this workflow” → ci.yaml](ci.md#notes-for-the-ci-router-and-its-filters)
 
 The derivations of the `changes` job of `.github/workflows/ci-job-ci-filters.yaml` that a `# why:` line of that job names.
 `.github/workflows/ci.yaml` calls it as `changes`.
