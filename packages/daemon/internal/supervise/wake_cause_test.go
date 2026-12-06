@@ -266,6 +266,77 @@ func TestAPacedWakeLogsEachCauseOfItsWait(t *testing.T) {
 	}
 	wantInt(t, ran, "passedBy", 0)
 	wantInt(t, ran, "leftAhead", 1)
+
+	t.Run("a launch let out before its bind", func(t *testing.T) { aLaunchLetOutBeforeItsBindLogsItsJoin(t, false) })
+	t.Run("a pause's let-out let out before its bind", func(t *testing.T) { aLaunchLetOutBeforeItsBindLogsItsJoin(t, true) })
+}
+
+// aLaunchLetOutBeforeItsBindLogsItsJoin is the case of c-logged where the turn a launch's place
+// reserved runs before the machine binds its release: here the timer the Join arms runs on the
+// joining goroutine, at its moment, as a timer that fires before the joiner is scheduled again
+// does. The place waited a turn, so the launch writes its join line, naming the due time its join
+// was given (wakepace.Place.Joined), and its wake ran line names that due time and how much later
+// than it the launch ran. held is whether the launch is the pause's let-out (letOutHeldLaunch)
+// rather than the wake gate's (reserveWake).
+//
+// The negative control is a place already let out at its bind read as a burst release, as at
+// a237c232: the launch then writes no join line and its run line no dueAtJoin.
+func aLaunchLetOutBeforeItsBindLogsItsJoin(t *testing.T, held bool) {
+	const (
+		token claim.Token = "legion-LEGION-209-let-out-before-bind"
+		pause             = 7
+	)
+	var inline atomic.Bool
+	flag := &pauseFlag{}
+	h := pacedHarness(t, wakeRate, func(d *Deps) {
+		limiter, clock := wakepace.New(wakeRate, 1, func(time.Duration) time.Duration { return wakePart }), d.Clock.(*fakeClock)
+		d.WakePace.Pacer = wakepace.NewPacer(limiter, clock.Now, func(at time.Time, f func()) {
+			if !inline.Load() {
+				clock.At(at, f)
+				return
+			}
+			clock.mu.Lock()
+			if at.After(clock.now) {
+				clock.now = at
+			}
+			clock.mu.Unlock()
+			f()
+		})
+		d.Paused = flag.Paused
+	})
+	// The first claim's launch takes the burst's one turn at once, so the next launch's join
+	// reserves a turn of its own: an interval and the jitter's part after now.
+	h.must(RequestSpawn{Claim: h.token})
+	h.wantStarts(h.token, 1)
+	turn := h.clock.Now().Add(wakeInterval + wakePart)
+
+	m := h.machineFor(wakeClaim(token, StateQueued))
+	if held {
+		flag.set(pause)
+		h.mustPostTo(m, RequestSpawn{Claim: token})
+		flag.set(0)
+		inline.Store(true)
+		h.mustPostTo(m, ResumePause{Claim: token, Pause: pause})
+	} else {
+		inline.Store(true)
+		h.mustPostTo(m, RequestSpawn{Claim: token})
+	}
+	inline.Store(false)
+	h.wantStarts(token, 1)
+
+	join := h.oneLineOf(token, "the join line of the launch let out before its bind", joinFields...)
+	wantTime(t, join, "due", turn)
+	wantInt(t, join, "turnsAhead", 0)
+	ran := h.ranLineOf(token)
+	wantTime(t, ran, "dueAtJoin", turn)
+	wantInt(t, ran, "passedBy", 0)
+	wantInt(t, ran, "leftAhead", 0)
+	if got := field(t, ran, "laterThanDue").Duration(); got != 0 {
+		t.Fatalf("the launch let out at its turn names laterThanDue=%s, want 0: %+v", got, ran.attrs)
+	}
+	if lines := h.linesOf(token, dropFields...); len(lines) != 0 {
+		t.Fatalf("the launch that ran wrote drop lines %+v, want none", lines)
+	}
 }
 
 // TestAWakeRanLineReadsWhenItsWorkStarted is R2 of dispatch://INFRA-8048 for the moment a wake

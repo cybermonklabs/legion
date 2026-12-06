@@ -345,7 +345,19 @@ func (m *Machine) reserveWake(ctx context.Context, exempt bool, carried *wakepac
 	place := m.placeFor(carried, now)
 	if let, out := m.bindWake(place); out {
 		m.wakeLetOut(let.At)
-		m.wakeRan(kind, true, 0, let, nil)
+		// A place the burst let out at its join waited nothing, and the launch writes its one
+		// line. One whose turn came before the bind — its timer ran inside the Join, or between
+		// the Join and the bind — waited a turn, and writes the join line it would have written
+		// parked (wakeQueued), from the pacer's own record of the join, so its run line names the
+		// due time that join was given and how much later the launch ran (dispatch://INFRA-8048
+		// R2).
+		if !place.Joined().Waited {
+			m.wakeRan(kind, true, 0, let, nil)
+			return run(ctx)
+		}
+		ran := &wake{place: place, joined: now, kind: kind}
+		m.wakeQueued(ran, "the wake gate parked this launch, and its turn came before the gate bound it")
+		m.wakeRan(kind, true, m.deps.Clock.Now().Sub(now), let, ran)
 		return run(ctx)
 	}
 	// The intent of a stale-plugin relaunch travels with the launch it names, so the wake that
