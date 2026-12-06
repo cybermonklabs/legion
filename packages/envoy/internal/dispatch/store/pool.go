@@ -112,7 +112,7 @@ func HoldsPooledConnection(ctx context.Context) bool { return holdsConnection(ct
 
 // InXidWindow reports whether ctx's caller holds one of this pool's connections and its
 // transaction is inside its xid window: a test's statement tracer saw a statement of it write
-// (OpenXidWindow), so it holds a transaction id from there until it ends. storetest.XidTracer's
+// (OpenXidWindow), so it holds a transaction id from there until it ends. xidwindowtest.XidTracer's
 // openWindow reads it before it opens a window (store.OpenXidWindow), and a rig that wraps a
 // collaborator can read it to refuse a call made inside the window; no rig wraps one today.
 // Nothing in production opens a window, so there it is always false, and nothing in production
@@ -122,7 +122,7 @@ func InXidWindow(ctx context.Context) bool {
 	return ok && state.connection.Load() && state.wrote.Load()
 }
 
-// OpenXidWindow is the xid window rigs' hook: storetest.XidTracer, a pgx tracer a test installs on
+// OpenXidWindow is the xid window rigs' hook: xidwindowtest.XidTracer, a pgx tracer a test installs on
 // its pool, calls it with the context of the first statement whose own result says it wrote, inline
 // or in a batch, and from then until the transaction ends InXidWindow answers true for that context
 // and every context derived from it. It reports whether it marked anything: a context the pool

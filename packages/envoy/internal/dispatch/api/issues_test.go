@@ -18,7 +18,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/xidwindowtest"
 	"github.com/sjawhar/envoy/internal/explaintest"
 	"github.com/sjawhar/envoy/internal/logtest"
 )
@@ -1341,7 +1341,7 @@ func TestIssuePatchExternalLinkTakenWhileThePatchRunsIsRefused(t *testing.T) {
 func TestIssuePatchExternalLinksReadTheirOwnersBeforeTheFirstWrite(t *testing.T) {
 	// Not parallel: the xid rig's Measure refuses a test that runs beside another test of the
 	// process (a parallel one fails before it measures).
-	tracer := storetest.NewXidTracer()
+	tracer := xidwindowtest.NewXidTracer()
 	handler, database, _ := newTestServer(t, testServerOptions{tracer: tracer})
 	if response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{
 		"key": "CORE", "name": "Core",
@@ -1358,7 +1358,7 @@ func TestIssuePatchExternalLinksReadTheirOwnersBeforeTheFirstWrite(t *testing.T)
 		links[index] = map[string]string{"url": fmt.Sprintf("https://github.com/acme/widgets/pull/%d", index+1)}
 	}
 	marked := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		handler.ServeHTTP(w, r.WithContext(storetest.MarkXid(r.Context())))
+		handler.ServeHTTP(w, r.WithContext(xidwindowtest.MarkXid(r.Context())))
 	})
 	var answer *httptest.ResponseRecorder
 	report := tracer.Measure(t, database.Pool, func() {
@@ -1371,14 +1371,14 @@ func TestIssuePatchExternalLinksReadTheirOwnersBeforeTheFirstWrite(t *testing.T)
 		t.Fatalf("the patched issue holds %d external links, want %d", len(patched.ExternalLinks), len(links))
 	}
 
-	var transactions []storetest.XidTransaction
+	var transactions []xidwindowtest.XidTransaction
 	for _, window := range report.Windows {
 		transactions = append(transactions, window.Transaction)
 	}
 	transactions = append(transactions, report.Unsighted...)
-	var appending []storetest.XidTransaction
+	var appending []xidwindowtest.XidTransaction
 	for _, transaction := range transactions {
-		if slices.ContainsFunc(transaction.Statements, func(statement storetest.XidStatement) bool {
+		if slices.ContainsFunc(transaction.Statements, func(statement xidwindowtest.XidStatement) bool {
 			return strings.Contains(statement.SQL, "insert into events")
 		}) {
 			appending = append(appending, transaction)
