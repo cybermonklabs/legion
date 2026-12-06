@@ -5,9 +5,11 @@ import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
-import type { Decision, IssueAskRow, IssueDetails } from "../../api/types";
+import type { IssueAskRow, IssueDetails } from "../../api/types";
 import { loadMarkdownTableModel } from "../../components/MarkdownTableFrame";
 import { EMPTY_TABLE_VIEW, updateTableView } from "../../components/markdown-table-state";
+import { decision } from "../decision-card/decision-fixture";
+import { entryOf, SPEC_DOCUMENT } from "../issue-page/decisions-filter/decisions-fixtures";
 import { FocusedNodeProvider, useFocusedNode } from "../issue-page/focused-node";
 import { DETAILS_ATTRIBUTE } from "../issue-page/margin-slot";
 import { NoTooltips } from "../issue-page/NoTooltips";
@@ -55,7 +57,6 @@ function drawList(items: readonly WaitingItem[], page: DashboardPage) {
         <FocusedNodeProvider>
           <NoTooltips>
             <WaitingList
-              decisionsDocument={undefined}
               drawn={5}
               issue={ISSUE}
               items={items}
@@ -103,7 +104,6 @@ test("a stale approval draws the chip with the version approved and the newer on
       <AppProviders client={client}>
         <NoTooltips>
           <WaitingList
-            decisionsDocument={undefined}
             drawn={5}
             issue={ISSUE}
             items={[item]}
@@ -194,31 +194,19 @@ test("on today's page an ask item that takes the focus sets no focused node", ()
   }
 });
 
-// Every decision of an issue is a part of its one decisions document, so each keys its tables'
+// A document holds several decisions, each a `decision` block of it, so each keys its tables'
 // views apart from the others': a sort of one decision's table leaves another's in the order of
-// the document.
+// the document. Each names itself by a line of its own above its table, so the table stays in
+// its body.
 test("a sort of one decision's table leaves another decision's table unsorted", async () => {
   const user = userEvent.setup();
-  const documentId = "dddddddd-dddd-4ddd-8ddd-dddddddddddd";
-  const decision = (blockId: string): Decision => ({
-    asks: [],
-    block_id: blockId,
-    changed_at: "2026-11-25T10:00:00Z",
-    changed_version: 2,
-    heading: `Decision ${blockId}`,
-    kept: null,
-    kind: "agent",
-    links: [],
-    ref: `dispatch://${ISSUE.key}/artifact/decisions-md#b-${blockId}`,
-    replaced: false,
-    text: "| Fruit |\n| --- |\n| cherry |\n| apple |\n| banana |",
-    text_sha256: `sum-${blockId}`,
-    unsure: false,
-    waiting_review: true,
-  });
   const items: WaitingItem[] = ["d-1", "d-2"].map((id) => ({
     at: "2026-11-25T10:00:00Z",
-    decision: decision(id),
+    decision: entryOf(
+      decision(id, {
+        text: `:::decision{#${id}}\nDecision ${id}\n\n| Fruit |\n| --- |\n| cherry |\n| apple |\n| banana |\n:::\n`,
+      })
+    ),
     id,
     kind: "decision",
   }));
@@ -229,7 +217,6 @@ test("a sort of one decision's table leaves another decision's table unsorted", 
       <AppProviders client={client}>
         <NoTooltips>
           <WaitingList
-            decisionsDocument={documentId}
             drawn={5}
             issue={{ ...ISSUE, closed_at: "2026-11-26T10:00:00Z" }}
             items={items}
@@ -268,7 +255,34 @@ test("a sort of one decision's table leaves another decision's table unsorted", 
   } finally {
     view.unmount();
     for (const id of ["d-1", "d-2"]) {
-      updateTableView(`artifact:${documentId}:${id}:0`, () => EMPTY_TABLE_VIEW);
+      updateTableView(`artifact:${SPEC_DOCUMENT.id}:${id}:0`, () => EMPTY_TABLE_VIEW);
     }
+  }
+});
+
+// The conversion of a decisions document writes a section's heading as the first paragraph of the
+// decision it becomes, and the server names the decision by that paragraph. The card's heading
+// shows all of it, so the body below the heading starts with the section's own words, as the
+// Decisions tab draws it.
+test("a converted decision waiting on the reader is named by its first paragraph, which its body does not repeat", async () => {
+  const entry = entryOf(
+    decision("d-1", {
+      heading: "Files stay out of the corpus",
+      text: ":::decision{#d-1}\nFiles stay out of the corpus\n\nWe write no file beside the database.\n:::\n",
+    })
+  );
+  const item: WaitingItem = {
+    at: entry.changed_at ?? "",
+    decision: entry,
+    id: "d-1",
+    kind: "decision",
+  };
+  const view = drawList([item], "today");
+  try {
+    const drawn = screen.getByTestId("dashboard-item-decision-d-1");
+    expect(await within(drawn).findByText("We write no file beside the database.")).toBeDefined();
+    expect(within(drawn).getAllByText("Files stay out of the corpus")).toHaveLength(1);
+  } finally {
+    view.unmount();
   }
 });
