@@ -30,6 +30,13 @@
  * issue. With those early reads taken out, each of those names is read only once the engine has
  * drawn the body, after the page's other reads have answered, and the page draws a third wave.
  *
+ * The engine's chunk is held until no read of the page has been in flight, and none has started,
+ * for `QUIET_MS` after the landing answered (`holdEngine`), the rule of the structural row
+ * (`e2e/landing-reads-held-chunks.e2e.ts`), rather than for a fixed time. A read that waits on
+ * the engine then starts only after every other read of the page's second wave has answered, on
+ * every run; with a fixed hold it did so only where the second wave answered before the hold
+ * ended, so a put-back of a read that waits on the engine failed the row in some runs alone.
+ *
  * What a READ and a WAVE are is what `e2e/landing-reads.e2e.ts` says they are
  * (`e2e/landing-waves.ts`): a GET whose path begins `/api/` or `/auth/`; a wave is a group of
  * reads none of which starts after the first response of that group arrives. Each landing's
@@ -58,15 +65,79 @@ import {
   createProjectDocument,
   replyToMessageDelivery,
 } from "./api";
+import { expectTimeout } from "./expect-timeout";
 import { inboxPane } from "./inbox-pane";
 import { asSession, sessionActor, THREAD_SESSION } from "./inbox-threads";
-import { namedInMargin, type Read, recordReads, WAVE_BOUND, wavesOf } from "./landing-waves";
+import { isLanding } from "./landing";
+import {
+  isServerPath,
+  namedInMargin,
+  type Read,
+  recordReads,
+  WAVE_BOUND,
+  wavesOf,
+} from "./landing-waves";
 import { issueReferenceName } from "./reference-surfaces";
-import { expect, test } from "./test";
+import { type BrowserContext, expect, type Request, test } from "./test";
 import { asUser } from "./users";
 
-/** How long the Markdown engine's chunk is held after the page asks for it. */
-const ENGINE_HOLD_MS = 400;
+/** How long the page's reads must stay quiet after the landing answered before the Markdown
+ *  engine's chunk is let go: no read in flight and none started for that long. The structural row
+ *  waits a second for the whole page to settle (`QUIET_MS` of
+ *  `e2e/landing-reads-held-chunks.e2e.ts`); a page's second wave answers in tens of
+ *  milliseconds here, so 400 ms is far past it and keeps each landing short. */
+const QUIET_MS = 400;
+
+/**
+ * Holds the Markdown engine's chunk (`lib-headless`) that `context`'s page asks for until no read
+ * of the page has been in flight, and none has started, for `QUIET_MS` after the landing answered,
+ * or until `expectTimeout` has passed, whichever comes first. Answers whether the reads went
+ * quiet, read once the landing's content shows: a page that never did let the chunk go at the
+ * bound, and the row fails it, since what it sent before the chunk came is then not known.
+ */
+async function holdEngine(context: BrowserContext): Promise<() => boolean> {
+  const inFlight = new Set<Request>();
+  const release = Promise.withResolvers<void>();
+  let landed = false;
+  let quiet = false;
+  let timer: Timer | undefined;
+  // Each read that starts or ends counts the quiet from its start again, and the count runs only
+  // once the landing has answered and nothing is in flight.
+  const settle = (): void => {
+    clearTimeout(timer);
+    timer =
+      landed && inFlight.size === 0
+        ? setTimeout(() => {
+            quiet = true;
+            release.resolve();
+          }, QUIET_MS)
+        : undefined;
+  };
+  const isRead = (request: Request): boolean =>
+    request.method() === "GET" && isServerPath(new URL(request.url()).pathname);
+  const ended = (request: Request): void => {
+    if (inFlight.delete(request)) settle();
+  };
+  context.on("request", (request) => {
+    if (!isRead(request)) return;
+    inFlight.add(request);
+    settle();
+  });
+  context.on("requestfinished", ended);
+  context.on("requestfailed", ended);
+  context.on("response", (response) => {
+    if (!isLanding(new URL(response.url()))) return;
+    landed = true;
+    settle();
+  });
+  setTimeout(release.resolve, expectTimeout);
+  await context.route("**/assets/lib-headless-*.js", async (route) => {
+    await release.promise;
+    // A chunk the context's close overtakes has nowhere left to go.
+    await route.continue().catch(() => undefined);
+  });
+  return () => quiet;
+}
 
 /** The pages this row drives, in its order. The assertion names the same list, so a landing
  *  dropped from the row fails it rather than quietly shrinking what it covers. */
@@ -270,12 +341,7 @@ test("five cold landings draw in at most two waves when the Markdown engine's ch
   for (const landing of landings) {
     const context = await asUser(browser, landing.reader);
     try {
-      await context.route("**/assets/lib-headless-*.js", async (route) => {
-        const held = Promise.withResolvers<void>();
-        setTimeout(held.resolve, ENGINE_HOLD_MS);
-        await held.promise;
-        await route.continue();
-      });
+      const wentQuiet = await holdEngine(context);
       const page = await context.newPage();
       const from = performance.now();
       const reads = recordReads(page, from);
@@ -286,9 +352,16 @@ test("five cold landings draw in at most two waves when the Markdown engine's ch
       const until = performance.now() - from;
       const waves = wavesOf(reads.filter((read) => read.startedAt <= until));
       printed.push(
-        `${landing.name} (${landing.address}), engine chunk held ${ENGINE_HOLD_MS} ms: ` +
-          `${waves.flat().length} reads in ${waves.length} wave(s)\n${waterfall(waves)}`
+        `${landing.name} (${landing.address}), engine chunk held until the page's reads were ` +
+          `quiet for ${QUIET_MS} ms: ${waves.flat().length} reads in ${waves.length} wave(s)\n` +
+          waterfall(waves)
       );
+      if (!wentQuiet()) {
+        faults.push(
+          `the ${landing.name}'s reads were not quiet for ${QUIET_MS} ms within ` +
+            `${expectTimeout} ms of its navigation, so its engine chunk was let go at that bound`
+        );
+      }
       if (waves.length > WAVE_BOUND) {
         faults.push(`the ${landing.name} took ${waves.length} waves, over the ${WAVE_BOUND}`);
       }
