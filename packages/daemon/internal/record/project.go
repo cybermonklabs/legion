@@ -219,7 +219,7 @@ func CarriedNow(defect Defect, issue Issue) bool {
 // working (workflow's claimFailed), and the work has reached exactly where it had before.
 //
 // It is the one reading of where an issue stands, and the rules that must never read a held
-// issue differently all take it: the phase half of the slot rule (SlotRule.PhaseKeepsSlot,
+// issue differently all take it: the phase half of the slot rule (SlotRule.KeepsSlotAt,
 // through KeepsSlot) and the acceptance rules (StandsIn, and Accepted, which reads AcceptedPhase
 // of it). A hold the record names no phase for answers phase.Held itself, which is all the daemon
 // knows of it.
@@ -234,7 +234,7 @@ func StandsAt(issue Issue) phase.Phase {
 // them as standing there. It is the one shape every question about where an issue stands in a
 // list of phases is written over — the workflow's own awaitsMerge, its close of a merged issue
 // and its open review round — so no two of those questions read a held issue differently;
-// Accepted and InSlotlessPhase read StandsAt as they do, Accepted through AcceptedPhase.
+// Accepted also reads StandsAt, through AcceptedPhase.
 func StandsIn(issue Issue, phases ...phase.Phase) bool {
 	return slices.Contains(phases, StandsAt(issue))
 }
@@ -1192,17 +1192,19 @@ func AtWork(issue Issue, holdsGate bool, gate TreeGate) bool {
 	}
 }
 
-// KeepsSlot is the phase half of the daemon's own rule. Link waits are judged separately
-// by blockers.waitsOf.
+// KeepsSlot is the phase half of the daemon's own rule. Accepting, retro and merging keep the slot
+// only while the issue has a live binding (Issue.LiveSlotBinding), which the effective review
+// approval writes, and a parent held before its retro keeps none: if it has a binding, admission
+// restores its slot only when its retro starts (workflow's StartHeldRetro). Link waits are judged
+// separately by blockers.waitsOf, which gives no slot back in accepting, retro and merging.
 //
-// The cap bounds the work in progress, and an issue in accepting, retro or merging writes no more
-// of the change there: accepting, retro and merging run on no slot at all, so their starts are
-// claimable the moment they are written (workflow.StartOrOwe) and a tree's last phases count
-// against none of the issues that have a change still to write. Work the architect sends back
-// from accepting or from retro to implementing is at work again, so it takes a slot again, and
-// it waits for one among the issues whose work came back; so does a step after accepting whose
-// phase keeps a slot. A merge moves its issue on to verifying (workflow's closeMerged), where its
-// close waits for its checks and for the issues beneath it, and it waits there on no slot.
+// The cap bounds the work in progress. After an effective approval, accepting, retro and merging
+// count against the cap. Work the architect sends back within the same task can start on the slot
+// it already holds. Without a binding, those past-review starts remain claimable the moment they
+// are written (workflow.StartOrOwe), and an issue sent back from one of those phases waits among
+// the issues whose work came back. The merge that moves its issue out of merging, into verifying
+// (workflow's closeMerged), ends the binding; its close waits there for its checks and for the
+// issues beneath it, and it waits there on no slot.
 //
 // Where the issue stands is StandsAt's reading and not the record's field alone, so an issue a
 // failed claim held keeps exactly the row the phase it was working keeps.
@@ -1212,33 +1214,6 @@ func AtWork(issue Issue, holdsGate bool, gate TreeGate) bool {
 // through LineFacts.KeepsSlot, which uses the pass's rule.
 func KeepsSlot(issue Issue) bool {
 	return MainRule.KeepsSlot(issue)
-}
-
-// InSlotlessPhase says whether issue stands in a working phase that holds none of the cap's slots
-// under the daemon's own rule, or is held from one (StandsAt): a phase of phase.Order that
-// MainRule's PhaseKeepsSlot refuses, which in this release is accepting, retro or merging in every
-// order a task's steps run in. It is PhaseKeepsSlot read the other way round over the working
-// phases, and it reads that list rather than a copy of its own (MainRule.InSlotlessPhase).
-//
-// It exists so that the list lives in this package alone. The repair of a worker with no task
-// (admit's resumeSlottedWorkers) must reach an issue standing in one of those phases, because
-// such an issue holds no row and the repair's own domain is the slot holders; and the `why` of an
-// issue at work in one of them is no answer (projection's atWorkInSlotlessPhase). Written there
-// as a list of their own, a phase added to or taken out of PhaseKeepsSlot would move the cap and
-// leave them behind, and the worker of that phase would be repaired by nothing. Read from here,
-// they move together. Those two readers ask it of the rule they were given
-// (SlotRule.InSlotlessPhase, through LineFacts.InSlotlessPhase), which under MainRule names the
-// same phases and under another rule names the working phases that rule keeps no slot in. This
-// one is the daemon's own rule's answer, for a reader that means the phases after the review of
-// the default steps whatever rule it judges under.
-//
-// It is not Accepted, and the two must not be merged: Accepted names the two phases whose head,
-// the one the last step of the task passed, the daemon has accepted, which is the rule the
-// acceptance order is written over (its doc names them there and nowhere else), and leaves out a
-// parent held before its retro for its children; this one is the slot rule's complement and
-// counts accepting, and that parent, with them.
-func InSlotlessPhase(issue Issue) bool {
-	return MainRule.InSlotlessPhase(issue)
 }
 
 // CanWaitOnPerson says whether a root may wait on a person now: it is in Legion's work at

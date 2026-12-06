@@ -458,6 +458,9 @@ func (r *treeDaemon) rollbackStep() []string {
 	wayBack(migrations.OutboxKinds, "20261203030347_outbox_kinds.md", "## Rolling back the release that keeps the outbox's kinds in a table")
 	wayBack(20261201223437, "", "")
 	wayBack(20261201160224, "", "")
+	// The slot binding stands below the outbox's awaited pod; the merge base, the release before,
+	// holds it, so its way back runs only for a build that lacks it.
+	wayBack(20261201135504, "", "")
 	var held []string
 	for line := range strings.SplitSeq(strings.TrimSpace(string(printed)), "\n") {
 		if fields := strings.Split(line, "|"); len(fields) == 5 {

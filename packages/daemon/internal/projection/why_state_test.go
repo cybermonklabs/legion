@@ -33,17 +33,17 @@ import (
 // record, which keeps a slot and so stands among the issues at work. Three have left the
 // workflow: LEGION-502, which is done, LEGION-503, which a person left on the backlog, and
 // LEGION-710, the parked root itself, whose park took its own record out of Legion's work. The
-// other four stand in accepting, retro or merging, where an issue holds no slot at all since
-// dispatch://INFRA-2560 and so is named by none of the three lists, only by `admission.held`
-// under at_work: LEGION-700, whose architect is reading the head its worker built, LEGION-701,
-// whose retro implementer is at work, LEGION-702, whose merger rests between its turns, and
-// LEGION-711, the issue under the parked root, whose own status keeps it in Legion's work and
-// which is a root at work since nothing above it is (R20 and R21 of dispatch://INFRA-3320): the
-// park suspended its implementer, and its own record says it runs. Each of the four is at work
-// under a gate root that runs, the resting and the suspended claim no less than the other two: a
-// claim nothing will wake is the daemon's own judgement, which the fixture hands over as the
-// stranded set and claim_stopped answers first, so what is left for the last arm of the pass is a
-// worker between its turns.
+// other four stand in accepting, retro or merging without a live binding, where an issue holds
+// no slot (record.SlotRule.KeepsSlotAt) and so is named by none of the three lists, only by
+// `admission.held` under at_work: LEGION-700, whose architect is reading the head its worker
+// built, LEGION-701, whose retro implementer is at work, LEGION-702, whose merger rests between
+// its turns, and LEGION-711, the issue under the parked root, whose own status keeps it in
+// Legion's work and which is a root at work since nothing above it is (R20 and R21 of
+// dispatch://INFRA-3320): the park suspended its implementer, and its own record says it runs.
+// Each of the four is at work under a gate root that runs, the resting and the suspended claim
+// no less than the other two: a claim nothing will wake is the daemon's own judgement, which the
+// fixture hands over as the stranded set and claim_stopped answers first, so what is left for the
+// last arm of the pass is a worker between its turns.
 //
 // One more stands past its review and is working on nothing, and is served `unlisted` with the
 // sentence of its held word: LEGION-703, which the daemon holds from its retro, where no worker
@@ -91,11 +91,9 @@ func TestWhyStateAnswersEveryIssueThatIsNotWorkingNow(t *testing.T) {
 			lineIssue("LEGION-501", "LEGION-500", "in_progress", phase.Held, "K"),
 			lineIssue("LEGION-502", "LEGION-502", "done", phase.Done, "L"),
 			lineIssue("LEGION-503", "LEGION-503", "backlog", phase.Admitted, "M"),
-			// The tree that runs, every member of which stands in accepting, retro or merging, or
-			// is held from retro, and so holds none of the cap's slots, which the assertion over
-			// `admission.active` below is what proves: each of them reaches the last arm of the
-			// pass placed by no list, and what tells them apart there is the work rather than the
-			// phase.
+			// The tree that runs. Its members have no live binding and stand in accepting, retro
+			// or merging or are held from retro. None holds a slot. They reach the last arm,
+			// where the difference is whether they are working, not which phase they stand in.
 			// Three are at work — the architect reading the head LEGION-700's worker built,
 			// the retro of LEGION-701 and the merge of LEGION-702 — and are served no answer,
 			// because `unlisted` would serve a reader of `why` a sentence of the held list about

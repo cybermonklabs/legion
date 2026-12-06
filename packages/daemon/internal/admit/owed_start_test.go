@@ -8,7 +8,9 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
 // midPhaseStart is one supervise start row of an issue, with whether a lane may run it now
@@ -73,4 +75,55 @@ func entryOf(t *testing.T, pool *pgxpool.Pool, issue string, role claim.Role) (i
 		t.Fatalf("read the %s's entry on %s: %v", role, issue, err)
 	}
 	return entry, task
+}
+
+// runBranchRows finishes the issue_branch row of each of issues, as that row's lane does once
+// GitHub holds the branch: the starts queued behind it are held by it until it is gone.
+func runBranchRows(t *testing.T, pool *pgxpool.Pool, issues ...string) {
+	t.Helper()
+	inTx(t, pool, func(tx pgx.Tx) {
+		ctx := context.Background()
+		rows, err := tx.Query(ctx, `select id from outbox where kind = 'issue_branch' and issue = any($1) order by id`, issues)
+		if err != nil {
+			t.Fatalf("list the branch rows of %v: %v", issues, err)
+		}
+		var ids []int64
+		for rows.Next() {
+			var id int64
+			if err := rows.Scan(&id); err != nil {
+				t.Fatalf("scan a branch row: %v", err)
+			}
+			ids = append(ids, id)
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			t.Fatalf("read the branch rows of %v: %v", issues, err)
+		}
+		if len(ids) != len(issues) {
+			t.Fatalf("the branch rows of %v are %v, want one each", issues, ids)
+		}
+		for _, id := range ids {
+			if err := record.NewStore().FinishOutbox(ctx, tx, id, ""); err != nil {
+				t.Fatalf("finish the branch row %d: %v", id, err)
+			}
+		}
+	})
+}
+
+// midPhaseChild records key under parent root standing mid-phase at stands, with the phases row
+// and the claim of the role that works it suspended by the daemon, as a stop leaves them: a stop
+// retires nothing of the record and only a worker's own handoff moves a phase on.
+func midPhaseChild(t *testing.T, pool *pgxpool.Pool, root, key string, stands phase.Phase, status string) claim.Token {
+	t.Helper()
+	parent := root
+	putIssue(t, pool, record.Issue{Key: key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: testProject,
+		Title: key, Tree: root, Parent: &parent, Phase: stands, Generation: 1, Status: status, DispatchStatus: status, Rank: key, LastDispatchSeq: 1})
+	role := phase.RoleFor(stands)
+	token := putWorkerClaim(t, pool, root, key, role, 1, supervise.StateSuspended, supervise.SuspendedByDaemon)
+	inTx(t, pool, func(tx pgx.Tx) {
+		if err := record.NewStore().PutPhase(context.Background(), tx, record.PhaseRow{Issue: key, Role: role, Claim: token}); err != nil {
+			t.Fatalf("seed the %s's row of %s: %v", role, key, err)
+		}
+	})
+	return token
 }

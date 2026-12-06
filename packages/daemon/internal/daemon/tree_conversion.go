@@ -636,7 +636,9 @@ func (w *workflowRuntime) handOverStands(ctx context.Context, tx pgx.Tx, issue r
 // names the plan the run carries (workflow.Engine.WritePlan). One that ran none starts at
 // admitted with nothing held, and its old generation's facts are cleared. Either way it takes the
 // tree-unit draws of the tree it leaves, its handout and its catch-up cursor start again, and the
-// record marks it moved.
+// record marks it moved. A carried run keeps the slot binding of its task's approval at the new
+// generation, as that release's readmit moves it (record.Issue.LiveSlotBinding); one that carries
+// nothing loses it with the rest of its generation (workflow.Engine.ClearGeneration).
 func (w *workflowRuntime) finishHandOver(ctx context.Context, tx pgx.Tx, issue record.Issue, handover record.ReleaseBeforeHandover) error {
 	if issue.Generation == math.MaxUint64 {
 		return fmt.Errorf("finish the hand-over of %s: generation overflows", issue.Key)
@@ -656,7 +658,7 @@ func (w *workflowRuntime) finishHandOver(ctx context.Context, tx pgx.Tx, issue r
 	} else {
 		issue.Phase, issue.Hold, issue.Awaiting, issue.ChildrenWait = phase.Admitted, nil, nil, nil
 	}
-	oldGeneration := issue.Generation
+	oldGeneration, oldBinding := issue.Generation, issue.LiveSlotBinding()
 	issue.Generation++
 	issue.Status, issue.DispatchStatus, issue.HandedOver = "todo", "todo", true
 	issue.TakenBack, issue.HoldsGate = carry, true
@@ -681,6 +683,13 @@ func (w *workflowRuntime) finishHandOver(ctx context.Context, tx pgx.Tx, issue r
 	}
 	if err := w.records.CarryPlan(ctx, tx, issue.Key, oldGeneration, issue.Generation, true); err != nil {
 		return fmt.Errorf("carry the plan of %s into its new generation: %w", issue.Key, err)
+	}
+	if oldBinding != nil {
+		moved := *oldBinding
+		moved.Generation = issue.Generation
+		if err := w.records.BindSlot(ctx, tx, issue.Key, moved); err != nil {
+			return err
+		}
 	}
 	if err := w.engine.WritePlan(ctx, tx, issue); err != nil {
 		return fmt.Errorf("write the plan of %s's carried run: %w", issue.Key, err)

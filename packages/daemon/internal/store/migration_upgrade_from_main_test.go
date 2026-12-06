@@ -214,28 +214,36 @@ func TestADatabaseMainMigratedWithRowsOfItsNewestKindsUpgrades(t *testing.T) {
 		{
 			name:   "main at ad2efbea",
 			newest: phaseStepKeyVersion,
-			lacks:  []int{holdsGateVersion, issueFactsVersion, claimsIssueVersion, declineWorkKeyVersion},
+			lacks:  []int{holdsGateVersion, issueFactsVersion, claimsIssueVersion, declineWorkKeyVersion, slotBindingVersion},
 		},
 		{
 			name:   "main at 3241fe3d",
 			newest: claimSessionAgentVersion,
-			lacks:  []int{holdsGateVersion, issueFactsVersion, claimsIssueVersion, declineWorkKeyVersion},
+			lacks:  []int{holdsGateVersion, issueFactsVersion, claimsIssueVersion, declineWorkKeyVersion, slotBindingVersion},
 		},
 		{
 			name:   "main at fa7a102e",
 			newest: deliveryBranchVersion,
-			lacks:  []int{holdsGateVersion, issueFactsVersion, claimsIssueVersion, declineWorkKeyVersion, retentionEndVersion, statusCountOwnersVersion},
+			lacks:  []int{holdsGateVersion, issueFactsVersion, claimsIssueVersion, declineWorkKeyVersion, slotBindingVersion, retentionEndVersion, statusCountOwnersVersion},
 		},
 		{
 			name:   "main at b8933ef6",
 			newest: stackedMergeSnapshotsVersion,
-			lacks:  []int{holdsGateVersion, issueFactsVersion, claimsIssueVersion, declineWorkKeyVersion, retentionEndVersion, statusCountOwnersVersion},
+			lacks:  []int{holdsGateVersion, issueFactsVersion, claimsIssueVersion, declineWorkKeyVersion, slotBindingVersion, retentionEndVersion, statusCountOwnersVersion},
 		},
 		{
 			// Every migration of this release, gate run's too, although it stands above this
 			// main's newest: so the database is main's whatever number gate run carries, and the
 			// schema version the check reads after the upgrade is what proves gate run's stamp.
 			name:   "main at 9fbb3afe",
+			newest: releaseHoldsVersion,
+			lacks:  []int{holdsGateVersion, issueFactsVersion, claimsIssueVersion, declineWorkKeyVersion, slotBindingVersion, retentionEndVersion, statusCountOwnersVersion, gateRunVersion},
+		},
+		{
+			// Main with #6706, which holds the slot binding (20261201135504) below its newest, and
+			// lacks every migration of this release, gate run's too, as main at 9fbb3afe does: the
+			// schema version the check reads after the upgrade is what proves gate run's stamp.
+			name:   "main at 3602398c",
 			newest: releaseHoldsVersion,
 			lacks:  []int{holdsGateVersion, issueFactsVersion, claimsIssueVersion, declineWorkKeyVersion, retentionEndVersion, statusCountOwnersVersion, gateRunVersion},
 		},
@@ -1603,9 +1611,10 @@ func TestTheDatabasesOfMainAndOfThisBranchAtTheMergeEachTakeWhatTheyLack(t *test
 			},
 		},
 	} {
-		// These historical releases did not yet have either of these migrations, even when
-		// the migration sorts below their newest.
-		for _, version := range []int{slotsReadingVersion, outboxAwaitsPodVersion} {
+		// These historical releases did not yet have any of these migrations, even when the
+		// migration sorts below their newest: main merged the slot binding (20261201135504) after
+		// every one of them.
+		for _, version := range []int{slotsReadingVersion, outboxAwaitsPodVersion, slotBindingVersion} {
 			if release.newest >= version {
 				release.lacks = append(release.lacks, version)
 			}

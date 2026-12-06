@@ -37,6 +37,27 @@ It also holds the legal limit of each signal (`signals.CheckLimit`) and the pure
 An admission pass reads the signals once through the reader that `Admission.UseSignals` registers (`admit/signal_gate.go`), and `SlotRule.SignalsLet` decides each start below P0 that takes a slot of the cap.
 The daemon registers no reader, so admission by signals is off and the pass admits below P0 under the cap.
 
+The admission cap counts an issue from its start until the merge moves it out of `merging` or it leaves Legion's work, and in `accepting`, `retro` and `merging` only from the effective review approval of its head; the approval gives one slot to an approved issue that holds none.
+A parent in `awaiting_children` gives its slot back even after approval because `record.MainRule.KeepsSlotIn` omits that phase.
+It keeps its binding and returns through the line; a parent held before its retro holds no slot until its retro starts.
+`record.MainRule.KeepsSlotIn` lists those three phases and `record.MainRule.BindsPastReview` is set, and `record.SlotRule.KeepsSlotAt` is the one predicate that the release (`record.LineFacts.KeepsSlot`, admit's `releaseSlots`), the grant (admit's `slotFor`, `record.Waiting`) and the start's slot mark (`workflow.startOrOwe`) read: under `BindsPastReview` it asks in those three phases for a live binding (`record.Issue.LiveSlotBinding`), and it keeps no slot for a parent held before its retro (`record.HeldForChildren`).
+The binding is a set of nullable columns on `issues` that migration `20261201135504_slot_binding` adds, all set or all null (`issues_slot_binding_shape`): the tree, the generation, the task, the pull request, the reviewer's entry, the approved head, the time and whether a slot is owed (`record.SlotBinding`).
+It is live while it names the issue's stored tree (`issues.tree`, written once at the issue's insert) and its own generation, which a new run and a next change each raise, and `PutIssue` never writes it.
+In the `review_approved` transition, the engine calls `oweSlot` to write the binding with its slot owed, only under a rule with `BindsPastReview`.
+After the releases and `childrenWaits`, but before promotion, admission's `restoreOwedSlots` checks issues whose live bindings owe a slot.
+It gives a slot to each issue that needs one and holds none, then clears the owed mark.
+The grant can exceed the cap but counts against it.
+`Admission.SettleFact` also restores owed slots after the engine settles, before the outbox can claim a start that needs one.
+`StartHeldRetro` marks a bound parent's slot owed again when its retro starts.
+The binding ends when an issue leaves Legion's work (`leaveWith`), gets a different pull request (`putPullRequest`), or takes the merge that moves it out of `merging` into `verifying`, where no slot is kept: every merge (`closeMerged`, `closeMergedOn`, `takeAwaitedMerge`) moves through the table's merge row into `enterVerifying`, which ends it.
+It also ends when the task restarts (`startAtFirstStep`), a plan version changes or removes it (`writeVersion`), or the issue starts a new run (`ClearGeneration` in `NewRun`) or a next change, whose generation it does not name.
+Each clear removes the slot mark from the issue's queued starts in `accepting`, `retro` and `merging`.
+A parent's stop or new run ends no binding of an issue under it, which has a run of its own.
+When the first boot's conversion finishes a landed hand-over that carries a run, `finishHandOver` writes the same approval at the run's new generation, as the release before's re-admission does; one that carries nothing clears it with the generation.
+Under `BindsPastReview`, `blockers.waitsOf` frees no slot for a wait of an issue that stands in one of those three phases.
+Work that stood past its review when the release started has no binding, so it runs under the rule it started with.
+A rollback runs the migration's way back first, for the project that rolls back and with its daemon stopped: it takes the slot mark off that project's queued starts of those phases and clears its bindings, and drops nothing (`docs/kubernetes.md`, "Rolling back the release that binds an admission slot to a review approval").
+
 `message.withdrawn` stays in Dispatch's event log and browser feed, not on an Envoy issue topic.
 The daemon's catch-up read of the log does not turn a withdrawal into a workflow fact.
 

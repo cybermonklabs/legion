@@ -232,7 +232,8 @@
 --     || case when o.payload ? 'treeGeneration' then jsonb_build_object('treeGeneration', i.generation) else '{}'::jsonb end
 --   from issues i where o.issue = i.key and o.payload ? 'tree'
 --     and i.project = '<PROJECT>' and i.carried_generation <> 0 and i.tree <> i.key;
--- update issues set handed_over_from = case when phase = 'admitted' then tree else '' end, tree = key
+-- update issues set handed_over_from = case when phase = 'admitted' then tree else '' end, tree = key,
+--     slot_binding_tree = case when slot_binding_tree = tree then key else slot_binding_tree end
 --   where project = '<PROJECT>' and carried_generation <> 0 and tree <> key;
 -- -- Each issue of one project holding session writes the repair held on an unknown chain, each write, and what the step does with them.
 -- select i.key, w.session, w.status, w.seq,

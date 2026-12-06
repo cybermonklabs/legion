@@ -593,15 +593,14 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 	//
 	// It reads the held list above for the sentence of most issues it answers, and it is not
 	// that list: the list says where every issue the daemon holds in the workflow stands and why
-	// nothing of it runs, and this answers why an issue is not working now. The two part at an
-	// issue whose work runs in accepting, retro or merging, which the list names and this answers for not at
-	// all; where they part and why is written once, with the arm that parts them
-	// (atWorkInSlotlessPhase).
+	// nothing of it runs, and this answers why an issue is not working now. The held list names
+	// an issue working in accepting, retro or merging without a live binding, but `why` gives it
+	// no answer (atWorkInSlotlessPhase). An issue in those phases with a slot is in `active`.
 	//
-	// The running gate roots are the term that says an issue in accepting, retro or merging is at
-	// work: it holds no slot since dispatch://INFRA-2560, so no list of the three places it and the
-	// answer turns on whether its gate root runs at all (whyStates, atWorkInSlotlessPhase). They
-	// are read from the records, the slot rows and the facts this pass already holds, so the
+	// SlotRule.KeepsSlotAt requires a live binding to keep a slot in accepting, retro or merging.
+	// For an issue there without a slot, `why` uses the running gate roots to tell work in
+	// progress from work under a gate root that does not run (whyStates, atWorkInSlotlessPhase).
+	// They are read from the records, the slot rows and the facts this pass already holds, so the
 	// reading costs no query.
 	running := record.RunningRoots(own, slots, facts)
 	whyStates(&projected, own, running, in.Stranded, rows, facts)
@@ -627,8 +626,9 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 	// it has been still at the instant the rest of this state is measured at. A tree is a gate
 	// root in Legion's work and the issues in work whose gate root it is (record.TreeMember), so
 	// every issue of one tree carries the same two values — an issue in accepting, retro or
-	// merging, which holds no slot, among them, since what has stopped is the tree and not the
-	// issue a reader happens to hold. An issue that belongs to no live tree carries neither key.
+	// merging with no slot bound by the effective review approval of its head among them, since
+	// what has stopped is the tree and not the issue a reader happens to hold. An issue that
+	// belongs to no live tree carries neither key.
 	//
 	// The measure is read once for the whole state (quietTrees), from the records, the chains
 	// and the claims this pass already holds, and every member's gate root is one of its trees,

@@ -330,9 +330,9 @@ func capFiller(t *testing.T, pool *pgxpool.Pool, root, key string) {
 //
 // Each row reads its slot as well, because one of the three it passes over, the architect's, is
 // answered by the pass before the repair ever reads it: no slot of an issue standing in accepting
-// survives the pass's own release of the slots an issue no longer needs (record.KeepsSlot), since
-// accepting keeps none (record.SlotRule.PhaseKeepsSlot). That row's guard stands behind the release, so what
-// its slot reads is the pass's answer rather than the guard, and the repair's own skip of the
+// with no live binding survives the pass's own release of the slots an issue no longer needs
+// (record.KeepsSlot, record.SlotRule.KeepsSlotAt). That row's guard stands behind the release, so
+// what its slot reads is the pass's answer rather than the guard, and the repair's own skip of the
 // role passes the row over whatever its slot says.
 //
 // The repair of a start that can no longer act (finishFencedStarts) ends an owed start row

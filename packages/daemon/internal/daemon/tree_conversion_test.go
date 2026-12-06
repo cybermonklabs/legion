@@ -842,6 +842,86 @@ func TestALandedHandOverCarriesItsPlanIntoItsNewRun(t *testing.T) {
 	}
 }
 
+// A landed hand-over keeps the slot binding of its member's approval only where it carries the
+// member's run (finishHandOver), as the release before's re-admission of a carried orphan moves
+// it: the carried run keeps its task, so the approval that kept the member's slot still holds at
+// the run's new generation, and a member that carries nothing starts its new run at admitted with
+// no approval. This is #6706's "the task carries" and "the task does not carry" of
+// TestTheBindingEndsWhereTheApprovalOfTheCurrentHeadNoLongerHolds (admit) on the one path of this
+// release that carries a run into a new generation, the conversion. CAPTURE-80 lingers at
+// generation 2; CAPTURE-81, a member of its tree with a bound approval, was handed over, and the
+// listing shows that the write landed.
+func TestALandedHandOverCarriesTheSlotBindingOnlyWithItsRun(t *testing.T) {
+	t.Parallel()
+	const root, member = "CAPTURE-80", "CAPTURE-81"
+	approved := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		name    string
+		stands  phase.Phase
+		status  string
+		carries bool
+	}{
+		{name: "the task carries", stands: phase.Accepting, status: "needs_review", carries: true},
+		{name: "the task does not carry", stands: phase.Admitted, status: "backlog", carries: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			pool := isolatedOutboxPool(t)
+			records := record.NewStore()
+			lingering := conversionIssue(root, root, phase.Done, "done", 2)
+			deadline := time.Now().Add(48 * time.Hour).UTC()
+			lingering.LingerUntil = &deadline
+			for _, issue := range []record.Issue{lingering, conversionIssue(member, root, tc.stands, tc.status, 1)} {
+				putOutboxIssue(t, pool, records, issue)
+			}
+			binding := record.SlotBinding{Tree: root, Generation: 1, Task: "default", PullRequest: 42, ReviewEntry: 1,
+				Head: "head-42", ApprovedAt: approved}
+			if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+				return records.BindSlot(ctx, tx, member, binding)
+			}); err != nil {
+				t.Fatalf("bind the approval of %s: %v", member, err)
+			}
+			if _, err := pool.Exec(ctx, `insert into handovers (issue, tree, linger_generation) values ('CAPTURE-81', 'CAPTURE-80', 2)`); err != nil {
+				t.Fatalf("seed the hand-over the release before left: %v", err)
+			}
+			board := &copyBoard{listing: []map[string]any{
+				conversionSummary(root, "done", 3, ""),
+				conversionSummary(member, "todo", 3, root, "legion"),
+			}}
+			w := copyRuntime(t, pool, board, 3)
+			w.projectID = "capture"
+			if err := bootConversionStoppedAt(ctx, w, convertRecord); !errors.Is(err, errStoppedAfterStep) {
+				t.Fatalf("the first boot's conversion ended with %v, want it to reach its last step", err)
+			}
+			var carried *record.Issue
+			if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+				var err error
+				carried, err = records.Issue(ctx, tx, member)
+				return err
+			}); err != nil || carried == nil {
+				t.Fatalf("read %s: %v (recorded %t)", member, err, carried != nil)
+			}
+			if carried.Generation != 2 || carried.Phase != tc.stands || carried.TakenBack != tc.carries {
+				t.Fatalf("%s after the conversion stands at generation %d in %s, taken back %t; want generation 2 in %s, taken back %t: the case's premise",
+					member, carried.Generation, carried.Phase, carried.TakenBack, tc.stands, tc.carries)
+			}
+			if !tc.carries {
+				if carried.SlotBinding != nil {
+					t.Fatalf("%s's binding after a hand-over that carries no run = %+v, want none: its new run has no approval", member, carried.SlotBinding)
+				}
+				return
+			}
+			want := binding
+			want.Generation = 2
+			if got := carried.LiveSlotBinding(); got == nil || *got != want {
+				t.Fatalf("%s's live binding after the hand-over carried its run = %+v (stored %+v), want the same approval at generation 2: %+v",
+					member, got, carried.SlotBinding, want)
+			}
+		})
+	}
+}
+
 // A hand-over whose write landed carries the member's open pull request into its new run with the
 // CI settlement fence it held (step 10 of the first boot's conversion, finishHandOver). The
 // fence's generation is the listener's generation of the settlement that stands, not the issue's,

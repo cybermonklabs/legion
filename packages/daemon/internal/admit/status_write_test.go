@@ -117,9 +117,9 @@ func TestWhoseStatusWriteTakesARunningRootOutOfTheWorkflow(t *testing.T) {
 				if got.Phase != phase.Merging || got.Status != "retro" || got.LastDispatchSeq != 2 || reasserted != 1 {
 					t.Fatalf("root after %s = %#v with %d re-asserted status writes, want merging, status retro kept, seq 2, and retro re-asserted over %s once", tc.name, got, reasserted, tc.status)
 				}
-				// The root stands in merging, which keeps none of the cap's rows, so it holds none
-				// whoever wrote on it; what the write must not do is end its run, which the kept
-				// phase and status and LEGION-9's slot beside it say.
+				// The root has no live binding, so it keeps no slot in merging whoever wrote on
+				// it; what the write must not do is end its run, which the kept phase and status
+				// and LEGION-9's slot beside it say.
 				assertSlots(t, pool, []record.Slot{{Issue: "LEGION-9", Index: 1, AdmittedAt: fixedNow}})
 				wantTold := 0
 				if tc.outcome == setBackAndTold {

@@ -82,6 +82,10 @@ import (
 // whatever the record in hand says, because that copy may have been read before the release wrote
 // the mark, and a departure is rare enough that one statement costs nothing.
 //
+// Nor does it keep the slot binding of its approval (endSlotBinding): the issue holds no slot out
+// of Legion's work, and a binding left live would mark the start of a later return in accepting,
+// retro or merging for a slot no approval of that return gave.
+//
 // Nor does its pull request keep a merge forward (clearMergeForward): the ask and its landing
 // are of the work that is leaving, and work that comes back asks about a
 // conflict afresh. Nor does a leave short of done keep the wait a stacked merge's check holds
@@ -109,6 +113,9 @@ func (e *Engine) leave(ctx context.Context, tx pgx.Tx, issue record.Issue, statu
 // running when it lands keeps its turn as at a person's done.
 func (e *Engine) leaveWith(ctx context.Context, tx pgx.Tx, issue record.Issue, status string, plan retroClosePlan) error {
 	e.logOnCommit(ctx, "workflow: issue left Legion's work", "issue", issue.Key, "status", status, "phase", issue.Phase)
+	if err := e.endSlotBinding(ctx, tx, &issue); err != nil {
+		return err
+	}
 	if err := e.store.ClearReleasedForWait(ctx, tx, issue.Key); err != nil {
 		return fmt.Errorf("clear the slot release of %s for what it waits on: %w", issue.Key, err)
 	}

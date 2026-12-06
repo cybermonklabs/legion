@@ -44,9 +44,11 @@ agents stay live beside it. A started issue that waits on another issue gives it
 nothing of its work stops, except when an open Dispatch child holds a parent's next phase.
 The parent's phase stops even if the child is in another project.
 The parent waits in `awaiting_children` until no child under it is open.
-In `accepting`, `retro`,
-`merging` and `verifying` an issue holds no slot at all,
-and a step after `accepting` whose phase keeps a slot waits for one again
+In `accepting`, `retro` and
+`merging` an issue holds a slot only once the reviewer approved its current head, and it keeps
+that slot there until the merge moves it out of `merging` or until it leaves Legion's work; without
+that approval it holds none there. In `verifying`, after its merge, it holds no slot at all. A step
+after `accepting` whose phase keeps a slot waits for one again
 ([Admission and the `legion` label](/legion/legion/concepts/#admission-and-the-legion-label)).
 A label an agent session set on an issue in `triage` goes to the controller instead: the controller
 decides whether to admit it or leave it for you, and parks it only when a person asked for that or
