@@ -171,19 +171,23 @@ func serviceToken(_ context.Context, raw string) (identity.Caller, error) {
 // (Deps.Clock). It starts five minutes behind the wall clock's present, read once, which is outside
 // the auth service's one-minute proof tolerance, so a proof signed on the wall clock is refused,
 // and inside every life of an hour, which the hub's own check of a user's expiry reads on the wall
-// clock. Each invocation gets a separate probe fake at that same moment for its session's
-// connection proof (signed at its client's Now) and --wait. Only the probe fake moves past --wait,
-// once the connection was admitted and its subscribe flushed, so issuance, signing and both
-// checks read one moment and no decision budget ends.
+// clock. Each invocation gets a separate probe fake at the service fake's present for its session's
+// connection proof (signed at its client's Now) and --wait. Neither fake moves until the
+// connection was admitted and its subscribe flushed, so issuance, signing and both checks read one
+// moment, and then each moves only to --wait's moment, so no decision budget ends.
 //
 // A served row reads, through the probe's flushed hook, that the connection had recorded no error
 // when its subscribe was flushed (nats.go records a refusal on its read loop before the PONG that
-// ends the flush), awaits --wait armed on the probe fake, moves that fake there and reads served.
+// ends the flush), awaits --wait armed on the probe fake, moves both fakes there and reads served.
 // A refused row receives the probe's answer with the probe fake never moved, so the refusal came
 // through the error handler, not at the wait's end. The session and service-grant rows also read,
 // from the auth service's stubs, that each request's budget was armed on the service fake at the
-// row's start plus decideBudget's 1.5 s. Each row runs with the hook and again without it, since
-// the hook decides nothing and runs before the probe arms --wait.
+// row's start plus decideBudget's 1.5 s. The service fake's move to --wait's moment after each
+// served row starts every later row and variant at a moment of its own, so each row's budget is
+// armed at a moment of its own too: a budget armed from a stale reading of the service's clock,
+// such as the moment the service started, then misses the row's start and fails that check. Each
+// row runs with the hook and again without it, since the hook decides nothing and runs before the
+// probe arms --wait.
 func TestNatsprobeSaysWhatTheHubAnswered(t *testing.T) {
 	at := time.Now().Add(-5 * time.Minute).Truncate(time.Second)
 	fake := clocktest.New(at)
@@ -274,6 +278,7 @@ func TestNatsprobeSaysWhatTheHubAnswered(t *testing.T) {
 									"the connection had recorded an error when its subscribe was flushed")
 							}
 							probeFake.Set(waitAt)
+							fake.Set(waitAt)
 						}
 					}
 					if !exited {
