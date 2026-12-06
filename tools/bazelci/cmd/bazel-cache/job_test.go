@@ -41,10 +41,10 @@ func writeInvocationID(t *testing.T, s staged, id string) {
 	}
 }
 
-// setOrigin sets one field of a staged invocation's manifest origin.
-func setOrigin(t *testing.T, s staged, field string, value any) {
+// setOrigin sets the given fields of an invocation directory's manifest origin.
+func setOrigin(t *testing.T, results string, fields map[string]any) {
 	t.Helper()
-	path := filepath.Join(s.results, "manifest.json")
+	path := filepath.Join(results, "manifest.json")
 	data, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
@@ -53,7 +53,9 @@ func setOrigin(t *testing.T, s staged, field string, value any) {
 	if err := json.Unmarshal(data, &m); err != nil {
 		t.Fatal(err)
 	}
-	m["origin"].(map[string]any)[field] = value
+	for field, value := range fields {
+		m["origin"].(map[string]any)[field] = value
+	}
 	if data, err = json.MarshalIndent(m, "", "  "); err != nil {
 		t.Fatal(err)
 	}
@@ -98,7 +100,7 @@ func TestUploadReadsATwoInvocationJob(t *testing.T) {
 	j, executed, browser := twoInvocationJob(t, 901)
 	h.gh.addJob(901, j, t0.Add(10*time.Minute))
 	r := h.upload(901, 1, "workflow_run")
-	r.require(t, 0, "0 sources refused", "passes once its marker exists (failed on try 1)")
+	r.require(t, 0, "0 sources refused")
 	if strings.Contains(r.out, "::warning::") {
 		t.Errorf("the upload of a valid two-invocation job printed a warning")
 	}
@@ -144,32 +146,32 @@ func TestUploadKeepsANeighborsFailureBesideABadCacheDirectory(t *testing.T) {
 		name       string
 		conclusion string
 		spoil      func(t *testing.T, j jobArtifacts, executed, browser staged)
-		// browserPass and executedPass say which invocation's own passes are written.
-		browserPass, executedPass bool
+		// executedPass says which invocation's own passes are written.
+		executedPass bool
 	}{
 		{"browser directory absent", "success", func(t *testing.T, j jobArtifacts, _, browser staged) {
 			if err := os.RemoveAll(browser.cache); err != nil {
 				t.Fatal(err)
 			}
-		}, false, true},
+		}, true},
 		{"browser directory absent from a failed attempt", "failure", func(t *testing.T, j jobArtifacts, _, browser staged) {
 			if err := os.RemoveAll(browser.cache); err != nil {
 				t.Fatal(err)
 			}
-		}, false, true},
+		}, true},
 		{"executed directory absent", "success", func(t *testing.T, j jobArtifacts, executed, _ staged) {
 			if err := os.RemoveAll(executed.cache); err != nil {
 				t.Fatal(err)
 			}
-		}, true, false},
+		}, false},
 		{"browser directory names the executed invocation", "success", func(t *testing.T, j jobArtifacts, _, browser staged) {
 			writeInvocationID(t, browser, executedUUID)
-		}, false, true},
+		}, true},
 		{"browser directory under another name", "success", func(t *testing.T, j jobArtifacts, _, browser staged) {
 			if err := os.Rename(browser.cache, filepath.Join(j.cache, "ghost-0000")); err != nil {
 				t.Fatal(err)
 			}
-		}, false, true},
+		}, true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			h := newHarness(t)
@@ -188,7 +190,7 @@ func TestUploadKeepsANeighborsFailureBesideABadCacheDirectory(t *testing.T) {
 			if len(rowsOf(t, h, bucket.Shared, failed)) != 1 || len(rowsOf(t, h, bucket.Shared, pass)) != 1 {
 				t.Errorf("the index rows of both invocations were not written")
 			}
-			if c.browserPass {
+			if !c.executedPass {
 				h.requirePass(bucket.Shared.AC(xml), cacheEntry(t, browser.cache, "ac", xml))
 			} else {
 				h.absent(bucket.Shared.AC(xml))
@@ -204,7 +206,7 @@ func TestUploadKeepsANeighborsFailureBesideABadCacheDirectory(t *testing.T) {
 
 // Pairing is by the invocation's directory and its UUID alone: two cache directories that hold
 // each other's invocation-id.txt give no pass of either, though each UUID is a valid invocation of
-// the job, and both invocations' failure records and rows are still written.
+// the job, and the browser invocation's failure record and both invocations' rows are still written.
 func TestUploadPairsNoCacheDirectoryAcrossInvocations(t *testing.T) {
 	h := newHarness(t)
 	h.gh.addRun(runSpec{id: 903, event: "merge_group", branch: "gh-readonly-queue/main/pr-52-" + strings.Repeat("c", 40), attempts: oneAttempt("success")})
@@ -245,7 +247,7 @@ func TestUploadHoldsEachInvocationToItsDirectoryAndJob(t *testing.T) {
 			}
 		}},
 		{"another job", func(t *testing.T, j jobArtifacts, executed staged) {
-			setOrigin(t, executed, "job", "shard-x64-1")
+			setOrigin(t, executed.results, map[string]any{"job": "shard-x64-1"})
 		}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -340,12 +342,12 @@ func TestUploadReadsNoInvocationAtTheResultsRoot(t *testing.T) {
 		h := newHarness(t)
 		h.gh.addRun(runSpec{id: 907, event: "merge_group", branch: "gh-readonly-queue/main/pr-56-" + strings.Repeat("1", 40), attempts: oneAttempt("failure")})
 		s := stage(t, uploads, "flip-fail", 907, 1)
-		h.gh.addArtifact(907, s.resultsName(), t0.Add(10*time.Minute), s.results)
-		h.gh.addArtifact(907, s.cacheName(), t0.Add(10*time.Minute), s.cache)
+		h.gh.addArtifact(907, s.job.resultsName(), t0.Add(10*time.Minute), s.results)
+		h.gh.addArtifact(907, s.job.cacheName(), t0.Add(10*time.Minute), s.cache)
 		h.upload(907, 1, "workflow_run").require(t, 0, "::warning::")
 		h.requireNoWriteOf(bucket.KindFailure, bucket.KindPass, bucket.KindBlob, bucket.KindRow)
 		h.object(bucket.Shared.Marker(907, 1))
-		if slices.Contains(h.gh.Downloads(), s.cacheName()) {
+		if slices.Contains(h.gh.Downloads(), s.job.cacheName()) {
 			t.Errorf("the upload downloaded the cache artifact of a results artifact with no valid invocation")
 		}
 	})
@@ -356,7 +358,7 @@ func TestUploadReadsNoInvocationAtTheResultsRoot(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(s.job.results, "stray.txt"), []byte("stray\n"), 0o644); err != nil {
 			t.Fatal(err)
 		}
-		h.gh.addPair(908, s, t0.Add(10*time.Minute))
+		h.gh.addJob(908, s.job, t0.Add(10*time.Minute))
 		h.upload(908, 1, "workflow_run").require(t, 0, "::warning::", "1 sources refused")
 		h.requireFailure(bucket.Shared.AC(digestOf(t, uploads, "flip-fail", "//:flaky_test")))
 	})
@@ -387,7 +389,7 @@ func TestUploadRefusesMalformedArtifactNames(t *testing.T) {
 			for _, suffix := range suffixes {
 				named := false
 				for _, line := range strings.Split(r.out, "\n") {
-					if strings.HasPrefix(line, "::warning::") && strings.Contains(line, family+suffix) {
+					if strings.HasPrefix(line, "::warning::") && strings.Contains(line, "artifact "+family+suffix+" (") {
 						named = true
 					}
 				}
@@ -425,7 +427,7 @@ func TestUploadWritesTheDocumentedMarkerKeys(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			h := newHarness(t)
 			h.gh.addRun(runSpec{id: 909, event: c.event, branch: c.branch, attempts: oneAttempt("failure")})
-			h.gh.addPair(909, stage(t, uploads, "flip-fail", 909, 1), t0.Add(10*time.Minute))
+			h.gh.addJob(909, stage(t, uploads, "flip-fail", 909, 1).job, t0.Add(10*time.Minute))
 			h.upload(909, 1, "workflow_run").require(t, 0)
 			marker := h.object(c.key)
 			if marker.Metadata[bucket.MetaKind] != string(bucket.KindMarker) || len(marker.Tags) != 0 {

@@ -51,21 +51,25 @@ func newRan(stdout io.Writer) *cobra.Command {
 			"With repeatable --diff BASE_DIR, each a DIR of the baseline run, compare those baseline invocations with the current DIR invocations. Print each differing argument, environment digest, platform property or typed input with its old/new encoded values. Missing or extra spawns and counts also fail. Unordered sections and invocation order do not affect the comparison.",
 		Args: usageArgs(cobra.MinimumNArgs(1)),
 		RunE: func(_ *cobra.Command, dirs []string) error {
-			if len(baseline) > 0 {
-				if compare != "" {
-					return usageError{fmt.Errorf("--diff and --compare cannot be used together")}
-				}
-				before, err := ranInvocations(baseline)
-				if err != nil {
-					return err
-				}
-				after, err := ranInvocations(dirs)
-				if err != nil {
-					return err
-				}
-				return diffRan(stdout, before, after)
+			if len(baseline) > 0 && compare != "" {
+				return usageError{fmt.Errorf("--diff and --compare cannot be used together")}
 			}
-			status, err := readRan(dirs)
+			var before []string
+			var err error
+			if len(baseline) > 0 {
+				before, err = ranInvocations(baseline)
+				if err != nil {
+					return err
+				}
+			}
+			invocations, err := ranInvocations(dirs)
+			if err != nil {
+				return err
+			}
+			if len(baseline) > 0 {
+				return diffRan(stdout, before, invocations)
+			}
+			status, err := readRan(invocations)
 			if err != nil {
 				return err
 			}
@@ -83,8 +87,7 @@ func newRan(stdout io.Writer) *cobra.Command {
 	return cmd
 }
 
-// readRan answers the status of each target the invocations of dirs requested; a directory that
-// holds no bep.json stands for each invocation directory in it.
+// readRan answers the status of each target the expanded invocation directories requested.
 func readRan(dirs []string) (map[string]string, error) {
 	status := map[string]string{}
 	note := func(label, s string) {
@@ -92,11 +95,7 @@ func readRan(dirs []string) (map[string]string, error) {
 			status[label] = s
 		}
 	}
-	invocations, err := ranInvocations(dirs)
-	if err != nil {
-		return nil, err
-	}
-	for _, dir := range invocations {
+	for _, dir := range dirs {
 		a, err := bep.ReadInvocation(dir)
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", dir, err)

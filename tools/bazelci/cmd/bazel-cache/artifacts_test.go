@@ -286,16 +286,21 @@ func TestPayloadExtractionCountsOnlyReadableObjects(t *testing.T) {
 	if err := os.WriteFile(src, zipWith(t, t.TempDir(), claims), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	r, in, err := openArchive(src, maxRunPayloadFiles)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer in.Close()
 	// The archive's root counts once. The first invocation needs nine paths and the second six:
 	// their own invocation directories, cache directories, objects and invocation-id files.
 	want := payloadUsage{bytes: 33, files: 16}
-	got, over, err := payloadSize(src, want)
-	if err != nil || over || got != want {
-		t.Fatalf("payloadSize = %+v, %v, %v; want %+v within its exact bounds", got, over, err, want)
+	got, over := payloadSize(r, want)
+	if over || got != want {
+		t.Fatalf("payloadSize = %+v, %v; want %+v within its exact bounds", got, over, want)
 	}
 	for _, room := range []payloadUsage{{bytes: 32, files: 16}, {bytes: 33, files: 15}} {
-		if _, over, err := payloadSize(src, room); err != nil || !over {
-			t.Errorf("payloadSize with room %+v returned over %v, %v", room, over, err)
+		if _, over := payloadSize(r, room); !over {
+			t.Errorf("payloadSize with room %+v returned over %v", room, over)
 		}
 	}
 	dst := filepath.Join(t.TempDir(), "out")

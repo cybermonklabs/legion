@@ -5,8 +5,6 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
-
-	"github.com/sjawhar/legion/tools/bazelci/execlog"
 )
 
 // executedArtifact is a captured invocation artifact (tools/bazelci/testdata/artifacts/executed,
@@ -53,10 +51,7 @@ func TestReplayCountsFixtureBytesAndRequests(t *testing.T) {
 		Changes: 60,
 		Upload:  300,
 	}
-	res, err := rp.Run()
-	if err != nil {
-		t.Fatal(err)
-	}
+	res := replayResult(t, rp)
 	// shard-x86-64-1: //:fail_test misses (one request, answered 404, no byte); //:pass_test is
 	// served: the ActionResults of its two spawns (the test and its test.xml) and its two blobs,
 	// 4 requests and 2 x 330 + 174 + 527 = 1,361 bytes.
@@ -89,10 +84,7 @@ func TestReplayStoresEachBlobOnce(t *testing.T) {
 		Changes: 60,
 		Upload:  300,
 	}
-	res, err := rp.Run()
-	if err != nil {
-		t.Fatal(err)
-	}
+	res := replayResult(t, rp)
 	// Each build looks both spawns up (2 misses each). The first upload: two blobs, two
 	// ActionResults and the index row (5 writes); the second: its index row (1 write), the rest
 	// refused (4).
@@ -110,10 +102,7 @@ func TestReplayDownloadsTheBuiltInputsOfAMissedTest(t *testing.T) {
 	// The baseline variant's compact log (tools/bazelci/testdata/bazel/variants/baseline): the
 	// build spawn of //:datadir writes bin/datadir/one.txt (8 bytes), which //:inputs_test reads
 	// through its runfiles; the test's two spawns write test.log (192 bytes) and test.xml (549).
-	l, err := execlog.ReadFile(filepath.Join("..", "..", "testdata", "bazel", "variants", "baseline", "execution-log.binpb.zst"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	l := capturedLog(t, "variants", "baseline")
 	logs := NewLogs()
 	logs.Add(l, archX86, "ci")
 	replay := func(t *testing.T, file string, id int64, tree map[string]string) CacheCost {
@@ -127,11 +116,7 @@ func TestReplayDownloadsTheBuiltInputsOfAMissedTest(t *testing.T) {
 			Changes: 60,
 			Upload:  300,
 		}
-		res, err := rp.Run()
-		if err != nil {
-			t.Fatal(err)
-		}
-		return res.Path(pathUpload).Cost
+		return replayResult(t, rp).Path(pathUpload).Cost
 	}
 	const ac = actionResultBytes
 	test := int64(2*ac + 192 + 549)
@@ -162,30 +147,10 @@ func TestReplayCacheCostPerMergedChange(t *testing.T) {
 	// The three builds of TestReplayColdAndWarmMinutes, with outputs: fail 2 blobs of 1,000 bytes,
 	// pass 3 of 2,000, timeout 1 of 500; no log, so each test is one spawn. The window ends an
 	// hour after the first build's start.
-	runs := capturedRuns(t, "runs-merge_group.json", []int64{buildPR6948, buildPR6713, buildPR6762}, []map[string]string{
-		{"pass_test.sh": "6948"},
-		{"pass_test.sh": "6948", "fail_test.sh": "6713"},
-		{"pass_test.sh": "6948", "fail_test.sh": "6713", "timeout_test.sh": "6762"},
-	})
-	until := runs[0].Start.Add(time.Hour)
-	rp := &Replay{
-		Runs:  runs,
-		Graph: capturedGraph(t),
-		Jobs: []Job{
-			ciJob("shard-x86-64-1", archX86, 1, 120, "//:fail_test", "//:pass_test"),
-			ciJob("shard-arm64-1", archArm, 1, 120, "//:timeout_test"),
-		},
-		Times:   Times{ci(archX86, "//:fail_test"): {100}, ci(archX86, "//:pass_test"): {200}, ci(archArm, "//:timeout_test"): {400}},
-		Sizes:   Sizes{ci(archX86, "//:fail_test"): {{Blobs: 2, Bytes: 1000}}, ci(archX86, "//:pass_test"): {{Blobs: 3, Bytes: 2000}}, ci(archArm, "//:timeout_test"): {{Blobs: 1, Bytes: 500}}},
-		Changes: 60,
-		Upload:  600,
-		Since:   runs[0].Start,
-		Until:   until,
-	}
-	res, err := rp.Run()
-	if err != nil {
-		t.Fatal(err)
-	}
+	rp := threeBuildReplay(t)
+	rp.Sizes = Sizes{ci(archX86, "//:fail_test"): {{Blobs: 2, Bytes: 1000}}, ci(archX86, "//:pass_test"): {{Blobs: 3, Bytes: 2000}}, ci(archArm, "//:timeout_test"): {{Blobs: 1, Bytes: 500}}}
+	rp.Since, rp.Until = rp.Runs[0].Start, rp.Runs[0].Start.Add(time.Hour)
+	res := replayResult(t, rp)
 	const ac = actionResultBytes
 	// Cold: each of the nine lookups misses, every build executes its three tests, and each upload
 	// writes them at its build's end (580, 581 and 583 s after the first build's start): new
@@ -259,10 +224,7 @@ func TestReplayForkRunsUseNoCache(t *testing.T) {
 		Changes: 60,
 		Upload:  300,
 	}
-	res, err := rp.Run()
-	if err != nil {
-		t.Fatal(err)
-	}
+	res := replayResult(t, rp)
 	for _, p := range []writePath{pathCold, pathUpload, pathPerTest} {
 		if got := res.Path(p).Cost; got != (CacheCost{}) {
 			t.Errorf("%s: the fork's run costs the cache %+v", p, got)

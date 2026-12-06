@@ -474,37 +474,17 @@ type staged struct {
 	job            jobArtifacts
 }
 
-func (s staged) resultsName() string { return s.job.resultsName() }
-func (s staged) cacheName() string   { return s.job.cacheName() }
-
 // add copies the captured invocation set/name (artifacts/executed, uploads/flip-pass, ...) into
 // the job for run, at <invocation>/ under both roots, where <invocation> is the token its capture
 // gave it (its manifest's origin.invocation): its manifest's origin names that run, the job's
 // attempt and the job's token, as the job of that attempt writes it.
 func (j jobArtifacts) add(t *testing.T, set, name string, run int64) staged {
 	t.Helper()
-	data, err := os.ReadFile(testdata(set, name, "results", "manifest.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	var m map[string]any
-	if err := json.Unmarshal(data, &m); err != nil {
-		t.Fatal(err)
-	}
-	origin := m["origin"].(map[string]any)
-	invocation := origin["invocation"].(string)
+	invocation := fixture(t, set, name).Manifest.Origin.Invocation
 	s := staged{results: filepath.Join(j.results, invocation), cache: filepath.Join(j.cache, invocation), invocation: invocation, job: j}
 	copyDir(t, testdata(set, name, "results"), s.results)
 	copyDir(t, testdata(set, name, "cache"), s.cache)
-	origin["run_id"] = float64(run)
-	origin["attempt"] = float64(j.attempt)
-	origin["job"] = j.token
-	if data, err = json.MarshalIndent(m, "", "  "); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(s.results, "manifest.json"), data, 0o644); err != nil {
-		t.Fatal(err)
-	}
+	setOrigin(t, s.results, map[string]any{"run_id": run, "attempt": j.attempt, "job": j.token})
 	return s
 }
 
@@ -520,12 +500,6 @@ func (g *githubFake) addJob(run int64, j jobArtifacts, created time.Time) {
 	g.t.Helper()
 	g.addArtifact(run, j.resultsName(), created, j.results)
 	g.addArtifact(run, j.cacheName(), created, j.cache)
-}
-
-// addPair adds both artifacts of a staged invocation's job to the run, made at created.
-func (g *githubFake) addPair(run int64, s staged, created time.Time) {
-	g.t.Helper()
-	g.addJob(run, s.job, created)
 }
 
 // harness is one case's bucket and GitHub, and the directory the program's request records go in.

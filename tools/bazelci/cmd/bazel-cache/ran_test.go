@@ -137,8 +137,9 @@ func TestRanReadsAJobsResultsArtifact(t *testing.T) {
 	if job.out != alone.out {
 		t.Errorf("the job's artifact reads\n%s\nand its invocations' directories\n%s", job.out, alone.out)
 	}
+	got := lines(job.out)
 	for _, want := range []string{"//:pass_test served", "//:reports_test served", "@@ext+//:ext_test served", "//:browser_retry_test failed"} {
-		if !lines(job.out)[want] {
+		if !got[want] {
 			t.Errorf("the job's output holds no %q", want)
 		}
 	}

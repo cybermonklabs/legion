@@ -2,11 +2,11 @@ package main
 
 import (
 	"cmp"
-	"encoding/binary"
 	"encoding/json"
 	"fmt"
 	"io"
 	"maps"
+	"path/filepath"
 	"slices"
 
 	"github.com/sjawhar/legion/tools/bazelci/bep"
@@ -20,8 +20,8 @@ type ranSpawnID struct {
 }
 
 type ranSpawnKey struct {
-	log   *execlog.Log
-	spawn *execlog.Spawn
+	dir   string
+	index int
 	count int
 }
 
@@ -41,30 +41,34 @@ func readRanKeys(dirs []string) (ranKeys, error) {
 				return nil, fmt.Errorf("%s: target %q spawn %q entry %d: %w", dir, s.TargetLabel, s.Mnemonic, s.Entry, err)
 			}
 			id := ranSpawnID{s.TargetLabel, s.Mnemonic, ranJSON(s.Outputs)}
-			if keys[id] == nil {
-				keys[id] = map[string]*ranSpawnKey{}
+			byKey := keys[id]
+			if byKey == nil {
+				byKey = map[string]*ranSpawnKey{}
+				keys[id] = byKey
 			}
-			if keys[id][key] == nil {
-				keys[id][key] = &ranSpawnKey{log: a.Log, spawn: s}
+			sk := byKey[key]
+			if sk == nil {
+				sk = &ranSpawnKey{dir: dir, index: i}
+				byKey[key] = sk
 			}
-			keys[id][key].count++
+			sk.count++
 		}
 	}
 	return keys, nil
 }
 
 func diffRan(out io.Writer, baseline, current []string) error {
-	old, err := readRanKeys(baseline)
+	baseKeys, err := readRanKeys(baseline)
 	if err != nil {
 		return err
 	}
-	new, err := readRanKeys(current)
+	currentKeys, err := readRanKeys(current)
 	if err != nil {
 		return err
 	}
-	ids := slices.Collect(maps.Keys(old))
-	for id := range new {
-		if _, ok := old[id]; !ok {
+	ids := slices.Collect(maps.Keys(baseKeys))
+	for id := range currentKeys {
+		if _, ok := baseKeys[id]; !ok {
 			ids = append(ids, id)
 		}
 	}
@@ -72,8 +76,9 @@ func diffRan(out io.Writer, baseline, current []string) error {
 		return cmp.Or(cmp.Compare(a.label, b.label), cmp.Compare(a.mnemonic, b.mnemonic), cmp.Compare(a.outputs, b.outputs))
 	})
 	different := false
+	logs := map[string]*execlog.Log{}
 	for _, id := range ids {
-		before, after := old[id], new[id]
+		before, after := baseKeys[id], currentKeys[id]
 		// Cancel equal keys one occurrence at a time, not just one entry per label or key.
 		for key, a := range before {
 			if b := after[key]; b != nil {
@@ -102,28 +107,17 @@ func diffRan(out io.Writer, baseline, current []string) error {
 			for _, b = range after {
 			}
 			if a.count == 1 && b.count == 1 {
-				if err := diffRanParts(out, a, b); err != nil {
+				if err := diffRanParts(out, a, b, logs); err != nil {
 					return err
 				}
 				continue
 			}
 		}
-		for side, group := range []map[string]*ranSpawnKey{before, after} {
-			for _, key := range slices.Sorted(maps.Keys(group)) {
-				s := group[key]
-				kind := "missing"
-				oldCount, newCount := s.count, 0
-				var a, b *ranSpawnKey = s, nil
-				if side == 1 {
-					kind = "extra"
-					oldCount, newCount = 0, s.count
-					a, b = nil, s
-				}
-				fmt.Fprintf(out, "  %s input_key %s count old=%d new=%d\n", kind, key, oldCount, newCount)
-				if err := diffRanParts(out, a, b); err != nil {
-					return err
-				}
-			}
+		if err := reportUnmatched(out, "missing", before, logs); err != nil {
+			return err
+		}
+		if err := reportUnmatched(out, "extra", after, logs); err != nil {
+			return err
 		}
 	}
 	if different {
@@ -133,71 +127,88 @@ func diffRan(out io.Writer, baseline, current []string) error {
 	return nil
 }
 
-// ranParts decodes only bytes from the canonical encoder. In particular, environment values
-// are already SHA-256 digests here. No diagnostic path receives a raw environment value.
-func ranParts(s *ranSpawnKey) (map[string]string, error) {
+func reportUnmatched(out io.Writer, kind string, group map[string]*ranSpawnKey, logs map[string]*execlog.Log) error {
+	for _, key := range slices.Sorted(maps.Keys(group)) {
+		s := group[key]
+		oldCount, newCount := s.count, 0
+		var a, b *ranSpawnKey = s, nil
+		if kind == "extra" {
+			oldCount, newCount = 0, s.count
+			a, b = nil, s
+		}
+		fmt.Fprintf(out, "  %s input_key %s count old=%d new=%d\n", kind, key, oldCount, newCount)
+		if err := diffRanParts(out, a, b, logs); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// ranParts uses the canonical encoder's decoded records, whose environment values are already
+// SHA-256 digests. Only invocations containing unmatched keys are reloaded.
+func ranParts(s *ranSpawnKey, logs map[string]*execlog.Log) (map[string]string, error) {
 	parts := map[string]string{}
 	if s == nil {
 		return parts, nil
 	}
-	data, err := execlog.InputKeyBytes(s.log.KeyParts(s.spawn))
+	log := logs[s.dir]
+	if log == nil {
+		var err error
+		log, err = execlog.ReadFile(filepath.Join(s.dir, "execution-log.binpb.zst"))
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", s.dir, err)
+		}
+		logs[s.dir] = log
+	}
+	records, err := log.KeyParts(&log.Spawns[s.index]).Records()
 	if err != nil {
 		return nil, err
 	}
-	count := func() uint64 {
-		n := binary.BigEndian.Uint64(data)
-		data = data[8:]
-		return n
-	}
-	str := func() string {
-		n := count()
-		v := string(data[:n])
-		data = data[n:]
-		return v
-	}
-	str() // The canonical encoding's KeyTag.
-	for i, n := uint64(0), count(); i < n; i++ {
-		parts[fmt.Sprintf("argument[%d]", i)] = ranJSON(str())
+	for i, arg := range records.Args {
+		parts[fmt.Sprintf("argument[%d]", i)] = ranJSON(arg)
 	}
 	for _, section := range []struct {
-		name         string
-		width, keyAt int
-	}{{"environment", 2, 0}, {"platform", 2, 0}, {"input", 3, 1}} {
-		// Keep all records for a name/path, including multiple kinds at a runfiles path.
-		records := map[string][][]string{}
-		for i, n := uint64(0), count(); i < n; i++ {
-			r := make([]string, section.width)
-			for j := range r {
-				r[j] = str()
-			}
-			key := section.name + "[" + ranJSON(r[section.keyAt]) + "]"
-			records[key] = append(records[key], r)
+		name    string
+		records [][2]string
+	}{{"environment", records.Env}, {"platform", records.Platform}} {
+		byName := map[string][][2]string{}
+		for _, r := range section.records {
+			key := section.name + "[" + ranJSON(r[0]) + "]"
+			byName[key] = append(byName[key], r)
 		}
-		for key, rs := range records {
+		for key, rs := range byName {
 			parts[key] = ranJSON(rs)
 		}
+	}
+	byPath := map[string][][3]string{}
+	for _, r := range records.Inputs {
+		key := "input[" + ranJSON(r[1]) + "]"
+		byPath[key] = append(byPath[key], r)
+	}
+	for key, rs := range byPath {
+		parts[key] = ranJSON(rs)
 	}
 	return parts, nil
 }
 
-func diffRanParts(out io.Writer, a, b *ranSpawnKey) error {
-	old, err := ranParts(a)
+func diffRanParts(out io.Writer, a, b *ranSpawnKey, logs map[string]*execlog.Log) error {
+	oldParts, err := ranParts(a, logs)
 	if err != nil {
 		return err
 	}
-	new, err := ranParts(b)
+	newParts, err := ranParts(b, logs)
 	if err != nil {
 		return err
 	}
-	keys := slices.Collect(maps.Keys(old))
-	for key := range new {
-		if _, ok := old[key]; !ok {
+	keys := slices.Collect(maps.Keys(oldParts))
+	for key := range newParts {
+		if _, ok := oldParts[key]; !ok {
 			keys = append(keys, key)
 		}
 	}
 	slices.Sort(keys)
 	for _, key := range keys {
-		before, after := old[key], new[key]
+		before, after := oldParts[key], newParts[key]
 		if before == after {
 			continue
 		}

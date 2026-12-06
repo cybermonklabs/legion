@@ -37,7 +37,22 @@ Without it, the protocol case skips outside CI and fails in CI or Bazel.
 
 ## Replay inputs
 
-The replay reads the JSON envelope from `bazel-shards plan` through `--shard-plan`.
+The replay requires a shard-plan JSON envelope through `--shard-plan`.
+The shard-plan producer is part of the subsequent reuse change, not this uploader change.
+`tools/bazelci/cmd/bazel-replay/plan.go` defines the accepted envelope:
+
+- `head` records the immutable registry head.
+- `ci_base_sha` records the comparison base.
+- `registry_mode` records the producer's registry selection.
+- Optional `two_builds_previous` records `named`, `commit` and `sha256` for the preceding build.
+- `query_seconds` records planning query time.
+- `shard`, `browser` and `lint` hold ordered arrays of job entries.
+
+Each job entry has `entry`, `architecture` (`x86-64` or `arm64`), `runs_on` and ordered `groups`.
+Each group has `configuration`, `command` (`test` or `build`), `startup_flags`, `flags`, optional `run_under`, `labels_file` and `count`.
+The replay uses the matrices, configuration, architecture, command and label files.
+It accepts the other declared fields as provenance or runner options, without replaying them.
+Unknown fields are refused.
 It reads `shard`, `browser` and `lint` entries, including build groups.
 The strict envelope also accepts `registry_mode` (`head` or `merged-range`).
 The producer has already selected that registry mode.
@@ -45,7 +60,7 @@ The `head` field records the immutable registry head, so the replay does not sel
 Each group's `labels_file` is relative to the plan file, not the command's working directory.
 The reader checks its label count against `count`.
 It keeps group order and label order.
-The old synthetic `jobs` envelope and the label-only `--required` splitter are not replay inputs.
+The replay accepts no `jobs` envelope and no `--required` file.
 
 One entry is one runner job.
 The job names for fixed costs and request reports are `shard-x86-64-1`, `shard-arm64-1`, `browser-alone`, and `lint`, for example.
@@ -63,7 +78,7 @@ A results manifest provides the architecture and invocation token, `<configurati
 Each job attempt uploads two artifacts, results and cache, with per-invocation subdirectories.
 The replay reads the results artifact recursively.
 It ignores the job's `s3-requests.jsonl` at the results root and preserves each invocation's own provenance.
-For native files, `bazel-shards run` uses that token as the invocation directory's name.
+For native files, the invocation directory must use that token as its name.
 The reader removes only the final ordinal.
 Without a manifest, the plan must assign that configuration to exactly one architecture.
 BEP's opaque configuration hash is not a named configuration.
@@ -101,6 +116,7 @@ Completed actions before cancellation remain eligible for publication.
 Forks execute with no remote cache and write nothing.
 Pull requests publish test entries only, so a merge group may repeat a completed build action of its own pull request with the same inputs.
 The report gives executed build seconds and those repeated PR build seconds separately from executed and repeated test seconds.
+Both per-merged runner-minute tables report zero when there are no merged changes.
 A run with no recorded PR number cannot be attributed to a prior PR build.
 
 The replay prints its measurement status and writes `complete` and `missing` into `--cost-out`.
@@ -116,4 +132,3 @@ The focused controls use the captured compact logs in `../bazel/cold`, `../bazel
 The full CLI control reads those captured logs and BEP through native invocation directories, a local git repository and a synthetic two-group shard plan.
 It checks complete output against hit-only and missing-log output by exit status and the estimate's coverage contract, not diagnostic sentences.
 Exact dependency, core, visibility, cancellation and repeated-PR figures use synthetic scheduler actions.
-

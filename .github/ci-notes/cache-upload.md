@@ -112,7 +112,7 @@ An upload that opens the bucket keeps its record, an empty one where it sent no 
 Each DIR is one invocation's directory, a results directory or the native `bep.json` and `execution-log.binpb.zst` pair, or a job's downloaded `bazel-results-*` artifact.
 A job's artifact stands for each invocation directory in it, with or without `--diff`; the reader does not read the job's request record, `s3-requests.jsonl`, at its root.
 The reader refuses truncated logs and files from different invocations.
-Without `--diff`, it retains the target statuses and `--compare LIST` behavior described by `tools/bazelci/cmd/bazel-cache/ran.go#newRan`.
+Without `--diff`, it prints target statuses and, with `--compare LIST`, compares the targets that were not served against the list.
 
 For a same-head comparison, repeat `--diff BASE_DIR` for every job artifact or invocation directory of the baseline run.
 Give the current run's job artifacts or invocation directories as positional arguments:
@@ -123,11 +123,11 @@ bazel-cache ran --diff baseline/job-a --diff baseline/job-b current/job-a curren
 
 The comparison checks every compact-log spawn, including build actions, served actions, retries and configurations.
 It uses `tools/bazelci/execlog/execlog.go#InputKey`, not action-cache digests or target statuses.
-Arguments remain ordered.
+Arguments keep their order.
 Environment variables, platform properties and typed inputs use the canonical key's sorted encoding.
 Environment values appear only as SHA-256 digests, never as their raw values.
 Each changed argument, property or typed input names its target, mnemonic and output paths, with JSON-encoded `old` and `new` values.
-A typed input retains its kind, path and value.
+A typed input shows its kind, path and value.
 `null` means that the argument or record is absent.
 
 The reader groups spawns by target, mnemonic and output paths, which distinguish configurations.

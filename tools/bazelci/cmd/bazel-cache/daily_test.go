@@ -23,7 +23,7 @@ import (
 func uploadRun(t *testing.T, h *harness, id int64, set, name string) result {
 	t.Helper()
 	h.gh.addRun(runSpec{id: id, event: "merge_group", branch: "gh-readonly-queue/main/pr-2-" + strings.Repeat("b", 40), attempts: oneAttempt("success")})
-	h.gh.addPair(id, stage(t, set, name, id, 1), t0.Add(10*time.Minute))
+	h.gh.addJob(id, stage(t, set, name, id, 1).job, t0.Add(10*time.Minute))
 	return h.upload(id, 1, "workflow_run")
 }
 
@@ -382,7 +382,7 @@ func TestDailyComparesNoBuildOnlyTarget(t *testing.T) {
 func TestDailyReadsTheScratchNamespaceOfAScratchDispatch(t *testing.T) {
 	h := newHarness(t)
 	h.gh.addRun(runSpec{id: 691, event: "workflow_dispatch", branch: "scratch/cache-flaky", attempts: oneAttempt("success")})
-	h.gh.addPair(691, stage(t, uploads, "flip-pass", 691, 1), t0.Add(10*time.Minute))
+	h.gh.addJob(691, stage(t, uploads, "flip-pass", 691, 1).job, t0.Add(10*time.Minute))
 	h.upload(691, 1, "workflow_run").require(t, 0, "namespace scratch/")
 	events := testdata(uploads, "daily-fail", "results")
 	scratch := h.daily(events, "--event", "workflow_dispatch", "--branch", "scratch/cache-flaky")

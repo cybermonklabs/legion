@@ -22,7 +22,13 @@ var openArtifactArchive = os.Open
 // bytes after its invocation token (ci-0000/bazel-new/cas/<2 hex>/<64 hex> is 89), so 256 leaves
 // room for ordinary extra fields. archive/zip keeps each member's metadata in its index, so this
 // byte budget, not the member count alone, bounds that index's growth.
-const maxDirectoryBytesPerMember = 256
+const (
+	maxDirectoryBytesPerMember = 256
+	eocdSig                    = 0x06054b50
+	zip64LocatorSig            = 0x07064b50
+	zip64EndSig                = 0x06064b50
+	centralHeaderSig           = 0x02014b50
+)
 
 // openArchive checks the declared and actual member counts and the actual central-directory
 // bytes before archive/zip allocates its index. The returned file owns the reader's lifetime.
@@ -62,15 +68,15 @@ func openArchive(src string, maxMembers int) (*zip.Reader, *os.File, error) {
 func checkZipMembers(r io.ReaderAt, size int64, maxMembers int, maxDirectoryBytes int64) error {
 	// Match archive/zip's search: first the last 1 KiB, then the last 65 KiB. A ZIP comment
 	// can occupy 65535 bytes. Keeping that search order also handles signatures in comments.
-	buf := make([]byte, min(size, 65*1024))
-	if _, err := r.ReadAt(buf, size-int64(len(buf))); err != nil {
-		return err
-	}
+	var buf []byte
 	end := -1
-	for _, window := range []int{1024, len(buf)} {
-		start := max(0, len(buf)-window)
-		for i := len(buf) - 22; i >= start; i-- {
-			if binary.LittleEndian.Uint32(buf[i:]) != 0x06054b50 {
+	for _, window := range []int64{1024, 65 * 1024} {
+		buf = make([]byte, min(size, window))
+		if _, err := r.ReadAt(buf, size-int64(len(buf))); err != nil {
+			return err
+		}
+		for i := len(buf) - 22; i >= 0; i-- {
+			if binary.LittleEndian.Uint32(buf[i:]) != eocdSig {
 				continue
 			}
 			if i+22+int(binary.LittleEndian.Uint16(buf[i+20:])) <= len(buf) {
@@ -79,6 +85,9 @@ func checkZipMembers(r io.ReaderAt, size int64, maxMembers int, maxDirectoryByte
 			break
 		}
 		if end >= 0 {
+			break
+		}
+		if int64(len(buf)) == size {
 			break
 		}
 	}
@@ -99,14 +108,14 @@ func checkZipMembers(r io.ReaderAt, size int64, maxMembers int, maxDirectoryByte
 				return err
 			}
 			offset := binary.LittleEndian.Uint64(loc[8:])
-			if binary.LittleEndian.Uint32(loc[:]) == 0x07064b50 &&
+			if binary.LittleEndian.Uint32(loc[:]) == zip64LocatorSig &&
 				binary.LittleEndian.Uint32(loc[4:]) == 0 && binary.LittleEndian.Uint32(loc[16:]) == 1 &&
 				offset <= 1<<63-1 {
 				var z64 [56]byte
 				if _, err := r.ReadAt(z64[:], int64(offset)); err != nil {
 					return err
 				}
-				if binary.LittleEndian.Uint32(z64[:]) != 0x06064b50 {
+				if binary.LittleEndian.Uint32(z64[:]) != zip64EndSig {
 					return zip.ErrFormat
 				}
 				endOffset = int64(offset)
@@ -137,7 +146,7 @@ func checkZipMembers(r io.ReaderAt, size int64, maxMembers int, maxDirectoryByte
 		if offset < 0 || offset >= size {
 			continue
 		}
-		br := bufio.NewReader(io.NewSectionReader(r, offset, size-offset))
+		br := bufio.NewReaderSize(io.NewSectionReader(r, offset, size-offset), int(min(size-offset, 1<<20)))
 		var header [46]byte
 		var directoryBytes int64
 		for count := 0; ; count++ {
@@ -147,7 +156,7 @@ func checkZipMembers(r io.ReaderAt, size int64, maxMembers int, maxDirectoryByte
 				}
 				return err
 			}
-			if binary.LittleEndian.Uint32(header[:]) != 0x02014b50 {
+			if binary.LittleEndian.Uint32(header[:]) != centralHeaderSig {
 				break
 			}
 			length := int(binary.LittleEndian.Uint16(header[28:])) +

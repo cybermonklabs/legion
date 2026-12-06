@@ -12,7 +12,7 @@
 //     files it reads (sim.go): two runs share a result exactly where those files agree;
 //   - the Bazel graph of the required targets (graph.go), which holds the Bun and browser
 //     targets, data and aggregates such as //:tree;
-//   - the shard plan that bazel-shards plan wrote for the change's own full run (plan.go), each
+//   - the shard plan for the change's own full run (plan.go, planFile), each
 //     job's fixed cost and cores, and each configured target's time from that run's build events
 //     (times.go, through tools/bazelci/bep).
 //
@@ -32,7 +32,7 @@
 //
 // The model. A run starts at its recorded start (run_started_at). Its changes job takes the
 // changes job's fixed cost; then each job of the plan with a requested target starts, takes its
-// fixed cost once, and runs its groups one after another, as bazel-shards run does: each group is
+// fixed cost once, and runs its groups one after another: each group is
 // one Bazel invocation, which starts when the group before it ends. A group runs its targets in
 // the plan's order on as many workers as the job's runner has cores, each tagged exclusive alone
 // after the group's others. Later groups consume their own invocation-start-to-first-action
@@ -58,13 +58,13 @@
 //
 // Inputs of the full replay (each a file the change's own full run gives):
 //
-//	--graph        bazel query 'deps(<required targets>)' --output=streamed_jsonproto at its head
-//	--shard-plan   the shard plan bazel-shards plan wrote (shard-plan.json), and the label file
+//	--graph        bazel query 'deps(<targets listed by the shard plan>)' --output=streamed_jsonproto at its head
+//	--shard-plan   the shard-plan JSON envelope (plan.go, planFile), and the label file
 //	               of each group, at its labels_file from the plan's directory
-//	--artifacts    its downloaded bazel-results-* or bazel-kept-* artifacts: each bep.json, and
+//	--artifacts    its downloaded bazel-results-* artifacts: each bep.json, and
 //	               the manifest.json and execution-log.binpb.zst beside it
-//	--fixed-costs  each job's start to first Bazel action and analysis seconds, cores, upload
-//	               seconds (plan.go, FixedCosts)
+//	--fixed-costs  each job's start to first Bazel action (analysis included), cores and
+//	               upload seconds; analysis_seconds is accepted but ignored (plan.go, FixedCosts)
 //	--held-back    the held-back slow suites' labels, one a line
 //
 // and the runs: gh api (or --runs with pages --save-runs wrote), mapped through --git-dir.
@@ -74,10 +74,9 @@
 // A job is named after its matrix and entry: shard-x86-64-1, browser-alone, lint. The plan's
 // x86-64 is the fixed costs' x86_64. A stream's configured targets are those of the configuration
 // and architecture its invocation's provenance names: its manifest's invocation token
-// (<configuration>-<ordinal>) and architecture, or else the name of its directory, which
-// bazel-shards run gives as that token, on the one architecture the plan runs the configuration
-// on. The output names each stream that no configuration of the plan takes, and why, and the
-// replay reads nothing of it.
+// (<configuration>-<ordinal>) and architecture, or else the name of its directory, which must
+// be that token, on the one architecture the plan runs the configuration on. The output names
+// each stream that no configuration of the plan takes, and why, and the replay reads nothing of it.
 //
 // Its subcommand costs reads the cache's cost after the cut-over (costs.go), using the jobs'
 // request records and the bucket's listings, beside this estimate.
@@ -115,9 +114,7 @@ type usageError struct{ err error }
 
 func (u usageError) Error() string { return u.err.Error() }
 
-type incompleteMeasurements struct{}
-
-func (incompleteMeasurements) Error() string { return "replay measurements are incomplete" }
+var errIncomplete = errors.New("replay measurements are incomplete")
 
 // noArgs refuses every positional argument, as a usageError.
 func noArgs(_ *cobra.Command, args []string) error {
@@ -144,8 +141,7 @@ func execute(ctx context.Context, argv []string, stdout, stderr io.Writer) int {
 	if errors.As(err, &usage) {
 		return 2
 	}
-	var incomplete incompleteMeasurements
-	if errors.As(err, &incomplete) {
+	if errors.Is(err, errIncomplete) {
 		return 3
 	}
 	return 1
@@ -188,10 +184,10 @@ func newRoot(stdout, stderr io.Writer) *cobra.Command {
 	f.StringVar(&o.saveRuns, "save-runs", "", "write each page gh api reads to this file, which --runs reads back")
 	f.StringVar(&o.gitDir, "git-dir", "", "the blobless bare clone to read trees from, made where absent (default: $TMPDIR/bazel-replay/<owner>-<repo>.git)")
 	f.BoolVar(&o.dryRun, "dry-run", false, "read and map the runs only, and print how many it could map")
-	f.StringVar(&o.graph, "graph", "", "bazel query 'deps(<required targets>)' --output=streamed_jsonproto at the change's head")
-	f.StringVar(&o.plan, "shard-plan", "", "the shard plan that bazel-shards plan wrote, beside its label files")
+	f.StringVar(&o.graph, "graph", "", "bazel query 'deps(<targets listed by the shard plan>)' --output=streamed_jsonproto at the change's head")
+	f.StringVar(&o.plan, "shard-plan", "", "the shard-plan JSON envelope (plan.go, planFile), beside its label files")
 	f.StringVar(&o.heldBack, "held-back", "", "the held-back slow suites' labels, one a line: a pull-request run does not request them")
-	f.StringVar(&o.artifacts, "artifacts", "", "a directory of downloaded bazel-results-* or bazel-kept-* artifacts; every bep.json under it is read")
+	f.StringVar(&o.artifacts, "artifacts", "", "a directory of downloaded bazel-results-* artifacts; every bep.json under it is read")
 	f.StringVar(&o.fixedCosts, "fixed-costs", "", "each job's fixed cost and cores, and the upload's time (JSON; see plan.go's FixedCosts)")
 	f.StringVar(&o.costOut, "cost-out", "", "write the cost per merged change under each write path to this JSON file, which costs --estimate reads")
 	return root
@@ -357,7 +353,7 @@ func (o *options) run(ctx context.Context, stdout, stderr io.Writer) error {
 		}
 	}
 	if len(res.Missing) > 0 {
-		return incompleteMeasurements{}
+		return errIncomplete
 	}
 	return nil
 }

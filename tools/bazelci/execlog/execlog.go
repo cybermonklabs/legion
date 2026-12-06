@@ -1294,16 +1294,25 @@ func (l *Log) KeyParts(s *Spawn) KeyParts {
 // InputKey is the spawn's input key. The log's digests must be SHA-256, and the log must hold
 // nothing the reader does not know.
 func (l *Log) InputKey(s *Spawn) (string, error) {
-	if len(l.Unknown) > 0 {
-		return "", fmt.Errorf("the log holds what spawn.proto of Bazel 8.9.0 and 9.3.3 does not name (%s), so no spawn of it has a key", strings.Join(l.Unknown, ", "))
-	}
-	if l.Invocation == nil {
-		return "", errors.New("the log has no Invocation entry, so its digest function is unknown")
-	}
-	if l.Invocation.HashFunctionName != "SHA-256" {
-		return "", fmt.Errorf("the log's digests are %s, and the input key takes SHA-256", l.Invocation.HashFunctionName)
+	if err := l.KeyError(); err != nil {
+		return "", err
 	}
 	return InputKey(l.KeyParts(s))
+}
+
+// KeyError reports why the log cannot supply input keys, before expanding any spawn's inputs.
+// Individual inputs must also satisfy InputKeyBytes.
+func (l *Log) KeyError() error {
+	if len(l.Unknown) > 0 {
+		return fmt.Errorf("the log holds what spawn.proto of Bazel 8.9.0 and 9.3.3 does not name (%s), so no spawn of it has a key", strings.Join(l.Unknown, ", "))
+	}
+	if l.Invocation == nil {
+		return errors.New("the log has no Invocation entry, so its digest function is unknown")
+	}
+	if l.Invocation.HashFunctionName != "SHA-256" {
+		return fmt.Errorf("the log's digests are %s, and the input key takes SHA-256", l.Invocation.HashFunctionName)
+	}
+	return nil
 }
 
 // InputKeyBytes returns the bytes the input key hashes (legion-input-key/v1, in the package
@@ -1361,6 +1370,48 @@ func InputKeyBytes(p KeyParts) ([]byte, error) {
 		putString(r.value)
 	}
 	return b, nil
+}
+
+// KeyRecords holds the canonical key's records in encoded order. Env values are SHA-256
+// digests, not raw environment values. Input records hold kind, path and value.
+type KeyRecords struct {
+	Args          []string
+	Env, Platform [][2]string
+	Inputs        [][3]string
+}
+
+// Records decodes only bytes from InputKeyBytes, so diagnostics use the key's exact values and
+// ordering without receiving raw environment values.
+func (p KeyParts) Records() (KeyRecords, error) {
+	data, err := InputKeyBytes(p)
+	if err != nil {
+		return KeyRecords{}, err
+	}
+	count := func() uint64 {
+		n := binary.BigEndian.Uint64(data)
+		data = data[8:]
+		return n
+	}
+	str := func() string {
+		n := count()
+		v := string(data[:n])
+		data = data[n:]
+		return v
+	}
+	str() // KeyTag.
+	var records KeyRecords
+	for n := count(); n > 0; n-- {
+		records.Args = append(records.Args, str())
+	}
+	for _, section := range []*[][2]string{&records.Env, &records.Platform} {
+		for n := count(); n > 0; n-- {
+			*section = append(*section, [2]string{str(), str()})
+		}
+	}
+	for n := count(); n > 0; n-- {
+		records.Inputs = append(records.Inputs, [3]string{str(), str(), str()})
+	}
+	return records, nil
 }
 
 // InputKey is the lower-case hex SHA-256 of InputKeyBytes.

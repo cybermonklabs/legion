@@ -43,8 +43,8 @@ func TestUploadTakesARunOfATagNamedMainAsABranchsOwnCode(t *testing.T) {
 		h := newHarness(t)
 		h.gh.addRun(runSpec{id: id, event: "workflow_dispatch", branch: "main", sha: sha, attempts: oneAttempt("failure")})
 		s := stage(t, uploads, "build", id, 1)
-		h.gh.addPair(id, s, t0.Add(10*time.Minute))
-		h.gh.addPair(id, stage(t, uploads, "flip-fail", id, 1), t0.Add(11*time.Minute))
+		h.gh.addJob(id, s.job, t0.Add(10*time.Minute))
+		h.gh.addJob(id, stage(t, uploads, "flip-fail", id, 1).job, t0.Add(11*time.Minute))
 		return h, s
 	}
 	for _, c := range []struct {
@@ -88,7 +88,7 @@ func TestUploadTakesARunOfATagNamedMainAsABranchsOwnCode(t *testing.T) {
 		h.gh.addRun(runSpec{id: 802, event: "push", branch: "main", sha: strings.Repeat("8", 40), attempts: oneAttempt("success")})
 		h.gh.addMainCommit(strings.Repeat("8", 40))
 		s := stage(t, uploads, "build", 802, 1)
-		h.gh.addPair(802, s, t0.Add(10*time.Minute))
+		h.gh.addJob(802, s.job, t0.Add(10*time.Minute))
 		r := h.upload(802, 1, "workflow_run")
 		r.require(t, 0, "(a run on main)", "takes every first-attempt entry")
 		if strings.Contains(r.out, "::warning::") {
@@ -148,9 +148,9 @@ func TestUploadRefusesADigestThatIsNoSHA256(t *testing.T) {
 	s := stage(t, uploads, "build", 811, 1)
 	forged := strings.Repeat("../", 21) + "x"
 	forgeDigest(t, s.results, digestOf(t, uploads, "build", "//:pass_test"), forged)
-	h.gh.addPair(811, s, t0.Add(10*time.Minute))
+	h.gh.addJob(811, s.job, t0.Add(10*time.Minute))
 	h.upload(811, 1, "workflow_run").require(t, 0,
-		"::warning::upload of run 811 attempt 1: the results artifact "+s.resultsName(),
+		"::warning::upload of run 811 attempt 1: the results artifact "+s.job.resultsName(),
 		fmt.Sprintf("names the action digest %q, which is no lower-case hex SHA-256", forged))
 	for _, name := range h.fake.Names() {
 		if strings.Contains(name, "..") {
@@ -162,7 +162,7 @@ func TestUploadRefusesADigestThatIsNoSHA256(t *testing.T) {
 			t.Errorf("the upload wrote %s (%s) of a pair it refused", w.Name, w.Kind)
 		}
 	}
-	if slices.Contains(h.gh.Downloads(), s.cacheName()) {
+	if slices.Contains(h.gh.Downloads(), s.job.cacheName()) {
 		t.Errorf("the upload downloaded the cache artifact of a results artifact it refused")
 	}
 }
@@ -242,10 +242,10 @@ func TestUploadRefusesARunsCacheArtifactsOverTheBoundFromTheListing(t *testing.T
 	h := newHarness(t)
 	h.gh.addRun(runSpec{id: 821, event: "merge_group", branch: "gh-readonly-queue/main/pr-31-" + strings.Repeat("b", 40), attempts: oneAttempt("failure")})
 	s := stage(t, uploads, "flip-fail", 821, 1)
-	h.gh.addPair(821, s, t0.Add(10*time.Minute))
-	h.gh.listSize(s.cacheName(), 21<<30)
+	h.gh.addJob(821, s.job, t0.Add(10*time.Minute))
+	h.gh.listSize(s.job.cacheName(), 21<<30)
 	h.upload(821, 1, "workflow_run").require(t, 0, "::warning::upload of run 821 attempt 1: the run's 1 cache artifacts are archives of 22548578304 bytes, over the 21474836480 a run's blobs may hold")
-	if slices.Contains(h.gh.Downloads(), s.cacheName()) {
+	if slices.Contains(h.gh.Downloads(), s.job.cacheName()) {
 		t.Errorf("the upload downloaded a cache artifact of a run over the bound")
 	}
 	h.requireNoWriteOf(bucket.KindPass, bucket.KindBlob)
@@ -260,7 +260,7 @@ func TestUploadRefusesARunsCacheArtifactsOverTheBoundFromTheHeaders(t *testing.T
 	h := newHarness(t)
 	h.gh.addRun(runSpec{id: 822, event: "merge_group", branch: "gh-readonly-queue/main/pr-32-" + strings.Repeat("c", 40), attempts: oneAttempt("success")})
 	s := stage(t, artifacts, "executed", 822, 1)
-	h.gh.addArtifact(822, s.resultsName(), t0.Add(10*time.Minute), s.job.results)
+	h.gh.addArtifact(822, s.job.resultsName(), t0.Add(10*time.Minute), s.job.results)
 	// Eleven blobs of 2 GiB each by their headers, and one more whose header claims nearly 2^64
 	// bytes: over the 2 GiB one blob may hold, so the extraction skips it, and a sum that counted
 	// it would wrap to nothing and pass the bound.
@@ -268,8 +268,8 @@ func TestUploadRefusesARunsCacheArtifactsOverTheBoundFromTheHeaders(t *testing.T
 	for i := range 11 {
 		claims[fmt.Sprintf("%s/bazel-new/cas/ab/ab%060x%02x", s.invocation, 0, i)] = maxBlobBytes
 	}
-	h.gh.addArchive(822, s.cacheName(), t0.Add(10*time.Minute), zipWith(t, s.job.cache, claims))
-	h.upload(822, 1, "workflow_run").require(t, 0, "::warning::", s.cacheName())
+	h.gh.addArchive(822, s.job.cacheName(), t0.Add(10*time.Minute), zipWith(t, s.job.cache, claims))
+	h.upload(822, 1, "workflow_run").require(t, 0, "::warning::", "the run's cache artifacts exceed their extraction bounds", s.job.cacheName())
 	h.requireNoWriteOf(bucket.KindPass, bucket.KindBlob)
 	if len(rowsOf(t, h, bucket.Shared, digestOf(t, artifacts, "executed", "//:pass_test"))) != 1 {
 		t.Errorf("the results' index row was not written")
@@ -284,11 +284,11 @@ func TestUploadLeavesABlobOverItsBoundOutOfTheRunsSum(t *testing.T) {
 	h := newHarness(t)
 	h.gh.addRun(runSpec{id: 823, event: "merge_group", branch: "gh-readonly-queue/main/pr-37-" + strings.Repeat("c", 40), attempts: oneAttempt("success")})
 	s := stage(t, artifacts, "executed", 823, 1)
-	h.gh.addArtifact(823, s.resultsName(), t0.Add(10*time.Minute), s.job.results)
+	h.gh.addArtifact(823, s.job.resultsName(), t0.Add(10*time.Minute), s.job.results)
 	blob := strings.Repeat("ab", 32)
-	h.gh.addArchive(823, s.cacheName(), t0.Add(10*time.Minute), zipWith(t, s.job.cache, map[string]uint64{s.invocation + "/bazel-new/cas/ab/" + blob: 21 << 30}))
+	h.gh.addArchive(823, s.job.cacheName(), t0.Add(10*time.Minute), zipWith(t, s.job.cache, map[string]uint64{s.invocation + "/bazel-new/cas/ab/" + blob: 21 << 30}))
 	r := h.upload(823, 1, "workflow_run")
-	r.require(t, 0, "refused the blob "+blob+": 22548578304 bytes, over the 2147483648 one blob may hold in "+s.cacheName())
+	r.require(t, 0, "refused the blob "+blob+": 22548578304 bytes, over the 2147483648 one blob may hold in "+s.job.cacheName())
 	if strings.Contains(r.out, "::warning::") {
 		t.Errorf("the upload refused a source, and the one blob over its bound is all it refuses")
 	}
@@ -314,7 +314,7 @@ func TestUploadRefusesAnInvocationIDOverItsBound(t *testing.T) {
 	if err := os.WriteFile(file, append(id, padding...), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	h.gh.addPair(824, s, t0.Add(10*time.Minute))
+	h.gh.addJob(824, s.job, t0.Add(10*time.Minute))
 	r := h.upload(824, 1, "workflow_run")
 	r.require(t, 0, "::warning::")
 	if strings.Contains(r.out, padding[:64]) {
@@ -335,9 +335,9 @@ func TestUploadRefusesAResultsArtifactOverTheBoundFromTheListing(t *testing.T) {
 	h := newHarness(t)
 	h.gh.addRun(runSpec{id: 831, event: "merge_group", branch: "gh-readonly-queue/main/pr-33-" + strings.Repeat("d", 40), attempts: oneAttempt("failure")})
 	s := stage(t, uploads, "flip-fail", 831, 1)
-	h.gh.addPair(831, s, t0.Add(10*time.Minute))
-	h.gh.listSize(s.resultsName(), 3<<30)
-	h.upload(831, 1, "workflow_run").require(t, 0, "::warning::upload of run 831 attempt 1: the results artifact "+s.resultsName(), "is an archive of 3221225472 bytes, over the 2147483648 a results artifact may hold")
+	h.gh.addJob(831, s.job, t0.Add(10*time.Minute))
+	h.gh.listSize(s.job.resultsName(), 3<<30)
+	h.upload(831, 1, "workflow_run").require(t, 0, "::warning::upload of run 831 attempt 1: the results artifact "+s.job.resultsName(), "is an archive of 3221225472 bytes, over the 2147483648 a results artifact may hold")
 	if got := h.gh.Downloads(); len(got) != 0 {
 		t.Errorf("the upload downloaded %v of a pair it refused", got)
 	}
@@ -352,11 +352,11 @@ func TestUploadFailsOnADownloadThatEndsShort(t *testing.T) {
 	h.gh.addRun(runSpec{id: 861, event: "merge_group", branch: "gh-readonly-queue/main/pr-36-" + strings.Repeat("a", 40), attempts: oneAttempt("failure")})
 	s := stage(t, uploads, "flip-fail", 861, 1)
 	archive := zipDir(t, s.job.results)
-	h.gh.addArchive(861, s.resultsName(), t0.Add(10*time.Minute), archive)
-	h.gh.addArtifact(861, s.cacheName(), t0.Add(10*time.Minute), s.job.cache)
-	h.gh.listSize(s.resultsName(), int64(len(archive))+100)
+	h.gh.addArchive(861, s.job.resultsName(), t0.Add(10*time.Minute), archive)
+	h.gh.addArtifact(861, s.job.cacheName(), t0.Add(10*time.Minute), s.job.cache)
+	h.gh.listSize(s.job.resultsName(), int64(len(archive))+100)
 	h.upload(861, 1, "workflow_run").require(t, 1,
-		"download of artifact "+s.resultsName(),
+		"download of artifact "+s.job.resultsName(),
 		fmt.Sprintf("its download ended after %d of the %d bytes its listing gives", len(archive), len(archive)+100))
 	h.requireNoWriteOf(bucket.KindFailure, bucket.KindPass, bucket.KindBlob, bucket.KindRow, bucket.KindMarker)
 }
@@ -387,14 +387,14 @@ func TestUploadBoundsTheResultsExtraction(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			h := newHarness(t)
 			h.gh.addRun(runSpec{id: 841, event: "merge_group", branch: "gh-readonly-queue/main/pr-34-" + strings.Repeat("e", 40), attempts: oneAttempt("failure")})
-			h.gh.addPair(841, stage(t, uploads, "flip-fail", 841, 1), t0.Add(11*time.Minute))
+			h.gh.addJob(841, stage(t, uploads, "flip-fail", 841, 1).job, t0.Add(11*time.Minute))
 			s := stage(t, artifacts, "executed", 841, 1)
-			h.gh.addArchive(841, s.resultsName(), t0.Add(10*time.Minute), c.archive(t, s.job.results))
-			h.gh.addArtifact(841, s.cacheName(), t0.Add(10*time.Minute), s.job.cache)
-			h.upload(841, 1, "workflow_run").require(t, 0, "::warning::upload of run 841 attempt 1: the results artifact "+s.resultsName(), c.why)
+			h.gh.addArchive(841, s.job.resultsName(), t0.Add(10*time.Minute), c.archive(t, s.job.results))
+			h.gh.addArtifact(841, s.job.cacheName(), t0.Add(10*time.Minute), s.job.cache)
+			h.upload(841, 1, "workflow_run").require(t, 0, "::warning::upload of run 841 attempt 1: the results artifact "+s.job.resultsName(), c.why)
 			h.requireFailure(bucket.Shared.AC(digestOf(t, uploads, "flip-fail", "//:flaky_test")))
 			h.object(bucket.Shared.Marker(841, 1))
-			if slices.Contains(h.gh.Downloads(), s.cacheName()) {
+			if slices.Contains(h.gh.Downloads(), s.job.cacheName()) {
 				t.Error("the refused results artifact's cache payload was downloaded")
 			}
 		})
@@ -517,7 +517,7 @@ func TestUploadPrintsTheRunsTextOnOneLine(t *testing.T) {
 		t.Fatal(err)
 	}
 	rehash(t, s.results, report)
-	h.gh.addPair(851, s, t0.Add(10*time.Minute))
+	h.gh.addJob(851, s.job, t0.Add(10*time.Minute))
 	r := h.upload(851, 1, "workflow_run")
 	r.require(t, 0, `passes once\n::error::forged by the run (failed on try 1)`)
 	for _, line := range strings.Split(r.out, "\n") {

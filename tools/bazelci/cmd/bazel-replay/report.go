@@ -40,7 +40,14 @@ func (r *Result) RunnerMinutesPerMerged(p writePath) float64 {
 	for _, run := range r.Paths[p].Runs {
 		total += run.Runner
 	}
-	return total / 60 / float64(r.Merged)
+	return r.perMergedMinutes(total)
+}
+
+func (r *Result) perMergedMinutes(seconds float64) float64 {
+	if r.Merged == 0 {
+		return 0
+	}
+	return seconds / 60 / float64(r.Merged)
 }
 
 // WallMinutes returns the wall minutes of the runs of event that ran to their end under p.
@@ -126,11 +133,7 @@ func (r *Result) Print(w io.Writer, g *Graph) {
 					pathLabel(p), run.Run.ID, run.BuildExecuted, run.Run.PR, run.BuildRepeatedPR)
 			}
 		}
-		if r.Merged > 0 {
-			executed /= 60 * float64(r.Merged)
-			repeated /= 60 * float64(r.Merged)
-		}
-		fmt.Fprintf(w, "  %-34s %10.6f %18.6f\n", pathLabel(p), executed, repeated)
+		fmt.Fprintf(w, "  %-34s %10.6f %18.6f\n", pathLabel(p), r.perMergedMinutes(executed), r.perMergedMinutes(repeated))
 	}
 	fmt.Fprintln(w)
 
