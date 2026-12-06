@@ -421,6 +421,31 @@ test("the live viewport keeps its position while a Send becomes stored", () => {
   }
 });
 
+test("a reader scrolled back keeps their turn in place when a row arrives above a pending Send", () => {
+  const live = startHarness([...SIX, "send:k1"]);
+  const sendSelector = '[data-message-id="send:k1"]';
+
+  try {
+    // At `scrollTop` 150 the topmost turn on screen is `b`, its top 50 px above the viewport's
+    // own top edge.
+    live.scroll({ scrollTop: 150 });
+    expect(live.atEnd()).toBe(false);
+    const pending = live.viewport().querySelector(sendSelector);
+    expect(pending).not.toBeNull();
+
+    // A row that arrives before the session takes the Send is drawn above it: the Send stays last.
+    live.update({ contentIds: [...SIX, "g", "send:k1"] });
+
+    expect(live.viewport().querySelector(sendSelector)).toBe(pending);
+    expect(live.position()).toBe(150);
+    expect(live.atEnd()).toBe(false);
+    expect(live.count()).toBe(1);
+    expect(live.reported().at(-1)).toEqual({ id: "b", top: -50 });
+  } finally {
+    live.stop();
+  }
+});
+
 test.each(["scroll first", "resize first"] as const)(
   "opening the keyboard follows the final end after the overlay moved to an intermediate end: %s",
   (order) => {

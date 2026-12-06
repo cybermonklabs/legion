@@ -27,7 +27,7 @@ function streamed(
 test.each([
   ["echo in the reconnect replay", 588],
   ["echo before the reconnect replay", 2_400],
-] as const)("a Send preserves every surviving row's side with %s", (echoArrival, orderCount) => {
+] as const)("a Send waiting for its turn stays the last row with %s", (echoArrival, orderCount) => {
   const events = [
     "stored read",
     "initial replay",
@@ -108,7 +108,12 @@ test.each([
       if (arrived.has("press")) {
         const message =
           knownTime === undefined ? pressed : { ...pressed, createdAt: new Date(knownTime) };
-        local.set(pressed.id, { message, storedAt: knownTime, stream });
+        local.set(pressed.id, {
+          awaitsTurn: stream === undefined ? true : undefined,
+          message,
+          storedAt: knownTime,
+          stream,
+        });
       }
       previous = placeSendRows(previous, candidates, local, replayedIds, read && replay);
 
@@ -128,14 +133,20 @@ test.each([
       }
       if (local.size === 0) continue;
       for (const [key, above] of previousSides) {
-        if (sides.has(key)) expect(sides.get(key), `${context}: ${key}`).toBe(above);
+        // `answerAbove` below gives the answer's side at every step.
+        if (key !== answer.id && sides.has(key)) {
+          expect(sides.get(key), `${context}: ${key}`).toBe(above);
+        }
       }
       expect(sides.get(beforePress.id), context).toBe(true);
       if (read) expect(sides.get(lateStored.id), context).toBe(true);
       if (replay) expect(sides.get(lateReplay.id), context).toBe(true);
       if (arrived.has("reconnect replay")) expect(sides.get(reconnected.id), context).toBe(true);
-      if (arrived.has("answer")) expect(sides.get(answer.id), context).toBe(false);
-      if (event === "MID") expect(sides.get(middle.id), context).toBe(stream !== undefined);
+      if (arrived.has("MID")) expect(sides.get(middle.id), context).toBe(true);
+      // Every row that arrives before the echo is drawn above the waiting Send. Lost echo
+      // (`placeSendRows`): an answer that arrived before the echo moves below the Send at the echo.
+      const answerAbove = step < echoStep;
+      if (arrived.has("answer")) expect(sides.get(answer.id), context).toBe(answerAbove);
       previousSides = sides;
     }
   }
@@ -161,4 +172,65 @@ test("an empty ready press uses its echo before falling back to the empty anchor
     true
   );
   expect(withEcho.messages.map(messageKey)).toEqual([older.id, message.id]);
+});
+
+/** A ready view with one older row and a Send pressed after it, waiting for its turn. */
+function waitingSend() {
+  const history = streamed("history", 10, 1);
+  const message: KeyedMessage = { content: "Send", id: sendRowId("press"), role: "user" };
+  const waiting = new Map<string, TranscriptSend>([[message.id, { awaitsTurn: true, message }]]);
+  // Oh My Pi writes its context row (`envoy-answers-sent`) before the person's turn.
+  const turn = { at: start + 583, id: "the Send's turn", sequence: 3 };
+  const taken = new Map<string, TranscriptSend>([[message.id, { message, stream: turn }]]);
+  const ready = placeSendRows(null, [history], new Map(), new Set(), true);
+  const pressed = placeSendRows(ready, [history], waiting, new Set(), true);
+  expect(pressed.messages.map(messageKey)).toEqual([history.id, message.id]);
+  return { history, message, pressed, taken, waiting };
+}
+
+test("a row that arrives before the Send's turn is drawn above the waiting Send and stays there", () => {
+  const { history, message, pressed, taken, waiting } = waitingSend();
+  const context = streamed("envoy-answers-sent", 560, 2);
+
+  const arrived = placeSendRows(pressed, [history, context], waiting, new Set(), true);
+  expect(arrived.messages.map(messageKey)).toEqual([history.id, context.id, message.id]);
+  const settled = placeSendRows(arrived, [history, context], taken, new Set(), true);
+  expect(settled.messages.map(messageKey)).toEqual([history.id, context.id, message.id]);
+});
+
+test("a row that arrives after the Send's turn goes below the Send", () => {
+  const { history, message, pressed, taken } = waitingSend();
+  const answer = streamed("answer to the Send", 600, 4, "assistant");
+
+  const settled = placeSendRows(pressed, [history], taken, new Set(), true);
+  expect(settled.messages.map(messageKey)).toEqual([history.id, message.id]);
+  const answered = placeSendRows(settled, [history, answer], taken, new Set(), true);
+  expect(answered.messages.map(messageKey)).toEqual([history.id, message.id, answer.id]);
+});
+
+test("lost echo: an answer drawn above the waiting Send moves below it when the turn arrives", () => {
+  const { history, message, pressed, taken, waiting } = waitingSend();
+  const context = streamed("envoy-answers-sent", 560, 2);
+  const answer = streamed("answer to the Send", 600, 4, "assistant");
+  const rows = [history, context, answer];
+
+  // The Send's turn frame was lost live, so its answer arrives while the Send still waits.
+  const arrived = placeSendRows(pressed, rows, waiting, new Set(), true);
+  expect(arrived.messages.map(messageKey)).toEqual([history.id, context.id, answer.id, message.id]);
+  // The reconnect replay brings the turn.
+  const replayedIds = new Set(rows.map(({ id }) => id));
+  const settled = placeSendRows(arrived, rows, taken, replayedIds, true);
+  expect(settled.messages.map(messageKey)).toEqual([history.id, context.id, message.id, answer.id]);
+});
+
+test("a Send the session takes as no turn of its own keeps its press placement", () => {
+  const { history, message } = waitingSend();
+  // A BTW never becomes the session's turn, so its row does not wait for one.
+  const btw = new Map<string, TranscriptSend>([[message.id, { message }]]);
+  const newer = streamed("newer row", 560, 2);
+  const ready = placeSendRows(null, [history], new Map(), new Set(), true);
+  const pressed = placeSendRows(ready, [history], btw, new Set(), true);
+
+  const arrived = placeSendRows(pressed, [history, newer], btw, new Set(), true);
+  expect(arrived.messages.map(messageKey)).toEqual([history.id, message.id, newer.id]);
 });

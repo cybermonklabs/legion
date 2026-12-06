@@ -1,8 +1,10 @@
 import type { AgentConversationMessage, MessageWithTrees } from "@legion/contracts";
 import { type RefObject, useLayoutEffect, useMemo, useState, useSyncExternalStore } from "react";
 
+import type { CreateAgentMessageInput } from "../../api/types";
 import { compareTimestamps } from "../../lib/timestamps";
 import { type HeldSend, stoppable, useSessionSendLandings } from "../conversation/held-sends";
+import { agentMessage, isSessionSend } from "../conversation/send-request";
 import { isViewer } from "../refs/actor";
 import { type DispatchTurn, matchTurnBody, type StreamPosition } from "./conversation";
 import { type KeyedMessage, messageKey } from "./dispatch-marks";
@@ -15,6 +17,8 @@ interface SendAttempt {
   readonly rowKey: string;
   readonly requestKey: string;
   readonly attemptId: number;
+  /** The mode the message goes to the session in; none for a write that is no message to it. */
+  readonly delivery?: CreateAgentMessageInput["delivery"];
   readonly restored?: true;
 }
 
@@ -113,7 +117,8 @@ export function sendSlotBody(slot: HeldSlot | AcknowledgedSlot): string {
 }
 
 function attemptOf({ id, request, restored, rowKey }: HeldSend): SendAttempt {
-  return { attemptId: id, requestKey: request.sendKey, restored, rowKey };
+  const delivery = isSessionSend(request) ? agentMessage(request).delivery : undefined;
+  return { attemptId: id, delivery, requestKey: request.sendKey, restored, rowKey };
 }
 
 /** Local slots keep their first press's position and key even when Retry changes the HTTP
@@ -179,7 +184,7 @@ function reconcile(
   }
 
   function binding(slot: HeldSlot | PostedSlot | AcknowledgedSlot): BoundSlot | undefined {
-    const { attemptId, requestKey, restored, rowKey } = slot;
+    const { attemptId, delivery, requestKey, restored, rowKey } = slot;
     const before = previous?.slots.get(rowKey);
     const priorId = before?.requestKey === requestKey ? sendMessageId(before) : undefined;
     const messageId =
@@ -189,6 +194,7 @@ function reconcile(
     }
     return {
       attemptId,
+      delivery,
       held: slot.kind === "held",
       kind: "bound",
       messageId,
@@ -275,6 +281,14 @@ function holdsStreamTurns(slot: SendSlot): slot is InFlightSlot | AcknowledgedSl
   return send.status === "sending" || stoppable(send);
 }
 
+/** A person's Send or Aside becomes the session's own tagged user turn, and a BTW never does
+ *  (`packages/pi-envoy/README.md`, "A person's message from Dispatch"). A refused Send reaches no
+ *  session at all. */
+export function takesTurn(slot: SendSlot): boolean {
+  if (slot.kind === "held" && slot.send.status === "refused") return false;
+  return slot.delivery === "steer" || slot.delivery === "aside";
+}
+
 interface TranscriptTail {
   readonly id: string;
   readonly at: number;
@@ -287,6 +301,9 @@ export type TranscriptMessage = KeyedMessage & {
 };
 
 export interface TranscriptSend {
+  /** The session takes this Send as its own turn (`takesTurn`), and no turn has given it a
+   *  stream position yet. */
+  readonly awaitsTurn?: true;
   readonly message: TranscriptMessage;
   readonly restored?: true;
   readonly storedAt?: string;
@@ -297,6 +314,8 @@ export interface TranscriptSend {
 type SendPosition = TranscriptTail | null | { readonly seenStreamTail: StreamPosition | undefined };
 
 interface PlacedTranscript {
+  /** The Sends that waited for their turn in this placement, so the next one knows each take. */
+  readonly awaiting: ReadonlySet<string>;
   readonly messages: readonly TranscriptMessage[];
   readonly positions: ReadonlyMap<string, SendPosition>;
   readonly ready: boolean;
@@ -321,6 +340,13 @@ function anchorOf(message: TranscriptMessage | undefined): TranscriptTail | null
   return message === undefined ? null : { at: messageTime(message), id: messageKey(message) };
 }
 
+/** Whether a newly drawn row goes below `send`. A stored row compares exact Dispatch times, as
+ *  the replay after a reload orders it: it goes below only a Send with an earlier stored time. A
+ *  Send that waits for its turn (`awaitsTurn`) stays the last row: each other row that arrives
+ *  before the turn goes above it. A Send that has its turn's stream position, and from the press
+ *  on a Send the session takes as no turn of its own (a BTW, a refused Send, or one of unknown
+ *  mode), takes the press placement below. The one row that later crosses a Send is a lost
+ *  echo's (`belowLostEcho`). */
 function isAfterSend(
   row: TranscriptMessage,
   send: TranscriptSend,
@@ -331,6 +357,7 @@ function isAfterSend(
   if (row.storedAt !== undefined) {
     return send.storedAt !== undefined && compareTimestamps(row.storedAt, send.storedAt) > 0;
   }
+  if (send.awaitsTurn) return false;
   const stream = row.stream;
   if (stream !== undefined && send.stream !== undefined) {
     return compareStream(stream, send.stream) > 0;
@@ -348,12 +375,43 @@ function isAfterSend(
   );
 }
 
-/** A surviving transcript row never changes sides of a surviving local Send. A press follows
- *  all history already drawn and precedes its own answer. For a newly drawn stored row, compare
- *  exact Dispatch times; a stored row goes above a Send with no stored time. For a streamed row,
- *  the echo's host time and first sequence take precedence over the press anchor. Without an
- *  echo, a ready press uses its visible anchor (or goes first if none); before readiness, replay
- *  and the stream position seen at the press distinguish history from new frames. */
+/** Lost echo: a Send's turn frame lost live comes with the reconnect replay, so a row that
+ *  followed the turn was drawn above the waiting Send. At the take (the Send was in `awaited`, the
+ *  previous placement's waiting Sends), such a drawn row moves below that Send, and below each
+ *  following Send whose stream position it also follows. */
+function belowLostEcho(
+  row: TranscriptMessage,
+  group: number,
+  sends: readonly { readonly send: TranscriptSend }[],
+  awaited: ReadonlySet<string> | undefined
+): number {
+  const stream = row.stream;
+  const taken = sends[group]?.send;
+  if (stream === undefined || taken?.stream === undefined || !awaited?.has(taken.message.id)) {
+    return group;
+  }
+  let below = group;
+  let turn: StreamPosition | undefined = taken.stream;
+  while (turn !== undefined && compareStream(stream, turn) > 0) {
+    below++;
+    turn = sends[below]?.send.stream;
+  }
+  return below;
+}
+
+/** A press follows all history already drawn. A Send the session takes as its own turn (a Send
+ *  or an Aside) stays the last row until that turn arrives: each streamed row drawn before it goes
+ *  above the Send. The turn's stream position then settles the Send where it stands, and later
+ *  rows are placed against that position. Apart from a lost echo (`belowLostEcho`), a surviving
+ *  transcript row never changes sides of a surviving local Send.
+ *
+ *  A newly drawn stored row compares exact Dispatch times with every Send; it goes above a Send
+ *  with no stored time. A Send with its turn's stream position, and from the press on a Send the
+ *  session takes as no turn (a BTW, a refused Send, or one of unknown mode), places other new rows
+ *  so: for a streamed row, the echo's host time and first sequence take precedence over the press
+ *  anchor. Without an echo, a ready press uses its visible anchor (or goes first if none); before
+ *  readiness, replay and the stream position seen at the press distinguish history from new
+ *  frames. */
 export function placeSendRows(
   previous: PlacedTranscript | null,
   candidates: readonly TranscriptMessage[],
@@ -381,11 +439,13 @@ export function placeSendRows(
   }
   const anchorTimes = new Set<number>();
   const missingAnchors = new Set<string>();
+  const awaiting = new Set<string>();
   const sends = [];
   for (const [id, position] of positions) {
     const send = local.get(id);
     if (send === undefined) continue;
     sends.push({ position, send });
+    if (send.awaitsTurn) awaiting.add(id);
     if (position !== null && "at" in position) {
       anchorTimes.add(position.at);
       missingAnchors.add(position.id);
@@ -445,7 +505,8 @@ export function placeSendRows(
     }
   }
   if (sends.length === 0) {
-    return { messages: timeline, positions, ready, streamTail, tail: anchorOf(timeline.at(-1)) };
+    const tail = anchorOf(timeline.at(-1));
+    return { awaiting, messages: timeline, positions, ready, streamTail, tail };
   }
 
   // Partition rows individually: a later stored reply must not pull its Send above an older
@@ -467,6 +528,7 @@ export function placeSendRows(
         break;
       }
     }
+    if (prior !== undefined) group = belowLostEcho(row, group, sends, previous?.awaiting);
     const rows = groups[group];
     if (rows === undefined) groups[group] = [row];
     else rows.push(row);
@@ -483,5 +545,5 @@ export function placeSendRows(
     const entry = sends[i];
     if (entry !== undefined) messages.push(entry.send.message);
   }
-  return { messages, positions, ready, streamTail, tail: anchorOf(lastRow) };
+  return { awaiting, messages, positions, ready, streamTail, tail: anchorOf(lastRow) };
 }

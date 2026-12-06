@@ -2404,6 +2404,34 @@ test("Send stays open with text while an earlier send is out or late, and each p
   expect(second).not.toBe(first);
 });
 
+// A row the session writes after a press and before it takes the Send as its turn is drawn above
+// the pending Send, which stays the last row: the Send keeps its element, the box its focus.
+test("a row drawn above a pending Send leaves the focus in the message box and the Send's element", async () => {
+  holdSends();
+  const at = Date.parse("2026-09-27T21:16:16Z");
+  const context = "Context the session wrote before the person's turn";
+  const view = renderLiveView({
+    agentState: {},
+    messages: [],
+    putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+    replay: [userFrame(1, at, "Last turn before sending")],
+  });
+  const input = await modeSettled("steer");
+  await screen.findByText("Last turn before sending");
+  const user = userEvent.setup();
+  await type(user, input, "try the other branch");
+  await user.keyboard("{Enter}");
+  const row = await screen.findByTestId("agent-send-held");
+  expect(document.activeElement).toBe(input);
+
+  view.frame(userFrame(2, at + 560, context));
+  const drawn = await screen.findByText(context);
+  expect(drawn.compareDocumentPosition(row) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(screen.getByTestId("agent-send-held")).toBe(row);
+  expect(within(row).getByText("try the other branch")).toBeTruthy();
+  expect(document.activeElement).toBe(input);
+});
+
 test.each(["already held", "restored after mount"] as const)(
   "a refused Send %s stays after the initial replay",
   async (origin) => {
@@ -2655,6 +2683,9 @@ test.each([
   let captured = origin === "held" ? await captureSend() : undefined;
   const visibleOlder = new Set(origin === "cached" ? [storedOlder] : []);
   let visibleAnswer = false;
+  // A streamed answer that arrives before the echo is drawn above the waiting Send.
+  let answerAbove = false;
+  let echoed = false;
   let visibleMiddle = false;
   for (const step of steps) {
     switch (step) {
@@ -2694,6 +2725,8 @@ test.each([
         await screen.findByText(streamedOlder);
         visibleOlder.add(streamedOlder);
         if (step === "replay with answer" || step === "replay then frame") visibleAnswer = true;
+        if (step === "replay with answer") echoed = true;
+        if (step === "replay then frame") answerAbove = !echoed;
         if (step === "replay with answer" && steps.some((event) => event === "lost POST")) {
           expect(captured?.row).not.toHaveAttribute("data-dispatch-turn");
         }
@@ -2707,10 +2740,14 @@ test.each([
         break;
       case "echo":
         frame(echo);
+        echoed = true;
+        // Lost echo: an answer drawn above the waiting Send moves below it at the echo.
+        answerAbove = false;
         break;
       case "streamed answer":
         frame(streamedAnswer);
         visibleAnswer = true;
+        answerAbove = !echoed;
         break;
       case "read":
         await read(older);
@@ -2775,22 +2812,22 @@ test.each([
       ).toBeTruthy();
     }
     if (visibleMiddle) {
+      // MID arrives before the echo: it is drawn above the waiting Send and stays there.
       const middleText = await screen.findByText(middle);
       expect(
-        row.compareDocumentPosition(middleText) & Node.DOCUMENT_POSITION_FOLLOWING
+        middleText.compareDocumentPosition(row) & Node.DOCUMENT_POSITION_FOLLOWING
       ).toBeTruthy();
     }
     if (visibleAnswer) {
       // Check on the first commit with the answer, including when the echo is still missing.
       const answerText = await screen.findByText(reply);
-      expect(
-        row.compareDocumentPosition(answerText) & Node.DOCUMENT_POSITION_FOLLOWING
-      ).toBeTruthy();
+      const [upper, lower] = answerAbove ? [answerText, row] : [row, answerText];
+      expect(upper.compareDocumentPosition(lower) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     }
   }
 });
 
-test("queued Sends stay ahead of a same-millisecond reply despite a fast browser clock", async () => {
+test("a same-millisecond reply that arrives before a queued Send's turn stays above it despite a fast browser clock", async () => {
   const at = Date.now();
   const { held: answers } = holdSends();
   const first = "First queued Send";
@@ -2827,8 +2864,9 @@ test("queued Sends stay ahead of a same-millisecond reply despite a fast browser
     expect(
       firstText.compareDocumentPosition(secondText) & Node.DOCUMENT_POSITION_FOLLOWING
     ).toBeTruthy();
+    // The reply arrives before the second Send's turn, so it is drawn above that waiting Send.
     expect(
-      secondText.compareDocumentPosition(reply) & Node.DOCUMENT_POSITION_FOLLOWING
+      reply.compareDocumentPosition(secondText) & Node.DOCUMENT_POSITION_FOLLOWING
     ).toBeTruthy();
 
     await act(async () => {
@@ -2837,7 +2875,7 @@ test("queued Sends stay ahead of a same-millisecond reply despite a fast browser
     await tick(0);
     expect(screen.getByText(second)).toBe(secondText);
     expect(
-      secondText.compareDocumentPosition(reply) & Node.DOCUMENT_POSITION_FOLLOWING
+      reply.compareDocumentPosition(secondText) & Node.DOCUMENT_POSITION_FOLLOWING
     ).toBeTruthy();
   });
 });

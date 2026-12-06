@@ -52,6 +52,7 @@ import {
   sendSlotBody,
   type TranscriptMessage,
   type TranscriptSend,
+  takesTurn,
   useSendRows,
 } from "./use-send-rows";
 import type { AgentStreamStatus } from "./useAgentStream";
@@ -105,6 +106,7 @@ function sendRow(
 ): TranscriptSend {
   const held = slot.kind === "held" || (slot.kind === "bound" && slot.held);
   return {
+    awaitsTurn: stream === undefined && takesTurn(slot) ? true : undefined,
     message: {
       ...message,
       id: sendRowId(slot.rowKey),
