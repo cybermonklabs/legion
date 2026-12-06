@@ -67,9 +67,9 @@ import { focusThePage } from "./issue-page-g";
 import { withIssuePage } from "./issue-page-option";
 import { rowSnooze } from "./keyboard-inbox";
 import { modKey } from "./keyboard-palette";
+import { navigateInApp } from "./navigate";
 import { sql } from "./psql";
 import { hasReadingPane, isPhone } from "./reading-pane";
-import { navigateInApp } from "./sends";
 import { expandedState, settledState, settledValue } from "./settled";
 import {
   closeControlPanel,
