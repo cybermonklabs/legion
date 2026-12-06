@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
@@ -10,8 +11,10 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/legion/legiontest"
+	"github.com/sjawhar/envoy/internal/dispatch/legionfacts"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/explaintest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -64,6 +67,21 @@ func (w issueSessionsLockWaiter) String() string {
 // booting Dispatch server finishes store.FillIssueSessions before it starts any caller of the two
 // statements that read issue_sessions — the Legion facts consumer (legionfacts.Run) and the HTTP
 // listener (net.Listen), which serves the Legion board's PhaseWorkOf.
+//
+// The held-fill leaf holds ACCESS EXCLUSIVE on issue_sessions before the server starts, so the
+// fill waits for the lock, and looks in pg_locks for a reader queued behind it
+// (requireBootBlocked), with a reader of its own as the looks' positive control. It sees an early
+// reader only while those looks run: a reader that issues its first statement after them and
+// before the fill ends passes them. So, after the first Legion facts pass, the leaf compares the
+// issue_facts rows that pass wrote with the rows the facts computation
+// (legionfacts.ComputeProject) gives from the filled issue_sessions of the same database, at the
+// moment and under the build that pass recorded (requireFactsAsComputed). A reader that read
+// issue_sessions before the fill's last batch with rows committed saw missing pairs and wrote
+// other rows, and no timer rewrites a row (legionfacts.Run), so the comparison fails whenever
+// such a read happens, whatever its timing. A read after that batch, before the empty last batch
+// removes the progress row, sees every pair and writes the same rows: it changes no fact, and the
+// comparison does not claim to see it. The comparison's negative control is the facts computed
+// from the clone before the fill, with no pairs, which it must fail.
 func TestDispatchBootFillsIssueSessionsBeforeItStartsAReader(t *testing.T) {
 	t.Parallel()
 
@@ -73,6 +91,15 @@ func TestDispatchBootFillsIssueSessionsBeforeItStartsAReader(t *testing.T) {
 		ctx := testwait.Context(t)
 		database, wantPairs := openOwedFillDB(t)
 		databaseURL := databaseURLOf(t, database)
+
+		// The control's facts, computed while issue_sessions holds no pair and the fill is owed
+		// (openOwedFillDB). The fixture's history ends before this clock and before the pass's
+		// (legiontest.Spec.Now defaults to the moment the template was written), so this
+		// computation and the one after the pass read the same events and differ only in the pairs.
+		before, _, err := legionfacts.ComputeProject(ctx, database.Pool, issueSessionsBootProject, time.Now().UTC())
+		if err != nil {
+			t.Fatalf("compute the facts of %s before the fill: %v", issueSessionsBootProject, err)
+		}
 
 		// Hold ACCESS EXCLUSIVE on issue_sessions before the server starts so FillIssueSessions
 		// hits 55P03 on its nowait lock and retries while any reader taking ACCESS SHARE would
@@ -130,6 +157,23 @@ func TestDispatchBootFillsIssueSessionsBeforeItStartsAReader(t *testing.T) {
 		requireSameIssueSessions(t, gotPairs, wantPairs)
 
 		factRows := waitForIssueFacts(t, ctx, database, process, issueSessionsBootProject)
+		passAt, build := factsPassOf(t, ctx, database.Pool, issueSessionsBootProject)
+		after, _, err := legionfacts.ComputeProject(ctx, database.Pool, issueSessionsBootProject, passAt)
+		if err != nil {
+			t.Fatalf("compute the facts of %s from the filled issue_sessions at %s: %v", issueSessionsBootProject, passAt, err)
+		}
+		if len(after) == 0 {
+			t.Fatalf("the facts computation answers no row of %s from the filled issue_sessions at %s, so the comparison holds nothing",
+				issueSessionsBootProject, passAt)
+		}
+		if moved := requireFactsAsComputed(t, ctx, database, issueSessionsBootProject, build, after); len(moved) == 0 {
+			t.Logf("the %d issue_facts rows the first facts pass wrote at %s are the rows the facts computation gives from the filled issue_sessions",
+				len(after), passAt.Format(time.RFC3339Nano))
+		}
+		explaintest.RequireControlFails(t, "facts computed from the clone before the fill, with no pairs", "the control",
+			"facts a pass computed before the fill from facts it computed after it", nil, func(tb testing.TB) {
+				requireFactsAsComputed(tb, ctx, database, issueSessionsBootProject, build, before)
+			})
 		t.Logf("held-lock boot: positive-control waiter observed and reaped, filled %d issue_sessions pairs before listening, wrote %d issue_facts rows",
 			len(gotPairs), factRows)
 	})
@@ -163,12 +207,8 @@ func TestDispatchBootFillsIssueSessionsBeforeItStartsAReader(t *testing.T) {
 	})
 }
 
-// openOwedFillDB uses storetest.OpenFilled to clone a template built from storetest.Open's cached
-// head. Its Fill calls legiontest.Write, clears issue_sessions, and runs migration
-// 20261204124952's conditional insert into issue_sessions_fill, so each clone owes a fill. Each
-// clone checks its own pre-boot invariants and answers main's pairs over its events. The real
-// pre-trigger migration path stays in legion/metrics' TestAnEmptyLogOwesNoFill case (ii) and
-// TestEachFactsReadAnswersMainsRows.
+// The real pre-trigger migration path stays in legion/metrics' TestAnEmptyLogOwesNoFill case (ii)
+// and TestEachFactsReadAnswersMainsRows.
 func openOwedFillDB(t *testing.T) (*store.Store, map[issueSessionPair]time.Time) {
 	t.Helper()
 	ctx := testwait.Context(t)
@@ -345,6 +385,54 @@ func waitForIssueFacts(t *testing.T, ctx context.Context, database *store.Store,
 		}
 		return readWith(rows, process.Output), rows > 0
 	}).read
+}
+
+// factsPassOf reads the moment and the build the first facts pass of project recorded on the
+// rows it wrote: their updated_at, which every row of one pass carries, and their written_build,
+// the pass's Deps.Build (processBuild, never empty, in a column that holds no null). It fails t
+// unless the rows hold exactly one build.
+func factsPassOf(t *testing.T, ctx context.Context, pool *store.Pool, project string) (time.Time, string) {
+	t.Helper()
+	var builds int
+	var build string
+	var at time.Time
+	if err := pool.QueryRow(ctx, `
+		select count(distinct written_build), min(written_build), max(updated_at)
+		  from issue_facts
+		 where project_key = $1
+	`, project).Scan(&builds, &build, &at); err != nil {
+		t.Fatalf("read the facts pass of %s: %v", project, err)
+	}
+	if builds != 1 {
+		t.Fatalf("issue_facts of %s holds %d builds, want the one build of the first facts pass", project, builds)
+	}
+	return at, build
+}
+
+// requireFactsAsComputed holds the stored issue_facts rows of project to rows: it makes the
+// facts' own whole write of rows under build (legionfacts.WriteProject, Whole) in a transaction it
+// rolls back whatever happens, and fails tb through Errorf, naming the keys, where that write
+// moved any key: a row its upsert inserted or changed, or a stored row it deleted because rows
+// holds none of that issue. The write compares every column but updated_at, so this copies none
+// of its columns. It answers the keys that moved.
+func requireFactsAsComputed(tb testing.TB, ctx context.Context, database *store.Store, project, build string, rows []legionfacts.Row) []string {
+	tb.Helper()
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		tb.Fatalf("begin the facts comparison's transaction: %v", err)
+	}
+	moved, err := legionfacts.WriteProject(ctx, tx, legionfacts.ProjectWrite{Project: project, Rows: rows, Whole: true, Build: build})
+	if rollbackErr := tx.Rollback(context.Background()); rollbackErr != nil {
+		err = errors.Join(err, fmt.Errorf("roll back: %w", rollbackErr))
+	}
+	if err != nil {
+		tb.Fatalf("write the computed facts of %s in a transaction rolled back: %v", project, err)
+	}
+	if len(moved) > 0 {
+		tb.Errorf("issue_facts of %s is not what the facts computation gives: a whole write of its %d rows under build %q moves %d stored rows: %s",
+			project, len(rows), build, len(moved), strings.Join(moved, ", "))
+	}
+	return moved
 }
 
 func countRows(t *testing.T, ctx context.Context, pool *store.Pool, query string, args ...any) int {
