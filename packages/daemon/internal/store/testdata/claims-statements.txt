@@ -1,7 +1,9 @@
 # Every statement in packages/daemon that reads claims, one a line:
 # package, function, its order among that function's statements, whether the change under
-# measure wrote its text (changed, or same as in claims-statements-at-main.txt, the texts at its
-# merge base), and the read it is (its kind). The kinds and their indexes
+# measure wrote its texts (changed, or same: the same texts as claims-statements-at-main.txt holds
+# of it, the texts at its merge base; a statement whose text reads a local its function gives
+# several values sends a text for each, and that file holds a line for each text), and the read
+# it is (its kind). The kinds and their indexes
 # and bounds: token (claims_pkey, one row a token in each scan), upsert (claims_pkey as the
 # conflict arbiter), boot-hash (claims_boot_token_hash), issue (claims_issue, that issue's
 # claims), issue-probe (claims_issue, the claims of the issues it probes), issues (claims_issue,
@@ -64,7 +66,7 @@ internal/store Store.LeftPods 1 same issue-probe
 internal/store Store.LiveClaimsTx 1 changed live
 internal/store Store.OwedLaunchesWithNoIssueRecord 1 same token
 internal/store Store.PausePodHoldOf 1 same issue
-internal/store Store.PausePodHoldsSince 1 same issue-probe
+internal/store Store.PausePodHoldsSince 1 changed issue-probe
 internal/store Store.PutClaimActivity 1 same token
 internal/store Store.PutClaimStep 1 same token
 internal/store Store.ReadClaim 1 same token

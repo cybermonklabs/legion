@@ -21,10 +21,10 @@ var (
 	// claimsRoot is the tree the inventory's walk reads: packages/daemon, or another commit's copy
 	// of it, unpacked outside the workspace, for -dump-statements.
 	claimsRoot = flag.String("root", "../..", "the packages/daemon tree TestEveryStatementThatReadsClaimsIsInTheInventory walks")
-	// dumpStatements names a file the walk writes each statement's text to, one a line (package,
-	// function, order, a tab, the text): how internal/store/testdata/claims-statements-at-main.txt
-	// was made from main's tree.
-	dumpStatements = flag.String("dump-statements", "", "write each statement the walk finds, with its text, to this file")
+	// dumpStatements names a file the walk writes each statement's texts to, one a line (package,
+	// function, order, a tab, the text), a statement that can send several texts a line for each:
+	// how internal/store/testdata/claims-statements-at-main.txt was made from main's tree.
+	dumpStatements = flag.String("dump-statements", "", "write each statement the walk finds, a line for each of its texts, to this file")
 )
 
 // claimsWalk is the walk of claimsRoot's statements of claims and of its calls of
@@ -39,7 +39,7 @@ var claimsWalk = sync.OnceValues(func() (claimwalk.Result, error) {
 const claimsInventory = "internal/store/testdata/claims-statements.txt"
 
 // inventoryLine is one line of claims-statements.txt: a statement by package, function and order,
-// whether this change wrote its text, and the read it is (its kind).
+// whether this change wrote its texts, and the read it is (its kind).
 type inventoryLine struct {
 	pkg, function, order, changed, kind string
 }
@@ -108,9 +108,9 @@ const everyClaimStandalone = "internal/store Store.EveryClaimOfProject EveryClai
 // a statement the walk finds: a statement added with no line, or a line whose statement is gone,
 // fails here, naming it. A statement with no where on claims fails whatever its line says, as
 // readClaims(ctx, tx, "") did (store.Claims), but an upsert, whose arbiter is the token's index; a
-// page with no token range or no limit fails. Neither Store.Claims, Store.ClaimsTx nor
-// supervisor.Claims is declared, and only the paths everyClaimReaders names read every claim of
-// the project.
+// page with no token range or no limit fails. A statement that can send several texts is held to
+// these rules in each. Neither Store.Claims, Store.ClaimsTx nor supervisor.Claims is declared, and
+// only the paths everyClaimReaders names read every claim of the project.
 func TestEveryStatementThatReadsClaimsIsInTheInventory(t *testing.T) {
 	result, err := claimsWalk()
 	if err != nil {

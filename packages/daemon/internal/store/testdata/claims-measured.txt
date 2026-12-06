@@ -1,12 +1,13 @@
 # The pairs of statements TestClaimsStatementsAtTenTimesProduction measures on ten times
 # production's claims, one a line, tab-separated: the kind of the pair; the statement now, by its
-# line of claims-statements.txt; main's statement that answers the same, by its line of
-# claims-statements-at-main.txt (main's read of every claim, Store.Claims, for a read this change
-# made of what main read whole); and, for a problem statement, one of the reads of claims that
-# took the most statement time in production, its identifiers there, each labelled with its
-# source. A problem line is such a statement, by the current code's read of the same answer where
-# main no longer holds the text; a changed line is a statement whose text this change wrote
-# (claims-statements.txt marks it changed).
+# line of claims-statements.txt; main's statement that answers the same, by its key in
+# claims-statements-at-main.txt, which holds a line for each of its texts (main's read of every
+# claim, Store.Claims, for a read this change made of what main read whole); and, for a problem
+# statement, one of the reads of claims that took the most statement time in production, its
+# identifiers there, each labelled with its source. A problem line is such a statement, by the
+# current code's read of the same answer where main no longer holds the text; a changed line is a
+# statement whose texts this change wrote, a set of texts other than main's (claims-statements.txt
+# marks it changed), measured in a form main's texts of it lack.
 problem	internal/record Postgres.SessionClaimsTree 1	internal/record Postgres.SessionClaimsTree 1	pg_stat_statements 1107445273577531898
 problem	internal/record Postgres.ArchitectIssueOfSession 1	internal/record Postgres.ArchitectIssueOfSession 1	pg_stat_statements 1107445273577531898
 problem	internal/store Store.EveryClaimOfProjectTx 1	internal/store Store.Claims 1	pg_stat_statements -6680175974217491167, Query Insights 4833663105834479403
@@ -28,6 +29,7 @@ changed	internal/store Store.IdlePods 1	internal/store Store.IdlePods 1
 changed	internal/store Store.IssueClaimsTx 1	internal/store Store.ClaimsTx 1
 changed	internal/store Store.IssuesClaimsTx 1	internal/store Store.ClaimsTx 1
 changed	internal/store Store.LiveClaimsTx 1	internal/store Store.ClaimsTx 1
+changed	internal/store Store.PausePodHoldsSince 1	internal/store Store.PausePodHoldsSince 1
 changed	internal/store Store.RecordClaimsTx 1	internal/store Store.ClaimsTx 1
 changed	internal/store Store.ReleasedOwnersWithNoBackstop 1	internal/store Store.ReleasedOwnersWithNoBackstop 1
 changed	internal/store Store.TreeLiveClaims 1	internal/store Store.Claims 1

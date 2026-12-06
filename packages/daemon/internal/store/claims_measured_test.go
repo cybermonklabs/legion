@@ -1,6 +1,7 @@
 package store
 
 //ci:reads packages/daemon/**/*.go TestTheMeasuredPairsCoverTheProblemAndEveryChangedStatement walks every non-test .go file under packages/daemon (../..)
+//ci:reads packages/daemon/**/*.go TestClaimsStatementsAtTenTimesProduction walks every non-test .go file under packages/daemon (../..)
 
 import (
 	"bufio"
@@ -60,23 +61,52 @@ func readMeasuredPairs(t *testing.T) []measuredPair {
 }
 
 // readStatementTexts reads a dump of the inventory's walk (claims-statements-at-main.txt): each
-// statement's line and its text.
-func readStatementTexts(t *testing.T, path string) map[string]string {
+// statement's line and its texts, a line of the dump for each.
+func readStatementTexts(t *testing.T, path string) map[string][]string {
 	t.Helper()
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	texts := map[string]string{}
+	texts := map[string][]string{}
 	for line := range strings.SplitSeq(strings.TrimRight(string(raw), "\n"), "\n") {
 		key, text, ok := strings.Cut(line, "\t")
 		if !ok {
 			t.Fatalf("the line %q of %s holds no tab", line, path)
 		}
-		texts[key] = text
+		texts[key] = append(texts[key], text)
 	}
 	return texts
 }
+
+// sameTexts is whether a and b hold the same texts, in whatever order.
+func sameTexts(a, b []string) bool {
+	return slices.Equal(slices.Compact(slices.Sorted(slices.Values(a))), slices.Compact(slices.Sorted(slices.Values(b))))
+}
+
+// textsMatcher is a matcher of texts, each key's texts the statements of that key.
+func textsMatcher(t *testing.T, texts map[string][]string) *claimwalk.Matcher {
+	t.Helper()
+	var walked claimwalk.Result
+	for _, key := range slices.Sorted(maps.Keys(texts)) {
+		fields := strings.Fields(key)
+		if len(fields) != 3 {
+			t.Fatalf("%q is not package, function and order", key)
+		}
+		order, err := strconv.Atoi(fields[2])
+		if err != nil {
+			t.Fatalf("%q is not package, function and order: %v", key, err)
+		}
+		for _, text := range texts[key] {
+			walked.Statements = append(walked.Statements, claimwalk.Statement{Package: fields[0], Function: fields[1], Order: order, Text: text})
+		}
+	}
+	return walked.Matcher()
+}
+
+// unreadPart is a part of a statement's text the walk could not read, as claimwalk writes it:
+// {name}, never empty, where SQL's empty array literal '{}' is.
+var unreadPart = regexp.MustCompile(`\{[^{}]+\}`)
 
 // readInventoryMarks is each line of claims-statements.txt and whether it is marked changed.
 func readInventoryMarks(t *testing.T) map[string]bool {
@@ -98,9 +128,10 @@ var problemIdentifiers = []string{
 }
 
 // measuredFailures is each way the pairs fail to cover the problem statements (problemIdentifiers)
-// and every statement whose text this change wrote: now and atMain are each statement's text now
-// and at main, marks the inventory's changed marks.
-func measuredFailures(pairs []measuredPair, now, atMain map[string]string, marks map[string]bool) []string {
+// and every statement whose texts this change wrote: now and atMain are each statement's texts now
+// and at main, marks the inventory's changed marks. A statement changed where its set of texts
+// differs from main's, or main has none.
+func measuredFailures(pairs []measuredPair, now, atMain map[string][]string, marks map[string]bool) []string {
 	var failures []string
 	paired := map[string]bool{}
 	identified := map[string]bool{}
@@ -131,29 +162,29 @@ func measuredFailures(pairs []measuredPair, now, atMain map[string]string, marks
 		}
 	}
 	for _, key := range slices.Sorted(maps.Keys(now)) {
-		mainText, atMainToo := atMain[key]
-		changed := !atMainToo || mainText != now[key]
+		mainTexts, atMainToo := atMain[key]
+		changed := !atMainToo || !sameTexts(mainTexts, now[key])
 		switch {
 		case changed && !marks[key]:
-			failures = append(failures, fmt.Sprintf("%s's text differs from main's, or is new, and the inventory does not mark it changed", key))
+			failures = append(failures, fmt.Sprintf("%s's texts differ from main's, or are new, and the inventory does not mark it changed", key))
 		case !changed && marks[key]:
-			failures = append(failures, fmt.Sprintf("%s is marked changed, and its text is main's", key))
+			failures = append(failures, fmt.Sprintf("%s is marked changed, and its texts are main's", key))
 		case changed && !paired[key]:
-			failures = append(failures, fmt.Sprintf("%s's text is this change's, and claims-measured.txt holds no pair of it", key))
+			failures = append(failures, fmt.Sprintf("%s's texts are this change's, and claims-measured.txt holds no pair of it", key))
 		}
 	}
 	return failures
 }
 
 // claims-measured.txt holds a pair for each problem statement, by its identifiers
-// (problemIdentifiers), and for each statement whose text this change writes, and no other; which
-// statements changed is read from each statement's text now (the inventory's walk) beside its text
-// at main (claims-statements-at-main.txt), not from the inventory's marks alone, and the marks
-// agree with it. A statement whose text changed while its mark did not, and a marked statement
-// with no pair, each fail it.
+// (problemIdentifiers), and for each statement whose texts this change writes, and no other; which
+// statements changed is read from each statement's texts now (the inventory's walk) beside its
+// texts at main (claims-statements-at-main.txt), not from the inventory's marks alone, and the
+// marks agree with it. A statement whose texts changed while its mark did not, a text added
+// beside a statement's own included, and a marked statement with no pair, each fail it.
 //
-// testdata/claims-statements-at-main.txt holds the statement texts of main at the merge base of
-// the change that measures, made with `go test ./internal/textcheck/ -run
+// testdata/claims-statements-at-main.txt holds each text of each statement of main at the merge
+// base of the change that measures, a line for each, made with `go test ./internal/textcheck/ -run
 // '^TestEveryStatementThatReadsClaimsIsInTheInventory$' -args -root=<main's packages/daemon>
 // -dump-statements=<file>`. So the test is evidence for that change's measurement, not a lasting
 // rule: main moves on, and a later change that measures writes the file again. It runs beside the
@@ -168,9 +199,9 @@ func TestTheMeasuredPairsCoverTheProblemAndEveryChangedStatement(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	now := map[string]string{}
+	now := map[string][]string{}
 	for _, statement := range result.Statements {
-		now[statement.Key()] = statement.Text
+		now[statement.Key()] = append(now[statement.Key()], statement.Text)
 	}
 	atMain := readStatementTexts(t, "testdata/claims-statements-at-main.txt")
 	pairs, marks := readMeasuredPairs(t), readInventoryMarks(t)
@@ -178,13 +209,14 @@ func TestTheMeasuredPairsCoverTheProblemAndEveryChangedStatement(t *testing.T) {
 		t.Error(failure)
 	}
 
+	const released = "internal/store ReleasedClaimsOf 1"
 	planted := maps.Clone(now)
-	planted["internal/store ReleasedClaimsOf 1"] += " and true"
-	if failures := strings.Join(measuredFailures(pairs, planted, atMain, marks), "\n"); !strings.Contains(failures, "ReleasedClaimsOf 1's text differs") {
-		t.Errorf("a planted change of a statement whose mark stays passes:\n%s", failures)
+	planted[released] = append(slices.Clone(now[released]), now[released][0]+" and true")
+	if failures := strings.Join(measuredFailures(pairs, planted, atMain, marks), "\n"); !strings.Contains(failures, "ReleasedClaimsOf 1's texts differ") {
+		t.Errorf("a text planted beside a statement's own, whose mark stays, passes:\n%s", failures)
 	}
 	unpaired := slices.DeleteFunc(slices.Clone(pairs), func(pair measuredPair) bool { return pair.now == "internal/store Store.IdlePods 1" })
-	if failures := strings.Join(measuredFailures(unpaired, now, atMain, marks), "\n"); !strings.Contains(failures, "Store.IdlePods 1's text is this change's") {
+	if failures := strings.Join(measuredFailures(unpaired, now, atMain, marks), "\n"); !strings.Contains(failures, "Store.IdlePods 1's texts are this change's") {
 		t.Errorf("a marked statement with no pair passes:\n%s", failures)
 	}
 }
@@ -194,10 +226,10 @@ func TestTheMeasuredPairsCoverTheProblemAndEveryChangedStatement(t *testing.T) {
 // closed issues, ALPHA-10001 to ALPHA-33160), under 26 trees (roots ALPHA-1, ALPHA-201, …,
 // ALPHA-5001), each holding about 200 live issues and 890 closed ones, as a production tree holds
 // the retired claims of its closed children; a pending delivery for about every fifth live claim,
-// the issues rows of the live issues, 50 slots, and each claim's failure padded with 256
-// characters of digests, so the rows take about the room production's whole-table read of claims
-// took, 14,052 rows in 6,399 shared blocks (a reference for the workload, not a measure of a
-// row's width).
+// the issues rows of the live issues, 50 slots, a pause pod hold over each issue holding a slot
+// (measuredSeedHolds), and each claim's failure padded with 256 characters of digests, so the rows
+// take about the room production's whole-table read of claims took, 14,052 rows in 6,399 shared
+// blocks (a reference for the workload, not a measure of a row's width).
 const measuredSeed = `insert into claims (token, project, tree, issue, role, generation, session, session_file, state,
 	failure, launch_failures, prompt_failures, prompt_retires, uncertain_streak, serving_generation)
 select format('legion-alpha-alpha-%s-%s', i, r.role), 'alpha', 'ALPHA-' || ((i - 1) / 200 * 200 + 1), 'ALPHA-' || i, r.role, 1,
@@ -214,7 +246,20 @@ select format('legion-alpha-alpha-%s-%s', i, r.role), 'alpha', 'ALPHA-' || ((i -
 	md5(n::text || 'e') || md5(n::text || 'f') || md5(n::text || 'g'), 0, 0, 0, 0, 1
 from generate_series(0, 115799) as n,
 	lateral (select n / 5 + 10001 as i, (array['architect', 'planner', 'implementer', 'tester', 'reviewer'])[n % 5 + 1] as role) as r;
-` + measuredSeedRest
+` + measuredSeedHolds + measuredSeedRest
+
+// measuredSeedHolds writes a pause of project ALPHA that ended, and a hold of it that stands over
+// the pod of each issue holding a slot, ALPHA-1 to ALPHA-50: the holds Store.PausePodHoldsSince
+// reads, for each of which it probes the claims of the hold's issue. The pause has ended, so no
+// read that asks whether the project is paused answers otherwise for these rows, and no other
+// statement the run measures reads either table.
+const measuredSeedHolds = `with pause as (
+	insert into project_pauses (project, began_at, by_kind, reason, ended_at, ended_by_kind, ended_by_session)
+	values ('ALPHA', now() - interval '2 hours', 'operator', 'a measured pause', now() - interval '1 hour', 'operator', '')
+	returning id, project)
+insert into project_pause_pod_holds (pause_id, project, issue, held_at)
+select pause.id, pause.project, 'ALPHA-' || i, now() - interval '2 hours' from pause, generate_series(1, 50) as i;
+`
 
 // measuredSpreadSeed writes measuredSeed's rows, its claims in one statement ordered by each claim's
 // place within its own kind, (n + 0.5) / 25200 for the nth live claim and (n + 0.5) / 115800 for
@@ -418,14 +463,18 @@ func measureSpreadSeed(t *testing.T) spreadSeed {
 	return seed
 }
 
-// The problem statements and each statement whose text this change writes, main's and the new one,
-// measured on a test Postgres seeded with ten times production's claims: shared hits, shared reads,
-// rows read and heap rows fetched (pgplan's counters) and time a call, each in the plan PostgreSQL
-// chooses; and the time this change's migration takes on that seed. main's statements run on
-// main's storage and indexes, a copy of the seeded database before the migration, with the values
-// the new statement was sent with (the leading ones a shorter text takes). It fails where a new
-// statement's hits and reads are above main's, a problem statement's are not below, or the
-// migration takes 30 s or more.
+// The problem statements and each statement whose texts this change writes, main's and the new
+// one, measured on a test Postgres seeded with ten times production's claims: shared hits, shared
+// reads, rows read and heap rows fetched (pgplan's counters) and time a call, each in the plan
+// PostgreSQL chooses; and the time this change's migration takes on that seed. main's statements
+// run on main's storage and indexes, a copy of the seeded database before the migration, with the
+// values the new statement was sent with (the leading ones a shorter text takes). A main statement
+// whose text at main holds a part the walk could not read, or that has several texts, cannot be
+// sent from claims-statements-at-main.txt: the current code sends it in its form whose text is
+// main's (mainCalls), and it must be a text of main's walk of it. The statement a changed pair's
+// call sends must be a text of the statement now that main's texts of it lack, so the run never
+// measures a form main sent. It fails where a new statement's hits and reads are above main's, a
+// problem statement's are not below, or the migration takes 30 s or more.
 //
 // The reads of the project's live claims (liveReads) plan with liveReadPageCost, and two bounds
 // hold them to it, in each plan form. On that seed each reads claims through claims_live and
@@ -474,6 +523,7 @@ func TestClaimsStatementsAtTenTimesProduction(t *testing.T) {
 	}
 	roots := []string{"ALPHA-1", "ALPHA-201", "ALPHA-401", "ALPHA-601", "ALPHA-801"}
 	token := claim.Token("legion-alpha-alpha-7-implementer")
+	sweepAt := time.Now()
 	// The statement of each Tx read that a standalone read runs in a read-only transaction of its
 	// own (EveryClaimOfProject, ClaimOfProject, IssueClaims, IssuesClaims) is sent through that
 	// standalone read: the call the boot, the supervisor and the Sandbox runtime make.
@@ -565,13 +615,35 @@ func TestClaimsStatementsAtTenTimesProduction(t *testing.T) {
 			stored.State = supervise.StateWorking
 			return upsertClaim(ctx, tx, stored)
 		}),
+		// The read of one issue's holds a decision of that issue's pod makes, on an issue whose
+		// hold stands (measuredSeedHolds).
+		"internal/store Store.PausePodHoldsSince 1": func() error {
+			_, err := nowStore.PausePodHoldsSince(ctx, "ALPHA", sweepAt.Add(-time.Hour), sweepAt, nil, []string{"ALPHA-7"})
+			return err
+		},
 	}
 	maps.Copy(calls, liveReadCalls(ctx, nowStore))
 	// mainArgs is the values main's statement takes where they are not the new statement's.
 	mainArgs := map[string][]any{
 		"internal/record Postgres.ProjectClaims 1": {"alpha"},
 	}
+	// mainCalls sends main's statement of a pair, by the pair's statement now, through the current
+	// code on main's database, where main's text holds a part the walk could not read: the minute
+	// sweep's PausePodHoldsSince, of every hold of the project, whose text the walk reads as
+	// main's.
+	mainCalls := map[string]func() error{
+		"internal/store Store.PausePodHoldsSince 1": func() error {
+			_, err := mainStore.PausePodHoldsSince(ctx, "ALPHA", sweepAt.Add(-time.Hour), sweepAt, nil, nil)
+			return err
+		},
+	}
+	walked, err := claimwalk.Walk("../..", "claims")
+	if err != nil {
+		t.Fatal(err)
+	}
+	nowMatcher := walked.Matcher()
 	atMain := readStatementTexts(t, "testdata/claims-statements-at-main.txt")
+	mainMatcher := textsMatcher(t, atMain)
 	var rows []measuredRow
 	// measuredNow is the statement each pair's call sent, as the run measured it, by the pair.
 	measuredNow := map[string]*pgplan.Statement{}
@@ -593,26 +665,53 @@ func TestClaimsStatementsAtTenTimesProduction(t *testing.T) {
 			continue
 		}
 		measuredNow[pair.now] = sent[0]
-		mainSQL := atMain[pair.main]
-		args, explicit := mainArgs[pair.now]
-		if !explicit {
-			args = sent[0].Args[:min(parameters(mainSQL), len(sent[0].Args))]
-		}
-		mainMeter.Reset()
-		if err := Transact(ctx, mainStore.pool, func(ctx context.Context, tx pgx.Tx) error {
-			rows, err := tx.Query(ctx, mainSQL, args...)
-			if err != nil {
-				return err
-			}
-			rows.Close()
-			return rows.Err()
-		}); err != nil {
-			t.Errorf("main's %s with %v: %v", pair.main, args, err)
+		if pair.kind == "changed" && !slices.ContainsFunc(nowMatcher.Match(sent[0].SQL), func(statement claimwalk.Statement) bool {
+			return statement.Key() == pair.now && !slices.Contains(atMain[pair.now], statement.Text)
+		}) {
+			t.Errorf("%s: the call sent no text of it that main's texts of it lack, so the run would measure a form main sent:\n%s", pair.now, sent[0].SQL)
 			continue
+		}
+		mainTexts := atMain[pair.main]
+		mainCall, throughCode := mainCalls[pair.now]
+		mainMeter.Reset()
+		switch {
+		case throughCode:
+			if err := mainCall(); err != nil {
+				t.Errorf("main's %s through the current code: %v", pair.main, err)
+				continue
+			}
+		case len(mainTexts) != 1:
+			t.Errorf("main's %s, the pair of %s, has %d texts, so it cannot be sent from claims-statements-at-main.txt, and mainCalls holds no call that sends it",
+				pair.main, pair.now, len(mainTexts))
+			continue
+		case unreadPart.MatchString(mainTexts[0]):
+			t.Errorf("main's %s, the pair of %s, holds %s, a part the walk could not read, so it cannot be sent from claims-statements-at-main.txt, and mainCalls holds no call that sends it",
+				pair.main, pair.now, unreadPart.FindString(mainTexts[0]))
+			continue
+		default:
+			args, explicit := mainArgs[pair.now]
+			if !explicit {
+				args = sent[0].Args[:min(parameters(mainTexts[0]), len(sent[0].Args))]
+			}
+			if err := Transact(ctx, mainStore.pool, func(ctx context.Context, tx pgx.Tx) error {
+				rows, err := tx.Query(ctx, mainTexts[0], args...)
+				if err != nil {
+					return err
+				}
+				rows.Close()
+				return rows.Err()
+			}); err != nil {
+				t.Errorf("main's %s with %v: %v", pair.main, args, err)
+				continue
+			}
 		}
 		mainSent := mainMeter.Statements()
 		if len(mainSent) != 1 || len(mainSent[0].Measured) != 2 {
 			t.Errorf("main's %s was not measured", pair.main)
+			continue
+		}
+		if throughCode && !slices.ContainsFunc(mainMatcher.Match(mainSent[0].SQL), func(statement claimwalk.Statement) bool { return statement.Key() == pair.main }) {
+			t.Errorf("main's %s, sent through the current code, is no text of main's walk of it:\n%s", pair.main, mainSent[0].SQL)
 			continue
 		}
 		for form := range 2 {

@@ -14,7 +14,9 @@ import (
 // The matcher a traced test holds the daemon's claims reads with (internal/daemon's
 // claimsInventory) names each statement of the walk in the form a store sends it: over several
 // lines, with a comment, and with each part the walk could not read filled in; and it names no
-// statement for a statement of another table.
+// statement for a statement of another table. A statement whose function adds a clause by a
+// condition is matched whole in each form it is sent in: PausePodHoldsSince with an issue set and
+// with none.
 func TestTheClaimsMatcherNamesEachStatementAsItIsSent(t *testing.T) {
 	t.Parallel()
 	result, err := claimsWalk()
@@ -34,18 +36,25 @@ func TestTheClaimsMatcherNamesEachStatementAsItIsSent(t *testing.T) {
 	if found := matcher.Match("select key, tree from issues where key = $1"); len(found) != 0 {
 		t.Errorf("a statement of issues matches %v, want none", found)
 	}
-	// A statement whose function writes a clause by a condition, of which the walk read another:
-	// PausePodHoldsSince with the issue set the walk read no variant of.
 	const holds = "internal/store Store.PausePodHoldsSince 1"
-	at := slices.IndexFunc(result.Statements, func(s claimwalk.Statement) bool { return s.Key() == holds })
+	const ofIssues = " and h.issue = any($5::text[])"
+	at := slices.IndexFunc(result.Statements, func(s claimwalk.Statement) bool {
+		return s.Key() == holds && !strings.Contains(s.Text, ofIssues)
+	})
 	if at < 0 {
-		t.Fatalf("the walk found no %s", holds)
+		t.Fatalf("the walk found no %s with no issue set", holds)
 	}
-	sent := unread.ReplaceAllString(result.Statements[at].Text, "x") + " and h.issue = any($5::text[])"
-	if found := matcher.Match(sent); len(found) != 0 {
-		t.Fatalf("a variant the walk did not read matches %v whole: this case proves nothing", found)
+	sweep := unread.ReplaceAllString(result.Statements[at].Text, "x")
+	ofIssue := strings.Replace(sweep, "where h.project = $1", "where h.project = $1"+ofIssues, 1)
+	if ofIssue == sweep {
+		t.Fatalf("%s holds no `where h.project = $1` to add the issue set to:\n%s", holds, sweep)
 	}
-	if found := matcher.Nearest(sent, 200); len(found) != 1 || found[0].Key() != holds {
-		t.Errorf("the nearest statement of the variant is %v, want %s alone", found, holds)
+	for _, sent := range []struct{ form, sql string }{{"with no issue set", sweep}, {"with an issue set", ofIssue}} {
+		found := matcher.Match(sent.sql)
+		if len(found) == 0 || slices.ContainsFunc(found, func(s claimwalk.Statement) bool {
+			return s.Key() != holds || strings.Contains(s.Text, ofIssues) != strings.Contains(sent.sql, ofIssues)
+		}) {
+			t.Errorf("%s %s as sent matches %v, want its text of that form alone:\n%s", holds, sent.form, found, sent.sql)
+		}
 	}
 }
