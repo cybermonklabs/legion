@@ -307,7 +307,13 @@ func TestQueueAge(t *testing.T) {
 		}
 		at := markBacklinkIssue(t, database, "ACME-4")
 		passed := make(chan error, 1)
+		finished := make(chan struct{})
+		t.Cleanup(func() {
+			hold.release()
+			testwait.Receive(t, "the paused counter's pass to finish during cleanup", finished)
+		})
 		go func() {
+			defer close(finished)
 			_, err := worker.Pass(ctx)
 			passed <- err
 		}()

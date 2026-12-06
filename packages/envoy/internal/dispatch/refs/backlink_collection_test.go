@@ -203,7 +203,15 @@ func TestRegisterDuringCollection(t *testing.T) {
 		return nil
 	}
 	collected := make(chan error, 1)
-	go func() { collected <- a.collect(ctx, taken) }()
+	collectionDone := make(chan struct{})
+	t.Cleanup(func() {
+		hold.release()
+		testwait.Receive(t, "A's collection to finish during cleanup", collectionDone)
+	})
+	go func() {
+		defer close(collectionDone)
+		collected <- a.collect(ctx, taken)
+	}()
 	testwait.Receive(t, "A's collection to stand before its commit", hold.standing)
 
 	type registration struct {
@@ -211,7 +219,13 @@ func TestRegisterDuringCollection(t *testing.T) {
 		err        error
 	}
 	registered := make(chan registration, 1)
+	registrationDone := make(chan struct{})
+	t.Cleanup(func() {
+		hold.release()
+		testwait.Receive(t, "B's registration to finish during cleanup", registrationDone)
+	})
 	go func() {
+		defer close(registrationDone)
 		definition, differ, err := registerBacklinkDefinition(ctx, database.Pool, backlinkTestBuild("definition-b"))
 		if err == nil && len(differ) > 0 {
 			err = fmt.Errorf("unverifiable: %q", differ)

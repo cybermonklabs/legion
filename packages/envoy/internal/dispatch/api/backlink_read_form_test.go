@@ -38,11 +38,13 @@ import (
 // issueReadStatementsKey is the context key of the statements one traced request sent.
 type issueReadStatementsKey struct{}
 
-// issueReadBatchStart marks, among the statements a request sent, where a batch it sent starts.
-const issueReadBatchStart = "-- a batch starts here"
+// The boundary markers distinguish batched statements from standalone queries on the same context.
+const (
+	issueReadBatchStart = "-- a batch starts here"
+	issueReadBatchEnd   = "-- a batch ends here"
+)
 
-// issueReadStatements is every statement one request sent, in order, each batch it sent marked
-// where it starts (issueReadBatchStart).
+// issueReadStatements is every statement one request sent, in order, with each batch's boundaries.
 type issueReadStatements struct {
 	mu   sync.Mutex
 	sent []string
@@ -60,11 +62,15 @@ func (s *issueReadStatements) batches() [][]string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	var batches [][]string
+	inBatch := false
 	for _, statement := range s.sent {
 		switch {
 		case statement == issueReadBatchStart:
 			batches = append(batches, []string{})
-		case len(batches) > 0:
+			inBatch = true
+		case statement == issueReadBatchEnd:
+			inBatch = false
+		case inBatch:
 			batches[len(batches)-1] = append(batches[len(batches)-1], statement)
 		}
 	}
@@ -75,7 +81,9 @@ func (s *issueReadStatements) batches() [][]string {
 func (s *issueReadStatements) all() []string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return slices.DeleteFunc(slices.Clone(s.sent), func(statement string) bool { return statement == issueReadBatchStart })
+	return slices.DeleteFunc(slices.Clone(s.sent), func(statement string) bool {
+		return statement == issueReadBatchStart || statement == issueReadBatchEnd
+	})
 }
 
 // issueReadTracer records each statement a request sends on the statements its context carries
@@ -105,12 +113,47 @@ func (issueReadTracer) TraceBatchQuery(ctx context.Context, _ *pgx.Conn, data pg
 	recordIssueRead(ctx, data.SQL)
 }
 
-func (issueReadTracer) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
+func (issueReadTracer) TraceBatchEnd(ctx context.Context, _ *pgx.Conn, _ pgx.TraceBatchEndData) {
+	recordIssueRead(ctx, issueReadBatchEnd)
+}
 
 // tracedRequest is request on a context that records every statement its handler sends.
 func tracedRequest(request *http.Request) (*http.Request, *issueReadStatements) {
 	sent := &issueReadStatements{}
 	return request.WithContext(context.WithValue(request.Context(), issueReadStatementsKey{}, sent)), sent
+}
+
+// A query sent after a batch closes is not part of that batch, even on the same context.
+func TestTheIssueReadTraceEndsABatchBeforeAStandaloneQuery(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	pool := storetest.Traced(t, database.Pool, issueReadTracer{}, nil)
+	request, sent := tracedRequest(httptest.NewRequest(http.MethodGet, "/", nil))
+	ctx := request.Context()
+	conn, err := pool.Acquire(context.Background())
+	if err != nil {
+		t.Fatalf("acquire the traced connection: %v", err)
+	}
+	defer conn.Release()
+	batch := &pgx.Batch{}
+	batch.Queue("select 1")
+	results := conn.SendBatch(ctx, batch)
+	if err := results.Close(); err != nil {
+		t.Fatalf("close the batch's results: %v", err)
+	}
+	var value int
+	if err := conn.QueryRow(ctx, "select 2").Scan(&value); err != nil {
+		t.Fatalf("send the standalone query: %v", err)
+	}
+	if value != 2 {
+		t.Fatalf("the standalone query answered %d, want 2", value)
+	}
+	if got, want := sent.batches(), [][]string{{"select 1"}}; !reflect.DeepEqual(got, want) {
+		t.Errorf("the trace records batches %v, want %v", got, want)
+	}
+	if got, want := sent.all(), []string{"select 1", "select 2"}; !slices.Equal(got, want) {
+		t.Errorf("the trace records all statements %v, want %v without boundary markers", got, want)
+	}
 }
 
 // backlinkCountText is the text of the live statement of a node kind's backlink count of one id,

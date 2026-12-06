@@ -573,9 +573,10 @@ func TestWriteBegunBeforeTheMarkReadCommittedAfter(t *testing.T) {
 // backlinkHold is a point a check holds one worker at for one issue: Standing is closed when the
 // worker stands there, and the worker goes on when release is called.
 type backlinkHold struct {
-	standing chan struct{}
-	freed    chan struct{}
-	once     sync.Once
+	standing    chan struct{}
+	freed       chan struct{}
+	once        sync.Once
+	releaseOnce sync.Once
 }
 
 func newBacklinkHold() *backlinkHold {
@@ -588,7 +589,7 @@ func (h *backlinkHold) stand() {
 	<-h.freed
 }
 
-func (h *backlinkHold) release() { close(h.freed) }
+func (h *backlinkHold) release() { h.releaseOnce.Do(func() { close(h.freed) }) }
 
 // TestTwoWorkersNeverCountOneIssueAtOnce holds the claim: two workers over one database never
 // count one issue at once. One worker of a definition stands just after its claim of ACME-2; a
@@ -629,7 +630,13 @@ func TestTwoWorkersNeverCountOneIssueAtOnce(t *testing.T) {
 	counting(second, nil)
 	citeFromTheComment(t, database, seed, "ACME-2")
 	done := make(chan error, 1)
+	finished := make(chan struct{})
+	t.Cleanup(func() {
+		hold.release()
+		testwait.Receive(t, "the first worker's pass to finish during cleanup", finished)
+	})
 	go func() {
+		defer close(finished)
 		_, err := first.Pass(ctx)
 		done <- err
 	}()
@@ -664,7 +671,13 @@ func TestTwoWorkersNeverCountOneIssueAtOnce(t *testing.T) {
 		}
 		citeFromTheComment(t, database, seed, "ACME-2")
 		done := make(chan error, 1)
+		finished := make(chan struct{})
+		t.Cleanup(func() {
+			hold.release()
+			testwait.Receive(t, "definition A's pass to finish during cleanup", finished)
+		})
 		go func() {
+			defer close(finished)
 			_, err := a.Pass(ctx)
 			done <- err
 		}()

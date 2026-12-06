@@ -22,8 +22,10 @@ const backlinkMarksVersion = 20261203182500
 // relation it marks: the counted relations are the ones a migration gives such a trigger.
 var backlinkMarkTrigger = regexp.MustCompile(`(?is)\bcreate\s+trigger\s+"?backlink_mark_\w+_insert"?\s+after\s+insert\s+on\s+(?:only\s+)?(?:"?public"?\.)?"?(\w+)"?`)
 
-// backlinkMarkEveryIssueCall is a call of backlink_mark_every_issue, the mark of every issue.
-var backlinkMarkEveryIssueCall = regexp.MustCompile(`(?i)\bbacklink_mark_every_issue\s*\(`)
+// backlinkMarkEveryIssueCall recognizes the standalone SELECT form migrations use, with a literal
+// reason. Matching the whole statement excludes quoted text, unexecuted bodies and filtered calls.
+// pgmigrate.Statements removes comments and the terminating semicolon before this match.
+var backlinkMarkEveryIssueCall = regexp.MustCompile(`(?s)^(?i:select)\s+(?:(?:(?i:public)|"public")\s*\.\s*)?(?:(?i:backlink_mark_every_issue)|"backlink_mark_every_issue")\s*\(\s*'(?:[^']|'')*'\s*\)$`)
 
 // The statement forms that change a relation's rows, or what its name holds, with no trigger of it
 // firing: a drop of it, a rename to or from its name, a change of a column's type (a rewrite, whose
@@ -232,5 +234,44 @@ func TestEveryMigrationThatRewritesACountedRelationMarksEveryIssue(t *testing.T)
 		case control.refusal != "" && !strings.Contains(problem, control.refusal):
 			t.Errorf("the census answers %q of the control %s, want a refusal naming %q", problem, control.file, control.refusal)
 		}
+	}
+}
+
+// Text naming the marking function is not an executed call at either required position.
+func TestTheRewriteCensusCountsOnlyStandaloneMarkingCalls(t *testing.T) {
+	t.Parallel()
+	counted := map[string]bool{"issue_links": true}
+	const mark = `select public.backlink_mark_every_issue('issue_links replaced')`
+	rewrite := func(before, after string) string {
+		return before + ";\ndrop table public.issue_links;\n" + after + ";"
+	}
+	t.Run("standalone", func(t *testing.T) {
+		t.Parallel()
+		// Comments are SQL whitespace; a quoted reason can itself hold escaped quotes.
+		before := `select /* before the rewrite */ public.backlink_mark_every_issue('the ''old'' keys')`
+		after := `SELECT "public"."backlink_mark_every_issue"('the new keys')`
+		if problem := backlinkRewriteProblem(rewrite(before, after), counted); problem != "" {
+			t.Errorf("the census refuses two standalone marking calls: %s", problem)
+		}
+	})
+	for _, control := range []struct{ name, statement string }{
+		{"quoted-text", `select 'public.backlink_mark_every_issue(''not run'')'`},
+		{"unexecuted-body", `create function unused_backlink_mark() returns void language sql as $body$ select public.backlink_mark_every_issue('not run'); $body$`},
+		{"suppressed-call", `select public.backlink_mark_every_issue('not run') where false`},
+	} {
+		t.Run(control.name, func(t *testing.T) {
+			t.Parallel()
+			for _, site := range []struct{ name, before, after string }{
+				{"first", control.statement, mark},
+				{"last", mark, control.statement},
+			} {
+				t.Run(site.name, func(t *testing.T) {
+					t.Parallel()
+					if problem := backlinkRewriteProblem(rewrite(site.before, site.after), counted); problem == "" {
+						t.Errorf("the census accepts %s at the %s marking position, want the migration rejected", control.name, site.name)
+					}
+				})
+			}
+		})
 	}
 }

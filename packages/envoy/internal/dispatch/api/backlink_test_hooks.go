@@ -155,33 +155,39 @@ func (s *server) reindexOwedText(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx := r.Context()
 	for _, queue := range []refs.OwedQueue{refs.BlockGrammarOwed, refs.RefsGrammarOwed, refs.RefsFormsOwed} {
-		owed, err := refs.ListOwed(ctx, s.deps.Store.Pool, queue, reindexOwedTextListed)
-		if err != nil {
-			s.writeHandlerError(w, r, err)
-			return
-		}
-		for _, source := range owed {
-			switch source.Kind {
-			case "comment", "ask", "message":
-			default:
-				continue
-			}
-			indexed, err := refs.ReindexOwed(ctx, s.deps.Store.Pool, source, s.deps.Origins)
+		var after refs.Owed
+		for {
+			owed, err := refs.ListOwedAfter(ctx, s.deps.Store.Pool, queue, after, reindexOwedTextListed)
 			if err != nil {
 				s.writeHandlerError(w, r, err)
 				return
 			}
-			if !indexed {
-				writeError(w, r, apicode.TestHookFailed, "a write moved the "+source.Kind+" "+source.ID+" the hook listed; call it again")
+			for _, source := range owed {
+				switch source.Kind {
+				case "comment", "ask", "message":
+				default:
+					continue
+				}
+				indexed, err := refs.ReindexOwed(ctx, s.deps.Store.Pool, source, s.deps.Origins)
+				if err != nil {
+					s.writeHandlerError(w, r, err)
+					return
+				}
+				if !indexed {
+					writeError(w, r, apicode.TestHookFailed, "a write moved the "+source.Kind+" "+source.ID+" the hook listed; call it again")
+					return
+				}
+				w.WriteHeader(http.StatusNoContent)
 				return
 			}
-			w.WriteHeader(http.StatusNoContent)
-			return
+			if len(owed) < reindexOwedTextListed {
+				break
+			}
+			after = owed[len(owed)-1]
 		}
 	}
 	writeError(w, r, apicode.NotFound, "no queue owes a comment, an ask or an issue message an index of its text")
 }
 
-// reindexOwedTextListed is how many rows of each queue reindexOwedText lists to find a source of
-// a text among the documents and scopes the queue also holds.
+// reindexOwedTextListed is the page size of each queue's walk past documents and scopes to a text.
 const reindexOwedTextListed = 100

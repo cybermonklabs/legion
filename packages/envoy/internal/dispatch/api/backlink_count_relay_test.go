@@ -833,6 +833,8 @@ func TestBacklinkCountRecovery(t *testing.T) {
 		t.Parallel()
 		read, proceed := make(chan struct{}), make(chan struct{})
 		rig, target, client := newTarget(t, testServerOptions{})
+		release := sync.OnceFunc(func() { close(proceed) })
+		t.Cleanup(release)
 		var once sync.Once
 		hook := func(int) (func(), error) {
 			var after func()
@@ -849,7 +851,7 @@ func TestBacklinkCountRecovery(t *testing.T) {
 		rig.mendListener()
 		testwait.Receive(t, "the read of the scan after the relay's LISTEN", read)
 		rig.recount(t, target)
-		close(proceed)
+		release()
 		client.backlinkCount(t, "b", target)
 		client.quiet(t, backlinkQuiet, backlinkQuietWhy, "a count the scan's read missed")
 	})
@@ -859,6 +861,8 @@ func TestBacklinkCountRecovery(t *testing.T) {
 		t.Parallel()
 		retrying, proceed := make(chan struct{}), make(chan struct{})
 		rig, target, client := newTarget(t, testServerOptions{})
+		release := sync.OnceFunc(func() { close(proceed) })
+		t.Cleanup(release)
 		var reads atomic.Int64
 		hook := func(int) (func(), error) {
 			switch reads.Add(1) {
@@ -876,7 +880,7 @@ func TestBacklinkCountRecovery(t *testing.T) {
 		rig.mendListener()
 		testwait.Receive(t, "the scan's second read, after its first failed", retrying)
 		client.quiet(t, backlinkQuiet, backlinkQuietWhy, "a scan whose only read so far failed")
-		close(proceed)
+		release()
 		client.backlinkCount(t, "b", target)
 		client.quiet(t, backlinkQuiet, backlinkQuietWhy, "the one count the scan's second read found")
 		rig.retries.Lock()

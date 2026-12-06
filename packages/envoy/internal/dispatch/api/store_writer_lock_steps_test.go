@@ -736,11 +736,11 @@ func (r *storeWriterRig) issueCreate() storeWriter {
 }
 
 // nodeVisibility is the test hook that restates the visibility of the rig's mentioned comment's
-// node (setNodeVisibility), each run to the visibility the node does not have. It reads the node's
-// row, which takes no lock, and then in one batch writes the node again (graphstore.Write), whose
-// upsert of a row already stored waits on that row, and appends the visibility it states. It takes
-// no owner lock and appends no event, so neither step carries one. The node's row is there before
-// the run, so it is held as a row; the tuple is new, so its table is held.
+// node (setNodeVisibility), each run to the visibility the node does not have. Its node step first
+// reads the row for no key update, then writes it again through graphstore.Write, and its tuple
+// step appends the visibility it states. The locking read takes row share mode, and the ensuing
+// node write also takes row exclusive mode before the tuple append. It takes no owner lock and
+// appends no event. The node is held as its existing row; the tuple is new, so its table is held.
 func (r *storeWriterRig) nodeVisibility() storeWriter {
 	return storeWriter{
 		name: "setNodeVisibility",
@@ -750,8 +750,8 @@ func (r *storeWriterRig) nodeVisibility() storeWriter {
 				hold: func(t *testing.T, ctx context.Context, holder pgx.Tx, _ storeWriterRun) {
 					holdRow(t, ctx, holder, `select 1 from graph_nodes where kind = 'comment' and id = $1 for update`, r.mentioned)
 				},
-				at:    nodeWriteStatement,
-				takes: []tableLock{{"graph_nodes", rowExclusiveMode}},
+				at:    "select supertag, state, attributes, made_at, made_by, project_key, parties from graph_nodes",
+				takes: []tableLock{{"graph_nodes", rowShareMode}, {"graph_nodes", rowExclusiveMode}},
 			},
 			{
 				name: "the visibility's append", order: tupleStep,
