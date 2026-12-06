@@ -33,7 +33,7 @@ import {
   waitFor,
 } from "./live-conversation-runtime";
 
-export type Baseline = "shown" | "missing" | "wrong source" | "withheld";
+export type Baseline = "shown" | "missing" | "wrong source" | "withheld" | "wrong order";
 type PostModeRequest = {
   request: number;
   modeInputs: number;
@@ -487,6 +487,15 @@ function nativeWitness(row: TranscriptRow): NativeWitness {
   };
 }
 
+/** This row drawn at or above the case whose row the journal wrote just before it. */
+type OrderInversion = {
+  against: string;
+  againstLine: number;
+  againstShown: number;
+  line: number;
+  shown: number;
+};
+
 export type Report = {
   phase: string;
   kind: string;
@@ -495,9 +504,16 @@ export type Report = {
   bodyWitness?: NativeWitness;
   hook?: HookWitness;
   baseline: Baseline;
-  verdict?: "shown" | "omission witnessed" | "misattribution witnessed" | "withheld";
+  verdict?:
+    | "shown"
+    | "omission witnessed"
+    | "misattribution witnessed"
+    | "withheld"
+    | "ordering defect witnessed";
   beforeReload?: Result;
   afterReload?: Result;
+  /** On a baseline that expects the wrong order, this row's inversions in each observation. */
+  orderInversions?: { beforeReload: OrderInversion[]; afterReload: OrderInversion[] };
   witness?: NativeWitness | HookWitness;
   nativeAttachment?: AttachmentReceipt & { beforeReloadMode: Wire["mode"] };
   nativeOrder?: number;
@@ -919,6 +935,7 @@ export async function checkPhase({
         ...attachment?.receipt,
       },
       operation: check.operation,
+      ...(wants === "wrong order" && { orderInversions: { beforeReload: [], afterReload: [] } }),
       phase,
       queue: check.queue,
       heldTurn: check.heldTurn,
@@ -934,9 +951,9 @@ export async function checkPhase({
       bodyWitness: bodyRow && nativeWitness(bodyRow),
     };
   });
-  for (const [label, observed] of [
-    ["before reload", live.results],
-    ["after reload", replay?.results ?? []],
+  for (const [label, key, observed] of [
+    ["before reload", "beforeReload", live.results],
+    ["after reload", "afterReload", replay?.results ?? []],
   ] as const) {
     // Tool results are nested in the earlier call's card, not placed at the later journal line.
     const inOrder = selected
@@ -950,8 +967,26 @@ export async function checkPhase({
     for (const [index, current] of inOrder.entries()) {
       const previous = inOrder[index - 1];
       if (previous && previous.line < current.line && previous.shown >= current.shown) {
-        reports[current.index]?.failures.push(
-          `${label}: transcript order reversed against ${cases[previous.index]?.kind}`
+        const report = reports[current.index];
+        const against = cases[previous.index]?.kind;
+        // The baseline's known ordering defect is this case's witness; the head still fails it.
+        if (report?.orderInversions) {
+          report.orderInversions[key].push({
+            against,
+            againstLine: previous.line,
+            againstShown: previous.shown,
+            line: current.line,
+            shown: current.shown,
+          });
+        } else {
+          report?.failures.push(`${label}: transcript order reversed against ${against}`);
+        }
+      }
+    }
+    for (const report of reports) {
+      if (report.orderInversions?.[key].length === 0) {
+        report.failures.push(
+          `${label}: the baseline was expected to draw this row out of journal order`
         );
       }
     }
@@ -1014,7 +1049,9 @@ export async function checkPhase({
             ? "misattribution witnessed"
             : wants === "withheld"
               ? "withheld"
-              : "shown";
+              : wants === "wrong order"
+                ? "ordering defect witnessed"
+                : "shown";
     }
   }
   return reports;

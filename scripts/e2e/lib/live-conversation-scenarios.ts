@@ -1233,7 +1233,8 @@ export async function scenarios(
   });
   const heldSend = dispatchSend(heldOperation, heldMarker);
   await check([
-    { ...heldSend, heldTurn: held },
+    // The pinned baseline draws this Send out of journal order.
+    { ...heldSend, baseline: "wrong order", heldTurn: held },
     {
       ...words("steer during a held Bash call", heldOperation, "user", heldSecondOutput, (row) =>
         exactUserText(row, held.steer)

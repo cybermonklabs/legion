@@ -36,7 +36,7 @@ async function drive(): Promise<number> {
     console.log(`bun scripts/e2e/live-conversation.ts [--baseline] [--plugins-from REV] [--web-dist DIR] [--chromium PATH]
                                        [--native-attachments plan|normal|mentions]
 Run c-shown-local on a fresh loopback stack. --baseline defaults to ${mainRevision}.
-Exit 0: head passes. Exit 1: baseline omissions and misattribution proved. Exit 2: invalid proof.`);
+Exit 0: head passes. Exit 1: baseline omissions, misattribution and ordering defects proved. Exit 2: invalid proof.`);
     return 0;
   }
   const profile = values["native-attachments"];
@@ -269,10 +269,13 @@ Exit 0: head passes. Exit 1: baseline omissions and misattribution proved. Exit 
   if (
     values.baseline &&
     !cases.some(
-      (item) => item.verdict === "omission witnessed" || item.verdict === "misattribution witnessed"
+      (item) =>
+        item.verdict === "omission witnessed" ||
+        item.verdict === "misattribution witnessed" ||
+        item.verdict === "ordering defect witnessed"
     )
   ) {
-    failures.push("No baseline omission or misattribution was proved");
+    failures.push("No baseline omission, misattribution or ordering defect was proved");
   }
   const valid =
     cases.length > 0 &&

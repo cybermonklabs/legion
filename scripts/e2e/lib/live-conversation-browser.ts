@@ -306,8 +306,12 @@ export class ConversationPage {
     }, url);
     try {
       const [stored] = await Promise.all([
+        // An earlier Send's POST to this session, retried, must not stand for this one.
         this.page.waitForResponse(
-          (response) => response.url() === url && response.request().method() === "POST",
+          (response) =>
+            response.url() === url &&
+            response.request().method() === "POST" &&
+            fields(response.request().postDataJSON()).body === message,
           { timeout: 60000 }
         ),
         composer.getByRole("button", { name: "Send" }).click(),

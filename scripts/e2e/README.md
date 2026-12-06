@@ -4639,6 +4639,11 @@ The pinned baseline's viewer draws no pending Send row, so only the head run che
 A live Send is matched by its `data-dispatch-turn`, and after a reload it must keep its rendered place.
 The Oh My Pi busy Send case sets the interrupt mode `wait` and the steering mode `one-at-a-time`, holds a foreground Bash call on a private FIFO, queues an RPC steer that asks for a second held call, and then presses Send.
 Releasing the first FIFO draws the steer and the second call above the pending Send before the session takes it, and `report.json`'s `heldTurn` records the held call, the steering queue and the journal order.
+The pinned baseline draws that Send at or above an earlier journal row.
+Only this baseline case expects the wrong order.
+It must still show the stored Send once, with its exact words and source.
+Its `orderInversions` in `report.json` must record an inversion before reload and another after reload.
+The head rejects every inversion, including this one.
 The other inputs use Envoy's delivery API and the runtimes' native input and extension APIs.
 The Oh My Pi cases cover all 45 indexed custom kinds, 28 additional kinds from pinned writers, and the historical `native-legacy-probe`.
 The fixture uses `pi.sendMessage` for kinds without a dedicated runtime case.
@@ -4718,13 +4723,14 @@ The exclusions are the synthetic raw metadata, complete system prompt, image byt
 New Dispatch-first journal markers store the instructions inserted into the conversation; readers still show the source for older markers with no body.
 The fixture's provider-input hook independently records the session, turn, request and digest of the actual inserted instructions.
 For a queued Claude delivery, the report names the listener event, the native Bash call, and the bridge log line that says that event waited.
-Exit 1 proves the baseline: the expected omissions, old user attribution, and ordinary checks hold live and after reload.
+Exit 1 proves the baseline: the expected omissions, old user attribution, ordering defect, and ordinary checks hold live and after reload.
 The old user attribution checks include the task notification, both Pi Legion turns, the Claude bridge prompt, and the followed-issue card.
 The pinned release must show their native text as a person message, not omit it.
 For the followed-issue card, the pinned release puts the whole card in a person row without a source heading.
 The head must show the exact event heading and journal-derived ID for each.
 Exit 2 means the proof failed.
-A missing witness, an unexpected attribution, a browser or stack error, and a failed head assertion all produce exit 2.
+A missing witness, unexpected attribution, browser or stack error, or failed head assertion produces exit 2.
+A missing expected ordering defect in either observation also produces exit 2.
 The driver saves `head-trace.zip` or `baseline-trace.zip` in the directory it prints, even when an assertion fails.
 The trace contains synthetic session data, not production data.
 Do not attach the raw stack directory or its credentials.
