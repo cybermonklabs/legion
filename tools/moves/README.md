@@ -179,7 +179,7 @@ The map test then holds the new head to the map applied to its merge base with `
 
 A move M and each `priority` pull request P it would break merge in this order: P first, then M.
 The `priority` label is a convention of the manual check below, which uses it to choose each P.
-The merge window's ranking is separate: it ranks pull requests by their Dispatch issue's priority, then their board rank (`CONTRIBUTING.md`).
+The merge window's ranking is separate: it holds by delivery rank, which `packages/envoy/cmd/dispatch/README.md` ("The `merge-window` check run") defines.
 `legion-carry` does not run this check, and no required check runs it; whoever enqueues M (the merger, in a Legion tree) does:
 
 1. **Would P break?**
