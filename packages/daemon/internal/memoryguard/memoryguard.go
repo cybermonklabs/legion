@@ -1003,9 +1003,9 @@ type Guard struct {
 	sentWarmUp warmUpSet
 	// decided holds a decision's processes in its order where they are in no one slice in that
 	// order, so that a warm-up set's batch goes in it (sendRanked): at the kill before the search
-	// at the mark, the held processes, which the reads still to come take in rereadHeld's order
-	// (endHeld); and at an urgent reading of the wait, those read again and the rest (endKnown).
-	// Its storage is kept from one such decision to the next.
+	// at the mark, the selected set of held processes, which the reads still to come take in
+	// rereadHeld's order (endHeld); and at an urgent reading of the wait, those read again and the
+	// rest (endKnown). Its entries are cleared after use, keeping its storage reusable.
 	decided []candidate
 	// warmUps are the processes of a warm-up set (Class.WarmUp), by pid and start time, that a
 	// classification the guard decided on marked (assess, startedSince), kept until a table of
@@ -1607,12 +1607,15 @@ func (g *Guard) decide(now time.Time, s Settings, on bool, reading, limit uint64
 // (sendRanked), and the kill before the search is sent where a held process grew as it is without
 // a set. The urgent rule's kills and the read-on come after the batch as after a first kill, and
 // neither the reads after the batch nor they read or signal a process of it again (triedHere).
+// Before those reads it checks each retained set's leader against the band's table and its stat
+// once (clearEndedSets), so a leader that ended gives its surviving members no set priority.
 func (g *Guard) endHeld(now time.Time, s Settings, reading, limit uint64) bool {
 	floor := share(limit, s.FloorPercent)
 	grew, heldBytes := g.orderHeld(now)
 	if len(g.held) == 0 || heldBytes < floor {
 		return false
 	}
+	g.clearEndedSets(g.held, g.heldTable)
 	sizes := sizesBand
 	// readField is the kill line's new_read, "" where the guard reads nothing before the kill.
 	var readField string
@@ -1646,14 +1649,20 @@ func (g *Guard) endHeld(now time.Time, s Settings, reading, limit uint64) bool {
 			// the reads at the mark still to come, which read them in rereadHeld's order.
 			set, cs := largestWarmUp(g.held), g.held
 			if set.holds(floor) {
-				g.decided = append(g.decided[:0], g.held...)
+				for _, c := range g.held {
+					if c.warmUp == set.leader {
+						g.decided = append(g.decided, c)
+					}
+				}
 				rank(g.decided)
 				cs = g.decided
 			}
-			if !g.sendRanked(now, s, reading, floor, set, cs, slices.MinFunc(g.held, orderOfEnds)) {
+			sent = g.sendRanked(now, s, reading, floor, set, cs, slices.MinFunc(g.held, orderOfEnds))
+			clear(g.decided)
+			g.decided = g.decided[:0]
+			if !sent {
 				return false
 			}
-			sent = true
 		}
 		if !grewSince || urgent {
 			// The rest of the held processes new to the stay that held memory of their own at
@@ -2499,7 +2508,7 @@ type readAgain struct {
 // no set here (clearEndedSets). A kill of the decision before can end the warm-up of a set under
 // the floor while the reading before's classification still puts the rest in that set, and a
 // process of it that grew since that kill would otherwise make the set hold the floor and end its
-// flat siblings in a batch: today's order ranks them, and each still sends no report
+// flat siblings in a batch: the ordinary order ranks them, and each still sends no report
 // of its kill, by its mark (warmUps). No warm-up is read again once the decision has
 // begun to kill, so the batch's own kill of its warm-up does not break the batch.
 //
@@ -2551,7 +2560,7 @@ func (g *Guard) endKnown(now time.Time, s Settings, reading, limit uint64, again
 	// filtering lastRead itself would leave it holding zeroed candidates until the wait sets it
 	// again.
 	known := slices.DeleteFunc(slices.Clone(g.lastRead), func(c candidate) bool { return g.triedHere(&c) })
-	g.clearEndedSets(known)
+	g.clearEndedSets(known, g.lastTable)
 	// The history, before the first read and so before any kill, by what needs no read of a size.
 	history = slices.ContainsFunc(known, func(c candidate) bool {
 		r := g.sizes[procKey{pid: c.PID, start: c.StartTime}]
@@ -2611,6 +2620,8 @@ func (g *Guard) endKnown(now time.Time, s Settings, reading, limit uint64, again
 				batched = set.holds(floor)
 				sent = g.sendRanked(now, s, reading, floor, set, cs, c)
 			}
+			clear(g.decided)
+			g.decided = g.decided[:0]
 		}
 		if !sent {
 			continue
@@ -2656,20 +2667,20 @@ func (g *Guard) stillRuns(p *Process) bool {
 	return err == nil && read.StartTime == p.StartTime && !exited(dir, read.state)
 }
 
-// clearEndedSets takes out of its warm-up set (candidate.warmUp) each of cs, the processes the
-// reading before read (lastRead), whose warm-up no longer runs: the reading before's table
-// (lastTable), whose classification put them in the set, does not list the warm-up's pid, or that
+// clearEndedSets takes out of its warm-up set (candidate.warmUp) each of cs, the processes a
+// previous reading read, whose warm-up no longer runs: t, that reading's table, whose
+// classification put them in the set, does not list the warm-up's pid, or that
 // process has ended since, by its stat read now (stillRuns), or its pid names another process or
-// cannot be read. Such a process is of no set and today's order ranks it, and its
+// cannot be read. Such a process is of no set and the ordinary order ranks it, and its
 // kill still sends no report, by its mark (ofWarmUp, warmUps). It reads the stat of each set's
-// warm-up once, and none where no process of cs is of a set (endKnown).
-func (g *Guard) clearEndedSets(cs []candidate) {
+// warm-up once, and none where no process of cs is of a set (endHeld, endKnown).
+func (g *Guard) clearEndedSets(cs []candidate, t *Table) {
 	for i := range cs {
 		leader := cs[i].warmUp
 		if leader == 0 || slices.ContainsFunc(cs[:i], func(c candidate) bool { return c.warmUp == leader }) {
 			continue
 		}
-		if p, listed := g.lastTable.byPID[leader]; listed && g.stillRuns(p) {
+		if p, listed := t.byPID[leader]; listed && g.stillRuns(p) {
 			continue
 		}
 		for j := i; j < len(cs); j++ {

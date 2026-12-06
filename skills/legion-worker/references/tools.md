@@ -5,7 +5,13 @@ Read it before you run a build or tests in your pod or reach for a tool the imag
 ## What runs in your pod, and what runs on the pull request
 
 - The issue's roles share one pod memory limit.
-  In a gVisor pod, where the deployment runs the launcher's memory guard (it is on by default), the guard SIGKILLs near that limit the largest process that is not Legion's or an agent's, usually your command, and tells your role why; a faster fill ends every role's turn.
+  In a gVisor pod, where the deployment runs the launcher's memory guard (it is on by default), the guard SIGKILLs near that limit a process that is not Legion's or an agent's, usually your command.
+  At ranked decisions, the largest CodeGraph warm-up set holding at least the floor goes first, before the ordinary growth order.
+  The urgent rule, wait triggers and give-up selection still apply.
+  A give-up can instead end a role's agent that grew by at least the floor.
+  Warm-up kills send no role report.
+  For other kills the guard tells your role why.
+  A faster fill ends every role's turn.
   In a microVM pod the pod's own kernel stops such a command instead (an agent too, where the pod requests less than its limit), and your role is told the same way.
 
 - In the pod: compile what you touched, run the tests you added or changed by name (`go test -run '<TestName>' ./internal/<package>/`, `bun test <files>`), and build the program a check drives.

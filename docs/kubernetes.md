@@ -8861,8 +8861,10 @@ At that 85% mark, a pod whose six roles hold their median stays under the mark w
 At an issue pod's default of 75%, the same median gives a bound of 2,528 MiB, below the cap and the larger peak.
 A warm-up near its peak beside six roles at their median can therefore take the pod over the mark.
 The cap stays at 3,328 MiB, since the cap rule at 75% would give 2,304 MiB and end every build of cybermonklabs/legion.
-At a ranked decision at or above the mark, the largest warm-up set holding the floor now precedes ranked commands.
-The guard still uses its existing urgent selection, wait triggers and give-up rules ([The memory guard in an issue pod](#the-memory-guard-in-an-issue-pod)).
+At a ranked decision at or above the mark, the largest warm-up set holding the floor precedes ranked commands.
+At or above the urgent share, eligible processes end beside the batch.
+A warm-up set adds no reason to act during the wait after a kill.
+The give-up can end a grown agent while another warm-up set stands ([The memory guard in an issue pod](#the-memory-guard-in-an-issue-pod)).
 The warm-up records a build the guard ended as `killed`, ended by a signal, and that record holds every later warm-up of the workspace under the same CodeGraph and cap, so the workspace has no warm-up index until one of the two changes or the workspace is made again.
 
 Each build, and every other process of the pod, runs with `CODEGRAPH_NO_WAL_DEFER=1`, which the worker image sets and the warm-up's minimal environment carries: CodeGraph then keeps SQLite's own checkpoint interval during `sync` and an `index` over an existing index.
@@ -10131,7 +10133,7 @@ When the pod's anonymous memory reaches the guard's mark, it sends `SIGKILL` to 
 At a ranked decision, the largest CodeGraph warm-up set holding the floor goes first.
 A set is one warm-up and its descendants.
 The ordinary growth, newness and size tiers still rank the other processes.
-At or above the urgent share, the guard also ends eligible processes by the unchanged urgent rule ("What it ends", below).
+At or above the urgent share, the guard also ends eligible processes by the urgent rule ("What it ends", below).
 The daemon tells a role why its process ended, except for warm-up processes, which the role did not start.
 The rest of the pod goes on: the guard never ends a role's shim or its `role-init`, and ends a role's agent only where it would otherwise give a rise up and that agent grew by the floor or more ("What it ends where it would give a rise up", below), so no role's turn ends for the kill of a command, and the command that was ended fails in the turn that ran it.
 After each scan of all the pod's processes the guard writes a `processes` line that names each large process with its role, its size and its executable ("The lines", below).
@@ -10195,11 +10197,11 @@ A failed signal does not prevent signals to the other members.
 
 Only the selected set gets this priority.
 At each later ranked decision, the guard chooses again from surviving candidates, excluding earlier kills that have not exited.
-The unchanged urgent sweep can end eligible members of another set beside the selected batch.
+At or above the urgent share, the urgent sweep can end eligible members of another set beside the selected batch.
 A warm-up set adds no reason to act during the wait after a kill.
 The give-up can still end a grown agent while another warm-up set stands.
 
-The ordinary tiers keep their order, unchanged when no warm-up set holds the floor.
+When no warm-up set holds the floor, the ordinary tiers decide.
 Among those tiers, the most grown process comes first.
 A process's growth over the window is its size at this reading less its size at its oldest read in the last 300 ms, and a growth under 1 MiB is none.
 A process with no earlier read in that window, a fresh fork among them, has not grown.
@@ -10374,9 +10376,9 @@ The reading has fallen when it is below the reading at the kill by any amount, a
 When it has fallen and is still at or above the mark, the guard ends the next process in its order.
 Without a qualifying warm-up set, a pool of forked workers that share their parent's pages is ended one worker at a time.
 Each counts those pages whole (`make -j`, `lake build`), so the guard continues while the reading stays at the mark.
-At or above the urgent share, eligible workers end together under the unchanged urgent rule ("What it ends", above).
+At or above the urgent share, eligible workers end together under the urgent rule ("What it ends", above).
 When it has not fallen, the guard ends the next process in its order at once, but only while the processes it may end hold at least the floor between them and one of them has grown by 1 MiB or more since the previous kill or, at a reading at or above the urgent share where they hold one that is not new to the stay, one of them is of the three sets of the stay ("What it ends", above).
-Where a process of those sets is the only reason to act, the unchanged urgent selector chooses the first eligible process in the ordinary order.
+Where a process of those sets is the only reason to act, the urgent selector chooses the first eligible process in the ordinary order.
 If that is not the order's first process, no warm-up set precedes it, and its line names `urgent`.
 Otherwise the decision is ranked and a qualifying warm-up set goes first.
 The other eligible urgent kills follow.
@@ -10425,7 +10427,7 @@ It also ends known processes that grew over the window and, with the history bel
 They know whether one of those processes is not new to the stay and still runs before their first read, by the readings in a row that read it and by its `stat`, which must still show its start time and no exit, so the kills of the three sets do not wait for the full read wherever the order puts that process, and a process that has ended by that reading counts for nothing, by INFRA-3368's architect's ruling of 2026-11-21T08:54Z (item 1) on the deep review of `c1c86b9e` and its probes (dispatch://INFRA-3531/artifact/review5-probes-c1c86b9e-tar-gz).
 Only then does it list the processes and read the `smaps` of those it did not read again, and that reading's sizes decide the rest: it adds the kills "What it ends" above asks for beside them, of the processes that grew over the window and, where the processes it may end hold one that is not new to the stay, of those of the three sets of the stay.
 The sizes as of these kills are taken as above: a read again before the first of them counts, and that reading's later reads give a size only to a process the guard never read before, though a fork's read among them makes each read of its process at that reading that found the same program a fork's read, and a read of a fork's parent among them makes each earlier read of the fork there that found that parent's program one.
-These `smaps` reads were already required at that reading.
+Warm-up selection uses these `smaps` reads.
 The history check adds the `stat` read of a process not new to the stay, or a few where earlier candidates have ended.
 Before this decision, the guard also checks each retained warm-up leader's `stat` once.
 A leader that ended, has an unreadable `stat`, or whose PID names another process gives its surviving members no ranking priority.
@@ -10587,7 +10589,7 @@ For a process started since the band's last reading it is the `smaps` the readin
 `new`, none grew so, and it is the largest of the processes new to the stay that hold memory of their own;
 `grew-since-kill`, none grew or is in the new tier, and it grew the most since the first kill of this stay in the band, which a dip below the mark that stays in the band does not end;
 `largest`, none of these applies and it is the largest.
-`urgent`, an eligible process ended by the urgent sweep, or the first end where the unchanged urgent selector skipped an ineligible process.
+`urgent`, an eligible process ended by the urgent sweep, or the first end where the urgent selector skipped an ineligible process.
 The sweep ends processes that grew over the window, known processes that grew since the preceding kill, and eligible members of the three sets of the stay.
 Members of the selected warm-up batch keep `rule=warm-up`, even at an urgent reading.
 `agent`, a role's agent that an issue pod's guard ended where it would otherwise give the rise up ("What it ends where it would give a rise up", above).
@@ -10785,7 +10787,6 @@ When the pod's anonymous memory reaches a share of the limit, the guard ends wit
 The rest of the pod goes on: the guard never ends the launcher, the shim or Oh My Pi, so the controller's turn does not end for the kill, and the command that was ended fails in the turn that ran it.
 The launcher runs the guard with the controller pod's rules (`serveMemoryGuard` and `controllerClassifier`, `packages/daemon/internal/launcher/memoryguard.go`).
 "What it reads", "What it ends" and "After a kill: the rise rule" above apply here, without warm-up sets.
-The ordinary tiers, fork discount, urgent eligibility, band and reads at the mark are unchanged.
 The `rule`, `sizes`, `less_parent` and `new_read` fields have the same meanings.
 The two rules of "What it ends where it would give a rise up" above are an issue pod's alone: in either of the launcher's forms the controller pod's guard ends no agent and, once it has given a rise up, ends nothing more for that rise until the reading has gone below the mark.
 The controller's pod has its own list of what the guard spares (below), its own act share, 85 by default where an issue pod's is 75, and its own longest wait after a kill, 1 second by default ("The settings", below).

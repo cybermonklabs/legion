@@ -3204,8 +3204,9 @@ func (r *issueLiveRun) startPod() string {
 	r.watch = &controllerLiveWatch{act: r.settings.ActPercent}
 	previous := newMemoryGuard
 	newMemoryGuard = func(guard memoryguard.Config) *memoryguard.Guard {
-		guard.Observe = r.observe
-		if r.scenario != "warm-up" {
+		if r.scenario == "warm-up" {
+			guard.Observe = r.observe
+		} else {
 			guard.Observe = r.watch.observe
 		}
 		sink := guard.Sink

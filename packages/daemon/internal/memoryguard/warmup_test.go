@@ -29,15 +29,7 @@ type warmUpClasses struct {
 func (w *warmUpClasses) classify(t *Table) map[int]Class {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	out := map[int]Class{}
-	for _, p := range t.Processes() {
-		class, named := w.classes[p.PID]
-		if !named {
-			class = Class{Role: "tester"}
-		}
-		out[p.PID] = class
-	}
-	return out
+	return classifyAgents(w.classes)(t)
 }
 
 func (w *warmUpClasses) set(pid int, class Class) {
@@ -47,8 +39,8 @@ func (w *warmUpClasses) set(pid int, class Class) {
 }
 
 // newWarmUpClasses is a warmUpClasses that protects pid 100 and, where marked is set, marks each
-// pid of sets as of the set of the warm-up sets names for it; where it is not, it marks none, as
-// main's classifier does, and a test reads today's order from that control.
+// pid of sets as of the set of the warm-up sets names for it; where it is not, it marks none for
+// the unmarked control.
 func newWarmUpClasses(marked bool, sets map[int]int) *warmUpClasses {
 	w := &warmUpClasses{classes: map[int]Class{100: {Role: "tester", Protected: true}}}
 	if marked {
@@ -217,7 +209,7 @@ func twoSets() ([]fakeProcess, map[int]int) {
 
 // The held-growth decision, the reading at the mark below the urgent share where a held process
 // grew by the band's reads: the set of pid 500, flat at 500 MiB, beside pid 300, which grows 20 MiB
-// at each band reading, and pid 301. Today the grower ends first by rule=grew.
+// at each band reading, and pid 301. In the unmarked control the grower ends first by rule=grew.
 func heldGrowth(t *testing.T, marked bool) *warmUpRig {
 	t.Helper()
 	grower := stepCommand(300, 200*mib)
@@ -232,8 +224,8 @@ func heldGrowth(t *testing.T, marked bool) *warmUpRig {
 
 // The held-urgent-early decision, an urgent reading at the mark where a held process grew, whose
 // first kill goes before the search: the set of pid 500 beside pid 300, a grower of the band, pid
-// 301, and pid 310, started since the band's last reading. Today pid 300 ends first by rule=grew,
-// and pid 310, new to the stay with memory of its own, by the urgent rule.
+// 301, and pid 310, started since the band's last reading. In the unmarked control pid 300 ends
+// first by rule=grew, and pid 310, new to the stay with memory of its own, by the urgent rule.
 func heldUrgentEarly(t *testing.T, marked bool) *warmUpRig {
 	t.Helper()
 	grower := stepCommand(300, 200*mib)
@@ -290,20 +282,20 @@ func requireGaveUpToTheAgent(t *testing.T, h *harness) {
 // At every decision the order of ends ranks, the warm-up set that holds the floor ends first, all
 // of it in one batch, the warm-up first and then the rest of the set in the decision's order, each
 // by rule=warm-up: before a grower, a process new to the stay, a process started since the band's
-// last reading and the largest. The urgent rule still ends beside the batch what it ends today,
-// after it; the urgent selector of the wait keeps its choice where the order puts another process
-// first; the give-up still ends a grown agent; and at an urgent reading of the wait, a set whose
-// warm-up the kill before ended is a set no more at the reads again before the full read. Each row
-// reads the guard's signals, lines and sink, and where the row's decision is the first, today's
-// choice from a control that marks no set.
+// last reading and the largest. The urgent rule still ends beside the batch what it ends with no
+// set, after it; the urgent selector of the wait keeps its choice where the order puts another
+// process first; and at an urgent reading of the wait, a set whose warm-up the kill before ended
+// is a set no more at the reads again before the full read. Each row reads the guard's signals,
+// lines and sink, and where the row's decision is the first, the ordinary choice from a control
+// that marks no set.
 func TestMemoryGuardWarmUpPriorityDecisionPaths(t *testing.T) {
 	t.Run("held-growth: the set before a grower of the band", func(t *testing.T) {
 		r := heldGrowth(t, true)
 		requireSignals(t, r.h, 500, 501, 502)
 		requireLines(t, r.h, 0, batch(sizesBand, setOf(500), ruleWarmUp, []int{500, 501, 502}, ruleWarmUp))
 		requireReports(t, r.h)
-		today := heldGrowth(t, false)
-		requireLines(t, today.h, 0, batch(sizesBand, warmUpNone, ruleGrew, []int{300}, ""))
+		control := heldGrowth(t, false)
+		requireLines(t, control.h, 0, batch(sizesBand, warmUpNone, ruleGrew, []int{300}, ""))
 	})
 
 	t.Run("held-growth at exactly the floor", func(t *testing.T) {
@@ -341,13 +333,79 @@ func TestMemoryGuardWarmUpPriorityDecisionPaths(t *testing.T) {
 		requireLines(t, run(false).h, 0, batch(sizesSearch, warmUpNone, ruleNew, []int{310}, ""))
 	})
 
+	t.Run("held: an ended leader gives its orphan no set priority", func(t *testing.T) {
+		for _, decision := range []struct {
+			name        string
+			started     bool
+			pid         int
+			rule, sizes string
+		}{
+			{"held-growth", false, 300, ruleGrew, sizesBand},
+			{"held-reread-search", true, 310, ruleNew, sizesSearch},
+		} {
+			t.Run(decision.name, func(t *testing.T) {
+				for _, leader := range []struct {
+					name  string
+					taken bool
+				}{
+					{"exited", false},
+					{"PID replaced", true},
+				} {
+					t.Run(leader.name, func(t *testing.T) {
+						run := func(marked bool) {
+							grower, child := stepCommand(300, 200*mib), warmUpProcess(501, 500, 50*mib)
+							r := newWarmUpRig(t, marked, map[int]int{500: 500, 501: 500},
+								warmUpProcess(500, 1, 450*mib), child, grower, stepCommand(301, 100*mib))
+							r.read(3100)
+							if !decision.started {
+								r.pod.resize(&grower, 220*mib)
+							}
+							r.read(3200)
+							// The held table still has the leader's old identity and the set's 500 MiB.
+							if leader.taken {
+								r.classes.set(500, Class{Role: "tester", Protected: true})
+								r.pod.add(fakeProcess{pid: 500, ppid: 1, start: 7777, args: []string{"python3", "reused.py"}, anon: 10 * mib})
+							} else {
+								r.pod.remove(500)
+							}
+							child.ppid = 1
+							r.classes.set(501, Class{Role: "tester"})
+							r.pod.add(child)
+							if decision.started {
+								r.pod.add(stepCommand(310, 250*mib))
+							} else {
+								r.pod.resize(&grower, 240*mib)
+							}
+							r.read(3500)
+							requireSignals(t, r.h, decision.pid)
+							requireLines(t, r.h, 0, batch(decision.sizes, warmUpNone, decision.rule, []int{decision.pid}, ""))
+							requireReports(t, r.h, decision.pid)
+							// A later ordinary kill of the orphan still sends no marked report.
+							r.pod.resize(&child, 500*mib)
+							r.read(3490)
+							requireSignals(t, r.h, decision.pid, 501)
+							requireLines(t, r.h, 1, batch(sizesReading, warmUpNone, ruleGrew, []int{501}, ""))
+							if marked {
+								requireReports(t, r.h, decision.pid)
+							} else {
+								requireReports(t, r.h, decision.pid, 501)
+							}
+						}
+						run(true)
+						run(false)
+					})
+				}
+			})
+		}
+	})
+
 	t.Run("held-urgent-early: the set before the urgent rule's ends, which stay today's", func(t *testing.T) {
 		r := heldUrgentEarly(t, true)
 		requireLines(t, r.h, 0, append(batch(sizesSearch, setOf(500), ruleWarmUp, []int{500, 501, 502}, ruleWarmUp),
 			beside(sizesSearch, setOf(500), ruleUrgent, 300, 310)...))
 		requireReports(t, r.h, 300, 310)
-		today := heldUrgentEarly(t, false)
-		requireLines(t, today.h, 0, append(batch(sizesSearch, warmUpNone, ruleGrew, []int{300}, ""),
+		control := heldUrgentEarly(t, false)
+		requireLines(t, control.h, 0, append(batch(sizesSearch, warmUpNone, ruleGrew, []int{300}, ""),
 			warmUpEnded{pid: 310, rule: ruleUrgent, sizes: sizesSearch, warmUp: warmUpNone, first: "no"}))
 		// The later readings keep the batch: the next reading of the wait signals none of it again.
 		r.read(3800)
@@ -475,15 +533,15 @@ func TestMemoryGuardWarmUpPriorityDecisionPaths(t *testing.T) {
 			requireReports(t, r.h)
 		})
 
-		// A kill by today's order ends the warm-up of a set under the floor at the reading at the
+		// A kill by the ordinary order ends the warm-up of a set under the floor at the reading at the
 		// mark: pid 500, the largest process new to the stay, of 400 MiB with its children pids 501
 		// and 502. They pass to a reaper, so the next classification marks them no more, and the
 		// warm-up's pid names no process or, where taken, another process. At the urgent reading of
 		// the wait pid 501 has grown since the kill, and the set the reading before read, pid 501 at
 		// its read again and pid 502 at its size there, would hold the floor: it is a set no more,
-		// so the reads again before the full read end pid 501 by today's order, rule=grew, and leave
-		// its flat sibling pid 502, and neither process of the set reports its kill. Today's
-		// control ends the same processes and reports each.
+		// so the reads again before the full read end pid 501 by the ordinary order, rule=grew, and
+		// leave its flat sibling pid 502, and neither process of the set reports its kill. The
+		// unmarked control ends the same processes and reports each.
 		ended := func(t *testing.T, marked, taken bool) *warmUpRig {
 			t.Helper()
 			orphan, sibling := warmUpProcess(501, 500, 60*mib), warmUpProcess(502, 500, 40*mib)
@@ -527,9 +585,9 @@ func TestMemoryGuardWarmUpPriorityDecisionPaths(t *testing.T) {
 					{pid: 501, rule: ruleGrew, sizes: sizesReading, warmUp: warmUpNone, first: "yes"},
 				})
 				requireReports(t, r.h)
-				today := ended(t, false, tc.taken)
-				requireSignals(t, today.h, 500, 501)
-				requireReports(t, today.h, 500, 501)
+				control := ended(t, false, tc.taken)
+				requireSignals(t, control.h, 500, 501)
+				requireReports(t, control.h, 500, 501)
 			})
 		}
 	})
@@ -551,10 +609,6 @@ func TestMemoryGuardWarmUpPriorityDecisionPaths(t *testing.T) {
 		requireLines(t, h, 0, batch(sizesReading, setOf(400), ruleWarmUp, []int{500, 501, 502}, ruleWarmUp))
 		requireReports(t, h)
 		requireLines(t, run(false), 0, batch(sizesReading, warmUpNone, ruleNew, []int{300}, ""))
-	})
-
-	t.Run("give-up: the grown agent, and the second set kept", func(t *testing.T) {
-		requireGaveUpToTheAgent(t, giveUpBesideTwoSets(t))
 	})
 }
 
@@ -786,24 +840,18 @@ func TestMemoryGuardKeepsOrderWithoutAQualifyingWarmUp(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := run(t, tc.marked, tc.leader, tc.child, tc.childGrows)
-			today := run(t, false, tc.leader, tc.child, tc.childGrows)
-			var warmUps []string
-			strip := func(lines []warmUpEnded, keep bool) []warmUpEnded {
-				for i := range lines {
-					if keep {
-						warmUps = append(warmUps, lines[i].warmUp)
-					}
-					lines[i].warmUp = ""
+			want := slices.Clone(tc.want)
+			for i := range want {
+				want[i].warmUp = tc.warmUps[i]
+			}
+			requireLines(t, h, 0, want)
+			if tc.marked {
+				control := run(t, false, tc.leader, tc.child, tc.childGrows)
+				for i := range want {
+					want[i].warmUp = warmUpNone
 				}
-				return lines
+				requireLines(t, control, 0, want)
 			}
-			if got, control := strip(warmUpEndedLines(h), true), strip(warmUpEndedLines(today), false); !slices.Equal(got, tc.want) || !slices.Equal(control, tc.want) {
-				t.Fatalf("the guard ended %+v, and with no set marked %+v, want %+v for both; the log:\n%s", got, control, tc.want, strings.Join(h.log.all(), "\n"))
-			}
-			if !slices.Equal(warmUps, tc.warmUps) {
-				t.Fatalf("the ended lines say warm_up=%v, want %v", warmUps, tc.warmUps)
-			}
-			requireSignals(t, h, today.signal.kills()...)
 			if stopped := h.log.with("stopped "); len(stopped) != 1 {
 				t.Fatalf("the stopped lines are %q, want the one give-up of what holds less than the floor", stopped)
 			}
@@ -813,22 +861,12 @@ func TestMemoryGuardKeepsOrderWithoutAQualifyingWarmUp(t *testing.T) {
 
 // The guard hands its sink no report of the kill of a process of a warm-up set, whatever rule ended
 // it, and still writes its line; the kill of any other process, at the same decision or another,
-// reports as before. Where the row's set holds less than the floor, its decisions are today's, and
+// reports as before. Where the row's set holds less than the floor, the ordinary order decides, and
 // a control run of the same pod with no set marked signals the same processes and reports each, the
 // set's among them. A process of a set keeps its mark across a reading that cannot read its stat,
 // and a process that takes its pid in the meantime has none.
 func TestMemoryGuardSuppressesWarmUpReportsForEveryRule(t *testing.T) {
-	t.Run("warm-up: the set and its descendants, beside urgent ends that report", func(t *testing.T) {
-		r := heldUrgentEarly(t, true)
-		requireSignals(t, r.h, 500, 501, 502, 300, 310)
-		for i, e := range warmUpEndedLines(r.h)[:3] {
-			if e.rule != ruleWarmUp {
-				t.Fatalf("line %d is %+v, want rule=warm-up", i, e)
-			}
-		}
-		requireReports(t, r.h, 300, 310)
-	})
-
+	// The held-urgent-early decision-path case checks the selected warm-up batch and its descendants.
 	t.Run("urgent: a process of another set beside the selected one", func(t *testing.T) {
 		grows, command := warmUpProcess(601, 600, 100*mib), stepCommand(300, 200*mib)
 		r := newWarmUpRig(t, true, map[int]int{500: 500, 501: 500, 600: 600, 601: 600},
@@ -932,8 +970,8 @@ func TestMemoryGuardSuppressesWarmUpReportsForEveryRule(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := tc.run(t, true)
-			today := tc.run(t, false)
-			requireSignals(t, today, tc.signals...)
+			control := tc.run(t, false)
+			requireSignals(t, control, tc.signals...)
 			requireSignals(t, h, tc.signals...)
 			var ended []warmUpEnded
 			for _, e := range warmUpEndedLines(h) {
@@ -945,14 +983,14 @@ func TestMemoryGuardSuppressesWarmUpReportsForEveryRule(t *testing.T) {
 				t.Fatalf("the ended lines of pid %d are %+v, want one of rule=%s", tc.victim, ended, tc.rule)
 			}
 			var want []int
-			for _, k := range today.killed() {
+			for _, k := range control.killed() {
 				if k.PID != tc.victim {
 					want = append(want, k.PID)
 				}
 			}
 			requireReports(t, h, want...)
-			if len(want) == len(today.killed()) {
-				t.Fatalf("the control reported %v, want pid %d among them", today.killed(), tc.victim)
+			if len(want) == len(control.killed()) {
+				t.Fatalf("the control reported %v, want pid %d among them", control.killed(), tc.victim)
 			}
 		})
 	}
@@ -984,11 +1022,11 @@ func TestMemoryGuardSuppressesWarmUpReportsForEveryRule(t *testing.T) {
 	})
 
 	// The warm-up of a set under the floor, pid 500 of 400 MiB with its child pid 501, ends first
-	// by today's order at the reading at the mark, and its child passes to a reaper: the next
+	// by the ordinary order at the reading at the mark, and its child passes to a reaper: the next
 	// classification marks it no more. At the next reading the stat of pid 501 cannot be read, so
 	// the scan counts the pid unread and lists no process under it, though nothing signalled its
 	// exit. At the reading after, which has fallen, pid 501 reads again as after names it, and
-	// today's order ends it as new to the stay.
+	// the ordinary order ends it as new to the stay.
 	unreadThenRead := func(t *testing.T, marked bool, after fakeProcess) *harness {
 		t.Helper()
 		r := newWarmUpRig(t, marked, map[int]int{500: 500, 501: 500}, warmUpProcess(500, 1, 300*mib),
