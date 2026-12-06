@@ -39,8 +39,6 @@ var runningStepsReaders = map[readerSite]inventoryReader{
 		"TestClaimOwedIsThePhaseOnceTheCheckHasLeftTheLookItsTesterServed"}},
 	{file: "internal/daemon/issue_reads.go", fn: "issueRecords.implementing"}: {calls: 1, tests: []string{
 		"TestAMissingPullRequestIsOfTheCompletingTask", "TestAHeldTaskIsNotToldItsPullRequestIsMissing"}},
-	{file: "internal/daemon/outbox.go", fn: "outbox.heldStartRefused"}: {calls: 1, tests: []string{
-		"TestAStartRowLaunchesTheAgentOfAHeldClaimAgainOnlyWhenSomeoneDecidedIt"}},
 	{file: "internal/daemon/workflow.go", fn: "workflowRuntime.phaseRole"}: {calls: 1, tests: []string{"TestPhaseRoleAnswersTheRoleOfTheRunningStep"}},
 	{file: "internal/intake/facts.go", fn: "EntryFence"}: {calls: 1, tests: []string{
 		"TestACompletionOfALeftPhaseOfAnEntryRaisedSinceIsRefused"}},
@@ -91,11 +89,14 @@ var runningStepsReaders = map[readerSite]inventoryReader{
 	{file: "internal/workflow/gate.go", fn: "acceptingStepAgent"}: {calls: 1, tests: []string{
 		"TestTheOpeningIsOwedToAnAcceptingChildsRowOnlyWhereAChildsArchitectHoldsIt",
 		"TestAMoveIntoAcceptingWritesTheRecordOfTheAcceptingStepsAgent"}},
-	{file: "internal/workflow/idle.go", fn: "IdleOpenSteps"}:   {calls: 1, tests: []string{"TestTheIdleReleaseTakesNoClaimOfARunningStep"}},
-	{file: "internal/workflow/line.go", fn: "Engine.moveTask"}: {calls: 2, tests: []string{"TestAMoveOfTheTaskSetsTheRoleOfItsStep"}},
-	// The running steps of the issue a leave writes: those the move of its last task left, read
-	// fresh by that move (moveTask), none for a task moved to done or left.
-	{file: "internal/workflow/linger.go", fn: "Engine.endTaskWithLeave"}: {calls: 2, tests: []string{"TestTheTaskPlaceAndThePhaseMoveInOneWrite"}},
+	{file: "internal/workflow/idle.go", fn: "IdleOpenSteps"}:      {calls: 1, tests: []string{"TestTheIdleReleaseTakesNoClaimOfARunningStep"}},
+	{file: "internal/workflow/line.go", fn: "Engine.moveTask"}:    {calls: 2, tests: []string{"TestAMoveOfTheTaskSetsTheRoleOfItsStep"}},
+	{file: "internal/workflow/line.go", fn: "Engine.readRunning"}: {calls: 1, tests: []string{"TestAParentHeldForItsChildrenIsReadAsOnTheOldLine"}},
+	// The running steps of the issue a leave writes, and those the end of a next change with no pull
+	// request writes: the ones the move of its last task left (to done at a leave, to verifying at the
+	// change's end), read fresh by that move (moveTask), none for a task moved to done or left.
+	{file: "internal/workflow/linger.go", fn: "Engine.endTasks"}: {calls: 2, tests: []string{
+		"TestTheTaskPlaceAndThePhaseMoveInOneWrite", "TestAChangeWithNoPullRequestEndsWhenItsCheckPasses"}},
 	// The task whose running step a role's agent holds, whose pull request a merge forward or a
 	// conflict notice owed to that agent, or holding it, is read on (agentTask: holdSentWorker,
 	// askAgain, owedAskClause, conflictNoticesAtLaunch).

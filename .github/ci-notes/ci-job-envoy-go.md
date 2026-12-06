@@ -2,7 +2,7 @@
 
 Derivations of `.github/workflows/ci-job-envoy-go.yaml`.
 The `# why:` lines that point here name the sections below that hold the derivations of those steps.
-The workflow's other `# why:` lines name `.github/ci-notes/ci.md` or `docs/testing.md`.
+The workflow's other `# why:` lines name `.github/ci-notes/ci.md` or a page of `docs/testing/`.
 A value's own arithmetic stays beside the value.
 The legs themselves, and the rows that run alone, are `.github/ci-notes/ci.md#why-envoys-go-tests-run-in-legs`.
 Every go test and go vet of the envoy module here passes its base tag, testhooks (`.github/scripts/go_legs.py#BASE_TAGS`), joined with its own tag (`-tags natslive,testhooks`), but envoy-go-alone's step "Test the production build untagged".

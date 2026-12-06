@@ -417,6 +417,7 @@ var DispatchEventTypes = []string{
 	"comment.resolved",
 	"decision.kept",
 	"deploy.recorded",
+	"document.retired",
 	"handoff.recorded",
 	"issue.claimed",
 	"issue.closed",
@@ -666,6 +667,14 @@ const LiveSocketBuildRetiredClose = 4002
 const DashboardEntryChunkPattern = "^\\/assets\\/index-[^/]+\\.js$"
 const DispatchWebBuildHeader = "Dispatch-Web-Build"
 const LiveSocketWebBuildParam = "web_build"
+
+// The direct session message header and the v1 session upload field are optional source
+// markers. These are generated from packages/contracts so the dashboard and server use
+// the same field names and values in requests and the server's access log.
+const DispatchMessageSourceHeader = "Dispatch-Message-Source"
+const DispatchLiveViewMessageSource = "live-view"
+const DispatchUploadSourceField = "upload_source"
+const DispatchFilePickerUploadSource = "file-picker"
 
 // IdempotencyKeyHeader is the request header a write names its intent with, the same on every
 // retry of that intent, and IdempotencyReplayedHeader the response header (?1) on an answer

@@ -2,16 +2,22 @@ package store
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
 // deliveryBranchVersion is the version of the migration this file tests, so the test can migrate
 // through everything before it whatever lands beside it.
 const deliveryBranchVersion = 20261204000300
+
+// deliveryBranchRelease names the release whose way back the migration's header carries, as a
+// failure to read that block names it.
+const deliveryBranchRelease = "the delivery's branch"
 
 // The branch of the task a delivery's step is of (supervise.Delivery.Branch) reaches the store
 // with the delivery and comes back from it, through a re-put that replaces the delivery: a
@@ -61,6 +67,21 @@ func TestMigrationDeliveryBranchKeepsEachDeliveryAndItsWayBackTakesTheBranchOff(
 	if _, err := store.pool.Exec(ctx, `update pending_task_deliveries set branch = 'legion/LEGION-214.b'`); err == nil || !strings.Contains(err.Error(), "does not exist") {
 		t.Fatalf("update pending_task_deliveries set branch before the migration = %v, want the column unknown: the fixture is not the old shape", err)
 	}
+	// The claim goes in through this release's PutClaim, which writes claims.starting_since, the
+	// column the starting time's migration above this one adds (migration_20261205154717_test.go).
+	// That migration is applied with the seed's schema, and Migrate, which decides each migration on
+	// its own row, then applies this one; neither reads or writes the other's column.
+	all, err := migrations.All()
+	if err != nil {
+		t.Fatalf("read the embedded migrations: %v", err)
+	}
+	starting := slices.IndexFunc(all, func(migration migrations.Migration) bool { return migration.Version == claimStartingSinceVersion })
+	if starting < 0 {
+		t.Fatalf("no embedded migration has the version %d", claimStartingSinceVersion)
+	}
+	if _, err := store.apply(ctx, all[starting]); err != nil {
+		t.Fatalf("apply %s: %v", all[starting].Name, err)
+	}
 	c := tmuxClaim("legion-LEGION-214-implementer")
 	if err := store.PutClaim(ctx, c); err != nil {
 		t.Fatalf("put claim before the migration: %v", err)
@@ -89,7 +110,7 @@ func TestMigrationDeliveryBranchKeepsEachDeliveryAndItsWayBackTakesTheBranchOff(
 		}
 	}
 
-	if _, err := store.pool.Exec(ctx, wayBackOf(t, deliveryBranchVersion, "the delivery's branch")); err != nil {
+	if _, err := store.pool.Exec(ctx, wayBackOf(t, deliveryBranchVersion, deliveryBranchRelease)); err != nil {
 		t.Fatalf("run the way back: %v", err)
 	}
 	if got := rowsAsText(t, store, `select (payload ? 'branch')::text || ' ' || (payload->>'task') from outbox where kind = 'supervise' order by id`); len(got) != 2 ||

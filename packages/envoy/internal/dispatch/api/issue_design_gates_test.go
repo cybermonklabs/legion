@@ -124,7 +124,10 @@ func TestTwoDesignGatePublishesOfOneIssueAtOnceLeaveOneWholeSet(t *testing.T) {
 		{{Step: model.GatedStepSpec, ArtifactID: "artifact-b"}},
 	}
 	for round := range 20 {
-		publishDesignGates(t, handler, issue, []issueDesignGate{{Step: model.GatedStepDecisions, ArtifactID: "artifact-z"}})
+		publishDesignGates(t, handler, issue, []issueDesignGate{
+			{Step: model.GatedStepCriteria, ArtifactID: "artifact-z"},
+			{Step: model.GatedStepSpec, ArtifactID: "artifact-z"},
+		})
 		codes := make([]int, 2)
 		answers := make([][]issueDesignGate, 2)
 		var start, done sync.WaitGroup

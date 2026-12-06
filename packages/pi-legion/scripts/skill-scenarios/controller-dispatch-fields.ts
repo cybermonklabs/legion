@@ -75,7 +75,7 @@ const BODY = exclusions(
 );
 
 const EDIT_OPERATIONS = exclusions([
-  under("ops.[]", "after before block find markdown op type with"),
+  under("ops.[]", "after before block find into markdown op type with"),
   "operation input; judged from the edit's authoritative readback",
 ]);
 const DOCUMENT_PRECONDITION = exclusions([
@@ -84,7 +84,8 @@ const DOCUMENT_PRECONDITION = exclusions([
 ]);
 const UPLOAD_FORM = exclusions(
   ["actor", "writer identity and origin"],
-  ["precondition", "write precondition, not the replacement"]
+  ["precondition", "write precondition, not the replacement"],
+  ["upload_source", "source marker whose one accepted value is file-picker"]
 );
 
 const SCOPED_BODY = [

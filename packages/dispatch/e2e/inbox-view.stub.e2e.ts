@@ -1,11 +1,12 @@
-/** The Inbox's **View** menu and its **Filter** bar over one fixed list: what a row wears, what
+/** @stack stub
+ *  The Inbox's **View** menu and its **Filter** bar over one fixed list: what a row wears, what
  *  each of the five fields filters, bands and orders by, how a band folds, and how the two
  *  columns are sized.
  *
  *  Every row here reads what the page draws over one answer - boxes, counts, bands, an order
  *  the SPA computes and a width the reader's browser keeps - so each runs against a recording
- *  rather than against a harness (packages/dispatch/README.md, "The stubbed layer"). The row
- *  that follows a hundred and twenty threads through a live priority change stayed in
+ *  rather than against a harness (packages/dispatch/e2e/stub/README.md, "The stubbed layer").
+ *  The row that follows a hundred and twenty threads through a live priority change stayed in
  *  `inbox-view.e2e.ts`.
  */
 import { expect } from "@playwright/test";

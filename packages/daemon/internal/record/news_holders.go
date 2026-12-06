@@ -319,7 +319,7 @@ func ReadOwedHolders(ctx context.Context, tx pgx.Tx, records Store, claims *News
 			holder.PlanTask = row.StepTask
 		}
 		holders[key] = holder
-		runKeys = append(runKeys, RoleRunKey{Token: holder.Token, Issue: holder.Issue.Key, Role: holder.Role, Generation: holder.Issue.Generation})
+		runKeys = append(runKeys, RunKey(holder.Token, holder.Issue, holder.Role))
 	}
 	runs, err := records.RoleRuns(ctx, tx, runKeys)
 	if err != nil {

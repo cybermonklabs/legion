@@ -234,16 +234,17 @@ func (d *outboxDispatch) PutDesignGates(context.Context, string, []dispatch.Desi
 }
 
 // noArtifacts is the issue's documents as a fake Dispatch that keeps none: the read of an issue's
-// artifacts answers none, a document's reviews none, a version of a document Dispatch's 404, an
-// upload answers the slug Dispatch files the name under, which for a message's document is its
-// name (record.MessageArtifact), a read of a plan document at a version finds none, since no
-// executor of the outbox reads one, and a read of an ask by its id Dispatch's 404, since it keeps
-// no ask either. The results read answers an issue with no Verification document, so no check,
-// and the read of an issue's children no child. It also takes every role-holder publication and
-// keeps none, and lists no parked labelled issue, so a person's approval prepared over it queues
-// nothing. Every fake of the client that no test drives through a message's document, the results
-// read, the children's read, an ask's read, a role-holder publication or a person's handover by
-// approval embeds it.
+// artifacts answers none, a document's reviews none, a version of a document Dispatch's 404, the
+// read of a document's token finds no document, an upload answers the slug Dispatch files the name
+// under, which for a message's document is its name (record.MessageArtifact) and for
+// close-wait.md its slug, a read of a plan document at a version finds none, since no executor of
+// the outbox reads one, and a read of an ask by its id Dispatch's 404, since it keeps no ask
+// either. The results read answers an issue with no Verification document, so no check, and the
+// read of an issue's children no child. It also takes every role-holder publication and keeps
+// none, and lists no parked labelled issue, so a person's approval prepared over it queues
+// nothing. Every fake of the client that no test drives through a message's document,
+// close-wait.md, the results read, the children's read, an ask's read, a role-holder publication
+// or a person's handover by approval embeds it.
 type noArtifacts struct{}
 
 func (noArtifacts) IssueResults(_ context.Context, key string) (dispatch.IssueResults, error) {
@@ -264,6 +265,16 @@ func (noArtifacts) DocumentVersion(context.Context, string, int) (string, error)
 	return "", &dispatch.Error{Status: http.StatusNotFound, Code: "NOT_FOUND", Message: "not found"}
 }
 func (noArtifacts) UploadArtifact(_ context.Context, _, name, _ string) (string, error) {
+	return name, nil
+}
+func (noArtifacts) ArtifactToken(_ context.Context, _, slug string) (dispatch.DocumentToken, error) {
+	return dispatch.DocumentToken{}, fmt.Errorf("%w: %w", dispatch.ErrDocumentNotFound,
+		&dispatch.Error{Status: http.StatusNotFound, Code: dispatch.ArtifactNotFound, Message: "document " + slug + " not found by slug"})
+}
+func (noArtifacts) UploadArtifactOver(_ context.Context, _, name, _, _ string) (string, error) {
+	if name == record.CloseWaitDocumentName {
+		return record.CloseWaitDocumentSlug, nil
+	}
 	return name, nil
 }
 func (noArtifacts) PlanDocument(context.Context, string, int) (dispatch.DocumentVersion, error) {
@@ -2366,12 +2377,10 @@ func TestAResidentWorkerIsHandedItsNewPhaseNotATaskLeftPendingFromTheLast(t *tes
 			ctx := context.Background()
 			issue := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: "LEGION-208", Title: "Workflow", Phase: phase.Reviewing, Generation: 1, Status: "needs_review"}
 			putOutboxIssue(t, pool, records, issue)
-			// The issue is at work in every phase this drives — reviewing, implementing, testing,
-			// retro — and the row seeded here covers the three that keep one
-			// (record.SlotRule.PhaseKeepsSlot), so each start of those is delivered as soon as the
-			// drain reaches it. The retro start waits for no row at all: retro keeps none, so that
-			// start carries no mark and is claimable the moment it commits
-			// (record.SlotRule.PhaseKeepsSlot, workflow.StartOrOwe).
+			// Seed a slot so the starts in reviewing, implementing and testing can be claimed.
+			// In the approval case the effective review writes a live binding, so workflow.StartOrOwe
+			// marks the retro start for a slot (record.SlotRule.KeepsSlotAt). The slot seeded here
+			// also lets that marked start be claimed.
 			holdSlot(t, pool, issue.Key)
 			// The head is spelled as GitHub spells one, since a review the review App submits
 			// decides a round only when its Legion footer names the pull request's head
@@ -2957,6 +2966,27 @@ func putOutboxIssue(t *testing.T, pool *store.Pool, records record.Store, issue 
 	}); err != nil {
 		t.Fatalf("put workflow issue: %v", err)
 	}
+}
+
+// readmitOutboxRoot records root at the generation a re-admission gave it and raises its tree's run
+// with it, as the re-admission's clear of the whole tree does (record.Postgres.ClearTreeGeneration):
+// PutIssue alone writes a root's next change, which leaves the tree's run.
+func readmitOutboxRoot(t *testing.T, pool *store.Pool, records record.Store, root record.Issue) {
+	t.Helper()
+	if err := putReadmittedRoot(context.Background(), pool, records, root); err != nil {
+		t.Fatalf("re-admit %s at generation %d: %v", root.Key, root.Generation, err)
+	}
+}
+
+// putReadmittedRoot is readmitOutboxRoot's write, for a caller that reports its own failure.
+func putReadmittedRoot(ctx context.Context, pool *store.Pool, records record.Store, root record.Issue) error {
+	return store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+		if err := records.PutIssue(ctx, tx, root); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, `update issues set tree_generation = generation where key = $1 and tree = key`, root.Key)
+		return err
+	})
 }
 
 // holdSlot gives each of issues the admission slot its promotion grants it (admit's promoteHolds).
@@ -3548,7 +3578,7 @@ func TestAStartThatFindsTheRootArchitectRunningTellsItItsTree(t *testing.T) {
 
 	// The tree is re-admitted at generation 2 while that architect still runs.
 	root.Generation = 2
-	putOutboxIssue(t, pool, records, root)
+	readmitOutboxRoot(t, pool, records, root)
 	start := mustOutboxRow(t, root.Key, record.SuperviseRequest{Op: "start", Tree: root.Tree, Role: claim.RoleArchitect, Generation: 2}, time.Now())
 	if err := runner.execute(ctx, start); err != nil {
 		t.Fatalf("start the running architect for generation 2: %v", err)

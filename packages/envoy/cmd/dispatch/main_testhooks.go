@@ -41,13 +41,18 @@ func testHookAgentPublisher() api.AgentPublisher {
 	return api.NewAgentPublishRecorder()
 }
 
+// createStagedLine is the line a test process logs at boot when DISPATCH_TEST_CREATE_STAGED=1
+// makes every element its block schema stages for the next version creatable
+// (pmdoc.CreateStagedForTest).
+const createStagedLine = "dispatch: this test process creates the elements its block schema stages for the next version"
+
 // applyStagedSetting makes a process told to (DISPATCH_TEST_CREATE_STAGED) create the elements its
 // manifest stages for the next version. main calls it before the first install of the manifest.
 // The production build's twin does nothing.
 func applyStagedSetting(boot bootConfig) {
 	if boot.CreateStaged {
 		pmdoc.CreateStagedForTest()
-		slog.Warn("dispatch: this test process creates the elements its block schema stages for the next version", "setting", "DISPATCH_TEST_CREATE_STAGED=1")
+		slog.Warn(createStagedLine, "setting", "DISPATCH_TEST_CREATE_STAGED=1")
 	}
 }
 
