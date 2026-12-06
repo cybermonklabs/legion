@@ -2446,6 +2446,7 @@ The log check reads each attempt the driver caused: its log (`gh run view --log`
 It counts the lines that hold `CI_RESULTS_CONFIG`, the name of the repository secret the old design read, a `.ts.net` name or a key of `tailscale status` (`CurrentTailnet`, `MagicDNSSuffix`), and the steps named for tailscale or a tailnet;
 any hit fails the scenario.
 A log with no line, an archive with no file or a jobs read with no job is `UNKNOWN`.
+The walk unpacks each zip nested in the archive, and one that does not unpack is `UNKNOWN` too.
 
 Required operator inputs:
 

@@ -47,6 +47,7 @@
 # repository secret the old design read, a .ts.net name, or a key of `tailscale status`
 # (CurrentTailnet, MagicDNSSuffix), and the steps named for tailscale or a tailnet. Any hit fails
 # the scenario. A log with no line, an archive with no file or a jobs read with no job is UNKNOWN.
+# The walk unpacks each zip nested in the archive, and one that does not unpack is UNKNOWN too.
 #
 # Scenarios. Spec files: go is probe-ci-results.yaml, models probe-models.yaml, fuzz
 # probe-fuzz.yaml. Each scenario expects a recorded read and a clean log check unless it says
@@ -350,6 +351,27 @@ count_matches() {
   { grep "$flag" -ch -- "$pattern" "$@" 2>/dev/null || true; } | awk '{s+=$1} END{print s+0}'
 }
 
+# unpack_archive <zip> <dir>: unzips <zip> into <dir>, then unpacks each zip found under <dir> into
+# a directory beside it and deletes it, until none is left, so the walk reads only text files.
+# NESTED_UNREAD records the path under <dir> of a nested zip that did not unpack.
+unpack_archive() {
+  local zip=$1 dir=$2 nested
+  if [ -s "$zip" ]; then
+    unzip -q "$zip" -d "$dir" || true
+  fi
+  while :; do
+    nested=$(find "$dir" -type f -name '*.zip' -print -quit)
+    if [ -z "$nested" ]; then
+      return 0
+    fi
+    if ! unzip -q "$nested" -d "${nested%.zip}"; then
+      NESTED_UNREAD=${nested#"$dir"/}
+      return 0
+    fi
+    rm -f -- "$nested"
+  done
+}
+
 # log_check <mode> [planted value]: writes the log, the log archive and the jobs of attempt
 # ATTEMPT of RUN_ID into a fresh directory and checks them. mode is normal, control (the planted
 # lines and step must be found) or debug (the runner's debug output must be there too). Sets
@@ -360,13 +382,12 @@ log_check() {
   dir=$(mktemp -d "$WORK_DIR/log-${RUN_ID}-${ATTEMPT}.XXXXXX")
   LOG_FILE="$dir/run.log"
   LOG_TEXT="$dir/run.txt"
+  NESTED_UNREAD=""
   local archive="$dir/archive" jobs="$dir/jobs.json"
   mkdir "$archive"
   gh run view "$RUN_ID" --repo "$REPO" --attempt "$ATTEMPT" --log > "$LOG_FILE" || true
   gh api "repos/${REPO}/actions/runs/${RUN_ID}/attempts/${ATTEMPT}/logs" > "$dir/logs.zip" || true
-  if [ -s "$dir/logs.zip" ]; then
-    unzip -q "$dir/logs.zip" -d "$archive" || true
-  fi
+  unpack_archive "$dir/logs.zip" "$archive"
   gh api "repos/${REPO}/actions/runs/${RUN_ID}/attempts/${ATTEMPT}/jobs?per_page=100" --paginate > "$jobs" || true
   # An attempt's archive can leave out runner-diagnostic-logs, which the run's archive, that of
   # its newest attempt, holds.
@@ -374,13 +395,15 @@ log_check() {
     rm -rf -- "$archive"
     mkdir "$archive"
     gh api "repos/${REPO}/actions/runs/${RUN_ID}/logs" > "$dir/newest.zip" || true
-    if [ -s "$dir/newest.zip" ]; then
-      unzip -q "$dir/newest.zip" -d "$archive" || true
-    fi
+    unpack_archive "$dir/newest.zip" "$archive"
   fi
   cut -s -f3- -- "$LOG_FILE" | sed -E 's/^[^ ]* //' > "$LOG_TEXT"
 
   LOG_VERDICT=unknown
+  if [ -n "$NESTED_UNREAD" ]; then
+    LOG_CHECK="UNKNOWN: the archive of run ${RUN_ID} attempt ${ATTEMPT} holds a nested archive ${NESTED_UNREAD} that could not be unpacked"
+    return 0
+  fi
   local lines steps job_count
   local -a files=()
   lines=$(wc -l < "$LOG_FILE")
