@@ -29,9 +29,15 @@ export type SendWatch = {
     anchorTop: number | null;
     scrollTop: number | null;
   }[];
+  /** The reader's place once the last insertion's resize and frame work has run. */
+  finalPlace: { window: SendWindow | null; anchorTop: number | null; scrollTop: number | null };
 };
 type SendWatchWindow = Window & {
-  __liveConversationSendWatch?: { record: SendWatch; stop: () => void };
+  __liveConversationSendWatch?: {
+    record: Omit<SendWatch, "finalPlace">;
+    place: () => SendWatch["finalPlace"];
+    stop: () => void;
+  };
 };
 export type StoredSend = { id: string; body: string; watch?: SendWatch };
 export type Row = {
@@ -156,7 +162,7 @@ export class ConversationPage {
           row.getAttribute("data-message-id")
         )
       );
-      const record: SendWatch = {
+      const record: Omit<SendWatch, "finalPlace"> = {
         sendId: null,
         canScroll: false,
         baselines: { "before-land": null, "after-land": null },
@@ -175,7 +181,7 @@ export class ConversationPage {
       const scrollUp = (at: SendWindow) => {
         if (host.__liveConversationSendWatch !== state) return;
         const last = end();
-        record.canScroll ||= last > 0;
+        record.canScroll ||= last > 1;
         const shown = Array.from(viewport.querySelectorAll("[data-message-id]"));
         const sendIndex = sendRow === null ? -1 : shown.indexOf(sendRow);
         if (last <= 0 || sendIndex < 0) return;
@@ -194,6 +200,8 @@ export class ConversationPage {
         // Read the place a frame later, after the page has handled the scroll.
         requestAnimationFrame(() => {
           if (host.__liveConversationSendWatch !== state) return;
+          // A reader within 1px of the live end is not scrolled up.
+          if (end() - viewport.scrollTop <= 1) return;
           const viewportTop = viewport.getBoundingClientRect().top;
           const anchor = Array.from(viewport.querySelectorAll("[data-message-id]")).find(
             (row) => row.getBoundingClientRect().top >= viewportTop
@@ -206,6 +214,16 @@ export class ConversationPage {
             scrollTop: viewport.scrollTop,
           };
         });
+      };
+      // The reader's place in the current window, or nulls before its scroll-up has settled.
+      const place = () => {
+        const at: SendWindow = landed ? "after-land" : "before-land";
+        const anchor = anchors[at];
+        return {
+          window: anchor === null ? null : at,
+          anchorTop: anchor?.isConnected ? anchor.getBoundingClientRect().top : null,
+          scrollTop: anchor === null ? null : viewport.scrollTop,
+        };
       };
       const observer = new MutationObserver((mutations) => {
         const added = new Set<Element>();
@@ -233,10 +251,7 @@ export class ConversationPage {
             .querySelector('[data-testid="agent-composer"]')
             ?.contains(document.activeElement) || shown.contains(document.activeElement)
         );
-        const at: SendWindow = landed ? "after-land" : "before-land";
-        const anchor = anchors[at];
-        const anchorTop = anchor?.isConnected ? anchor.getBoundingClientRect().top : null;
-        const scrollTop = anchor === null ? null : viewport.scrollTop;
+        const reader = place();
         for (const row of added) {
           if (!viewport.contains(row)) continue;
           record.insertions.push({
@@ -246,9 +261,7 @@ export class ConversationPage {
             ),
             sameSend,
             focusKept,
-            window: anchor === null ? null : at,
-            anchorTop,
-            scrollTop,
+            ...reader,
           });
         }
         // The rows drawn with the Send were recorded before the reader scrolled up.
@@ -280,6 +293,7 @@ export class ConversationPage {
       }) as typeof window.fetch;
       const state: NonNullable<SendWatchWindow["__liveConversationSendWatch"]> = {
         record,
+        place,
         stop: () => {
           observer.disconnect();
           viewport.removeEventListener("scroll", onScroll);
@@ -290,33 +304,44 @@ export class ConversationPage {
       observer.observe(viewport, { subtree: true, childList: true });
       viewport.addEventListener("scroll", onScroll, { passive: true });
     }, url);
-    const [stored] = await Promise.all([
-      this.page.waitForResponse(
-        (response) => response.url() === url && response.request().method() === "POST",
-        { timeout: 60000 }
-      ),
-      composer.getByRole("button", { name: "Send" }).click(),
-    ]);
-    if (stored.status() !== 201) throw new Error(`Dispatch Send: HTTP ${stored.status()}`);
-    if (fields(stored.request().postDataJSON()).delivery !== "steer") {
-      throw new Error("The live page did not send in Dispatch Send mode");
+    try {
+      const [stored] = await Promise.all([
+        this.page.waitForResponse(
+          (response) => response.url() === url && response.request().method() === "POST",
+          { timeout: 60000 }
+        ),
+        composer.getByRole("button", { name: "Send" }).click(),
+      ]);
+      if (stored.status() !== 201) throw new Error(`Dispatch Send: HTTP ${stored.status()}`);
+      if (fields(stored.request().postDataJSON()).delivery !== "steer") {
+        throw new Error("The live page did not send in Dispatch Send mode");
+      }
+      const { id, body, author } = fields(await stored.json());
+      if (fields(author).kind !== "user" || typeof id !== "string" || !id || body !== message) {
+        throw new Error("Dispatch did not store the fixture user's exact Send text");
+      }
+      return { body, id };
+    } catch (error) {
+      // The scenario ends only a stored Send's watch. A failed cleanup must not hide this error.
+      await this.endSendWatch().catch(() => {});
+      throw error;
     }
-    const { id, body, author } = fields(await stored.json());
-    if (fields(author).kind !== "user" || typeof id !== "string" || !id || body !== message) {
-      throw new Error("Dispatch did not store the fixture user's exact Send text");
-    }
-    return { body, id };
   }
 
   async endSendWatch(): Promise<SendWatch> {
-    return this.page.getByTestId("agent-thread").evaluate((viewport) => {
+    return this.page.getByTestId("agent-thread").evaluate(async (viewport) => {
       const host = window as SendWatchWindow;
       const state = host.__liveConversationSendWatch;
       if (!state) throw new Error("Dispatch Send watch was not started");
+      // A resize or frame callback queued after the last insertion can still move the reader.
+      const frames = Promise.withResolvers<void>();
+      requestAnimationFrame(() => requestAnimationFrame(() => frames.resolve()));
+      await frames.promise;
+      const finalPlace = state.place();
       state.stop();
       delete host.__liveConversationSendWatch;
       viewport.scrollTop = viewport.scrollHeight;
-      return state.record;
+      return { ...state.record, finalPlace };
     });
   }
 

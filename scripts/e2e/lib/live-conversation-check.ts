@@ -820,15 +820,23 @@ export async function checkPhase({
     if (aboveSend.some((insertion) => !insertion.focusKept)) {
       failures.push("a row drawn above the pending Send moved the focus");
     }
+    const finalPlace = watch?.finalPlace;
+    const samples = [
+      ...whileScrolled,
+      // A resize or frame callback can move the reader after a checked row was recorded.
+      ...(finalPlace && whileScrolled.some((insertion) => insertion.window === finalPlace.window)
+        ? [finalPlace]
+        : []),
+    ];
     if (
-      whileScrolled.some((insertion) => {
-        const place = insertion.window && watch?.baselines[insertion.window];
+      samples.some((sample) => {
+        const place = sample.window && watch?.baselines[sample.window];
         return (
           !place ||
-          insertion.anchorTop === null ||
-          insertion.scrollTop === null ||
-          Math.abs(insertion.anchorTop - place.anchorTop) > 1 ||
-          Math.abs(insertion.scrollTop - place.scrollTop) > 1
+          sample.anchorTop === null ||
+          sample.scrollTop === null ||
+          Math.abs(sample.anchorTop - place.anchorTop) > 1 ||
+          Math.abs(sample.scrollTop - place.scrollTop) > 1
         );
       })
     ) {
