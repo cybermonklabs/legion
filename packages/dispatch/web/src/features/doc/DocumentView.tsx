@@ -47,7 +47,7 @@ import { useTextReferences } from "../refs/useTextReferences";
 import { AskBlockCard } from "./AskBlockCard";
 import { BLOCK_ID_ATTRIBUTE } from "./block-id";
 import { type ChangeBaseline, changeMarksAgainst } from "./change-marks";
-import { loadEditorStyles } from "./editor-styles";
+import { editorStylesLoaded, loadEditorStyles } from "./editor-styles";
 import { embedHighlight, type Highlight } from "./highlight";
 import { BlockReferenceRail, type BlockReferenceRailItem } from "./panels/BlockReferenceRail";
 import { placeInView } from "./readers-place";
@@ -375,11 +375,13 @@ function prepareDocument(
 }
 
 export function DocumentView(props: DocumentViewProps): ReactNode {
-  // If the shell already warmed the engine, draw the text in the same commit that receives it.
+  // If the shell already warmed the engine and the editor's stylesheet has loaded, draw the text
+  // in the same commit that receives it. Otherwise wait for both (the effect below): the first draw
+  // starts the comment pulse, whose CSS that stylesheet carries.
   const [loaded, setLoaded] = useState<{ engine: MarkdownEngine } | { reason: string } | undefined>(
     () => {
       const engine = loadedEngine();
-      return engine === undefined ? undefined : { engine };
+      return engine === undefined || !editorStylesLoaded() ? undefined : { engine };
     }
   );
   useEffect(() => {

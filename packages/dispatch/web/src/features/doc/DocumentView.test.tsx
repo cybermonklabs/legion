@@ -26,7 +26,7 @@ import type { ArtifactBlock, Ask, AskRead, AskWithTrees } from "../../api/types"
 import { MarginProvider, useMargin } from "../margin/margin-context";
 import older from "../refs/__fixtures__/display-trees.json";
 import { TextAskCard } from "../refs/markdown-cards";
-import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { loadedEngine, warmMarkdownRenderer } from "../refs/markdown-engine";
 import { resetMermaidDiagrams } from "../refs/mermaid-diagrams";
 import { installFakeMermaidWorker } from "../refs/mermaid-worker-fixture";
 import { installFakeParseWorker, restoreParseWorker } from "../refs/parse-worker-fixture";
@@ -38,13 +38,13 @@ import { TextAskBlockCard } from "./AskBlockCard";
 import { CHANGED_BLOCK_CLASS, REMOVED_BLOCK_CLASS } from "./change-marks";
 import { DOCUMENT_DRAWN_ATTRIBUTE, DocumentView, type DocumentViewProps } from "./DocumentView";
 import { readDocumentCounts } from "./document-counters";
-import { loadEditorStyles } from "./editor-styles";
+import * as editorStyles from "./editor-styles";
 import * as readersPlace from "./readers-place";
 import { DocumentRuntime } from "./runtime";
 import { placeThread } from "./thread-place";
 
 beforeAll(async () => {
-  await Promise.all([warmMarkdownRenderer(), loadEditorStyles()]);
+  await Promise.all([warmMarkdownRenderer(), editorStyles.loadEditorStyles()]);
 });
 answerTextReadsWithTheSeededText();
 beforeEach(() => answerRequests(...documentSurfaceHandlers()));
@@ -196,6 +196,36 @@ test("V1: a served document draws on constructors that throw if called", async (
   expect(transport).not.toHaveBeenCalled();
   expect(create).not.toHaveBeenCalled();
   expect(readDocumentCounts()).toEqual(none);
+});
+
+// The first draw starts the comment pulse, whose CSS is the editor's stylesheet, so a warm engine
+// alone does not draw: a pulse that ran out before that CSS arrived would never show.
+test("a warm engine draws nothing while the editor's stylesheet is held, and draws once it loads", async () => {
+  const held = Promise.withResolvers<void>();
+  const load = spyOn(editorStyles, "loadEditorStyles").mockReturnValue(held.promise);
+  const loaded = spyOn(editorStyles, "editorStylesLoaded").mockReturnValue(false);
+  const onDrawn = mock(() => {});
+  try {
+    expect(loadedEngine()).toBeDefined();
+    renderDisplay({ onDrawn });
+    await act(settle);
+    expect(load).toHaveBeenCalled();
+    expect(onDrawn).not.toHaveBeenCalled();
+    expect(
+      screen
+        .queryAllByRole("article")
+        .filter((article) => article.getAttribute(DOCUMENT_DRAWN_ATTRIBUTE) === "true")
+    ).toEqual([]);
+    await act(async () => {
+      held.resolve();
+      await settle();
+    });
+    expect(await drawnDocument()).toHaveTextContent("Display words");
+    expect(onDrawn).toHaveBeenCalledTimes(1);
+  } finally {
+    load.mockRestore();
+    loaded.mockRestore();
+  }
 });
 
 test("live control: the same runtime counts a socket, a Y.Doc and an editor", async () => {
