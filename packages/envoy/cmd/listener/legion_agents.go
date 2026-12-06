@@ -374,6 +374,7 @@ func legionAgentSessionHandler(d *listenerDeps, logger *logging.Logger) http.Han
 				writeLegionAgentError(w, err)
 				return
 			}
+			textScopeOf(r, d.view(), d.legionDaemons).blankAgent(&agent)
 			writeJSON(w, http.StatusOK, answerLegionAgent(d.sessions, agent, answering))
 		case http.MethodPut:
 			if refuseRegistryWrite(w, r, logger) {
@@ -441,6 +442,7 @@ func legionAgentRoleHandler(d *listenerDeps) http.HandlerFunc {
 			writeLegionAgentError(w, err)
 			return
 		}
+		textScopeOf(r, d.view(), d.legionDaemons).blankAgents(agents)
 		project, issue := legionagents.RoleTokenParts(token)
 		answering, projects := false, map[string]bool{}
 		if scope.showsIssue(issue) {
@@ -491,6 +493,7 @@ func legionAgentsHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFu
 				writeLegionAgentError(w, err)
 				return
 			}
+			textScopeOf(r, d.view(), d.legionDaemons).blankAgents(agents)
 			list, err := answerLegionAgents(ctx, registry, d.sessions, agents, map[string]bool{})
 			if err != nil {
 				writeLegionAgentError(w, err)

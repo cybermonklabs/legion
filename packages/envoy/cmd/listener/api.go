@@ -1200,9 +1200,12 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		// the two carry different words for the same capabilities, and only one of them is the
 		// target's.
 		var verdict forwardVerdict
+		text := textScopeOf(r, d.view(), d.legionDaemons)
 		if hasEntry {
+			target.Title = text.title(target.Title, target.Projects)
 			verdict = deliveryModeVerdict(targetSession, target, item.Payload)
 		} else {
+			known.Title = text.title(known.Title, known.Projects)
 			verdict = stoppedDeliveryModeVerdict(targetSession, known, item.Payload)
 		}
 		if verdict.refusal != "" {
@@ -1761,7 +1764,7 @@ func publishHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			// route's give-up (roleSend.noHolder) rather than to the envelope, which travels on to
 			// the holder and back in this route's own answer. No flag at all means keep, so every
 			// publisher that sets none is unchanged.
-			sendToRole(ctx, w, edgeScopeOf(r, nil), record, d, item, senderOf(r, item).ofProject(answer), request, role, budgetArrived, warnings)
+			sendToRole(ctx, w, edgeScopeOf(r, nil), textScopeOf(r, d.view(), d.legionDaemons), record, d, item, senderOf(r, item).ofProject(answer), request, role, budgetArrived, warnings)
 			return
 		}
 		// The send (publishOnDecided) and the counts take the transport's one judgement of the
@@ -1983,7 +1986,8 @@ func includes(r *http.Request, value string) bool {
 // the refilling 503 (writeListRefilling), never a list that could be missing a live agent.
 // repositories is the edge listener's repository reader, nil on every other listener: at the edge
 // a row shows only the topics of the token's projects (edgeShownTopics).
-func sessionsHandler(registry *store.Registry, sessions *session.SessionRegistry, repositories *edgeRepositories) http.HandlerFunc {
+// view and daemons scope each row's text before its title and directory decide a filter match.
+func sessionsHandler(registry *store.Registry, sessions *session.SessionRegistry, view func() *privateProjects, daemons legionDaemonPrincipals, repositories *edgeRepositories) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet {
 			writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
@@ -2016,18 +2020,20 @@ func sessionsHandler(registry *store.Registry, sessions *session.SessionRegistry
 		// bound, so a list the leader did not answer is this route's bus-unavailable 503 inside
 		// that bound, never a session silently dropped from the list.
 		scope := edgeScopeOf(r, repositories)
+		text := textScopeOf(r, view(), daemons)
 		ctx, cancel := context.WithTimeout(r.Context(), sendRequestBound(roleHolderReadTimeout))
 		defer cancel()
 		for _, entry := range entries {
-			if !strings.Contains(entry.Dir, dirFilter) || !strings.Contains(entry.Title, titleFilter) {
-				continue
-			}
 			shown, err := scope.showsConfirmed(ctx, sessions, entry.SessionID, entry.SessionEntry)
 			if err != nil {
 				writeBusUnavailable(w, err)
 				return
 			}
 			if !shown {
+				continue
+			}
+			text.blank(&entry.SessionEntry)
+			if !strings.Contains(entry.Dir, dirFilter) || !strings.Contains(entry.Title, titleFilter) {
 				continue
 			}
 			info := listedSessionInfo(registry, entry, scope.roles(held[entry.SessionID]))
@@ -2159,6 +2165,9 @@ func writeUnshownSession(ctx context.Context, w http.ResponseWriter, scope *edge
 // memory alone, and only when stopped is asked for. Without stopped in the list the route answers
 // that session 404, which is what the Agents page, issue_claim.go's holder liveness and every
 // other reader of it read; GET /v1/sessions never lists a stopped session whatever it is asked.
+//
+// textScope removes a session's title, directory and tmux names when the caller is not scoped to
+// its private or unknown projects. The stopped view uses the projects the known record keeps.
 func sessionEntryHandler(d *listenerDeps) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet {
@@ -2192,6 +2201,7 @@ func sessionEntryHandler(d *listenerDeps) http.HandlerFunc {
 		// At the edge a session of none of the token's projects is answered as one no listener
 		// has heard of, and a shown session's roles, topics and projects are those projects' alone.
 		scope := edgeScopeOf(r, d.repositories)
+		text := textScopeOf(r, d.view(), d.legionDaemons)
 		switch {
 		case errors.Is(err, bus.ErrRefused):
 			// Refresh reports a refused key as a missing one too, so this test comes first:
@@ -2201,9 +2211,12 @@ func sessionEntryHandler(d *listenerDeps) http.HandlerFunc {
 			// refusal however often the same bytes are sent.
 			writeBusUnavailable(w, err)
 		case errors.Is(err, nats.ErrKeyNotFound):
-			// A stopped session's record names no project, so the edge answers none.
+			// The edge still answers no stopped session: its live registration cannot be confirmed.
 			if scope == nil && includes(r, sessionStateStopped) {
 				if known, recorded := d.known.Get(sessionID); recorded {
+					if !text.sees(known.Projects) {
+						known.Title = ""
+					}
 					writeJSON(w, http.StatusOK, listenerwire.StoppedSessionInfo{
 						SessionID:    sessionID,
 						State:        sessionStateStopped,
@@ -2232,6 +2245,7 @@ func sessionEntryHandler(d *listenerDeps) http.HandlerFunc {
 			if writeUnshownSession(ctx, w, scope, d.sessions, sessionID, entry) {
 				return
 			}
+			text.blank(&entry)
 			info, err := sessionInfoFor(ctx, d.clk(), d.registry, session.ListEntry{SessionID: sessionID, SessionEntry: entry, State: state})
 			info.Roles = scope.roles(info.Roles)
 			info.Topics = scope.topics(sessionID, info.Topics)
@@ -2258,12 +2272,17 @@ func sessionEntryHandler(d *listenerDeps) http.HandlerFunc {
 // the session is live, else the final heartbeat the cache still retains for it
 // (session.SessionRegistry.LastSeen), else none. A listener restart empties those records, so a
 // session that died before it reads as unknown.
-func interestRowFor(sessions *session.SessionRegistry, item store.Interest) listenerwire.InterestRow {
+// text scopes its directory to the session's projects; with no entry, the project is unknown.
+func interestRowFor(sessions *session.SessionRegistry, item store.Interest, text *textScope) listenerwire.InterestRow {
 	row := listenerwire.InterestRow{Interest: item.Wire()}
-	if entry, err := sessions.Get(item.SessionID); err == nil {
+	entry, err := sessions.Get(item.SessionID)
+	if err == nil {
 		row.LastSeen = entry.UpdatedAt
 	} else {
 		row.LastSeen = sessions.LastSeen(item.SessionID)
+	}
+	if !text.sees(entry.Projects) {
+		row.Dir = ""
 	}
 	return row
 }
@@ -2283,12 +2302,12 @@ func interestRowFor(sessions *session.SessionRegistry, item store.Interest) list
 // (refollow), is that 503 too.
 //
 // A DELETE presenting a broker access token may remove only the interests of the session that
-// token names, and is refused 403 for any other (sessionNotBound). The GET and the list are not
-// narrowed by the token: reading another session's record is what those are for. The edge listener
-// is the exception (edgeInterestReadRefusal): a session there reads its own record alone, with
+// token names, and is refused 403 for any other (sessionNotBound). The GET and list keep another
+// session's identifiers, which they exist to read, and scope its directory separately (textScope).
+// The edge listener's edgeInterestReadRefusal admits only the session's own record, with
 // the topics of its token's projects alone (edgeShownTopics, through repositories, the edge's
 // repository reader, nil on every other listener).
-func adminInterestsHandler(clk clock.Clock, registry *store.Registry, sessions *session.SessionRegistry, view func() *privateProjects, dispatchPrincipal string, repositories *edgeRepositories, removed func(ctx context.Context, sessionID string) error, logger *logging.Logger) http.HandlerFunc {
+func adminInterestsHandler(clk clock.Clock, registry *store.Registry, sessions *session.SessionRegistry, view func() *privateProjects, daemons legionDaemonPrincipals, dispatchPrincipal string, repositories *edgeRepositories, removed func(ctx context.Context, sessionID string) error, logger *logging.Logger) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		sessionID := strings.TrimPrefix(r.URL.Path, "/v1/interests/")
 
@@ -2311,8 +2330,9 @@ func adminInterestsHandler(clk clock.Clock, registry *store.Registry, sessions *
 				return
 			}
 			rows := make([]listenerwire.InterestRow, 0, len(items))
+			text := textScopeOf(r, view(), daemons)
 			for _, item := range items {
-				rows = append(rows, interestRowFor(sessions, item))
+				rows = append(rows, interestRowFor(sessions, item, text))
 			}
 			writeJSON(w, http.StatusOK, rows)
 			return
@@ -2338,7 +2358,7 @@ func adminInterestsHandler(clk clock.Clock, registry *store.Registry, sessions *
 				return
 			}
 			item.Topics = edgeScopeOf(r, repositories).topics(sessionID, item.Topics)
-			writeJSON(w, http.StatusOK, interestRowFor(sessions, item))
+			writeJSON(w, http.StatusOK, interestRowFor(sessions, item, textScopeOf(r, view(), daemons)))
 		case http.MethodDelete:
 			// The administrator's removal: it frees every role claim the session holds,
 			// whoever holds it (store.RoleReleaseAuthority.Force), and it is the only
@@ -3122,6 +3142,7 @@ func roleGetHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		// is named exactly as the 404 of a lapsed holder names it (listenerwire.RoleRefusal) and
 		// as the holder's state is named on a publish answer: a caller reads one field on every
 		// role answer rather than inferring the state from the status code.
+		textScopeOf(r, d.view(), d.legionDaemons).blank(&result.Entry)
 		writeJSON(w, http.StatusOK, listenerwire.RoleHolder{
 			Capabilities:     append([]string{}, result.Entry.Capabilities...),
 			ClaimRevision:    result.ClaimRevision,
@@ -4165,6 +4186,7 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 			Title:        body.Title,
 			Capabilities: body.Capabilities,
 			Topics:       item.Topics,
+			Projects:     registeringProjects(r),
 			Principal:    principal,
 		}, listenerwire.SubscribeResponse{Interest: item.Wire(), Warnings: warnings, Delivery: delivery.answer}, logger)
 	}
@@ -4369,11 +4391,11 @@ func registerV1Routes(v1 *http.ServeMux, d *listenerDeps, machineID string, logg
 	// unsubscribe route's are. Both run on the context adminInterestsHandler bounds by
 	// sendRequestBudget, and a refollow that failed because NATS is reconnecting is that route's
 	// 503.
-	v1.Handle("/v1/interests/", adminInterestsHandler(d.clk(), d.registry, d.sessions, d.view, d.dispatchPrincipal, d.repositories, func(ctx context.Context, sessionID string) error {
+	v1.Handle("/v1/interests/", adminInterestsHandler(d.clk(), d.registry, d.sessions, d.view, d.legionDaemons, d.dispatchPrincipal, d.repositories, func(ctx context.Context, sessionID string) error {
 		recordFollowedTopics(ctx, d, sessionID, logger)
 		return d.consumers.refollow(ctx, d, sessionID)
 	}, logger))
-	v1.Handle("/v1/sessions", sessionsHandler(d.registry, d.sessions, d.repositories))
+	v1.Handle("/v1/sessions", sessionsHandler(d.registry, d.sessions, d.view, d.legionDaemons, d.repositories))
 	v1.Handle("/v1/sessions/", deleteSessionHandler(d, logger))
 	v1.Handle(relaySocketPattern, relaySocketRoute(d.relaySockets))
 	v1.HandleFunc(sendRoute, sendHandler(d, logger))

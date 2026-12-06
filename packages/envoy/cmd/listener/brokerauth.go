@@ -486,8 +486,8 @@ func withBrokerCaller(ctx context.Context, caller ciphertoken.Caller) context.Co
 }
 
 // brokerCaller is the caller r's credential proved, and whether it proved one at all. A request
-// under the shared token, under a service-account token, or under no credential proves none, and
-// every route serves it as it always has.
+// under the shared token, under a service-account token, or under no credential proves none.
+// Reads scope its session text separately (textScope); writes use sessionNotBound.
 func brokerCaller(r *http.Request) (ciphertoken.Caller, bool) {
 	caller, ok := r.Context().Value(brokerCallerKey{}).(ciphertoken.Caller)
 	return caller, ok
@@ -543,8 +543,8 @@ func (s *sessionRefusal) refuse(w http.ResponseWriter, record *requestRecord, ex
 
 // principalActsAsAnySession reports whether r's verified identity principal (verifiedPrincipal)
 // may act as a session of a closing or private project without that session's broker token:
-// Dispatch's own principal (ENVOY_DISPATCH_PRINCIPAL), which sees every project and removes a
-// subscriber for a session.
+// Dispatch's own principal (ENVOY_DISPATCH_PRINCIPAL), which removes a subscriber for a session
+// of any project. This grants no right to read that session's text (textScope).
 func principalActsAsAnySession(r *http.Request, dispatchPrincipal string) bool {
 	return dispatchPrincipal != "" && verifiedPrincipal(r) == dispatchPrincipal
 }
@@ -554,12 +554,13 @@ func principalActsAsAnySession(r *http.Request, dispatchPrincipal string) bool {
 // clean stop of a role's session (DELETE /v1/sessions/<session>, the daemon's notify.DeleteSession)
 // is the backstop for a role whose process ended without removing its own registration, and
 // carries no broker token: the daemon presents a token of its own platform identity there.
+// The same project list scopes the daemon's reads of session text (textScope).
 type legionDaemonPrincipals map[string][]string
 
 // stops is the projects whose sessions r's verified identity principal (verifiedPrincipal) may
 // remove the registration of without that session's broker token, whatever view answers them: the
-// projects of a Legion daemon's own principal, and none for every other request. Only the delete
-// route asks it; on every other route a daemon's principal is any caller with no broker token.
+// projects of a Legion daemon's own principal, and none for every other request. The delete route
+// and the text reads (textScopeOf) ask it; no other write grants the daemon session authority.
 func (d legionDaemonPrincipals) stops(r *http.Request) []string {
 	return d[verifiedPrincipal(r)]
 }
@@ -592,9 +593,9 @@ func (d legionDaemonPrincipals) stops(r *http.Request) []string {
 // session it names, rather than being a wrapper around them: the routes name the session in five
 // different shapes (two message bodies' source_session, subscribe's and unsubscribe's
 // session_id, the role claim's, and the path of the two DELETEs), and a wrapper would have to
-// decode each body a second time to find it. The read routes that name another session by design
-// — a registry entry, a session's interests, the session list — call nothing here: narrowing
-// those would stop every session looking another up.
+// decode each body a second time to find it. Read routes that name another session by design do
+// not ask sessionNotBound: they keep its identifiers and scope its text separately (textScope),
+// while an edge or limited caller's edgeScope may still hide the whole session.
 //
 // The two DELETEs are held to the token's session like the rest, the Claude Code /clear handoff
 // included: that handoff removes the registration of the session it hands off from while it is

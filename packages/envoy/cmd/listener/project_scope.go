@@ -209,6 +209,105 @@ func heldProjects(r *http.Request) ([]string, bool) {
 	return caller.Projects, true
 }
 
+// textScope holds every read of session text to the caller's credential, independently of the
+// edge's rule that hides whole sessions. A nil scope reads every project's text, as an all-public
+// listener does. Otherwise a broker token reads each project it lists (including an unknown one),
+// subject to a private project's person rule, and a Legion daemon reads the projects its verified
+// principal serves. Neither the shared bearer nor Dispatch's principal grants a text scope.
+type textScope struct {
+	view           *privateProjects
+	projects       []string
+	person         string
+	daemonProjects []string
+}
+
+// textScopeOf is built once per request, from that request's verified credential and the view.
+// While the view answers every project public it returns nil, so an all-public read does no
+// per-entry project work and answers as before.
+func textScopeOf(r *http.Request, view *privateProjects, daemons legionDaemonPrincipals) *textScope {
+	if !closesAny(view) {
+		return nil
+	}
+	caller, _ := brokerCaller(r)
+	return &textScope{view: view, projects: caller.Projects, person: caller.Person, daemonProjects: daemons.stops(r)}
+}
+
+// sees reports whether the caller may read the text of a session listing projects: every project
+// is public or the caller is scoped to it. A nil list belongs to an earlier build's entry, whose
+// project nobody can tell, so its text is hidden while any project is private or unknown.
+func (s *textScope) sees(projects []string) bool {
+	if s == nil {
+		return true
+	}
+	if projects == nil {
+		return false
+	}
+	for _, project := range projects {
+		if !s.seesProject(project) {
+			return false
+		}
+	}
+	return true
+}
+
+// title scopes text embedded in a capability refusal as it scopes a read's title, without changing
+// the capabilities or the decision to refuse the message.
+func (s *textScope) title(title string, projects []string) string {
+	if s.sees(projects) {
+		return title
+	}
+	return ""
+}
+
+func (s *textScope) seesProject(project string) bool {
+	if s == nil {
+		return true
+	}
+	answer := s.view.project(project)
+	if answer.public() || slices.Contains(s.daemonProjects, project) {
+		return true
+	}
+	if answer.unknown() {
+		return slices.Contains(s.projects, project)
+	}
+	return answer.seenBy(s.projects, s.person)
+}
+
+// blank removes only text, keeping the session's identifiers and placement ids. TmuxPlace can be
+// shared with the session cache, so a hidden place's names are blanked on a copy, never in storage.
+func (s *textScope) blank(entry *session.SessionEntry) {
+	if s.sees(entry.Projects) {
+		return
+	}
+	entry.Title, entry.Dir = "", ""
+	if place := entry.TmuxPlace; place != nil && (place.SessionName != "" || place.WindowName != "") {
+		hidden := *place
+		hidden.SessionName, hidden.WindowName = "", ""
+		entry.TmuxPlace = &hidden
+	}
+}
+
+// blankAgent holds an agent's title to the Dispatch project of its issue key, not its Legion
+// deployment token. An issue naming no project grants no text while the scope is active.
+func (s *textScope) blankAgent(agent *legionagents.Agent) {
+	if s == nil {
+		return
+	}
+	project, valid := contracts.IssueProject(agent.Issue)
+	if !valid || !s.seesProject(project) {
+		agent.Title = ""
+	}
+}
+
+// blankAgents takes the fresh listing the Legion registry read, after edgeScope hid whole agents.
+func (s *textScope) blankAgents(agents []legionagents.Agent) {
+	if s != nil {
+		for i := range agents {
+			s.blankAgent(&agents[i])
+		}
+	}
+}
+
 // edgeScope is what a held request may read: the projects of its hold (heldProjects), and the
 // repository reader (on an edge listener) or private-projects view (for a limited member) that
 // says which topics stand. It is nil for a request that is not held, and each method answers a nil

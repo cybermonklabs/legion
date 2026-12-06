@@ -174,7 +174,10 @@ type roleSend struct {
 	// scope is the edge's scope of the request (edgeScopeOf), nil on every other listener: the
 	// holders this send's answers may name (edgeScope.holderConfirmed).
 	scope *edgeScope
-	item  contracts.Envelope
+	// text scopes holder titles in capability refusals, independently of which holder ids the
+	// edge scope permits the answer to name.
+	text *textScope
+	item contracts.Envelope
 	// expectsReply is the request's own expects_reply bytes, whichever of the field's spellings
 	// it wrote, which each answer writes back for the envelope it answers (expectsReplyAnswer,
 	// api.go): the forwarded envelope's, or the kept copy's for a repeat a keep answers (kept). The
@@ -794,6 +797,7 @@ func (s *roleSend) windowEnded(inProcess error) {
 // they make or hand over, so a role send under a key one of them saw would be answered 200 for a
 // holder the route never forwarded it to.
 func (s *roleSend) settledBeforeForward(ctx context.Context, entry session.SessionEntry) bool {
+	entry.Title = s.text.title(entry.Title, entry.Projects)
 	verdict := beforeForward(s.item, s.holder, entry, s.d.confirmed.Seen)
 	switch verdict.kind {
 	case forwardAllowed:
@@ -826,8 +830,8 @@ func (s *roleSend) settledBeforeForward(ctx context.Context, entry session.Sessi
 		s.deliveredCopy(held, sendDedupe)
 	default:
 		s.record.holder = s.holder
-		// The refusal names the holder and its title, which an edge answer names only for a
-		// holder the scope shows (shown).
+		// The refusal's title has already passed textScope. The edge additionally withholds the
+		// entire holder, and therefore the holder's title, when its scope does not show it.
 		refusal := verdict.refusal
 		if s.shown.State == roles.Unclaimed {
 			refusal = fmt.Sprintf("the holder of role %s cannot take this message's delivery mode", s.role)
@@ -888,8 +892,8 @@ func (s *roleSend) settledBeforeForward(ctx context.Context, entry session.Sessi
 // write (keepForNextHolder), which the kept lane's walk reads in either form; its hand-off, its
 // wake and its refusal exception wait for an answer (handOffToLegion, reportRoleWake,
 // publishRefusalException). The forwarded envelope's topic stays the role topic.
-func sendToRole(ctx context.Context, w http.ResponseWriter, scope *edgeScope, record *requestRecord, d *listenerDeps, item contracts.Envelope, sender requestSender, request listenerwire.PublishRequest, role string, arrived time.Time, warnings []string) {
-	send := &roleSend{w: w, record: record, d: d, ctx: ctx, scope: scope, item: item, sender: sender,
+func sendToRole(ctx context.Context, w http.ResponseWriter, scope *edgeScope, text *textScope, record *requestRecord, d *listenerDeps, item contracts.Envelope, sender requestSender, request listenerwire.PublishRequest, role string, arrived time.Time, warnings []string) {
+	send := &roleSend{w: w, record: record, d: d, ctx: ctx, scope: scope, text: text, item: item, sender: sender,
 		expectsReply: request.ExpectsReply, role: role, keep: request.Keep == nil || *request.Keep,
 		handoffAsked: request.Handoff, arrived: arrived, warnings: warnings}
 	// The sender is stamped before the holder is resolved, so the copy a keep stores carries the
