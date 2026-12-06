@@ -1,0 +1,13 @@
+kind: Added
+body: |-
+  A Dispatch server started with `DISPATCH_TEST_HOOKS=1` mounts a fault test hook:
+  `PUT /api/v1/_test/faults/{point}` (and `/api/v2/`) makes one read fail on the process the call
+  reached, and `DELETE` clears it, each answering `204`, or `400 FAULT_POINT_INPUT` for a point it
+  does not know. `event-head` fails the event log's head read, so `GET /auth/whoami` answers
+  `503 EVENT_HEAD_READ_FAILED`; `search-results` fails the search routes' results read, so they
+  answer `500 INTERNAL`. A point holds until it is cleared or the process ends. Dispatch's stubbed
+  browser rows now answer from typed builders, and the value test uses the hook to check each
+  builder's error answer against the server's own. No server without the variable mounts it.
+time: 2026-12-06T11:32:12Z
+custom:
+    Issue: INFRA-7754

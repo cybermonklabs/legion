@@ -3,7 +3,7 @@
  *
  *  A declaration is a JSDoc tag, the last part of the `/**` comment that starts at the file's
  *  first byte: `@stack real` and the server behaviour its rows need, or `@stack stub` and why a
- *  recording or a builder can answer them. Its text runs to the end of the comment. Drop each
+ *  builder can answer them. Its text runs to the end of the comment. Drop each
  *  line's leading `*`, join the lines, and replace runs of whitespace with one space.
  *  Doc text may stand before the tag.
  *
@@ -52,7 +52,7 @@ function stackDeclaration(file: string, source: string): StackDeclaration | { fa
       fault:
         choice === "real"
           ? "The @stack real tag has no text; name the server behaviour its rows need."
-          : "The @stack stub tag has no text; say why a recording or a builder can answer its rows.",
+          : "The @stack stub tag has no text; say why a builder can answer its rows.",
     };
   }
   const stubFile = stubSpecs.test(file);

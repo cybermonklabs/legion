@@ -15,7 +15,7 @@ const test = stubbed<PlanTabScene>();
 // against typed answers from the builders in `e2e/stub/answers/` rather than against a harness
 // (packages/dispatch/e2e/stub/README.md, "The stubbed layer"); its state, with the spec and the
 // plan, is `states/plan-tab.ts`.
-// SLOW(>=2s): 2.0 s on replay - one load of the Plan tab, which opens the plan's live document
+// SLOW(>=2s): 2.0 s in the stubbed layer - one load of the Plan tab, which opens the plan's live document
 // room and resolves the four references the two tasks draw (each task's own block title, both
 // `serves` pointers and the one `needs` pointer) before the first assertion can read.
 test("the Plan tab shows each plan task with the requirements it serves and the tasks it needs, and the plan review's approval @pr", async ({

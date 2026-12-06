@@ -125,7 +125,7 @@ const test = stubbed<ThemeScene>();
 // answers from the builders rather than against a harness (packages/dispatch/e2e/stub/README.md,
 // "The stubbed layer"). The reader already holds the spec's read mark and the issue's read mark in
 // this row's state, so the page sends neither.
-// SLOW(>=2s): 7.5 s on replay - three pages read in both schemes, and two states no baseline
+// SLOW(>=2s): 7.5 s in the stubbed layer - three pages read in both schemes, and two states no baseline
 // holds, an expanded thread and the phone margin sheet, opened and read in both schemes too.
 // Each scheme switch is a 150 ms ease this row polls through.
 test("the Inbox, an issue's spec and its Conversation render each palette token in light and in dark @pr", async ({

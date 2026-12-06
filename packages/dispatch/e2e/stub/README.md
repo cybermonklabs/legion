@@ -12,6 +12,29 @@ served, `bun run e2e:stub:inventory` prints every entry with its route, status a
 `bun run e2e:stub:values` (CI's `stub-values` job) checks each entry against the real server.
 Nothing records: no row replays a recording, and no command writes one.
 
+A builder's return type is the generated contract's type for its route and status
+(`answers/contract.ts`), with a default for each field and an override for each field a row sets,
+so `bun run typecheck` refuses a field the contract does not hold or a value of the wrong type.
+An inventory entry (`answers/inventory/`) names the state its answer needs (`answers/states/`),
+the request the web client sends for it, the builder's answer and the fields compared with the
+server's.
+A state makes its data through the server's API, through the server's test hooks such as the
+fault points of `answers/faults.ts`, or through the harness's seed helpers for data the API
+refuses.
+The value test starts a real harness stack, so it runs in CI or in a builds Job, never in an
+issue pod; `bun run e2e:stub:inventory` reads no server and runs anywhere.
+
+The table of writes (`answers/writes.ts`) names the reads that each write a stubbed row can send
+changes, and each line cites the Go handler that makes the change.
+Within one row, the fixture's read-back guard (`answers/readback.ts`) fails a GET of a read that
+a write the fixture answered with a 2xx status changed, matched by route template and path
+parameters and never by query: the stubbed answer to that read holds the state before the write,
+so the row would pass while proving nothing.
+The value test's table proof holds that each read a line names changes after its write on the
+real server.
+Its row check makes each stubbed row's state in a fresh setup, sends the row's 2xx write, and
+fails a GET entry of that row whose answer changed and that the guard does not match.
+
 The value test's row check and table proof compare reads before and after a write.
 An HTTP inventory entry can declare `varies`, the JSON pointers of fields answered anew for
 each request with no stored state, such as a search's `/took_ms`.
