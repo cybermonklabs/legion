@@ -2433,6 +2433,12 @@ The table names each line by its `message`, then its fields as `field=<value>`, 
 severity it is written at (WARN is written `WARNING`). These are the lines worth searching on; an
 alert reads a metric where one holds the condition ([What to alert on](#what-to-alert-on)).
 
+The shared record redactor covers `reason`, `call_reason` and `command` in release rows and lines.
+It removes known credential shapes and the release values covered by the command-redaction rules below.
+Grant-log answers and lines also redact known credential shapes from reasons, decision detail and raw event detail.
+They apply this redaction to legacy projections without changing stored rows or signed authority data.
+Legacy projections cannot recover release values that the database no longer holds.
+
 | Log line | Meaning |
 | --- | --- |
 | `broker stop budget drain=<drain> shutdown=60s total=<their sum>` | The first line of the run, before the database or the secret store is reached for: the whole budget a stop spends, `BROKER_DRAIN_SECONDS` and the 60 seconds in-flight requests get after it. `total` is what a deployment's `terminationGracePeriodSeconds` has to cover, and with the defaults the line reads `drain=5s shutdown=60s total=65s` ([Running more than one pod](#running-more-than-one-pod)). |
