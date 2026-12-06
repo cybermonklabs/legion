@@ -951,10 +951,7 @@ function constructEnd(html: HTMLReader, at: number, to: number): number {
  *  -1 where no open tag ends there. */
 function openTagEnd(html: HTMLReader, from: number, to: number): number {
   const { text } = html;
-  let at = from;
-  while (at < to && (isASCIIAlphanumeric(text.charCodeAt(at)) || text.charCodeAt(at) === HYPHEN)) {
-    at += 1;
-  }
+  let at = tagNameEnd(text, from, to);
   for (;;) {
     const space = tagSpaceEnd(html, at, to);
     if (space >= to) {
@@ -1015,13 +1012,18 @@ function openTagEnd(html: HTMLReader, from: number, to: number): number {
 /** Where the closing tag whose name's second character stands at `at` ends, within
  *  `[at, to)`, or -1 where no closing tag ends there. */
 function closingTagEnd(html: HTMLReader, from: number, to: number): number {
-  const { text } = html;
+  const at = tagSpaceEnd(html, tagNameEnd(html.text, from, to), to);
+  return at < to && html.text.charCodeAt(at) === GREATER_THAN ? at + 1 : -1;
+}
+
+/** Past the letters, digits and hyphens of a tag's name starting at `from`, within `[from, to)`:
+ *  the rest of the name after its first letter, for an open tag and a closing tag alike. */
+function tagNameEnd(text: string, from: number, to: number): number {
   let at = from;
   while (at < to && (isASCIIAlphanumeric(text.charCodeAt(at)) || text.charCodeAt(at) === HYPHEN)) {
     at += 1;
   }
-  at = tagSpaceEnd(html, at, to);
-  return at < to && text.charCodeAt(at) === GREATER_THAN ? at + 1 : -1;
+  return at;
 }
 
 /** Past the spaces, tabs and line endings starting at `at`, within `[at, to)`: the space a tag
