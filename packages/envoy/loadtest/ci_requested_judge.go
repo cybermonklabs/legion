@@ -213,11 +213,12 @@ func crWithinBound(start, answered time.Time) bool {
 }
 
 // Window intervals are half-open. At a boundary, a request belongs to the new window. The
-// second-hour windows start at the actual signal time, not the intended timer firing time.
+// second-hour windows start at the actual signal time, not the intended timer firing time. Before
+// T0 is the listener-only preparation, never a Dispatch warm-up.
 func crWindow(t, t0, kill, end time.Time) string {
 	switch {
 	case t.Before(t0):
-		return "warmup"
+		return "preparation"
 	case t.Before(t0.Add(10 * time.Minute)):
 		return "first-10m"
 	case t.Before(kill):
@@ -255,6 +256,15 @@ func crHeadSHAFromKey(key string) string {
 	return key[i+1:]
 }
 
+// crWindowNames are the windows crWindow names, in time order.
+var crWindowNames = []string{"preparation", "first-10m", "rest-first-hour", "10m-after-kill", "rest-second-hour", "drain"}
+
+// crBackgroundWindow reports whether a baseline must show the reconcile's background state in the
+// window: heads_held and heads_waiting each above 0 on an actual pass line of the window.
+func crBackgroundWindow(name string) bool {
+	return name == "rest-first-hour" || name == "10m-after-kill"
+}
+
 type crWindowSummary struct {
 	Name                string  `json:"name"`
 	Required            bool    `json:"required"`
@@ -269,6 +279,47 @@ type crWindowSummary struct {
 	ReadFailed          int     `json:"read_failed"`
 	VerifyMaxMs         float64 `json:"verify_max_ms"`
 	ReadMaxMs           float64 `json:"read_max_ms"`
+	ReconcilePasses     int     `json:"reconcile_passes"`
+	HeadsHeldMax        int     `json:"reconcile_heads_held_max"`
+	HeadsWaitingMax     int     `json:"reconcile_heads_waiting_max"`
+	BackgroundRequired  bool    `json:"background_required"`
+}
+
+// crReconcilePass is one actual reconcile pass line of a Dispatch process, as the judge posts it.
+type crReconcilePass struct {
+	T            time.Time `json:"t"`
+	Process      string    `json:"process"`
+	Window       string    `json:"window"`
+	HeadsUnread  int       `json:"heads_unread"`
+	Heads        int       `json:"heads"`
+	HeadsFailed  int       `json:"heads_failed"`
+	HeadsWaiting int       `json:"heads_waiting"`
+	HeadsHeld    int       `json:"heads_held"`
+	Deadline     bool      `json:"deadline_reached"`
+}
+
+// crChronology is the run's chronology as the judge reads it from the evidence (crColdStart).
+type crChronology struct {
+	SchemaMigrated   time.Time       `json:"schema_migrated"`
+	Seeded           time.Time       `json:"seeded"`
+	ObserverAttached time.Time       `json:"observer_attached"`
+	FirstWebhook     time.Time       `json:"first_webhook"`
+	PreparationDone  time.Time       `json:"last_preparation_webhook_done"`
+	T0               time.Time       `json:"t0"`
+	DispatchStarts   []crProcessTime `json:"dispatch_starts"`
+	Cold             bool            `json:"cold"`
+}
+
+// crPreparedHead is one prepared head as the judge posts it: when each of its webhooks went to
+// the listener alone, when GitHub finished its run with no webhook, and when the listener wrote
+// each real read request of it, with the window of the first.
+type crPreparedHead struct {
+	Number           int         `json:"number"`
+	SHA              string      `json:"sha"`
+	Webhooks         []time.Time `json:"webhooks"`
+	Completed        time.Time   `json:"completed_on_github"`
+	ReadRequests     []time.Time `json:"read_requests"`
+	FirstReadRequest string      `json:"first_read_request_window"`
 }
 
 type crHourSummary struct {
@@ -348,6 +399,8 @@ type crJudgment struct {
 	Resources              map[string]string  `json:"resources"`
 	T0                     time.Time          `json:"t0"`
 	MeasuredEnd            time.Time          `json:"measured_end"`
+	Chronology             crChronology       `json:"chronology"`
+	Preparation            []crPreparedHead   `json:"preparation"`
 	Kill                   crKillRecord       `json:"kill"`
 	Windows                []*crWindowSummary `json:"windows"`
 	Hours                  []crHourSummary    `json:"achieved_distinct_request_heads_per_hour"`
@@ -360,11 +413,13 @@ type crJudgment struct {
 	StaleStamps            int                `json:"stale_verified_revision_observations"`
 	GitHubAnswers          int                `json:"github_answers"`
 	GitHubNotModified      int                `json:"github_304_answers"`
+	InjectedFaults         int                `json:"injected_github_502_answers"`
 	GitHubLatencyMs        float64            `json:"injected_github_latency_ms"`
 	Unmodelled             map[string]int     `json:"unmodelled_github_routes"`
 	ReconcilePasses        int                `json:"reconcile_passes"`
 	ReconcileHeldMin       int                `json:"observed_reconcile_heads_held_min"`
 	ReconcileHeldMax       int                `json:"observed_reconcile_heads_held_max"`
+	ReconcileLines         []crReconcilePass  `json:"reconcile_pass_lines"`
 	Verify                 []*crVerifyEpisode `json:"-"`
 	Reads                  []*crReadEvidence  `json:"-"`
 	ListenerLogs           []crLogLine        `json:"-"`
@@ -619,9 +674,6 @@ func crJudgeRun(dir string) (*crJudgment, error) {
 	if run.ObservationEnd.IsZero() {
 		invalid = append(invalid, "no completed observation interval")
 	}
-	if run.ObserverAttached.IsZero() || run.ObserverAttached.After(run.TrafficStart) {
-		invalid = append(invalid, "observers were not attached before traffic")
-	}
 	if run.KVIdentity == 0 {
 		invalid = append(invalid, "missing CI bucket stream identity")
 	}
@@ -682,6 +734,15 @@ func crJudgeRun(dir string) (*crJudgment, error) {
 			invalid = append(invalid, fmt.Sprintf("webhook %s HTTP %d: %s", w.Delivery, w.Status, w.Error))
 		}
 	}
+	prepared, err := crReadJSONL[crArrival](filepath.Join(dir, "preparation.jsonl"))
+	if err != nil {
+		return nil, err
+	}
+	for _, a := range prepared {
+		if a.Error != "" {
+			invalid = append(invalid, fmt.Sprintf("prepared head %d: %s", a.Number, a.Error))
+		}
+	}
 	leases, err := crReadJSONL[crLeaseSample](filepath.Join(dir, "lease.jsonl"))
 	if err != nil {
 		return nil, err
@@ -713,11 +774,45 @@ func crJudgeRun(dir string) (*crJudgment, error) {
 			invalid = append(invalid, name+" did not enable its real CI reconcile/verify loops")
 		}
 	}
+	var problems []string
+	j.Chronology, problems = crColdStart(&run, prepared, deliveries, arrivals, j.DispatchLogs)
+	invalid = append(invalid, problems...)
 	j.Verify, j.Reasons = crBuildEpisodes(kv, run.KVIdentity, j.ListenerLogs, notes, run.ObservationEnd)
 	invalid = append(invalid, j.Reasons...)
 	j.Reasons = nil
 	j.Reads = crBuildReads(kv, run.KVIdentity, j.DispatchLogs, history, calls, run.ObservationEnd)
 	j.VerifyEpisodes, j.ReadRequests = len(j.Verify), len(j.Reads)
+	windows := map[string]*crWindowSummary{}
+	for _, name := range crWindowNames {
+		w := &crWindowSummary{Name: name, Required: name == "first-10m" || name == "rest-first-hour" || name == "10m-after-kill",
+			BackgroundRequired: run.Mode == "baseline" && crBackgroundWindow(name)}
+		windows[name] = w
+		j.Windows = append(j.Windows, w)
+	}
+	// The background cohorts are Dispatch's reconcile's alone: a listener request of a cohort head,
+	// or a planned 502 that reaches a head the listener asked about, would make the fault part of
+	// the measured workload rather than of the interference beside it.
+	kinds := map[string]crHeadKind{}
+	for _, h := range history {
+		if h.Event == "registered" {
+			kinds[h.SHA] = crHeadKind(h.Kind)
+		}
+	}
+	requested := map[string]time.Time{}
+	for _, e := range kv {
+		if e.Op != "put" || e.Kind != crKeyVerify && e.Kind != crKeyRead {
+			continue
+		}
+		sha := crHeadSHAFromKey(e.Key)
+		if _, seen := requested[sha]; seen {
+			continue
+		}
+		requested[sha] = e.T
+		if kinds[sha].holdsNoCI() {
+			invalid = append(invalid, fmt.Sprintf("background cohort head %s (%s) became a listener %s request target at %s", sha, kinds[sha], e.Kind, e.T.Format(time.RFC3339Nano)))
+		}
+	}
+	failUntil := run.T0.Add(run.Options.Inputs.InjectedFailureWindow)
 	for _, call := range calls {
 		j.GitHubAnswers++
 		if call.NotModified {
@@ -726,20 +821,41 @@ func crJudgeRun(dir string) (*crJudgment, error) {
 		if call.Route == crRouteUnmodelled {
 			j.Unmodelled[call.Method+" "+call.Path]++
 		}
+		if call.Injected {
+			j.InjectedFaults++
+			asked, isRequested := requested[call.SHA]
+			switch {
+			case call.Status != 502 || call.Route != crRouteCheckRuns && call.Route != crRouteCheckSuites && call.Route != crRouteStatus || kinds[call.SHA] != crKindFailing:
+				invalid = append(invalid, fmt.Sprintf("injected %d on %s for head %s of kind %q is not the planned 502 of a background-failing head's CI listing", call.Status, call.Route, call.SHA, kinds[call.SHA]))
+			case call.T.Before(run.T0) || !call.T.Before(failUntil):
+				invalid = append(invalid, fmt.Sprintf("injected 502 for head %s at %s is outside the injected-failure window %s to %s", call.SHA, call.T.Format(time.RFC3339Nano), run.T0.Format(time.RFC3339Nano), failUntil.Format(time.RFC3339Nano)))
+			case isRequested && !asked.After(call.T):
+				invalid = append(invalid, fmt.Sprintf("injected 502 for head %s at %s reached a listener request target, asked about since %s", call.SHA, call.T.Format(time.RFC3339Nano), asked.Format(time.RFC3339Nano)))
+			}
+			continue
+		}
 		if call.Status >= 400 && call.Route != crRouteUnmodelled {
-			invalid = append(invalid, fmt.Sprintf("modelled GitHub route %s returned %d: %s", call.Route, call.Status, call.Note))
+			invalid = append(invalid, fmt.Sprintf("modelled GitHub route %s returned an unexpected %d: %s", call.Route, call.Status, call.Note))
 		}
 	}
+	// Every actual reconcile pass line, posted with its process and window. Its heads_held and
+	// heads_waiting are the process's own retry waits, never seeded.
 	for _, l := range j.DispatchLogs {
 		if l.Message != "ci reconcile pass" {
 			continue
 		}
-		n := int(l.uint("heads_held"))
+		pass := crReconcilePass{T: l.T, Process: l.Process, Window: crWindow(l.T, run.T0, run.Kill.SignalAt, run.MeasuredEnd),
+			HeadsUnread: int(l.uint("heads_unread")), Heads: int(l.uint("heads")), HeadsFailed: int(l.uint("heads_failed")),
+			HeadsWaiting: int(l.uint("heads_waiting")), HeadsHeld: int(l.uint("heads_held")), Deadline: l.Fields["deadline_reached"] == "true"}
+		j.ReconcileLines = append(j.ReconcileLines, pass)
 		if j.ReconcilePasses == 0 {
-			j.ReconcileHeldMin = n
+			j.ReconcileHeldMin = pass.HeadsHeld
 		}
-		j.ReconcileHeldMin, j.ReconcileHeldMax = min(j.ReconcileHeldMin, n), max(j.ReconcileHeldMax, n)
+		j.ReconcileHeldMin, j.ReconcileHeldMax = min(j.ReconcileHeldMin, pass.HeadsHeld), max(j.ReconcileHeldMax, pass.HeadsHeld)
 		j.ReconcilePasses++
+		w := windows[pass.Window]
+		w.ReconcilePasses++
+		w.HeadsHeldMax, w.HeadsWaitingMax = max(w.HeadsHeldMax, pass.HeadsHeld), max(w.HeadsWaitingMax, pass.HeadsWaiting)
 	}
 	for _, l := range j.ListenerLogs {
 		if !strings.HasPrefix(l.Message, "checks verify gave up;") {
@@ -777,12 +893,6 @@ func crJudgeRun(dir string) (*crJudgment, error) {
 			}
 		}
 	}
-	windows := map[string]*crWindowSummary{}
-	for _, name := range []string{"warmup", "first-10m", "rest-first-hour", "10m-after-kill", "rest-second-hour", "drain"} {
-		w := &crWindowSummary{Name: name, Required: name == "first-10m" || name == "rest-first-hour" || name == "10m-after-kill"}
-		windows[name] = w
-		j.Windows = append(j.Windows, w)
-	}
 	for _, ep := range j.Verify {
 		w := windows[crWindow(ep.Created, run.T0, run.Kill.SignalAt, run.MeasuredEnd)]
 		w.VerifyEpisodes++
@@ -814,6 +924,7 @@ func crJudgeRun(dir string) (*crJudgment, error) {
 		}
 	}
 	j.Hours = crCountActualHeads(kv, &run, windows)
+	j.Preparation = crPreparedHeads(prepared, deliveries, history, kv, &run)
 	if run.Probe {
 		if len(j.Verify) == 0 || !slices.ContainsFunc(j.Verify, func(ep *crVerifyEpisode) bool { return ep.Outcome == "settled" && !ep.NotificationAt.IsZero() }) {
 			invalid = append(invalid, "probe did not observe one listener verify request, current answer and actual settlement notification")
@@ -826,13 +937,16 @@ func crJudgeRun(dir string) (*crJudgment, error) {
 		j.Reasons = invalid
 		return j, nil
 	}
-	requiredElapsed := run.Options.Warmup + crMeasuredDuration + run.Options.Drain
-	if run.T0.Sub(run.TrafficStart) < 10*time.Minute || run.MeasuredEnd.Sub(run.T0) != crMeasuredDuration || run.ObservationEnd.Before(run.MeasuredEnd.Add(run.Options.Drain)) || run.RealElapsedSeconds < requiredElapsed.Seconds() {
-		invalid = append(invalid, "warm-up, two real measured hours or final drain was truncated")
+	requiredElapsed := crMeasuredDuration + run.Options.Drain
+	if run.MeasuredEnd.Sub(run.T0) != crMeasuredDuration || run.ObservationEnd.Before(run.MeasuredEnd.Add(run.Options.Drain)) || run.RealElapsedSeconds < requiredElapsed.Seconds() {
+		invalid = append(invalid, "two real measured hours or final drain was truncated")
 	}
 	for _, w := range j.Windows {
 		if w.Required && (w.VerifyRequests < 1 || w.ReadRequests < 1) {
 			invalid = append(invalid, fmt.Sprintf("window %s has verify=%d read=%d; both actual listener request kinds are required", w.Name, w.VerifyRequests, w.ReadRequests))
+		}
+		if w.BackgroundRequired && (w.HeadsHeldMax == 0 || w.HeadsWaitingMax == 0) {
+			invalid = append(invalid, fmt.Sprintf("baseline background coverage missing in window %s: over %d actual reconcile passes heads_held reached %d and heads_waiting %d; both must be above 0 while both request kinds flow, so the fixture, not production, failed", w.Name, w.ReconcilePasses, w.HeadsHeldMax, w.HeadsWaitingMax))
 		}
 	}
 	for _, hour := range j.Hours {
@@ -876,6 +990,132 @@ func crJudgeRun(dir string) (*crJudgment, error) {
 	return j, nil
 }
 
+// crColdStartBound is how soon after T0 each tested Dispatch process must have started: the
+// harness starts the two at T0, one after the other, with nothing between them.
+const crColdStartBound = 10 * time.Second
+
+// crColdStart judges the run's chronology and answers it with each way it is not cold. Measured
+// time starts with the two tested Dispatch processes: each starts at T0 or within
+// crColdStartBound after it, and no other process runs the tested Dispatch binary at all. Before
+// T0, and so with no Dispatch process: the schema, a full run's seeded rows, the observers, and
+// every webhook of the listener-only preparation, one prepared head for each -prepared-heads,
+// whose webhooks are the only ones before T0. No Dispatch log line comes before T0, and no
+// measured arrival is scheduled before it.
+func crColdStart(run *crRunRecord, prepared []crArrival, deliveries []crWebhookLine, arrivals []crArrival, dispatchLogs []crLogLine) (crChronology, []string) {
+	c := crChronology{SchemaMigrated: run.Schema.MigratedAt, Seeded: run.Seeded, ObserverAttached: run.ObserverAttached, T0: run.T0}
+	if run.T0.IsZero() {
+		return c, []string{"no measured T0: the tested Dispatch processes were never started"}
+	}
+	stamp := func(t time.Time) string { return t.Format(time.RFC3339Nano) }
+	var problems []string
+	if c.SchemaMigrated.IsZero() || !c.SchemaMigrated.Before(run.T0) {
+		problems = append(problems, "the schema was not migrated before measured T0")
+	}
+	if !run.Probe && (c.Seeded.IsZero() || !c.Seeded.Before(run.T0)) {
+		problems = append(problems, "the head rows were not seeded before measured T0")
+	}
+	starts := map[string]int{}
+	for _, p := range run.Processes {
+		measured := p.Name == crDispatchA || p.Name == crDispatchB
+		if !measured {
+			if p.Binary == run.Options.Binaries.Dispatch {
+				problems = append(problems, fmt.Sprintf("process %s (pid %d) ran the tested Dispatch binary from %s: only the two measured Dispatch processes may run it", p.Name, p.PID, stamp(p.Started)))
+			}
+			continue
+		}
+		starts[p.Name]++
+		c.DispatchStarts = append(c.DispatchStarts, crProcessTime{Name: p.Name, At: p.Started})
+		if p.Started.Before(run.T0) || p.Started.Sub(run.T0) > crColdStartBound {
+			problems = append(problems, fmt.Sprintf("%s started at %s, not within %s after measured T0 %s: measured time starts with both tested Dispatch processes", p.Name, stamp(p.Started), crColdStartBound, stamp(run.T0)))
+		}
+	}
+	for _, name := range []string{crDispatchA, crDispatchB} {
+		if starts[name] != 1 {
+			problems = append(problems, fmt.Sprintf("%d processes named %s started, not one", starts[name], name))
+		}
+	}
+	for _, l := range dispatchLogs {
+		if l.T.Before(run.T0) {
+			problems = append(problems, fmt.Sprintf("%s logged %q at %s, before measured T0", l.Process, l.Message, stamp(l.T)))
+			break
+		}
+	}
+	preparedSHA := map[string]bool{}
+	for _, a := range prepared {
+		preparedSHA[a.SHA] = true
+		if crHeadKind(a.Kind) != crKindPrepared {
+			problems = append(problems, fmt.Sprintf("preparation head %d is of kind %q, not %q", a.Number, a.Kind, crKindPrepared))
+		}
+	}
+	want := run.Options.Inputs.PreparedHeads
+	if run.Probe {
+		want = 0
+	}
+	if len(prepared) != want {
+		problems = append(problems, fmt.Sprintf("the listener-only preparation sent %d heads, not %d", len(prepared), want))
+	}
+	var lateSeen, strangerSeen bool
+	for _, w := range deliveries {
+		if c.FirstWebhook.IsZero() || w.T.Before(c.FirstWebhook) {
+			c.FirstWebhook = w.T
+		}
+		switch {
+		case preparedSHA[w.SHA]:
+			if w.Done.After(c.PreparationDone) {
+				c.PreparationDone = w.Done
+			}
+			if !w.Done.Before(run.T0) && !lateSeen {
+				lateSeen = true
+				problems = append(problems, fmt.Sprintf("preparation webhook %s ended at %s, not before measured T0", w.Delivery, stamp(w.Done)))
+			}
+		case w.T.Before(run.T0) && !strangerSeen:
+			strangerSeen = true
+			problems = append(problems, fmt.Sprintf("webhook %s of head %s went at %s, before measured T0, and the head is no prepared one", w.Delivery, w.SHA, stamp(w.T)))
+		}
+	}
+	if c.ObserverAttached.IsZero() || c.ObserverAttached.After(run.T0) || !c.FirstWebhook.IsZero() && c.ObserverAttached.After(c.FirstWebhook) {
+		problems = append(problems, "the observers were not attached before the first webhook and measured T0")
+	}
+	for _, a := range arrivals {
+		if a.Scheduled.Before(run.T0) {
+			problems = append(problems, fmt.Sprintf("measured arrival %d was scheduled at %s, before measured T0", a.Number, stamp(a.Scheduled)))
+			break
+		}
+	}
+	c.Cold = len(problems) == 0
+	return c, problems
+}
+
+// crPreparedHeads posts each prepared head: when its webhooks went to the listener alone, when
+// GitHub finished its run with no webhook, and when the listener wrote each read request of it,
+// with the window of the first.
+func crPreparedHeads(prepared []crArrival, deliveries []crWebhookLine, history []crHeadEvent, kv []crKVEntry, run *crRunRecord) []crPreparedHead {
+	out := make([]crPreparedHead, 0, len(prepared))
+	for _, a := range prepared {
+		p := crPreparedHead{Number: a.Number, SHA: a.SHA}
+		for _, w := range deliveries {
+			if w.SHA == a.SHA {
+				p.Webhooks = append(p.Webhooks, w.T)
+			}
+		}
+		for _, h := range history {
+			if h.SHA == a.SHA && h.Event == "completed" {
+				p.Completed = h.T
+			}
+		}
+		for _, e := range kv {
+			if e.Op == "put" && e.Kind == crKeyRead && crHeadSHAFromKey(e.Key) == a.SHA {
+				p.ReadRequests = append(p.ReadRequests, e.T)
+			}
+		}
+		if len(p.ReadRequests) > 0 {
+			p.FirstReadRequest = crWindow(p.ReadRequests[0], run.T0, run.Kill.SignalAt, run.MeasuredEnd)
+		}
+		out = append(out, p)
+	}
+	return out
+}
+
 func crSaveJudgment(dir string, j *crJudgment) error {
 	if err := crWriteJSON(filepath.Join(dir, "summary.json"), j); err != nil {
 		return err
@@ -904,15 +1144,35 @@ func crSaveJudgment(dir string, j *crJudgment) error {
 	for _, input := range j.Inputs {
 		fmt.Fprintf(&text, "%s=%s (default %s): %s\n", input.Flag, input.Value, input.Default, input.Source)
 	}
-	fmt.Fprintln(&text, "window\tverify requests\tverify distinct heads\tverify episodes\tsettled\tverify failed\tread requests\tread distinct heads\tread answered\tread failed\tverify max ms\tread max ms")
+	stamp := func(t time.Time) string { return t.Format(time.RFC3339Nano) }
+	stamps := func(ts []time.Time) string {
+		out := make([]string, len(ts))
+		for i, t := range ts {
+			out[i] = stamp(t)
+		}
+		return "[" + strings.Join(out, " ") + "]"
+	}
+	c := j.Chronology
+	fmt.Fprintf(&text, "chronology cold=%t: schema migrated %s, rows seeded %s, observers attached %s, first webhook %s, last preparation webhook done %s, measured T0 %s\n",
+		c.Cold, stamp(c.SchemaMigrated), stamp(c.Seeded), stamp(c.ObserverAttached), stamp(c.FirstWebhook), stamp(c.PreparationDone), stamp(c.T0))
+	for _, start := range c.DispatchStarts {
+		fmt.Fprintf(&text, "dispatch process %s started %s\n", start.Name, stamp(start.At))
+	}
+	for _, p := range j.Preparation {
+		fmt.Fprintf(&text, "prepared head %d %s: webhooks %s; finished on GitHub %s; read requests %s (first in %s)\n", p.Number, p.SHA, stamps(p.Webhooks), stamp(p.Completed), stamps(p.ReadRequests), p.FirstReadRequest)
+	}
+	fmt.Fprintln(&text, "window\tverify requests\tverify distinct heads\tverify episodes\tsettled\tverify failed\tread requests\tread distinct heads\tread answered\tread failed\tverify max ms\tread max ms\treconcile passes\theads_held max\theads_waiting max\tbackground required")
 	for _, w := range j.Windows {
-		fmt.Fprintf(&text, "%s\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%.3f\t%.3f\n", w.Name, w.VerifyRequests, w.VerifyDistinctHeads, w.VerifyEpisodes, w.VerifySettled, w.VerifyFailed, w.ReadRequests, w.ReadDistinctHeads, w.ReadAnswered, w.ReadFailed, w.VerifyMaxMs, w.ReadMaxMs)
+		fmt.Fprintf(&text, "%s\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%.3f\t%.3f\t%d\t%d\t%d\t%t\n", w.Name, w.VerifyRequests, w.VerifyDistinctHeads, w.VerifyEpisodes, w.VerifySettled, w.VerifyFailed, w.ReadRequests, w.ReadDistinctHeads, w.ReadAnswered, w.ReadFailed, w.VerifyMaxMs, w.ReadMaxMs, w.ReconcilePasses, w.HeadsHeldMax, w.HeadsWaitingMax, w.BackgroundRequired)
 	}
 	for _, hour := range j.Hours {
 		fmt.Fprintf(&text, "measured hour %d: distinct verify-request heads=%d (chosen minimum %d), distinct read-request heads=%d\n", hour.Hour, hour.VerifyDistinctHeads, hour.MinimumVerify, hour.ReadDistinctHeads)
 	}
-	fmt.Fprintf(&text, "give-ups=%d; already-settled-head give-ups=%d; stale-stamp observations=%d\n", j.ListenerGiveUps, j.SettledHeadGiveUps, j.StaleStamps)
+	fmt.Fprintf(&text, "give-ups=%d; already-settled-head give-ups=%d; stale-stamp observations=%d; injected GitHub 502 answers=%d\n", j.ListenerGiveUps, j.SettledHeadGiveUps, j.StaleStamps, j.InjectedFaults)
 	fmt.Fprintf(&text, "reconcile heads_held observed min=%d max=%d over %d pass lines (process-local retry waits, not listener waiting records)\n", j.ReconcileHeldMin, j.ReconcileHeldMax, j.ReconcilePasses)
+	for _, pass := range j.ReconcileLines {
+		fmt.Fprintf(&text, "reconcile pass %s %s %s: heads_held=%d heads_waiting=%d heads_failed=%d heads_unread=%d heads=%d deadline_reached=%t\n", stamp(pass.T), pass.Process, pass.Window, pass.HeadsHeld, pass.HeadsWaiting, pass.HeadsFailed, pass.HeadsUnread, pass.Heads, pass.Deadline)
+	}
 	for _, reason := range j.Reasons {
 		fmt.Fprintln(&text, reason)
 	}

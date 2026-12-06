@@ -38,7 +38,7 @@ type crOptions struct {
 	Scratch, StackRoot, Out                    string
 	Binaries                                   crBinaries
 	DispatchCommit, ListenerCommit, BaseCommit string
-	Warmup, Drain                              time.Duration
+	Drain                                      time.Duration
 	WebhookConcurrency                         int
 	MaxArrivalLateness                         time.Duration
 	Inputs                                     crInputs
@@ -59,7 +59,6 @@ func runCIRequested(args []string) error {
 	fs.StringVar(&o.DispatchCommit, "dispatch-commit", "", "full source commit both Dispatch binaries were built from (required; checked against embedded VCS information when present)")
 	fs.StringVar(&o.ListenerCommit, "listener-commit", "", "listener source commit (required)")
 	fs.StringVar(&o.BaseCommit, "base-commit", "", "merge-base source commit; baseline requires dispatch-commit equal to this (required for baseline)")
-	fs.DurationVar(&o.Warmup, "warmup", 15*time.Minute, "real webhook warm-up before measured T0 (at least 10m)")
 	fs.DurationVar(&o.Drain, "drain", 31*time.Minute, "observation after the last arrival: quiet 10m + read 10m + verify 10m (at least 31m)")
 	fs.IntVar(&o.WebhookConcurrency, "webhook-concurrency", 8, "maximum heads whose webhook deliveries are in flight")
 	fs.DurationVar(&o.MaxArrivalLateness, "max-arrival-lateness", 10*time.Second, "refuse a run whose driver starts an arrival later than this")
@@ -155,8 +154,8 @@ func (o *crOptions) check() error {
 		}
 		*path = abs
 	}
-	if o.Warmup < 10*time.Minute || o.Drain < 31*time.Minute {
-		return errors.New("-warmup must be at least 10m and -drain at least 31m; production quiet/request/episode constants are never changed")
+	if o.Drain < 31*time.Minute {
+		return errors.New("-drain must be at least 31m; production quiet/request/episode constants are never changed")
 	}
 	if o.WebhookConcurrency < 1 || o.MaxArrivalLateness <= 0 {
 		return errors.New("-webhook-concurrency and -max-arrival-lateness must be positive")
@@ -223,6 +222,18 @@ type crKillRecord struct {
 	Takeover  crLeaseSample `json:"takeover"`
 }
 
+// crProcessTime is one moment of one named process: in run.json, when the harness first read a
+// Dispatch process's /healthz answering ok, after measured T0 and its traffic had begun; in the
+// judgment, when a Dispatch process started.
+type crProcessTime struct {
+	Name string    `json:"name"`
+	At   time.Time `json:"at"`
+}
+
+// crRunRecord is run.json. The chronology is cold: Schema and Seeded, the observers, the lease
+// poller and the listener-only preparation (PreparationStart, preparation.jsonl) all come before
+// T0, with no Dispatch process; T0 is the moment just before both tested Dispatch processes start
+// (Processes), and measured traffic starts there, before either answers /healthz (Healthy).
 type crRunRecord struct {
 	Version              int               `json:"version"`
 	Mode                 string            `json:"mode"`
@@ -234,13 +245,16 @@ type crRunRecord struct {
 	Resources            map[string]string `json:"resources"`
 	BinaryRecords        []crBinaryRecord  `json:"binaries"`
 	Ports                crPorts           `json:"ports"`
+	Schema               crSchemaRecord    `json:"schema"`
+	Seeded               time.Time         `json:"seeded"`
 	KVIdentity           int64             `json:"kv_stream_identity"`
 	ObserverAttached     time.Time         `json:"observer_attached"`
-	TrafficStart         time.Time         `json:"traffic_start"`
+	PreparationStart     time.Time         `json:"preparation_start"`
 	T0                   time.Time         `json:"t0"`
+	Healthy              []crProcessTime   `json:"dispatch_healthy"`
 	MeasuredEnd          time.Time         `json:"measured_end"`
 	ObservationEnd       time.Time         `json:"observation_end"`
-	RealElapsedSeconds   float64           `json:"real_elapsed_seconds_from_traffic_start"`
+	RealElapsedSeconds   float64           `json:"real_elapsed_seconds_from_t0"`
 	Kill                 crKillRecord      `json:"kill"`
 	KVObserver           crObserverRecord  `json:"kv_observer"`
 	NotificationObserver crObserverRecord  `json:"notification_observer"`
@@ -298,13 +312,13 @@ func crExecute(o crOptions, record *crRunRecord) (err error) {
 	var fakeServer *crGitHubServer
 	var kv, notifications *crStreamObserver
 	var lease *crLeasePoller
-	var driveDone chan error
+	var prepareDone, driveDone chan error
 	var stopping atomic.Bool
-	var trafficClock time.Time
+	var t0Clock time.Time
 	faults := make(chan error, 1)
 	defer func() {
-		if !trafficClock.IsZero() {
-			record.RealElapsedSeconds = time.Since(trafficClock).Seconds()
+		if !t0Clock.IsZero() {
+			record.RealElapsedSeconds = time.Since(t0Clock).Seconds()
 		}
 		select {
 		case e := <-faults:
@@ -313,6 +327,9 @@ func crExecute(o crOptions, record *crRunRecord) (err error) {
 		}
 		stopping.Store(true)
 		cancel()
+		if prepareDone != nil {
+			<-prepareDone
+		}
 		if driveDone != nil {
 			<-driveDone
 		}
@@ -405,6 +422,10 @@ func crExecute(o crOptions, record *crRunRecord) (err error) {
 	if err != nil {
 		return err
 	}
+	preparationLog, err := newLog("preparation")
+	if err != nil {
+		return err
+	}
 	key, err := rsa.GenerateKey(rand.Reader, 2048)
 	if err != nil {
 		return err
@@ -433,6 +454,17 @@ func crExecute(o crOptions, record *crRunRecord) (err error) {
 	}
 	if err := supervisor.initPostgres(ctx, o.Binaries, p); err != nil {
 		return err
+	}
+	// The schema and the rows come before measured T0 from this process alone: no Dispatch process
+	// runs, so no reconcile pass reads a seeded row before T0.
+	if record.Schema, err = crMigrate(ctx, crDSN(p.Postgres, "ci-requested-migrate")); err != nil {
+		return err
+	}
+	if !o.Probe {
+		if err := crSeedHeads(ctx, crDSN(p.Postgres, "ci-requested-seed"), fake, o.Inputs); err != nil {
+			return err
+		}
+		record.Seeded = time.Now().UTC()
 	}
 	_, err = supervisor.start("nats", o.Binaries.NATS, nil, false, "-js", "-a", "127.0.0.1", "-p", fmt.Sprint(p.NATS), "-m", fmt.Sprint(p.Monitor), "-sd", filepath.Join(o.Out, "runtime", "nats"))
 	if err != nil {
@@ -500,25 +532,6 @@ func crExecute(o crOptions, record *crRunRecord) (err error) {
 			}
 		}(obs)
 	}
-	a, err := supervisor.dispatch(crDispatchA, p.DispatchA, o.Binaries, p, appPEM, apiToken, agentToken, signingKey)
-	if err != nil {
-		return err
-	}
-	if err := crEventually(ctx, 3*time.Minute, func(ctx context.Context) error { return crHTTPReady(ctx, crURL(p.DispatchA)+"/healthz", "", true) }); err != nil {
-		return err
-	}
-	if !o.Probe {
-		if err := crSeedHeads(ctx, crDSN(p.Postgres, "ci-requested-seed"), fake, o.Inputs); err != nil {
-			return err
-		}
-	}
-	b, err := supervisor.dispatch(crDispatchB, p.DispatchB, o.Binaries, p, appPEM, apiToken, agentToken, signingKey)
-	if err != nil {
-		return err
-	}
-	if err := crEventually(ctx, 3*time.Minute, func(ctx context.Context) error { return crHTTPReady(ctx, crURL(p.DispatchB)+"/healthz", "", true) }); err != nil {
-		return err
-	}
 	lease, err = startCrLeasePoller(ctx, crDSN(p.Postgres, "ci-requested-lease-observer"), leaseLog)
 	if err != nil {
 		return err
@@ -530,14 +543,86 @@ func crExecute(o crOptions, record *crRunRecord) (err error) {
 		case <-ctx.Done():
 		}
 	}()
-	trafficClock = time.Now()
-	record.TrafficStart = trafficClock.UTC()
+	faulted := func() error {
+		select {
+		case e := <-faults:
+			return e
+		default:
+			return ctx.Err()
+		}
+	}
+	if !o.Probe {
+		// The listener alone takes the preparation's real signed webhooks, from crPrepareFirst to
+		// crPrepareLast before T0, as production's listener had served before a Dispatch rollout.
+		// Its read requests fall due after T0; preparation is no Dispatch warm-up.
+		planned := time.Now().UTC().Add(crPrepareFirst + time.Second)
+		record.PreparationStart = planned.Add(-crPrepareFirst)
+		plan := crPreparationPlan(planned, o.Inputs)
+		prepareDone = make(chan error, 1)
+		go func() {
+			prepareDone <- crDrive(ctx, fake, crURL(p.Listener), webhookSecret, o.Inputs, plan, o.WebhookConcurrency, o.MaxArrivalLateness, preparationLog, webhookLog)
+		}()
+		if err := crWriteJSON(filepath.Join(o.Out, "run.json"), record); err != nil {
+			return err
+		}
+		atT0 := time.NewTimer(time.Until(planned))
+		defer atT0.Stop()
+		for waiting := true; waiting; {
+			select {
+			case <-ctx.Done():
+				return faulted()
+			case e := <-prepareDone:
+				prepareDone = nil
+				if e != nil {
+					return fmt.Errorf("preparation: %w", e)
+				}
+			case <-atT0.C:
+				waiting = false
+			}
+		}
+	}
+	// Measured T0 is the start of the two tested Dispatch processes, and measured traffic begins
+	// there: neither process has served, and their start-up is inside measured time.
+	t0Clock = time.Now()
+	record.T0 = t0Clock.UTC()
+	record.MeasuredEnd = record.T0.Add(crMeasuredDuration)
+	record.Kill.Scheduled = record.T0.Add(time.Hour)
+	fake.injectFailures(record.T0, record.T0.Add(o.Inputs.InjectedFailureWindow))
+	a, err := supervisor.dispatch(crDispatchA, p.DispatchA, o.Binaries, p, appPEM, apiToken, agentToken, signingKey)
+	if err != nil {
+		return err
+	}
+	b, err := supervisor.dispatch(crDispatchB, p.DispatchB, o.Binaries, p, appPEM, apiToken, agentToken, signingKey)
+	if err != nil {
+		return err
+	}
 	if o.Probe {
-		h := crNewHead(crKindSettled, 1_000_000, crHeadSHA(1_000_000), o.Inputs.shape(), record.TrafficStart)
-		fake.register(h, record.TrafficStart)
+		h := crNewHead(crKindSettled, 1_000_000, crHeadSHA(1_000_000), o.Inputs.shape(), record.T0)
+		fake.register(h, record.T0)
 		if err := crSendHead(ctx, fake, crURL(p.Listener), webhookSecret, h.SHA, webhookLog); err != nil {
 			return err
 		}
+	} else {
+		plan := crArrivalPlan(record.T0, record.MeasuredEnd, o.Inputs)
+		driveDone = make(chan error, 1)
+		go func() {
+			driveDone <- crDrive(ctx, fake, crURL(p.Listener), webhookSecret, o.Inputs, plan, o.WebhookConcurrency, o.MaxArrivalLateness, arrivalsLog, webhookLog)
+		}()
+	}
+	// Each process's health is a prerequisite read after T0, never a wait before it.
+	for _, d := range []struct {
+		name string
+		port int
+	}{{crDispatchA, p.DispatchA}, {crDispatchB, p.DispatchB}} {
+		if err := crEventually(ctx, 3*time.Minute, func(ctx context.Context) error { return crHTTPReady(ctx, crURL(d.port)+"/healthz", "", true) }); err != nil {
+			return fmt.Errorf("%s: %w", d.name, err)
+		}
+		record.Healthy = append(record.Healthy, crProcessTime{Name: d.name, At: time.Now().UTC()})
+	}
+	if err := crWriteJSON(filepath.Join(o.Out, "run.json"), record); err != nil {
+		return err
+	}
+	if o.Probe {
 		if err := crEventually(ctx, 3*time.Minute, func(context.Context) error {
 			if notificationLog.count() == 0 {
 				return errors.New("waiting for actual listener settlement notification")
@@ -549,16 +634,6 @@ func crExecute(o crOptions, record *crRunRecord) (err error) {
 		record.ObservationEnd, record.Completed = time.Now().UTC(), true
 		return nil
 	}
-	record.T0 = record.TrafficStart.Add(o.Warmup)
-	record.MeasuredEnd = record.T0.Add(crMeasuredDuration)
-	record.Kill.Scheduled = record.T0.Add(time.Hour)
-	driveDone = make(chan error, 1)
-	go func() {
-		driveDone <- crDrive(ctx, fake, crURL(p.Listener), webhookSecret, o.Inputs, record.TrafficStart, record.MeasuredEnd, o.WebhookConcurrency, o.MaxArrivalLateness, arrivalsLog, webhookLog)
-	}()
-	if err := crWriteJSON(filepath.Join(o.Out, "run.json"), record); err != nil {
-		return err
-	}
 	ticker := time.NewTicker(time.Minute)
 	defer ticker.Stop()
 	end := time.NewTimer(time.Until(record.MeasuredEnd.Add(o.Drain)))
@@ -567,15 +642,8 @@ func crExecute(o crOptions, record *crRunRecord) (err error) {
 	defer killAt.Stop()
 	for {
 		select {
-		case e := <-faults:
-			return e
 		case <-ctx.Done():
-			select {
-			case e := <-faults:
-				return e
-			default:
-				return ctx.Err()
-			}
+			return faulted()
 		case <-killAt.C:
 			if err := crKillHolder(ctx, lease, a, b, &record.Kill); err != nil {
 				return err
@@ -596,13 +664,18 @@ func crExecute(o crOptions, record *crRunRecord) (err error) {
 					return err
 				}
 			}
+		case e := <-prepareDone:
+			prepareDone = nil
+			if e != nil {
+				return fmt.Errorf("preparation: %w", e)
+			}
 		case e := <-driveDone:
 			driveDone = nil
 			if e != nil {
 				return e
 			}
 		case <-end.C:
-			if driveDone != nil {
+			if driveDone != nil || prepareDone != nil {
 				return errors.New("the event driver did not finish by the end of the drain")
 			}
 			record.ObservationEnd, record.Completed = time.Now().UTC(), true

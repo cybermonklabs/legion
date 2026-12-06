@@ -1,7 +1,12 @@
 package main
 
 import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -58,7 +63,7 @@ func TestCIRequestedJudgeProtocolBoundaries(t *testing.T) {
 		offset time.Duration
 		want   string
 	}{
-		{-time.Nanosecond, "warmup"}, {0, "first-10m"}, {10*time.Minute - time.Nanosecond, "first-10m"},
+		{-time.Nanosecond, "preparation"}, {0, "first-10m"}, {10*time.Minute - time.Nanosecond, "first-10m"},
 		{10 * time.Minute, "rest-first-hour"}, {time.Hour, "rest-first-hour"}, {kill.Sub(t0), "10m-after-kill"},
 		{kill.Sub(t0) + 10*time.Minute, "rest-second-hour"}, {2 * time.Hour, "drain"},
 	} {
@@ -135,7 +140,7 @@ func TestCIRequestedJudgeCountsActualDistinctHeads(t *testing.T) {
 	run := crRunRecord{T0: t0, MeasuredEnd: end, Kill: crKillRecord{SignalAt: kill}}
 	run.Options.Inputs.MinimumDistinctVerifyPerHour = 2
 	windows := map[string]*crWindowSummary{}
-	for _, name := range []string{"warmup", "first-10m", "rest-first-hour", "10m-after-kill", "rest-second-hour", "drain"} {
+	for _, name := range []string{"preparation", "first-10m", "rest-first-hour", "10m-after-kill", "rest-second-hour", "drain"} {
 		windows[name] = &crWindowSummary{Name: name}
 	}
 	request := func(kind, head, op string, at time.Time) crKVEntry {
@@ -184,7 +189,7 @@ func TestCIRequestedJudgeCountsActualDistinctHeads(t *testing.T) {
 		t.Errorf("distinct actual request heads per hour: got %+v, want %+v", hours, wantHours)
 	}
 	for name, want := range map[string][2]int{
-		"warmup":           {1, 0},
+		"preparation":      {1, 0},
 		"first-10m":        {3, 1},
 		"rest-first-hour":  {2, 2},
 		"10m-after-kill":   {2, 1},
@@ -200,5 +205,426 @@ func TestCIRequestedJudgeCountsActualDistinctHeads(t *testing.T) {
 	// still ask about two cistore records.
 	if crRecordKeyOf(crKeyVerify+"."+a1) == crRecordKeyOf(crKeyVerify+"."+a2) {
 		t.Error("request correlation must keep the pull-request number")
+	}
+}
+
+// crFixtureStream is the CI bucket's stream identity in every crEvidence run.
+const crFixtureStream int64 = 424242
+
+// crEvidence is a whole ci-requested result directory as crJudgeRun reads it back: a valid run
+// that each row of a test then changes in one place. passes are the actual reconcile pass lines,
+// written into their processes' logs by write.
+type crEvidence struct {
+	run         crRunRecord
+	kv          []crKVEntry
+	notes       []crNotification
+	history     []crHeadEvent
+	calls       []crGitHubRequest
+	arrivals    []crArrival
+	preparation []crArrival
+	webhooks    []crWebhookLine
+	leases      []crLeaseSample
+	listener    []string
+	dispatch    map[string][]string
+	passes      []crReconcilePass
+}
+
+// crValidEvidence is a cold run of mode the judge accepts: the schema, the rows and one prepared
+// head's webhooks before T0 with no Dispatch process, both Dispatch processes started at T0, a
+// verify request and a read request answered in each required window, the hour-one kill and its
+// takeover, a reconcile pass line every five minutes with heads held and waiting, one planned 502
+// of a background-failing head, and, in a baseline, a give-up of a head GitHub had settled.
+func crValidEvidence(mode string) *crEvidence {
+	t0 := time.Date(2026, time.December, 6, 12, 0, 0, 0, time.UTC)
+	kill := t0.Add(time.Hour + 250*time.Millisecond)
+	end := t0.Add(crMeasuredDuration)
+	drain := 31 * time.Minute
+	const dispatchBin = "/fixture/bin/envoy-dispatch"
+	e := &crEvidence{dispatch: map[string][]string{}}
+	e.run = crRunRecord{
+		Version: 1, Mode: mode, Started: t0.Add(-15 * time.Minute), Ended: end.Add(drain),
+		Options: crOptions{Mode: mode, Drain: drain, Binaries: crBinaries{Dispatch: dispatchBin, Listener: "/fixture/bin/envoy-listener"},
+			Inputs: crInputs{MinimumDistinctVerifyPerHour: 1, PreparedHeads: 1, InjectedFailureWindow: crDefaultInjectedFailureWindow}},
+		Resources:        map[string]string{"gomaxprocs": "2"},
+		Schema:           crSchemaRecord{MigratedAt: t0.Add(-12 * time.Minute), Applied: 300, Newest: 20261201000000},
+		Seeded:           t0.Add(-11 * time.Minute),
+		KVIdentity:       crFixtureStream,
+		ObserverAttached: t0.Add(-10 * time.Minute),
+		PreparationStart: t0.Add(-crPrepareFirst),
+		T0:               t0, MeasuredEnd: end, ObservationEnd: end.Add(drain), RealElapsedSeconds: (crMeasuredDuration + drain).Seconds(),
+		Kill: crKillRecord{Scheduled: t0.Add(time.Hour), Sample: crLeaseSample{T: kill.Add(-100 * time.Millisecond), Holder: crDispatchA, Holders: 1},
+			SignalAt: kill, PID: 101, Name: crDispatchA, Signal: "SIGKILL", ExitedAt: kill.Add(10 * time.Millisecond),
+			Takeover: crLeaseSample{T: kill.Add(30 * time.Second), Holder: crDispatchB, Holders: 1}},
+		KVObserver:           crObserverRecord{Stream: crKVStream, CaughtUp: true},
+		NotificationObserver: crObserverRecord{Stream: "notifications", CaughtUp: true},
+		Processes: []crProcessRecord{
+			{Name: "postgres", PID: 90, Binary: "/fixture/bin/postgres", Started: t0.Add(-13 * time.Minute)},
+			{Name: "nats", PID: 91, Binary: "/fixture/bin/nats-server", Started: t0.Add(-11 * time.Minute)},
+			{Name: "listener", PID: 92, Binary: "/fixture/bin/envoy-listener", Started: t0.Add(-11 * time.Minute)},
+			{Name: crDispatchA, PID: 101, Binary: dispatchBin, Started: t0.Add(2 * time.Millisecond), Exited: kill.Add(10 * time.Millisecond), Exit: "signal: killed"},
+			{Name: crDispatchB, PID: 102, Binary: dispatchBin, Started: t0.Add(4 * time.Millisecond)},
+		},
+		Completed: true,
+	}
+	e.leases = []crLeaseSample{{T: t0.Add(-10 * time.Minute)}, {T: t0.Add(5 * time.Second), Holder: crDispatchA, Holders: 1}, {T: kill.Add(30 * time.Second), Holder: crDispatchB, Holders: 1}}
+	e.listenerLog(t0.Add(-11*time.Minute), "ci: settlements wait for Dispatch's verify (ENVOY_CI_VERIFY=on)")
+	for _, name := range []string{crDispatchA, crDispatchB} {
+		e.dispatchLog(name, t0.Add(time.Second), "dispatch: reconciling the CI records GitHub's webhook never delivered", "interval", "5m0s")
+	}
+	for at := t0.Add(30 * time.Second); at.Before(end.Add(drain)); at = at.Add(5 * time.Minute) {
+		process := crDispatchA
+		if !at.Before(kill) {
+			process = crDispatchB
+		}
+		e.passes = append(e.passes, crReconcilePass{T: at, Process: process, HeadsUnread: 5, Heads: 5, HeadsFailed: 1, HeadsWaiting: 2, HeadsHeld: 3})
+	}
+	var rev uint64
+	next := func() uint64 {
+		rev++
+		return rev
+	}
+	key := func(n int) string { return crOwner + "." + crRepo + ".pr" + strconv.Itoa(n) + "." + crHeadSHA(n) }
+	// sent registers head n of kind on the fake and sends its webhook at at.
+	sent := func(n int, kind crHeadKind, at time.Time, arrivals *[]crArrival) {
+		sha := crHeadSHA(n)
+		registered := crHeadEvent{T: at, Event: "registered", Kind: string(kind), Number: n, SHA: sha, Runs: 1, Suites: 1}
+		if kind.withheld() {
+			registered.UnfinishedRuns, registered.UnfinishedSuites = []uint64{uint64(n)*10000 + 1}, []uint64{uint64(n)*100 + 1}
+		}
+		e.history = append(e.history, registered)
+		*arrivals = append(*arrivals, crArrival{Scheduled: at, Started: at.Add(time.Millisecond), Finished: at.Add(30 * time.Millisecond), Number: n, SHA: sha, Kind: string(kind)})
+		e.webhooks = append(e.webhooks, crWebhookLine{T: at.Add(2 * time.Millisecond), Done: at.Add(12 * time.Millisecond), Delivery: "ci-requested-" + sha + "-0", SHA: sha, Event: "check_run", Status: 200})
+		if kind.withheld() {
+			e.history = append(e.history, crHeadEvent{T: at.Add(time.Minute), Event: "completed", Kind: string(kind), Number: n, SHA: sha})
+		}
+	}
+	// settle is head n's verify request at c, answered and settled with its notification.
+	settle := func(n int, c time.Time) {
+		head, sha := key(n), crHeadSHA(n)
+		const episode = 1
+		sent(n, crKindSettled, c.Add(-time.Minute), &e.arrivals)
+		request := next()
+		e.kv = append(e.kv,
+			crKVEntry{Rev: request, T: c, Op: "put", Kind: crKeyVerify, Key: "verify." + head, Generation: episode},
+			crKVEntry{Rev: next(), T: c.Add(2 * time.Second), Op: "put", Kind: crKeyRecord, Key: head,
+				Rec: &crRecordSummary{VerifiedRev: request, VerifiedStream: crFixtureStream, ClaimGeneration: episode, Checks: 1, Suites: 1, AllSuccessful: true}})
+		e.listenerLog(c.Add(3*time.Second), "checks settlement published", "owner", crOwner, "repo", crRepo, "number", strconv.Itoa(n), "sha", sha, "generation", episode, "verify_request", request)
+		e.notes = append(e.notes, crNotification{Seq: uint64(len(e.notes) + 1), T: c.Add(3 * time.Second),
+			DedupeKey: fmt.Sprintf("github.checks.%s/%s.pr.%d.%s.g%d", crOwner, crRepo, n, sha, episode)})
+	}
+	// read is the listener's read request of withheld head n at c, which process answers with
+	// GitHub's whole, finished head before it deletes the request.
+	read := func(n int, c time.Time, process string) {
+		head, sha := key(n), crHeadSHA(n)
+		request := next()
+		e.kv = append(e.kv, crKVEntry{Rev: request, T: c, Op: "put", Kind: crKeyRead, Key: "read." + head})
+		for i, route := range []string{crRouteCheckRuns, crRouteCheckSuites, crRouteStatus} {
+			objects := 1
+			if route == crRouteStatus {
+				objects = 0
+			}
+			e.calls = append(e.calls, crGitHubRequest{T: c.Add(time.Second + time.Duration(i)*time.Millisecond), Done: c.Add(2 * time.Second), Method: "GET",
+				Route: route, Status: 200, SHA: sha, Number: n, Page: 1, PerPage: 100, Objects: objects, Total: objects})
+		}
+		e.kv = append(e.kv, crKVEntry{Rev: next(), T: c.Add(3 * time.Second), Op: "put", Kind: crKeyRecord, Key: head, Rec: &crRecordSummary{Checks: 1, Suites: 1, AllSuccessful: true}})
+		e.dispatchLog(process, c.Add(4*time.Second), "ci verify read a held head from GitHub", "repository", crOwner+"/"+crRepo, "pr", n, "sha", sha, "request", request)
+		e.kv = append(e.kv, crKVEntry{Rev: next(), T: c.Add(5 * time.Second), Op: "del", Kind: crKeyRead, Key: "read." + head})
+	}
+	// The background cohorts, seeded: GitHub holds no CI of either, and the failing head's first
+	// read meets the planned 502.
+	const empty, failing, prepared = 3, 5, 701
+	for _, n := range []int{empty, failing} {
+		kind := crKindEmpty
+		if n == failing {
+			kind = crKindFailing
+		}
+		e.history = append(e.history, crHeadEvent{T: e.run.Seeded, Event: "registered", Kind: string(kind), Number: n, SHA: crHeadSHA(n)})
+	}
+	sent(prepared, crKindPrepared, t0.Add(-crPrepareFirst), &e.preparation)
+	read(prepared, t0.Add(time.Minute), crDispatchA)
+	settle(1_000_001, t0.Add(2*time.Minute))
+	e.calls = append(e.calls, crGitHubRequest{T: t0.Add(3 * time.Minute), Done: t0.Add(3*time.Minute + 700*time.Millisecond), Method: "GET",
+		Route: crRouteCheckRuns, Status: 502, DelayMs: 688, Injected: true, Auth: "token", SHA: crHeadSHA(failing), Number: failing, Note: "injected 502"})
+	sent(1_000_002, crKindWithheld, t0.Add(9*time.Minute), &e.arrivals)
+	read(1_000_002, t0.Add(20*time.Minute), crDispatchA)
+	settle(1_000_003, t0.Add(25*time.Minute))
+	if mode == "baseline" {
+		n := 1_000_004
+		sent(n, crKindSettled, t0.Add(29*time.Minute), &e.arrivals)
+		request := next()
+		e.kv = append(e.kv, crKVEntry{Rev: request, T: t0.Add(30 * time.Minute), Op: "put", Kind: crKeyVerify, Key: "verify." + key(n), Generation: 1})
+		e.listenerLog(t0.Add(40*time.Minute), "checks verify gave up; the head is not announced until Dispatch answers a later episode",
+			"owner", crOwner, "repo", crRepo, "number", strconv.Itoa(n), "sha", crHeadSHA(n), "request", request)
+	}
+	sent(1_000_005, crKindWithheld, kill.Add(-9*time.Minute), &e.arrivals)
+	read(1_000_005, kill.Add(2*time.Minute), crDispatchB)
+	settle(1_000_006, kill.Add(3*time.Minute))
+	return e
+}
+
+// listenerLog adds one of the listener's JSON log lines.
+func (e *crEvidence) listenerLog(at time.Time, msg string, fields ...any) {
+	line := map[string]any{"time": at.Format(time.RFC3339Nano), "level": "INFO", "msg": msg}
+	for i := 0; i+1 < len(fields); i += 2 {
+		line[fields[i].(string)] = fields[i+1]
+	}
+	b, err := json.Marshal(line)
+	if err != nil {
+		panic(err)
+	}
+	e.listener = append(e.listener, string(b))
+}
+
+// dispatchLog adds one of process's text log lines, as Dispatch's slog text handler writes them.
+func (e *crEvidence) dispatchLog(process string, at time.Time, msg string, fields ...any) {
+	var line strings.Builder
+	fmt.Fprintf(&line, "time=%s level=INFO msg=%s", at.Format(time.RFC3339Nano), strconv.Quote(msg))
+	for i := 0; i+1 < len(fields); i += 2 {
+		fmt.Fprintf(&line, " %s=%v", fields[i], fields[i+1])
+	}
+	e.dispatch[process] = append(e.dispatch[process], line.String())
+}
+
+// process is the run's record of the child named name.
+func (e *crEvidence) process(t *testing.T, name string) *crProcessRecord {
+	t.Helper()
+	for i := range e.run.Processes {
+		if e.run.Processes[i].Name == name {
+			return &e.run.Processes[i]
+		}
+	}
+	t.Fatalf("no process %s", name)
+	return nil
+}
+
+// window is the window of at in the evidence's run.
+func (e *crEvidence) window(at time.Time) string {
+	return crWindow(at, e.run.T0, e.run.Kill.SignalAt, e.run.MeasuredEnd)
+}
+
+// judge writes the evidence into a directory of the test's own and judges it as
+// `loadgen ci-requested-judge` does.
+func (e *crEvidence) judge(t *testing.T) *crJudgment {
+	t.Helper()
+	dir := t.TempDir()
+	if err := crWriteJSON(filepath.Join(dir, "run.json"), e.run); err != nil {
+		t.Fatal(err)
+	}
+	crWriteRows(t, filepath.Join(dir, "kv.jsonl"), e.kv)
+	crWriteRows(t, filepath.Join(dir, "notifications.jsonl"), e.notes)
+	crWriteRows(t, filepath.Join(dir, "github-heads.jsonl"), e.history)
+	crWriteRows(t, filepath.Join(dir, "github-requests.jsonl"), e.calls)
+	crWriteRows(t, filepath.Join(dir, "arrivals.jsonl"), e.arrivals)
+	crWriteRows(t, filepath.Join(dir, "preparation.jsonl"), e.preparation)
+	crWriteRows(t, filepath.Join(dir, "webhooks.jsonl"), e.webhooks)
+	crWriteRows(t, filepath.Join(dir, "lease.jsonl"), e.leases)
+	logs := map[string][]string{"listener": e.listener}
+	for _, name := range []string{crDispatchA, crDispatchB} {
+		logs[name] = slices.Clone(e.dispatch[name])
+	}
+	for _, pass := range e.passes {
+		logs[pass.Process] = append(logs[pass.Process], fmt.Sprintf(`time=%s level=INFO msg="ci reconcile pass" heads_unread=%d heads_recorded=0 heads=%d records=0 rate_limited=false requests=%d heads_failed=%d heads_waiting=%d heads_held=%d heads_given_up=0 listener_marks=true marks_read=true deadline_reached=%t duration=1.5s`,
+			pass.T.Format(time.RFC3339Nano), pass.HeadsUnread, pass.Heads, 3*pass.Heads, pass.HeadsFailed, pass.HeadsWaiting, pass.HeadsHeld, pass.Deadline))
+	}
+	if err := os.Mkdir(filepath.Join(dir, "logs"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for name, lines := range logs {
+		if err := os.WriteFile(filepath.Join(dir, "logs", name+".log"), []byte(strings.Join(lines, "\n")+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	j, err := crJudgeRun(dir)
+	if err != nil {
+		t.Fatalf("judge: %v", err)
+	}
+	return j
+}
+
+// crWriteRows writes rows as the run writes an evidence file, one JSON value a line.
+func crWriteRows[T any](t *testing.T, path string, rows []T) {
+	t.Helper()
+	f, err := crCreateJSONL(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range rows {
+		f.write(row)
+	}
+	if err := f.close(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// crRequireVerdict fails the test unless j's verdict is verdict and, for each of reasons, one of
+// j's reasons holds it.
+func crRequireVerdict(t *testing.T, j *crJudgment, verdict string, reasons ...string) {
+	t.Helper()
+	wantOK := verdict == "FIXED_PASS" || verdict == "BASELINE_REPRODUCED"
+	if j.Verdict != verdict || j.OK != wantOK {
+		t.Fatalf("verdict %s (ok %t), want %s; reasons: %q", j.Verdict, j.OK, verdict, j.Reasons)
+	}
+	for _, want := range reasons {
+		if !slices.ContainsFunc(j.Reasons, func(reason string) bool { return strings.Contains(reason, want) }) {
+			t.Errorf("no reason holds %q; reasons: %q", want, j.Reasons)
+		}
+	}
+}
+
+func TestCIRequestedJudgeRejectsWarmDispatch(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name    string
+		change  func(t *testing.T, e *crEvidence)
+		verdict string
+		reason  string
+	}{
+		{"both processes start cold at T0", func(*testing.T, *crEvidence) {}, "BASELINE_REPRODUCED", ""},
+		{"one process served and reconciled before T0", func(t *testing.T, e *crEvidence) {
+			warm := e.run.T0.Add(-15 * time.Minute)
+			e.process(t, crDispatchA).Started = warm
+			e.dispatchLog(crDispatchA, warm.Add(time.Second), "dispatch: reconciling the CI records GitHub's webhook never delivered", "interval", "5m0s")
+			e.passes = append(e.passes, crReconcilePass{T: warm.Add(30 * time.Second), Process: crDispatchA, HeadsUnread: 5, Heads: 5, HeadsWaiting: 5})
+		}, "INVALID", "before measured T0"},
+		{"a Dispatch server migrated the schema before T0", func(t *testing.T, e *crEvidence) {
+			e.run.Processes = append(e.run.Processes, crProcessRecord{Name: "ci-requested-dispatch-bootstrap", PID: 93, Binary: e.run.Options.Binaries.Dispatch,
+				Started: e.run.T0.Add(-14 * time.Minute), Exited: e.run.T0.Add(-12 * time.Minute), Exit: "signal: terminated"})
+		}, "INVALID", "ran the tested Dispatch binary"},
+		{"the second process starts after measured time began without it", func(t *testing.T, e *crEvidence) {
+			e.process(t, crDispatchB).Started = e.run.T0.Add(2 * time.Minute)
+		}, "INVALID", "not within"},
+		{"a preparation webhook goes after T0", func(t *testing.T, e *crEvidence) {
+			for i := range e.webhooks {
+				if e.webhooks[i].SHA == e.preparation[0].SHA {
+					e.webhooks[i].T, e.webhooks[i].Done = e.run.T0.Add(time.Second), e.run.T0.Add(2*time.Second)
+				}
+			}
+		}, "INVALID", "not before measured T0"},
+		{"the rows are seeded after T0", func(t *testing.T, e *crEvidence) {
+			e.run.Seeded = e.run.T0.Add(time.Second)
+		}, "INVALID", "seeded before measured T0"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			e := crValidEvidence("baseline")
+			row.change(t, e)
+			j := e.judge(t)
+			if row.reason == "" {
+				crRequireVerdict(t, j, row.verdict)
+			} else {
+				crRequireVerdict(t, j, row.verdict, row.reason)
+			}
+			if j.Chronology.Cold != (row.reason == "") {
+				t.Errorf("chronology cold %t; reasons: %q", j.Chronology.Cold, j.Reasons)
+			}
+		})
+	}
+}
+
+func TestCIRequestedBaselineRequiresBackgroundCoverage(t *testing.T) {
+	t.Parallel()
+	// zero sets the counters of every pass line in windows to 0, held and waiting as named.
+	zero := func(held, waiting bool, windows ...string) func(*crEvidence) {
+		return func(e *crEvidence) {
+			for i := range e.passes {
+				if slices.Contains(windows, e.window(e.passes[i].T)) {
+					if held {
+						e.passes[i].HeadsHeld = 0
+					}
+					if waiting {
+						e.passes[i].HeadsWaiting = 0
+					}
+				}
+			}
+		}
+	}
+	later := []string{"preparation", "rest-first-hour", "10m-after-kill", "rest-second-hour", "drain"}
+	for _, row := range []struct {
+		name    string
+		mode    string
+		change  func(*crEvidence)
+		verdict string
+		reasons []string
+	}{
+		{"a baseline with held and waiting heads in both later windows", "baseline", func(*crEvidence) {}, "BASELINE_REPRODUCED", nil},
+		{"a baseline with no waiting head after the kill", "baseline", zero(false, true, "10m-after-kill"), "INVALID",
+			[]string{"coverage missing in window 10m-after-kill"}},
+		{"a baseline with no held head in the rest of the first hour", "baseline", zero(true, false, "rest-first-hour"), "INVALID",
+			[]string{"coverage missing in window rest-first-hour"}},
+		{"a baseline with no reconcile pass after the kill", "baseline", func(e *crEvidence) {
+			e.passes = slices.DeleteFunc(e.passes, func(pass crReconcilePass) bool { return e.window(pass.T) == "10m-after-kill" })
+		}, "INVALID", []string{"coverage missing in window 10m-after-kill"}},
+		{"a baseline whose background state is only in the first ten minutes", "baseline", zero(true, true, later...), "INVALID",
+			[]string{"coverage missing in window rest-first-hour", "coverage missing in window 10m-after-kill"}},
+		{"a fixed run that keeps no held or waiting head", "fixed", zero(true, true, crWindowNames...), "FIXED_PASS", nil},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			e := crValidEvidence(row.mode)
+			row.change(e)
+			j := e.judge(t)
+			crRequireVerdict(t, j, row.verdict, row.reasons...)
+			for _, w := range j.Windows {
+				if w.BackgroundRequired != (row.mode == "baseline" && crBackgroundWindow(w.Name)) {
+					t.Errorf("window %s: background required %t in a %s run", w.Name, w.BackgroundRequired, row.mode)
+				}
+			}
+			if row.mode == "fixed" {
+				for _, w := range j.Windows {
+					if w.HeadsHeldMax != 0 || w.HeadsWaitingMax != 0 {
+						t.Errorf("window %s reports heads_held max %d and heads_waiting max %d, not the zeros its pass lines logged", w.Name, w.HeadsHeldMax, w.HeadsWaitingMax)
+					}
+				}
+			}
+			if len(j.ReconcileLines) != len(e.passes) {
+				t.Errorf("%d reconcile pass lines posted, want each of the %d", len(j.ReconcileLines), len(e.passes))
+			}
+		})
+	}
+}
+
+func TestCIRequestedJudgeSeparatesInjectedFaults(t *testing.T) {
+	t.Parallel()
+	injected := func(e *crEvidence) *crGitHubRequest {
+		for i := range e.calls {
+			if e.calls[i].Injected {
+				return &e.calls[i]
+			}
+		}
+		panic("the evidence holds no injected answer")
+	}
+	for _, row := range []struct {
+		name    string
+		change  func(*crEvidence)
+		verdict string
+		reasons []string
+	}{
+		{"a planned 502 of a background-failing head", func(*crEvidence) {}, "BASELINE_REPRODUCED", nil},
+		{"an unplanned 502", func(e *crEvidence) { injected(e).Injected = false }, "INVALID",
+			[]string{"returned an unexpected 502"}},
+		{"a planned 502 after the injected-failure window", func(e *crEvidence) {
+			call := injected(e)
+			call.T, call.Done = e.run.T0.Add(100*time.Minute), e.run.T0.Add(100*time.Minute+time.Second)
+		}, "INVALID", []string{"outside the injected-failure window"}},
+		{"a planned 502 of a head GitHub holds CI of", func(e *crEvidence) {
+			call := injected(e)
+			call.SHA, call.Number = crHeadSHA(1_000_002), 1_000_002
+		}, "INVALID", []string{"is not the planned 502"}},
+		{"a background-failing head the listener asked to read", func(e *crEvidence) {
+			failing := injected(e)
+			head := crOwner + "." + crRepo + ".pr" + strconv.Itoa(failing.Number) + "." + failing.SHA
+			e.kv = append(e.kv, crKVEntry{Rev: 10_000, T: failing.T.Add(-time.Minute), Op: "put", Kind: crKeyRead, Key: "read." + head})
+		}, "INVALID", []string{"became a listener read request target", "reached a listener request target"}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			e := crValidEvidence("baseline")
+			row.change(e)
+			j := e.judge(t)
+			crRequireVerdict(t, j, row.verdict, row.reasons...)
+			if j.InjectedFaults != 1 && row.name != "an unplanned 502" {
+				t.Errorf("injected 502 answers %d, want 1", j.InjectedFaults)
+			}
+		})
 	}
 }

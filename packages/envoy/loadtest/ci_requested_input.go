@@ -47,6 +47,27 @@ const (
 
 	crDefaultWithheldCompleteAfter = time.Minute
 	crWithheldSource               = "not measured: GitHub finishes a withheld head's run this long after its last webhook, well inside the listener's 10 quiet minutes"
+
+	crDefaultPreparedHeads = 9
+	crPreparedSource       = "not measured: chosen fixture, the first stamped seeded rows, one a minute: each head's real unfinished-run webhooks reach the listener alone, with no Dispatch process, from T0-9m to T0-1m, so its read request falls due 10 quiet minutes later, inside the first measured 10 minutes"
+
+	crDefaultEmptySeededHeads      = 32
+	crDefaultFailingSeededHeads    = 32
+	crDefaultEmptyPushedPerHour    = 12
+	crDefaultFailingPushedPerHour  = 12
+	crDefaultInjectedFailureWindow = 90 * time.Minute
+	crEmptySource                  = "not measured: chosen background cohort, the same in both arms and never a listener request target: GitHub holds no check run, suite or status of these heads (seeded unread rows, or pull requests a real signed pull_request webhook alone pushes from T0), so the unchanged reconcile's own reads leave them waiting and then held"
+	crFailingSource                = "not measured: chosen background cohort, the same in both arms and never a listener request target: GitHub holds no check run, suite or status of these heads, and their three CI listings answer 502 inside -injected-failure-window (seeded unread rows, or pull requests a real signed pull_request webhook alone pushes from T0), so the unchanged reconcile's reads fail and wait their retry"
+	crFailureWindowSource          = "not measured: chosen span from measured T0 in which the background-failing heads' CI listings answer 502; it outlasts the 10 minutes after the hour-one kill"
+)
+
+// The listener-only preparation sends its webhooks from crPrepareFirst to crPrepareLast before T0.
+// crMinInjectedFailureWindow keeps the injected failures through the 10 minutes after the hour-one
+// kill, which end by T0+1h11m05s at the latest kill the judge accepts.
+const (
+	crPrepareFirst             = 9 * time.Minute
+	crPrepareLast              = time.Minute
+	crMinInjectedFailureWindow = 75 * time.Minute
 )
 
 // crInputs is every input of the scenario.
@@ -60,6 +81,11 @@ type crInputs struct {
 	CheckRuns, CheckSuites               int
 	CommitStatuses                       int
 	WithheldCompleteAfter                time.Duration
+	PreparedHeads                        int
+	EmptySeededHeads, FailingSeededHeads int
+	EmptyPushedPerHour                   float64
+	FailingPushedPerHour                 float64
+	InjectedFailureWindow                time.Duration
 	LatencyInputFile                     string
 	LatencyInputSHA256                   string
 	LatencyMeasurement                   string
@@ -77,7 +103,7 @@ func (in crInputs) shape() crShape {
 
 // register adds the inputs' flags to fs.
 func (in *crInputs) register(fs *flag.FlagSet) {
-	fs.IntVar(&in.OpenHeads, "open-heads", crDefaultOpenHeads, "open pull_request_heads rows seeded before the second Dispatch starts (must be unread plus stamped)")
+	fs.IntVar(&in.OpenHeads, "open-heads", crDefaultOpenHeads, "open pull_request_heads rows seeded before measured T0, with no Dispatch process (must be unread plus stamped)")
 	fs.IntVar(&in.UnreadHeads, "unread-heads", crDefaultUnreadHeads, "seeded rows whose ci_read_sha is null: the heads the reconcile pass must read and holds")
 	fs.IntVar(&in.StampedHeads, "stamped-heads", crDefaultStampedHeads, "seeded rows whose ci_read_sha is their head_sha")
 	fs.IntVar(&in.HeldReferenceMin, "held-heads-reference-min", 469, "measured reconcile heads_held reference minimum; reported only, never a seeded listener count")
@@ -91,6 +117,12 @@ func (in *crInputs) register(fs *flag.FlagSet) {
 	fs.IntVar(&in.CheckSuites, "check-suites-per-head", crDefaultCheckSuites, "GitHub Actions check suites GitHub holds for each head")
 	fs.IntVar(&in.CommitStatuses, "commit-statuses-per-head", crDefaultCommitStatuses, "commit statuses GitHub holds for each head")
 	fs.DurationVar(&in.WithheldCompleteAfter, "withheld-complete-after", crDefaultWithheldCompleteAfter, "how long after a withheld head's last webhook GitHub finishes its run, sending no webhook (under 10m)")
+	fs.IntVar(&in.PreparedHeads, "prepared-heads", crDefaultPreparedHeads, "stamped seeded rows whose unfinished-run webhooks reach the listener alone before T0, evenly from T0-9m to T0-1m")
+	fs.IntVar(&in.EmptySeededHeads, "empty-seeded-heads", crDefaultEmptySeededHeads, "unread seeded rows GitHub holds no check run, suite or status of")
+	fs.IntVar(&in.FailingSeededHeads, "failing-seeded-heads", crDefaultFailingSeededHeads, "unread seeded rows GitHub holds no CI of, whose CI listings answer 502 inside -injected-failure-window")
+	fs.Float64Var(&in.EmptyPushedPerHour, "empty-pushed-heads-per-hour", crDefaultEmptyPushedPerHour, "pull requests an hour a pull_request webhook alone pushes from T0, GitHub holding no check run, suite or status of them")
+	fs.Float64Var(&in.FailingPushedPerHour, "failing-pushed-heads-per-hour", crDefaultFailingPushedPerHour, "pull requests an hour a pull_request webhook alone pushes from T0, whose CI listings answer 502 inside -injected-failure-window")
+	fs.DurationVar(&in.InjectedFailureWindow, "injected-failure-window", crDefaultInjectedFailureWindow, "how long from measured T0 the background-failing heads' CI listings answer 502 (75m to 2h)")
 }
 
 // check refuses inputs the scenario cannot run on.
@@ -118,6 +150,16 @@ func (in *crInputs) check() error {
 		return fmt.Errorf("-commit-statuses-per-head must be 0 to %d, not %d", crMaxStatuses, in.CommitStatuses)
 	case in.WithheldCompleteAfter <= 0 || in.WithheldCompleteAfter >= 10*time.Minute:
 		return errors.New("-withheld-complete-after must be above 0 and under 10m: GitHub must finish the run before the listener's first read request")
+	case in.PreparedHeads < 1 || in.PreparedHeads > in.StampedHeads:
+		return fmt.Errorf("-prepared-heads must be 1 to -stamped-heads (%d), not %d: the first measured 10 minutes need a read request", in.StampedHeads, in.PreparedHeads)
+	case in.EmptySeededHeads < 0 || in.FailingSeededHeads < 0 || in.EmptySeededHeads+in.FailingSeededHeads > in.UnreadHeads:
+		return fmt.Errorf("-empty-seeded-heads (%d) and -failing-seeded-heads (%d) must be 0 or more and together at most -unread-heads (%d)", in.EmptySeededHeads, in.FailingSeededHeads, in.UnreadHeads)
+	case !finite(in.EmptyPushedPerHour) || in.EmptyPushedPerHour < 0 || in.EmptyPushedPerHour > 36_000:
+		return fmt.Errorf("-empty-pushed-heads-per-hour must be 0 to 36000, not %v", in.EmptyPushedPerHour)
+	case !finite(in.FailingPushedPerHour) || in.FailingPushedPerHour < 0 || in.FailingPushedPerHour > 36_000:
+		return fmt.Errorf("-failing-pushed-heads-per-hour must be 0 to 36000, not %v", in.FailingPushedPerHour)
+	case in.InjectedFailureWindow < crMinInjectedFailureWindow || in.InjectedFailureWindow > crMeasuredDuration:
+		return fmt.Errorf("-injected-failure-window must be %s to %s, not %s: the failures must last through the 10 minutes after the hour-one kill", crMinInjectedFailureWindow, crMeasuredDuration, in.InjectedFailureWindow)
 	}
 	if in.LatencyInputFile != "" {
 		raw, err := os.ReadFile(in.LatencyInputFile)
@@ -185,5 +227,11 @@ func (in crInputs) lines() []crInputLine {
 		line("check-suites-per-head", in.CheckSuites, crDefaultCheckSuites, crShapeSource),
 		line("commit-statuses-per-head", in.CommitStatuses, crDefaultCommitStatuses, crShapeSource),
 		line("withheld-complete-after", in.WithheldCompleteAfter, crDefaultWithheldCompleteAfter, crWithheldSource),
+		line("prepared-heads", in.PreparedHeads, crDefaultPreparedHeads, crPreparedSource),
+		line("empty-seeded-heads", in.EmptySeededHeads, crDefaultEmptySeededHeads, crEmptySource),
+		line("failing-seeded-heads", in.FailingSeededHeads, crDefaultFailingSeededHeads, crFailingSource),
+		line("empty-pushed-heads-per-hour", in.EmptyPushedPerHour, float64(crDefaultEmptyPushedPerHour), crEmptySource),
+		line("failing-pushed-heads-per-hour", in.FailingPushedPerHour, float64(crDefaultFailingPushedPerHour), crFailingSource),
+		line("injected-failure-window", in.InjectedFailureWindow, crDefaultInjectedFailureWindow, crFailureWindowSource),
 	}
 }

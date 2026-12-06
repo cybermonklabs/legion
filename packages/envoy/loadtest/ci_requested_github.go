@@ -18,14 +18,17 @@ package main
 //
 // The listings page as GitHub pages them (page and per_page, at most 100, a Link to the next and
 // last page) and answer a weak ETag of the body; a GET whose If-None-Match names the current ETag
-// is answered 304 with no body. Each answer of the three listings, 200 or 304, waits
-// -github-latency first. Every other route is answered 404 at once and logged as unmodelled (the
-// summary counts them by path).
+// is answered 304 with no body. Each answer of the three listings, 200, 304 or an injected 502,
+// waits -github-latency first. A background-failing head's three listings answer 502 inside the
+// injected-failure window (injectFailures), each such answer marked injected; no other answer is.
+// Every other route is answered 404 at once and logged as unmodelled (the summary counts them by
+// path).
 //
 // Each request is a line of github-requests.jsonl: when it arrived and was answered, its route,
-// status, the delay it waited, whether it was a 304, and for a listing the head, page and objects.
-// Each head's state is a line of github-heads.jsonl when it is registered and when a run of it
-// finishes without a webhook (complete), so the judge knows what GitHub held at every moment.
+// status, the delay it waited, whether it was a 304 or an injected failure, and for a listing the
+// head, page and objects. Each head's state is a line of github-heads.jsonl when it is registered
+// and when a run of it finishes without a webhook (complete), so the judge knows what GitHub held
+// at every moment.
 
 import (
 	"bytes"
@@ -85,12 +88,29 @@ const (
 	// run of them finished.
 	crKindStamped crHeadKind = "background-stamped"
 	crKindUnread  crHeadKind = "background-unread"
+	// crKindEmpty and crKindFailing are the background cohorts, seeded unread rows or pull
+	// requests a pull_request webhook alone pushes: GitHub holds no check run, suite or status of
+	// them, and a failing head's three CI listings answer 502 inside the injected-failure window.
+	// Only Dispatch's reconcile reads them; the listener holds no record of them and asks nothing.
+	crKindEmpty   crHeadKind = "background-empty"
+	crKindFailing crHeadKind = "background-failing"
 	// crKindSettled arrives with every run finished and a webhook for each.
 	crKindSettled crHeadKind = "settled"
 	// crKindWithheld arrives with its last run in progress; GitHub finishes it later and no
 	// webhook says so.
 	crKindWithheld crHeadKind = "withheld"
+	// crKindPrepared is a stamped seeded row the listener-only preparation sends before measured
+	// T0, shaped and finished as a withheld head.
+	crKindPrepared crHeadKind = "prepared-withheld"
 )
+
+// withheld reports whether GitHub holds the kind's last run in progress when it is registered and
+// finishes it later, sending no webhook.
+func (k crHeadKind) withheld() bool { return k == crKindWithheld || k == crKindPrepared }
+
+// holdsNoCI reports whether the kind is a background cohort's: GitHub holds no check run, suite or
+// status of it, whatever the inputs' shape.
+func (k crHeadKind) holdsNoCI() bool { return k == crKindEmpty || k == crKindFailing }
 
 type crCheckRun struct {
 	ID          uint64
@@ -129,10 +149,13 @@ type crHead struct {
 }
 
 // crNewHead is the head number at sha of kind, in shape, as GitHub holds it at at: every run and
-// suite finished successfully, but for a withheld head's last run, in progress, with its suite.
-// Run ids are number*10000+i and suite ids number*100+j, so no two heads share one (crMaxRuns,
-// crMaxSuites).
+// suite finished successfully, but for a withheld kind's last run, in progress, with its suite, and
+// nothing at all for a background cohort's kind. Run ids are number*10000+i and suite ids
+// number*100+j, so no two heads share one (crMaxRuns, crMaxSuites).
 func crNewHead(kind crHeadKind, number int, sha string, shape crShape, at time.Time) *crHead {
+	if kind.holdsNoCI() {
+		shape = crShape{}
+	}
 	at = at.UTC().Truncate(time.Second)
 	started := at.Add(-5 * time.Minute)
 	h := &crHead{Kind: kind, Number: number, SHA: sha, CreatedAt: at,
@@ -151,7 +174,7 @@ func crNewHead(kind crHeadKind, number int, sha string, shape crShape, at time.T
 	for k := range shape.Statuses {
 		h.Statuses = append(h.Statuses, crStatus{ID: uint64(number)*100 + uint64(k) + 1, Context: fmt.Sprintf("status-%02d", k+1), CreatedAt: at})
 	}
-	if kind == crKindWithheld {
+	if kind.withheld() {
 		last := &h.Runs[len(h.Runs)-1]
 		last.Status, last.Conclusion, last.StartedAt, last.CompletedAt = "in_progress", "", at, time.Time{}
 		for j := range h.Suites {
@@ -257,6 +280,18 @@ func (h *crHead) statusObject(s crStatus) map[string]any {
 	}
 }
 
+// pullObject is the head's open pull request as GitHub's REST read and its pull_request webhook
+// both carry it: opened five minutes before the head was registered, updated then.
+func (h *crHead) pullObject() map[string]any {
+	return map[string]any{
+		"number": h.Number, "title": "synthetic CI head", "body": "", "html_url": crHTMLBase + "/pull/" + strconv.Itoa(h.Number),
+		"user": map[string]any{"login": "fixture-user"}, "labels": []any{}, "state": "open", "merged": false, "draft": false,
+		"created_at": crTime(h.CreatedAt.Add(-5 * time.Minute)), "updated_at": crTime(h.CreatedAt),
+		"head": map[string]any{"sha": h.SHA, "ref": h.branch(), "repo": crRepositoryObject()},
+		"base": map[string]any{"ref": "main", "repo": crRepositoryObject()},
+	}
+}
+
 func crRepositoryObject() map[string]any {
 	return map[string]any{
 		"id": crRepoID, "name": crRepo, "full_name": crOwner + "/" + crRepo, "private": true, "default_branch": "main",
@@ -281,7 +316,21 @@ type crDelivery struct {
 // deliveries is every webhook GitHub sends for the head as it now stands: a check_run for each
 // run, completed or created, then a check_suite for each completed suite (GitHub sends none for a
 // suite that has not completed, and the listener records none: contracts.GithubCIObservations).
+// A background cohort's head has no CI, so its only webhook is its pull request's opened event: the
+// listener publishes it and records nothing, and Dispatch writes the head's unread row from it
+// (delivery's recordPullRequestHead), which only the reconcile then reads.
 func (h *crHead) deliveries() ([]crDelivery, error) {
+	if h.Kind.holdsNoCI() {
+		body, err := json.Marshal(map[string]any{
+			"action": "opened", "number": h.Number, "pull_request": h.pullObject(), "repository": crRepositoryObject(),
+			"sender":       map[string]any{"login": "fixture-user", "type": "User"},
+			"installation": map[string]any{"id": crInstallationID},
+		})
+		if err != nil {
+			return nil, err
+		}
+		return []crDelivery{{Event: "pull_request", Body: body}}, nil
+	}
 	var out []crDelivery
 	add := func(event, action string, object map[string]any) error {
 		body, err := json.Marshal(map[string]any{
@@ -340,6 +389,7 @@ type crGitHubRequest struct {
 	Status      int       `json:"status"`
 	DelayMs     float64   `json:"delay_ms"`
 	NotModified bool      `json:"not_modified,omitempty"`
+	Injected    bool      `json:"injected,omitempty"`
 	Auth        string    `json:"auth,omitempty"`
 	SHA         string    `json:"sha,omitempty"`
 	Number      int       `json:"number,omitempty"`
@@ -365,15 +415,18 @@ type crToken struct {
 	perms   map[string]string
 }
 
-// crFake is the fake GitHub. delay is -github-latency, which each listing answer waits.
+// crFake is the fake GitHub. delay is -github-latency, which each listing answer waits. A
+// background-failing head's listings answer 502 from failFrom until failUntil (injectFailures).
 type crFake struct {
 	key     *rsa.PublicKey
 	delay   time.Duration
 	baseURL string
 
-	mu     sync.Mutex
-	heads  map[string]*crHead
-	tokens map[string]crToken
+	mu        sync.Mutex
+	heads     map[string]*crHead
+	tokens    map[string]crToken
+	failFrom  time.Time
+	failUntil time.Time
 
 	requests *crJSONL
 	history  *crJSONL
@@ -385,6 +438,14 @@ func newCrFake(key *rsa.PublicKey, delay time.Duration, requests, history *crJSO
 		heads: map[string]*crHead{}, tokens: map[string]crToken{},
 		requests: requests, history: history,
 	}
+}
+
+// injectFailures makes every background-failing head's three CI listings answer 502 for a request
+// that arrives from from until until, and no other head's.
+func (f *crFake) injectFailures(from, until time.Time) {
+	f.mu.Lock()
+	f.failFrom, f.failUntil = from, until
+	f.mu.Unlock()
 }
 
 // register makes h what GitHub holds for its commit from at on.
@@ -441,6 +502,7 @@ type crAnswer struct {
 	total       int
 	delayed     bool
 	notModified bool
+	injected    bool
 	note        string
 }
 
@@ -486,7 +548,7 @@ func (f *crFake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	f.requests.write(crGitHubRequest{
 		T: start, Done: time.Now(), Method: r.Method, Route: a.route, Path: r.URL.RequestURI(), Status: a.status,
-		DelayMs: float64(delay) / float64(time.Millisecond), NotModified: a.notModified, Auth: a.auth,
+		DelayMs: float64(delay) / float64(time.Millisecond), NotModified: a.notModified, Injected: a.injected, Auth: a.auth,
 		SHA: a.sha, Number: a.number, Page: a.page, PerPage: a.perPage, Objects: a.objects, Total: a.total, Note: a.note,
 	})
 }
@@ -801,6 +863,13 @@ func (f *crFake) listing(r *http.Request, now time.Time, sha, route string) crAn
 		return a
 	}
 	number := h.Number
+	if h.Kind == crKindFailing && !now.Before(f.failFrom) && now.Before(f.failUntil) {
+		f.mu.Unlock()
+		a := crError(http.StatusBadGateway, route, "Server Error")
+		a.auth, a.sha, a.number, a.delayed, a.injected = "token", sha, number, true, true
+		a.note = "injected 502: a background-failing head inside the injected-failure window"
+		return a
+	}
 	total := len(h.Runs)
 	if route == crRouteCheckSuites {
 		total = len(h.Suites)
@@ -917,13 +986,7 @@ func (f *crFake) pullRequest(r *http.Request, now time.Time, tail []string) crAn
 	if len(tail) != 1 {
 		return crError(http.StatusNotFound, crRouteUnmodelled, "Not Found")
 	}
-	return crConditional(r, crJSON(http.StatusOK, route, map[string]any{
-		"number": number, "title": "synthetic CI head", "body": "", "html_url": crHTMLBase + "/pull/" + strconv.Itoa(number),
-		"user": map[string]any{"login": "fixture-user"}, "labels": []any{}, "state": "open", "merged": false,
-		"created_at": crTime(h.CreatedAt.Add(-5 * time.Minute)), "updated_at": crTime(h.CreatedAt),
-		"head": map[string]any{"sha": h.SHA, "ref": h.branch(), "repo": crRepositoryObject()},
-		"base": map[string]any{"ref": "main", "repo": crRepositoryObject()},
-	}))
+	return crConditional(r, crJSON(http.StatusOK, route, h.pullObject()))
 }
 
 // pageURL is the URL of page of the request's listing.

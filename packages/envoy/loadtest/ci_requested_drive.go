@@ -15,11 +15,65 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// Seed only real head rows. In-memory reconcile retry maps cannot be seeded through an external
-// interface: reading these unmarked heads makes the real reconcile hold them on its own schedule.
-// The historical heads_held range is a reference, never a listener waiting-record count.
+// crSchemaRecord is how the fixture's database got Dispatch's schema before measured T0: with no
+// Dispatch process, through the store's own non-serving migration (store.Open and Store.Migrate,
+// as cmd/dispatch-seed and Dispatch's database subcommands migrate), whose pool is closed before
+// anything else runs. Applied and Newest are what schema_migrations then records.
+type crSchemaRecord struct {
+	Helper     string    `json:"helper"`
+	MigratedAt time.Time `json:"migrated_at"`
+	Applied    int64     `json:"applied_versions"`
+	Newest     int64     `json:"newest_version"`
+}
+
+// crMigrate brings the empty fixture database at dsn to the schema this source tree's embedded
+// migrations make. The tested Dispatch binaries must carry the same migrations; a binary that
+// carries more applies them at its own boot, after T0, as a release does.
+func crMigrate(ctx context.Context, dsn string) (crSchemaRecord, error) {
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
+	defer cancel()
+	database, err := store.Open(ctx, dsn)
+	if err != nil {
+		return crSchemaRecord{}, fmt.Errorf("open the fixture database to migrate it: %w", err)
+	}
+	defer database.Pool.Close()
+	if err := database.Migrate(ctx); err != nil {
+		return crSchemaRecord{}, fmt.Errorf("migrate the fixture database: %w", err)
+	}
+	r := crSchemaRecord{Helper: "store.Open and (*store.Store).Migrate, in loadgen, with no Dispatch process", MigratedAt: time.Now().UTC()}
+	if err := database.Pool.QueryRow(ctx, `select count(*), coalesce(max(version), 0) from schema_migrations`).Scan(&r.Applied, &r.Newest); err != nil {
+		return r, fmt.Errorf("read the fixture database's migrations: %w", err)
+	}
+	return r, nil
+}
+
+// seededKind is the kind of the seeded row at index i: of the unread rows, the empty cohort, then
+// the failing cohort, then the rest; of the stamped rows, the preparation's heads, then the rest.
+// So no prepared head is ever in a background cohort.
+func (in crInputs) seededKind(i int) crHeadKind {
+	switch {
+	case i < in.EmptySeededHeads:
+		return crKindEmpty
+	case i < in.EmptySeededHeads+in.FailingSeededHeads:
+		return crKindFailing
+	case i < in.UnreadHeads:
+		return crKindUnread
+	case i < in.UnreadHeads+in.PreparedHeads:
+		return crKindPrepared
+	}
+	return crKindStamped
+}
+
+// Seed only real head rows, before measured T0 and with no Dispatch process. In-memory reconcile
+// retry maps cannot be seeded through an external interface: reading these unmarked heads makes
+// the real reconcile hold them on its own schedule. The historical heads_held range is a
+// reference, never a listener waiting-record count. Every seeded head but a prepared one is what
+// GitHub holds from the seed on (seededKind); a prepared head is registered when the preparation
+// sends its webhooks (crPreparationPlan).
 func crSeedHeads(ctx context.Context, dsn string, fake *crFake, in crInputs) error {
 	conn, err := pgx.Connect(ctx, dsn)
 	if err != nil {
@@ -35,12 +89,14 @@ func crSeedHeads(ctx context.Context, dsn string, fake *crFake, in crInputs) err
 	for i := range in.OpenHeads {
 		number := i + 1
 		sha := crHeadSHA(number)
-		kind := crKindStamped
+		kind := in.seededKind(i)
 		var stamp any = sha
 		if i < in.UnreadHeads {
-			kind, stamp = crKindUnread, nil
+			stamp = nil
 		}
-		fake.register(crNewHead(kind, number, sha, in.shape(), at), at)
+		if kind != crKindPrepared {
+			fake.register(crNewHead(kind, number, sha, in.shape(), at), at)
+		}
 		_, err := tx.Exec(ctx, `insert into pull_request_heads
 			(repo, number, head_sha, head_ref, base_ref, state, title, url, event_at, ci_read_sha)
 			values ($1, $2, $3, $4, 'main', 'open', 'synthetic CI head', $5, $6, $7)`,
@@ -99,8 +155,27 @@ type crPlannedHead struct {
 	number int
 }
 
-// A deterministic open-loop schedule, identical between arms. Driving begins before measured T0:
-// real unfinished webhooks need ten real quiet minutes before the listener asks for read requests.
+// crPreparationPlan is the listener-only preparation before measured T0 at t0: the prepared
+// stamped seeded rows (seededKind), the lowest number first, evenly from crPrepareFirst to
+// crPrepareLast before t0, one at crPrepareFirst when there is one. Each arrives as a withheld
+// head, so its real read request falls due the listener's ten quiet minutes after its last
+// webhook, inside the first measured 10 minutes, while no Dispatch process has run.
+func crPreparationPlan(t0 time.Time, in crInputs) []crPlannedHead {
+	plan := make([]crPlannedHead, in.PreparedHeads)
+	var step time.Duration
+	if in.PreparedHeads > 1 {
+		step = (crPrepareFirst - crPrepareLast) / time.Duration(in.PreparedHeads-1)
+	}
+	for k := range plan {
+		plan[k] = crPlannedHead{at: t0.Add(-crPrepareFirst + time.Duration(k)*step), kind: crKindPrepared, number: in.UnreadHeads + k + 1}
+	}
+	return plan
+}
+
+// A deterministic open-loop schedule from measured T0 (start) to end, identical between arms: the
+// settled and withheld heads whose webhooks make the listener's requests, and the background
+// cohorts' pull requests, whose only webhook is their pull_request event. A kind at rate 0 has no
+// arrival.
 func crArrivalPlan(start, end time.Time, in crInputs) []crPlannedHead {
 	var plan []crPlannedHead
 	for _, row := range []struct {
@@ -108,7 +183,11 @@ func crArrivalPlan(start, end time.Time, in crInputs) []crPlannedHead {
 		rate float64
 	}{
 		{crKindSettled, in.VerifyHeadsPerHour}, {crKindWithheld, in.ReadHeadsPerHour},
+		{crKindEmpty, in.EmptyPushedPerHour}, {crKindFailing, in.FailingPushedPerHour},
 	} {
+		if row.rate <= 0 {
+			continue
+		}
 		interval := time.Duration(float64(time.Hour) / row.rate)
 		for at := start; at.Before(end); at = at.Add(interval) {
 			plan = append(plan, crPlannedHead{at: at, kind: row.kind})
@@ -121,9 +200,11 @@ func crArrivalPlan(start, end time.Time, in crInputs) []crPlannedHead {
 	return plan
 }
 
-func crDrive(ctx context.Context, fake *crFake, listener, secret string, in crInputs, start, end time.Time,
+// crDrive sends plan open-loop: at each head's time it registers the head on the fake as GitHub
+// holds it then and sends its real signed webhooks, and GitHub finishes a withheld kind's run
+// -withheld-complete-after its last delivery, sending no webhook.
+func crDrive(ctx context.Context, fake *crFake, listener, secret string, in crInputs, plan []crPlannedHead,
 	concurrency int, maxLate time.Duration, arrivals, webhooks *crJSONL) error {
-	plan := crArrivalPlan(start, end, in)
 	sem := make(chan struct{}, concurrency)
 	var wg sync.WaitGroup
 	errs := make(chan error, 1)
@@ -163,7 +244,7 @@ func crDrive(ctx context.Context, fake *crFake, listener, secret string, in crIn
 				note(err)
 				return
 			}
-			if item.kind == crKindWithheld {
+			if item.kind.withheld() {
 				// From the actual last delivery, not the plan time. No production timestamp or
 				// quiet/episode constant is changed, and no read request is written by this driver.
 				if !sleepUntil(ctx, time.Now().Add(in.WithheldCompleteAfter)) {
