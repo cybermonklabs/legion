@@ -18,7 +18,6 @@ export type SendEnvoyMessageOptions = {
   readonly idempotencyKey?: string
 }
 
-/** What a stored send went without. */
 export type SentEnvoyMessage = {
   /**
    * Why the send went without its credential: the very error the credential's `headers` threw
@@ -27,15 +26,9 @@ export type SentEnvoyMessage = {
    * went without included, and where the send was handed none to carry.
    */
   readonly withoutCredential: unknown
-  /** Never set on a stored send: see {@link KeyTakenResult}. */
   readonly keyTaken?: undefined
 }
 
-/**
- * `credential`, every member of it as it is, with the outcome of its last `headers` kept: the
- * error it threw or rejected with, rethrown unchanged, or none where it answered headers. A
- * bearer's headers still come at once, and a broker credential's as its promise settles.
- */
 function recorded(credential: RequestCredential): {
   readonly credential: RequestCredential
   readonly lastFailure: () => unknown

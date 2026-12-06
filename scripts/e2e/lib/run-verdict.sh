@@ -31,8 +31,6 @@ run_ended=''
 # last check, and nowhere else.
 run_end() { run_ended=1; }
 
-# run_passed STATUS answers 0 when a run that exits with STATUS passed: STATUS is 0 and the run
-# reached its end. It is the one rule; run_status and run_verdict read it.
 run_passed() { [ "$1" -eq 0 ] && [ -n "$run_ended" ]; }
 
 # run_status STATUS prints the status a run that exits with STATUS ends with: STATUS, or 1 for a

@@ -24,9 +24,9 @@ import (
 // acceptance:owner, and a task whose sign-off stands before another step (`implementer
 // acceptance:owner reviewer`), where an issue may come to hold the parent after the sign-off. Such
 // a parent is held before its retro instead (transition), from retro for its children
-// (record.HoldForChildren), until none of the three holds it (StartHeldRetro). The hold stands in
-// place of the retro, which keeps no slot (record.KeepsSlot reads record.StandsAt), so the parent
-// holds none of the slots its children may need. An issue with no plan rows walks today's line
+// (record.HoldForChildren), until none of the three holds it (StartHeldRetro). The hold
+// releases the parent's slot even with a live binding (record.SlotRule.KeepsSlotAt), leaving
+// that slot free for a child. An issue with no plan rows walks today's line
 // (todaysWalk), whose last step is the owner's sign-off, so it is never held so.
 func (e *Engine) retroHeld(ctx context.Context, tx pgx.Tx, issue record.Issue, w Walk, to phase.Phase) (acceptanceHold, error) {
 	steps := w.steps()
@@ -43,8 +43,8 @@ func (e *Engine) retroHeld(ctx context.Context, tx pgx.Tx, issue record.Issue, w
 // owner to do about them (holdTexts.retro); and what starts the retro
 // (intake.HeldParentRetroStarts). A notice of the issues beneath it or of its open Dispatch
 // children ends with the sentence on a write the daemon has not taken yet and that write's rules
-// word for word (endChildWords), as the pr-merged notice does (waitingForTree); a resting root is
-// a tree of its own, which no status write of this architect ends. It names the retro and the
+// word for word (endChildWords), as the sign-off's refusal does (endChildrenFirst); a resting root
+// is a tree of its own, which no status write of this architect ends. It names the retro and the
 // implementer whose work the hold keeps, as the held notice of any hold names the phase it is from
 // (HeldNotice).
 func retroHeldNotice(parent string, held acceptanceHold, movedBack bool) record.Notice {
@@ -240,10 +240,19 @@ func (e *Engine) StartHeldRetro(ctx context.Context, tx pgx.Tx, parent record.Is
 	if running, err := record.TreeRunning(ctx, e.store, tx, *root, e.cfg.Steps); err != nil || !running {
 		return false, err
 	}
-	w, err := e.walk(ctx, tx, parent)
+	// The task held for the issues beneath the parent is the one whose copy stands held for them
+	// (scopeStanding), whatever the plan's count of tasks: the task whose line runs a retro, or a
+	// running task at its retro whose issue the release before held for them.
+	scopes, err := e.scopes(ctx, tx, parent)
 	if err != nil {
 		return false, err
 	}
+	at := slices.IndexFunc(scopes, func(s TaskScope) bool { return record.HeldForChildren(s.issue) })
+	if at < 0 {
+		return false, fmt.Errorf("start the held retro of %s: no task of its plan is held for the issues beneath it", parent.Key)
+	}
+	s := scopes[at]
+	w := s.walk
 	// A parent whose plan rows a way back dropped is held by no plan (planHold): it is a plain
 	// hold, which a retry releases, and nothing starts a retro its task cannot stand at.
 	if !w.Stored {
@@ -279,10 +288,21 @@ func (e *Engine) StartHeldRetro(ctx context.Context, tx pgx.Tx, parent record.Is
 	if err := e.status(ctx, tx, parent, status, ""); err != nil {
 		return false, err
 	}
-	parent.Phase, parent.Hold, parent.Status = phase.Retro, nil, status
-	if err := e.WriteIssue(ctx, tx, parent); err != nil {
+	// The task held with its parent at its retro runs again there (releaseTask, the scope's release
+	// of its own task), as the parent does: the release moves no task.
+	if err := e.releaseTask(ctx, tx, &s); err != nil {
 		return false, err
 	}
+	s.issue.Phase, s.issue.Hold, s.issue.Status = phase.Retro, nil, status
+	if binding := s.issue.LiveSlotBinding(); binding != nil && binding.Task == w.Task && e.cfg.SlotRule.KeepsSlotAt(s.issue, phase.Retro) {
+		if err := e.oweSlot(ctx, tx, &s.issue, *binding); err != nil {
+			return false, err
+		}
+	}
+	if _, err := e.putScope(ctx, tx, &s); err != nil {
+		return false, err
+	}
+	parent = s.issue
 	// The release takes the issue out of held into a phase, which is a movement (the rule in
 	// dispatchIssue).
 	if err := e.store.MarkIssueMoved(ctx, tx, parent.Key, e.now()); err != nil {
@@ -300,9 +320,7 @@ func (e *Engine) StartHeldRetro(ctx context.Context, tx pgx.Tx, parent record.Is
 	if _, err := e.clearHandoff(ctx, tx, parent, w, role); err != nil {
 		return false, err
 	}
-	if err := e.start(ctx, tx, parent, w, role, func(at Standing) string {
-		return task(parent, at, last, pr, "")
-	}, phase.Held, false); err != nil {
+	if err := e.start(ctx, tx, s, role, record.WaitedStart{StartReport: startReport(parent, last, pr), StepWaitFrom: phase.Held}); err != nil {
 		return false, err
 	}
 	// The release moves the parent into its retro as the pass into the retro would have

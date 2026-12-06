@@ -12,8 +12,13 @@ PMDOC_TYPECHECK_STEP = "Typecheck pmdoc's generator scripts (bunx tsc --noEmit -
 PMDOC_DIFF_STEP = "Compare pmdoc's reading with the browser editor's"
 
 GATE = gate("envoy_go_build", "envoy-go-build", runs=[
-    step_run("envoy-go-build", "Build envoy services", "go build ./cmd/dispatch ./cmd/listener", ENVOY,
-             ["./cmd/dispatch", "./cmd/listener"], mode="build"),
+    # The services, and listenerwire's four envoy client packages, built before the listenerwire
+    # step so its clients test's go list -deps -export reads their export data from the cache.
+    step_run("envoy-go-build", "Build envoy services",
+             "go build ./cmd/dispatch ./cmd/listener ./internal/cipher/wake ./internal/dispatch/envoy "
+             "./loadtest/listenerclient ./internal/testnats/cmd/refillrig", ENVOY,
+             ["./cmd/dispatch", "./cmd/listener", "./internal/cipher/wake", "./internal/dispatch/envoy",
+              "./loadtest/listenerclient", "./internal/testnats/cmd/refillrig"], mode="build"),
     # The architecture-note and spec-file rules and their commands: the closure of the five
     # packages, tests, testdata and all, built from the list `.github/go-legs.yaml#elsewhere`
     # names them in, which keeps them out of envoy-go's unit legs.
@@ -98,8 +103,6 @@ GATE = gate("envoy_go_build", "envoy-go-build", runs=[
                                     f"{at('envoy-go-build', PMDOC_DIFF_STEP)} and {at('envoy-go-build', PMDOC_TYPECHECK_STEP)}: "
                                     "gen/engine.ts imports the @legion/proof-editor headless entry point, "
                                     "and gen/gen.ts imports @legion/proof-editor/reading"),
-    ("packages/proof-editor/upstream/**", f"{at('envoy-go-build', PMDOC_TYPECHECK_STEP)}: "
-                                         "gen/tsconfig.json maps proof-sdk-upstream imports to these declarations"),
     # The web app's display-tree fixture, whose content the fixture step's --check compares the
     # trees it builds with, and whose existence the other test of WEB_FIXTURE_TESTS,
     # `packages/envoy/internal/dispatch/pmdoc/web_fixtures_test.go#TestTheWebFixtureFindsItsFilesFromAnyDirectory`, stats in

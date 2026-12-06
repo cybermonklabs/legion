@@ -33,6 +33,10 @@
 // drops, up to a bound (Run). Dropping a database forces a checkpoint and waits for it, and every
 // package testing against the same server queues on its one checkpointer: a test that waited for
 // its own drop spent that queue's time on its clock.
+//
+// Run reports the number of per-test databases made, the time spent acquiring admin connections,
+// creating databases and opening pools, and the wall time with at least one database being made.
+// The summary excludes template creation (including filled templates) and teardown.
 package storetest
 
 import (
@@ -371,14 +375,14 @@ func serverFromEnv() (raw string, set bool, err error) {
 func clone(t testing.TB, template string) *store.Store {
 	t.Helper()
 	name := randomName(t, "dispatch_test_")
-	if err := adminExec(t, cloneStatement(name, template)); err != nil {
-		t.Fatalf("clone isolated database from template %s: %v", template, err)
-	}
-	testcleanup.Add(t, func() { dropDatabase(name) })
-	if err := adminExec(t, testdb.WithoutJIT(name)); err != nil {
-		t.Fatalf("turn JIT off on the clone %s: %v", name, err)
-	}
-	database, err := store.Open(context.Background(), testdb.WithConnectDeadline(t, databaseURL(shared.server, name)))
+	var timing cloneTiming
+	defer clones.record(&timing)
+	createTestDatabase(t, name, template, &timing)
+	url := testdb.WithConnectDeadline(t, databaseURL(shared.server, name))
+	opening := time.Now()
+	database, err := store.Open(context.Background(), url)
+	timing.end = time.Now()
+	timing.open = timing.end.Sub(opening)
 	if err != nil {
 		t.Fatalf("open isolated database: %v", err)
 	}
@@ -454,14 +458,27 @@ func Empty(t testing.TB) string {
 	t.Helper()
 	ready(t)
 	name := randomName(t, "dispatch_test_")
-	if err := adminExec(t, cloneStatement(name, emptyTemplate)); err != nil {
-		t.Fatalf("create empty database: %v", err)
+	var timing cloneTiming
+	defer clones.record(&timing)
+	createTestDatabase(t, name, emptyTemplate, &timing)
+	return testdb.WithConnectDeadline(t, databaseURL(shared.server, name))
+}
+
+func createTestDatabase(t testing.TB, name, template string, timing *cloneTiming) {
+	t.Helper()
+	if err := adminExec(t, cloneStatement(name, template), timing); err != nil {
+		if template == emptyTemplate {
+			t.Fatalf("create empty database: %v", err)
+		}
+		t.Fatalf("clone isolated database from template %s: %v", template, err)
 	}
 	testcleanup.Add(t, func() { dropDatabase(name) })
-	if err := adminExec(t, testdb.WithoutJIT(name)); err != nil {
-		t.Fatalf("turn JIT off on %s: %v", name, err)
+	if err := adminExec(t, testdb.WithoutJIT(name), timing); err != nil {
+		if template == emptyTemplate {
+			t.Fatalf("turn JIT off on %s: %v", name, err)
+		}
+		t.Fatalf("turn JIT off on the clone %s: %v", name, err)
 	}
-	return testdb.WithConnectDeadline(t, databaseURL(shared.server, name))
 }
 
 // templates are the templates this test binary made, by key, each once: Open's (openKey), each
@@ -629,7 +646,7 @@ const leftOpenQueryShown = 200
 // own from the URL. The check could not tell their backends, still ending, from a session left
 // open, so it would fail migrates that left none.
 func noSessionLeftOpen(key, template string, closed []int32, end time.Time, bounded bool) error {
-	connection, err := acquireAdminUntil(end, bounded)
+	connection, err := acquireAdminUntil(end, bounded, nil)
 	if err != nil {
 		return err
 	}
@@ -714,13 +731,13 @@ func makeTemplate(key string, end time.Time, bounded bool, from, step string, fi
 		}
 		name := "dispatch_template_" + suffix
 		// The template is a file copy of from, for the reason each clone of it is one.
-		if err := adminExecUntil(end, bounded, cloneStatement(name, from)); err != nil {
+		if err := adminExecUntil(end, bounded, cloneStatement(name, from), nil); err != nil {
 			entry.err = fmt.Errorf("create template database: %w", err)
 			return
 		}
 		// Named once it exists, so Run drops exactly the templates that were made.
 		entry.name = name
-		if err := adminExecUntil(end, bounded, testdb.WithoutJIT(name)); err != nil {
+		if err := adminExecUntil(end, bounded, testdb.WithoutJIT(name), nil); err != nil {
 			entry.err = fmt.Errorf("turn JIT off on the template database: %w", err)
 			return
 		}
@@ -735,7 +752,7 @@ func makeTemplate(key string, end time.Time, bounded bool, from, step string, fi
 		}
 		// Postgres refuses to clone a database another session is connected to. Refusing
 		// connections to the template keeps any stray session from making a clone wait or fail.
-		if err := adminExecUntil(end, bounded, "alter database "+name+" with allow_connections false"); err != nil {
+		if err := adminExecUntil(end, bounded, "alter database "+name+" with allow_connections false", nil); err != nil {
 			entry.err = fmt.Errorf("close template database to connections: %w", err)
 			return
 		}
@@ -753,9 +770,9 @@ func cloneStatement(name, template string) string {
 // adminExec runs statement, one a test makes (clone, Empty), on the admin pool, its wait for one of
 // the pool's connections bounded by t's connect end (testdb.ConnectEnd): adminExecUntil, which
 // says why.
-func adminExec(t testing.TB, statement string) error {
+func adminExec(t testing.TB, statement string, timing *cloneTiming) error {
 	end, bounded := testdb.ConnectEnd(t)
-	return adminExecUntil(end, bounded, statement)
+	return adminExecUntil(end, bounded, statement, timing)
 }
 
 // adminExecUntil runs statement on the admin pool: one a test makes (adminExec, and makeTemplate
@@ -785,33 +802,56 @@ func adminExec(t testing.TB, statement string) error {
 // one that never waited (TestATestsAdminStatementPastTheConnectEndStillRuns skips only on the
 // first). The wait is measured from before its deadline is set, so one that ran out reads at least
 // its bound.
-func adminExecUntil(end time.Time, bounded bool, statement string) error {
-	connection, err := acquireAdminUntil(end, bounded)
+//
+// A non-nil timing records the wait and the statement's run in the clone summary.
+func adminExecUntil(end time.Time, bounded bool, statement string, timing *cloneTiming) error {
+	connection, err := acquireAdminUntil(end, bounded, timing)
 	if err != nil {
 		return err
 	}
 	defer connection.Release()
+	var executing time.Time
+	if timing != nil {
+		executing = time.Now()
+	}
 	_, err = connection.Exec(context.Background(), statement)
+	if timing != nil {
+		timing.end = time.Now()
+		timing.create += timing.end.Sub(executing)
+	}
 	return err
 }
 
 // acquireAdminUntil is adminExecUntil's wait for one of the admin pool's connections, with its
 // bound and its error, for a caller that runs more than one statement on the connection
 // (noSessionLeftOpen). The caller releases it.
-func acquireAdminUntil(end time.Time, bounded bool) (*pgxpool.Conn, error) {
+func acquireAdminUntil(end time.Time, bounded bool, timing *cloneTiming) (*pgxpool.Conn, error) {
 	began := time.Now()
+	if timing != nil && timing.start.IsZero() {
+		timing.start = began
+	}
 	ctx, cancel := context.Background(), func() {}
-	bound := "no"
+	var timeout time.Duration
 	if bounded {
-		timeout := testdb.TimeoutUntil(end)
-		bound = "a " + timeout.String()
-		ctx, cancel = context.WithTimeout(context.Background(), timeout)
+		timeout = testdb.TimeoutUntil(end)
+		ctx, cancel = context.WithTimeout(ctx, timeout)
 	}
 	connection, err := shared.admin.Acquire(ctx)
-	waited := time.Since(began)
+	acquired := time.Now()
 	cancel()
+	if timing != nil {
+		timing.wait += acquired.Sub(began)
+	}
 	if err != nil {
-		return nil, fmt.Errorf("wait for an admin connection (waited %s of %s bound): %w", waited.Round(time.Millisecond), bound, err)
+		if timing != nil && !timing.end.IsZero() {
+			// The create ran, but the wait for its ALTER failed.
+			timing.end = acquired
+		}
+		bound := "no"
+		if bounded {
+			bound = "a " + timeout.String()
+		}
+		return nil, fmt.Errorf("wait for an admin connection (waited %s of %s bound): %w", acquired.Sub(began).Round(time.Millisecond), bound, err)
 	}
 	return connection, nil
 }
@@ -872,6 +912,7 @@ func Run(run func() int) int {
 	shared.main = true
 	started := time.Now()
 	code := run()
+	clones.print(os.Stderr, time.Since(started))
 	if shared.admin == nil {
 		return code
 	}

@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/programfile"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/lookpath"
+	"github.com/sjawhar/legion/daemon/internal/podsafety"
 	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/rolefile"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
@@ -120,6 +121,12 @@ func roleInit(stop context.Context, cfg RoleInitConfig) error {
 // power over the mounts that hide every other role's credentials. This runs as the reviewer's
 // role-init, after the launcher has answered the start, so the wait counts against the
 // registration deadline a launching role is given, which holds the pod's provisioning bound.
+// The provisioning makes its jj home in TMPDIR, which in a pod is on the issue's volume, and the
+// reviewer can be the first role a new pod starts, before any shim has made that directory, so
+// the reviewer's role-init first makes the scratch directories its environment names, as the
+// shim makes them (podsafety.EnsureScratch): the environment is the one role-init hands the shim,
+// and role-init's uid 0 is the uid outside its namespaces that the shim runs as, so the shim's
+// own call finds them made, the role's unprivileged user owns them, and the shim changes nothing.
 // Every other role covers the volume's reviews directory with an empty filesystem of its own, as
 // the roles directory is covered, so no role but the reviewer sees or writes a reviewer's clone. A
 // role told no workspace, the controller, has none to ready.
@@ -142,7 +149,10 @@ func roleWorkspace(ctx context.Context, cfg RoleInitConfig) error {
 				return fmt.Errorf("the reviewer's own clone: no compiled %s on PATH (%s)", name, os.Getenv("PATH"))
 			}
 		}
-		run := workspace.NewRunnerEntering(workspace.CommandTimeout, tools, enterRoleUserNamespace(0))
+		if err := podsafety.EnsureScratch(os.Environ()); err != nil {
+			return fmt.Errorf("the reviewer's own clone: %w", err)
+		}
+		run := workspace.NewRunnerEntering(roleSetupStarter, workspace.CommandTimeout, tools, enterRoleUserNamespace(0))
 		if err := workspace.ProvisionReviewClone(ctx, run, request); err != nil {
 			return fmt.Errorf("the reviewer's own clone: %w", err)
 		}
@@ -159,6 +169,12 @@ func roleWorkspace(ctx context.Context, cfg RoleInitConfig) error {
 		return fmt.Errorf("start the role in its workspace: %w", err)
 	}
 	return nil
+}
+
+// roleSetupStarter is only for roleWorkspace: role-init's first reap is in
+// runRoleShim, after workspace setup has waited for every command it started.
+func roleSetupStarter(cmd *exec.Cmd) (func(), error) {
+	return func() {}, cmd.Start()
 }
 
 // coverReviews puts an empty filesystem of the role's own over root, the volume's reviews
