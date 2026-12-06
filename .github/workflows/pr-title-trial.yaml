@@ -46,6 +46,14 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Check the title, body, branch name, commits, comments and reviews, public-only
+        if: ${{ !cancelled() }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PRIVATE_NAME_PUBLIC_ONLY: 'yes'
+        run: |
+          "$GITHUB_WORKSPACE/.github/scripts/check-pr-text.sh"
+
       - name: Hold the run while the pull request's body holds the burst marker
         env:
           GH_TOKEN: ${{ github.token }}
@@ -63,14 +71,6 @@ jobs:
           else
             echo "::warning::the pull request's body could not be read, so this run does not hold"
           fi
-
-      - name: Check the title, body, branch name, commits, comments and reviews, public-only
-        if: ${{ !cancelled() }}
-        env:
-          GH_TOKEN: ${{ github.token }}
-          PRIVATE_NAME_PUBLIC_ONLY: 'yes'
-        run: |
-          "$GITHUB_WORKSPACE/.github/scripts/check-pr-text.sh"
 
       - name: Set up Go for the repair helper
         id: setup-go
