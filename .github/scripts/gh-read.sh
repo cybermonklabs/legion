@@ -523,10 +523,12 @@ _gh_read_run() {
 # until it sets a handler. A subshell's exec starts it with the signals this shell started with (measured
 # with bash 5.2.21; gh-read.test.sh holds it). The subshell hands the child this shell's stdin
 # (`gh api --input -` reads it), or none where the caller closed it. The assignments and
-# redirections of the call (`NAME=value _gh_read_forward <command>... 2> <file>`) reach the child,
-# and the helper writes nothing of its own. It traps TERM, INT and HUP while the child runs and
-# leaves them at their defaults when it returns, so a caller with traps of its own for them does
-# not call it.
+# redirections of the call (`NAME=value _gh_read_forward <command>... 2> <file>`) reach the child.
+# The helper prints nothing itself; where a signal it does not trap kills the child (KILL, SEGV or
+# ABRT; not PIPE), bash prints its job notice (`<this file>: line <n>: <pid> Killed ( ... )` for
+# KILL) to the call's stderr, and so, for _gh_read_gh, into the trace (measured with bash 5.2.37).
+# It traps TERM, INT and HUP while the child runs and leaves them at their defaults when it
+# returns, so a caller with traps of its own for them does not call it.
 _gh_read_forward() {
   local pid='' pending='' stdin='' status=0 waited
   { exec {stdin}<&0; } 2> /dev/null || stdin=''

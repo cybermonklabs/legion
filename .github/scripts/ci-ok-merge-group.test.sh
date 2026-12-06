@@ -4603,8 +4603,8 @@ loop_no_sleep=(ci-ok-merge-group.sh "$read_calls_more"
 # and stops there (stale_once), and one keeps a bound of one call after the extra call for a
 # `replacing pending` answer, also once that call has learned the run's id (pending_extra_once),
 # its flag local to one read_calls call.
-stale_once=(ci-ok-merge-group.sh '      elif ($stale | length) > 0 then "again: replacing \($stale | join(", ")) is stale"'
-  '      elif ($stale | length) > 0 and $calls == 0 then "extra: replacing \($stale | join(", ")) is stale"')
+stale_once=(ci-ok-merge-group.sh '      elif ($stale | length) > 0 then "again: replacing \($stale | join(", ")), whose run the wait reads completed"'
+  '      elif ($stale | length) > 0 and $calls == 0 then "extra: replacing \($stale | join(", ")), whose run the wait reads completed"')
 pending_extra_once=(ci-ok-merge-group.sh "$read_calls_more"
   '    local pending_extra=${pending_extra:-}; more=$(calls_more "$more_calls"); if [ "$more_calls" -eq 1 ] && [ "$pending_extra" = yes ] && [ "$more" != stop ]; then more="bound: the call for a work dispatched with no run id was made"; fi; [ "${more%%:*}" != extra ] || pending_extra=yes')
 # capped_calls <from> <to>: the calls of the script that started at or after <from> and before
@@ -5091,12 +5091,12 @@ fi
 
 # own_attempt_trigger <run id> <n> <read offsets>: the wait's own attempts/1 reads came at exactly
 # those offsets (space-separated), the state keeps the run completed from the last, and full read
-# <n> called the script again because a line's `replacing <run id>` was stale against that read:
+# <n> called the script again for a line's `replacing <run id>` whose run the wait reads completed:
 # the trigger of the calls on a read for a run a line names.
 own_attempt_trigger() {
   [ "$(lines "$(requests_by "$gh_agent" "/actions/runs/$1/attempts/1\$")")" = "$3" ] \
     && [ "$(jq -r .status "$mg/replacement-$1.json" 2> /dev/null)" = completed ] \
-    && grep -q "full read $2 calls ci-ok-replace.sh again, with no sleep: replacing $1 is stale" <<<"$wait_out" && echo true || echo false
+    && grep -q "full read $2 calls ci-ok-replace.sh again, with no sleep: replacing $1, whose run the wait reads completed" <<<"$wait_out" && echo true || echo false
 }
 
 # R35h's runs: the replacement of changes, run 47500000461, dispatched at -100 with no run id, its
@@ -5310,9 +5310,14 @@ check "R35i NC: a wait that sleeps before the extra call sleeps from 31 to 32, a
     && echo true || echo false)"
 r35i_data r35i-cap 32
 run_wait r35i-cap
-check "R35i: with the script's read trailing by 32 s the calls at 30, 31 and 32 all answer replacing, the read at 60 decides, and the same predicate holds" \
-  "$([ "$(r35i_capped_held)" = true ] && [ "$(calls_in 30 60)" = 3 ] && [ "$(answers_in 30 60 'test / test')" = "replacing	47500000471" ] \
+check "R35i: with the script's read trailing by 32 s the calls at 30 and 31, and the one at 32 where the wait makes it, all answer replacing, the read at 60 decides, and the same predicate holds" \
+  "$([ "$(r35i_capped_held)" = true ] && [ "$(answers_in 30 60 'test / test')" = "replacing	47500000471" ] \
     && echo true || echo false)"
+r35i_data r35i-cap-alt 32
+run_wait --dir "$(mutant_copy "${stale_once[@]}")" r35i-cap-alt
+check "R35i alternate: with the script's read trailing by 32 s, a wait that makes one call after the first for the stale replacing <run2> holds the same: it makes two calls on the read at 30, at 30 and 31, sleeps from 32 to 60, and the read at 60 answers replaced" \
+  "$([ "$(r35i_capped_held)" = true ] && [ "$(calls_in 30 60)" = 2 ] && sleeps | grep -qx '32.000 60.000' \
+    && [ "$(replaced_read 47500000471)" = 60.000 ] && echo true || echo false)"
 r35i_data r35i-cap-nc 32
 run_wait --dir "$(mutant_copy "${past_cap[@]}")" r35i-cap-nc
 check "R35i NC: there a wait that calls past R1's bound makes a fourth call on the read at 30, at 33, after the third still answered replacing, and the same predicate fails it" \

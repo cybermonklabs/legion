@@ -1658,8 +1658,8 @@ echo "case: a child that outlives a TERM sent to the helper's shell alone gives 
 # else that shell does sleeps), and sends that shell alone a TERM. The shell's kill, a function the
 # helper's trap calls by name, runs the real one and then, for the trap's TERM to the child, lets
 # the child exit and returns only once the shell has reaped it (/proc/<pid> gone): the helper looks
-# again with its child reaped, as on a loaded host, every time. The NC is the helper as it was,
-# which took the 143 for the child's status once kill -0 found the child gone.
+# again with its child reaped, as on a loaded host, every time. The NC is a helper that stops
+# waiting once kill -0 finds the child gone, which takes the 143 for the child's status.
 mkdir -p "$work/outlives"
 cat > "$work/outlives/outlives.sh" <<'SH'
 # outlives.sh <directory> <status>: ignores TERM, sends its parent a TERM once the parent sleeps,
@@ -1701,8 +1701,8 @@ outlives() {
   rm -f "$work/outlives/go"
   drive --no-worker CASE_DIR="$work/outlives" WANT="$1" "${@:2}" -- "$outlives_call"
 }
-# The helper as gh-read.sh held it before it waited again for a child kill -0 finds gone.
-forward_before=$(cat <<'SH'
+# A helper that stops waiting once kill -0 finds the child gone.
+forward_kill0=$(cat <<'SH'
   local pid='' pending='' stdin='' status=0
   { exec {stdin}<&0; } 2> /dev/null || stdin=''
   trap 'if [ -n "$pid" ]; then kill -s TERM "$pid" 2> /dev/null; else pending=TERM; fi' TERM
@@ -1734,8 +1734,8 @@ for want in 0 17 200; do
     "$(is "$status|$out|$err" "0|reaped
 status $want|")"
 done
-outlives 17 GH_READ="$(mutant _gh_read_forward "$forward_before")"
-check "NC: the helper as it was returns the TERM's 143 for the child that exited 17" \
+outlives 17 GH_READ="$(mutant _gh_read_forward "$forward_kill0")"
+check "NC: a helper that stops at kill -0 returns the TERM's 143 for the child that exited 17" \
   "$([ "$(fails_there "$(is "$status|$out|$err" "0|reaped
 status 17|")")" = true ] && [ "$out" = "reaped
 status 143" ] && echo true || echo false)"

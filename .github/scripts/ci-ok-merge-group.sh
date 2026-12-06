@@ -598,7 +598,7 @@ calls_more() {
       elif $calls >= 2 then "bound: two calls after the first"
       elif $calls >= 1 and ($pending | length) > 0 then "bound: a work dispatched with no run id is pending"
       elif ($behind | length) > 0 then "extra: \($behind | join(", ")) completed"
-      elif ($stale | length) > 0 then "again: replacing \($stale | join(", ")) is stale"
+      elif ($stale | length) > 0 then "again: replacing \($stale | join(", ")), whose run the wait reads completed"
       else "stop" end'
 }
 
