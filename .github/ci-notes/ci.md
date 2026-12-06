@@ -4607,11 +4607,13 @@ once it has failed.
 
 ## What the pr-title job checks out
 
-The job reads nothing of the tree but pr-title-check.sh, the find-pr-payload.sh and
+The job reads the API recorder, pr-title-check.sh, the find-pr-payload.sh and
 check-pr-text.sh it runs, the gh-read.sh both of those source, the check-private-names.sh that
 check-pr-text.sh runs, and, on a merge group, the merge-group-entries.sh that find-pr-payload.sh
-runs, with the edited-migrations-base.sh that one runs and its fetch helper, so the .github cone
-is the whole checkout it needs.
+runs, with the edited-migrations-base.sh that one runs and its fetch helper.
+The `.github` cone holds all of them.
+The checkout and recorder run on dispatched and scheduled runs too, so the recorder's files exist even when the text-check step has no pull request to check.
+That step keeps its event guard and those runs keep their distinct job names.
 
 ## What the pr-title check step maps, and how it runs its scripts
 

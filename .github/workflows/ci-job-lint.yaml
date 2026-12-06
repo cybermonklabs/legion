@@ -53,6 +53,12 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - &api-record
+        uses: ./.github/actions/api-record
+        with:
+          matrix: ${{ toJSON(matrix) }}
+          job-workflow: .github/workflows/ci-job-lint.yaml
+          github-token: ${{ github.token }}
 
       # This job runs on every change, so the pin check runs on every change rather than only on
       # one that touches a package.
@@ -488,6 +494,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - *api-record
 
       - name: Check no file names the private deployment repository, company, internal host or tailnet host
         env:

@@ -47,12 +47,21 @@
 # three names are read for .github/scripts/dispatch-browser-fetch-binaries.test.sh, which runs
 # them at a stand-in server's scale; the workflow sets none of them.
 #
+# The list retains curl's --retry 3 --retry-all-errors (four 30 s attempts plus waits of
+# 1, 2 and 4 s: 127 s, still against the caller's 2 minute step). gh_read_curl records every
+# API attempt through the shared socket forwarder. Each archive attempt first reads the API's
+# 302 through that helper, then curls its Location with no credential and the same resume and
+# low-speed bounds. Blob bytes never pass through the recorder, and --location is not used.
+#
 # Run from anywhere: .github/scripts/dispatch-browser-fetch-artifact.sh <out-dir> <artifact-name>
 # CI runs it in dispatch-browser.yaml at the step "Download the binaries again, after a first
 # attempt that did not complete" of the shard and alone jobs, and at the step "Download the
 # dashboard again, after a first attempt that did not complete" of each job that serves the
 # dashboard; its tests (dispatch-browser-fetch-binaries.test.sh) run in ci.yaml's test job.
 set -euo pipefail
+
+# shellcheck source=.github/scripts/gh-read.sh
+. "$(dirname "${BASH_SOURCE[0]}")/gh-read.sh"
 
 if [ "$#" -ne 2 ]; then
   echo "::error::dispatch-browser-fetch-artifact.sh takes the directory to unzip into and the" \
@@ -102,8 +111,8 @@ retransmitted() {
 # held three by its attempt 3. This read takes that same artifact, and its address, size and
 # digest all come from that one selection. One read of the run's artifact list, with curl's own
 # retries for a refused connection or a 5xx.
-curl -sS --fail --connect-timeout 10 --max-time 30 --retry 3 --retry-all-errors \
-  -H @"$work/auth" -H 'Accept: application/vnd.github+json' \
+gh_read_curl "$work/auth" -- -sS --fail --connect-timeout 10 --max-time 30 --retry 3 --retry-all-errors \
+  -H 'Accept: application/vnd.github+json' \
   -o "$work/artifacts.json" \
   "$api/repos/$repository/actions/runs/$run/artifacts?name=$name&per_page=100"
 jq --arg name "$name" '[.artifacts[] | select(.name == $name)] | sort_by(.id) | last // empty' \
@@ -134,15 +143,26 @@ zip="$work/$name.zip"
 done=false
 for attempt in $(seq 1 "$attempts"); do
   before=$(retransmitted)
-  # --location follows the API's redirect to the blob's signed address; curl sends a header
-  # given with -H to the host it was given for and to no other, so the token stays with the
-  # API. --continue-at - starts where the file on disk ends, which is 0 on the first attempt.
+  # Read a fresh signed blob address for every attempt. The API alone sees the token.
+  # --continue-at - still resumes the blob at the byte where the last attempt stopped.
   status=0
-  curl -sS --fail --location --connect-timeout 10 \
+  : > "$work/written"
+  gh_read_curl "$work/auth" -- -sS --fail --connect-timeout 10 \
     --speed-limit "$speed_limit" --speed-time "$speed_time" \
-    --continue-at - -H @"$work/auth" \
-    -w '%{http_code} %{size_download} %{speed_download} %{time_total}\n' \
-    -o "$zip" "$url" > "$work/written" 2> "$work/error" || status=$?
+    -D "$work/redirect" -o /dev/null "$url" 2> "$work/error" || status=$?
+  if [ "$status" -eq 0 ]; then
+    location=$(awk 'tolower($1) == "location:" { sub(/^[^:]*:[ \t]*/, ""); sub(/\r$/, ""); value=$0 } END { print value }' "$work/redirect")
+    if [ -n "$location" ]; then
+      curl -sS --fail --connect-timeout 10 \
+        --speed-limit "$speed_limit" --speed-time "$speed_time" \
+        --continue-at - \
+        -w '%{http_code} %{size_download} %{speed_download} %{time_total}\n' \
+        -o "$zip" "$location" > "$work/written" 2> "$work/error" || status=$?
+    else
+      printf '%s\n' 'artifact API returned no Location' > "$work/error"
+      status=22
+    fi
+  fi
   after=$(retransmitted)
   read -r code got speed took < "$work/written" || true
   have=$(stat -c %s "$zip" 2>/dev/null || echo 0)

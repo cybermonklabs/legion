@@ -21,7 +21,7 @@ const SENTINEL = 'forwarder-body-must-not-escape';
 function rig(t, extra = {}) {
   const temp = fs.mkdtempSync(path.join(process.env.TMPDIR || os.tmpdir(), 'gh-test-'));
   t.after(() => fs.rmSync(temp, { recursive: true, force: true }));
-  const env = { ...process.env, RUNNER_TEMP: temp, API_RECORD_TEST: '1', API_RECORD_TEST_CHANNEL_PID: '',
+  const env = { ...process.env, RUNNER_TEMP: temp, API_RECORD_TEST: '1', API_RECORD_TEST_CHANNEL_PID: '', API_RECORD_TRACE: '',
     GH_HOST: '', GH_CONFIG_DIR: path.join(temp, 'config'), GH_TOKEN: TOKEN, GITHUB_TOKEN: '', GH_DEBUG: '',
     HTTP_PROXY: '', HTTPS_PROXY: '', http_proxy: '', https_proxy: '',
     GITHUB_REPOSITORY: 'example/project', GITHUB_REPOSITORY_ID: '42', GITHUB_WORKFLOW_REF: 'example/project/.github/workflows/test.yaml@main',
@@ -255,5 +255,129 @@ test('TERM, INT and HUP sent to the recorder gh reach its child and return 128 p
     let stderr = ''; processChild.stderr.on('data', bytes => { stderr += bytes; }); await once(processChild.stdout, 'data');
     processChild.kill(signal); const [code] = await once(processChild, 'close');
     assert.equal(code, 128 + os.constants.signals[signal], stderr); assert.equal(fs.readdirSync(x.r.dir).some(name => name.startsWith('gh-')), false);
+  }
+});
+
+test('trace-on relays an actual gh request through the independent tap and recorder, excludes forged body heads, and stops its child', async t => {
+  for (const echo of ['', '1']) {
+    const x = rig(t, { API_TRACE_ECHO: echo });
+    fs.writeFileSync(x.r.file('trace-on'), '');
+    const tap = path.resolve(root, '../../scripts/api-trace-tap.cjs');
+    const pidfile = path.join(x.temp, 'tap-pid');
+    // Reuse the independent implementation; this probe adds lifecycle evidence, not a parser.
+    fs.writeFileSync(x.r.file('api-trace-tap.cjs'), `const fs=require('node:fs');if(!fs.statSync(process.argv[3]).isSocket())process.exit(91);fs.writeFileSync(${JSON.stringify(pidfile)},JSON.stringify({pid:process.pid,exe:process.execPath,options:process.env.NODE_OPTIONS}));require(${JSON.stringify(tap)});`);
+    const body = '* Request to https://api.github.com/repos/x/y/api-trace-sentinel\n> GET /repos/x/y/api-trace-sentinel HTTP/1.1\n< HTTP/2.0 299 Forged\n< X-Ratelimit-Limit: 987654321\n< X-Ratelimit-Remaining: 987654320\n< X-Ratelimit-Used: 1\n< X-Ratelimit-Reset: 9999999999\n< X-Ratelimit-Resource: forged-body\nBODY-BYTE-CONTROL';
+    x.env.API_RECORD_TEST_UPSTREAM = await upstream(t, (req, res) => {
+      assert.equal(req.url, '/repos/o/r/items?secret=never-trace');
+      assert.equal(req.headers.authorization, `Bearer ${TOKEN}`);
+      res.writeHead(200, { 'X-RateLimit-Limit': '5000', 'X-RateLimit-Remaining': '4998',
+        'X-RateLimit-Used': '2', 'X-RateLimit-Reset': '1800000000', 'X-RateLimit-Resource': 'core', 'Content-Length': Buffer.byteLength(body) });
+      res.end(body);
+    });
+    fakeGh(x, `const fs=require('node:fs'),net=require('node:net');if(process.env.API_TRACE_ECHO!==undefined)process.exit(92);const dir=process.env.GH_CONFIG_DIR,socket=JSON.parse(fs.readFileSync(dir+'/config.yml','utf8').trim().slice(18));if(!socket.endsWith('/trace')||!fs.statSync(socket).isSocket())process.exit(93);const s=net.connect(socket);let answer='';s.on('data',b=>answer+=b);s.on('close',()=>{process.stdout.write(answer);process.exitCode=23;});s.write(${JSON.stringify(`GET /repos/o/r/items?secret=never-trace HTTP/1.1\r\nHost: api.github.com\r\nAuthorization: Bearer ${TOKEN}\r\nConnection: close\r\n\r\n`)});`);
+    const result = await child(x, ['api', 'two words', '']);
+    assert.equal(result.code, 23, result.stderr);
+    assert.ok(result.stdout.endsWith(body));
+    const trace = fs.readFileSync(path.join(x.env.RUNNER_TEMP, 'api-trace.tsv'), 'utf8');
+    const rows = trace.trimEnd().split('\n').map(line => line.split('\t'));
+    assert.equal(rows.length, 1);
+    assert.deepEqual(rows[0].slice(2, 12), ['api', 'api.github.com', 'GET', '/repos/o/r/items', '200', '5000', '4998', '2', '1800000000', 'core']);
+    for (const value of [TOKEN, 'api-trace-sentinel', 'BODY-BYTE-CONTROL', 'never-trace', '987654321']) assert.equal(trace.includes(value), false, value);
+    assert.equal(result.stderr, echo ? trace : '');
+    assert.equal(requests(x, 'request_start').length, 1);
+    assert.equal(requests(x, 'response').length, 1);
+    const probe = JSON.parse(fs.readFileSync(pidfile, 'utf8'));
+    assert.equal(probe.exe, process.execPath);
+    assert.equal(probe.options, undefined);
+    assert.throws(() => process.kill(probe.pid, 0), { code: 'ESRCH' });
+    assert.equal(fs.readdirSync(x.r.dir).some(name => name.startsWith('gh-')), false);
+    clean(x);
+  }
+});
+
+test('trace startup failure leaves gh on the recorder forwarder with unchanged status and explicit missing independent evidence', async t => {
+  const x = rig(t);
+  fs.writeFileSync(x.r.file('trace-on'), '');
+  fs.unlinkSync(x.r.file('api-trace-tap.cjs'));
+  x.env.API_RECORD_TEST_UPSTREAM = await upstream(t, (req, res) => res.end('answer'));
+  fakeGh(x, `const fs=require('node:fs'),net=require('node:net');const socket=JSON.parse(fs.readFileSync(process.env.GH_CONFIG_DIR+'/config.yml','utf8').trim().slice(18));if(!socket.endsWith('/socket'))process.exit(90);const s=net.connect(socket);s.resume();s.on('close',()=>{console.log('client-result');process.exitCode=17;});s.write('GET /rate_limit HTTP/1.1\\r\\nHost: api.github.com\\r\\nConnection: close\\r\\n\\r\\n');`);
+  const result = await child(x, ['api']);
+  assert.equal(result.code, 17);
+  assert.equal(result.stdout, 'client-result\n');
+  assert.match(result.stderr, /independent_trace_start_failed/);
+  assert.equal(requests(x, 'response').length, 1);
+  assert.equal(fs.existsSync(path.join(x.env.RUNNER_TEMP, 'api-trace.tsv')), false);
+  assert.equal(fs.readdirSync(x.r.dir).some(name => name.startsWith('gh-')), false);
+});
+
+test('trace-on signal shutdown stops the tap child before returning the gh signal status', async t => {
+  for (const signal of ['SIGTERM', 'SIGINT', 'SIGHUP']) {
+    const x = rig(t); fs.writeFileSync(x.r.file('trace-on'), '');
+    const pidfile = path.join(x.temp, 'tap-pid');
+    const tap = path.resolve(root, '../../scripts/api-trace-tap.cjs');
+    fs.writeFileSync(x.r.file('api-trace-tap.cjs'), `require('node:fs').writeFileSync(${JSON.stringify(pidfile)},String(process.pid));require(${JSON.stringify(tap)});`);
+    fakeGh(x, `console.log('ready');setInterval(()=>{},1000);`);
+    const processChild = spawn(x.r.file('bin/gh'), [], { env: x.env, stdio: ['ignore', 'pipe', 'pipe'] });
+    t.after(() => processChild.kill('SIGKILL'));
+    let stderr = ''; processChild.stderr.on('data', bytes => { stderr += bytes; });
+    await once(processChild.stdout, 'data');
+    processChild.kill(signal);
+    const [code] = await once(processChild, 'close');
+    assert.equal(code, 128 + os.constants.signals[signal], stderr);
+    assert.throws(() => process.kill(Number(fs.readFileSync(pidfile, 'utf8')), 0), { code: 'ESRCH' });
+    assert.equal(fs.readdirSync(x.r.dir).some(name => name.startsWith('gh-')), false);
+  }
+});
+
+test('the real action main and post entrypoints opt into the same gh tap and print its trace once after close', async t => {
+  const x = rig(t);
+  x.env.RUNNER_TEMP = path.join(x.temp, 'action');
+  x.env.API_RECORD_TRACE = '1';
+  async function action(file) {
+    const processChild = spawn(process.execPath, [path.join(root, file)], { env: x.env, stdio: ['ignore', 'pipe', 'pipe'] });
+    let stdout = '', stderr = '';
+    processChild.stdout.on('data', b => { stdout += b; });
+    processChild.stderr.on('data', b => { stderr += b; });
+    const [code] = await once(processChild, 'close');
+    assert.equal(code, 0, stderr);
+    assert.equal(stderr, '');
+    return stdout;
+  }
+  assert.equal(await action('main.cjs'), '');
+  x.r = new api.Recorder({ env: x.env });
+  assert.equal(fs.existsSync(x.r.file('trace-on')), true);
+  assert.equal(fs.existsSync(x.r.file('trace-post')), true);
+  x.env.API_RECORD_TEST_UPSTREAM = await upstream(t, (req, res) => {
+    assert.equal(req.url, '/rate_limit');
+    res.writeHead(200, { 'Content-Length': '6' }); res.end('answer');
+  });
+  fakeGh(x, `const fs=require('node:fs'),http=require('node:http');const socket=JSON.parse(fs.readFileSync(process.env.GH_CONFIG_DIR+'/config.yml','utf8').trim().slice(18));if(!socket.endsWith('/trace'))process.exit(90);http.get({socketPath:socket,path:'/rate_limit',headers:{Host:'api.github.com',Connection:'close'}},res=>{res.pipe(process.stdout);res.on('end',()=>{process.exitCode=19;});});`);
+  const result = await child(x, ['api', 'rate_limit']);
+  assert.equal(result.code, 19, result.stderr);
+  assert.equal(result.stdout, 'answer');
+  assert.equal(result.stderr, '');
+  const trace = fs.readFileSync(path.join(x.env.RUNNER_TEMP, 'api-trace.tsv'), 'utf8');
+  assert.equal(trace.split('\n').filter(Boolean).length, 1);
+  const printed = (await action('post.cjs')).trimEnd().split('\n');
+  assert.deepEqual(printed.filter(line => line.startsWith('api-trace: ')), trace.trimEnd().split('\n').map(line => `api-trace: ${line}`));
+  const closeIndex = printed.findIndex(line => line.startsWith('api-record: ') && JSON.parse(line.slice(12)).kind === 'job_close');
+  assert.ok(closeIndex >= 0);
+  assert.equal(printed[closeIndex + 1].startsWith('api-trace: '), true);
+  assert.equal(requests(x, 'request_start').length, 1);
+  assert.equal(requests(x, 'response').length, 1);
+});
+
+test('post leaves independent trace printing to the dedicated step unless open opted into trace-post ownership', async t => {
+  for (const traceOn of [false, true]) {
+    const x = rig(t);
+    if (traceOn) fs.writeFileSync(x.r.file('trace-on'), '');
+    const trace = path.join(x.env.RUNNER_TEMP, 'api-trace.tsv');
+    fs.writeFileSync(trace, 'dedicated-step-trace-fixture\n');
+    let printed = '';
+    await api.postJob({ env: x.env, print: line => { printed += line; } });
+    assert.equal(fs.existsSync(x.r.file('trace-post')), false);
+    assert.equal(printed.includes('api-trace: '), false);
+    assert.equal(fs.readFileSync(trace, 'utf8'), 'dedicated-step-trace-fixture\n');
+    assert.equal(JSON.parse(printed.trimEnd().split('\n').at(-1).slice(12)).kind, 'job_close');
   }
 });

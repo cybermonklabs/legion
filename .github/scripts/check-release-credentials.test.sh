@@ -406,7 +406,7 @@ jobs:
           DEPLOY_KEY: ${{ secrets.DEPLOY_KEY }}
         run: |
           "$GITHUB_WORKSPACE/.github/scripts/release-push.sh" push-tag "$TAG"
-      - uses: actions/attest-build-provenance@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: actions/attest@508db95dd578ae2727ebd6217d5ba78e4fbda05d
         with:
           subject-path: assets/*.tar.gz
       - name: Create GitHub release
@@ -473,6 +473,27 @@ run_check "$root"
 check "exits 0" "$(is "$status" 0)"
 check "says what it covered" \
   "$(contains "$out" 'check-release-credentials: 6 credentialed job(s) and 3 build job(s) across 4 workflows keep credentials out of jobs that run dependency code')"
+
+echo "case: a credentialed job records only through the checkout's release-push.sh"
+root=$(fixture release-recorder)
+add_publish_step "$root" $'      - name: Open API recorder\n        env:\n          GH_TOKEN: ${{ github.token }}\n          API_RECORD_MATRIX: ${{ toJSON(matrix) }}\n          API_RECORD_JOB_WORKFLOW: .github/workflows/release.yaml\n        run: \'"$GITHUB_WORKSPACE/.github/scripts/release-push.sh" api-record-open\'\n      - name: Close API recorder\n        if: ${{ always() }}\n        run: \'"$GITHUB_WORKSPACE/.github/scripts/release-push.sh" api-record-close\'\n'
+run_check "$root"
+check "the approved shell entrypoints pass without a new exemption" "$(is "$status" 0)"
+add_publish_step "$root" $'      - uses: ./.github/actions/api-record\n'
+run_check "$root"
+check "a local recorder action beside the same credential remains refused" "$(is "$status" 1)"
+check "the refusal names the action" "$(contains "$out" "uses './.github/actions/api-record'")"
+root=$(fixture release-recorder-node)
+add_publish_step "$root" $'      - name: Open API recorder\n        run: node .github/actions/api-record/main.cjs\n'
+run_check "$root"
+check "a direct node command remains refused" "$(is "$status" 1)"
+check "the refusal names node" "$(contains "$out" "step 'Open API recorder' runs 'node'")"
+
+echo "case: the provenance composite's pinned actions/attest step is credential-safe"
+root=$(fixture release-attest)
+add_publish_step "$root" $'      - uses: actions/attest@508db95dd578ae2727ebd6217d5ba78e4fbda05d\n        env:\n          NODE_OPTIONS: "--max-http-header-size=32768 --require=${{ github.workspace }}/.github/actions/api-record/preload.cjs"\n        with:\n          subject-path: archives/*\n          push-to-registry: false\n          create-storage-record: true\n          show-summary: true\n          github-token: ${{ github.token }}\n'
+run_check "$root"
+check "actions/attest passes the existing credential rules" "$(is "$status" 0)"
 
 echo "case: the notes names job runs bun beside the term list"
 root=$(fixture names-job-bun)

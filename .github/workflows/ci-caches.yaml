@@ -654,6 +654,12 @@ jobs:
         with:
           sparse-checkout: .github
           persist-credentials: false
+      - &api-record
+        uses: ./.github/actions/api-record
+        with:
+          matrix: ${{ toJSON(matrix) }}
+          job-workflow: .github/workflows/ci-caches.yaml
+          github-token: ${{ github.token }}
       - name: Delete this ref's entries of the family that the new one supersedes
         if: needs[matrix.job].outputs[format('{0}-{1}', matrix.family, matrix.arch)] != ''
         env:
@@ -806,6 +812,7 @@ jobs:
         with:
           sparse-checkout: .github
           persist-credentials: false
+      - *api-record
       - name: Delete this ref's go-envoy-infra entries the new one supersedes
         if: needs.envoy-infra.outputs[format('filled-{0}', matrix.arch)] == 'true'
         env:
@@ -931,6 +938,7 @@ jobs:
         with:
           sparse-checkout: .github
           persist-credentials: false
+      - *api-record
       - name: Delete this Dispatch build's entries older than main's, and every other ref's
         if: needs.dispatch-builds.outputs[matrix.build] != ''
         env:

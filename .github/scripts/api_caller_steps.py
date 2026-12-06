@@ -7,6 +7,10 @@ Discovery starts from token grants and the pinned actions' token defaults, never
 Shell reachability uses rule 6's runs_any and helper_reachers, including its COMMAND_PLACE
 forms. Only hosted e2e entry points join that graph; test scripts and test libraries do not.
 The gh-read implementation is the trusted recording bridge, not another caller to wrap.
+The release bridge's exact gh dispatch block is trusted only for its own final exec
+fallback; every other raw gh in release-push.sh or a reached script remains in scope.
+The exact api-record-open step hashes only its GH_TOKEN; other grants in that step
+and token-default actions still need rows.
 
 This is a source check, not a shell interpreter: dynamically generated commands and runtime
 HTTP behavior still need the proof route each row names. The isolated listener's inline route
@@ -87,6 +91,16 @@ def raw_gh(text):
                 yield number
 
 
+RELEASE_GH_BRIDGE = re.compile(
+    r'^  gh\)\n'
+    r'    shift\n'
+    r'    if \[ -n "\$\{RUNNER_TEMP:-\}" \] && \[ -x "\$RUNNER_TEMP/api-record/bin/gh" \]; then\n'
+    r'      exec "\$RUNNER_TEMP/api-record/bin/gh" "\$@"\n'
+    r'    fi\n'
+    r'    (?P<fallback>exec gh "\$@")\n'
+    r'    ;;\n', re.M)
+
+
 class Reachability:
     def __init__(self, runs_any, reachers):
         self.runs_any = runs_any
@@ -104,6 +118,9 @@ class Reachability:
                 if path.is_file():
                     self.scripts[name] = path
         self.texts = {name: path.read_text() for name, path in self.scripts.items()}
+        release = self.texts.get('release-push.sh', '')
+        bridge = RELEASE_GH_BRIDGE.search(release)
+        self.release_gh_fallback = release.count('\n', 0, bridge.start('fallback')) + 1 if bridge else None
         self.edges = {name: runs_any(text, {n for n in self.scripts if n in text})
                       for name, text in self.texts.items()}
         self.actions = {}
@@ -147,6 +164,10 @@ class Reachability:
     def needs_row(self, step, path):
         for _, source in self.sources(step, path):
             action = str(source.get('uses', '')).split('@')[0].lower()
+            if str(source.get('run', '')).strip() == RELEASE_PUSH + ' api-record-open':
+                env = source.get('env') or {}
+                if env.get('GH_TOKEN') == '${{ github.token }}':
+                    source = {**source, 'env': {key: value for key, value in env.items() if key != 'GH_TOKEN'}}
             if TOKEN.search(str(source)) or action in DEFAULT_ACTIONS:
                 return True
         return False
@@ -168,6 +189,8 @@ class Reachability:
                 if script.name == 'gh-read.sh':
                     continue
                 for line in raw_gh(self.texts[script.name]):
+                    if script == Path('.github/scripts/release-push.sh') and line == self.release_gh_fallback:
+                        continue
                     yield script, line
 
 
@@ -298,11 +321,11 @@ class ApiCallerCheck:
                 continue
             recorders = [index for index, step in enumerate(steps) if self.is_recorder(step)]
             if len(recorders) != 1:
-                refuse(first, 'the action route needs exactly one api-record step immediately after the first checkout of the job commit containing the recorder.', 'a')
+                refuse(first, 'the action route needs exactly one api-record step immediately after its own-commit checkout, or the two-build jobs\' exact checkout-recovery sequence.', 'a')
                 continue
             recorder = recorders[0]
             own = [(i, s) for i, s in enumerate(steps) if self.own_checkout(s)]
-            expected = own[0][0] + 1 if own else None
+            expected = self.recorder_after_checkout(path, job_id, steps, own)
             step = steps[recorder]
             checkout = own[0][1] if own else {}
             checkout_path = str((checkout.get('with') or {}).get('path', '')).strip('/')
@@ -313,11 +336,43 @@ class ApiCallerCheck:
             if (recorder != expected or str(step.get('uses')) != action_path
                     or inputs.get('matrix') != MATRIX or inputs.get('job-workflow') != str(path)
                     or 'continue-on-error' in step or not condition_ok):
-                refuse(recorder, f'use {action_path} immediately after the first own-commit checkout that contains it, with matrix: {MATRIX}, literal job-workflow: {path}, no continue-on-error and no if (the two image build jobs copy their checkout if).', 'a')
+                refuse(recorder, f'use {action_path} immediately after the first own-commit checkout that contains it (after the exact recovery sequence in the two two-build jobs), with matrix: {MATRIX}, literal job-workflow: {path}, no continue-on-error and no if (the two image build jobs copy their checkout if).', 'a')
             self.check_node_steps(job, steps, active, checkout_path, refuse)
             for index, row in active:
                 if index <= recorder:
                     refuse(index, 'the API caller precedes the recorder.', 'a')
+
+    @staticmethod
+    def recorder_after_checkout(path, job_id, steps, own):
+        """Only the two named jobs may finish their exact checkout recovery before opening."""
+        if str(path) != '.github/workflows/ci-job-dispatch-two-builds.yaml' or job_id not in {
+                'dispatch-two-builds', 'dispatch-two-builds-same'}:
+            return own[0][0] + 1 if own else None
+        if not own or own[0][0] != 0 or len(steps) < 3:
+            return None
+        checkout, cleanup, retry = steps[:3]
+        uses = checkout.get('uses')
+        condition = "steps.checkout.outcome != 'success'"
+        cleanup_run = (
+            'pgrep -a git || true\n'
+            'pkill -KILL -x git || true\n'
+            'pkill -KILL -f git-remote-http || true\n'
+            'while pgrep -x git > /dev/null || pgrep -f git-remote-http > /dev/null; do sleep 1; done\n'
+            'pgrep -a git || echo "no git process is left"\n'
+            'find "$GITHUB_WORKSPACE" -mindepth 1 -delete\n'
+        )
+        if (checkout != {
+                'id': 'checkout', 'uses': uses, 'timeout-minutes': 2,
+                'continue-on-error': True, 'with': {'persist-credentials': False}}
+                or cleanup != {
+                    'name': 'End the git processes and the workspace a first attempt cut at its budget leaves',
+                    'if': condition, 'timeout-minutes': 2, 'run': cleanup_run}
+                or retry != {
+                    'name': 'Check out again, after a first attempt that did not complete',
+                    'if': condition, 'uses': uses, 'timeout-minutes': 2,
+                    'with': {'persist-credentials': False}}):
+            return None
+        return 3
 
     @staticmethod
     def check_node_steps(job, steps, active, checkout_path, refuse):

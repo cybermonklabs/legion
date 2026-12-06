@@ -69,6 +69,11 @@ jobs:
         with:
           sparse-checkout: .github
           persist-credentials: false
+      - uses: ./.github/actions/api-record
+        with:
+          matrix: ${{ toJSON(matrix) }}
+          job-workflow: .github/workflows/main-bypass-check.yaml
+          github-token: ${{ github.token }}
 
       # `shell: bash` runs the step as `bash --noprofile --norc -eo pipefail {0}`; naming no
       # shell would run it as `bash -e {0}`, which has no `pipefail` (docs.github.com, "Workflow

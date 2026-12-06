@@ -51,6 +51,12 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - &api-record
+        uses: ./.github/actions/api-record
+        with:
+          matrix: ${{ toJSON(matrix) }}
+          job-workflow: .github/workflows/ci-job-dispatch-ui.yaml
+          github-token: ${{ github.token }}
       - uses: ./.github/actions/setup-bun
       - run: bun install --frozen-lockfile
       # The census groups guidance and scripts (packages/dispatch/web/scripts/census/groups) read
@@ -149,6 +155,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - *api-record
       - uses: ./.github/actions/setup-bun
       - run: bun install --frozen-lockfile
       # The suites below read some of contracts' values through plain Node resolution rather than

@@ -57,6 +57,11 @@ jobs:
         with:
           sparse-checkout: .github
           persist-credentials: false
+      - uses: ./.github/actions/api-record
+        with:
+          matrix: ${{ toJSON(matrix) }}
+          job-workflow: .github/workflows/large-pr-label.yaml
+          github-token: ${{ github.token }}
       - name: Label the pull request large-pr when it is large, and take the label off when it is not
         env:
           GH_TOKEN: ${{ github.token }}

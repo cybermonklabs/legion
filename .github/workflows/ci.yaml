@@ -210,6 +210,12 @@ jobs:
         timeout-minutes: 3
         with:
           persist-credentials: false
+      - &api-record
+        uses: &api-record-action ./.github/actions/api-record
+        with: &api-record-inputs
+          matrix: ${{ toJSON(matrix) }}
+          job-workflow: .github/workflows/ci.yaml
+          github-token: ${{ github.token }}
       # why: .github/ci-notes/ci.md#the-changes-job-computes-its-filters-when-it-runs (no Go cache)
       - name: Install the Go packages/daemon/go.mod names
         continue-on-error: true
@@ -264,6 +270,8 @@ jobs:
           filters: ${{ runner.temp }}/ci-filters.yaml
           base: ${{ github.event_name == 'workflow_dispatch' && 'main' || github.event_name == 'merge_group' && steps.base.outputs.sha || '' }}
           ref: ${{ github.event_name == 'workflow_dispatch' && github.sha || '' }}
+        env:
+          NODE_OPTIONS: --require=${{ github.workspace }}/.github/actions/api-record/preload.cjs
       # why: .github/ci-notes/ci.md#the-changes-job-says-what-decided-each-slow-suite
       - name: Say what decided each slow suite on this run
         if: ${{ !steps.scope.outputs.two_builds_alone }}
@@ -317,6 +325,7 @@ jobs:
         with:
           sparse-checkout: .github
           persist-credentials: false
+      - *api-record
       # On a merge group, `.github/scripts/merge-group-entries.sh#base_seconds` bounds the base
       # script's fetch as the changes job's base step is bounded, so the step's other reads keep the
       # rest of the job's 10.
@@ -1020,11 +1029,11 @@ jobs:
 
       # why: .github/ci-notes/ci.md#what-the-pr-title-job-checks-out
       # why: .github/ci-notes/ci.md#the-daily-run-every-job-a-merge-group-can-run-at-mains-tip
-      - if: github.event_name != 'workflow_dispatch' && github.event_name != 'schedule'
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           sparse-checkout: .github
           persist-credentials: false
+      - *api-record
 
       # pr-title-check.sh checks the text of every pull request the run lands: on a merge group the
       # entries ahead of the group's own among them, which merge-group-entries.sh lists with the
@@ -1052,6 +1061,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - *api-record
 
       - name: Check no file names the private deployment repository, company, internal host or tailnet host
         env:
@@ -1072,6 +1082,7 @@ jobs:
         with:
           sparse-checkout: .github
           persist-credentials: false
+      - *api-record
       - name: Warn about added changelog fragments
         run: |
           base=$(.github/scripts/edited-migrations-base.sh)
@@ -1093,6 +1104,10 @@ jobs:
         with:
           sparse-checkout: .github
           persist-credentials: false
+      - uses: *api-record-action
+        with: *api-record-inputs
+        env:
+          API_RECORD_TRACE: '1'
       - env:
           GH_TOKEN: ${{ github.token }}
           HEAD_BRANCH: ${{ github.ref_name }}
@@ -1174,6 +1189,7 @@ jobs:
         with:
           sparse-checkout: .github
           persist-credentials: false
+      - *api-record
 
       # why: .github/ci-notes/ci.md#why-a-draft-pull-request-is-refused-in-a-step
       - name: Refuse a draft pull request

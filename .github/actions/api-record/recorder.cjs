@@ -4,8 +4,8 @@
 //
 // The command line reads descriptors on stdin, never argv: start; response --seq N; error
 // --seq N; flush; upload; gh -- <args>, the real gh with every request through the unix-socket
-// forwarder below (forwardSocket, which each client that can send to a socket reuses). The
-// forward command module belongs to its client task.
+// forwarder below (forwardSocket, which each client that can send to a socket reuses); forward
+// --listen-env NAME -- <cmd>, or forward --curl --header-file FILE -- <curl args> <URL>.
 // Table authentication belongs to writer-connection.cjs; the insertAll transport below is
 // independent of it. Stage A has no writer settings and uses only the output-pipe channel.
 'use strict';
@@ -20,6 +20,7 @@ const net = require('node:net');
 const tls = require('node:tls');
 const os = require('node:os');
 const { spawn, spawnSync } = require('node:child_process');
+const readline = require('node:readline');
 const local = require('node:module').createRequire(__filename);
 
 const PREFIX = 'api-record: ';
@@ -370,7 +371,8 @@ class Recorder {
   collectionError(reason) {
     // Only recorder-owned reason codes cross this boundary; callers cannot print an exception.
     const allowed = new Set(['local_write_failed', 'stale_lock_taken_over', 'upload_failed', 'writer_unavailable', 'test_failure', 'client_observation_failed',
-      'forward_listen_failed', 'forward_tls_refused', 'forward_head_refused']);
+      'forward_listen_failed', 'forward_tls_refused', 'forward_head_refused',
+      'independent_trace_start_failed', 'independent_trace_stop_failed']);
     const code = allowed.has(reason) ? reason : 'client_observation_failed';
     warning(code);
     try { return this.locking ? this.errorLocked(code) : this.withLock(() => this.errorLocked(code)); } catch { return null; }
@@ -519,6 +521,9 @@ function openJob({ env = process.env, sourceDir = __dirname, startUploader = tru
   for (const filename of ['recorder.cjs', 'preload.cjs', 'forward.cjs', 'writer-connection.cjs']) {
     if (fs.existsSync(path.join(sourceDir, filename))) fs.copyFileSync(path.join(sourceDir, filename), path.join(dir, filename));
   }
+  // The independent tap shares no parser or module with this recorder.
+  const tap = path.resolve(sourceDir, '../../scripts/api-trace-tap.cjs');
+  if (fs.existsSync(tap)) fs.copyFileSync(tap, path.join(dir, 'api-trace-tap.cjs'));
   // The gh every client runs by this path; it runs the real gh as it is until `ready` exists.
   fs.mkdirSync(path.join(dir, 'bin'), { mode: 0o700 }); fs.copyFileSync(path.join(sourceDir, 'bin', 'gh'), path.join(dir, 'bin', 'gh')); fs.chmodSync(path.join(dir, 'bin', 'gh'), 0o700);
   writeFile(path.join(dir, 'real-gh'), executable('gh', env));
@@ -545,6 +550,10 @@ function openJob({ env = process.env, sourceDir = __dirname, startUploader = tru
     child.on('error', () => recorder.collectionError('writer_unavailable'));
     if (child.pid) writeFile(path.join(dir, 'uploader.pid'), String(child.pid));
     child.unref();
+  }
+  if (env.API_RECORD_TRACE === '1') {
+    writeFile(path.join(dir, 'trace-on'), '1\n');
+    writeFile(path.join(dir, 'trace-post'), '1\n');
   }
   writeFile(path.join(dir, 'ready'), '1\n');
   return recorder;
@@ -627,15 +636,25 @@ async function postJob({ env = process.env, print = writeStdout } = {}) {
   const dir = path.join(env.RUNNER_TEMP || '', 'api-record');
   if (!fs.existsSync(path.join(dir, 'ready'))) return;
   const recorder = new Recorder({ env, dir });
-  if (recorder.mode === 'log') return recorder.closeLog(print);
-  writeFile(recorder.file('uploader.stop'), '1\n');
-  const pid = Number(readText(recorder.file('uploader.pid')));
-  const until = process.hrtime.bigint() + 20000000000n;
-  while (alive(pid) && !fs.existsSync(recorder.file('uploader.done')) && process.hrtime.bigint() < until) await sleep(50);
-  if (alive(pid) && !fs.existsSync(recorder.file('uploader.done'))) {
-    try { process.kill(pid, 'SIGTERM'); } catch { /* Already gone. */ }
+  let closed;
+  if (recorder.mode === 'log') {
+    closed = recorder.closeLog(print);
+  } else {
+    writeFile(recorder.file('uploader.stop'), '1\n');
+    const pid = Number(readText(recorder.file('uploader.pid')));
+    const until = process.hrtime.bigint() + 20000000000n;
+    while (alive(pid) && !fs.existsSync(recorder.file('uploader.done')) && process.hrtime.bigint() < until) await sleep(50);
+    if (alive(pid) && !fs.existsSync(recorder.file('uploader.done'))) {
+      try { process.kill(pid, 'SIGTERM'); } catch { /* Already gone. */ }
+    }
+    closed = await recorder.closeTable(configuredTransport(recorder), { print });
   }
-  return recorder.closeTable(configuredTransport(recorder), { print });
+  const trace = path.join(env.RUNNER_TEMP, 'api-trace.tsv');
+  if (fs.existsSync(recorder.file('trace-post')) && fs.existsSync(trace)) {
+    const input = fs.createReadStream(trace, { encoding: 'utf8' });
+    for await (const entry of readline.createInterface({ input, crlfDelay: Infinity })) print(`api-trace: ${entry}\n`);
+  }
+  return closed;
 }
 // The unix-socket forwarder, shared by each client that can send its requests to a socket (gh's
 // http_unix_socket; curl's --unix-socket): plain HTTP/1.1, one request a connection. The request
@@ -695,7 +714,7 @@ function dechunk(bytes) {
     at += size + 2;
   }
 }
-function forwardSocket(recorder, { listen, client, connectTimeoutMs = 300000 }) {
+function forwardSocket(recorder, { listen, client, connectTimeoutMs = 300000, apiHost = null }) {
   const env = recorder.env;
   let test = null;
   if (env.API_RECORD_TEST === '1' && env.API_RECORD_TEST_UPSTREAM) {
@@ -750,9 +769,10 @@ function forwardSocket(recorder, { listen, client, connectTimeoutMs = 300000 }) 
     };
     const connect = (request, rest) => {
       const host = test ? test[1] : request.hostname, port = test ? Number(test[2]) : request.port ?? 443;
-      upstream = test ? net.connect({ host, port }) : tls.connect({ host, port, ALPNProtocols: ['http/1.1'], ...(net.isIP(host) ? {} : { servername: host }) });
+      const plain = test && env.API_RECORD_TEST_UPSTREAM_TLS !== '1';
+      upstream = plain ? net.connect({ host, port }) : tls.connect({ host, port, ALPNProtocols: ['http/1.1'], ...(net.isIP(host) ? {} : { servername: host }) });
       const timer = setTimeout(() => upstream.destroy(), connectTimeoutMs);
-      upstream.once(test ? 'connect' : 'secureConnect', () => clearTimeout(timer));
+      upstream.once(plain ? 'connect' : 'secureConnect', () => clearTimeout(timer));
       upstream.on('error', () => { /* 'close' follows; no upstream message reaches a log. */ });
       upstream.once('close', () => { clearTimeout(timer); finish(); });
       fromUpstream = chunk => {
@@ -785,6 +805,12 @@ function forwardSocket(recorder, { listen, client, connectTimeoutMs = 300000 }) 
       let request = null;
       try { request = parseHead(head.subarray(0, end).toString('latin1'), true); } catch { /* No request. */ }
       if (!request) return refuse('forward_head_refused');
+      if (apiHost) {
+        // A URL-replacement client addresses loopback; only this listener fixes the API host.
+        // Socket clients keep their original Host, including a non-API redirect's host.
+        request.hostname = apiHost; request.port = null;
+        request.upstreamHead = Buffer.from(request.upstreamHead.toString('latin1').replace(/^Host:[^\r\n]*/im, `Host: ${apiHost}`), 'latin1');
+      }
       const rest = head.subarray(end + 4);
       head = null;
       if (isApiHost(request.hostname)) {
@@ -813,9 +839,9 @@ function forwardSocket(recorder, { listen, client, connectTimeoutMs = 300000 }) 
   });
   return new Promise((resolve, reject) => {
     // sun_path holds 108 bytes with its terminating zero; never let a longer path be cut short.
-    if (Buffer.byteLength(listen) > 107) { reject(new Error('socket path over 107 bytes')); return; }
+    if (typeof listen === 'string' && Buffer.byteLength(listen) > 107) { reject(new Error('socket path over 107 bytes')); return; }
     server.once('error', reject);
-    server.listen(listen, () => { server.off('error', reject); server.on('error', () => {}); resolve({ close }); });
+    server.listen(listen, () => { server.off('error', reject); server.on('error', () => {}); resolve({ close, address: server.address() }); });
   });
 }
 
@@ -828,43 +854,101 @@ function forwardSocket(recorder, { listen, client, connectTimeoutMs = 300000 }) 
 // gh's signal, once the open connections have ended (5 s at most), and removes the directory.
 // Where the recorder cannot open or the socket cannot listen, gh runs alone with the caller's own
 // configuration after a collection_error: the caller is never failed.
+// With trace-on, the independent tap is a child between gh and this same forwarder.
+// Its socket bind gates client startup. It is stopped and reaped after gh and the forwarder
+// drain; RUNNER_TEMP/api-trace.tsv is independent evidence, never input to recorder counts. Startup failure
+// records independent_trace_start_failed and leaves gh using the recorder forwarder.
 const RELAYED_SIGNALS = ['SIGTERM', 'SIGINT', 'SIGHUP'];
 function ghConfigDir(env) {
   if (env.GH_CONFIG_DIR) return env.GH_CONFIG_DIR;
   if (env.XDG_CONFIG_HOME) return path.join(env.XDG_CONFIG_HOME, 'gh');
   return path.join(env.HOME || os.homedir(), '.config', 'gh');
 }
+// A bind, not a timer, makes the tap ready. Watch and then check the socket so even
+// a fast bind cannot be missed. Failure leaves gh on the recorder forwarder.
+async function startGhTrace(recorder, work, forward, env) {
+  const listen = path.join(work, 'trace');
+  const childEnv = { ...env };
+  delete childEnv.NODE_OPTIONS;
+  const child = spawn(process.execPath, [recorder.file('api-trace-tap.cjs'), listen, forward,
+    path.join(env.RUNNER_TEMP, 'api-trace.tsv')], { env: childEnv, stdio: ['ignore', 'ignore', env.API_TRACE_ECHO === '1' ? 'inherit' : 'ignore'] });
+  const ended = new Promise(resolve => { child.once('error', () => resolve(false)); child.once('exit', code => resolve(code === 0)); });
+  let watcher, timer;
+  try {
+    await new Promise((resolve, reject) => {
+      const ready = () => {
+        try { if (fs.statSync(listen).isSocket()) resolve(); } catch (err) { if (err.code !== 'ENOENT') reject(err); }
+      };
+      watcher = fs.watch(work, ready);
+      watcher.once('error', reject);
+      child.once('error', reject);
+      child.once('exit', () => reject(new Error('trace exited before ready')));
+      timer = setTimeout(() => reject(new Error('trace did not bind')), 5000);
+      ready();
+    });
+  } catch {
+    await stopGhTrace({ child, ended });
+    throw new Error('trace unavailable');
+  } finally {
+    watcher?.close();
+    clearTimeout(timer);
+  }
+  return { child, ended, listen };
+}
+async function stopGhTrace(trace) {
+  if (trace.child.exitCode === null && trace.child.signalCode === null) trace.child.kill('SIGTERM');
+  const timer = setTimeout(() => trace.child.kill('SIGKILL'), 5000);
+  try { return await trace.ended; } finally { clearTimeout(timer); }
+}
 async function runGh(args, env = process.env) {
   const argv = args[0] === '--' ? args.slice(1) : args;
   let real = env.API_RECORD_REAL_GH || '';
   if (!real) try { real = readText(path.join(env.RUNNER_TEMP || '', 'api-record', 'real-gh')).trim(); } catch { /* No gh named. */ }
-  let recorder = null, work = null, forwarder = null, childEnv = env;
+  let recorder = null, work = null, forwarder = null, trace = null, childEnv = { ...env };
+  delete childEnv.API_TRACE_ECHO;
+  // Keep cancellation handled while the tap binds too; a pending signal reaches gh as
+  // soon as it starts, and both children are reaped before this command returns.
+  let child = null, pendingSignal = null;
+  const pass = new Map(RELAYED_SIGNALS.map(name => [name, () => {
+    pendingSignal = name;
+    try { child?.kill(name); } catch { /* gh has ended. */ }
+  }]));
+  for (const [name, handler] of pass) process.on(name, handler);
   try {
     recorder = new Recorder({ env });
     work = fs.mkdtempSync(path.join(recorder.dir, 'gh-'));
     const socket = path.join(work, 'socket');
-    writeFile(path.join(work, 'config.yml'), `http_unix_socket: ${JSON.stringify(socket)}\n`);
+    let clientSocket = socket;
     const hosts = path.join(ghConfigDir(env), 'hosts.yml');
     if (fs.existsSync(hosts)) { fs.copyFileSync(hosts, path.join(work, 'hosts.yml')); fs.chmodSync(path.join(work, 'hosts.yml'), 0o600); }
     forwarder = await forwardSocket(recorder, { listen: socket, client: 'gh' });
-    childEnv = { ...env, GH_CONFIG_DIR: work, GH_TELEMETRY: 'false' };
+    if (fs.existsSync(recorder.file('trace-on'))) {
+      try {
+        trace = await startGhTrace(recorder, work, socket, env);
+        clientSocket = trace.listen;
+      } catch {
+        recorder.collectionError('independent_trace_start_failed');
+      }
+    }
+    writeFile(path.join(work, 'config.yml'), `http_unix_socket: ${JSON.stringify(clientSocket)}\n`);
+    childEnv = { ...childEnv, GH_CONFIG_DIR: work, GH_TELEMETRY: 'false' };
   } catch {
     if (recorder) recorder.collectionError('forward_listen_failed'); else warning('recorder_unavailable');
     if (work) fs.rmSync(work, { recursive: true, force: true });
     work = null;
   }
-  let code = 127, signal = null, pass = null;
+  let code = 127, signal = null;
   if (real) {
-    const child = spawn(real, argv, { env: childEnv, stdio: 'inherit' });
-    pass = new Map(RELAYED_SIGNALS.map(name => [name, () => { try { child.kill(name); } catch { /* gh has ended. */ } }]));
-    for (const [name, handler] of pass) process.on(name, handler);
+    child = spawn(real, argv, { env: childEnv, stdio: 'inherit' });
+    if (pendingSignal) child.kill(pendingSignal);
     [code, signal] = await new Promise(resolve => {
       child.once('error', () => { warning('gh_unavailable'); resolve([127, null]); });
       child.once('exit', (exitCode, exitSignal) => resolve([exitCode, exitSignal]));
     });
   } else warning('gh_unavailable');
   if (forwarder) await forwarder.close(5000);
-  if (pass) for (const [name, handler] of pass) process.off(name, handler);
+  if (trace && !await stopGhTrace(trace)) recorder.collectionError('independent_trace_stop_failed');
+  for (const [name, handler] of pass) process.off(name, handler);
   if (work) fs.rmSync(work, { recursive: true, force: true });
   process.exitCode = signal ? 128 + os.constants.signals[signal] : code ?? 1;
 }
@@ -873,6 +957,7 @@ async function cli(argv = process.argv.slice(2), env = process.env) {
   const [command, ...args] = argv;
   // gh runs its caller's command whatever state the recorder is in, so it opens the recorder itself.
   if (command === 'gh') return runGh(args, env);
+  if (command === 'forward') return local(path.join(__dirname, 'forward.cjs')).run(args, env);
   const recorder = new Recorder({ env });
   const seq = args[args.indexOf('--seq') + 1];
   if (command === 'upload') return upload(recorder);
@@ -896,11 +981,6 @@ async function cli(argv = process.argv.slice(2), env = process.env) {
     return;
   }
   if (command === 'error') { recorder.error(seq); return; }
-  if (command === 'forward') {
-    // Its client module is copied by main only once its task has supplied it.
-    const filename = recorder.file('forward.cjs');
-    if (fs.existsSync(filename)) return local(filename).run(args, recorder);
-  }
   throw new Error('unsupported recorder command');
 }
 

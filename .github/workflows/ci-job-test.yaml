@@ -109,6 +109,12 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - &api-record
+        uses: ./.github/actions/api-record
+        with:
+          matrix: ${{ toJSON(matrix) }}
+          job-workflow: .github/workflows/ci-job-test.yaml
+          github-token: ${{ github.token }}
 
       - name: Setup Bun
         uses: ./.github/actions/setup-bun
@@ -121,7 +127,7 @@ jobs:
       - uses: ./.github/actions/install-changie
 
       - name: Set up Node24 for the API recorder and independent traces
-        if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"api_record_gh_test"') || contains(inputs.matched-filters, '"gh_read_test"') || contains(inputs.matched-filters, '"release_push_test"') || contains(inputs.matched-filters, '"api_trace_tap_test"') || contains(inputs.matched-filters, '"api_trace_preload_test"')
+        if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"api_record_gh_test"') || contains(inputs.matched-filters, '"api_record_curl_test"') || contains(inputs.matched-filters, '"gh_read_test"') || contains(inputs.matched-filters, '"release_push_test"') || contains(inputs.matched-filters, '"api_trace_tap_test"') || contains(inputs.matched-filters, '"api_trace_preload_test"')
         uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
         with:
           node-version: "24"
@@ -184,6 +190,10 @@ jobs:
       - name: Test gh request recording through the unix socket
         if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"api_record_gh_test"')
         run: .github/scripts/harness-pool.sh start .github/scripts/api-record-gh.test.sh .github/scripts/api-record-gh.test.sh
+
+      - name: Test curl request recording through the unix socket
+        if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"api_record_curl_test"')
+        run: .github/scripts/harness-pool.sh start .github/scripts/api-record-curl.test.sh .github/scripts/api-record-curl.test.sh
 
       - name: Test the release version bump
         if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"release_bump_test"')
@@ -729,6 +739,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - *api-record
 
       - name: Setup Bun
         uses: ./.github/actions/setup-bun

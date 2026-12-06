@@ -598,6 +598,13 @@ of the run's artifacts of that name (run 45306887784 held three by its attempt 3
 id was not the newest by `created_at`), so the script takes that same one and reads its address,
 size and digest from it.
 
+The list and each archive URL now run through `gh_read_curl`, which records each API attempt through the shared Unix-socket forwarder without replacing curl's retries.
+The list keeps `--retry 3 --retry-all-errors --max-time 30`: four attempts plus backoffs of 1, 2 and 4 seconds still allow 127 seconds against the existing two-minute step.
+Each download attempt reads the API's 302 with the mode-0600 token header file, then curls its Location without a credential.
+That blob read retains the same resume offset and low-speed bounds, and no blob byte passes through the recorder.
+The helper refuses `--location`; an HTTPS redirect cannot start TLS on its plain HTTP socket.
+The existing fetch harness retains its original cases and adds recorder-enabled clean, resumed and 503-then-200 cases, comparing journal rows with the server's separate API/blob trace.
+
 ## What the shard job places, and what its budget leaves for it
 
 The census the job's budget is read from counts this step, at its maximum of 1 s (the

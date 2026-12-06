@@ -1520,6 +1520,105 @@ for file in browser-image.yaml worker-image.yaml; do
   check "the image checkout condition passes" "$(is "$status" 0)"
 done
 
+api_checkout_recovery_fixture() {
+  local root=$1 job=$2 variant=$3 file=${4:-ci-job-dispatch-two-builds.yaml}
+  cat > "$root/.github/workflows/$file" <<YAML
+name: Checkout recovery fixture
+on: push
+jobs:
+  $job:
+    runs-on: ubuntu-latest
+    steps:
+      - id: checkout
+        uses: actions/checkout@pin
+        timeout-minutes: 2
+        continue-on-error: true
+        with:
+          persist-credentials: false
+      - name: End the git processes and the workspace a first attempt cut at its budget leaves
+        if: steps.checkout.outcome != 'success'
+        timeout-minutes: 2
+        run: |
+          pgrep -a git || true
+          pkill -KILL -x git || true
+          pkill -KILL -f git-remote-http || true
+          while pgrep -x git > /dev/null || pgrep -f git-remote-http > /dev/null; do sleep 1; done
+          pgrep -a git || echo "no git process is left"
+          find "\$GITHUB_WORKSPACE" -mindepth 1 -delete
+      - name: Check out again, after a first attempt that did not complete
+        if: steps.checkout.outcome != 'success'
+        uses: actions/checkout@pin
+        timeout-minutes: 2
+        with:
+          persist-credentials: false
+      - id: recorder
+        uses: ./.github/actions/api-record
+        with:
+          matrix: \${{ toJSON(matrix) }}
+          job-workflow: .github/workflows/$file
+      - id: caller
+        run: gh_read gh api repos/example/repository
+        env:
+          GH_TOKEN: \${{ github.token }}
+YAML
+  # The production retry has no id; its census key is its uses occurrence.
+  python3 - "$root/.github/workflows/$file" "$job" "$variant" <<'PY'
+import sys
+import yaml
+path, job, variant = sys.argv[1:]
+document = yaml.safe_load(open(path))
+steps = document['jobs'][job]['steps']
+if variant == 'early':
+    steps.insert(1, steps.pop(3))
+elif variant == 'late':
+    steps.insert(3, {'run': 'echo between recovery and recorder'})
+elif variant == 'missing-cleanup':
+    del steps[1]
+elif variant == 'cleanup-command':
+    steps[1]['run'] += 'echo changed cleanup\n'
+elif variant == 'cleanup-api':
+    steps[1]['run'] += 'gh_read gh api repos/example/repository\n'
+elif variant == 'cleanup-condition':
+    steps[1]['if'] = 'always()'
+elif variant == 'first-continue':
+    steps[0]['continue-on-error'] = False
+elif variant == 'retry-condition':
+    steps[2]['if'] = 'success()'
+elif variant == 'retry-ref':
+    steps[2]['with']['ref'] = 'main'
+elif variant == 'retry-pin':
+    steps[2]['uses'] = 'actions/checkout@other-pin'
+elif variant == 'caller-before':
+    steps.insert(1, steps.pop(4))
+with open(path, 'w') as output:
+    yaml.safe_dump(document, output, sort_keys=False)
+PY
+  api_manifest "$root" "$file" "$job" gh action
+  cat >> "$root/.github/api-callers.yaml" <<'YAML'
+  - {<<: *row, step: 'uses:actions/checkout#1'}
+YAML
+}
+
+echo "case: both two-build jobs open only after their unchanged checkout recovery"
+for job in dispatch-two-builds dispatch-two-builds-same; do
+  root=$(fixture "api-recovery-$job")
+  api_checkout_recovery_fixture "$root" "$job" pass
+  run_check "$root"
+  check "the exact $job recovery passes" "$(is "$status" 0)"
+done
+for fault in early late missing-cleanup cleanup-command cleanup-api cleanup-condition first-continue retry-condition retry-ref retry-pin caller-before wrong-job wrong-workflow; do
+  echo "case: checkout recovery refuses $fault (a)"
+  root=$(fixture "api-recovery-$fault")
+  job=dispatch-two-builds
+  file=ci-job-dispatch-two-builds.yaml
+  if [ "$fault" = wrong-job ]; then job=build; fi
+  if [ "$fault" = wrong-workflow ]; then file=api.yaml; fi
+  api_checkout_recovery_fixture "$root" "$job" "$fault" "$file"
+  run_check "$root"
+  check "the changed or misplaced recovery is refused" "$(is "$status" 1)"
+  check "names the recorder placement clause" "$(contains "$out" 'API census (a):')"
+done
+
 for fault in missing duplicate misplaced wrong-matrix wrong-workflow conditional continue wrong-ref sparse-missing; do
   echo "case: API action route refuses $fault (a)"
   root=$(fixture "api-a-$fault")
@@ -1627,7 +1726,7 @@ check "the existing grant passes" "$(is "$status" 0)"
 api_release_fixture() {
   local root=$1 variant=$2 open='api-record-open' close='api-record-close'
   local condition='${{ always() }}' matrix='${{ toJSON(matrix) }}' file='.github/workflows/release.yaml'
-  local extra='' final='' command='"$GITHUB_WORKSPACE/.github/scripts/release-push.sh" gh api repos/example/repository'
+  local extra='' final='' open_env='' command='"$GITHUB_WORKSPACE/.github/scripts/release-push.sh" gh api repos/example/repository'
   case "$variant" in
     missing) open=not-open ;;
     close-condition) condition='success()' ;;
@@ -1635,6 +1734,10 @@ api_release_fixture() {
     not-last) final='      - run: echo after close' ;;
     action) extra='      - uses: ./.github/actions/api-record' ;;
     direct-wrapper) command='"$RUNNER_TEMP/api-record/bin/gh" api repos/example/repository' ;;
+    raw-gh) command+='; gh api repos/example/uncovered' ;;
+    extra-token) extra=$'      - name: Extra credentialed caller\n        run: curl https://api.github.com/rate_limit\n        env:\n          GH_TOKEN: ${{ github.token }}' ;;
+    default-action) extra='      - uses: actions/download-artifact@pin' ;;
+    open-extra-token) open_env='          OTHER_TOKEN: ${{ github.token }}' ;;
   esac
   cat > "$root/.github/workflows/release.yaml" <<YAML
 name: Release fixture
@@ -1649,6 +1752,7 @@ jobs:
       - run: '"\$GITHUB_WORKSPACE/.github/scripts/release-push.sh" $open'
         env:
           GH_TOKEN: \${{ github.token }}
+$open_env
           API_RECORD_MATRIX: $matrix
           API_RECORD_JOB_WORKFLOW: $file
 $extra
@@ -1659,16 +1763,48 @@ $extra
 $final
 YAML
   api_manifest "$root" release.yaml publish gh release-push
-  cat >> "$root/.github/api-callers.yaml" <<YAML
-  - {<<: *row, step: 'run:"\$GITHUB_WORKSPACE/.github/scripts/release-push.sh" $open#1', client: none, recorder: none}
-YAML
 }
 
 echo "case: a credentialed release job opens and closes through release-push"
 root=$(fixture api-release-pass)
 api_release_fixture "$root" pass
+cp "$script_dir/release-push.sh" "$root/.github/scripts/release-push.sh"
 run_check "$root"
 check "the release route passes" "$(is "$status" 0)"
+check "the real bridge's own gh fallback is not a bare production caller" "$(is "$(contains "$out" 'bare gh')" false)"
+
+for fault in raw-gh extra-token default-action open-extra-token; do
+  echo "case: the trusted release opener and bridge do not hide $fault"
+  root=$(fixture "api-release-negative-$fault")
+  api_release_fixture "$root" "$fault"
+  cp "$script_dir/release-push.sh" "$root/.github/scripts/release-push.sh"
+  run_check "$root"
+  check "the unrelated $fault caller remains refused" "$(is "$status" 1)"
+  if [ "$fault" = raw-gh ]; then
+    check "the raw workflow gh is still named" "$(contains "$out" 'API census (c): bare gh')"
+  else
+    check "the unrecorded grant still needs a row" "$(contains "$out" 'API census (c):.*has no row')"
+  fi
+done
+
+echo "case: another raw gh in release-push.sh is never excluded"
+root=$(fixture api-release-extra-raw)
+api_release_fixture "$root" pass
+cp "$script_dir/release-push.sh" "$root/.github/scripts/release-push.sh"
+printf '\ngh api repos/example/uncovered\n' >> "$root/.github/scripts/release-push.sh"
+run_check "$root"
+check "a second raw gh in the release script is refused" "$(is "$status" 1)"
+check "the release script's extra raw call is named" "$(contains "$out" 'API census (c): bare gh at .github/scripts/release-push.sh')"
+
+echo "case: the exact fallback text in another reached script is never excluded"
+root=$(fixture api-release-other-raw)
+api_release_fixture "$root" pass
+cp "$script_dir/release-push.sh" "$root/.github/scripts/release-push.sh"
+cp "$script_dir/release-push.sh" "$root/.github/scripts/other.sh"
+printf '\nsource .github/scripts/other.sh\n' >> "$root/.github/scripts/release-push.sh"
+run_check "$root"
+check "another reached script's fallback is refused" "$(is "$status" 1)"
+check "the other script is named" "$(contains "$out" 'API census (c): bare gh at .github/scripts/other.sh')"
 for fault in missing close-condition matrix not-last action direct-wrapper; do
   echo "case: a credentialed release job refuses $fault (e or c)"
   root=$(fixture "api-e-$fault")

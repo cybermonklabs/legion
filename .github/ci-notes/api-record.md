@@ -86,6 +86,7 @@ The e2e reachability walk includes only the `hosted` entries in `.github/e2e-scr
 | Job class | Jobs | Recorder and mode |
 | --- | --- | --- |
 | Own commit checked out at `.` first | Covered jobs not named below | The local recorder action immediately after that checkout; log now, eligible for table later |
+| Checkout recovery | `.github/workflows/ci-job-dispatch-two-builds.yaml#dispatch-two-builds` and `.github/workflows/ci-job-dispatch-two-builds.yaml#dispatch-two-builds-same` | After their unchanged first checkout, cleanup and conditional retry; both checkouts are unobserved runner setup |
 | CI cancel | `.github/workflows/ci.yaml#cancel-started` and `.github/workflows/merge-group-removed.yaml#cancel-removed-group` | The same action; log, with the cancel grants unchanged under R4 |
 | Container | `.github/workflows/dispatch-browser.yaml#shard` and `.github/workflows/dispatch-browser.yaml#alone` | The same action; job start may be null and log lines may need the post part |
 | Pull-request head checked out first | `.github/workflows/browser-image.yaml#build` and `.github/workflows/worker-image.yaml#build` | After the own-commit `.github` checkout, with exactly its condition, before `ci-ok-report` |
@@ -103,14 +104,56 @@ A Node action that makes API calls gets the preload in that step's own `NODE_OPT
 The attest composite replaces `NODE_OPTIONS`, so its pinned `actions/attest` child replaces it and keeps `--max-http-header-size=32768` beside the preload.
 A container Node caller is refused until its census row supplies the container's preload path, not the host workspace path.
 
+CodeQL's init, analyze and four SARIF upload steps also load `.github/scripts/api-trace-preload.cjs` through its absolute workspace path beside the recorder preload.
+That Node trace is independent of the recorder and records no body.
+The CodeQL recorder step sets `API_RECORD_TRACE: '1'`, so its post part prints `$RUNNER_TEMP/api-trace.tsv` after its close, including action-post requests.
+The pull request's existing CodeQL run can then compare the bundled clients' requests without another job or pipeline.
+This proof uses neither `GH_DEBUG` nor an extra upload.
+
+Each workflow defines the recorder's action and inputs once, with `github-token: ${{ github.token }}`.
+Jobs that share the whole step use `*api-record`; matrix expressions are evaluated for the job using the alias.
+The image build jobs anchor their `uses` and `with` values instead, so attest jobs can reuse them without inheriting the builds' checkout conditions.
+The CI cancel job reuses the action and inputs the same way to add its own trace environment without changing other jobs.
+These forms use YAML aliases, not merge keys, which GitHub Actions does not support.
+Those attest jobs check out `.github/actions/api-record/` alone, with sparse cone mode disabled.
+The image-trigger check lists this Node action as non-building because it records requests and builds no image.
+
+CodeQL and the two cancel jobs, `.github/workflows/ci.yaml#cancel-started` and `.github/workflows/merge-group-removed.yaml#cancel-removed-group`, set `API_RECORD_TRACE: '1'` on their recorder step.
+The recorder opens their independent gh tap and its post part prints the trace, so those jobs need no trace-printing step.
+Their cancel scripts, permissions and conditions stay unchanged.
+The Pages recorder does not set this flag: its dedicated final step owns the trace output, so the post part does not print it again.
+
+### Checkout recovery before recording
+
+The two two-build jobs may retry a checkout that reached its budget.
+Their cleanup stops git and empties the workspace before the second checkout, so opening the recorder before that cleanup could lose its files or prevent recovery.
+The recorder opens immediately after the three-step checkout-recovery sequence, before the history fetch and every API caller.
+Both checkouts remain runner setup, unobserved by the recorder.
+The census permits this placement only in those two named jobs, with the existing checkout options, cleanup commands, retry condition and step order unchanged.
+An API caller before the recorder is still refused.
+
+### The Pages deployment's independent trace
+
+The deployment checks out `.github/actions/api-record/` and `.github/scripts/api-trace-preload.cjs` with sparse cone mode disabled.
+Its `configure-pages` and `deploy-pages` steps each load both preloads through absolute `${{ github.workspace }}` paths.
+The second preload is an independent head-only trace, not another reader of the recorder's rows.
+A final `if: always()` step prints each line of `$RUNNER_TEMP/api-trace.tsv` with the prefix `api-trace: `.
+It prints nothing when the trace file is absent.
+Neither the checkout nor the trace changes the deployment's permissions or its main-only gate.
+
+### Shell client routes
+
 `gh_read` and `gh_wait_reset` reach the recorder's unix-socket forwarder through `gh-read.sh`.
 A direct gh wrapper may use `$RUNNER_TEMP/api-record/bin/gh` outside credentialed release jobs.
 A credentialed release job invokes only `"$GITHUB_WORKSPACE/.github/scripts/release-push.sh" gh` for its direct gh commands.
 Its open step sets `GH_TOKEN`, `API_RECORD_MATRIX` and the literal `API_RECORD_JOB_WORKFLOW`; its final close step uses `if: ${{ always() }}`.
 The curl route is `gh_read_curl` through the socket forwarder, with `--unix-socket` and the URL scheme rewritten from `https://` to `http://`.
 Curl retains its retries, backoff, `Retry-After` handling and timeout arguments, and the forwarder's upstream connect uses curl's `--connect-timeout`.
+The browser artifact fallbacks pass `STEP_TIMEOUT_MINUTES: '2'` to the helper, matching their existing two-minute step limits without changing curl's retry arguments.
 A non-API host passes through unrecorded, and a test's `-D` file counts only answered attempts.
-Go uses the quality report's recording transport, and mise uses the GitHub backend's forwarded `api_url` for both install and `mise x`.
+Go uses `apirecord.New(base http.RoundTripper) http.RoundTripper` from the tools module; a nil base means `http.DefaultTransport`.
+The quality report passes that transport to `runReport`, and each page `busy.Read` sends is one request.
+mise keeps its default `api_url`; only `MISE_URL_REPLACEMENTS` in the jj install step routes its API requests to loopback.
 
 ## The Node preload
 
@@ -174,13 +217,17 @@ TERM, INT and HUP reach the child.
 After gh exits, the forwarder drains connections for at most five seconds, removes the directory and returns gh's status, or 128 plus its signal.
 A listen failure writes a `forward_listen_failed` collection error and runs gh with its original configuration.
 
-`forwardSocket(recorder, { listen, client, connectTimeoutMs })` is the one forwarder reused by socket clients.
+`forwardSocket(recorder, { listen, client, connectTimeoutMs, apiHost })` is the one forwarder reused by socket clients and the mise command.
+`listen` is a Unix socket path, or `{host: '127.0.0.1', port: 0}` for a command-local loopback listener.
+It returns `{close, address}`; `close` retains its five-second drain default.
+Only the mise listener sets `apiHost: 'api.github.com'`, replacing its loopback Host before connecting and recording.
 Its connect timeout defaults to 300 seconds and covers TLS setup.
 It records the request head before connecting upstream, forces `Connection: close`, skips informational response heads and timestamps the final response head.
 Only the two API hosts consume a request number; other hosts are relayed without observations.
 A TLS hello sent directly to the socket is refused with `forward_tls_refused`, and a malformed head or one above 64 KiB with `forward_head_refused`, each without a start.
 It reads GraphQL request and answer bytes only in memory for the existing bound and cost rules, including chunk framing and gzip answers.
 `API_RECORD_TEST_UPSTREAM=<host:port>` selects a plain local upstream with the original Host only under `API_RECORD_TEST=1`.
+`API_RECORD_TEST_UPSTREAM_TLS=1` makes that test upstream use real TLS instead, so an independent silent server can prove curl's connect timeout covers TLS setup.
 
 ### Runner gh version and checks
 
@@ -198,6 +245,73 @@ The test job queues this harness under `api_record_gh_test`, whose gate includes
 `gh-read.test.sh` retains its existing cases and adds recorder-enabled draft-release, forged-marker and bounded `rate_limit` cases; its gate includes the recorder too.
 Tests use isolated job directories and disable the real runner output channel.
 The Actions run at the final tested head remains the evidence for the runner's gh; a local run on gh 2.98.0 cannot replace it.
+
+## curl, native Go and mise clients
+
+`gh_read_curl <header file> -- <curl arguments> <URL>` adds `-H @<header file>`; an empty file name adds no credential.
+Without `$RUNNER_TEMP/api-record/ready` it runs curl alone.
+An API URL uses the shared Unix-socket forwarder with `https://` rewritten to `http://`, retaining curl's own arguments and retry loop.
+The upstream connect uses curl's `--connect-timeout`, including TLS setup.
+Refused, reset and timed-out connects produce a start and a null-status error response for every attempt.
+The forwarder gives curl an empty reply for these failures, so a caller with `--retry` must also use `--retry-all-errors`.
+`--location` and `-L` are refused before any request, because a followed HTTPS redirect would start TLS on the plain socket.
+Non-API hosts pass through curl unchanged with no observation.
+
+The browser artifact reader keeps its list's `--retry 3 --retry-all-errors`, `--max-time 30` and ten-second connect timeout.
+Its worst case remains four 30-second attempts plus backoffs of 1, 2 and 4 seconds: 127 seconds against the existing two-minute step.
+Each archive attempt reads the API's 302 with the token, then reads its Location with plain curl and no credential.
+The blob read keeps `--continue-at -`, the low-speed limits and digest verification; no blob byte enters the recorder.
+The two e2e compare callers use `gh_read_curl '' -- …` and remain anonymous.
+
+The native Go adapter invokes the saved Node and `recorder.cjs start` synchronously before each API send, with its descriptor and Authorization on stdin.
+After the real transport returns it invokes `response` with the status, header-arrival time and five rate fields, or `error` for a transport failure.
+It never reads a body, clones a request or response, changes headers or replaces the transport's error.
+Before ready, or for a non-API host, it starts no process.
+The existing module is `tools/go.mod`, the module `github.com/sjawhar/legion/tools`, with its own `tools/go.work`; quality is not a separate module.
+
+`recorder.cjs forward --listen-env API_RECORD_FORWARD_URL -- <cmd>` opens one loopback listener for that command and relays signals and standard input, output, error and exit status.
+The jj step's own `env:` holds `MISE_GITHUB_TOKEN` and the template `MISE_URL_REPLACEMENTS='{"https://api.github.com":"${API_RECORD_FORWARD_URL}"}'`.
+The forward command expands that one template using its runtime URL only in the child environment, never in job env or `$GITHUB_ENV`.
+Both `mise install "$jj_tool"` and `mise x "$jj_tool" -- …` take this route.
+Without ready the template is removed for the child, so mise uses its normal URLs.
+`JJ_TOOL`, the default `api_url`, the job token, attestation verification and `ci_tools_verify` stay unchanged.
+Only `https://api.github.com` is replaced; assets on other hosts go directly to those hosts.
+
+### mise URL-replacement capture
+
+A local Linux x64 capture on 2026-12-06 used mise 2026.8.12, isolated data/cache directories and a loopback relay to `https://api.github.com`:
+
+```sh
+MISE_DATA_DIR=<isolated-data> MISE_CACHE_DIR=<isolated-cache> \
+MISE_URL_REPLACEMENTS='{"https://api.github.com":"http://127.0.0.1:<port>"}' MISE_TRACE=1 \
+mise install 'github:sjawhar/jj@0.46.0-sami.20261128-120945'
+# Then mise x with the same environment and tool spec:
+mise x 'github:sjawhar/jj@0.46.0-sami.20261128-120945' -- sh -c 'command -v jj'
+```
+
+Both commands exited 0; the independent relay captured these four lines:
+
+```text
+2026-12-06T13:28:13.347Z request GET host=127.0.0.1:35390 path=/repos/sjawhar/jj/releases/tags/v0.46.0-sami.20261128-120945 auth=true
+2026-12-06T13:28:13.665Z response GET /repos/sjawhar/jj/releases/tags/v0.46.0-sami.20261128-120945 status=200 x-ratelimit-remaining=14668
+2026-12-06T13:28:14.248Z request GET host=127.0.0.1:35390 path=/repos/sjawhar/jj/attestations/sha256:7de9194d37b14ff2c1dc9271fbfb1f72622653a686feb7f83e80c229d207e565 auth=true
+2026-12-06T13:28:14.530Z response GET /repos/sjawhar/jj/attestations/sha256:7de9194d37b14ff2c1dc9271fbfb1f72622653a686feb7f83e80c229d207e565 status=404 x-ratelimit-remaining=14662
+```
+
+The trace named the URL replacement in `src/http.rs:1757`; the release asset did not reach this listener.
+No token variable was set in that capture: mise found an API credential itself.
+This is evidence that the default API URL retains authentication and the attestation request, not a runner proof with `MISE_GITHUB_TOKEN` explicitly set.
+The Actions proof must still run the final install with that variable set, compare both API requests with its independent trace and check the installed binary's digest.
+The earlier custom-`api_url` route was rejected: it sent no credential and disabled mise's attestation gate.
+
+### Permanent checks
+
+`bash .github/scripts/api-record-curl.test.sh` drives actual curl retries, a held non-listening port, a reset, real stalled TLS setup, `Connection: close`, redirect refusal, non-API bypass and stdio.
+Its `-D` file counts answered attempts only; the journal also holds attempts that got no answer.
+`bash .github/scripts/dispatch-browser-fetch-binaries.test.sh` retains its original cases and adds recorder-enabled clean, resumed and 503-then-200 reads against the server's own API/blob trace.
+`node --test .github/actions/api-record/test/*.test.cjs` also drives the loopback command with real HTTP requests, two API paths and a separate unrecorded asset.
+Run `go -C tools test -count=1 -run '^(TestEachRequestThroughTheTransportIsRecorded|TestTransportFailuresKeepTheirStartAndAnErrorResponse|TestNonAPIHostsAndAnUnreadyRecorderPassThrough|TestACancelledRequestReturnsWithoutWaitingForTheRecorderLock)$' ./quality/internal/apirecord` and `go -C tools test -count=1 -run '^TestEachPageReadReadsIsARequest$' ./quality/internal/busy` for the native client and pagination.
+The test job's curl gate uses the existing harness pool; text-checks already runs the tools module and now also selects on its runtime recorder files.
 
 ## Research corrections retained in the census
 

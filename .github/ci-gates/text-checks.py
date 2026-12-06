@@ -33,4 +33,6 @@ GATE = gate("text_checks", TEXT_CHECK_JOB, runs=[
     (EDITED_MIGRATIONS_BASE, f"{at(TEXT_CHECK_JOB, TOOLS_MAIN_STEP)} runs it for the commit TestRegistryMoves reads as origin/main"),
     (".github/scripts/fetch-depth-if-shallow.sh",
      f"{at(TEXT_CHECK_JOB, TOOLS_MAIN_STEP)}: edited-migrations-base.sh fetches that commit through it"),
+    (".github/actions/api-record/*.cjs", f"{at(TEXT_CHECK_JOB, TOOLS_TEST_STEP)}: quality's apirecord and busy integration tests open the real recorder through Node"),
+    (".github/actions/api-record/bin/gh", f"{at(TEXT_CHECK_JOB, TOOLS_TEST_STEP)}: openJob copies the wrapper while opening each integration test's recorder"),
 )))

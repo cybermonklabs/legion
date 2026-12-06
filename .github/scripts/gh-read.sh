@@ -107,6 +107,15 @@
 # dispatch-browser-run-reads.sh, which bounds each attempt with `timeout 30`. GitHub
 # refuses a call now and then (a 502), and ci-ok, the check main's ruleset requires, is posted
 # from what one call answered.
+#
+# gh_read_curl <header file> -- <curl arguments> <URL>: runs curl with those arguments and
+# -H @<header file> (an empty file name means no credential). With a ready recorder, each API
+# attempt uses its Unix socket with https:// written as http://; other hosts run unchanged.
+# Curl owns retries, backoff, Retry-After and --max-time, and --connect-timeout also bounds the
+# forwarder's upstream TLS connect. A caller with --retry must use --retry-all-errors: a refused
+# or timed-out upstream connect becomes an empty reply (curl 52), not curl's usual 7 or 28.
+# --location (and -L) is refused: read the API's Location, then curl the blob without a token.
+# Standard input, output, error and curl's status pass through without capture.
 
 # Seconds the deadline must leave after the reset: the repeated call and what the step does after
 # it run in that time. A gh call takes about a second and a paginated read a few.
@@ -114,6 +123,30 @@ GH_WAIT_MARGIN=30
 # This file's absolute path, for the gh the helper puts first on PATH, which sources it: a caller
 # may change directory after sourcing it by a relative path.
 _GH_READ_SOURCE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/$(basename "${BASH_SOURCE[0]}")
+
+gh_read_curl() {
+  local header=${1:-} arg record=${RUNNER_TEMP:-}/api-record
+  local -a auth=()
+  [ "$#" -ge 3 ] && [ "$2" = -- ] || {
+    printf '%s\n' 'gh_read_curl: expected <header file> -- <curl arguments> <URL>' >&2
+    return 2
+  }
+  shift 2
+  for arg in "$@"; do
+    case "$arg" in
+      --location | --location=* | --location-trusted | --location-trusted=* | -[^-]*L* | -L*)
+        printf '%s\n' 'gh_read_curl: --location is not supported; read the redirect Location separately' >&2
+        return 2
+        ;;
+    esac
+  done
+  if [ -n "${RUNNER_TEMP:-}" ] && [ -f "$record/ready" ]; then
+    "$record/node" "$record/recorder.cjs" forward --curl --header-file "$header" -- "$@"
+  else
+    [ -z "$header" ] || auth=(-H "@$header")
+    curl "${auth[@]}" "$@"
+  fi
+}
 
 # Every status is taken with `|| status=$?` and every test sits in an `if`, so a caller under
 # `set -e` (and inherit_errexit) reaches the decision below rather than leaving at the first
