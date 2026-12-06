@@ -41,8 +41,7 @@ import type { PlacedRow } from "./pane-selection";
 interface InboxOwnSend {
   readonly canLand: (form: HTMLFormElement) => boolean;
   /** Whether `press`, the reader's own Inbox Send, still keeps its pane/form: its write or its
-   *  read of the Inbox has not settled here yet. Only a pane or view that keeps the form lets
-   *  the list row follow the read during its write. A later live press keeps its own refusal. */
+   *  read of the Inbox has not settled here yet. A later live press keeps its own refusal. */
   readonly settling: (press: AskPress) => boolean;
   readonly onAskSendStart: (press: AskPress) => void;
   readonly onAskSendRefused: (press: AskPress) => void;

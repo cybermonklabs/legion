@@ -803,9 +803,7 @@ export function MentionComposer({
   const outgoing = useComposerSend(mutationKey, {
     composeAddress,
     landed: (sent, answer) => landed(sent, answer),
-    refused: (held) => {
-      replaceDraft(held.draft.draft);
-    },
+    refused: (held) => replaceDraft(held.draft.draft),
   });
   const inInbox = outgoing.inboxThreadId !== undefined;
   const registerComposer = useComposerRegistry();
@@ -1407,8 +1405,7 @@ export function MentionComposer({
       formRef={trackForm}
       frame={frame}
       frameRef={frameRef}
-      heldSend={heldSend}
-      inInbox={inInbox}
+      heldSend={heldSend || inInbox}
       outlined={outlined}
       submit={submit}
     >

@@ -11,7 +11,6 @@ export function ComposerForm({
   frame,
   frameRef,
   heldSend,
-  inInbox,
   late,
   outlined,
   submit,
@@ -26,9 +25,6 @@ export function ComposerForm({
   readonly frameRef: RefObject<HTMLDivElement | null>;
   /** Arms the form's focus hand-off on a press (`MentionComposerProps.heldSend`). */
   readonly heldSend: boolean;
-  /** An Inbox reply keeps the captured press through the read after its send, so it arms the
-   *  hand-off on a press too. */
-  readonly inInbox: boolean;
   readonly late: ComponentProps<typeof ComposerLateStatus> | undefined;
   readonly outlined: boolean;
   readonly submit: (event: SubmitEvent<HTMLFormElement>) => void;
@@ -38,7 +34,7 @@ export function ComposerForm({
       aria-label={ariaLabel}
       className={className}
       data-issue-composer={outlined ? "" : undefined}
-      {...(heldSend || inInbox ? ARM_ON_PRESS : undefined)}
+      {...(heldSend ? ARM_ON_PRESS : undefined)}
       onSubmit={submit}
       ref={formRef}
     >

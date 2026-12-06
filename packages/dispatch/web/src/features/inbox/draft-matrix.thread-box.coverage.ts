@@ -452,6 +452,10 @@ export const coverage: readonly CoverageEntry[] = [
     { reason: REASONS[13] }
   ),
   ...answers(
+    'InboxBody | - | form | (mode === "columns" && id != null && ownSend.keptPastRead(id)) ? …',
+    { reason: REASONS[13] }
+  ),
+  ...answers(
     "InboxBody | - | form | if (keysOnShownRow && paneSelection.selectedNow.current === id)",
     {
       reason: REASONS[13],

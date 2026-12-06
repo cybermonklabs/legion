@@ -4893,12 +4893,11 @@ async function clearSelectionUntilTheRead(
 // A row's Snooze names its row from the pick until the list draws the first read Dispatch answers
 // after the write, and a change no read made to the Inbox's data ends no name. Here the snooze
 // lands while the Inbox's reads are held, and then the reader declines another ask, whose decline
-// takes its row out of the Inbox's data at once (`outstanding-answers.ts`). An answer from the
-// Inbox no longer does: its row leaves on the read after it, as Dispatch dismisses the thread for
-// its writer (R1 of LINUX-2422), so the decline is the write that changes the data here. With
-// Later open the snoozed row is listed, so the bar's hand-off waits for it after Clear selection
-// until the read answers. A name that decline's optimistic update ended would let the hand-off
-// land at once.
+// takes its row out of the Inbox's data at once (`outstanding-answers.ts`). The decline is the
+// write that changes the data here, because an answer's row leaves only on the read after it.
+// With Later open the snoozed row is listed, so the bar's hand-off waits for it after Clear
+// selection until the read answers. A name that decline's optimistic update ended would let the
+// hand-off land at once.
 test("a row's Snooze that lands while the reads are held names its row until a read answers, past another write's optimistic update", async () => {
   const user = userEvent.setup();
   const declined = inboxIssue("ask-b", "CORE-2", "Which format?");
@@ -5343,9 +5342,94 @@ test("an answer that lands and takes its row away from above the focused row let
   }
 });
 
-// The drawer keeps a Reply's row while its form waits for the response, even after a live read
-// omits it. Once the response arrives, the lower focused row moves up into its place without a
-// new focus or scroll.
+// The same for a reply, from the card of an ask's Reply row at the list's top, with the reader's
+// focus moved on to a row below it while the reply is out. A read of the Inbox's threads drops the
+// thread then, and the Inbox keeps its row where the reader saw it until the reply lands, and lets
+// it go then: the reader's own press takes it away, so the rows after it move up into its place,
+// the focused one with them. The window is not scrolled to hold the focused row where it stood.
+test("a reply that lands and lets its row go from above the focused row lets the focused row move up into its place, with no scroll", async () => {
+  const user = userEvent.setup();
+  const asks = [
+    inboxIssue("ask-a", "CORE-1", "First question?"),
+    inboxIssue("ask-b", "CORE-2", "Second question?"),
+    inboxIssue("ask-c", "CORE-4", "Third question?"),
+  ];
+  const settled = issueAsk({
+    answer: { at: "2026-09-11T03:00:00Z", selected: [], text: "Ship it.", user: "bob" },
+    id: "ask-done",
+    issue: { assignee: "bob", key: "CORE-3", title: "Bob's issue" },
+    issue_key: "CORE-3",
+    question: "Which approach?",
+    state: "answered",
+  });
+  const thread = replyRow("ask-done", {
+    issue: { key: "CORE-3", title: "Bob's issue" },
+    kind: "ask",
+    ref: "/issues/CORE-3/asks/ask-done",
+    subject: "Which approach?",
+  });
+  const threads = (rows: MyReplyRow[]) => ({
+    as_of: "2026-10-12T00:00:00Z",
+    limit: 200,
+    offset: 0,
+    rows,
+    total: rows.length,
+  });
+  const getInbox = spyOn(api, "getInbox").mockResolvedValue(asks);
+  const getAsk = mockAskReads([...asks, settled]);
+  const getIssue = mockIssueReads();
+  const listMyReplies = spyOn(api, "listMyReplies").mockResolvedValue(threads([thread]));
+  const landing = Promise.withResolvers<Comment>();
+  const createComment = spyOn(api, "createComment").mockReturnValue(landing.promise);
+  // One row above the window, the Reply row; the focused row stands 100 px down it.
+  const laidOut = layRowsDown(LAID_ROW_PX);
+  const moves = watchMoves();
+  const { queryClient, unmount } = renderInbox("/?group=none", { pane: false });
+  try {
+    await waitFor(() => expect(rowIds()).toEqual(["reply:ask-done", "ask-a", "ask-b", "ask-c"]));
+    const row = shortRow("reply:ask-done");
+    await user.click(await within(row).findByRole("textbox", { name: "Reply" }));
+    await user.paste("Thanks, shipping it.");
+    await user.click(within(row).getByRole("button", { name: "Reply" }));
+    await waitFor(() => expect(createComment).toHaveBeenCalledTimes(1));
+    // A read of the Inbox's threads that no longer lists this one: the row stays while the reply
+    // is out.
+    listMyReplies.mockResolvedValue(threads([]));
+    await act(async () => {
+      await queryClient.invalidateQueries();
+    });
+    expect(rowIds()).toEqual(["reply:ask-done", "ask-a", "ask-b", "ask-c"]);
+
+    const focused = markOf("ask-b");
+    act(() => focused.focus());
+    const place = focused.getBoundingClientRect().top;
+    const scrolledBefore = moves.scrolled.length;
+    await act(async () => {
+      landing.resolve(postedComment("CORE-3", "ask-done", "Thanks, shipping it."));
+      await landing.promise;
+    });
+    await waitFor(() => expect(rowIds()).not.toContain("reply:ask-done"));
+    expect(focused).toHaveFocus();
+    expect(focused.getBoundingClientRect().top).toBe(place - LAID_ROW_PX);
+    expect(window.scrollY).toBe(LAID_ROW_PX);
+    expect(moves.scrolled.length).toBe(scrolledBefore);
+  } finally {
+    unmount();
+    moves.restore();
+    laidOut();
+    createComment.mockRestore();
+    listMyReplies.mockRestore();
+    getIssue.mockRestore();
+    getAsk.mockRestore();
+    getInbox.mockRestore();
+  }
+});
+
+// The same reply, with the reader's focus moved on to the row below before, not after, the read
+// that drops the thread. Nothing of the reader's is in the Reply row when that read answers, so the
+// reply's write, not the reader's hand, holds the row there: it keeps its place and its form says
+// "Replying…" until the reply lands, and then the focused row moves up into its place with no new
+// focus and no scroll.
 test("a Reply in the drawer keeps its row until the response, then lets the focused row below move up without focus or scroll", async () => {
   const user = userEvent.setup();
   const asks = [
@@ -11233,7 +11317,9 @@ test("a question back from the column's card keeps its row while it is out after
 });
 
 // A refused Reply stays with its ask when its column is drawn again. During Retry, that column
-// keeps the same held form when a live read removes its list row before the POST responds.
+// keeps the same held form when a live read removes its list row before the POST responds, up to
+// the reply's landing. The landed form stays there, held, until the Inbox's read after it answers,
+// and the selection then moves on to another row.
 test("a thread Reply keeps its focus and remounted refusal, and its pane keeps the held form when a live read removes its row during Retry", async () => {
   const user = userEvent.setup();
   const narrow = widenToReadingPane();
@@ -11333,15 +11419,44 @@ test("a thread Reply keeps its focus and remounted refusal, and its pane keeps t
     expect(heldNotDisabled(retrySend, "Replying…")).toBe(true);
     expect(retrySend).toHaveFocus();
 
-    // Moving on during the held response remains the reader's choice.
-    await user.click(shortRow("ask-b"));
-    await waitFor(() => expect(selectedIds()).toEqual(["ask-b"]));
-
+    // Still the thread's column, with the same held form, up to the reply's landing. The Inbox's
+    // read after the landing is held, so the column shows what the landing leaves of the form.
+    await afterFrameAndTasks();
+    expect(new URLSearchParams(address().split("?")[1]).get("item")).toBe("reply:ask-done");
+    expect(screen.getByTestId("inbox-pane")).toContainElement(retryForm);
+    expect(
+      within(screen.getByTestId("inbox-pane")).getByRole("button", { name: "Replying…" })
+    ).toBe(retrySend);
+    expect(heldNotDisabled(retrySend, "Replying…")).toBe(true);
+    expect(retrySend).toHaveFocus();
+    const readBack = Promise.withResolvers<InboxRow[]>();
+    getInbox.mockReturnValue(readBack.promise);
     await act(async () => {
       landing.resolve(postedComment("CORE-3", "ask-done", "Thanks, shipping it."));
       await landing.promise;
     });
-    await waitFor(() => expect(rowIds()).not.toContain("reply:ask-done"));
+
+    // Landed: Reply no longer says "Replying…" and the draft it sent is cleared, but the column
+    // keeps the form, held - its box read-only - and with the reader's focus, until that read
+    // answers.
+    await waitFor(() => expect(retrySend.textContent).toBe("Reply"));
+    const column = screen.getByTestId("inbox-pane");
+    expect(new URLSearchParams(address().split("?")[1]).get("item")).toBe("reply:ask-done");
+    expect(column).toContainElement(retryForm);
+    expect(within(column).getByRole("button", { name: "Reply" })).toBe(retrySend);
+    const field = within(column).getByRole<HTMLTextAreaElement>("textbox", { name: "Reply" });
+    expect(retryForm).toContainElement(field);
+    expect(field).toHaveValue("");
+    expect(field.readOnly).toBe(true);
+    expect(heldNotDisabled(retrySend, "Reply")).toBe(true);
+    expect(retrySend).toHaveFocus();
+
+    // The read answers without the thread: the column lets the form go, and the selection moves
+    // on to ask-b.
+    await act(async () => readBack.resolve([open]));
+    await waitFor(() => expect(selectedIds()).toEqual(["ask-b"]));
+    expect(rowIds()).not.toContain("reply:ask-done");
+    expect(retryForm).not.toBeInTheDocument();
     expect(createComment.mock.calls.map(([issueKey, input]) => [issueKey, input])).toEqual([
       ["CORE-3", { ask_id: "ask-done", body: "Thanks, shipping it." }],
       ["CORE-3", { ask_id: "ask-done", body: "Thanks, shipping it." }],
