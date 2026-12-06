@@ -589,7 +589,6 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 	"design_gates.step":            {meets: "design_gates_step_check", literal: "'spec'"},
 	"embedding_window_states.kind": {meets: "embedding_window_states_kind_check", literal: "'document_block'"},
 	"embeddings.kind":              {meets: "embeddings_kind_check", literal: "'issue'"},
-	"event_horizon":                {meets: "event_horizon_id_check, one row", rows: []map[string]string{{"id": "1"}}},
 	"events": {
 		meets: "events_one_owner, an issue's event and an event of no owner",
 		rows:  []map[string]string{{"artifact_id": "null", "project_key": "null"}, {}},
@@ -710,7 +709,6 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 	"search_term_totals.snapshot":    {meets: "the type pg_snapshot, which the seed has no rule for", literal: "pg_current_snapshot()"},
 	"search_text_versions.body_from": {meets: "search_text_versions_body_from_check", literal: "'row'"},
 	"search_text_versions.kind":      {meets: "search_text_versions_kind_check", literal: "'issue'"},
-	"search_text_versions_fill":      {meets: "search_text_versions_fill_id_check, one row", rows: []map[string]string{{"id": "1"}}},
 	"spec_check_results.commit_sha":  {meets: "spec_check_results_commit_sha_check", literal: seedCommitSHA},
 	"spec_check_results.verdict":     {meets: "spec_check_results_verdict_check", literal: "'pass'"},
 	"spec_check_run_reads": {
@@ -1376,11 +1374,13 @@ func requireNoSeedLine(t *testing.T, lines []string, text string) {
 // table that takes one row, need no entry (seedEveryTable, seedRows). The crafted rows hold the
 // seed to its rules on tables of their own, each in an empty database and named by no entry,
 // whose refusals come from the tables themselves: a table its migration fills keeps its own row;
-// a second row that a unique or a check constraint refuses is dropped; a second row refused by a
-// null in a NOT NULL column, a foreign key or a trigger that raises fails the table; an empty
-// table with a column of a type the seed has no value for fails; a trigger's table, with the
-// parent it needs, is written before the table its trigger fills; and a table refused when the
-// seed reaches it, which a later table's trigger then fills, passes.
+// a second row that a unique or a check constraint refuses is dropped; a first row that a check
+// constraint refuses fails the table naming the constraint; a second row refused by a null in a
+// NOT NULL column, a foreign key or a trigger that raises fails the table; a deferred constraint
+// trigger's refusal is not dropped; an empty table with a column of a type the seed has no value
+// for fails; a trigger's table, with the parent it needs, is written before the table its trigger
+// fills; a filled table's internal foreign-key trigger does not move it first; and a table
+// refused when the seed reaches it, which a later table's trigger then fills, passes.
 func TestTheApplyOrderSeedWritesRowsIntoEveryTable(t *testing.T) {
 	t.Parallel()
 	t.Run("the real set", func(t *testing.T) {
@@ -1456,6 +1456,17 @@ func TestTheApplyOrderSeedWritesRowsIntoEveryTable(t *testing.T) {
 		requireSeedLine(t, lines, "seed: seed_probe_check is left with the one row the seed wrote into it")
 	})
 
+	// seedRows drops a refused row only while the table already holds a row: a check constraint
+	// that refuses the first row fails the table, and the error names the constraint.
+	t.Run("a first row that a check constraint refuses fails the table naming the constraint", func(t *testing.T) {
+		t.Parallel()
+		store, lines, seeded := seedProbe(t, "create table seed_probe_first_check (n integer not null check (n < 0))")
+		requireSeedError(t, seeded, "seed_probe_first_check holds no row after the seed: seed_probe_first_check refuses the seed in its row 1: ",
+			"the constraint is seed_probe_first_check_n_check")
+		requireSeedRows(t, store, map[string]int{"seed_probe_first_check": 0})
+		requireNoSeedLine(t, lines, "seed_probe_first_check drops")
+	})
+
 	// A second row refused for any other reason is not dropped: the refusal rolls the table's
 	// transaction back, so the table ends with no row, and the seed's error names it with the
 	// refusal. Each refusal comes from the table, by a sequence's volatile default or a trigger,
@@ -1515,6 +1526,27 @@ func TestTheApplyOrderSeedWritesRowsIntoEveryTable(t *testing.T) {
 		})
 	}
 
+	// The store's README: a deferred constraint trigger fires at the table's commit, after each
+	// row's savepoint, so the seed drops no row that such a trigger refuses, even with a unique
+	// violation's code: the refusal rolls back every row of the table.
+	t.Run("a deferred constraint trigger's refusal is not dropped", func(t *testing.T) {
+		t.Parallel()
+		store, lines, seeded := seedProbe(t,
+			"create table seed_probe_deferred (n integer not null)",
+			`create function seed_probe_deferred_one_row() returns trigger language plpgsql as $$
+			begin
+				if (select count(*) from seed_probe_deferred) > 1 then
+					raise exception 'seed_probe_deferred takes one row' using errcode = 'unique_violation';
+				end if;
+				return null;
+			end
+			$$`,
+			"create constraint trigger seed_probe_deferred_one_row after insert on seed_probe_deferred deferrable initially deferred for each row execute function seed_probe_deferred_one_row()")
+		requireSeedError(t, seeded, "seed_probe_deferred holds no row after the seed: seed_probe_deferred refuses the seed at its commit", "(SQLSTATE 23505)")
+		requireSeedRows(t, store, map[string]int{"seed_probe_deferred": 0})
+		requireNoSeedLine(t, lines, "seed_probe_deferred drops")
+	})
+
 	t.Run("an empty table with a column of a type the seed does not know still fails", func(t *testing.T) {
 		t.Parallel()
 		store, lines, seeded := seedProbe(t, "create table seed_probe_unknown (at point not null)")
@@ -1548,6 +1580,29 @@ func TestTheApplyOrderSeedWritesRowsIntoEveryTable(t *testing.T) {
 		}
 		requireSeedRows(t, store, map[string]int{"seed_probe_order_a_filled": 2, "seed_probe_order_b_parent": 2, "seed_probe_order_c_source": 2})
 		requireSeedLine(t, lines, "seed: seed_probe_order_a_filled already holds 2 row(s)")
+	})
+
+	// The order counts only the insert triggers that pg_trigger marks not tgisinternal
+	// (seedTables): a filled table whose foreign key gives it an internal insert trigger, and
+	// which sorts before the source, is still written after the source, so it holds the
+	// trigger's two rows and none of the seed's.
+	t.Run("a filled table's internal foreign-key trigger does not move it first", func(t *testing.T) {
+		t.Parallel()
+		store, _, seeded := seedProbe(t,
+			"create table seed_probe_it_a_parent (id integer primary key)",
+			"create table seed_probe_it_b_filled (parent_id integer not null references seed_probe_it_a_parent (id))",
+			"create table seed_probe_it_c_source (parent_id integer not null references seed_probe_it_a_parent (id))",
+			`create function seed_probe_it_c_source_fills_b() returns trigger language plpgsql as $$
+			begin
+				insert into seed_probe_it_b_filled (parent_id) values (new.parent_id);
+				return new;
+			end
+			$$`,
+			"create trigger seed_probe_it_c_source_fills_b after insert on seed_probe_it_c_source for each row execute function seed_probe_it_c_source_fills_b()")
+		if seeded != nil {
+			t.Errorf("the seed refuses: %v", seeded)
+		}
+		requireSeedRows(t, store, map[string]int{"seed_probe_it_a_parent": 2, "seed_probe_it_b_filled": 2, "seed_probe_it_c_source": 2})
 	})
 
 	// The judgment at the end: seed_probe_late_a_filled and seed_probe_late_b_source each have an
