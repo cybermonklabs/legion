@@ -472,6 +472,7 @@ describe("step-models-check.sh", () => {
       issue,
       task: "default",
       session: "",
+      profile: null,
       generation: 1,
       returned_to: null,
       report: null,
