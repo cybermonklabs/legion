@@ -1247,6 +1247,10 @@ export function questionMapTargets(event: DispatchEvent): RefreshTarget[] {
  * comment, a message, an ask, a document version, and an answer to any of them. An issue
  * document's events carry the issue's key, so the version here is that issue's.
  *
+ * The server's view also reads its Legion agents from the issue's role-holder events
+ * (`issueCollaboratorsOf`, in the same file), so a change of the role holders changes the list
+ * too.
+ *
  * The assignee is a collaborator with no write of their own, so an `issue.updated` that moved
  * `assignee` - or that does not say what it moved - changes the list too.
  */
@@ -1258,6 +1262,7 @@ function changesCollaborators(event: DispatchEvent): boolean {
     case "comment.answered":
     case "comment.created":
     case "issue.claimed":
+    case "issue.role_holders_changed":
     case "message.answered":
     case "message.created":
       return true;
@@ -1586,12 +1591,13 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
     // A claim changes who holds the issue, and its holder is a collaborator from then on: the
     // detail, the log, the project lists that render the claim, and the collaborators and the
     // steps the branches above named. No rollup, ask count or component attachment moves with it.
-    // A deploy, and a change of the sessions the Legion daemon gave the issue's roles, add only a
-    // line to the issue's log. They still refresh the issue's project list, as every issue event
-    // does, because they move the issue's `last_seq` and `updated_at` (events.Broker.QueueAppend,
-    // envoy's internal/dispatch/events/broker.go). So a role change lights the issue's unread dot
-    // (`issueIsUnread`, UnreadDot.tsx), and counts as activity of the priorities the issue
-    // advances, as the quiet `comment.delivery`, `comment.anchor_refreshed` and `ask.edited` do.
+    // A deploy adds only a line to the issue's log, and a change of the sessions the Legion daemon
+    // gave the issue's roles a line and the collaborators above. They still refresh the issue's
+    // project list, as every issue event does, because they move the issue's `last_seq` and
+    // `updated_at` (events.Broker.QueueAppend, envoy's internal/dispatch/events/broker.go). So a
+    // role change lights the issue's unread dot (`issueIsUnread`, UnreadDot.tsx), and counts as
+    // activity of the priorities the issue advances, as the quiet `comment.delivery`,
+    // `comment.anchor_refreshed` and `ask.edited` do.
     return targets;
   }
   if (event.type === "issue.pull_request_closed") {
