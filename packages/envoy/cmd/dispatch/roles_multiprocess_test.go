@@ -1197,13 +1197,12 @@ func TestEveryLeaseAndHoldOfTheWorkerHasATakeoverRow(t *testing.T) {
 // (DISPATCH_TEST_LEASE_INTERVAL) and that a test waits on to settle an owed document. Each pass
 // arms again the settlement of every document still owing one, which stops the timer the pass
 // before armed and supersedes a settlement already running (scheduleSettle). At the default
-// settle delay, also 2 s, each pass came due with the timer the pass before armed: the worker
-// settled the document only when a timer fired first and the pass landed while its settlement
-// loaded the room, and a pass that landed after the load left the room loaded, so the passes
-// stopped or superseded every settlement until the room's idle minute ended (57.7 s of a 60 s
-// wait, once in nine runs). A quarter of the interval runs each armed settlement well before the
-// next pass, as production's 2 s delay runs well before its one-minute pass
-// (docs.SettlementResumeInterval).
+// settle delay, also 2 s, each pass comes due with the timer the pass before armed: the worker
+// settles the document only when a timer fires first and the pass lands while its settlement
+// loads the room, and a pass that lands after the load leaves the room loaded, so the passes can
+// stop or supersede every settlement until the room's idle minute ends. A quarter of the interval
+// runs each armed settlement well before the next pass, as production's 2 s delay runs well
+// before its one-minute pass (docs.SettlementResumeInterval).
 const resumingSettleDelay = 500 * time.Millisecond
 
 func TestASurvivingWorkerTakesEveryLeaseAndHoldOfAKilledOne(t *testing.T) {
