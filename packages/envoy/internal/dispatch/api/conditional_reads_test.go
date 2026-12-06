@@ -451,6 +451,7 @@ func TestAV1ReadAnswersAsItDidBefore(t *testing.T) {
 // TestTheV1ConditionalReadsAnswerAnETagAndA304 reads it in a row of its own.
 var v1TaggedReads = []string{
 	"GET /api/v1/agents",
+	"GET /api/v1/agents/states",
 	"GET /api/v1/credential-requests",
 	"GET /api/v1/inbox",
 }
@@ -565,6 +566,19 @@ func (rig *v1ConditionalRig) registerSession(id string) {
 	rig.listener.sessions = append(rig.listener.sessions, v1ConditionalSession(id))
 }
 
+// setUnresponsive has the listener judge the session id unresponsive, as it does once that
+// session's last registration is older than its live window: its row keeps the last_seen of that
+// registration.
+func (rig *v1ConditionalRig) setUnresponsive(id string) {
+	rig.listener.mu.Lock()
+	defer rig.listener.mu.Unlock()
+	for _, session := range rig.listener.sessions {
+		if session["session_id"] == id {
+			session["state"] = envoy.StateUnresponsive
+		}
+	}
+}
+
 // openAskForAlice opens an ask by a session on the rig's issue, which waits on alice, its
 // assignee, and waits until nothing the write set going still runs (awaitSettledDocuments), so the
 // reads after it read one answer.
@@ -620,6 +634,12 @@ func TestTheV1ConditionalReadsAnswerAnETagAndA304(t *testing.T) {
 	rows := []v1ConditionalReadRow{{
 		name: "agents, a session registers", route: "GET /api/v1/agents", target: "/api/v1/agents",
 		change: func(_ *testing.T, rig *v1ConditionalRig) { rig.registerSession("session-condvone-second") },
+	}, {
+		name:   "agents/states of two sessions, one goes unresponsive",
+		route:  "GET /api/v1/agents/states",
+		target: "/api/v1/agents/states?id=session-condvone-first&id=session-condvone-second",
+		seed:   func(_ *testing.T, rig *v1ConditionalRig) { rig.registerSession("session-condvone-second") },
+		change: func(_ *testing.T, rig *v1ConditionalRig) { rig.setUnresponsive("session-condvone-first") },
 	}, {
 		name: "inbox, an ask opens", route: "GET /api/v1/inbox", target: "/api/v1/inbox",
 		seed: openAnAsk, change: openAnotherAsk,

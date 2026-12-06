@@ -7,8 +7,10 @@ import (
 	"net/http"
 	"slices"
 	"sort"
+	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -129,42 +131,16 @@ func (s *server) agentRows(w http.ResponseWriter, r *http.Request) ([]agentRespo
 	if !s.requireAuthenticated(w, r) {
 		return nil, false
 	}
-	if s.deps.Envoy == nil {
-		writeError(w, r, apicode.EnvoyUnavailable, "ENVOY_URL is not configured")
+	listed, ok := s.rosterSessions(w, r)
+	if !ok {
 		return nil, false
 	}
-
-	roster, err := s.readRouteRoster(r.Context())
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return nil, false
-	}
-	if !roster.answered && s.lifetime.Err() != nil {
-		// The process is shutting down: the shared fetch runs on its lifetime, so it has ended or
-		// failed at once, and its silence says nothing about the listener. A request the drain
-		// still serves asks the listener on its own context instead, as every agents list did
-		// before the copy existed.
-		roster = s.listRouteRoster(r.Context())
-	}
-	if !roster.answered {
-		// The roster's reason is the one every process reads, stored on the row beside the
-		// answer, so a refill one process met answers ENVOY_REFILLING here too, with the
-		// Retry-After the listener sent, never the unreachable listener dispatch://INFRA-261
-		// forbids (readIssueListing, the issue list of both versions, refuses a judged filter the
-		// same way).
-		if roster.reason == model.RouteReasonRefilling {
-			writeEnvoyRefilling(w, r, roster.retryAfter)
-			return nil, false
-		}
-		s.writeEnvoyError(w, r, roster.err)
-		return nil, false
-	}
-	if len(roster.sessions) == 0 {
+	if len(listed) == 0 {
 		// Nothing to look up: both aggregates would bind an empty id list and return no rows.
 		return []agentResponse{}, true
 	}
 	// The roster's list is every read's, so the sort orders a copy of it.
-	sessions := slices.Clone(roster.sessions)
+	sessions := slices.Clone(listed)
 	sort.SliceStable(sessions, func(left, right int) bool {
 		if sessions[left].LastSeen != sessions[right].LastSeen {
 			return sessions[left].LastSeen > sessions[right].LastSeen
@@ -203,4 +179,147 @@ func (s *server) agentRows(w http.ResponseWriter, r *http.Request) ([]agentRespo
 		})
 	}
 	return rows, true
+}
+
+// rosterSessions is the session list of Dispatch's copy of the listener's answer, which the agents
+// list and the states read of both versions answer from (listAgents says how it is read), or the
+// refusal it writes and false. The list is in the listener's order and is every read's, so a
+// caller sorts or changes a copy of it.
+func (s *server) rosterSessions(w http.ResponseWriter, r *http.Request) ([]envoy.Session, bool) {
+	if s.deps.Envoy == nil {
+		writeError(w, r, apicode.EnvoyUnavailable, "ENVOY_URL is not configured")
+		return nil, false
+	}
+
+	roster, err := s.readRouteRoster(r.Context())
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return nil, false
+	}
+	if !roster.answered && s.lifetime.Err() != nil {
+		// The process is shutting down: the shared fetch runs on its lifetime, so it has ended or
+		// failed at once, and its silence says nothing about the listener. A request the drain
+		// still serves asks the listener on its own context instead, as every agents list did
+		// before the copy existed.
+		roster = s.listRouteRoster(r.Context())
+	}
+	if !roster.answered {
+		// The roster's reason is the one every process reads, stored on the row beside the
+		// answer, so a refill one process met answers ENVOY_REFILLING here too, with the
+		// Retry-After the listener sent, never the unreachable listener dispatch://INFRA-261
+		// forbids (readIssueListing, the issue list of both versions, refuses a judged filter the
+		// same way).
+		if roster.reason == model.RouteReasonRefilling {
+			writeEnvoyRefilling(w, r, roster.retryAfter)
+			return nil, false
+		}
+		s.writeEnvoyError(w, r, roster.err)
+		return nil, false
+	}
+	return roster.sessions, true
+}
+
+// agentStateRow is one item of GET /api/v1/agents/states and GET /api/v2/agents/states: what a
+// page draws of a session it names, as Dispatch's copy of the listener's session list holds it,
+// and no field that moves while the session works on unchanged. State is the listener's own
+// judgement of the session's last registration (envoy.Session.State); LastSeen is that
+// registration's epoch milliseconds for an unresponsive session and null for a live one, whose
+// every heartbeat moves it. Host is MachineID where the listener names none, as agentRows answers
+// it. open_asks, last_activity and tmux_place, which the agents list answers, are left out: the
+// first two move with the session's own work and the third rides every registration, and only a
+// page that reads every session draws them.
+type agentStateRow struct {
+	SessionID    string   `json:"session_id"`
+	Title        string   `json:"title"`
+	Dir          string   `json:"dir"`
+	MachineID    string   `json:"machine_id"`
+	Host         string   `json:"host"`
+	Roles        []string `json:"roles"`
+	Capabilities []string `json:"capabilities"`
+	State        string   `json:"state" enum:"live,unresponsive"`
+	LastSeen     *int64   `json:"last_seen"`
+}
+
+// agentStatesQuery is GET /api/v1/agents/states's query: the sessions a page draws, by id, and the
+// roles it draws, by token, 1 to contracts.KnownSessionsMax values in all (checkAgentStatesQuery),
+// and the page of the answer.
+type agentStatesQuery struct {
+	pageQuery
+	// ID is one session id a page draws, repeated.
+	ID []string `query:"id"`
+	// Role is one role token a page draws, repeated: the read lists the session that holds it.
+	Role []string `query:"role"`
+}
+
+// listAgentStates answers GET /api/v1/agents/states and GET /api/v2/agents/states: the state row
+// (agentStateRow) of each session of the copy the agents list reads (rosterSessions: at most
+// routeRosterTTL old, with the same drain fallback and refusals) whose id the query names or that
+// holds a role it names, each once, ordered by session id. A named id the copy does not list has
+// no row: that session is not running. A role's claim names one session (the listener's
+// RolesBySession), so the at most contracts.KnownSessionsMax values a query names list at most that
+// many sessions, which one page of the route's bounds holds. A page polls this read for the
+// sessions and roles it draws, so its answer changes only when one of them does.
+func (s *server) listAgentStates(w http.ResponseWriter, r *http.Request) {
+	if !s.requireAuthenticated(w, r) {
+		return
+	}
+	query := v2Query[agentStatesQuery](r)
+	if err := checkAgentStatesQuery(query); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	sessions, ok := s.rosterSessions(w, r)
+	if !ok {
+		return
+	}
+	rows := []agentStateRow{}
+	for _, session := range sessions {
+		if !slices.Contains(query.ID, session.SessionID) &&
+			!slices.ContainsFunc(session.Roles, func(role string) bool { return slices.Contains(query.Role, role) }) {
+			continue
+		}
+		row := agentStateRow{
+			SessionID: session.SessionID, Title: session.Title, Dir: session.Dir, MachineID: session.MachineID,
+			Host: cmp.Or(session.Host, session.MachineID), Roles: session.Roles, Capabilities: session.Capabilities,
+			State: session.State,
+		}
+		if session.State != envoy.StateLive {
+			row.LastSeen = &session.LastSeen
+		}
+		rows = append(rows, row)
+	}
+	slices.SortFunc(rows, func(left, right agentStateRow) int { return strings.Compare(left.SessionID, right.SessionID) })
+	WriteJSON(w, http.StatusOK, pageOf(rows, query.pageQuery))
+}
+
+// checkAgentStatesQuery holds a states read's query to its rule before anything is read, each
+// refusal 400 INVALID_QUERY naming the parameter: neither id nor role, more than
+// contracts.KnownSessionsMax values in all (counted as sent, duplicates included), an empty value,
+// and a value longer than knownSessionIDMax, the longest target id a reference in text names.
+func checkAgentStatesQuery(query agentStatesQuery) error {
+	switch named := len(query.ID) + len(query.Role); {
+	case named == 0:
+		return errorf(apicode.InvalidQuery,
+			"id or role is required: name each session a page draws in an id parameter of its own and each role in a "+
+				"role parameter of its own, 1 to %d values in all", contracts.KnownSessionsMax)
+	case named > contracts.KnownSessionsMax:
+		return errorf(apicode.InvalidQuery,
+			"id and role name at most %d values in all (%d named)", contracts.KnownSessionsMax, named)
+	}
+	for _, parameter := range []struct {
+		key    string
+		values []string
+	}{{"id", query.ID}, {"role", query.Role}} {
+		for _, value := range parameter.values {
+			switch {
+			case value == "":
+				return errorf(apicode.InvalidQuery, "%s holds an empty value", parameter.key)
+			case len(value) > knownSessionIDMax:
+				return errorf(apicode.InvalidQuery,
+					"%s names a value of %d bytes, and no reference in text names one longer than %d",
+					parameter.key, len(value), knownSessionIDMax)
+			}
+		}
+	}
+	return nil
 }

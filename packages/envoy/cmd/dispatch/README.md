@@ -6430,7 +6430,7 @@ Each item below names a rule, then what a caller meets.
 
   An unknown path under `/api/v2` is a JSON 404 `{"code":"NO_ROUTE","error":"no route for GET /api/v2/issue","hint":"GET /api/v2 lists every route"}`.
 
-Every `/api/v2` GET read whose answer is JSON, the INFRA-979 rows' and the test hooks' included, is a conditional read (`internal/dispatch/api/conditional_reads.go`), and so is each `/api/v1` read whose row says why it is one too (`routeShape.TaggedAtV1`): `GET /api/v1/agents`, `GET /api/v1/inbox` and `GET /api/v1/credential-requests`.
+Every `/api/v2` GET read whose answer is JSON, the INFRA-979 rows' and the test hooks' included, is a conditional read (`internal/dispatch/api/conditional_reads.go`), and so is each `/api/v1` read whose row says why it is one too (`routeShape.TaggedAtV1`): `GET /api/v1/agents`, `GET /api/v1/agents/states`, `GET /api/v1/inbox` and `GET /api/v1/credential-requests`.
 Its `200` carries a strong `ETag`, the quoted hex SHA-256 of the bytes sent, so a gzip answer and a plain one carry different tags, and `Cache-Control: private, no-cache` unless its route sets a `Cache-Control` of its own.
 On `/api/v2` and on those `/api/v1` reads, `If-None-Match` is read as RFC 9110 section 13.1.2 reads it: a list of tags compared weakly (`W/"x"` matches `"x"`), or `*`, and a field that does not parse matches nothing.
 A read whose `If-None-Match` matches is answered `304` with no body, carrying the same `ETag`, `Cache-Control` and `Vary` as the `200` and no `Content-Type`, `Content-Encoding` or `Content-Length`.
@@ -6868,6 +6868,17 @@ Each item below names a path with its method and identity, then its purpose.
   List live Envoy sessions (`session_id`, `title`, `dir`, `machine_id`, `roles`, `capabilities`, `last_seen`), newest first, from Dispatch's copy of the listener's session list, at most 5 s old;
   `503 ENVOY_REFILLING` with the listener's `Retry-After` (5 when it sends none) while the listener refuses its list as refilling (it cannot stand behind its copy of the sessions yet), and `503 ENVOY_UNAVAILABLE` when the listener cannot be reached, each for up to 5 s after that listener read without asking the listener again.
   Neither is an empty list: a client reads neither as "no agents".
+
+- `/api/v1/agents/states?id=&role=` (GET; cookie, trusted header, or bearer)
+
+  The state of each session a page draws, from the copy of the listener's session list that `GET /api/v1/agents` lists, at most 5 s old: each session whose id an `id` names and the session that holds each role a `role` names (a role's claim names one session), each once, ordered by `session_id`.
+  `id` and `role` each repeat, 1 to 100 values in all; no value, more than 100, an empty value, or one longer than 2048 bytes is `400 INVALID_QUERY` naming the parameter.
+  Each item holds `session_id`, `title`, `dir`, `machine_id`, `host` (`machine_id` where the listener names no host), `roles`, `capabilities`, `state` (`live` or `unresponsive`, as the listener judges the session's last registration) and `last_seen`: `null` for a live session and the listener's epoch milliseconds for an unresponsive one, so a heartbeat changes no answer.
+  It carries no `open_asks`, `last_activity` or `tmux_place`, which `GET /api/v1/agents` answers.
+  A named id the copy does not list has no item: that session is not running.
+  The answer is `{items, total, limit, offset}`, `limit` 1 to 100 (default 100, so one page holds every answer), and `GET /api/v2/agents/states` answers the same.
+  It is a conditional read, so a page that names the tag of the answer it holds is answered `304` until one of the sessions or roles it names changes.
+  It answers the listener's refusals as `GET /api/v1/agents` does.
 
 - `/api/v1/agents/known?id=&id=` (GET; cookie, trusted header, or bearer; needs the `person` scope)
 
