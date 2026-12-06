@@ -928,11 +928,11 @@ func (a *Admission) lineCanMove(issues []record.Issue, facts record.LineFacts, h
 // either — it waits for its architect, which is the tree's own work — and it stands in a phase
 // already started, so it waits for nothing of the daemon's and its tree is told like any other
 // stall, save where it gave its slot back to wait on another issue (waitsOnWorkOutsideItsTree
-// says which of those waits leave a tree unnamed). An issue whose merge is still to land stands
-// in `merging`, where the merger works, and is read the same way: it holds no slot and stands in
-// no line, in merging (at_work), silences nothing, and its tree is named once every claim of
-// the tree is at rest and nothing of it has moved inside the bound. A merger at work is what
-// keeps such a tree unnamed, and that is read from the claim and never from the phase
+// says which of those waits leave a tree unnamed). A running issue whose merge is pending
+// stands in merging. It keeps a slot only with a live approval binding
+// (record.SlotRule.KeepsSlotAt) and is not in the line either way. Its tree is named once every claim
+// of the tree is at rest and nothing of it has moved inside the bound. A merger at work keeps
+// such a tree unnamed. That is read from the claim and never from the phase
 // (record.TreeQuiet.AtWork, which the caller asks before this walk).
 func (a *Admission) everyIssueWaitsByDesign(members []record.Issue, holds lineHolds, canMove bool) bool {
 	for _, issue := range members {
