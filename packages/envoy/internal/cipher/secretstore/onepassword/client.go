@@ -2,7 +2,7 @@
 // of the category API Credential: its title is the secret's full name, its value the item's
 // built-in credential field, and its tags the text fields of the item's section titled "cipher",
 // one field a tag, labelled with the tag's name. The store reads and writes the vault through
-// Client, written once over five calls, which the 1Password Go SDK (NewSDKClient) and the op CLI
+// Client, written once over six calls, which the 1Password Go SDK (NewSDKClient) and the op CLI
 // (NewOpClient) both implement; its fake is onepasswordtest.Fake.
 package onepassword
 
