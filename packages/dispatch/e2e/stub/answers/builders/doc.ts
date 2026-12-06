@@ -332,6 +332,14 @@ export function decodeHocuspocusFrame(frame: Uint8Array): DecodedHocuspocusFrame
   return { docName, kind: "unknown", messageType };
 }
 
+/** Applies a server's document update to the client's accumulated state. A SyncStep2 can be
+ *  empty when an earlier Update already supplied the document, so neither replaces the other. */
+export function applyDocSyncFrame(ydoc: Y.Doc, frame: DecodedHocuspocusFrame): void {
+  if (frame.kind === "sync-step-2" || frame.kind === "sync-update") {
+    Y.applyUpdate(ydoc, frame.update);
+  }
+}
+
 /** Answers one Hocuspocus frame sent by the page against `docState`, matching the server's frame
  *  order in the base recordings (`Auth -> SyncStep1 + Authenticated`, `SyncStep1 -> SyncStep2`,
  *  `Awareness -> Awareness`, `SyncStep2 / Update -> SyncStatus(applied=true)`). */

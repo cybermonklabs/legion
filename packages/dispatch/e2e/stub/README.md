@@ -20,6 +20,11 @@ Neither check counts changes under those pointers, even when two earlier reads a
 Other fields still count, including `minted` fields such as a stored `updated_at`.
 Row-check failures list the fields that changed.
 
+Document entries supply markdown and the ordered ids from the matching `/blocks` answer.
+The fixture builds their Yjs state instead of replaying socket recordings. The value test
+applies every server `Update` and `SyncStep2` to one document before comparing it: a server can
+send the full document in an `Update` followed by an empty `SyncStep2`.
+
 A stubbed row asserts what the browser does with a fixed answer. Four kinds of claim stay on the
 real stack: what the server decides, a read of the row's own write, a frame the server sends, and
 a clock. A stubbed row skips only inside its own body: a `describe`-level skip whose condition

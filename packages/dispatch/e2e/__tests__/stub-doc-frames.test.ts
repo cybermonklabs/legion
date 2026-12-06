@@ -9,9 +9,12 @@ import { yXmlFragmentToProsemirrorJSON } from "y-prosemirror";
 import * as syncProtocol from "y-protocols/sync";
 
 import {
+  applyDocSyncFrame,
   buildDocState,
   decodeHocuspocusFrame,
+  decodeYjsUpdateToProseMirrorJson,
   docFrames,
+  encodeSyncStep2Frame,
   extractBlockIds,
   getDocEngine,
   UNLISTED_BLOCK_NODE_TYPES,
@@ -117,6 +120,30 @@ function withoutUnlistedSubBlockIds(node: unknown): unknown {
 }
 
 describe("doc frame builder and /ws/doc socket answerer (plan D10)", () => {
+  test("an Update before an empty SyncStep2 remains in the client's document", async () => {
+    const doc = fixtures[0]?.[1].documents[0];
+    if (doc === undefined) throw new Error("the captured spec has no document");
+    const frames = doc.frames
+      .filter((frame) => frame.from === "server")
+      .map((frame) => new Uint8Array(Buffer.from(frame.data, "base64")));
+    const full = frames.map(decodeHocuspocusFrame).find((frame) => frame.kind === "sync-step-2");
+    if (full === undefined) throw new Error("the captured spec has no server SyncStep2");
+    const expected = await decodeServerFramesToProseMirror(frames);
+    const ydoc = new Y.Doc();
+    const empty = decodeHocuspocusFrame(encodeSyncStep2Frame(doc.artifactId, ydoc));
+    // Both sync kinds contain the same Yjs update bytes. Deliver the captured payload as an
+    // Update, followed by the empty SyncStep2 seen in the layout sweep's recordings.
+    applyDocSyncFrame(ydoc, { ...full, kind: "sync-update" });
+    applyDocSyncFrame(ydoc, empty);
+    expect(await decodeYjsUpdateToProseMirrorJson(Y.encodeStateAsUpdate(ydoc))).toEqual(expected);
+
+    // A server that sends the whole document in SyncStep2 alone remains supported.
+    const step2 = decodeHocuspocusFrame(encodeSyncStep2Frame(doc.artifactId, ydoc));
+    const fresh = new Y.Doc();
+    applyDocSyncFrame(fresh, step2);
+    expect(await decodeYjsUpdateToProseMirrorJson(Y.encodeStateAsUpdate(fresh))).toEqual(expected);
+  });
+
   test("each captured doc-frame fixture carries its provenance header and /blocks + /text answers", () => {
     expect(fixtures[0]?.[1].documents).toHaveLength(1);
     expect(fixtures[1]?.[1].documents).toHaveLength(3);

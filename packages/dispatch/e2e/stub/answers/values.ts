@@ -23,6 +23,7 @@ import shippedBlockSchemaJson from "../../../../envoy/internal/dispatch/pmdoc/sc
 import { startStacks, stopStacks } from "../../harness-pool";
 import { armsStopListener } from "../../signal-ignores";
 import {
+  applyDocSyncFrame,
   buildDocState,
   decodeHocuspocusFrame,
   decodeYjsUpdateToProseMirrorJson,
@@ -366,8 +367,8 @@ async function syncDocEntry(
   encoding.writeVarString(authEnc, SCHEMA_VERSION);
   const authFrame = encoding.toUint8Array(authEnc);
 
-  const emptyDoc = new Y.Doc();
-  const sync1Frame = encodeSyncStep1Frame(req.artifactId, emptyDoc);
+  const ydoc = new Y.Doc();
+  const sync1Frame = encodeSyncStep1Frame(req.artifactId, ydoc);
 
   const done = Promise.withResolvers<Record<string, unknown>>();
   const socket = new BunWebSocket(wsUrl, { headers });
@@ -389,8 +390,9 @@ async function syncDocEntry(
   socket.addEventListener("message", (event) => {
     if (!(event.data instanceof ArrayBuffer)) return;
     const decoded = decodeHocuspocusFrame(new Uint8Array(event.data));
+    applyDocSyncFrame(ydoc, decoded);
     if (decoded.kind === "sync-step-2") {
-      done.resolve(decodeYjsUpdateToProseMirrorJson(decoded.update));
+      done.resolve(decodeYjsUpdateToProseMirrorJson(Y.encodeStateAsUpdate(ydoc)));
     }
   });
   socket.addEventListener("error", () => {
