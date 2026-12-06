@@ -44,6 +44,13 @@ func TestAFailedMigrateStepLeavesTheEarlierBuildServingEveryRequest(t *testing.T
 		}
 	}
 	ctx := testwait.Context(t)
+	// Apply the candidate's own migrations first, beside the earlier processes, as a migrate step
+	// does while they serve. A real migration of the candidate that also takes projects would
+	// otherwise fail on the lock below before migrate reached the planted one, so only
+	// twobuild_blocked is left pending when the lock is taken.
+	if err := b.database.Migrate(ctx); err != nil {
+		t.Fatalf("apply the candidate's migrations before the planted one: %v", err)
+	}
 	holder, err := b.database.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)
