@@ -127,8 +127,8 @@ module merge_window_deep {
   temporal orderHolderEventuallyReleased = fair implies W::orderHolderReleased
   temporal orderHolderWithoutEvaluator = and { W::fairReconcile, W::fairMerger, fairQueue } implies W::orderHolderReleased
 
-  // The inductive invariant of the six safety properties, for Apalache: it holds initially, every step keeps it,
-  // and it implies each property, in every state of these types, whatever its distance from init.
+  // The candidate inductive invariant for the safety properties, for Apalache: the checks ask whether it holds
+  // initially, every step keeps it, and it implies each property, whatever a typed state's distance from init.
   pure val STATUSES = Set("open", "closed", "landed")
   pure val RANK_UNREAD = Set("", "rank", "issue")
   pure val ISSUE_KEYS = Set("", "A", "B", "ACME-1", "ACME-2", "ACME-3", "EXAMPLE-1")
@@ -195,17 +195,18 @@ module merge_window_deep {
     ACTORS.contains(s.lastExit.actor), 0 <= t, t <= 3,
   }
   // Every lemma but the posts', which `inductiveInit` makes true by building the posts with `postAll`.
+  // Exclude all three sticky violations: unsafe entry, unsafe order entry and a window-caused queue exit.
   pure def typedState(s: W::State, t: int): bool = and {
     factsTyped(s.facts), factsTyped(s.recorded), queueConsistent(s), bookkeepingTyped(s, t), settingFixed(s),
-    not(s.badEntry), not(s.badWindowExit),
+    not(s.badEntry), not(s.badOrderEntry), not(s.badWindowExit),
   }
   pure def strengthened(s: W::State, t: int): bool = and { typedState(s, t), postsOfOnePass(s.posted) }
   val inductiveInvariant = strengthened(W::state, transitions)
   // A second inductive invariant, for the holder properties, queuedConflictNeverFree and windowNeverDequeues, that
   // never recomputes a verdict: each present post's verdict meets those properties against the facts it was
   // computed from. A current post's facts are the current facts, so the properties follow; an evaluator pass posts
-  // verdicts that meet them for any typed facts; and no other step writes a post. It leaves badEntry free. Each
-  // clause calls the predicate its property in `merge_window` calls, so the two cannot differ.
+  // verdicts that meet them for any typed facts; and no other step writes a post. It leaves badEntry and
+  // badOrderEntry free. Each clause calls the predicate its property in `merge_window` calls, so the two cannot differ.
   pure def verdictSound(f: W::Facts, h: int, v: W::HeadVerdict): bool = and {
     v.members.keys() == W::subjectsAt(f, h),
     v.members.keys().forall(n => and {

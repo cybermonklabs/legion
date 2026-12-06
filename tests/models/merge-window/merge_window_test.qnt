@@ -1,5 +1,7 @@
 module merge_window_test {
   import merge_window(PRS = Set(1, 2, 3, 4), HEADS = Set(1, 2, 3, 4, 5, 6, 7, 8)).* from "./merge_window"
+  import merge_window(PRS = Set(1, 2, 4), HEADS = Set(1, 2, 3, 4, 5, 6)) as DeepW from "./merge_window"
+  import merge_window_deep as Deep from "./merge_window_deep"
   // The default rank setting's order, PRIORITY_FIRST (R1), which a case reads unless it names a setting.
   pure def compareRank(a: DeliveryRank, b: DeliveryRank): int = compareRankIn(PRIORITY_FIRST, a, b)
 
@@ -993,6 +995,15 @@ module merge_window_test {
     all {
       assert(orderRound(f, cs, lenders, false, r) == r),
       assert(r.size() > 0),
+    }
+  }
+
+  // The deep candidate accepts a real start, but rejects the same snapshot after only an unsafe order entry.
+  run inductiveInvariantRejectsBadOrderEntryTest = {
+    val s = DeepW::startState(DeepW::initialFacts, List())
+    all {
+      assert(Deep::strengthened(s, 0)),
+      assert(not(Deep::strengthened({ ...s, badOrderEntry: true }, 0))),
     }
   }
 

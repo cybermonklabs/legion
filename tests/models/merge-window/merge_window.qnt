@@ -345,7 +345,9 @@ module merge_window {
         .map(m => readUnitOrders(f, cs, f.prs.get(m).head)).flatten()
       tuples(own.union(viaChecks).filter(x => mayPend(f, x, pess)), recvOf(r, y))
     }).flatten()
-    r.union(lent).union(passed)
+    // Every propagated rank is native to f; keep the same pairs on their existing finite carrier.
+    val received = r.union(lent).union(passed)
+    tuples(ORDER_ISSUES, PRS.map(n => f.prs.get(n).rank)).filter(e => received.contains(e))
   }
   // recv, contract step 4, as (issue, rank) pairs: the least fixpoint of orderRound, which ORDER_ROUNDS rounds reach.
   pure def orderRecv(f: Facts, cs: int -> Chain, lenders: int -> Set[int], pess: bool): Set[(str, DeliveryRank)] =
@@ -679,8 +681,9 @@ module merge_window {
     val cands = HEADS.filter(h => capCandidate(f, v, h))
     val below = cands.mapBy(h => capBelow(f, cx, h))
     val needs = cands.mapBy(h => Set(h).union(below.get(h).map(x => f.prs.get(x).head).filter(x => not(queuedAt(f, x)))))
+    // The same closure rounds, with every next set drawn from the existing head carrier.
     val runOf = cands.mapBy(h => HEADS.fold(needs.get(h), (acc, _) =>
-      acc.union(acc.filter(x => cands.contains(x)).map(x => needs.get(x)).flatten())))
+      HEADS.filter(y => acc.contains(y) or cands.exists(x => acc.contains(x) and needs.get(x).contains(y)))))
     val blockedAll = capBlocked(f, cands, below)
     val roomy = capPlaces(f, cands.exclude(blockedAll)) <= free0
     val unreadHeads = if (roomy) Set() else cands.filter(h => capUnreadAt(f, cx, h) != Set())

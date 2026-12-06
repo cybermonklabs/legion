@@ -22,7 +22,7 @@ A model comment `plan-window:N` cites line N of the window plan at version 6, th
 - `merge_window_fast_starts.qnt`: the five starts of the fast instances, each the value of `W::startState(<facts>, List())` for a fast scenario's facts, written as data. `generate_fast_starts.py` writes it; it is never edited by hand ("Literal starts").
 - `merge_window_fast_test.qnt`: 5 declared `quint test` cases, one for each literal start, each asserting that the literal equals the start it stands for ("Literal starts").
 - `generate_fast_starts.py`: writes `merge_window_fast_starts.qnt` from `merge_window.qnt` and `merge_window_fast.qnt` with the pinned Quint ("Literal starts").
-- `merge_window_test.qnt`: 137 declared `quint test` cases. They cover rank under both rank settings, readiness (base conflicts and conflict-resolving merges included), unread and stale facts, shared heads, native stacks, explicit merge order, entries already in the queue, queue reads, the queue cap and its tail removal, and the read gap. A case count is not a result: each revision needs its own run.
+- `merge_window_test.qnt`: 138 declared `quint test` cases. They cover rank under both rank settings, readiness (base conflicts and conflict-resolving merges included), unread and stale facts, shared heads, native stacks, explicit merge order, entries already in the queue, queue reads, the queue cap and its tail removal, the read gap, and rejection of an unsafe order-entry snapshot by the deep induction candidate. A case count is not a result: each revision needs its own run.
 - `race_bounds.qnt`: bounds **all** transitions of the full model, for the race's minimality and a bounded exhaustive check of the safety properties. Its terminal state stutters.
   The manifest checks it from `boundedInit` with `depthOne`, `depthTwo` and `depthThree`, through the aliases it declares ("Every original check and where it runs").
 - `temporal_scenarios.qnt`: two four-request fixtures for the temporal co-violations of the approval-only and window-dequeues faults.
@@ -260,6 +260,32 @@ These assumptions permit any finite lag, and there is no wall-clock deadline. Wi
 The deep module reaches stacks the same way the full model does, through the restack event: a pull request takes another's head branch as its base, and the two then land as one run. Its base branches are `main` and the four head branches of the unrestricted instance. So a base of `p3`, whose pull request the deep instance leaves out, is a base branch that no open pull request heads: a broken chain, which the code answers with the unread fact `the stack of #P`. Its typing lemma holds the stack fields, and both Apalache starts choose them.
 
 A present post keeps its full copy of the facts. `current` compares them with the inputs, and a stale post's facts decide whether it becomes current again (a close and a reopen restore the facts), so a smaller record would change which posts the safety properties read.
+
+### Induction predicate and finite carriers
+
+`typedState`, and therefore `strengthened` and `inductiveInvariant`, excludes all three sticky violation flags: `badEntry`, `badOrderEntry` and `badWindowExit`.
+The order-entry clause repairs an omission: `orderEntrySafe` is exactly `not(state.badOrderEntry)`, but the preservation predicate previously omitted it.
+The full-step and `stepEnter` preservation obligations are now stronger.
+No initializer or choice changes: `inductiveInit` already sets all three flags to false, so its new clause is `not(false)` and removes no starting state.
+The separate `holdersSound` invariant and `holdersInit` do not call `typedState`; they continue to leave `badEntry` and `badOrderEntry` free.
+`inductiveInvariantRejectsBadOrderEntryTest` computes the real deep instance's `startState(initialFacts, List())`, checks that `strengthened` accepts it, and checks that changing only `badOrderEntry` to true makes it fail.
+It runs in the existing fast `quint test` entry, without changing any proof selector.
+The 201 s initialization and 1,096 s implication measurements below are historical, not passes of the repaired predicate.
+
+Two representations keep the existing finite carriers and every closure round.
+In `capIn.runOf`, each `HEADS.fold` round now filters `HEADS` for membership in the old accumulated set or in a needed set of an accumulated candidate.
+All heads and every `needs[h]` are already in `HEADS`, and `cands` is a subset of `HEADS`, so this is the same set recurrence; `needs.get` is still applied only to candidates.
+In `orderRound`, filtering `tuples(ORDER_ISSUES, PRS.map(n => f.prs.get(n).rank))` for membership in the unchanged union gives the same pairs.
+Every pair key comes from a typed predecessor key, and every propagated rank is a native request rank of those facts.
+`orderRecv` starts from the empty set and still takes all five `ORDER_ROUNDS`; the direct fixpoint test supplies only an `orderRecv` result.
+The unread `order` rank is constructed later, outside those pairs.
+Neither representation adds a universe, a typing assumption or an initializer restriction.
+
+The finite-carrier encodings are a performance hypothesis supported by this value-equivalence argument, not a completed proof or a measured capacity fix.
+The one-step 200 GiB `inductiveInvariantStepRemoveTail` checks before and after the readiness change ended with structured Quint `status=failure`, message `new HashMap table size -2147483648 exceeds maximum`.
+The exact overflowing backend map is unknown.
+The bounded-result reader now retains a structured failure message in `NORESULT` diagnostics; a backend failure is neither a property counterexample nor a detected fault.
+No repaired induction proof or backend-capacity result is claimed here, and every registered proof/fault selector, bound, census row and fairness assumption remains unchanged.
 
 ## Properties and implementation boundary
 
@@ -717,8 +743,8 @@ The fast check reaches these properties through their `<p>AtCi` aliases instead 
 The two start controls of the Apalache rows are registered too:
 
 - **Induction start nonvacuity**: `noRaceFromInductiveStart`, a `violate` of `noRace` from `inductiveInit` (deep, Apalache, 0 steps, 150 s).
-  It must find a counterexample, so `inductiveInit` admits a state and the kept result "`inductiveInvariant` implies the six safety properties" is not vacuous.
-  Recorded result: violated as required, in 72 s with a 12 GiB heap (dispatch://INFRA-6540/artifact/induction-start-nonvacuity-md).
+  It must find a counterexample to show that `inductiveInit` admits a state and an implication from that start is not vacuous.
+  Historical result: violated as required, in 72 s with a 12 GiB heap (dispatch://INFRA-6540/artifact/induction-start-nonvacuity-md); this is not a new run of the repaired predicate.
 
 - **Holders start nonvacuity**: `holdersStartIsEmpty`, a `violate` from `holdersInit` (deep, Apalache, 0 steps, 13,680 s) of a predicate that every state violates.
   It finds a counterexample exactly when `holdersInit` admits a state, so an empty start fails it.
@@ -765,8 +791,8 @@ No bound was lowered to fit a budget, and no sample count, step count or fairnes
 | `topReachesQueueWithinThree`, `topReachesQueueWithinFour` | 23,400 s each | No TLC run of the sound model; each state graph holds `stepWithin2`'s, which gave no result at 3,600 s | as `<p>WithinTwo`, a lower bound |
 | `shared-head-per-member-within-three` | 26,040 s | Caught at 4,006 s with 90 workers | 2 × 4,006 × 13/4 [Inference: the record names 7 to 13 busy cores for K = 1 and 2 only] |
 | `shared-head-per-member-within-four` | 46,800 s | No result at 7,200 s with 90 workers | 2 × 7,200 × 13/4, a lower bound |
-| `inductiveInvariantAtInit` | 410 s | Held in 201 s | 2 × 201 |
-| `<p>FromInductiveStart` | 2,200 s each | The six safety properties together held in 1,096 s; N5 have no run of their own | 2 × 1,096: each row checks one invariant after the same start |
+| `inductiveInvariantAtInit` | 410 s | Historically held in 201 s, before the missing `badOrderEntry` clause was repaired; not a pass of the repaired predicate | 2 × 201 |
+| `<p>FromInductiveStart` | 2,200 s each | Historically the six safety properties together held in 1,096 s; not a pass of the repaired predicate; N5 have no run of their own | 2 × 1,096: each row checks one invariant after the same start |
 | `noRaceFromInductiveStart` | 150 s | Violated in 72 s | 2 × 72 |
 | `inductiveInvariantStep` | 28,800 s | No result at 4 h | 2 × 14,400, a lower bound |
 | `inductiveInvariantStep<part>` | 16,200 s each | No result at 2 h 15 min | 2 × 8,100, a lower bound |
@@ -786,8 +812,8 @@ Each Apalache row names, as its `heap`, the heap of the archived run of the same
 
 | Rows | Heap | Archived run |
 | --- | --- | --- |
-| `inductiveInvariantAtInit` | 40 GiB | development box, 40 GiB, held in 201 s |
-| `<p>FromInductiveStart` | 60 GiB each | development box, 60 GiB, held in 1,096 s |
+| `inductiveInvariantAtInit` | 40 GiB | development box, 40 GiB, historically held in 201 s before the invariant repair |
+| `<p>FromInductiveStart` | 60 GiB each | development box, 60 GiB, historically held in 1,096 s before the invariant repair |
 | `noRaceFromInductiveStart` | 12 GiB | build Job, 12 GiB, violated in 72 s |
 | `inductiveInvariantStep`, `inductiveInvariantStep<part>`, `approval-only-inductive-step` through its property | 200 GiB | build Jobs, 200 GiB, no result |
 | `holdersInvariantAtInit`, `<p>FromHoldersStart`, `holdersStartIsEmpty`, `holdersInvariantStep<part>` | 200 GiB | build Jobs, 200 GiB, no result; `holdersStartIsEmpty` has no run of its own and takes the heap of the run of its start |
@@ -1027,8 +1053,8 @@ With `stepWithin(K)`, 90 workers and a 256 GiB heap:
   - `failed-holder`: the three temporal properties held (1,281 states, 10 s).
   - `queue-only`: the three temporal properties held (12,232 states, 32 s).
 - Apalache 0.62.4, one solver thread:
-  - `init` meets `inductiveInvariant`: holds, 201 s.
-  - `inductiveInvariant` implies the six safety properties: holds, 1,096 s.
+  - Historical predicate, before the `badOrderEntry` repair: `init` met `inductiveInvariant` in 201 s. This is not a pass of the repaired predicate.
+  - Historical predicate: `inductiveInvariant` implied the six safety properties in 1,096 s. This is not a pass of the repaired predicate.
   - `step` keeps `inductiveInvariant`: no result at 4 hours. Each step part: no result at 2 h 15 min. The `approval-only` control: no result at 2 h 36 min.
   - Every `holdersInvariant` obligation gave no result within 1 h 51 min to 1 h 54 min.
   - Every step check stopped during Apalache's start-state check of conjunct 58 or 59. By its cost, conjunct 59 is the posts lemma's comparison of the posts with `postAll` of the pass's facts. [Inference: Apalache does not print a conjunct's name.]

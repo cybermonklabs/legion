@@ -74,5 +74,9 @@ func Apalache(out checker.Output, result []byte, prop manifest.Property, steps s
 		}
 		return Verdict{Status: status, Detail: fmt.Sprintf("%s was violated within %s steps", name, steps), Trace: trace, Counterexample: true}
 	}
-	return Unavailable(out, fmt.Sprintf("no checker result for %s (exit %d)", name, out.Code))
+	detail := fmt.Sprintf("no checker result for %s (exit %d)", name, out.Code)
+	if r.Message != "" {
+		detail += ": " + strconv.Quote(r.Message)
+	}
+	return Unavailable(out, detail)
 }

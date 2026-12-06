@@ -1,6 +1,7 @@
 package verdict
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/legion/tools/models/internal/checker"
@@ -49,6 +50,23 @@ func TestFaultRequiresCounterexampleOfNamedProperty(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := Fault(QuintSearch(checker.Output{Text: tc.text}, prop, "", true, false)); got.Status != tc.want {
 				t.Fatal(got)
+			}
+		})
+	}
+}
+
+func TestApalacheBackendFailurePreservesReasonWithoutDecidingProperty(t *testing.T) {
+	const reason = "new HashMap table size -2147483648 exceeds maximum"
+	result := []byte(`{"stage":"verifying","status":"failure","message":"` + reason + `","invariants":["inductiveInvariantStepRemoveTail"]}`)
+	for _, kind := range []string{"hold", "violate"} {
+		t.Run(kind, func(t *testing.T) {
+			prop := manifest.Property{Name: "inductiveInvariantStepRemoveTail", Kind: kind}
+			v := Apalache(checker.Output{Code: 1}, result, prop, "1")
+			if v.Status != NoResult || v.Counterexample || !strings.Contains(v.Detail, reason) {
+				t.Fatalf("backend failure decided %s or lost its reason: %+v", kind, v)
+			}
+			if fault := Fault(v); fault.Status != NoResult || fault.Counterexample || !strings.Contains(fault.Detail, reason) {
+				t.Fatalf("backend failure counted as a detected fault or lost its reason: %+v", fault)
 			}
 		})
 	}
