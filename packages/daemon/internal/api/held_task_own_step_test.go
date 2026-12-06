@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"errors"
 	"io"
 	"log/slog"
 	"net/http"
@@ -16,6 +17,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
@@ -35,12 +38,15 @@ type ownStepTask struct {
 // beside a recorder of them, and LEGION-209, a child of LEGION-208, standing at at with hold, whose
 // plan holds tasks, each moved to its place and then held or stopped as its state says. rows are
 // phases rows of LEGION-209, each written naming the claim of role. That claim, the role's own
-// (claim.NewToken), is registered and ready; where given is above 0 a task of entry given is
-// delivered to it and a turn confirms it, so the claim was given that entry
-// (supervise.Claim.GivenEntry) and holds no plan task of its own; and then it is stopped by the
-// operator, so it is retired and a retry reaches it.
+// (claim.NewToken), is registered and ready; where given is above 0 or planTask is set, a task of
+// entry given naming plan task planTask is delivered to it and a turn confirms it, so the claim was
+// given that entry (supervise.Claim.GivenEntry) and its work names that plan task, or none where
+// planTask is "". Then a retry reaches it: where planTask is "" it is stopped by the operator, so
+// it is retired; otherwise its process is found gone and the runtime refuses each relaunch, so it
+// fails, still holding that task (an operator's stop retires the task it holds, and with it the
+// plan task its work names).
 func ownStepHarness(t *testing.T, at phase.Phase, hold *record.Hold, role claim.Role, tasks []ownStepTask,
-	rows []record.PhaseRow, given int64) (*harness, *factRecorder, claim.Token) {
+	rows []record.PhaseRow, given int64, planTask string) (*harness, *factRecorder, claim.Token) {
 	t.Helper()
 	h := newHarness(t)
 	facts := &factRecorder{}
@@ -59,20 +65,27 @@ func ownStepHarness(t *testing.T, at phase.Phase, hold *record.Hold, role claim.
 		Project: testProject, Title: root, Phase: phase.Planning, Generation: 1, Status: "in_progress", Rank: "U"})
 	token, _ := h.launchIn(root, key, role)
 	h.ready(token, "ses_"+string(role), 1)
-	if given > 0 {
+	// ownTask is the plan task the claim's work names: its pending task's, else its start's.
+	ownTask := func(c supervise.Claim) string {
+		if c.Pending != nil && c.Pending.PlanTask != "" {
+			return c.Pending.PlanTask
+		}
+		return c.Start.PlanTask
+	}
+	if given > 0 || planTask != "" {
 		machine, ok := h.supervisor.Machine(token)
 		if !ok {
 			t.Fatalf("no machine for %s", token)
 		}
 		const id = "outbox:given"
-		if err := machine.Handle(h.ctx, supervise.RequestDeliver{Claim: token, Task: "the given entry's task", ID: id, Generation: 1, Entry: given}); err != nil {
-			t.Fatalf("deliver entry %d to %s: %v", given, token, err)
+		if err := machine.Handle(h.ctx, supervise.RequestDeliver{Claim: token, Task: "the given entry's task", ID: id, Generation: 1, Entry: given, PlanTask: planTask}); err != nil {
+			t.Fatalf("deliver entry %d of plan task %q to %s: %v", given, planTask, token, err)
 		}
 		if err := machine.Handle(h.ctx, supervise.StreamTurnStart{Claim: token, DeliveryID: id}); err != nil {
 			t.Fatalf("start the turn of entry %d on %s: %v", given, token, err)
 		}
-		if got := machine.Claim(); got.GivenEntry != given || got.Start.PlanTask != "" || got.Pending != nil && got.Pending.PlanTask != "" {
-			t.Fatalf("the claim %s was given entry %d (pending %+v, start %+v), want entry %d and no plan task of its own", token, got.GivenEntry, got.Pending, got.Start, given)
+		if got := machine.Claim(); got.GivenEntry != given || ownTask(got) != planTask {
+			t.Fatalf("the claim %s was given entry %d (pending %+v, start %+v), want entry %d and plan task %q of its own", token, got.GivenEntry, got.Pending, got.Start, given, planTask)
 		}
 	}
 	h.recordIssue(record.Issue{Key: key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root,
@@ -119,11 +132,30 @@ func ownStepHarness(t *testing.T, at phase.Phase, hold *record.Hold, role claim.
 	}); err != nil {
 		t.Fatalf("seed the plan of %s: %v", key, err)
 	}
-	if recorder := h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(token)+"/stop", nil); recorder.Code != http.StatusOK {
-		t.Fatalf("stop = %d, want 200; body %s", recorder.Code, recorder.Body)
+	if planTask == "" {
+		if recorder := h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(token)+"/stop", nil); recorder.Code != http.StatusOK {
+			t.Fatalf("stop = %d, want 200; body %s", recorder.Code, recorder.Body)
+		}
+		if got := h.stored(token).State; got != supervise.StateRetired {
+			t.Fatalf("the stopped %s is %s, want retired", role, got)
+		}
+		return h, facts, token
 	}
-	if got := h.stored(token).State; got != supervise.StateRetired {
-		t.Fatalf("the stopped %s is %s, want retired", role, got)
+	machine, ok := h.supervisor.Machine(token)
+	if !ok {
+		t.Fatalf("no machine for %s", token)
+	}
+	loc := machine.Claim().Locator
+	if loc == nil {
+		t.Fatalf("the ready %s runs no process", role)
+	}
+	refused := fake.SpawnResult{Err: errors.New("the runtime refused the launch")}
+	h.runtime.ScriptResume(refused, refused, refused)
+	if err := machine.Handle(h.ctx, supervise.RuntimeObservation{Observation: runtime.Observation{Locator: *loc, Kind: runtime.Gone}}); err == nil {
+		t.Fatal("the relaunches the runtime refused answered no error")
+	}
+	if got := machine.Claim(); got.State != supervise.StateFailed || ownTask(got) != planTask {
+		t.Fatalf("the %s is %s and its work names plan task %q, want it failed holding plan task %q", role, got.State, ownTask(got), planTask)
 	}
 	return h, facts, token
 }
@@ -140,14 +172,20 @@ func ownStepHarness(t *testing.T, at phase.Phase, hold *record.Hold, role claim.
 // given a's entry restarts a's step, which the workflow refuses with the stop's own answer, and b's
 // retro is not restarted; with a held or stopped at a working step, which holds LEGION-209, beside
 // b's retro, the claim given b's entry restarts b's retro, whether a's step is the implementer's,
-// of the same role, or the reviewer's, of another; and the retry of the reviewer's claim of a plan
-// of one task held at its reviewer's step is its architect's retry naming no task.
+// of the same role, or the reviewer's, of another; the retry of the reviewer's claim of a plan
+// of one task held at its reviewer's step is its architect's retry naming no task; and the failed
+// claim whose own work names task a (the plan task of the task it still holds), after a moved on to
+// its reviewer's step beside b at its implementer's step, restarts naming no task, because a's step
+// is no longer of the claim's role: the workflow refuses that restart, as nothing names the claim's
+// task of a plan of two.
 //
 // The faults it catches are the retry read by its role alone (its control: restartWorkedPhase
 // reading the role's first held or running step, under which b's claim releases held a of the same
-// role), and the claim's task read from its agent's name (its control: ownStep reading
+// role), the claim's task read from its agent's name (its control: ownStep reading
 // record.Issue.StepOfAgent of the claim's token, the name of a's agent, under which the claim given
-// b's entry restarts a's step beside b's, and retries held a beside b's retro).
+// b's entry restarts a's step beside b's, and retries held a beside b's retro), and a restart that
+// names the plan task of the claim's work wherever the claim's own step named none (under which
+// the failed claim whose work names a restarts a, whose step is the reviewer's).
 func TestARetryOfAClaimRestartsTheStepOfItsOwnTask(t *testing.T) {
 	retro := record.TaskPlace{Kind: record.PlaceRetro}
 	step := func(position int) record.TaskPlace {
@@ -161,8 +199,10 @@ func TestARetryOfAClaimRestartsTheStepOfItsOwnTask(t *testing.T) {
 		role  claim.Role
 		tasks []ownStepTask
 		rows  []record.PhaseRow
-		// given is the entry the claim was given (supervise.Claim.GivenEntry), 0 for none.
-		given int64
+		// given is the entry the claim was given (supervise.Claim.GivenEntry), 0 for none, and
+		// planTask the plan task its work names, "" for none.
+		given    int64
+		planTask string
 		// retry is whether the fact is the architect's retry of a hold (intake.RetryOrEscalate)
 		// rather than a restart of a phase (intake.RestartPhase), and task the task it names.
 		retry bool
@@ -223,9 +263,15 @@ func TestARetryOfAClaimRestartsTheStepOfItsOwnTask(t *testing.T) {
 			tasks: []ownStepTask{
 				{id: "a", steps: [][2]string{{"implementer", "implementer"}, {"reviewer", "reviewer"}}, place: step(2), state: record.TaskHeld}},
 			retry: true, a: record.TaskRunning},
+		{name: "a moved on to its reviewer's step beside b at its implementer's, the failed claim whose work names a", at: phase.Implementing,
+			role: claim.RoleImplementer,
+			tasks: []ownStepTask{
+				{id: "a", steps: [][2]string{{"implementer", "implementer"}, {"reviewer", "reviewer"}}, place: step(2), state: record.TaskRunning},
+				{id: "b", steps: [][2]string{{"implementer", ""}}, place: step(1), state: record.TaskRunning}},
+			planTask: "a", refused: true, a: record.TaskRunning},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			h, facts, _ := ownStepHarness(t, tc.at, tc.hold, tc.role, tc.tasks, tc.rows, tc.given)
+			h, facts, _ := ownStepHarness(t, tc.at, tc.hold, tc.role, tc.tasks, tc.rows, tc.given, tc.planTask)
 
 			recorder := askAgentAction(t, h, "/legion/v1/agents/retry", "LEGION-209", tc.role)
 			if refused := recorder.Code == http.StatusConflict; refused != tc.refused || !refused && recorder.Code >= http.StatusMultipleChoices {

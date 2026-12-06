@@ -4309,25 +4309,59 @@ LEGION_TEST_PG_DSN=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable
 
 This proof builds and boots the whole daemon and a real Dispatch of this checkout, on databases of the caller's PostgreSQL server and a `nats-server` of its own.
 It needs Linux, Go, Git, jj, Bun after `bun install`, awk and Python 3, as [`owner-steps-client.sh`](#owner-steps-clientsh) does.
-`LOOK_NAMES_ITS_CHECK_EVIDENCE_DIR` keeps its evidence.
+`LOOK_NAMES_ITS_CHECK_EVIDENCE_DIR` (default a fresh directory under `TMPDIR`, kept and printed) keeps the script's transcript and, in fresh `proof.*` and `control.*` directories, each run's transcript, `nats-server` log, daemon log and driver output (`proof.log`).
 GitHub-hosted CI runs its row in `.github/e2e-scripts.json` with the `e2e` label, by manual dispatch and each night.
 
-`TestLookNamesItsCheckLive`, built with `-tags e2e`, walks one issue to its merge under `production_check: tester`.
+The script builds the driver, `TestLookNamesItsCheckLive` with `-tags e2e`, once.
+It runs that binary twice through [`lib/live-daemon-proof.sh`](#liblive-daemon-proofsh), each run in a subshell of its own: first the proof, then its control.
+The last line is `a look names its check e2e: PASS in <n>s, its control bites (evidence: <dir>)` with exit 0 only when the proof passes and the control bites.
+Exit 2 is an input of the caller's that a check refuses, `LOOK_NAMES_ITS_CHECK_CONTROL` set by the caller among them; exit 1 is every other failure.
+
+The driver walks one issue to its merge under `production_check: tester`.
 The issue waits in `verifying` while the check is open.
 The tester takes look 1.
 The client is `executePhaseOp` with `createLegionDaemonClient`, run under Bun by the unchanged `owner-steps-client.ts` runner.
+The check's opening time and each look's id come from the task the fake runtime received, never from the store.
 
 - `state-lists-the-open-check` reads `legion state --json` and finds the open look in `productionChecks`.
 
 - `control-client-look-unnamed` sends a report without `check_opened_at`.
   It must throw `409 CHECK_LOOK_NOT_SERVED`, and the operator's `legion state --json` must still show look 1 open.
 
-- `client-look-named` reads the opening time and the look id from the task the fake runtime received, never from the store.
-  A `pending` with that `check_opened_at`, that `look_id` and a `wake_at` must answer `{}`.
+- `client-look-named` sends a `pending` with look 1's `check_opened_at`, look 1's `look_id` and a `wake_at` 10 minutes out.
+  It must answer `{}`.
   The same CLI must show the check still open, `lookOpen: false`, and `nextWakeAt` equal to the wake.
+
+- `next-look-of-the-same-check` ends look 1's turn, and the daemon must suspend the tester's claim.
+  The driver brings the wake due (below).
+  Look 2 must resume the tester's own session.
+  Its task must give look 1's `check_opened_at` and a look id that is not look 1's.
+  `legion state --json` must show look 2 open on that check.
+
+- `next-look-reports-pass` sends a `pass` with that `check_opened_at` and look 2's `look_id`.
+  It must answer `{}`.
+  This check reads the answer alone: the next check reads the close.
+
+- `check-recorded-and-issue-done` is the close wait.
+  Within 2 minutes, the daemon's record of the check opened at that time must read closed as `recorded` on look 2.
+  `legion state --json` must show the issue `done`, with no `check` and no `productionChecks`.
 
 The refused call runs before the named call.
 A daemon that chooses a report from the claim's served look records that unnamed report, so the control fails before the named call can pass.
+
+The clock: the daemon keeps look 1's wake as named, since it is more than the one-minute floor ahead (`workflow.CheckWakeFloor`), and queues a `check_wake` row due at that time.
+The driver does not wait 10 minutes.
+It sets that row's `next_at` to `now()`, as the driver of [`production-check-look-id.sh`](#production-check-look-idsh) does (`wakeComesDue`).
+The outbox runs the row at its next periodic sweep of its lanes, at the daemon's default period (`outboxLease`), since the driver names none.
+The row starts look 2 when it runs: the daemon fences the row on the wake the check records, not on the time (`checkWakeDue` in `packages/daemon/internal/workflow/check.go`).
+
+The control is the same driver with look 2's pass not sent.
+The script sets `LOOK_NAMES_ITS_CHECK_CONTROL=pass-not-sent` for that run alone, and the driver takes no other value.
+The driver then runs no `next-look-reports-pass` and prints `control pass-not-sent: …` in its place.
+The control bites only when that run fails at `check-recorded-and-issue-done`, on the close wait's own failure line, with the check's record still open (outcome `""`) and the issue in `verifying`, after each earlier check passed.
+A pass, a setup or build failure, a failure in an earlier check, a driver that printed no note of the control, and a failure of the close wait in other words are each no control, and fail the run.
+The control run's own lines end with FAIL, as a run whose driver fails does; the script's `control` check reads that run's driver output.
+
 The proof stands in for GitHub and each worker's runtime; Dispatch, the daemon, its operator CLI, and the plugin's phase operation and HTTP client are real.
 
 ## production-check-look-id.sh

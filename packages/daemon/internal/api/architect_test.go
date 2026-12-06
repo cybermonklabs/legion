@@ -1890,7 +1890,13 @@ func planTasksOf(t *testing.T, h *harness, key string) map[string]record.PlanTas
 // (taken), vs another task, or a task while its claim's work names none (refused 400
 // TASK_NOT_GRANTS), and on a run with no plan rows naming a task (refused 409 TASK_NOT_AT_PHASE, no
 // fact recorded) or none (taken). Its agents are named as record.NameAgents names them: the second
-// agent of a role has no name, so both tasks' testers run on the tester's own claim.
+// agent of a role has no name, so both tasks' testers run on the tester's own claim, whose token
+// ends in the name of a's tester, `tester`; the tester whose work names b moves b back naming no
+// task, and a stays at its tester's step.
+//
+// The fault its worker rows catch is the move's task read first from the running step of the agent
+// the claim's token names (taskOfClaim reading record.Issue.Running for that agent before the
+// claim's work), under which the move back of the tester whose work names b moves a.
 func TestOwnerActsNameTheirTask(t *testing.T) {
 	acceptingSteps := func(impl, test claim.Agent) []struct {
 		role, key string
@@ -2218,7 +2224,10 @@ func TestOwnerActsNameTheirTask(t *testing.T) {
 				{role: "tester", typ: plan.TypeTesting, agent: test},
 			}
 		}
-		seedWorkerTwo := func(t *testing.T) (*harness, *factRecorder, liveClaim) {
+		// seedWorkerTwo seeds a and b at their tester's steps, a's tester named for the role,
+		// `tester`, and b's with no name, so both run on the tester's own claim, whose work names
+		// task works.
+		seedWorkerTwo := func(t *testing.T, works string) (*harness, *factRecorder, liveClaim) {
 			t.Helper()
 			h, _, facts := newWorkflowHarness(t, workflow.Config{Project: testProject, Repositories: testRepositories,
 				Steps: config.DesignGateRootIssues.Steps()})
@@ -2229,12 +2238,12 @@ func TestOwnerActsNameTheirTask(t *testing.T) {
 				ownerActTaskSeed{id: "b", steps: testingSteps("", ""), state: record.TaskRunning, place: 2},
 				ownerActTaskSeed{id: "c", steps: heldSteps("", "reviewer"), needs: []string{"a", "b"}, state: record.TaskWaiting})
 			tester := newLiveClaim(t, h, key, claim.RoleTester)
-			workingOn(t, h, tester.token, key, "a", 0)
+			workingOn(t, h, tester.token, key, works, 0)
 			return h, facts, tester
 		}
 
 		t.Run("worker of a naming b is refused TASK_NOT_GRANTS", func(t *testing.T) {
-			h, facts, tester := seedWorkerTwo(t)
+			h, facts, tester := seedWorkerTwo(t, "a")
 			resp := h.request(http.MethodPost, "/legion/v1/phase/backward", map[string]any{
 				"grantId": tester.grant(t), "to": "implementing", "reason": "wrong task", "task": "b",
 			}, nil)
@@ -2252,7 +2261,7 @@ func TestOwnerActsNameTheirTask(t *testing.T) {
 		})
 
 		t.Run("worker of a naming a moves a", func(t *testing.T) {
-			h, _, tester := seedWorkerTwo(t)
+			h, _, tester := seedWorkerTwo(t, "a")
 			resp := h.request(http.MethodPost, "/legion/v1/phase/backward", map[string]any{
 				"grantId": tester.grant(t), "to": "implementing", "reason": "tests failed", "task": "a",
 			}, nil)
@@ -2269,7 +2278,7 @@ func TestOwnerActsNameTheirTask(t *testing.T) {
 		})
 
 		t.Run("worker of a naming no task moves a", func(t *testing.T) {
-			h, _, tester := seedWorkerTwo(t)
+			h, _, tester := seedWorkerTwo(t, "a")
 			resp := h.request(http.MethodPost, "/legion/v1/phase/backward", map[string]any{
 				"grantId": tester.grant(t), "to": "implementing", "reason": "tests failed",
 			}, nil)
@@ -2285,8 +2294,29 @@ func TestOwnerActsNameTheirTask(t *testing.T) {
 			}
 		})
 
+		t.Run("worker of b naming no task moves b", func(t *testing.T) {
+			h, facts, tester := seedWorkerTwo(t, "b")
+			resp := h.request(http.MethodPost, "/legion/v1/phase/backward", map[string]any{
+				"grantId": tester.grant(t), "to": "implementing", "reason": "tests failed",
+			}, nil)
+			if resp.Code != http.StatusOK {
+				t.Fatalf("worker backward move naming no task = %d: %s", resp.Code, resp.Body)
+			}
+			applied := facts.recorded()
+			if fact, ok := applied[len(applied)-1].(intake.BackwardMove); !ok || fact.Task != "b" {
+				t.Fatalf("the tester's move back applied %#v, want a move of task b", applied[len(applied)-1])
+			}
+			tasks := planTasksOf(t, h, key)
+			if got := tasks["b"]; got.State != record.TaskRunning || got.Place != (record.TaskPlace{Kind: record.PlaceStep, Position: 1}) {
+				t.Fatalf("task b after worker backward move = %+v, want running at step 1", got)
+			}
+			if got := tasks["a"]; got.State != record.TaskRunning || got.Place != (record.TaskPlace{Kind: record.PlaceStep, Position: 2}) {
+				t.Fatalf("task a = %+v, want unchanged at step 2", got)
+			}
+		})
+
 		t.Run("worker whose claim's work names no task naming a is refused TASK_NOT_GRANTS", func(t *testing.T) {
-			h, facts, _ := seedWorkerTwo(t)
+			h, facts, _ := seedWorkerTwo(t, "a")
 			reviewer := newLiveClaim(t, h, key, claim.RoleReviewer)
 			resp := h.request(http.MethodPost, "/legion/v1/phase/backward", map[string]any{
 				"grantId": reviewer.grant(t), "to": "implementing", "reason": "wrong task", "task": "a",

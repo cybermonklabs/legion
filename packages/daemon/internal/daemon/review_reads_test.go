@@ -17,6 +17,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/githubrest"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -648,6 +649,40 @@ func TestTheReadSetsAsideAnotherSessionsReviewInTheReviewersFirstRound(t *testin
 	}
 	if !w.refusedReviews[41] {
 		t.Fatalf("refused reviews = %v, want the controller's review 41", w.refusedReviews)
+	}
+}
+
+// The read judges a review-App review of one task's pull request by the session of that task's
+// reviewer (workflow.Engine.ReviewerSession, read on the pull request the read holds). CAPTURE-1's
+// plan holds tasks a and b, neither needing the other, so both merge; a stands at its review with
+// its pull request #86 open on the issue's own branch legion/CAPTURE-1, and the reviewer's claim
+// records the session ses-reviewer. Of the reviews GitHub lists, the reviewer's own approval of
+// a's head, from that session, is the one the read applies.
+//
+// The fault it catches is the reviewer's session read for the issue alone, a pull request on no
+// branch: where several tasks merge that reaches no task, so it reads no session, the reviewer's
+// approval waits for one, and the read applies nothing.
+func TestTheReadJudgesATasksReviewByTheSessionOfThatTasksReviewer(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	pool := isolatedOutboxPool(t)
+	seedTasks(t, pool, []string{"a", "b"}, "a", openOn(86, "legion/CAPTURE-1", captureHead))
+	seedReviewerSession(t, pool, "CAPTURE", "CAPTURE-1", "ses-reviewer")
+	var pr *record.PullRequest
+	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		pr, err = record.NewStore().PullRequestOfTask(ctx, tx, "CAPTURE-1", "a")
+		return err
+	}); err != nil || pr == nil || pr.Task != "a" {
+		t.Fatalf("read task a's pull request = %+v, %v; want #86 of task a", pr, err)
+	}
+	var approval githubReview
+	approval.ID, approval.User.Login, approval.State, approval.CommitID = 41, reviewReadApp, "APPROVED", captureHead
+	approval.SubmittedAt, approval.Body = time.Date(2026, 10, 8, 22, 15, 52, 0, time.UTC), "ship it"+legionFooter("ses-reviewer", captureHead)
+	w := reviewReadRuntime(pool, "")
+	review, applies, err := w.reviewToApply(ctx, githubrest.Client{}, *pr, []githubReview{approval})
+	if err != nil || !applies || review.ID != 41 {
+		t.Fatalf("the read applies review %d (%t, %v), want the reviewer's own approval 41 of task a's head", review.ID, applies, err)
 	}
 }
 

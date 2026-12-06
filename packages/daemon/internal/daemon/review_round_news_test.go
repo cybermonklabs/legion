@@ -116,3 +116,84 @@ func TestAReviewersNewsOnlyTaskNamesTheRoundTheRecordHolds(t *testing.T) {
 		})
 	}
 }
+
+// A reviewer's news-only start of a task whose row stands below the role's latest row reaches the
+// reviewer's claim and names that task's round. LEGION-600 stands in reviewing with a plan of two
+// tasks, each one review step of the reviewer: a's agent is named for the role and b's has no name
+// (record.NameAgents), so both run on the reviewer's one claim. a's step, on the issue's own branch,
+// was entered at entry 1 and its row holds the commit aHead; b's, on legion/LEGION-600.b, was
+// entered at entry 2 and holds bHead; and the claim was given entry 2. The reconcile queues one
+// news-only start, naming a, whose step is the first whose agent's record is owed version 5
+// (record.ReadOwedHolders). Run, it reaches the claim, which was given the role's highest entry, and
+// hands it a task of news alone that ends with a's round: aHead, then entry 1.
+//
+// The faults it catches are the start weighing the claim against the entry of the row of the task
+// it names, a's, which reads a claim given b's later entry as behind and finishes the start with
+// nothing sent; and the round's two sentences read off the reviewer's latest row whatever task the
+// start names, b's, which names bHead and entry 2.
+func TestAReviewersNewsOnlyStartOfATaskBelowItsRolesLatestRowReachesItsClaimWithThatTasksRound(t *testing.T) {
+	t.Parallel()
+	aHead, bHead := strings.Repeat("a", 40), strings.Repeat("b", 40)
+	r := newNewsReconcileRig(t)
+	r.told(reconcileRoot, record.AudienceHolder, 4)
+	r.toldAgent(reconcileRoot, record.AudienceHolder, claim.Agent(claim.RoleReviewer), 4)
+	r.record(reconcilePair, "")
+	token := r.stepToken(claim.RoleReviewer)
+	r.inTx(func(tx pgx.Tx) error {
+		v := record.PlanVersion{Issue: reconcileRoot, Generation: 1, Version: 1, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner,
+			GivenBy: mustClaimToken(t, reconcileRoot, claim.RoleArchitect), GivenAt: time.Now().UTC()}
+		tasks := []record.PlanTask{
+			{Issue: reconcileRoot, Generation: 1, Task: "a", PlanVersion: 1, BlockText: "Work task a.", State: record.TaskWaiting},
+			{Issue: reconcileRoot, Generation: 1, Task: "b", PlanVersion: 1, BlockText: "Work task b.", State: record.TaskWaiting},
+		}
+		steps := []record.PlanStep{
+			{Issue: reconcileRoot, Generation: 1, Task: "a", Position: 1, Role: string(claim.RoleReviewer), Type: "review",
+				Agent: claim.Agent(claim.RoleReviewer)},
+			{Issue: reconcileRoot, Generation: 1, Task: "b", Position: 1, Role: string(claim.RoleReviewer), Type: "review"},
+		}
+		if err := r.records.PutPlan(r.ctx, tx, v, tasks, steps); err != nil {
+			return err
+		}
+		for _, task := range []string{"a", "b"} {
+			if _, err := r.records.AssignTaskBranch(r.ctx, tx, reconcileRoot, 1, task); err != nil {
+				return err
+			}
+		}
+		_, err := tx.Exec(r.ctx, `insert into claims (token, project, tree, issue, role, generation, session, session_file, state,
+			serving_generation, launch_failures, prompt_failures, prompt_retires, uncertain_streak, given_entry, suspended_by)
+			values ($1, 'legion', $2, $2, $3, 1, 'ses-reviewer', '/sessions/agent.jsonl', 'idle', 1, 0, 0, 0, 0, 2, '')`,
+			string(token), reconcileRoot, string(claim.RoleReviewer))
+		return err
+	})
+	for _, step := range []struct {
+		task  string
+		entry int64
+		head  string
+	}{{"a", 1, aHead}, {"b", 2, bHead}} {
+		r.inTx(func(tx pgx.Tx) error {
+			if err := r.records.MoveTask(r.ctx, tx, reconcileRoot, 1, step.task, record.TaskPlace{Kind: record.PlaceStep, Position: 1},
+				record.TaskRunning); err != nil {
+				return err
+			}
+			return r.records.PutPhase(r.ctx, tx, record.PhaseRow{Issue: reconcileRoot, Role: claim.RoleReviewer, Claim: token, StepTask: step.task,
+				StepPlace: 1, Entry: step.entry, EntryTask: "Review task " + step.task + ".", EntryRaisedAt: time.Now().UTC(), ReviewedHead: step.head})
+		})
+	}
+
+	if err := r.reconcile(0); err != nil {
+		t.Fatalf("reconcile the tree's news: %v", err)
+	}
+	starts := r.newsStarts()
+	if len(starts) != 1 || starts[0].request.Role != claim.RoleReviewer || starts[0].request.Phase != phase.Reviewing || starts[0].request.PlanTask != "a" {
+		t.Fatalf("the news-only starts = %+v, want one of the reviewer in reviewing naming task a: the case's premise", starts)
+	}
+	machine := r.machine(reconcileRoot, claim.RoleReviewer, supervise.StateIdle, "", 2)
+	if err := r.runner.execute(r.ctx, starts[0].row); err != nil {
+		t.Fatalf("run the news-only start: %v", err)
+	}
+	task, _ := pendingNews(t, machine)
+	if pending := machine.Claim().Pending; !pending.NewsOnly || !pending.RoundNamed {
+		t.Fatalf("the reviewer holds %+v, want a task of news alone that says it names its round", pending)
+	}
+	wantRoundLast(t, "the reviewer's news-only task of task a", task, "", reviewround.Sentences(aHead, 1))
+}

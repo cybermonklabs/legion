@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
 // seedTwoTasks gives key, at generation 1, an owner's plan of two tasks, each with the steps
@@ -276,6 +277,148 @@ func TestALateCompletionIsOfTheTaskItsPhasesRowNames(t *testing.T) {
 	if got, want := facts.completions(), []toldCompletion{{issue: one, task: "a"}, {issue: several, task: "a"}}; !slices.Equal(got, want) {
 		t.Fatalf("the completion hook was told %+v, want %+v", got, want)
 	}
+}
+
+// seedTwoTesters records key in testing with seedTwoTasks's plan, task b moved on to its tester's
+// step beside a's, so both tasks' tester steps run: a's of the agent named for the role, `tester`,
+// and b's of the role's second agent, which has no name, so both run on the tester's own claim. It
+// answers that claim, live.
+func seedTwoTesters(t *testing.T, h *harness, key string) liveClaim {
+	t.Helper()
+	seedIssueAt(t, h, key, phase.Testing)
+	seedTwoTasks(t, h, key)
+	if err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		return record.NewStore().MoveTask(ctx, tx, key, 1, "b", record.TaskPlace{Kind: record.PlaceStep, Position: 2}, record.TaskRunning)
+	}); err != nil {
+		t.Fatalf("move task b of %s on to its tester's step: %v", key, err)
+	}
+	return newLiveClaim(t, h, key, claim.RoleTester)
+}
+
+// putTesterRows writes, on the claim of token, the tester's phases row of the tester's step (step 2)
+// of each task of key that entries names, on the entry it gives that task: the row the start of
+// that step raised.
+func putTesterRows(t *testing.T, h *harness, key string, token claim.Token, entries map[string]int64) {
+	t.Helper()
+	if err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		for task, entry := range entries {
+			if err := record.NewStore().PutPhase(ctx, tx, record.PhaseRow{Issue: key, Role: claim.RoleTester, Claim: token, Entry: entry,
+				StepTask: task, StepPlace: 2}); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("seed the tester's rows of %s: %v", key, err)
+	}
+}
+
+// wantTaskCompleted holds key's one completion to want, its key, and the fact the route applied to
+// a completion of task.
+func wantTaskCompleted(t *testing.T, h *harness, facts *factRecorder, key, want, task string) {
+	t.Helper()
+	if got := completionKeys(t, h, key); len(got) != 1 || got[0] != want {
+		t.Fatalf("the completion keys of %s = %q, want [%q]: the completion is of task %s", key, got, want, task)
+	}
+	applied := facts.recorded()
+	if fact, ok := applied[len(applied)-1].(intake.HandoffComplete); !ok || fact.Task != task {
+		t.Fatalf("the tester's completion of %s applied %#v, want a completion of task %s", key, applied[len(applied)-1], task)
+	}
+}
+
+// A completion of a plan of several tasks is of the task its claim's work names, never of the
+// step its agent's name runs: tasks a and b of LEGION-227 stand at their tester's steps, a's
+// tester named for the role, `tester`, and b's with no name, so both run on the tester's own claim,
+// whose token ends in the name of a's agent. The tester's completion of the work of b's step (the
+// plan task of the task its turn took) is keyed by b's testing and b's pass, and the fact names b.
+//
+// The fault it catches is the completion's task read first from the running step of the agent its
+// claim's token names (completingTask reading record.Issue.Running for that agent before the
+// claim's work), under which this completion is keyed and applied as a's.
+func TestACompletionIsOfTheTaskItsWorkNamesNotOfTheStepOfItsAgentsName(t *testing.T) {
+	h, facts := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
+	const key = "LEGION-227"
+	tester := seedTwoTesters(t, h, key)
+	workingOn(t, h, tester.token, key, "b", 0)
+
+	written := tester.writeHandoff("test", 1)
+	completion(t, h.complete(HandoffCompleteRequest{GrantID: tester.grant(t), Summary: "tests pass", Verdict: "pass", HandoffID: written, HandoffVersion: 1}))
+	wantTaskCompleted(t, h, facts, key, "handoff:"+key+":1:1:1:tester:testing:b:1:"+written+":pass", "b")
+}
+
+// A completion is of the entry its claim serves, and a task of a later entry queued on the claim
+// in place of the task its turn took names nothing of it (completingWork): tasks a and b of
+// LEGION-228 stand at their tester's steps, and the tester took a's task on entry 1, which a's
+// tester row stands on. Then b's tester's step started, raising b's tester row to entry 2, and b's
+// task waits on the claim unconfirmed. The tester's completion of the turn it took, of entry 1, is
+// of a, the task of the row that entry names (record.ClaimTaskOf), level with it: it is taken,
+// keyed by a's testing and a's pass, and the fact names a.
+//
+// The fault it catches is the plan task of the claim's pending task read whatever entry that task
+// is of, under which this completion is of b, one entry behind b's row, and is refused
+// HANDOFF_STALE_ENTRY.
+func TestACompletionIsOfTheEntryItServesNotOfTheNextEntrysQueuedTask(t *testing.T) {
+	h, facts := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
+	const key = "LEGION-228"
+	ctx := context.Background()
+	tester := seedTwoTesters(t, h, key)
+	putTesterRows(t, h, key, tester.token, map[string]int64{"a": 1, "b": 2})
+	machine, ok := h.supervisor.Machine(tester.token)
+	if !ok {
+		t.Fatal("no machine for the tester")
+	}
+	// deliver ends the turn the claim is in, which retires the task it held, and queues the task of
+	// plan task task on entry, as the outbox sends a start's task.
+	deliver := func(id, task string, entry int64) {
+		t.Helper()
+		if machine.Claim().State == supervise.StateWorking {
+			if err := machine.Handle(ctx, supervise.StreamTurnEnd{Claim: tester.token}); err != nil {
+				t.Fatalf("end the tester's turn: %v", err)
+			}
+		}
+		if err := machine.Handle(ctx, supervise.RequestDeliver{Claim: tester.token, Task: "the task of " + task, ID: id, Generation: 1,
+			PlanTask: task, Entry: entry}); err != nil {
+			t.Fatalf("deliver %s's task of entry %d to the tester: %v", task, entry, err)
+		}
+	}
+	deliver("outbox:a", "a", 1)
+	if err := machine.Handle(ctx, supervise.StreamTurnStart{Claim: tester.token, DeliveryID: "outbox:a"}); err != nil {
+		t.Fatalf("start the turn of a's task: %v", err)
+	}
+	deliver("outbox:b", "b", 2)
+	c := machine.Claim()
+	if p := c.Pending; p == nil || !p.ConfirmedAt.IsZero() || p.Entry != 2 || p.PlanTask != "b" {
+		t.Fatalf("the tester's delivery is %+v, want b's task of entry 2 pending and unconfirmed", p)
+	}
+	if c.ServingEntry() != 1 {
+		t.Fatalf("the tester serves entry %d, want the 1 of a's task its turn took", c.ServingEntry())
+	}
+
+	written := tester.writeHandoff("test", 1)
+	completion(t, h.complete(HandoffCompleteRequest{GrantID: tester.grant(t), Summary: "tests pass", Verdict: "pass", HandoffID: written, HandoffVersion: 1}))
+	wantTaskCompleted(t, h, facts, key, "handoff:"+key+":1:1:1:tester:testing:a:3:"+written+":pass", "a")
+}
+
+// A completion is fenced by the row of the step it completes, never by another task's later row
+// of its role (completionPosition.roleRow, record.PhaseRowAt): tasks a and b of LEGION-229 stand at
+// their tester's steps, and the tester works a's task, of entry 1, which a's tester row stands on.
+// b's tester's step started since, raising b's tester row to entry 2, and its task waits for a's
+// turn to end. The tester's completion of a's work is level with a's row: it is taken, keyed by a's
+// testing and a's pass, and the fact names a.
+//
+// The fault it catches is the fence read from the role's latest row whatever task the completion
+// is of (roleRow reading record.RowNamingNoTask for a named task), under which this completion is
+// read one entry behind b's row and refused HANDOFF_STALE_ENTRY.
+func TestACompletionIsFencedByItsOwnTasksRowNotAnotherTasksLaterRow(t *testing.T) {
+	h, facts := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
+	const key = "LEGION-229"
+	tester := seedTwoTesters(t, h, key)
+	workingOn(t, h, tester.token, key, "a", 1)
+	putTesterRows(t, h, key, tester.token, map[string]int64{"a": 1, "b": 2})
+
+	written := tester.writeHandoff("test", 1)
+	completion(t, h.complete(HandoffCompleteRequest{GrantID: tester.grant(t), Summary: "tests pass", Verdict: "pass", HandoffID: written, HandoffVersion: 1}))
+	wantTaskCompleted(t, h, facts, key, "handoff:"+key+":1:1:1:tester:testing:a:3:"+written+":pass", "a")
 }
 
 // A completion of a task of a plan of several whose agent runs no step is keyed and judged where
