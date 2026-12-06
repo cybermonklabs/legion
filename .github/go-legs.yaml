@@ -510,7 +510,7 @@ packages/envoy:
   # race detector, the packages of ci_job_reads.py's ENVOY_RACE_LANE entry for envoy-go-race.
   envoy-go-race:
     # The listener, in two legs, a group of its tests each
-    # (.github/go-legs/packages/envoy/cmd/listener.yaml, modelled 442 s a group): alone in one leg
+    # (.github/go-legs/packages/envoy/cmd/listener.yaml, modelled 303 s a group): alone in one leg
     # it took 902 s, the lane's time.
     1:
       - cmd/listener: 1

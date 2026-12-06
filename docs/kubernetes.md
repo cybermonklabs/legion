@@ -11770,7 +11770,7 @@ A tree root's architect that its own exit suspended (`suspendedBy: exit`) is wok
 The listener's report queues one start of the architect, through the released claim's gate: its issue is in the workflow and its tree does not linger, a start already queued takes the wake, and a pause of the project holds the start (`listenerWakeExited`, `internal/workflow/wake.go`).
 A notice resumes the claim by rule and waits until the woken session holds its role (`exitWake`, `internal/daemon/wake.go`), except while a pause of the project stands.
 No such wake records a pod resume.
-Only the start that a listener's report queues carries a task that says the architect's own exit stopped its session and this wake starts it again (`WakeTask` with `StoppedByExit`): a notice resumes the claim with no such task, and a phase start carries its phase's task.
+Only the start that a listener's report queues carries a task that says the architect's own exit stopped its session and this wake starts it again (`WakeTask` with `StoppedByExit`): a notice resumes the claim with no such task, and a task's start carries that task.
 The suspension of an operator, of the controller and of the daemon still holds.
 The stranded report still names such an architect, as every suspended tree architect, once no admission start of it is queued, because no later message, notice or task is certain to come for it.
 

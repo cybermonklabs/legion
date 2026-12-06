@@ -231,7 +231,7 @@
   - TestASweepPassReadsNoPreviousHolderOfARecordPastItsLife  # 7.2 s
   - TestASweepsPassesFallAtItsPhaseOfTheClock  # 0.0 s
   - TestATakeoverClaimWhoseRecordDidNotStoreWritesNoClaim  # 0.4 s
-  - TestATakeoverCopyIsJudgedAnOutboxCopyByItsOwnKeyAfterEveryMove  # 0.0 s
+  - TestATakeoverCopyIsClassifiedByItsOwnKeyAfterEveryMove  # 0.0 s
   - TestATakeoverCopyThatStopsOrRunsAgainLosesNothing  # 49.5 s
   - TestATakeoverNarrowsTheFormerHolderWhileTheRoleCopyIsBehind  # 0.4 s
   - TestATakeoverNarrowsTheFormerHoldersFilterAtOnce  # 0.8 s
