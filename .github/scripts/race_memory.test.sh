@@ -15,7 +15,6 @@
 # that does.
 #
 # Run from anywhere: .github/scripts/race_memory.test.sh
-# CI runs it in ci.yaml's test job.
 set -euo pipefail
 shopt -s inherit_errexit
 

@@ -1323,13 +1323,14 @@ resident memory from /proc, and together they run past go test's default ten-min
 which took envoy-go red at 600 s (run 37116639565). They build only under the `memory` tag, so
 envoy-go's unit run leaves them out and this job runs them with a deadline of its own. It runs
 only the tests the tag adds: `-tags memory ./cmd/dispatch` would run the package's untagged
-tests a second time, envoy-go's unit step having run them already, so the -run comes from
-.github/scripts/go-tagged-tests.sh, which reads the names off the source at run time. The
-assignment is a line of its own: under bash -e it carries the script's exit status, so an
-empty or refused list fails the step instead of running -run "", which matches every test.
+tests a second time, envoy-go's unit step having run them already, so the configuration's `tag`
+(arm64-memory in .github/ci/configurations.json) makes `bazel-shards plan` give it a --test_filter
+of the names the tag adds, read off the source when the plan runs (taggedFilter,
+tools/bazelci/cmd/bazel-shards/tagged.go). The plan fails where the tag adds no test, so no
+run takes an empty filter, which would run every test.
 
-The job's second step runs the CI store's memory test the same way, under the same tag and with
-its -run from the same script. The test, in packages/envoy/internal/cistore/heap_bound_test.go,
+The same configuration runs the CI store's memory test the same way, under the same tag and with
+its names in the same filter. The test, in packages/envoy/internal/cistore/heap_bound_test.go,
 fills a CI bucket of 53,232 and then 106,464 records of 116 check runs each, 3.3 GB on disk, on a
 NATS server it runs in a process of its own, and reads the store's live heap and the test
 process's resident memory at each count. Its bucket would hold up envoy-go's unit leg, which runs
@@ -1349,10 +1350,10 @@ already took red at 600 s (run 37116639565), and one row here waits out a durabl
 or a maintenance loop's tick, tens of seconds each. Each row's NATS runs in its own test
 process (internal/testnats), so the job needs no container runtime of its own. It runs only
 the tests the tag adds: `-tags multiprocess ./cmd/dispatch` would run the package's untagged
-tests a second time, envoy-go's unit step having run them already, so the -run comes from
-.github/scripts/go-tagged-tests.sh, which reads the names off the source at run time. The
-assignment is a line of its own: under bash -e it carries the script's exit status, so an
-empty or refused list fails the step instead of running -run "", which matches every test.
+tests a second time, envoy-go's unit step having run them already, so the configuration's `tag`
+(arm64-multiprocess-dispatch) makes `bazel-shards plan` give it a --test_filter of the names the
+tag adds, read off the source when the plan runs (taggedFilter). The plan fails where the tag
+adds no test, so no run takes an empty filter, which would run every test.
 The rows run beside each other, up to the package's eight process slots at once
 (cmd/dispatch/process_slots_test.go): run one after another they took 13 minutes, nearly all
 of it waiting, with the runner's four cores 91% idle.
@@ -1408,12 +1409,12 @@ minute and waits out each server's restart and the JetStream catch-up after it, 
 the listener's other tests, would hold up the job that runs them - envoy-go-race, which runs
 cmd/listener under the race detector, where it would be slower still. It runs only the tests
 the serverchange tag adds, since `envoy-go-race` runs the package's untagged tests already
-(`envoy-go/legs` subtracts `cmd/listener` so the race lane runs it under the detector): the
--run comes from .github/scripts/go-tagged-tests.sh, which reads the names off the source at
-run time, so a second serverchange test added later runs here instead of being left out of a
-hand-written list. The assignment is a line of its own: under bash -e it carries the script's
-exit status, so an empty or refused list fails the step instead of running -run "", which
-matches every test. The cluster runs in the test process (internal/testnats), so the job needs
+(`envoy-go/legs` subtracts `cmd/listener` so the race lane runs it under the detector): its
+configuration's `tag` (arm64-serverchange) makes `bazel-shards plan` give it a --test_filter of
+the names the tag adds, read off the source when the plan runs (taggedFilter), so a second
+serverchange test added later runs here instead of being left out of a hand-written list. The
+plan fails where the tag adds no test, so no run takes an empty filter, which would run every
+test. The cluster runs in the test process (internal/testnats), so the job needs
 no container runtime and no database.
 
 ## The secrets broker's two-process tests
@@ -1436,10 +1437,10 @@ closure (broker_multiprocess) shares little with the Dispatch server's
 (dispatch_multiprocess). They need no NATS and no test-container pull - the broker starts
 nothing in a container - so neither step is here. The step runs only the tests the tag adds:
 `-tags multiprocess ./cmd/cipherd` would run the package's untagged tests a second time,
-envoy-go's unit step having run them already, so the -run comes from
-.github/scripts/go-tagged-tests.sh, which reads the names off the source at run time. The
-assignment is a line of its own: under bash -e it carries the script's exit status, so an
-empty or refused list fails the step instead of running -run "", which matches every test.
+envoy-go's unit step having run them already, so the configuration's `tag`
+(arm64-multiprocess-cipherd) makes `bazel-shards plan` give it a --test_filter of the names the
+tag adds, read off the source when the plan runs (taggedFilter). The plan fails where the tag
+adds no test, so no run takes an empty filter, which would run every test.
 
 ## The Lean model of the airlock, and why its fuzz run is two minutes
 

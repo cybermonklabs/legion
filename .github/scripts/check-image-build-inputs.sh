@@ -41,7 +41,7 @@
 # resolves what node_modules holds.
 #
 # Run from anywhere, after `bun install`: .github/scripts/check-image-build-inputs.sh
-# CI runs it in ci.yaml's lint job, and its tests in ci.yaml's test job.
+# CI runs it in ci.yaml's lint job.
 set -euo pipefail
 
 cd "$(dirname "$0")/../.."

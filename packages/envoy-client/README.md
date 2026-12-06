@@ -419,9 +419,6 @@ LEGION_E2E_DISPATCH_STACK=1 DISPATCH_TEST_DATABASE_URL="$LEGION_TEST_PG_DSN" \
   src/__tests__/result-role.live.test.ts
 ```
 
-CI runs each in `ci.yaml`'s `envoy-session-stall` job, which is the one lane of this package with
-both a PostgreSQL and a Go.
-
 ## The listener's relay socket
 
 A session whose settings say `ENVOY_INBOUND=listener` takes its inbound messages through the

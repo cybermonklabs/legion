@@ -90,7 +90,7 @@
 # Usage: packages/envoy/scripts/database-skips.test.sh
 #
 # Needs go, jq and git, this repository's git checkout, and a scratch Postgres named by both
-# BROKER_TEST_DATABASE_URL and DISPATCH_TEST_DATABASE_URL, as ci.yaml's envoy-go job sets them;
+# BROKER_TEST_DATABASE_URL and DISPATCH_TEST_DATABASE_URL, as ci.yaml's shard job sets them;
 # with either unset it fails, naming it, since every control but 2, 3 and 8 runs database tests.
 set -euo pipefail
 

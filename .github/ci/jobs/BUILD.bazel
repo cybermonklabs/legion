@@ -9,9 +9,9 @@ load("//bazel/sh:defs.bzl", "harness_test", "job_steps_test")
 # the run tests it again. The test (bazel/sh/job-steps.sh) checks each file: an action parses and
 # names files that exist, a shell script passes bash -n, a Python script compiles.
 #
-# Each list is the walk of .github/scripts/ci-bazel-jobs.test.sh's every-step-file-declared case
-# over the job's steps, beside a few files the walk did not reach, each named with the check that
-# reads it. A test file a step ran (a harness, a bun test) is its test target's, not a step file.
+# Each list records the conversion walk over a job's steps, with extra reads named beside the
+# check that needs them. A test file a step ran (a harness, a bun test) is its test target's,
+# not a step file.
 
 # Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).
 filegroup(
@@ -196,8 +196,8 @@ filegroup(
 
 # A script the steps of more than one job run, with the files it reads in turn. check-ci-images.sh's
 # lines name every file of the tree that holds an image reference (its tree mode, lint's), and
-# browser-image.yaml's record step names the script in a message, so the walk asks both ci-images
-# and browser-image for them.
+# browser-image.yaml's record step names the script in a message, so the conversion walk found
+# them for both ci-images and browser-image.
 # .github/scripts/check-ci-images.sh
 filegroup(
     name = "check_ci_images",
@@ -287,7 +287,7 @@ filegroup(
     ],
 )
 
-# One target a job: its actions, the step files the walk found, and the files named above.
+# One target a job: its actions, the step files the conversion walk found, and the files named above.
 # airlock-lean.
 job_steps_test(
     name = "airlock-lean_steps",
@@ -565,8 +565,8 @@ job_steps_test(
 # envoy-go-build. Its check that the OpenAPI document is generated from the route table runs
 # `openapi --check` of the dispatch binary, which reads the two committed documents from the
 # checkout; and its spec-check guard reads every regular file under .github/workflows,
-# .github/actions, .github/scripts and scripts (spec-check/guard.go, ciDirs). The walk does not
-# reach those directories or OpenAPI documents, so they are named here.
+# .github/actions, .github/scripts and scripts (spec-check/guard.go, ciDirs). The conversion walk
+# did not reach those directories or OpenAPI documents, so they are named here.
 job_steps_test(
     name = "envoy-go-build_steps",
     data = [

@@ -11,7 +11,6 @@
 # .github/e2e-scripts.json and scripts/e2e/, so the real data is checked too.
 #
 # Run from anywhere: .github/scripts/select-e2e-proofs.test.sh
-# CI runs it in ci.yaml's test job.
 set -euo pipefail
 shopt -s inherit_errexit
 

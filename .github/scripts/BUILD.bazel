@@ -1527,12 +1527,11 @@ harness_test(
     tools = ["changie"],
 )
 
-# Job ci-images: "Check the package holds every row of .github/ci-images.yaml", whose bazel-test
-# step runs this target, `.github/scripts/check-ci-images.sh package`. It asks the
-# package (ghcr.io) for each row with crane, the pinned one the target holds, first on its PATH
-# (bazel/tools/defs.bzl), and holds the built row to the recipe ci_images.recipe_sha256 hashes:
-# every file of .github/docker and the browser image's workflow. The job's other two steps copy
-# into the package, outside Bazel.
+# Job ci-images: `.github/scripts/check-ci-images.sh package`. It asks the package (ghcr.io) for
+# each row with crane, the pinned one the target holds, first on its PATH (bazel/tools/defs.bzl),
+# and holds the built row to the recipe ci_images.recipe_sha256 hashes: every file of
+# .github/docker and the browser image's workflow. ci.yaml's changes job copies the images and
+# tools into the package outside Bazel, before the shard job that runs this target.
 harness_test(
     name = "check_ci_images_package",
     src = "check-ci-images.sh",

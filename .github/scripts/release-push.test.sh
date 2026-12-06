@@ -126,7 +126,6 @@
 # whatever its log lines show.
 #
 # Run from anywhere: .github/scripts/release-push.test.sh
-# CI runs it in ci.yaml's test job.
 set -euo pipefail
 # Hermetic: the developer's global/system git config (commit.gpgsign,
 # core.hooksPath, rerere, rebase.*) must not reach the seed repos or the script
@@ -1850,8 +1849,8 @@ echo "Case: extract-built replaces the two directories with exactly a checked bu
 # A checkout whose two directories hold the seed build and an untracked file of their own, as a
 # job's checkout holds them once verify-build.sh has run. Neither directory is tracked: nothing
 # commits them. extract-built runs from a subdirectory of the checkout with the tar's path
-# relative to it, with no credential in its environment, as release.yaml's claude_envoy_build and
-# ci.yaml's claude-envoy job run it.
+# relative to it, with no credential in its environment, as release.yaml's claude_envoy_build
+# runs it.
 xa="$pb/x"
 mkdir -p "$xa/packages/claude-envoy"
 git init -q -b main "$xa"
