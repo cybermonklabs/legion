@@ -19,13 +19,13 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The issue fields priority_members stores on each row (migrations 20261205102000 to
-// 20261205102002): the triggers keep them in the transaction of each write, the fill writes them
+// The issue fields priority_members stores on each row (migrations 20261206010100 to
+// 20261206010102): the triggers keep them in the transaction of each write, the fill writes them
 // into the rows stored before, and the census names a row whose fields are not its issue's.
 
 // firstPriorityMembersFieldsMigration is the first of the stored fields' three migrations,
-// 20261205102000 to 20261205102002.
-const firstPriorityMembersFieldsMigration = 20261205102000
+// 20261206010100 to 20261206010102.
+const firstPriorityMembersFieldsMigration = 20261206010100
 
 // priorityMembersFieldsFillWaitingLine is the line FillPriorityMembersFields logs once, when it
 // begins to wait for the transactions older than its migration: the text of the store package's
@@ -88,7 +88,7 @@ func execIssues(t *testing.T, database *store.Store, what, sql string, args ...a
 // commit, and under REPEATABLE READ the commit is refused, naming READ COMMITTED. An update that
 // names no stored value fires no trigger.
 //
-// Negative control: 20261205102001 without its trigger leaves the status move's row with the
+// Negative control: 20261206010101 without its trigger leaves the status move's row with the
 // status it had, and the census refuses it: `census: priority_members REFUSED (1 difference(s))`.
 func TestPriorityMembersKeepTheirIssueFieldsAfterEveryWriteKind(t *testing.T) {
 	t.Parallel()
@@ -265,7 +265,7 @@ func TestTheCensusNamesARowWhoseFieldsAreNotItsIssues(t *testing.T) {
 
 // TestPriorityMembersFieldsFillWritesTheRowsStoredBeforeItsMigration seeds a database through the
 // membership's migrations and its fill but before the stored fields' (openBefore
-// 20261205102000), so every row of priority_members is one the recompute wrote without fields,
+// 20261206010100), so every row of priority_members is one the recompute wrote without fields,
 // holds an older transaction with a transaction id open across the fields' migrations, and applies
 // them. The census then names every row: each holds its fields null. The fill
 // (FillPriorityMembersFields) waits for the older transaction, logging that it waits once, and its
@@ -411,12 +411,12 @@ func TestPriorityMembersFieldsFillWritesTheRowsStoredBeforeItsMigration(t *testi
 
 // TestADeletedIssueLeavesNoRowOfPriorityMembers deletes two issues priority_members holds rows of,
 // one that states a priority itself and one that inherits it from its parent, and holds that
-// their rows are gone once each delete commits (issues_priority_members_delete, 20261205102001),
+// their rows are gone once each delete commits (issues_priority_members_delete, 20261206010101),
 // that the parent's row stays, and that the census reads no difference: the walk reads existing
 // issues alone, so it holds no row of them either. It is in this package rather than the store's,
 // since the census (CensusPriorityMembers) is this package's and this package imports the store.
 //
-// Negative control: 20261205102001 without that trigger leaves both issues' rows, and the census
+// Negative control: 20261206010101 without that trigger leaves both issues' rows, and the census
 // refuses them as only_in_table.
 func TestADeletedIssueLeavesNoRowOfPriorityMembers(t *testing.T) {
 	t.Parallel()
@@ -460,9 +460,9 @@ func rowsOfGoneIssues(t *testing.T, database *store.Store, stage string) int {
 }
 
 // TestTheFieldsFillDeletesTheRowsOfAnIssueGoneBeforeItsTriggers seeds a database through the
-// membership's migrations but before the stored fields' (openBefore 20261205102000), with a
+// membership's migrations but before the stored fields' (openBefore 20261206010100), with a
 // priority stated on one issue, inherited by its child and stated on a third issue, and deletes the
-// child and the third issue there, before 20261205102001 creates the trigger that deletes a
+// child and the third issue there, before 20261206010101 creates the trigger that deletes a
 // deleted issue's rows: their two rows stay, as a deployment holds the rows of an issue deleted
 // before this release. It then applies the fields' migrations, and the census names the two rows
 // as rows the walk lacks. The fill of the fields (FillPriorityMembersFields) runs; its last batch

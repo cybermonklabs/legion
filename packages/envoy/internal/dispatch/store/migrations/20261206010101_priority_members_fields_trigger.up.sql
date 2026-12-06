@@ -1,8 +1,9 @@
--- 20261205102001_priority_members_fields_trigger.up.sql — the three deferred constraint triggers on
--- `issues` that keep the values 20261205102000 stores on `priority_members` equal to its issue's,
--- and keep no row of an issue that is gone, the immediate twins of the two deferred triggers
--- 20261203101732 puts on `issues`, whose recompute takes the table's lock exclusive, and the
--- function of `events_session_title` that takes the lock before the session's title row.
+-- 20261206010101_priority_members_fields_trigger.up.sql — the three deferred constraint triggers on
+-- `issues` that keep the values 20261206010100 stores on `priority_members` equal to its issue's,
+-- and keep no row of an issue that is gone, the immediate twins of the four deferred triggers
+-- 20261203101732 and 20261205103100 put on `issues`, whose recomputes take the table's lock
+-- exclusive, and the function of `events_session_title` that takes the lock before the session's
+-- title row.
 --
 --   - `issues_priority_members_fields`: after an update that changes `project_key`, `status`,
 --     `closed_at` or whether `claimed_by` is null, it writes the four onto that issue's rows.
@@ -13,7 +14,10 @@
 --   - `issues_priority_members_insert_exclusive` and `issues_priority_members_parent_exclusive`:
 --     on the same writes as `issues_priority_members_insert` and `issues_priority_members_parent`,
 --     with their columns and their `when` conditions, they mark the transaction to take the lock
---     exclusive at its commit (priority_members_mark_exclusive, 20261205101959).
+--     exclusive at its commit (priority_members_mark_exclusive, 20261206010000).
+--     `issues_issue_resolved_insert_exclusive` and `issues_issue_resolved_update_exclusive` mark it
+--     so on the same writes as `issues_issue_resolved_insert` and `issues_issue_resolved_update`
+--     (20261205103100), whose `issue_resolved_recompute` takes the same lock exclusive.
 --   - `events_session_title` (20261117100015) is replaced by the same function that first takes
 --     the lock as the three triggers above take it (priority_members_lock_shared), and only then
 --     upserts the session's row of `session_titles`, so no transaction holds a session's title row
@@ -25,22 +29,22 @@
 -- before the twins on `issues` existed would take it shared in a transaction whose recompute,
 -- queued after the title (an append, then a child made under a member), then asks for it
 -- exclusive, and two such transactions, or one beside a comment of the same session, deadlock.
--- The twin on `priority_tuples` is 20261205101959's, which sorts before this migration, so from
--- this commit on every trigger that takes the lock exclusive has its twin, and every stop of the
--- deploy keeps the lock's order. What each writes, under which mode of `priority_members_lock`,
--- and why no deadlock forms is written once, in cmd/dispatch/README.md, "Database migrations", the
--- paragraphs of 20261205102000 to 20261205102003, of 20261205101959 and of the lock of
--- priority_members.
+-- The twins on `priority_tuples` and on `issue_components` are 20261206010000's and
+-- 20261206010001's, which sort before this migration, so from this commit on every trigger that
+-- takes the lock exclusive has its twin, and every stop of the deploy keeps the lock's order. What
+-- each writes, under which mode of `priority_members_lock`, and why no deadlock forms is written
+-- once, in cmd/dispatch/README.md, "Database migrations", the paragraphs of 20261206010100 to
+-- 20261206010103, of 20261206010000 and 20261206010001 and of the lock of priority_members.
 --
 -- Locks and pre-deploy census: every statement here is a `set`, `create trigger` or
 -- `create function`, so the pre-deploy census exempts this migration from
 -- `pgmigrate.CensusTableLimit` (catalog-only: no row of any existing table is read or rewritten).
 -- `create trigger` takes SHARE ROW EXCLUSIVE on `issues` (waits for writers only, never for
 -- readers), under a 500ms `lock_timeout` shorter than `deadlock_timeout`, and this migration locks
--- no other existing table, for the reason 20261205102000 gives; `create or replace function` locks
+-- no other existing table, for the reason 20261206010100 gives; `create or replace function` locks
 -- the function alone, not `events`, whose trigger keeps its definition and calls the new body from
--- the next firing on. Between 20261205102000 and this migration an update of the fields or the
--- pair fires neither trigger, so the fill (20261205102002) waits for every transaction older than
+-- the next firing on. Between 20261206010100 and this migration an update of the fields or the
+-- pair fires neither trigger, so the fill (20261206010102) waits for every transaction older than
 -- its progress row, which this migration's commit precedes.
 set local lock_timeout = '500ms';
 
@@ -79,6 +83,20 @@ create trigger issues_priority_members_parent_exclusive
   after update of parent_key on issues
   for each row
   when (old.parent_key is distinct from new.parent_key)
+  execute function priority_members_mark_exclusive();
+
+create trigger issues_issue_resolved_insert_exclusive
+  after insert on issues
+  for each row
+  execute function priority_members_mark_exclusive();
+
+create trigger issues_issue_resolved_update_exclusive
+  after update of parent_key, project_key, priority, repo on issues
+  for each row
+  when (old.parent_key is distinct from new.parent_key
+     or old.project_key is distinct from new.project_key
+     or old.priority is distinct from new.priority
+     or old.repo is distinct from new.repo)
   execute function priority_members_mark_exclusive();
 
 create or replace function events_session_title() returns trigger language plpgsql as $$

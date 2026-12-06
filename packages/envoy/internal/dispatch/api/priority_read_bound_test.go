@@ -235,7 +235,7 @@ func prioritiesReadFormBuffers(t *testing.T, form prioritiesReadForm, statements
 }
 
 // prioritiesReadProbe is one value priority_members stores on each row of a member issue
-// (migration 20261205102000), with an assignment that writes it otherwise than the issue holds it
+// (migration 20261206010100), with an assignment that writes it otherwise than the issue holds it
 // and moves what a read counts or dates from it.
 type prioritiesReadProbe struct {
 	value, set string

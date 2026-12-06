@@ -6,7 +6,6 @@ import (
 	"log/slog"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -18,14 +17,14 @@ import (
 // logs one error and exits when priority_members_fill has no row, rather than retrying forever.
 func TestRunPriorityMembersFillStopsWhenItsProgressRowIsGone(t *testing.T) {
 	// Not parallel: it swaps the default logger (logtest.SetDefault), which RunPriorityMembersFill writes its error lines to.
-	priorityMembersFillStopsWhenProgressGone(t, "RunPriorityMembersFill", runPriorityMembersFillOn, "delete from priority_members_fill")
+	fillStopsWhenProgressGone(t, "delete from priority_members_fill", "RunPriorityMembersFill", &store.PriorityMembersFill)
 }
 
 // TestRunPriorityMembersFillStopsWhenItsProgressTableIsGone verifies the same stop when the
 // priority_members_fill table itself is absent (SQLSTATE 42P01).
 func TestRunPriorityMembersFillStopsWhenItsProgressTableIsGone(t *testing.T) {
 	// Not parallel: it swaps the default logger (logtest.SetDefault), which RunPriorityMembersFill writes its error lines to.
-	priorityMembersFillStopsWhenProgressGone(t, "RunPriorityMembersFill", runPriorityMembersFillOn, "drop table priority_members_fill")
+	fillStopsWhenProgressGone(t, "drop table priority_members_fill", "RunPriorityMembersFill", &store.PriorityMembersFill)
 }
 
 // TestRunPriorityMembersFieldsFillStopsWhenItsProgressRowIsGone verifies that
@@ -33,19 +32,20 @@ func TestRunPriorityMembersFillStopsWhenItsProgressTableIsGone(t *testing.T) {
 // row, rather than retrying forever.
 func TestRunPriorityMembersFieldsFillStopsWhenItsProgressRowIsGone(t *testing.T) {
 	// Not parallel: it swaps the default logger (logtest.SetDefault), which RunPriorityMembersFieldsFill writes its error lines to.
-	priorityMembersFillStopsWhenProgressGone(t, "RunPriorityMembersFieldsFill", runPriorityMembersFieldsFillOn, "delete from priority_members_fields_fill")
+	fillStopsWhenProgressGone(t, "delete from priority_members_fields_fill", "RunPriorityMembersFieldsFill", &store.PriorityMembersFieldsFill)
 }
 
 // TestRunPriorityMembersFieldsFillStopsWhenItsProgressTableIsGone verifies the same stop when the
 // priority_members_fields_fill table itself is absent (SQLSTATE 42P01).
 func TestRunPriorityMembersFieldsFillStopsWhenItsProgressTableIsGone(t *testing.T) {
 	// Not parallel: it swaps the default logger (logtest.SetDefault), which RunPriorityMembersFieldsFill writes its error lines to.
-	priorityMembersFillStopsWhenProgressGone(t, "RunPriorityMembersFieldsFill", runPriorityMembersFieldsFillOn, "drop table priority_members_fields_fill")
+	fillStopsWhenProgressGone(t, "drop table priority_members_fields_fill", "RunPriorityMembersFieldsFill", &store.PriorityMembersFieldsFill)
 }
 
-// priorityMembersFillStopsWhenProgressGone removes the progress of the fill that run runs, with
-// gone, and holds run, called name, to returning with one error line and no retry armed.
-func priorityMembersFillStopsWhenProgressGone(t *testing.T, name string, run func(context.Context, clock.Clock, *store.Store), gone string) {
+// fillStopsWhenProgressGone removes a fill's progress with gone, runs the boot loop of pass, named
+// name (runUnleasedFill), on a fake clock, and fails the test unless the loop returns rather than
+// arming a retry, having logged exactly one error.
+func fillStopsWhenProgressGone(t *testing.T, gone, name string, pass *store.CursorFill) {
 	t.Helper()
 	ctx := context.Background()
 	database := storetest.Open(t)
@@ -61,7 +61,7 @@ func priorityMembersFillStopsWhenProgressGone(t *testing.T, name string, run fun
 	returned := make(chan struct{})
 	go func() {
 		defer close(returned)
-		run(fillCtx, fake, database)
+		runUnleasedFill(fillCtx, fake, database, pass)
 	}()
 
 	errorLines := func() []string {
@@ -82,8 +82,7 @@ func priorityMembersFillStopsWhenProgressGone(t *testing.T, name string, run fun
 		}
 	})
 	if !stopped {
-		t.Fatalf("%s armed a retry at %v after %q instead of stopping; errors=%v",
-			name, fake.Armed(), gone, errorLines())
+		t.Fatalf("%s armed a retry at %v after %q instead of stopping; errors=%v", name, fake.Armed(), gone, errorLines())
 	}
 	if failures := errorLines(); len(failures) != 1 {
 		t.Errorf("logged %d errors after %q, want 1: %v", len(failures), gone, failures)

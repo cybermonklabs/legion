@@ -1,5 +1,5 @@
 -- pgmigrate:non-transactional
--- 20261205102003_issues_in_flight.up.sql
+-- 20261206010103_issues_in_flight.up.sql
 --
 -- The index behind the first fault of GET /api/v1/priorities and its summary: the open issues that
 -- stand in flight (closed_at is null and a status of model.IssueStatusesInFlight), of which the

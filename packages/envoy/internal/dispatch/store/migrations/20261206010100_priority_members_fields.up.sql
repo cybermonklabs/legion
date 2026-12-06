@@ -1,4 +1,4 @@
--- 20261205102000_priority_members_fields.up.sql — the issue fields that GET /api/v1/priorities
+-- 20261206010100_priority_members_fields.up.sql — the issue fields that GET /api/v1/priorities
 -- counts, narrows to a project and climbs from, and the newest-event pair it dates each priority
 -- by, stored on each row of `priority_members` (20261203101732), and the recompute that writes
 -- them with the row.
@@ -18,24 +18,24 @@
 -- `priority_members_recompute`, the table's one writer of rows, writes the seven with each row it
 -- inserts, from the issue as it reads it under the table's advisory lock, so every row a trigger or
 -- a fill writes from now on carries them. A row written before this migration holds them null
--- until the fill whose progress row 20261205102002 creates writes them, and the read reads them
+-- until the fill whose progress row 20261206010102 creates writes them, and the read reads them
 -- only once that fill has recorded itself done (api/priority_members_fill.go,
 -- priorityMembersFieldsFilled).
 --
--- The other functions here are those of the triggers 20261205102001 creates and of the lock they
+-- The other functions here are those of the triggers 20261206010101 creates and of the lock they
 -- take: `issues_priority_members_fields`, `issues_priority_members_pair` and
 -- `issues_priority_members_delete`, which update the stored values of one issue's existing rows in
 -- place or delete a deleted issue's rows and insert none; `priority_members_trigger_lock`, which
 -- each of them and the recompute take the lock through, after a refusal of any isolation but
 -- READ COMMITTED; and `priority_members_lock_shared`, the lock in shared mode unless the
--- transaction set `dispatch.priority_members_exclusive`, which the twins of 20261205101959 and
--- 20261205102001 set (priority_members_mark_exclusive, 20261205101959). Until 20261205102001
+-- transaction set `dispatch.priority_members_exclusive`, which the twins of 20261206010000 and
+-- 20261206010101 set (priority_members_mark_exclusive, 20261206010000). Until 20261206010101
 -- creates the triggers and makes `events_session_title` take the lock, the one function of this
 -- migration a trigger calls is the recompute, which takes the lock exclusive as 20261203101732's
 -- did, so no writer takes it shared. What each trigger writes, which mode of the lock each writer
 -- takes and why no deadlock forms, at any stop of the deploy, is written once, in
--- cmd/dispatch/README.md, "Database migrations", the paragraphs of 20261205102000 to
--- 20261205102003, of 20261205101959 and of the lock of priority_members.
+-- cmd/dispatch/README.md, "Database migrations", the paragraphs of 20261206010100 to
+-- 20261206010103, of 20261206010000 and of the lock of priority_members.
 --
 -- The release before names its own columns of `priority_members` in every statement it sends, and
 -- writes no row of it, so it serves beside these columns. A rollback to it leaves them, and its
@@ -48,7 +48,7 @@
 -- `deadlock_timeout`, and locks no other existing table: a write of `issues` or `priority_tuples`
 -- reaches `priority_members` only at its commit, after the locks of its own table, so a migration
 -- that also locked `issues` would wait for a writer that waits for it. The triggers are therefore
--- 20261205102001's, a migration of its own.
+-- 20261206010101's, a migration of its own.
 set local lock_timeout = '500ms';
 
 alter table priority_members
@@ -62,7 +62,7 @@ alter table priority_members
 
 -- priority_members_lock_shared takes priority_members_lock's advisory transaction lock, on the key
 -- that function spells (20261203101732), in shared mode, or exclusive in a transaction a twin
--- trigger marked (priority_members_mark_exclusive, 20261205101959), whose later trigger takes it
+-- trigger marked (priority_members_mark_exclusive, 20261206010000), whose later trigger takes it
 -- exclusive.
 create or replace function priority_members_lock_shared() returns void language plpgsql as $$
 begin

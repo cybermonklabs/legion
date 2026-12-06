@@ -44,7 +44,7 @@ const (
 )
 
 // TestAnAppendWaitsAtMostOneFillBatchWithThePairStored holds what the trigger
-// issues_priority_members_pair (20261205102001), which writes each append's newest-event pair onto
+// issues_priority_members_pair (20261206010101), which writes each append's newest-event pair onto
 // its issue's rows of priority_members under priority_members_lock at the append's commit, does to
 // an append, and prints what it costs.
 //

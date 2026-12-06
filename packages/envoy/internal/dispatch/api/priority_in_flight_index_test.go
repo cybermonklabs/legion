@@ -8,7 +8,7 @@ import (
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
-// TestTheInFlightIndexHoldsTheStatusesInFlight holds issues_in_flight (migration 20261205102003) to
+// TestTheInFlightIndexHoldsTheStatusesInFlight holds issues_in_flight (migration 20261206010103) to
 // the conditions the priorities read writes for the open issues in flight: Postgres reads a
 // partial index only for a query whose conditions imply its predicate, so the conditions the read
 // writes from priorityInFlightStatuses (sqlStringList) must imply the index's. With sequential

@@ -25,12 +25,14 @@ import (
 // row.
 
 // firstPriorityMembersDeployMigration and lastPriorityMembersDeployMigration are the first and the
-// last migration of that deploy: the twin on priority_tuples (20261205101959), then the stored
-// fields, their triggers with the title's lock, the fields fill's progress row and the in-flight
-// index (20261205102000 to 20261205102003).
+// last migration of that deploy: the twins on priority_tuples (20261206010000) and on
+// issue_components (20261206010001), then the stored fields, their triggers with the title's lock,
+// the fields fill's progress row and the in-flight index (20261206010100 to 20261206010103). The
+// deploy before it applies issue_resolved's migrations (20261205103100 to 20261205103102), whose
+// triggers take the lock exclusive at every stop.
 const (
-	firstPriorityMembersDeployMigration = 20261205101959
-	lastPriorityMembersDeployMigration  = 20261205102003
+	firstPriorityMembersDeployMigration = 20261206010000
+	lastPriorityMembersDeployMigration  = 20261206010103
 )
 
 // priorityMembersDeployStops are the versions a database stands at during the deploy: the version
@@ -159,21 +161,21 @@ type deployStopForm struct {
 //     recompute, beside a comment of the same session. The first fires its title trigger; the
 //     comment then fires its own.
 //
-// From 20261205102001 on, events_session_title takes the lock before the title row and every
+// From 20261206010101 on, events_session_title takes the lock before the title row and every
 // trigger that takes the lock exclusive has its twin, so each first transaction holds the lock
 // exclusive and the other waits for it holding nothing; before it, no trigger takes the lock shared
 // and the title takes no lock. The forms run one after another at a stop: they share its database,
 // whose one lock they are about.
 //
-// Negative control: the title's replacement moved out of 20261205102001, and the twin on
-// priority_tuples out of 20261205101959, into a migration after 20261205102003, so that from
-// 20261205102001 to 20261205102003 the triggers on issues take the lock shared while the title
-// takes no lock and an assert marks no transaction. At after_20261205102001, after_20261205102002
-// and after_20261205102003 a_child_made_under_a_member_beside_a_comment,
+// Negative control: the title's replacement moved out of 20261206010101, and the twin on
+// priority_tuples out of 20261206010000, into a migration after 20261206010103, so that from
+// 20261206010101 to 20261206010103 the triggers on issues take the lock shared while the title
+// takes no lock and an assert marks no transaction. At after_20261206010101, after_20261206010102
+// and after_20261206010103 a_child_made_under_a_member_beside_a_comment,
 // two_status_moves_that_assert and a_status_move_that_asserts_beside_a_status_patch each fail with
-// SQLSTATE 40P01. A second control, the title's replacement in 20261205102000 rather than
-// 20261205102001, fails an_append_then_a_child_made_under_a_member_beside_a_comment at
-// after_20261205102000 with SQLSTATE 40P01: the title takes the lock shared before the twins on
+// SQLSTATE 40P01. A second control, the title's replacement in 20261206010100 rather than
+// 20261206010101, fails an_append_then_a_child_made_under_a_member_beside_a_comment at
+// after_20261206010100 with SQLSTATE 40P01: the title takes the lock shared before the twins on
 // issues exist, and the recompute then asks for it exclusive.
 func TestTwoTransactionsOfOneSessionCommitAtOnceAtEveryStopOfTheDeploy(t *testing.T) {
 	t.Parallel()

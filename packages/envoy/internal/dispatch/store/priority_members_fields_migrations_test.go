@@ -4,260 +4,69 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"slices"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
-	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/lockwaittest"
 )
 
 // The first and the last of the migrations of the fields priority_members stores: the columns
 // and the recompute that writes them, then the triggers on issues with the title's lock, then the
-// fill's progress row. priorityMembersTwinVersion is the migration before them that twins the
-// trigger on priority_tuples, so every twin exists by the commit that makes a trigger take the
-// lock shared.
+// fill's progress row. priorityMembersTwinVersion is the first of the two migrations before them
+// that twin the triggers on priority_tuples and on issue_components, so every twin exists by the
+// commit that makes a trigger take the lock shared.
 const (
-	priorityMembersTwinVersion       = 20261205101959
-	priorityMembersFieldsVersion     = 20261205102000
-	priorityMembersFieldsFillVersion = 20261205102002
+	priorityMembersTwinVersion       = 20261206010000
+	priorityMembersFieldsVersion     = 20261206010100
+	priorityMembersFieldsFillVersion = 20261206010102
 )
 
-// migrationLocks is a migration file with the existing tables it locks above ACCESS SHARE and the
-// modes it takes there.
-type migrationLocks struct {
-	file                 string
-	wantAboveAccessShare map[string][]string
-}
-
 // priorityMembersFieldsMigrationFiles are the three migrations of the stored fields, in the order
-// a runner applies them, with the existing tables each locks above ACCESS SHARE and the modes it
-// takes there: the columns' migration takes ACCESS EXCLUSIVE on priority_members for its catalog
-// write, the trigger's SHARE ROW EXCLUSIVE on issues, and the fill's progress row locks no existing
-// table.
-var priorityMembersFieldsMigrationFiles = []migrationLocks{
-	{"20261205102000_priority_members_fields.up.sql", map[string][]string{"priority_members": {"AccessExclusiveLock"}}},
-	{"20261205102001_priority_members_fields_trigger.up.sql", map[string][]string{"issues": {"ShareRowExclusiveLock"}}},
-	{"20261205102002_priority_members_fields_fill.up.sql", map[string][]string{}},
+// a runner applies them: the columns' migration takes ACCESS EXCLUSIVE on priority_members for its
+// catalog write, the trigger's SHARE ROW EXCLUSIVE on issues, and the fill's progress row locks no
+// existing table.
+var priorityMembersFieldsMigrationFiles = []migrationLockSpec{
+	{"20261206010100_priority_members_fields.up.sql", map[string][]string{"priority_members": {"AccessExclusiveLock"}},
+		"set and alter table and create function", []string{"priority_members"}},
+	{"20261206010101_priority_members_fields_trigger.up.sql", map[string][]string{"issues": {"ShareRowExclusiveLock"}},
+		"set and create trigger and create function", []string{"issues"}},
+	{"20261206010102_priority_members_fields_fill.up.sql", map[string][]string{}, "", []string{"priority_members_fields_fill"}},
 }
 
-// priorityMembersLockedMigrationFiles are the migration of the twin on priority_tuples, which takes
-// SHARE ROW EXCLUSIVE on priority_tuples, and after it the three migrations of the stored fields, in
-// the order a runner applies them.
-var priorityMembersLockedMigrationFiles = append([]migrationLocks{
-	{"20261205101959_priority_tuples_priority_members_exclusive.up.sql", map[string][]string{"priority_tuples": {"ShareRowExclusiveLock"}}},
+// priorityMembersLockedMigrationFiles are the migrations of the twins on priority_tuples and on
+// issue_components, which take SHARE ROW EXCLUSIVE on their one table each, and after them the
+// three migrations of the stored fields, in the order a runner applies them.
+var priorityMembersLockedMigrationFiles = append([]migrationLockSpec{
+	{"20261206010000_priority_tuples_priority_members_exclusive.up.sql", map[string][]string{"priority_tuples": {"ShareRowExclusiveLock"}},
+		"set and create function and create trigger", []string{"priority_tuples"}},
+	{"20261206010001_issue_components_priority_members_exclusive.up.sql", map[string][]string{"issue_components": {"ShareRowExclusiveLock"}},
+		"set and create trigger", []string{"issue_components"}},
 }, priorityMembersFieldsMigrationFiles...)
 
-// TestPriorityMembersFieldsMigrationsLockOneTableEach proves that the migration of the twin on
-// priority_tuples, and each of the three migrations of the fields priority_members stores after
-// it, locks one existing table at most above ACCESS SHARE, and waits for no reader of issues or
-// priority_tuples, the tables every writer of priority_members writes first: by reading pg_locks
-// while a reader holds both, and by pgmigrate's own census under a 1-byte table limit.
+// TestPriorityMembersFieldsMigrationsLockOneTableEach proves that the migrations of the twins on
+// priority_tuples and on issue_components, and each of the three migrations of the fields
+// priority_members stores after them, lock one existing table at most above ACCESS SHARE, and wait
+// for no reader of issues, priority_tuples or issue_components, the tables every writer of
+// priority_members and issue_resolved writes first: by reading pg_locks while a reader holds the
+// three, and by pgmigrate's own census under a 1-byte table limit
+// (requireMigrationsTakeNoAccessExclusiveLock says how). It holds the modes above ACCESS SHARE on
+// each existing table to the migration's exact set: SHARE ROW EXCLUSIVE on priority_tuples for
+// 20261206010000 and on issue_components for 20261206010001, ACCESS EXCLUSIVE on priority_members
+// for 20261206010100, which adds its columns in the catalog alone and so holds it for that write,
+// SHARE ROW EXCLUSIVE on issues for 20261206010101, whose replacement of events_session_title locks
+// no table, and none for 20261206010102.
 //
-// For each migration in turn, a second session opens a transaction that reads issues and
-// priority_tuples, so it holds ACCESS SHARE on each, as a long read does. The migration then runs
-// in a goroutine, in a transaction on a connection of its own. The test reads that session's
-// relation locks, granted or not, once the session holds a lock that is not granted or once the
-// migration's statements have returned, with its transaction still open. It fails naming each lock
-// the session was not granted, and holds the modes above ACCESS SHARE on each existing table to
-// the migration's exact set: SHARE ROW EXCLUSIVE on priority_tuples for 20261205101959, ACCESS
-// EXCLUSIVE on priority_members for 20261205102000, which adds its columns in the catalog alone
-// and so holds it for that write, SHARE ROW EXCLUSIVE on issues for 20261205102001, whose
-// replacement of events_session_title locks no table, and none for 20261205102002.
-//
-// Negative control: an `alter table issues add column zz int;` added to 20261205102000 asks ACCESS
+// Negative control: an `alter table issues add column zz int;` added to 20261206010100 asks ACCESS
 // EXCLUSIVE on issues, which the reader holds, and the test fails naming issues and
 // AccessExclusiveLock as soon as that request waits.
-//
-// Its body copies TestPriorityMembersMigrationsTakeNoAccessExclusiveLockOnReadTables'. It is folded
-// into requireMigrationsTakeNoAccessExclusiveLock, the helper cybermonklabs/legion#7255 (INFRA-5609)
-// extracts from that test, when this branch merges main forward after #7255.
 func TestPriorityMembersFieldsMigrationsLockOneTableEach(t *testing.T) {
 	t.Parallel()
-	ctx := context.Background()
-	beforeVersion := migrationBefore(t, priorityMembersTwinVersion)
-
-	db := openMigratedTestStore(t, beforeVersion)
-	rows, err := db.Pool.Query(ctx, `
-		select relname from pg_class
-		where relnamespace = current_schema()::regnamespace and relkind in ('r', 'p')
-	`)
-	if err != nil {
-		t.Fatalf("list tables before the fields' migrations: %v", err)
-	}
-	names, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
-		t.Fatalf("read existing tables: %v", err)
-	}
-	existingTables := make(map[string]bool, len(names))
-	for _, name := range names {
-		existingTables[name] = true
-	}
-
-	runner, err := pgx.ConnectConfig(ctx, db.Pool.Config().ConnConfig)
-	if err != nil {
-		t.Fatalf("connect migration runner connection: %v", err)
-	}
-	t.Cleanup(func() { runner.Close(context.Background()) })
-	runnerPID := runner.PgConn().PID()
-	reader, err := pgx.ConnectConfig(ctx, db.Pool.Config().ConnConfig)
-	if err != nil {
-		t.Fatalf("connect reader connection: %v", err)
-	}
-	t.Cleanup(func() { reader.Close(context.Background()) })
-
-	for _, spec := range priorityMembersLockedMigrationFiles {
-		sqlBytes, err := migrationFiles.ReadFile("migrations/" + spec.file)
-		if err != nil {
-			t.Fatalf("read %s: %v", spec.file, err)
-		}
-		readerTx, err := reader.Begin(ctx)
-		if err != nil {
-			t.Fatalf("begin the reader beside %s: %v", spec.file, err)
-		}
-		held := []string{"issues", "priority_tuples"}
-		for _, table := range held {
-			if _, err := readerTx.Exec(ctx, `select from `+pgx.Identifier{table}.Sanitize()+` limit 0`); err != nil {
-				t.Fatalf("read %s beside %s: %v", table, spec.file, err)
-			}
-		}
-
-		tx, err := runner.Begin(ctx)
-		if err != nil {
-			t.Fatalf("begin %s: %v", spec.file, err)
-		}
-		applied := make(chan error, 1)
-		go func() {
-			_, err := tx.Exec(ctx, string(sqlBytes))
-			applied <- err
-		}()
-		ended := testwait.Until(t, spec.file+" to end its statements or wait for a lock", func() (bool, bool) {
-			if len(applied) == 1 {
-				return true, true
-			}
-			var waiting bool
-			if err := db.Pool.QueryRow(ctx, `select exists (select 1 from pg_locks where pid = $1 and not granted)`, runnerPID).Scan(&waiting); err != nil {
-				t.Fatalf("read whether %s waits for a lock: %v", spec.file, err)
-			}
-			return false, waiting
-		})
-
-		lockRows, err := db.Pool.Query(ctx, `
-			select l.locktype, coalesce(c.relname, ''), l.mode, l.granted
-			from pg_locks l
-			left join pg_class c on c.oid = l.relation
-			where l.pid = $1
-			  and (not l.granted
-			       or (l.locktype = 'relation'
-			           and l.database = (select oid from pg_database where datname = current_database())
-			           and c.relnamespace = current_schema()::regnamespace))
-			order by 2, 3
-		`, runnerPID)
-		if err != nil {
-			t.Fatalf("read pg_locks during %s: %v", spec.file, err)
-		}
-		aboveAccessShare := map[string][]string{}
-		for lockRows.Next() {
-			var locktype, rel, mode string
-			var granted bool
-			if err := lockRows.Scan(&locktype, &rel, &mode, &granted); err != nil {
-				lockRows.Close()
-				t.Fatalf("scan lock row during %s: %v", spec.file, err)
-			}
-			if !granted {
-				t.Errorf("%s waits for %s on %s %s, which it was not granted while the reader held ACCESS SHARE on %v", spec.file, mode, locktype, rel, held)
-			}
-			if locktype != "relation" || !existingTables[rel] {
-				continue
-			}
-			t.Logf("%s lock on existing table %s: %s (granted %t)", spec.file, rel, mode, granted)
-			if mode != "AccessShareLock" {
-				aboveAccessShare[rel] = append(aboveAccessShare[rel], mode)
-			}
-		}
-		if err := lockRows.Err(); err != nil {
-			t.Fatalf("iterate lock rows during %s: %v", spec.file, err)
-		}
-		for rel, modes := range aboveAccessShare {
-			if want := spec.wantAboveAccessShare[rel]; !slices.Equal(modes, want) {
-				t.Errorf("%s locked existing table %s with %v, want %v", spec.file, rel, modes, want)
-			}
-		}
-		for rel, want := range spec.wantAboveAccessShare {
-			if got, locked := aboveAccessShare[rel]; !locked {
-				t.Errorf("%s locked existing table %s with %v, want %v", spec.file, rel, got, want)
-			}
-		}
-
-		if err := readerTx.Rollback(ctx); err != nil {
-			t.Fatalf("end the reader beside %s: %v", spec.file, err)
-		}
-		var applyErr error
-		if ended {
-			applyErr = <-applied
-		} else {
-			applyErr = testwait.Receive(t, spec.file+"'s statements to return once the reader ended", applied)
-		}
-		if applyErr != nil {
-			_ = tx.Rollback(ctx)
-			t.Fatalf("apply %s beside the reader: %v", spec.file, applyErr)
-		}
-		if t.Failed() {
-			_ = tx.Rollback(ctx)
-			t.FailNow()
-		}
-		if err := tx.Commit(ctx); err != nil {
-			t.Fatalf("commit %s: %v", spec.file, err)
-		}
-	}
-
-	// The census with a 1-byte table limit exempts the three first migrations as catalog-only and
-	// passes the fill's progress row with zero refusals.
-	censusDB := openMigratedTestStore(t, beforeVersion)
-	report, err := census(ctx, censusDB.Pool.Config().ConnString(),
-		migrationsThrough(t, priorityMembersFieldsFillVersion), pgmigrate.CensusOptions{TableLimit: 1})
-	if err != nil {
-		t.Fatalf("census: %v", err)
-	}
-	if report.Refused() {
-		t.Fatalf("the twin's and the fields' migrations refused by 1-byte census: %v\n%s", refusals(report), reportText(report))
-	}
-	if len(report.Pending) != len(priorityMembersLockedMigrationFiles) {
-		t.Fatalf("pending = %d, want %d (%v)", len(report.Pending), len(priorityMembersLockedMigrationFiles), report.Pending)
-	}
-	for at, want := range []string{
-		"set and create function and create trigger",
-		"set and alter table and create function",
-		"set and create trigger and create function",
-	} {
-		if got := report.Pending[at].TableSizeExemption; got != want {
-			t.Errorf("%s TableSizeExemption = %q, want %q", priorityMembersLockedMigrationFiles[at].file, got, want)
-		}
-	}
-	for _, tbl := range report.Pending[3].Tables {
-		if tbl.Exists {
-			t.Errorf("%s touched existing table %s, want only new table priority_members_fields_fill", priorityMembersLockedMigrationFiles[3].file, tbl.Name)
-		}
-	}
-	for at, want := range [][]string{
-		{"priority_tuples"},
-		{"priority_members"},
-		{"issues"},
-		{"priority_members_fields_fill"},
-	} {
-		file := priorityMembersLockedMigrationFiles[at].file
-		sqlBytes, err := migrationFiles.ReadFile("migrations/" + file)
-		if err != nil {
-			t.Fatalf("read %s: %v", file, err)
-		}
-		if got := pgmigrate.TouchedTables(string(sqlBytes)); !slices.Equal(got, want) {
-			t.Errorf("%s TouchedTables = %v, want %v", file, got, want)
-		}
-	}
+	requireMigrationsTakeNoAccessExclusiveLock(t, priorityMembersTwinVersion, priorityMembersFieldsFillVersion,
+		priorityMembersLockedMigrationFiles, []string{"issues", "priority_tuples", "issue_components"})
 }
 
 // TestThePriorityMembersFieldsMigrationsApplyBesideIssueWrites applies the three migrations of the
@@ -271,13 +80,13 @@ func TestPriorityMembersFieldsMigrationsLockOneTableEach(t *testing.T) {
 // gives up on its lock wait (55P03) or deadlocks (40P01), where a write deadlocks, and where either
 // write's commit waits past priorityWriteWaitBound. The fill of the fields then runs, once both
 // writes, which began before its migration, have ended, and each row holds its issue's status: the
-// status move's too, which fired no trigger since it was written before 20261205102001.
+// status move's too, which fired no trigger since it was written before 20261206010101.
 //
 // It stays serial: it holds a wall-clock bound, the span from a write's commit to its return, which
 // other tests' load on the same server could stretch.
 //
-// Negative control: the trigger created in 20261205102000 beside the columns, in place of
-// 20261205102001: its attempt holds priority_members ACCESS EXCLUSIVE while it waits for issues
+// Negative control: the trigger created in 20261206010100 beside the columns, in place of
+// 20261206010101: its attempt holds priority_members ACCESS EXCLUSIVE while it waits for issues
 // behind the two writes, and the issue write's commit waits for priority_members behind it, until
 // the attempt gives up after 500 ms with 55P03.
 func TestThePriorityMembersFieldsMigrationsApplyBesideIssueWrites(t *testing.T) {
@@ -372,9 +181,9 @@ func TestThePriorityMembersFieldsMigrationsApplyBesideIssueWrites(t *testing.T) 
 	}
 }
 
-// inFlightIndexVersion is 20261205102003_issues_in_flight, the concurrent build of the partial index
+// inFlightIndexVersion is 20261206010103_issues_in_flight, the concurrent build of the partial index
 // of the open issues in flight that the priorities read over the stored fields reads.
-const inFlightIndexVersion = 20261205102003
+const inFlightIndexVersion = 20261206010103
 
 // aboveShareUpdateExclusive are the table lock modes stronger than SHARE UPDATE EXCLUSIVE, the mode
 // a concurrent index build takes on its table: each of them conflicts with the ROW EXCLUSIVE every
@@ -383,7 +192,7 @@ var aboveShareUpdateExclusive = map[string]bool{
 	"ShareLock": true, "ShareRowExclusiveLock": true, "ExclusiveLock": true, "AccessExclusiveLock": true,
 }
 
-// TestTheInFlightIndexBuildHoldsOffNoWriteOfIssues applies 20261205102003_issues_in_flight as the
+// TestTheInFlightIndexBuildHoldsOffNoWriteOfIssues applies 20261206010103_issues_in_flight as the
 // runner applies a marked migration, in one attempt on a connection of its own and outside any
 // transaction (applyMigrationOnce, applyNonTransactionalMigration), while a second session holds an
 // uncommitted write of issues, as a request's transaction does. A concurrent build waits for every
@@ -404,7 +213,7 @@ var aboveShareUpdateExclusive = map[string]bool{
 //
 // Negative control: the same statement without `concurrently`. Kept as a marked migration, the set
 // does not load: every test that loads it fails with `load migrations: migration
-// 20261205102003_issues_in_flight.up.sql: non-transactional migration must be CREATE INDEX
+// 20261206010103_issues_in_flight.up.sql: non-transactional migration must be CREATE INDEX
 // CONCURRENTLY IF NOT EXISTS`, this one before it builds anything. Without the marker too, the
 // runner applies it as an ordinary migration in its transaction, which asks SHARE on issues behind
 // the second session's write, and the test fails naming ShareLock (granted false) and the third

@@ -17,13 +17,13 @@ import (
 // deployment meets it when this release rolls out over rows its triggers wrote before the fields.
 // On the corpus of production's counts, both its fills done, it reads each form with no project and
 // with the largest project named, over the stored fields (priorityReadQuery, prioritySummaryQuery).
-// Then it writes the fields of about half the rows null, as a row stored before 20261205102000
+// Then it writes the fields of about half the rows null, as a row stored before 20261206010100
 // holds them, and sets the fill's record back to its start. A new server reads that record not
 // done, sends the reads over the fields from issues (priorityReadIssuesQuery,
 // prioritySummaryIssuesQuery), which main sends, and answers the same bytes. The fill then runs, and
 // the server reads every form again and again while it runs: each answer is the same bytes. Once
 // the fill records itself done, no row's fields differ from its issue's, and within
-// priorityMembersReread the server sends the reads over the stored fields again, which answer the
+// fillRecordReread the server sends the reads over the stored fields again, which answer the
 // same bytes.
 //
 // Negative control: a read that takes the fields from priority_members before their fill is done
@@ -111,7 +111,7 @@ func TestThePrioritiesReadKeepsItsAnswerWhileTheFieldsFillRuns(t *testing.T) {
 
 // TestThePrioritiesReadAnswersAsTheWalkOverARowOfAnIssueGoneBeforeTheFieldsFill holds the read over
 // the stored fields to the walk's answer once the fill of the fields has run over a row of an issue
-// that is gone, as a deployment holds the rows of an issue deleted before 20261205102001 created
+// that is gone, as a deployment holds the rows of an issue deleted before 20261206010101 created
 // the trigger that deletes a deleted issue's rows. On the corpus of production's counts, both its
 // fills done, it sets the membership fill's record back to not done, so a new server walks the
 // issues (priorityReadWalkQuery, prioritySummaryWalkQuery), reads each form with no project and with

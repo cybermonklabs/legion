@@ -1,9 +1,9 @@
--- 20261205102002_priority_members_fields_fill.up.sql — the single progress row for the batched
--- boot fill of the fields 20261205102000 stores on `priority_members`
+-- 20261206010102_priority_members_fields_fill.up.sql — the single progress row for the batched
+-- boot fill of the fields 20261206010100 stores on `priority_members`
 -- (store.FillPriorityMembersFields).
 --
--- 20261205102000 made `priority_members_recompute` write the fields with each row, and
--- 20261205102001 writes an issue's values onto its rows when one of them changes. A row written
+-- 20261206010100 made `priority_members_recompute` write the fields with each row, and
+-- 20261206010101 writes an issue's values onto its rows when one of them changes. A row written
 -- before them holds its fields null, or as they were at its write; the fill updates every issue's
 -- rows once, in place, where they hold other values than the issue's, so each takes its issue's
 -- values. It is a progress row of its own, beside `priority_members_fill`'s, so a deployment whose
@@ -11,7 +11,7 @@
 -- `priority_members` only once this row reads done, and from `issues` until then
 -- (api/priority_queries.go).
 --
--- Why this progress table is its own migration after 20261205102000 and 20261205102001, as
+-- Why this progress table is its own migration after 20261206010100 and 20261206010101, as
 -- 20261203101734 is after the membership's two trigger migrations: `migration_xid` records
 -- `pg_current_xact_id()` of this migration, which runs in a transaction strictly after both
 -- committed, so a recompute that ran 20261203101732's function, and an update of a field that

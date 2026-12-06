@@ -83,10 +83,11 @@ func (c catalogTrigger) writes() string {
 // trigger, so no write marks a transaction that queues no exclusive trigger. A trigger added later
 // whose function reaches the lock exclusive, through priority_members_recompute or another
 // function, fails here until its twin is created. It holds the analysis to what it must find: the
-// three deferred triggers of 20261203101732 and 20261203101733 exclusive, and the three of
-// 20261205102001 and events_session_title not.
+// three deferred triggers of 20261203101732 and 20261203101733 and the four of issue_resolved
+// (20261205103100, 20261205103101), whose issue_resolved_recompute takes the lock exclusive, and
+// the three of 20261206010101 and events_session_title not.
 //
-// Negative control: 20261205101959 without priority_tuples_priority_members_exclusive, and the test
+// Negative control: 20261206010000 without priority_tuples_priority_members_exclusive, and the test
 // fails naming priority_tuples_priority_members as a trigger with no twin.
 func TestEveryTriggerThatTakesThePriorityMembersLockExclusiveHasAFlagTwin(t *testing.T) {
 	t.Parallel()
@@ -159,7 +160,10 @@ func TestEveryTriggerThatTakesThePriorityMembersLockExclusiveHasAFlagTwin(t *tes
 		}
 		return named
 	}
-	for _, want := range []string{"issues_priority_members_insert", "issues_priority_members_parent", "priority_tuples_priority_members"} {
+	for _, want := range []string{
+		"issues_priority_members_insert", "issues_priority_members_parent", "priority_tuples_priority_members",
+		"issues_issue_resolved_insert", "issues_issue_resolved_update", "issue_components_issue_resolved", "issue_components_issue_resolved_moved",
+	} {
 		if !slices.Contains(names(exclusiveTriggers), want) {
 			t.Errorf("the analysis does not read %s as a trigger that takes the lock exclusive; it reads these: %v", want, names(exclusiveTriggers))
 		}

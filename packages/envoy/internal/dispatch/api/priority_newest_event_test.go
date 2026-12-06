@@ -383,7 +383,7 @@ func TestPriorityNewestEventAnswersMainsTime(t *testing.T) {
 //     columns that answers at most one row;
 //   - reads every table through an index in its newest event (requireKeyedBesideTheWalk), and
 //     reads no issues row of a member issue at all: it takes each member issue's last_seq and
-//     newest-event pair from priority_members (20261205102000), so it holds no member_issue
+//     newest-event pair from priority_members (20261206010100), so it holds no member_issue
 //     (requireNoMemberIssueRead). The rule the walking statement's member_issue is held to, one
 //     scan of issues that runs once (requireMemberIssueReadsIssuesOnce), is the bound against
 //     probing issues_pkey once for each member issue, which a statement that reads none keeps.
