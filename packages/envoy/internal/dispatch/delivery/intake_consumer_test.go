@@ -943,7 +943,7 @@ func TestTheConsumerConfigEqualsItsGenerationsPinnedRow(t *testing.T) {
 		t.Fatalf("generation %d has no pinned rows; add them with the configs it ships", consumerConfigGeneration)
 	}
 	tuning := newIntakeTuning()
-	delivery := newIntake(tuning, nil, nil, nil, nil, nil, nil, nil)
+	delivery := newIntake(tuning, nil, nil, nil, nil, nil, nil, unrenamed())
 	jobs := newJobIntake(tuning, nil, nil, nil, nil, nil, nil)
 	for _, config := range []natsgo.ConsumerConfig{delivery.config(delivery.tuning), jobs.config(jobs.tuning)} {
 		row, ok := rows[config.Durable]
