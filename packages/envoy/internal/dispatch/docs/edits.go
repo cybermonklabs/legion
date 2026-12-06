@@ -559,7 +559,9 @@ func (e *ErrFindCrossesSpan) named(fix, ownWrites string) string {
 // itself, which lands the markdown or the block outside it; for a reading, on the decision or the
 // ask holding it, since an anchor on a reading lands among the readings that block closes with;
 // and, where it lands after those readings and the rule holds it ahead of them, on the first of
-// them, which writes it there (pmdoc.BreakOf).
+// them, which writes it there (pmdoc.BreakOf), where the route's ask check takes that write too
+// (AheadRefused). No anchor outside the parent writes markdown holding a reading, which stands
+// only inside a decision or an ask (StandsInside).
 type ErrInsertDoesNotFit struct {
 	opIndex
 	// Op is the operation, "insert" or "move", Field the anchor's field, "after" or "before", and
@@ -570,6 +572,14 @@ type ErrInsertDoesNotFit struct {
 	// that block after its own content: the decision or the ask holding a reading (pmdoc.OuterOf).
 	pmdoc.RuleBreak
 	pmdoc.OuterBlock
+	// AheadRefused is why the same edit is refused on the anchor before RuleBreak's reading, which
+	// writes it ahead of the readings (aheadOfReadings), such as an ask over its length limit
+	// there. The refusal names that anchor only where AheadRefused is nil.
+	AheadRefused error
+	// StandsInside is the type of a block of the markdown that stands only inside the block it
+	// lands in, after that block's content (pmdoc.AdmitsAfterContent): a reading of a decision or
+	// an ask. The refusal names no anchor outside that block where it is set.
+	StandsInside string
 }
 
 func (e *ErrInsertDoesNotFit) Error() string {
@@ -586,17 +596,31 @@ func (e *ErrInsertDoesNotFit) Error() string {
 	if e.Op == "move" {
 		writes, rewrite = "land the block", ""
 	}
-	itself := fmt.Sprintf("anchor the %s on the %s itself%s to %s %s", e.Op, holder, blockAnchor(e.Field, e.HolderID), writes, outside)
+	var itself string
+	if e.StandsInside == "" {
+		itself = fmt.Sprintf("anchor the %s on the %s itself%s to %s %s", e.Op, holder, blockAnchor(e.Field, e.HolderID), writes, outside)
+	}
 	var fix string
 	switch {
+	case e.ReadingType != "" && e.AheadRefused == nil:
+		fix = fmt.Sprintf("anchor the %s on that %s%s to %s ahead of them",
+			e.Op, pmdoc.BlockNoun(e.ReadingType), blockAnchor("before", e.ReadingID), writes)
+		if itself != "" {
+			fix += ", or " + itself
+		}
 	case e.ReadingType != "":
-		fix = fmt.Sprintf("anchor the %s on that %s%s to %s ahead of them, or %s",
-			e.Op, pmdoc.BlockNoun(e.ReadingType), blockAnchor("before", e.ReadingID), writes, itself)
+		fix = fmt.Sprintf("ahead of them, %v", e.AheadRefused)
+		if itself != "" {
+			fix += "; " + itself
+		}
 	case e.OuterType != "":
 		fix = fmt.Sprintf("%sanchor the %s on the %s block holding it%s to %s beside that block",
 			rewrite, e.Op, pmdoc.BlockNoun(e.OuterType), blockAnchor(e.Field, e.OuterID), writes)
-	default:
+	case itself != "":
 		fix = rewrite + itself
+	default:
+		fix = fmt.Sprintf("write what that rule holds there; a %s stands only at the end of the %s, after its content, and nowhere outside it",
+			pmdoc.BlockNoun(e.StandsInside), holder)
 	}
 	return fmt.Sprintf("%s%s %s %q lands inside the %s %q, %s; %s", e.prefix(), e.Op, e.Field, e.Anchor, holder, e.HolderID, e.Clause(), fix)
 }
@@ -615,8 +639,10 @@ func blockAnchor(field, id string) string {
 // where pmdoc.IntroducedContentBreak finds nothing the insert breaks: where the rule holds them,
 // where the block holds the insert by no rule - a list that list content joins
 // (pmdoc.ValidDocument.ListBoundary) - and where the block already broke its rule, an ask a browser
-// edit left so, whose ask the batch's ask check weighs (validateEditedAskBlocks).
-func insertDoesNotFit(boundary pmdoc.Boundary, fragment *pmdoc.Node, field, anchor string) error {
+// edit left so, whose ask the batch's ask check weighs (validateEditedAskBlocks). valid is the
+// tree the insert writes, on which the insert anchored before the reading the refusal would name
+// is tried (aheadOfReadings).
+func insertDoesNotFit(valid pmdoc.ValidDocument, boundary pmdoc.Boundary, fragment *pmdoc.Node, field, anchor string) error {
 	holder := boundary.Holder
 	rule, broken := pmdoc.IntroducedContentBreak(holder, func() []*pmdoc.Node {
 		return slices.Concat(holder.Children[:boundary.Index], fragment.Children, holder.Children[boundary.Index:])
@@ -624,11 +650,72 @@ func insertDoesNotFit(boundary pmdoc.Boundary, fragment *pmdoc.Node, field, anch
 	if broken == "" {
 		return nil
 	}
-	return &ErrInsertDoesNotFit{
+	refusal := &ErrInsertDoesNotFit{
 		Op: "insert", Field: field, Anchor: anchor,
-		RuleBreak:  pmdoc.BreakOf(holder, rule, broken, holder.Children[:boundary.Index], fragment.Children, holder.Children[boundary.Index:]),
-		OuterBlock: pmdoc.OuterOf(boundary),
+		RuleBreak:    pmdoc.BreakOf(holder, rule, broken, holder.Children[:boundary.Index], fragment.Children, holder.Children[boundary.Index:]),
+		OuterBlock:   pmdoc.OuterOf(boundary),
+		StandsInside: standsInside(holder, fragment),
 	}
+	if refusal.ReadingID != "" {
+		refusal.AheadRefused = aheadOfReadings(valid, refusal.ReadingID, func(target pmdoc.Range) (*pmdoc.Node, error) {
+			ahead, err := valid.BlockBoundary(target, false)
+			if err != nil {
+				return nil, err
+			}
+			return landInsert(valid, ahead, pmdoc.Range{From: ahead.Position, To: ahead.Position}, fragment)
+		})
+	}
+	return refusal
+}
+
+// aheadOfReadings is why the edit a refusal of it would send on the anchor before readingID, the
+// first of the readings a block closes with (pmdoc.RuleBreak), is refused there: by write, the
+// edit's own write on that reading's range over valid, or by the ask check the route runs over
+// the tree that write leaves (validateEditedAskBlocks), which holds an ask to its length limit. It
+// is nil where both take it.
+func aheadOfReadings(valid pmdoc.ValidDocument, readingID string, write func(target pmdoc.Range) (*pmdoc.Node, error)) error {
+	target, err := valid.BlockRange(readingID)
+	if err != nil {
+		return err
+	}
+	out, err := write(target)
+	if err != nil {
+		return err
+	}
+	return validateEditedAskBlocks(valid.Node(), out)
+}
+
+// standsInside is the type of the first of fragment's blocks that stands only inside holder, the
+// block an insert lands in, after holder's own content (pmdoc.AdmitsAfterContent): a reading of a
+// decision or an ask. It is "" where none does, and for the document (holder nil).
+func standsInside(holder, fragment *pmdoc.Node) string {
+	if holder == nil {
+		return ""
+	}
+	for _, block := range fragment.Children {
+		if pmdoc.AdmitsAfterContent(holder.Type, block.Type) {
+			return block.Type
+		}
+	}
+	return ""
+}
+
+// landInsert writes with, an insert's blocks, at at, the position of boundary, where they land
+// (pmdoc.ValidDocument.BlockBoundary), or over the whole of an empty document. Splice validates
+// with as a document of its own, where a block that stands only inside its parent - a decision's
+// reading - stands nowhere, so with holding one is written among the children of the typed block
+// it lands in instead (pmdoc.SetBlockBody). That write finds the block by its id, so where another
+// block carries the id ahead of it, Splice refuses with instead.
+func landInsert(valid pmdoc.ValidDocument, boundary pmdoc.Boundary, at pmdoc.Range, with *pmdoc.Node) (*pmdoc.Node, error) {
+	holder := boundary.Holder
+	if standsInside(holder, with) == "" {
+		return valid.Splice(at, with)
+	}
+	id := blockID(holder)
+	if held, err := valid.BlockRange(id); err != nil || at.From <= held.From || at.From >= held.To {
+		return valid.Splice(at, with)
+	}
+	return pmdoc.SetBlockBody(valid.Node(), id, slices.Concat(holder.Children[:boundary.Index], with.Children, holder.Children[boundary.Index:]), nil)
 }
 
 // stampOperation gives index to an error that renders its own operation, and falls back to
@@ -1073,8 +1160,6 @@ func readBlockTokens(ids []string, tokens map[string]string) []model.EditBlockPr
 // of it: a delete what its removal takes (deletePreconditionBlocks), and a move the list or quote
 // its block's leaving empties (anchoredPreconditionBlocks). A replace removes no block: it rewrites
 // the typed block its with names under that block's own id (rewrittenTypedBlock).
-// An insert into a block requires that block alone, the one whose children the insert closes
-// (intoBlock).
 func operationPreconditionBlocks(tree *batchTree, op model.EditOp) (required []string, removed []int, rewritten []string, err error) {
 	into, inside, err := intoBlock(op)
 	switch {
@@ -2261,8 +2346,16 @@ func applyOperation(tree *batchTree, op model.EditOp, budget *pmdoc.WriteBudget)
 		if empty {
 			at = pmdoc.Range{From: 0, To: pmdoc.Size(tree.node)}
 		}
-		// Front matter opens only the document's start, so only there does the insert read it.
-		with, err := parseFragmentInput(op.Markdown, opensDocument(tree.node, at.From), budget, tree.node)
+		// A reading stands nowhere at a document's level, so markdown landing inside a typed block
+		// is read as that block's content (pmdoc.ParseFragmentInto): a reading anchored beside a
+		// decision's reading is read where it lands. Front matter opens only the document's start,
+		// so only markdown read at the document's level reads it.
+		var with *pmdoc.Node
+		if boundary.Holder != nil && pmdoc.IsTypedBlock(boundary.Holder.Type) {
+			with, err = uploadedInput(pmdoc.ParseFragmentInto(op.Markdown, boundary.Holder.Type, budget, tree.node))
+		} else {
+			with, err = parseFragmentInput(op.Markdown, opensDocument(tree.node, at.From), budget, tree.node)
+		}
 		if err != nil {
 			return nil, invalidMarkdownOp("markdown", err)
 		}
@@ -2280,10 +2373,10 @@ func applyOperation(tree *batchTree, op model.EditOp, budget *pmdoc.WriteBudget)
 				at = pmdoc.Range{From: boundary.Position, To: boundary.Position}
 			}
 		}
-		if err := insertDoesNotFit(boundary, with, anchorField(after), anchor); err != nil {
+		if err := insertDoesNotFit(valid, boundary, with, anchorField(after), anchor); err != nil {
 			return nil, err
 		}
-		out, err := valid.Splice(at, with)
+		out, err := landInsert(valid, boundary, at, with)
 		if err != nil {
 			return nil, invalidSchemaOp("markdown", err)
 		}
@@ -2367,12 +2460,19 @@ func applyOperation(tree *batchTree, op model.EditOp, budget *pmdoc.WriteBudget)
 		}
 		err = blockNotFound(tree, op, "block", op.Block, err)
 		// A moved block that parent's content rule cannot hold there is refused as an insert of it
-		// there is (insertDoesNotFit).
+		// there is (insertDoesNotFit), and the anchor before a reading is named only where the move
+		// is taken there (aheadOfReadings).
 		var doesNotFit *pmdoc.MoveDoesNotFitError
 		if errors.As(err, &doesNotFit) {
-			return nil, &ErrInsertDoesNotFit{
+			refusal := &ErrInsertDoesNotFit{
 				Op: "move", Field: field, Anchor: anchor, RuleBreak: doesNotFit.RuleBreak, OuterBlock: doesNotFit.OuterBlock,
 			}
+			if refusal.ReadingID != "" {
+				refusal.AheadRefused = aheadOfReadings(valid, refusal.ReadingID, func(target pmdoc.Range) (*pmdoc.Node, error) {
+					return valid.MoveBlock(op.Block, target, false)
+				})
+			}
+			return nil, refusal
 		}
 		if errors.Is(err, pmdoc.ErrMoveInsideItself) {
 			return nil, &ErrInvalidOp{Field: field, Reason: err.Error()}
@@ -2438,9 +2538,8 @@ type deleteTarget struct {
 // deleteOperation writes the delete op over tree, and answers what it removed, the one reading of
 // it (resolveDelete) that the batch records (applyBatch). A delete naming into, which is an
 // insert's alone (intoBlock), or naming both a block and a find, is refused before either is
-// read, as the write always has refused it. A block guard reads such a delete by its block
-// (operationPreconditionBlocks), so a guarded one naming a block the document does not carry is
-// refused naming that block.
+// read. A block guard reads such a delete by its block (operationPreconditionBlocks), so a guarded
+// one naming a block the document does not carry is refused naming that block.
 func deleteOperation(tree *batchTree, op model.EditOp) (deleteTarget, *pmdoc.Node, error) {
 	if _, _, err := intoBlock(op); err != nil {
 		return deleteTarget{}, nil, err
@@ -2549,12 +2648,50 @@ func deleteHeldBlock(tree *batchTree, op model.EditOp, target deleteTarget) (*pm
 	}
 	out, err := valid.DeleteBlockKeeping(target.block, target.held)
 	if errors.Is(err, pmdoc.ErrKeptBlocksDoNotFit) {
+		advice := "delete those blocks by an operation of their own, or write them outside that block"
+		if keepsBlockStandingInside(tree.node, target) {
+			advice = "delete those blocks by an operation of their own"
+		}
 		return nil, &ErrInvalidOp{Field: target.field, Reason: fmt.Sprintf(
-			"block %q holds blocks an earlier insert or move of this edit wrote inside it, which its delete keeps where it stood, and %v; delete those blocks by an operation of their own, or write them outside that block",
-			target.block, err,
+			"block %q holds blocks an earlier insert or move of this edit wrote inside it, which its delete keeps where it stood, and %v; %s",
+			target.block, err, advice,
 		)}
 	}
 	return out, invalidSchemaOp(target.field, blockNotFound(tree, op, target.field, target.block, err))
+}
+
+// keepsBlockStandingInside reports whether a block the delete of target keeps where target's block
+// stood stands only inside the block holding it (pmdoc.AdmitsAfterContent): a decision's or an
+// ask's reading, which no write puts outside that block. The kept blocks are the delete's own
+// (pmdoc.ValidDocument.DeleteBlockKeeping): each block inside target's that target.held does not
+// name, whole, found inside the blocks it does name.
+func keepsBlockStandingInside(tree *pmdoc.Node, target deleteTarget) bool {
+	var block *pmdoc.Node
+	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
+		if blockID(node) == target.block {
+			block = node
+		}
+		return block == nil
+	})
+	return block != nil && keptStandsInside(block, target.held)
+}
+
+// keptStandsInside is keepsBlockStandingInside below node, a block the delete removes.
+func keptStandsInside(node *pmdoc.Node, held map[string]struct{}) bool {
+	for _, child := range node.Children {
+		if id := blockID(child); id != "" {
+			if _, removed := held[id]; !removed {
+				if pmdoc.AdmitsAfterContent(node.Type, child.Type) {
+					return true
+				}
+				continue
+			}
+		}
+		if keptStandsInside(child, held) {
+			return true
+		}
+	}
+	return false
 }
 
 // anchorOf returns the one anchor beside a block an insert or a move names, after or before. An

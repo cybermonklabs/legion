@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
@@ -261,18 +262,23 @@ var namedAnchor = regexp.MustCompile(`\((after|before): "block:([^"]*)"\)`)
 // ahead of the readings, and one that would stand after a reading, between the readings or after
 // the last, is refused naming the first reading, before which it fits, and the decision itself; a
 // heading inserted or moved inside a reading is refused naming the decision, since an anchor on
-// the reading's own block lands among the readings. In the ask, whose rule holds no paragraph and
-// no second list after its options, such a write is refused before its reading and after it
-// alike, naming the rule, what breaks it and the ask itself; in an ask with no options, whose rule
-// holds a paragraph ahead of its readings, a paragraph after its last reading is refused naming
-// its first reading and the ask itself, as in the decision. Each anchor a refusal names is
-// followed: the edit sent again with its last op on that anchor is taken, by the batch and by the
-// ask check the route runs over the tree the batch writes (validateEditedAskBlocks), and the row
-// says where that op lands. A delete of a reading keeping a paragraph an earlier insert wrote into
-// it is taken where the paragraph then stands ahead of the decision's other reading, and refused
-// where it would stand after a reading or after the ask's options; a move of a reading is refused
-// naming the block holding it. Each row says main's answer, and why the edit's answer differs
-// where it does.
+// the reading's own block lands among the readings. A reading inserted beside one of the
+// decision's readings, or after its paragraph, lands among the readings it closes with; markdown
+// holding a reading that the rule cannot hold where it lands is refused naming no anchor outside
+// the decision, where a reading stands nowhere. In the ask, whose rule holds no paragraph and no
+// second list after its options, such a write is refused before its reading and after it alike,
+// naming the rule, what breaks it and the ask itself; in an ask with no options, whose rule holds
+// a paragraph ahead of its readings, a paragraph after its last reading is refused naming its
+// first reading and the ask itself, as in the decision, and one the ask's length limit cannot
+// hold ahead of its readings, inserted or moved there, is refused naming the ask alone. Each
+// anchor a refusal names is followed: the edit sent again with its last op on that anchor is
+// taken, by the batch and by the ask check the route runs over the tree the batch writes
+// (validateEditedAskBlocks), and the row says where that op lands. A delete of a reading keeping
+// a paragraph an earlier insert wrote into it is taken where the paragraph then stands ahead of
+// the decision's other reading, and refused where it would stand after a reading or after the
+// ask's options; a delete of the decision keeping a reading an earlier insert wrote into it is
+// refused advising that reading's own delete alone; a move of a reading is refused naming the
+// block holding it. Each row says main's answer, and why the edit's answer differs where it does.
 func TestAWriteIntoABlockClosingWithReadingsIsWeighedOverItsContent(t *testing.T) {
 	t.Parallel()
 	tree, err := pmdoc.ParseRendering(readingFixture)
@@ -295,11 +301,22 @@ func TestAWriteIntoABlockClosingWithReadingsIsWeighedOverItsContent(t *testing.T
 	if err != nil {
 		t.Fatal(err)
 	}
+	// long is a paragraph that puts the free-text ask over its length limit wherever the ask holds
+	// it, and longFirst a document holding it ahead of that ask.
+	long := strings.Repeat("a", contracts.DispatchEventBodyMax)
+	longFirst, err := pmdoc.ParseRendering(long + "\n\n" + freeTextAskFixture)
+	if err != nil {
+		t.Fatal(err)
+	}
+	longBlock := blockIDOfText(t, longFirst, long)
+	const limit = contracts.DispatchEventBodyMax
+	longAsk := AskWordingUnits("Which day?\n\n"+long, nil)
 	const (
 		moved, decided, asked, options, closing = "Moved.", "We ship on Friday.", "Which day?", "- Friday - Monday", "After."
 		r1, r2, r3                              = "r1[The agent reads it as Friday.]", "r2[The agent reads it as Monday.]", "r3[The agent reads it as Sunday.]"
-		r4, r5                                  = "r4[The agent reads it as Friday.]", "r5[The agent reads it as Monday.]"
+		r4, r5, r9                              = "r4[The agent reads it as Friday.]", "r5[The agent reads it as Monday.]", "r9[The agent reads it as Tuesday.]"
 		said, kept, heading, sunday             = "And say so.", "Kept.", "# Latency", "- Sunday"
+		reading                                 = ":::reading{#r9}\nThe agent reads it as Tuesday.\n:::"
 		askRule                                 = pmdoc.BlockContentParagraphsOptionalBulletList
 	)
 	outline := func(blocks ...string) string { return strings.Join(blocks, " | ") }
@@ -321,10 +338,11 @@ func TestAWriteIntoABlockClosingWithReadingsIsWeighedOverItsContent(t *testing.T
 		// what makes want better where the two differ.
 		want, main, why string
 		// holder, rule and broken are what an INSERT_DOES_NOT_FIT refusal names: the block the write
-		// lands in, its content rule and what breaks it. says is a stretch of the refusal's text.
-		holder       string
-		rule         pmdoc.BlockContentRule
-		broken, says string
+		// lands in, its content rule and what breaks it. says is a stretch of the refusal's text,
+		// and saysNot one it does not hold.
+		holder                string
+		rule                  pmdoc.BlockContentRule
+		broken, says, saysNot string
 		// follow is each anchor the refusal names, in the order it names them.
 		follow []followed
 	}{
@@ -365,6 +383,49 @@ func TestAWriteIntoABlockClosingWithReadingsIsWeighedOverItsContent(t *testing.T
 				{field: "before", block: "r1", want: outline(moved, d1(decided, said, r1, r2), theAsk, closing)},
 				{field: "after", block: "d1", want: outline(moved, decision, said, theAsk, closing)},
 			},
+		},
+		{
+			name: "a reading after the decision's first reading, between its readings",
+			ops:  []model.EditOp{{Op: "insert", After: "block:r1", Markdown: reading}},
+			want: outline(moved, d1(decided, r1, r9, r2), theAsk, closing), main: "INVALID_OP",
+			why: "main reads the reading at the document's level, where it writes the insert, and refuses it there; R3 lands it beside the first reading, inside the decision, among the readings it closes with",
+		},
+		{
+			name: "a reading before the decision's first reading",
+			ops:  []model.EditOp{{Op: "insert", Before: "block:r1", Markdown: reading}},
+			want: outline(moved, d1(decided, r9, r1, r2), theAsk, closing), main: "INVALID_OP",
+			why: "main reads the reading at the document's level, where it writes the insert, and refuses it there; R3 lands it beside the first reading, inside the decision, first of the readings it closes with",
+		},
+		{
+			name: "a reading after the decision's last reading",
+			ops:  []model.EditOp{{Op: "insert", After: "block:r2", Markdown: reading}},
+			want: outline(moved, d1(decided, r1, r2, r9), theAsk, closing), main: "INVALID_OP",
+			why: "main reads the reading at the document's level, where it writes the insert, and refuses it there; R3 lands it beside the last reading, inside the decision, last of the readings it closes with",
+		},
+		{
+			name: "a reading after the decision's paragraph",
+			ops:  []model.EditOp{{Op: "insert", After: decisionText, Markdown: reading}},
+			want: outline(moved, d1(decided, r9, r1, r2), theAsk, closing), main: "INVALID_OP",
+			why: "main reads the reading at the document's level, where it writes the insert, and refuses it there; R3 lands it beside the decision's paragraph, inside the decision, at the end of its content, ahead of its readings",
+		},
+		{
+			name: "a paragraph and a reading after the decision's first reading",
+			ops:  []model.EditOp{{Op: "insert", After: "block:r1", Markdown: said + "\n\n" + reading}},
+			want: "INSERT_DOES_NOT_FIT", main: "INVALID_OP",
+			why:    "main reads the reading at the document's level and refuses it there; R3 lands both in the decision, whose rule cannot hold the paragraph after a reading, and names only the anchor before the first reading, since no anchor outside the decision writes a reading",
+			holder: "d1", rule: pmdoc.BlockContentBlocks, broken: "a reading",
+			says:    `insert after "block:r1" lands inside the decision block "d1", after its reading "r1", and the readings it closes with stand last, after its content; anchor the insert on that reading (before: "block:r1") to write the markdown ahead of them`,
+			saysNot: `(after: "block:d1")`,
+			follow:  []followed{{field: "before", block: "r1", want: outline(moved, d1(decided, said, r9, r1, r2), theAsk, closing)}},
+		},
+		{
+			name: "a reading before the decision's paragraph",
+			ops:  []model.EditOp{{Op: "insert", Before: decisionText, Markdown: reading}},
+			want: "INSERT_DOES_NOT_FIT", main: "INVALID_OP",
+			why:    "main reads the reading at the document's level and refuses it there; R3 lands it in the decision, whose rule cannot hold a reading ahead of its content, and names no anchor, since no anchor outside the decision writes a reading",
+			holder: "d1", rule: pmdoc.BlockContentBlocks, broken: "a reading",
+			says:    `lands inside the decision block "d1", whose content rule, block+, cannot hold a reading there; write what that rule holds there; a reading stands only at the end of the decision block, after its content, and nowhere outside it`,
+			saysNot: `(before: "block:d1")`,
 		},
 		{
 			name: "a heading beside the decision",
@@ -440,6 +501,14 @@ func TestAWriteIntoABlockClosingWithReadingsIsWeighedOverItsContent(t *testing.T
 			says: `they would stand in the decision "d1", after its reading "r1", and the readings it closes with stand last, after its content`,
 		},
 		{
+			name: "the delete of the decision after an insert of a reading into it",
+			ops:  []model.EditOp{{Op: "insert", Into: "block:d1", Markdown: reading}, {Op: "delete", Block: "d1"}},
+			want: "INVALID_OP", main: outline(moved, theAsk, closing),
+			why:     "main's delete takes the decision with the reading the insert wrote into it; this change's delete keeps where the decision stood the blocks an earlier insert of the edit wrote inside it, and a reading stands nowhere outside a decision or an ask",
+			says:    `typed block "reading" "r9" stands only at the end of a decision or an ask, after that block's own content; delete those blocks by an operation of their own`,
+			saysNot: "write them outside that block",
+		},
+		{
 			name: "a second option list after the ask's question",
 			ops:  []model.EditOp{{Op: "insert", After: question, Markdown: sunday}},
 			want: "INSERT_DOES_NOT_FIT", main: outline(moved, decision, theAsk, sunday, closing),
@@ -496,6 +565,30 @@ func TestAWriteIntoABlockClosingWithReadingsIsWeighedOverItsContent(t *testing.T
 				{field: "before", block: "r4", want: a2(asked, said, r4, r5)},
 				{field: "after", block: "a2", want: outline(freeTextAsk, said)},
 			},
+		},
+		{
+			name: "a paragraph over the ask's length limit after the last reading of an ask with no options",
+			tree: freeText,
+			ops:  []model.EditOp{{Op: "insert", After: "block:r5", Markdown: long}},
+			want: "INSERT_DOES_NOT_FIT", main: outline(freeTextAsk, long),
+			why:    "main writes the paragraph beside the ask, where the anchor on the ask the refusal names writes it too; R3 lands it in the ask, whose rule cannot hold it after a reading, and the ask's length limit cannot hold it ahead of its readings",
+			holder: "a2", rule: askRule, broken: "a reading",
+			says: fmt.Sprintf(`insert after "block:r5" lands inside the ask block "a2", after its reading "r4", and the readings it closes with stand last, after its content; ahead of them, ask block "a2" is %d characters over the %d-character limit on its question and options (%d/%d); anchor the insert on the ask block itself (after: "block:a2") to write the markdown beside it`,
+				longAsk-limit, limit, longAsk, limit),
+			saysNot: `(before: "block:r4")`,
+			follow:  []followed{{field: "after", block: "a2", want: outline(freeTextAsk, long)}},
+		},
+		{
+			name: "a paragraph over the ask's length limit moved after the last reading of an ask with no options",
+			tree: longFirst,
+			ops:  []model.EditOp{{Op: "move", Block: longBlock, After: "block:r5"}},
+			want: "INSERT_DOES_NOT_FIT", main: outline(freeTextAsk, long),
+			why:    "main lands the paragraph beside the ask, where the anchor on the ask the refusal names lands it too; R3 lands it in the ask, whose rule cannot hold it after a reading, and the ask's length limit cannot hold it ahead of its readings",
+			holder: "a2", rule: askRule, broken: "a reading",
+			says: fmt.Sprintf(`move after "block:r5" lands inside the ask block "a2", after its reading "r4", and the readings it closes with stand last, after its content; ahead of them, ask block "a2" is %d characters over the %d-character limit on its question and options (%d/%d); anchor the move on the ask block itself (after: "block:a2") to land the block beside it`,
+				longAsk-limit, limit, longAsk, limit),
+			saysNot: `(before: "block:r4")`,
+			follow:  []followed{{field: "after", block: "a2", want: outline(freeTextAsk, long)}},
 		},
 		{
 			name: "a block moved before the ask's reading",
@@ -565,6 +658,9 @@ func TestAWriteIntoABlockClosingWithReadingsIsWeighedOverItsContent(t *testing.T
 			}
 			if !strings.Contains(err.Error(), test.says) {
 				t.Errorf("refusal = %q, want it to say %q", err.Error(), test.says)
+			}
+			if test.saysNot != "" && strings.Contains(err.Error(), test.saysNot) {
+				t.Errorf("refusal = %q, want it not to say %q", err.Error(), test.saysNot)
 			}
 			var refusal *ErrInsertDoesNotFit
 			if errors.As(err, &refusal) && (refusal.HolderID != test.holder || refusal.Rule != test.rule || refusal.Broken != test.broken) {
