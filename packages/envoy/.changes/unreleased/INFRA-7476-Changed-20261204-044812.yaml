@@ -11,6 +11,8 @@ body: |-
   records that it reads delta rows in `server_processes.version_forms` (2; a process of an earlier
   release reads 0). Once any build has written a delta row, this release is the lowest a rollback
   can go to: an earlier release reads a delta row as a file version.
+  The seed's block index uses the version form read from its database.
+  The `dispatch-seed --no-migrate` command also reads stored versions on the previous release's schema.
   Each version this release writes records the schema version that reads it
   (`artifact_versions.schema_version`; null for a file and for every version written before). A
   version that declares a schema version this build does not read is refused before any parse, as
