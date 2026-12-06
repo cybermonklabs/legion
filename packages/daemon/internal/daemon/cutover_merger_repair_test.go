@@ -108,6 +108,13 @@ const cutoverIdleTick = 250 * time.Millisecond
 // that wait was most of this test's time.
 const cutoverEntrySweep = time.Second
 
+// cutoverOutboxSweep is how often this test's daemon sweeps its outbox lanes (overrides.outboxSweep,
+// outboxLease in production). The boot's repair writes the mergers' start rows as a step of the
+// boot, before the outbox's lanes run, so no commit wakes a lane for them and they run at the
+// first sweep: at outboxLease that was 30 s of the wall clock between the boot and the starts the
+// test reads.
+const cutoverOutboxSweep = time.Second
+
 // TestTheCutoverStartsTheMergersTheOldBuildLeftStopped holds that the first boot of this release on
 // a record legion-v19.57.3 left gives a merging task to each merger nothing else would start
 // again, once, and that no later boot does it again (dispatch://INFRA-3274/spec R2). Under
@@ -567,6 +574,7 @@ func newCutoverRig(t *testing.T) *cutoverRig {
 	rig.o.githubAPI = rig.github(t)
 	rig.o.idleTick = cutoverIdleTick
 	rig.o.entrySweep = cutoverEntrySweep
+	rig.o.outboxSweep = cutoverOutboxSweep
 	relaunchable := true
 	rig.o.pluginRelaunchable = &relaunchable
 	return rig

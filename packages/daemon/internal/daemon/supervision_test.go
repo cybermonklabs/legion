@@ -755,6 +755,11 @@ func refuseRelease(t *testing.T, cfg config.Config, token claim.Token) func() {
 func TestRunRetriesAReleaseTheStoreRefusedAtTheNextOrphanSweep(t *testing.T) {
 	t.Parallel()
 	cfg := testConfig(t)
+	// The store's refusal leaves the claim's writes held for the probe interval after the claim is
+	// read again (supervise's reread, writesWaitUntil), and a release inside that window answers a
+	// wait, so the sweep's retries take the release only once it ends: a second after the refusal
+	// rather than testConfig's 30 s.
+	cfg.ProbeInterval = time.Second
 	project, _ := claim.ProjectToken(cfg.Project)
 	token, _ := claim.NewToken(project, "LEGION-3", claim.RolePlanner)
 	putClaim(t, cfg, supervise.Claim{

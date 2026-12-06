@@ -307,7 +307,12 @@ func TestResumeReleasesHeldWorkAtThePace(t *testing.T) {
 		// launch of the admitted issue, its architect's.
 		launches = 94
 	)
-	r := newPauseDaemonRig(t, func(cfg *config.Config) { cfg.AdmissionCap = roles + 10 })
+	// Issue 102 must be admitted by the resume's own passes, as the test checks below, rather than
+	// relying on the rig's recurring one-second admission pass over the project's issues.
+	r := newPauseDaemonRig(t, func(cfg *config.Config) {
+		cfg.AdmissionCap = roles + 10
+		cfg.ControllerWakeInterval = time.Hour
+	})
 	worker := func(n int) claim.Token { return r.token(r.issue(n), claim.RoleImplementer) }
 	noticed := []int{1, 2, 3, noticeOnly}
 	for n := 1; n <= roles; n++ {

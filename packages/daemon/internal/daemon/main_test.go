@@ -107,7 +107,7 @@ func TestMain(m *testing.M) {
 	}
 	os.Exit(testpg.Main("legion_daemon_test", func() int {
 		return scratchDispatchTemplate.Main("dispatch_scratch", migrateScratchDispatchTemplate, func() int {
-			return testbuild.Main(func() int { return testnats.Main(m) })
+			return testbuild.Main(func() int { defer prebuildScratchDispatch()(); return testnats.Main(m) })
 		})
 	}))
 }

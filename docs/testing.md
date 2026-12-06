@@ -1436,6 +1436,9 @@ and the standard library: Envoy's `internal/testpg` imports testcontainers.
 A test that needs one of envoy's binaries takes it from
 `packages/daemon/internal/testbuild`'s `EnvoyBinary`, which builds each command once per test
 process and removes the directory when `testbuild.Main` ends the run.
+`internal/daemon` starts its Dispatch and listener builds with `testbuild.Prebuild` before `m.Run`, on those same per-command builds, so the serial tests overlap them instead of the first parallel tests waiting behind them.
+The build inputs are captured before any test changes the environment or working directory.
+Its scratch Dispatch template starts through a background `Clone`; `TestMain` waits until that clone has captured its database server before running tests and waits for the warm-up before dropping the template.
 
 A test that needs the Envoy listener production runs, rather than the checkout's, takes
 `packages/daemon/internal/testenvoy`'s `Start` with the binary `testenvoy.PinnedBinary` answers:

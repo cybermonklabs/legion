@@ -1,6 +1,6 @@
 package daemon
 
-//ci:builds packages/envoy ./cmd/dispatch startScratchDispatchOn starts the dispatch command testbuild.EnvoyBinary builds, which runs go build ./cmd/dispatch in packages/envoy (`packages/daemon/internal/testbuild/testbuild.go#buildEnvoy`)
+//ci:builds packages/envoy ./cmd/dispatch ./cmd/listener prebuildScratchDispatch starts the shared command builds before tests run; startScratchDispatchOn and startIdleRigListener use their binaries (`packages/daemon/internal/testbuild/testbuild.go#goBuild`)
 
 import (
 	"bytes"
@@ -22,10 +22,10 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
-	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -604,32 +604,113 @@ type scratchDispatch struct {
 }
 
 // scratchDispatchTemplate is the database every scratch Dispatch's own is a file copy of: one
-// database brought to Dispatch's schema once per test binary, at the first clone
-// (migrateScratchDispatchTemplate), where each server's first start migrated an empty database of
-// its own. TestMain encloses the run in its Main, which waits for every clone's drop and then
-// drops the template; a binary whose tests start no scratch Dispatch migrates none.
+// database brought to Dispatch's schema once per test binary (migrateScratchDispatchTemplate), as
+// the process starts (prebuildScratchDispatch) or at the first clone, whichever reaches the
+// template's once first, where each server's first start migrated an empty database of its own.
+// TestMain encloses the run in its Main, which waits for every clone's drop and then drops the
+// template; the start's migration is waited for before that (prebuildScratchDispatch).
 // TestScratchDispatchTemplateMatchesFreshMigration holds a clone to a database migrated fresh.
 var scratchDispatchTemplate testdb.Template
 
-// scratchDispatchBinary is the cmd/dispatch the template's migration runs: the one
-// testbuild.EnvoyBinary built for this process. EnvoyBinary needs the test that waits on the
-// build, and the migration runs inside the first test's Clone with no test of its own, so
-// scratchDispatchDatabase names the binary here before it clones. Every caller names the same
-// path, since the build is one per process.
-var scratchDispatchBinary atomic.Pointer[string]
+// scratchDispatchPreparation holds the build and template warm-up started before any test runs.
+// started closes when Clone has captured its database server and entered its migration, before
+// m.Run may let a serial test change LEGION_TEST_PG_DSN. built closes when its binary is ready.
+// stop lets a migration still waiting for the build finish when the tests need no scratch server.
+var scratchDispatchPreparation *scratchDispatchWarmup
 
-// migrateScratchDispatchTemplate is scratchDispatchTemplate's migration: the database templateURL
-// names, brought to Dispatch's schema by the binary the first clone named.
+type scratchDispatchWarmup struct {
+	started, built, stop chan struct{}
+}
+
+// migrateScratchDispatchTemplate brings templateURL to Dispatch's schema with this process's
+// binary. The warm-up starts Clone before tests may change its database environment, but waits
+// for the binary here so that build and migration can overlap the tests' serial phase.
 func migrateScratchDispatchTemplate(ctx context.Context, templateURL string) error {
-	binary := scratchDispatchBinary.Load()
-	if binary == nil {
-		return errors.New("no cmd/dispatch was named before the scratch Dispatch template's first clone (scratchDispatchDatabase names it)")
+	if warm := scratchDispatchPreparation; warm != nil {
+		close(warm.started)
+		select {
+		case <-warm.built:
+		case <-warm.stop:
+			return context.Canceled
+		}
+	}
+	binary, err := testbuild.Built("./cmd/dispatch")
+	if err != nil {
+		return err
 	}
 	plain, err := stripPoolParams(templateURL)
 	if err != nil {
 		return err
 	}
-	return migrateDispatchDatabase(ctx, *binary, plain)
+	return migrateDispatchDatabase(ctx, binary, plain)
+}
+
+// prebuildScratchDispatch starts both command builds on the once EnvoyBinary uses, and one
+// scratchDispatchTemplate.Clone on the template's own once. It waits only until Clone has read
+// its server from the environment, before a serial test can change it; the migration then waits
+// for cmd/dispatch while m.Run starts the tests. The returned cleanup stops a migration still
+// waiting for its binary and waits for Clone and its drop before either enclosing Main tears down.
+func prebuildScratchDispatch() func() {
+	testbuild.Prebuild("./cmd/dispatch", "./cmd/listener")
+	if processDSN == "" {
+		return func() {}
+	}
+	warm := &scratchDispatchWarmup{
+		started: make(chan struct{}), built: make(chan struct{}), stop: make(chan struct{}),
+	}
+	scratchDispatchPreparation = warm
+	go func() {
+		// Built keeps a build's error on its once; the migration reads that same answer.
+		_, _ = testbuild.Built("./cmd/dispatch")
+		close(warm.built)
+	}()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		warmer := &templateWarmer{}
+		defer func() {
+			for _, cleanup := range slices.Backward(warmer.cleanups) {
+				cleanup()
+			}
+			if warmer.failed != "" {
+				fmt.Fprintf(os.Stderr, "the scratch Dispatch template's warm-up failed: %s\n", warmer.failed)
+			}
+		}()
+		scratchDispatchTemplate.Clone(warmer, "dispatch_scratch_test")
+	}()
+	select {
+	case <-warm.started:
+	case <-done:
+	}
+	return func() {
+		close(warm.stop)
+		<-done
+	}
+}
+
+// templateWarmer supplies the methods scratchDispatchTemplate.Clone uses without owning a test.
+// It keeps the clone's cleanup and reports a fatal before ending the warm-up goroutine. The nil
+// embedded TB makes an unexpected call fail rather than silently omit testing behavior.
+type templateWarmer struct {
+	testing.TB
+	cleanups []func()
+	failed   string
+}
+
+func (*templateWarmer) Helper() {}
+
+func (w *templateWarmer) Cleanup(f func()) { w.cleanups = append(w.cleanups, f) }
+
+func (*templateWarmer) Skip(...any) { runtime.Goexit() }
+
+func (w *templateWarmer) Fatal(args ...any) {
+	w.failed = fmt.Sprint(args...)
+	runtime.Goexit()
+}
+
+func (w *templateWarmer) Fatalf(format string, args ...any) {
+	w.failed = fmt.Sprintf(format, args...)
+	runtime.Goexit()
 }
 
 // migrateDispatchDatabase brings the database plainURL names to Dispatch's schema with
@@ -654,11 +735,10 @@ func migrateDispatchDatabase(ctx context.Context, binary, plainURL string) error
 	return nil
 }
 
-// scratchDispatchDatabase is a clone of scratchDispatchTemplate for a scratch Dispatch that binary
-// runs, dropped when t ends, as the plain URL a child process reads (stripPoolParams).
-func scratchDispatchDatabase(t *testing.T, binary string) string {
+// scratchDispatchDatabase is a clone of scratchDispatchTemplate for a scratch Dispatch server,
+// dropped when t ends, as the plain URL a child process reads (stripPoolParams).
+func scratchDispatchDatabase(t *testing.T) string {
 	t.Helper()
-	scratchDispatchBinary.CompareAndSwap(nil, &binary)
 	plain, err := stripPoolParams(scratchDispatchTemplate.Clone(t, "dispatch_scratch_test"))
 	if err != nil {
 		t.Fatal(err)
@@ -685,7 +765,7 @@ func stripPoolParams(dsn string) (string, error) {
 func startScratchDispatchOn(t *testing.T, options scratchDispatchOptions) *scratchDispatch {
 	t.Helper()
 	binary := testbuild.EnvoyBinary(t, "./cmd/dispatch")
-	database := scratchDispatchDatabase(t, binary)
+	database := scratchDispatchDatabase(t)
 	root := options.root
 	if root == "" {
 		root = filepath.Join("..", "..", "..", "..")
@@ -1034,7 +1114,7 @@ func TestScratchDispatchTemplateMatchesFreshMigration(t *testing.T) {
 		t.FailNow()
 	}
 
-	got := readDispatchDatabase(t, scratchDispatchDatabase(t, binary))
+	got := readDispatchDatabase(t, scratchDispatchDatabase(t))
 	if diffs := dispatchDatabaseDiff(want, got); len(diffs) > 0 {
 		t.Fatalf("a clone of the scratch Dispatch template differs from a database migrated fresh:\n%s", strings.Join(diffs, "\n"))
 	}
@@ -1047,7 +1127,7 @@ func TestScratchDispatchTemplateMatchesFreshMigration(t *testing.T) {
 		len(migrations), len(want.rows), len(want.rows)-emptyTables(want))
 
 	t.Run("control: a clone missing one seeded graph_tuples fact", func(t *testing.T) {
-		clone := scratchDispatchDatabase(t, binary)
+		clone := scratchDispatchDatabase(t)
 		ctx := testwait.Context(t)
 		conn, err := pgx.Connect(ctx, clone)
 		if err != nil {

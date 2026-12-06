@@ -238,6 +238,9 @@ type workflowRuntime struct {
 	// outboxSweep is how often the outbox sweeps its lanes (overrides.outboxSweep), which attach
 	// hands the outbox (outbox.sweepEvery); zero is outboxLease.
 	outboxSweep time.Duration
+	// retryBackoff is the outbox's wait before a failed row runs again (overrides.retryBackoff),
+	// which attach hands the outbox (outbox.retryBackoff); nil is record.RetryBackoff.
+	retryBackoff func(attempts int) time.Duration
 	// holdWarnAfter and holdWarnEvery bound the watchdog log a hold that never releases gets: zero
 	// means the production defaults. A test shortens both to bound how long the warning takes to
 	// observe.
@@ -2777,7 +2780,7 @@ func (w *workflowRuntime) attach(supervision *supervision) {
 	w.outbox.privateNameRules = supervision.plan.privateNameRules
 	w.outbox.podEnded = w.podEndsOn(supervision.supervisor.deps.Runtime)
 	w.outbox.prepareHandover = w.prepareHandover
-	w.outbox.sweepEvery = w.outboxSweep
+	w.outbox.sweepEvery, w.outbox.retryBackoff = w.outboxSweep, w.retryBackoff
 	w.outbox.lanePassed = w.outboxLanePass
 	w.outbox.engine = w.engine
 	if w.engine != nil {

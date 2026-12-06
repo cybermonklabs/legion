@@ -200,6 +200,10 @@ type outbox struct {
 	// backoff it makes due — sets it short through overrides.outboxSweep (attach), so the row runs
 	// at the next sweep rather than up to outboxLease of the wall clock later.
 	sweepEvery time.Duration
+	// retryBackoff is how long a failed row waits before it runs again, given its attempts before
+	// that run (retry): nil, in production, is record.RetryBackoff. Only a test sets it, through
+	// overrides.retryBackoff (attach), so the tries of a row it holds come in milliseconds.
+	retryBackoff func(attempts int) time.Duration
 	// lanePassed, when not nil, is called with a lane's key after each drain of the lane's rows
 	// (runLane): workflowRuntime.outboxLanePass, which attach hands it. nil, in production, calls
 	// nothing; only a test sets it, to count a lane's passes rather than wait out sweeps.
@@ -975,7 +979,11 @@ func statusRefusalTold(r *outbox, row record.OutboxRow, payload record.StatusWri
 // again then rather than climbing its backoff for days. A named moment already past is the backoff's.
 func (r *outbox) retry(ctx context.Context, row record.OutboxRow, cause error) error {
 	now := r.now().UTC()
-	delay := record.RetryBackoff(row.Attempts)
+	backoff := record.RetryBackoff
+	if r.retryBackoff != nil {
+		backoff = r.retryBackoff
+	}
+	delay := backoff(row.Attempts)
 	if after, _ := githubrest.RetryAfter(cause); after > delay {
 		delay = after
 	}

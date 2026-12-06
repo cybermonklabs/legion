@@ -136,6 +136,9 @@ type idleWakeRig struct {
 	baseline map[string]int
 	// toolsPath holds the rig's `legion` and `omp` stand-ins, made once.
 	toolsPath string
+	// entrySweep is how often each boot's daemon runs its entry sweep (idleRigOptions.EntrySweep),
+	// zero for the shipped minute.
+	entrySweep time.Duration
 
 	// stop ends the running daemon, and done answers when it has.
 	stopMu sync.Mutex
@@ -192,9 +195,12 @@ func newIdleWakeRig(t *testing.T, plans map[string]idleRigPlan, issues ...string
 // idleRigOptions is what a test changes of the rig's parts before it boots. ListenerEnv is each
 // NAME=VALUE the Envoy listener is started with beside the rig's own, such as the session windows
 // a test shortens so a session it stops hearing from is unresponsive, then gone, and its role
-// claim freed within the test.
+// claim freed within the test. EntrySweep, above zero, is how often the daemon runs its entry
+// sweep (overrides.entrySweep) in place of the shipped minute (entrySweepInterval), for a test
+// whose work only that sweep sends with no fact arriving, such as an owed entry's task.
 type idleRigOptions struct {
 	ListenerEnv []string
+	EntrySweep  time.Duration
 }
 
 // newIdleWakeRigWith is newIdleWakeRig with the parts opts changes.
@@ -241,13 +247,16 @@ func newIdleWakeRigWith(t *testing.T, opts idleRigOptions, plans map[string]idle
 	board.lists = true
 	cfg.DispatchURL = board.url
 	rig := &idleWakeRig{t: t, cfg: cfg, board: board, pool: pool, natsURL: natsURL, js: workflowJetStream(t, natsURL),
-		kube: newIssueSandboxAPI(), agents: newIdleRigAgents(t, pool), listener: listener, listenerEnv: opts.ListenerEnv,
+		kube: newIssueSandboxAPI(), agents: newIdleRigAgents(t, pool), listener: listener, listenerEnv: opts.ListenerEnv, entrySweep: opts.EntrySweep,
 		records: record.NewStore(), project: project, logs: &syncBuffer{}, built: &built{}, wakes: &passCount{}}
 	rig.pods = newIdleRigPods(t, func(string, string) (string, bool, bool) { return rig.address(), false, true },
 		cfg.Runtime.Kubernetes.SessionStore.Database,
 		func(context.Context, sessionproxy.Signer) (sessionproxy.Dialer, error) {
 			return idleRigDialer{address: idleRigHostPort(t, pool)}, nil
 		})
+	// Registered after the pods' stop (newIdleRigPods), so it runs before it, and before the
+	// daemon's own stop, which boot registers later, so it runs after that stop.
+	t.Cleanup(rig.agents.endProcesses)
 	rig.kube.serve(t)
 	// Boot reads runtime.kubernetes' kubeconfig whatever runtime it is given (readSandbox,
 	// kubeClient), and with none it reads the pod's in-cluster credentials, so the rig names its
@@ -518,7 +527,7 @@ func (r *idleWakeRig) boot() {
 	logger := slog.New(slog.NewJSONHandler(io.MultiWriter(r.logs, r.logFile()), &slog.HandlerOptions{Level: slog.LevelDebug}))
 	go func() {
 		done <- run(ctx, r.cfg, logger, overrides{
-			listen: heldListen, runtime: r.newRuntime, clock: stillClock{}, idleTick: idleRigTick, outboxSweep: idleRigOutboxSweep,
+			listen: heldListen, runtime: r.newRuntime, clock: stillClock{}, idleTick: idleRigTick, outboxSweep: idleRigOutboxSweep, entrySweep: r.entrySweep,
 			workflowTokens: idleRigAppTokens{workflowTokenRecorder: &workflowTokenRecorder{}}, githubAPI: repositoriesGitHub(r.t),
 			wakeTicked: func(time.Time) { r.wakes.pass() },
 		})

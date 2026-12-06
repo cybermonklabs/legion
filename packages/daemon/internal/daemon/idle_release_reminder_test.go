@@ -265,10 +265,12 @@ func (r *pauseRig) idleDecisionWithPastDueReminder(c supervise.Claim) (workflow.
 // changes leaves the implementer's row: its completion gone and its entry raised above the one
 // the claim was given, with no task of that entry queued. The admission pass's owed-entry repair
 // (workflow.OwedEntry) sends that entry's task, and the task brings the pod back: the role
-// registers again and is given a task.
+// registers again and is given a task. With no fact arriving, that pass runs at the entry sweep,
+// which this rig runs every second (idleRigOptions.EntrySweep) rather than every minute: the
+// sweeps of the wait for no false wake read the completion that stands and send nothing.
 func TestIdleOfAClaimThatOwesNothingGetsItsPodBackForItsNextWork(t *testing.T) {
 	t.Parallel()
-	rig := newIdleWakeRig(t, nil, idleRigOwesNothing)
+	rig := newIdleWakeRigWith(t, idleRigOptions{EntrySweep: time.Second}, nil, idleRigOwesNothing)
 	issue := rig.issue(idleRigOwesNothing)
 	token := rig.token(issue)
 	rig.awaitStartTask(issue)

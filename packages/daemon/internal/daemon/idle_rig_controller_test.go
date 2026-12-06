@@ -45,14 +45,14 @@ import (
 // session's consumer reads that topic from the stream's end.
 
 // idleRigControllerListenerEnv is the listener's session windows for the controller cases: a
-// session is live for ten seconds after its last registration and gone ten seconds after that,
+// session is live for four seconds after its last registration and gone four seconds after that,
 // and both reapers run every second, so a session that stops registering has its role claim freed
-// about 21 s later. The rig's implementer is the issue's pod, which registers again every
-// idleRigRegistrationRefresh (ExitsAsReleasedInProduction), inside the live window, so only the
-// controller stand-in goes away.
+// about 9 s later. The rig's implementer is the issue's pod, which registers again every
+// idleRigControllerRefresh (ExitsAsReleasedInProduction, RegistrationRefreshSeconds), inside the
+// live window, so only the controller stand-in goes away.
 var idleRigControllerListenerEnv = []string{
-	"ENVOY_SESSION_LIVE_WINDOW=10s",
-	"ENVOY_SESSION_GONE_HORIZON=20s",
+	"ENVOY_SESSION_LIVE_WINDOW=4s",
+	"ENVOY_SESSION_GONE_HORIZON=8s",
 	"ENVOY_ROLE_CLAIM_REAP_INTERVAL=1s",
 	"ENVOY_SESSION_REAP_INTERVAL=1s",
 }
@@ -61,16 +61,16 @@ const (
 	// idleRigControllerHeartbeat is how often the controller stand-in registers again while it
 	// beats, five times inside the shortened live window, as pi-envoy's 90 s heartbeat is inside
 	// the five-minute one.
-	idleRigControllerHeartbeat = 2 * time.Second
+	idleRigControllerHeartbeat = 800 * time.Millisecond
+	// idleRigControllerRefresh is how often the controller cases' pod registers again
+	// (idleRigPlan.RegistrationRefreshSeconds): twice inside the shortened live window, where the
+	// other rigs' idleRigRegistrationRefresh would leave it unresponsive between two.
+	idleRigControllerRefresh = 2 * time.Second
 	// idleRigControllerNoticeWait bounds a controller notice reaching the controller once its
 	// session holds the role: the outbox's sweep finds a row the rig's own engine wrote within
 	// outboxLease (30 s), and a row that has waited retries at most RetryBackoffMost (64 s) later,
 	// so three minutes is twice the longest wait the daemon's own clock gives it.
 	idleRigControllerNoticeWait = 3 * time.Minute
-	// idleRigControllerSettle is how long the count is read again after the first copy arrived:
-	// a second copy of one notice is a kept-lane or takeover copy, which the listener hands over
-	// within seconds of the claim.
-	idleRigControllerSettle = 20 * time.Second
 )
 
 // idleRigHeld is the name the controller cases give the rig's one issue.
@@ -107,7 +107,7 @@ func TestIdleRigAControllerAwayUntilItsClaimIsFreedIsGivenTheHoldOnceItClaimsIts
 	})
 	controller.holdRole()
 
-	controller.awaitGivenOnce("held on " + issue.key)
+	controller.awaitGivenOnce(issue)
 }
 
 // R2 (b): the controller session keeps registering and reads no frame; the hold is published and
@@ -132,7 +132,7 @@ func TestIdleRigAControllerThatReadsNoFrameAndEndsIsGivenTheHoldOnceWhenItComesB
 	controller.beat(nil)
 	controller.holdRole()
 
-	controller.awaitGivenOnce("held on " + issue.key)
+	controller.awaitGivenOnce(issue)
 }
 
 // R2 (c): as (a), but the session that claims the role after the old one's claim was freed, with
@@ -157,7 +157,7 @@ func TestIdleRigANewControllerSessionIsGivenTheHoldItsPredecessorWasAwayFor(t *t
 	successor.beat(nil)
 	successor.holdRole()
 
-	successor.awaitGivenOnce("held on " + issue.key)
+	successor.awaitGivenOnce(issue)
 	if n := old.given("held on " + issue.key); n != 0 {
 		t.Fatalf("the controller session that went away was given the hold %d times, want none: it was gone before the hold", n)
 	}
@@ -169,7 +169,7 @@ func TestIdleRigANewControllerSessionIsGivenTheHoldItsPredecessorWasAwayFor(t *t
 func newIdleRigControllerRig(t *testing.T) *idleWakeRig {
 	t.Helper()
 	return newIdleWakeRigWith(t, idleRigOptions{ListenerEnv: idleRigControllerListenerEnv}, map[string]idleRigPlan{
-		idleRigHeld: {TakeTurn: true, ExitsAsReleasedInProduction: true},
+		idleRigHeld: {TakeTurn: true, ExitsAsReleasedInProduction: true, RegistrationRefreshSeconds: int(idleRigControllerRefresh / time.Second)},
 	}, idleRigHeld)
 }
 
@@ -538,12 +538,14 @@ func (c *idleRigController) summaries() string {
 	return strings.Join(all, "; ")
 }
 
-// awaitGivenOnce waits for the session to be given summary and then reads the count again once
-// idleRigControllerSettle has passed: it must be one event, given once. A session never given it
-// fails naming the count, 0. For diagnosis, also print the listener's answers on the current
-// controller role topic and the legacy controller topic. The caller records omit the notice text.
-func (c *idleRigController) awaitGivenOnce(summary string) {
+// awaitGivenOnce waits for the session to be given the hold of issue and then reads the count again
+// once no further copy can be on its way (awaitSettled): it must be one event, given once. A
+// session never given it fails naming the count, 0. For diagnosis, also print the listener's
+// answers on the current controller role topic and the legacy controller topic. The caller records
+// omit the notice text.
+func (c *idleRigController) awaitGivenOnce(issue idleRigIssue) {
 	c.t.Helper()
+	summary := "held on " + issue.key
 	defer func() {
 		roleTopic := notify.RoleTopicPrefix + c.rig.controllerRole()
 		for _, line := range c.rig.listener.publishesTo(roleTopic, c.rig.controllerNoticeTopic()) {
@@ -556,9 +558,38 @@ func (c *idleRigController) awaitGivenOnce(summary string) {
 	if !testwait.Holds(idleRigControllerNoticeWait, idleRigPoll, func() bool { return c.given(summary) != 0 }) {
 		c.t.Fatalf("the controller %s was given %q 0 times in %s, want exactly once", c.session, summary, idleRigControllerNoticeWait)
 	}
-	time.Sleep(idleRigControllerSettle)
+	c.awaitSettled(issue)
 	if n := c.given(summary); n != 1 {
 		c.t.Fatalf("the controller %s was given %q %d times, want exactly once", c.session, summary, n)
 	}
 	c.t.Logf("the controller %s was given %q once, in %d relay frames", c.session, summary, c.framesOf(summary))
+}
+
+// awaitSettled waits, to the test binary's deadline, until no copy of issue's hold can still be on
+// its way to the session: the daemon's outbox holds no controller notice row of the issue, so it
+// publishes the hold no more, and the session's own consumer on the stream holds nothing pending
+// and nothing unacknowledged, so every message stored for the session, a second copy of the hold
+// among them, has been relayed to this process and answered done (relayed). A kept-lane or
+// takeover copy the listener hands over is a message stored for the session too, and keeps the
+// event id of the message it copies, which given counts once.
+func (c *idleRigController) awaitSettled(issue idleRigIssue) {
+	c.t.Helper()
+	consumer := idleRigSessionConsumerPrefix + c.session
+	var last string
+	idleRigEventually(c.t, "no copy of the hold of "+issue.key+" left on its way to the controller "+c.session, func() bool {
+		rows := c.rig.controllerNoticeRows(issue)
+		read, err := c.rig.js.Consumer(context.Background(), idleRigStream, consumer)
+		if err != nil {
+			last = fmt.Sprintf("%d notice rows, consumer %s: %v", rows, consumer, err)
+			return false
+		}
+		info, err := read.Info(context.Background())
+		if err != nil {
+			last = fmt.Sprintf("%d notice rows, consumer %s: %v", rows, consumer, err)
+			return false
+		}
+		last = fmt.Sprintf("%d notice rows, consumer %s: %d pending, %d unacknowledged", rows, consumer, info.NumPending, info.NumAckPending)
+		return rows == 0 && info.NumPending == 0 && info.NumAckPending == 0
+	})
+	c.t.Logf("nothing of the hold of %s is left on its way to the controller %s (%s)", issue.key, c.session, last)
 }

@@ -207,6 +207,11 @@ type overrides struct {
 	// outboxSweep is how often the outbox sweeps its lanes (outbox.sweepEvery, which attach hands
 	// it); zero is outboxLease.
 	outboxSweep time.Duration
+	// retryBackoff is how long the outbox waits before it runs a failed row again, given the row's
+	// attempts before that run (outbox.retryBackoff, which attach hands it); nil is
+	// record.RetryBackoff, the shipped binary's one second doubled to RetryBackoffMost. Only a test
+	// sets it, to let a row's tries come in milliseconds rather than wait out the backoff's seconds.
+	retryBackoff func(attempts int) time.Duration
 	// controllerRetry is the first wait before a failed daemon-launched controller is retried; zero
 	// is controllerRetryFirst.
 	controllerRetry time.Duration
@@ -711,7 +716,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		boot, cancelAfterMint = bootBudget(ctx, budget)
 		defer cancelAfterMint()
 		workflow.controllerFirstWake, workflow.idleTick, workflow.mergeStateRetry, workflow.entrySweep = o.controllerFirstWake, o.idleTick, o.mergeStateRetry, o.entrySweep
-		workflow.outboxSweep = o.outboxSweep
+		workflow.outboxSweep, workflow.retryBackoff = o.outboxSweep, o.retryBackoff
 		workflow.wakeTicked, workflow.outboxLanePass = o.wakeTicked, o.outboxLanePass
 		workflow.catchUpRetryDelay = o.catchUpRetry
 		workflow.controllerTicks = o.controllerTicks
@@ -1409,16 +1414,17 @@ func daemonBrokerClient(cfg config.Config, getenv func(string) string, log *slog
 }
 
 // RecordBrokerTLSTimeouts has every client cipherclient.HTTPClient makes in this process from then
-// on send over http.DefaultTransport with a record of each TLS handshake timeout it meets (r),
-// which hands the call the transport's own error, so the call fails as it would without it
-// (cipherclient.SetTransport). Those clients are a trade's at the secrets broker and the ones
-// cipherclient.MachineIdentity hands its pool and github-actions identities for their exchanges,
-// so a caller calls it before it reads its identity. The two processes of legion that trade at the
-// broker call it: the daemon, for its Dispatch credential (daemonBrokerClient, with tlsTimeouts),
-// and `legion controller start`, for its check of the controller's (cmd/legion's
-// controllerDispatchBroker); every other process of legion keeps cipherclient's default.
+// on send over tlsTimeoutBase, which is http.DefaultTransport in production, with a record of each
+// TLS handshake timeout it meets (r), which hands the call the transport's own error, so the call
+// fails as it would without it (cipherclient.SetTransport). Those clients are a trade's at the
+// secrets broker and the ones cipherclient.MachineIdentity hands its pool and github-actions
+// identities for their exchanges, so a caller calls it before it reads its identity. The two
+// processes of legion that trade at the broker call it: the daemon, for its Dispatch credential
+// (daemonBrokerClient, with tlsTimeouts), and `legion controller start`, for its check of the
+// controller's (cmd/legion's controllerDispatchBroker); every other process of legion keeps
+// cipherclient's default.
 func RecordBrokerTLSTimeouts(r *tlstimeout.Recorder) {
-	cipherclient.SetTransport(tlstimeout.Transport(http.DefaultTransport, r))
+	cipherclient.SetTransport(tlstimeout.Transport(tlsTimeoutBase(), r))
 }
 
 // tradeTransient is every failed trade but a refusal no retry cures

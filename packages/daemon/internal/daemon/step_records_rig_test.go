@@ -309,10 +309,17 @@ func (r *stepRecordsRig) seed(rank string, seq int64, spec string) {
 	writePrompt(t, r.cfg, architect)
 }
 
+// stepRecordsOutboxSweep is how often a walk's daemon sweeps its outbox lanes (overrides.outboxSweep,
+// outboxLease in production). A row no commit wakes a lane for runs at the next sweep, and at
+// outboxLease that is up to 30 s of the wall clock per such row: a walk waits on such rows, as
+// a re-admission's resume or a production check's wake that the test makes due behind the daemon.
+const stepRecordsOutboxSweep = time.Second
+
 // boot starts the whole daemon on the store as it stands, over a fake runtime of its own. Every
 // boot writes to one log and bounds its reads of an agent's calls by one clock. The first boot
 // makes both, so the rigs built by a literal of their own (newOwnerStepsRig, inFlightRig) get
-// them too.
+// them too. Every boot sweeps its outbox every stepRecordsOutboxSweep and retries a failed row on
+// testRetryBackoff.
 func (r *stepRecordsRig) boot() {
 	r.t.Helper()
 	if r.logs == nil {
@@ -331,6 +338,7 @@ func (r *stepRecordsRig) boot() {
 	o := fakeRuntime(r.rt, r.built)
 	o.workflowTokens = &workflowTokenRecorder{}
 	o.githubAPI = r.github.url
+	o.outboxSweep, o.retryBackoff = stepRecordsOutboxSweep, testRetryBackoff
 	o.streamWaitBegan = func(token claim.Token) {
 		select {
 		case r.waits <- token:

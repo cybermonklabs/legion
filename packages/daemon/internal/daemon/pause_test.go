@@ -296,7 +296,12 @@ func TestARoundsBoundCountsTheHeldPodOnToTheLetOutOfItsLastHeldLaunch(t *testing
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			const others = 84
-			r := newPauseDaemonRig(t, func(cfg *config.Config) { cfg.AdmissionCap = others + 10 })
+			// Facts still run their admission passes, but this test reads no periodic admission.
+			// Do not repeat the rig's one-second pass over all 85 issues beside the pacing's turns.
+			r := newPauseDaemonRig(t, func(cfg *config.Config) {
+				cfg.AdmissionCap = others + 10
+				cfg.ControllerWakeInterval = time.Hour
+			})
 			// The update rounds' sweep runs beside the machines (overrides.orphanSweep), reading the
 			// test clock at each pass. Each pass asks the fake runtime of every pod, which records each
 			// call, so a second keeps that record small over 85 pods.
