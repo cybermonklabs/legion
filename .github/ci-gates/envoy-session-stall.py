@@ -58,6 +58,10 @@ GATE = gate("envoy_session_stall", STALL, runs=[
     ("packages/contracts/**", at(STALL, "Build contracts for the stall suites")),
     ("packages/envoy/scripts/count-filters/**",
      f"{at(STALL, COUNT_FILTERS_TYPECHECK)} and {at(STALL, COUNT_FILTERS_STEP)}"),
+    ("packages/proof-editor/src/**",
+     f"{at(STALL, COUNT_FILTERS_TYPECHECK)}: count-filters.ts imports "
+     "packages/dispatch/web/src/features/inbox/list-row.ts, whose type import of "
+     "features/refs/routes.ts imports @legion/proof-editor/display"),
     (BROKER_CLIENT_SRC, f"{at(STALL, 'Stall test of claude-envoy')} runs packages/claude-envoy/bin/envoy-channel.ts, whose bun build loads six of @legion/cipher-client's seven modules through packages/envoy-client/src/broker-credential.ts's imports of brokerTokenClient, chooseSignIn and isFinalRefusal"),
     # The pool every suite step queues its suite through, and whose wait is the job's verdict on
     # them, so a change to the pool must start this job.
