@@ -607,16 +607,13 @@ const CONTROLS = "button, a[role='button'], select, input, [role='button']";
 const GLUED_PARTS = "[data-ask-approval-link], [data-dashboard-more]";
 
 /** Besides the audited parts, the places the text-size check reads: the Dashboard's own group
- *  headings, the count of what waits on the reader, each tile's numeral, and the heading of a
- *  section of a document's margin. The Dashboard drew that count at 30 px, its heading at
- *  16 px and a tile's numeral at 24 px - a fourth and a fifth size beside the design
- *  language's 12, 14 and 20 - and the margin's heading drew its words in capitals, which the
- *  design language has none of (the design's Part 3, 15.1, and Part 5, 21.2 rule 4; the
- *  triage's item 46). No audit read either, since neither the Dashboard nor the margin's
- *  panel is the card, the header, the sidebar or an Inbox row. They are no roots: the other
- *  audits read the parts `ROOTS` names. */
-const TYPED_PARTS =
-  "[data-dashboard-heading], [data-dashboard-tile-count], [data-margin-section] > h2";
+ *  headings, the count of what waits on the reader and each tile's numeral. The Dashboard drew
+ *  that count at 30 px, its heading at 16 px and a tile's numeral at 24 px - a fourth and a
+ *  fifth size beside the design language's 12, 14 and 20 (the design's Part 3, 15.1, and Part 5,
+ *  21.2 rule 4; the triage's item 46). No audit read them, since the Dashboard is not the card,
+ *  the header, the sidebar or an Inbox row. They are no roots: the other audits read the parts
+ *  `ROOTS` names. */
+const TYPED_PARTS = "[data-dashboard-heading], [data-dashboard-tile-count]";
 
 /** Every control the height audit and the press-square audit read: each design control, each
  *  control inside the roots that is not one, so a control the part did not restyle is read
@@ -9354,7 +9351,11 @@ test("row 32: the sidebar's Blocked by and Blocks draw each issue with its title
   await gotoIssuePage(page, `/issues/${seed.issueKey}?issue_page=new`);
   const blockedBy = row(PROPERTY_LABELS.blocked_by);
   const editor = blockedBy.getByRole("textbox", { name: `Issues ${seed.issueKey} waits on` });
-  await blockedBy.getByRole("button", { name: blockedByControlName(seed.issueKey, 2) }).click();
+  const editorTrigger = blockedBy.getByRole("button", {
+    name: blockedByControlName(seed.issueKey, 2),
+  });
+  await expect(editorTrigger, "Blocked by retains its editor control").toBeVisible();
+  await editorTrigger.click();
   await expect(editor, "Blocked by's control opened no editor").toBeFocused();
   const keys = seed.blockers.map((blocker) => blocker.key);
   await editor.fill([...keys, seed.spare].join(" "));

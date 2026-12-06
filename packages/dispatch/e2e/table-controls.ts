@@ -36,7 +36,7 @@ import {
 import { inboxList, inboxRow, readingViewOf, selectRow } from "./inbox-pane";
 import { isThreadRow, seedCommentThread } from "./inbox-threads";
 import { hasReadingPane } from "./reading-pane";
-import { expandedState, settledState } from "./settled";
+import { expandedState, settledState, settledValue } from "./settled";
 import { assertPageFits } from "./unclipped";
 
 /** The ten pages R8 names, spelled as a failure spells them. */
@@ -2343,8 +2343,11 @@ async function expectNarrowingsListed(
         held,
         `${at}: the panel's fields hold no ${field} that "${chip}" names`
       ).toBeVisible();
+      const values = await settledValue(`${at}: the panel's ${field} field's values`, () =>
+        held.getAttribute("title")
+      );
       expect(
-        (await held.getAttribute("title"))?.split(", "),
+        values?.split(", "),
         `${at}: the panel's ${field} field does not hold the value "${chip}" names`
       ).toContain(value);
     }

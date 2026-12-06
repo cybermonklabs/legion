@@ -23,6 +23,7 @@ import {
   withOpenedAsk,
 } from "./api";
 import { asSession } from "./inbox-threads";
+import { settledValue } from "./settled";
 import { expect, type Locator, type Page, test } from "./test";
 
 /** The agent that asks, as a Legion role's session asks. */
@@ -102,7 +103,7 @@ async function answeredApproval(
 
 /** The widths a row reads: 1440 and 390 px with a mouse, and on the `iphone` project 390 px
  *  alone, with touch. */
-function widths(): readonly (1440 | 390)[] {
+function projectWidths(): readonly (1440 | 390)[] {
   return test.info().project.name === "iphone" ? [390] : [1440, 390];
 }
 
@@ -156,7 +157,7 @@ test("d4 CR-25: the thread head draws its order control only from two replies @p
   await project();
   const one = await openQuestion("Hold the ledger's cost under its cap", 1);
   const two = await openQuestion("Hold the mirror's cost under its cap", 2);
-  for (const width of widths()) {
+  for (const width of projectWidths()) {
     const single = await threadsCard(page, one, width);
     await expect(
       single.locator("[data-thread-head]").first(),
@@ -196,7 +197,7 @@ test("d4 CR-26: an answered approval request's head says Approved vN or Changes 
     "Request changes",
     "The archive's step needs its own section."
   );
-  for (const width of widths()) {
+  for (const width of projectWidths()) {
     for (const [seed, word, named] of [
       [approved, "Approved v1", "the approved request"],
       [changes, ASK_CARD_WORDS.changes_requested, "the request whose changes were asked"],
@@ -210,7 +211,9 @@ test("d4 CR-26: an answered approval request's head says Approved vN or Changes 
         `${named} at ${width} px: its head never says Answered`
       ).not.toContainText(ASK_CARD_WORDS.answered);
       if (width === 390) {
-        const head = await headRows(card);
+        const head = await settledValue(`${named} at 390 px: the card's head`, () =>
+          headRows(card)
+        );
         expect
           .soft(
             head.rows,
@@ -317,7 +320,7 @@ test("d4 CR-26 history: a later document review cannot relabel a settled request
       selected: [later],
       text: later === "Request changes" ? "Keep the rollback documented." : undefined,
     });
-    for (const width of widths()) {
+    for (const width of projectWidths()) {
       const card = await threadsCard(page, seed, width);
       await expect(
         card.locator("[data-ask-card-head] [data-ask-state]"),
@@ -351,7 +354,7 @@ test("d4 CR-20: a question's free text beside its pick stands under Other, an ap
   });
   const reason = "The archive's step needs its own section.";
   const approval = await answeredApproval("The archive's rollout plan", "Request changes", reason);
-  for (const width of widths()) {
+  for (const width of projectWidths()) {
     const card = await threadsCard(page, question, width);
     const record = card.getByTestId(`ask-${question.askId}`);
     const other = record.getByText(ASK_RECORD_WORDS.other, { exact: true });
@@ -403,7 +406,7 @@ test("d4 CR-24 and CR-28: Referenced by stands under a settled ask's controls, a
     })
     .toBeGreaterThan(0);
   const open = await openQuestion("The mirror's renewal, before the cap moves", 1);
-  for (const width of widths()) {
+  for (const width of projectWidths()) {
     const card = await threadsCard(page, settled, width);
     const references = card.getByRole("button", { name: /^Referenced by \(1\)$/ });
     await expect(references, `the settled ask at ${width} px: Referenced by`).toHaveCount(1);
@@ -455,7 +458,7 @@ test("d4 CR-21: a settled card's priority draws no chevron, and an option's addr
   ]);
   const settled = await openQuestion("The mirror's renewal, before the cap moves", 0);
   await answerAsk(settled.askId, { expected_edited_at: null, selected: [OPTIONS[0]] });
-  for (const width of widths()) {
+  for (const width of projectWidths()) {
     const openCard = await threadsCard(page, open, width);
     const option = openCard.locator("[data-ask-options] label").first();
     await expect(option, `the open ask at ${width} px: its first option`).toBeVisible();
@@ -618,7 +621,7 @@ test("d4 CR-21: a citation keeps its run of separators on one line, so no line o
     asker
   );
   const citation = `${seed.issueKey} · comment by ${reviewer.title} · edited`;
-  for (const width of widths()) {
+  for (const width of projectWidths()) {
     const card = await threadsCard(page, seed, width);
     const link = card.locator(`[data-reply] a[data-dispatch-ref="${address}"]`);
     await expect(link, `the reply at ${width} px: its citation`).toHaveText(citation);

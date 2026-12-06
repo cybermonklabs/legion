@@ -36,7 +36,7 @@ async function seedTallSidebar(): Promise<string> {
 
 /** A mounted box after layout has settled, not a loading-state measurement. */
 async function boxOf(locator: Locator) {
-  const box = await locator.boundingBox();
+  const box = await settledValue(`${locator}'s box`, () => locator.boundingBox());
   if (box === null) throw new Error(`${locator} has no box`);
   return box;
 }
