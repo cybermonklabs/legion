@@ -1936,15 +1936,16 @@ function InboxBody({
    *  (`forgetPaneReturn`), and at a step of the selection taken with the focus outside the column
    *  (`move`), so a reader who left the column is owed no hand-off. */
   const paneFocus = useRef<{ element: Element; question: string | undefined } | null>(null);
-  /** The list row that holds the reader's focus: what the hand-off of a row its own Send takes
-   *  out of the list reads once a commit has taken the row away (below `paneScroller`). Noted by
-   *  the document's `focusin` below, since a focus moved into the row the column already shows -
-   *  a pick of that row, Escape from the column - commits nothing, and again after each commit.
-   *  It is null once no row holds the focus by a focus move the Inbox sees: a `focusin` outside
-   *  the rows, a commit with no row focused, or the Escape that blurs the focused row (`back`).
-   *  It can still name a row the focus left with no focus event, such as a click on nothing
-   *  outside the list; the hand-off then moves the focus only while `focusLost()` holds and the
-   *  row's own Send lets it leave (`ownSend.leaving`). */
+  /** The list row that held the reader's focus when the Inbox last looked, or null where none
+   *  did: what the row hand-off below reads once a commit has taken that row away (below
+   *  `paneScroller`). Three places write it: the document's `focusin` below, at every focus move,
+   *  since a focus moved into the row the column already shows - a pick of that row, Escape from
+   *  the column - commits nothing; the row hand-off, after each commit but one at which it waits
+   *  for the column to be drawn, where it keeps the row it found gone; and the Escape that blurs
+   *  the focused row (`back`), whose focus falls to the body and raises no `focusin`. A focus that
+   *  leaves a row for no element, such as a click on nothing outside the list, raises no
+   *  `focusin` either, so the ref still names that row until the row hand-off notes the focus
+   *  again. */
   const rowFocus = useRef<HTMLElement | null>(null);
   // The column shows another question, so the record is spent: the row it names belongs to a
   // question the reader has been carried off, whichever route carried them. Read after every
@@ -2170,13 +2171,14 @@ function InboxBody({
   // column held has fallen to the body, and what now stands where it was is the next question,
   // not what the reader pressed for. So the focus goes to the column's own focus stop, with no
   // scroll, whoever caused the loss, and `j`, `k` and Enter answer from there as they do from the
-  // body. It runs on the layout lane, in the commit that draws the column again. A focus the
-  // column lost while it still shows the same question - an editor a press opened in place - is
-  // none of this hand-off's, and nor is one that has gone somewhere by then. The one exception is
-  // the form of the reader's own Send on that question (`ownSend.leaving`): a Send whose read-back
-  // still lists the question lets its form go with the column still showing it, and that form
-  // hands off nothing itself (`useSendFormRef`). `focusLost`, not the body alone, so an engine
-  // that names a removed element focused until its focus fixup is read the same way.
+  // body. It runs on the layout lane, in the commit that draws the column again. A focus that has
+  // gone somewhere by then is none of this hand-off's. Nor is a focus the column lost while it
+  // still shows the same question - an editor a press opened in place - except while that
+  // question's own Send lets its row leave (`ownSend.leaving`): the hand-off then moves any focus
+  // the column lost, whichever element held it. The form of that Send is one: a Send whose
+  // read-back still lists the question lets its form go with the column still showing it, and
+  // that form hands off nothing itself (`useSendFormRef`). `focusLost`, not the body alone, so an
+  // engine that names a removed element focused until its focus fixup is read the same way.
   useLayoutEffect(() => {
     const noted = paneFocus.current;
     if (noted === null || noted.element.isConnected) return;
@@ -2198,19 +2200,31 @@ function InboxBody({
   // focus with it to the body, and the column's own hand-off above reads no focus in the column,
   // the focus having been in the list. So the focus goes to the column's own focus stop, with no
   // scroll (`lostFocusStop`), as the focus an own Send from the column took does, and the
-  // column's hand-off carries it from there to the next question's stop. A focus the reader has
-  // placed somewhere else by then is left there.
+  // column's hand-off carries it from there to the next question's stop. It decides once, at the
+  // commit that takes the row away, from what the row's own Send says in that commit. Where that
+  // commit draws no column, it keeps the decision (`rowGone`) for the commit that draws one and
+  // reads no own-Send mark there: the mark can go in between (`afterSelection`), as it does when
+  // the motion hold adopts a read after its read-back settled. A focus the reader has placed
+  // somewhere else by then is left there.
+  /** The row the hand-off below found gone at a commit that drew no column yet, its own Send
+   *  letting it leave: the decision that hand-off keeps for the commit that draws the column's
+   *  focus stop. Null at every other commit. */
+  const rowGone = useRef<HTMLElement | null>(null);
   useLayoutEffect(() => {
     const noted = rowFocus.current;
     const id = noted?.dataset.inboxRow;
-    if (
+    const leaves =
       noted?.isConnected === false &&
       mode === "columns" &&
       id !== undefined &&
-      ownSend.leaving(id)
-    ) {
+      (rowGone.current === noted || ownSend.leaving(id));
+    rowGone.current = null;
+    if (leaves) {
       const stop = lostFocusStop();
-      if (stop === undefined) return;
+      if (stop === undefined) {
+        rowGone.current = noted;
+        return;
+      }
       stop?.focus({ preventScroll: true });
     }
     rowFocus.current = rowAround(document.activeElement);

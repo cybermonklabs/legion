@@ -2362,40 +2362,53 @@ function* permutations<T>(items: readonly T[]): Generator<T[]> {
   }
 }
 
-/** Whether the list holds X after each step of `order`, by the rules, or null for an order the
- *  reader cannot take. Before the read the list holds X. At the read, X leaves while the column
- *  shows it; while the column shows Y the list keeps X past the read, and from then on until the
- *  write answers, whichever row the reader picks. Once the write has answered and the read has
- *  left X out, X is gone, but for the hand rule beside the read; the first read after the write's
- *  answer, its read-back, leaves X out whoever's hand is on it. A pick of X needs X's row; Escape
- *  comes back to X's row only from X's pane, while the column shows X and the list holds that
- *  row. The reader's hand is where their focus is: the pane, or the row they came to. */
-function ownSendListing(order: readonly OwnSendStep[]): boolean[] | null {
-  let shows: "X" | "Y" = "X";
+/** What the rules say a step of an order leaves (`ownSendListing`). */
+interface OwnSendAfter {
+  /** Whether the list holds X. */
+  readonly listed: boolean;
+  /** For a way back to X, what the reader does: `"taken"`, they come back to X's row; `"nothing"`,
+   *  they press Escape in X's column once X's row has gone, which finds no row to go back to and
+   *  does nothing; `"no input"`, the way back is none the reader can make, so they press nothing.
+   *  Each of the last two leaves the focus where it was and the list as it was. Absent for every
+   *  other step. */
+  readonly back?: "taken" | "nothing" | "no input";
+}
+
+/** What the rules say each step of `order` leaves, or null for an order in which the read-back
+ *  answers before the write it reads back. Before the read the list holds X. At the read, X leaves
+ *  unless the reader's hand is on Y; while it is, the list keeps X past the read, and from then on
+ *  until the write answers, whichever row the reader picks. Once the write has answered and the
+ *  read has left X out, X is gone, but for the hand rule beside the read; the first read after the
+ *  write's answer, its read-back, leaves X out whoever's hand is on it. The reader's hand is where
+ *  their focus is: the pane, or the row they came to; a pick of Y puts it on Y's row and the
+ *  column on Y. A pick of X comes back to X's row while the list holds it; with the row gone there
+ *  is nothing to click. Escape comes back to X's row only from X's pane, while the list holds the
+ *  row. From the pane with the row gone and the write out, the column still shows X
+ *  (`ownSendHeld`), and Escape finds no row to go back to. Elsewhere Escape is no way back to X, so
+ *  the reader presses nothing: with the write answered and the row gone the column shows Y, whose
+ *  row Escape would come back to, and with the hand on Y's row Escape would clear the focus. */
+function ownSendListing(order: readonly OwnSendStep[]): OwnSendAfter[] | null {
   let hand: "pane" | "X" | "Y" = "pane";
   let read = false;
   let kept = false;
   let underHand = false;
   let landed = false;
   const listed = () => !read || (landed ? underHand : kept);
-  const after: boolean[] = [];
+  const after: OwnSendAfter[] = [];
   for (const step of order) {
+    let back: OwnSendAfter["back"];
     if (step === "pick Y") {
-      shows = "Y";
       hand = "Y";
       underHand = false;
     } else if (step === "pick X") {
-      if (!listed()) return null;
-      shows = "X";
-      hand = "X";
+      back = listed() ? "taken" : "no input";
     } else if (step === "Escape") {
-      if (shows !== "X" || hand !== "pane" || !listed()) return null;
-      hand = "X";
+      back = hand !== "pane" ? "no input" : listed() ? "taken" : landed ? "no input" : "nothing";
     } else if (step === "read") {
       read = true;
       // A write answered first, its read-back still listing X, left X a plain row: a hand keeps it.
       if (landed) underHand = hand === "X";
-      else kept = shows === "Y";
+      else kept = hand === "Y";
     } else if (step === "land" || step === "answer") {
       landed = true;
     } else {
@@ -2403,34 +2416,52 @@ function ownSendListing(order: readonly OwnSendStep[]): boolean[] | null {
       read = true;
       landed = true;
     }
-    after.push(listed());
+    if (back === "taken") hand = "X";
+    after.push(back === undefined ? { listed: listed() } : { back, listed: listed() });
   }
   return after;
 }
 
-/** Every order of the steps the reader can take, each way back to X, with where the rules list X
- *  after each step (`ownSendListing`), for an own Answer and for an own Reply on an ask's thread:
- *  with a live read and a write's answer at which the server drops nothing itself, with a write's
- *  answer whose read-back is the read that leaves X out, and with that read-back held past the
- *  answer. */
+/** Every order of the reader's steps, each way back to X, with what the rules say each step leaves
+ *  (`ownSendListing`), for an own Answer and for an own Reply on an ask's thread: with a live read
+ *  and a write's answer at which the server drops nothing itself, with a write's answer whose
+ *  read-back is the read that leaves X out, and with that read-back held past the answer. Each
+ *  order runs twice: with each read adopted as it settles (`at once`), and with each adopted by a
+ *  commit after it settled (`later`), the motion hold keeping the old rows meanwhile. */
 const ownSendOrders = (["Answer", "Reply"] as const).flatMap((send) =>
-  ([["read", "land"], ["land dropping X"], ["answer", "read-back dropping X"]] as const).flatMap(
-    (ends) =>
-      (["pick X", "Escape"] as const).flatMap((back) =>
-        [...permutations<OwnSendStep>(["pick Y", back, ...ends])].flatMap((order) => {
-          const listed = ownSendListing(order);
-          return listed === null ? [] : [[send, order.join(", "), order, listed] as const];
-        })
-      )
+  (["at once", "later"] as const).flatMap((timing) =>
+    ([["read", "land"], ["land dropping X"], ["answer", "read-back dropping X"]] as const).flatMap(
+      (ends) =>
+        (["pick X", "Escape"] as const).flatMap((back) =>
+          [...permutations<OwnSendStep>(["pick Y", back, ...ends])].flatMap((order) => {
+            const after = ownSendListing(order);
+            return after === null ? [] : [[send, timing, order.join(", "), order, after] as const];
+          })
+        )
+    )
   )
 );
 
+/** The pointer travelling over row `id`, inside the rows' own root, a move every 50 ms, well inside
+ *  the motion hold's settle time (`useMotionHold`), so the hold keeps the rows it drew. The call it
+ *  returns stops the pointer and has it leave the list, so the hold adopts the read it kept back. */
+function travelOverRow(id: string): () => void {
+  const over = () => fireEvent.pointerMove(shortRow(id));
+  over();
+  const moving = setInterval(over, 50);
+  return () => {
+    clearInterval(moving);
+    rest();
+  };
+}
+
 // After an own Answer, or an own Reply on an ask's thread, sent from the column with its write
-// held, each order of the reader's steps (`OwnSendStep`) leaves the focus somewhere other than the
-// body after every step, and the list holds X exactly where the rules say (`ownSendListing`).
+// held, each order of the reader's steps (`OwnSendStep`), with each read adopted at once or later,
+// leaves the focus somewhere other than the body after every step, and the list holds X exactly
+// where the rules say (`ownSendListing`).
 test.each(ownSendOrders)(
-  "an own %s from the reading column keeps the focus off the body and lists its row by the rules through %s",
-  async (send, _title, order, listed) => {
+  "an own %s from the reading column, its reads adopted %s, keeps the focus off the body and lists its row by the rules through %s",
+  async (send, timing, _title, order, expected) => {
     const own = heldOwnSend(send);
     const { next, sent, user } = own;
     let served = own.asks;
@@ -2451,15 +2482,28 @@ test.each(ownSendOrders)(
       expect(screen.getByTestId("inbox-pane").contains(document.activeElement)).toBe(true);
 
       for (const [at, step] of order.entries()) {
+        const after = order.slice(0, at + 1).join(", ");
+        const back = expected[at]?.back;
         if (step === "pick Y") {
           await user.click(shortRow("ask-b"));
           await waitFor(() => expect(selectedIds()).toEqual(["ask-b"]));
-        } else if (step === "pick X" || step === "Escape") {
+        } else if (back === "taken") {
           if (step === "pick X") await user.click(shortRow(sent));
           else await user.keyboard("{Escape}");
           await afterFrameAndTasks();
           expect(selectedIds()).toEqual([sent]);
           expect(shortRow(sent)).toHaveFocus();
+        } else if (back !== undefined) {
+          const focused = document.activeElement;
+          const before = { rows: rowIds(), selected: selectedIds() };
+          if (back === "nothing") await user.keyboard("{Escape}");
+          await afterFrameAndTasks();
+          expect({
+            after,
+            focusMoved: document.activeElement !== focused,
+            rows: rowIds(),
+            selected: selectedIds(),
+          }).toEqual({ after, focusMoved: false, ...before });
         } else {
           // The server leaves X out from a live read on, and from the answer of a write it
           // dismissed X at: the reads after it read it so.
@@ -2467,26 +2511,37 @@ test.each(ownSendOrders)(
             served = [next];
             threadRows = [];
           }
-          if (step === "read-back dropping X") {
-            await act(async () => readBack?.resolve());
-            readBack = undefined;
-          } else {
-            if (step === "answer") readBack = Promise.withResolvers<void>();
-            const reads = getInbox.mock.calls.length;
-            await act(async () => {
-              if (step === "read") await queryClient.invalidateQueries();
-              else await own.land();
-            });
-            await waitFor(() => expect(getInbox.mock.calls.length).toBeGreaterThan(reads));
+          // A read adopted later: the pointer travels over Y's row from before the read answers
+          // until it has settled, and then leaves the list. `answer` holds its read-back, which
+          // answers at `read-back dropping X`.
+          const settle = timing === "later" && step !== "answer" ? travelOverRow("ask-b") : null;
+          try {
+            if (step === "read-back dropping X") {
+              await act(async () => readBack?.resolve());
+              readBack = undefined;
+            } else {
+              if (step === "answer") readBack = Promise.withResolvers<void>();
+              const reads = getInbox.mock.calls.length;
+              await act(async () => {
+                if (step === "read") await queryClient.invalidateQueries();
+                else await own.land();
+              });
+              await waitFor(() => expect(getInbox.mock.calls.length).toBeGreaterThan(reads));
+            }
+            if (settle !== null) {
+              await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+              await afterFrameAndTasks();
+            }
+          } finally {
+            settle?.();
           }
         }
         if (readBack === undefined) await waitFor(() => expect(queryClient.isFetching()).toBe(0));
         await afterFrameAndTasks();
-        const after = order.slice(0, at + 1).join(", ");
         expect({ after, focusLost: focusLost(), listed: rowIds().includes(sent) }).toEqual({
           after,
           focusLost: false,
-          listed: listed[at],
+          listed: expected[at]?.listed,
         });
       }
     } finally {
