@@ -630,7 +630,6 @@ function DrawnDocument({
     paintInSlices,
     prepared,
     references,
-    surface,
     onBeforePaint() {
       if (root.current !== null) focus.current = saveFocus(root.current) ?? focus.current;
       stopFocus.current?.();

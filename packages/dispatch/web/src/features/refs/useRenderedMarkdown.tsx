@@ -1,4 +1,3 @@
-import type { DispatchReadingSurface } from "@legion/contracts";
 import type { DOMSerializer, ProseMirrorNode } from "@legion/proof-editor/display";
 import {
   type ComponentType,
@@ -283,8 +282,6 @@ export type RenderedMarkdownOptions = {
   /** Whether a Mermaid diagram's source disclosure starts open (`drawMermaidDiagrams`); closed
    *  by default. */
   mermaidSourceOpen?: boolean;
-  /** The reading row of a document mount, forwarded by DocumentView. */
-  surface?: DispatchReadingSurface;
   /** The soft-break parse policy (`SoftBreaks`): `space`, the default, or `line`. */
   softBreaks?: SoftBreaks;
   /** The raw-HTML parse policy (`RawHtml`): `refuse`, the default, which keeps an HTML comment
