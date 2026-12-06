@@ -62,9 +62,9 @@ export type DispatchEnvironment = EnvoyConfigEnvironment & {
  * dashboard as people open it (DISPATCH_PUBLIC_URL), set only when the variable is: a Legion pod
  * reaches Dispatch at an in-cluster `url` nobody outside the cluster can open, so every link the
  * `dispatch` command prints is resolved against `publicUrl` when it is set, and against `url`
- * otherwise. Beside the `dispatch` command's token files, its origin is also the one Dispatch
- * checks each proof's URL against: `url` is then on that origin, or its host is a Kubernetes
- * Service name and each proof names the request's path on that origin (`tokenFilesTarget`). */
+ * otherwise. Beside the `dispatch` command's token files, `url` is on `publicUrl`'s origin, or its
+ * host is a Kubernetes Service name and each proof names the request's path on that origin
+ * (`tokenFilesTarget`). */
 export interface ActiveDispatchConfig {
   readonly enabled: true;
   readonly url: string;
@@ -407,16 +407,18 @@ const SERVICE_NAME_SUFFIX = ".svc.cluster.local";
  * credential, and it trades nothing. The checkout's file is read for this even with
  * `DISPATCH_URL` set, and a `!` value is found by the field's presence and never run. A checkout's
  * file that cannot be read is refused too, since whether it holds a token cannot be told. The
- * URL is `DISPATCH_URL`'s alone, and Dispatch checks each proof's URL against its public origin.
- * With `DISPATCH_PUBLIC_URL` unset, each proof names the request's own URL. With it set, its
- * origin is taken for that public origin, and the case is decided here, before the credential is
- * built: a `DISPATCH_URL` on that origin is taken as it is; one whose host is a Kubernetes Service
- * name (the parsed host ends in `.svc.cluster.local`, so a trailing dot or an IP address is none)
- * is taken with `proofOrigin` set to that origin, so each proof names the request's path there;
- * any other is refused, naming both settings and quoting neither value. A `DISPATCH_PUBLIC_URL`
- * that is not an http(s) URL is refused, as `dispatchSettings` refuses it (`publicUrlSetting`).
- * `dispatch login`, which asks the broker and keeps a login in a file, refuses while either is
- * set, before any request (`loginCommand`).
+ * URL is `DISPATCH_URL`'s alone. Dispatch takes a proof that names its public origin
+ * (`DISPATCH_SERVER_URL`'s) at any address the request reached, and one that names an origin its
+ * `DISPATCH_PROOF_ORIGINS` or `DISPATCH_SERVED_ORIGINS` adds. With `DISPATCH_PUBLIC_URL` unset,
+ * each proof names the request's own URL. With it set, its origin is taken for that public origin,
+ * and the case is decided here, before the credential is built: a `DISPATCH_URL` on that origin is
+ * taken as it is; one whose host is a Kubernetes Service name (the parsed host ends in
+ * `.svc.cluster.local`, so a trailing dot or an IP address is none) is taken with `proofOrigin` set
+ * to that origin, so each proof names the request's path there; any other is refused, naming both
+ * settings and quoting neither value. A `DISPATCH_PUBLIC_URL` that is not an http(s) URL is
+ * refused, as `dispatchSettings` refuses it (`publicUrlSetting`). `dispatch login`, which asks the
+ * broker and keeps a login in a file, refuses while either is set, before any request
+ * (`loginCommand`).
  */
 function tokenFilesTarget(
   env: DispatchEnvironment,
@@ -468,13 +470,12 @@ function tokenFilesTarget(
   const publicSetting = publicUrlSetting(env);
   if (publicSetting !== undefined && "enabled" in publicSetting) return publicSetting;
   const publicOrigin = publicSetting?.parsed.origin;
-  // Set only where DISPATCH_URL is a Service name off the public origin.
   let proofOrigin: string | undefined;
   if (publicOrigin !== undefined && parsed.origin !== publicOrigin) {
     if (!parsed.hostname.endsWith(SERVICE_NAME_SUFFIX)) {
       // Neither URL is quoted: either may carry user info.
       return offWithError(
-        `DISPATCH_URL is neither on DISPATCH_PUBLIC_URL's origin nor at a Kubernetes Service name (a host that ends in ${SERVICE_NAME_SUFFIX}), and beside the token files it must be one of the two: Dispatch takes only proofs that name its public origin, and the dispatch command sends such a proof to that origin or to a Service name alone, never to another server`
+        `DISPATCH_URL is neither on DISPATCH_PUBLIC_URL's origin nor at a Kubernetes Service name (a host that ends in ${SERVICE_NAME_SUFFIX}), and beside the token files it must be one of the two: each proof the token files sign names DISPATCH_PUBLIC_URL's origin, and the dispatch command sends such a proof to that origin or to a Service name alone, never to another server`
       );
     }
     proofOrigin = publicOrigin;

@@ -1135,9 +1135,9 @@ a session that reaches Dispatch at an address they cannot (a Legion pod's in-clu
 settings carry it as `publicUrl`, less a trailing slash; every link the executor prints resolves
 against it rather than the API's URL, which every call still goes to; a dashboard URL given as a
 `ref` resolves on either address; and a value that is not an http or https URL disables Dispatch,
-naming it in `error`. Beside the `dispatch` command's token files it has a second meaning: its
-origin is the one Dispatch checks each proof's URL against, and it decides which `DISPATCH_URL`
-the command takes and which URL each proof names (the `dispatch` command's token files, below).
+naming it in `error`. Beside the `dispatch` command's token files it has a second meaning: it
+decides which `DISPATCH_URL` the command takes, and its origin is the one each proof names when
+`DISPATCH_URL` is a Kubernetes Service name (the `dispatch` command's token files, below).
 
 With no bearer configured at all, the session's credential is traded at the secrets broker
 instead (`AGENT_SECRETS_URL` with `AGENT_SECRETS_MACHINE_IDENTITY`, `brokerCredential`). The
@@ -2094,10 +2094,11 @@ driver that trades for the copy.
 With both set, the command's one Dispatch credential presents `Authorization: DPoP <token>` and a
 proof signed with the key, naming the request's method, a URL without its query, and the token
 (`ath`). It sends them to `DISPATCH_URL` alone, and refuses a request to any other origin, that of
-`DISPATCH_PUBLIC_URL` included where the two differ. Dispatch checks each proof's URL against its
-public origin. When `DISPATCH_PUBLIC_URL` is unset, the proof names the request's own URL. When it
-is set, the command takes its origin for that public origin, and three cases hold, decided before
-any request:
+`DISPATCH_PUBLIC_URL` included where the two differ. Dispatch takes a proof that names its public
+origin (`DISPATCH_SERVER_URL`'s) at any address the request reached, and one that names an origin
+its `DISPATCH_PROOF_ORIGINS` or `DISPATCH_SERVED_ORIGINS` adds. When `DISPATCH_PUBLIC_URL` is unset,
+the proof names the request's own URL. When it is set, the command takes its origin for that public
+origin, and three cases hold, decided before any request:
 
 - A `DISPATCH_URL` on the origin of `DISPATCH_PUBLIC_URL` is used as it is, and the proof names the
   request's own URL.
@@ -2108,7 +2109,10 @@ any request:
   `.svc.cluster.local` anywhere but at its end are not Service names. The rule reads the name
   alone: an ExternalName Service can give such a name to a host outside the cluster.
 - Any other `DISPATCH_URL`, the public host with another scheme or port among them, makes the
-  command refuse to start (below).
+  command refuse to start (below). Dispatch takes a proof for its public origin at any address, so
+  such a host would hold the token and a proof Dispatch accepts: the refusal sends that pair only to
+  Dispatch's public origin or to a Service name. A caller outside the cluster leaves
+  `DISPATCH_PUBLIC_URL` unset, and each proof then names the request's own URL.
 
 The command reads both files again before each request and keeps neither, so the driver renews
 the token by writing a new file and renaming it over the old one, and keeps the key. The Envoy

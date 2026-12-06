@@ -82,13 +82,13 @@ async function keyIn(filePath: string): Promise<DpopKey> {
  * The credential `files` give for requests to `dispatchUrl`: `Authorization: DPoP <token>` and a
  * proof signed with the key, naming the request's method, a URL and the token (`ath`). The URL is
  * the request's own, or, where `proofOrigin` is given, `proofOrigin` followed by the request's own
- * path: Dispatch checks each proof's URL against its public origin, and `tokenFilesTarget` gives
- * that origin as `proofOrigin` when `dispatchUrl`'s host is a Kubernetes Service name. Either way
- * the proof drops the query. Both files are read again on every call, so the credential keeps no
- * token of its own. A URL whose origin is not `dispatchUrl`'s is refused, one on `proofOrigin`
- * included, so the token reaches no other server. A file that cannot be read, a token file that
- * is empty or blank, and a key that is not P-256 in PKCS#8 PEM each fail the call with an error
- * that names the setting and the file.
+ * path: `tokenFilesTarget` gives DISPATCH_PUBLIC_URL's origin as `proofOrigin` when `dispatchUrl`'s
+ * host is a Kubernetes Service name, and Dispatch takes a proof that names its public origin at any
+ * address the request reached. Either way the proof drops the query. Both files are read again on
+ * every call, so the credential keeps no token of its own. A URL whose origin is not
+ * `dispatchUrl`'s is refused, one on `proofOrigin` included, so the token reaches no other server.
+ * A file that cannot be read, a token file that is empty or blank, and a key that is not P-256 in
+ * PKCS#8 PEM each fail the call with an error that names the setting and the file.
  */
 export function fileTokenCredential(
   files: TokenFiles,
