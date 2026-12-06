@@ -709,6 +709,20 @@ wk_verdict success
 check "the whole run was cancelled: changes is CL4" "$(contains "$wk_err" '^ci-ok-replace: changes: CL4 (failure)$')"
 check "no line, no dispatch, exit 0" "$(is "$wk_out|$(wk_posts)|$wk_status" '|0|0')"
 
+wk_case "work: WK19 a CL4 cancel on pr-title stops every dispatch"
+# Stated mutations: test / test ended CL7 before the whole merge-group run was force-cancelled
+# while pr-title ran, so pr-title alone carries F-o's CL4 annotation. WK19 must still recognize
+# that the whole run was cancelled and make no line and no dispatch.
+wk_before 'small | set("pr-title"; never_ran)'
+wk_serve $wk_fa
+wk_serve 144781054449 "$(jq -r '.[] | select(.name == "pr-title") | .id' "$wk_jobs")"
+wk_before_artifact
+wk_answer 1 200 $wk_r1
+wk_verdict
+wk_verdict success
+check "pr-title is CL4: the whole run was cancelled" "$(contains "$wk_err" '^ci-ok-replace: pr-title: CL4 (failure)$')"
+check "no line, no dispatch, exit 0" "$(is "$wk_out|$(wk_posts)|$wk_status" '|0|0')"
+
 wk_case "work: WK19 a job displaced in a live group is no whole-run cancel"
 # F-p: a browser-image / build displaced by its job-level concurrency group, F-f's annotation with
 # the group's name made browser-image-<sha> (a stated mutation), the job cancelled before it ran;
