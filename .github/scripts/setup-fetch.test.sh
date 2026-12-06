@@ -9,15 +9,18 @@
 #     `merge_window_index`) and the record step of `.github/workflows/browser-image.yaml#build`,
 #     with captured skopeo, buildx and crane stderr: each read that follows the step's own write
 #     reads again on manifest unknown (2 reads after one, and six when it never ends, the last
-#     115 stand-in seconds after the first) and makes 1 read on a denial
+#     115 stand-in seconds after the first) and makes 1 read on a denial, and each push's and
+#     index step's makes 1 read on a NAME_UNKNOWN body (a written fixture) and on a digest that
+#     does not match (crane's and Docker's captured words)
 #   - pull-test-images.sh (an EOF pulled again, a 60-s outage outlasted, a fault that never ends
 #     stopped within 120 s, manifest unknown, a denial and a digest mismatch one pull) with
 #     captured Docker stderr, under a stand-in docker and clock
 #   - install-noble-packages.sh (zsh and tmux on amd64 and arm64 from a local pool with no index
 #     read, a changed pin refused before dpkg, a tool that runs not fetched; zsh's packages through
 #     500 for 60 s with real curl, a 404 one request and another digest one download, each of
-#     those two installing nothing) through ci-tools.sh's CI_TOOLS_URL_BASE seam, under stand-in
-#     dpkg, sudo, apt-get, zsh and tmux
+#     those two installing nothing; https alone handed to curl for the request and its redirects
+#     where CI_TOOLS_REDIRECT_HTTP is not 1) through ci-tools.sh's CI_TOOLS_URL_BASE seam, over
+#     http under CI_TOOLS_REDIRECT_HTTP=1, under stand-in dpkg, sudo, apt-get, zsh and tmux
 #   - install-frozen-bun.sh (a stalled first attempt cut at its bound and tried again, an
 #     out-of-date frozen lockfile and a 404 one attempt, a 503 tried again, the extra arguments
 #     passed on) with captured Bun stderr, under a stand-in bun
@@ -663,6 +666,14 @@ done
 # are not in this repository, so the pool serves a stand-in file at each pinned path under both
 # mirrors' paths, and the script runs as a copy, beside ci-tools.sh, whose pins are those files'
 # digests: every other byte of the copy is the script's own.
+#
+# The pool is served over http, and the script hands curl the protocols ci-tools.sh's
+# ci_tools__store_proto names for the request and its redirects: https alone, and http beside it
+# under CI_TOOLS_REDIRECT_HTTP=1, which no workflow and no action sets. So every run of the script
+# from here on, the 60-s one included, runs with it, as .github/scripts/ci-tools.test.sh's runs do
+# for their http stand-ins, but the case "a noble package fetch hands curl https alone ...", which
+# runs without it.
+export CI_TOOLS_REDIRECT_HTTP=1
 noble="$work/noble"
 mkdir -p "$noble/pool" "$noble/scripts"
 ln -s "$script_dir/ci-tools.sh" "$noble/scripts/ci-tools.sh"
@@ -1155,6 +1166,70 @@ check "fails naming zsh-common_5.9-6ubuntu2_all.deb's pin" \
   "$(is "$rc|$(contains "$out" "zsh-common_5\.9-6ubuntu2_all\.deb is not the package its pin $pin names, so nothing is installed$")" '1|true')"
 check "downloads it once and asks for nothing after it" \
   "$(is "$(noble_requests "$d")" '/ubuntu/pool/main/z/zsh/zsh-common_5.9-6ubuntu2_all.deb ')"
+check "runs dpkg only to read the architecture, so nothing is installed" \
+  "$(is "$(cat "$d/state/dpkg.log")" '--print-architecture')"
+
+# A read after its step's own write that the registry answers with a name it does not know, or with
+# a digest that does not match, stops at once there too, as
+# `.github/scripts/gh-read.sh#gh_read_registry_answer` reads a read after a write. No captured
+# answer holds NAME_UNKNOWN as the registry's JSON writes it, so written-name-unknown.stderr is
+# written from that text (the fixtures' README says so). skopeo 1.13.3's inspect --raw checks no
+# digest (the push step hashes the bytes it read), so the mismatch rows replay the captured words
+# of the tools that do: crane's "does not match requested digest" and Docker's "verification
+# failed for digest".
+echo "case: each push's manifest read answered NAME_UNKNOWN after its copy makes one read"
+for step in candidate docker_push merge_window_push; do
+  d="$work/push-name-unknown-$step"
+  setup_step_harness "$d"
+  printf 'err %s\n' "$fixtures/written-name-unknown.stderr" > "$d/state/inspect.plan"
+  run_push "$d" "$step"
+  check "$step: fails after one read with no wait" "$(is "$rc|$(reads "$d")|$(waits "$d")" '1|1|')"
+done
+
+echo "case: each push's manifest read answered a digest that does not match after its copy makes one read"
+for answer in crane-manifest-mismatch docker-pull-manifest-mismatch; do
+  for step in candidate docker_push merge_window_push; do
+    d="$work/push-$answer-$step"
+    setup_step_harness "$d"
+    printf 'err %s\n' "$fixtures/$answer.stderr" > "$d/state/inspect.plan"
+    run_push "$d" "$step"
+    check "$step, $answer: fails after one read with no wait" "$(is "$rc|$(reads "$d")|$(waits "$d")" '1|1|')"
+  done
+done
+
+echo "case: each index step's inspect answered NAME_UNKNOWN or a digest that does not match after its create makes one read"
+for answer in written-name-unknown crane-manifest-mismatch docker-pull-manifest-mismatch; do
+  for step in image_index merge_window_index; do
+    d="$work/index-$answer-$step"
+    setup_step_harness "$d"
+    printf 'err %s\n' "$fixtures/$answer.stderr" > "$d/state/inspect.plan"
+    run_index "$d" "$step"
+    check "$step, $answer: fails after one read with no wait" "$(is "$rc|$(reads "$d")|$(waits "$d")" '1|1|')"
+  done
+done
+
+# Production's protocols: with CI_TOOLS_REDIRECT_HTTP empty, as it is unset in every job, the
+# fetch hands curl https alone for the request and for every redirect it follows. A stand-in curl
+# first on PATH records its arguments and fails at once with curl's exit for a scheme --proto
+# leaves out (1), without the retries a real curl makes over the window, so the http pool is asked
+# nothing.
+echo "case: a noble package fetch hands curl https alone for the request and its redirects, and an http pool installs nothing"
+d="$work/noble-https-only"
+mkdir -p "$d/bin"
+{
+  printf '#!/usr/bin/env bash\nlog=%q\n' "$d/curl.log"
+  cat <<'SH'
+printf '%s\n' "$*" >> "$log"
+echo 'curl: (1) the stand-in curl refuses every request' >&2
+exit 1
+SH
+} > "$d/bin/curl"
+CI_TOOLS_REDIRECT_HTTP='' noble_run "$d" zsh amd64
+check "fails on its first package, naming curl's exit 1" \
+  "$(is "$rc|$(contains "$out" 'zsh-common_5\.9-6ubuntu2_all\.deb did not download from .* (exit 1), so nothing is installed$')" '1|true')"
+check "hands curl --proto =https and --proto-redir =https for that package, in its one call" \
+  "$(is "$(wc -l < "$d/curl.log" | tr -d ' ')|$(grep -c -- '--proto =https --proto-redir =https http://127\.0\.0\.1:[0-9]*/ubuntu/pool/main/z/zsh/zsh-common_5\.9-6ubuntu2_all\.deb$' "$d/curl.log" || true)" '1|1')"
+check "asks the pool nothing" "$(is "$(noble_requests "$d")" '')"
 check "runs dpkg only to read the architecture, so nothing is installed" \
   "$(is "$(cat "$d/state/dpkg.log")" '--print-architecture')"
 

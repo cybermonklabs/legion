@@ -1,7 +1,7 @@
 # Captured registry stderr fixtures for setup-fetch tests
 
-Each `.stderr` file in this directory but the `docker-pull-job-*` and `bun-install-*` ones is the verbatim stderr of the named tool captured on a GitHub `ubuntu-24.04` runner (Ubuntu 24.04.5, Docker 28.0.4, skopeo 1.13.3, crane 0.22.1 from `.github/actions/install-crane`, buildx v0.39.1) on 2026-12-04 in scratch pull request cybermonklabs/legion#7139.
-The `docker-pull-job-*` ones come from the logs of CI jobs (the last section), and the `bun-install-*` ones from Bun in a Legion pod (the section before it).
+Each `.stderr` file in this directory but the `docker-pull-job-*`, `bun-install-*` and `written-*` ones is the verbatim stderr of the named tool captured on a GitHub `ubuntu-24.04` runner (Ubuntu 24.04.5, Docker 28.0.4, skopeo 1.13.3, crane 0.22.1 from `.github/actions/install-crane`, buildx v0.39.1) on 2026-12-04 in scratch pull request cybermonklabs/legion#7139.
+The `docker-pull-job-*` ones come from the logs of CI jobs (the last section), the `bun-install-*` ones from Bun in a Legion pod (the section before it), and the `written-*` one was written by hand, not captured (the section after Docker's answer to a digest that does not match).
 
 In the commands below, `<zero>` is `sha256:0000000000000000000000000000000000000000000000000000000000000000`, `<ci>` is `ghcr.io/cybermonklabs/legion/ci`, and `<nopkg>` is `ghcr.io/cybermonklabs/no-such-package-infra-7846`.
 The 502 stand-in is a Python `http.server` listening on `127.0.0.1:5502` that answers every request with `502 Bad Gateway`.
@@ -43,6 +43,14 @@ Each command below exited 1, on the same kind of runner (Docker 28.0.4), against
 | --- | --- | --- |
 | `docker-pull-manifest-mismatch.stderr` | 47369527190, 145168345014 (`mismatch`), 16:06Z | `docker pull 127.0.0.1:5000/y@<manifest digest>` of an image built `FROM scratch` with 2 MB of random bytes, pushed, removed from the daemon, and its manifest blob given a newline and a space at its end |
 | `docker-pull-layer-mismatch.stderr` | 47373701722, 145183091376 (`layer`), 16:35Z | `docker pull 127.0.0.1:5000/z@<manifest digest>` of an image `crane append --insecure` made of a 3 MB random layer the daemon never held, that layer's blob with one byte flipped |
+
+## Written, not captured
+
+No captured file holds this answer, so it was written by hand from the exact text that `.github/scripts/gh-read.sh#gh_read_registry_answer`'s list for a read after a write matches, and the loops of the push and index steps match.
+
+| File | Text |
+| --- | --- |
+| `written-name-unknown.stderr` | the registry's JSON error body for a repository name it does not know, as the OCI distribution spec gives it: the code `NAME_UNKNOWN` with that spec's message, `repository name not known to registry`. skopeo 1.13.3 prints a body it parses as that message alone, or as `name unknown: <message>` where the registry's message differs, so the file stands for a tool or a registry that hands the code on as the registry wrote it |
 
 ## Bun's answers
 

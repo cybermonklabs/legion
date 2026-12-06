@@ -6,8 +6,9 @@
 # It returns at once when `zsh --version` or `tmux -V` succeeds. Else it reads the architecture
 # with `dpkg --print-architecture` (amd64 from archive.ubuntu.com/ubuntu, arm64 from
 # ports.ubuntu.com/ubuntu-ports), fetches each package pinned for that tool and architecture
-# through ci-tools.sh's ci_tools_curl, holds each to its pin with `sha256sum --check --strict`, and
-# refuses before dpkg runs on any difference. Then `dpkg -G -i` installs them all, through sudo
+# through ci-tools.sh's ci_tools_curl over https alone, for the request and every redirect it
+# follows (`--proto` and `--proto-redir`), holds each to its pin with `sha256sum --check --strict`,
+# and refuses before dpkg runs on any difference. Then `dpkg -G -i` installs them all, through sudo
 # unless it runs as root: -G keeps a newer copy of a library the runner already holds.
 #
 # Each package's fetch, zsh's and tmux's alike, takes ci_tools_curl's whole ladder (120 s of new
@@ -16,7 +17,9 @@
 #
 # Each pin is its package's SHA256 in Ubuntu's noble index (dists/noble/main/binary-<arch>/Packages.gz),
 # which dists/noble/InRelease signs: check that signature and that index's digest before a pin
-# changes. Tests reach a local pool through ci-tools.sh's CI_TOOLS_URL_BASE seam.
+# changes. Tests reach a local pool through ci-tools.sh's CI_TOOLS_URL_BASE seam, over http, which
+# ci_tools__store_proto admits beside https only under CI_TOOLS_REDIRECT_HTTP=1, a test's setting
+# that no workflow and no action sets.
 #
 # Run: .github/scripts/install-noble-packages.sh zsh
 # CI runs it through .github/actions/install-zsh and .github/actions/install-tmux.
@@ -68,12 +71,13 @@ script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 source "$script_dir/ci-tools.sh"
 work=$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/noble-$tool.XXXXXX")
 trap 'rm -rf -- "$work"' EXIT
+proto=$(ci_tools__store_proto)
 files=()
 for i in "${!paths[@]}"; do
   file=$work/${names[i]}
   url=$(ci_tools__seamed_url "$mirror/${paths[i]}")
   status=0
-  ci_tools_curl "$file" 10 "$url" || status=$?
+  ci_tools_curl "$file" 10 "$url" --proto "$proto" --proto-redir "$proto" || status=$?
   if [ "$status" -ne 0 ]; then
     echo "::error::install-noble-packages.sh: ${names[i]} did not download from $url (exit $status), so nothing is installed" >&2
     exit 1
