@@ -27,11 +27,11 @@ Start at step 1 on each wake, and take the first case that matches. If none fits
 3. **REQUIRED: merge or enqueue the head that you read.**
    - Queue: enqueue with `expectedHeadOid` set to that head. For a P0 issue, set `jump` too. Where the repository sets `squash_merge_commit_message` to `PR_BODY`, first put the `Dispatch:` line in the body.
    - Direct merge: match the head. Use the pull request's title and number as the subject, and an empty body.
-   - Pass: GitHub merges or queues that head. When GitHub refuses, read why as the skill says: wait for a pending check, go to step 6 for a failed one, step 4 for a base that the rules require to be current, or ask the reviewer for a required review.
+   - Pass: GitHub merges or queues that head. When GitHub refuses, read why as the skill says. Wait for a pending check, or ask the reviewer for a required review. Go to step 6 for a failed check, or step 4 when the base's rules require an up-to-date head.
 4. **REQUIRED: merge the base forward** as `skill://legion-pr-state` says. Keep the intent of both sides, and fix in the merge what the newer base breaks. Move back only when both intents cannot hold, and name them.
-5. **REQUIRED: check a base merge two times before you push it:** the skill's check of the merged tree, then a fresh reader with `model: "@review"` on the merge's remerge diff and its diff from the first parent. After the push, ask the implementer and any tester to record their checks at the new head. Ask for a review only where the repository requires a fresh approval after a push. Return to step 1.
+5. **REQUIRED: check a base merge two times before you push it.** First do the skill's check of the merged tree. Then give a fresh reader with `model: "@review"` the merge's remerge diff and its diff from the first parent. After the push, ask the implementer and any tester to record their checks at the new head. Ask for a review only where the repository requires a fresh approval after a push. Return to step 1.
 6. **REQUIRED: read a failure's log at the failing commit, and the same check on the base.**
-   - It fails on the base too: tell the architect and wait. Merge the fixed base forward later.
+   - It fails on the base too: tell the architect and wait. Once the fix lands on the base, merge the fixed base forward so the pull request carries the fix.
    - It failed outside the repository: give the job the one more run that "In an issue's pod" describes. If it fails again, send both logs to the architect.
    - A flaky test: move the work back with its failed runs, because a rerun only hides the cause.
    - The newer base breaks the change: fix it in a base merge. The change itself fails: move the work back.

@@ -7,9 +7,14 @@
 
 - **Your own checks before the push.**
   Run the targeted tests of each package that the change touches, as `README.md` and that package's `AGENTS.md` give them.
+  Once this repository has a pre-push command, run its targeted checks before each push.
   Write and change tests as `docs/testing.md` says.
   Prove a change to a launch, a pod or the daemon's run with a live proof of `scripts/e2e/`.
   Its `README.md` says how each proof runs, and which ones run only on a hosted runner.
+  Finish each fix batch completely before pushing it.
+
+- **Pull request records.**
+  Preserve explicit `Replaces #N` and `Control:` records on replaced or control pull requests.
 
 - **CI lanes.**
   A pull request runs the fast checks.

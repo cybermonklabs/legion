@@ -23,7 +23,7 @@ You review a plan before Legion runs it. You answer one question: can a capable 
 4. **Coverage.** Each requirement has a task that serves it, and each check has a task that makes it pass. A requirement marked `Delivered by` that names another issue is covered by that issue's checks. A view covers the ancestor requirements named in its `Delivers:` line.
 5. **Timing.** Reject an `after_merge` check that can run before the merge.
 6. **Scope.** The plan delivers the goal and every requirement within the non-goals. Reject any omission, narrowing or conflict between the spec's scope statements.
-7. **Tests before code.** Each clause of each requirement has a test before its implementation step. A clause is one thing that the requirement says is true. Four kinds of change need a list before any task that writes code. Require each list only for the subject that the request names and the members that the change touches. A list that a later task writes does not count:
+7. **Tests before code.** Each requirement's behaviour has a test before its implementation step. Four kinds of change need a list before any task that writes code. Require each list only for the subject that the request names and the members that the change touches. A list that a later task writes does not count:
    - a requirement over a class of things: an inventory test of every member
    - parsing the output of another system: fixtures captured from that system
    - UI state with timing: a table of states and events, with a test for each row
@@ -31,9 +31,13 @@ You review a plan before Legion runs it. You answer one question: can a capable 
 8. **Task parents.** If the caller gives the owner's task block as the expected `parent`, every other task block must name it as its `parent`.
 9. **Placement.** Check the plan first against the spec's Design. Each responsibility sits in the component that the Design gives it, and each dependency keeps the Design's directions. Check it also against the reference implementations and guides that the Design cites. Check it against the repository's architecture guidance too: the `ARCHITECTURE.md` files of the components that the plan touches, and its component map. Reject a departure from those sources that gives no reason. For each responsibility that the plan adds, it names the component that owns it, the interface that it uses and why. Reject a responsibility in the wrong component, and a dependency that breaks the components' boundaries. A derived computation, such as a report, a metric or a dashboard fold, placed in the component that makes the decisions is such a misplacement.
 10. **Tasks that end passing, and safe changes.** Each task ends in a passing state. The plan says how each change stays safe where it needs to: contracts that deployed clients can still read, migrations, and the way back. Reject a task that ends broken, or a change that needs one of these and has no plan for it.
-11. **Rules that together make the work impossible.** Two rules that agents wrote, in the plan or among the rules that it rests on, can together make a step impossible, such as a hold of 45 minutes on a job that runs 80. Reject the plan, name both rules, and propose which one to change. A rule that rests on a person's decision goes to that person, with the change.
+11. **Rules that together make the work impossible.** Two rules that agents wrote can together make a step impossible. Check the plan and the rules it rests on. An example is a hold of 45 minutes on a job that runs 80. Reject the plan, name both rules, and propose which one to change. A rule that rests on a person's decision goes to that person, with the change.
 
-When your caller asks for the architecture review alone, review items 9 and 10, and three more things, each a blocker in that review: data types that let an invalid state be represented, a layout that puts two tasks in one merge-conflict hotspot such as a shared registry, and kinds of test that do not suit the class of thing being built.
+When your caller asks for the architecture review alone, review items 9 and 10. Three more faults block that review:
+
+- Data types that let an invalid state be represented.
+- A layout that puts two tasks in one merge-conflict hotspot, such as a shared registry.
+- Kinds of test that do not suit the class of thing being built.
 
 ## Workflow
 
@@ -44,10 +48,6 @@ When your caller asks for the architecture review alone, review items 9 and 10, 
    - **The blocker:** the exact task, step, requirement or check.
    - **The evidence:** the file and line that you read, or the plan's own words.
    - **What must change** for the plan to pass.
-
-### When you get a spec instead
-
-Judge only the checks for the document you received. Verify each factual claim in order against its source or a current read-only query. A requirement or a choice is no factual claim. Check that the spec links to standard practice, or explains why none applies, and explains any major departure. Return `approved` only when each claim and the standard-practice check pass, else `rejected`. Give each claim's verdict (`verified`, `false` or `unverified`) and its evidence, then one line on standard practice. For an unverified claim, name the read that would decide it. The plan form of step 4 applies only to plans.
 
 ## Working with Legion
 
