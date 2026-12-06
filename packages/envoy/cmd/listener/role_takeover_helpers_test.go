@@ -650,13 +650,16 @@ func holdRouteBounds(d *listenerDeps) *listenerDeps {
 
 // heldBounds is the clock a rig gives a listener's delivery configuration
 // (listenerDeliveryHandlerConfig.clock, holdDeliveryBounds), its session relays
-// (sessionRelays.clock, newRelayBounds) and a bus client whose own bounds it holds (heldClient). It
-// is two clocks in one.
+// (sessionRelays.clock, newRelayBounds) and a bus client whose own bounds it holds (heldClient,
+// heldBoundsToTheGiveUp). It is two clocks in one.
 //
 // Its deadline contexts (WithTimeout, WithTimeoutCause, WithDeadline) and its Now are those of the
-// fake it embeds, which nothing moves: a clocktest.Held fake (newHeldBounds), whose Now reads the
-// wall clock as the real clock does, or a clocktest.New fake (newRelayBounds), whose Now stands
-// where the rig started it. So no bound the configuration's work arms on it ends by itself: the
+// fake it embeds: a clocktest.Held fake (newHeldBounds, heldBoundsToTheGiveUp), whose Now reads
+// the wall clock as the real clock does, or a clocktest.New fake (newRelayBounds), whose Now stands
+// where the rig started it. Nothing moves the fake of a delivery configuration (newHeldBounds) or
+// of the relays (newRelayBounds). heldClient's (heldBoundsToTheGiveUp) is moved only at the shared
+// give-up, once the test has failed naming the move, past every bound armed on it
+// (heldToTheGiveUpOn). So no bound the configuration's work arms on it ends by itself: the
 // write window of a takeover or a handover record (takeoverRecordWindow), the read bound of a
 // role's claim and of a session's record (roleHolderReadTimeout), a pass's read of a known-session
 // record (handoverReadBound), the relay's copy of a frame to the kept lane and a keep
@@ -682,8 +685,9 @@ func holdRouteBounds(d *listenerDeps) *listenerDeps {
 // (bus.KeptRoleClaimWindow). On the fake such a pause would end only when a row moved it, so a
 // row that reaches one only on a loaded machine would wait until the test binary's deadline.
 //
-// No row of these files moves the fake: a row whose verdict needs a bound to end puts a
-// clocktest.Fake of its own in the configuration and moves that
+// No row of these files moves the fake, and of these clocks only heldClient's is moved at all, at
+// the give-up: a row whose verdict needs a bound to end puts a clocktest.Fake of its own in the
+// configuration and moves that
 // (TestATakeoverRecordWriteTheBusDidNotAnswerIsAnsweredAsTheBusUnanswered).
 type heldBounds struct {
 	*clocktest.Fake
@@ -691,9 +695,18 @@ type heldBounds struct {
 
 var _ clock.Clock = (*heldBounds)(nil)
 
-// newHeldBounds is a heldBounds whose fake nothing has moved.
+// newHeldBounds is a heldBounds whose fake nothing moves, for a delivery configuration
+// (holdDeliveryBounds); heldClient's bus client takes heldBoundsToTheGiveUp, moved at the give-up.
 func newHeldBounds() *heldBounds {
 	return &heldBounds{Fake: clocktest.Held()}
+}
+
+// heldBoundsToTheGiveUp is heldClient's heldBounds: its clocktest.Held fake nothing moves before
+// the shared give-up, where heldToTheGiveUpOn fails the test naming the move and the deadlines
+// armed on the fake, and then moves the fake past every one of them, so a call of the client that
+// the server never answers ends there with its bound's error.
+func heldBoundsToTheGiveUp(t testing.TB) *heldBounds {
+	return &heldBounds{Fake: heldToTheGiveUpOn(t, clocktest.Held())}
 }
 
 func (c *heldBounds) Sleep(ctx context.Context, d time.Duration) error {
@@ -731,20 +744,26 @@ func answeredClient(t testing.TB, options ...bus.ConnectOption) []bus.ConnectOpt
 	return append([]bus.ConnectOption{answeredRequests(t)}, options...)
 }
 
-// heldClient is answeredClient with the client's own bounds held as well, for a bus client whose
-// calls a row needs answered: each runs on a clock nothing moves, where on the machine's clock a
-// loaded runner could pass it and fail a correct row. bus.WithClock on a heldBounds of its own
-// (newHeldBounds) holds the client's own timers: the bound Publish arms, a core publish's bound,
-// its KV requests' bound, the hang guard of a bucket it opens and the deadline of a recovery arm.
+// heldClient is answeredClient with the client's own bounds held to the give-up as well, for a bus
+// client whose calls a row needs answered: each runs on a clock nothing moves before the shared
+// give-up, where on the machine's clock a loaded runner could pass it and fail a correct row.
+// bus.WithClock on a heldBounds of its own (heldBoundsToTheGiveUp) holds the client's own timers:
+// the bound Publish arms, a core publish's bound, its KV requests' bound, the start's hang guard
+// over its ensure of the stream and over each bucket it opens, the limit of each read of a start's
+// run of reads and the deadline of a recovery arm. Its start's hang guard is the time left to the
+// give-up (startGuardAtGiveUp) in place of the bus's 36 s.
 // bus.WithPublishAcknowledgementClock on a clocktest.New fake, whose timers never fire, holds a
 // stored publish's bound (bus.Client.PublishStoredAck, and the second bound Publish takes on the
 // stream's path) and a publish window's wait for the stream's acknowledgement; on a clock other
 // than the bus's wall clock, nats.go's own timeout of that wait is off too. Its pauses, and the
 // wait between two tries, are heldBounds' timers on the real clock: a wait delays a row and
 // decides nothing. A JetStream request nobody answers still ends at the give-up its request wait
-// sets, and a stored publish also ends when its caller's context does; a call bounded only by the
-// client's own bounds, such as Publish, ends only when the server answers or the binary's -timeout
-// ends the run.
+// sets, and a stored publish also ends when its caller's context does. A start the server never
+// answers, and any call bounded only by the client's own bounds, such as Publish, ends at the
+// give-up, where the test fails by name: there heldToTheGiveUpOn fails the test naming the move
+// and the deadlines armed on the client's clock, and then moves that clock past every one of them,
+// so the call ends with its bound's error, a start with its hang guard's, and not at the binary's
+// -timeout.
 //
 // For a session-consumer connection it also holds each pull's stall (bus.WithPullClock on a
 // clocktest.New fake nothing moves, whose Now stands still and whose timers never fire): a pull
@@ -756,11 +775,14 @@ func answeredClient(t testing.TB, options ...bus.ConnectOption) []bus.ConnectOpt
 // one of these bounds to end, as one that freezes the server does, passes the real clock there,
 // bus.WithClock(clock.Real()) for the client's own bounds and
 // bus.WithPublishAcknowledgementClock(clock.Real()) for a stored publish's bound and a publish
-// window's acknowledgement wait.
+// window's acknowledgement wait. A row that puts back the real clock and needs the bus's own 36 s
+// start's hang guard on it passes bus.WithStartHangGuard(0) too, in place of startGuardAtGiveUp,
+// as stored_copy_answer_test.go's frozen row does.
 func heldClient(t testing.TB, options ...bus.ConnectOption) []bus.ConnectOption {
 	t.Helper()
 	return answeredClient(t, append([]bus.ConnectOption{
-		bus.WithClock(newHeldBounds()),
+		startGuardAtGiveUp(t),
+		bus.WithClock(heldBoundsToTheGiveUp(t)),
 		bus.WithPublishAcknowledgementClock(clocktest.New(time.Now())),
 		bus.WithPullClock(clocktest.New(time.Now())),
 	}, options...)...)

@@ -351,7 +351,8 @@ func setupPublishTestClient(t *testing.T, options ...bus.ConnectOption) *bus.Cli
 
 // setupPublishTestClientOn is setupPublishTestClient on the server uri names, for a row with a
 // server of its own, rather than on the package's shared one (testnats.URL). Its JetStream requests
-// wait to the shared give-up (answeredRequests) unless options set a wait of their own.
+// wait to the shared give-up and its own bounds are held (heldClient), unless options set their
+// own.
 func setupPublishTestClientOn(t *testing.T, uri string, options ...bus.ConnectOption) *bus.Client {
 	t.Helper()
 	options = append(heldClient(t, bus.WithReplicas(1)), options...)
@@ -369,7 +370,8 @@ func setupPublishTestClientOn(t *testing.T, uri string, options ...bus.ConnectOp
 // what it is told and relays nothing, since no test here reads a frame. client is the rig's
 // listener client, whose read of the deployed stream's subjects both the registration's stored
 // topics and its consumer filter are judged on (sessionDelivery.stream), as main's listener
-// judges them. The connection's JetStream requests wait to the shared give-up (answeredRequests).
+// judges them. The connection's JetStream requests wait to the shared give-up and its own bounds
+// are held (heldClient).
 func setupSessionConsumers(t *testing.T, client *bus.Client) *sessionDelivery {
 	t.Helper()
 	delivery, err := connectSessionDelivery([]string{testnats.URL(t)}, bus.SessionConsumerInactiveThreshold, client, logging.NewWithWriter("test", io.Discard), heldClient(t)...)
@@ -1722,8 +1724,9 @@ func TestAdminInterestsHandler_RowsCarryAnExpiredSessionsLastHeartbeat(t *testin
 // a row that moves the registry's clock (to order two registrations of one session without waiting
 // out the millisecond the registry stamps them at, say) names its own (session.WithSessionClock).
 // Both registries take the time left to the shared give-up (untilGiveUp), so no call a row needs
-// answered ends at 10 s, and so do the JetStream requests of the bus client they are opened on
-// (answeredRequests); a session.WithSessionRequestWait in options still wins.
+// answered ends at 10 s, and so do the JetStream requests of the bus client they are opened on,
+// whose own bounds are held too (heldClient); a session.WithSessionRequestWait in options still
+// wins.
 func setupSessionsTest(t *testing.T, interests map[string][]string, live []string, options ...session.SessionRegistryOption) (*store.Registry, *session.SessionRegistry) {
 	t.Helper()
 	return setupSessionsTestOn(t, testnats.URL(t), interests, live, options...)

@@ -155,15 +155,22 @@ func TestAPublishOnATopicASubjectAddedInsideTheRereadGapCapturesIsNotRefused(t *
 // route refused the publish 400 for a topic the stream stores.
 //
 // The read the relay leaves unanswered ends at its own bound, and the publish waits for that end
-// inside the route's budget. The client keeps the bus's own request wait (bus.WithRequestWait(0)
-// after heldClient's options), since that wait bounds the read (subjectsRereadWait in
-// internal/bus): the read ends at the bus's 2 s (firstStreamSubjectsRead), where with the give-up's
-// wait it would end only at the test's give-up and the publish would wait that long. The row's
-// other requests of this client are its connect's stream ensure, which the bus sends again until
-// the server answers (readAgain), so it needs no give-up wait. The route's budget (onStillClock)
-// and the client's own publish bound (heldClient) are held: on the machine's clock a loaded runner
-// could spend the budget on the read's wait and fail the publish before its flush, and here the
-// row waits for the read's end and the server's answers alone.
+// inside the route's budget. Its client's JetStream requests are held by the bus's own request
+// wait (bus.WithRequestWait(0) after heldClient's options): the unanswered read of the subjects
+// ends at the bus's 2 s (firstStreamSubjectsRead, nats.go's wait; subjectsRereadWait in
+// internal/bus), where with the give-up's wait the publish would wait until the give-up, and the
+// connect's stream ensure waits 10 s a try and is sent again until the server answers
+// (readAgain). heldClient's clock fires no bound armed on it before the give-up, and then moves
+// past every deadline still armed: the core publish's 5 s bound (publishBound), the start's hang
+// guard over the connect's stream ensure and over the three bucket opens the rig makes on this
+// connection (store.Open, session.OpenSessionRegistry), and the 10 s bound of each bucket read the
+// bus bounds itself (a handle's open, a read of the stream's state). That hang guard is the time
+// left to the give-up (startGuardAtGiveUp, from heldClient), so a server that answers no stream
+// ensure fails the row by name at the give-up. A stored publish's acknowledgement wait and each
+// pull's stall are held by heldClient's still fakes, and the route's budget by onStillClock: on
+// the machine's clock a loaded runner could spend the budget on the read's wait and fail the
+// publish before its flush, and here the row waits for the read's end and the server's answers
+// alone.
 func TestAPublishWhoseReadOfTheSubjectsGoesUnansweredIsNotRefused(t *testing.T) {
 	t.Parallel()
 	url := testnats.URL(t)
