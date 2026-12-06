@@ -15,18 +15,21 @@ const claimLaunchFailureTimesVersion = 20261205212853
 const claimLaunchFailureTimesRelease = "the release that holds a claim to its failed launches within the hour"
 
 // 20261205212853 adds claims.launch_failure_times, the moments of a claim's failed launches within
-// the hour (supervise.Claim.LaunchFailureTimes, dispatch://INFRA-8048 R3). Every claim the release
-// before left takes the default, the empty array, which counts no failed launch, and so does every
-// row that release inserts after the upgrade, since it names no such column. That release's write
-// of a claim it already holds names the columns it writes, so it leaves the moments this release
-// recorded as they stand.
+// the hour (supervise.Claim.LaunchFailureTimes, dispatch://INFRA-8048 R3), claims.readmission_issue
+// and claims.readmission_generation, the re-admission whose reset a claim took
+// (supervise.Claim.Readmission), and issues.readmitted_generation, the generation of an issue its
+// newest re-admission opened (record.Issue.ReadmittedGeneration). Every claim the release before
+// left takes the defaults, the empty array, which counts no failed launch, and no re-admission, and
+// so does every row that release inserts after the upgrade, since it names no such column. That
+// release's write of a claim it already holds names the columns it writes, so it leaves what this
+// release recorded as it stands.
 //
 // The way back, the last paragraph of the migration's header (migrations.WayBack), takes the key
-// `readmitted` of a re-admission's start (record.SuperviseRequest.Readmitted), which the release
+// `readmission` of a re-admission's start (record.SuperviseRequest.Readmission), which the release
 // before decodes strictly and knows nothing of, off each queued supervise row and leaves every
-// other key and every other kind's row, drops the column and deletes the version row, and runs
-// again with no error; the roll forward then runs the migration again, which gives every claim the
-// empty array.
+// other key and every other kind's row, drops the four columns and deletes the version row, and
+// runs again with no error; the roll forward then runs the migration again, which gives every row
+// the defaults.
 func TestTheClaimKeepsItsFailedLaunchesAndTheWayBackForgetsThem(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -38,8 +41,8 @@ func TestTheClaimKeepsItsFailedLaunchesAndTheWayBackForgetsThem(t *testing.T) {
 			t.Fatalf("%s: %v", statement, err)
 		}
 	}
-	// The release before's write of a claim names each column it writes, and launch_failure_times is
-	// none of them.
+	// The release before's write of a claim names each column it writes, and none of the new ones
+	// is among them.
 	const releaseBeforesClaim = `insert into claims (token, project, tree, issue, role, generation, session, session_file, state,
 		launch_failures, prompt_failures, prompt_retires, uncertain_streak)
 		values ($1, 'legion', 'LEGION-208', 'LEGION-208', 'implementer', 1, 'ses_i', '', $2, 0, 0, 0, 0)
@@ -48,25 +51,32 @@ func TestTheClaimKeepsItsFailedLaunchesAndTheWayBackForgetsThem(t *testing.T) {
 	if _, err := store.Migrate(ctx); err != nil {
 		t.Fatalf("migrate through the moments of a claim's failed launches: %v", err)
 	}
-	moments := `select concat(token, '=', launch_failure_times::text) from claims order by token`
-	if got := rowsAsText(t, store, moments); !reflect.DeepEqual(got, []string{"legion-legion-legion-208-implementer={}"}) {
-		t.Fatalf("the claims after the migration = %v, want the release before's claim counting no failed launch", got)
+	moments := `select concat(token, '=', launch_failure_times::text, ' ', readmission_issue, '/', readmission_generation) from claims order by token`
+	if got := rowsAsText(t, store, moments); !reflect.DeepEqual(got, []string{"legion-legion-legion-208-implementer={} /0"}) {
+		t.Fatalf("the claims after the migration = %v, want the release before's claim counting no failed launch and taking no re-admission", got)
+	}
+	if got := rowsAsText(t, store, `select concat(column_default, ' ', is_nullable) from information_schema.columns
+		where table_name = 'issues' and column_name = 'readmitted_generation'`); !reflect.DeepEqual(got, []string{"0 NO"}) {
+		t.Fatalf("issues.readmitted_generation after the migration = %v, want a not null column whose default is no re-admission", got)
 	}
 
 	exec(releaseBeforesClaim, "legion-legion-legion-209-implementer", "idle")
-	exec(`update claims set launch_failure_times = array['2026-12-05T16:42:54Z', '2026-12-05T16:43:56Z']::timestamptz[]
+	exec(`update claims set launch_failure_times = array['2026-12-05T16:42:54Z', '2026-12-05T16:43:56Z']::timestamptz[],
+		readmission_issue = 'LEGION-208', readmission_generation = 2
 		where token = 'legion-legion-legion-208-implementer'`)
 	exec(releaseBeforesClaim, "legion-legion-legion-208-implementer", "launching")
 	if got := rowsAsText(t, store, `select count(*)::text from claims
-		where token = 'legion-legion-legion-208-implementer' and state = 'launching' and cardinality(launch_failure_times) = 2`); !reflect.DeepEqual(got, []string{"1"}) {
-		t.Fatalf("the claim the release before wrote again counts %v, want its two failed launches kept", rowsAsText(t, store, moments))
+		where token = 'legion-legion-legion-208-implementer' and state = 'launching' and cardinality(launch_failure_times) = 2
+		and readmission_issue = 'LEGION-208' and readmission_generation = 2`); !reflect.DeepEqual(got, []string{"1"}) {
+		t.Fatalf("the claim the release before wrote again stands %v, want its two failed launches and its re-admission kept", rowsAsText(t, store, moments))
 	}
-	if got := rowsAsText(t, store, `select launch_failure_times::text from claims where token = 'legion-legion-legion-209-implementer'`); !reflect.DeepEqual(got, []string{"{}"}) {
-		t.Fatalf("the claim the release before inserted after the upgrade counts %v, want no failed launch", got)
+	if got := rowsAsText(t, store, `select concat(launch_failure_times::text, ' ', readmission_issue, '/', readmission_generation) from claims
+		where token = 'legion-legion-legion-209-implementer'`); !reflect.DeepEqual(got, []string{"{} /0"}) {
+		t.Fatalf("the claim the release before inserted after the upgrade stands %v, want no failed launch and no re-admission", got)
 	}
 
-	const start = `{"op":"start","tree":"LEGION-208","role":"implementer","generation":1,"phase":"implementing","task":"Build it.","readmitted":true}`
-	const notice = `{"kind":"task-stopped","role":"implementer","readmitted":true}`
+	const start = `{"op":"start","tree":"LEGION-208","role":"implementer","generation":1,"phase":"implementing","task":"Build it.","readmission":{"issue":"LEGION-208","generation":2}}`
+	const notice = `{"kind":"task-stopped","role":"implementer","readmission":{"issue":"LEGION-208","generation":2}}`
 	ids := map[string]int64{}
 	for kind, payload := range map[string]string{"supervise": start, "notice": notice} {
 		var id int64
@@ -79,18 +89,19 @@ func TestTheClaimKeepsItsFailedLaunchesAndTheWayBackForgetsThem(t *testing.T) {
 
 	for run := 1; run <= 2; run++ {
 		exec(wayBackOf(t, claimLaunchFailureTimesVersion, claimLaunchFailureTimesRelease))
-		if columns := rowsAsText(t, store, `select column_name::text from information_schema.columns
-			where table_name = 'claims' and column_name = 'launch_failure_times'`); len(columns) != 0 {
-			t.Fatalf("the columns of claims after way back run %d hold %v, want no launch_failure_times", run, columns)
+		if columns := rowsAsText(t, store, `select concat(table_name, '.', column_name) from information_schema.columns
+			where (table_name = 'claims' and column_name in ('launch_failure_times', 'readmission_issue', 'readmission_generation'))
+			or (table_name = 'issues' and column_name = 'readmitted_generation')`); len(columns) != 0 {
+			t.Fatalf("the columns after way back run %d hold %v, want none of the migration's", run, columns)
 		}
 		if got := timesRecorded(t, store, claimLaunchFailureTimesVersion); got != 0 {
 			t.Fatalf("the version rows of the migration after way back run %d = %d, want none", run, got)
 		}
-		if got := rowsAsText(t, store, `select (payload ? 'readmitted')::text || ' ' || coalesce(payload->>'task', '') from outbox where id = $1`,
+		if got := rowsAsText(t, store, `select (payload ? 'readmission')::text || ' ' || coalesce(payload->>'task', '') from outbox where id = $1`,
 			ids["supervise"]); !reflect.DeepEqual(got, []string{"false Build it."}) {
-			t.Fatalf("the start after way back run %d = %v, want the key readmitted taken off and its task kept", run, got)
+			t.Fatalf("the start after way back run %d = %v, want the key readmission taken off and its task kept", run, got)
 		}
-		if got := rowsAsText(t, store, `select (payload ? 'readmitted')::text from outbox where id = $1`, ids["notice"]); !reflect.DeepEqual(got, []string{"true"}) {
+		if got := rowsAsText(t, store, `select (payload ? 'readmission')::text from outbox where id = $1`, ids["notice"]); !reflect.DeepEqual(got, []string{"true"}) {
 			t.Fatalf("the notice after way back run %d = %v, want it as it was: the way back takes the key off supervise rows alone", run, got)
 		}
 	}
@@ -99,7 +110,7 @@ func TestTheClaimKeepsItsFailedLaunchesAndTheWayBackForgetsThem(t *testing.T) {
 		t.Fatalf("the roll forward applied %d migrations, %v; want the one the way back re-armed", applied, err)
 	}
 	if got := rowsAsText(t, store, moments); !reflect.DeepEqual(got,
-		[]string{"legion-legion-legion-208-implementer={}", "legion-legion-legion-209-implementer={}"}) {
-		t.Fatalf("the claims after the roll forward = %v, want each counting no failed launch", got)
+		[]string{"legion-legion-legion-208-implementer={} /0", "legion-legion-legion-209-implementer={} /0"}) {
+		t.Fatalf("the claims after the roll forward = %v, want each counting no failed launch and taking no re-admission", got)
 	}
 }

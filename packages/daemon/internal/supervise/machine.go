@@ -358,14 +358,20 @@ type Claim struct {
 	// (dispatch://INFRA-8048 R3). A claim whose window holds the limit is launched no more until
 	// the oldest of them is an hour old (launchFailuresFull, waitOutLaunchFailures). It goes where
 	// Budgets.LaunchFailures goes at the agent's ready (ready, dropOutlivedRelaunch), at a retry
-	// a person or the controller asks (RequestAskedRetry, ForgetLaunchFailures) and at the start a
-	// re-admission of its tree writes (RequestRetry.Readmitted, RequestRuleResume.Readmitted), and
-	// nowhere else: the workflow's every other retry of a failed claim, which starts the budget
-	// over, leaves it, which is what kept infra-898-reviewer launching 39 times in one hour on
-	// 2026-12-05 with a limit of 20. It is
-	// persisted (claims.launch_failure_times), so a daemon restart reads the window the daemon
-	// before it left.
+	// a person or the controller asks (RequestAskedRetry, ForgetLaunchFailures) and at the first
+	// start of a person's re-admission that reaches the claim (takeReadmission), and nowhere else:
+	// the workflow's every other retry of a failed claim, which starts the budget over, leaves it,
+	// which is what kept infra-898-reviewer launching 39 times in one hour on 2026-12-05 with a
+	// limit of 20. It is persisted (claims.launch_failure_times), so a daemon restart reads the
+	// window the daemon before it left.
 	LaunchFailureTimes []time.Time
+	// Readmission is the newest person's re-admission whose reset of LaunchFailureTimes the claim
+	// took (takeReadmission), the zero value where it took none: a start that carries it again —
+	// the outbox's next attempt of the same row, another start of the same re-admission — resets
+	// nothing, so failures counted after the reset stand (dispatch://INFRA-8048 R3). It is written
+	// with the window it cleared and persisted (claims.readmission_issue and
+	// claims.readmission_generation), so a restart's replay of the start resets nothing either.
+	Readmission Readmission
 	// Failure is the reason a terminally failed claim could not continue. It is cleared before a
 	// retry and persisted so a daemon restart can report the same failure to the workflow.
 	Failure string

@@ -326,15 +326,17 @@ func (e *Engine) StartArchitect(ctx context.Context, tx pgx.Tx, root record.Issu
 }
 
 // StartPromotedArchitect is StartArchitect for admission's promotion of a queued root, whose start
-// is marked decided (record.SuperviseRequest.Decided) and readmitted (Readmitted). A root reaches
-// the line only by a person's or the controller's todo on it, which hands it to Legion or opens its
-// tree again — the controller's restart of a tree, a backlog and then a todo on its root, among
-// them — so the start of its architect is theirs, as the held phase's retry is (restart). It is the
-// one start that brings back a root architect held for OpenAI's cyber-policy refusal, which it
-// starts in a new session (supervise's freshSession): an ordinary restart of the tree, which asks
-// nothing of the agent that makes it but the restart. And it starts the hour of the architect's
-// failed launches over, as a person's retry does (dispatch://INFRA-8048 R3). A root admitted for
-// the first time has no claim, and neither mark changes anything for it.
+// is marked decided (record.SuperviseRequest.Decided) and, where a re-admission opened the root's
+// generation, names that re-admission (record.SuperviseRequest.Readmission, record.Issue.Readmitted).
+// A root reaches the line only by a person's or the controller's todo on it, which hands it to
+// Legion or opens its tree again — the controller's restart of a tree, a backlog and then a todo on
+// its root, among them — so the start of its architect is theirs, as the held phase's retry is
+// (restart). It is the one start that brings back a root architect held for OpenAI's cyber-policy
+// refusal, which it starts in a new session (supervise's freshSession): an ordinary restart of the
+// tree, which asks nothing of the agent that makes it but the restart. And the re-admission starts
+// the hour of the architect's failed launches over, once, as a person's retry does
+// (dispatch://INFRA-8048 R3). A root admitted for the first time has no claim and names no
+// re-admission.
 func (e *Engine) StartPromotedArchitect(ctx context.Context, tx pgx.Tx, root record.Issue) error {
 	return e.startArchitect(ctx, tx, root, true)
 }
@@ -373,13 +375,17 @@ func (e *Engine) architectStartWork(ctx context.Context, tx pgx.Tx, root record.
 }
 
 // enqueueArchitectStart writes the start row of root's architect for entry, carrying task and
-// claiming the kept decisions that task names in this same transaction, marked decided and
-// readmitted where it is the promotion's, which a person's or the controller's todo brings
-// (StartPromotedArchitect).
+// claiming the kept decisions that task names in this same transaction, marked decided and naming
+// the root's re-admission where it is the promotion's, which a person's or the controller's todo
+// brings (StartPromotedArchitect).
 func (e *Engine) enqueueArchitectStart(ctx context.Context, tx pgx.Tx, root record.Issue, task string,
 	kept *record.KeptDecisions, entry int64, promoted bool,
 ) error {
+	var readmission *record.Readmission
+	if promoted {
+		readmission = root.Readmitted()
+	}
 	return e.EnqueueNaming(ctx, tx, root.Key, root.Tree, record.SuperviseRequest{Op: "start", Tree: root.Tree,
 		Role: claim.RoleArchitect, Generation: root.GenerationOf("start", claim.RoleArchitect), Task: task, Entry: entry, Kept: kept,
-		Decided: promoted, Readmitted: promoted}, kept, e.now())
+		Decided: promoted, Readmission: readmission}, kept, e.now())
 }

@@ -634,10 +634,12 @@ func TestAClaimsSessionAgentRoundTrips(t *testing.T) {
 }
 
 // The moments of a claim's failed launches within the hour (LaunchFailureTimes) are a column of
-// their own: a daemon restarted while a claim waits out the hour of its failed launches reads them
-// back, and with them when the claim may launch again (dispatch://INFRA-8048 R3). Two moments read
-// back as the same instants in their order, and a claim that counts none, which holds no slice,
-// is written as the empty array and reads back holding no slice again.
+// their own, and so is the re-admission whose reset the claim took (Readmission): a daemon
+// restarted while a claim waits out the hour of its failed launches reads them back, and with them
+// when the claim may launch again and whether a replayed start of a re-admission starts that hour
+// over (dispatch://INFRA-8048 R3). Two moments read back as the same instants in their order, a
+// re-admission as its issue and generation, and a claim that counts none and took none, which holds
+// no slice, is written as the empty array and no re-admission and reads back holding no slice again.
 func TestAClaimsLaunchFailureTimesRoundTrip(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -645,6 +647,7 @@ func TestAClaimsLaunchFailureTimesRoundTrip(t *testing.T) {
 	want := tmuxClaim("legion-LEGION-209-implementer")
 	want.State, want.Locator = supervise.StateLaunching, nil
 	want.LaunchFailureTimes = []time.Time{at(4), at(17)}
+	want.Readmission = supervise.Readmission{Issue: "LEGION-208", Generation: 3}
 	if err := store.PutClaim(ctx, want); err != nil {
 		t.Fatalf("put claim: %v", err)
 	}
@@ -652,18 +655,23 @@ func TestAClaimsLaunchFailureTimesRoundTrip(t *testing.T) {
 	if !slices.EqualFunc(got.LaunchFailureTimes, want.LaunchFailureTimes, time.Time.Equal) {
 		t.Fatalf("the claim read back the failed launches %v, want %v", got.LaunchFailureTimes, want.LaunchFailureTimes)
 	}
+	if got.Readmission != want.Readmission {
+		t.Fatalf("the claim read back the re-admission %+v, want %+v", got.Readmission, want.Readmission)
+	}
 	got.LaunchFailureTimes, want.LaunchFailureTimes = nil, nil
 	sameClaim(t, got, want)
 
+	want.Readmission = supervise.Readmission{}
 	if err := store.PutClaim(ctx, want); err != nil {
 		t.Fatalf("put claim with no failed launches: %v", err)
 	}
-	if stored := rowsAsText(t, store, `select launch_failure_times::text from claims where token = $1`, string(want.Token)); !slices.Equal(stored, []string{"{}"}) {
-		t.Fatalf("the column holds %q for a claim that counts no failed launch, want the empty array", stored)
+	if stored := rowsAsText(t, store, `select concat(launch_failure_times::text, ' ', readmission_issue, '/', readmission_generation) from claims where token = $1`,
+		string(want.Token)); !slices.Equal(stored, []string{"{} /0"}) {
+		t.Fatalf("the columns hold %q for a claim that counts no failed launch and took no re-admission, want the empty array and none", stored)
 	}
 	got = onlyClaim(t, store)
-	if got.LaunchFailureTimes != nil {
-		t.Fatalf("a claim that counts no failed launch read back %#v, want no slice", got.LaunchFailureTimes)
+	if got.LaunchFailureTimes != nil || got.Readmission != (supervise.Readmission{}) {
+		t.Fatalf("a claim that counts no failed launch read back %#v and the re-admission %+v, want no slice and none", got.LaunchFailureTimes, got.Readmission)
 	}
 	sameClaim(t, got, want)
 }

@@ -1141,8 +1141,8 @@ A `launch-held` claim is the exception: its role failed to start that many times
 workflow's own retries do not launch it inside the hour. Read the `cause` on its line,
 `supervise: this claim's launches failed launch_failure_limit times within the hour; …`, fix it,
 and retry the claim (`legion claims retry --claim <token>`): a retry by a person or the
-controller, or a person's re-admission of its issue (a move of its root back to `todo`), clears the
-count and launches the claim at once.
+controller, or a person's re-admission of its issue (a move of it or of its tree's root back to
+`todo`), clears the count and launches the claim at once.
 To run one now: `legion claims retry --claim <token>` runs the launch of a claim that runs no
 process, `legion claims resume` that of a suspended one, and a task you send runs the launch over
 a process the claim still records. Each takes the waiting wake out of its queue, and the wakes
@@ -1704,7 +1704,7 @@ So a role sets no `user.name`, no `user.email`, none of the overlay's three temp
   no process, takes no turn of the wake pacing, and shows as a `launch-held` wake due at `until` in
   `legion state`. The workflow's own retries start the launch budget over but do not clear the
   hour; the agent's ready, a retry by a person or the controller, or a person's re-admission of the
-  issue (a move of its root back to `todo`) does. Fix the `cause`, then
+  issue (a move of it or its root back to `todo`) does, once. Fix the `cause`, then
   `legion claims retry --claim <token>` launches the claim at once.
 - **`supervise: the tree's cleanup is reserved and the retired process is stopped; suspending the
   claim for the tree's close`** means the tree's cleanup was reserved while a retirement was

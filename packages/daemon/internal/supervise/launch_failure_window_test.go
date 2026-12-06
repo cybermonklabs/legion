@@ -3,8 +3,9 @@ package supervise
 // dispatch://INFRA-8048 R3, check c-failure-limit: a claim whose launches end before ready
 // launch_failure_limit times within the hour is launched no more in that hour, and takes no turn of
 // either queue of the wake pacing, until the hour has passed or a retry a person or the controller
-// asks starts its count over. A launch that reaches ready clears the count. A launch a suspension
-// or the daemon's stop cancels, and an end the charge policy exempts (Charges), adds nothing.
+// asks starts its count over, or a person's re-admission of its issue does, once. A launch that
+// reaches ready clears the count. A launch a suspension or the daemon's stop cancels, and an end
+// the charge policy exempts (Charges), adds nothing.
 //
 // On 2026-12-05 infra-898-reviewer, whose role-init failed at every launch, launched 28, 39 and 25
 // times in the 16Z, 17Z and 18Z hours against a limit of 20. Its launch budget ran out and failed
@@ -235,29 +236,87 @@ func TestALaunchThatFailsPastTheLimitWaitsOutTheWindow(t *testing.T) {
 		}
 	})
 
-	// A person's re-admission of the claim's issue, a move of its tree's root back to todo, is a
-	// person's retry (dispatch://INFRA-8048 R3, spec v7): the start the re-admission writes carries
-	// its mark (record.SuperviseRequest.Readmitted) to the retry of a failed claim and to the resume
-	// of one the tree's park suspended, and each launches the claim at once with its count started
-	// over. A start the workflow writes for any other reason carries none and is held.
-	t.Run("a person's re-admission of a failed claim's issue launches it at once with its count started over", func(t *testing.T) {
+	// A person's re-admission of the claim's issue, a move of it or of its tree's root back to todo,
+	// is a person's retry (dispatch://INFRA-8048 R3, spec v7): each start the re-admission produces
+	// names it (record.SuperviseRequest.Readmission), and the claim takes it once, which starts the
+	// hour of its failed launches over and launches it at once. The outbox attempts a start row
+	// again after a refused launch, and that attempt names the same re-admission, which resets
+	// nothing: the failures counted after the reset stand, so the row launches the claim once, not
+	// once an attempt. A later re-admission starts the hour over again, and so it does for a claim
+	// whose launch already waits out the hour, which a re-admission meets where it fenced off the
+	// old generation's suspends of its park.
+	readmitted := Readmission{Issue: "LEGION-209", Generation: 2}
+	t.Run("a re-admission's start the outbox attempts three times within the hour launches the claim once", func(t *testing.T) {
 		h := windowHarnessOf(t, failedWithinTheHour(failureLimit), true)
+		refused := make([]fake.SpawnResult, failureLimit)
+		for i := range refused {
+			refused[i].Err = errBoom
+		}
+		h.rt.ScriptSpawn(refused...)
 
-		h.must(RequestRetry{Claim: h.token, Readmitted: true})
+		for attempt := 1; attempt <= 3; attempt++ {
+			// The first attempt's launch is refused at each of its tries, which fail the claim
+			// again: its answer is that refusal, which the outbox meets by attempting the row again.
+			if err := h.handle(RequestRetry{Claim: h.token, Readmission: readmitted}); err != nil && attempt > 1 {
+				t.Fatalf("attempt %d of the re-admission's start answered %v, want nothing: the claim took the re-admission at the first", attempt, err)
+			}
+			if attempt == 1 {
+				h.wantCalls("Spawn", failureLimit)
+				h.wantState(StateFailed)
+			}
+			h.advance(65 * time.Second)
+		}
+
+		h.wantCalls("Spawn", failureLimit)
+		wantWaitingOutTheHour(h, failureLimit, epoch.Add(time.Hour))
+		for whose, c := range map[string]Claim{"the claim": h.claim(), "the store": h.store.load(h.token)} {
+			if c.Readmission != readmitted || len(c.LaunchFailureTimes) != failureLimit {
+				t.Fatalf("%s took the re-admission %+v and counts %d failed launches, want %+v taken and the %d failures since its reset",
+					whose, c.Readmission, len(c.LaunchFailureTimes), readmitted, failureLimit)
+			}
+		}
+
+		// A later re-admission of the issue reaches the claim that waits out the hour, and starts
+		// it over: the hold ends and the claim launches at once.
+		later := Readmission{Issue: "LEGION-209", Generation: 3}
+		h.must(RequestRetry{Claim: h.token, Readmission: later})
+
+		h.wantCalls("Spawn", failureLimit+1)
+		h.wantState(StateLaunching)
+		if c := h.claim(); c.Locator == nil || c.Readmission != later || len(c.LaunchFailureTimes) != 0 {
+			t.Fatalf("after the later re-admission the claim runs %+v, took %+v and counts %v, want a process, %+v taken and no failed launch",
+				c.Locator, c.Readmission, c.LaunchFailureTimes, later)
+		}
+		if wake := h.m.View().WakeWaiting; wake != nil && wake.Kind == WakeLaunchHeld {
+			t.Fatalf("the claim's view names the wake %+v, want no launch held", wake)
+		}
+	})
+
+	// The re-admission's start meets a claim the workflow's retry already holds out of the pacing:
+	// the start is a person's retry, which releases the hold and launches the claim at once.
+	t.Run("a re-admission's start releases a launch already held for its failed launches", func(t *testing.T) {
+		h := windowHarnessOf(t, failedWithinTheHour(failureLimit), true)
+		h.must(RequestRetry{Claim: h.token})
+		wantWaitingOutTheHour(h, 0, epoch.Add(40*time.Minute))
+
+		h.must(RequestRetry{Claim: h.token, Readmission: readmitted})
 
 		h.wantStarts(h.token, 1)
 		h.wantState(StateLaunching)
 		h.wantBudgets(Budgets{})
-		if stored := h.store.load(h.token); len(stored.LaunchFailureTimes) != 0 {
-			t.Fatalf("the store counts the failed launches %v, want none", stored.LaunchFailureTimes)
+		if stored := h.store.load(h.token); len(stored.LaunchFailureTimes) != 0 || stored.Readmission != readmitted {
+			t.Fatalf("the store counts the failed launches %v and took %+v, want none counted and %+v taken", stored.LaunchFailureTimes, stored.Readmission, readmitted)
 		}
 	})
 
 	// parkedWhileHeld is a claim whose launch waits out the hour of its failed launches, suspended
-	// by its tree's park, as the park's suspend of a held claim decides it at once.
-	parkedWhileHeld := func(t *testing.T) *harness {
+	// by its tree's park, as the park's suspend of a held claim decides it at once, and which took
+	// took before the re-admission.
+	parkedWhileHeld := func(t *testing.T, took Readmission) *harness {
 		t.Helper()
-		h := windowHarnessOf(t, failedWithinTheHour(failureLimit), true)
+		held := failedWithinTheHour(failureLimit)
+		held.Readmission = took
+		h := windowHarnessOf(t, held, true)
 		h.must(RequestRetry{Claim: h.token})
 		wantWaitingOutTheHour(h, 0, epoch.Add(40*time.Minute))
 		h.must(RequestSuspend{Claim: h.token, Reason: "the tree of LEGION-209 is parked", By: SuspendedByDaemon})
@@ -265,20 +324,38 @@ func TestALaunchThatFailsPastTheLimitWaitsOutTheWindow(t *testing.T) {
 		return h
 	}
 
-	t.Run("a person's re-admission of a claim's issue its tree's park suspended while it waited out the hour launches it at once", func(t *testing.T) {
-		h := parkedWhileHeld(t)
+	t.Run("a re-admission's resume of a claim its tree's park suspended while it waited out the hour launches it at once", func(t *testing.T) {
+		h := parkedWhileHeld(t, Readmission{})
 
-		h.must(RequestRuleResume{Claim: h.token, Reason: "the re-admission's start", Readmitted: true})
+		h.must(RequestRuleResume{Claim: h.token, Reason: "the re-admission's start", Readmission: readmitted})
 
 		h.wantStarts(h.token, 1)
 		h.wantState(StateLaunching)
-		if times := h.claim().LaunchFailureTimes; len(times) != 0 {
-			t.Fatalf("the re-admitted claim counts the failed launches %v, want none", times)
+		if c := h.claim(); len(c.LaunchFailureTimes) != 0 || c.Readmission != readmitted {
+			t.Fatalf("the re-admitted claim counts the failed launches %v and took %+v, want none and %+v", c.LaunchFailureTimes, c.Readmission, readmitted)
+		}
+	})
+
+	t.Run("a resume by rule of a re-admission the claim took waits out the hour, and a later one launches it", func(t *testing.T) {
+		h := parkedWhileHeld(t, readmitted)
+
+		h.must(RequestRuleResume{Claim: h.token, Reason: "the re-admission's start again", Readmission: readmitted})
+		wantWaitingOutTheHour(h, 0, epoch.Add(40*time.Minute))
+
+		h.must(RequestSuspend{Claim: h.token, Reason: "the tree of LEGION-209 is parked again", By: SuspendedByDaemon})
+		h.wantState(StateSuspended)
+		later := Readmission{Issue: "LEGION-209", Generation: 3}
+		h.must(RequestRuleResume{Claim: h.token, Reason: "the later re-admission's start", Readmission: later})
+
+		h.wantStarts(h.token, 1)
+		h.wantState(StateLaunching)
+		if c := h.claim(); len(c.LaunchFailureTimes) != 0 || c.Readmission != later {
+			t.Fatalf("the claim counts the failed launches %v and took %+v, want none and %+v", c.LaunchFailureTimes, c.Readmission, later)
 		}
 	})
 
 	t.Run("a resume by rule no re-admission wrote waits out the hour", func(t *testing.T) {
-		h := parkedWhileHeld(t)
+		h := parkedWhileHeld(t, Readmission{})
 
 		h.must(RequestRuleResume{Claim: h.token, Reason: "a phase start"})
 

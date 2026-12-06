@@ -1656,20 +1656,23 @@ type SuperviseRequest struct {
 	// to the claim's retry, which forgets the session inside that one decision (supervise's
 	// RequestRetry), so a start that never ran leaves the session where it was.
 	FreshSession bool `json:"freshSession,omitempty"`
-	// Readmitted marks a start the re-admission of the issue's tree writes: admission's start of
-	// the promoted root's architect (workflow.Engine.StartPromotedArchitect) and every start its
-	// return of the tree's mid-phase members writes (admit's startMidPhaseMembers: each phase
-	// worker's, workflow.Engine.StartPromotedWorker, and each other role's that has run). A root
-	// stands in the line only by a person's or the controller's todo on it, so such a start is
-	// theirs, and it starts the hour of its claim's failed launches over
-	// (supervise.Claim.LaunchFailureTimes, dispatch://INFRA-8048 R3): the outbox hands the mark to
-	// the decision that brings the claim back (supervise.RequestRetry.Readmitted,
-	// RequestRuleResume.Readmitted), so that start launches the claim without waiting out the hour.
-	// A start for any other reason carries none and leaves the hour. A root admitted for the first
-	// time has no claim, and the mark changes nothing for it. A release before this field refuses a
-	// row that carries it (DisallowUnknownFields), so the way back of
+	// Readmission names the person's re-admission that produced the start, a move of an issue back
+	// to todo (Readmission, Issue.Readmitted): admission's start of the promoted root's architect
+	// (workflow.Engine.StartPromotedArchitect), every start its return of the tree's mid-phase
+	// members writes (admit's startMidPhaseMembers: each phase worker's,
+	// workflow.Engine.StartPromotedWorker, and each other role's that has run), and each start of
+	// the re-admitted issue's first phase, a root's or a child's (workflow's gateOpened: a child's
+	// own architect and the first step's worker). Such a start is a person's retry of its claim,
+	// and it starts the hour of the claim's failed launches over (supervise.Claim.LaunchFailureTimes,
+	// dispatch://INFRA-8048 R3): the outbox hands the re-admission to the decision that brings the
+	// claim back (supervise's RequestSpawn, RequestRuleResume and RequestRetry, which reaches a
+	// claim held for its failed launches too), and the claim records it as taken with the reset, so
+	// it resets each claim once, however often the outbox attempts the row and however many of the
+	// re-admission's starts reach the claim (supervise.Claim.Readmission). A start for any other
+	// reason carries none and leaves the hour. A release before this field refuses a row that
+	// carries it (DisallowUnknownFields), so the way back of
 	// 20261205212853_claim_launch_failure_times takes the key off every supervise row.
-	Readmitted bool `json:"readmitted,omitempty"`
+	Readmission *Readmission `json:"readmission,omitempty"`
 	// Agent is the agent of the step the start is a run of, in the identity plan.Agent.ID gives
 	// (plan.AgentID): `key:<key>` for the agent of a key, `step:<place>:<task>` for the agent of a
 	// step with no key, or empty, a start that names none. Of a start that names none, of a claim

@@ -436,26 +436,50 @@ func (m *Machine) waitsOutLaunchFailures() bool {
 	return m.relaunch != nil && !m.relaunch.until.IsZero()
 }
 
-// retryHeldLaunch is a retry a person or the controller asks (RequestAskedRetry) reaching a claim
-// whose launch is held for its failed launches (waitOutLaunchFailures). The table answers a
-// launching claim's retry "the claim has not failed", but this claim launches nothing only
-// because its launches failed, and such a retry is the reset dispatch://INFRA-8048 R3 names: so it
-// is made here as it is made of a failed claim (askedRetry), which starts the budget and the
-// window over and launches the claim at once — unpaced for the operator, at the controller's own
-// turn for the controller (exemptWake) — in a new session where it asks for one. The hold is
-// taken off the machine first, and put back where the retry launched nothing: refused for its
-// source (askedBy), its session's hold (resumeRefusal) or its admission (revive), all of which
-// leave the claim as they found it. It answers whether it decided ev, and the retry's answer.
+// retryHeldLaunch is a retry that starts the claim's count over reaching a claim whose launch is
+// held for its failed launches over no process (waitOutLaunchFailures): one a person or the
+// controller asks (RequestAskedRetry), and the start of a person's re-admission
+// (RequestRetry.Readmission), which reaches a held claim where the re-admission fenced off the old
+// generation's suspends of its park (internal/daemon's outbox). The table answers a launching
+// claim's retry "the claim has not failed", but this claim launches nothing only because its
+// launches failed, and such a retry is the reset dispatch://INFRA-8048 R3 names: so it is made here
+// as it is made of a failed claim (askedRetry, retry), which starts the budget and the window over
+// and launches the claim at once — unpaced for the operator, at the controller's own turn for the
+// controller, at the workflow's turn for a re-admission's start (exemptWake) — in a new session
+// where it asks for one. A re-admission the claim took already (takeReadmission), which the
+// outbox's next attempt of the same start names again, is decided here too, and leaves the hold as
+// it stands: the failures counted since the reset hold the claim. The hold is taken off the machine
+// first, and put back where the retry launched nothing: refused for its source (askedBy), its work
+// (startHolds), its session's hold (resumeRefusal) or its admission (revive), all of which leave
+// the claim as they found it. It answers whether it decided ev, and the retry's answer.
 func (m *Machine) retryHeldLaunch(ctx context.Context, ev Event) (bool, error) {
-	if _, asked := ev.(RequestAskedRetry); !asked || !m.waitsOutLaunchFailures() || m.claim.Locator != nil {
+	if !m.waitsOutLaunchFailures() || m.claim.Locator != nil {
+		return false, nil
+	}
+	again := askedRetry
+	switch ev := ev.(type) {
+	case RequestAskedRetry:
+		m.log.Info("supervise: a retry a person or the controller asked reached a claim whose launch waits out its failed launches; the retry starts their count over",
+			"until", m.relaunch.until, "by", ev.By)
+	case RequestRetry:
+		if ev.Readmission.Issue == "" {
+			return false, nil
+		}
+		if !m.readmissionNew(ev.Readmission) {
+			m.log.Info("supervise: the start of a re-admission the claim took already reached its launch held for its failed launches; the hold stands",
+				"until", m.relaunch.until, "readmittedIssue", ev.Readmission.Issue, "readmittedGeneration", ev.Readmission.Generation)
+			return true, nil
+		}
+		m.log.Info("supervise: the start of a re-admission reached a claim whose launch waits out its failed launches; the re-admission starts their count over",
+			"until", m.relaunch.until, "readmittedIssue", ev.Readmission.Issue, "readmittedGeneration", ev.Readmission.Generation)
+		again = retry
+	default:
 		return false, nil
 	}
 	held := m.relaunch
 	m.relaunch = nil
 	m.disarm(TimerRelaunch)
-	m.log.Info("supervise: a retry a person or the controller asked reached a claim whose launch waits out its failed launches; the retry starts their count over",
-		"until", held.until, "by", ev.(RequestAskedRetry).By)
-	err := askedRetry(m, ctx, ev)
+	err := again(m, ctx, ev)
 	if _, full := m.launchFailuresFull(); full && m.refusal == nil && m.relaunch == nil && m.wake == nil &&
 		m.claim.Locator == nil && m.claim.State == StateLaunching {
 		m.relaunch = held
@@ -466,9 +490,54 @@ func (m *Machine) retryHeldLaunch(ctx context.Context, ev Event) (bool, error) {
 
 // clearLaunchFailures empties the claim's window of failed launches (Claim.LaunchFailureTimes):
 // the agent's ready (ready, and the drop of a relaunch that stands in for one,
-// dropOutlivedRelaunch) and a retry a person or the controller asks (retry, ForgetLaunchFailures)
-// end the episode it counts.
+// dropOutlivedRelaunch), a retry a person or the controller asks (retry, ForgetLaunchFailures)
+// and a re-admission the claim has not taken (takeReadmission) end the episode it counts.
 func (m *Machine) clearLaunchFailures() { m.claim.LaunchFailureTimes = nil }
+
+// Readmission is a person's re-admission of an issue, its move back to todo
+// (record.Readmission): the issue, a tree's root or a child, and the generation of it the move
+// opened. A start the re-admission produces carries it — the root's promotion and the return of its
+// tree's members, and the first phase of the re-admitted issue (record.SuperviseRequest.Readmission)
+// — and the claim the start reaches starts the hour of its failed launches over once for it
+// (takeReadmission, dispatch://INFRA-8048 R3). The zero value is none.
+type Readmission struct {
+	Issue      string
+	Generation uint64
+}
+
+// readmissionNew is whether r names a re-admission the claim has not taken (Claim.Readmission).
+func (m *Machine) readmissionNew(r Readmission) bool {
+	return r.Issue != "" && r != m.claim.Readmission
+}
+
+// takeReadmission starts the hour of the claim's failed launches over for r, a re-admission its
+// start carries, where the claim has not taken r (readmissionNew), and records r as the
+// re-admission it took (Claim.Readmission) in the same change of memory, which the claim's next
+// write carries to the store whole: the window cleared and the record of r, or neither. So each
+// re-admission resets each claim once: the outbox's next attempt of the same start row, another
+// start of the same re-admission and a later phase's start carry r again or carry none, and leave
+// the failures counted since the reset in place. Its callers run it where the admission has bound
+// the claim and before the launch reads the hour (revive's admitted: spawn, resumeByRule, retry), so
+// an admission the lifecycle refuses leaves both as they were.
+func (m *Machine) takeReadmission(r Readmission) {
+	if !m.readmissionNew(r) {
+		return
+	}
+	m.log.Info("supervise: a re-admission starts the hour of the claim's failed launches over",
+		"readmittedIssue", r.Issue, "readmittedGeneration", r.Generation, "failedLaunches", len(m.claim.LaunchFailureTimes),
+		"tookBefore", m.claim.Readmission.Issue, "tookGenerationBefore", m.claim.Readmission.Generation)
+	m.claim.Readmission = r
+	m.clearLaunchFailures()
+}
+
+// takingReadmission is revive's admitted for a start that carries r: takeReadmission, and nil for
+// a start that carries none.
+func (m *Machine) takingReadmission(r Readmission) func() {
+	if r.Issue == "" {
+		return nil
+	}
+	return func() { m.takeReadmission(r) }
+}
 
 // ForgetLaunchFailures empties the claim's window of failed launches (Claim.LaunchFailureTimes)
 // for a retry a person or the controller asks that reaches the machine as the workflow's own: the

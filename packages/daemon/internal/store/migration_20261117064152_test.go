@@ -148,9 +148,11 @@ func (s rollBackStore) recordID(place string) string {
 // 20261205212853_claim_launch_failure_times, 20261204000500_stacked_merge_snapshots,
 // 20261204000400_tree_run, 20261204000300_delivery_branch, 20261204000201_waited_starts,
 // 20261204000200_step_wait, 20261204000100_task_held and 20261203110224_claim_session_agent, are
-// recorded here too, and wayBack leaves their ways back out. The claim launch failure times' drops
-// only claims.launch_failure_times and its version row, and the stacked merge snapshots' deletes
-// only its version row. The tree run's writes step_run_witness back as 20261117004117_step_starts
+// recorded here too, and wayBack leaves their ways back out. The claim launch failure times' takes
+// the key readmission off the queued supervise rows and drops three columns of claims,
+// issues.readmitted_generation, which no test here reads, and its version row, and the stacked
+// merge snapshots' deletes only its version row. The tree run's writes step_run_witness back as
+// 20261117004117_step_starts
 // wrote it, and the rest of what it writes back no test here reads; left out, the witness the step
 // records' way back keeps and the one the roll forward reads are both the tree run's
 // step_run_witness, since the roll forward applies only the two migrations these ways back re-arm.

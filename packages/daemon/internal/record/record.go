@@ -358,6 +358,15 @@ type Issue struct {
 	// a copy of the root read before a rerun never writes the tree's run back. On a child's row it
 	// is the generation the child entered its tree at, and nothing reads it.
 	TreeGeneration uint64
+	// ReadmittedGeneration is the generation of the issue its newest re-admission opened — a
+	// person's move of it back to todo: admission's re-admission of a root or an orphan (admit's
+	// readmit), the workflow's re-entry of a child under its live tree (workflow's ReenterChild) —
+	// and 0 for an issue no re-admission reopened. It names the re-admission the starts of that
+	// generation's first phase carry (Readmitted, SuperviseRequest.Readmission), which reset the
+	// hour of each claim's failed launches once (dispatch://INFRA-8048 R3). It is the issue's own
+	// record, written whole by PutIssue from the copy as most fields are; a generation a next change
+	// or an adoption raises later leaves it behind, which Readmitted reads as no re-admission.
+	ReadmittedGeneration uint64
 	// Merge is the issue's newest merge, its merge snapshot: the pull request that merged, its final
 	// reviewed head, the merge commit, the base it merged into, the repository the merge fact named
 	// and GitHub's merged_at of that pull request. It is zero before the issue's first merge.
@@ -457,6 +466,26 @@ func (i Issue) TreeRun() uint64 {
 		return i.Generation
 	}
 	return i.TreeGeneration
+}
+
+// Readmission names a person's re-admission of an issue, its move back to todo: the issue, a
+// tree's root or a child, and the generation of it the move opened (Issue.ReadmittedGeneration).
+// The starts the re-admission produces carry it (SuperviseRequest.Readmission), and each claim
+// they reach takes it once, which starts the hour of the claim's failed launches over once for
+// each re-admission (supervise.Claim.Readmission, dispatch://INFRA-8048 R3).
+type Readmission struct {
+	Issue      string `json:"issue"`
+	Generation uint64 `json:"generation"`
+}
+
+// Readmitted is the re-admission that opened the issue's generation (ReadmittedGeneration), nil
+// for a generation no re-admission opened: an issue never re-admitted, one admitted for the first
+// time, and one whose generation a next change or an adoption has raised since.
+func (i Issue) Readmitted() *Readmission {
+	if i.ReadmittedGeneration == 0 || i.ReadmittedGeneration != i.Generation {
+		return nil
+	}
+	return &Readmission{Issue: i.Key, Generation: i.Generation}
 }
 
 // ArchitectGeneration is the generation the issue's architect runs on, and its design gate's

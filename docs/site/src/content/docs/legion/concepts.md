@@ -1035,8 +1035,11 @@ claim's launches failed launch_failure_limit times within the hour; …`, with `
 `legion state` shows the claim's wake as `launch-held`, due at that moment. Only the agent's ready,
 a retry by a person or the controller (`legion claims retry`, with or without `--fresh-session`,
 or the controller's retry or fresh session), or a person's re-admission of the issue (a move of
-its root back to `todo`, the controller's restart of a tree among them) clears the count: each
-launches the claim at once, a phase worker too, whose retry starts its phase again. The project
+it, or of its tree's root, back to `todo`, the controller's restart of a tree among them, but not
+an architect's `rerun_child`) clears the count: each launches the claim at once, a claim already
+held for the hour too, and a phase worker, whose retry starts its phase again. A re-admission
+clears each claim's count once: the daemon's next attempt of the same start, and every later
+phase's start, leave the failures counted since. The project
 controller's own claim is held the same way: its keeper's retry launches nothing inside the hour,
 and the operator's `legion claims retry` of the controller, which the daemon otherwise leaves to
 the keeper, is taken while the controller is held and launches it at once.

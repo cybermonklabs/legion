@@ -2007,6 +2007,11 @@ func (a *Admission) readmit(ctx context.Context, tx pgx.Tx, stored record.Issue,
 	// report in verifying for a merge that is not this generation's.
 	stored.Generation++
 	stored.TreeGeneration = stored.Generation
+	// The generation this opens is the re-admission's own identity (record.Issue.Readmitted): every
+	// start it produces names it — the promotion's starts, the return of the tree's members and the
+	// first phase of the root — and each claim those starts reach starts the hour of its failed
+	// launches over once for it (dispatch://INFRA-8048 R3).
+	stored.ReadmittedGeneration = stored.Generation
 	stored.NextChange, stored.MergerCompletionOwed = 0, false
 	stored.Status, stored.DispatchStatus = "todo", "todo"
 	stored.Rank = o.Rank
@@ -4170,7 +4175,7 @@ func (a *Admission) startMidPhaseMembers(ctx context.Context, tx pgx.Tx, root re
 				continue
 			}
 			started = true
-			if held, err = a.engine.StartPromotedWorker(ctx, tx, standing.scopes[i], owner, standing.carriedSlot); err != nil {
+			if held, err = a.engine.StartPromotedWorker(ctx, tx, standing.scopes[i], owner, standing.carriedSlot, root.Readmitted()); err != nil {
 				return err
 			}
 		}
@@ -4187,13 +4192,13 @@ func (a *Admission) startMidPhaseMembers(ctx context.Context, tx pgx.Tx, root re
 			// No claim row, so the role has never run: there is no session to bring back and no
 			// task this start could carry, and the one it would make could only ever be woken by
 			// a message. Each start is the re-admission's, which a person's or the controller's todo
-			// made, so it is marked readmitted and starts the hour of the claim's failed launches
-			// over (record.SuperviseRequest.Readmitted, dispatch://INFRA-8048 R3).
+			// made, so it names the root's re-admission and starts the hour of the claim's failed
+			// launches over once (record.SuperviseRequest.Readmission, dispatch://INFRA-8048 R3).
 			if slices.Contains(standing.owners, other.role) || runs[other.token].Claim == nil {
 				continue
 			}
 			if err := a.enqueue(ctx, tx, member.Key, record.SuperviseRequest{Op: "start", Tree: member.Tree, Role: other.role,
-				Generation: member.GenerationOf("start", other.role), Phase: member.Phase, Readmitted: true}, now); err != nil {
+				Generation: member.GenerationOf("start", other.role), Phase: member.Phase, Readmission: root.Readmitted()}, now); err != nil {
 				return err
 			}
 		}

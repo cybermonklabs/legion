@@ -1070,7 +1070,7 @@ What each part is for:
   bounds the failed launches of one claim within an hour: a claim that reaches it is launched no
   more, and takes no turn of the wake pacing, until the oldest of them is an hour old, whatever the
   workflow retries, unless the agent comes up ready, a person or the controller retries the claim,
-  or a person re-admits its issue, a move of its root back to `todo`
+  or a person re-admits its issue, a move of it or its root back to `todo`
   ([Supervision](/legion/legion/concepts/#supervision)).
   `controller_wake_interval_seconds` also sets the period of the daemon's status repair, which
   puts back the Dispatch status of every issue it works whose status is not the status of the

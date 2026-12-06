@@ -129,3 +129,48 @@ func TestARootAHandOverMadeStartsItsTreeGenerationAtItsOwn(t *testing.T) {
 		t.Fatalf("the tree generation of %s after its write at generation 4 in its own tree = %d, want 3", runMember, got)
 	}
 }
+
+// The generation a person's re-admission opened (Issue.ReadmittedGeneration) is the issue's own
+// column, written whole by PutIssue and read back, so the first phase's starts of that generation,
+// which a later fact writes, name the re-admission (Issue.Readmitted, dispatch://INFRA-8048 R3).
+// A next change raises the generation and leaves the column, which reads as no re-admission of the
+// run it opens, and an issue no re-admission reopened reads none.
+func TestAnIssueKeepsTheGenerationItsReadmissionOpened(t *testing.T) {
+	st := migratedStore(t)
+	ctx := context.Background()
+	records := NewStore()
+	read := func(key string) *Issue {
+		t.Helper()
+		var got *Issue
+		inTx(t, st, func(tx pgx.Tx) {
+			issue, err := records.Issue(ctx, tx, key)
+			must(t, err)
+			got = issue
+		})
+		return got
+	}
+	root, member := runIssue(runRoot), runIssue(runMember)
+	root.Generation, root.ReadmittedGeneration = 2, 2
+	inTx(t, st, func(tx pgx.Tx) {
+		must(t, records.PutIssue(ctx, tx, root))
+		must(t, records.PutIssue(ctx, tx, member))
+	})
+
+	got := read(runRoot)
+	if got.ReadmittedGeneration != 2 {
+		t.Fatalf("%s read back the re-admitted generation %d, want 2", runRoot, got.ReadmittedGeneration)
+	}
+	if readmission := got.Readmitted(); readmission == nil || *readmission != (Readmission{Issue: runRoot, Generation: 2}) {
+		t.Fatalf("%s reads its re-admission as %+v, want %s at generation 2", runRoot, readmission, runRoot)
+	}
+	if readmission := read(runMember).Readmitted(); readmission != nil {
+		t.Fatalf("%s, never re-admitted, reads the re-admission %+v, want none", runMember, readmission)
+	}
+
+	got.Generation = 3
+	inTx(t, st, func(tx pgx.Tx) { must(t, records.PutIssue(ctx, tx, *got)) })
+	if changed := read(runRoot); changed.ReadmittedGeneration != 2 || changed.Readmitted() != nil {
+		t.Fatalf("%s after its next change holds the re-admitted generation %d and reads %+v, want 2 kept and no re-admission of generation 3",
+			runRoot, changed.ReadmittedGeneration, changed.Readmitted())
+	}
+}

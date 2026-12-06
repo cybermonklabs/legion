@@ -3446,14 +3446,24 @@ func (r *outbox) stateEvents(ctx context.Context, head record.OutboxRow, payload
 // the issue's architect decided the start (record.SuperviseRequest.Decided: the held phase's retry
 // and the start of a promoted root's architect). Every other start of such a claim is one the
 // daemon makes by itself, which the machine refuses for a claim held for OpenAI's cyber-policy
-// refusal (supervise.ErrHeldForCyberPolicy, heldStartRefused). A start a re-admission of the tree
-// wrote (record.SuperviseRequest.Readmitted) starts the hour of the claim's failed launches over
-// (supervise.RequestRetry.Readmitted, dispatch://INFRA-8048 R3). The retry carries the phase and
-// run the row was queued for (work, supervise.StartWork), which the machine judges again under its
-// lock.
+// refusal (supervise.ErrHeldForCyberPolicy, heldStartRefused). A start a person's re-admission
+// produced (record.SuperviseRequest.Readmission) hands that re-admission on (readmissionOf), which
+// starts the hour of the claim's failed launches over once for each claim (supervise's
+// takeReadmission, dispatch://INFRA-8048 R3): the next attempt of the same row hands the same
+// re-admission and resets nothing. The retry carries the phase and run the row was queued for
+// (work, supervise.StartWork), which the machine judges again under its lock.
 func startRetry(token claim.Token, payload record.SuperviseRequest, work supervise.StartWork) supervise.RequestRetry {
 	return supervise.RequestRetry{Claim: token, FreshSession: payload.FreshSession, Decided: payload.Decided,
-		Readmitted: payload.Readmitted, Start: work}
+		Readmission: readmissionOf(payload), Start: work}
+}
+
+// readmissionOf is the person's re-admission a start row names (record.SuperviseRequest.Readmission)
+// as the machine reads it (supervise.Readmission), the zero value for a row that names none.
+func readmissionOf(payload record.SuperviseRequest) supervise.Readmission {
+	if payload.Readmission == nil {
+		return supervise.Readmission{}
+	}
+	return supervise.Readmission{Issue: payload.Readmission.Issue, Generation: payload.Readmission.Generation}
 }
 
 // retryRefused is a start row's answer to the machine's refusal of its retry (startRetry): the
@@ -3968,10 +3978,17 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			return err
 		}
 		work := supervise.StartWork{Phase: payload.Phase, Generation: payload.Generation, Agent: agent}
+		// A start a person's re-admission produced names it (record.SuperviseRequest.Readmission),
+		// and every decision below that brings the claim back hands it on (readmissionOf): the claim
+		// takes it once, which starts the hour of its failed launches over for that re-admission
+		// alone (supervise's takeReadmission, dispatch://INFRA-8048 R3). releasedHold says this row
+		// released a launch held for those failures, which the row retried as it retries a failed
+		// claim.
 		var brought error
+		releasedHold := false
 		switch state {
 		case supervise.StateQueued:
-			if err := machine.Handle(ctx, supervise.RequestSpawn{Claim: token, Start: work}); err != nil {
+			if err := machine.Handle(ctx, supervise.RequestSpawn{Claim: token, Start: work, Readmission: readmissionOf(payload)}); err != nil {
 				brought = fmt.Errorf("start claim %s: %w", token, err)
 			}
 		case supervise.StateSuspended:
@@ -3991,12 +4008,31 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			case payload.RetroWake:
 				reason = fmt.Sprintf("start row %d of %s (a finding of a retro after a close in its tree)", row.ID, issue.Key)
 			}
-			// A start a re-admission of the tree wrote starts the hour of the claim's failed
-			// launches over (record.SuperviseRequest.Readmitted, dispatch://INFRA-8048 R3).
 			if err := machine.Handle(ctx, supervise.RequestRuleResume{Claim: token, Reason: reason, Start: work,
-				Readmitted: payload.Readmitted}); err != nil {
+				Readmission: readmissionOf(payload)}); err != nil {
 				brought = fmt.Errorf("resume claim %s: %w", token, err)
 			}
+		case supervise.StateLaunching:
+			// A launch held for its claim's failed launches waits launching with no process, its view
+			// naming the held launch (supervise's waitOutLaunchFailures, WakeLaunchHeld), and a
+			// re-admission meets it there, the park's suspends of the old generation among the rows the
+			// re-admission's start fenced off (StartedBy above). A start the re-admission produced is a
+			// person's retry of the claim: it goes to the machine as that retry, which under its lock
+			// releases the hold, starts the hour over and launches the claim where the claim has not
+			// taken that re-admission, and leaves the hold where it took it already (supervise's
+			// retryHeldLaunch). Every other launching claim, and every other start of one, is brought
+			// back by nothing here: the table answers a launching claim's retry "the claim has not
+			// failed".
+			if wake := machine.View().WakeWaiting; payload.Readmission == nil || wake == nil || wake.Kind != supervise.WakeLaunchHeld {
+				break
+			}
+			if err := machine.Handle(ctx, startRetry(token, payload, work)); err != nil {
+				if !errors.Is(err, supervise.ErrStartLeft) {
+					return r.retryRefused(ctx, row, issue, payload, machine, err, "release the held launch of claim")
+				}
+				brought = fmt.Errorf("release the held launch of claim %s: %w", token, err)
+			}
+			releasedHold = machine.Claim().Readmission != found.Readmission
 		case supervise.StateFailed:
 			// A boot rule-resume that spent its launch budget is terminal for this row: retrying it
 			// with RequestRetry would reset that budget and launch forever. The failure's workflow
@@ -4063,9 +4099,10 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		// saying so), or one confirmed in the turn the claim is working. The row's own task would
 		// follow it as a second prompt for work already under way, so it is not delivered when it is
 		// the phase's resume task (promotion's) or this row retried a claim that was running nothing —
-		// one that failed, as the architect's retry of the held phase relaunches it, or one an
-		// operator stopped, as the operator's retry of its phase relaunches it — since the retry sends
-		// the kept task itself. A confirmed task on a claim not working is over: the decision above
+		// one that failed, as the architect's retry of the held phase relaunches it, one an operator
+		// stopped, as the operator's retry of its phase relaunches it, or one held for its failed
+		// launches, which a re-admission's start released (releasedHold) — since the retry sends the
+		// kept task itself. A confirmed task on a claim not working is over: the decision above
 		// retired it here, or retires it first when a launch whose outcome was uncertain is released
 		// and spawned again, after this start, so the row's task goes in its place. A check start
 		// and a retro's start name no phase, so neither is ever one of these: each look's task, and
@@ -4073,7 +4110,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		// by nothing (supervise's phaseHolds), so the task reaches the role the record names
 		// whatever the issue's phase.
 		held, gave := machine.Claim(), false
-		if (payload.ResumeTask || supervise.FailedOrRetired(state)) && keepsStartTask(held, payload) {
+		if (payload.ResumeTask || supervise.FailedOrRetired(state) || releasedHold) && keepsStartTask(held, payload) {
 			r.log.Info("outbox start of a claim that holds its phase's task; not delivered again", "row", row.ID, "issue", issue.Key,
 				"role", payload.Role, "phase", payload.Phase, "held", held.Pending.ID)
 			// Which entry the claim is recorded as given here is the entry of the task it is
