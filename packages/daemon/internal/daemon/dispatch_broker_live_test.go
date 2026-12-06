@@ -1882,6 +1882,16 @@ func (r *dispatchBrokerRig) daemonScript(client *dispatch.HTTPClient, run string
 	if refs.document == "" && slug != "" {
 		refs.document = r.artifacts(issueKey)[slug]
 	}
+	var token dispatch.DocumentToken
+	call("ArtifactToken", true, func() error {
+		var err error
+		token, err = client.ArtifactToken(ctx, issueKey, slug)
+		return err
+	})
+	call("UploadArtifactOver", false, func() error {
+		_, err := client.UploadArtifactOver(ctx, issueKey, "rig-"+run+"-daemon.md", "# The "+run+" run's daemon document, written again\n", token.Token)
+		return err
+	})
 	call("PutGatedSteps", false, func() error { return client.PutGatedSteps(ctx, rigP, []string{}) })
 	controller := "rig-" + run + "-controller"
 	call("PutProjectController", false, func() error {
