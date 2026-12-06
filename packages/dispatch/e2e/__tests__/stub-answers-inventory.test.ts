@@ -13,15 +13,25 @@ import ts from "typescript";
 
 import { isStubAnswer } from "../stub/answers/answer";
 import { buildDocState } from "../stub/answers/builders/doc";
-import { compareAnswer } from "../stub/answers/compare";
+import { compareAnswer, resolveJsonPointer } from "../stub/answers/compare";
 import { inventory, inventoryById } from "../stub/answers/inventory";
+import { matchRouteTemplate } from "../stub/answers/match";
+import {
+  boundReads,
+  findWriteLine,
+  type GuardRequest,
+  type ServedAnswer,
+  type WriteLine,
+} from "../stub/answers/readback";
 import { rowEntryIds, rows } from "../stub/answers/rows";
 import { type RegisteredState, statesById } from "../stub/answers/states";
-import type {
-  AnswerComparison,
-  HttpEntryRequest,
-  InventoryEntry,
-  RowSpec,
+import {
+  type AnswerComparison,
+  type HttpEntryRequest,
+  type InventoryEntry,
+  type RowSpec,
+  type StateRelations,
+  uniqueIndex,
 } from "../stub/answers/types";
 import { WRITES_TABLE, type WritesTable } from "../stub/answers/writes";
 
@@ -412,30 +422,6 @@ function collectImportedE2eModules(
   return parsed;
 }
 
-/** Matches a concrete path (no query string) against a `{param}` route template, returning the
- *  extracted parameter map or `undefined` when it does not match. */
-export function matchRouteTemplate(
-  template: string,
-  concretePath: string
-): Record<string, string> | undefined {
-  const templateSegments = template.split("/");
-  const pathSegments = concretePath.split("/");
-  if (templateSegments.length !== pathSegments.length) return undefined;
-  const params: Record<string, string> = {};
-  for (let i = 0; i < templateSegments.length; i += 1) {
-    const tSeg = templateSegments[i];
-    const pSeg = pathSegments[i];
-    if (tSeg === undefined || pSeg === undefined) return undefined;
-    if (tSeg.startsWith("{") && tSeg.endsWith("}")) {
-      if (pSeg === "") return undefined;
-      params[tSeg.slice(1, -1)] = decodeURIComponent(pSeg);
-    } else if (tSeg !== pSeg) {
-      return undefined;
-    }
-  }
-  return params;
-}
-
 /** Lists `{param}` names declared in a route template. */
 function templateParamNames(template: string): string[] {
   const names: string[] = [];
@@ -445,35 +431,6 @@ function templateParamNames(template: string): string[] {
     }
   }
   return names;
-}
-
-/** Resolves an RFC 6901 JSON pointer against `root`. Pointer `""` resolves to `root` itself. */
-export function resolveJsonPointer(
-  root: unknown,
-  pointer: string
-): { readonly found: true; readonly value: unknown } | { readonly found: false } {
-  if (pointer === "") return { found: true, value: root };
-  if (!pointer.startsWith("/")) return { found: false };
-  const parts = pointer
-    .slice(1)
-    .split("/")
-    .map((part) => part.replaceAll("~1", "/").replaceAll("~0", "~"));
-  let current: unknown = root;
-  for (const part of parts) {
-    if (current === null || typeof current !== "object") {
-      return { found: false };
-    }
-    if (Array.isArray(current)) {
-      if (!/^(0|[1-9][0-9]*)$/.test(part)) return { found: false };
-      const idx = Number(part);
-      if (idx < 0 || idx >= current.length) return { found: false };
-      current = current[idx];
-    } else {
-      if (!Object.hasOwn(current, part)) return { found: false };
-      current = (current as Record<string, unknown>)[part];
-    }
-  }
-  return { found: true, value: current };
 }
 
 function queryHolds(query: string, allowed: RegExp, required: string): boolean {
@@ -504,15 +461,6 @@ function encodeQueryRecord(
     }
   }
   return parts.join("&");
-}
-
-function extractDispatchCitations(text: string): string[] {
-  const keys = new Set<string>();
-  const re = /dispatch:\/\/([A-Z][A-Z0-9]+-\d+)/g;
-  for (const match of text.matchAll(re)) {
-    if (match[1] !== undefined) keys.add(match[1]);
-  }
-  return [...keys];
 }
 
 /** Detects whether `request(ids)` reads any key from `ids` (for row 8's id-free rule). */
@@ -1050,15 +998,12 @@ export function checkRow5WritesTable(
     }
   }
 
-  // Collect every non-GET HTTP inventory entry.
+  // Collect every non-GET HTTP inventory entry, under the line the guard finds for its request.
   const writeEntries: Array<{
-    entry: InventoryEntry;
-    state: RegisteredState;
-    writeKey: string;
-    status: number;
-    pathParams: Record<string, string>;
-    reqBody: unknown;
-    ansBody: unknown;
+    line: WriteLine;
+    request: GuardRequest;
+    served: ServedAnswer;
+    relations: StateRelations;
   }> = [];
 
   for (const entry of entries) {
@@ -1069,18 +1014,22 @@ export function checkRow5WritesTable(
     if (ans.kind !== "http" || ans.method === "GET") continue;
     const req = entry.request(state.fixed);
     const writeKey = `${ans.method} ${ans.route}`;
-    if (!Object.hasOwn(table, writeKey)) {
+    const line = findWriteLine(table, req.method, req.path);
+    if (line === undefined) {
       failures.push(`${entry.id}: write route ${writeKey} is missing from writes.ts`);
       continue;
     }
+    if (line.key !== writeKey) {
+      failures.push(
+        `${entry.id}: writes.ts reads ${req.method} ${req.path} as ${line.key}, not as its answer's route ${writeKey}`
+      );
+      continue;
+    }
     writeEntries.push({
-      entry,
-      state,
-      writeKey,
-      status: ans.status,
-      pathParams: matchRouteTemplate(ans.route, req.path) ?? {},
-      reqBody: req.body,
-      ansBody: ans.format === "json" ? ans.body : undefined,
+      line,
+      request: { method: req.method, url: req.path, body: req.body },
+      served: ans,
+      relations: state.relations(state.fixed),
     });
   }
 
@@ -1089,45 +1038,17 @@ export function checkRow5WritesTable(
     return failures;
   }
 
-  // Every read of every line in writes.ts must be exercised by at least one 2xx write entry.
+  // Every read of every line in writes.ts must bind a resource for at least one 2xx write entry,
+  // as the guard binds it when the fixture answers that write.
   for (const [writeKey, effect] of Object.entries(table)) {
     if (effect === undefined || effect.changes === "nothing") continue;
     const okWrites = writeEntries.filter(
-      (item) => item.writeKey === writeKey && item.status >= 200 && item.status < 300
+      (item) => item.line.key === writeKey && item.served.status >= 200 && item.served.status < 300
     );
     for (const read of effect.changes) {
-      const exercised = okWrites.some((writeItem) => {
-        const bindings = Object.entries(read.bind);
-        if (bindings.length === 0) return true;
-        return bindings.every(([, binding]) => {
-          if (binding.kind === "writePath") {
-            const val = writeItem.pathParams[binding.param];
-            return typeof val === "string" && val.length > 0;
-          }
-          if (binding.kind === "answerPointer") {
-            const resolved = resolveJsonPointer(writeItem.ansBody, binding.pointer);
-            return (
-              resolved.found && typeof resolved.value === "string" && resolved.value.length > 0
-            );
-          }
-          if (binding.kind === "stateRelation") {
-            const keyVal = writeItem.pathParams[binding.fromParam];
-            if (typeof keyVal !== "string") return false;
-            const rel = writeItem.state.relations(writeItem.state.fixed)[binding.relation];
-            const list = rel?.[keyVal];
-            return Array.isArray(list) && list.length > 0;
-          }
-          if (binding.kind === "bodyList") {
-            const resolved = resolveJsonPointer(writeItem.reqBody, binding.pointer);
-            return resolved.found && Array.isArray(resolved.value) && resolved.value.length > 0;
-          }
-          const resolved = resolveJsonPointer(writeItem.reqBody, binding.pointer);
-          return (
-            resolved.found &&
-            typeof resolved.value === "string" &&
-            extractDispatchCitations(resolved.value).length > 0
-          );
-        });
+      const exercised = okWrites.some(({ line, request, served, relations }) => {
+        const oneRead: WriteLine = { ...line, effect: { changes: [read] } };
+        return boundReads(oneRead, request, served, relations).length > 0;
       });
       if (!exercised) {
         const bindDesc = JSON.stringify(read.bind);
@@ -1717,6 +1638,20 @@ describe("the inventory's row controls", () => {
             ]
       );
     }
+  });
+});
+
+describe("the indexes of inventory.ts, rows.ts and states.ts", () => {
+  test("an index keeps each item of its own key and refuses a key two items share", () => {
+    const first = { id: "proof" };
+    const second = { id: "smoke" };
+    expect([...uniqueIndex([first, second], (item) => item.id, "stub answer state id")]).toEqual([
+      ["proof", first],
+      ["smoke", second],
+    ]);
+    expect(() =>
+      uniqueIndex([first, second, { id: "proof" }], (item) => item.id, "stub answer state id")
+    ).toThrow("Duplicate stub answer state id: proof");
   });
 });
 

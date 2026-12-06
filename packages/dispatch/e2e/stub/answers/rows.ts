@@ -37,7 +37,7 @@ import { textTypedBlocksRows } from "./rows/text-typed-blocks";
 import { themeRows } from "./rows/theme";
 import { threadsOrderRows } from "./rows/threads-order";
 import { unknownDirectiveRows } from "./rows/unknown-directive";
-import type { RowEntryItem, RowSpec } from "./types";
+import { type RowEntryItem, type RowSpec, uniqueIndex } from "./types";
 
 export const rows: readonly RowSpec[] = [
   ...smokeRows,
@@ -100,19 +100,11 @@ export function rowEntryIds(entries: readonly RowEntryItem[]): string[] {
   return ids;
 }
 
-function buildRowIndex(list: readonly RowSpec[]): ReadonlyMap<string, RowSpec> {
-  const index = new Map<string, RowSpec>();
-  for (const row of list) {
-    const key = rowKey(row.file, row.title);
-    if (index.has(key)) {
-      throw new Error(`Duplicate stub row list for ${key}`);
-    }
-    index.set(key, row);
-  }
-  return index;
-}
-
-export const rowsByKey: ReadonlyMap<string, RowSpec> = buildRowIndex(rows);
+export const rowsByKey: ReadonlyMap<string, RowSpec> = uniqueIndex(
+  rows,
+  (row) => rowKey(row.file, row.title),
+  "stub row list"
+);
 
 export function rowByKey(file: string, title: string): RowSpec | undefined {
   return rowsByKey.get(rowKey(file, title));

@@ -3,7 +3,6 @@ package pmdoc
 import (
 	"bytes"
 	"encoding/json"
-	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -192,29 +191,7 @@ func encodeStubTrees(t *testing.T, trees map[string]stubTreeEntry) []byte {
 	enc.SetEscapeHTML(false)
 	enc.SetIndent("", "  ")
 	if err := enc.Encode(trees); err != nil {
-		t.Fatalf("encode stub display trees: %v", fmt.Errorf("%w", err))
+		t.Fatalf("encode stub display trees: %v", err)
 	}
-	// Keep short `"tokens": [...]` arrays on one line (matching Biome's 100-column JSON formatter).
-	lines := strings.Split(buf.String(), "\n")
-	out := make([]string, 0, len(lines))
-	for i := 0; i < len(lines); i++ {
-		if lines[i] == `    "tokens": [` {
-			var items []string
-			j := i + 1
-			for j < len(lines) && lines[j] != "    ]," {
-				items = append(items, strings.TrimSuffix(strings.TrimSpace(lines[j]), ","))
-				j++
-			}
-			if j < len(lines) && lines[j] == "    ]," {
-				inline := `    "tokens": [` + strings.Join(items, ", ") + `],`
-				if len(inline) <= 100 {
-					out = append(out, inline)
-					i = j
-					continue
-				}
-			}
-		}
-		out = append(out, lines[i])
-	}
-	return []byte(strings.Join(out, "\n"))
+	return buf.Bytes()
 }

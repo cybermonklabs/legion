@@ -49,7 +49,7 @@ import { textTypedBlocksInventory } from "./inventory/text-typed-blocks";
 import { themeInventory } from "./inventory/theme";
 import { threadsOrderInventory } from "./inventory/threads-order";
 import { unknownDirectiveInventory } from "./inventory/unknown-directive";
-import type { InventoryEntry } from "./types";
+import { type InventoryEntry, uniqueIndex } from "./types";
 
 export const inventory: readonly InventoryEntry[] = [
   ...smokeInventory,
@@ -102,17 +102,8 @@ export const inventory: readonly InventoryEntry[] = [
   ...layoutRuleDeliveryInventory,
 ];
 
-function buildInventoryIndex(
-  entries: readonly InventoryEntry[]
-): ReadonlyMap<string, InventoryEntry> {
-  const index = new Map<string, InventoryEntry>();
-  for (const entry of entries) {
-    if (index.has(entry.id)) {
-      throw new Error(`Duplicate stub inventory entry id: ${entry.id}`);
-    }
-    index.set(entry.id, entry);
-  }
-  return index;
-}
-
-export const inventoryById: ReadonlyMap<string, InventoryEntry> = buildInventoryIndex(inventory);
+export const inventoryById: ReadonlyMap<string, InventoryEntry> = uniqueIndex(
+  inventory,
+  (entry) => entry.id,
+  "stub inventory entry id"
+);

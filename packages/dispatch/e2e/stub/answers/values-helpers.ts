@@ -188,9 +188,7 @@ export function partitionStateEntries(
 
 /** Filename for a raw 204 answer capture under `$DISPATCH_E2E_STUB_CAPTURES` (plan section 5). */
 export function captureFilename(entryId: string): string {
-  // Joined from segments so row 7's literal-substring guard over `e2e/stub/` does not flag the
-  // value test's capture writer as reading unit-test fixtures.
-  return [entryId, "answer", "json"].join(".");
+  return `${entryId}.answer.json`;
 }
 
 /** Formats one raw 204 server answer for `$DISPATCH_E2E_STUB_CAPTURES` (plan section 5). */

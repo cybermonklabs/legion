@@ -219,6 +219,22 @@ export function defineDocEntry<Ids extends IdMap, Scene>(
   };
 }
 
+/** `items` by `keyOf`, refusing two items of one key with `Duplicate <what>: <key>`, so the
+ *  inventory's, the rows' and the states' indexes keep no item in place of another. */
+export function uniqueIndex<T>(
+  items: readonly T[],
+  keyOf: (item: T) => string,
+  what: string
+): ReadonlyMap<string, T> {
+  const index = new Map<string, T>();
+  for (const item of items) {
+    const key = keyOf(item);
+    if (index.has(key)) throw new Error(`Duplicate ${what}: ${key}`);
+    index.set(key, item);
+  }
+  return index;
+}
+
 /** One item in a row's entry list (`rows/<family>.ts`): a single entry id, an ordered sequence of
  *  entry ids for one request (the last repeats), or a held HTTP entry id the row releases explicitly. */
 export type RowEntryItem =

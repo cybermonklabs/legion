@@ -200,7 +200,10 @@
   "block-address-excerpt": {
     "reading": "DisplayLatest",
     "markdown": "Decided: dispatch://{{issueKey}}/artifact/plan-md#b-{{blockId}} holds.",
-    "tokens": ["issueKey", "blockId"],
+    "tokens": [
+      "issueKey",
+      "blockId"
+    ],
     "tree": {
       "type": "doc",
       "content": [
@@ -284,7 +287,9 @@
   "block-references-comment-body": {
     "reading": "DisplayBody",
     "markdown": "Ship per dispatch://{{issueKey}}/artifact/plan-md#b-ship%5Fit, hold per dispatch://{{issueKey}}/artifact/plan-md#b-hold%5Fline.",
-    "tokens": ["issueKey"],
+    "tokens": [
+      "issueKey"
+    ],
     "tree": {
       "type": "doc",
       "content": [
@@ -303,7 +308,9 @@
   "block-references-first": {
     "reading": "DisplayLatest",
     "markdown": "First, dispatch://{{targetKey}} decides it.",
-    "tokens": ["targetKey"],
+    "tokens": [
+      "targetKey"
+    ],
     "tree": {
       "type": "doc",
       "content": [
@@ -377,7 +384,9 @@
   "block-references-second": {
     "reading": "DisplayLatest",
     "markdown": "Then dispatch://{{targetKey}} ships it.",
-    "tokens": ["targetKey"],
+    "tokens": [
+      "targetKey"
+    ],
     "tree": {
       "type": "doc",
       "content": [
@@ -564,7 +573,9 @@
   "hover-preview-comment-body": {
     "reading": "DisplayBody",
     "markdown": "See dispatch://{{target}} for context.",
-    "tokens": ["target"],
+    "tokens": [
+      "target"
+    ],
     "tree": {
       "type": "doc",
       "content": [
@@ -7905,7 +7916,9 @@
   "project-notes-text": {
     "reading": "DisplayLatest",
     "markdown": "See dispatch://{{relatedKey}}/artifact/diagram\n",
-    "tokens": ["relatedKey"],
+    "tokens": [
+      "relatedKey"
+    ],
     "tree": {
       "type": "doc",
       "content": [
@@ -7942,7 +7955,9 @@
   "proof-citing-comment": {
     "reading": "DisplayBody",
     "markdown": "Follows dispatch://{{citedKey}}.",
-    "tokens": ["citedKey"],
+    "tokens": [
+      "citedKey"
+    ],
     "tree": {
       "type": "doc",
       "content": [

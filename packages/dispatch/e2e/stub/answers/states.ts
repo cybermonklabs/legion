@@ -85,7 +85,7 @@ import { textTypedBlocksState } from "./states/text-typed-blocks";
 import { themeState } from "./states/theme";
 import { threadsOrderReadState, threadsOrderUnreadState } from "./states/threads-order";
 import { unknownDirectiveState } from "./states/unknown-directive";
-import type { IdMap, StateDefinition } from "./types";
+import { type IdMap, type StateDefinition, uniqueIndex } from "./types";
 
 /** Any state stored in the registry (heterogeneous over each state's own `Ids` and `Scene`). */
 export type RegisteredState = StateDefinition<IdMap, unknown>;
@@ -174,8 +174,10 @@ export const states: readonly RegisteredState[] = [
   layoutRuleBroadcastReadState,
 ];
 
-export const statesById: ReadonlyMap<string, RegisteredState> = new Map(
-  states.map((state) => [state.id, state])
+export const statesById: ReadonlyMap<string, RegisteredState> = uniqueIndex(
+  states,
+  (state) => state.id,
+  "stub answer state id"
 );
 
 export function stateById(id: string): RegisteredState {
