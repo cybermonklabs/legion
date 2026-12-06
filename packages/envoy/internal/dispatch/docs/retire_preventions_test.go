@@ -23,6 +23,7 @@ import (
 // retired document's requirement keeps its constrained_by: the retirement retracts the pointers at
 // its checks, and no other.
 func TestARetirementRetractsThePreventedByOfItsChecks(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	database := storetest.Open(t)
 	alice := model.Actor{Kind: "user", ID: "alice"}

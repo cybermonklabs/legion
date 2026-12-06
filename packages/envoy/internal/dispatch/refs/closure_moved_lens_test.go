@@ -61,6 +61,7 @@ func writeLensNode(t *testing.T, database *store.Store, state string) {
 // block link reached, and from no lens, to what that document cites, at depth 2; the read reads
 // one hop, so no member here is past the first.)
 func TestTheClosureAnswersTheLensACitedDocumentMovedTo(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	ctx := context.Background()
 	tx, err := database.Pool.Begin(ctx)

@@ -67,6 +67,7 @@ func registerForTest(t *testing.T, entries map[string]nodeKind) {
 // admits no other kind but the two this test binary hands it itself. Only the two constructors of
 // a kind that takes `author` set the flag, each with the comparison its name says.
 func TestTheKindsThatTakeAuthorAreThisChildsRegisteredKinds(t *testing.T) {
+	t.Parallel()
 	flagged := authorOnlyKinds()
 	var registered []string
 	for _, kind := range thisChildsAuthorKinds {
@@ -163,6 +164,8 @@ func TestTheKindsThatTakeAuthorAreThisChildsRegisteredKinds(t *testing.T) {
 // (Node, which binds VisibleRow), VisibleKind, VisibleKindRow, VisibleEnd and VisibleNode - and
 // each answers the same.
 func TestAKindComparesTheAuthorOrTheCredentialItsEntryStates(t *testing.T) {
+	// Not parallel: it adds two kinds to the process's node registry (registerForTest), which
+	// every read of this package reads.
 	registerForTest(t, map[string]nodeKind{
 		authorComparedTestKind:     authoredKind(loadStoreNodes),
 		credentialComparedTestKind: credentialAuthoredKind(loadStoreNodes),

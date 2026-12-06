@@ -26,6 +26,7 @@ import (
 // its uuid as GET /api/v1/references reads it, lists the document's changed_by_run to the run, and
 // the issue's ?from= its own. Bob may not see alice's run, so neither ?from= lists it to him.
 func TestARunsChangedByRunFromADocumentIsListedInBothDirectionsAndCounted(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	ctx := context.Background()
 	alice, bob := model.Actor{Kind: "user", ID: "alice"}, model.Actor{Kind: "user", ID: "bob"}

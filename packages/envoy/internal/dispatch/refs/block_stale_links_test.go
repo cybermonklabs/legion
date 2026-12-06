@@ -30,6 +30,7 @@ import (
 // is for. r1's constrained_by and each block's changed_by_run still stand afterwards, and the pass
 // appended no retraction of either: no block_refs row projects them, so no version decides them.
 func TestAStaleIndexPassKeepsTheTuplesAnotherWriterStatesOutOfAKeptBlock(t *testing.T) {
+	t.Parallel()
 	database := parentDatabase(t)
 	document := newParentDocument(t, database, "STALE", "spec")
 	ctx := context.Background()

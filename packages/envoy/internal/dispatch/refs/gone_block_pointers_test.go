@@ -20,6 +20,7 @@ import (
 // keeps, and the constrained_by of a requirement it keeps, stand as they stood, and the pass
 // retracts nothing else.
 func TestTheIndexPassRetractsThePointersOfABlockItMarksGone(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	database := parentDatabase(t)
 	writer := model.Actor{Kind: "user", ID: "alice"}
