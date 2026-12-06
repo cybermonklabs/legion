@@ -135,7 +135,7 @@ function placeRecords(written: readonly JournalRecord[]): JournalRecord[] {
  *  order the session wrote it, as the host numbers what it publishes. */
 function inHostOrder(written: readonly JournalRecord[]) {
   const placed = placeRecords(written.map((frame, index) => ({ ...frame, seq: index + 1 })));
-  const records = placed.toSorted(
+  const records = [...placed].sort(
     (left, right) =>
       (left.kind === "message" ? left.message.at : left.result.at) -
       (right.kind === "message" ? right.message.at : right.result.at)
@@ -2431,7 +2431,7 @@ for (const witness of witnesses) {
     const trace: string[] = [];
     const run = newRun(trace);
     let state = start(
-      journals["journal" in witness ? witness.journal : "turns"],
+      journals[witness.journal ?? "turns"],
       true,
       witness.pageSize,
       ("initialTurns" in witness ? witness.initialTurns : undefined) ?? 2,
