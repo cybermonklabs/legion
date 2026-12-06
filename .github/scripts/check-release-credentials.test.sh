@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# Tests for `check-release-credentials.sh`: a job of the three release workflows or the image
-# candidate promoter that holds a
-# credential runs no dependency code, uses only allow-listed actions, restores no cache and holds
-# the deploy key only in the env of a step that runs the one push command (a release's push-tag);
+# Tests for `check-release-credentials.sh`: a job of the three release workflows, the image
+# candidate promoter or the browser image's publisher that holds a credential runs no dependency
+# code, uses only allow-listed actions, restores no cache and holds the deploy key only in the env
+# of a step that runs the one push command (a release's push-tag);
 # a job that runs dependency code holds no credential, packages: write among them, and ends in the
 # no-credential tripwire; every checkout persists no credential, and a checkout comes before the
 # step that runs release-push.sh;
@@ -16,8 +16,8 @@
 # those patterns, on each side of each line.
 #
 # Each case builds a miniature repository under a temporary directory, with the real script and
-# the shell_commands.py module it imports symlinked into it and the four workflows written green,
-# and mutates one file.
+# the shell_commands.py module it imports symlinked into it, the four workflows written green and
+# a copy of the real browser image publisher, and mutates one file.
 #
 # Run from anywhere: .github/scripts/check-release-credentials.test.sh
 # CI runs it in ci.yaml's test job.
@@ -32,8 +32,8 @@ trap 'rm -rf "$work"' EXIT
 # shellcheck source=.github/scripts/test-lib.sh
 source "$script_dir/test-lib.sh"
 
-# fixture <name>: a tree with the script and its module linked in and the four green workflows
-# written. Echoes its root.
+# fixture <name>: a tree with the script and its module linked in, the four green workflows
+# written and the real browser image publisher copied in. Echoes its root.
 fixture() {
   local root="$work/$1"
   if [ -e "$root" ]; then
@@ -44,6 +44,9 @@ fixture() {
   ln -s "$check_script" "$root/.github/scripts/check-release-credentials.sh"
   ln -s "$script_dir/shell_commands.py" "$root/.github/scripts/shell_commands.py"
   write_green "$root/.github/workflows"
+  # The publisher is copied, not written green: the shape this check holds it to is the one main
+  # runs, so a change to the real file is read by every case here.
+  cp "$script_dir/../workflows/browser-image-publish.yaml" "$root/$BROWSER_PUBLISH"
   echo "$root"
 }
 
@@ -85,6 +88,7 @@ RELEASE=.github/workflows/release.yaml
 LISTENER=.github/workflows/release-envoy-listener.yaml
 INFRA=.github/workflows/release-envoy-infra.yaml
 CANDIDATE=.github/workflows/image-candidate.yaml
+BROWSER_PUBLISH=.github/workflows/browser-image-publish.yaml
 
 # write_green <workflows dir>: the four workflows in a shape every rule passes, not a copy of the
 # real files. release.yaml: a build job (install, setup-bun, a `go build` behind `&&`,
@@ -466,12 +470,33 @@ add_push_tag_step() {
   add_publish_step "$1" "      - name: $2"$'\n        env:\n          DEPLOY_KEY: ${{ secrets.DEPLOY_KEY }}\n          TAG: ${{ steps.handed.outputs.tag }}\n        run: |\n'"$3"$'          "$GITHUB_WORKSPACE/.github/scripts/release-push.sh" push-tag "$TAG"\n'
 }
 
-echo "case: the four workflows in a shape every rule passes"
+echo "case: the four workflows in a shape every rule passes, and the real browser image publisher"
 root=$(fixture green)
 run_check "$root"
 check "exits 0" "$(is "$status" 0)"
+# The real publisher adds two credentialed jobs to the four green workflows' six: its push job
+# holds packages: write and its attest job id-token and attestations: write, and neither runs
+# dependency code. Its build job calls a workflow, so it is no build job here.
 check "says what it covered" \
-  "$(contains "$out" 'check-release-credentials: 6 credentialed job(s) and 3 build job(s) across 4 workflows keep credentials out of jobs that run dependency code')"
+  "$(contains "$out" 'check-release-credentials: 8 credentialed job(s) and 3 build job(s) across 5 workflows keep credentials out of jobs that run dependency code')"
+
+echo "case: the browser image publisher's push job installs crane"
+# The push job copies the build's OCI archive with skopeo, which the runner image carries and
+# which runs no dependency code. ./.github/actions/install-crane is dependency code
+# (DEPENDENCY_USES), so a push job that installs crane beside its registry login is refused.
+root=$(fixture publish-push-crane)
+mutate "$root/$BROWSER_PUBLISH" $'      - uses: docker/login-action@' $'      - uses: ./.github/actions/install-crane\n      - uses: docker/login-action@'
+run_check "$root"
+check "exits 1" "$(is "$status" 1)"
+check "names the push job and the crane install" \
+  "$(contains "$out" "^::error::$BROWSER_PUBLISH:[0-9]*: job 'push' .*'./.github/actions/install-crane'")"
+
+echo "case: the browser image publisher is missing"
+root=$(fixture publish-missing)
+rm "$root/$BROWSER_PUBLISH"
+run_check "$root"
+check "exits 1, naming it" \
+  "$(is "$status:$(contains "$out" "^::error::$BROWSER_PUBLISH is missing\$")" 1:true)"
 
 echo "case: the notes names job runs bun beside the term list"
 root=$(fixture names-job-bun)
