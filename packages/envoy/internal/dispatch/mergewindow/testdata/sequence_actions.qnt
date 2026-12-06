@@ -2,8 +2,11 @@
 /// (model_sequence_test.go) drive the merge window through, each one of the merge-window model's
 /// actions (tests/models/merge-window/merge_window.qnt), which this module calls and does not change.
 /// Each step records itself in `taken`, so a trace says what the replay must drive: the action and its
-/// arguments. A module that imports this one runs SCRIPT in order (`scripted`), or samples every step
-/// the replay drives (`sampled`), a GitHub event delivered or lost as the model allows.
+/// arguments. Each state also records `perProject`, the replay's rank control (merge_window.qnt, perProjectOf;
+/// Verification v28, c-sequence): the model's verdicts under PER_PROJECT, the window's code's rank until INFRA-6648's
+/// change to CompareRank, on the facts an evaluation of the state before posts, and at the start on the start's facts.
+/// A module that imports this one runs SCRIPT in order (`scripted`), or samples every step the replay drives
+/// (`sampled`), a GitHub event delivered or lost as the model allows.
 module windowActions {
   import merge_window(PRS = Set(1, 2, 3, 4), HEADS = Set(1, 2, 3, 4, 5, 6, 7, 8)) as W from "../../../../../../tests/models/merge-window/merge_window"
 
@@ -14,14 +17,17 @@ module windowActions {
 
   var taken: Taken
   var phase: int
+  var perProject: W::PerProject
 
   pure val started: Taken = { kind: "init", n: 0, failed: false, delivered: true, priority: 0, board: "" }
 
-  action init = all { W::init, taken' = started, phase' = 0 }
+  action init = all { W::init, taken' = started, phase' = 0, perProject' = W::perProjectAt(W::initialFacts) }
 
-  // The model's action t names, recorded in taken.
+  // The model's action t names, recorded in taken, with the rank control of the posts an evaluation of the state
+  // before would write.
   action take(t: Taken): bool = all {
     taken' = t,
+    perProject' = W::perProjectOf(W::state),
     any {
       all { t.kind == "approve", W::approve(t.n, t.delivered) },
       all { t.kind == "dismiss", W::dismiss(t.n, t.delivered) },

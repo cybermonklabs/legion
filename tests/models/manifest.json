@@ -2513,6 +2513,26 @@
           "violates": "windowSequenceAgreesWithTheModel"
         },
         {
+          "name": "code-no-order-hold",
+          "patch": "tests/models/merge-window/faults/code-no-order-hold.patch",
+          "violates": "explicitOrderAgreesWithTheModel"
+        },
+        {
+          "name": "code-no-order-inheritance",
+          "patch": "tests/models/merge-window/faults/code-no-order-inheritance.patch",
+          "violates": "explicitOrderAgreesWithTheModel"
+        },
+        {
+          "name": "code-order-after-entry",
+          "patch": "tests/models/merge-window/faults/code-order-after-entry.patch",
+          "violates": "explicitOrderAgreesWithTheModel"
+        },
+        {
+          "name": "code-no-order-release",
+          "patch": "tests/models/merge-window/faults/code-no-order-release.patch",
+          "violates": "explicitOrderAgreesWithTheModel"
+        },
+        {
           "name": "no-cap",
           "patch": "tests/models/merge-window/faults/no-cap.patch",
           "violates": "capRespected",

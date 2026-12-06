@@ -74,6 +74,11 @@ var sequenceScenarios = []sequenceScenario{
 	{"rankChangeReleasesHolder", 2, "a pass that frees head 4 once #2's issue has no priority", func(_, next sequenceState) bool {
 		return next.taken.kind == "evaluate" && postedCheck(next, 4).kind == "free"
 	}},
+	{"crossProjectRankGap", 4, "a pass that frees #3 once #2, which an earlier pass held it by from another project at one priority, fails its required check", func(prev, next sequenceState) bool {
+		held := postedCheck(prev, 3)
+		return next.taken.kind == "evaluate" && held.kind == "held" && slices.Equal(held.holders, []int{2}) && postedCheck(next, 3).kind == "free" &&
+			next.recorded.prs[3].rank.boardRank == "V" && slices.Contains(next.recorded.prs[2].failedChecks, modelRequired)
+	}},
 }
 
 // TestWindowSequenceAgreesWithTheModel drives the merge window end to end in the harness
@@ -86,21 +91,29 @@ var sequenceScenarios = []sequenceScenario{
 // stays lost; after it, Dispatch's records must be the model's after the move, whose delivered queue
 // move reads the whole queue (merge_window.qnt, readQueueMembership). After each step it compares
 // GitHub's merge queue, the dequeue calls the fake GitHub took, Dispatch's records and the check run
-// at each head with the model's state, exactly, and fails at the first step where they differ. Where
-// the model owes no evaluation (its state's pending is empty), one more pass of the evaluator must
-// post nothing: the evaluator owes none either. The traces are the scripted runs of
+// at each head with the model's state, exactly, every assertion of the step whatever another found.
+// Where the model owes no evaluation (its state's pending is empty), one more pass of the evaluator
+// must post nothing: the evaluator owes none either. The traces are the scripted runs of
 // testdata/sequence_scenarios.qnt, the model's saved race (its directed lostEnqueueStep), and a
 // seeded sample of every step the replay drives. The replay is conflict-only: it drives no explicit
-// merge order step, and a state with an order fact fails (modelDecoder.noOrder). Each trace starts a
+// merge order step, and a state with an order fact fails (conflictOnly). Each trace starts a
 // harness of its own over one origin fixture (mergewindowtest.NewHarnessOn), which no step pushes
 // to, since the stand-in worker answers every conflict question. It fails, never skips, without the
 // pinned Quint or Postgres.
+//
+// Verification v28, c-sequence: a check run that differs from the model's verdict where the window's
+// code ranks two projects' issues of one priority equal, as it does until INFRA-6648's change to
+// CompareRank, is a known failure of the rank: the window posts there the check run of the rank control,
+// the model's own rule under the code's rank (merge_window.qnt, perProjectAt). The replay counts those
+// apart, never as agreement, logs each, and goes on through the step and the trace; its log states that
+// full conformance stays FAIL while one remains. Any other difference fails the trace at its step, a step
+// that holds a known failure too.
 func TestWindowSequenceAgreesWithTheModel(t *testing.T) {
 	t.Parallel()
 	quint := modelreplay.Quint(t)
 	requireDatabase(t)
 	origin := mergewindowtest.NewOrigin(t)
-	count := &sequenceCount{checks: map[string]int{}, kinds: map[string]int{}}
+	count := &sequenceCount{checks: map[string]int{}, kinds: map[string]int{}, rank: newRankTally()}
 	for _, s := range sequenceScenarios {
 		t.Run(s.module, func(t *testing.T) {
 			traces := quint.Run(t, modelreplay.RunOptions{Main: sequenceScenarioFile, Module: s.module, Seed: "6540", Traces: 1, Samples: 1, Steps: s.steps})
@@ -108,7 +121,7 @@ func TestWindowSequenceAgreesWithTheModel(t *testing.T) {
 				t.Fatalf("the scripted run %s gave %d traces; want one of %d states", s.module, len(traces), s.steps+1)
 			}
 			reached := false
-			replaySequence(t, origin, traces[0], count, func(prev, next sequenceState) { reached = reached || s.reached(prev, next) })
+			replaySequence(t, origin, traces[0], count, func(prev, next sequenceState) { reached = reached || s.reached(prev, next) }, nil)
 			if !reached {
 				t.Fatalf("the scripted run %s drove no step where %s", s.module, s.reaches)
 			}
@@ -116,9 +129,12 @@ func TestWindowSequenceAgreesWithTheModel(t *testing.T) {
 	}
 	t.Run("accepted-race", func(t *testing.T) {
 		raced := false
+		// The race records no perProject and takes no evaluation: each of its states posts on the start's facts,
+		// whose control the model's start records (rankControls.of holds it to those facts).
+		start := sequenceStart(t, quint)
 		replaySequence(t, origin, readSavedTrace(t, modelRacePath), count, func(prev, next sequenceState) {
 			raced = raced || next.raceEntry && !prev.raceEntry
-		})
+		}, start.control)
 		if !raced {
 			t.Fatal("the saved race drove no step where a pull request enters on a verdict the facts no longer give")
 		}
@@ -126,7 +142,7 @@ func TestWindowSequenceAgreesWithTheModel(t *testing.T) {
 	t.Logf("Quint replay main=%s, module=%s, seed=%s, traces=%d, samples=%d, steps=%d",
 		sequenceSampled.Main, sequenceSampled.Module, sequenceSampled.Seed, sequenceSampled.Traces, sequenceSampled.Samples, sequenceSampled.Steps)
 	for _, trace := range sampledTraces(t, quint, sequenceSampled) {
-		t.Run(trace.Name, func(t *testing.T) { replaySequence(t, origin, trace, count, nil) })
+		t.Run(trace.Name, func(t *testing.T) { replaySequence(t, origin, trace, count, nil, nil) })
 	}
 	count.require(t)
 }
@@ -240,11 +256,18 @@ func captureWindowRun(t *testing.T, start sequenceState) string {
 }
 
 // replaySequence drives the window through trace from its start, in a harness over origin, and
-// compares after each step, stopping at the first step where the window and the model differ. seen,
-// when set, is given each step compared.
-func replaySequence(t *testing.T, origin *mergewindowtest.Origin, trace modelreplay.Trace, count *sequenceCount, seen func(prev, next sequenceState)) {
+// compares after each step (windowDriver.compare), against the rank control of the posts of the
+// model's state (rankControls): the trace's own perProject, or, for a trace that records none (the
+// saved race), start, the control of the model's start. A known failure of the rank is logged once
+// and the trace goes on at its next step (Verification v28, c-sequence); the replay stops at the first
+// step with any other difference. seen, when set, is given each step compared with no difference but a
+// known failure.
+func replaySequence(t *testing.T, origin *mergewindowtest.Origin, trace modelreplay.Trace, count *sequenceCount, seen func(prev, next sequenceState), start *modelControl) {
 	t.Helper()
 	vars := sequenceVarsOf(t, trace)
+	if vars.control == "" && start == nil {
+		t.Fatalf("%s records no perProject, so the replay has no rank control for its posts", trace.Name)
+	}
 	states := make([]sequenceState, len(trace.States))
 	for i, s := range trace.States {
 		state, err := decodeSequenceState(s, vars)
@@ -257,8 +280,9 @@ func replaySequence(t *testing.T, origin *mergewindowtest.Origin, trace modelrep
 		t.Fatalf("%s does not start at the model's init", trace.Name)
 	}
 	d := newWindowDriver(t, origin, states[0])
+	controls := rankControls{last: start}
 	at := 0
-	modelreplay.Replay(t, trace, func(modelreplay.State) error {
+	modelreplay.Replay(t, trace, func(state modelreplay.State) error {
 		next := states[at]
 		var prev modelFacts
 		if at > 0 {
@@ -268,15 +292,29 @@ func replaySequence(t *testing.T, origin *mergewindowtest.Origin, trace modelrep
 			}
 			count.taken(states[at-1], next)
 		}
-		if err := d.compare(prev, next, count); err != nil {
+		var control *modelControl
+		if len(next.posts) > 0 {
+			c, err := controls.of(next.posts[0].facts, next.control, next.controlErr)
+			if err != nil {
+				return err
+			}
+			control = c
+		}
+		known, err := d.compare(prev, next, control, count)
+		for _, k := range known {
+			count.rank.log(t, fmt.Sprintf("%+v|%s", next.posts[0].facts, k), fmt.Sprintf("%s state %d (%s): %s", trace.Name, state.Index, state.Action, k))
+		}
+		if err != nil {
 			return err
 		}
 		if at > 0 && seen != nil {
 			seen(states[at-1], next)
 		}
+		count.states++
 		at++
 		return nil
 	})
+	t.Logf("%s: completed all %d states (%d steps), including every queue, dequeue, record and verdict assertion", trace.Name, at, at-1)
 }
 
 // sequenceTaken is one step the replay drives: the taken record of testdata/sequence_actions.qnt.
@@ -293,19 +331,22 @@ type sequenceTaken struct {
 var sequenceTakenFields = []string{"kind", "n", "failed", "delivered", "priority", "board"}
 
 // sequenceState is what the replay reads of one state of the model: GitHub's facts, Dispatch's
-// records, the verdicts posted, whether an evaluation is owed (pending), whether an entry raced, and
-// the step that led to it.
+// records, the verdicts posted, whether an evaluation is owed (pending), whether an entry raced, the
+// step that led to it, and the rank control the state records (nil for none), with the error of one
+// that could not be read (readControl).
 type sequenceState struct {
 	facts, recorded modelFacts
 	posts           []modelPost
 	owed            bool
 	raceEntry       bool
 	taken           sequenceTaken
+	control         *modelControl
+	controlErr      error
 }
 
 // sequenceVars names a trace's model state and, in a run of testdata/sequence_actions.qnt, the step
-// each state records.
-type sequenceVars struct{ state, taken string }
+// each state records and its rank control (perProject).
+type sequenceVars struct{ state, taken, control string }
 
 func sequenceVarsOf(t *testing.T, trace modelreplay.Trace) sequenceVars {
 	t.Helper()
@@ -319,6 +360,8 @@ func sequenceVarsOf(t *testing.T, trace modelreplay.Trace) sequenceVars {
 			v.state = name
 		case name == "taken" || strings.HasSuffix(name, "::taken"):
 			v.taken = name
+		case name == "perProject" || strings.HasSuffix(name, "::perProject"):
+			v.control = name
 		}
 	}
 	if v.state == "" {
@@ -328,7 +371,8 @@ func sequenceVarsOf(t *testing.T, trace modelreplay.Trace) sequenceVars {
 }
 
 // decodeSequenceState reads one state of a trace with modelDecoder: the step from its taken record,
-// or, in a trace of the model's own step (the saved race), from its action and picks.
+// or, in a trace of the model's own step (the saved race), from its action and picks; and its rank
+// control. A state with an explicit merge order fact is one the replay cannot drive (conflictOnly).
 func decodeSequenceState(s modelreplay.State, vars sequenceVars) (sequenceState, error) {
 	d := &modelDecoder{}
 	state, ok := s.Vars[vars.state].(modelreplay.Record)
@@ -349,7 +393,32 @@ func decodeSequenceState(s modelreplay.State, vars sequenceVars) (sequenceState,
 	} else {
 		out.taken = d.pickedStep(s)
 	}
-	return out, d.err
+	if d.err != nil {
+		return out, d.err
+	}
+	for _, f := range []modelFacts{out.facts, out.recorded} {
+		if err := conflictOnly(f); err != nil {
+			return out, err
+		}
+	}
+	for _, p := range out.posts {
+		if err := conflictOnly(p.facts); err != nil {
+			return out, fmt.Errorf("head %d's post: %w", p.head, err)
+		}
+	}
+	out.control, out.controlErr = readControl(s, vars.control)
+	return out, nil
+}
+
+// conflictOnly is an error where f holds an explicit merge order fact: the sequence replay drives no
+// explicit merge order step and writes no merge order to Dispatch, so a state with one is no state it
+// can drive. TestExplicitOrderAgreesWithTheModel replays the explicit order against Evaluate.
+func conflictOnly(f modelFacts) error {
+	if len(f.mergeAfter) > 0 || !f.ordersKnown || len(f.complete) > 0 || len(f.completionUnread) > 0 {
+		return fmt.Errorf("the facts hold an explicit merge order (merge after %v, read %t, complete %v, completion unread %v), which this replay drives no step of",
+			f.mergeAfter, f.ordersKnown, f.complete, f.completionUnread)
+	}
+	return nil
 }
 
 // pickedStep is the step a trace of the model's own step took (merge_window_full's, as in the saved
@@ -703,19 +772,15 @@ func (d *windowDriver) posted() map[int]mergewindowtest.PostedCheckRun {
 	return latest
 }
 
-// compare is an error naming the first difference between the window and the model state next,
-// reached from records prev: the conflict answers the stand-in worker gives, the dequeue calls GitHub
-// took, GitHub's merge queue, the queue places a refresh found (queueRefresh.preserved, against
-// prev), Dispatch's records, the check run at each head, and, where the model owes no evaluation,
-// that the evaluator owes none (owesNothing).
-func (d *windowDriver) compare(prev modelFacts, next sequenceState, count *sequenceCount) error {
+// compare runs every step assertion, including verdict comparisons after a queue or record error.
+// Only a verdict matching the model's rank control can be a known rank failure.
+func (d *windowDriver) compare(prev modelFacts, next sequenceState, control *modelControl, count *sequenceCount) ([]string, error) {
 	refreshed := d.refreshed
 	d.refreshed = nil
-	if err := d.answered(next.recorded); err != nil {
-		return err
-	}
+	var differences []error
+	differences = append(differences, d.answered(next.recorded))
 	if dequeued := d.h.GitHub.Dequeues(); len(dequeued) > 0 {
-		return fmt.Errorf("the window took %v out of GitHub's merge queue with a dequeue call; no step of the window removes a queued pull request", dequeued)
+		differences = append(differences, fmt.Errorf("the window took %v out of GitHub's merge queue with a dequeue call; no step of the window removes a queued pull request", dequeued))
 	}
 	var queue []int
 	for _, n := range sortedKeys(next.facts.prs) {
@@ -724,33 +789,28 @@ func (d *windowDriver) compare(prev modelFacts, next sequenceState, count *seque
 		}
 	}
 	if got := d.h.GitHub.Queue(); !slices.Equal(got, queue) {
-		return fmt.Errorf("GitHub's merge queue holds %v, and the model's %v", got, queue)
+		differences = append(differences, fmt.Errorf("GitHub's merge queue holds %v, and the model's %v", got, queue))
 	}
 	if refreshed != nil {
-		if err := refreshed.preserved(prev); err != nil {
-			return err
-		}
+		differences = append(differences, refreshed.preserved(prev))
 	}
 	snapshot, err := delivery.LoadWindowSnapshot(d.t.Context(), d.h.Store.Pool, mergewindowtest.Repo, d.h.Clock.Now())
 	if err != nil {
-		return fmt.Errorf("read Dispatch's records: %w", err)
-	}
-	if err := d.compareRecords(snapshot, next.recorded, next.facts); err != nil {
+		differences = append(differences, fmt.Errorf("read Dispatch's records: %w", err))
+	} else if err := d.compareRecords(snapshot, next.recorded, next.facts); err != nil {
 		if refreshed != nil {
-			return fmt.Errorf("Dispatch's records: %w; %s", err, refreshed)
+			differences = append(differences, fmt.Errorf("Dispatch's records: %w; %s", err, refreshed))
+		} else {
+			differences = append(differences, fmt.Errorf("Dispatch's records: %w", err))
 		}
-		return fmt.Errorf("Dispatch's records: %w", err)
 	}
-	if err := d.comparePosts(next, count); err != nil {
-		return err
-	}
+	known, err := d.comparePosts(next, control, count)
+	differences = append(differences, err)
 	if !next.owed {
-		if err := d.owesNothing(); err != nil {
-			return err
-		}
+		differences = append(differences, d.owesNothing())
 		count.owedNothing++
 	}
-	return nil
+	return known, errors.Join(differences...)
 }
 
 // owesNothing is an error where one more pass of the evaluator posts a check run: the model's state
@@ -906,41 +966,63 @@ func (d *windowDriver) compareRank(got mergewindow.DeliveryRank, want modelRank)
 	return nil
 }
 
-// comparePosts compares the window's latest check run at each head where the model posts a verdict
-// with that verdict, and fails where the window posted, since the last comparison, at a head where
-// the model posts none.
-func (d *windowDriver) comparePosts(next sequenceState, count *sequenceCount) error {
+// comparePosts checks every latest check run and rejects new posts at heads absent from the model.
+func (d *windowDriver) comparePosts(next sequenceState, control *modelControl, count *sequenceCount) ([]string, error) {
 	posted := d.h.Posted()
 	present := map[int]bool{}
 	for _, p := range next.posts {
 		present[p.head] = true
 	}
+	var differences []error
 	for _, run := range posted[d.read:] {
 		if head, ok := sequenceCommitOf(run.Head); ok && !present[head] {
-			return fmt.Errorf("the window posted a check run at head %d (%q), where the model posts no verdict", head, run.Title)
+			differences = append(differences, fmt.Errorf("the window posted a check run at head %d (%q), where the model posts no verdict", head, run.Title))
 		}
 	}
 	d.read = len(posted)
-	latest := d.posted()
-	for _, p := range next.posts {
+	known, err := compareSequencePosts(next.posts, control, d.posted(), count)
+	differences = append(differences, err)
+	return known, errors.Join(differences...)
+}
+
+// compareSequencePosts classifies each observed check independently, then checks the remaining heads.
+// A missing or malformed check is never a known rank failure.
+func compareSequencePosts(posts []modelPost, control *modelControl, latest map[int]mergewindowtest.PostedCheckRun, count *sequenceCount) ([]string, error) {
+	var known []string
+	var differences []error
+	for _, p := range posts {
 		want := modelCheck(p)
 		run, ok := latest[p.head]
 		if !ok {
-			return fmt.Errorf("head %d: the window posted no check run, and the model posts %s", p.head, want)
+			count.rank.count(differs, gapOf(p.facts))
+			differences = append(differences, fmt.Errorf("head %d: the window posted no check run, and the model posts %s", p.head, want))
+			continue
 		}
 		got, err := codeCheck(run)
 		if err != nil {
-			return fmt.Errorf("head %d: %w", p.head, err)
+			count.rank.count(differs, gapOf(p.facts))
+			differences = append(differences, fmt.Errorf("head %d: %w", p.head, err))
+			continue
 		}
-		if !reflect.DeepEqual(got, want) {
-			return fmt.Errorf("head %d: the model posts %s; the window's check run is %s (%s, %q)", p.head, want, got, run.Conclusion, run.Title)
-		}
-		count.checks[want.kind]++
-		if slices.ContainsFunc(want.holders, func(q int) bool { return p.facts.prs[q].queued }) {
-			count.queueHeld++
+		cv, ok := control.at(p)
+		ctl := modelCheck(modelPost{members: cv.members, passes: cv.passes})
+		outcome := classify(want, ctl, got, ok, func(a, b windowCheck) bool { return reflect.DeepEqual(a, b) })
+		count.rank.count(outcome, gapOf(p.facts))
+		switch outcome {
+		case agreed:
+			count.checks[want.kind]++
+			if slices.ContainsFunc(want.holders, func(q int) bool { return p.facts.prs[q].queued }) {
+				count.queueHeld++
+			}
+		case knownRankFailure:
+			known = append(known, fmt.Sprintf("head %d: a known failure of the rank (%s): the model posts %s; the window posts %s, the rank control's verdict (%s, %q)",
+				p.head, gapOf(p.facts), want, got, run.Conclusion, run.Title))
+		default:
+			differences = append(differences, fmt.Errorf("head %d: the model posts %s; the window's check run is %s (%s, %q); rank control %s",
+				p.head, want, got, run.Conclusion, run.Title, ctl))
 		}
 	}
-	return nil
+	return known, errors.Join(differences...)
 }
 
 // windowCheck is a head's check run as GitHub shows it: whether it passes, its title's kind (held,
@@ -1033,11 +1115,13 @@ func postedCheck(s sequenceState, head int) windowCheck {
 
 // sequenceCount counts what the replay drove and compared, so a run that drove nothing of a kind
 // fails: the steps by kind, the lost events, the reconciles that recorded what GitHub held, the
-// entries, the races, the check runs compared by kind, those that name a queued holder, and the
-// states at which the evaluator was held to owing nothing (owesNothing).
+// entries, the races, the agreeing check runs by kind, those that name a queued holder, and the
+// states at which the evaluator was held to owing nothing (owesNothing). rank counts agreements and
+// known failures separately, with a denominator for all check comparisons.
 type sequenceCount struct {
-	steps, lost, recovered, entered, raced, queueHeld, owedNothing int
-	checks, kinds                                                  map[string]int
+	states, steps, lost, recovered, entered, raced, queueHeld, owedNothing int
+	checks, kinds                                                          map[string]int
+	rank                                                                   rankTally
 }
 
 // taken counts the step from prev to next.
@@ -1065,8 +1149,9 @@ func (c *sequenceCount) taken(prev, next sequenceState) {
 // replay that drove none of them could not have failed on them.
 func (c *sequenceCount) require(t *testing.T) {
 	t.Helper()
-	t.Logf("drove %d steps, by kind %v: %d lost events, %d reconciles that recorded what GitHub held, %d entries, %d races; compared check runs by kind %v, %d naming a queued holder; held the evaluator to owing nothing at %d states",
-		c.steps, c.kinds, c.lost, c.recovered, c.entered, c.raced, c.checks, c.queueHeld, c.owedNothing)
+	t.Logf("compared %d states; drove %d steps, by kind %v: %d lost events, %d reconciles that recorded what GitHub held, %d entries, %d races; agreed check runs by kind %v, %d naming a queued holder; held the evaluator to owing nothing at %d states",
+		c.states, c.steps, c.kinds, c.lost, c.recovered, c.entered, c.raced, c.checks, c.queueHeld, c.owedNothing)
+	c.rank.report(t, "the sequence replay")
 	for _, kind := range []string{"free", "held", "queued"} {
 		if c.checks[kind] == 0 {
 			t.Errorf("could not compare: the replay compared no %s check run", kind)

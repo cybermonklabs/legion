@@ -1,0 +1,161 @@
+package mergewindow_test
+
+//ci:reads tests/models/merge-window/merge_window.qnt TestReplayRankFailuresStaySeparate and TestModelDecoderBoundaries use the model's actual verdicts and rank controls
+//ci:reads packages/envoy/internal/dispatch/mergewindow/testdata/sequence_actions.qnt The rank replay regression uses the real window actions and their posted-facts rank control
+//ci:reads packages/envoy/internal/dispatch/mergewindow/testdata/sequence_scenarios.qnt The rank replay regression runs crossProjectRankGap without changing its expectations
+
+import (
+	"maps"
+	"math/big"
+	"strings"
+	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
+	"github.com/sjawhar/envoy/modelreplay"
+)
+
+func rankGapTrace(t *testing.T) modelreplay.Trace {
+	t.Helper()
+	traces := modelreplay.Quint(t).Run(t, modelreplay.RunOptions{
+		Main: sequenceScenarioFile, Module: "crossProjectRankGap", Seed: "6540", Traces: 1, Samples: 1, Steps: 4,
+	})
+	if len(traces) != 1 || len(traces[0].States) != 5 {
+		t.Fatalf("rank-gap script returned %d traces; want one complete five-state trace", len(traces))
+	}
+	return traces[0]
+}
+
+// These controls use real ITF expectations and real Needed/Evaluate results. Only the negative
+// controls corrupt an observed record. They do not replace the model's rule or expected verdicts.
+func TestReplayRankFailuresStaySeparate(t *testing.T) {
+	trace := rankGapTrace(t)
+	vars := sequenceVarsOf(t, trace)
+	next, err := decodeSequenceState(trace.States[2], vars)
+	if err != nil || next.control == nil {
+		t.Fatalf("read rank-gap state: %v", err)
+	}
+	control := next.control
+
+	t.Run("all-states-and-agreement-denominator", func(t *testing.T) {
+		count := newModelReplayCount()
+		later := false
+		replayModelVerdicts(t, trace, count, func(p modelPost) {
+			later = later || p.head == 3 && p.members[3].kind == "free" && len(p.facts.prs[2].failedChecks) > 0
+		}, nil)
+		if !later || count.states != 5 || count.rank.compared != 40 || count.rank.agreed != 36 || count.rank.knownFailures() != 4 || count.rank.differed != 0 {
+			t.Fatalf("later=%t states=%d tally=%+v; want all five states, 40 comparisons = 36 agreements + 4 known failures", later, count.states, count.rank)
+		}
+		count.summary(t, "rank-gap regression, including the state after the holder fails")
+	})
+
+	t.Run("same-member-unread-error", func(t *testing.T) {
+		judged, err := codeVerdicts(next.posts[0].facts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		head := judged[3]
+		head.PullRequests[0].Unread = append(head.PullRequests[0].Unread, "the reviews of #3")
+		judged[3] = head
+		count := newModelReplayCount()
+		_, err = compareJudged(next.posts, control, judged, count, nil)
+		if err == nil || !strings.Contains(err.Error(), "#3:") || count.rank.differed != 1 || count.rank.knownFailures() != 1 {
+			t.Fatalf("unrelated unread difference disappeared: err=%v tally=%+v", err, count.rank)
+		}
+		t.Logf("same-member unrelated difference fails while its rank-caused conclusion remains known: %v", err)
+	})
+
+	t.Run("later-head-error", func(t *testing.T) {
+		judged, err := codeVerdicts(next.posts[0].facts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		head := judged[4]
+		head.PullRequests[0].Kind = mergewindow.Free
+		head.PullRequests[0].Holders = nil
+		head.Conclusion = "success"
+		judged[4] = head
+		count := newModelReplayCount()
+		_, err = compareJudged(next.posts, control, judged, count, nil)
+		if err == nil || !strings.Contains(err.Error(), "head 4:") || count.rank.differed != 2 || count.rank.knownFailures() != 2 {
+			t.Fatalf("later-head difference disappeared: err=%v tally=%+v", err, count.rank)
+		}
+		t.Logf("head 4 still fails after head 3's known rank failures: %v", err)
+	})
+
+	t.Run("sequence-checks-other-heads", func(t *testing.T) {
+		judged, err := codeVerdicts(next.posts[0].facts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		latest := map[int]mergewindowtest.PostedCheckRun{}
+		for head, v := range judged {
+			latest[head] = mergewindowtest.PostedCheckRun{Title: v.Title, Conclusion: v.Conclusion}
+		}
+		count := &sequenceCount{checks: map[string]int{}, rank: newRankTally()}
+		if _, err := compareSequencePosts(next.posts, control, latest, count); err != nil || count.rank.agreed != 3 || count.rank.knownFailures() != 1 {
+			t.Fatalf("sequence classification: err=%v tally=%+v", err, count.rank)
+		}
+		latest[4] = mergewindowtest.PostedCheckRun{Title: freeTitle(4), Conclusion: "success"}
+		count = &sequenceCount{checks: map[string]int{}, rank: newRankTally()}
+		_, err = compareSequencePosts(next.posts, control, latest, count)
+		if err == nil || !strings.Contains(err.Error(), "head 4:") || count.rank.knownFailures() != 1 || count.rank.differed != 1 {
+			t.Fatalf("sequence hid unrelated check error: err=%v tally=%+v", err, count.rank)
+		}
+		t.Logf("sequence's unrelated same-state check still fails: %v", err)
+	})
+
+	t.Run("live-queue-and-record-errors", func(t *testing.T) {
+		requireDatabase(t)
+		start, err := decodeSequenceState(trace.States[0], vars)
+		if err != nil {
+			t.Fatal(err)
+		}
+		driver := newWindowDriver(t, mergewindowtest.NewOrigin(t), start)
+		for _, state := range trace.States[1:3] {
+			s, err := decodeSequenceState(state, vars)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := driver.step(s.taken); err != nil {
+				t.Fatal(err)
+			}
+		}
+		// Two independent live errors beside the real head-3 rank gap: GitHub's queue changes
+		// without an event, and Dispatch's rank of #4 changes without a model step.
+		driver.h.GitHub.Edit(4, func(p *mergewindowtest.Pull) { p.Queued = true })
+		rank := driver.ranks[4]
+		driver.h.Issue(driver.issue(rank), "P"+rank.project, 0, rank.boardRank)
+		count := &sequenceCount{checks: map[string]int{}, rank: newRankTally()}
+		known, err := driver.compare(next.recorded, next, control, count)
+		if err == nil || !strings.Contains(err.Error(), "GitHub's merge queue") || !strings.Contains(err.Error(), "Dispatch's records") || len(known) == 0 || count.rank.knownFailures() != 1 || count.owedNothing != 1 {
+			t.Fatalf("live unrelated assertions were hidden: known=%v err=%v tally=%+v owesNothing=%d", known, err, count.rank, count.owedNothing)
+		}
+		t.Logf("real queue and Dispatch record errors both fail beside the known rank failure; owesNothing still ran: %v", err)
+	})
+}
+
+// Strict record-shape and unsupported-cap checks remain active after accepting order fields.
+func TestModelDecoderBoundaries(t *testing.T) {
+	trace := rankGapTrace(t)
+	vars := modelVarsOf(t, trace)
+	state := trace.States[0].Vars[vars.state].(modelreplay.Record)
+	facts := state["facts"].(modelreplay.Record)
+	for name, change := range map[string]func(modelreplay.Record){
+		"unknown-field":               func(r modelreplay.Record) { r["newFact"] = true },
+		"missing-field":               func(r modelreplay.Record) { delete(r, "ordersKnown") },
+		"malformed-order-pair":        func(r modelreplay.Record) { r["mergeAfter"] = modelreplay.Set{modelreplay.Tuple{"ACME-1"}} },
+		"cap-producer-still-required": func(r modelreplay.Record) { r["queueCap"] = big.NewInt(1) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := maps.Clone(facts)
+			change(r)
+			d := &modelDecoder{}
+			d.facts(r, "facts")
+			if d.err == nil {
+				t.Fatal("malformed or unsupported model input was accepted")
+			}
+			t.Log(d.err)
+		})
+	}
+}

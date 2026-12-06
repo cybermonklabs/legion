@@ -79,3 +79,18 @@ module rankChangeReleasesHolder {
   action init = A::init
   action step = A::scripted
 }
+
+/// #3's issue (P1, project B) moves to board place `V`, and a pass holds #3 by ready #2 (P1, project A, board `U`),
+/// which ranks above it in one board order across projects: a check run the window's code gives otherwise until
+/// INFRA-6648's change to CompareRank (Verification v28, c-sequence). #2's required check then fails, and the next
+/// pass frees #3: a step after the known failure that the replay must still drive and compare.
+module crossProjectRankGap {
+  import windowActions(SCRIPT = [
+    { kind: "rank", n: 3, failed: false, delivered: true, priority: 1, board: "V" },
+    { kind: "evaluate", n: 0, failed: false, delivered: true, priority: 0, board: "" },
+    { kind: "checks", n: 2, failed: true, delivered: true, priority: 0, board: "" },
+    { kind: "evaluate", n: 0, failed: false, delivered: true, priority: 0, board: "" }
+  ]) as A from "./sequence_actions"
+  action init = A::init
+  action step = A::scripted
+}

@@ -1,0 +1,10 @@
+--- a/packages/envoy/internal/dispatch/mergewindow/order.go
++++ b/packages/envoy/internal/dispatch/mergewindow/order.go
+@@ -151,7 +151,6 @@
+ 		all := slices.Concat(w.sources[i], lent)
+ 		for _, r := range lent {
+ 			if !dominated(r, all) {
+-				w.sources[i] = append(w.sources[i], r)
+ 			}
+ 		}
+ 		var unread facts

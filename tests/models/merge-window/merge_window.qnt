@@ -34,8 +34,9 @@ module merge_window {
   pure val RANK_ORDERS = Set(PRIORITY_FIRST, BOARD_ALONE)
   // No setting of R19: priority first, then board rank within one project only, two projects' issues of one priority
   // equal. It is the rule before R1 at version 37, which the window's code keeps (`CompareRank`, mergewindow/rank.go)
-  // until INFRA-6648's change. No start and no event sets it; the Go verdict replay reads it alone, to leave out each
-  // state whose verdicts it changes (Verification v24, c-conformance; tiesChangeVerdicts).
+  // until INFRA-6648's change. No start and no event sets it; the Go replays read it alone, as the rank control that
+  // tells a known failure of the rank from any other difference (Verification v28, c-conformance and c-sequence;
+  // perProjectAt).
   pure val PER_PROJECT = "per-project"
 
   type DeliveryRank = { known: bool, unread: str, hasIssue: bool, issueKey: str, project: str, priority: int, boardRank: str }
@@ -79,6 +80,9 @@ module merge_window {
   }
   type HeadVerdict = { members: int -> PullRequestVerdict, passes: bool }
   type Posted = { present: bool, head: int, facts: Facts, verdict: HeadVerdict }
+  // The Go replays' rank control of the posts on facts (perProjectAt): the model's verdict at each head a subject is at,
+  // under PER_PROJECT. present is false where a state records none (perProjectOf).
+  type PerProject = { present: bool, facts: Facts, verdicts: int -> HeadVerdict }
   type Exit = { members: Set[int], cause: str, actor: str }
   type Group = { members: List[int], result: str }
   // facts: the window's inputs as they are: GitHub's facts, Dispatch's ranks, issue links, explicit orders and merge
@@ -706,9 +710,8 @@ module merge_window {
   }
   pure def verdictsOf(f: Facts): int -> HeadVerdict = verdictsIn(f, ctxOf(f), SOUND)
   // Whether the verdicts of facts f change when two projects' issues of one priority rank equal (PER_PROJECT, the
-  // window's code's order until INFRA-6648's change to CompareRank). Verification v24, c-conformance: the Go verdict
-  // replay leaves out each post on such facts, and counts them; testdata/model_scenarios.qnt records this for the
-  // facts each evaluation posts.
+  // window's code's order until INFRA-6648's change to CompareRank): tiesChangeVerdictsTest pins which facts do. The Go
+  // replays read the verdicts themselves (perProjectAt), not this answer.
   pure def tiesChangeVerdicts(f: Facts): bool = {
     val ties = verdictsOf({ ...f, rankOrder: PER_PROJECT })
     val v = verdictsOf(f)
@@ -955,11 +958,20 @@ module merge_window {
     val asked = HEADS.map(h => s.posted.get(h).facts.unreadConflicts).flatten()
     { ...s.recorded, unreadConflicts: s.recorded.unreadConflicts.exclude(asked) }
   }
-  // Whether the posts an evaluation of state s writes change when two projects' issues of one priority rank equal
-  // (tiesChangeVerdicts), for the Go verdict replay (testdata/model_scenarios.qnt): false where s owes no evaluation,
-  // and where it ranks by board rank alone, whose states the replay leaves out whatever this says.
-  pure def evaluationTiesChange(s: State): bool =
-    s.pending.size() > 0 and s.recorded.rankOrder == PRIORITY_FIRST and tiesChangeVerdicts(evaluationFacts(s))
+  // The Go replays' rank control (Verification v28, c-conformance and c-sequence): the verdict the model's own rule gives
+  // on facts f under PER_PROJECT, the window's code's rank until INFRA-6648's change to CompareRank, at each head a subject
+  // of f is at. A replay counts a difference between the code and a post on f as a known failure of the rank only where
+  // the code gives this verdict there; any other difference fails it. The replays' modules record it beside the model's
+  // state (packages/envoy/internal/dispatch/mergewindow/testdata). No property, action or start reads it.
+  pure def perProjectAt(f: Facts): PerProject = {
+    val v = verdictsOf({ ...f, rankOrder: PER_PROJECT })
+    { present: true, facts: f, verdicts: HEADS.filter(h => subjectsAt(f, h).size() > 0).mapBy(h => v.get(h)) }
+  }
+  // The rank control of the facts an evaluation of state s posts (evaluationFacts), or none where s owes no evaluation:
+  // a state's posts are the last evaluation's, so a replay keeps their control until the posts change.
+  pure def perProjectOf(s: State): PerProject =
+    if (s.pending.size() > 0) perProjectAt(evaluationFacts(s))
+    else { present: false, facts: initialFacts, verdicts: Map() }
 
   // Only this call site is changed by planted faults. The properties never read its altered input.
   action evaluate = evaluateWith(SOUND)

@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/mergewindow/window.go
++++ b/packages/envoy/internal/dispatch/mergewindow/window.go
+@@ -755,7 +755,7 @@
+ 		}
+ 	}
+ 	if !w.s.GiveWay {
+-		hold := w.orderAt(head)
++		hold := orderHold{}
+ 		queuedHere := slices.ContainsFunc(members, w.queued)
+ 		for k, i := range members {
+ 			if !w.queued(i) {

@@ -7,6 +7,7 @@ package mergewindow_test
 
 import (
 	"cmp"
+	"errors"
 	"fmt"
 	"math/big"
 	"os"
@@ -26,7 +27,7 @@ import (
 // The model's files: the scripted runs and the conflict-only sample beside this test, the model's own
 // full sample, and the model's saved race. Main paths are relative to the repository root, as
 // modelreplay.RunOptions takes them; the race is read from this package's directory. modelStartModule is the
-// scripted run of the model's start alone, whose tiesChange the saved race takes (modelStartTies).
+// scripted run of the model's start alone, whose rank control the saved race takes (modelStartControl).
 const (
 	modelScenarioFile = "packages/envoy/internal/dispatch/mergewindow/testdata/model_scenarios.qnt"
 	modelChecksFile   = "tests/models/merge-window/merge_window_checks.qnt"
@@ -135,26 +136,39 @@ var modelScenarios = []modelScenario{
 		return p.head == 2 && holder.rank.project == held.rank.project && holder.rank.priority < held.rank.priority &&
 			holder.rank.boardRank > held.rank.boardRank && p.members[2].kind == "held" && slices.Equal(p.members[2].holders, []int{1})
 	}}}},
+	{"crossProjectRankGap", 4, []modelReach{
+		{"#3 held by ready #2, of another project at its priority and an earlier board place (R1, one board order)", func(p modelPost) bool {
+			holder, held := p.facts.prs[2], p.facts.prs[3]
+			return p.head == 3 && holder.rank.project != held.rank.project && holder.rank.priority == held.rank.priority &&
+				holder.rank.boardRank == "U" && held.rank.boardRank == "V" && p.members[3].kind == "held" && slices.Equal(p.members[3].holders, []int{2})
+		}},
+		{"#3 free once #2's required check has failed, a state after that hold", func(p modelPost) bool {
+			return p.head == 3 && p.facts.prs[3].rank.boardRank == "V" && slices.Contains(p.facts.prs[2].failedChecks, modelRequired) &&
+				p.members[3].kind == "free"
+		}},
+	}},
 }
 
 // TestVerdictAgreesWithTheModel replays the merge-window model's traces (tests/models/merge-window)
 // against the window's verdict function (dispatch://INFRA-6540/spec R7). In every state, each head
 // the model posts a verdict for is judged again by Needed and Evaluate on the facts that verdict was
 // computed from, with the conflict worker's answers taken from those facts, and the two must agree:
-// the same heads, the same pull requests at each, each one's kind, holders and unread facts, and the
-// conclusion. A trace fails at its first state where they differ. The traces are the scripted runs of
+// the same heads, the same pull requests at each, each one's kind, conflict holders, order holders,
+// unread facts and unenforced predecessors, and the conclusion. The traces are the scripted runs of
 // testdata/model_scenarios.qnt, the model's saved race, and a seeded sample of the model's step with
-// no explicit merge order (conflictOnlyWindow). The replay is conflict-only: a state with an order
-// fact, an order holder or an entry that broke an order fails (modelDecoder.noOrder), since the
-// window's runtime judges no explicit order yet; the pipeline checks the order rules.
+// no explicit merge order (conflictOnlyWindow), which TestConflictOnlySampleTakesEveryNonOrderEvent holds
+// to the model; TestExplicitOrderAgreesWithTheModel replays the explicit order.
 //
-// Verification v24, c-conformance: until INFRA-6648's change to CompareRank is on the base, the replay leaves out
-// each state whose posts would change if two projects' issues of one priority ranked equal, as today's CompareRank
-// ranks them, and each state under the board-alone rank setting, which CompareRank does not have; it counts each
-// kind in its log (replayModelVerdicts). A state with a queue cap, a read age past the read gap, a repository never
-// read, or a verdict of the cap or the give-way fails, since those need the code of cybermonklabs/legion#7274 and
-// #7256 on the base (modelDecoder.facts, modelDecoder.posts): the sample, which sets caps and passes read gaps,
-// cannot pass before then.
+// Verification v28, c-conformance: every comparison of every state runs. A difference the window's code gives
+// because it ranks two projects' issues of one priority equal, or has no board-rank-alone setting, is a known
+// failure of the rank until INFRA-6648's change to CompareRank is on the base: the code gives there the verdict of
+// the rank control, the model's own rule under the code's rank (merge_window.qnt, perProjectAt). The replay counts
+// those apart, never as agreement, logs each, goes on through the state and the trace, and states in its log that
+// full conformance stays FAIL while one remains. Any other difference fails the trace at its state, a state that
+// holds a known failure too. A state with a queue cap, a read age past the read gap, a repository never read, or a
+// verdict of the cap or the give-way fails, since those need the code of cybermonklabs/legion#7274 and #7256 on the
+// base (modelDecoder.facts, modelDecoder.verdict): the sample, which sets caps and passes read gaps, cannot pass
+// before then.
 func TestVerdictAgreesWithTheModel(t *testing.T) {
 	t.Parallel()
 	quint := modelreplay.Quint(t)
@@ -179,7 +193,7 @@ func TestVerdictAgreesWithTheModel(t *testing.T) {
 		})
 	}
 	t.Run("accepted-race", func(t *testing.T) {
-		replayModelVerdicts(t, readSavedTrace(t, modelRacePath), count, nil, modelStartTies(t, quint))
+		replayModelVerdicts(t, readSavedTrace(t, modelRacePath), count, nil, modelStartControl(t, quint))
 	})
 	t.Logf("Quint replay main=%s, module=%s, seed=%s, traces=%d, samples=%d, steps=%d",
 		modelSampled.Main, modelSampled.Module, modelSampled.Seed, modelSampled.Traces, modelSampled.Samples, modelSampled.Steps)
@@ -375,10 +389,10 @@ func TestConflictOnlySampleTakesEveryNonOrderEvent(t *testing.T) {
 	}
 }
 
-// modelVars names a trace's model state and, in a run of testdata/model_scenarios.qnt, its tiesChange: whether the
-// posts an evaluation of the state before writes would change if two projects' issues of one priority ranked equal
-// (merge_window.qnt, evaluationTiesChange), or at the start whether the start's posts would.
-type modelVars struct{ state, ties string }
+// modelVars names a trace's model state and, in a run of a replay module of this package (testdata), its perProject:
+// the rank control of the posts an evaluation of the state before writes (merge_window.qnt, perProjectOf), and at the
+// start that of the start's posts (perProjectAt).
+type modelVars struct{ state, control string }
 
 func modelVarsOf(t *testing.T, trace modelreplay.Trace) modelVars {
 	t.Helper()
@@ -390,8 +404,8 @@ func modelVarsOf(t *testing.T, trace modelreplay.Trace) modelVars {
 				t.Fatalf("%s has two model states, %s and %s", trace.Name, v.state, name)
 			}
 			v.state = name
-		case name == "tiesChange" || strings.HasSuffix(name, "::tiesChange"):
-			v.ties = name
+		case name == "perProject" || strings.HasSuffix(name, "::perProject"):
+			v.control = name
 		}
 	}
 	if v.state == "" {
@@ -400,57 +414,83 @@ func modelVarsOf(t *testing.T, trace modelreplay.Trace) modelVars {
 	return v
 }
 
-// modelStart is the model's start as the scripted run modelStartModule posts it: its posts, and whether two
-// projects' issues of one priority ranked equal would change them. The saved race, which carries no tiesChange,
-// takes it for each of its states, each of which must post the start's verdicts: the race takes no evaluation.
-type modelStart struct {
-	posts []modelPost
-	ties  bool
-}
-
-func modelStartTies(t *testing.T, quint modelreplay.QuintRunner) *modelStart {
+// modelStartControl is the rank control of the model's start, as the scripted run modelStartModule records it. The
+// saved race records no perProject of its own and takes no evaluation, so each of its states posts on the start's
+// facts, and the replay reads this control for them (rankControls.of holds it to those facts).
+func modelStartControl(t *testing.T, quint modelreplay.QuintRunner) *modelControl {
 	t.Helper()
 	traces := quint.Run(t, modelreplay.RunOptions{Main: modelScenarioFile, Module: modelStartModule, Seed: "6540", Traces: 1, Samples: 1, Steps: 1})
 	if len(traces) != 1 || len(traces[0].States) != 2 {
 		t.Fatalf("the scripted run %s gave %d traces; want one of 2 states", modelStartModule, len(traces))
 	}
 	vars := modelVarsOf(t, traces[0])
-	if vars.ties == "" {
-		t.Fatalf("the scripted run %s carries no tiesChange among its variables %v", modelStartModule, traces[0].Vars)
+	if vars.control == "" {
+		t.Fatalf("the scripted run %s records no perProject among its variables %v", modelStartModule, traces[0].Vars)
 	}
-	first := traces[0].States[0]
-	d := &modelDecoder{}
-	start := &modelStart{posts: d.posts(first.Vars[vars.state]), ties: d.flag(first.Vars[vars.ties], vars.ties)}
-	if d.err != nil {
-		t.Fatalf("read the start of %s: %v", modelStartModule, d.err)
+	start, err := readControl(traces[0].States[0], vars.control)
+	if err == nil && start == nil {
+		err = errors.New("the start records no rank control")
+	}
+	if err != nil {
+		t.Fatalf("read the start of %s: %v", modelStartModule, err)
 	}
 	return start
 }
 
-// replayModelVerdicts compares every state of trace with the verdict function, stopping at the first
-// state where they differ, and fails a trace in which no state posts a verdict. seen, when set, is given
-// each post compared. Verification v24, c-conformance, leaves two kinds of state out until INFRA-6648's change to
-// CompareRank is on the base, and the replay counts each: a state whose posts rank by board rank alone, a setting
-// (R19) CompareRank does not have; and a state whose posts would change if two projects' issues of one priority
-// ranked equal, as CompareRank ranks them. The trace's tiesChange tells the second where a state's posts are new; a
-// state that posts the last posts' facts keeps the last answer, since the answer is the facts'; and a trace with no
-// tiesChange takes start's.
-func replayModelVerdicts(t *testing.T, trace modelreplay.Trace, count *modelReplayCount, seen func(modelPost), start *modelStart) {
+// readControl is the rank control state records in the variable name: nil where the trace records none (name "") or
+// the state records none present, with the error of a control that could not be read. It is read apart from the
+// state's posts, since a replay needs it only where the posts are new (rankControls.of).
+func readControl(state modelreplay.State, name string) (*modelControl, error) {
+	if name == "" {
+		return nil, nil
+	}
+	d := &modelDecoder{}
+	c := d.control(state.Vars[name], name)
+	if d.err != nil {
+		return nil, d.err
+	}
+	return c, nil
+}
+
+// rankControls finds the rank control of a state's posts (Verification v28). A replay module records, in each state,
+// the control of the facts an evaluation of the state before posts (merge_window.qnt, perProjectOf), and at the start
+// that of the start's posts. A state's posts are new where the state's own control names their facts; a state that
+// posts the last posts' facts, stale posts, keeps the last control; and last starts as the control of a trace that
+// records none (the saved race). A control serves only posts on its own facts, so no control is read for posts it was
+// not computed for, and posts with none fail.
+type rankControls struct{ last *modelControl }
+
+func (r *rankControls) of(facts modelFacts, own *modelControl, ownErr error) (*modelControl, error) {
+	switch {
+	case own != nil && reflect.DeepEqual(own.facts, facts):
+		r.last = own
+	case r.last != nil && reflect.DeepEqual(r.last.facts, facts):
+	case ownErr != nil:
+		return nil, fmt.Errorf("read the rank control of the posts: %w", ownErr)
+	default:
+		return nil, errors.New("no rank control names the facts the posts were computed from: neither the state's own, of the facts an evaluation of the state before posts, nor the last posts'")
+	}
+	return r.last, nil
+}
+
+// replayModelVerdicts compares every state of trace that posts a verdict with the verdict function: every head and
+// every pull request of the state, on the facts its posts were computed from, and against the rank control of those
+// facts (rankControls): the trace's own perProject, or, for a trace that records none (the saved race), start, the
+// control of the model's start. A known failure of the rank (compareModelHead) is counted apart, logged once, and the
+// replay goes on through the state and the trace (Verification v28, c-conformance). It fails at the first state with
+// any other difference, and fails a trace in which no state posts a verdict. seen, when set, is given each post
+// compared with no difference but a known failure.
+func replayModelVerdicts(t *testing.T, trace modelreplay.Trace, count *modelReplayCount, seen func(modelPost), start *modelControl) {
 	t.Helper()
 	vars := modelVarsOf(t, trace)
-	if vars.ties == "" && start == nil {
-		t.Fatalf("%s carries no tiesChange, so the replay cannot tell which of its states to leave out", trace.Name)
+	if vars.control == "" && start == nil {
+		t.Fatalf("%s records no perProject, so the replay has no rank control for its posts", trace.Name)
 	}
+	controls := rankControls{last: start}
 	posted := 0
-	var last *modelFacts
-	var lastTies bool
 	modelreplay.Replay(t, trace, func(state modelreplay.State) error {
 		d := &modelDecoder{}
 		posts := d.posts(state.Vars[vars.state])
-		ties := false
-		if vars.ties != "" {
-			ties = d.flag(state.Vars[vars.ties], vars.ties)
-		}
 		if d.err != nil {
 			return fmt.Errorf("read the model's state: %w", d.err)
 		}
@@ -464,27 +504,16 @@ func replayModelVerdicts(t *testing.T, trace modelreplay.Trace, count *modelRepl
 				return fmt.Errorf("heads %d and %d carry verdicts of different facts, which one evaluation does not post", posts[0].head, p.head)
 			}
 		}
-		switch {
-		case vars.ties == "":
-			if !reflect.DeepEqual(posts, start.posts) {
-				return fmt.Errorf("the posts are not the model's start's (%s), and the trace carries no tiesChange of its own", modelStartModule)
-			}
-			ties = start.ties
-		case last != nil && reflect.DeepEqual(*last, facts):
-			ties = lastTies
+		own, ownErr := readControl(state, vars.control)
+		control, err := controls.of(facts, own, ownErr)
+		if err != nil {
+			return err
 		}
-		last, lastTies = &facts, ties
-		switch {
-		case facts.rankOrder == modelBoardAlone:
-			count.boardAloneStates++
-			count.boardAlonePosts += len(posts)
-			return nil
-		case ties:
-			count.tiesStates++
-			count.tiesPosts += len(posts)
-			return nil
+		known, err := compareModelPosts(posts, facts, control, count, seen)
+		for _, k := range known {
+			count.rank.log(t, fmt.Sprintf("%+v|%s", facts, k), fmt.Sprintf("%s state %d (%s): %s", trace.Name, state.Index, state.Action, k))
 		}
-		if err := compareModelPosts(posts, facts, count, seen); err != nil {
+		if err != nil {
 			return err
 		}
 		count.states++
@@ -495,44 +524,78 @@ func replayModelVerdicts(t *testing.T, trace modelreplay.Trace, count *modelRepl
 	}
 }
 
-// compareModelPosts compares every verdict the model posts in one state, all on the facts given. One evaluation
-// posts every head (merge_window.qnt, evaluateWith and startState), so the posts of a state share their facts,
-// and the code must judge exactly the heads the model posts.
-func compareModelPosts(posts []modelPost, facts modelFacts, count *modelReplayCount, seen func(modelPost)) error {
-	snapshot, err := modelSnapshot(facts)
+// compareModelPosts compares every verdict the model posts in one state, all on the facts given, with the code's
+// (codeVerdicts) and the rank control's (compareJudged). One evaluation posts every head (merge_window.qnt,
+// evaluateWith and startState), so the posts of a state share their facts. It answers each known failure of the rank,
+// and an error naming every other difference.
+func compareModelPosts(posts []modelPost, facts modelFacts, control *modelControl, count *modelReplayCount, seen func(modelPost)) ([]string, error) {
+	judged, err := codeVerdicts(facts)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	answers, err := modelAnswers(snapshot, facts)
+	return compareJudged(posts, control, judged, count, seen)
+}
+
+// codeVerdicts is the window's verdict of each head on the model's facts f, by model head: Evaluate of f's snapshot,
+// with the conflict worker's answer to every question Needed asks of it taken from f.
+func codeVerdicts(f modelFacts) (map[int]mergewindow.HeadVerdict, error) {
+	snapshot, err := modelSnapshot(f)
 	if err != nil {
-		return err
+		return nil, err
+	}
+	answers, err := modelAnswers(snapshot, f)
+	if err != nil {
+		return nil, err
 	}
 	judged := map[int]mergewindow.HeadVerdict{}
 	for _, v := range mergewindow.Evaluate(snapshot, answers) {
 		head, ok := modelCommitOf(v.Head)
 		if !ok {
-			return fmt.Errorf("the code judged %q, which is no model head", v.Head)
+			return nil, fmt.Errorf("the code judged %q, which is no model head", v.Head)
 		}
 		judged[head] = v
 	}
+	return judged, nil
+}
+
+// compareJudged compares judged, the code's verdict of each head, with posts, the model's verdicts of one state, and
+// with control, the rank control of their facts: the code must judge exactly the heads the model posts, and then every
+// head is compared (compareModelHead), also after one holds a known failure of the rank. It answers each known failure,
+// and an error naming every other difference of the state.
+func compareJudged(posts []modelPost, control *modelControl, judged map[int]mergewindow.HeadVerdict, count *modelReplayCount, seen func(modelPost)) ([]string, error) {
 	want := make([]int, 0, len(posts))
 	for _, p := range posts {
 		want = append(want, p.head)
 	}
 	if got := sortedKeys(judged); !slices.Equal(want, got) {
-		return fmt.Errorf("the model posts verdicts at heads %v, and the code judges heads %v", want, got)
+		count.rank.count(differs, crossProjectGap)
+		return nil, fmt.Errorf("the model posts verdicts at heads %v, and the code judges heads %v", want, got)
 	}
+	var known, differences []string
 	for _, p := range posts {
-		if err := compareModelHead(p, judged[p.head], count); err != nil {
-			return fmt.Errorf("head %d: %w", p.head, err)
+		cv, ok := control.at(p)
+		if !ok {
+			count.rank.count(differs, gapOf(p.facts))
+			differences = append(differences, fmt.Sprintf("head %d: the rank control has no verdict here", p.head))
+			continue
 		}
+		k, d := compareModelHead(p, cv, judged[p.head], count)
 		count.heads++
 		count.post(p)
-		if seen != nil {
+		for _, s := range k {
+			known = append(known, fmt.Sprintf("head %d: %s", p.head, s))
+		}
+		for _, s := range d {
+			differences = append(differences, fmt.Sprintf("head %d: %s", p.head, s))
+		}
+		if len(d) == 0 && seen != nil {
 			seen(p)
 		}
 	}
-	return nil
+	if len(differences) > 0 {
+		return known, errors.New(strings.Join(differences, "; "))
+	}
+	return known, nil
 }
 
 // modelKinds is the model's name of each verdict kind the window gives a pull request. The model has
@@ -542,52 +605,231 @@ var modelKinds = map[mergewindow.VerdictKind]string{
 	mergewindow.Free: "free", mergewindow.Held: "held", mergewindow.NotJudged: "not-judged", mergewindow.Queued: "queued",
 }
 
-// compareModelHead compares the code's verdict of one head with the verdict the model posted there:
-// the pull requests at it, each one's kind, its holders as a set of numbers (the code keeps one per
-// holder and layer head), its unread facts by category, and the conclusion.
-func compareModelHead(want modelPost, got mergewindow.HeadVerdict, count *modelReplayCount) error {
+// compareModelHead compares the code's verdict of one head with the model's post there, comparison by comparison: the
+// pull requests at it, each one's verdict (memberView), and the conclusion. Each comparison agrees; or it is a known
+// failure of the rank, where the model's answer differs and the code gives control's, the head's verdict under the
+// code's rank (classify); or it differs. It answers each known failure and each difference, and counts each
+// comparison. The pull requests at the head are never a known failure, since no rank decides which pull requests a
+// head's verdict judges.
+func compareModelHead(want modelPost, control modelVerdict, got mergewindow.HeadVerdict, count *modelReplayCount) (known, differences []string) {
+	gap := gapOf(want.facts)
 	members := map[int]mergewindow.PullRequestVerdict{}
 	for _, v := range got.PullRequests {
 		if _, twice := members[v.Number]; twice {
-			return fmt.Errorf("the code gives #%d two verdicts", v.Number)
+			differences = append(differences, fmt.Sprintf("the code gives #%d two verdicts", v.Number))
 		}
 		members[v.Number] = v
 	}
 	numbers := sortedKeys(want.members)
 	if got := sortedKeys(members); !slices.Equal(numbers, got) {
-		return fmt.Errorf("the model judges pull requests %v here, and the code %v", numbers, got)
+		count.rank.count(differs, gap)
+		return known, append(differences, fmt.Sprintf("the model judges pull requests %v here, and the code %v", numbers, got))
 	}
 	for _, n := range numbers {
-		w, g := want.members[n], members[n]
-		kind, ok := modelKinds[g.Kind]
-		if !ok {
-			return fmt.Errorf("#%d: the code's verdict kind %d is no kind of the model", n, g.Kind)
+		model, err := modelView(want.members[n])
+		if err != nil {
+			count.rank.count(differs, gap)
+			differences = append(differences, fmt.Sprintf("#%d: %v", n, err))
+			continue
 		}
-		var holders []int
-		for _, h := range g.Holders {
-			if !slices.Contains(holders, h.Number) {
-				holders = append(holders, h.Number)
+		code, err := codeView(members[n])
+		if err != nil {
+			count.rank.count(differs, gap)
+			differences = append(differences, fmt.Sprintf("#%d: %v", n, err))
+			continue
+		}
+		ctl, ctlErr := modelView(control.members[n])
+		_, hasControl := control.members[n]
+		hasControl = hasControl && ctlErr == nil
+		o := classify(model, ctl, code, hasControl, memberView.equal)
+		count.rank.count(o, gap)
+		switch o {
+		case agreed:
+			count.member(want.members[n], want.facts)
+		case knownRankFailure:
+			known = append(known, fmt.Sprintf("#%d: a known failure of the rank (%s): the model says %s; the code says %s, the rank control's verdict (%q)",
+				n, gap, model, code, members[n].Unread))
+		default:
+			says := "has no verdict of it"
+			if hasControl {
+				says = "says " + ctl.String()
 			}
+			differences = append(differences, fmt.Sprintf("#%d: the model says %s; the code says %s (%q); the rank control %s",
+				n, model, code, members[n].Unread, says))
 		}
-		slices.Sort(holders)
-		unread, err := codeUnreadCategories(g.Unread)
-		if err != nil {
-			return fmt.Errorf("#%d: %w", n, err)
-		}
-		wantUnread, err := modelUnreadCategories(w.unread)
-		if err != nil {
-			return fmt.Errorf("#%d: %w", n, err)
-		}
-		if kind != w.kind || !slices.Equal(holders, w.holders) || !slices.Equal(unread, wantUnread) {
-			return fmt.Errorf("#%d: the model says %s, held by %v, unread %v; the code says %s, held by %v, unread %v (%q)",
-				n, w.kind, w.holders, wantUnread, kind, holders, unread, g.Unread)
-		}
-		count.member(w, want.facts)
 	}
-	if passes := got.Conclusion == "success"; passes != want.passes {
-		return fmt.Errorf("the model's verdict passes is %t, and the code's conclusion is %q", want.passes, got.Conclusion)
+	passes := got.Conclusion == "success"
+	o := classify(want.passes, control.passes, passes, true, func(a, b bool) bool { return a == b })
+	count.rank.count(o, gap)
+	switch o {
+	case knownRankFailure:
+		known = append(known, fmt.Sprintf("a known failure of the rank (%s): the model's verdict passes is %t, and the code's conclusion is %q, the rank control's",
+			gap, want.passes, got.Conclusion))
+	case differs:
+		differences = append(differences, fmt.Sprintf("the model's verdict passes is %t, and the code's conclusion is %q", want.passes, got.Conclusion))
 	}
-	return nil
+	return known, differences
+}
+
+// memberView is one pull request's verdict as the model and the code can both say it: its kind, its conflict holders
+// as a set of numbers (the code keeps one per holder and layer head), its order holders as a set of issues and reasons,
+// apart from them, its unread facts by category, and the predecessors its check cannot enforce while a queued pull
+// request stays at its head, each sorted.
+type memberView struct {
+	kind         string
+	holders      []int
+	orderHolders []modelOrderHolder
+	unread       []string
+	unenforced   []string
+}
+
+func (a memberView) equal(b memberView) bool {
+	return a.kind == b.kind && slices.Equal(a.holders, b.holders) && slices.Equal(a.orderHolders, b.orderHolders) &&
+		slices.Equal(a.unread, b.unread) && slices.Equal(a.unenforced, b.unenforced)
+}
+
+func (a memberView) String() string {
+	return fmt.Sprintf("%s, held by %v and for the merge order of %v, unread %v, unenforced %v", a.kind, a.holders, a.orderHolders, a.unread, a.unenforced)
+}
+
+// modelView is the model's verdict m of one pull request as a memberView.
+func modelView(m modelMember) (memberView, error) {
+	unread, err := modelUnreadCategories(m.unread)
+	if err != nil {
+		return memberView{}, err
+	}
+	return memberView{kind: m.kind, holders: m.holders, orderHolders: m.orderHolders, unread: unread, unenforced: m.unenforced}, nil
+}
+
+// codeView is the code's verdict v of one pull request as a memberView: a holder with no Reason is a conflict holder,
+// and one with a Reason an order holder, its issue and that reason.
+func codeView(v mergewindow.PullRequestVerdict) (memberView, error) {
+	kind, ok := modelKinds[v.Kind]
+	if !ok {
+		return memberView{}, fmt.Errorf("the code's verdict kind %d is no kind of the model", v.Kind)
+	}
+	view := memberView{kind: kind}
+	for _, h := range v.Holders {
+		if h.Reason == "" {
+			if !slices.Contains(view.holders, h.Number) {
+				view.holders = append(view.holders, h.Number)
+			}
+			continue
+		}
+		if o := (modelOrderHolder{issue: h.IssueKey, reason: h.Reason}); !slices.Contains(view.orderHolders, o) {
+			view.orderHolders = append(view.orderHolders, o)
+		}
+	}
+	slices.Sort(view.holders)
+	slices.SortFunc(view.orderHolders, modelOrderHolder.compare)
+	unread, err := codeUnreadCategories(v.Unread)
+	if err != nil {
+		return memberView{}, err
+	}
+	view.unread = unread
+	view.unenforced = slices.Sorted(slices.Values(v.Unenforced))
+	return view, nil
+}
+
+// rankOutcome is how one comparison of the code with the model came out (Verification v28).
+type rankOutcome int
+
+const (
+	// agreed: the code gives the model's answer.
+	agreed rankOutcome = iota
+	// knownRankFailure: the code gives the rank control's answer, the model's own rule under the code's rank, where
+	// the model's answer differs: a failure that one of the two rank gaps causes, and never an agreement.
+	knownRankFailure
+	// differs: the code gives another answer, which fails the replay.
+	differs
+)
+
+// classify is the outcome of one comparison: the code's answer against the model's, then against the rank control's
+// where there is one (hasControl). A difference is a known failure only where the code gives the control's answer, and
+// the control differs from the model only by the rank, so a difference the rank does not cause, where the control's
+// answer is the model's, always differs, also in a head or a state that holds a known failure.
+func classify[T any](model, control, code T, hasControl bool, equal func(a, b T) bool) rankOutcome {
+	switch {
+	case equal(code, model):
+		return agreed
+	case hasControl && equal(code, control):
+		return knownRankFailure
+	}
+	return differs
+}
+
+// rankGap is which of the two rank gaps of Verification v28 a known failure is of, by the facts' rank setting: the
+// window's code ranks two projects' issues of one priority equal, where the priority-first setting orders them by
+// board rank; and it has no board-rank-alone setting, under which the model orders by board rank alone.
+type rankGap string
+
+const (
+	crossProjectGap rankGap = "two projects' issues of one priority ranked equal"
+	boardAloneGap   rankGap = "no board-rank-alone setting"
+)
+
+func gapOf(f modelFacts) rankGap {
+	if f.rankOrder == modelBoardAlone {
+		return boardAloneGap
+	}
+	return crossProjectGap
+}
+
+// rankTally counts each comparison a replay makes (Verification v28): it agreed; or it is a known failure of one of the
+// two rank gaps, which never counts as agreement; or it differs otherwise, which fails the replay. logged holds each
+// known failure logged, so stale posts compared again in later states log it once.
+type rankTally struct {
+	compared, agreed, differed int
+	known                      map[rankGap]int
+	logged                     map[string]bool
+}
+
+func newRankTally() rankTally { return rankTally{known: map[rankGap]int{}, logged: map[string]bool{}} }
+
+// count counts one comparison's outcome, a known failure under gap.
+func (r *rankTally) count(o rankOutcome, gap rankGap) {
+	r.compared++
+	switch o {
+	case agreed:
+		r.agreed++
+	case knownRankFailure:
+		r.known[gap]++
+	default:
+		r.differed++
+	}
+}
+
+// log logs line, a known failure, the first time the replay meets it by key.
+func (r *rankTally) log(t *testing.T, key, line string) {
+	t.Helper()
+	if r.logged[key] {
+		return
+	}
+	r.logged[key] = true
+	t.Log(line)
+}
+
+func (r *rankTally) knownFailures() int {
+	n := 0
+	for _, k := range r.known {
+		n += k
+	}
+	return n
+}
+
+// report logs what's denominators (Verification v28): every comparison, those that agreed, the known failures of each
+// rank gap and the comparisons that differed otherwise; and the full result, which stays FAIL while a known failure
+// remains, since a PASS of the test covers every comparison but the known failures, and claims no more.
+func (r *rankTally) report(t *testing.T, what string) {
+	t.Helper()
+	t.Logf("%s: %d comparisons: %d agree with the model; %d are known failures of the rank, none of them counted as agreement (%d where %s, %d with %s); %d differ otherwise",
+		what, r.compared, r.agreed, r.knownFailures(), r.known[crossProjectGap], crossProjectGap, r.known[boardAloneGap], boardAloneGap, r.differed)
+	if n := r.knownFailures(); n > 0 {
+		t.Logf("%s, full conformance: FAIL: %d comparisons give the rank control's verdict, not the model's, until INFRA-6648's change to CompareRank is on the base; this test's result covers every other comparison and claims no full conformance (Verification v28)",
+			what, n)
+		return
+	}
+	t.Logf("%s, full conformance: not claimed: this run compared no known failure of the rank, and the test covers only what Verification v28 scopes it to", what)
 }
 
 // codeUnreadCategories is the category of each unread fact the code names, each once, sorted. The
@@ -596,7 +838,10 @@ func compareModelHead(want modelPost, got mergewindow.HeadVerdict, count *modelR
 // was not read is the text Ready gives it (ready.go, approvalReadiness: "the state of #n at <head>",
 // "the reviews of #n", "the checks of #n at <head>"), which judge adds to the subject's own unread
 // facts (window.go, judge: unread.add(w.readiness[i].Unread)); each is the category of its first
-// words, as the model's own unread readiness fact is (modelUnreadCategories).
+// words, as the model's own unread readiness fact is (modelUnreadCategories). A fact of the explicit
+// merge order that was not read is the model's one fact `order`: the relation, or a unit's order, not
+// read (MergeOrderNotRead), and a predecessor's completion not read, "the merge of <issue>" (order.go,
+// mergeFact).
 func codeUnreadCategories(facts []string) ([]string, error) {
 	var categories []string
 	for _, fact := range facts {
@@ -614,6 +859,8 @@ func codeUnreadCategories(facts []string) ([]string, error) {
 			category = "reviews"
 		case strings.HasPrefix(fact, "the checks of #"):
 			category = "checks"
+		case fact == mergewindow.MergeOrderNotRead, strings.HasPrefix(fact, "the merge of "):
+			category = "order"
 		default:
 			return nil, fmt.Errorf("the code names the unread fact %q, which no category of the model names", fact)
 		}
@@ -631,13 +878,14 @@ func codeUnreadCategories(facts []string) ([]string, error) {
 // issue of #n" (modelSnapshot projects both so). A subject's own unread readiness fact, `reviews` or
 // `checks` (merge_window.qnt, readiness), joins its verdict's unread facts (judgeRun's ownUnread, R8),
 // as Ready's "the reviews of #n" and "the checks of #n at <head>" join the code's (window.go, judge),
-// so each is the category of that name in both.
+// so each is the category of that name in both. `order` is every fact of the explicit merge order
+// that was not read (merge_window.qnt, orderPartWith).
 func modelUnreadCategories(facts []string) ([]string, error) {
 	var categories []string
 	for _, fact := range facts {
 		category := fact
 		switch fact {
-		case "stack", "state", "conflict", "issue", "reviews", "checks":
+		case "stack", "state", "conflict", "issue", "reviews", "checks", "order":
 		case "rank":
 			category = "issue"
 		default:
@@ -697,6 +945,13 @@ var modelPullUnread = map[string]string{"reviews": mergewindow.UnreadReviews, "c
 // read (delivery/window_reconcile.go, then LoadWindowSnapshot): the earlier stack, read at the head and
 // base the read did not change, with `stack` unread. A rank the model marks unread is an issue
 // Dispatch holds no answer for, or a link no read has decided where the model names no issue.
+//
+// The explicit merge order is the input LoadWindowSnapshot reads, through merge_order_test.go's ordered,
+// with the repository's coverage enforced, which the model assumes (README, "Explicit merge order"): a
+// failed read of the relation (ordersKnown false) is OrderUnread, with no order and no completion read;
+// else each issue has its order read, and each predecessor its completion: complete, pending, or, where
+// its read failed (completionUnread), none, a completion no read answered, whatever an earlier read found.
+// Facts with no order give a snapshot with no order to apply (hasOrder in order.go).
 func modelSnapshot(f modelFacts) (mergewindow.Snapshot, error) {
 	readAt := modelReadAt
 	in := mergewindow.SnapshotInput{
@@ -780,7 +1035,22 @@ func modelSnapshot(f modelFacts) (mergewindow.Snapshot, error) {
 			return mergewindow.Snapshot{}, fmt.Errorf("#%d's rank was not read, but the rank of its issue %s was", n, key)
 		}
 	}
-	return mergewindow.BuildSnapshot(in, readAt), nil
+	s := mergewindow.BuildSnapshot(in, readAt)
+	if !f.ordersKnown {
+		s.OrderUnread = mergewindow.MergeOrderNotRead
+		s.Coverage = mergewindow.Coverage{Enforced: true}
+		return s, nil
+	}
+	o := order{after: map[string][]string{}, unknown: f.completionUnread}
+	for e := range f.mergeAfter {
+		o.after[e[0]] = append(o.after[e[0]], e[1])
+	}
+	for _, k := range f.complete {
+		if !slices.Contains(f.completionUnread, k) {
+			o.done = append(o.done, k)
+		}
+	}
+	return ordered(s, o), nil
 }
 
 // modelAnswers is the conflict worker's answer to every question Needed asks of s, from the model's
@@ -808,34 +1078,34 @@ func modelAnswers(s mergewindow.Snapshot, f modelFacts) (mergewindow.Answers, er
 	return a, nil
 }
 
-// modelUnreadKinds is every category of unread fact the replay compares (codeUnreadCategories).
+// modelUnreadKinds is every category of unread fact the conflict-only verdict replay must compare
+// (codeUnreadCategories); TestExplicitOrderAgreesWithTheModel requires the explicit order's.
 var modelUnreadKinds = []string{"checks", "conflict", "issue", "reviews", "stack", "state"}
 
 // modelReplayCount counts what the replay compared, so a run that compared nothing of a kind fails.
-// states, heads and members count comparisons: a state repeats the posts of the last evaluation until
-// the next one, and every trace starts with the start's posts, so the same post is compared in many
-// states. distinct holds each post compared once, by its head, its facts and its verdict, and the
-// distinct counts are of those posts' pull request verdicts. queueHeld counts the pull request
-// verdicts compared that name a holder queued in the facts the verdict was judged on, which R25 holds
-// at any rank. tiesStates and boardAloneStates count the states Verification v24 leaves out, and tiesPosts and
-// boardAlonePosts their head verdicts (replayModelVerdicts).
+// states and heads count comparisons: a state repeats the posts of the last evaluation until the next
+// one, and every trace starts with the start's posts, so the same post is compared in many states.
+// members, kinds, holders, queueHeld and unread count the pull request verdicts that agreed with the
+// model; a known failure of the rank counts in none of them (Verification v28). distinct holds each post
+// compared once, by its head, its facts and its verdict, and the distinct counts are of those posts' pull
+// request verdicts. queueHeld counts the agreed pull request verdicts that name a holder queued in the
+// facts the verdict was judged on, which R25 holds at any rank. rank tallies every comparison: agreed,
+// a known failure of the rank, or another difference (rankTally).
 type modelReplayCount struct {
 	states, heads, members, holders, queueHeld int
-	tiesStates, tiesPosts                      int
-	boardAloneStates, boardAlonePosts          int
-	kinds, unread                              map[string]int // pull request verdicts compared by kind, and naming each unread category
+	kinds, unread                              map[string]int // agreed pull request verdicts by kind, and naming each unread category
 	distinct                                   map[string]bool
 	distinctKinds                              map[string]int
 	distinctUnread                             map[string]int
+	rank                                       rankTally
 }
 
 func newModelReplayCount() *modelReplayCount {
 	return &modelReplayCount{kinds: map[string]int{}, unread: map[string]int{}, distinct: map[string]bool{},
-		distinctKinds: map[string]int{}, distinctUnread: map[string]int{}}
+		distinctKinds: map[string]int{}, distinctUnread: map[string]int{}, rank: newRankTally()}
 }
 
-// member counts one pull request verdict compared, judged on facts f, whose unread facts
-// compareModelHead has already compared by category.
+// member counts one pull request verdict that agreed with the model, judged on facts f.
 func (c *modelReplayCount) member(v modelMember, f modelFacts) {
 	c.members++
 	c.kinds[v.kind]++
@@ -868,33 +1138,36 @@ func (c *modelReplayCount) post(p modelPost) {
 	}
 }
 
-// require fails the test unless the replay compared a verdict of each kind, one naming a holder, one
-// held by a queued entry, and one naming an unread fact of each category: a replay that compared none
-// of them could not have failed on them.
-func (c *modelReplayCount) require(t *testing.T) {
+// summary logs what the replay compared, and its denominators and full result (rankTally.report).
+func (c *modelReplayCount) summary(t *testing.T, what string) {
 	t.Helper()
-	t.Logf("compared %d states: %d head verdicts and %d pull request verdicts, by kind %v: %d naming a holder, %d naming a queued holder, naming each unread category %v",
-		c.states, c.heads, c.members, c.kinds, c.holders, c.queueHeld, c.unread)
+	t.Logf("%s compared %d states and %d head verdicts; %d pull request verdicts agreed with the model, by kind %v: %d naming a holder, %d naming a queued holder, naming each unread category %v",
+		what, c.states, c.heads, c.members, c.kinds, c.holders, c.queueHeld, c.unread)
 	t.Logf("of them, %d distinct posts, whose pull request verdicts are by kind %v, naming each unread category %v",
 		len(c.distinct), c.distinctKinds, c.distinctUnread)
-	t.Logf("left out, as Verification v24's c-conformance allows until INFRA-6648's change to CompareRank is on the base: "+
-		"%d states (%d head verdicts) whose verdicts change when two projects' issues of one priority rank equal, and "+
-		"%d states (%d head verdicts) under the board-alone rank setting",
-		c.tiesStates, c.tiesPosts, c.boardAloneStates, c.boardAlonePosts)
+	c.rank.report(t, what)
+}
+
+// require fails the test unless the replay agreed with the model on a verdict of each kind, one naming a
+// holder, one held by a queued entry, and one naming an unread fact of each category: a replay that
+// compared none of them could not have failed on them.
+func (c *modelReplayCount) require(t *testing.T) {
+	t.Helper()
+	c.summary(t, "the verdict replay")
 	for _, kind := range []string{"free", "held", "not-judged", "queued"} {
 		if c.kinds[kind] == 0 {
-			t.Errorf("could not compare: the replay compared no %s verdict", kind)
+			t.Errorf("could not compare: the replay agreed on no %s verdict", kind)
 		}
 	}
 	if c.holders == 0 {
-		t.Error("could not compare: the replay compared no verdict that names a holder")
+		t.Error("could not compare: the replay agreed on no verdict that names a holder")
 	}
 	if c.queueHeld == 0 {
-		t.Error("could not compare: the replay compared no verdict held by an entry already in the merge queue (R25)")
+		t.Error("could not compare: the replay agreed on no verdict held by an entry already in the merge queue (R25)")
 	}
 	for _, category := range modelUnreadKinds {
 		if c.unread[category] == 0 {
-			t.Errorf("could not compare: the replay compared no verdict with %s unread", category)
+			t.Errorf("could not compare: the replay agreed on no verdict with %s unread", category)
 		}
 	}
 }
@@ -929,17 +1202,25 @@ type (
 		rank         modelRank
 	}
 	modelFacts struct {
-		prs             map[int]modelPull
-		conflicts       map[[2]int]bool
-		unreadConflicts map[[2]int]bool
-		base            int
-		rankOrder       string
+		prs              map[int]modelPull
+		conflicts        map[[2]int]bool
+		unreadConflicts  map[[2]int]bool
+		base             int
+		mergeAfter       map[[2]string]bool // each (dependent issue, predecessor issue)
+		ordersKnown      bool
+		complete         []string
+		completionUnread []string
+		rankOrder        string
 	}
 	modelMember struct {
-		kind    string
-		holders []int
-		unread  []string
+		kind         string
+		holders      []int
+		orderHolders []modelOrderHolder
+		unread       []string
+		unenforced   []string
 	}
+	// modelOrderHolder is an order holder of a verdict: a predecessor's issue, and the reason the check names it for.
+	modelOrderHolder struct{ issue, reason string }
 	// modelPost is a verdict the model posted at head, and the facts it was computed from.
 	modelPost struct {
 		head    int
@@ -947,16 +1228,45 @@ type (
 		members map[int]modelMember
 		passes  bool
 	}
+	// modelVerdict is a head's verdict as the model records it (HeadVerdict): each pull request's, and whether the head
+	// passes.
+	modelVerdict struct {
+		members map[int]modelMember
+		passes  bool
+	}
+	// modelControl is the rank control of the posts on facts (merge_window.qnt, perProjectAt): the verdict the model's
+	// own rule gives there under PER_PROJECT, the window's code's rank until INFRA-6648's change to CompareRank, at each
+	// head a subject is at. A difference from a post is a known failure of the rank only where the code gives this
+	// verdict (classify).
+	modelControl struct {
+		facts    modelFacts
+		verdicts map[int]modelVerdict
+	}
 )
+
+// at supplies a counterfactual only for the exact facts used by this post.
+func (c *modelControl) at(p modelPost) (modelVerdict, bool) {
+	if c == nil || !reflect.DeepEqual(c.facts, p.facts) {
+		return modelVerdict{}, false
+	}
+	v, ok := c.verdicts[p.head]
+	return v, ok
+}
+
+func (o modelOrderHolder) String() string { return o.issue + " " + o.reason }
+
+func (o modelOrderHolder) compare(p modelOrderHolder) int {
+	return cmp.Or(cmp.Compare(o.issue, p.issue), cmp.Compare(o.reason, p.reason))
+}
 
 // The fields of each record the replay reads, every field merge_window.qnt declares: a record with
 // another field fails the replay, so a fact the model adds cannot pass unread. The explicit merge
 // order fields (facts' mergeAfter, ordersKnown, complete and completionUnread; a verdict's
-// orderHolders and unenforced; the state's badOrderEntry) are read and must say no order: the
-// replay is conflict-only, and the window's runtime judges no explicit order yet
-// (modelDecoder.noOrder). The fields of the queue cap and the read gap (facts' queueCap, readAge and everRead; a
-// verdict's wait and lowerLayer) are read and must say no cap, no gap and a repository read: those states need
-// the code of cybermonklabs/legion#7274 and #7256 on the base (Verification v24, c-conformance).
+// orderHolders and unenforced) are read and compared with the window's explicit-order evaluator. The
+// fields of the queue cap and the read gap (facts' queueCap, readAge and everRead; a verdict's wait and
+// lowerLayer) are read and must say no cap, no gap and a repository read: those states need the code of
+// cybermonklabs/legion#7274 and #7256 on the base (Verification v28, c-conformance). A rank control
+// (perProject) is merge_window.qnt's PerProject.
 var (
 	modelPostedFields  = []string{"present", "head", "facts", "verdict"}
 	modelVerdictFields = []string{"members", "passes"}
@@ -965,6 +1275,7 @@ var (
 	modelFactsFields   = []string{"prs", "conflicts", "unreadConflicts", "base", "mergeAfter", "ordersKnown", "complete", "completionUnread", "queueCap", "readAge", "everRead", "rankOrder"}
 	modelPullFields    = []string{"number", "head", "factsHead", "headRef", "baseRef", "draft", "queued", "status", "approvals", "carriedFrom", "failedChecks", "checksHead", "stack", "stackKnown", "rank", "unread"}
 	modelRankFields    = []string{"known", "unread", "hasIssue", "issueKey", "project", "priority", "boardRank"}
+	modelControlFields = []string{"present", "facts", "verdicts"}
 )
 
 // modelDecoder reads the model's records out of the values modelreplay decoded, keeping the first
@@ -977,16 +1288,12 @@ func (d *modelDecoder) failf(format string, args ...any) {
 	}
 }
 
-// posts is every verdict the state v posted that is present, by head. A state in which an entry
-// broke an explicit order (badOrderEntry) is not conflict-only, and fails.
+// posts is every verdict the state v posted that is present, by head.
 func (d *modelDecoder) posts(v modelreplay.Value) []modelPost {
 	state, ok := v.(modelreplay.Record)
 	if !ok {
 		d.failf("state: want a record, got %T", v)
 		return nil
-	}
-	if d.flag(state["badOrderEntry"], "state.badOrderEntry") {
-		d.failf("state.badOrderEntry is true: an entry broke an explicit merge order, which this conflict-only replay does not judge")
 	}
 	var posts []modelPost
 	for _, e := range d.entries(state["posted"], "state.posted") {
@@ -999,60 +1306,77 @@ func (d *modelDecoder) posts(v modelreplay.Value) []modelPost {
 		if at := d.integer(posted["head"], path+".head"); at != head {
 			d.failf("%s.head is %d", path, at)
 		}
-		verdict := d.record(posted["verdict"], path+".verdict", modelVerdictFields)
-		post := modelPost{head: head, facts: d.facts(posted["facts"], path+".facts"), members: map[int]modelMember{},
-			passes: d.flag(verdict["passes"], path+".verdict.passes")}
-		for _, m := range d.entries(verdict["members"], path+".verdict.members") {
-			n := d.integer(m.Key, "a key of "+path+".verdict.members")
-			mpath := path + ".verdict.members[" + strconv.Itoa(n) + "]"
-			member := d.record(m.Value, mpath, modelMemberFields)
-			if number := d.integer(member["number"], mpath+".number"); number != n {
-				d.failf("%s.number is %d", mpath, number)
-			}
-			kind := d.text(member["kind"], mpath+".kind")
-			switch kind {
-			case "free", "held", "not-judged", "queued":
-			case "waits-for-cap", "waits-for-layer", "gives-way":
-				d.failf("%s.kind is %q, a verdict of the queue cap or the read gap, which needs the code of cybermonklabs/legion#7274 and #7256 on the base", mpath, kind)
-			default:
-				d.failf("%s.kind is %q, which the model does not declare", mpath, kind)
-			}
-			wait := d.record(member["wait"], mpath+".wait", modelWaitFields)
-			for _, name := range modelWaitFields {
-				if n := d.integer(wait[name], mpath+".wait."+name); n != 0 {
-					d.failf("%s.wait.%s is %d: a wait for the queue cap, which needs the code of cybermonklabs/legion#7274 on the base", mpath, name, n)
-				}
-			}
-			if n := d.integer(member["lowerLayer"], mpath+".lowerLayer"); n != 0 {
-				d.failf("%s.lowerLayer is %d: a wait for a lower layer under the queue cap, which needs the code of cybermonklabs/legion#7274 on the base", mpath, n)
-			}
-			d.noOrder(mpath+".orderHolders", d.set(member["orderHolders"], mpath+".orderHolders"))
-			d.noOrder(mpath+".unenforced", d.set(member["unenforced"], mpath+".unenforced"))
-			post.members[n] = modelMember{kind: kind, holders: d.ints(member["holders"], mpath+".holders"), unread: d.texts(member["unread"], mpath+".unread")}
-		}
-		posts = append(posts, post)
+		verdict := d.verdict(posted["verdict"], path+".verdict")
+		posts = append(posts, modelPost{head: head, facts: d.facts(posted["facts"], path+".facts"), members: verdict.members, passes: verdict.passes})
 	}
 	slices.SortFunc(posts, func(a, b modelPost) int { return cmp.Compare(a.head, b.head) })
 	return posts
 }
 
-// facts is the facts v. Their explicit merge order must be the relation read and empty, with no
-// issue's completion read or unread: the facts of the window's runtime before explicit order. They must set no
-// queue cap, be read within the read gap and come from a repository read: the window's runtime before
-// cybermonklabs/legion#7274 and #7256. Their rank setting is one of the model's two.
+// verdict is the head verdict v at path: each member's verdict by number, and whether the head passes. A member's
+// wait for the queue cap or for a lower layer, and a kind of the cap or the give-way, fail: they need the code of
+// cybermonklabs/legion#7274 and #7256 on the base.
+func (d *modelDecoder) verdict(v modelreplay.Value, path string) modelVerdict {
+	r := d.record(v, path, modelVerdictFields)
+	out := modelVerdict{members: map[int]modelMember{}, passes: d.flag(r["passes"], path+".passes")}
+	for _, m := range d.entries(r["members"], path+".members") {
+		n := d.integer(m.Key, "a key of "+path+".members")
+		mpath := path + ".members[" + strconv.Itoa(n) + "]"
+		member := d.record(m.Value, mpath, modelMemberFields)
+		if number := d.integer(member["number"], mpath+".number"); number != n {
+			d.failf("%s.number is %d", mpath, number)
+		}
+		kind := d.text(member["kind"], mpath+".kind")
+		switch kind {
+		case "free", "held", "not-judged", "queued":
+		case "waits-for-cap", "waits-for-layer", "gives-way":
+			d.failf("%s.kind is %q, a verdict of the queue cap or the read gap, which needs the code of cybermonklabs/legion#7274 and #7256 on the base", mpath, kind)
+		default:
+			d.failf("%s.kind is %q, which the model does not declare", mpath, kind)
+		}
+		wait := d.record(member["wait"], mpath+".wait", modelWaitFields)
+		for _, name := range modelWaitFields {
+			if n := d.integer(wait[name], mpath+".wait."+name); n != 0 {
+				d.failf("%s.wait.%s is %d: a wait for the queue cap, which needs the code of cybermonklabs/legion#7274 on the base", mpath, name, n)
+			}
+		}
+		if n := d.integer(member["lowerLayer"], mpath+".lowerLayer"); n != 0 {
+			d.failf("%s.lowerLayer is %d: a wait for a lower layer under the queue cap, which needs the code of cybermonklabs/legion#7274 on the base", mpath, n)
+		}
+		out.members[n] = modelMember{kind: kind, holders: d.ints(member["holders"], mpath+".holders"),
+			orderHolders: d.orderHolders(member["orderHolders"], mpath+".orderHolders"), unread: d.texts(member["unread"], mpath+".unread"),
+			unenforced: d.texts(member["unenforced"], mpath+".unenforced")}
+	}
+	return out
+}
+
+// control is the rank control v at path (merge_window.qnt, PerProject), or nil where it is not present: a state that
+// owes no evaluation records none.
+func (d *modelDecoder) control(v modelreplay.Value, path string) *modelControl {
+	r := d.record(v, path, modelControlFields)
+	if !d.flag(r["present"], path+".present") {
+		return nil
+	}
+	c := &modelControl{facts: d.facts(r["facts"], path+".facts"), verdicts: map[int]modelVerdict{}}
+	for _, e := range d.entries(r["verdicts"], path+".verdicts") {
+		head := d.integer(e.Key, "a key of "+path+".verdicts")
+		c.verdicts[head] = d.verdict(e.Value, path+".verdicts["+strconv.Itoa(head)+"]")
+	}
+	return c
+}
+
+// facts is the facts v, their explicit merge order among them. They must set no queue cap, be read within the
+// read gap and come from a repository read: the window's runtime before cybermonklabs/legion#7274 and #7256.
+// Their rank setting is one of the model's two.
 func (d *modelDecoder) facts(v modelreplay.Value, path string) modelFacts {
 	r := d.record(v, path, modelFactsFields)
 	f := modelFacts{prs: map[int]modelPull{}, conflicts: d.pairs(r["conflicts"], path+".conflicts"),
 		unreadConflicts: d.pairs(r["unreadConflicts"], path+".unreadConflicts"), base: d.integer(r["base"], path+".base"),
+		mergeAfter: d.stringPairs(r["mergeAfter"], path+".mergeAfter"), ordersKnown: d.flag(r["ordersKnown"], path+".ordersKnown"),
+		complete: d.texts(r["complete"], path+".complete"), completionUnread: d.texts(r["completionUnread"], path+".completionUnread"),
 		rankOrder: d.text(r["rankOrder"], path+".rankOrder")}
 	if f.rankOrder != modelPriorityFirst && f.rankOrder != modelBoardAlone {
 		d.failf("%s.rankOrder is %q, which is no rank setting of the model", path, f.rankOrder)
-	}
-	if !d.flag(r["ordersKnown"], path+".ordersKnown") {
-		d.failf("%s.ordersKnown is false: a read of explicit merge order failed, which this conflict-only replay does not judge", path)
-	}
-	for _, name := range []string{"mergeAfter", "complete", "completionUnread"} {
-		d.noOrder(path+"."+name, d.set(r[name], path+"."+name))
 	}
 	if c := d.integer(r["queueCap"], path+".queueCap"); c != 0 {
 		d.failf("%s.queueCap is %d: the queue cap's states need the code of cybermonklabs/legion#7274 on the base", path, c)
@@ -1068,15 +1392,6 @@ func (d *modelDecoder) facts(v modelreplay.Value, path string) modelFacts {
 		f.prs[n] = d.pull(e.Value, path+".prs["+strconv.Itoa(n)+"]")
 	}
 	return f
-}
-
-// noOrder fails unless s, the explicit merge order fact at path, is empty: the replay is
-// conflict-only until the window's runtime judges explicit order, so a trace with an order fails
-// rather than passing on facts the code does not read.
-func (d *modelDecoder) noOrder(path string, s modelreplay.Set) {
-	if len(s) > 0 {
-		d.failf("%s holds %v: explicit merge order, which this conflict-only replay does not judge", path, s)
-	}
 }
 
 func (d *modelDecoder) pull(v modelreplay.Value, path string) modelPull {
@@ -1199,6 +1514,30 @@ func (d *modelDecoder) pairs(v modelreplay.Value, path string) map[[2]int]bool {
 		}
 		out[[2]int{d.integer(t[0], "a pair of "+path), d.integer(t[1], "a pair of "+path)}] = true
 	}
+	return out
+}
+
+// stringPairs is the set v of (str, str) tuples.
+func (d *modelDecoder) stringPairs(v modelreplay.Value, path string) map[[2]string]bool {
+	out := map[[2]string]bool{}
+	for _, x := range d.set(v, path) {
+		t, ok := x.(modelreplay.Tuple)
+		if !ok || len(t) != 2 {
+			d.failf("an element of %s: want a pair, got %T %v", path, x, x)
+			continue
+		}
+		out[[2]string{d.text(t[0], "a pair of "+path), d.text(t[1], "a pair of "+path)}] = true
+	}
+	return out
+}
+
+// orderHolders is the set v of order holders, each a tuple of a predecessor's issue and the reason, sorted.
+func (d *modelDecoder) orderHolders(v modelreplay.Value, path string) []modelOrderHolder {
+	var out []modelOrderHolder
+	for e := range d.stringPairs(v, path) {
+		out = append(out, modelOrderHolder{issue: e[0], reason: e[1]})
+	}
+	slices.SortFunc(out, modelOrderHolder.compare)
 	return out
 }
 

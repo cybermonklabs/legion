@@ -1,0 +1,16 @@
+--- a/packages/envoy/internal/dispatch/mergewindow/window.go
++++ b/packages/envoy/internal/dispatch/mergewindow/window.go
+@@ -756,11 +756,8 @@
+ 	}
+ 	if !w.s.GiveWay {
+ 		hold := w.orderAt(head)
+-		queuedHere := slices.ContainsFunc(members, w.queued)
+-		for k, i := range members {
+-			if !w.queued(i) {
+-				judged[k] = hold.apply(judged[k], queuedHere)
+-			}
++		for k := range members {
++			judged[k] = hold.apply(judged[k], false)
+ 		}
+ 	}
+ 	verdict := HeadVerdict{Head: head, Conclusion: "success", PullRequests: make([]PullRequestVerdict, len(members)), Rank: w.postRank(members)}

@@ -1,0 +1,10 @@
+--- a/packages/envoy/internal/dispatch/mergewindow/order.go
++++ b/packages/envoy/internal/dispatch/mergewindow/order.go
+@@ -584,7 +584,6 @@
+ 	}
+ 	for _, x := range u.orders {
+ 		switch c := o.completions[x]; {
+-		case c.Known && c.Complete:
+ 		case !c.Known:
+ 			h.unread.add(w.mergeFact(x, u.dependents[x]))
+ 		default:

@@ -4,41 +4,42 @@
 /// these runs is the model's own, computed by merge_window.qnt: a module here chooses only the start and the
 /// actions, in order, and adds no rule. `phase` orders the actions, so each run takes exactly one path.
 ///
-/// `tiesChange` records, in each state, whether the posts an evaluation of the state before it writes would change
-/// if two projects' issues of one priority ranked equal, as the window's code ranks them until INFRA-6648's change
-/// to CompareRank (merge_window.qnt, evaluationTiesChange); at the start, whether the start's posts would. The
-/// replay leaves out each post that would change, and counts it (Verification v24, c-conformance): a state's posts
-/// are the last evaluation's, so the replay reads `tiesChange` where a state's posts are new and keeps the last
-/// answer where they are not.
+/// `perProject` records the replay's rank control (merge_window.qnt, perProjectAt; Verification v28, c-conformance):
+/// in each state, the verdicts the model's own rule gives under PER_PROJECT, the window's code's rank until INFRA-6648's
+/// change to CompareRank, on the facts an evaluation of the state before posts (perProjectOf), and at the start on the
+/// start's facts. A state's posts are the last evaluation's, so the replay reads the control whose facts are the posts'
+/// facts: the state's own where its posts are new, and the last one where they are not. It is test metadata: no rule,
+/// start or property of the model reads it.
 
 /// The model's step with no explicit merge order, which TestVerdictAgreesWithTheModel samples: merge_window.qnt's
 /// own `stepWith(false)`, the full model's step whose environment leaves out its four order events (addOrder,
-/// completeIssue, failedOrdersRead and failedCompletionRead), since the window's runtime judges no explicit order
-/// yet. It lists no action, so every other action the model adds is sampled here;
-/// TestConflictOnlySampleTakesEveryNonOrderEvent requires that the sample takes each. It starts under either rank
-/// setting (R19, settingsInit), as the full model does; the replay leaves out every board-alone state, and counts
-/// them. The pipeline checks the full model, orders included, and the replay fails on any order fact a trace
-/// carries.
+/// completeIssue, failedOrdersRead and failedCompletionRead). It lists no action, so every other action the model
+/// adds is sampled here; TestConflictOnlySampleTakesEveryNonOrderEvent requires that the sample takes each. It starts
+/// under either rank setting (R19), as the full model's `settingsInit` does, written out here so that the start's
+/// control can name the start's facts. The pipeline checks the full model, orders included.
 module conflictOnlyWindow {
   import merge_window(PRS = Set(1, 2, 3, 4), HEADS = Set(1, 2, 3, 4, 5, 6, 7, 8)) as W from "../../../../../../tests/models/merge-window/merge_window"
 
-  var tiesChange: bool
+  var perProject: W::PerProject
 
-  // Under the board-alone setting the replay leaves the start out whatever tiesChange says.
-  action init = all { W::settingsInit, tiesChange' = W::tiesChangeVerdicts(W::initialFacts) }
-  action step = all { W::stepWith(false), tiesChange' = W::evaluationTiesChange(W::state) }
+  action init = {
+    nondet order = W::RANK_ORDERS.oneOf()
+    val start = { ...W::initialFacts, rankOrder: order }
+    all { W::state' = W::startState(start, List()), perProject' = W::perProjectAt(start) }
+  }
+  action step = all { W::stepWith(false), perProject' = W::perProjectOf(W::state) }
 }
 
 /// The model's start alone, under the default setting: the posts of the model's saved race
-/// (tests/models/merge-window/traces/accepted-race.itf.json), which takes no evaluation and carries no tiesChange
-/// of its own, so the replay reads this run's.
+/// (tests/models/merge-window/traces/accepted-race.itf.json), which takes no evaluation and carries no perProject
+/// of its own, so the replay reads this run's control of the start.
 module modelStart {
   import merge_window(PRS = Set(1, 2, 3, 4), HEADS = Set(1, 2, 3, 4, 5, 6, 7, 8)) as W from "../../../../../../tests/models/merge-window/merge_window"
 
-  var tiesChange: bool
+  var perProject: W::PerProject
 
-  action init = all { W::init, tiesChange' = W::tiesChangeVerdicts(W::initialFacts) }
-  action step = all { W::stutter, tiesChange' = W::evaluationTiesChange(W::state) }
+  action init = all { W::init, perProject' = W::perProjectAt(W::initialFacts) }
+  action step = all { W::stutter, perProject' = W::perProjectOf(W::state) }
 }
 
 /// Request 2 becomes a layer on 3's branch, in stack 1, and a later read of its stack is refused, then the
@@ -49,14 +50,14 @@ module staleStackRead {
   import merge_window(PRS = Set(1, 2, 3, 4), HEADS = Set(1, 2, 3, 4, 5, 6, 7, 8)) as W from "../../../../../../tests/models/merge-window/merge_window"
 
   var phase: int
-  var tiesChange: bool
+  var perProject: W::PerProject
 
-  action init = all { W::init, phase' = 0, tiesChange' = W::tiesChangeVerdicts(W::initialFacts) }
+  action init = all { W::init, phase' = 0, perProject' = W::perProjectAt(W::initialFacts) }
   action restackLayer = all { phase == 0, W::restack(2, "p3", 1, true), phase' = 1 }
   action refuseStackRead = all { phase == 1, W::failedRead(2, "stack", 1), phase' = 2 }
   action evaluatePass = all { phase == 2, W::evaluate, phase' = 3 }
   action idle = all { phase == 3, W::stutter, phase' = 3 }
-  action step = all { any { restackLayer, refuseStackRead, evaluatePass, idle }, tiesChange' = W::evaluationTiesChange(W::state) }
+  action step = all { any { restackLayer, refuseStackRead, evaluatePass, idle }, perProject' = W::perProjectOf(W::state) }
 }
 
 /// Tied tops at a shared head: #3 (P1 A U) and #4 (P1 B U) share head 3, both ready, at one priority and one
@@ -76,12 +77,12 @@ module tiedTopsAtSharedHead {
         rank: { ...p.rank, priority: 1, project: "B", boardRank: "U" } }) }
 
   var phase: int
-  var tiesChange: bool
+  var perProject: W::PerProject
 
-  action init = all { W::state' = W::startState(startFacts, List()), phase' = 0, tiesChange' = W::tiesChangeVerdicts(startFacts) }
+  action init = all { W::state' = W::startState(startFacts, List()), phase' = 0, perProject' = W::perProjectAt(startFacts) }
   action evaluatePass = all { phase == 0, W::evaluate, phase' = 1 }
   action idle = all { phase == 1, W::stutter, phase' = 1 }
-  action step = all { any { evaluatePass, idle }, tiesChange' = W::evaluationTiesChange(W::state) }
+  action step = all { any { evaluatePass, idle }, perProject' = W::perProjectOf(W::state) }
 }
 
 /// Tied ranks in a native stack: #3 (P1 A U) is the lower layer of stack 1 and #4 (P1 B U), at its own head, is
@@ -101,12 +102,12 @@ module tiedTopsInAStack {
         rank: { ...p.rank, priority: 1, project: "B", boardRank: "U" } }) }
 
   var phase: int
-  var tiesChange: bool
+  var perProject: W::PerProject
 
-  action init = all { W::state' = W::startState(startFacts, List()), phase' = 0, tiesChange' = W::tiesChangeVerdicts(startFacts) }
+  action init = all { W::state' = W::startState(startFacts, List()), phase' = 0, perProject' = W::perProjectAt(startFacts) }
   action evaluatePass = all { phase == 0, W::evaluate, phase' = 1 }
   action idle = all { phase == 1, W::stutter, phase' = 1 }
-  action step = all { any { evaluatePass, idle }, tiesChange' = W::evaluationTiesChange(W::state) }
+  action step = all { any { evaluatePass, idle }, perProject' = W::perProjectOf(W::state) }
 }
 
 /// A holder's required check fails at its head while its approval stays: from the model's start, where
@@ -115,13 +116,13 @@ module failedHolderCheck {
   import merge_window(PRS = Set(1, 2, 3, 4), HEADS = Set(1, 2, 3, 4, 5, 6, 7, 8)) as W from "../../../../../../tests/models/merge-window/merge_window"
 
   var phase: int
-  var tiesChange: bool
+  var perProject: W::PerProject
 
-  action init = all { W::init, phase' = 0, tiesChange' = W::tiesChangeVerdicts(W::initialFacts) }
+  action init = all { W::init, phase' = 0, perProject' = W::perProjectAt(W::initialFacts) }
   action failCheck = all { phase == 0, W::checks(2, true, true), phase' = 1 }
   action evaluatePass = all { phase == 1, W::evaluate, phase' = 2 }
   action idle = all { phase == 2, W::stutter, phase' = 2 }
-  action step = all { any { failCheck, evaluatePass, idle }, tiesChange' = W::evaluationTiesChange(W::state) }
+  action step = all { any { failCheck, evaluatePass, idle }, perProject' = W::perProjectOf(W::state) }
 }
 
 /// A ready request enters the queue on its passing verdict, then the evaluator runs: from the model's start,
@@ -132,13 +133,13 @@ module queuedEntry {
   import merge_window(PRS = Set(1, 2, 3, 4), HEADS = Set(1, 2, 3, 4, 5, 6, 7, 8)) as W from "../../../../../../tests/models/merge-window/merge_window"
 
   var phase: int
-  var tiesChange: bool
+  var perProject: W::PerProject
 
-  action init = all { W::init, phase' = 0, tiesChange' = W::tiesChangeVerdicts(W::initialFacts) }
+  action init = all { W::init, phase' = 0, perProject' = W::perProjectAt(W::initialFacts) }
   action enterQueue = all { phase == 0, W::enter(2, true), phase' = 1 }
   action evaluatePass = all { phase == 1, W::evaluate, phase' = 2 }
   action idle = all { phase == 2, W::stutter, phase' = 2 }
-  action step = all { any { enterQueue, evaluatePass, idle }, tiesChange' = W::evaluationTiesChange(W::state) }
+  action step = all { any { enterQueue, evaluatePass, idle }, perProject' = W::perProjectOf(W::state) }
 }
 
 /// A queued request and an unqueued alias at one head: #3 is queued at head 3, and #4, at head 3 too, is
@@ -159,12 +160,12 @@ module queuedAliasHeld {
         rank: { ...p.rank, priority: 0, project: "A", boardRank: "V" } }) }
 
   var phase: int
-  var tiesChange: bool
+  var perProject: W::PerProject
 
-  action init = all { W::state' = W::startState(startFacts, List(3)), phase' = 0, tiesChange' = W::tiesChangeVerdicts(startFacts) }
+  action init = all { W::state' = W::startState(startFacts, List(3)), phase' = 0, perProject' = W::perProjectAt(startFacts) }
   action evaluatePass = all { phase == 0, W::evaluate, phase' = 1 }
   action idle = all { phase == 1, W::stutter, phase' = 1 }
-  action step = all { any { evaluatePass, idle }, tiesChange' = W::evaluationTiesChange(W::state) }
+  action step = all { any { evaluatePass, idle }, perProject' = W::perProjectOf(W::state) }
 }
 
 /// A refused read of #2's issue link, then the evaluator runs: from the model's start, #2 is ready and
@@ -174,13 +175,13 @@ module issueReadRefused {
   import merge_window(PRS = Set(1, 2, 3, 4), HEADS = Set(1, 2, 3, 4, 5, 6, 7, 8)) as W from "../../../../../../tests/models/merge-window/merge_window"
 
   var phase: int
-  var tiesChange: bool
+  var perProject: W::PerProject
 
-  action init = all { W::init, phase' = 0, tiesChange' = W::tiesChangeVerdicts(W::initialFacts) }
+  action init = all { W::init, phase' = 0, perProject' = W::perProjectAt(W::initialFacts) }
   action refuseIssueRead = all { phase == 0, W::failedRead(2, "issue", 1), phase' = 1 }
   action evaluatePass = all { phase == 1, W::evaluate, phase' = 2 }
   action idle = all { phase == 2, W::stutter, phase' = 2 }
-  action step = all { any { refuseIssueRead, evaluatePass, idle }, tiesChange' = W::evaluationTiesChange(W::state) }
+  action step = all { any { refuseIssueRead, evaluatePass, idle }, perProject' = W::perProjectOf(W::state) }
 }
 
 /// A refused read of #2's checks, then the evaluator runs: from the model's start, #2 is approved at its
@@ -191,13 +192,13 @@ module checksReadRefused {
   import merge_window(PRS = Set(1, 2, 3, 4), HEADS = Set(1, 2, 3, 4, 5, 6, 7, 8)) as W from "../../../../../../tests/models/merge-window/merge_window"
 
   var phase: int
-  var tiesChange: bool
+  var perProject: W::PerProject
 
-  action init = all { W::init, phase' = 0, tiesChange' = W::tiesChangeVerdicts(W::initialFacts) }
+  action init = all { W::init, phase' = 0, perProject' = W::perProjectAt(W::initialFacts) }
   action refuseChecksRead = all { phase == 0, W::failedRead(2, "checks", 1), phase' = 1 }
   action evaluatePass = all { phase == 1, W::evaluate, phase' = 2 }
   action idle = all { phase == 2, W::stutter, phase' = 2 }
-  action step = all { any { refuseChecksRead, evaluatePass, idle }, tiesChange' = W::evaluationTiesChange(W::state) }
+  action step = all { any { refuseChecksRead, evaluatePass, idle }, perProject' = W::perProjectOf(W::state) }
 }
 
 /// A refused conflict answer for the pair (4, 2), then the evaluator runs: from the model's start, #2 is
@@ -207,20 +208,20 @@ module conflictAnswerRefused {
   import merge_window(PRS = Set(1, 2, 3, 4), HEADS = Set(1, 2, 3, 4, 5, 6, 7, 8)) as W from "../../../../../../tests/models/merge-window/merge_window"
 
   var phase: int
-  var tiesChange: bool
+  var perProject: W::PerProject
 
-  action init = all { W::init, phase' = 0, tiesChange' = W::tiesChangeVerdicts(W::initialFacts) }
+  action init = all { W::init, phase' = 0, perProject' = W::perProjectAt(W::initialFacts) }
   action refuseConflictAnswer = all { phase == 0, W::failedRead(4, "conflict", 2), phase' = 1 }
   action evaluatePass = all { phase == 1, W::evaluate, phase' = 2 }
   action idle = all { phase == 2, W::stutter, phase' = 2 }
-  action step = all { any { refuseConflictAnswer, evaluatePass, idle }, tiesChange' = W::evaluationTiesChange(W::state) }
+  action step = all { any { refuseConflictAnswer, evaluatePass, idle }, perProject' = W::perProjectOf(W::state) }
 }
 
 /// A member's own unread checks at a shared head: #3 is approved at head 2, which it shares with #2, and the
 /// read of its checks failed, so it is not ready; #2, ready, is the head's top and is free. #3 keeps its own
 /// verdict, Not judged on its checks, and head 2 fails (R8; merge_window.qnt, subjectUnread). #3's issue is of #2's
-/// project, so no verdict of the run compares two projects' issues of one priority, which the replay would leave
-/// out: #4 (P1 A a), whose change conflicts with head 2, names #3's state beside its holder #2.
+/// project, so no verdict of the run compares two projects' issues of one priority: #4 (P1 A a), whose change
+/// conflicts with head 2, names #3's state beside its holder #2.
 module sharedHeadOwnUnreadChecks {
   import merge_window(PRS = Set(1, 2, 3, 4), HEADS = Set(1, 2, 3, 4, 5, 6, 7, 8)) as W from "../../../../../../tests/models/merge-window/merge_window"
 
@@ -230,12 +231,12 @@ module sharedHeadOwnUnreadChecks {
         rank: { ...p.rank, project: "A" } }) }
 
   var phase: int
-  var tiesChange: bool
+  var perProject: W::PerProject
 
-  action init = all { W::state' = W::startState(startFacts, List()), phase' = 0, tiesChange' = W::tiesChangeVerdicts(startFacts) }
+  action init = all { W::state' = W::startState(startFacts, List()), phase' = 0, perProject' = W::perProjectAt(startFacts) }
   action evaluatePass = all { phase == 0, W::evaluate, phase' = 1 }
   action idle = all { phase == 1, W::stutter, phase' = 1 }
-  action step = all { any { evaluatePass, idle }, tiesChange' = W::evaluationTiesChange(W::state) }
+  action step = all { any { evaluatePass, idle }, perProject' = W::perProjectOf(W::state) }
 }
 
 /// A member's own unread delivery rank at a shared head: #4 is at head 2, which it shares with #2, approved
@@ -249,12 +250,12 @@ module sharedHeadOwnUnreadRank {
       .setBy(4, p => { ...p, head: 2, factsHead: 2, checksHead: 2, rank: { ...p.rank, known: false, unread: "issue" } }) }
 
   var phase: int
-  var tiesChange: bool
+  var perProject: W::PerProject
 
-  action init = all { W::state' = W::startState(startFacts, List()), phase' = 0, tiesChange' = W::tiesChangeVerdicts(startFacts) }
+  action init = all { W::state' = W::startState(startFacts, List()), phase' = 0, perProject' = W::perProjectAt(startFacts) }
   action evaluatePass = all { phase == 0, W::evaluate, phase' = 1 }
   action idle = all { phase == 1, W::stutter, phase' = 1 }
-  action step = all { any { evaluatePass, idle }, tiesChange' = W::evaluationTiesChange(W::state) }
+  action step = all { any { evaluatePass, idle }, perProject' = W::perProjectOf(W::state) }
 }
 
 /// Priority before board rank within one project, under the default setting: #1 (P0 A V), approved at its head,
@@ -268,10 +269,34 @@ module priorityBeforeBoard {
       .setBy(1, p => { ...p, approvals: Set(1), rank: { ...p.rank, priority: 0, project: "A", boardRank: "V" } }) }
 
   var phase: int
-  var tiesChange: bool
+  var perProject: W::PerProject
 
-  action init = all { W::state' = W::startState(startFacts, List()), phase' = 0, tiesChange' = W::tiesChangeVerdicts(startFacts) }
+  action init = all { W::state' = W::startState(startFacts, List()), phase' = 0, perProject' = W::perProjectAt(startFacts) }
   action evaluatePass = all { phase == 0, W::evaluate, phase' = 1 }
   action idle = all { phase == 1, W::stutter, phase' = 1 }
-  action step = all { any { evaluatePass, idle }, tiesChange' = W::evaluationTiesChange(W::state) }
+  action step = all { any { evaluatePass, idle }, perProject' = W::perProjectOf(W::state) }
+}
+
+/// Two projects' issues of one priority ranked apart by board rank, which the window's code cannot do until
+/// INFRA-6648's change to CompareRank (Verification v28, c-conformance): from the model's start, #3's issue (P1 B)
+/// moves to board place `V`, and the evaluator runs. #3's change conflicts with ready #2 (P1 A U), which ranks above
+/// it in one board order across projects (R1), so #3 is held by #2, where the code ranks the two equal and frees #3,
+/// the rank control's verdict. Then #2's required check fails and the evaluator runs again: #2 is no longer ready, and
+/// #3 is free, a state after the known failure that the replay must still compare.
+module crossProjectRankGap {
+  import merge_window(PRS = Set(1, 2, 3, 4), HEADS = Set(1, 2, 3, 4, 5, 6, 7, 8)) as W from "../../../../../../tests/models/merge-window/merge_window"
+
+  var phase: int
+  var perProject: W::PerProject
+
+  action init = all { W::init, phase' = 0, perProject' = W::perProjectAt(W::initialFacts) }
+  action rerank = all { phase == 0, W::changeRank(3, 1, "V"), phase' = 1 }
+  action evaluateRank = all { phase == 1, W::evaluate, phase' = 2 }
+  action failHolderCheck = all { phase == 2, W::checks(2, true, true), phase' = 3 }
+  action evaluateAgain = all { phase == 3, W::evaluate, phase' = 4 }
+  action idle = all { phase == 4, W::stutter, phase' = 4 }
+  action step = all {
+    any { rerank, evaluateRank, failHolderCheck, evaluateAgain, idle },
+    perProject' = W::perProjectOf(W::state),
+  }
 }
