@@ -471,7 +471,9 @@ func readRepositoryFile(t *testing.T, root, path string) string {
 //     decoder reads (decoded), which refuses every query key its row does not declare (R4),
 //     must answer that refusal, 400 QUERY_KEY_UNKNOWN naming one of the words.
 func threeBadRequests(t *testing.T) {
-	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{})
+	// The store of the dashboard builds' files holds one source map, which the traversal probe's
+	// read of GET /api/v2/source-maps/{file} answers (seededProbePath).
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{dashboardAssets: holdingSourceMap(storedSourceMapName)})
 	// The production table: a test hook is mounted only where Deps.TestHooksEnabled is set, and
 	// a route the server does not serve answers 404 to every caller rather than refusing one.
 	rows := routesBeforeThisChild(t, false)
@@ -687,7 +689,8 @@ var routesNoSeedAnswers = map[string]string{
 	"GET /api/v1/machine-logins":                                         "the agent-secrets broker",
 	"GET /api/v1/signins":                                                "the agent-secrets broker",
 	"GET /api/v1/artifacts/{id}/changes":                                 "two stored versions of one document",
-	"GET /api/v1/projects/{key}/results":                                 "a stored result of a spec check, which only a CI run's results token writes, and the commit it is read by (?commit=)",
+	"GET /api/v1/projects/{key}/results":                                 "a stored result of a spec check, which a CI run's results token or Dispatch's read of a CI-results run writes, and the commit it is read by (?commit=)",
+	"GET /api/v1/merge-window/repos/{owner}/{name}/tail":                 "a repository the merge window serves (DISPATCH_MERGE_WINDOW_REPOS)",
 
 	"GET /api/v2/repositories/{owner}/{repo}/app-installation": "a GitHub App private key",
 	"GET /api/v2/delivery/timeline":                            "delivery settings",
@@ -804,7 +807,8 @@ func eventLogBound(answered []byte) (string, bool) {
 // wildcard no seeded object fills takes routeProbePath's placeholder. A route under
 // /artifacts/{id} reads the project's own document, which every such route answers for; one of an
 // issue's documents is read through the issue's routes, which is where those send a reader. The
-// /api/v2 read of one mark reads the caller's mark of the project's own issue.
+// /api/v2 read of one mark reads the caller's mark of the project's own issue, and the read of a
+// source map the one map threeBadRequests' store of the dashboard builds' files holds.
 func seededProbePath(pattern string, owned crossProject) string {
 	path := pattern
 	for _, replacement := range []struct{ from, to string }{
@@ -821,6 +825,7 @@ func seededProbePath(pattern string, owned crossProject) string {
 		{"/near-copy-checks/{id}", "/near-copy-checks/" + owned.nearCopyCheck},
 		{"{block_id}", owned.documentBlock},
 		{"/me/marks/{kind}/{id}", "/me/marks/issue/" + owned.issue},
+		{"/source-maps/{file}", "/source-maps/" + storedSourceMapName},
 	} {
 		path = strings.ReplaceAll(path, replacement.from, replacement.to)
 	}

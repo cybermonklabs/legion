@@ -14,8 +14,7 @@ import (
 // no -parallel. Each parallel test has a database of its own on the broker's test server and a
 // pool of pgx's default size on it (storetest.URL), so go test's default of GOMAXPROCS could open
 // more connections than the server allows on a dev box. Four is the runner's core count, the one
-// the package's times were measured at (docs/testing.md, "A test in the broker's `oauth` package
-// runs beside the others").
+// the package's times were measured at (docs/testing/a-test-in-the-brokers-oauth-package-runs-beside-the-others.md).
 //
 // go test parses its flags inside m.Run, so a -parallel on the command line still wins.
 const oauthTestParallelism = 4

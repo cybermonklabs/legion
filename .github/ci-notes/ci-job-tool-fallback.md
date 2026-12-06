@@ -26,15 +26,12 @@ action reads `github.job` as the id of the job that called it, and .github/actio
 passes no-cache for every job whose id starts with `tool-fallback`, which is what keeps every
 case of this job a reading of an install rather than of the Actions cache.
 
-The job's last step reports ci-ok for the caller: on a merge-group run of the queue's front
-group that this job's own result decides, it posts the failing ci-ok at once
-(.github/actions/ci-ok-report), as every job of ci.yaml ends. `ci-ok-changes` carries `.github/workflows/ci.yaml#toJSON(needs.changes)` for it.
-
 ## The job's budget, and the bound every install step carries
 
 The budget, added up from the slowest run this job can have, the way the
 tool-fallback-arm job of .github/workflows/ci-job-tool-fallback-arm.yaml adds up its own:
-the job's set-up, the two checkouts and the runner's download of the actions (1), the two
+the job's set-up, the two checkouts, the runner's download of the actions and, on a merge group,
+the step that finds the base for the second checkout (1), the two
 steps that read the package and the manifest, and `stage`, which fetches about 323 MB over
 the real sources while the network is whole and so keeps the pinned ladder (2), the
 jj-primary case, which runs before the fault (1), the fault and its probe, whose two
@@ -53,6 +50,13 @@ among them (3), and the readings, the `ladder-report` step, the stop-fault step 
 report (1).
 That is 12, and a job its own limit cuts off reports `cancelled`, which ci-ok fails, so the
 limit carries ten minutes over the sum.
+The first item's minute holds the base step. The set-up and the two checkouts take about 13 s.
+The base step's fetch, the first pass of edited-migrations-base.sh's, took 9 s to 20 s where the
+changes and text-checks jobs ran that pass on dispatches of four branches, the slowest in
+text-checks, whose checkout restores no cache of `.git`, as this job's restores none. A merge
+group's base needs that one pass, since the group is a few commits above main, so the item's work
+takes about half a minute. The step's own bound is one minute, three times the slowest pass, and a
+fetch that bound ends fails the step and the job there, rather than run on into the job's limit.
 This budget replaces 65 minutes with a limit of 75, and 45 of those 65 were the twenty-one
 steps whose primary the fault holds, allowed at 126 s each. That 126 s is what a negative
 control costs, because it drives two ladders; the other fourteen of those steps drive one
@@ -123,6 +127,11 @@ The merge base, for the negative control the seven `base-*` steps run: a second 
 whose seven installs that control drives with nowhere left to go.
 .github/ci-notes/ci-job-tool-fallback.md#the-negative-control-and-why-it-does-not-expire
 says what keeps this checkout here.
+On a pull request it is the event's `base.sha`.
+On a merge group it is main's commit under the group, which the step before the checkout finds
+with .github/scripts/edited-migrations-base.sh, and not the event's `base_sha`, the head of the
+group ahead: every step that checks a merge group's change against a base reads that one commit
+(.github/ci-notes/ci.md#the-commit-a-change-is-measured-against).
 
 ## Why the package's blob is read for every mirrored row
 
@@ -405,10 +414,6 @@ image carries a helm of its own (Helm 3.22.1 on ubuntu-24.04 image 20261116.376.
 step, unlike the elan steps, takes nothing away before it.
 
 ## The twenty corrupted payloads, and case 1 of them
-
-The twenty corrupted payloads, one case at a time: the rig says which rows the origin
-serves with one byte changed, the install meets them through the seams the case's
-own env: names, and the report after it is what passes or fails this job.
 
 Case 1 of 20: crane's primary serves one byte changed, and the second source must stay
 untried — a digest mismatch is a supply-chain signal, never a reason to read elsewhere.

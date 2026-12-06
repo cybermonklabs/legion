@@ -8,8 +8,13 @@
 import { shortSessionId } from "@legion/contracts/actor-label";
 import { decodeBlockId } from "@legion/contracts/dispatch-block-ref";
 import { hasControlCharacter, itemFromSearch } from "@legion/contracts/dispatch-href";
-import { isSessionId, SESSION_ID_PATTERN } from "@legion/contracts/dispatch-text-rules";
+import {
+  isPendingPictureAddress,
+  isSessionId,
+  SESSION_ID_PATTERN,
+} from "@legion/contracts/dispatch-text-rules";
 import { ASK_URGENCIES } from "@legion/contracts/dispatch-tools-constants";
+import type { DOMOutputSpec } from "@legion/proof-editor/display";
 
 import type { ArtifactOwner } from "../../api/client";
 import { dispatchOrigins } from "../../api/origins";
@@ -20,6 +25,7 @@ import { INBOX_ROW_TYPES } from "../inbox/list-row";
 import { blockFragment, itemOfBlock, parseBlockReference, withBlock } from "./block-reference";
 import {
   artifactRoute,
+  buildAgentLivePath,
   buildIssuePath,
   buildProjectPath,
   type DispatchRoute,
@@ -645,6 +651,21 @@ export function pictureReference(attrs: {
   return { caption: alt === "" ? (named?.slug ?? "") : alt, named, route, source };
 }
 
+/** Draws a pending picture's caption without loading an image. */
+export function pendingPictureSpec(attrs: {
+  readonly alt?: unknown;
+  readonly src?: unknown;
+}): DOMOutputSpec | undefined {
+  if (!isPendingPictureAddress(String(attrs.src ?? ""))) return;
+  const alt = String(attrs.alt ?? "");
+  const caption = alt.trim() === "" ? "picture" : alt;
+  return [
+    "span",
+    { "data-dispatch-pending-picture": "", role: "img", "aria-label": `Uploading ${caption}` },
+    caption,
+  ];
+}
+
 /** The project document an item with no issue belongs to: what `itemRoute` needs to name that
  *  item's reference, and what every surface carrying one down to a header passes. One type
  *  rather than a hand-written `{ project: string; slug: string }` at each of them. */
@@ -839,7 +860,7 @@ export function buildReferencePath(route: PagedReferenceRoute, specSlug?: string
         : addressPath(artifact, new URLSearchParams({ v: String(route.version) }));
     }
     case "agent-session":
-      return `/agents/${encodeURIComponent(route.session)}/live`;
+      return buildAgentLivePath({ left: route.session, right: null });
     case "role":
       // The Agents page narrowed to the role, written by that page's own address grammar
       // (`agentsAddress`), so the link is the address its role picker writes. A role token is
