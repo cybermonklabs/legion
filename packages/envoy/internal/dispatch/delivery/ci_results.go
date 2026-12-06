@@ -8,7 +8,9 @@ package delivery
 // the run in one transaction with the record of the read, or records the first condition it fails
 // as its refusal (specresults.RecordRead, specresults.RefuseRead). The intake, which hears of a run
 // from GitHub's workflow_run event, and the CI reconcile pass, which lists the runs no event
-// brought, read a run through CIResults.Read.
+// brought, read a run through CIResults.Read. The two workflow files, CIResultsPath and
+// CIResultsPushPath, are named once, in package contracts, whose GithubEnvelopes relays a run of
+// either.
 
 import (
 	"bytes"
@@ -23,6 +25,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/architecture/notes"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
@@ -32,15 +35,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/specreport"
 	"github.com/sjawhar/envoy/internal/dispatch/specresults"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-)
-
-// The two workflow files whose runs Dispatch records the results of, as GitHub's path names each.
-// CIResultsPath is the reusable workflow whose jobs run the checks and upload their reports, run
-// on a schedule at main or called; CIResultsPushPath is its caller on a push of a branch, whose
-// one job calls main's copy of it.
-const (
-	CIResultsPath     = ".github/workflows/ci-results.yaml"
-	CIResultsPushPath = ".github/workflows/ci-results-push.yaml"
 )
 
 const (
@@ -110,6 +104,12 @@ func NewCIResults(pool *store.Pool, github *githubapp.Client, renames refs.Renam
 	return &CIResults{pool: pool, github: github, renames: renames, clock: clock.Real()}
 }
 
+// Renames is the rename pairs c was built with (NewCIResults), which it reads each project's
+// default repository under.
+func (c *CIResults) Renames() refs.Renames {
+	return c.renames
+}
+
 // ciRunRefusal is the first condition of the read a run fails: its code and its words, which name
 // what GitHub's record of the run showed.
 type ciRunRefusal struct {
@@ -132,15 +132,18 @@ func refusedAs(code apicode.Code, format string, args ...any) *ciRunRefusal {
 // these conditions in this order, and the first it fails is its refusal (specresults.RefuseRead):
 //
 //  1. the repository GitHub names the run by is the one read, and it is project's default
-//     repository under the name it has now (specresults.IsProjectsDefaultRepository):
-//     REPOSITORY_NOT_THE_PROJECTS;
+//     repository under the name it has now, and no other project's
+//     (specresults.DefaultRepositoryProjects): REPOSITORY_NOT_THE_PROJECTS. The record of a read
+//     is one for each run and attempt, whatever its project, so a run of a repository two projects
+//     default to is refused, its words naming each of them, rather than recorded for one of them;
+//     a person mends it by giving one of the projects another default;
 //  2. its path and event are one of the two pairs: CIResultsPushPath on a push, or CIResultsPath
 //     on a schedule at the branch main: RUN_NOT_THE_PAIRS;
 //  3. a push run's referenced workflows name a call of the run's repository's CIResultsPath at
 //     refs/heads/main, at a commit, where the jobs are read; a scheduled run's jobs are read at its
 //     own commit (calledMains): CALL_NOT_MAINS;
-//  4. a push run's CIResultsPushPath at the run's commit has rule 27 (p)'s one shape
-//     (callerShape): CALLER_SHAPE_REFUSED;
+//  4. a push run's CIResultsPushPath at the run's commit has the shape callerShape documents:
+//     CALLER_SHAPE_REFUSED;
 //  5. the graph logic takes the spec files at the run's commit (specresults.Reads.FilesAt):
 //     SPEC_FILES_REFUSED;
 //  6. for each job of the attempt that reports (reportingJob), in the order of the job ids: GitHub
@@ -242,21 +245,26 @@ func (c *CIResults) judge(ctx context.Context, project string, key specresults.R
 			"GitHub names %q as the repository of run %d, which was read as a run of %s: a run's results are recorded as a run of its own repository alone, which must be the default repository of project %s",
 			githubapp.ShownBody(run.Repository), key.RunID, key.Repository, project), nil
 	}
-	isDefault, err := specresults.IsProjectsDefaultRepository(ctx, c.pool, c.renames, project, run.Repository)
+	projects, err := specresults.DefaultRepositoryProjects(ctx, c.pool, c.renames, run.Repository)
 	if err != nil {
 		return nil, nil, err
 	}
-	if !isDefault {
+	switch {
+	case !slices.Contains(projects, project):
 		return nil, refusedAs(apicode.RepositoryNotTheProjects,
 			"%s, the repository GitHub names run %d by, is not the default repository of project %s", run.Repository, key.RunID, project), nil
+	case len(projects) > 1:
+		return nil, refusedAs(apicode.RepositoryNotTheProjects,
+			"%s, the repository GitHub names run %d by, is the default repository of the projects %s: a run's results are recorded for the one project whose default repository the run's repository is, so Dispatch records them for none of these until one of them defaults to another repository",
+			run.Repository, key.RunID, strings.Join(projects, ", ")), nil
 	}
 
 	event, branch := valueOf(run.Event), valueOf(run.HeadBranch)
-	push := run.Path == CIResultsPushPath && event == "push"
-	if !push && (run.Path != CIResultsPath || event != "schedule" || branch != ciResultsBranch) {
+	push := run.Path == contracts.CIResultsPushPath && event == "push"
+	if !push && (run.Path != contracts.CIResultsPath || event != "schedule" || branch != ciResultsBranch) {
 		return nil, refusedAs(apicode.RunNotThePairs,
 			"GitHub names run %d a run of %q on the event %q at the branch %q, and Dispatch records the results of a run of %s on a push and of %s on a schedule at the branch %s alone",
-			key.RunID, githubapp.ShownBody(run.Path), githubapp.ShownBody(event), githubapp.ShownBody(branch), CIResultsPushPath, CIResultsPath, ciResultsBranch), nil
+			key.RunID, githubapp.ShownBody(run.Path), githubapp.ShownBody(event), githubapp.ShownBody(branch), contracts.CIResultsPushPath, contracts.CIResultsPath, ciResultsBranch), nil
 	}
 
 	jobsAt, ref, callerJob := run.HeadSHA, ciResultsRef, ""
@@ -273,8 +281,9 @@ func (c *CIResults) judge(ctx context.Context, project string, key specresults.R
 		}
 		if why != "" && !c.ignoreCallerShape {
 			return nil, refusedAs(apicode.CallerShapeRefused,
-				"%s of %s at %s, the caller push run %d ran, %s: rule 27 (p) of check-ci-filters.sh holds it to one job, whose keys are exactly permissions, {contents: read}, and uses, %s",
-				CIResultsPushPath, run.Repository, run.HeadSHA, key.RunID, why, mainsCall(run.Repository)), nil
+				"%s of %s at %s, the caller push run %d ran, %s. Dispatch requires one job with "+
+					"permissions: {contents: read}, uses: %s and optionally with: {depth: ci | deep}, with no other keys.",
+				contracts.CIResultsPushPath, run.Repository, run.HeadSHA, key.RunID, why, mainsCall(run.Repository)), nil
 		}
 		callerJob = job
 	}
@@ -295,8 +304,8 @@ func (c *CIResults) judge(ctx context.Context, project string, key specresults.R
 	judged := &judgedRun{
 		ci: c, reader: reader, owner: owner, name: name, project: project, tree: files.Tree(), files: files,
 		base: oauthwire.Run{
-			Repository: run.Repository, WorkflowRef: run.Repository + "/" + CIResultsPath + "@" + ciResultsRef,
-			JobWorkflowSHA: jobsAt, Ref: ref, SHA: run.HeadSHA, EventName: event, Workflow: CIResultsPath,
+			Repository: run.Repository, WorkflowRef: run.Repository + "/" + contracts.CIResultsPath + "@" + ciResultsRef,
+			JobWorkflowSHA: jobsAt, Ref: ref, SHA: run.HeadSHA, EventName: event, Workflow: contracts.CIResultsPath,
 			ID: key.RunID, Attempt: key.Attempt,
 		},
 	}
@@ -342,7 +351,7 @@ func calledMains(run FetchedRun) (commit, why string) {
 		calls = strings.Join(named, ", ")
 	}
 	return "", fmt.Sprintf("called %s, and a push run's results are recorded only where it called %s/%s at %s, at a commit, whose jobs ran",
-		calls, run.Repository, CIResultsPath, ciResultsRef)
+		calls, run.Repository, contracts.CIResultsPath, ciResultsRef)
 }
 
 // callsCIResults reports whether path, a referenced workflow's `<owner>/<repo>/<file>@<ref>`, names
@@ -350,13 +359,13 @@ func calledMains(run FetchedRun) (commit, why string) {
 // exactly, then the "@" before the ref.
 func callsCIResults(path, repository string) bool {
 	return len(path) > len(repository) && strings.EqualFold(path[:len(repository)], repository) &&
-		strings.HasPrefix(path[len(repository):], "/"+CIResultsPath+"@")
+		strings.HasPrefix(path[len(repository):], "/"+contracts.CIResultsPath+"@")
 }
 
 // mainsCall is the uses: of the one job rule 27 (p) holds CIResultsPushPath to, for repository:
 // its CIResultsPath at main.
 func mainsCall(repository string) string {
-	return repository + "/" + CIResultsPath + "@" + ciResultsBranch
+	return repository + "/" + contracts.CIResultsPath + "@" + ciResultsBranch
 }
 
 // isCommit reports whether text is a commit as GitHub names one: 40 lowercase hex digits.
@@ -365,16 +374,15 @@ func isCommit(text string) bool {
 }
 
 // readCaller reads CIResultsPushPath at run's commit with the App, as specresults reads a workflow
-// file, and answers the id of its job that calls main's copy of CIResultsPath and why it does not
-// have rule 27 (p)'s shape, "" where it has (callerShape). A file over notes.MaxFileSize, or one
-// whose answer is over the response limit Dispatch reads a file within, is a fact of the file:
-// why says so. Any other failed read, the App's 403 or 404 among them, is an error.
+// file, and returns the job id and refusal reason that callerShape found. A file over
+// notes.MaxFileSize, or one whose answer exceeds the response limit, is a fact of the file:
+// why says so. Any other failed read, including the App's 403 or 404, is an error.
 func (c *CIResults) readCaller(ctx context.Context, owner, name string, run FetchedRun) (job, why string, err error) {
 	token, err := c.github.RepositoryToken(ctx, owner, name)
 	if err != nil {
-		return "", "", fmt.Errorf("mint installation token to read %s of %s/%s: %w", CIResultsPushPath, owner, name, err)
+		return "", "", fmt.Errorf("mint installation token to read %s of %s/%s: %w", contracts.CIResultsPushPath, owner, name, err)
 	}
-	content, err := c.github.File(ctx, token, owner, name, run.HeadSHA, CIResultsPushPath)
+	content, err := c.github.File(ctx, token, owner, name, run.HeadSHA, contracts.CIResultsPushPath)
 	var tooLarge *githubapp.ResponseTooLargeError
 	switch {
 	case errors.Is(err, notes.ErrFileTooLarge):
@@ -382,21 +390,18 @@ func (c *CIResults) readCaller(ctx context.Context, owner, name string, run Fetc
 	case errors.As(err, &tooLarge):
 		return "", fmt.Sprintf("GitHub's answer for it is over %d bytes, the most Dispatch reads of one file", tooLarge.Limit), nil
 	case err != nil:
-		return "", "", fmt.Errorf("read %s of %s at %s: %w", CIResultsPushPath, run.Repository, run.HeadSHA, err)
+		return "", "", fmt.Errorf("read %s of %s at %s: %w", contracts.CIResultsPushPath, run.Repository, run.HeadSHA, err)
 	}
 	job, why = callerShape(content, run.Repository)
 	return job, why, nil
 }
 
-// callerShape reads content, CIResultsPushPath of repository, and answers the id of the first of
-// its jobs, in the file's order, whose uses: is main's copy of CIResultsPath (mainsCall), "" for
-// none, and why the file does not have the shape rule 27 (p) of check-ci-filters.sh holds it to,
-// "" where it has: its jobs are exactly one job, whose keys are exactly permissions and uses, its
-// permissions exactly the one key contents with the string read, and its uses the string
-// mainsCall(repository), its owner and name in any case, as GitHub reads them. Each value is
-// compared with its type: a key or a value that is no string, a second job, a second key or a key
-// named twice, a with:, a name: or a secrets: is no such shape. An alias is read as what it names,
-// and a merge key is a key of its own.
+// callerShape returns the id of the first job that calls main's CIResultsPath and the reason
+// Dispatch refuses the caller, if any. Dispatch requires exactly one job with permissions:
+// {contents: read}, uses: mainsCall(repository), and optionally with: {depth: ci | deep}.
+// It compares the repository's owner and name without regard to case. It resolves aliases
+// in values, not keys. Extra or repeated keys, including merge keys, are not allowed in the job,
+// permissions or with mappings.
 func callerShape(content []byte, repository string) (job, why string) {
 	var document yaml.Node
 	if err := yaml.Unmarshal(content, &document); err != nil {
@@ -428,25 +433,72 @@ func callerShape(content []byte, repository string) (job, why string) {
 	if called.Kind != yaml.MappingNode {
 		return job, fmt.Sprintf("holds the job %s, which is no mapping of keys", ids[0])
 	}
-	var keys []string
-	for i := 0; i+1 < len(called.Content); i += 2 {
-		keys = append(keys, fmt.Sprintf("%q", githubapp.ShownBody(called.Content[i].Value)))
+	permissions, whyPermissions := onlyValue(called, "permissions", "job")
+	uses, whyUses := onlyValue(called, "uses", "job")
+	with, _ := onlyValue(called, "with", "job") // nil where absent or named twice
+	wantPairs := 2
+	if with != nil {
+		wantPairs++
 	}
-	if len(keys) != 2 || !isString(called.Content[0]) || !isString(called.Content[2]) ||
-		!(called.Content[0].Value == "permissions" && called.Content[2].Value == "uses" ||
-			called.Content[0].Value == "uses" && called.Content[2].Value == "permissions") {
-		return job, fmt.Sprintf("holds the job %s, whose keys are %s", ids[0], strings.Join(keys, ", "))
+	if whyPermissions != "" || whyUses != "" || len(called.Content) != 2*wantPairs {
+		return job, fmt.Sprintf("holds the job %s, whose keys are %s", ids[0], callerKeys(called))
 	}
-	permissions, _ := onlyValue(called, "permissions", "job")
 	if permissions.Kind != yaml.MappingNode || len(permissions.Content) != 2 || !isString(permissions.Content[0]) ||
 		permissions.Content[0].Value != "contents" || !isString(specresults.YAMLValue(permissions.Content[1])) || specresults.YAMLValue(permissions.Content[1]).Value != "read" {
 		return job, fmt.Sprintf("holds the job %s, whose permissions are not exactly {contents: read}", ids[0])
 	}
-	uses, _ := onlyValue(called, "uses", "job")
 	if !isCallOf(uses, repository) {
 		return job, fmt.Sprintf("holds the job %s, whose uses is %q", ids[0], githubapp.ShownBody(uses.Value))
 	}
+	if with != nil {
+		switch {
+		case with.Kind != yaml.MappingNode:
+			return job, fmt.Sprintf("holds the job %s, whose with is %s", ids[0], callerValue(with))
+		case len(with.Content) == 0:
+			return job, fmt.Sprintf("holds the job %s, whose with is an empty mapping", ids[0])
+		case len(with.Content) != 2 || !isString(with.Content[0]) || with.Content[0].Value != "depth":
+			return job, fmt.Sprintf("holds the job %s, whose with has keys %s", ids[0], callerKeys(with))
+		}
+		depth := specresults.YAMLValue(with.Content[1])
+		if !isString(depth) || depth.Value != "ci" && depth.Value != "deep" {
+			return job, fmt.Sprintf("holds the job %s, whose with.depth is %s", ids[0], callerValue(depth))
+		}
+	}
 	return id, ""
+}
+
+// callerKeys lists the keys of a refused mapping in file order, without resolving key aliases.
+func callerKeys(mapping *yaml.Node) string {
+	keys := make([]string, 0, len(mapping.Content)/2)
+	for i := 0; i+1 < len(mapping.Content); i += 2 {
+		keys = append(keys, callerValue(mapping.Content[i]))
+	}
+	if len(keys) == 0 {
+		return "absent"
+	}
+	return strings.Join(keys, ", ")
+}
+
+// callerValue describes a YAML node in a refusal without printing a list or mapping's contents.
+func callerValue(node *yaml.Node) string {
+	switch node.Kind {
+	case yaml.MappingNode:
+		return "a mapping"
+	case yaml.SequenceNode:
+		return "a list"
+	case yaml.AliasNode:
+		return fmt.Sprintf("the alias %q", githubapp.ShownBody(node.Value))
+	case yaml.ScalarNode:
+		if isString(node) {
+			return fmt.Sprintf("%q", githubapp.ShownBody(node.Value))
+		}
+		if node.Tag == "!!null" && node.Value == "" {
+			return "empty (YAML null)"
+		}
+		return fmt.Sprintf("%q (YAML type %q)", githubapp.ShownBody(node.Value), githubapp.ShownBody(node.Tag))
+	default:
+		return fmt.Sprintf("a YAML node of kind %d", node.Kind)
+	}
 }
 
 // onlyValue is the value of the one key named key of mapping, what names the mapping in why, or
