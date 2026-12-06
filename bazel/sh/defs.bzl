@@ -20,7 +20,7 @@ With services (the names bazel/go/services.bzl holds, postgres among them), harn
 those servers in the target, as bazel/go/defs.bzl's go_test does: `<name>_inner` is the harness's
 sh_test, tagged manual, and `<name>` is the rules_itest service_test that starts the servers,
 waits for their health checks and runs `<name>_inner` with each server's URL in its environment;
-it carries the target's args and env, since svcinit drops the inner test's own args.
+the wrapper owns the caller's env and forwards its args, since svcinit drops the inner test's args.
 
 step_test: a command of a job that cannot run in the sandbox (a browser leg, the docs build, an
 image build, the Lean build): its command, from its working directory of the checkout
@@ -108,14 +108,13 @@ def harness_test(name, src, data = [], checkout = False, parts = None, deadline 
         srcs = [runner],
         data = [src] + data + ["//:bazel_pins"],
         args = runner_args + args,
-        env = env,
         tags = ["manual"] + without(tags, SANDBOX_EXITS + ["manual"]),
         **kwargs
     )
 
-    # svcinit runs the test it is given with the service_test's arguments and environment: it
-    # drops the test's own args (rules_itest #54), and Bazel applies a test's env only to a test it
-    # runs itself. The service_test expands $(rlocationpath) in env against its own data.
+    # svcinit drops the inner test's args (rules_itest #54), so repeat them on the wrapper.
+    # rules_itest merges the inner test's RunEnvironmentInfo and refuses duplicate env keys:
+    # keep the caller's env only on the wrapper, which expands $(rlocationpath) against its data.
     service_test(
         name = name,
         test = ":" + name + "_inner",
