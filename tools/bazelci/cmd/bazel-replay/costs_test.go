@@ -105,6 +105,8 @@ func TestTheCostReadingNamesEachJobItCouldNotRead(t *testing.T) {
 	since := records[0].Time.Truncate(time.Hour)
 	until := since.Add(2 * time.Hour)
 	writeFile(t, filepath.Join(root, "start.json"), `{}`)
+	writeFile(t, filepath.Join(root, "artifact-lists.txt"), "201 artifacts-201.json\n")
+	writeFile(t, filepath.Join(root, "artifacts-201.json"), `{"total_count":0,"artifacts":[]}`)
 	// The end listing holds the write, at S3's own time of it.
 	writeFile(t, filepath.Join(root, "end.json"), fmt.Sprintf(`{"Contents": [{"Key": "cas/aa/new", "LastModified": %q, "Size": 3000, "StorageClass": "STANDARD", "TagSet": [{"Key": "legion-expire", "Value": "yes"}]}]}`, records[2].Time.Format(time.RFC3339Nano)))
 	var est Estimate
@@ -117,7 +119,7 @@ func TestTheCostReadingNamesEachJobItCouldNotRead(t *testing.T) {
 	code := execute(context.Background(), []string{"bazel-replay", "costs",
 		"--since", since.Format(time.RFC3339), "--until", until.Format(time.RFC3339), "--merged", "2",
 		"--jobs", filepath.Join(root, "jobs.txt"), "--start-listing", filepath.Join(root, "start.json"), "--end-listing", filepath.Join(root, "end.json"),
-		"--estimate", filepath.Join(root, "estimate.json")}, &stdout, &stderr)
+		"--artifact-lists", filepath.Join(root, "artifact-lists.txt"), "--estimate", filepath.Join(root, "estimate.json")}, &stdout, &stderr)
 	out := stdout.String()
 	if code != 0 {
 		t.Fatalf("exit %d; stderr: %s\nstdout:\n%s", code, stderr.String(), out)
@@ -150,10 +152,11 @@ func TestTheCostReadingNamesEachJobItCouldNotRead(t *testing.T) {
 
 func TestTheCostReadingNeedsItsInputs(t *testing.T) {
 	for _, args := range [][]string{
-		{"costs", "--until", "2026-12-08T00:00:00Z", "--merged", "1", "--jobs", "j", "--start-listing", "s", "--end-listing", "e"},
-		{"costs", "--since", "2026-12-01T00:00:00Z", "--until", "2026-12-08T00:00:00Z", "--jobs", "j", "--start-listing", "s", "--end-listing", "e"},
-		{"costs", "--since", "2026-12-01T00:00:00Z", "--until", "2026-12-08T00:00:00Z", "--merged", "1", "--start-listing", "s", "--end-listing", "e"},
-		{"costs", "--since", "2026-12-08T00:00:00Z", "--until", "2026-12-01T00:00:00Z", "--merged", "1", "--jobs", "j", "--start-listing", "s", "--end-listing", "e"},
+		{"costs", "--until", "2026-12-08T00:00:00Z", "--merged", "1", "--jobs", "j", "--start-listing", "s", "--end-listing", "e", "--artifact-lists", "a"},
+		{"costs", "--since", "2026-12-01T00:00:00Z", "--until", "2026-12-08T00:00:00Z", "--jobs", "j", "--start-listing", "s", "--end-listing", "e", "--artifact-lists", "a"},
+		{"costs", "--since", "2026-12-01T00:00:00Z", "--until", "2026-12-08T00:00:00Z", "--merged", "1", "--start-listing", "s", "--end-listing", "e", "--artifact-lists", "a"},
+		{"costs", "--since", "2026-12-01T00:00:00Z", "--until", "2026-12-08T00:00:00Z", "--merged", "1", "--jobs", "j", "--start-listing", "s", "--end-listing", "e"},
+		{"costs", "--since", "2026-12-08T00:00:00Z", "--until", "2026-12-01T00:00:00Z", "--merged", "1", "--jobs", "j", "--start-listing", "s", "--end-listing", "e", "--artifact-lists", "a"},
 		{"costs", "extra"},
 	} {
 		var stdout, stderr bytes.Buffer

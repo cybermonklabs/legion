@@ -6,11 +6,12 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 func TestReplayCLIDistinguishesCompleteAndIncompleteMeasurements(t *testing.T) {
 	// All git traffic stays in repositories created by this test. Compact logs and BEP are
-	// recorded captures; only the small run history and shard plan are synthetic.
+	// recorded captures; only the small run history, shard plan and artifact list are synthetic.
 	query, err := filepath.Abs(queryDump)
 	if err != nil {
 		t.Fatal(err)
@@ -59,11 +60,23 @@ func TestReplayCLIDistinguishesCompleteAndIncompleteMeasurements(t *testing.T) {
 	fixed, held := filepath.Join(work, "fixed.json"), filepath.Join(work, "held.txt")
 	writeFile(t, fixed, `{"upload_seconds":100,"cores":{"x86_64":1},"jobs":{"changes":{"start_to_first_action_seconds":20,"analysis_seconds":15},"default":{"start_to_first_action_seconds":120,"analysis_seconds":70}}}`)
 	writeFile(t, held, "")
+	// The change's own full run 2, as gh api lists its artifacts: the results and cache of each
+	// job it starts, changes, the plan's one shard and browser-report.
+	made := time.Date(2026, 12, 1, 0, 15, 0, 0, time.UTC)
+	var listed []string
+	for i, job := range []string{"changes", "shard-x86-64-1", "browser-report"} {
+		listed = append(listed,
+			listedJSON(int64(20+2*i), 2, "bazel-results-"+job+"-1", 4096, made, made.AddDate(0, 0, 90)),
+			listedJSON(int64(21+2*i), 2, "bazel-cache-"+job+"-1", 8192, made, made.AddDate(0, 0, 30)))
+	}
+	prototype := filepath.Join(work, "prototype-artifacts.json")
+	writeFile(t, prototype, pageJSON(len(listed), listed...))
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			outPath := filepath.Join(t.TempDir(), "estimate.json")
 			argv := []string{"bazel-replay", "--since=2026-12-01T00:05:00Z", "--until=2026-12-01T00:30:00Z", "--runs=" + runs,
-				"--git-dir=" + bare, "--graph=" + query, "--shard-plan=" + plan, "--held-back=" + held, "--artifacts=" + tc.artifacts, "--fixed-costs=" + fixed, "--cost-out=" + outPath}
+				"--git-dir=" + bare, "--graph=" + query, "--shard-plan=" + plan, "--held-back=" + held, "--artifacts=" + tc.artifacts, "--fixed-costs=" + fixed, "--cost-out=" + outPath,
+				"--prototype-run=2", "--prototype-artifacts=" + prototype}
 			var stdout, stderr bytes.Buffer
 			status := execute(t.Context(), argv, &stdout, &stderr)
 			if status != tc.status {

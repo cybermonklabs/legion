@@ -2,7 +2,9 @@
 // bazel-cache upload reads a ci.yaml run, one of its attempts, its artifacts and whether its head
 // commit is a commit of main, and bazel-sweep lists the upload workflow's runs, reads a source
 // run, its attempts and its artifacts, and dispatches the upload. Both hold a source run to the one
-// rule of what the upload refuses whole (Client.Source).
+// rule of what the upload refuses whole (Client.Source). The artifact metadata and name/time
+// helpers are shared with readers such as bazel-replay, which reads each artifact's size and
+// retention from the lists gh api prints.
 // tools/bazelci/testdata/github holds GitHub's own answers.
 package github
 
@@ -77,6 +79,8 @@ type Artifact struct {
 	SizeInBytes int64     `json:"size_in_bytes"`
 	Expired     bool      `json:"expired"`
 	CreatedAt   time.Time `json:"created_at"`
+	// ExpiresAt is the end of the artifact's retention, when GitHub expires it.
+	ExpiresAt   time.Time `json:"expires_at"`
 	WorkflowRun struct {
 		ID int64 `json:"id"`
 	} `json:"workflow_run"`
