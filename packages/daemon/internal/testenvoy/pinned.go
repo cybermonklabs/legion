@@ -26,15 +26,12 @@ const (
 // The envoy-infra release whose NATS grants production renders, which the rig's nats-server gives
 // its users: scripts/e2e/lib/live-rig-grants.go runs in that release's packages/envoy/infra. It is
 // not the listener's commit. The deployment repository renders the hub's users with the
-// envoy-infra package it pins, which moves apart from the listener's image, and between the two
-// commits packages/envoy/natsgrant changed, the listener's own grant among them: at the listener's
-// commit it holds the reads of the Legion daemons' task bucket (KVRead of legiontasks.Bucket),
-// which the grants release does not, so grants read at the listener's commit would not be the
-// ones production's users hold.
+// envoy-infra package it pins, which moves apart from the listener's image, so grants read at the
+// listener's commit need not be the ones production's users hold.
 //
 // Each is read again the same way when production moves.
 // PinnedGrantsRelease is the `envoy-infra:` line of the deployment repository's
-// envoy-cluster/Pulumi.yaml (`envoy-infra@10.130.0`), whose tag is `envoy-infra-v<version>`, and
+// envoy-cluster/Pulumi.yaml (`envoy-infra@<version>`), whose tag is `envoy-infra-v<version>`, and
 // `gh api repos/cybermonklabs/legion/git/ref/tags/<release>` answers that tag with
 // PinnedGrantsRevision.
 const (
