@@ -310,9 +310,11 @@ test("a desktop link to a comment's node marks its card without expanding its th
 
 /** The margin's reads of the issue's whole records, each spied and answered: the whole issue, its
  *  comments (the one comment beside the spec) and its asks. */
-function spyWholeReads() {
+function spyWholeReads(asks: Ask[] = []) {
   const reads = {
-    asks: spyOn(api, "listIssueAsks").mockResolvedValue([]),
+    asks: spyOn(api, "listIssueAsks").mockResolvedValue(
+      asks.map((ask) => ({ ...ask, last_reply: null }))
+    ),
     comments: spyOn(api, "listComments").mockResolvedValue([comment] as never),
     issue: spyOn(api, "getIssue").mockResolvedValue(issue),
   };
@@ -408,7 +410,8 @@ test("on the new page with Details shut, the margin's first load sends no whole 
 // the margin draws its cards from them as it always has. The issue stays the brief read.
 test("on the new page, opening Details sends the margin's comments and asks reads and draws its cards", async () => {
   const user = userEvent.setup();
-  const reads = spyWholeReads();
+  const reads = spyWholeReads([anchoredAsk]);
+  const getAsk = answerAnchoredAsk();
   const queryClient = firstLoadClient();
   const view = renderFirstLoad(buildIssuePath({ key: issue.key, kind: "issue" }), queryClient);
   try {
@@ -420,9 +423,12 @@ test("on the new page, opening Details sends the margin's comments and asks read
     expect(reads.comments.mock.calls).toEqual([[issue.key]]);
     expect(reads.wholeAsks()).toEqual([[issue.key, "all"]]);
     expect(reads.issue, "opening Details read the whole issue").not.toHaveBeenCalled();
+    expect(await screen.findByText(anchoredAsk.question)).toBeInTheDocument();
+    expect(screen.getByTestId("desktop-margin-shell").hasAttribute("hidden")).toBe(false);
   } finally {
     view.unmount();
     reads.restore();
+    getAsk.mockRestore();
   }
 });
 
@@ -473,6 +479,7 @@ test("with no drawer, the margin's first load reads the whole issue, comments an
       expect(reads.wholeAsks()).toEqual([[issue.key, "all"]]);
     });
     await marginSettled();
+    expect(await screen.findByTestId(`margin-comment-${comment.id}`)).toBeInTheDocument();
   } finally {
     view.unmount();
     reads.restore();

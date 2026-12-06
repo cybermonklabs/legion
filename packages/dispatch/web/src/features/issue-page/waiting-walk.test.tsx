@@ -699,6 +699,14 @@ test("Dashboard on the new page reads its view's results and coverage, and no wh
       "Dashboard or the count read the whole coverage"
     ).not.toHaveBeenCalled();
     expect(spies?.coverageWithoutWords).toHaveBeenCalledWith(KEY);
+    expect(
+      spies?.narrowedResults,
+      "Dashboard reads its view's compact results once"
+    ).toHaveBeenCalledTimes(1);
+    expect(
+      spies?.coverageWithoutWords,
+      "Dashboard and its header share one compact coverage read"
+    ).toHaveBeenCalledTimes(1);
     expect(drawnItems()).toEqual(keys.slice(0, 5).map(itemId));
   } finally {
     view.unmount();
