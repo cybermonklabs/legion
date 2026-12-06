@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/schemanodes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // inquiryBlock is a block of `inquiry`, the type useInquiryAsTheWaitingType makes wait on a
@@ -145,7 +146,7 @@ func TestTheRestoreReadsTheBlocksOfATypeThatWaitsOnAPersonByTheStoresManifest(t 
 	if err != nil {
 		t.Fatalf("begin the read's transaction: %v", err)
 	}
-	t.Cleanup(func() { _ = tx.Rollback(ctx) })
+	testcleanup.Add(t, func() { _ = tx.Rollback(ctx) })
 	// The spec is a document the issue does not hold, so the read selects the document's blocks by
 	// their type alone.
 	r := &issueRestore{tx: tx, issue: "DOC-1", spec: issueDocument{id: uuid.NewString()}}
