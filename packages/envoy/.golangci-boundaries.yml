@@ -86,10 +86,9 @@ linters:
             - github.com/sjawhar/envoy/internal/legionclaim$ # shared kit of the module: more than one product imports it, and it holds none of Envoy's state or protocol
             - github.com/sjawhar/envoy/internal/ratelimit$ # shared kit of the module: more than one product imports it, and it holds none of Envoy's state or protocol
             - github.com/sjawhar/envoy/internal/logging$ # shared kit of the module: more than one product imports it, and it holds none of Envoy's state or protocol
-            # The test kits are on the list because 14 files of Dispatch's test helper packages
+            # The test kits are on the list because 13 files of Dispatch's test helper packages
             # that are not _test.go files import them: agentstream/agentstreamtest/agentstreamtest.go,
-            # benchtime/buffers.go, docs/docstest/docstest.go,
-            # githubapp/githubapptest/request_timeout.go, mergewindow/mergewindowtest/harness.go,
+            # benchtime/buffers.go, docs/docstest/docstest.go, mergewindow/mergewindowtest/harness.go,
             # seven of store/storetest and two of textversions/textversionstest.
             - github.com/sjawhar/envoy/internal/testwait$ # shared test kit: only Dispatch's test helper packages import it
             - github.com/sjawhar/envoy/internal/testcleanup$ # shared test kit: only Dispatch's test helper packages import it
